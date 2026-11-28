@@ -15,7 +15,7 @@ use petsc::{
     VecMut, VecRef, Vector, sys,
 };
 
-use crate::afc::{Correction, Limiter};
+use crate::afc::{Correction, Edges, Limiter};
 use crate::balance::{Balance, Setup, State};
 use crate::exchange::Cells;
 use crate::integral::Integral;
@@ -35,6 +35,21 @@ use crate::{
 /// With `-ksp_error_if_not_converged`, `-snes_error_if_not_converged` or
 /// `-ts_error_if_step_fails` in the options a solve which does not converge is an error at once.
 const SOLVER_LIMITS: &str = "-ksp_max_it 1000 -ts_error_if_step_fails false";
+
+/// The option which sets the largest Courant number of the upwinding of a step (the step times
+/// [`Problem::upwind_rate`]): a step of `TimeSpec::dt` beyond it is taken in as many equal
+/// steps as bring it below (see [`Problem::step_to`]). Not set by default: steps of `dt`. With
+/// fronts where advection dominates, 2 (measured: BDF2 converged up to 2.8) makes the steps
+/// independent of the number of processes.
+const COURANT_LIMIT_OPTION: &str = "-afc_courant_limit";
+
+/// The window of iterations over which the Newton iterations of a step must reduce the norm of
+/// their residual by [`STAGNATION_REDUCTION`], or end as stagnating
+/// ([`petsc::Snes::set_guarded_convergence_test`]).
+const STAGNATION_WINDOW: usize = 10;
+
+/// See [`STAGNATION_WINDOW`].
+const STAGNATION_REDUCTION: f64 = 0.9;
 
 /// The halvings of a step whose nonlinear solve did not converge, at most: the step is taken
 /// again in up to `2^MAX_HALVINGS` steps of backward Euler (see [`Problem::step_to`]).
@@ -329,8 +344,13 @@ pub struct Problem {
     /// The number of steps taken again with backward Euler.
     fallbacks: u64,
     /// The number of steps whose nonlinear solve failed and which were taken again (see
-    /// [`Problem::step_to`]).
+    /// [`Problem::step_to`]), and of those taken again in shorter steps (each attempt).
     recovered: u64,
+    shortened: u64,
+    /// [`Problem::upwind_rate`], and the largest Courant number of the upwinding of a step (see
+    /// [`COURANT_LIMIT_OPTION`]; infinite if not set).
+    upwind_rate: f64,
+    courant_limit: f64,
     /// The amount the positivity of the solution added in all (mM*um^2).
     clamped: f64,
     /// The largest absolute Dirichlet value.
@@ -527,6 +547,7 @@ impl Problem {
             .borrow()
             .assemble_limited(afc.correction.linearization())?;
         let lumped_mass = lumped_mass(&disc, &fine.porosity)?;
+        let upwind_rate = upwind_rate(&disc, afc.correction.edges(), &lumped_mass)?;
         let equation = Equation {
             steady,
             lift,
@@ -601,7 +622,23 @@ impl Problem {
             default("-snes_rtol", snes_rtol)?,
             default("-snes_stol", snes_stol)?,
         );
-        ts.snes()?.set_tolerances(tolerances.0, tolerances.1)?;
+        let mut snes = ts.snes()?;
+        snes.set_tolerances(tolerances.0, tolerances.1)?;
+        snes.set_guarded_convergence_test(STAGNATION_WINDOW, STAGNATION_REDUCTION)?;
+        let courant_limit = match options.get(COURANT_LIMIT_OPTION)? {
+            None => f64::INFINITY,
+            Some(value) => value
+                .parse::<f64>()
+                .ok()
+                .filter(|limit| *limit > 0.0)
+                .ok_or_else(|| {
+                    PdeError::Unsupported(format!(
+                        "PETSc option {COURANT_LIMIT_OPTION} of field '{}': {value:?} is not a \
+                         positive number",
+                        field.id
+                    ))
+                })?,
+        };
         let without_interval_balance = match ts.type_name()?.as_str() {
             "bdf" => match ts.bdf_order()? {
                 2 => None,
@@ -675,6 +712,9 @@ impl Problem {
             fallback_order,
             fallbacks: 0,
             recovered: 0,
+            shortened: 0,
+            upwind_rate,
+            courant_limit,
             clamped: 0.0,
             dirichlet_max,
             carried_mark: Vec::new(),
@@ -969,6 +1009,11 @@ impl Problem {
         self.recovered
     }
 
+    /// The number of attempts of [`Problem::recovered_steps`] in shorter steps (2, 4, ...).
+    pub fn shortened_attempts(&self) -> u64 {
+        self.shortened
+    }
+
     /// The amount which setting the values below zero within the tolerance of the solves to
     /// zero added after the steps, in all (mM*um^2, see [`Problem::step_to`]); over an interval,
     /// the `positivity` of [`Problem::interval_balance`].
@@ -1079,13 +1124,26 @@ impl Problem {
     /// to zero, and the amount this adds is booked as `positivity` in the balance over the
     /// interval ([`Problem::interval_balance`], [`Problem::clamped_amount`]).
     ///
-    /// A step whose nonlinear solve does not converge (Newton's method stalls, or a linear solve
-    /// stagnates, as where advection dominates at Courant numbers above about 1, see
-    /// `docs/methods/transport.md`) is taken again from the same start with backward Euler, and
-    /// where that does not converge either in 2, 4, ... up to 256 steps of backward Euler, each
-    /// checked as above ([`Problem::recovered_steps`]); the steps after it go on with the step
-    /// size and the order of the time integration (afresh after shorter steps). The balance over
-    /// the interval follows these steps.
+    /// Where advection dominates, the limited equations of a step whose Courant number is above
+    /// about 1 lose the monotonicity of the low-order operator and Newton's method can stall
+    /// (see `docs/methods/transport.md`). With the option `-afc_courant_limit c` (under the
+    /// prefix of the field, [`COURANT_LIMIT_OPTION`]) the length of the steps is decided before
+    /// they are solved, from the Courant number of the upwinding of a step, `dt` times
+    /// [`Problem::upwind_rate`], the same on every process count: a fixed step of
+    /// `TimeSpec::dt` beyond `c` is taken in as many equal steps of the time integration as
+    /// bring it to `c` or below ([`Problem::steps_per_step`]), and adaptive steps are kept at
+    /// most at `c`. Not by default: the rate overestimates the need where the limiter is not
+    /// active (on the generated lobule a step of 15 s became 240 steps, which took 9.6 s in all
+    /// before and 70 s after).
+    ///
+    /// As a safety net, a step whose nonlinear solve does not converge (the Newton iterations
+    /// end when their residual fell by less than 10 % in 10 iterations, see
+    /// [`petsc::Snes::set_guarded_convergence_test`]) is taken again from the same start: with
+    /// backward Euler unless it was a step of backward Euler, and where that does not converge
+    /// either in 2, 4, ... up to 256 steps of backward Euler, each checked as above
+    /// ([`Problem::recovered_steps`], [`Problem::shortened_attempts`]); the steps after it go on
+    /// as before (afresh after shorter steps). Whether such a step converges can depend on the
+    /// number of processes; with `-afc_courant_limit 2` none was taken again in the tests.
     ///
     /// Errors: [`PdeError::InvalidTime`] if `t` is before the current time or not finite;
     /// [`PdeError::Negative`] if a step leaves a value below `-eps` also with backward Euler (or
@@ -1140,9 +1198,17 @@ impl Problem {
         if !self.adaptive {
             // TSAdapt `none` keeps the step it last took, which may have been shortened to end
             // at the time before.
-            self.ts.set_time_step(self.dt)?;
+            self.ts.set_time_step(self.fixed_step())?;
         }
+        let euler = self.bdf_order()? == Some(1);
         while self.t < t {
+            if self.adaptive {
+                // The adaptor's step, no longer than the upwinding allows.
+                let limit = self.courant_limit / self.upwind_rate;
+                if self.ts.time_step()? > limit {
+                    self.ts.set_time_step(limit)?;
+                }
+            }
             let start = self.t;
             // The end of the step: at t if it would end after t or within rounding of it, as
             // TSSolve shortens it (TS_EXACTFINALTIME_MATCHSTEP).
@@ -1152,11 +1218,39 @@ impl Problem {
             } else {
                 start + dt
             };
-            if let Some(reason) = self.attempt(start, self.fallback_order, false)? {
-                self.recover(start, end, t, &reason)?;
+            if let Some(failure) = self.attempt(start, self.fallback_order, euler)? {
+                self.recover(start, end, t, &failure)?;
             }
         }
         Ok(())
+    }
+
+    /// The number of steps each step of `TimeSpec::dt` is taken in (with fixed steps): the
+    /// smallest whose Courant number of the upwinding (the step times [`Problem::upwind_rate`])
+    /// is at most the limit of [`COURANT_LIMIT_OPTION`] (1 if it is not set). See
+    /// [`Problem::step_to`].
+    pub fn steps_per_step(&self) -> usize {
+        let courant = self.dt * self.upwind_rate / self.courant_limit;
+        if courant > 1.0 {
+            courant.ceil().min(f64::from(u32::MAX)) as usize
+        } else {
+            1
+        }
+    }
+
+    /// The step of the fixed steps: `TimeSpec::dt` in [`Problem::steps_per_step`] steps.
+    fn fixed_step(&self) -> f64 {
+        self.dt / self.steps_per_step() as f64
+    }
+
+    /// The largest rate of the upwinding of the advection over the free nodes,
+    /// `max_i sum_j min(d_ij, |k_ij - k_ji| / 2) / m_i` (1/s; `m_i` the lumped mass of the
+    /// porosity): times a step, its Courant number of the upwinding, which for an
+    /// advection-dominated field is 1.5 to 1.9 times the Courant number `|w| dt / (phi h)` (`h`
+    /// the nominal size of the cells), and zero where diffusion outweighs advection on every
+    /// edge. The same on every process (up to the rounding of the sums over the processes).
+    pub fn upwind_rate(&self) -> f64 {
+        self.upwind_rate
     }
 
     /// Takes a step from the solution at `start`, the time of the problem: checks it for values
@@ -1164,8 +1258,8 @@ impl Problem {
     /// (with `fallback`, the BDF order to go on with after it; `euler` says the step is one of
     /// backward Euler already), sets those within the tolerance to zero, and accepts it.
     /// Returns why its nonlinear solve did not converge, if it did not (also with backward
-    /// Euler): then the solution and time are put back to `start`, from which the time
-    /// integration starts afresh. Collective.
+    /// Euler), and whether that solve was one of backward Euler: then the solution and time are
+    /// put back to `start`, from which the time integration starts afresh. Collective.
     ///
     /// Errors: [`PdeError::Negative`] for a value below zero beyond the tolerance which backward
     /// Euler leaves too (or which the time integration cannot take again with it).
@@ -1174,11 +1268,11 @@ impl Problem {
         start: f64,
         fallback: Option<usize>,
         euler: bool,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Failure>> {
         self.start.copy_from(&self.u)?;
         if let Some(reason) = self.step()? {
             self.put_back(start)?;
-            return Ok(Some(reason));
+            return Ok(Some(Failure { reason, euler }));
         }
         let mut lowest = self.lowest()?;
         if let Some(value) = lowest.filter(|&(min, tolerance)| min < -tolerance) {
@@ -1186,9 +1280,10 @@ impl Problem {
                 Some(order) => {
                     if let Some(reason) = self.fall_back(start, order)? {
                         self.put_back(start)?;
-                        return Ok(Some(format!(
-                            "{reason} (backward Euler, for a value below zero)"
-                        )));
+                        return Ok(Some(Failure {
+                            reason: format!("{reason} (backward Euler, for a value below zero)"),
+                            euler: true,
+                        }));
                     }
                     lowest = self.lowest()?;
                     lowest.filter(|&(min, tolerance)| min < -tolerance)
@@ -1235,16 +1330,17 @@ impl Problem {
         })
     }
 
-    /// Takes the step from `start` to `end` whose nonlinear solve did not converge (`reason`)
-    /// again: with backward Euler (if the time integration is `TSBDF`), and where its solve does
-    /// not converge either, in 2, 4, ... up to `2^MAX_HALVINGS` steps of backward Euler, each
-    /// checked as a step is ([`Problem::attempt`]); then goes on towards `t` with the steps and
-    /// the order of the time integration, from the solution at `end` (afresh, after shorter
-    /// steps). The solution and time are at `start` when called. Collective.
+    /// Takes the step from `start` to `end` whose nonlinear solve did not converge (`failure`)
+    /// again: with backward Euler (if the time integration is `TSBDF` and the failed solve was
+    /// not one already), and where its solve does not converge either, in 2, 4, ... up to
+    /// `2^MAX_HALVINGS` steps of backward Euler (of the time integration of the options if it is
+    /// not `TSBDF`), each checked as a step is ([`Problem::attempt`]); then goes on towards `t`
+    /// with the steps and the order of the time integration, from the solution at `end` (afresh,
+    /// after shorter steps). The solution and time are at `start` when called. Collective.
     ///
-    /// Errors: [`PdeError::Diverged`] (naming the field, `start` and `reason`) if the solve of
-    /// the shortest steps does not converge either, with the solution and time at `start`.
-    fn recover(&mut self, start: f64, end: f64, t: f64, reason: &str) -> Result<()> {
+    /// Errors: [`PdeError::Diverged`] (naming the field, `start` and the reasons) if the solve
+    /// of the shortest steps does not converge either, with the solution and time at `start`.
+    fn recover(&mut self, start: f64, end: f64, t: f64, failure: &Failure) -> Result<()> {
         self.recovered += 1;
         let order = self.bdf_order()?;
         let checkpoint = self.checkpoint()?;
@@ -1253,8 +1349,13 @@ impl Problem {
             self.ts.set_bdf_order(1)?;
         }
         self.ts.set_max_time(end)?;
-        let mut halvings = 0;
+        // The step is not repeated as it failed: after backward Euler (or under a time
+        // integration which is not BDF) in 2 steps at once.
+        let mut halvings = u32::from(failure.euler || order.is_none());
         let last = loop {
+            if halvings > 0 {
+                self.shortened += 1;
+            }
             let steps = 1_u32 << halvings;
             self.ts.set_time_step((end - start) / f64::from(steps))?;
             let mut failed = None;
@@ -1284,11 +1385,18 @@ impl Problem {
             // What stays readable is the solution at the start of the step.
             self.restore(&checkpoint)?;
             self.clamped = clamped;
+            let method = if order.is_some() {
+                "backward Euler"
+            } else {
+                "the time integration of the options"
+            };
             return Err(PdeError::Diverged {
                 field: self.id.clone(),
                 reason: format!(
-                    "{reason}; with backward Euler in {} steps: {last}",
-                    1_u32 << MAX_HALVINGS
+                    "{}; with {method} in {} steps: {}",
+                    failure.reason,
+                    1_u32 << MAX_HALVINGS,
+                    last.reason
                 ),
                 t: start,
             });
@@ -1296,7 +1404,7 @@ impl Problem {
         if self.adaptive {
             self.dt = self.ts.time_step()?;
         } else {
-            self.ts.set_time_step(self.dt)?;
+            self.ts.set_time_step(self.fixed_step())?;
         }
         if halvings > 0 {
             // BDF2 from the shorter steps to steps of dt would be unstable (a ratio of steps
@@ -1307,12 +1415,15 @@ impl Problem {
     }
 
     /// Starts the steps of the time integration afresh after the step which ended at the
-    /// solution, which stays the end of a step: the next step is one of backward Euler, the bounds
-    /// of the limiter and the rate of change stay those of the step which ended.
+    /// solution, which stays the end of a step: the next step is one of backward Euler with the
+    /// bounds of the limiter from the solution alone, as after [`Problem::restart`] (so that a
+    /// [`Problem::checkpoint`] here is exact); the rate of change and the bounds of the balance
+    /// at the end of the step stay those of the step which ended. Collective.
     fn restart_history(&mut self) -> Result<()> {
         self.ts.restart_step()?;
-        self.ts.context_mut().integral.restart();
-        Ok(())
+        let equation = self.ts.context_mut();
+        equation.integral.restart();
+        equation.afc.get_mut().start_afresh(&self.u)
     }
 
     /// The smallest value of the solution and the tolerance of the positivity, if it is below
@@ -1853,6 +1964,32 @@ fn apply_sink(levels: &[SharedOperator], sink: Option<&Sink>) -> Result<()> {
 
 /// The shares `share` of the processes (entries of local vectors of `disc`) summed into the
 /// global vector `global`, without the essential dofs. Collective.
+/// [`Problem::upwind_rate`] of the edges `edges` of `disc` with the lumped mass `mass` (a global
+/// vector without the essential dofs). Collective.
+fn upwind_rate(disc: &Discretization, edges: &Edges, mass: &Vector) -> Result<f64> {
+    let mut local = disc.local_vector()?;
+    local.set(0.0)?;
+    local.with_array_mut(|sums| {
+        for ([i, j], w) in edges.upwinding() {
+            sums[i] += w;
+            sums[j] += w;
+        }
+    })?;
+    let mut sums = disc.global_vector()?;
+    sums.set(0.0)?;
+    disc.dm()
+        .local_to_global(&local, InsertMode::Add, &mut sums)?;
+    let rate = sums.with_array(|sums| {
+        mass.with_array(|mass| {
+            sums.iter()
+                .zip(mass)
+                .filter(|&(_, &m)| m > 0.0)
+                .fold(0.0_f64, |rate, (s, m)| rate.max(s / m))
+        })
+    })??;
+    Ok(disc.dm().comm().max_real(rate)?)
+}
+
 fn local_sum(disc: &Discretization, share: &[f64], global: &mut Vector) -> Result<()> {
     let mut local = disc.local_vector()?;
     local.with_array_mut(|l| l.copy_from_slice(share))?;
@@ -2149,6 +2286,15 @@ struct Equation {
     last_clamp: f64,
 }
 
+/// A step whose nonlinear solve did not converge (see [`Problem::step_to`]).
+#[derive(Debug)]
+struct Failure {
+    /// The converged reason of the innermost solver which diverged.
+    reason: String,
+    /// Whether the solve was one of backward Euler.
+    euler: bool,
+}
+
 /// The per element sink and source of a [`Problem`] ([`Problem::set_element_terms`]).
 #[derive(Debug, Clone)]
 struct ElementTerms {
@@ -2202,6 +2348,16 @@ impl Afc {
         self.u.axpy(1.0, &self.dirichlet)?;
         self.dm.global_to_local(u, &mut self.u)?;
         self.correction.start_step(&self.u, restart)
+    }
+
+    /// Takes the bounds of the next step afresh from the solution `u` (a global vector) at the
+    /// end of a step ([`Correction::start_afresh`]). Collective.
+    fn start_afresh(&mut self, u: &impl AsVec) -> Result<()> {
+        self.cached = None;
+        self.u.set(0.0)?;
+        self.u.axpy(1.0, &self.dirichlet)?;
+        self.dm.global_to_local(u, &mut self.u)?;
+        self.correction.start_afresh(&self.u)
     }
 
     /// Whether the fluxes of the last call of [`Afc::fluxes`] are those of the bounds of the step

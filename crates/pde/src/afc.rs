@@ -157,6 +157,15 @@ impl Edges {
         self.ends.len()
     }
 
+    /// The upwinding of the advection on each edge, `[i, j]` and `min(d_ij, |k_ij - k_ji| / 2)`:
+    /// the artificial diffusion of the advective part of the coefficients, zero for diffusion
+    /// alone and where diffusion outweighs advection (see [`crate::Problem::step_to`]).
+    pub(crate) fn upwinding(&self) -> impl Iterator<Item = ([usize; 2], f64)> + '_ {
+        self.iter()
+            .zip(&self.steady)
+            .map(|(e, &[kij, kji])| (e.ends, e.diffusion.min(0.5 * (kij - kji).abs())))
+    }
+
     /// The edges with their coefficients.
     pub(crate) fn iter(&self) -> impl Iterator<Item = Edge> + '_ {
         (self.ends.iter().zip(&self.steady).zip(&self.mass)).map(|((&ends, &[kij, kji]), &mass)| {
@@ -312,6 +321,16 @@ impl Correction {
         Ok(())
     }
 
+    /// Takes the bounds of the next step afresh from `u`, as [`Correction::start_step`] after a
+    /// restart, where a step ended at `u` and set them already: the bounds of the step which
+    /// ended stay those of the balance at its end. Collective.
+    pub(crate) fn start_afresh(&mut self, u: &Vector) -> Result<()> {
+        let before = std::mem::take(&mut self.before);
+        self.start_step(u, true)?;
+        self.before = before;
+        Ok(())
+    }
+
     /// Adds the limited fluxes at the state `u` (a local vector, with the Dirichlet values) with
     /// the time derivative `u_t` (a local vector, zero at the Dirichlet nodes) into `out` (the
     /// entries of a local vector, this process's share of a global vector, which
@@ -353,37 +372,10 @@ impl Correction {
         match self.limiter {
             Limiter::Convex => {
                 for (e, linear) in self.edges.iter().zip(self.linearization.iter_mut()) {
-                    let (f, [ri, rj]) = rooms.of(&e);
+                    let (f, rooms) = rooms.of(&e);
                     let [i, j] = e.ends;
-                    // Into i, out of j; or out of i, into j.
-                    let bound = if f > 0.0 {
-                        ri[0].min(-rj[1])
-                    } else {
-                        ri[1].max(-rj[0])
-                    };
-                    let limited = if f > 0.0 { f.min(bound) } else { f.max(bound) };
-                    // The derivative of a flux at the room of a node, `lambda (bound - ubar)`
-                    // with the bound fixed: that of the bar state. A flux equal to its bound
-                    // takes the derivative of the bound, the limited side: at a state constant
-                    // around an edge whose nodes have the bounds of that state (a field of zero
-                    // ahead of a front, a plateau), the raw flux and the rooms are zero, and so
-                    // is the limited flux at every state near it. The derivative of the raw flux
-                    // there made the first Newton iteration of a step solve the Galerkin form
-                    // where the scheme is the low-order one.
-                    let ([l_ij, l_ji], lambda) = (e.low, e.lambda);
-                    *linear = if limited == f && f != bound {
-                        Linearization::Fraction(1.0)
-                    } else if limited == 0.0 {
-                        Linearization::Room([0.0; 2])
-                    } else if limited == ri[0] || limited == ri[1] {
-                        // lambda (bound_i - ubar_ij)
-                        //   = lambda bound_i - (lambda - l_ij) u_i - l_ij u_j.
-                        Linearization::Room([l_ij - lambda, -l_ij])
-                    } else {
-                        // lambda (ubar_ji - bound_j)
-                        //   = l_ji u_i + (lambda - l_ji) u_j - lambda bound_j.
-                        Linearization::Room([l_ji, lambda - l_ji])
-                    };
+                    let (limited, linearization) = limit(&e, f, rooms);
+                    *linear = linearization;
                     out[i] += limited;
                     out[j] -= limited;
                 }
@@ -492,6 +484,41 @@ impl Correction {
     }
 }
 
+/// The limited flux of the edge `e` with the raw flux `f` and the room `[ri, rj]` of its nodes
+/// (see [`Rooms::of`]), and how it depends on the state near it.
+fn limit(e: &Edge, f: f64, [ri, rj]: [[f64; 2]; 2]) -> (f64, Linearization) {
+    // Into i, out of j; or out of i, into j.
+    let bound = if f > 0.0 {
+        ri[0].min(-rj[1])
+    } else {
+        ri[1].max(-rj[0])
+    };
+    let limited = if f > 0.0 { f.min(bound) } else { f.max(bound) };
+    // The derivative of a flux at the room of a node, `lambda (bound - ubar)`
+    // with the bound fixed: that of the bar state. A flux equal to its bound
+    // takes the derivative of the bound, the limited side: at a state constant
+    // around an edge whose nodes have the bounds of that state (a field of zero
+    // ahead of a front, a plateau), the raw flux and the rooms are zero, and so
+    // is the limited flux at every state near it. The derivative of the raw flux
+    // there made the first Newton iteration of a step solve the Galerkin form
+    // where the scheme is the low-order one.
+    let ([l_ij, l_ji], lambda) = (e.low, e.lambda);
+    let linear = if limited == f && f != bound {
+        Linearization::Fraction(1.0)
+    } else if limited == 0.0 {
+        Linearization::Room([0.0; 2])
+    } else if limited == ri[0] || limited == ri[1] {
+        // lambda (bound_i - ubar_ij)
+        //   = lambda bound_i - (lambda - l_ij) u_i - l_ij u_j.
+        Linearization::Room([l_ij - lambda, -l_ij])
+    } else {
+        // lambda (ubar_ji - bound_j)
+        //   = l_ji u_i + (lambda - l_ji) u_j - lambda bound_j.
+        Linearization::Room([l_ji, lambda - l_ji])
+    };
+    (limited, linear)
+}
+
 /// The state of the nodes, for the raw flux of an edge and the room of its nodes.
 struct Rooms<'a> {
     u: &'a [f64],
@@ -534,5 +561,90 @@ impl Rooms<'_> {
             }
         };
         (f, [room(0, i), room(1, j)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edge of advection from `i` to `j` (`k_ij = 1/2`, `k_ji = -1/2`, so `d_ij = 1/2`,
+    /// `l_ij = 0`, `l_ji = 1`, `lambda_ij = 1`), without mass.
+    fn edge() -> Edge {
+        Edge {
+            ends: [0, 1],
+            diffusion: 0.5,
+            mass: 0.0,
+            low: [0.0, 1.0],
+            lambda: 1.0,
+        }
+    }
+
+    /// The limited flux of `edge()` at the state `u` with the bounds `[min, max]` of both nodes.
+    fn limited(u: [f64; 2], bounds: [f64; 2]) -> (f64, Linearization) {
+        let e = edge();
+        let rooms = Rooms {
+            u: &u,
+            u_t: &[0.0; 2],
+            max: &[bounds[1]; 2],
+            min: &[bounds[0]; 2],
+            essential: &[false; 2],
+        };
+        let (f, room) = rooms.of(&e);
+        limit(&e, f, room)
+    }
+
+    /// The derivative `[d/du_i, d/du_j]` of the limited flux of a linearization (shift 0).
+    fn derivative(linear: Linearization) -> [f64; 2] {
+        match linear {
+            Linearization::Fraction(alpha) => [alpha * 0.5, -alpha * 0.5],
+            Linearization::Room(gh) => gh,
+        }
+    }
+
+    /// One-sided differences of the limited flux at `u` in each direction of each node.
+    fn differences(u: [f64; 2], bounds: [f64; 2]) -> Vec<[f64; 2]> {
+        let h = 1e-7;
+        let at = limited(u, bounds).0;
+        [h, -h]
+            .iter()
+            .map(|&h| {
+                let mut d = [0.0; 2];
+                for (k, d) in d.iter_mut().enumerate() {
+                    let mut v = u;
+                    v[k] += h;
+                    *d = (limited(v, bounds).0 - at) / h;
+                }
+                d
+            })
+            .collect()
+    }
+
+    /// At a state of zero whose bounds are zero (a field of zero ahead of a front) the raw flux
+    /// and the rooms are zero, and the limited flux is zero for every state near it: its
+    /// derivative is zero, as the one-sided differences in every direction are, not that of the
+    /// raw flux (the Galerkin form, `[1/2, -1/2]`), which the tie took before.
+    #[test]
+    fn tie_at_empty_room_takes_the_derivative_of_the_bound() {
+        let (flux, linear) = limited([0.0; 2], [0.0; 2]);
+        assert_eq!(flux, 0.0);
+        assert_eq!(derivative(linear), [0.0; 2]);
+        for d in differences([0.0; 2], [0.0; 2]) {
+            assert_eq!(d, [0.0; 2]);
+        }
+    }
+
+    /// With room on both sides (bounds `[-1, 1]`) the flux of a state of zero is not limited:
+    /// the derivative of the raw flux, which the differences agree with.
+    #[test]
+    fn flux_within_its_room_takes_the_derivative_of_the_raw_flux() {
+        let (_, linear) = limited([0.0; 2], [-1.0, 1.0]);
+        let expected = derivative(linear);
+        assert_eq!(expected, [0.5, -0.5]);
+        for d in differences([0.0; 2], [-1.0, 1.0]) {
+            for (d, e) in d.iter().zip(expected) {
+                assert!((d - e).abs() < 1e-9, "{d} against {e}");
+            }
+        }
     }
 }

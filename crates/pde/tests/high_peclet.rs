@@ -1,8 +1,8 @@
 //! Tests of the transport of [`Problem`] where advection dominates (algebraic flux correction,
 //! see `docs/methods/transport.md`): a front entering a field of zero at the cell Peclet numbers
 //! 1e4 and 1e5 and the Courant numbers 5 and 20 on refinements 0 to 2 of the unit square, steps
-//! whose nonlinear solve does not converge taken again, the same results on 1, 2 and 3
-//! processes (at the Courant number 1), and the error of a solve which fails naming its field,
+//! whose nonlinear solve does not converge taken again (and a checkpoint after them exact), the
+//! same results on 1, 2 and 3 processes, and the error of a solve which fails naming its field,
 //! time and cause. nextest runs
 //! each test in its own process, so every test initializes PETSc once.
 
@@ -20,6 +20,10 @@ use petsc::Petsc;
 
 /// The environment variable with the results of one process for the runs on several.
 const REFERENCE: &str = "SLIDESIM_HIGH_PECLET_REFERENCE";
+
+/// The option which decides the length of the steps from the Courant number of their upwinding
+/// (see `Problem::step_to`).
+const COURANT_LIMIT: &str = "-afc_courant_limit 2";
 
 /// The speed of the flow along `x` (um/s).
 const SPEED: f64 = 1.0;
@@ -173,11 +177,11 @@ fn run(p: &Petsc, problem: &mut Problem, time: &TimeSpec, label: &str) -> f64 {
 
 /// A front entering a field of zero at the cell Peclet numbers 1e4 and 1e5 and the Courant
 /// numbers 5 and 20, on refinements 0, 1 and 2 of the unit square, in 16 steps (it leaves
-/// through `right`): every step converges, no value is below zero, and the balance of every step
-/// closes. Before the steps whose nonlinear solve did not converge were taken again, and before
-/// the derivative of a flux clamped to an empty room was that of the clamp, the Newton
-/// iterations stalled (`SNES DIVERGED_MAX_IT`, `DIVERGED_LINE_SEARCH`) or the Krylov solves
-/// stagnated (`KSP DIVERGED_ITS`) from the Courant number 5 on (see
+/// through `right`), with `-afc_courant_limit 2`: every step of `dt` is taken in as many steps of
+/// BDF2 as bring the Courant number of their upwinding to 2 or below, none is taken again, no
+/// value is below zero, and the balance of every step closes. Before, with steps of `dt`, the
+/// Newton iterations stalled (`SNES DIVERGED_MAX_IT`, `DIVERGED_LINE_SEARCH`) or the Krylov
+/// solves stagnated (`KSP DIVERGED_ITS`) from the Courant number 5 on (see
 /// `docs/methods/transport.md`).
 #[test]
 fn front_at_high_peclet_converges() {
@@ -188,16 +192,19 @@ fn front_at_high_peclet_converges() {
                 let label =
                     format!("refinement {refinements}, Peclet {peclet:e}, Courant {courant}");
                 let front = Front::new(&p, refinements, peclet, courant, 16);
-                let mut problem = front.problem("");
+                let mut problem = front.problem(COURANT_LIMIT);
                 let outflow = run(&p, &mut problem, &front.time, &label);
                 println!(
-                    "{label}: {} Newton iterations, {} linear iterations, {} steps taken again, \
-                     {} fallbacks; outflow {outflow:e}",
+                    "{label}: upwinding Courant {:.2}, {} steps a step; {} Newton iterations, {} \
+                     linear iterations, {} fallbacks; outflow {outflow:e}",
+                    front.time.dt * problem.upwind_rate(),
+                    problem.steps_per_step(),
                     problem.nonlinear_iterations().unwrap(),
                     problem.linear_iterations().unwrap(),
-                    problem.recovered_steps(),
                     problem.fallbacks()
                 );
+                assert!(problem.steps_per_step() > 1, "{label}");
+                assert_eq!(problem.recovered_steps(), 0, "{label}");
                 assert!(outflow > 0.0, "{label}: the front did not leave");
                 assert!(problem.total_mass().unwrap() > 0.5, "{label}");
             }
@@ -205,22 +212,62 @@ fn front_at_high_peclet_converges() {
     }
 }
 
-/// With at most 6 Newton iterations a step, steps of the front of refinement 2 at the Courant
-/// number 5 do not converge: each is taken again with backward Euler and in shorter steps, and
-/// the steps stay non-negative and their balances closed (8 of the 8 steps taken again).
+/// The front of refinement 2 at the Courant number 20 with steps of `dt` of BDF2 (the default,
+/// without `-afc_courant_limit`): 5 of its 8 steps do not converge and are taken
+/// again, 4 with backward Euler at the full step and 1 also in 2 steps of it (after the full
+/// step failed), each non-negative with its balance closed.
 #[test]
 fn failed_steps_are_taken_again() {
     let p = Petsc::init(&[]).unwrap();
-    let front = Front::new(&p, 2, 1e4, 5.0, 8);
-    let mut problem = front.problem("-snes_max_it 6");
-    run(&p, &mut problem, &front.time, "at most 6 Newton iterations");
-    let recovered = problem.recovered_steps();
+    let front = Front::new(&p, 2, 1e4, 20.0, 8);
+    let mut problem = front.problem("");
+    assert_eq!(problem.steps_per_step(), 1);
+    run(&p, &mut problem, &front.time, "steps of dt");
     println!(
-        "{recovered} steps taken again; {} Newton iterations",
+        "{} steps taken again, {} attempts in shorter steps; {} Newton iterations",
+        problem.recovered_steps(),
+        problem.shortened_attempts(),
         problem.nonlinear_iterations().unwrap()
     );
-    assert!(recovered > 0);
+    assert_eq!(problem.recovered_steps(), 5);
+    assert_eq!(problem.shortened_attempts(), 1);
     assert!((problem.time() - front.time.end).abs() < 1e-12);
+}
+
+/// A checkpoint right after a step taken again in shorter steps is exact: the steps after a
+/// restore to it are those after it, bit for bit (the bounds of the limiter after the shorter
+/// steps are those of a restart).
+#[test]
+fn checkpoint_after_shorter_steps_is_exact() {
+    let p = Petsc::init(&[]).unwrap();
+    let front = Front::new(&p, 2, 1e4, 20.0, 8);
+    let dt = front.time.dt;
+    let mut problem = front.problem("");
+    let mut n = 0;
+    while problem.shortened_attempts() == 0 {
+        n += 1;
+        problem.step_to(f64::from(n) * dt).unwrap();
+    }
+    let checkpoint = problem.checkpoint().unwrap();
+    assert!(checkpoint.exact());
+    let after = |problem: &mut Problem| {
+        problem.step_to(f64::from(n + 2) * dt).unwrap();
+        problem
+            .local_solution()
+            .unwrap()
+            .with_array(<[f64]>::to_vec)
+            .unwrap()
+    };
+    let first = after(&mut problem);
+    problem.restore(&checkpoint).unwrap();
+    let again = after(&mut problem);
+    println!("checkpoint after step {n}; 2 steps after it repeated");
+    assert!(
+        first
+            .iter()
+            .zip(&again)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
 }
 
 /// A step whose solve fails also when taken again ends the run with an error which names the
@@ -280,15 +327,16 @@ fn mpi_world_has_the_expected_size() {
 }
 
 /// The results `parallel_on_*_processes` compares between process counts: the L2 norm and the
-/// total mass of the front of refinement 2 at the cell Peclet numbers 1e4 and 1e5 and the
-/// Courant number 1, after 16 steps (it left through `right`), which converge as they are. (Where
-/// a step is taken again on some process counts and not on others, the results differ by the
-/// error of the time integration, see `docs/methods/transport.md`.)
+/// total mass of the front of refinement 2 at the cell Peclet number 1e4 and the Courant numbers
+/// 5 and 20 (the setting of the channel of the driven coupling), after 2 steps and 1 step
+/// (the front inside the square, and passing `right`), with `-afc_courant_limit 2`: the Courant
+/// number of the upwinding decides how long the steps are, the same on every process count, and
+/// none is taken again.
 fn parity_results(p: &Petsc) -> Vec<f64> {
     let mut results = Vec::new();
-    for peclet in [1e4, 1e5] {
-        let front = Front::new(p, 2, peclet, 1.0, 16);
-        let mut problem = front.problem("");
+    for (courant, steps) in [(5.0, 2), (20.0, 1)] {
+        let front = Front::new(p, 2, 1e4, courant, steps);
+        let mut problem = front.problem(COURANT_LIMIT);
         run(p, &mut problem, &front.time, "parity");
         assert_eq!(problem.recovered_steps(), 0);
         results.extend([problem.l2_norm().unwrap(), problem.total_mass().unwrap()]);
