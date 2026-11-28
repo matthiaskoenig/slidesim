@@ -110,6 +110,15 @@ impl Drives {
         out.extend(self.t_ref.map(|t| (t, m0)));
     }
 
+    /// The indices of the parameters of the paths, in the order of [`Drives::values`].
+    #[cfg(feature = "native")]
+    pub(crate) fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.species
+            .iter()
+            .flat_map(|d| [d.value, d.slope])
+            .chain(self.t_ref)
+    }
+
     /// Writes the paths of [`Drives::values`] into the parameters `p` of a cell.
     pub(crate) fn write(
         &self,
@@ -420,6 +429,23 @@ fn check_driven(description: &ModelDescription, spec: &CellsSpec) -> Result<Driv
     })
 }
 
+/// What of the model `description` a stepper of the engine keeps from one advance to the next
+/// besides the state, which a restore of the cells cannot take back: events (the values of their
+/// triggers, pending executions, the parameters they assigned) or algebraic rules (the memories
+/// of the projection on the algebraic equations); none for a model of neither. Discontinuities
+/// alone (roots without events) leave nothing: the stepper keeps the state of the events only,
+/// one entry per event.
+#[cfg(feature = "native")]
+pub(crate) fn stateful(description: &ModelDescription) -> Option<&'static str> {
+    if !description.events.is_empty() {
+        Some("events")
+    } else if description.n_algebraic > 0 {
+        Some("algebraic rules")
+    } else {
+        None
+    }
+}
+
 /// The ids of the species `spec` links, which a model of [`Coupling::Driven`] drives.
 #[cfg(feature = "native")]
 fn linked_ids(spec: &CellsSpec) -> Vec<String> {
@@ -483,7 +509,10 @@ impl CellModel {
     /// has) and [`CellsError::Invalid`] for the checks; on every process,
     /// [`CellsError::Model`] if the model cannot be translated, compiled or loaded, and
     /// [`CellsError::Unsupported`] for a model the batched path does not integrate (events,
-    /// delays, algebraic rules). With the feature `native`.
+    /// delays, algebraic rules); [`CellsError::Unrestorable`] for the driven coupling on the
+    /// engine path of a model with events or algebraic rules (the driven
+    /// coupling repeats advances from checkpoints, [`crate::CellSolver::restore`]). With the
+    /// feature `native`.
     #[cfg(feature = "native")]
     pub fn new(
         comm: &Comm,
@@ -500,6 +529,13 @@ impl CellModel {
                     message: e.to_string(),
                 })?;
                 check(&undriven.description, spec)?;
+                if spec.solver == CellSolverKind::Engine
+                    && let Some(feature) = stateful(&undriven.description)
+                {
+                    return Err(CellsError::Unrestorable {
+                        feature: feature.to_string(),
+                    });
+                }
                 linked_ids(spec)
             }
         };

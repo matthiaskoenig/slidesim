@@ -53,6 +53,7 @@ mod engine;
 mod kernel;
 mod model;
 mod parameters;
+pub mod probe;
 
 use ceed::Ceed;
 use contracts::{CellSolverKind, CellsSpec};
@@ -116,21 +117,24 @@ pub trait CellSolver {
         exchange: &mut [f64],
     ) -> Result<CellStats>;
 
-    /// Keeps the cells as they are for [`CellSolver::restore`]: their states, the step control
-    /// of the batched paths (the step each cell continues with), the step attempts of the last
-    /// advance (the weights of the balance of the work) and the time they reached. The
-    /// parameters are not kept: the paths of the driven species are those of the last advance
-    /// until the next one sets them. Not collective.
-    fn checkpoint(&mut self);
+    /// Keeps the cells as they are for [`CellSolver::restore`]: their states, the paths of the
+    /// driven species in their parameters, the step control of the batched paths (the step each
+    /// cell continues with), the step attempts of the last advance (the weights of the balance
+    /// of the work) and the time they reached. Not collective.
+    ///
+    /// Errors: the kept error of a failed advance; [`CellsError::Unrestorable`] on the engine
+    /// path for a model with events or algebraic rules (a stepper keeps what they change, which
+    /// a restore cannot take back; such a model is refused for the driven coupling when it is
+    /// compiled, [`CellModel::new`]).
+    fn checkpoint(&mut self) -> Result<()>;
 
     /// Takes the cells back to the last [`CellSolver::checkpoint`], so that an advance after it
-    /// repeats one after the checkpoint bit for bit. The engine path keeps nothing else of an
-    /// advance for a model without events, discontinuities and algebraic rules; for one with
-    /// them, what its events changed (parameters, the state of the triggers) is not taken back.
-    /// A failed advance stays failed (every later advance gives its error). Not collective.
+    /// repeats one after the checkpoint bit for bit, and the outputs are those of the
+    /// checkpoint. Not collective.
     ///
-    /// Panics: without a checkpoint.
-    fn restore(&mut self);
+    /// Errors: the kept error of a failed advance (a failed advance stays failed, a restore
+    /// does not take it back); [`CellsError::Invalid`] without a checkpoint.
+    fn restore(&mut self) -> Result<()>;
 
     /// The states of every cell (`n_cells * state_ids().len()` values, cell by cell), as the
     /// model stores them (a species of a concentration as its amount, in the model's units).
@@ -255,12 +259,12 @@ impl CellSolver for Cells {
         self.solver_mut().advance_driven(t0, t1, path, exchange)
     }
 
-    fn checkpoint(&mut self) {
-        self.solver_mut().checkpoint();
+    fn checkpoint(&mut self) -> Result<()> {
+        self.solver_mut().checkpoint()
     }
 
-    fn restore(&mut self) {
-        self.solver_mut().restore();
+    fn restore(&mut self) -> Result<()> {
+        self.solver_mut().restore()
     }
 
     fn states(&self) -> &[f64] {
@@ -307,6 +311,9 @@ pub(crate) fn failed_message(t0: f64, t1: f64, reached: f64) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct Checkpoint {
     pub(crate) states: Vec<f64>,
+    /// The parameters of every cell (batched and kernel paths), or the values of the paths of
+    /// the driven species of every cell (engine path).
+    pub(crate) parameters: Vec<f64>,
     pub(crate) control: Vec<f64>,
     pub(crate) counts: Vec<f64>,
     /// Of the engine path.
@@ -318,8 +325,10 @@ pub(crate) struct Checkpoint {
     pub(crate) t: f64,
 }
 
-/// The message of the panic of a restore without a checkpoint.
-pub(crate) const NO_CHECKPOINT: &str = "CellSolver::restore without a checkpoint";
+/// The error of a restore without a checkpoint.
+pub(crate) fn no_checkpoint() -> CellsError {
+    CellsError::Invalid("a restore of the cells without a checkpoint".to_string())
+}
 
 /// A value of the cells which [`CellSolver::outputs`] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,6 +388,14 @@ pub enum CellsError {
          does (\"solver\": \"engine\")"
     )]
     Unsupported { feature: String },
+    /// The engine path cannot take a model back to a checkpoint (`feature` names what the model
+    /// has): its steppers keep what events and algebraic rules change. Such a model is refused
+    /// for the driven coupling, which repeats its advances. The same on every process.
+    #[error(
+        "cell model: cells.solver \"engine\" cannot restore the cells of a model with {feature} \
+         (its steppers keep what they change), so it does not run it in the driven coupling"
+    )]
+    Unrestorable { feature: String },
     /// A failure at one element: `element` is its element id (`mesh::Mesh::element_ids`, the
     /// same on any number of processes), `centroid` its centroid (um). The same on every
     /// process.
@@ -404,8 +421,9 @@ pub type Result<T, E = CellsError> = std::result::Result<T, E>;
 
 /// The first error of the processes of `comm`, on every process: `local` where no process has
 /// one, else the error of the lowest process with one, the same on every process (an
-/// [`CellsError::Element`] and a [`CellsError::Unsupported`] as they are, any other error as
-/// its message in a [`CellsError::Model`] or [`CellsError::Invalid`]). Collective.
+/// [`CellsError::Element`], a [`CellsError::Unsupported`] and a [`CellsError::Unrestorable`] as
+/// they are, any other error as its message in a [`CellsError::Model`] or
+/// [`CellsError::Invalid`]). Collective.
 pub(crate) fn agree<T>(comm: &Comm, local: Result<T>) -> Result<T> {
     agree_first(comm, local, position(comm.rank(), 0))
 }
@@ -471,6 +489,7 @@ const ELEMENT: u8 = 1;
 const MODEL: u8 = 2;
 const OTHER: u8 = 3;
 const UNSUPPORTED: u8 = 4;
+const UNRESTORABLE: u8 = 5;
 
 /// `e` as bytes for [`decode`]: its kind, an element's number and centroid, the message.
 fn encode(e: &CellsError) -> Vec<u8> {
@@ -493,6 +512,10 @@ fn encode(e: &CellsError) -> Vec<u8> {
         }
         CellsError::Unsupported { feature } => {
             bytes.push(UNSUPPORTED);
+            bytes.extend(feature.as_bytes());
+        }
+        CellsError::Unrestorable { feature } => {
+            bytes.push(UNRESTORABLE);
             bytes.extend(feature.as_bytes());
         }
         CellsError::Invalid(message) => {
@@ -521,6 +544,9 @@ fn decode(bytes: &[u8]) -> CellsError {
             message: text(&bytes[1..]),
         },
         Some(&UNSUPPORTED) => CellsError::Unsupported {
+            feature: text(&bytes[1..]),
+        },
+        Some(&UNRESTORABLE) => CellsError::Unrestorable {
             feature: text(&bytes[1..]),
         },
         _ => CellsError::Invalid(text(bytes.get(1..).unwrap_or_default())),
@@ -565,6 +591,13 @@ mod tests {
             panic!("not an unsupported feature");
         };
         assert_eq!(feature, "a model with events");
+        let unrestorable = CellsError::Unrestorable {
+            feature: "events".into(),
+        };
+        let CellsError::Unrestorable { feature } = decode(&encode(&unrestorable)) else {
+            panic!("not an unrestorable model");
+        };
+        assert_eq!(feature, "events");
         let other = CellsError::Invalid("lengths".into());
         assert_eq!(decode(&encode(&other)).to_string(), "cells: lengths");
     }

@@ -245,24 +245,124 @@ fn restore_repeats_bitwise() {
     for solver in [CellSolverKind::Engine, CellSolverKind::Batched] {
         let mut cells = driven_spt(&p, &ceed, solver, 1e-6, 1e-9);
         let n = cells.n_cells();
+        match cells.restore().unwrap_err() {
+            CellsError::Invalid(message) => assert!(message.contains("without a checkpoint")),
+            e => panic!("{e:?}"),
+        }
         let mut random = Random(3);
         for k in 0..2 {
             advance(cells.as_mut(), k, &random.paths(2 * n));
         }
-        cells.checkpoint();
+        cells.checkpoint().unwrap();
         let kept = bits(cells.states());
         let (first, other) = (random.paths(2 * n), random.paths(2 * n));
         let a = advance(cells.as_mut(), 2, &first);
-        cells.restore();
+        cells.restore().unwrap();
         assert_eq!(bits(cells.states()), kept, "{solver:?}: restored states");
         let b = advance(cells.as_mut(), 2, &other);
         assert_ne!(a.states, b.states, "{solver:?}: other paths");
-        cells.restore();
+        cells.restore().unwrap();
         let again = advance(cells.as_mut(), 2, &first);
         assert_eq!(again, a, "{solver:?}: the repeated advance");
         // The cells go on from the advance after the checkpoint.
         advance(cells.as_mut(), 3, &random.paths(2 * n));
     }
+}
+
+/// The cells of `linear_uptake.xml` (its species `A_ext` driven; the output `uptake_rate =
+/// k (A_ext - A)` reads the path) of the model `sbml` in the area `tissue` of `lobule_toy`, on
+/// the path `solver`.
+fn driven_linear(
+    p: &Petsc,
+    ceed: &Ceed,
+    solver: CellSolverKind,
+    sbml: &str,
+) -> Box<dyn CellSolver> {
+    let mesh = mesh(p, "lobule_toy.msh", 0);
+    let fine = finest(&mesh, ceed);
+    let spec = CellsSpec {
+        solver,
+        ..linear_spec(vec![parameter("k", Coefficient::Constant(0.1))])
+    };
+    let porosity = Coefficient::Constant(0.2);
+    let setup = CellSetup::new(&fine, &mesh, &spec, &Maps::default(), &porosity).unwrap();
+    let model = CellModel::new(&p.comm(), &spec, sbml, Coupling::Driven).unwrap();
+    match solver {
+        CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
+        CellSolverKind::Batched => {
+            Box::new(BatchedCells::with_model(&setup, &spec, &model, ceed).unwrap())
+        }
+    }
+}
+
+/// On both paths, a restore takes back the paths of the driven species too: the outputs of the
+/// cells after a restore (a rule which reads the path, `uptake_rate`) are those at the
+/// checkpoint bit for bit, not those of the advance taken back.
+#[test]
+fn restore_takes_back_the_paths() {
+    c_cache();
+    let p = Petsc::init(&[]).unwrap();
+    let ceed = ceed();
+    for solver in [CellSolverKind::Engine, CellSolverKind::Batched] {
+        let mut cells = driven_linear(&p, &ceed, solver, &model("linear_uptake.xml"));
+        let n = cells.n_cells();
+        let mut exchange = vec![0.0; n];
+        cells
+            .advance_driven(0.0, 10.0, &vec![[1.0, 0.01]; n], &mut exchange)
+            .unwrap();
+        cells.checkpoint().unwrap();
+        let mut at_checkpoint = Vec::new();
+        cells.outputs(&mut at_checkpoint);
+        cells
+            .advance_driven(10.0, 20.0, &vec![[3.0, -0.02]; n], &mut exchange)
+            .unwrap();
+        let mut after = Vec::new();
+        cells.outputs(&mut after);
+        assert_ne!(bits(&after), bits(&at_checkpoint), "{solver:?}");
+        cells.restore().unwrap();
+        let mut restored = Vec::new();
+        cells.outputs(&mut restored);
+        assert_eq!(bits(&restored), bits(&at_checkpoint), "{solver:?}");
+    }
+}
+
+/// A model with events (`linear_uptake.xml` whose event sets `A` to 0 at t = 1 s): the engine
+/// path refuses it for the driven coupling when it is compiled, naming the events (its steppers
+/// keep what events change, which a restore cannot take back), and refuses a checkpoint of its
+/// cells in the split coupling, which still runs; the batched path refuses events anyway.
+#[test]
+fn engine_refuses_stateful_driven_models() {
+    c_cache();
+    let p = Petsc::init(&[]).unwrap();
+    let ceed = ceed();
+    let event = r#"<listOfEvents><event id="reset" useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="A"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>"#;
+    let sbml = model("linear_uptake.xml").replace("</model>", &format!("{event}</model>"));
+    let spec = |solver| CellsSpec {
+        solver,
+        ..linear_spec(vec![parameter("k", Coefficient::Constant(0.1))])
+    };
+    let engine = spec(CellSolverKind::Engine);
+    let e = CellModel::new(&p.comm(), &engine, &sbml, Coupling::Driven).unwrap_err();
+    assert!(matches!(e, CellsError::Unrestorable { .. }), "{e:?}");
+    assert!(
+        e.to_string()
+            .contains("cells.solver \"engine\" cannot restore the cells of a model with events"),
+        "{e}"
+    );
+    let batched = spec(CellSolverKind::Batched);
+    let e = CellModel::new(&p.comm(), &batched, &sbml, Coupling::Driven).unwrap_err();
+    assert!(matches!(e, CellsError::Unsupported { .. }), "{e:?}");
+
+    let mesh = mesh(&p, "lobule_toy.msh", 0);
+    let fine = finest(&mesh, &ceed);
+    let porosity = Coefficient::Constant(0.2);
+    let setup = CellSetup::new(&fine, &mesh, &engine, &Maps::default(), &porosity).unwrap();
+    let model = CellModel::new(&p.comm(), &engine, &sbml, Coupling::Split).unwrap();
+    let mut cells = EngineCells::with_model(&setup, &engine, &model).unwrap();
+    let e = cells.checkpoint().unwrap_err();
+    assert!(matches!(e, CellsError::Unrestorable { .. }), "{e:?}");
+    let mut blood = vec![1.0; cells.n_cells()];
+    cells.advance(0.0, 2.0, &mut blood).unwrap();
 }
 
 /// On both paths: over every advance, the amounts of the substrate and the product in a cell
@@ -314,7 +414,8 @@ fn exchange_is_conserved() {
 /// The couplings are not mixed: cells of a driven model refuse `advance`, cells of a split model
 /// `advance_driven`, on both paths, without advancing or failing the cells (a right advance
 /// works after it). Paths and exchanges not one per cell and species and paths which are not
-/// finite are refused (and, as every refused advance, fail the cells). A driven model checks the
+/// finite are refused (and, as every refused advance, fail the cells: every later call, of
+/// either coupling and a checkpoint, gives the same error). A driven model checks the
 /// compartments of its linked species as a split one does (on the model without driven
 /// species).
 #[test]
@@ -373,9 +474,15 @@ fn couplings_are_not_mixed() {
             .unwrap();
         assert!(exchange.iter().all(|e| e.is_finite() && *e != 0.0));
 
-        let e = cells(Coupling::Driven)
+        let mut failed = cells(Coupling::Driven);
+        let e = failed
             .advance_driven(0.0, 60.0, &path[1..], &mut exchange)
             .unwrap_err();
+        invalid(e, &format!("{} path values for {n} cells", 2 * n - 1));
+        // Failed cells give their kept error, before any check of a later call.
+        let e = failed.advance(0.0, 60.0, &mut blood).unwrap_err();
+        invalid(e, &format!("{} path values for {n} cells", 2 * n - 1));
+        let e = failed.checkpoint().unwrap_err();
         invalid(e, &format!("{} path values for {n} cells", 2 * n - 1));
         let e = cells(Coupling::Driven)
             .advance_driven(0.0, 60.0, &path, &mut exchange[1..])

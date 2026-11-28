@@ -89,12 +89,16 @@ takes up as sinks and sources. The model is compiled with the linked species dri
 path (`sbmlsim_c::generate_with`, `generate_qfunction_with`, `compileKernel(sbml, { driven })`),
 the paths written into the parameters of each cell before every advance (`Stepper::set_parameters`
 on the engine path, the parameters of each point on the batched and kernel paths). The cells can
-be kept and taken back (`CellSolver::checkpoint`, `restore`: their states, the step each cell of
-a batched path continues with, the step counts), so that a repeated advance is the first one bit
-for bit. The batched path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1e-14 within
+be kept and taken back (`CellSolver::checkpoint`, `restore`: their states, the paths in their
+parameters, the step each cell of a batched path continues with, the step counts), so that a
+repeated advance is the first one bit for bit. The engine path refuses the driven coupling for a
+model with events or algebraic rules, whose steppers keep what those change (the triggers, the
+parameters events assign), which a restore cannot take back; discontinuities alone leave nothing
+behind. The batched path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1e-14 within
 `4e-6 |y| + 4e-9` on the SPT model along random paths (at most 0.26 of that bound, the
-accumulator of the substrate), and the amounts of a cell change by exactly minus what it
-exchanged (to about 2e-15 of the amounts).
+accumulator of the substrate); the kernel path in wasm agrees with the batched path natively at
+the tolerances of the study within about 1e-7 of that bound, with the same steps; and the amounts
+of a cell change by exactly minus what it exchanged (to about 2e-15 of the amounts).
 
 ## Strang splitting
 

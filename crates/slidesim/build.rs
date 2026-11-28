@@ -1,7 +1,8 @@
 //! An rpath to the PETSc and libCEED libraries the binary links (`$PETSC_DIR/lib` and
 //! `$CEED_DIR/lib`, the installations `petsc-sys` and `ceed-sys` build against), and to PETSc's
 //! PT-Scotch, which `petsc-sys` links too and which may live elsewhere (its `PTSCOTCH_LIB` in
-//! PETSc's `petscvariables`): `slidesim` runs without `LD_LIBRARY_PATH`. The link arguments of a
+//! PETSc's `petscvariables`): `slidesim` and the examples (`cells_probe`) run without
+//! `LD_LIBRARY_PATH`. The link arguments of a
 //! build script apply to its own package, so this is the one place for them (see
 //! `crates/petsc-sys/build.rs`).
 
@@ -37,6 +38,7 @@ fn main() {
     for lib in &libs {
         if !seen.contains(&lib) {
             println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{}", lib.display());
+            println!("cargo:rustc-link-arg-examples=-Wl,-rpath,{}", lib.display());
             seen.push(lib);
         }
     }

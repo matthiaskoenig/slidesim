@@ -50,6 +50,11 @@
 //! - `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32`: the message of the last
 //!   error (UTF-8), the error and its causes as `slidesim run` prints them.
 //! - `slidesim_destroy(h)`: frees the simulation.
+//! - With the feature `cells-probe` only (`slidesim-probe.wasm` of `scripts/wasm/build.sh`, for
+//!   the agreement test of the kernel path in `wasm/host`): `slidesim_cells_probe(ptr, len) ->
+//!   ptr`, the cells of a model alone on the kernel along prescribed paths (`cells::probe`) of
+//!   the JSON `{"probe", "kernel"}`, their states and exchanges after each advance as the JSON
+//!   bytes of an array (`slidesim_array_len`), null with the error.
 //!
 //! slidesim prints nothing to stdout or stderr (a panic, a bug, writes its message to stderr and
 //! traps). PETSc is initialized once, at the first `slidesim_create`, and stays.
@@ -438,6 +443,50 @@ pub extern "C" fn slidesim_error_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn slidesim_error_len() -> usize {
     with_state(|state| state.error.len())
+}
+
+/// The cells of a model alone along prescribed paths (`cells::probe::run`) of the JSON `bytes`
+/// `{"probe", "kernel"}` (`probe` a `cells::probe::Probe`, `kernel` the `kernel.json` of its
+/// model with the linked species driven): the JSON of the cells after each advance.
+#[cfg(feature = "cells-probe")]
+fn cells_probe(state: &mut State, bytes: &[u8]) -> Result<Vec<u8>> {
+    use cells::probe::{self, Probe};
+    let petsc = state.petsc()?;
+    let mut request: Value = serde_json::from_slice(bytes).context("the request is not JSON")?;
+    let mut take = |key: &str| request.get_mut(key).map(Value::take);
+    let probe: Probe = serde_json::from_value(take("probe").context("no probe")?)
+        .context("the probe is not a cells::probe::Probe")?;
+    let kernel: KernelLayout = serde_json::from_value(take("kernel").context("no kernel")?)
+        .context("the kernel is not a kernel.json")?;
+    let model = cells::CellModel::from_kernel(&probe.cells, kernel)?;
+    let ceed = ceed::Ceed::new(ceed::DEFAULT_RESOURCE)?;
+    let advances = probe::run(&petsc.comm(), &ceed, &probe, &model)?;
+    Ok(serde_json::to_vec(&advances)?)
+}
+
+/// The cells of a model alone along prescribed paths, of the request at `ptr` of `len` bytes
+/// (see `cells_probe`): the JSON of the cells after each advance, as the bytes of an array
+/// ([`slidesim_array_len`], valid until the next call); null with the error. With the feature
+/// `cells-probe` only.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes (any pointer for 0 bytes).
+#[cfg(feature = "cells-probe")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn slidesim_cells_probe(ptr: *const u8, len: usize) -> *const u8 {
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { bytes(ptr, len) };
+    with_state(|state| match cells_probe(state, bytes) {
+        Ok(json) => {
+            state.array = json;
+            state.array.as_ptr()
+        }
+        Err(e) => {
+            state.array.clear();
+            state.error = causes(&e);
+            std::ptr::null()
+        }
+    })
 }
 
 /// Frees the simulation `handle`; nothing for no simulation.

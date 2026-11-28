@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow = "1"
+ceed = { path = "../ceed" }
 cells = { path = "../cells", default-features = false }
 contracts = { path = "../contracts" }
 mesh = { path = "../mesh" }
@@ -23,6 +24,12 @@ petsc = { path = "../petsc" }
 serde = "1"
 serde_json = "1"
 simulation = { path = "../simulation", default-features = false }
+
+[features]
+# The export `slidesim_cells_probe`: the cells of a model alone on the kernel, along prescribed
+# paths (`cells::probe`), for the agreement test of the kernel path in wasm/host. Built into a
+# module of its own (`slidesim-probe.wasm`, scripts/wasm/build.sh), not into `slidesim.wasm`.
+cells-probe = []
 
 [profile.release]
 # One codegen unit and LTO: a smaller module.

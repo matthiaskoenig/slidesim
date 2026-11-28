@@ -21,7 +21,7 @@ use crate::balance::Balance;
 use crate::model::{Blood, Exchange, Outputs, QModel, Work};
 use crate::{
     CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, Coupling, H_MIN,
-    MAX_ATTEMPTS, NO_CHECKPOINT, OutputValue, Poison, Result, agree, failed_message,
+    MAX_ATTEMPTS, OutputValue, Poison, Result, agree, failed_message, no_checkpoint,
     unfinished_message,
 };
 
@@ -552,8 +552,8 @@ impl BatchedCells {
     /// An advance of every cell ([`BatchedCells::advance_local`]), its error on every process
     /// and kept. Collective.
     fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
-        blood.check_coupling(&self.exchange)?;
         self.poison.check()?;
+        blood.check_coupling(&self.exchange)?;
         let local = self.advance_local(t0, t1, &mut blood);
         let agreed = agree(&self.comm.comm(), local);
         self.poison.keep(agreed)
@@ -601,9 +601,11 @@ impl CellSolver for BatchedCells {
         self.advance_all(t0, t1, Blood::Driven { path, exchange })
     }
 
-    fn checkpoint(&mut self) {
+    fn checkpoint(&mut self) -> Result<()> {
+        self.poison.check()?;
         let checkpoint = self.checkpoint.get_or_insert_with(Checkpoint::default);
         checkpoint.states.clone_from(&self.states);
+        checkpoint.parameters.clone_from(&self.parameters);
         checkpoint.control.clone_from(&self.control);
         checkpoint.counts.clone_from(&self.counts);
         checkpoint.weights.clear();
@@ -611,17 +613,21 @@ impl CellSolver for BatchedCells {
             .weights
             .extend_from_slice(self.balance.weights_mut());
         checkpoint.t = self.t;
+        Ok(())
     }
 
-    fn restore(&mut self) {
-        let checkpoint = self.checkpoint.as_ref().expect(NO_CHECKPOINT);
+    fn restore(&mut self) -> Result<()> {
+        self.poison.check()?;
+        let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
         self.states.copy_from_slice(&checkpoint.states);
+        self.parameters.copy_from_slice(&checkpoint.parameters);
         self.control.copy_from_slice(&checkpoint.control);
         self.counts.copy_from_slice(&checkpoint.counts);
         self.balance
             .weights_mut()
             .copy_from_slice(&checkpoint.weights);
         self.t = checkpoint.t;
+        Ok(())
     }
 
     fn states(&self) -> &[f64] {

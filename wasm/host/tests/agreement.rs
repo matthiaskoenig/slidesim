@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use slidesim_host::{Outputs, run};
+use slidesim_host::{Outputs, probe, run};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
@@ -22,6 +22,10 @@ fn root() -> PathBuf {
 struct Artifacts {
     slidesim_wasm: PathBuf,
     slidesim_native: PathBuf,
+    /// `slidesim.wasm` with the export `slidesim_cells_probe`.
+    probe_wasm: PathBuf,
+    /// The example `cells_probe` of `crates/cells`, natively.
+    probe_native: PathBuf,
     mathlib: PathBuf,
     kernels: PathBuf,
 }
@@ -40,6 +44,8 @@ impl Artifacts {
         Artifacts {
             slidesim_wasm: get("SLIDESIM_WASM"),
             slidesim_native: get("SLIDESIM_NATIVE"),
+            probe_wasm: get("SLIDESIM_PROBE_WASM"),
+            probe_native: get("CELLS_PROBE_NATIVE"),
             mathlib: get("SBMLSIM_MATHLIB"),
             kernels: get("SBMLSIM_KERNELS"),
         }
@@ -386,6 +392,151 @@ fn driven_kernel_is_the_driven_coupling() {
         ),
         "{message}"
     );
+}
+
+/// SplitMix64, a seeded generator of uniform numbers in `[0, 1)`, as the tests of the cells have
+/// it.
+struct Random(u64);
+
+impl Random {
+    fn uniform(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.uniform()
+    }
+
+    /// Random paths of `n` values over an advance of `interval` s: a value in `[0, 5]` mM and a
+    /// slope which keeps the path positive over the advance.
+    fn paths(&mut self, n: usize, interval: f64) -> Value {
+        let paths: Vec<[f64; 2]> = (0..n)
+            .map(|_| {
+                let value = self.between(0.0, 5.0);
+                [value, self.between(-value, 5.0) / interval]
+            })
+            .collect();
+        json!(paths)
+    }
+}
+
+/// The kernel path of the driven coupling (`cells::KernelCells::advance_driven`, in
+/// `slidesim-probe.wasm`) against the batched path of the native build (the example
+/// `cells_probe`): the SPT model with `S_ext` and `P_ext` driven, 50 cells of random
+/// parameters, 6 advances of 10 min along random paths, then a checkpoint, an advance, a
+/// restore, an advance along other paths, a restore and the first advance again. Every state
+/// (the accumulators included) and every exchange of every advance within `4e-6 |y| + 4e-9` of
+/// the native ones (the bound of the driven paths of the native tests), and the repeated advance
+/// the first bit for bit in both builds (states, exchanges, steps).
+#[test]
+fn kernel_driven_matches_native() {
+    let a = Artifacts::load();
+    let dir = fresh_dir("kernel_driven_matches_native");
+    let study = read_json(&lobules().join("spt_1h.study.json"));
+    let cells = study["cells"].clone();
+    let interval = 600.0;
+    let n = 50;
+    let mut random = Random(7);
+    let parameters: Vec<Value> = (0..n)
+        .map(|_| {
+            json!([
+                ["pattern", 7.0],
+                ["protein_ext", random.uniform()],
+                ["position", random.uniform()],
+                ["Vext", 0.15],
+                ["Vli", 0.85]
+            ])
+        })
+        .collect();
+    let advance = |k: usize, path: &Value| {
+        json!({"advance": {
+            "t0": interval * k as f64,
+            "t1": interval * (k + 1) as f64,
+            "path": path,
+        }})
+    };
+    let mut steps: Vec<Value> = (0..6)
+        .map(|k| advance(k, &random.paths(2 * n, interval)))
+        .collect();
+    let (first, other) = (random.paths(2 * n, interval), random.paths(2 * n, interval));
+    steps.extend([
+        json!("checkpoint"),
+        advance(6, &first),
+        json!("restore"),
+        advance(6, &other),
+        json!("restore"),
+        advance(6, &first),
+    ]);
+    let request = json!({"cells": cells, "parameters": parameters, "steps": steps});
+    let path = dir.join("probe.json");
+    std::fs::write(&path, request.to_string()).unwrap();
+    let output = Command::new(&a.probe_native)
+        .arg(&path)
+        .arg(root().join("testdata/models/spt_liver_cell.xml"))
+        .env("HWLOC_COMPONENTS", "-gl")
+        .output()
+        .expect("cells_probe runs");
+    assert!(
+        output.status.success(),
+        "cells_probe: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let wasm = probe(
+        &a.probe_wasm,
+        &a.spt_driven_kernel(),
+        &a.mathlib,
+        &request.to_string(),
+    )
+    .unwrap();
+    let advances = |v: &Value| v.as_array().unwrap().clone();
+    let (native, wasm) = (advances(&native), advances(&wasm));
+    assert_eq!(native.len(), 9);
+    assert_eq!(wasm.len(), 9);
+    let floats = |v: &Value| -> Vec<f64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect()
+    };
+    let mut worst: f64 = 0.0;
+    for (k, (w, n)) in wasm.iter().zip(&native).enumerate() {
+        for key in ["states", "exchange"] {
+            let (w, n) = (floats(&w[key]), floats(&n[key]));
+            assert_eq!(w.len(), n.len(), "{key} of advance {k}");
+            for (x, y) in w.iter().zip(&n) {
+                worst = worst.max((x - y).abs() / (4e-6 * y.abs() + 4e-9));
+            }
+        }
+        eprintln!(
+            "advance {k}: steps {} (native {}), rejected {} (native {})",
+            w["steps"], n["steps"], w["rejected"], n["rejected"]
+        );
+    }
+    eprintln!("the worst value of the kernel is {worst:.3e} times the bound");
+    assert!(worst <= 1.0, "{worst} times the bound");
+    for (name, run) in [("wasm", &wasm), ("native", &native)] {
+        assert_ne!(run[6], run[7], "{name}: other paths");
+        for key in ["states", "exchange"] {
+            let bits = |v: &Value| -> Vec<u64> { floats(v).iter().map(|x| x.to_bits()).collect() };
+            assert_eq!(
+                bits(&run[8][key]),
+                bits(&run[6][key]),
+                "{name}: {key} repeated"
+            );
+        }
+        assert_eq!(run[8]["steps"], run[6]["steps"], "{name}: steps repeated");
+        assert_eq!(
+            run[8]["rejected"], run[6]["rejected"],
+            "{name}: rejected repeated"
+        );
+    }
 }
 
 /// The native mesh of the lobule scene, the native run of the study `study` on one process, and

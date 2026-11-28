@@ -1241,6 +1241,7 @@ name = "slidesim-wasm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ceed",
  "cells",
  "contracts",
  "mesh",

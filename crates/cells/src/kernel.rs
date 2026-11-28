@@ -112,10 +112,10 @@ mod solver {
     use crate::model::{Blood, Exchange, Outputs, Volume, Work};
     use crate::{
         CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, H_MIN, MAX_ATTEMPTS,
-        NO_CHECKPOINT, OutputValue, Poison, Result, agree, failed_message, unfinished_message,
+        OutputValue, Poison, Result, agree, failed_message, no_checkpoint, unfinished_message,
     };
 
-    /// The values of the control of a point (`kernel/1`): `t`, `h`, done, failed.
+    /// The values of the control of a point (`kernel/2`): `t`, `h`, done, failed.
     const CONTROL: usize = 4;
     const CONTROL_T: usize = 0;
     const CONTROL_DONE: usize = 2;
@@ -170,9 +170,9 @@ mod solver {
     ///
     /// An advance (with a driven kernel: the paths written into the parameters of each cell and
     /// its accumulators set to 0 first) is one call of `sbmlsim_kernel_advance` for all cells,
-    /// with the attempts of
-    /// the context `MAX_ATTEMPTS`: each cell steps until it is done or failed. The scratch of
-    /// the integrator is slidesim's (`scratch_per_point` values per cell). The outputs which are
+    /// with the attempts of the context `MAX_ATTEMPTS`: each cell steps until it is done or
+    /// failed. The scratch of the integrator is slidesim's (`scratch_per_point` values per
+    /// cell). The outputs which are
     /// targets of assignment rules are evaluated at the time and the states of the cells by one
     /// call of `sbmlsim_kernel_assign` for all cells whenever they are read. One process: the
     /// browser build has one.
@@ -418,8 +418,8 @@ mod solver {
 
         /// An advance of every cell ([`KernelCells::advance_local`]), its error kept.
         fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
-            blood.check_coupling(&self.exchange)?;
             self.poison.check()?;
+            blood.check_coupling(&self.exchange)?;
             let local = self.advance_local(t0, t1, &mut blood);
             let agreed = agree(&self.comm.comm(), local);
             self.poison.keep(agreed)
@@ -481,20 +481,26 @@ mod solver {
             self.advance_all(t0, t1, Blood::Driven { path, exchange })
         }
 
-        fn checkpoint(&mut self) {
+        fn checkpoint(&mut self) -> Result<()> {
+            self.poison.check()?;
             let checkpoint = self.checkpoint.get_or_insert_with(Checkpoint::default);
             checkpoint.states.clone_from(&self.states);
+            checkpoint.parameters.clone_from(&self.parameters);
             checkpoint.control.clone_from(&self.control);
             checkpoint.counts.clone_from(&self.counts);
             checkpoint.t = self.t;
+            Ok(())
         }
 
-        fn restore(&mut self) {
-            let checkpoint = self.checkpoint.as_ref().expect(NO_CHECKPOINT);
+        fn restore(&mut self) -> Result<()> {
+            self.poison.check()?;
+            let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
             self.states.copy_from_slice(&checkpoint.states);
+            self.parameters.copy_from_slice(&checkpoint.parameters);
             self.control.copy_from_slice(&checkpoint.control);
             self.counts.copy_from_slice(&checkpoint.counts);
             self.t = checkpoint.t;
+            Ok(())
         }
 
         fn states(&self) -> &[f64] {

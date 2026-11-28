@@ -11,10 +11,10 @@ use sbmlsim_c::CModel;
 use sbmlsim_engine::{EngineError, Stepper};
 
 use crate::balance::Balance;
-use crate::model::{Blood, Drives, Exchange, Outputs, Work};
+use crate::model::{Blood, Drives, Exchange, Outputs, Work, stateful};
 use crate::{
-    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, Coupling, NO_CHECKPOINT,
-    OutputValue, Poison, Result, agree, agree_first, position,
+    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, Coupling, OutputValue,
+    Poison, Result, agree, agree_first, no_checkpoint, position,
 };
 
 /// The cells of a process on sbmlsim-core's engine: the model translated to C, compiled once
@@ -73,6 +73,19 @@ pub struct EngineCells {
     t: f64,
     /// The cells as [`CellSolver::checkpoint`] kept them.
     checkpoint: Option<Checkpoint>,
+    /// What the steppers keep of an advance besides the state ([`stateful`]): a model of it
+    /// cannot be checkpointed.
+    stateful: Option<&'static str>,
+    /// The values of the paths of a cell, kept from one cell to the next.
+    paths: Paths,
+}
+
+/// The values of the paths of the driven species of a cell for [`Stepper::set_parameters`]
+/// ([`set_paths`]), kept from one cell to the next.
+#[derive(Debug, Default)]
+struct Paths {
+    values: Vec<(usize, f64)>,
+    indexed: Vec<(u32, f64)>,
 }
 
 impl std::fmt::Debug for EngineCells {
@@ -142,9 +155,8 @@ impl EngineCells {
             .iter()
             .flat_map(|s| s.state().iter().copied())
             .collect();
-        let movable = description.events.is_empty()
-            && description.n_roots == 0
-            && description.n_algebraic == 0;
+        let stateful = stateful(description);
+        let movable = stateful.is_none() && description.n_roots == 0;
         let change_ids = if spec.balance && movable && comm.comm().size() > 1 {
             change_ids(&comm.comm(), setup)?
         } else {
@@ -177,6 +189,8 @@ impl EngineCells {
             outputs,
             t: 0.0,
             checkpoint: None,
+            stateful,
+            paths: Paths::default(),
         })
     }
 
@@ -229,20 +243,22 @@ impl EngineCells {
             message: format!("the cell model failed from t = {t0} s to t = {t1} s: {e}"),
         };
         // The state of each cell with the blood (the linked species set to it, or the
-        // accumulators to 0 and the paths into the parameters of its stepper).
+        // accumulators to 0 and the paths into the parameters of its stepper). A cell whose
+        // paths its stepper refuses is not advanced.
         self.inputs.copy_from_slice(&self.states);
-        let mut values = Vec::new();
+        let mut refused = Vec::new();
         for (i, stepper) in self.steppers.iter_mut().enumerate() {
             let y = &mut self.inputs[i * ns..(i + 1) * ns];
             blood.start(&self.exchange, i, stepper.parameters(), y);
             if let Some(drives) = drives {
                 let path = blood.path(i, nb);
-                if let Err(e) = set_paths(stepper, drives, path, m0, self.time_unit_s, &mut values)
-                {
+                let unit = self.time_unit_s;
+                if let Err(e) = set_paths(stepper, drives, path, m0, unit, &mut self.paths) {
                     fail(
                         position(rank, i),
                         failed(self.elements[i], self.centroids[i], e),
                     );
+                    refused.push(i);
                 }
             }
         }
@@ -268,7 +284,7 @@ impl EngineCells {
         let start = Instant::now();
         let mut stats = CellStats::default();
         let kept = self.balance.kept();
-        for i in 0..kept {
+        for i in (0..kept).filter(|i| !refused.contains(i)) {
             let stepper = &mut self.steppers[i];
             let y = &self.inputs[i * ns..(i + 1) * ns];
             match stepper.advance(y, m0, m1) {
@@ -335,7 +351,7 @@ impl EngineCells {
                         &path,
                         m0,
                         self.time_unit_s,
-                        &mut values,
+                        &mut self.paths,
                     )
                     .map_err(|e| failed(element, centroid, e))?;
                 }
@@ -382,8 +398,8 @@ impl EngineCells {
     /// An advance of every cell ([`EngineCells::advance_local`]), its error on every process
     /// and kept. Collective.
     fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
-        blood.check_coupling(&self.exchange)?;
         self.poison.check()?;
+        blood.check_coupling(&self.exchange)?;
         let (local, key) = match self.advance_local(t0, t1, &mut blood) {
             Ok(stats) => (Ok(stats), 0),
             Err((key, e)) => (Err(e), key),
@@ -394,7 +410,7 @@ impl EngineCells {
 }
 
 /// Sets the paths `path` of the driven species of `drives` over an advance from the time `m0`
-/// of the model into the parameters of `stepper` ([`Stepper::set_parameters`]); `values` is
+/// of the model into the parameters of `stepper` ([`Stepper::set_parameters`]); `paths` is
 /// scratch.
 fn set_paths(
     stepper: &mut Stepper,
@@ -402,14 +418,28 @@ fn set_paths(
     path: &[[f64; 2]],
     m0: f64,
     time_unit_s: f64,
-    values: &mut Vec<(usize, f64)>,
+    paths: &mut Paths,
 ) -> Result<(), EngineError> {
-    drives.values(stepper.parameters(), path, m0, time_unit_s, values);
-    let indexed: Vec<(u32, f64)> = values
-        .iter()
-        .map(|&(k, v)| (u32::try_from(k).expect("a parameter index"), v))
-        .collect();
-    stepper.set_parameters(&indexed)
+    drives.values(
+        stepper.parameters(),
+        path,
+        m0,
+        time_unit_s,
+        &mut paths.values,
+    );
+    set_values(stepper, paths)
+}
+
+/// Sets the parameters of `paths.values` of `stepper` ([`Stepper::set_parameters`]).
+fn set_values(stepper: &mut Stepper, paths: &mut Paths) -> Result<(), EngineError> {
+    paths.indexed.clear();
+    paths.indexed.extend(
+        paths
+            .values
+            .iter()
+            .map(|&(k, v)| (u32::try_from(k).expect("a parameter index"), v)),
+    );
+    stepper.set_parameters(&paths.indexed)
 }
 
 /// The ids of the parameters every cell of every process sets ([`CellSetup::parameters`]), if
@@ -472,25 +502,56 @@ impl CellSolver for EngineCells {
         self.advance_all(t0, t1, Blood::Driven { path, exchange })
     }
 
-    fn checkpoint(&mut self) {
+    fn checkpoint(&mut self) -> Result<()> {
+        self.poison.check()?;
+        if let Some(feature) = self.stateful {
+            return Err(CellsError::Unrestorable {
+                feature: feature.to_string(),
+            });
+        }
         let checkpoint = self.checkpoint.get_or_insert_with(Checkpoint::default);
         checkpoint.states.clone_from(&self.states);
+        // The paths of the driven species of every cell, in the order of `Drives::indices`.
+        checkpoint.parameters.clear();
+        if let Some(drives) = self.exchange.drives() {
+            for stepper in &self.steppers {
+                let p = stepper.parameters();
+                checkpoint.parameters.extend(drives.indices().map(|k| p[k]));
+            }
+        }
         checkpoint.attempts.clone_from(&self.attempts);
         checkpoint.weights.clear();
         checkpoint
             .weights
             .extend_from_slice(self.balance.weights_mut());
         checkpoint.t = self.t;
+        Ok(())
     }
 
-    fn restore(&mut self) {
-        let checkpoint = self.checkpoint.as_ref().expect(NO_CHECKPOINT);
+    fn restore(&mut self) -> Result<()> {
+        self.poison.check()?;
+        let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
+        if let Some(drives) = self.exchange.drives() {
+            let m = drives.indices().count();
+            for (i, stepper) in self.steppers.iter_mut().enumerate() {
+                let values = &checkpoint.parameters[i * m..(i + 1) * m];
+                self.paths.values.clear();
+                self.paths
+                    .values
+                    .extend(drives.indices().zip(values.iter().copied()));
+                // The values the stepper had before. A failure of its model here (the values
+                // it took once, so not expected) leaves the stepper failed, which its next
+                // advance reports on every process, as any failure of a cell.
+                let _ = set_values(stepper, &mut self.paths);
+            }
+        }
         self.states.copy_from_slice(&checkpoint.states);
         self.attempts.copy_from_slice(&checkpoint.attempts);
         self.balance
             .weights_mut()
             .copy_from_slice(&checkpoint.weights);
         self.t = checkpoint.t;
+        Ok(())
     }
 
     fn states(&self) -> &[f64] {
