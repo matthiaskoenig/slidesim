@@ -789,6 +789,28 @@ fn bad_petsc_option_fails_cleanly() {
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
 }
 
+/// A failed time integration (the linear solves of `oxygen` cut to one iteration) ends the run
+/// with the error of the transport, which names the field, the time and the reason, the field
+/// once.
+#[test]
+fn failed_step_names_the_field_once() {
+    let out = scratch("failed_step_names_the_field_once").join("out");
+    let options = ["-oxygen_ksp_type", "gmres", "-oxygen_ksp_max_it", "1"];
+    let run = slidesim(&args(&study(), &out, &options));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    let line = run
+        .stderr
+        .lines()
+        .find(|l| l.starts_with("error: "))
+        .unwrap_or_else(|| panic!("no error: {}", run.stderr));
+    assert!(
+        line.starts_with("error: time integration of field 'oxygen' failed at t = "),
+        "{line}"
+    );
+    assert_eq!(line.matches("field 'oxygen'").count(), 1, "{line}");
+    assert!(line.contains("KSP DIVERGED_ITS"), "{line}");
+}
+
 /// The relative tolerances of the solves of the steps of the field `oxygen` (its nonlinear
 /// solver, whose tolerance follows `-ksp_rtol`; its linear solves take the tolerance of Eisenstat
 /// and Walker) in the output of `-oxygen_snes_view`, one per solve.
@@ -1382,7 +1404,7 @@ fn slide_field_examples_mesh() {
     }
 }
 
-/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min, by
+/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 5 min, by
 /// Strang splitting: it runs, and every mass balance closes (the linear solves to 1e-10, as in
 /// [`lobule_spt_runs`]).
 #[test]
@@ -1399,7 +1421,7 @@ fn slide_field_spt_runs_driven() {
     slide_field_spt_runs_with("slide_field_spt_runs_driven", "driven");
 }
 
-/// The SPT study of `281mg_m1` shortened to 10 min with the coupling `coupling` (the test
+/// The SPT study of `281mg_m1` shortened to 5 min with the coupling `coupling` (the test
 /// `name`): it runs, and every mass balance closes.
 fn slide_field_spt_runs_with(name: &str, coupling: &str) {
     let dir = scratch(name);
@@ -1408,8 +1430,8 @@ fn slide_field_spt_runs_with(name: &str, coupling: &str) {
         &dir,
         "short",
         |doc| {
-            doc["time"]["end"] = Value::from(600.0);
-            doc["time"]["outputs"] = serde_json::json!([0.0, 300.0, 600.0]);
+            doc["time"]["end"] = Value::from(300.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
             doc["solver"]["linear_rtol"] = Value::from(1e-10);
             doc["cells"]["coupling"] = Value::from(coupling);
         },

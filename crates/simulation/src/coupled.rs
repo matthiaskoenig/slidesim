@@ -524,7 +524,7 @@ fn parameter_ids(spec: &CellsSpec) -> Vec<String> {
 fn step_to(field: &contracts::FieldSpec, problem: &mut Problem, t: f64) -> Result<()> {
     problem
         .step_to(t)
-        .with_context(|| format!("field '{}'", field.id))?;
+        .map_err(|e| crate::step_error(e, &field.id))?;
     if problem.time() != t {
         bail!(
             "field '{}' stepped to t = {} s instead of the end of the split step, t = {t} s",

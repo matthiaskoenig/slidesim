@@ -526,7 +526,7 @@ impl Coupled {
                 problem.set_element_terms(&d.kappa[s], &d.release[s], exchange)?;
                 problem
                     .step_to(t1)
-                    .with_context(|| format!("field '{}'", study.fields[*field].id))?;
+                    .map_err(|e| crate::step_error(e, &study.fields[*field].id))?;
                 problem.carried(exchange, &mut d.carried[s])?;
             }
             phases.end("transport")?;

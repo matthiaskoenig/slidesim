@@ -116,6 +116,17 @@ pub fn causes(e: &anyhow::Error) -> String {
     text
 }
 
+/// The error `e` of a step of the field `field` ([`Problem::step_to`]): as it is where it names
+/// the field (a failed time integration, a negative value), else with the field as its context.
+pub(crate) fn step_error(e: PdeError, field: &str) -> anyhow::Error {
+    match e {
+        PdeError::Diverged { .. } | PdeError::Negative { .. } | PdeError::NegativeData { .. } => {
+            anyhow::Error::new(e)
+        }
+        e => anyhow::Error::new(e).context(format!("field '{field}'")),
+    }
+}
+
 /// The quality of a mesh in one line.
 pub fn quality_line(q: &Quality) -> String {
     let mut line = format!(
@@ -389,9 +400,7 @@ impl<'p> Simulation<'p> {
             Some(coupled) => coupled.advance(&self.study, &mut self.problems, t, &mut self.phases),
             None => {
                 for (field, problem) in self.study.fields.iter().zip(self.problems.iter_mut()) {
-                    problem
-                        .step_to(t)
-                        .with_context(|| format!("field '{}'", field.id))?;
+                    problem.step_to(t).map_err(|e| step_error(e, &field.id))?;
                 }
                 self.phases.end("transport")
             }
