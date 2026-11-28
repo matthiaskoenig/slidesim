@@ -34,9 +34,11 @@
 //!    of an amount (their absolute tolerance). The step is accepted at the fixed point, or after
 //!    [`MAX_PASSES`] passes without it, unless giving the remainder back would take more than
 //!    the element holds (`Etilde_i - E_i > G_i + a_i`): then the passes go on, up to
-//!    [`SAFE_PASSES`], until it would not; if it still would, the fields and the cells go back to
-//!    `t0` and the split step is halved (on every process alike), down to `time.dt`, where such
-//!    a step is an error naming the element, the species and the time;
+//!    [`SAFE_PASSES`], until it would not; if it still would, the safe pass nearest to the fixed
+//!    point is repeated (with the coefficients it used, which give it again exactly) and
+//!    accepted, and if no pass was safe, the fields and the cells go back to `t0` and the split
+//!    step is halved (on every process alike), down to `time.dt`, where such a step is an error
+//!    naming the element, the species and the time;
 //! 5. the remainder `E_i - Etilde_i` goes into the field at `t1` ([`Exchange::give_back`]): mass
 //!    stays exact, and the remainder is the coupling error of the step.
 //!
@@ -211,6 +213,14 @@ struct Worst {
     held: f64,
 }
 
+/// A safe pass of a try: how far it is from the fixed point (relative to the tolerance, the
+/// largest over the cells and species) and the coefficients it used, which repeat it exactly.
+struct Best {
+    distance: f64,
+    kappa: Vec<Vec<f64>>,
+    release: Vec<Vec<f64>>,
+}
+
 /// How a try of a split step ended.
 enum Try {
     Accepted { passes: u64 },
@@ -327,15 +337,15 @@ fn drive(
 /// exchange in the blood of the cell (per s), kept from pass to pass and step to step.
 ///
 /// The exchange is taken as linear in the blood, `E = a - b m` (`b = slope h`): `b` from `fit`
-/// (with [`NEWTON`], the difference quotient of a second advance along the drive raised a
-/// little) where it is positive, else from the secant through two passes, where their means differ by more than 1e-3 of them and the secant
-/// is positive (the cells take up more, or give less, from more blood), else the `b` known from
-/// before. With a `b` and `a = E + b m >= 0`, both terms at once: the clearance `b / (h v)` and
-/// the release `a / h`, a relaxation of the blood towards `a / b` with the rate of the cells, which
-/// the transport makes implicit (so the release a cell gives with blood present comes back as
-/// a smaller net release where the blood rises, instead of overshooting it in elements of a small
-/// blood volume). Otherwise one term (the chord): a net uptake as the clearance `-E / (h v m)`, a
-/// net release as the release `E / h`, nothing within the floor.
+/// (with [`NEWTON`], the difference quotient of a second advance along the drive raised a little)
+/// where it is positive, else from the secant through two passes, where their means differ by more
+/// than 1e-3 of them and the secant is positive (the cells take up more, or give less, from more
+/// blood), else the `b` known from before. With a `b` and `a = E + b m >= 0`, both terms at once:
+/// the clearance `b / (h v)` and the release `a / h`, a relaxation of the blood towards `a / b`
+/// with the rate of the cells, which the transport makes implicit (so the release a cell gives with
+/// blood present comes back as a smaller net release where the blood rises, instead of overshooting
+/// it in elements of a small blood volume). Otherwise one term (the chord): a net uptake as the
+/// clearance `-E / (h v m)`, a net release as the release `E / h`, nothing within the floor.
 fn coefficients(
     before: Option<[f64; 2]>,
     fit: Option<f64>,
@@ -371,6 +381,18 @@ fn coefficients(
         [0.0, exchanged / h]
     } else {
         [0.0, 0.0]
+    }
+}
+
+/// How far `value` is beyond `bound`, relative to it: at most 1 where `value <= bound` (0 for
+/// both 0), infinite for a positive `value` over a zero `bound`.
+fn beyond(value: f64, bound: f64) -> f64 {
+    if bound > 0.0 {
+        value / bound
+    } else if value <= bound {
+        0.0
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -512,8 +534,12 @@ impl Coupled {
         phases.end("exchange")?;
         let volumes = self.links[0].1.volumes();
         let mut pass = 0;
+        // The safe pass nearest to the fixed point so far; `redo` while it is repeated.
+        let mut best: Option<Best> = None;
+        let mut redo = false;
         let (fixed, safe, worst) = loop {
             pass += 1;
+            let used = (!redo).then(|| (d.kappa.clone(), d.release.clone()));
             if pass > 1 {
                 for ((field, _), checkpoint) in self.links.iter().zip(&checkpoints) {
                     problems[*field].restore(checkpoint)?;
@@ -571,7 +597,7 @@ impl Coupled {
             // Per cell and species: the exchange in the units of the fields, its distance from
             // the fixed point, the remainder against its bound, and the coefficients of the next
             // pass.
-            let (mut fixed, mut worst) = (true, Worst::default());
+            let (mut distance, mut worst) = (0.0_f64, Worst::default());
             for s in 0..ns {
                 for i in 0..n {
                     let k = i * ns + s;
@@ -587,7 +613,10 @@ impl Coupled {
                     let (kappa, release) = (d.kappa[s][i], d.release[s][i]);
                     let given = (release - kappa * v * mean) * h;
                     let scale = exchanged.abs().max(held);
-                    fixed &= (exchanged - given).abs() <= d.accept_tol * scale + floor;
+                    distance = distance.max(beyond(
+                        (exchanged - given).abs(),
+                        d.accept_tol * scale + floor,
+                    ));
                     let ratio = (carried - exchanged) / (REMAINDER * held + floor);
                     if ratio > worst.ratio {
                         worst = Worst {
@@ -617,11 +646,33 @@ impl Coupled {
                 }
             }
             // On every process alike.
-            let fixed = comm.max_int((!fixed).into())? == 0;
-            // After the most passes: accepted with a remainder the element can give, else more
-            // passes up to the most for a safe remainder.
+            let distance = comm.max_real(distance)?;
+            let fixed = distance <= 1.0;
             let safe = comm.max_real(worst.ratio)? <= 1.0;
+            if redo {
+                break (fixed, safe, worst);
+            }
+            if let Some((kappa, release)) = used
+                && safe
+                && best.as_ref().is_none_or(|b| distance < b.distance)
+            {
+                best = Some(Best {
+                    distance,
+                    kappa,
+                    release,
+                });
+            }
+            // After the most passes: accepted with a remainder the element can give, else more
+            // passes up to the most for a safe remainder; after those, the safe pass nearest to
+            // the fixed point repeated (the last pass need not be safe where the passes do not
+            // contract), else the step is halved.
             if fixed || (pass >= d.max_passes && (safe || pass >= d.safe_passes)) {
+                if !safe && let Some(b) = best.take() {
+                    d.kappa = b.kappa;
+                    d.release = b.release;
+                    redo = true;
+                    continue;
+                }
                 break (fixed, safe, worst);
             }
         };

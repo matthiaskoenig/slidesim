@@ -653,8 +653,10 @@ const UNACCEPTED_STUDY: &str = "SLIDESIM_TEST_UNACCEPTED_STUDY";
 /// [`simulation::set_driven_limits`]): the first split step, without coefficients yet, would take
 /// the whole uptake of the cells from the blood at its end, more than an element holds, also
 /// when halved down to `time.dt`. On 2 processes (the library, under `mpiexec`) every process
-/// ends with the error naming the element, the species and the time, an error every process
-/// meets ([`simulation::OnEveryProcess`]: `slidesim run` ends without `MPI_Abort`).
+/// ends with the same error naming the element, the species and the time, an error every
+/// process meets ([`simulation::OnEveryProcess`]: `slidesim run` ends without `MPI_Abort`); both
+/// processes end the test normally (no `MPI_Abort`: the run of `mpiexec` succeeds, with a
+/// passed test on each process).
 #[test]
 fn unaccepted_step_is_an_error() {
     if test_support::ranks() == 1 {
@@ -710,4 +712,52 @@ fn unaccepted_step_is_an_error() {
         "{message}"
     );
     assert!(message.contains("from t = 0 s to t = 15 s"), "{message}");
+    // The same message on every process: that of process 0, sent to the others.
+    let mut first = message.clone().into_bytes();
+    petsc.comm().broadcast_bytes(0, &mut first).unwrap();
+    assert_eq!(String::from_utf8(first).unwrap(), message);
+}
+
+/// The flow-limited case of [`unaccepted_step_is_an_error`] (SPT with `f_metabolism` 100 on the
+/// toy lobule) with a budget of passes as large as the passes for a safe remainder (4 and 4, the
+/// limits of the driven coupling set for the test, [`simulation::set_driven_limits`]): where the
+/// passes do not contract, the last pass of a try need not be safe while an earlier one was; the
+/// safe pass nearest to the fixed point is repeated and accepted instead of halving the step down
+/// to `time.dt` and ending the run there (as before, from 15 to 30 s). The run reaches its end,
+/// with a try which needed a pass beyond the budget, and the drive was never clamped.
+#[test]
+fn best_safe_pass_is_accepted() {
+    let dir = scratch("best_safe_pass_is_accepted");
+    let study = variant(&testdata(SPT_TOY), &dir, "flow_limited", |doc| {
+        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+        parameters.push(json!({"id": "f_metabolism", "value": 100.0}));
+        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
+                              "outputs": [0.0, 120.0]});
+    });
+    // SAFETY: the test runs alone in its process (nextest); this is the first thing it does.
+    unsafe { std::env::set_var("SBMLSIM_C_CACHE", c_cache()) };
+    let petsc = petsc::Petsc::init(&[]).unwrap();
+    simulation::set_driven_limits(Some(simulation::DrivenLimits {
+        max_passes: 4,
+        safe_passes: 4,
+        ..simulation::DrivenLimits::default()
+    }));
+    let inputs = simulation::Inputs::load(&study).unwrap();
+    let mut sim =
+        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
+            .unwrap();
+    while sim
+        .next_output()
+        .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))
+        .is_some()
+    {}
+    simulation::set_driven_limits(None);
+    let summary = sim.summary();
+    let cells = summary.cells.as_ref().unwrap();
+    eprintln!(
+        "passes {:?}, halvings {}, unconverged {}, guarded {}",
+        cells.passes, cells.halvings, cells.unconverged, cells.guarded
+    );
+    assert!(cells.guarded >= 1, "no pass beyond the budget");
+    assert_eq!(cells.clamped_drives, 0);
 }
