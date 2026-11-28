@@ -133,7 +133,9 @@ pub trait CellSolver {
     /// checkpoint. Not collective.
     ///
     /// Errors: the kept error of a failed advance (a failed advance stays failed, a restore
-    /// does not take it back); [`CellsError::Invalid`] without a checkpoint.
+    /// does not take it back); [`CellsError::Invalid`] without a checkpoint; on the engine path
+    /// [`CellsError::Element`] for a cell whose model refuses the paths of the checkpoint back.
+    /// Not collective: the caller agrees on the errors of the processes.
     fn restore(&mut self) -> Result<()>;
 
     /// The states of every cell (`n_cells * state_ids().len()` values, cell by cell), as the
@@ -311,8 +313,11 @@ pub(crate) fn failed_message(t0: f64, t1: f64, reached: f64) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct Checkpoint {
     pub(crate) states: Vec<f64>,
-    /// The parameters of every cell (batched and kernel paths), or the values of the paths of
-    /// the driven species of every cell (engine path).
+    /// Batched and kernel paths: every parameter of every cell (the parameters of the points,
+    /// `n_cells * n_parameters`), among them the paths of the driven species, which a restore
+    /// puts back. Engine path: only the parameters of the paths of the driven species of each
+    /// own stepper (`Drives::indices`, cell by cell in the order of the steppers); its other
+    /// parameters do not change between advances.
     pub(crate) parameters: Vec<f64>,
     pub(crate) control: Vec<f64>,
     pub(crate) counts: Vec<f64>,

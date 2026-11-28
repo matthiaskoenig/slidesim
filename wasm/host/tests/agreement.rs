@@ -24,7 +24,7 @@ struct Artifacts {
     slidesim_native: PathBuf,
     /// `slidesim.wasm` with the export `slidesim_cells_probe`.
     probe_wasm: PathBuf,
-    /// The example `cells_probe` of `crates/cells`, natively.
+    /// The example `cells_probe` of `crates/slidesim`, natively.
     probe_native: PathBuf,
     mathlib: PathBuf,
     kernels: PathBuf,

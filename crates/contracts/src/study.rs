@@ -331,8 +331,26 @@ pub enum CellSolverKind {
     Engine,
 }
 
+fn is_driven(coupling: &CellCoupling) -> bool {
+    *coupling == CellCoupling::Driven
+}
+
 fn batched() -> CellSolverKind {
     CellSolverKind::Batched
+}
+
+/// How the cells exchange the linked species with the fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CellCoupling {
+    /// The linked species are states of the cells, which a cell step depletes or fills without
+    /// transport, by Strang splitting: the coupling of milestone 4, kept for comparison until the
+    /// driven coupling replaces it.
+    Split,
+    /// The linked species follow the fields: the cells are driven along the path of the field
+    /// over each split step, and the transport carries what they exchange, corrected exactly.
+    #[default]
+    Driven,
 }
 
 fn default_rtol() -> f64 {
@@ -368,6 +386,9 @@ pub struct CellsSpec {
     /// Splitting step in s, must be > 0 and >= `time.dt`.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub split_step: f64,
+    /// How the cells exchange the linked species with the fields, default `driven`.
+    #[serde(default, skip_serializing_if = "is_driven")]
+    pub coupling: CellCoupling,
     /// Relative tolerance of the cell solver, default 1e-6.
     #[serde(default = "default_rtol")]
     pub rtol: f64,
