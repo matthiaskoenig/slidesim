@@ -27,12 +27,59 @@ outputs stay meaningful.**
    output states `S_ext`, `P_ext`, `P` within 5 % of the reference's largest value of each, on
    average over the cells. That makes a run about 2.3 times faster than 30 s today. 60 s is the
    fallback target if 120 s cannot meet the bounds; the result is reported either way.
-2. One blood: the concentration of a linked species exists once, in its field. The cells read
+   The same bounds hold in the **capacity-limited and the flow-limited regime** (see Regimes):
+   the SPT study with `f_metabolism` 1 (the model as published), 10 and 100.
+2. **No negative concentrations**, in the fields and in the cells, in every regime (the user's
+   requirement).
+3. One blood: the concentration of a linked species exists once, in its field. The cells read
    it; they do not keep a copy.
-3. The same scheme on all three cell paths (engine, batched, browser kernel), for every SBML cell
+4. The same scheme on all three cell paths (engine, batched, browser kernel), for every SBML cell
    model linked through `study/1`, without changes to the SBML.
-4. sbmlsim-core gains **driven species** as a documented public feature, usable outside slidesim
+5. sbmlsim-core gains **driven species** as a documented public feature, usable outside slidesim
    (for example a cell in a bioreactor whose medium another solver computes).
+
+## Regimes: capacity-limited and flow-limited uptake
+
+Hepatic clearance is classically split by the extraction ratio `E = (C_in - C_out) / C_in` of
+the organ (Wilkinson and Shand 1975; Rowland, Benet and Graham 1973):
+
+- **Capacity-limited** (low extraction, `E` < 0.3): the cells take up slowly against the supply,
+  the blood concentration falls little along a sinusoid, and the clearance is about
+  `f_u * CL_int`, set by the enzymes (and their saturation) and sensitive to them.
+- **Flow-limited** (high extraction, `E` > 0.7): the cells take up faster than the blood brings
+  the substance; it is cleared within the first part of the sinusoid, the clearance is about the
+  blood flow `Q`, insensitive to `CL_int`, and the concentration has a steep front zone near the
+  portal veins.
+
+The organ models relate `E` to `CL_int / Q`: well-stirred `E = CL_int / (Q + CL_int)`,
+parallel-tube `E = 1 - exp(-CL_int / Q)`, and the dispersion model between them (Pang and Rowland
+1977; Roberts and Rowland 1986); they agree for low and intermediate extraction and differ for
+high extraction. slidesim resolves the sinusoidal path in space, so the extraction of a lobule
+emerges from the flow and the cells (close to parallel-tube, with the dispersion of the mesh and
+the diffusion).
+
+What matters for the numerics are two dimensionless numbers:
+
+- per coarse element, the Damkoehler number `Da_e = k / rho` (first-order uptake rate `k` of the
+  blood by the cells against the refill rate `rho` of the element by the flow, `rho` about 1 to
+  10 per s on the lobules): `Da_e` << 1 lets the blood of an element stay near its supply;
+  `Da_e` >= 1 means the element's blood is depleted along the element;
+- per lobule, `k * tau` (`tau` the transit time, 3 to 15 s): extraction about `1 - exp(-k tau)`.
+
+SPT as published (`f_metabolism` 1): `k` about 1e-3 to 1e-2 per s in its quasi-steady state
+(`Da_e` about 1e-3, `k tau` about 0.1: capacity-limited), up to about 1 per s while the cells fill.
+`f_metabolism` scales all four reactions of the model (`SIM`, `PEX`, `S2PT`, `TDETOX`), so
+`f_metabolism` 10 gives an intermediate and 100 a flow-limited substance (`k tau` about 9,
+`E` near 1; `Da_e` up to about 100 while filling; penetration length `v / k` about 40 um
+against a lobule radius of about 250 um). These three are the example studies of the regimes:
+`testdata/studies/lobules/spt_capacity.study.json` (1), `spt_intermediate` (10) and
+`spt_flow` (100), with `docs/methods/regimes.md` (new) explaining the regimes, the numbers of
+each example and what the coupling does in each.
+
+Consequences for the design (below): the coupling iterates on a per-element clearance
+coefficient, not on amounts, so that it converges in the flow-limited regime; the field must stay
+non-negative where the sink is stiff (`k * time.dt` up to about 1500 at `f_metabolism` 100); the
+mesh must resolve the penetration length, which the results page checks.
 
 ## Non-goals
 
@@ -113,39 +160,40 @@ outputs stay meaningful.**
 
 ### slidesim: the driven coupling
 
-Numbers that shape the scheme (SPT model, lobule studies; builder check of this design): the
-flow refills a coarse element at `rho` about 1 to 10 per s (`rho * time.dt` 15 to 150), much
-faster than the cells take up S in their quasi-steady state (`k` about 1e-3 to 1e-2 per s,
-`k / rho` about 1e-3). Only while the cells fill (inside S near 0, mostly the arrival of the
-front in the first split step) is `k` up to about 1 per s, and the cells then take up to
-`Vli / Vext` (about 5.7) times the S their blood holds.
+Numbers that shape the scheme (see Regimes): the flow refills a coarse element at `rho` about 1
+to 10 per s. In the capacity-limited regime the cells take up far slower (`k / rho` about 1e-3);
+in the flow-limited regime, and while cells fill in any regime, `k / rho` reaches 10 to 100.
 
 Per split step `[t0, t1]` (equal steps of at most `cells.split_step`, ending on the outputs):
 
 1. **Checkpoint** the cell states at `t0` (all three paths), so that the step can be repeated.
-2. **Transport with the predicted exchange.** Each linked field steps from `t0` to `t1` (BDF2,
-   `time.dt`) with the exchange `Ehat_i` of element `i` as a source term constant over the
-   element and the step: a net uptake as an implicit first-order sink with reaction coefficient
-   `k_i = -Ehat_i / ((t1 - t0) * V_i * cbar_i)`, `cbar_i` the time mean of the element's drive
-   path (zero sink where `cbar_i` is zero); a net release as an explicit source
-   `f_i = Ehat_i / ((t1 - t0) * V_i)`. In the first pass `Ehat_i` is the exchange of the
-   previous split step (zero in the first split step).
+2. **Transport with the predicted exchange.** Each linked field steps from `t0` to `t1` with a
+   per-element term constant over the element and the step: a net uptake as an implicit
+   first-order sink `-kappa_i u` with the element's **clearance coefficient** `kappa_i` (1/s); a
+   net release as an explicit source `f_i` (an amount rate). In the first pass `kappa_i` and
+   `f_i` are those of the previous split step (zero in the first split step).
 3. **Cells driven by the field's path.** The means of each linked field over each coarse element
-   at `t0` and `t1` (`Exchange::means`), each clamped to `max(mean, 0)`, give the linear path
+   at `t0` and `t1` (`Exchange::means`; non-negative, see Non-negativity) give the linear path
    (`value`, `slope`, `t_ref = t0`). The cells advance from `t0` to `t1` with it; the
    accumulators give the exchange `E_i` (model amounts, scaled to the field by `V_i / Vb_i` as
-   today). The clamp costs no mass: the accumulators measure what the cells exchanged.
+   today). From it the pass's own coefficients follow: for a net uptake
+   `kappa_i = -E_i / ((t1 - t0) * V_i * cbar_i)`, `cbar_i` the time mean of the drive path (zero
+   where `cbar_i` is zero); for a net release `f_i = E_i / (t1 - t0)`.
 4. **Accept or iterate.** The amount the transport carried for element `i`, `Etilde_i`, is the
    BDF-weighted integral of the sink or source over the element and the step (at Dirichlet nodes
    the sink is not applied; that share is booked as `resupply` of their tag, as `give_back` does
    today). The step is accepted when `|E_i - Etilde_i| <= tol * G_i` for every element and linked
    species, `G_i` the amount the element holds at `t1`. Otherwise the fields are reset to `t0`,
-   the cells restored from the checkpoint, and steps 2 and 3 repeat with `Ehat_i = E_i`. The
-   iteration contracts by about `k / (k + rho)` (at most about 0.5 on these studies). After `N`
-   passes without acceptance the split step is halved (collectively, on every process) and
-   tried again; at a split step of `time.dt` without acceptance the run ends with an error
-   naming the element, the species and the time (no silent negatives). `tol` and `N` are
-   internal constants chosen from measurements and documented, not study settings.
+   the cells restored from the checkpoint, and steps 2 and 3 repeat with the coefficients of
+   step 3. Iterating on the coefficient, not on the amount, is what makes the flow-limited
+   regime converge: for an uptake linear in the blood concentration, the coefficient does not
+   depend on the concentration, so the second pass is exact whatever `k / rho` (an iteration on
+   amounts would contract only by `k / (k + rho)`, near 1 when flow-limited). Saturable uptake
+   and filling cells change the coefficient with the concentration; the passes then converge
+   with that change. After `N` passes without acceptance the split step is halved
+   (collectively, on every process) and tried again; at a split step of `time.dt` without
+   acceptance the run ends with an error naming the element, the species and the time. `tol`
+   and `N` are internal constants chosen from measurements and documented, not study settings.
 5. **Exact correction.** The remainder `E_i - Etilde_i` goes into the field at `t1` through
    `Exchange::give_back` (its positivity safeguard and the resupply at Dirichlet walls as today).
    The acceptance test keeps it within `tol * G_i`, so the safeguard does not bind in practice.
@@ -159,12 +207,29 @@ Dirichlet share as `resupply`. Per element the exchange attributed to element `i
 `E_i`; with P1 and shared nodes there is no per-element amount of the field to conserve, as
 today.
 
-**Non-negativity.** The stiffness of a linked field comes from the flow (`rho * time.dt` >> 1),
-not from the sink (`k / rho` at most about 0.1 while filling). The time integration stays BDF2
-with the BDF1 restart after every `give_back` (L-stable, positive for a scalar decay); the drive
-is clamped at zero; the acceptance test keeps the correction within the element's content. The
-results page reports the minimum of each field, so the undershoots BDF2 and SUPG may produce
-already today become visible.
+**Non-negativity (strict, in every regime).** Two parts of today's transport can produce negative
+values, and the flow-limited regime will hit both: SUPG is not monotone (undershoots at the steep
+front zone near the portal veins), and BDF2 is not positivity preserving (for `u' = -k u` it
+oscillates in sign once `k * dt` > 1/2; `k * time.dt` reaches about 1500 at `f_metabolism` 100).
+No linear time integrator of order above one preserves positivity for every step size (Bolley and
+Crouzeix 1978). The design therefore makes the transport of the linked fields positivity
+preserving:
+
+- **Space: algebraic flux correction** (Kuzmin) replaces SUPG for the transport: a low-order
+  operator by discrete upwinding (an M-matrix: no negative values for non-negative data) plus
+  antidiffusive fluxes limited so that local bounds hold (monolithic convex limiting or
+  Zalesak's FCT, the builder's choice from a comparison on the manufactured cases); the sink with
+  a lumped mass.
+- **Time: BDF2 with a positivity fallback.** A step that would leave a negative value is redone
+  with BDF1 (backward Euler, which with the low-order operator and the lumped sink keeps every
+  value non-negative for any step size); the fallbacks are counted in `summary.json`.
+- **Coupling:** the drive is the field's mean, non-negative by the above (and clamped at zero as
+  a last guard that would have to fire never; a test asserts it does not); the correction stays
+  within the element's content by the acceptance test; `give_back` keeps its safeguard.
+- The flow (Darcy pressure) and fields without cells keep their discretisation unless the
+  comparison shows the change pays for them too (then all transport moves, one scheme).
+- Tests: the minimum of every field and cell state is non-negative in every test and example
+  run, in all three regimes, on 1, 2 and 3 processes; the results page reports the minima.
 
 Further decisions:
 
@@ -184,24 +249,53 @@ Further decisions:
   copies of the state, control and counts arrays). Rejected passes are counted in `summary.json`
   (passes per split step, halvings).
 - **Tests.** Mass balance exact over every output interval; non-negative fields and states; 1, 2
-  and 3 processes within 1e-10 at the test settings; a manufactured case (a linear uptake model
-  on a uniform flow) with the convergence order measured; the browser build against native as in
-  M4 (`lobule_matches_native`, the Node and browser tests) on kernel/2; the M4 split-step study
-  repeated with the new scheme (a results page `docs/results/<date>-driven-coupling.md` with the
-  goal table).
-- **Docs.** `docs/methods/cells.md` (the split step and the exchange rewritten),
+  and 3 processes within 1e-10 at the test settings; the browser build against native as in M4
+  (`lobule_matches_native`, the Node and browser tests) on kernel/2. Manufactured cases with
+  closed forms in both regimes: a linear uptake model on a straight channel of uniform flow, whose
+  outlet concentration is `c_in * exp(-k L / v)` in the steady state (parallel tube, no
+  diffusion), for `k L / v` from 0.1 (capacity-limited) to 10 (flow-limited), with the
+  convergence in the split step and in the mesh measured; the transport's existing manufactured
+  solutions and convergence rates rechecked under algebraic flux correction (rates may change
+  near steep features; the changes are reported, not hidden). The M4 split-step study repeated
+  with the new scheme and the three regime examples (a results page
+  `docs/results/<date>-driven-coupling.md` with the goal table per regime, the passes, the
+  fallbacks, the field minima, the lobule extraction ratio against the parallel-tube and
+  well-stirred values, and the penetration length against the mesh size).
+- **Docs.** `docs/methods/regimes.md` (new: capacity- and flow-limited uptake, the extraction
+  models, the dimensionless numbers, the examples), `docs/methods/transport.md` (algebraic flux
+  correction, the positivity fallback), `docs/methods/cells.md` (the split step and the exchange
+  rewritten),
   `docs/contracts.md`, `docs/examples.md`, the example studies' `split_step` set to what the
   results support.
+
+## References
+
+- Wilkinson GR, Shand DG (1975). A physiological approach to hepatic drug clearance. Clin
+  Pharmacol Ther 18(4):377-390.
+- Rowland M, Benet LZ, Graham GG (1973). Clearance concepts in pharmacokinetics. J Pharmacokinet
+  Biopharm 1(2):123-136.
+- Pang KS, Rowland M (1977). Hepatic clearance of drugs. I. Theoretical considerations of a
+  "well-stirred" model and a "parallel tube" model. J Pharmacokinet Biopharm 5(6):625-653.
+- Roberts MS, Rowland M (1986). A dispersion model of hepatic elimination. J Pharmacokinet
+  Biopharm 14(3):227-260.
+- Bolley C, Crouzeix M (1978). Conservation de la positivite lors de la discretisation des
+  problemes d'evolution paraboliques. RAIRO Anal Numer 12(3):237-245.
+- Kuzmin D, Hajduk H (2023). Property-Preserving Numerical Schemes for Conservation Laws. World
+  Scientific (algebraic flux correction, monolithic convex limiting).
 
 ## Order of work
 
 1. sbmlsim-core: the driven species in the IR, the three targets, kernel/2, tests, docs; PR to
    `develop`, merged; release 0.42.0.
 2. slidesim: pin 0.42.0 (native and browser), kernel/2 in `KernelCells` and the JS glue.
-3. slidesim: mutable reaction coefficient in `pde`.
-4. slidesim: the driven coupling behind `cells.coupling`, its tests.
-5. slidesim: the split-step study with the new scheme, the results page, the example studies'
-   split step, `split` removed.
+3. slidesim: positivity-preserving transport (algebraic flux correction, BDF2 with the BDF1
+   fallback, lumped sink), the mutable per-element reaction coefficient, the transport's tests
+   rechecked. Independent of 1 and 2; can run in parallel with them.
+4. slidesim: the driven coupling behind `cells.coupling`, its tests, the manufactured channel
+   cases.
+5. slidesim: the regime examples (`f_metabolism` 1, 10, 100), the split-step study with the new
+   scheme, the results page, `docs/methods/regimes.md`, the example studies' split step, `split`
+   removed.
 
 ## Left to the builder
 
@@ -211,4 +305,5 @@ Further decisions:
 - `rateOf` and `hasOnlySubstanceUnits` on a driven species; the time derivative of the drive in
   RODAS4 (the kernel already emits `dfdt` for time-dependent rates).
 - The reuse rule of the multigrid under the changing reaction, from measurements.
+- Monolithic convex limiting or Zalesak's FCT, from the comparison on the manufactured cases.
 - Whether the C target and the kernel share the drive code in `crates/codegen` or `crates/c`.
