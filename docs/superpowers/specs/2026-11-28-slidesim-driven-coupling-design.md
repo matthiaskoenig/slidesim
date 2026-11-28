@@ -182,21 +182,38 @@ Per split step `[t0, t1]` (equal steps of at most `cells.split_step`, ending on 
 4. **Accept or iterate.** The amount the transport carried for element `i`, `Etilde_i`, is the
    BDF-weighted integral of the sink or source over the element and the step (at Dirichlet nodes
    the sink is not applied; that share is booked as `resupply` of their tag, as `give_back` does
-   today). The step is accepted when `|E_i - Etilde_i| <= tol * G_i` for every element and linked
-   species, `G_i` the amount the element holds at `t1`. Otherwise the fields are reset to `t0`,
-   the cells restored from the checkpoint, and steps 2 and 3 repeat with the coefficients of
-   step 3. Iterating on the coefficient, not on the amount, is what makes the flow-limited
-   regime converge: for an uptake linear in the blood concentration, the coefficient does not
-   depend on the concentration, so the second pass is exact whatever `k / rho` (an iteration on
-   amounts would contract only by `k / (k + rho)`, near 1 when flow-limited). Saturable uptake
-   and filling cells change the coefficient with the concentration; the passes then converge
-   with that change. After `N` passes without acceptance the split step is halved
-   (collectively, on every process) and tried again; at a split step of `time.dt` without
-   acceptance the run ends with an error naming the element, the species and the time. `tol`
-   and `N` are internal constants chosen from measurements and documented, not study settings.
+   today). The step is accepted when the clearance coefficient has reached its fixed point and
+   the remainder is bounded, for every element and linked species: `|E_i - P_i| <= tol * G_i`,
+   `P_i = (f_i - kappa_i V_i cbar_i) h` the exchange the coefficients of the pass give along its
+   drive path (the exchange of the pass before, at the fixed point), and
+   `|E_i - Etilde_i| <= G_i / 2` (the positivity guard of `give_back`), `G_i` the amount the
+   element holds at `t1`. Otherwise the fields are reset to `t0`, the cells restored from the
+   checkpoint, and steps 2 and 3 repeat with the coefficients of step 3. Iterating on the
+   coefficient, not on the amount, is what makes the flow-limited regime converge: for an uptake
+   linear in the blood concentration, the coefficient does not depend on the concentration, so
+   the second pass reaches the fixed point whatever `k / rho` (an iteration on amounts would
+   contract only by `k / (k + rho)`, near 1 when flow-limited). Saturable uptake and filling
+   cells change the coefficient with the concentration; the passes then converge with that
+   change. After `N` passes without the fixed point, or at once when the fixed point leaves the
+   remainder beyond `G_i / 2`, the split step is halved (collectively, on every process) and
+   tried again; at a split step of `time.dt` without acceptance the run ends with an error naming
+   the element, the species and the time. `tol` and `N` are internal constants chosen from
+   measurements and documented, not study settings.
+
+   Why not `|E_i - Etilde_i| <= tol * G_i` (the first version of this rule): the two amounts are
+   two quadratures of the same coefficient. The cells integrate the uptake along the linear drive
+   path, `E_i = -kappa_i V_i h (m0 + m1) / 2`; the transport along its BDF steps, after the
+   restart of each split step a single backward Euler step at `time.dt`,
+   `Etilde_i = -kappa_i V_i h m1`. At the fixed point they differ by the quadrature gap
+   `kappa_i h V_i |m1 - m0| / 2`, which the passes do not reduce and which halving reduces only
+   down to `time.dt`. Measured on the toy lobule with the linear model, it stayed at 1.5 % of
+   `G_i` at `time.dt` (against `tol` 1e-3), with the change of `E_i` between passes falling
+   by about 100 per pass. So every transient (a front, cells which fill or deplete their blood)
+   would end the run, and the flow-limited regime (`kappa_i` up to 100 per s) at once.
 5. **Exact correction.** The remainder `E_i - Etilde_i` goes into the field at `t1` through
    `Exchange::give_back` (its positivity safeguard and the resupply at Dirichlet walls as today).
-   The acceptance test keeps it within `tol * G_i`, so the safeguard does not bind in practice.
+   It is the coupling error of the step (the quadrature gap above), measured against the
+   reference of 5 s; the acceptance keeps it within `G_i / 2`, so the safeguard does not bind.
 6. Outputs at `t1` see consistent cells and fields: no half step, no pile-up; the blood
    concentrations of the cells at the outputs are the field values.
 
@@ -241,9 +258,10 @@ Further decisions:
   be compared; `split` is removed once `driven` meets the goals (no compatibility kept).
 - **Order of accuracy.** The scheme is exact in mass; the coupling error comes from the linear
   drive path and the sink constant over a step, small where `k / rho` is small. The order is
-  measured, not promised. The iteration of step 4 is the corrector: a tighter `tol` forces more
-  passes and reduces the coupling error, so the 120 s goal can be met by `tol` at the cost of
-  passes, which the results page reports.
+  measured, not promised. The iteration of step 4 converges the coefficient; the quadrature gap
+  between the drive path and the transport (step 4) falls with the split step, not with `tol`,
+  so the 120 s goal is met (or not) by the split step, which the results page reports with the
+  passes.
 - **Cell checkpoints.** Each path saves and restores the cell states at `t0` (engine: the state
   vectors, the integrator restarted from them, as between advances today; batched and kernel:
   copies of the state, control and counts arrays). Rejected passes are counted in `summary.json`
