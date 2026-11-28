@@ -264,6 +264,55 @@ fn release_adds_its_amount() {
     );
 }
 
+/// A release of 1e8 times the one after it, the time integration started afresh between them:
+/// the amounts carried after `start_carried` keep their digits (within 1e-12 of `h release_i`,
+/// where the difference of the integrals since t = 0 lost about 1e-8 of them), and the balance
+/// of the interval which spans both still closes.
+#[test]
+fn carried_amounts_keep_their_digits() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, REFINEMENTS);
+    let mut problem = problem(&mesh, &field(0.2, None), 0.5, false);
+    let exchange = exchange(&mesh, &problem);
+    let rank = mesh.finest().comm().rank() as u64;
+    let mut random = Random(17 + rank);
+    let release: Vec<f64> = (0..exchange.len()).map(|_| random.uniform()).collect();
+    let zero = vec![0.0; exchange.len()];
+    problem.start_interval().unwrap();
+    let start = problem.total_mass().unwrap();
+    let large: Vec<f64> = release.iter().map(|r| 1e8 * r).collect();
+    problem.set_element_terms(&zero, &large, &exchange).unwrap();
+    problem.step_to(10.0).unwrap();
+    // Nothing given back, but the time integration starts afresh (as in a driven split step).
+    exchange.give_back(&mut problem, &zero).unwrap();
+    problem.start_carried();
+    problem
+        .set_element_terms(&zero, &release, &exchange)
+        .unwrap();
+    problem.step_to(12.0).unwrap();
+    for (c, r) in carried(&problem, &exchange).iter().zip(&release) {
+        assert!(
+            (c - 2.0 * r).abs() <= 1e-12 * 2.0 * r,
+            "{c} against {}",
+            2.0 * r
+        );
+    }
+    let balance = problem.interval_balance().unwrap();
+    let (residual, scale) = closure(&balance);
+    assert!(residual.abs() <= 1e-12 * scale, "{residual:e} of {scale:e}");
+    let added = total(&mesh, &large) * 10.0 + total(&mesh, &release) * 2.0;
+    let gained = problem.total_mass().unwrap() - start;
+    assert!(
+        (gained - added).abs() <= 1e-10 * added,
+        "gained {gained}, added {added}"
+    );
+    assert!(
+        (balance.exchange * 12.0 - added).abs() <= 1e-12 * added,
+        "exchange {} against {added}",
+        balance.exchange * 12.0
+    );
+}
+
 /// Sinks and releases which change between the intervals, next to a Dirichlet wall, with
 /// changes by the cells among them: the balance of each interval closes, its exchange is what
 /// the terms carried and the cells gave, and the amounts carried restart with

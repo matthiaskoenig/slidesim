@@ -991,9 +991,17 @@ impl Problem {
         Ok(())
     }
 
-    /// Starts the amounts of [`Problem::carried`] at the current time.
+    /// Starts the amounts of [`Problem::carried`] at the current time. The integrals of the
+    /// element terms start from zero here (the start of the interval of
+    /// [`Problem::interval_balance`] moved with them), so that the amounts carried from now on
+    /// keep their digits however much the terms exchanged before.
     pub fn start_carried(&mut self) {
-        self.carried_mark = self.ts.context().integral.current().terms.clone();
+        let base = self.ts.context_mut().integral.rebase_terms();
+        self.mark.terms.resize(base.len(), 0.0);
+        for (m, b) in self.mark.terms.iter_mut().zip(&base) {
+            *m -= b;
+        }
+        self.carried_mark = vec![0.0; base.len()];
     }
 
     /// The number of steps which left a value below zero beyond the tolerance of the solves and

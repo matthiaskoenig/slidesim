@@ -230,6 +230,21 @@ impl Integral {
         }
     }
 
+    /// Subtracts the integrals of the rates of the element terms at the current time from those
+    /// of every point (the integral is affine in them, so that its later values move by the same
+    /// and every difference stays), and returns what it subtracted: the integrals stay of the
+    /// size of what the terms exchanged since, so that a difference of two of them is not lost
+    /// in the rounding of what they exchanged before.
+    pub(crate) fn rebase_terms(&mut self) -> Vec<f64> {
+        let base = self.current().terms.clone();
+        for node in self.history.iter_mut().chain(&mut self.stages) {
+            for (x, b) in node.terms.iter_mut().zip(&base) {
+                *x -= b;
+            }
+        }
+        base
+    }
+
     /// Adds the amount `amount` (mM*um^2, the same on every process) which the positivity of the
     /// solution added at the current time, between steps.
     pub(crate) fn add_positivity(&mut self, amount: f64) {
