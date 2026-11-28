@@ -311,8 +311,7 @@ fn channel_outlet(k: f64, l: f64, v: f64, d: f64) -> f64 {
 /// flow-limited): the concentration at the outlet at 360 and 480 s (steady) within 1 % of the
 /// steady solution with the dispersion of the field (`d` = 20 um^2/s, Peclet `v L / d` = 1000),
 /// at 2 and 3 refinements of the mesh of 20 um, the error falling with the mesh where it is
-/// above 1e-4. The parallel tube itself (`d` -> 0, Peclet 2e4 and more) is
-/// [`channel_parallel_tube_high_peclet`].
+/// above 1e-4. The parallel tube itself (`d` -> 0) is [`channel_parallel_tube_high_peclet`].
 #[test]
 fn channel_parallel_tube() {
     let dir = scratch("channel_parallel_tube");
@@ -323,7 +322,7 @@ fn channel_parallel_tube() {
         let mut errors = Vec::new();
         for refinements in [2, 3] {
             let name = format!("da_{da}_refinements_{refinements}");
-            let error = channel_error(&dir, &name, k, d, refinements, expected);
+            let error = channel_error(&dir, &name, k, d, refinements, expected, None);
             eprintln!(
                 "k L / v = {da}, refinements {refinements}: outlet against the dispersion \
                  solution {expected:e} (parallel tube {:e}): relative error {error:e}",
@@ -341,35 +340,57 @@ fn channel_parallel_tube() {
     }
 }
 
-/// The parallel tube without dispersion: [`channel_parallel_tube`] at a Peclet number of 2e4
-/// and more (diffusion 1 um^2/s and less), against `exp(-k L / v)` within 1 %. The transport
-/// does not converge there yet (the Newton iterations of the algebraic flux correction stall at
-/// a cell Peclet number above about 10; Task 7b of the driven coupling plan makes it robust).
+/// The parallel tube without dispersion: [`channel_parallel_tube`] at the diffusion 0.1 um^2/s
+/// (Peclet `v L / d` = 2e5, so that the dispersion moves the outlet by less than 1e-3 even at
+/// `k L / v` = 10), against `exp(-k L / v)` within 1 %, at split steps of 120 s. The transport
+/// takes steps of the upwinding Courant number 2 at most (`-substrate_afc_courant_limit 2`: at a
+/// larger Courant number its Newton iterations need more care, and the steps agree across the
+/// processes only within about 2e-4).
 #[test]
-#[ignore = "needs the robust transport at high Peclet numbers (Task 7b)"]
 fn channel_parallel_tube_high_peclet() {
     let dir = scratch("channel_parallel_tube_high_peclet");
-    let (l, v, d) = (1000.0, 20.0, 1.0);
+    let (l, v, d) = (1000.0, 20.0, 0.1);
     for da in [0.1_f64, 1.0, 10.0] {
         let k = da * v / l;
         let expected = (-da).exp();
+        let mut errors = Vec::new();
         for refinements in [2, 3] {
             let name = format!("da_{da}_refinements_{refinements}");
-            let error = channel_error(&dir, &name, k, d, refinements, expected);
-            eprintln!("k L / v = {da}, refinements {refinements}: relative error {error:e}");
+            let options = Some("-substrate_afc_courant_limit 2");
+            let error = channel_error(&dir, &name, k, d, refinements, expected, options);
+            eprintln!(
+                "k L / v = {da}, refinements {refinements}: outlet against exp(-k L / v) = \
+                 {expected:e}: relative error {error:e}"
+            );
             assert!(
                 error <= 0.01,
                 "k L / v = {da}, refinements {refinements}: {error:e}"
             );
+            errors.push(error);
+        }
+        if errors[0] > 1e-4 {
+            assert!(errors[1] < errors[0], "k L / v = {da}: {errors:?}");
         }
     }
 }
 
 /// The relative error against `expected` of the steady outlet concentration of the channel with
-/// the uptake `k`, the diffusion `d` and `refinements` refinements (the run `name` in `dir`),
-/// after checking that it is steady (360 and 480 s within 1e-3) and its run clean.
-fn channel_error(dir: &Path, name: &str, k: f64, d: f64, refinements: u32, expected: f64) -> f64 {
+/// the uptake `k`, the diffusion `d` and `refinements` refinements (the run `name` in `dir`,
+/// with the PETSc options `options` if any), after checking that it is steady (360 and 480 s
+/// within 1e-3) and its run clean.
+fn channel_error(
+    dir: &Path,
+    name: &str,
+    k: f64,
+    d: f64,
+    refinements: u32,
+    expected: f64,
+    options: Option<&str>,
+) -> f64 {
     let study = variant(&testdata(CHANNEL), dir, name, |doc| {
+        if let Some(options) = options {
+            doc["solver"] = json!({"petsc_options": options});
+        }
         doc["cells"]["parameters"][0]["value"] = Value::from(k);
         doc["fields"][0]["diffusion"] = Value::from(d);
         doc["mesh"]["refinements"] = Value::from(refinements);

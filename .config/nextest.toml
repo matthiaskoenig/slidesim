@@ -49,7 +49,7 @@ not (
                                  | test(=cells_parallel_matches_one)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=driven_non_negative) \
-                                   | test(=channel_parallel_tube)))
+                                   | test(/^channel_parallel_tube/)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
