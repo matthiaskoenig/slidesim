@@ -356,15 +356,22 @@ impl Correction {
                     let (f, [ri, rj]) = rooms.of(&e);
                     let [i, j] = e.ends;
                     // Into i, out of j; or out of i, into j.
-                    let limited = if f > 0.0 {
-                        f.min(ri[0]).min(-rj[1])
+                    let bound = if f > 0.0 {
+                        ri[0].min(-rj[1])
                     } else {
-                        f.max(ri[1]).max(-rj[0])
+                        ri[1].max(-rj[0])
                     };
+                    let limited = if f > 0.0 { f.min(bound) } else { f.max(bound) };
                     // The derivative of a flux at the room of a node, `lambda (bound - ubar)`
-                    // with the bound fixed: that of the bar state.
+                    // with the bound fixed: that of the bar state. A flux equal to its bound
+                    // takes the derivative of the bound, the limited side: at a state constant
+                    // around an edge whose nodes have the bounds of that state (a field of zero
+                    // ahead of a front, a plateau), the raw flux and the rooms are zero, and so
+                    // is the limited flux at every state near it. The derivative of the raw flux
+                    // there made the first Newton iteration of a step solve the Galerkin form
+                    // where the scheme is the low-order one.
                     let ([l_ij, l_ji], lambda) = (e.low, e.lambda);
-                    *linear = if limited == f {
+                    *linear = if limited == f && f != bound {
                         Linearization::Fraction(1.0)
                     } else if limited == 0.0 {
                         Linearization::Room([0.0; 2])

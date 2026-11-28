@@ -176,7 +176,15 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   for a pulse carried at the Courant number 0.5, 6 to 11; at a front entering the toy lobule at
   the Courant number 0.5, 4 to 8. The step is solved when the norm of its residual fell by
   `solver.linear_rtol` against that of the initial guess, or a Newton step is that small against
-  the solution.
+  the solution. Where a flux equals its bound (the raw flux equals a room, or both are zero) the
+  derivative is that of the bound: at a state constant around an edge whose nodes have the bounds
+  of that state, a field of zero ahead of a front or a plateau behind it, the raw flux and the
+  rooms are zero, and so is the limited flux for every state near it. With the derivative of the
+  raw flux there, the first Newton iteration of a step from such a state solved the Galerkin
+  form in all of it, which the low-order multigrid cannot precondition where advection
+  dominates: a front entering a channel of zero at the Courant number 5 (refinement 2) stopped at
+  its first step with `KSP DIVERGED_ITS`, GMRES stagnating at 3.0 from 6.3 for 10,000
+  iterations.
 - **Linear solves**: GMRES (the Jacobian is not symmetric where a flux is limited, also without
   advection), each to the tolerance of Eisenstat and Walker, which follows the reduction of the
   nonlinear residual: on the toy lobule 97 Newton iterations of 210 Krylov iterations in all
