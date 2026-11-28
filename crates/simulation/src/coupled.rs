@@ -3,6 +3,9 @@
 
 mod driven;
 
+#[doc(hidden)]
+pub use driven::{Limits, set_limits};
+
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -26,11 +29,12 @@ pub(crate) struct CellStats {
     pub(crate) seconds: Seconds,
     pub(crate) attempts: Attempts,
     /// The passes of the driven coupling (zero for the split coupling), the split steps it
-    /// halved, those it accepted without the fixed point and the drives it clamped at zero, of
-    /// every process.
+    /// halved, those it accepted without the fixed point, the tries which needed passes for a
+    /// safe remainder and the drives it clamped at zero, of every process.
     pub(crate) passes: Passes,
     pub(crate) halvings: u64,
     pub(crate) unconverged: u64,
+    pub(crate) guarded: u64,
     pub(crate) clamped_drives: u64,
 }
 
@@ -210,12 +214,19 @@ impl Coupled {
                 blood: vec![0.0; n],
                 before: vec![0.0; n],
             },
-            CellCoupling::Driven => Scheme::Driven(Box::new(driven::Driven::new(
-                &comm,
-                solver.n_cells(),
-                spec,
-                study.time.dt,
-            )?)),
+            CellCoupling::Driven => {
+                let mut d = driven::Driven::new(solver.n_cells(), spec, study.time.dt);
+                // The blood of the cells at the start: the fields.
+                let ns = links.len();
+                let mut means = vec![0.0; solver.n_cells()];
+                for (s, (field, exchange)) in links.iter().enumerate() {
+                    exchange.means(&problems[*field], &mut means)?;
+                    for (i, m) in means.iter().enumerate() {
+                        d.blood[i * ns + s] = *m;
+                    }
+                }
+                Scheme::Driven(Box::new(d))
+            }
         };
         Ok(Coupled {
             solver,
@@ -335,10 +346,16 @@ impl Coupled {
         };
         let work = &self.work;
         let (steps, rejected) = (sum(work.steps)?, sum(work.rejected)?);
-        let (passes, halvings, unconverged, clamped_drives) = match &self.scheme {
-            Scheme::Split { .. } => (Passes::default(), 0, 0, 0),
+        let (passes, halvings, unconverged, guarded, clamped_drives) = match &self.scheme {
+            Scheme::Split { .. } => (Passes::default(), 0, 0, 0, 0),
             // The same on every process but the clamps.
-            Scheme::Driven(d) => (d.passes, d.halvings, d.unconverged, sum(d.clamped)?),
+            Scheme::Driven(d) => (
+                d.passes,
+                d.halvings,
+                d.unconverged,
+                d.guarded,
+                sum(d.clamped)?,
+            ),
         };
         Ok(CellStats {
             steps,
@@ -354,6 +371,7 @@ impl Coupled {
             passes,
             halvings,
             unconverged,
+            guarded,
             clamped_drives,
         })
     }
@@ -403,16 +421,38 @@ impl Coupled {
     }
 
     /// The values of the local cells now: one row per cell, one value per name of
-    /// [`Coupled::names`].
+    /// [`Coupled::names`]; with the driven coupling the linked species are the blood as the
+    /// fields have it, the mean over the element (the drive of the cells ends there, or, where
+    /// the time mean of the transport is less than half of it, at twice that mean).
     pub(crate) fn table(&self) -> Vec<f64> {
         let mut outputs = Vec::new();
         self.solver.outputs(&mut outputs);
         let no = self.solver.output_values().len();
         let parameters = self.setup.parameters.first().map_or(0, Vec::len);
         let columns = no + parameters;
+        // The driven coupling: the linked species are the blood as the field has it.
+        let blood: Vec<(usize, usize)> = match &self.scheme {
+            Scheme::Driven(_) => {
+                let values = self.solver.output_values();
+                self.solver
+                    .species()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(s, id)| values.iter().position(|v| &v.id == id).map(|k| (s, k)))
+                    .collect()
+            }
+            Scheme::Split { .. } => Vec::new(),
+        };
+        let ns = self.links.len();
         let mut table = Vec::with_capacity(self.solver.n_cells() * columns);
         for (i, cell) in self.setup.parameters.iter().enumerate() {
+            let start = table.len();
             table.extend_from_slice(&outputs[i * no..(i + 1) * no]);
+            if let Scheme::Driven(d) = &self.scheme {
+                for &(s, k) in &blood {
+                    table[start + k] = d.blood[i * ns + s];
+                }
+            }
             table.extend(cell.iter().map(|(_, v)| *v));
         }
         table

@@ -13,7 +13,7 @@
 //!  "cells": {"count": <n>, "steps": <n>, "rejected": <n>, "seconds": {"mean": ..., "max": ...},
 //!            "attempts": {"mean": ..., "max": ...},
 //!            "passes": {"total": <n>, "max": <n>}, "halvings": <n>, "unconverged": <n>,
-//!            "clamped_drives": <n>,
+//!            "guarded": <n>, "clamped_drives": <n>,
 //!            "exchanged": {"<field id>": [...]}, "amounts": {"<species id>": [...]}},
 //!  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
 //!             "cells": ..., "output": ...}}
@@ -47,7 +47,8 @@
 //! work the processes would wait for, with the work of a cell in proportion to its attempts;
 //! with `cells.balance` a process advances cells of others), the passes of the driven coupling
 //! ([`Passes`]), its split steps halved, those accepted without the fixed point of their
-//! coefficients, and the drives it clamped at zero (all zero for the split coupling), and per
+//! coefficients, the tries which needed passes beyond the budget for a safe remainder, and the
+//! drives it clamped at zero (all zero for the split coupling), and per
 //! output time the amount each
 //! linked field received from the cells since t = 0 (mM*um^2) and the amount of each species
 //! of the cell compartment in all cells, in the units of the fields (mM*um^2: its
@@ -138,11 +139,14 @@ pub struct CellsSummary {
     /// The passes of the driven coupling ([`Passes`]; zero for the split coupling).
     pub passes: Passes,
     /// The split steps of the driven coupling halved because giving their remainder back would
-    /// have taken more than half of what an element holds.
+    /// have taken more than an element holds.
     pub halvings: u64,
     /// The split steps of the driven coupling accepted after the most passes without the fixed
     /// point of their coefficients (with their remainder given back, exactly).
     pub unconverged: u64,
+    /// The tries of a split step of the driven coupling which needed passes beyond the budget
+    /// for a remainder the elements can give.
+    pub guarded: u64,
     /// The means of the fields below zero which the driven coupling clamped at zero for the
     /// drive of the cells (a last guard: the transport keeps the fields non-negative).
     pub clamped_drives: u64,

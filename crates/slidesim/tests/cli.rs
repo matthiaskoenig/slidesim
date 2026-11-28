@@ -1384,19 +1384,17 @@ fn slide_field_examples_mesh() {
 
 /// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min, by
 /// Strang splitting: it runs, and every mass balance closes (the linear solves to 1e-10, as in
-/// [`lobule_spt_runs`]). By the driven coupling it does not run yet:
-/// [`slide_field_spt_runs_driven`].
+/// [`lobule_spt_runs`]).
 #[test]
 fn slide_field_spt_runs() {
     slide_field_spt_runs_with("slide_field_spt_runs", "split");
 }
 
-/// [`slide_field_spt_runs`] by the driven coupling. It ends at t = 60 s: in a few elements of a
-/// small blood volume the cells take up more of the product (`P_ext`) over a step of `time.dt`
-/// than the blood holds, and the passes reach no remainder which the element can give within
-/// their most for it (`SAFE_PASSES`), so the step cannot be taken.
+/// [`slide_field_spt_runs`] by the driven coupling (the default): it runs, and every mass
+/// balance closes. In a few elements of a small blood volume the cells take up and give back
+/// several times what the blood holds per step; the coefficients of the coupling keep the
+/// slope of that exchange in the blood from step to step, so that their passes do not cycle.
 #[test]
-#[ignore = "the driven coupling does not converge on the product of this study yet"]
 fn slide_field_spt_runs_driven() {
     slide_field_spt_runs_with("slide_field_spt_runs_driven", "driven");
 }

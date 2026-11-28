@@ -105,7 +105,7 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
  "cells": {"count": <n>, "steps": <n>, "rejected": <n>,
            "seconds": {"mean": <s>, "max": <s>}, "attempts": {"mean": ..., "max": ...},
            "passes": {"total": <n>, "max": <n>}, "halvings": <n>, "unconverged": <n>,
-           "clamped_drives": <n>,
+           "guarded": <n>, "clamped_drives": <n>,
            "exchanged": {"<field id>": [...]},
            "amounts": {"<species id>": [...]}},
  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
@@ -162,9 +162,10 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     species of the cell compartment in all cells (`amounts`), both in mM*um^2. With the driven
     coupling ([cells](methods/cells.md#driven-coupling)): the passes over the split steps (`total`)
     and the most of one split step (`max`), the split steps halved because giving their remainder
-    back would have taken too much from an element (`halvings`), those accepted after the budget
+    back would have taken more than an element holds (`halvings`), those accepted after the budget
     of passes without the fixed point of their coefficients (`unconverged`, their remainder given
-    back exactly), and the means of the fields clamped at zero for the drive of the cells
+    back exactly), the tries which needed passes beyond the budget for a remainder the elements
+    can give (`guarded`), and the means of the fields clamped at zero for the drive of the cells
     (`clamped_drives`, a last guard: the transport keeps the fields non-negative, so it stays 0);
     all zero for the split coupling.
 

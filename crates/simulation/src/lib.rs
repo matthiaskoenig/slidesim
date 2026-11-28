@@ -74,6 +74,8 @@ use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
 use crate::coupled::Coupled;
+#[doc(hidden)]
+pub use crate::coupled::{Limits as DrivenLimits, set_limits as set_driven_limits};
 pub use crate::inputs::Inputs;
 use crate::phases::Phases;
 pub use crate::result::ResultLayout;
@@ -323,8 +325,17 @@ impl<'p> Simulation<'p> {
                 let stats = coupled.stats(&self.comm)?;
                 (cells.steps, cells.rejected, cells.seconds, cells.attempts) =
                     (stats.steps, stats.rejected, stats.seconds, stats.attempts);
-                (cells.passes, cells.halvings, cells.unconverged) =
-                    (stats.passes, stats.halvings, stats.unconverged);
+                (
+                    cells.passes,
+                    cells.halvings,
+                    cells.unconverged,
+                    cells.guarded,
+                ) = (
+                    stats.passes,
+                    stats.halvings,
+                    stats.unconverged,
+                    stats.guarded,
+                );
                 cells.clamped_drives = stats.clamped_drives;
             }
             self.phases.end("output")?;

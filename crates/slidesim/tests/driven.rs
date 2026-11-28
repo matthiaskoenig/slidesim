@@ -519,7 +519,7 @@ fn front_arrival_from_zero_field() {
 /// outputs at 3.7, 10, 17.3 and 20 s): every output time is reached exactly, its balance
 /// closes, and the cells at the end agree with a run of the outputs 0 and 20 s within 1e-2 (the
 /// split steps end on the outputs, so they differ between the runs by the coupling error at
-/// split steps of 5 s: measured 3.8e-3 of the amount, 6.0e-3 of a cell).
+/// split steps of 5 s: measured 2.0e-3 of the amount, 1.9e-3 of a cell).
 #[test]
 fn outputs_off_the_split_grid() {
     let dir = scratch("outputs_off_the_split_grid");
@@ -552,6 +552,42 @@ fn outputs_off_the_split_grid() {
     let cells = relative_difference(&ends[0].1, &ends[1].1);
     eprintln!("at 20 s: amount {amount:e}, cells {cells:e}");
     assert!(amount <= 1e-2 && cells <= 1e-2, "{amount:e} {cells:e}");
+}
+
+/// The blood of the cells at the outputs is the field: the linear model on the toy lobule with
+/// the field 1 mM everywhere at the start (the model's initial blood is 0): at time 0 every cell
+/// shows `A_ext` = 1 (the mean of the field over its element), and later values between 0 and
+/// the Dirichlet value 1 of the portal wall, at most it in the cells next to the wall.
+#[test]
+fn blood_of_the_cells_is_the_field() {
+    let dir = scratch("blood_of_the_cells_is_the_field");
+    let study = variant(&testdata(CELLS_TOY), &dir, "uniform", |doc| {
+        doc["fields"][0]["initial"] = Value::from(1.0);
+        doc["time"] = json!({"end": 2.0, "dt": 0.25, "adaptive": false,
+                              "outputs": [0.0, 1.0, 2.0]});
+    });
+    let out = dir.join("out");
+    run(&study, &out);
+    let at_start = vtu_array(&out.join("cells_0.vtu"), "A_ext");
+    let cells: Vec<f64> = at_start.iter().copied().filter(|v| !v.is_nan()).collect();
+    assert!(!cells.is_empty());
+    for v in &cells {
+        assert!((v - 1.0).abs() <= 1e-12, "{v}");
+    }
+    for index in 1..3 {
+        let blood: Vec<f64> = vtu_array(&out.join(format!("cells_{index}.vtu")), "A_ext")
+            .into_iter()
+            .filter(|v| !v.is_nan())
+            .collect();
+        let (low, high) = blood
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(l, h), v| (l.min(*v), h.max(*v)));
+        eprintln!("output {index}: A_ext from {low} to {high}");
+        assert!(
+            low > 0.0 && low < 1.0 && high <= 1.0 + 1e-12,
+            "{low} {high}"
+        );
+    }
 }
 
 /// The SPT study on the toy lobule on 2 processes with the cells of some elements failing (a
@@ -587,46 +623,70 @@ fn cell_failure_in_pass_stops_all() {
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
 }
 
+/// The study file of [`unaccepted_step_is_an_error`], from the test which starts its runs on
+/// several processes to the runs.
+const UNACCEPTED_STUDY: &str = "SLIDESIM_TEST_UNACCEPTED_STUDY";
+
 /// A flow-limited case (SPT with `f_metabolism` 100 on the toy lobule) with one pass per split
-/// step and no more for a safe remainder (`SLIDESIM_DRIVEN_MAX_PASSES` and
-/// `SLIDESIM_DRIVEN_SAFE_PASSES` 1): the first split step, without coefficients yet, would take
-/// the whole uptake of the cells from the blood at its end, more than half of what an element
-/// holds, also when halved down to `time.dt`: on 2 processes every process ends with the error
-/// naming the element, the species and the time, without `MPI_Abort`.
+/// step and no more for a safe remainder (the limits of the driven coupling set for the test,
+/// [`simulation::set_driven_limits`]): the first split step, without coefficients yet, would take
+/// the whole uptake of the cells from the blood at its end, more than an element holds, also
+/// when halved down to `time.dt`. On 2 processes (the library, under `mpiexec`) every process
+/// ends with the error naming the element, the species and the time, an error every process
+/// meets ([`simulation::OnEveryProcess`]: `slidesim run` ends without `MPI_Abort`).
 #[test]
 fn unaccepted_step_is_an_error() {
-    let dir = scratch("unaccepted_step_is_an_error");
-    let study = variant(&testdata(SPT_TOY), &dir, "flow_limited", |doc| {
-        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
-        parameters.push(json!({"id": "f_metabolism", "value": 100.0}));
-        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
-                              "outputs": [0.0, 120.0]});
-    });
-    let env = [
-        ("SLIDESIM_DRIVEN_MAX_PASSES", "1"),
-        ("SLIDESIM_DRIVEN_SAFE_PASSES", "1"),
-    ];
-    let Some(run) = run_on(2, &study, &dir.join("out"), &env) else {
-        return;
-    };
-    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
-    let mut lines = Vec::new();
-    for rank in 0..2 {
-        let prefix =
-            format!("[rank {rank}] error: the driven coupling cannot take a step: element ");
-        let line = run
-            .stderr
-            .lines()
-            .find(|l| l.starts_with(&prefix))
-            .unwrap_or_else(|| panic!("no '{prefix}': {}", run.stderr));
-        assert!(
-            line.contains("species 'S_ext' (field 'S')")
-                || line.contains("species 'P_ext' (field 'P')"),
-            "{line}"
+    if test_support::ranks() == 1 {
+        let dir = scratch("unaccepted_step_is_an_error");
+        let study = variant(&testdata(SPT_TOY), &dir, "flow_limited", |doc| {
+            let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+            parameters.push(json!({"id": "f_metabolism", "value": 100.0}));
+            doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
+                                  "outputs": [0.0, 120.0]});
+        });
+        let study = study.display().to_string();
+        test_support::parallel_with_env(
+            2,
+            &["unaccepted_step_is_an_error"],
+            &[(UNACCEPTED_STUDY, &study)],
         );
-        assert!(line.contains("from t = 0 s to t = 15 s"), "{line}");
-        lines.push(line.split_once("] ").unwrap().1.to_string());
+        return;
     }
-    assert_eq!(lines[0], lines[1], "the same error on every process");
-    assert!(!aborted(&run.stderr), "{}", run.stderr);
+    // A run under mpiexec: every process.
+    // SAFETY: the test runs alone in this process; this is the first thing it does.
+    unsafe { std::env::set_var("SBMLSIM_C_CACHE", c_cache()) };
+    let study = PathBuf::from(std::env::var(UNACCEPTED_STUDY).unwrap());
+    let petsc = petsc::Petsc::init(&[]).unwrap();
+    simulation::set_driven_limits(Some(simulation::DrivenLimits {
+        max_passes: 1,
+        safe_passes: 1,
+        ..simulation::DrivenLimits::default()
+    }));
+    let inputs = simulation::Inputs::load(&study).unwrap();
+    let mut sim =
+        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
+            .unwrap();
+    let e = loop {
+        match sim.next_output() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the run ended without the error"),
+            Err(e) => break e,
+        }
+    };
+    assert!(
+        e.downcast_ref::<simulation::OnEveryProcess>().is_some(),
+        "{e:#}"
+    );
+    let message = simulation::causes(&e);
+    eprintln!("[rank {}] {message}", petsc.comm().rank());
+    assert!(
+        message.starts_with("the driven coupling cannot take a step: element "),
+        "{message}"
+    );
+    assert!(
+        message.contains("species 'S_ext' (field 'S')")
+            || message.contains("species 'P_ext' (field 'P')"),
+        "{message}"
+    );
+    assert!(message.contains("from t = 0 s to t = 15 s"), "{message}");
 }
