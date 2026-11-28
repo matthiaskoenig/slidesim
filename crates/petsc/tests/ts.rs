@@ -202,7 +202,9 @@ fn vector_extrema_and_copy() {
         .unwrap();
     assert_eq!(u.min_max().unwrap(), [-2.0, 3.0]);
     let mut v = Vector::create_seq(&p, 4).unwrap();
+    assert!(!v.local_entries_equal(&u).unwrap());
     v.copy_from(&u).unwrap();
+    assert!(v.local_entries_equal(&u).unwrap());
     assert_eq!(
         v.with_array(<[f64]>::to_vec).unwrap(),
         [0.5, -2.0, 3.0, 1.0]

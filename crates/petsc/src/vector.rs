@@ -176,6 +176,14 @@ macro_rules! read_ops {
             Ok([min, max])
         }
 
+        /// Whether the entries of this process equal those of `other` there, bit for bit (`NaN`
+        /// equals nothing). Not collective: the result may differ between processes.
+        pub fn local_entries_equal(&self, other: &impl AsVec) -> Result<bool> {
+            // SAFETY: `other` is a valid vector for this call.
+            let other = unsafe { VecRef::lent(other.as_raw()) };
+            self.with_array(|a| other.with_array(|b| a == b))?
+        }
+
         /// The dot product with `y`.
         pub fn dot(&self, y: &impl AsVec) -> Result<f64> {
             let mut dot = 0.0;
