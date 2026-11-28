@@ -361,11 +361,12 @@ fn restarts_at_inexact_times_build_no_preconditioner() {
     assert_eq!(problem.preconditioner_builds(), builds);
 }
 
-/// The residual of the balance `b`, `storage_rate - (source + inflows + exchange -
+/// The residual of the balance `b`, `storage_rate - (source + inflows + exchange + positivity -
 /// advection_defect)`, and its largest term.
 fn closure(b: &MassBalance) -> (f64, f64) {
     let inflows: f64 = b.boundary.iter().map(|i| i.total()).sum();
-    let residual = b.storage_rate - (b.source + inflows + b.exchange - b.advection_defect);
+    let residual =
+        b.storage_rate - (b.source + inflows + b.exchange + b.positivity - b.advection_defect);
     let mut scale = [b.storage_rate, b.source, b.exchange, b.advection_defect]
         .iter()
         .fold(0.0_f64, |m, x| m.max(x.abs()));
@@ -478,7 +479,10 @@ fn interval_balance_closes_with_a_changing_source(adaptive: bool) {
         problem.step_to(t).unwrap();
         set_source(&mut problem, 0.02 * (k as f64 + 1.0));
         if k % 2 == 1 {
-            let delta = vec![-0.3; exchange.len()];
+            // Uptake of 30 % of the blood: no value becomes negative.
+            let mut means = vec![0.0; exchange.len()];
+            exchange.means(&problem, &mut means).unwrap();
+            let delta: Vec<f64> = means.iter().map(|m| -0.3 * m).collect();
             given += exchanged(&exchange, &delta, &mesh);
             exchange.give_back(&mut problem, &delta).unwrap();
         }

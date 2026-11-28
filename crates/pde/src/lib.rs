@@ -64,7 +64,7 @@ pub use exchange::Exchange;
 pub use flow::Flow;
 pub use multigrid::{Multigrid, configure_multigrid};
 pub use operators::{SharedOperator, SourceField, Terms, Transport};
-pub use problem::{Exchanged, Inputs, Problem};
+pub use problem::{Checkpoint, Exchanged, Inputs, Problem};
 
 /// The absolute path of the directory of the QFunction sources.
 pub const QFUNCTION_DIR: &str = env!("SLIDESIM_PDE_QFUNCTIONS");
@@ -104,6 +104,21 @@ pub enum PdeError {
     #[error("{solve} solve failed: {reason}")]
     SolveFailed { solve: String, reason: String },
     /// A time to step to which is before the current time, or not finite.
+    /// A step of a [`Problem`] left a value below zero beyond the tolerance of the solves, also
+    /// when taken again with backward Euler (with `fallback`; without, the options chose a time
+    /// integration which cannot fall back to it).
+    #[error(
+        "field '{field}' reached the negative concentration {value:e} mM at t = {t} s, beyond the \
+         tolerance of the solves{}",
+        if *.fallback { ", also with backward Euler" } else { " (no fallback to backward Euler \
+         with the time integration of the options)" }
+    )]
+    Negative {
+        field: String,
+        t: f64,
+        value: f64,
+        fallback: bool,
+    },
     #[error("cannot step to t = {t} s from t = {time} s")]
     InvalidTime { t: f64, time: f64 },
     /// A tag through which the flow enters the domain (net inflow above 1e-10 of the largest

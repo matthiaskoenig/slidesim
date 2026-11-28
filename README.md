@@ -80,8 +80,9 @@ describes them.
 `summary.json` has, per field and output time, the mass balance over the interval since the
 output time before (`mass_balance`, each term its mean rate there: the rate of change of the
 amount, sources, advective and diffusive inflow per boundary tag, the `advection_defect` of the
-velocity, and with cells their `exchange` and the `resupply` of the Dirichlet tags); the terms
-add up to the change of the amount exactly, up to the residuals of the linear solves.
+velocity, with cells their `exchange` and the `resupply` of the Dirichlet tags, and the
+`positivity`, what setting values within the solver tolerance below zero to zero added); the
+terms add up to the change of the amount exactly, up to the residuals of the linear solves.
 
 A study with a `perfusion` section solves the Darcy flow first (maps named by the study are read
 from the scene) and also writes `pressure.vtu` and `velocity.vtu`; `summary.json` then has the flow

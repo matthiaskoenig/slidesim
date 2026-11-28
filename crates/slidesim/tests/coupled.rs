@@ -256,7 +256,8 @@ fn conservation(name: &str, study: &str, adaptive: bool) {
         let duration = times[k] - times[k - 1];
         // The balance of the field closes with the exchange.
         let residual = term("storage_rate")
-            - (term("source") + boundary + term("exchange") - term("advection_defect"));
+            - (term("source") + boundary + term("exchange") + term("positivity")
+                - term("advection_defect"));
         let scale = term("storage_rate")
             .abs()
             .max(boundary.abs())

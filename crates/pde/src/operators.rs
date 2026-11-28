@@ -75,8 +75,11 @@ pub struct Transport {
     /// `steady + s mass` (the Jacobian is affine in the shift).
     affine: RefCell<Option<Affine>>,
     /// This process's share of the lumped terms, by entry of local vectors: the reaction and the
-    /// backflow term of the steady terms (zero for the mass term).
+    /// backflow term of the steady terms (zero for the mass term), and the sink of
+    /// [`Transport::set_sink`]: `reaction` plus the sink.
     lumped: Vec<f64>,
+    /// The reaction and the backflow term alone.
+    reaction: Vec<f64>,
     /// The edges of the low-order form, which this process owns; none for the Galerkin form.
     edges: Option<Rc<Edges>>,
     /// Local vectors: the input of [`ShellOperator::mult`], and results.
@@ -184,6 +187,7 @@ impl Transport {
             op,
             context: Cell::new(context),
             affine: RefCell::new(None),
+            reaction: lumped.clone(),
             lumped,
             edges: None,
             work: RefCell::new(Work {
@@ -224,6 +228,34 @@ impl Transport {
         let mut op = Transport::new(disc, data, terms)?;
         op.edges = Some(edges);
         Ok(op)
+    }
+
+    /// Sets a lumped sink besides the reaction of the steady terms: `sink`, this process's share
+    /// of its diagonal by entry of local vectors (the row sums of `int s v_i v_j` of a sink rate
+    /// `s` weighted with the porosity, as the reaction), or none, replacing the sink set before.
+    /// Applied, assembled and in the diagonal from then on (not by the matrices assembled
+    /// before).
+    ///
+    /// Errors: [`PdeError::Unsupported`] for the mass term, or for a sink not of one value per
+    /// entry of local vectors.
+    pub(crate) fn set_sink(&mut self, sink: Option<&[f64]>) -> Result<()> {
+        let n = self.reaction.len();
+        if self.terms == Terms::Mass || sink.is_some_and(|s| s.len() != n) {
+            return Err(PdeError::Unsupported(format!(
+                "a sink of {:?} values on the terms {:?} with {n} entries of local vectors",
+                sink.map(<[f64]>::len),
+                self.terms,
+            )));
+        }
+        match sink {
+            Some(sink) => {
+                for ((l, r), s) in self.lumped.iter_mut().zip(&self.reaction).zip(sink) {
+                    *l = r + s;
+                }
+            }
+            None => self.lumped.copy_from_slice(&self.reaction),
+        }
+        Ok(())
     }
 
     /// The terms the operator applies.
@@ -379,15 +411,10 @@ impl Transport {
         }
         let mut steady = self.pattern()?;
         let mut mass = steady.duplicate()?;
+        self.reassemble_steady(&mut steady)?;
         let affine = self.affine()?;
         let edges: Vec<_> = self.edges.iter().flat_map(|edges| edges.iter()).collect();
         let laplacian = |w: f64| [w, -w, -w, w];
-        let values = coo_values(
-            &affine.steady,
-            &self.lumped,
-            edges.iter().map(|e| laplacian(e.diffusion)),
-        );
-        steady.set_values_coo(&values)?;
         let values = coo_values(
             &affine.mass,
             &vec![0.0; self.lumped.len()],
@@ -395,6 +422,29 @@ impl Transport {
         );
         mass.set_values_coo(&values)?;
         Ok([steady, mass])
+    }
+
+    /// Assembles the steady terms of a Jacobian ([`Terms::Jacobian`]) again into `steady`, a
+    /// matrix of [`Transport::assemble_terms`]: after a change of the sink
+    /// ([`Transport::set_sink`]). Collective.
+    ///
+    /// Errors: [`PdeError::Unsupported`] for the other terms.
+    pub(crate) fn reassemble_steady(&self, steady: &mut Matrix) -> Result<()> {
+        if self.terms != Terms::Jacobian {
+            return Err(PdeError::Unsupported(format!(
+                "the steady terms of an operator of the terms {:?}: of a Jacobian only",
+                self.terms
+            )));
+        }
+        let affine = self.affine()?;
+        let edges = self.edges.iter().flat_map(|edges| edges.iter());
+        let values = coo_values(
+            &affine.steady,
+            &self.lumped,
+            edges.map(|e| [e.diffusion, -e.diffusion, -e.diffusion, e.diffusion]),
+        );
+        steady.set_values_coo(&values)?;
+        Ok(())
     }
 
     /// An AIJ matrix of the coordinate pattern of the operator, its values unset: the entries

@@ -10,9 +10,10 @@ use crate::{PdeError, Result};
 /// beyond which the integral does not follow the steps (rounding of the times aside).
 const SHIFT_MATCH: f64 = 1e-8;
 
-/// The integral over time of the solution `c`, the limited antidiffusive fluxes `g` and the
-/// source `f` of a problem, by the weights of its BDF steps, so that the mass balance of the
-/// steps adds up exactly.
+/// The integral over time of the solution `c`, the limited antidiffusive fluxes `g`, the source
+/// `f` and the rates of the element terms of a problem, by the weights of its BDF steps, so that
+/// the mass balance of the steps adds up exactly; and the amounts the positivity of the solution
+/// added between steps.
 ///
 /// A stage of `TSBDF` at time `t_0` solves its equations with the derivative of the polynomial
 /// through its solution `c_0` and those of the history points `t_1` (and `t_2`):
@@ -37,6 +38,12 @@ const SHIFT_MATCH: f64 = 1e-8;
 /// replaces it and every stage after it. Each stage checks its weight `a_0` against the shift
 /// the step took; if they differ, the integral is broken: [`Integral::check`] says why.
 ///
+/// The amounts added between steps where values within the tolerance of the solves below zero
+/// are set to zero ([`Integral::add_positivity`]) change the solution of a history point after
+/// its stage, which the steps after it see; the integral of the positivity adds the amount at the
+/// current point and follows the recurrence with no term at the stages, so that it is what the
+/// changes add to the amount through the steps.
+///
 /// The source changes between steps only ([`Integral::source_changes`]). The integral of the
 /// source at each point is `b + s f + r g`: `f` the source the steps apply, `b` and `g` vectors
 /// fixed at its last change (the integrals at the history points then), `s` and `r` numbers of
@@ -58,7 +65,15 @@ pub(crate) struct Integral {
     base: Vec<f64>,
     rest: Vec<f64>,
     /// The vectors of points no longer needed, for the next stages.
-    spare: Vec<[Vector; 2]>,
+    spare: Vec<Spare>,
+}
+
+/// The vectors of a point no longer needed.
+#[derive(Debug)]
+struct Spare {
+    c: Vector,
+    g: Vector,
+    terms: Vec<f64>,
 }
 
 /// The integral at a time.
@@ -72,6 +87,33 @@ pub(crate) struct Node {
     pub(crate) g: Vector,
     /// Of the source: `s` and `r` of `b + s f + r g` (see [`Integral`]).
     source: [f64; 2],
+    /// Of the rates of the element terms: this process's values (see
+    /// [`crate::exchange::Cells::rates`]).
+    pub(crate) terms: Vec<f64>,
+    /// Of the positivity: the same on every process.
+    pub(crate) positivity: f64,
+}
+
+impl Node {
+    /// A copy. Collective.
+    fn try_clone(&self) -> Result<Node> {
+        Ok(Node {
+            t: self.t,
+            c: self.c.duplicate()?,
+            g: self.g.duplicate()?,
+            source: self.source,
+            terms: self.terms.clone(),
+            positivity: self.positivity,
+        })
+    }
+
+    fn spare(self) -> Spare {
+        Spare {
+            c: self.c,
+            g: self.g,
+            terms: self.terms,
+        }
+    }
 }
 
 impl Integral {
@@ -85,6 +127,8 @@ impl Integral {
                 c: zero,
                 g: zero_local,
                 source: [0.0; 2],
+                terms: Vec::new(),
+                positivity: 0.0,
             }],
             stages: Vec::new(),
             restart: true,
@@ -141,8 +185,7 @@ impl Integral {
             .history
             .pop()
             .expect("the history has the current time");
-        self.spare
-            .extend(self.history.drain(..).map(|node| [node.c, node.g]));
+        self.spare.extend(self.history.drain(..).map(Node::spare));
         self.history.push(current);
         self.recycle_stages(f64::NEG_INFINITY);
         self.restart = true;
@@ -152,7 +195,48 @@ impl Integral {
     fn recycle_stages(&mut self, t: f64) {
         let keep = self.stages.iter().take_while(|s| s.t < t).count();
         self.spare
-            .extend(self.stages.drain(keep..).map(|node| [node.c, node.g]));
+            .extend(self.stages.drain(keep..).map(Node::spare));
+    }
+
+    /// A copy, between steps (no stages), without the vectors kept for later. Collective.
+    pub(crate) fn try_clone(&self) -> Result<Integral> {
+        let nodes = |nodes: &[Node]| {
+            nodes
+                .iter()
+                .map(Node::try_clone)
+                .collect::<Result<Vec<_>>>()
+        };
+        Ok(Integral {
+            history: nodes(&self.history)?,
+            stages: nodes(&self.stages)?,
+            restart: self.restart,
+            broken: self.broken.clone(),
+            base: self.base.clone(),
+            rest: self.rest.clone(),
+            spare: Vec::new(),
+        })
+    }
+
+    /// Whether the next step starts the time integration afresh.
+    pub(crate) fn restarts(&self) -> bool {
+        self.restart
+    }
+
+    /// The element terms have `n` rates from now on (none before): the integrals of the points,
+    /// zero where they had none (no terms, no rates).
+    pub(crate) fn resize_terms(&mut self, n: usize) {
+        for node in self.history.iter_mut().chain(&mut self.stages) {
+            node.terms.resize(n, 0.0);
+        }
+    }
+
+    /// Adds the amount `amount` (mM*um^2, the same on every process) which the positivity of the
+    /// solution added at the current time, between steps.
+    pub(crate) fn add_positivity(&mut self, amount: f64) {
+        self.history
+            .last_mut()
+            .expect("the history has the current time")
+            .positivity += amount;
     }
 
     /// An error if the integral does not follow the steps.
@@ -165,15 +249,16 @@ impl Integral {
         }
     }
 
-    /// A stage at the time `t` with the solution `y` and the limited antidiffusive fluxes
-    /// `fluxes`
-    /// (this process's share, a local vector), solved with the shift `shift` (the weight of its
-    /// solution in its time derivative), and the source of the steps.
+    /// A stage at the time `t` with the solution `y`, the limited antidiffusive fluxes `fluxes`
+    /// (this process's share, a local vector) and the rates of the element terms `terms` (as
+    /// many as the points have), solved with the shift `shift` (the weight of its solution in
+    /// its time derivative), and the source of the steps.
     pub(crate) fn stage(
         &mut self,
         t: f64,
         y: &VecRef<'_>,
         fluxes: &Vector,
+        terms: &[f64],
         shift: f64,
     ) -> Result<()> {
         // A stage at the time of an earlier one, or before: the earlier ones were rejected.
@@ -211,9 +296,17 @@ impl Integral {
         let mismatch = (a0 - shift).abs() > SHIFT_MATCH * shift.abs() || shift.is_nan();
         // X_0 = X_1 + (x_0 - a_2 (X_2 - X_1)) / a_0, with x_0 the solution, the fluxes and the
         // source.
-        let [mut c, mut g] = match spare {
-            Some(vectors) => vectors,
-            None => [p1.c.duplicate()?, p1.g.duplicate()?],
+        let Spare {
+            mut c,
+            mut g,
+            terms: mut e,
+        } = match spare {
+            Some(spare) => spare,
+            None => Spare {
+                c: p1.c.duplicate()?,
+                g: p1.g.duplicate()?,
+                terms: Vec::new(),
+            },
         };
         let integrate = |x0: &mut Vector, x1: &Vector, x2: Option<&Vector>, y: &[f64]| {
             x0.with_array_mut(|x0| {
@@ -234,6 +327,19 @@ impl Integral {
         };
         y.with_array(|y| integrate(&mut c, &p1.c, p2.map(|p| &p.c), y))????;
         fluxes.with_array(|y| integrate(&mut g, &p1.g, p2.map(|p| &p.g), y))????;
+        e.clear();
+        match p2 {
+            None => e.extend((p1.terms.iter().zip(terms)).map(|(x1, y)| x1 + y / a0)),
+            Some(p2) => e.extend(
+                (p1.terms.iter().zip(terms).zip(&p2.terms))
+                    .map(|((x1, y), x2)| x1 + (y - a2 * (x2 - x1)) / a0),
+            ),
+        }
+        // No term: the amounts were added at the points.
+        let positivity = match p2 {
+            None => p1.positivity,
+            Some(p2) => p1.positivity - a2 * (p2.positivity - p1.positivity) / a0,
+        };
         // The source is 1 * f, and 0 * b and g.
         let [s1, r1] = p1.source;
         let source = match p2 {
@@ -251,7 +357,14 @@ impl Integral {
                 )
             });
         }
-        self.stages.push(Node { t, c, g, source });
+        self.stages.push(Node {
+            t,
+            c,
+            g,
+            source,
+            terms: e,
+            positivity,
+        });
         Ok(())
     }
 
@@ -274,8 +387,7 @@ impl Integral {
             .history
             .pop()
             .expect("the history has the current time");
-        self.spare
-            .extend(self.history.drain(..).map(|node| [node.c, node.g]));
+        self.spare.extend(self.history.drain(..).map(Node::spare));
         self.recycle_stages(f64::NEG_INFINITY);
         self.history.extend([start, end]);
         self.restart = false;

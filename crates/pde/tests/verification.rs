@@ -358,7 +358,7 @@ fn options_are_scoped_to_the_problem() {
 
 /// `SolverOptions::linear_rtol` is the relative tolerance of the linear solves of the problem
 /// (read back from its solver, 1e-10 by default), and `-ksp_rtol` in the PETSc options of the
-/// study overrides it.
+/// study overrides it; so does `-snes_rtol` for the nonlinear solve.
 #[test]
 fn linear_rtol_sets_ksp_rtol() {
     let p = Petsc::init(&[]).unwrap();
@@ -388,6 +388,12 @@ fn linear_rtol_sets_ksp_rtol() {
         petsc_options: "-ksp_rtol 1e-8".to_string(),
     };
     assert_eq!(rtol(&overridden), 1e-8);
+    // The tolerance of the nonlinear solve defaults to it; `-snes_rtol` of the options wins.
+    let nonlinear = SolverOptions {
+        linear_rtol: 1e-6,
+        petsc_options: "-ksp_rtol 1e-8 -snes_rtol 1e-7".to_string(),
+    };
+    assert_eq!(rtol(&nonlinear), 1e-7);
 }
 
 #[test]
@@ -466,8 +472,8 @@ fn steps_end_at_the_requested_times() {
         problem.step_to(t).unwrap();
         assert_eq!(problem.time(), t);
     }
-    // phi decays with exp(-LAMBDA t), up to the spatial error (2.6e-3: the mass antidiffusion
-    // of algebraic flux correction is limited, partly lumped).
+    // phi decays with exp(-LAMBDA t), up to the spatial error (2.6e-3, against 1.5e-3 of SUPG:
+    // the reaction is lumped).
     let error = problem
         .l2_error(|x, t| (-LAMBDA * t).exp() * phi(x))
         .unwrap();

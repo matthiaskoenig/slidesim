@@ -129,6 +129,37 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   Peclet number 100: by 0.7 % of its height), and at the top of a rising front it overshoots (by
   2 % on the toy lobule), whatever the spatial scheme. Backward Euler (`-ts_bdf_order 1`) keeps
   the bounds of the limiter.
+- **Positivity, strict.** Each step is checked when it ends. A value below \(-\varepsilon\), with
+  \(\varepsilon\) the relative tolerance of the solves (`solver.linear_rtol`, or `-snes_rtol`)
+  times the largest absolute value of the field (its Dirichlet values included), is a real
+  undershoot: the step is taken again from the same start with backward Euler, which with the
+  low-order operator, the limiter and the lumped sinks keeps every value non-negative for any step
+  size; BDF2 goes on after it with the history of the two solutions. A value below
+  \(-\varepsilon\) after backward Euler too, or under a time integration of the options which
+  cannot fall back (`-ts_type cn`), ends the run with an error naming the field, the time and the
+  value. Values in \([-\varepsilon, 0)\) are the residual of the solves near zero: they are set
+  to zero, and the amount this adds, \(\int \phi\) of the change, is booked in the mass balance as
+  `positivity`. So no value is ever below zero. The steps taken again are counted
+  (`Problem::fallbacks`): in the backflow layer of an outflow without condition (BDF2 undershot by
+  1.9 % there) and under stiff sinks (`kappa dt` 1500: every second step).
+- **Element terms** (the driven coupling of the cells, `Problem::set_element_terms`): per coarse
+  element \(e_i\) a sink \(-\kappa_i u\) (1/s), implicit and lumped as the reaction (the diagonal
+  \(\sum_i \kappa_i w_{ij}\), \(w_{ij} = \int_{e_i} \phi v_j\)), and a release \(f_i\) (an amount
+  rate), explicit, distributed over the nodes of the element in proportion to \(w_{ij}\). The sink
+  is part of the operator of every multigrid level (every level resolves the coarse elements).
+  The multigrid is kept while the diagonal terms of the Jacobian, \(s\, m_j + \kappa_j\) (shift
+  \(s\), lumped mass \(m_j\), lumped sink), stay within a factor of 2 of those it was built with:
+  the rule of the shift, which without a sink it is. What the terms carry per element, the
+  integral of \(f_i - \kappa_i \int_{e_i} \phi u\) by the weights of the BDF steps over every node
+  of the element, is what the coupling compares with the cells' exchange; at Dirichlet nodes the
+  field neither loses nor gains it (the boundary holds them), and their share counts as
+  `resupply` of their tag.
+- **Checkpoints** (`Problem::checkpoint`, `Problem::restore`): the solution, its time and step,
+  the integrals of the balance and of the element terms, the source and the terms, and the state of
+  the multigrid (assembled and set up again if it was rebuilt since). A restore starts the time
+  integration afresh from the solution (PETSc's `TSBDF` does not give out its history), so the
+  repeat of a step from a checkpoint where it started afresh (as after the exchange with the
+  cells) is bit for bit the step before.
 - **Nonlinear solves**: the limiter makes the equations of a step nonlinear (piecewise linear in
   the solution). Newton's method (`SNESNEWTONLS`, PETSc's backtracking line search) with the exact
   derivative of the limited fluxes, which with the bounds fixed over the step depend on the values
@@ -147,9 +178,9 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   the fields of 1 and 2 processes differ by 5e-11; 1e-10 everywhere, the cells included, takes the
   solves to 1e-12, see [Running a study](../usage.md)). With fixed steps the time integration has
   no error estimate to derive the tolerance from, so the study sets it: the SPT examples solve to
-  1e-6. A solver which does not converge is an error, not a silently wrong step. The solution is
-  non-negative up to the tolerance of the solves: values near zero (ahead of a front) take on
-  errors of its size (-3e-11 at 1e-10 on the toy lobule).
+  1e-6. A solver which does not converge is an error, not a silently wrong step. Values near zero
+  (ahead of a front) take on errors of the size of the tolerance (-3e-11 at 1e-10 on the toy
+  lobule), which the steps set to zero (see Positivity above).
 - **Geometric multigrid** (`PCMG`, V-cycles) over the refinement levels of the mesh. The coarser
   levels discretize the same equation again (coefficients and velocity at their own quadrature
   points), not the Galerkin product. Smoothers: 2 iterations of Chebyshev preconditioned by
@@ -163,9 +194,13 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   on the operator assembled from libCEED, several times cheaper to apply than the matrix-free
   one for P1 triangles ([performance](../results/2026-11-m3-performance.md)).
 - **Reuse**: the operators and the multigrid are built once per field; the multigrid is built
-  again only when the shift of the step moves by more than a factor of 2. The Jacobian is
-  assembled at each Newton iteration from the Galerkin entries kept from the first assembly and
-  the derivatives of the limited fluxes on the edges, one pass over the entries.
+  again only when the shift of the step (or the sink of the element terms) moves the diagonal of
+  the Jacobian by more than a factor of 2. The Jacobian is assembled at each Newton iteration
+  from the Galerkin entries kept from the first assembly and the derivatives of the limited
+  fluxes on the edges, one pass over the entries. It takes the linearization of the limiter from
+  the residual before it, at the same state (the Newton iterations evaluate the residual at each
+  iterate first), and so does the integral of the stage which ends the iterations: the limited
+  fluxes are computed once per iterate.
 
 The solvers of a field take the PETSc options prefix `<field id>_`, so every choice above can be
 changed per field from the study or the command line ([Running a study](../usage.md#petsc-options)).
@@ -177,7 +212,7 @@ changed per field from the study or the command line ([Running a study](../usage
 
 \[
 \begin{aligned}
-\text{storage rate} = {} & \text{source} + \text{exchange} - \text{advection defect} \\
+\text{storage rate} = {} & \text{source} + \text{exchange} + \text{positivity} - \text{advection defect} \\
 & + \sum_{\text{tags}} \left(\text{advective} + \text{diffusive} + \text{resupply}\right)
 \end{aligned}
 \]
@@ -189,8 +224,11 @@ all nodes, the artificial diffusion and the limited fluxes cancel edge by edge, 
 terms have the sums of the consistent ones, so the balance has the terms of the Galerkin form.
 The terms are integrated by the weights of the BDF steps (the limited fluxes, which depend on the
 solution nonlinearly, as computed at each stage), the changes between steps (the exchange with
-the cells) included, and add up to the change of the amount exactly, up to the residuals of the
-solves. The `advection_defect` measures the
+the cells) and the element terms (as `exchange`, their share at Dirichlet nodes as `resupply`)
+included, and add up to the change of the amount exactly, up to the residuals of the solves. The
+values set to zero after a step change the history of the next BDF2 steps; their `positivity` is
+integrated by the same recurrence with no term at the stages, so that it is what they add to the
+amount through the steps. The `advection_defect` measures the
 non-conservation of the velocity: up to 21 % of the portal inflow with the primal P1 Darcy
 velocity of milestone 2 ([results](../results/2026-11-m2-real-slide.md#advection_defect)), zero to
 rounding with the conservative velocity of milestone 3.

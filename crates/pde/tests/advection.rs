@@ -276,9 +276,9 @@ fn front(p: &Petsc, test: &str) -> (Problem, Mesh) {
 }
 
 /// The front at the cell Peclet number 100, where the physical width of the front is below the
-/// mesh size: algebraic flux correction keeps it without oscillations (at t = 0.5 min -1.5e-13,
-/// the tolerance of the solves, max 1.0015, the extrapolation of BDF2 at the top of the rising
-/// front). SUPG, linear, reduced the oscillations of the Galerkin method (18 % at the Courant
+/// mesh size: algebraic flux correction keeps it without oscillations (at t = 0.5 min 0, values
+/// within the tolerance of the solves below it set to zero, max 1.0015, the extrapolation of BDF2
+/// at the top of the rising front). SUPG, linear, reduced the oscillations of the Galerkin method (18 % at the Courant
 /// number 0.5) but did not remove them: min -0.033 and max 1.066 at this Courant number, 0.25.
 #[test]
 fn front_without_oscillations() {
@@ -292,7 +292,7 @@ fn front_without_oscillations() {
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     println!("front at t = 0.5: min {min}, max {max}");
-    assert!(min >= -1e-9, "undershoot {min}");
+    assert!(min >= 0.0, "undershoot {min}");
     assert!(max <= 1.01, "overshoot {max}");
     // The front is at x = 0.5: half of the unit square is filled.
     let mass = problem.total_mass().unwrap();
@@ -434,11 +434,12 @@ fn advection_without_flow_is_unsupported() {
     }
 }
 
-/// `storage_rate - source - sum(boundary) + advection_defect`, relative to the largest of the
-/// terms.
+/// `storage_rate - source - sum(boundary) - positivity + advection_defect`, relative to the
+/// largest of the terms.
 fn imbalance(balance: &pde::MassBalance) -> f64 {
     let boundary: f64 = balance.boundary.iter().map(BoundaryInflow::total).sum();
-    let residual = balance.storage_rate - balance.source - boundary + balance.advection_defect;
+    let residual = balance.storage_rate - balance.source - boundary - balance.positivity
+        + balance.advection_defect;
     let scale = balance
         .boundary
         .iter()
@@ -796,9 +797,11 @@ fn backflow_without_condition() {
     println!("L2 norm at t = 1: {energy}, at t = 0: {initial}; min {min}, max {max}");
     assert!(energy < 0.99 * initial, "{energy}");
     // Bounded: the backflow makes a layer at `right` (the substance-free fluid coming in), where
-    // the values fall: BDF2 undershoots there (min -0.019; with backward Euler the values stay
-    // within [0, 1], min 1.2e-7); SUPG oscillated (min -0.104, max 1.043).
-    assert!(min >= -0.025 && max <= 1.0 + 1e-9, "min {min}, max {max}");
+    // the values fall: BDF2 undershoots there (min -0.019 before the positivity fallback), and the
+    // steps which would go below zero are taken again with backward Euler, which stays within
+    // [0, 1]; SUPG oscillated (min -0.104, max 1.043).
+    assert!(min >= 0.0 && max <= 1.0 + 1e-9, "min {min}, max {max}");
+    assert!(problem.fallbacks() > 0);
 }
 
 /// The backflow term is in the operator as PETSc sees it: its products, its diagonal and its

@@ -5,6 +5,7 @@
 //!     "times": [...], "l2_norm": [...], "total_mass": [...],
 //!     "mass_balance": [null | {
 //!         "storage_rate": ..., "source": ..., "advection_defect": ..., "exchange": ...,
+//!         "positivity": ...,
 //!         "boundary": {"<tag>": {"advective": ..., "diffusive": ..., "resupply": ...}}}]}},
 //!  "solver": {"linear_rtol": ...},
 //!  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
@@ -23,9 +24,11 @@
 //! ([`Problem::interval_balance`], every term in mM*um^2/s; `null` for an interval of no
 //! length, as at time 0):
 //! `storage_rate = source + sum over the tags of (advective + diffusive + resupply) + exchange
-//! - advection_defect`, the inflow through each tag of the boundary positive into the domain
-//! ([`pde::BoundaryInflow`]), `exchange` what the cells gave to the field, and `resupply` what
-//! the Dirichlet values of a tag resupplied when the cells changed the field next to them.
+//! + positivity - advection_defect`, the inflow through each tag of the boundary positive into
+//! the domain ([`pde::BoundaryInflow`]), `exchange` what the cells gave to the field,
+//! `positivity` what setting the values within the tolerance of the solves below zero to zero
+//! added after the steps, and `resupply` what the Dirichlet values of a tag resupplied when the
+//! cells changed the field next to them.
 //! `storage_rate` is the change of `total_mass` over the interval divided by its length, and
 //! the terms add up to it exactly, up to the residuals of the linear solves.
 //! `solver` holds the relative tolerance of the linear solves of the transport the run used
@@ -160,6 +163,7 @@ pub struct BalanceSummary {
     pub source: f64,
     pub advection_defect: f64,
     pub exchange: f64,
+    pub positivity: f64,
     /// The inflow through each tag of the boundary, positive into the domain.
     pub boundary: BTreeMap<String, InflowSummary>,
 }
@@ -179,6 +183,7 @@ impl From<MassBalance> for BalanceSummary {
             source: balance.source,
             advection_defect: balance.advection_defect,
             exchange: balance.exchange,
+            positivity: balance.positivity,
             boundary: balance
                 .boundary
                 .into_iter()

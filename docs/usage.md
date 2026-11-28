@@ -96,7 +96,7 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     "times": [...], "l2_norm": [...], "total_mass": [...],
     "mass_balance": [null | {
         "storage_rate": ..., "source": ..., "advection_defect": ...,
-        "exchange": ...,
+        "exchange": ..., "positivity": ...,
         "boundary": {"<tag>": {
             "advective": ..., "diffusive": ..., "resupply": ...}}}]}},
  "solver": {"linear_rtol": ...},
@@ -120,14 +120,18 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 
     \[
     \begin{aligned}
-    \text{storage_rate} = {} & \text{source} + \text{exchange} - \text{advection_defect} \\
+    \text{storage_rate} = {} & \text{source} + \text{exchange} + \text{positivity}
+    - \text{advection_defect} \\
     & + \sum_{\text{tags}} \left(\text{advective} + \text{diffusive} + \text{resupply}\right)
     \end{aligned}
     \]
 
     The inflow through each tag of the boundary is positive into the domain, split into its
-    advective and diffusive part; `exchange` is what the cells gave to the field, `resupply` what
-    the Dirichlet values of a tag resupplied when the cells changed the field next to them, and
+    advective and diffusive part; `exchange` is what the cells gave to the field, `positivity`
+    what setting the values below zero within the tolerance of the solves to zero added after the
+    steps (a step which leaves a value further below zero is taken again with backward Euler, see
+    [the transport](methods/transport.md)), `resupply` what the Dirichlet values of a tag
+    resupplied when the cells changed the field next to them, and
     `advection_defect` the non-conservation of the velocity (zero for the conservative velocity of
     milestone 3). `storage_rate` is the change of `total_mass` over the interval divided by its
     length, and the terms add up to it exactly, up to the residuals of the solves.
@@ -135,7 +139,8 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 `solver`
 :   The relative tolerance of the solves of the transport the run used: `linear_rtol`
     of the study's `solver`, or `-ksp_rtol` of its PETSc options (the loosest of the fields, if
-    the options set one per field). The residuals of the mass balances scale with it.
+    the options set one per field), or `-snes_rtol`, which sets that of the nonlinear solve of
+    each step alone. The residuals of the mass balances scale with it.
 
 `perfusion`
 :   With perfusion: the flow through each pressure tag (`tag_flows`, um^2/s, positive into the

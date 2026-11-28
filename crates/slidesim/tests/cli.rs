@@ -205,8 +205,8 @@ fn other_time_integration_runs_without_balance() {
 
 /// The mass balances of the field `field` of `<out>/summary.json`, one per output time: `None`
 /// for an interval of no length, else the terms by name (`storage_rate`, `source`,
-/// `advection_defect`, `exchange`, `<tag>.advective`, `<tag>.diffusive`, `<tag>.resupply`), in
-/// the order of the file.
+/// `advection_defect`, `exchange`, `positivity`, `<tag>.advective`, `<tag>.diffusive`,
+/// `<tag>.resupply`), in the order of the file.
 fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
     let summary = summary_json(out);
     let balances = summary["fields"][field]["mass_balance"]
@@ -220,11 +220,16 @@ fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
                 return None;
             }
             let number = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{balance}"));
-            let mut terms: Vec<(String, f64)> =
-                ["storage_rate", "source", "advection_defect", "exchange"]
-                    .iter()
-                    .map(|key| (key.to_string(), number(&balance[key])))
-                    .collect();
+            let mut terms: Vec<(String, f64)> = [
+                "storage_rate",
+                "source",
+                "advection_defect",
+                "exchange",
+                "positivity",
+            ]
+            .iter()
+            .map(|key| (key.to_string(), number(&balance[key])))
+            .collect();
             for (tag, inflow) in balance["boundary"].as_object().unwrap() {
                 for part in ["advective", "diffusive", "resupply"] {
                     terms.push((format!("{tag}.{part}"), number(&inflow[part])));
@@ -249,8 +254,8 @@ fn scale(terms: &[(String, f64)]) -> f64 {
     terms.iter().fold(0.0, |m, (_, x)| m.max(x.abs()))
 }
 
-/// Asserts that the balance `terms` closes, `storage_rate = source + inflows + exchange -
-/// advection_defect`, within 1e-8 of its largest term.
+/// Asserts that the balance `terms` closes, `storage_rate = source + inflows + exchange +
+/// positivity - advection_defect`, within 1e-8 of its largest term.
 fn assert_closes(terms: &[(String, f64)]) {
     let inflows: f64 = terms
         .iter()
@@ -261,9 +266,12 @@ fn assert_closes(terms: &[(String, f64)]) {
         })
         .map(|(_, x)| x)
         .sum();
-    let residual =
-        term(terms, "storage_rate") - term(terms, "source") - inflows - term(terms, "exchange")
-            + term(terms, "advection_defect");
+    let residual = term(terms, "storage_rate")
+        - term(terms, "source")
+        - inflows
+        - term(terms, "exchange")
+        - term(terms, "positivity")
+        + term(terms, "advection_defect");
     assert!(
         residual.abs() <= 1e-8 * scale(terms),
         "residual {residual:e}: {terms:?}"

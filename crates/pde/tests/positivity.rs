@@ -145,12 +145,6 @@ fn extrema(p: &Petsc, problem: &Problem) -> (f64, f64) {
     (-comm.max_real(-min).unwrap(), comm.max_real(max).unwrap())
 }
 
-/// How far below zero (mM) values near zero may come out, at the default tolerance of the solves
-/// (`SolverOptions::linear_rtol`, 1e-10, for concentrations of order 1): the nonlinear solve of a
-/// step stops with a residual of that size relative to its first, which leaves errors of about
-/// that size in the solution, also where its values are near zero (measured down to -1.1e-10).
-const SOLVE_TOLERANCE: f64 = 1e-9;
-
 /// The cell Peclet number of [`steep_front_stays_non_negative`].
 const FRONT_PECLET: f64 = 100.0;
 
@@ -162,7 +156,8 @@ const FRONT_COURANT: f64 = 0.5;
 /// concentration 1 on the portal wall entering a concentration of 0, with the diffusion of the cell
 /// Peclet number 100 at the largest speed (`Pe = |w| h / (2 phi d)`, `h` the longest edge of the
 /// finest cells) and the step of the Courant number 0.5 there (`|w| dt / (phi h)`). The minimum of
-/// every step is non-negative, up to the tolerance of the solves ([`SOLVE_TOLERANCE`]). SUPG,
+/// every step is non-negative: the solves leave values below zero within their tolerance (down to
+/// -1.1e-10 measured), which the steps set to zero (see `Problem::step_to`). SUPG,
 /// linear, undershot below the front by 12 % of the jump (measured minimum -0.118 at the first
 /// step, before algebraic flux correction replaced it). (The maximum exceeds 1 by up to 2 %: BDF2
 /// extrapolates the rising values at the top of the front, see [`discrete_maximum_principle`].)
@@ -212,16 +207,14 @@ fn steep_front_stays_non_negative() {
         let (min, max) = extrema(&p, &problem);
         lowest = lowest.min(min);
         highest = highest.max(max);
-        assert!(
-            min >= -SOLVE_TOLERANCE,
-            "step {n}: minimum {min:e} (maximum {max})"
-        );
+        assert!(min >= 0.0, "step {n}: minimum {min:e} (maximum {max})");
     }
     println!(
         "lowest minimum {lowest:e}, highest maximum {highest}; {} Newton iterations, {} linear \
-         iterations in {steps} steps",
+         iterations in {steps} steps, {} fallbacks",
         problem.nonlinear_iterations().unwrap(),
-        problem.linear_iterations().unwrap()
+        problem.linear_iterations().unwrap(),
+        problem.fallbacks()
     );
     // The front moved in: substance entered.
     assert!(problem.total_mass().unwrap() > 0.0);
@@ -247,8 +240,8 @@ fn longest_edge(mesh: &Mesh, level: usize) -> f64 {
 
 /// A square pulse of 1 in a concentration of 0, carried by the uniform flow along `x` with the cell
 /// Peclet number 100 (refinement 3), into the inflow of 0 through `left`, and spread by diffusion:
-/// without sources no value leaves the bounds of the initial values, `[0, 1]`, at any step (up to
-/// the tolerance of the solves). With backward Euler (`-ts_bdf_order 1`), for which the scheme
+/// without sources no value leaves the bounds of the initial values, `[0, 1]`, at any step (the
+/// largest up to the tolerance of the solves). With backward Euler (`-ts_bdf_order 1`), for which the scheme
 /// keeps the bounds whatever the step: BDF2, of the second order, cannot (Bolley and Crouzeix
 /// 1978), and at the trailing edge of the pulse, where the values fall, it undershoots with any
 /// spatial scheme (with algebraic flux correction by 0.0071 at the third step, see
@@ -295,7 +288,7 @@ fn discrete_maximum_principle() {
         problem.step_to(f64::from(n) * dt).unwrap();
         let (min, max) = extrema(&p, &problem);
         assert!(
-            min >= -tolerance && max <= 1.0 + tolerance,
+            min >= 0.0 && max <= 1.0 + tolerance,
             "step {n}: min {min:e}, max {max}"
         );
     }
@@ -303,6 +296,79 @@ fn discrete_maximum_principle() {
     println!("after {steps} steps: min {min:e}, max {max}");
     // Diffusion and the low-order part flattened the pulse, which kept its mass.
     assert!(max < 1.0, "{max}");
+}
+
+/// The square pulse of [`discrete_maximum_principle`] with BDF2: the limiter is active (more
+/// Newton iterations than stages), BDF2 undershoots at the trailing edge, where the steps fall
+/// back to backward Euler, and the balance over each interval closes all the same, with the
+/// limited fluxes as computed at the stages and the positivity booked.
+#[test]
+fn interval_balance_closes_with_the_limiter() {
+    let p = Petsc::init(&[]).unwrap();
+    let refinements = 3;
+    let mesh = unit_square(&p, refinements);
+    let scratch = Scratch::new("interval_balance_closes_with_the_limiter");
+    let maps = direction_maps(&scratch, &mesh);
+    let a = 1.0;
+    let flow = flow_along_x(&mesh, &maps, a);
+    let d = a * mesh_size(refinements) / (2.0 * 100.0);
+    let field = field(d, 0.0, 1.0, true, vec![dirichlet("left", 0.0)]);
+    let inputs = Inputs {
+        maps: &maps,
+        flow: Some(&flow),
+    };
+    let dt = 0.5 * mesh_size(refinements) / a;
+    let mut problem = Problem::new(
+        &mesh,
+        &field,
+        &fixed(16.0 * dt, dt),
+        &ceed(),
+        &SolverOptions::with_petsc_options("-ksp_rtol 1e-12"),
+        &inputs,
+    )
+    .unwrap();
+    // Near the outflow `right`, which it reaches in the 16 steps.
+    problem
+        .set_initial_condition(|[x, y]| {
+            if (0.6..=0.85).contains(&x) && (0.3..=0.7).contains(&y) {
+                1.0
+            } else {
+                0.0
+            }
+        })
+        .unwrap();
+    let mut outflow = 0.0;
+    for interval in 0..4 {
+        problem.start_interval().unwrap();
+        problem.step_to(f64::from(4 * (interval + 1)) * dt).unwrap();
+        let b = problem.interval_balance().unwrap();
+        let inflows: f64 = b.boundary.iter().map(|i| i.total()).sum();
+        let residual =
+            b.storage_rate - (b.source + inflows + b.exchange + b.positivity - b.advection_defect);
+        let scale = b
+            .boundary
+            .iter()
+            .flat_map(|i| [i.advective.abs(), i.diffusive.abs()])
+            .chain([b.storage_rate.abs(), b.positivity.abs()])
+            .fold(0.0, f64::max);
+        println!("interval {interval}: residual {residual:e} of {scale:e}: {b:?}");
+        let right = b.boundary.iter().find(|i| i.tag == "right").unwrap();
+        outflow -= right.advective;
+        assert!(residual.abs() <= 1e-9 * scale, "{residual:e} of {scale:e}");
+        let (min, _) = extrema(&p, &problem);
+        assert!(min >= 0.0, "{min:e}");
+    }
+    let stages = problem.jacobian_shifts().len();
+    let newton = problem.nonlinear_iterations().unwrap();
+    println!(
+        "{newton} Newton iterations in {stages} stages, {} fallbacks",
+        problem.fallbacks()
+    );
+    assert!(
+        newton > stages,
+        "{newton} Newton iterations in {stages} stages"
+    );
+    assert!(outflow > 0.0, "the pulse did not reach the outflow");
 }
 
 /// `sin(pi x) sin(pi y)`, zero on the four sides of the unit square.
@@ -488,15 +554,40 @@ fn fct_against_convex_limiting() {
             case.name(),
             fct / convex
         );
-        assert!(
-            convex_min >= -SOLVE_TOLERANCE && fct_min >= -SOLVE_TOLERANCE,
-            "{}",
-            case.name()
-        );
+        assert!(convex_min >= 0.0 && fct_min >= 0.0, "{}", case.name());
         assert!(
             fct >= 0.8 * convex,
             "{}: FCT better by more than 20 %: {fct} against {convex}",
             case.name()
         );
     }
+}
+
+#[test]
+fn mpi_world_has_the_expected_size() {
+    let p = Petsc::init(&[]).unwrap();
+    assert_eq!(p.comm().size(), test_support::ranks());
+}
+
+#[test]
+fn parallel_on_2_processes() {
+    test_support::parallel(
+        2,
+        &[
+            "mpi_world_has_the_expected_size",
+            "discrete_maximum_principle",
+            "interval_balance_closes_with_the_limiter",
+        ],
+    );
+}
+
+#[test]
+fn parallel_on_3_processes() {
+    test_support::parallel(
+        3,
+        &[
+            "mpi_world_has_the_expected_size",
+            "discrete_maximum_principle",
+        ],
+    );
 }

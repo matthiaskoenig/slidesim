@@ -88,10 +88,12 @@ Output files in DIR:
                           before, each term its mean rate there; null at time 0, and
                           throughout if PETSc options chose another time integration than
                           BDF2):
-                          storage_rate, source, advection_defect, exchange (given by the cells)
-                          and, per boundary tag, the advective and diffusive inflow and the
-                          resupply of Dirichlet values next to the cells (storage_rate = source
-                          + inflows + exchange - advection_defect); with perfusion also
+                          storage_rate, source, advection_defect, exchange (given by the cells),
+                          positivity (added where values within the solver tolerance below zero
+                          were set to zero) and, per boundary tag, the advective and diffusive
+                          inflow and the resupply of Dirichlet values next to the cells
+                          (storage_rate = source + inflows + exchange + positivity -
+                          advection_defect); with perfusion also
                           perfusion.tag_flows (um^2/s per pressure tag, positive into the
                           domain) and perfusion.pressure_islands (the count and area_um2 of the
                           parts no pressure tag reaches: pressure 0, no flow); with cells also

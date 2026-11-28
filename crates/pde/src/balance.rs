@@ -21,7 +21,7 @@ pub const UNTAGGED: &str = "(untagged)";
 /// mean rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s, from the discrete
 /// equations of [`crate::Problem`]:
 ///
-/// `storage_rate = source + sum(boundary totals) + exchange - advection_defect`,
+/// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`,
 ///
 /// up to the residuals of the linear solves.
 ///
@@ -66,13 +66,17 @@ pub const UNTAGGED: &str = "(untagged)";
 ///   the mesh, then [`UNTAGGED`] if there are edges of the boundary without tag;
 /// - `advection_defect`: `int u . grad c - int_Gamma (u . n) c`;
 /// - `exchange`: what cell models gave to the field (negative where they took it,
-///   [`crate::Exchange`]), between the steps ([`crate::Problem::modify`]); the substance the
-///   Dirichlet values resupplied at the same time counts as inflow through their tags
-///   ([`BoundaryInflow::resupply`]). Zero at the end of a step
-///   ([`crate::Problem::mass_balance`]); over an interval
-///   ([`crate::Problem::interval_balance`]) the amounts the changes booked:
+///   [`crate::Exchange`]): between the steps ([`crate::Problem::modify`]), and over the steps by
+///   the sink and source of the element terms ([`crate::Problem::set_element_terms`]), over every
+///   node of their elements; the substance the Dirichlet values resupplied at the same time (the
+///   share of the terms and of the changes at their nodes, which they hold fixed) counts as
+///   inflow through their tags ([`BoundaryInflow::resupply`]). At the end of a step
+///   ([`crate::Problem::mass_balance`]) the rate of the element terms; over an interval
+///   ([`crate::Problem::interval_balance`]) the amounts the changes booked and the terms carried;
+/// - `positivity`: what setting values below zero within the tolerance of the solves to zero
+///   added after the steps (see [`crate::Problem::step_to`]); zero where no value was set:
 ///
-/// `storage_rate = source + sum(boundary totals) + exchange - advection_defect`.
+/// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`.
 ///
 /// The velocity on an edge of the boundary is that of the flow at its Gauss points
 /// ([`crate::Flow::edge_velocity`]): the conservative velocity of its cell, whose normal
@@ -84,6 +88,7 @@ pub struct MassBalance {
     pub boundary: Vec<BoundaryInflow>,
     pub advection_defect: f64,
     pub exchange: f64,
+    pub positivity: f64,
 }
 
 /// The inflow through the edges of the boundary one tag counts for (see [`MassBalance`]), in
@@ -96,8 +101,8 @@ pub struct MassBalance {
 ///   several Dirichlet tags counts for the one listed last, as its value does); at a flux tag
 ///   `int q` over its edges; zero elsewhere (free outflow: no diffusive flux);
 /// - `resupply`: at a Dirichlet tag, what its fixed values resupplied when cell models changed
-///   the field next to it (negative where they took substance away, see [`crate::Exchange`]);
-///   zero elsewhere, and at the end of a step.
+///   the field next to it or the element terms took from it or gave to it at its nodes (negative
+///   where they took substance away, see [`crate::Exchange`]); zero elsewhere.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundaryInflow {
     pub tag: String,
@@ -460,6 +465,7 @@ impl Balance {
             boundary,
             advection_defect: advection - comm.sum_real(through)?,
             exchange: 0.0,
+            positivity: 0.0,
         })
     }
 }

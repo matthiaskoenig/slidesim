@@ -325,16 +325,27 @@ impl Correction {
         step_before: bool,
         out: &mut [f64],
     ) -> Result<()> {
-        let u = u.with_array(<[f64]>::to_vec)?;
-        let u_t = u_t.with_array(<[f64]>::to_vec)?;
+        // The arrays in place: this runs at every residual of the nonlinear solves.
+        u.with_array(|u| u_t.with_array(|u_t| self.fluxes_of(u, u_t, step_before, out)))???;
+        Ok(())
+    }
+
+    /// [`Correction::fluxes`] of the entries `u` and `u_t` of the local vectors.
+    fn fluxes_of(
+        &mut self,
+        u: &[f64],
+        u_t: &[f64],
+        step_before: bool,
+        out: &mut [f64],
+    ) -> Result<()> {
         let [max, min] = if step_before {
             &self.before
         } else {
             &self.start
         };
         let rooms = Rooms {
-            u: &u,
-            u_t: &u_t,
+            u,
+            u_t,
             max,
             min,
             essential: &self.essential,
