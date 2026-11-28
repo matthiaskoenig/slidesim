@@ -9,7 +9,7 @@ regime.
 
 **Architecture:** sbmlsim-core gains driven species (a load-time transform of the IR: a driven
 species reads a linear path given through parameters, an accumulator state counts its exchange)
-on the engine, the C QFunction and the kernel (contract `kernel/2`), released as 0.43.0. slidesim
+on the engine, the C QFunction and the kernel (contract `kernel/2`), released as 0.44.0. slidesim
 makes its transport positivity preserving (algebraic flux correction instead of SUPG, lumped
 mass, BDF2 with a BDF1 fallback), gives `pde::Problem` per-element sink and source terms,
 checkpoints and an `exchange` balance term, and replaces the Strang coupling by the driven
@@ -49,7 +49,7 @@ crates by git `tag`.
   - sbmlsim-core: a worktree `~/git/sbmlsim-core-driven` on branch `feat/driven-species` from
     `origin/develop` (c68a9f5 or newer; the main checkout `~/git/sbmlsim-core` is someone else's
     and stays untouched). Pull request to `develop`; Claude merges it after green CI and cuts
-    the release 0.43.0 by the repository's process (user's decision 2026-11-28).
+    the release 0.44.0 by the repository's process (user's decision 2026-11-28).
 - sbmlsim-core's checks: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D
   warnings`, `cargo test --all-features`, the wasm lines of its `ci.yml` (engine on
   wasm32-wasip1, `sbmlsim-wasm`), `node --test js/test`, `cd js && npm ci && node build.mjs
@@ -215,20 +215,20 @@ JSON), `js/compile.mjs` (`compileKernel(sbml, { driven = [] } = {})`), `js/kerne
 - [ ] **Step 4: Run** the sbmlsim-core checks. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(kernel): kernel/2 with driven species`.
 
-### Task 6 (track A): sbmlsim-core: docs, pull request, merge, release 0.43.0
+### Task 6 (track A): sbmlsim-core: docs, pull request, merge, release 0.44.0
 
 **Files:** `docs/semantics.md` (section "Driven species": meaning, the path, the accumulator,
 refusals, an example), `docs/rust.md` (the stepper and QFunction sections), `docs/compiling.md`
-(`--driven`), `release-notes/0.43.0.md`, the version places of `docs/development.md` "Release".
+(`--driven`), `release-notes/0.44.0.md`, the version places of `docs/development.md` "Release".
 
 - [ ] **Step 1:** Write the docs; push `feat/driven-species`; open the pull request to `develop`
   `Driven species: a species that follows a given path, with its exchange counted (kernel/2)`.
 - [ ] **Step 2:** Wait for CI green; fix what fails; review (controller); merge (the repository's
   squash convention).
-- [ ] **Step 3:** Release 0.43.0 exactly by `docs/development.md` "Release" (release branch, all
-  version places, `node build.mjs --check`, the checks, PR, merge, tag `v0.43.0`, `publish.yml`
+- [ ] **Step 3:** Release 0.44.0 exactly by `docs/development.md` "Release" (release branch, all
+  version places, `node build.mjs --check`, the checks, PR, merge, tag `v0.44.0`, `publish.yml`
   green, GitHub release present), then its demo-assets step.
-- [ ] **Step 4:** Verify `gh-axi release list -R matthiaskoenig/sbmlsim-core` shows 0.43.0 and
+- [ ] **Step 4:** Verify `gh-axi release list -R matthiaskoenig/sbmlsim-core` shows 0.44.0 and
   npm/PyPI published.
 
 ### Task 7 (track B): slidesim: positivity-preserving transport (algebraic flux correction)
@@ -298,11 +298,11 @@ carries the sink/source), `crates/pde/src/exchange.rs`, `crates/pde/tests/coupli
 - [ ] **Step 4: Run** `scripts/check.sh`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(pde): element sink and source, checkpoints, positivity fallback`.
 
-### Task 9: slidesim: sbmlsim-core 0.43.0, `kernel/2`, driven cells
+### Task 9: slidesim: sbmlsim-core 0.44.0, `kernel/2`, driven cells
 
 Depends on Task 6 (release) and runs after Tasks 7 and 8 are merged into the branch.
 
-**Files:** `Cargo.toml`, locks, `deps/versions.env` (0.43.0), `crates/cells/src/{lib.rs,model.rs,
+**Files:** `Cargo.toml`, locks, `deps/versions.env` (0.44.0), `crates/cells/src/{lib.rs,model.rs,
 engine.rs,batched.rs,kernel.rs}`, `crates/cells/tests/driven.rs` (create), `wasm/js/slidesim.mjs`,
 `wasm/js/slidesim.d.ts`, `wasm/host`, `docs/contracts.md`
 
@@ -325,7 +325,7 @@ engine.rs,batched.rs,kernel.rs}`, `crates/cells/tests/driven.rs` (create), `wasm
 - [ ] **Step 3: Implement** (compile the cell model with the linked species driven; write
   `X__value`, `X__slope`, `driven__t_ref` into each point's parameters before an advance).
 - [ ] **Step 4: Run** `scripts/check.sh`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cells): driven cells on sbmlsim-core 0.43.0 and kernel/2`.
+- [ ] **Step 5: Commit** `feat(cells): driven cells on sbmlsim-core 0.44.0 and kernel/2`.
 
 ### Task 10: slidesim: the driven coupling
 
