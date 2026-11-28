@@ -117,13 +117,20 @@ pub fn causes(e: &anyhow::Error) -> String {
 }
 
 /// The error `e` of a step of the field `field` ([`Problem::step_to`]): as it is where it names
-/// the field (a failed time integration, a negative value), else with the field as its context.
+/// the field (a failed time integration, a negative value, a problem which failed earlier with
+/// such an error), else with the field as its context.
 pub(crate) fn step_error(e: PdeError, field: &str) -> anyhow::Error {
-    match e {
+    let named = match &e {
         PdeError::Diverged { .. } | PdeError::Negative { .. } | PdeError::NegativeData { .. } => {
-            anyhow::Error::new(e)
+            true
         }
-        e => anyhow::Error::new(e).context(format!("field '{field}'")),
+        PdeError::Poisoned { failure, .. } => failure.contains(&format!("field '{field}'")),
+        _ => false,
+    };
+    if named {
+        anyhow::Error::new(e)
+    } else {
+        anyhow::Error::new(e).context(format!("field '{field}'"))
     }
 }
 
@@ -687,7 +694,8 @@ fn zonation_map(spec: &LobuleSpec, bounds: [[f64; 2]; 2]) -> Result<Map> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OnEveryProcess, causes, significant};
+    use super::{OnEveryProcess, causes, significant, step_error};
+    use pde::PdeError;
 
     #[test]
     fn log_values_have_significant_digits() {
@@ -707,5 +715,30 @@ mod tests {
             causes(&e),
             "cannot read the maps: cannot read map.zarr: no such file"
         );
+    }
+
+    /// A step error names its field once: a problem which failed earlier with an error naming
+    /// the field gets no second name, one whose failure does not name it gets the field.
+    #[test]
+    fn step_errors_name_the_field_once() {
+        let diverged = PdeError::Diverged {
+            field: "oxygen".into(),
+            reason: "KSP DIVERGED_ITS".into(),
+            t: 0.0,
+        };
+        let poisoned = PdeError::Poisoned {
+            failure: diverged.to_string(),
+            t: 0.0,
+        };
+        let message = causes(&step_error(poisoned, "oxygen"));
+        assert_eq!(message.matches("field 'oxygen'").count(), 1, "{message}");
+        let poisoned = PdeError::Poisoned {
+            failure: "PETSc error 73".into(),
+            t: 0.0,
+        };
+        let message = causes(&step_error(poisoned, "oxygen"));
+        assert!(message.starts_with("field 'oxygen': "), "{message}");
+        let message = causes(&step_error(diverged, "oxygen"));
+        assert_eq!(message.matches("field 'oxygen'").count(), 1, "{message}");
     }
 }

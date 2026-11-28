@@ -253,10 +253,10 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   `time integration of field 'c' failed at t = 0.25 s: SNES DIVERGED_FUNCTION_NANORINF; with
   backward Euler in 256 steps: SNES DIVERGED_FUNCTION_NANORINF` (under a time integration of the
   options other than BDF: "with the time integration of the options in 256 steps"). A solver
-  which does not converge is not an error inside PETSc by default (`-ts_error_if_step_fails false`): such an error leaves
-  the solvers in a state from which they cannot step again (where the step taken again with
-  backward Euler for a value below zero failed so, setting the order of BDF back reported
-  `PETSc error 73: the TS failed in an earlier solve` instead of the cause). With
+  which does not converge is not an error inside PETSc by default (`-ts_error_if_step_fails false`):
+  such an error leaves the solvers in a state from which they cannot step again (where the step
+  taken again with backward Euler for a value below zero failed so, setting the order of BDF back
+  reported `PETSc error 73: the TS failed in an earlier solve` instead of the cause). With
   `-ksp_error_if_not_converged`, `-snes_error_if_not_converged` or `-ts_error_if_step_fails` in
   the options the first failure is the error, with the converged reason or PETSc's message.
 - **Linear solves**: GMRES (the Jacobian is not symmetric where a flux is limited, also without
