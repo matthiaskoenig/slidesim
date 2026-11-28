@@ -284,9 +284,10 @@ fn divergence_is_error() {
     .unwrap();
     problem.set_initial_condition(phi).unwrap();
     let e = problem.step_to(1e9).unwrap_err();
-    let PdeError::Diverged { reason, t } = &e else {
+    let PdeError::Diverged { field, reason, t } = &e else {
         panic!("expected Diverged, got {e}");
     };
+    assert_eq!(field, "u");
     assert!(reason.contains("DIVERGED_ITS"), "{reason}");
     assert_eq!(*t, 0.0);
     assert!(e.to_string().contains("DIVERGED_ITS"), "{e}");
@@ -325,11 +326,11 @@ fn options_are_scoped_to_the_problem() {
     // Under the prefix of the field ("u_"), and nowhere else.
     assert_eq!(p.option("-u_ksp_max_it").unwrap().as_deref(), Some("7"));
     assert_eq!(
-        p.option("-u_ksp_error_if_not_converged").unwrap(),
-        Some(String::new())
+        p.option("-u_ts_error_if_step_fails").unwrap().as_deref(),
+        Some("false")
     );
     assert_eq!(p.option("-ksp_max_it").unwrap(), None);
-    assert_eq!(p.option("-ksp_error_if_not_converged").unwrap(), None);
+    assert_eq!(p.option("-ts_error_if_step_fails").unwrap(), None);
     // One problem per prefix at a time.
     let e = Problem::new(
         &mesh,
@@ -344,7 +345,7 @@ fn options_are_scoped_to_the_problem() {
     // Dropping the problem removes its options.
     drop(problem);
     assert_eq!(p.option("-u_ksp_max_it").unwrap(), None);
-    assert_eq!(p.option("-u_ksp_error_if_not_converged").unwrap(), None);
+    assert_eq!(p.option("-u_ts_error_if_step_fails").unwrap(), None);
     Problem::new(
         &mesh,
         &field(D, K),

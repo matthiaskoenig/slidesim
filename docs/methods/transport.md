@@ -185,6 +185,46 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   dominates: a front entering a channel of zero at the Courant number 5 (refinement 2) stopped at
   its first step with `KSP DIVERGED_ITS`, GMRES stagnating at 3.0 from 6.3 for 10,000
   iterations.
+- **Steps taken again.** Where advection dominates and a step crosses more than about one cell
+  (Courant numbers above about 1), the equations of a step can lose the monotonicity of the
+  low-order operator. On an edge \(ij\) with \(i\) upstream, \(l_{ji} = \lambda_{ij}\) and the
+  bar state of \(j\) is \(u_i\); a flux limited by the room of \(j\),
+  \(\lambda_{ij} (u_i - u^{\min}_j)\) with the bound fixed, grows with \(u_i\) as fast as the
+  upwind outflow of \(i\). Where the fluxes of a node sit at such rooms, its equation keeps only
+  its mass term, \(m_i / \Delta t\) against coefficients of the size of \(\lambda_{ij}\): the
+  derivative is nearly singular at Courant numbers well above 1, the
+  pieces of the piecewise linear residual have solutions outside their regions, and Newton's
+  method stalls at their kinks (`SNES DIVERGED_LINE_SEARCH` or `DIVERGED_MAX_IT`, the residual
+  stuck at 2e-4 to 0.4 of its start, also with exact linear solves) or the linear solve
+  stagnates (`KSP DIVERGED_ITS`; the multigrid itself is not the cause: on the low-order
+  operator, a defect correction, the solves of the same steps took at most 2 iterations). BDF2 makes this worse: at the Courant number 20 it overshoots the top of
+  a front by 15 %, beyond the bounds of the step. With bounds fixed over the step this is the
+  scheme itself (bounds of the whole range of the solution did not help), not the solver, so a
+  step whose nonlinear solve does not converge is taken again from its start: with backward
+  Euler, and where that does not converge either, in 2, 4, ... up to 256 steps of backward Euler
+  (each checked for positivity and booked in the balance as any step); then the steps go on with
+  `time.dt` and BDF2 (afresh after shorter steps, a ratio of steps above \(1 + \sqrt 2\) would make
+  BDF2 unstable). At Courant numbers up to 1 no step was taken again (cell Peclet numbers 1e4
+  and 1e5). On a channel of 1000 x 40 um (\(v = 20\) um/s, refinements 0 to 2, \(d\) 10, 1 and 0.005
+  um^2/s, steps of 0.25, 1.25 and 5 s, Courant numbers 0.25 to 20) 13 of 27 runs failed before
+  and none after; the steps taken again were taken with backward Euler at the full step,
+  sometimes in 2 steps. A failed attempt costs up to 50 Newton iterations (PETSc's limit) or
+  1000 Krylov iterations (`-ksp_max_it 1000`, PETSc's default is 10,000). Runs on different
+  numbers of processes can take a step again on some and not on others (on 3 processes the
+  Newton iterations of a step at the Courant number 5 converged which stalled on 1): their
+  results then differ by the error of the time integration (2e-4 relative in the L2 norm on the
+  unit square), not by the tolerance of the solves.
+- **Errors.** A step which does not converge also in the shortest steps ends the run with an
+  error naming the field, the time of the last step which succeeded and the converged reason of
+  the innermost solver which diverged, with what the attempts to take it again ended with:
+  `time integration of field 'c' failed at t = 0.25 s: SNES DIVERGED_FUNCTION_NANORINF; with
+  backward Euler in 256 steps: SNES DIVERGED_FUNCTION_NANORINF`. A solver which does not converge
+  is not an error inside PETSc by default (`-ts_error_if_step_fails false`): such an error leaves
+  the solvers in a state from which they cannot step again (where the step taken again with
+  backward Euler for a value below zero failed so, setting the order of BDF back reported
+  `PETSc error 73: the TS failed in an earlier solve` instead of the cause). With
+  `-ksp_error_if_not_converged`, `-snes_error_if_not_converged` or `-ts_error_if_step_fails` in
+  the options the first failure is the error, with the converged reason or PETSc's message.
 - **Linear solves**: GMRES (the Jacobian is not symmetric where a flux is limited, also without
   advection), each to the tolerance of Eisenstat and Walker, which follows the reduction of the
   nonlinear residual: on the toy lobule 97 Newton iterations of 210 Krylov iterations in all
@@ -193,7 +233,8 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   the fields of 1 and 2 processes differ by 5e-11; 1e-10 everywhere, the cells included, takes the
   solves to 1e-12, see [Running a study](../usage.md)). With fixed steps the time integration has
   no error estimate to derive the tolerance from, so the study sets it: the SPT examples solve to
-  1e-6. A solver which does not converge is an error, not a silently wrong step. Values near zero
+  1e-6. A step whose solver does not converge is taken again (see above), never accepted as it
+  is. Values near zero
   (ahead of a front) take on errors of the size of the tolerance (-3e-11 at 1e-10 on the toy
   lobule), which the steps set to zero (see Positivity above).
 - **Geometric multigrid** (`PCMG`, V-cycles) over the refinement levels of the mesh. The coarser
@@ -270,6 +311,12 @@ rounding with the conservative velocity of milestone 3.
 - Positivity (`positivity.rs`): a front entering the toy lobule at the cell Peclet number 100
   stays non-negative at every step (up to the tolerance of the solves), and a pulse carried at
   the cell Peclet number 100 with backward Euler stays within its initial bounds.
+- Advection dominated (`high_peclet.rs`): a front entering a field of zero on refinements 0, 1
+  and 2 of the unit square at the cell Peclet numbers 1e4 and 1e5 and the Courant numbers 5 and
+  20 converges at every step (up to 6 of 16 steps taken again), stays non-negative, and the
+  balance of every step closes to 1e-9; steps which cannot converge in 6 Newton iterations are
+  all taken again; the same front at the Courant number 1 gives the same results on 1, 2 and 3
+  processes within 1e-10; and a failed solve names the field, the time and the reason.
 - Conservation: the mass balance closes to 1e-8 relative or better (3e-13 on the real slide of
   milestone 2).
 - Parallel: the same results on 1, 2 and 3 processes within 1e-10 relative, with fixed steps

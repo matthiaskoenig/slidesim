@@ -1,0 +1,346 @@
+//! Tests of the transport of [`Problem`] where advection dominates (algebraic flux correction,
+//! see `docs/methods/transport.md`): a front entering a field of zero at the cell Peclet numbers
+//! 1e4 and 1e5 and the Courant numbers 5 and 20 on refinements 0 to 2 of the unit square, steps
+//! whose nonlinear solve does not converge taken again, the same results on 1, 2 and 3
+//! processes (at the Courant number 1), and the error of a solve which fails naming its field,
+//! time and cause. nextest runs
+//! each test in its own process, so every test initializes PETSc once.
+
+mod common;
+
+use common::{PIXELS, Scratch, ceed, read_maps, unit_square};
+use contracts::{
+    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary,
+    SolverOptions, TimeSpec,
+};
+use maps::Maps;
+use mesh::Mesh;
+use pde::{Flow, Inputs, PdeError, Problem};
+use petsc::Petsc;
+
+/// The environment variable with the results of one process for the runs on several.
+const REFERENCE: &str = "SLIDESIM_HIGH_PECLET_REFERENCE";
+
+/// The speed of the flow along `x` (um/s).
+const SPEED: f64 = 1.0;
+
+/// The nominal mesh size of `unit_square.msh` refined `refinements` times.
+fn mesh_size(refinements: u32) -> f64 {
+    0.25 / f64::from(1 << refinements)
+}
+
+/// The direction map of the flow, `x + 0.5 y`, read for the cells of this process.
+fn direction_maps(scratch: &Scratch, mesh: &Mesh) -> Maps {
+    read_maps(
+        &[scratch.map("direction", PIXELS, |[x, y]| x + 0.5 * y)],
+        mesh,
+    )
+}
+
+/// The uniform flow `(SPEED, 0)` (um/s) from `left` to `right`: no flow through `top` and
+/// `bottom`.
+fn flow_along_x(mesh: &Mesh, maps: &Maps) -> Flow {
+    let perfusion = Perfusion {
+        viscosity: 1.0,
+        k_along: Coefficient::Constant(1.0),
+        k_across: Coefficient::Constant(1.0),
+        direction: Direction {
+            map: "direction".to_string(),
+            g0: 1e-6,
+        },
+        boundaries: [("left", SPEED), ("right", 0.0)]
+            .iter()
+            .map(|&(tag, pressure)| PressureBoundary {
+                tag: tag.to_string(),
+                pressure,
+            })
+            .collect(),
+    };
+    Flow::solve(mesh, &perfusion, maps, &ceed(), "").unwrap()
+}
+
+/// The front of the tests: a field `c` of zero (porosity 1, no decay, no source) which the
+/// concentration 1 on `left` enters, carried by the uniform flow along `x` with the cell Peclet
+/// number `peclet` (`|w| h / (2 d)`) and the Courant number `courant` (`|w| dt / h`) on
+/// `unit_square.msh` refined `refinements` times, for `steps` steps.
+struct Front {
+    mesh: Mesh,
+    maps: Maps,
+    flow: Flow,
+    field: FieldSpec,
+    time: TimeSpec,
+    _scratch: Scratch,
+}
+
+impl Front {
+    fn new(p: &Petsc, refinements: u32, peclet: f64, courant: f64, steps: u32) -> Front {
+        let mesh = unit_square(p, refinements);
+        let scratch = Scratch::new("high_peclet");
+        let maps = direction_maps(&scratch, &mesh);
+        let flow = flow_along_x(&mesh, &maps);
+        let h = mesh_size(refinements);
+        let dt = courant * h / SPEED;
+        let field = FieldSpec {
+            id: "c".to_string(),
+            diffusion: Coefficient::Constant(SPEED * h / (2.0 * peclet)),
+            decay: Coefficient::Constant(0.0),
+            source: Coefficient::Constant(0.0),
+            porosity: Coefficient::Constant(1.0),
+            advection: true,
+            initial: 0.0,
+            boundaries: vec![BoundarySpec {
+                tag: "left".to_string(),
+                condition: Condition::Dirichlet { value: 1.0 },
+            }],
+        };
+        let time = TimeSpec {
+            end: f64::from(steps) * dt,
+            dt,
+            adaptive: false,
+            outputs: Vec::new(),
+        };
+        Front {
+            mesh,
+            maps,
+            flow,
+            field,
+            time,
+            _scratch: scratch,
+        }
+    }
+
+    fn problem(&self, options: &str) -> Problem {
+        let inputs = Inputs {
+            maps: &self.maps,
+            flow: Some(&self.flow),
+        };
+        Problem::new(
+            &self.mesh,
+            &self.field,
+            &self.time,
+            &ceed(),
+            &SolverOptions::with_petsc_options(options),
+            &inputs,
+        )
+        .unwrap()
+    }
+}
+
+/// The smallest value of the solution of `problem` on every process, Dirichlet values included.
+fn minimum(p: &Petsc, problem: &Problem) -> f64 {
+    let values = problem
+        .local_solution()
+        .unwrap()
+        .with_array(<[f64]>::to_vec)
+        .unwrap();
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    -p.comm().max_real(-min).unwrap()
+}
+
+/// Steps `problem` to the end of `time`, the balance over each step on its own: every step
+/// non-negative, the balance of every step closed to `1e-9` of its largest term. Returns the
+/// advective outflow through `right` in all.
+fn run(p: &Petsc, problem: &mut Problem, time: &TimeSpec, label: &str) -> f64 {
+    let steps = (time.end / time.dt).round() as u32;
+    let mut outflow = 0.0;
+    for n in 1..=steps {
+        problem.start_interval().unwrap();
+        let t = f64::from(n) * time.dt;
+        if let Err(e) = problem.step_to(t) {
+            panic!("{label}: step {n} failed: {e}");
+        }
+        let min = minimum(p, problem);
+        assert!(min >= 0.0, "{label}: step {n}: minimum {min:e}");
+        let b = problem.interval_balance().unwrap();
+        let inflows: f64 = b.boundary.iter().map(|i| i.total()).sum();
+        let residual =
+            b.storage_rate - (b.source + inflows + b.exchange + b.positivity - b.advection_defect);
+        let scale = b
+            .boundary
+            .iter()
+            .flat_map(|i| [i.advective.abs(), i.diffusive.abs()])
+            .chain([b.storage_rate.abs(), b.positivity.abs()])
+            .fold(0.0, f64::max);
+        assert!(
+            residual.abs() <= 1e-9 * scale,
+            "{label}: step {n}: balance residual {residual:e} of {scale:e}"
+        );
+        let right = b.boundary.iter().find(|i| i.tag == "right").unwrap();
+        outflow -= right.advective * time.dt;
+    }
+    outflow
+}
+
+/// A front entering a field of zero at the cell Peclet numbers 1e4 and 1e5 and the Courant
+/// numbers 5 and 20, on refinements 0, 1 and 2 of the unit square, in 16 steps (it leaves
+/// through `right`): every step converges, no value is below zero, and the balance of every step
+/// closes. Before the steps whose nonlinear solve did not converge were taken again, and before
+/// the derivative of a flux clamped to an empty room was that of the clamp, the Newton
+/// iterations stalled (`SNES DIVERGED_MAX_IT`, `DIVERGED_LINE_SEARCH`) or the Krylov solves
+/// stagnated (`KSP DIVERGED_ITS`) from the Courant number 5 on (see
+/// `docs/methods/transport.md`).
+#[test]
+fn front_at_high_peclet_converges() {
+    let p = Petsc::init(&[]).unwrap();
+    for refinements in 0..=2 {
+        for peclet in [1e4, 1e5] {
+            for courant in [5.0, 20.0] {
+                let label =
+                    format!("refinement {refinements}, Peclet {peclet:e}, Courant {courant}");
+                let front = Front::new(&p, refinements, peclet, courant, 16);
+                let mut problem = front.problem("");
+                let outflow = run(&p, &mut problem, &front.time, &label);
+                println!(
+                    "{label}: {} Newton iterations, {} linear iterations, {} steps taken again, \
+                     {} fallbacks; outflow {outflow:e}",
+                    problem.nonlinear_iterations().unwrap(),
+                    problem.linear_iterations().unwrap(),
+                    problem.recovered_steps(),
+                    problem.fallbacks()
+                );
+                assert!(outflow > 0.0, "{label}: the front did not leave");
+                assert!(problem.total_mass().unwrap() > 0.5, "{label}");
+            }
+        }
+    }
+}
+
+/// With at most 6 Newton iterations a step, steps of the front of refinement 2 at the Courant
+/// number 5 do not converge: each is taken again with backward Euler and in shorter steps, and
+/// the steps stay non-negative and their balances closed (8 of the 8 steps taken again).
+#[test]
+fn failed_steps_are_taken_again() {
+    let p = Petsc::init(&[]).unwrap();
+    let front = Front::new(&p, 2, 1e4, 5.0, 8);
+    let mut problem = front.problem("-snes_max_it 6");
+    run(&p, &mut problem, &front.time, "at most 6 Newton iterations");
+    let recovered = problem.recovered_steps();
+    println!(
+        "{recovered} steps taken again; {} Newton iterations",
+        problem.nonlinear_iterations().unwrap()
+    );
+    assert!(recovered > 0);
+    assert!((problem.time() - front.time.end).abs() < 1e-12);
+}
+
+/// A step whose solve fails also when taken again ends the run with an error which names the
+/// field, the time of the last step which succeeded and the converged reason of the solver: here
+/// a source which is not a number from `t = 2 dt` on (`SNES DIVERGED_FUNCTION_NANORINF`). Also with
+/// the options which make a solver which does not converge an error inside PETSc, where the time
+/// integration cannot go on: the error of PETSc, not the state of the solver which failed.
+#[test]
+fn failed_solve_names_field_time_and_reason() {
+    let p = Petsc::init(&[]).unwrap();
+    let front = Front::new(&p, 1, 1e4, 1.0, 4);
+    let dt = front.time.dt;
+    // The converged reason, or where the SNES raises the error before it sets its reason, the
+    // message of the error.
+    let reason = "SNES DIVERGED_FUNCTION_NANORINF";
+    for (options, cause) in [
+        ("", reason),
+        (
+            "-snes_error_if_not_converged",
+            "SNESSolve has not converged due to infinity or NaN norm",
+        ),
+        ("-ts_error_if_step_fails", reason),
+    ] {
+        let mut problem = front.problem(options);
+        problem.step_to(2.0 * dt).unwrap();
+        problem.source_mut().fill(f64::NAN);
+        let e = problem.step_to(4.0 * dt).unwrap_err();
+        let message = e.to_string();
+        println!("{options:?}: {message}");
+        let PdeError::Diverged { field, reason, t } = &e else {
+            panic!("{options:?}: expected Diverged, got {e}");
+        };
+        assert_eq!(field, "c");
+        assert_eq!(*t, 2.0 * dt);
+        assert!(reason.starts_with(cause), "{options:?}: {reason}");
+        let time = format!("t = {} s", 2.0 * dt);
+        for part in ["field 'c'", time.as_str(), cause] {
+            assert!(
+                message.contains(part),
+                "{options:?}: {part} not in {message}"
+            );
+        }
+        // What it reached stays readable; the problem does not step again.
+        assert_eq!(problem.time(), 2.0 * dt);
+        assert!(minimum(&p, &problem) >= 0.0);
+        assert!(matches!(
+            problem.step_to(4.0 * dt).unwrap_err(),
+            PdeError::Poisoned { .. }
+        ));
+    }
+}
+
+#[test]
+fn mpi_world_has_the_expected_size() {
+    let p = Petsc::init(&[]).unwrap();
+    assert_eq!(p.comm().size(), test_support::ranks());
+}
+
+/// The results `parallel_on_*_processes` compares between process counts: the L2 norm and the
+/// total mass of the front of refinement 2 at the cell Peclet numbers 1e4 and 1e5 and the
+/// Courant number 1, after 16 steps (it left through `right`), which converge as they are. (Where
+/// a step is taken again on some process counts and not on others, the results differ by the
+/// error of the time integration, see `docs/methods/transport.md`.)
+fn parity_results(p: &Petsc) -> Vec<f64> {
+    let mut results = Vec::new();
+    for peclet in [1e4, 1e5] {
+        let front = Front::new(p, 2, peclet, 1.0, 16);
+        let mut problem = front.problem("");
+        run(p, &mut problem, &front.time, "parity");
+        assert_eq!(problem.recovered_steps(), 0);
+        results.extend([problem.l2_norm().unwrap(), problem.total_mass().unwrap()]);
+    }
+    results
+}
+
+/// Runs [`parity_results`] on one process, then the test `test` itself on `ranks` processes
+/// with them in [`REFERENCE`], where it compares its results with them: within `1e-10`
+/// relative. Then the error of a failed solve on `ranks` processes.
+fn parity(ranks: usize, test: &str) {
+    let p = Petsc::init(&[]).unwrap();
+    let results = parity_results(&p);
+    match std::env::var(REFERENCE) {
+        Err(_) => {
+            assert_eq!(test_support::ranks(), 1);
+            // MPI is finalized before mpiexec starts.
+            drop(p);
+            let reference: Vec<String> = results.iter().map(|r| format!("{r:e}")).collect();
+            let reference = reference.join(" ");
+            println!("on one process: {reference}");
+            test_support::parallel_with_env(ranks, &[test], &[(REFERENCE, &reference)]);
+            test_support::parallel(
+                ranks,
+                &[
+                    "mpi_world_has_the_expected_size",
+                    "failed_solve_names_field_time_and_reason",
+                ],
+            );
+        }
+        Ok(reference) => {
+            let reference: Vec<f64> = reference.split(' ').map(|v| v.parse().unwrap()).collect();
+            assert_eq!(results.len(), reference.len());
+            for (i, (r, one)) in results.iter().zip(&reference).enumerate() {
+                let difference = ((r - one) / one).abs();
+                println!(
+                    "result {i} on {} processes: {r:e}, on one: {one:e}, relative difference \
+                     {difference:e}",
+                    test_support::ranks()
+                );
+                assert!(difference <= 1e-10, "result {i}: {r} against {one}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_on_2_processes() {
+    parity(2, "parallel_on_2_processes");
+}
+
+#[test]
+fn parallel_on_3_processes() {
+    parity(3, "parallel_on_3_processes");
+}

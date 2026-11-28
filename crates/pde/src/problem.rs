@@ -25,10 +25,20 @@ use crate::{
     Result, SharedOperator, SourceField, Terms, Transport, coefficient_values, configure_multigrid,
 };
 
-/// The options every problem sets before those of the caller, who may override them: a solver
-/// which does not converge is an error ([`PdeError::Diverged`]), not a silently wrong step.
-const ERRORS_IF_NOT_CONVERGED: &str =
-    "-ksp_error_if_not_converged -snes_error_if_not_converged -ts_error_if_step_fails";
+/// The options every problem sets before those of the caller, who may override them: the linear
+/// solve of a Newton iteration fails after 1000 iterations (PETSc's default is 10,000, which a
+/// solve that stagnates spends before the step is taken again), and a time step which fails is
+/// not an error inside PETSc (its default for `TS`). An error inside PETSc leaves the solvers in
+/// a state from which they cannot step again; without one, the steps read the converged reasons,
+/// take a step whose nonlinear solve did not converge again with backward Euler and in shorter
+/// steps, and return [`PdeError::Diverged`] where that fails too (see [`Problem::step_to`]).
+/// With `-ksp_error_if_not_converged`, `-snes_error_if_not_converged` or
+/// `-ts_error_if_step_fails` in the options a solve which does not converge is an error at once.
+const SOLVER_LIMITS: &str = "-ksp_max_it 1000 -ts_error_if_step_fails false";
+
+/// The halvings of a step whose nonlinear solve did not converge, at most: the step is taken
+/// again in up to `2^MAX_HALVINGS` steps of backward Euler (see [`Problem::step_to`]).
+const MAX_HALVINGS: u32 = 8;
 
 /// The initial guess of each step is the solution of the step before, not PETSc's default, its
 /// extrapolation from the steps before. The steps are far longer than the time in which the
@@ -230,8 +240,8 @@ pub struct Exchanged {
 ///
 /// PETSc options: the `TS` and its solvers have the options prefix `<field id>_` (`u_` for the
 /// field `u`, so its linear solver reads `-u_ksp_type`). Their options, lowest precedence first:
-/// 1. the defaults of the problem: `-ksp_error_if_not_converged -snes_error_if_not_converged
-///    -ts_error_if_step_fails`, `-ts_bdf_initial_guess_extrapolate 0` (the solution of the step
+/// 1. the defaults of the problem: `-ksp_max_it 1000 -ts_error_if_step_fails false` (see
+///    [`Problem::step_to`]), `-ts_bdf_initial_guess_extrapolate 0` (the solution of the step
 ///    before as the initial guess of a step), `-snes_ksp_ew` (the linear solves of the Newton
 ///    iterations to the tolerance of Eisenstat and Walker), and `-ksp_rtol` of
 ///    [`SolverOptions::linear_rtol`] (the residual of the nonlinear solve of each step reduced
@@ -318,6 +328,9 @@ pub struct Problem {
     fallback_order: Option<usize>,
     /// The number of steps taken again with backward Euler.
     fallbacks: u64,
+    /// The number of steps whose nonlinear solve failed and which were taken again (see
+    /// [`Problem::step_to`]).
+    recovered: u64,
     /// The amount the positivity of the solution added in all (mM*um^2).
     clamped: f64,
     /// The largest absolute Dirichlet value.
@@ -373,7 +386,7 @@ impl Problem {
         let options = OptionsScope::new(
             &prefix,
             &[
-                ERRORS_IF_NOT_CONVERGED,
+                SOLVER_LIMITS,
                 PREVIOUS_SOLUTION_AS_GUESS,
                 NONLINEAR_ITERATIONS,
                 tolerance.as_str(),
@@ -661,6 +674,7 @@ impl Problem {
             serial: SERIALS.fetch_add(1, Ordering::Relaxed),
             fallback_order,
             fallbacks: 0,
+            recovered: 0,
             clamped: 0.0,
             dirichlet_max,
             carried_mark: Vec::new(),
@@ -948,6 +962,13 @@ impl Problem {
         self.fallbacks
     }
 
+    /// The number of steps whose nonlinear solve did not converge, taken again with backward
+    /// Euler and, where that did not converge either, in shorter steps (see
+    /// [`Problem::step_to`]).
+    pub fn recovered_steps(&self) -> u64 {
+        self.recovered
+    }
+
     /// The amount which setting the values below zero within the tolerance of the solves to
     /// zero added after the steps, in all (mM*um^2, see [`Problem::step_to`]); over an interval,
     /// the `positivity` of [`Problem::interval_balance`].
@@ -1058,12 +1079,22 @@ impl Problem {
     /// to zero, and the amount this adds is booked as `positivity` in the balance over the
     /// interval ([`Problem::interval_balance`], [`Problem::clamped_amount`]).
     ///
+    /// A step whose nonlinear solve does not converge (Newton's method stalls, or a linear solve
+    /// stagnates, as where advection dominates at Courant numbers above about 1, see
+    /// `docs/methods/transport.md`) is taken again from the same start with backward Euler, and
+    /// where that does not converge either in 2, 4, ... up to 256 steps of backward Euler, each
+    /// checked as above ([`Problem::recovered_steps`]); the steps after it go on with the step
+    /// size and the order of the time integration (afresh after shorter steps). The balance over
+    /// the interval follows these steps.
+    ///
     /// Errors: [`PdeError::InvalidTime`] if `t` is before the current time or not finite;
     /// [`PdeError::Negative`] if a step leaves a value below `-eps` also with backward Euler (or
     /// under a time integration of the options other than BDF, which cannot fall back to it; then
     /// [`Problem::time`] and [`Problem::solution`] are those at the start of the step);
-    /// [`PdeError::Diverged`] if a solver does not converge or a step fails (then
-    /// [`Problem::time`] is the time of the last step which succeeded), and [`PdeError::Petsc`]
+    /// [`PdeError::Diverged`] if the solve of a step does not converge also in the shortest
+    /// steps, or a solver raises the error the options ask for (naming the field, the time of
+    /// the last step which succeeded, which [`Problem::time`] is then, and the converged reason
+    /// of the solver), and [`PdeError::Petsc`]
     /// for other failures of PETSc. Each leaves the solvers in an unknown state: from then on
     /// the problem is poisoned, and [`Problem::step_to`] and [`Problem::set_initial_condition`]
     /// return [`PdeError::Poisoned`]; what it reached stays readable ([`Problem::time`],
@@ -1113,37 +1144,174 @@ impl Problem {
         }
         while self.t < t {
             let start = self.t;
-            self.start.copy_from(&self.u)?;
-            self.step()?;
-            let mut lowest = self.lowest()?;
-            if let Some(value) = lowest.filter(|&(min, tolerance)| min < -tolerance) {
-                let refused = match self.fallback_order {
-                    Some(order) => {
-                        self.fall_back(start, order)?;
-                        lowest = self.lowest()?;
-                        lowest.filter(|&(min, tolerance)| min < -tolerance)
+            // The end of the step: at t if it would end after t or within rounding of it, as
+            // TSSolve shortens it (TS_EXACTFINALTIME_MATCHSTEP).
+            let dt = self.ts.time_step()?;
+            let end = if start + dt >= t || (t - start - dt).abs() <= 10.0 * f64::EPSILON * dt {
+                t
+            } else {
+                start + dt
+            };
+            if let Some(reason) = self.attempt(start, self.fallback_order, false)? {
+                self.recover(start, end, t, &reason)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes a step from the solution at `start`, the time of the problem: checks it for values
+    /// below zero, takes it again with backward Euler where it left one beyond the tolerance
+    /// (with `fallback`, the BDF order to go on with after it; `euler` says the step is one of
+    /// backward Euler already), sets those within the tolerance to zero, and accepts it.
+    /// Returns why its nonlinear solve did not converge, if it did not (also with backward
+    /// Euler): then the solution and time are put back to `start`, from which the time
+    /// integration starts afresh. Collective.
+    ///
+    /// Errors: [`PdeError::Negative`] for a value below zero beyond the tolerance which backward
+    /// Euler leaves too (or which the time integration cannot take again with it).
+    fn attempt(
+        &mut self,
+        start: f64,
+        fallback: Option<usize>,
+        euler: bool,
+    ) -> Result<Option<String>> {
+        self.start.copy_from(&self.u)?;
+        if let Some(reason) = self.step()? {
+            self.put_back(start)?;
+            return Ok(Some(reason));
+        }
+        let mut lowest = self.lowest()?;
+        if let Some(value) = lowest.filter(|&(min, tolerance)| min < -tolerance) {
+            let refused = match fallback {
+                Some(order) => {
+                    if let Some(reason) = self.fall_back(start, order)? {
+                        self.put_back(start)?;
+                        return Ok(Some(format!(
+                            "{reason} (backward Euler, for a value below zero)"
+                        )));
                     }
-                    None => Some(value),
+                    lowest = self.lowest()?;
+                    lowest.filter(|&(min, tolerance)| min < -tolerance)
+                }
+                None => Some(value),
+            };
+            if let Some((value, _)) = refused {
+                let error = PdeError::Negative {
+                    field: self.id.clone(),
+                    t: self.t,
+                    value,
+                    fallback: fallback.is_some() || euler,
                 };
-                if let Some((value, _)) = refused {
-                    let error = PdeError::Negative {
-                        field: self.id.clone(),
-                        t: self.t,
-                        value,
-                        fallback: self.fallback_order.is_some(),
-                    };
-                    // What stays readable is the solution at the start of the step.
-                    self.u.copy_from(&self.start)?;
-                    self.t = start;
-                    return Err(error);
+                // What stays readable is the solution at the start of the step.
+                self.u.copy_from(&self.start)?;
+                self.t = start;
+                return Err(error);
+            }
+        }
+        let clamp = match lowest {
+            Some(_) => self.clamp()?,
+            None => 0.0,
+        };
+        self.end_step(clamp)?;
+        Ok(None)
+    }
+
+    /// Puts the solution and time back to `start`, the start of a step whose solve failed (its
+    /// solution in `self.start`), from which the time integration starts afresh. Collective.
+    fn put_back(&mut self, start: f64) -> Result<()> {
+        let steps = self.ts.step_number()?;
+        self.u.copy_from(&self.start)?;
+        self.t = start;
+        self.ts.set_time(start)?;
+        self.ts.set_step_number(steps)?;
+        self.restart()
+    }
+
+    /// The order of the time integration if it is `TSBDF`.
+    fn bdf_order(&self) -> Result<Option<usize>> {
+        Ok(match self.ts.type_name()?.as_str() {
+            "bdf" => Some(self.ts.bdf_order()?),
+            _ => None,
+        })
+    }
+
+    /// Takes the step from `start` to `end` whose nonlinear solve did not converge (`reason`)
+    /// again: with backward Euler (if the time integration is `TSBDF`), and where its solve does
+    /// not converge either, in 2, 4, ... up to `2^MAX_HALVINGS` steps of backward Euler, each
+    /// checked as a step is ([`Problem::attempt`]); then goes on towards `t` with the steps and
+    /// the order of the time integration, from the solution at `end` (afresh, after shorter
+    /// steps). The solution and time are at `start` when called. Collective.
+    ///
+    /// Errors: [`PdeError::Diverged`] (naming the field, `start` and `reason`) if the solve of
+    /// the shortest steps does not converge either, with the solution and time at `start`.
+    fn recover(&mut self, start: f64, end: f64, t: f64, reason: &str) -> Result<()> {
+        self.recovered += 1;
+        let order = self.bdf_order()?;
+        let checkpoint = self.checkpoint()?;
+        let clamped = self.clamped;
+        if order.is_some() {
+            self.ts.set_bdf_order(1)?;
+        }
+        self.ts.set_max_time(end)?;
+        let mut halvings = 0;
+        let last = loop {
+            let steps = 1_u32 << halvings;
+            self.ts.set_time_step((end - start) / f64::from(steps))?;
+            let mut failed = None;
+            while self.t < end && failed.is_none() {
+                if self.t > start {
+                    // Each of the shorter steps a step of backward Euler from its start, as the
+                    // integral of the balance follows them.
+                    self.restart_history()?;
+                }
+                failed = self.attempt(self.t, None, order.is_some())?;
+            }
+            match failed {
+                None => break None,
+                Some(_) if halvings == MAX_HALVINGS => break failed,
+                Some(_) => {
+                    halvings += 1;
+                    self.restore(&checkpoint)?;
+                    self.clamped = clamped;
                 }
             }
-            let clamp = match lowest {
-                Some(_) => self.clamp()?,
-                None => 0.0,
-            };
-            self.end_step(clamp)?;
+        };
+        if let Some(order) = order {
+            self.ts.set_bdf_order(order)?;
         }
+        self.ts.set_max_time(t)?;
+        if let Some(last) = last {
+            // What stays readable is the solution at the start of the step.
+            self.restore(&checkpoint)?;
+            self.clamped = clamped;
+            return Err(PdeError::Diverged {
+                field: self.id.clone(),
+                reason: format!(
+                    "{reason}; with backward Euler in {} steps: {last}",
+                    1_u32 << MAX_HALVINGS
+                ),
+                t: start,
+            });
+        }
+        if self.adaptive {
+            self.dt = self.ts.time_step()?;
+        } else {
+            self.ts.set_time_step(self.dt)?;
+        }
+        if halvings > 0 {
+            // BDF2 from the shorter steps to steps of dt would be unstable (a ratio of steps
+            // above 1 + sqrt 2): afresh.
+            self.restart_history()?;
+        }
+        Ok(())
+    }
+
+    /// Starts the steps of the time integration afresh after the step which ended at the
+    /// solution, which stays the end of a step: the next step is one of backward Euler, the bounds
+    /// of the limiter and the rate of change stay those of the step which ended.
+    fn restart_history(&mut self) -> Result<()> {
+        self.ts.restart_step()?;
+        self.ts.context_mut().integral.restart();
         Ok(())
     }
 
@@ -1163,8 +1331,9 @@ impl Problem {
     /// Takes the step from `start`, which left a value below zero beyond the tolerance, again
     /// from the same start with backward Euler (BDF1), then goes on with the BDF order `order`.
     /// The steps after it have the history of the steps of BDF2 (the solutions at the start
-    /// and the end of the step). Collective.
-    fn fall_back(&mut self, start: f64, order: usize) -> Result<()> {
+    /// and the end of the step). Returns why its nonlinear solve did not converge, if it did
+    /// not (see [`Problem::step`]). Collective.
+    fn fall_back(&mut self, start: f64, order: usize) -> Result<Option<String>> {
         let dt = self.t - start;
         let steps = self.ts.step_number()?;
         self.u.copy_from(&self.start)?;
@@ -1176,11 +1345,11 @@ impl Problem {
         // TSBDF restarts.
         self.restart()?;
         self.ts.set_time_step(dt)?;
-        let stepped = self.step();
+        // The error of the step first: after an error the TS is not changed again.
+        let stepped = self.step()?;
         self.ts.set_bdf_order(order)?;
-        stepped?;
         self.fallbacks += 1;
-        Ok(())
+        Ok(stepped)
     }
 
     /// Sets the values of the solution below zero (within the tolerance) to zero, and returns
@@ -1214,45 +1383,62 @@ impl Problem {
     }
 
     /// One step of the time integration (a solve of one step, see [`Ts::set_run_steps`]).
+    /// Returns why its nonlinear solve did not converge, if it did not: the converged reason of
+    /// the innermost solver which diverged (for example `SNES DIVERGED_MAX_IT`); then the
+    /// solution is that of the failed iterations, and the time that of the start of the step.
     /// Collective.
-    fn step(&mut self) -> Result<()> {
+    ///
+    /// Errors: [`PdeError::Diverged`] if the solve raised an error of a solver which did not
+    /// converge (the options asked for that, for example `-ksp_error_if_not_converged`): then
+    /// the `TS` is failed, and the problem cannot step again.
+    fn step(&mut self) -> Result<Option<String>> {
         let solved = self.ts.solve(&mut self.u);
         self.t = self.ts.time()?;
-        if self.adaptive {
-            // Chosen after the step: not shortened.
-            self.dt = self.ts.time_step()?;
-        }
         match solved {
-            Err(e) if e.code == sys::PETSC_ERR_NOT_CONVERGED => Err(self.diverged(&e.message)?),
+            Err(e) if e.code == sys::PETSC_ERR_NOT_CONVERGED => Err(PdeError::Diverged {
+                field: self.id.clone(),
+                reason: self.reason(&e.message)?,
+                t: self.t,
+            }),
             Err(e) => Err(e.into()),
             Ok(()) => {
                 let reason = self.ts.converged_reason()?;
                 if reason.diverged() {
-                    Err(self.diverged(&reason.name)?)
-                } else {
-                    Ok(())
+                    return Ok(Some(self.reason(&reason.name)?));
                 }
+                if self.adaptive {
+                    // Chosen after the step: not shortened.
+                    self.dt = self.ts.time_step()?;
+                }
+                Ok(None)
             }
         }
     }
 
-    /// The error of a failed time integration: the reason of the innermost solver which
-    /// diverged, else `message`.
-    fn diverged(&self, message: &str) -> Result<PdeError> {
+    /// Why the time integration failed: the converged reason of the innermost solver which
+    /// diverged, else the first line of `message`.
+    fn reason(&self, message: &str) -> Result<String> {
         let snes = self.ts.snes()?;
         let reasons = [
             ("KSP", snes.ksp()?.converged_reason()?),
             ("SNES", snes.converged_reason()?),
             ("TS", self.ts.converged_reason()?),
         ];
-        let reason = reasons
+        Ok(reasons
             .iter()
             .find(|(_, reason)| reason.diverged())
             .map_or_else(
-                || message.lines().next().unwrap_or_default().to_string(),
+                || {
+                    // The first line, without the name of the code (PETSc has none for
+                    // PETSC_ERR_NOT_CONVERGED).
+                    let line = message.lines().next().unwrap_or_default();
+                    line.split_once(": ")
+                        .filter(|(code, _)| code.starts_with("unknown error code"))
+                        .map_or(line, |(_, text)| text)
+                        .to_string()
+                },
                 |(solver, reason)| format!("{solver} {reason}"),
-            );
-        Ok(PdeError::Diverged { reason, t: self.t })
+            ))
     }
 
     /// The time of the solution, in s.
