@@ -154,7 +154,7 @@ mesh must resolve the penetration length, which the results page checks.
   the targets agree with each other; the refusals; the JS kernel tests on kernel/2.
 - **Docs.** `docs/semantics.md` (what a driven species means), `docs/javascript.md` (kernel/2),
   `docs/rust.md`, the `crates/abi` contract docs, release notes.
-- **Release.** A minor release (0.42.0) through the repository's release process
+- **Release.** A minor release (0.43.0) through the repository's release process
   (`docs/development.md`, release branch, PR, tag, `publish.yml`), done by Claude (user's
   decision 2026-11-28), followed by the demo assets step it lists.
 
@@ -286,8 +286,8 @@ Further decisions:
 ## Order of work
 
 1. sbmlsim-core: the driven species in the IR, the three targets, kernel/2, tests, docs; PR to
-   `develop`, merged; release 0.42.0.
-2. slidesim: pin 0.42.0 (native and browser), kernel/2 in `KernelCells` and the JS glue.
+   `develop`, merged; release 0.43.0.
+2. slidesim: pin 0.43.0 (native and browser), kernel/2 in `KernelCells` and the JS glue.
 3. slidesim: positivity-preserving transport (algebraic flux correction, BDF2 with the BDF1
    fallback, lumped sink), the mutable per-element reaction coefficient, the transport's tests
    rechecked. Independent of 1 and 2; can run in parallel with them.
