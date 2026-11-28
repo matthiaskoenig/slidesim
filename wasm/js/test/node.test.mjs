@@ -228,7 +228,7 @@ test("node_matches_wasmtime", async () => {
   sim.free();
 });
 
-// The page's compiler.wasm compiles the kernels of the contract kernel/2 (sbmlsim-core 0.44.0):
+// The page's compiler.wasm compiles the kernels of the contract kernel/2 (sbmlsim-core 0.45.0):
 // without driven species, as createSimulation compiles it for the split coupling, and with the
 // linked species of the SPT study driven (`compileKernel(sbml, { driven })`), whose paths are
 // parameters of each point and whose accumulators are states; both the bytes of the kernels of
