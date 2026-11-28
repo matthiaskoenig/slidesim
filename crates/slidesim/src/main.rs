@@ -201,7 +201,10 @@ fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
         Err(e) => {
             let comm = petsc.comm();
             if comm.size() > 1 {
-                eprintln!("[rank {}] error: {}", comm.rank(), simulation::causes(&e));
+                // One write of the whole line: the lines of the processes share stderr, and a
+                // line written in pieces interleaves with those of the others.
+                let line = format!("[rank {}] error: {}\n", comm.rank(), simulation::causes(&e));
+                let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes());
                 if e.downcast_ref::<simulation::OnEveryProcess>().is_some() {
                     // Every process has it: none waits for another.
                     return ExitCode::FAILURE;
