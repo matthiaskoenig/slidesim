@@ -103,7 +103,6 @@ pub enum PdeError {
     /// with where it failed. The same error on every process.
     #[error("{solve} solve failed: {reason}")]
     SolveFailed { solve: String, reason: String },
-    /// A time to step to which is before the current time, or not finite.
     /// A step of a [`Problem`] left a value below zero beyond the tolerance of the solves, also
     /// when taken again with backward Euler (with `fallback`; without, the options chose a time
     /// integration which cannot fall back to it).
@@ -119,6 +118,15 @@ pub enum PdeError {
         value: f64,
         fallback: bool,
     },
+    /// The solution of a [`Problem`] has a value below zero beyond the tolerance of the solves
+    /// before a step: data given to it (an initial condition, a change of [`Problem::modify`],
+    /// a cell model which took more than the field held).
+    #[error(
+        "field '{field}' has the negative concentration {value:e} mM at t = {t} s before a step, \
+         beyond the tolerance of the solves: negative data given to it"
+    )]
+    NegativeData { field: String, t: f64, value: f64 },
+    /// A time to step to which is before the current time, or not finite.
     #[error("cannot step to t = {t} s from t = {time} s")]
     InvalidTime { t: f64, time: f64 },
     /// A tag through which the flow enters the domain (net inflow above 1e-10 of the largest

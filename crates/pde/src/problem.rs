@@ -78,6 +78,16 @@ const PRECONDITIONER_RANGE: f64 = 2.0;
 /// step for times up to about 1e6 steps), far below any change of the step.
 const PRECONDITIONER_ROUNDING: f64 = 1e-8;
 
+/// The factor by which the diagonal terms of the Jacobian (see [`Equation::diagonal_ratios`]) may
+/// differ from those the multigrid was built with, either way, at an unchanged shift, for the
+/// preconditioner to be kept when only the sink of the element terms changed: the sink changes at
+/// every split step and pass of the coupling of the cells, mostly by a little, and a rebuild
+/// costs the assembly of every level and the setup of the smoothers and the coarse solver. On the
+/// unit square (refinement 2, `kappa dt` 5, `small_sink_changes_keep_the_multigrid`), the split
+/// step after a change of the sink by 10 % took 133 Krylov iterations with the preconditioner of
+/// the sink before, and 134 with one rebuilt for it.
+const SINK_RANGE: f64 = 1.25;
+
 /// The net flow through a tag, relative to the largest net flow through a tag, above which the
 /// tag has inflow ([`PdeError::Inflow`]).
 const INFLOW_THRESHOLD: f64 = 1e-10;
@@ -742,12 +752,15 @@ impl Problem {
 
     /// Sets the element terms of the cells of `exchange` (an exchange with the field of this
     /// problem), in effect from now on until they are set again: per cell `i` (on the coarse
-    /// element of the cell) a sink `-kappa[i] u` (1/s, implicit, lumped as the reaction: no value
-    /// becomes negative by it, however large `kappa[i] dt`) and a source of the amount rate
+    /// element of the cell) a sink `-kappa[i] u` (1/s, implicit, lumped as the reaction: with
+    /// backward Euler, which a step falls back to, no value becomes negative by it, however
+    /// large `kappa[i] dt`) and a source of the amount rate
     /// `release[i]` (mM*um^2/s, explicit), distributed over the nodes of the element as the
     /// weights `w_ij / V_i` of [`Exchange`]. Of the nodes on Dirichlet boundaries the terms take
-    /// and give nothing (the boundary holds them fixed); their share is booked as resupply of
-    /// their tag ([`Problem::interval_balance`]). The sink is a part of the operator: its lumped
+    /// and give nothing (the boundary holds them fixed): their share is part of what the terms
+    /// carried ([`Problem::carried`]) and of the `exchange` of the balance, and minus it is the
+    /// resupply of their tag ([`Problem::interval_balance`]), as [`Exchange::give_back`] books
+    /// its changes. The sink is a part of the operator: its lumped
     /// diagonal is assembled into the steady terms and the operators of every level of the
     /// multigrid (from the coarse elements, which every level resolves); the multigrid is kept
     /// while the diagonal terms of the Jacobian stay within a factor of 2 of those it was built
@@ -846,7 +859,9 @@ impl Problem {
         let elements = self.levels[0].num_quadrature_points() / self.levels[0].points_per_cell();
         let mut rates = vec![0.0; elements];
         for (&element, &k) in cells.coarse.iter().zip(kappa) {
-            rates[element] = k;
+            // Each element once (Exchange::new refuses an element listed twice); were it listed
+            // twice, the sinks of its cells would add up, as on the finest level.
+            rates[element] += k;
         }
         let mut levels = Vec::with_capacity(self.levels.len());
         for (l, source) in self.sink_sources.iter_mut().enumerate() {
@@ -1060,6 +1075,16 @@ impl Problem {
         }
         if t == self.t {
             return Ok(());
+        }
+        // Negative data are not a failure of the steps: the problem stays usable.
+        if let Some((value, tolerance)) = self.lowest()?
+            && value < -tolerance
+        {
+            return Err(PdeError::NegativeData {
+                field: self.id.clone(),
+                t: self.t,
+                value,
+            });
         }
         let stepped = self.solve_to(t);
         if let Err(e) = &stepped {
@@ -2122,7 +2147,11 @@ impl Equation {
             .stage_before
             .is_some_and(|(before, g)| !changed(before) && g == now);
         self.stage_before = Some((shift, now));
-        let rebuild = !near || (kept && (changed(self.built_shift) || now != built));
+        // A shift two stages in a row have gets its own preconditioner; a sink which changed
+        // (the coupling sets one per split step and pass) only once the diagonal moved beyond
+        // SINK_RANGE.
+        let close = 1.0 / SINK_RANGE <= low && high <= SINK_RANGE;
+        let rebuild = !near || (kept && (changed(self.built_shift) || (now != built && !close)));
         if rebuild {
             let multigrid = self.multigrid.as_mut().expect("checked above");
             multigrid.set_shift(shift)?;
@@ -2189,7 +2218,8 @@ impl Equation {
                     .rates(&terms.kappa, &terms.release, u, stage_terms)
             })?;
         }
-        self.integral.stage(t, y, &afc.fluxes, stage_terms, shift)
+        let integral = &mut self.integral;
+        y.with_array(|y| integral.stage(t, y, &afc.fluxes, stage_terms, shift))?
     }
 }
 

@@ -74,7 +74,10 @@ pub const UNTAGGED: &str = "(untagged)";
 ///   ([`crate::Problem::mass_balance`]) the rate of the element terms; over an interval
 ///   ([`crate::Problem::interval_balance`]) the amounts the changes booked and the terms carried;
 /// - `positivity`: what setting values below zero within the tolerance of the solves to zero
-///   added after the steps (see [`crate::Problem::step_to`]); zero where no value was set:
+///   added after the steps (see [`crate::Problem::step_to`]), integrated through the steps of
+///   BDF2 after a change (whose history it changed, by a third of the step before at each step,
+///   until the time integration starts afresh); zero only where no value was set since the last
+///   restart:
 ///
 /// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`.
 ///

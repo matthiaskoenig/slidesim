@@ -139,7 +139,10 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   cannot fall back (`-ts_type cn`), ends the run with an error naming the field, the time and the
   value. Values in \([-\varepsilon, 0)\) are the residual of the solves near zero: they are set
   to zero, and the amount this adds, \(\int \phi\) of the change, is booked in the mass balance as
-  `positivity`. So no value is ever below zero. The steps taken again are counted
+  `positivity`. So no value is ever below zero. Both are threshold decisions on the global
+  minimum, the same on every process; runs on different numbers of processes, whose solutions
+  differ within the tolerance of the solves, can decide differently only for a minimum within
+  that tolerance of \(-\varepsilon\) (or of zero for the clamp). The steps taken again are counted
   (`Problem::fallbacks`): in the backflow layer of an outflow without condition (BDF2 undershot by
   1.9 % there) and under stiff sinks (`kappa dt` 1500: every second step).
 - **Element terms** (the driven coupling of the cells, `Problem::set_element_terms`): per coarse
@@ -149,7 +152,11 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   is part of the operator of every multigrid level (every level resolves the coarse elements).
   The multigrid is kept while the diagonal terms of the Jacobian, \(s\, m_j + \kappa_j\) (shift
   \(s\), lumped mass \(m_j\), lumped sink), stay within a factor of 2 of those it was built with:
-  the rule of the shift, which without a sink it is. What the terms carry per element, the
+  the rule of the shift, which without a sink it is. A sink which changed (the coupling sets one
+  per split step and pass) gets a multigrid of its own only once the diagonal moved by more than
+  a factor of 1.25: a rebuild costs the assembly of every level and the setup of the smoothers and
+  the coarse solver, and a preconditioner of a sink 10 % apart costs no Krylov iterations (133
+  against 134 rebuilt on the unit square at `kappa dt` 5). What the terms carry per element, the
   integral of \(f_i - \kappa_i \int_{e_i} \phi u\) by the weights of the BDF steps over every node
   of the element, is what the coupling compares with the cells' exchange; at Dirichlet nodes the
   field neither loses nor gains it (the boundary holds them), and their share counts as

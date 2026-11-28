@@ -609,6 +609,36 @@ fn wrong_length_on_one_process_is_an_error_everywhere() {
     ));
 }
 
+/// A cell model which takes more than the field holds leaves negative values (exactly, see
+/// `Exchange`): the next step refuses them, naming the field, without poisoning the problem.
+#[test]
+fn negative_data_are_named() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = lobule(&p);
+    let maps = lobule_maps(&mesh);
+    let mut problem = problem(&mesh, &maps, &field(0.1, 0.1));
+    let exchange = exchange(&mesh, &maps, &problem);
+    exchange
+        .give_back(&mut problem, &vec![-0.5; exchange.len()])
+        .unwrap();
+    assert!(negative_values(&problem, &mesh) > 0);
+    for _ in 0..2 {
+        match problem.step_to(1.0) {
+            Err(PdeError::NegativeData { field, t, value }) => {
+                assert_eq!(field, "s");
+                assert_eq!(t, 0.0);
+                assert!(value < -0.1, "{value}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // Usable: a release brings the values back, and the steps go on.
+    exchange
+        .give_back(&mut problem, &vec![0.5; exchange.len()])
+        .unwrap();
+    problem.step_to(1.0).unwrap();
+}
+
 #[test]
 fn mpi_world_has_the_expected_size() {
     let p = Petsc::init(&[]).unwrap();
@@ -633,6 +663,7 @@ fn parallel_on_2_processes() {
             "restarts_at_inexact_times_build_no_preconditioner",
             "other_discretization_is_an_error",
             "wrong_length_on_one_process_is_an_error_everywhere",
+            "negative_data_are_named",
         ],
     );
 }

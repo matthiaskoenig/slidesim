@@ -449,6 +449,7 @@ fn parallel_on_2_processes() {
             "release_adds_its_amount",
             "balance_books_terms_as_exchange",
             "dirichlet_share_is_resupply",
+            "clamped_amounts_are_booked",
         ],
     );
 }
@@ -462,5 +463,101 @@ fn parallel_on_3_processes() {
             "stiff_sink_stays_non_negative",
             "balance_books_terms_as_exchange",
         ],
+    );
+}
+
+/// The linear iterations of the steps of `problem` from `start` to `end` with the sink `kappa`
+/// on every element, and whether the multigrid was rebuilt for them.
+fn sink_steps(problem: &mut Problem, exchange: &Exchange, kappa: f64, end: f64) -> (usize, bool) {
+    let (iterations, builds) = (
+        problem.linear_iterations().unwrap(),
+        problem.preconditioner_builds(),
+    );
+    let n = exchange.len();
+    problem
+        .set_element_terms(&vec![kappa; n], &vec![0.0; n], exchange)
+        .unwrap();
+    problem.step_to(end).unwrap();
+    (
+        problem.linear_iterations().unwrap() - iterations,
+        problem.preconditioner_builds() > builds,
+    )
+}
+
+/// A sink which changes by 10 % between split steps keeps the multigrid (the diagonal of the
+/// Jacobian moves by less than `SINK_RANGE`); a sink twice as large gets its own. Measured with
+/// the multigrid rebuilt for every change of the sink instead (`SINK_RANGE` 1): 134 Krylov
+/// iterations for the split step of the changed sink against 133 kept (60 in the split step
+/// before, where the sink did not change: the change, not the preconditioner, costs them).
+#[test]
+fn small_sink_changes_keep_the_multigrid() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, REFINEMENTS);
+    let dt = 0.1;
+    let mut problem = problem(&mesh, &field(1.0, Some(1.0)), dt, false);
+    let exchange = exchange(&mesh, &problem);
+    let kappa = 50.0;
+    // Settle the shift, then a split step of its own sink: its own preconditioner.
+    sink_steps(&mut problem, &exchange, kappa, 1.0);
+    let (same, _) = sink_steps(&mut problem, &exchange, kappa, 2.0);
+    let (changed, rebuilt) = sink_steps(&mut problem, &exchange, 1.1 * kappa, 3.0);
+    println!("Krylov iterations: unchanged sink {same}, sink 10 % larger {changed}");
+    assert!(!rebuilt, "a sink 10 % apart rebuilt the multigrid");
+    let (_, rebuilt) = sink_steps(&mut problem, &exchange, 2.2 * kappa, 4.0);
+    assert!(rebuilt, "a sink twice as large kept the multigrid");
+}
+
+/// Values set to zero by a large margin: under `-snes_rtol 1e-3` the tolerance of the positivity
+/// is 1e-3 of the Dirichlet value 1, and the undershoots of BDF2 under the stiff sink, of order
+/// 1e-4, are clamped instead of taken again. The steps are solved all the same: 6 Newton
+/// iterations each, whatever the residual (the limiter makes the equations piecewise linear,
+/// and Newton's method lands on their solution), with linear solves to 1e-12. The balance over the interval closes to 1e-12 with a
+/// positivity far above that, positive (substance added), and not the amount clamped: the
+/// steps of BDF2 after a change carry it on (see `Integral`).
+#[test]
+fn clamped_amounts_are_booked() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, REFINEMENTS);
+    let solver = SolverOptions {
+        linear_rtol: 1e-12,
+        petsc_options: "-snes_rtol 1e-3 -snes_ksp_ew 0 -snes_convergence_test skip \
+                        -snes_max_it 6"
+            .to_string(),
+    };
+    let inputs = Inputs {
+        maps: no_maps(),
+        flow: None,
+    };
+    let field = field(1.0, Some(1.0));
+    let mut problem =
+        Problem::new(&mesh, &field, &time(1.0, false), &ceed(), &solver, &inputs).unwrap();
+    assert_eq!(problem.linear_rtol().unwrap(), 1e-3);
+    let exchange = exchange(&mesh, &problem);
+    let n = exchange.len();
+    problem
+        .set_element_terms(&vec![1500.0; n], &vec![0.0; n], &exchange)
+        .unwrap();
+    let end = 6.0;
+    problem.step_to(end).unwrap();
+    let (min, _) = extrema(&mesh, &problem);
+    assert!(min >= 0.0, "{min:e}");
+    let balance = problem.interval_balance().unwrap();
+    let (residual, scale) = closure(&balance);
+    let clamped = problem.clamped_amount();
+    println!(
+        "positivity {:e} (clamped {clamped:e}, {} fallbacks), residual {residual:e} of {scale:e}",
+        balance.positivity * end,
+        problem.fallbacks()
+    );
+    assert!(residual.abs() <= 1e-12 * scale, "{residual:e} of {scale:e}");
+    assert!(
+        balance.positivity > 1e6 * residual.abs().max(1e-12 * scale),
+        "{balance:?}"
+    );
+    // Not the amount clamped: booking it would leave a residual far above the tolerance.
+    let difference = (balance.positivity * end - clamped).abs();
+    assert!(
+        difference > 1e3 * residual.abs().max(1e-12 * scale) * end,
+        "{difference:e}"
     );
 }

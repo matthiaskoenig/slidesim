@@ -59,8 +59,10 @@ use crate::{
 /// - only if a cell model ends with a negative blood concentration (`|A_i| > G_i`, within its
 ///   integration tolerance for a model which keeps its concentrations nonnegative) is
 ///   `r_i = 1` and the rest `|A_i| - G_i` taken as an increase is given: exact, and the field
-///   takes on the negative value the model reached. Not an error, so that a run does not end on
-///   the rounding of an integrator at a concentration of zero.
+///   takes on the negative value the model reached. Not an error here: a negative value within
+///   the tolerance of the solves (the rounding of an integrator at a concentration of zero) is
+///   set to zero after the next step ([`Problem::step_to`]); beyond it, the next step is an error
+///   naming the field and the value ([`PdeError::NegativeData`]).
 ///
 /// Then the change of `int phi u` is `sum_i A_i` plus the resupply, exactly up to rounding. A
 /// Dirichlet node of several tags counts for the tag listed last, as its value does.

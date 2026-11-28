@@ -2,7 +2,7 @@
 //! steps: [`Integral`], for the mass balance over an interval
 //! ([`crate::Problem::interval_balance`]).
 
-use petsc::{VecRef, Vector};
+use petsc::Vector;
 
 use crate::{PdeError, Result};
 
@@ -249,14 +249,14 @@ impl Integral {
         }
     }
 
-    /// A stage at the time `t` with the solution `y`, the limited antidiffusive fluxes `fluxes`
+    /// A stage at the time `t` with the solution `y` (the entries of a global vector), the limited antidiffusive fluxes `fluxes`
     /// (this process's share, a local vector) and the rates of the element terms `terms` (as
     /// many as the points have), solved with the shift `shift` (the weight of its solution in
     /// its time derivative), and the source of the steps.
     pub(crate) fn stage(
         &mut self,
         t: f64,
-        y: &VecRef<'_>,
+        y: &[f64],
         fluxes: &Vector,
         terms: &[f64],
         shift: f64,
@@ -325,7 +325,7 @@ impl Integral {
                 })
             })
         };
-        y.with_array(|y| integrate(&mut c, &p1.c, p2.map(|p| &p.c), y))????;
+        integrate(&mut c, &p1.c, p2.map(|p| &p.c), y)???;
         fluxes.with_array(|y| integrate(&mut g, &p1.g, p2.map(|p| &p.g), y))????;
         e.clear();
         match p2 {
@@ -391,5 +391,66 @@ impl Integral {
         self.recycle_stages(f64::NEG_INFINITY);
         self.history.extend([start, end]);
         self.restart = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use petsc::{Petsc, Vector};
+
+    use super::Integral;
+
+    /// Constant steps `dt` from t = 0, as `TSBDF` of order 2 takes them: the first step after
+    /// the restart a half step of BDF1 and the step of BDF2 from its two points, then steps of
+    /// BDF2. The amount 1 the positivity adds after the first step goes through the recurrence
+    /// with no term at the stages: `P_(n+1) = (4 P_n - P_(n-1)) / 3`, so 1, 4/3, 13/9, 40/27,
+    /// towards 3/2; a constant rate of the element terms, and the solution, integrate exactly.
+    #[test]
+    fn positivity_and_terms_follow_the_steps() {
+        let p = Petsc::init(&[]).unwrap();
+        let zero = || {
+            let mut v = Vector::create_seq(&p, 1).unwrap();
+            v.set(0.0).unwrap();
+            v
+        };
+        let mut integral = Integral::new(0.0, zero(), zero(), 0);
+        integral.resize_terms(1);
+        let (dt, y, rate) = (0.25, [2.0], [0.5]);
+        let fluxes = zero();
+        integral
+            .stage(dt / 2.0, &y, &fluxes, &rate, 2.0 / dt)
+            .unwrap();
+        integral.stage(dt, &y, &fluxes, &rate, 3.0 / dt).unwrap();
+        integral.step(dt);
+        integral.add_positivity(1.0);
+        let mut expected = [0.0, 1.0];
+        let mut booked = Vec::new();
+        assert_eq!(integral.current().positivity, 1.0);
+        for n in 2..=12 {
+            let t = f64::from(n) * dt;
+            integral.stage(t, &y, &fluxes, &rate, 1.5 / dt).unwrap();
+            integral.step(t);
+            expected = [expected[1], (4.0 * expected[1] - expected[0]) / 3.0];
+            let node = integral.current();
+            booked.push(node.positivity);
+            assert!(
+                (node.positivity - expected[1]).abs() <= 1e-14,
+                "step {n}: {} against {}",
+                node.positivity,
+                expected[1]
+            );
+            assert!(
+                (node.terms[0] - rate[0] * t).abs() <= 1e-14 * t,
+                "{:?}",
+                node.terms
+            );
+            let c = node.c.with_array(|c| c[0]).unwrap();
+            assert!((c - y[0] * t).abs() <= 1e-13, "{c}");
+        }
+        for (b, e) in booked.iter().zip([4.0 / 3.0, 13.0 / 9.0, 40.0 / 27.0]) {
+            assert!((b - e).abs() <= 1e-14, "{booked:?}");
+        }
+        assert!((booked[booked.len() - 1] - 1.5).abs() < 1e-5, "{booked:?}");
+        integral.check().unwrap();
     }
 }
