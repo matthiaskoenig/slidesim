@@ -781,15 +781,16 @@ fn bad_petsc_option_fails_cleanly() {
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
 }
 
-/// The relative tolerances of the outer linear solver of the field `oxygen` in the output of
-/// `-oxygen_ksp_view`, one per solve.
+/// The relative tolerances of the solves of the steps of the field `oxygen` (its nonlinear
+/// solver, whose tolerance follows `-ksp_rtol`; its linear solves take the tolerance of Eisenstat
+/// and Walker) in the output of `-oxygen_snes_view`, one per solve.
 fn outer_rtols(stdout: &str) -> Vec<String> {
     let mut lines = stdout.lines();
     let mut rtols = Vec::new();
-    while lines.any(|line| line.starts_with("KSP Object: (oxygen_)")) {
+    while lines.any(|line| line.starts_with("SNES Object: (oxygen_)")) {
         let tolerances = lines
             .find_map(|line| line.trim().strip_prefix("tolerances: relative="))
-            .expect("tolerances of the KSP");
+            .expect("tolerances of the SNES");
         rtols.push(tolerances.split(',').next().unwrap().to_string());
     }
     rtols
@@ -810,7 +811,7 @@ fn petsc_options_precedence() {
     std::fs::write(&with_options, doc.to_string()).unwrap();
     let out = dir.join("out");
     let rtols = |study: &Path, command_line: &[&str]| {
-        let mut options = vec!["-oxygen_ksp_view"];
+        let mut options = vec!["-oxygen_snes_view"];
         options.extend(command_line);
         let run = slidesim(&args(study, &out, &options));
         assert_success(&run);
@@ -938,14 +939,16 @@ fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
 
 /// The linear cell model on `cells_toy` on 2 and 3 processes, with fixed transport steps, on
 /// both paths of the cells: the fields, the states of the cells and the integrals of
-/// `summary.json` agree with one process within 1e-10, and the cells take the same steps (their
-/// step control is their own).
+/// `summary.json` agree with one process within 1e-10, and the cells take the same steps up to
+/// 1e-5 of them (their step control is their own; the fields of other partitions differ in the
+/// last digits, the tolerance of the nonlinear solves of algebraic flux correction, which can
+/// make a cell decide otherwise for a step: measured 1 of 982,090).
 #[test]
 fn cells_parallel_matches_one() {
     let dir = scratch("cells_parallel_matches_one");
     for solver in ["engine", "batched"] {
         let study = with_solver(&cells_study(), solver, &dir);
-        if !cells_parallel_matches_one_on(&study, &dir.join(solver), 0.0) {
+        if !cells_parallel_matches_one_on(&study, &dir.join(solver), 1e-5) {
             return;
         }
     }

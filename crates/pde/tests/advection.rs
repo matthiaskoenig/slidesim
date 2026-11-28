@@ -1,6 +1,6 @@
-//! Tests of advection with SUPG stabilization in [`Problem`], carried by the Darcy velocity of a
-//! [`Flow`] on the unit square: convergence orders against a manufactured solution from a cell
-//! Peclet number below 1 to an advection-dominated one, a front without oscillations, the
+//! Tests of advection by algebraic flux correction in [`Problem`], carried by the Darcy velocity
+//! of a [`Flow`] on the unit square: convergence orders against a manufactured solution from a
+//! cell Peclet number below 1 to an advection-dominated one, a front without oscillations, the
 //! inflow rule, the mass balance, and the agreement of results on several processes. nextest
 //! runs each test in its own process, so every test initializes PETSc once.
 //! `parallel_on_2_processes` and `parallel_on_3_processes` run some of them again under
@@ -223,19 +223,18 @@ fn assert_orders(errors: &[f64], min: f64) {
 }
 
 /// Cell Peclet numbers 0.5, 0.25, 0.125: below 1 on every mesh, where the rate is that of the
-/// Galerkin method, 2 (SUPG's `tau` scales with `h^2`). With 0.5 on the finest mesh instead,
-/// the coarser ones are at 1 and 2, between the regimes, where the stabilization adds an error
-/// of order `h`: the orders were 1.77 and 1.81 (1.79 and 1.89 with 4 times smaller steps).
+/// Galerkin method, 2: algebraic flux correction lets the fluxes through where the solution is
+/// smooth (orders 1.98 and 1.96; SUPG had 1.98 and 2.00).
 #[test]
 fn orders_low_peclet() {
     let p = Petsc::init(&[]).unwrap();
     assert_orders(&advection_errors(&p, "orders_low_peclet", 0.5, 1), 1.9);
 }
 
-/// Cell Peclet numbers 400, 200, 100. SUPG's rate in the L2 norm for advection-dominated flow
-/// is between 1 and 2 (1.5 in theory for general meshes); for this smooth solution the orders
-/// were 2.19 and 2.11. The bound 1.4 sits below the theoretical 1.5 and catches a loss of the
-/// stabilization's consistency (order 1).
+/// Cell Peclet numbers 400, 200, 100. For this smooth solution the orders are 2.33 and 2.57
+/// under algebraic flux correction (SUPG had 2.19 and 2.11): the limiter leaves the fluxes where
+/// the solution is smooth, the low-order operator of order 1 only near the extrema. The bound 1.4
+/// catches a scheme which falls back to the low-order operator (order 1).
 #[test]
 fn orders_high_peclet() {
     let p = Petsc::init(&[]).unwrap();
@@ -276,13 +275,11 @@ fn front(p: &Petsc, test: &str) -> (Problem, Mesh) {
     (problem, mesh)
 }
 
-/// The front of SUPG with BDF2: its oscillations at the cell Peclet number 100, where the
-/// physical width of the front is below the mesh size. SUPG reduces them (the Galerkin method
-/// overshoots by 18% at the Courant number 0.5) but, being linear, does not remove them; they
-/// trail the front (the phase lag of BDF2) and lead it at small steps (the phase lead of the
-/// consistent mass). Measured at t = 0.5 on this mesh, min and max: Courant number 0.5:
-/// -0.0004, 1.130; 0.33: -0.011, 1.092; 0.25: -0.033, 1.066; 0.2: -0.048, 1.053; 0.125: -0.066,
-/// 1.041. No step keeps both within 5%; the bounds are 5% below and 10% above.
+/// The front at the cell Peclet number 100, where the physical width of the front is below the
+/// mesh size: algebraic flux correction keeps it without oscillations (at t = 0.5 min -1.5e-13,
+/// the tolerance of the solves, max 1.0015, the extrapolation of BDF2 at the top of the rising
+/// front). SUPG, linear, reduced the oscillations of the Galerkin method (18 % at the Courant
+/// number 0.5) but did not remove them: min -0.033 and max 1.066 at this Courant number, 0.25.
 #[test]
 fn front_without_oscillations() {
     let p = Petsc::init(&[]).unwrap();
@@ -295,8 +292,8 @@ fn front_without_oscillations() {
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     println!("front at t = 0.5: min {min}, max {max}");
-    assert!(min >= -0.05, "undershoot {min}");
-    assert!(max <= 1.10, "overshoot {max}");
+    assert!(min >= -1e-9, "undershoot {min}");
+    assert!(max <= 1.01, "overshoot {max}");
     // The front is at x = 0.5: half of the unit square is filled.
     let mass = problem.total_mass().unwrap();
     assert!((mass - 0.5).abs() < 0.02, "{mass}");
@@ -434,57 +431,6 @@ fn advection_without_flow_is_unsupported() {
     assert!(matches!(e, PdeError::Unsupported(_)), "{e}");
     for word in ["advection", "'c'", "flow"] {
         assert!(e.to_string().contains(word), "{word}: {e}");
-    }
-}
-
-/// `tau` of SUPG, from the velocity and the cells: zero where the velocity is zero, and for
-/// pure advection half the length of the cell along the flow over the speed, which halves with
-/// each uniform refinement (the cells of a refinement are similar to their parent, at half the
-/// size).
-#[test]
-fn supg_tau_of_pure_advection() {
-    let p = Petsc::init(&[]).unwrap();
-    let ceed = ceed();
-    let mut extremes = Vec::new();
-    for refinements in [0, 1] {
-        let mesh = unit_square(&p, refinements);
-        let level = mesh.levels().len() - 1;
-        let disc = Discretization::new(&mesh, level, &ceed, 1).unwrap();
-        let n = disc.num_quadrature_points();
-        // Zero velocity in the left half of the square.
-        let velocity: Vec<[f64; 2]> = disc
-            .quadrature_points()
-            .iter()
-            .map(|x| if x[0] < 0.5 { [0.0; 2] } else { [2.0, 1.0] })
-            .collect();
-        let advection = |velocity: Vec<[f64; 2]>| {
-            PointData::new(vec![1.0; n], vec![0.0; n], vec![[0.0; 3]; n])
-                .with_velocity(velocity)
-                .stabilized(&disc)
-        };
-        let half = advection(velocity.clone());
-        for (t, u) in half.tau().iter().zip(&velocity) {
-            if u[0] == 0.0 {
-                assert_eq!(*t, 0.0);
-            } else {
-                assert!(*t > 0.0);
-            }
-        }
-        let tau = advection(vec![[2.0, 1.0]; n]).tau().to_vec();
-        // The length along the flow, 2 |u| tau, is at most the size of the cells.
-        let speed = 5.0_f64.sqrt();
-        let longest = tau.iter().fold(0.0_f64, |m, &t| m.max(2.0 * speed * t));
-        assert!(longest <= 2.0 * mesh_size(refinements), "{longest}");
-        // On one process, all the cells: the extremes over the mesh.
-        if p.comm().size() == 1 {
-            let shortest = tau.iter().fold(f64::INFINITY, |m, &t| m.min(t));
-            extremes.push([shortest, tau.iter().fold(0.0_f64, |m, &t| m.max(t))]);
-        }
-    }
-    if let [coarse, fine] = extremes.as_slice() {
-        for (c, f) in coarse.iter().zip(fine) {
-            assert!((c / f - 2.0).abs() < 1e-12, "{coarse:?} -> {fine:?}");
-        }
     }
 }
 
@@ -850,8 +796,9 @@ fn backflow_without_condition() {
     println!("L2 norm at t = 1: {energy}, at t = 0: {initial}; min {min}, max {max}");
     assert!(energy < 0.99 * initial, "{energy}");
     // Bounded: the backflow makes a layer at `right` (the substance-free fluid coming in), where
-    // SUPG oscillates as at the front (measured min -0.104, max 1.043).
-    assert!(min >= -0.15 && max <= 1.1, "min {min}, max {max}");
+    // the values fall: BDF2 undershoots there (min -0.019; with backward Euler the values stay
+    // within [0, 1], min 1.2e-7); SUPG oscillated (min -0.104, max 1.043).
+    assert!(min >= -0.025 && max <= 1.0 + 1e-9, "min {min}, max {max}");
 }
 
 /// The backflow term is in the operator as PETSc sees it: its products, its diagonal and its
@@ -868,7 +815,6 @@ fn backflow_term_in_mult_diagonal_and_assembly() {
     let n = disc.num_quadrature_points();
     let data = PointData::isotropic(&disc, &vec![1.0; n], &vec![0.1; n], &vec![D; n])
         .with_velocity(flow.velocity(level).to_vec())
-        .stabilized(&disc)
         .with_backflow(&disc, flow.edge_velocity(level), &["left"])
         .unwrap();
     let entries = p
@@ -964,7 +910,6 @@ fn parity(ranks: usize, test: &str) {
                     "no_advection_defect_at_a_point_contact",
                     "backflow_without_condition",
                     "backflow_term_in_mult_diagonal_and_assembly",
-                    "supg_tau_of_pure_advection",
                 ],
             );
         }

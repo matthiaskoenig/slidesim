@@ -71,7 +71,7 @@ A slide passes three programs, joined by two contracts which slidesim defines
   <text x="448" y="74">perfusion</text>
   <text class="sd-sub" x="448" y="90">Darcy, conservative flux</text>
   <text x="448" y="158">transport</text>
-  <text class="sd-sub" x="448" y="174">SUPG, BDF2, multigrid</text>
+  <text class="sd-sub" x="448" y="174">flux correction, BDF2, multigrid</text>
   <text x="448" y="252">cells</text>
   <text class="sd-sub" x="448" y="268">one model per element</text>
   <line class="sd-call" x1="448" y1="106" x2="448" y2="130" marker-end="url(#sd-arrow-accent)"/>

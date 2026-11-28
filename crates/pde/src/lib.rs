@@ -6,11 +6,11 @@
 //! (`w det J`, `J^-1`) stored per quadrature point. Essential (Dirichlet) boundaries are
 //! constraints of its section: global vectors leave their dofs out. Its operators work on
 //! PETSc vectors, with libCEED viewing the arrays of local vectors in place:
-//! - [`Transport`]: mass, reaction, advection and tensor diffusion with coefficients given at the
-//!   quadrature points ([`PointData`]), stabilized by SUPG, as a [`petsc::ShellOperator`], with
-//!   its diagonal and its assembled matrix;
-//! - [`SourceField`]: values at the quadrature points, integrated against the test functions
-//!   (or the SUPG test functions of a [`Transport`]).
+//! - [`Transport`]: mass, advection and tensor diffusion with coefficients given at the
+//!   quadrature points ([`PointData`]) and the reaction lumped, in the Galerkin form or the
+//!   low-order form of algebraic flux correction, as a [`petsc::ShellOperator`], with its diagonal
+//!   and its assembled matrix;
+//! - [`SourceField`]: values at the quadrature points, integrated against the test functions.
 //!
 //! Coefficients of a study, numbers or tables over maps, become values at the quadrature points
 //! of a discretization through [`coefficient_values`].
@@ -21,7 +21,8 @@
 //! A [`Problem`] steps one field of a study in time (BDF2, PETSc `TS`) on the finest level,
 //! preconditioned by that multigrid, with the coefficients of the field (and its porosity) at
 //! the quadrature points of every level: diffusion and reaction, and advection by the velocity
-//! of a [`Flow`], stabilized by SUPG. Its [`MassBalance`] comes from its discrete equations: at
+//! of a [`Flow`], by algebraic flux correction (monolithic convex limiting: no new extrema, no
+//! negative values). Its [`MassBalance`] comes from its discrete equations: at
 //! the end of a step, or over an interval of steps with the terms integrated by the weights of
 //! the BDF steps, the changes between steps (the exchange with cells) included.
 //!
@@ -41,6 +42,7 @@
 //! Supported: 2D triangle meshes, degree 1. Every constructor is collective on the
 //! communicator of the mesh.
 
+mod afc;
 mod balance;
 mod coefficients;
 mod components;
@@ -53,6 +55,8 @@ mod multigrid;
 mod operators;
 mod problem;
 
+#[doc(hidden)]
+pub use afc::Limiter;
 pub use balance::{BoundaryInflow, MassBalance, UNTAGGED};
 pub use coefficients::{PointData, coefficient_values};
 pub use discretization::{Discretization, Floating};
@@ -170,7 +174,6 @@ mod qfunctions {
         slidesim_pde_Mass,
         slidesim_pde_Values,
         slidesim_pde_Transport2D,
-        slidesim_pde_TransportSource2D,
         slidesim_pde_Velocity2D
     );
 
@@ -186,7 +189,6 @@ mod qfunctions {
     pub const MASS: &str = source!("mass.h:Mass");
     pub const VALUES: &str = source!("mass.h:Values");
     pub const TRANSPORT_2D: &str = source!("transport.h:Transport2D");
-    pub const TRANSPORT_SOURCE_2D: &str = source!("transport.h:TransportSource2D");
     pub const VELOCITY_2D: &str = source!("velocity.h:Velocity2D");
 
     /// The number of components of the quadrature data (`GEOMETRY_2D_SIZE` of `geometry.h`).
@@ -194,5 +196,5 @@ mod qfunctions {
 
     /// The number of components of the point data of `Transport2D` (`TRANSPORT_DATA_SIZE` of
     /// `transport.h`).
-    pub const TRANSPORT_DATA_SIZE: usize = 8;
+    pub const TRANSPORT_DATA_SIZE: usize = 6;
 }

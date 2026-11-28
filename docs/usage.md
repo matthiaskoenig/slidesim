@@ -14,17 +14,17 @@ mpiexec -n 2 target/debug/slidesim run testdata/studies/tissue_oxygen/study.json
   --out out
 ```
 
-The same command runs on one process or on many under `mpiexec`: the mesh is partitioned over
-the processes (PT-Scotch). With fixed time steps and tight settings, the linear solves to 1e-12
-(`solver.linear_rtol`) and the cells to rtol 1e-12 and atol 1e-16 (rtol 1e-14 for a stiff model
-such as SPT, whose step control otherwise decides differently on inputs which differ in the last
-digits), every result agrees across 1, 2 and 3 processes within 1e-10 relative, as the tests
-check. At the default settings (linear solves to 1e-10, the cell tolerances of the study) runs
-agree within what the tolerances allow: on the generated lobule the fields of 1 and 2 processes
-differ by 5e-11, the cells by up to 1.4e-10, and a cell whose step control decides otherwise by
-its integration error (4e-10 at a cell rtol of 1e-8). The SPT examples solve the linear systems
-and the cells to 1e-6 for speed; how far their runs on different numbers of processes differ is
-not measured, but it is bounded by those errors. `slidesim run --help` describes the outputs.
+The same command runs on one process or on many under `mpiexec`: the mesh is partitioned over the
+processes (PT-Scotch). With fixed time steps and tight settings, the solves of the transport to
+1e-12 (`solver.linear_rtol`) and the cells to rtol 1e-12 and atol 1e-16 (rtol 1e-14 for a stiff
+model such as SPT, whose step control otherwise decides differently on inputs which differ in the
+last digits), every result agrees across 1, 2 and 3 processes within 1e-10 relative, as the tests
+check. At the default settings (solves to 1e-10, the cell tolerances of the study) runs agree within
+what the tolerances allow: on the generated lobule the fields of 1 and 2 processes differ by 5e-11,
+the cells by up to 1.4e-10, and a cell whose step control decides otherwise by its integration error
+(4e-10 at a cell rtol of 1e-8). The SPT examples solve the linear systems and the cells to 1e-6 for
+speed; how far their runs on different numbers of processes differ is not measured, but it is
+bounded by those errors. `slidesim run --help` describes the outputs.
 
 ## What a run does
 
@@ -130,10 +130,10 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     the Dirichlet values of a tag resupplied when the cells changed the field next to them, and
     `advection_defect` the non-conservation of the velocity (zero for the conservative velocity of
     milestone 3). `storage_rate` is the change of `total_mass` over the interval divided by its
-    length, and the terms add up to it exactly, up to the residuals of the linear solves.
+    length, and the terms add up to it exactly, up to the residuals of the solves.
 
 `solver`
-:   The relative tolerance of the linear solves of the transport the run used: `linear_rtol`
+:   The relative tolerance of the solves of the transport the run used: `linear_rtol`
     of the study's `solver`, or `-ksp_rtol` of its PETSc options (the loosest of the fields, if
     the options set one per field). The residuals of the mass balances scale with it.
 
@@ -266,8 +266,9 @@ prefix `<field id>_`:
 | Option | Effect |
 | --- | --- |
 | `-oxygen_ts_monitor` | the time steps of the field `oxygen` |
+| `-oxygen_snes_monitor` | the residuals of the nonlinear solves of its steps |
 | `-oxygen_ksp_monitor` | the residuals of its linear solves |
-| `-oxygen_ksp_rtol 1e-8` | the relative tolerance of its linear solves |
+| `-oxygen_ksp_rtol 1e-8` | the relative tolerance of the solves of its steps (their nonlinear residual; the linear solves inside take the tolerance of Eisenstat and Walker) |
 | `-log_view` | PETSc's profile of the run, at its end |
 
 ```bash

@@ -1,5 +1,6 @@
-//! Operators on a [`Discretization`]: transport (mass, reaction, advection and diffusion with
-//! coefficients at the quadrature points, stabilized by SUPG) and sources at quadrature points.
+//! Operators on a [`Discretization`]: transport (mass, advection and diffusion with coefficients
+//! at the quadrature points, the reaction lumped), in the Galerkin form or the low-order form of
+//! algebraic flux correction, and sources at quadrature points.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
@@ -7,28 +8,25 @@ use std::rc::Rc;
 use ceed::{CVector, EvalMode, FieldVector, Operator, QFunction};
 use petsc::{AsVec, AsVecMut, InsertMode, Matrix, ShellOperator, VecMut, VecRef, Vector};
 
+use crate::afc::{Edges, Linearization};
 use crate::discretization::{Counts, Shared};
 use crate::qfunctions::{self as qf, GEOMETRY_2D_SIZE, TRANSPORT_DATA_SIZE};
 use crate::{Discretization, PdeError, PointData, Result};
 
 /// The terms of the transport equation `m u_t + r u + vel . grad u - div(D grad u) = f` a
-/// [`Transport`] operator applies (`m`, `r`, `D`, the velocity `vel` and the SUPG parameter
-/// `tau` from its [`PointData`]), each tested with the SUPG test function
-/// `v + tau vel . grad v` except diffusion, which is tested with `v`: the residual SUPG weighs
-/// leaves out `-div(D grad u)`, which for P1 vanishes in each cell where `D` is constant (the
-/// usual practice for linear elements; it makes the method inconsistent by `tau D lap u`, an
-/// error of order `h^2` where diffusion dominates). Without velocity (or with `tau` zero) this
-/// is the Galerkin form.
+/// [`Transport`] operator applies (`m`, `r`, `D` and the velocity `vel` from its [`PointData`]).
+/// The reaction is lumped: `R_L`, the diagonal of `int r v_i`, the row sums of the mass matrix
+/// weighted with `r` (no negative off-diagonal entries, whatever the step: a sink keeps every
+/// value non-negative), and so is the backflow term on the boundary
+/// ([`PointData::with_backflow`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terms {
-    /// The steady terms, `R + A + K_D`: `R` the mass matrix weighted with `r`, `A` advection
-    /// (`int (vel . grad u) v`), `K_D` the stiffness matrix of `D`, with the SUPG terms
-    /// `int tau (vel . grad v) (r u + vel . grad u)`.
+    /// The steady terms, `R_L + A + K_D (+ B_L)`: `A` advection (`int (vel . grad u) v`), `K_D`
+    /// the stiffness matrix of `D`, `B_L` the lumped backflow term.
     Steady,
-    /// The mass term, `M_m`: the mass matrix weighted with `m`, with the SUPG term
-    /// `int tau (vel . grad v) m u`.
+    /// The mass term, `M_m`: the mass matrix weighted with `m`.
     Mass,
-    /// The Jacobian of an implicit time step, `shift M_m + R + A + K_D` (SUPG terms included).
+    /// The Jacobian of an implicit time step, `shift M_m + R_L + A + K_D (+ B_L)`.
     Jacobian,
 }
 
@@ -45,9 +43,17 @@ impl Terms {
 
 /// The transport operator on global vectors of a [`Discretization`], with the coefficients of a
 /// [`PointData`] at its quadrature points: of the weak form of
-/// `shift m u + r u + vel . grad u - div(D grad u)` (stabilized by SUPG, see [`Terms`]), the
-/// terms [`Terms`] selects. With a velocity the operator is not symmetric. `shift` is the shift
-/// of an implicit time step (in 1/s), which [`Terms::Jacobian`] applies.
+/// `shift m u + r u + vel . grad u - div(D grad u)`, the terms [`Terms`] selects. With a velocity
+/// the operator is not symmetric. `shift` is the shift of an implicit time step (in 1/s), which
+/// [`Terms::Jacobian`] applies.
+///
+/// Two forms ([`Transport::new`], [`Transport::low_order`]):
+/// - Galerkin: the mass, advection and diffusion of libCEED (`transport.h`), the lumped
+///   reaction and backflow term added as a diagonal;
+/// - low order, of algebraic flux correction ([`crate::afc`]): the Galerkin form plus the graph
+///   Laplacian of the edges of the mesh with the artificial diffusion `d_ij` (steady terms) and
+///   the off-diagonal entries `m_ij` of the mass matrix (mass term: the lumped mass), an
+///   M-matrix at every shift.
 ///
 /// The coefficients are fixed; the shift may be changed between applications. As a
 /// [`ShellOperator`] it is a Jacobian: essential dofs are zero in its input (and absent from its
@@ -64,15 +70,20 @@ pub struct Transport {
     op: Operator,
     /// The context the QFunction holds: `[shift, terms]`.
     context: Cell<[f64; 2]>,
-    /// Of [`Terms::Jacobian`], once assembled: the values of the coordinate entries of libCEED
-    /// of the steady terms and of the mass term, of which the values at a shift `s` are
+    /// The values of the coordinate entries of libCEED of the steady terms and of the mass
+    /// term, once assembled, of which the values of the Jacobian at a shift `s` are
     /// `steady + s mass` (the Jacobian is affine in the shift).
     affine: RefCell<Option<Affine>>,
+    /// This process's share of the lumped terms, by entry of local vectors: the reaction and the
+    /// backflow term of the steady terms (zero for the mass term).
+    lumped: Vec<f64>,
+    /// The edges of the low-order form, which this process owns; none for the Galerkin form.
+    edges: Option<Rc<Edges>>,
     /// Local vectors: the input of [`ShellOperator::mult`], and results.
     work: RefCell<Work>,
 }
 
-/// The values of the coordinate entries of a Jacobian, by term.
+/// The values of the coordinate entries of libCEED of an operator, by term.
 #[derive(Debug)]
 struct Affine {
     steady: Vec<f64>,
@@ -86,7 +97,8 @@ struct Work {
 }
 
 impl Transport {
-    /// The operator of the terms `terms` with the coefficients `data` on `disc`, with shift 0.
+    /// The operator of the terms `terms` with the coefficients `data` on `disc`, in the Galerkin
+    /// form, with shift 0. Collective.
     ///
     /// Errors: [`PdeError::Unsupported`] unless `data` has a value per quadrature point of
     /// `disc`.
@@ -142,6 +154,24 @@ impl Transport {
         })?;
         op.set_field("v", r, b, FieldVector::Active)?;
         op.set_field("dv", r, b, FieldVector::Active)?;
+        let lumped = match terms {
+            Terms::Mass => vec![0.0; shared.local_size],
+            Terms::Steady | Terms::Jacobian
+                if data.reaction().iter().all(|&r| r == 0.0) && data.backflow().is_empty() =>
+            {
+                vec![0.0; shared.local_size]
+            }
+            Terms::Steady | Terms::Jacobian => {
+                let mut reaction = SourceField::new(disc)?;
+                reaction.values_mut().copy_from_slice(data.reaction());
+                let mut lumped = vec![0.0; shared.local_size];
+                reaction.apply_local(&mut lumped)?;
+                for &(i, value) in data.backflow() {
+                    lumped[i] += value;
+                }
+                lumped
+            }
+        };
         if terms == Terms::Jacobian {
             Counts::count(&shared.counts.jacobians);
         }
@@ -154,11 +184,46 @@ impl Transport {
             op,
             context: Cell::new(context),
             affine: RefCell::new(None),
+            lumped,
+            edges: None,
             work: RefCell::new(Work {
                 x: disc.local_vector()?,
                 y: disc.local_vector()?,
             }),
         })
+    }
+
+    /// The operator of [`Transport::new`] in the low-order form of algebraic flux correction (see
+    /// [`Transport`]), with the edges of `disc` and the coefficients of the Galerkin form between
+    /// their nodes, summed over the cells of every process. Collective.
+    ///
+    /// Errors: as [`Transport::new`].
+    pub fn low_order(
+        disc: &Discretization,
+        data: Rc<PointData>,
+        terms: Terms,
+    ) -> Result<Transport> {
+        let mut op = Transport::new(disc, data, terms)?;
+        let (rows, cols) = op.op.assemble_coo_symbolic()?;
+        let affine = op.affine()?;
+        let edges = Edges::new(disc, &rows, &cols, &affine.steady, &affine.mass)?;
+        drop(affine);
+        op.edges = Some(Rc::new(edges));
+        Ok(op)
+    }
+
+    /// The operator of [`Transport::low_order`] with the edges `edges` of an operator on the same
+    /// level of the mesh, with or without essential boundaries (the same local vectors), and the
+    /// same velocity, diffusion and mass. Collective.
+    pub(crate) fn low_order_with(
+        disc: &Discretization,
+        data: Rc<PointData>,
+        terms: Terms,
+        edges: Rc<Edges>,
+    ) -> Result<Transport> {
+        let mut op = Transport::new(disc, data, terms)?;
+        op.edges = Some(edges);
+        Ok(op)
     }
 
     /// The terms the operator applies.
@@ -171,13 +236,26 @@ impl Transport {
         &self.data
     }
 
-    /// The entries of the backflow term of the data ([`PointData::with_backflow`]), which the
-    /// steady terms and the Jacobian apply (the mass term does not).
-    fn backflow(&self) -> &[(usize, usize, f64)] {
-        match self.terms {
-            Terms::Mass => &[],
-            Terms::Steady | Terms::Jacobian => self.data.backflow(),
-        }
+    /// The edges of the low-order form; none for the Galerkin form.
+    pub(crate) fn edges(&self) -> Option<&Rc<Edges>> {
+        self.edges.as_ref()
+    }
+
+    /// The coefficient of the graph Laplacian of the low-order form on each edge, `weight(d_ij,
+    /// m_ij)` with the shift of the operator: `d_ij` for the steady terms, `m_ij` for the mass
+    /// term, `d_ij + shift m_ij` for the Jacobian. Empty for the Galerkin form.
+    fn edge_weights(&self) -> Vec<f64> {
+        let Some(edges) = &self.edges else {
+            return Vec::new();
+        };
+        edges
+            .iter()
+            .map(|e| match self.terms {
+                Terms::Steady => e.diffusion,
+                Terms::Mass => e.mass,
+                Terms::Jacobian => e.diffusion + self.shift * e.mass,
+            })
+            .collect()
     }
 
     /// Passes the current shift to the QFunction, if it changed.
@@ -207,12 +285,21 @@ impl Transport {
         y: &mut impl AsVecMut,
     ) -> Result<()> {
         self.update_context()?;
+        let weights = self.edge_weights();
         // libCEED views the arrays of the local vectors in place.
         let applied = x_local.with_array(|x| {
             y_local.with_array_mut(|y| {
                 self.op.apply_slices(x, y)?;
-                for &(i, j, value) in self.backflow() {
-                    y[i] += value * x[j];
+                for ((y, x), r) in y.iter_mut().zip(x).zip(&self.lumped) {
+                    *y += r * x;
+                }
+                if let Some(edges) = &self.edges {
+                    for (e, w) in edges.iter().zip(&weights) {
+                        let [i, j] = e.ends;
+                        let flux = w * (x[i] - x[j]);
+                        y[i] += flux;
+                        y[j] -= flux;
+                    }
                 }
                 Ok::<_, ceed::Error>(())
             })
@@ -242,13 +329,19 @@ impl Transport {
         self.update_context()?;
         let mut diagonal = CVector::new(&self.shared.ceed, self.shared.local_size)?;
         self.op.assemble_diagonal(&mut diagonal)?;
+        let weights = self.edge_weights();
         let mut work = self.work.borrow_mut();
         diagonal.with_array(|values| {
             work.y.with_array_mut(|y| {
                 y.copy_from_slice(values);
-                for &(i, j, value) in self.backflow() {
-                    if i == j {
-                        y[i] += value;
+                for (y, r) in y.iter_mut().zip(&self.lumped) {
+                    *y += r;
+                }
+                if let Some(edges) = &self.edges {
+                    for (e, w) in edges.iter().zip(&weights) {
+                        let [i, j] = e.ends;
+                        y[i] += w;
+                        y[j] += w;
                     }
                 }
             })
@@ -272,7 +365,7 @@ impl Transport {
 
     /// The steady terms and the mass term of a Jacobian ([`Terms::Jacobian`]) assembled as two
     /// AIJ matrices of the pattern of [`Transport::assemble`] (the mass term zero at the
-    /// backflow entries): `[steady, mass]`, of which the Jacobian at a shift `s` is
+    /// entries of the lumped terms): `[steady, mass]`, of which the Jacobian at a shift `s` is
     /// `steady + s mass`. From the values the assembly of the Jacobian keeps (see
     /// [`Transport::reassemble`]), computed once for both. Collective.
     ///
@@ -287,25 +380,36 @@ impl Transport {
         let mut steady = self.pattern()?;
         let mut mass = steady.duplicate()?;
         let affine = self.affine()?;
-        let backflow = self.backflow();
-        let mut values = affine.steady.clone();
-        values.extend(backflow.iter().map(|&(_, _, value)| value));
+        let edges: Vec<_> = self.edges.iter().flat_map(|edges| edges.iter()).collect();
+        let laplacian = |w: f64| [w, -w, -w, w];
+        let values = coo_values(
+            &affine.steady,
+            &self.lumped,
+            edges.iter().map(|e| laplacian(e.diffusion)),
+        );
         steady.set_values_coo(&values)?;
-        values.clear();
-        values.extend_from_slice(&affine.mass);
-        values.resize(values.len() + backflow.len(), 0.0);
+        let values = coo_values(
+            &affine.mass,
+            &vec![0.0; self.lumped.len()],
+            edges.iter().map(|e| laplacian(e.mass)),
+        );
         mass.set_values_coo(&values)?;
         Ok([steady, mass])
     }
 
     /// An AIJ matrix of the coordinate pattern of the operator, its values unset: the entries
-    /// of libCEED, then the backflow entries. Collective.
+    /// of libCEED, then the diagonal entries of the lumped terms (one per entry of local
+    /// vectors), then four per edge of the low-order form (`ii`, `ij`, `ji`, `jj`). Collective.
     fn pattern(&self) -> Result<Matrix> {
         let (mut rows, mut cols) = self.op.assemble_coo_symbolic()?;
-        // The backflow term after the entries of libCEED, in the order of `reassemble`.
-        for &(i, j, _) in self.backflow() {
-            rows.push(i as i64);
-            cols.push(j as i64);
+        for i in 0..self.shared.local_size as i64 {
+            rows.push(i);
+            cols.push(i);
+        }
+        for e in self.edges.iter().flat_map(|edges| edges.iter()) {
+            let [i, j] = e.ends.map(|n| n as i64);
+            rows.extend([i, i, j, j]);
+            cols.extend([i, j, i, j]);
         }
         let shared = &self.shared;
         let global = |local: Vec<i64>| -> Result<Vec<i64>> {
@@ -339,17 +443,64 @@ impl Transport {
 
     /// Assembles the operator with its current shift again into `matrix`, from
     /// [`Transport::assemble`] of this operator or of one on the same discretization with the
-    /// same terms and the same backflow entries ([`PointData::with_backflow`]): the coordinate
-    /// pattern is that of libCEED for the discretization followed by the backflow entries, so
-    /// the entries keep their places and only their values are computed again, with the shift
-    /// of the time of the call. The Jacobian ([`Terms::Jacobian`]) assembles its steady and
-    /// mass terms once, at its first assembly, and combines them for each shift (equal to its
-    /// assembly at the shift up to rounding): the assembly of libCEED costs several applications
-    /// of the operator, the combination one pass over the entries. Collective.
+    /// same terms, form and edges: the coordinate pattern ([`Transport::pattern`]) keeps the
+    /// places of the entries, and only their values are computed again, with the shift of the
+    /// time of the call. The Jacobian ([`Terms::Jacobian`]) assembles its steady and mass terms
+    /// once, at its first assembly, and combines them for each shift (equal to its assembly at
+    /// the shift up to rounding): the assembly of libCEED costs several applications of the
+    /// operator, the combination one pass over the entries. Collective.
     pub fn reassemble(&self, matrix: &mut Matrix) -> Result<()> {
-        let mut values = match self.terms {
+        if self.terms == Terms::Jacobian {
+            Counts::count(&self.shared.counts.jacobian_assemblies);
+        }
+        let weights = self.edge_weights();
+        self.reassemble_weighted(matrix, &weights)
+    }
+
+    /// The Jacobian of algebraic flux correction with the linearization `linear` as a new matrix
+    /// of the pattern of [`Transport::assemble`] (see [`Transport::reassemble_limited`]).
+    /// Collective.
+    pub(crate) fn assemble_limited(&self, linear: &[Linearization]) -> Result<Matrix> {
+        let mut matrix = self.pattern()?;
+        self.reassemble_limited(&mut matrix, linear)?;
+        Ok(matrix)
+    }
+
+    /// Assembles the Jacobian of algebraic flux correction into `matrix`, from
+    /// [`Transport::assemble`] of this low-order operator: the low-order Jacobian less the
+    /// derivatives of the limited antidiffusive fluxes of its edges, linearized as `linear`
+    /// says ([`crate::afc`]): the Galerkin form where no flux is limited. Collective.
+    pub(crate) fn reassemble_limited(
+        &self,
+        matrix: &mut Matrix,
+        linear: &[Linearization],
+    ) -> Result<()> {
+        let blocks = self.edge_weights().into_iter().zip(linear).map(|(w, l)| {
+            // The flux enters the residual of i with -1, of j with +1.
+            let [g, h] = match *l {
+                Linearization::Fraction(alpha) => [alpha * w, -alpha * w],
+                Linearization::Room(gh) => gh,
+            };
+            [w - g, -w - h, -w + g, w + h]
+        });
+        self.reassemble_blocks(matrix, blocks)
+    }
+
+    /// Assembles the operator with the weights `weights` of the graph Laplacian of its edges
+    /// into `matrix`.
+    fn reassemble_weighted(&self, matrix: &mut Matrix, weights: &[f64]) -> Result<()> {
+        self.reassemble_blocks(matrix, weights.iter().map(|&w| [w, -w, -w, w]))
+    }
+
+    /// Assembles the operator with the entries `ii`, `ij`, `ji`, `jj` of each of its edges from
+    /// `blocks` into `matrix`.
+    fn reassemble_blocks(
+        &self,
+        matrix: &mut Matrix,
+        blocks: impl Iterator<Item = [f64; 4]>,
+    ) -> Result<()> {
+        let galerkin = match self.terms {
             Terms::Jacobian => {
-                Counts::count(&self.shared.counts.jacobian_assemblies);
                 let affine = self.affine()?;
                 affine
                     .steady
@@ -363,18 +514,17 @@ impl Transport {
                 self.op.assemble_coo_values()?.with_array(<[f64]>::to_vec)?
             }
         };
-        values.extend(self.backflow().iter().map(|&(_, _, value)| value));
+        let values = coo_values(&galerkin, &self.lumped, blocks);
         matrix.set_values_coo(&values)?;
         Ok(())
     }
 
-    /// The values of the coordinate entries of libCEED of the steady and the mass terms of a
-    /// Jacobian, computed at the first call.
+    /// The values of the coordinate entries of libCEED of the steady and the mass terms,
+    /// computed at the first call.
     fn affine(&self) -> Result<Ref<'_, Affine>> {
         if self.affine.borrow().is_none() {
-            // At shift 0 the Jacobian is the steady terms.
             let affine = Affine {
-                steady: self.coo_values([0.0, Terms::Jacobian.context()])?,
+                steady: self.coo_values([0.0, Terms::Steady.context()])?,
                 mass: self.coo_values([1.0, Terms::Mass.context()])?,
             };
             *self.affine.borrow_mut() = Some(affine);
@@ -396,6 +546,22 @@ impl Transport {
     pub fn discretization(&self) -> Discretization {
         Discretization::from_shared(Rc::clone(&self.shared))
     }
+}
+
+/// The values of the coordinate entries of [`Transport::pattern`]: those of libCEED
+/// `galerkin`, the lumped terms `lumped`, and the entries `ii`, `ij`, `ji`, `jj` of each edge.
+fn coo_values(
+    galerkin: &[f64],
+    lumped: &[f64],
+    blocks: impl Iterator<Item = [f64; 4]>,
+) -> Vec<f64> {
+    let mut values = Vec::with_capacity(galerkin.len() + lumped.len());
+    values.extend_from_slice(galerkin);
+    values.extend_from_slice(lumped);
+    for block in blocks {
+        values.extend(block);
+    }
+    values
 }
 
 impl ShellOperator for Transport {
@@ -464,9 +630,7 @@ impl PointValues {
 }
 
 /// A field given at the quadrature points of a [`Discretization`] (a source in mM/s), and its
-/// integral against the test functions, `int f v`; or, stabilized
-/// ([`SourceField::stabilized`]), against the SUPG test functions of a [`Transport`] operator,
-/// `int f (v + tau vel . grad v)`.
+/// integral against the test functions, `int f v`.
 ///
 /// The values are stored as the discretization lays out values at points: point `q` of local
 /// cell `e` at `e * Q + q`, in the order of [`Discretization::quadrature_points`].
@@ -475,8 +639,6 @@ pub struct SourceField {
     values: Vec<f64>,
     shared: Rc<Shared>,
     op: Operator,
-    /// The point data of the SUPG test functions, whose packed values the operator reads.
-    _data: Option<Rc<PointData>>,
     /// A local vector for results.
     work: RefCell<Vector>,
 }
@@ -511,79 +673,10 @@ impl SourceField {
             Some(&shared.basis),
             FieldVector::Active,
         )?;
-        SourceField::with_operator(disc, op, None)
-    }
-
-    /// The field on `disc`, zero at every point, integrated against the SUPG test functions
-    /// `v + tau vel . grad v` of the velocity and `tau` of `data` (see [`Terms`]): the source
-    /// of the equation of a [`Transport`] operator with `data`.
-    ///
-    /// Errors: [`PdeError::Unsupported`] unless `data` has a value per quadrature point of
-    /// `disc`.
-    pub fn stabilized(disc: &Discretization, data: Rc<PointData>) -> Result<SourceField> {
-        let n = disc.num_quadrature_points();
-        if data.len() != n {
-            return Err(PdeError::Unsupported(format!(
-                "point data of {} points on a discretization of {n} quadrature points",
-                data.len()
-            )));
-        }
-        let shared = disc.shared();
-        let ceed = &shared.ceed;
-        let dim = shared.basis.dim();
-        // SAFETY: the fields match what TransportSource2D reads and writes; no context.
-        let mut qf = unsafe {
-            QFunction::interior(
-                ceed,
-                1,
-                Some(qf::slidesim_pde_TransportSource2D),
-                qf::TRANSPORT_SOURCE_2D,
-            )
-        }?;
-        qf.add_input("q_data", GEOMETRY_2D_SIZE, EvalMode::None)?;
-        qf.add_input("p_data", TRANSPORT_DATA_SIZE, EvalMode::None)?;
-        qf.add_input("f", 1, EvalMode::None)?;
-        qf.add_output("v", 1, EvalMode::Interp)?;
-        qf.add_output("dv", dim, EvalMode::Grad)?;
-        let mut op = Operator::new(ceed, &qf)?;
-        op.set_field(
-            "q_data",
-            Some(&shared.q_data_restriction),
-            None,
-            FieldVector::Passive(&shared.q_data),
-        )?;
-        data.with_packed(ceed, disc.points_per_cell(), |p_data| {
-            // libCEED keeps a reference to the vector.
-            op.set_field(
-                "p_data",
-                Some(&shared.p_data_restriction),
-                None,
-                FieldVector::Passive(p_data),
-            )?;
-            Ok(())
-        })?;
-        op.set_field(
-            "f",
-            Some(&shared.point_restriction),
-            None,
-            FieldVector::Active,
-        )?;
-        let (r, b) = (Some(&shared.restriction), Some(&shared.basis));
-        op.set_field("v", r, b, FieldVector::Active)?;
-        op.set_field("dv", r, b, FieldVector::Active)?;
-        SourceField::with_operator(disc, op, Some(data))
-    }
-
-    fn with_operator(
-        disc: &Discretization,
-        op: Operator,
-        data: Option<Rc<PointData>>,
-    ) -> Result<SourceField> {
         Ok(SourceField {
             values: vec![0.0; disc.num_quadrature_points()],
             shared: Rc::clone(disc.shared()),
             op,
-            _data: data,
             work: RefCell::new(disc.local_vector()?),
         })
     }
@@ -598,15 +691,22 @@ impl SourceField {
         &mut self.values
     }
 
-    /// `b = int f v` for the test functions `v` of the global dofs (the SUPG test functions if
-    /// stabilized), into the global vector `b`. Collective.
+    /// `b = int f v` for the test functions `v` of the global dofs, into the global vector `b`.
+    /// Collective.
     pub fn apply(&self, b: &mut impl AsVecMut) -> Result<()> {
         let mut local = self.work.borrow_mut();
-        local.with_array_mut(|y| self.op.apply_slices(&self.values, y))??;
+        local.with_array_mut(|y| self.apply_local(y))??;
         b.zero()?;
         self.shared
             .dm
             .local_to_global(&*local, InsertMode::Add, b)?;
+        Ok(())
+    }
+
+    /// The integral over the local cells against the test functions of the entries of local
+    /// vectors into `y` (this process's share of `int f v`).
+    pub(crate) fn apply_local(&self, y: &mut [f64]) -> Result<()> {
+        self.op.apply_slices(&self.values, y)?;
         Ok(())
     }
 }

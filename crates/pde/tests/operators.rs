@@ -50,9 +50,9 @@ fn constant(disc: &Discretization, value: f64) -> Vector {
     v
 }
 
-/// The operator of milestone 1, `shift M + d K + k M` (`M` the mass matrix, `K` the stiffness
-/// matrix): the Jacobian of [`Transport`] with mass 1, reaction `k` and diffusion `d` at every
-/// point.
+/// The operator `shift M + d K + k M_L` (`M` the mass matrix, `K` the stiffness matrix, `M_L` the
+/// lumped mass matrix, the row sums of `M` on the diagonal): the Jacobian of [`Transport`] with
+/// mass 1, reaction `k` (lumped) and diffusion `d` at every point.
 fn diffusion_reaction(disc: &Discretization, d: f64, k: f64, shift: f64) -> Transport {
     let n = disc.num_quadrature_points();
     let data = PointData::isotropic(disc, &vec![1.0; n], &vec![k; n], &vec![d; n]);
@@ -337,12 +337,16 @@ fn shift_takes_effect_when_changed() {
         op.assemble().unwrap().diagonal(&mut d).unwrap();
         d
     };
-    let mass = diagonal(&op);
-    // (shift + k) M.
+    // k M_L, then shift M + k M_L.
+    let lumped = diagonal(&op);
     op.shift = 2.0;
     let mut scaled = diagonal(&op);
-    scaled.axpy(-3.0, &mass).unwrap();
+    scaled.axpy(-1.0, &lumped).unwrap();
+    scaled
+        .axpy(-2.0, &diagonal(&diffusion_reaction(&disc, 0.0, 0.0, 1.0)))
+        .unwrap();
     assert!(scaled.norm2().unwrap() < 1e-14);
+    let mass = diagonal(&diffusion_reaction(&disc, 0.0, 0.0, 1.0));
     let stiffness = diagonal(&diffusion_reaction(&disc, 1.0, 0.0, 0.0));
     assert!(distance(&disc, &stiffness, &mass) > 1.0);
 }
@@ -387,20 +391,27 @@ fn transport_matches_diffusion_reaction() {
         );
         Transport::new(&disc, Rc::new(data), terms).unwrap()
     };
-    // The mass matrix M and the stiffness matrix K.
+    // The mass matrix M, the stiffness matrix K, and the lumped mass M_L: the reaction 1.
     let m = || transport(1.0, 0.0, 0.0, Terms::Mass);
     let k = || transport(0.0, 0.0, 1.0, Terms::Steady);
-    // The Jacobian of milestone 1: shift M + d K + k M, here 2 M + 0.3 K + 0.7 M.
+    let lumped = || transport(0.0, 1.0, 0.0, Terms::Steady);
+    // M_L is the mass term of the low-order operator: M plus the graph Laplacian of its
+    // off-diagonal entries.
+    let data = PointData::isotropic(&disc, &vec![1.0; n], &vec![0.0; n], &vec![0.0; n]);
+    let low_order = Transport::low_order(&disc, Rc::new(data), Terms::Mass).unwrap();
+    let error = combination_error(&disc, low_order, vec![(1.0, lumped())], &x);
+    assert!(error < 1e-14, "lumped mass: {error}");
+    // The Jacobian shift M + d K + k M_L, here 2 M + 0.3 K + 0.7 M_L.
     let error = combination_error(
         &disc,
         diffusion_reaction(&disc, 0.3, 0.7, 2.0),
-        vec![(2.7, m()), (0.3, k())],
+        vec![(2.0, m()), (0.3, k()), (0.7, lumped())],
         &x,
     );
     assert!(error < 1e-14, "Jacobian: {error}");
-    // Its steady part, d K + k M; and the mass term with the mass factor 0.5, 0.5 M.
+    // Its steady part, d K + k M_L; and the mass term with the mass factor 0.5, 0.5 M.
     let steady = transport(1.0, 0.7, 0.3, Terms::Steady);
-    let error = combination_error(&disc, steady, vec![(0.7, m()), (0.3, k())], &x);
+    let error = combination_error(&disc, steady, vec![(0.7, lumped()), (0.3, k())], &x);
     assert!(error < 1e-14, "steady: {error}");
     let mass = transport(0.5, 0.7, 0.3, Terms::Mass);
     let error = combination_error(&disc, mass, vec![(0.5, m())], &x);
@@ -408,7 +419,12 @@ fn transport_matches_diffusion_reaction() {
     // A Jacobian with the mass factor 0.5: shift 0.5 M + steady.
     let mut jacobian = transport(0.5, 0.7, 0.3, Terms::Jacobian);
     jacobian.shift = 4.0;
-    let error = combination_error(&disc, jacobian, vec![(2.7, m()), (0.3, k())], &x);
+    let error = combination_error(
+        &disc,
+        jacobian,
+        vec![(2.0, m()), (0.3, k()), (0.7, lumped())],
+        &x,
+    );
     assert!(error < 1e-14, "Jacobian with mass 0.5: {error}");
 }
 

@@ -17,58 +17,139 @@ continuous normal component, so the advective form above equals the conservative
 
 ## Discretization
 
-P1 elements on triangles, in the weak form
+P1 elements on triangles. The Galerkin weak form is
 
 \[
-M_\phi\, \dot u + \left(A_{\mathbf{w}} + K_{\phi d} + M_{\phi k}\right) u = \int \phi f\, v + \sum_i \int_{\Gamma_i} q_i\, v
+M_\phi\, \dot u + \left(A_{\mathbf{w}} + K_{\phi d} + R_{\phi k}\right) u = \int \phi f\, v + \sum_i \int_{\Gamma_i} q_i\, v
 \]
 
 with \(M_c\) the mass matrix weighted with \(c\), \(A_{\mathbf{w}}\) the advection
-\(\int (\mathbf{w} \cdot \nabla u)\, v\), \(K_c\) the stiffness matrix of \(c\) and \(q_i\) the
-inward fluxes of the `flux` conditions. The operators are libCEED QFunctions
-(`crates/pde/qfunctions/transport.h`), applied matrix-free or assembled into sparse matrices
-from the same QFunctions.
+\(\int (\mathbf{w} \cdot \nabla u)\, v\), \(K_c\) the stiffness matrix of \(c\), \(R_c\) the reaction,
+lumped (the diagonal of \(\int c\, v_i\), the row sums of the mass matrix of \(c\)), and \(q_i\) the
+inward fluxes of the `flux` conditions. It is not monotone: the Galerkin form, and the SUPG
+stabilization of the milestones before, over- and undershoot at steep fronts (SUPG by 12 % of the
+jump below a front entering the toy lobule at the cell Peclet number 100), and concentrations must
+not become negative (the driven coupling of the cells reads them). Every field is therefore
+discretized by algebraic flux correction (Kuzmin), one scheme for all transport, with advection or
+without.
+
+**Low-order operator.** On the edges \(ij\) of the mesh (the pairs of nodes of a cell), with the
+Galerkin coefficients \(k_{ij}\) of \(A_{\mathbf{w}} + K_{\phi d}\) and \(m_{ij}\) of \(M_\phi\):
+
+\[
+M_L\, \dot u + \left(A_{\mathbf{w}} + K_{\phi d} + D + R_{\phi k}\right) u, \qquad d_{ij} = \max(k_{ij}, 0, k_{ji}),
+\]
+
+with the lumped mass \(M_L\) (the row sums of \(M_\phi\)) and the artificial diffusion \(D\), the
+graph Laplacian of the edges with the coefficients \(d_{ij}\) (discrete upwinding). Its
+off-diagonal entries \(k_{ij} - d_{ij}\) are not positive and its row sums are those of the
+Galerkin operator (zero for the divergence free velocity, the backflow term and the reaction on
+the diagonal), so with the shift of a time step it is an M-matrix: a step of backward Euler keeps
+every value within the values around it, non-negative for non-negative data, whatever the step
+and however stiff the reaction.
+
+**Antidiffusive fluxes.** The low-order operator less the fluxes
+\(f_{ij} = m_{ij} (\dot u_i - \dot u_j) + d_{ij} (u_i - u_j)\) (\(f_{ji} = -f_{ij}\)) is the
+Galerkin operator. The scheme takes the limited fluxes \(f^*_{ij}\) instead: the equation of node
+\(i\) is that of the low-order operator less \(\sum_j f^*_{ij}\).
+
+**Limiter: monolithic convex limiting** (Kuzmin 2020, "Monolithic convex limiting for continuous
+finite element discretizations of hyperbolic conservation laws", CMAME 361). The low-order steady
+terms of node \(i\) are \(\sum_j l_{ij} (u_j - u_i)\), \(l_{ij} = d_{ij} - k_{ij} \ge 0\), written per
+edge as \(\lambda_{ij} (\bar u_{ij} - u_i)\) with \(\lambda_{ij} = \max(l_{ij} + l_{ji}, 2 d_{ij})\)
+and the bar state \(\bar u_{ij} = u_i + l_{ij} / \lambda_{ij}\, (u_j - u_i)\), between \(u_i\) and
+\(u_j\) (for pure advection \(\lambda_{ij} = 2 d_{ij}\), the bar states of Kuzmin). A flux keeps
+node \(i\) within its bounds \([u^{\min}_i, u^{\max}_i]\) if
+\(\bar u_{ij} + f^*_{ij} / \lambda_{ij}\) stays within them:
+
+\[
+f^*_{ij} = \begin{cases}
+\min\left(f_{ij},\ \lambda_{ij} (u^{\max}_i - \bar u_{ij}),\ \lambda_{ij} (\bar u_{ji} - u^{\min}_j)\right) & f_{ij} > 0, \\
+\max\left(f_{ij},\ \lambda_{ij} (u^{\min}_i - \bar u_{ij}),\ \lambda_{ij} (\bar u_{ji} - u^{\max}_j)\right) & \text{else,}
+\end{cases}
+\]
+
+each room clipped at zero, and no room at a Dirichlet node (its equation is not solved).
+\(\lambda_{ij}\) is positive wherever the edge has artificial diffusion, also where diffusion
+alone couples its nodes through an obtuse angle (\(l_{ij} = l_{ji} = 0\)); with
+\(\lambda_{ij} = l_{ij} + l_{ji}\) the diffusion of such edges stayed upwinded, an error of order
+one there (the steady manufactured solution below stopped converging, orders 1.28 and 0.46).
+
+The bounds of a node are the smallest and largest value of it and its neighbours in the solution
+at the start of the step, \(u^n\), and in its prediction \(2 u^n - u^{n-1}\) (from the start of the
+step before; not after a restart), limited to the range of the values of \(u^n\); they stay fixed
+over the step. With fixed bounds, a step of backward Euler makes each new value a convex
+combination of its old value and limited bar states within its bounds (plus the source and less
+the sink): without sources no value leaves the bounds, so no new extremum beyond the range of
+\(u^n\) arises, and with non-negative sources none becomes negative. Each flux enters its two
+nodes with opposite signs, so the scheme conserves exactly as the Galerkin form does, and the mass
+balance below holds edge by edge. Where no flux is limited the scheme is the Galerkin form (with
+the lumped reaction).
+
+Why these bounds: with the bounds of the solution of the step itself (the implicit form of the
+paper) a limited flux depends on the values of the neighbours of its nodes' neighbours, whose
+derivatives the sparsity pattern of the Jacobian cannot hold; Newton's method converged linearly
+(a pulse carried at the Courant number 0.5: 14 to 22 iterations a step), and in the test of the
+mass balance with sources it cycled. With bounds fixed over the step the limited fluxes depend on
+the values of their own edge only, the Jacobian is exact, and Newton's method with a line search
+converges (6 to 11 iterations for the pulse, 7 to 14 in that test at a tolerance of 1e-12). The
+bounds of \(u^n\) alone are too tight where the solution changes in time: where it decays or
+grows, the new values leave them and the limiter takes the scheme back to the low-order operator
+(the temporal order of BDF2 on a decaying mode fell from 2.0 to 1.57); the prediction follows the
+change (orders 1.99 and 2.01). The steady state does not depend on the step.
+
+**Zalesak's FCT** with the same bounds and bar states (the sums of the positive and of the negative
+fluxes into a node scaled together to the sum of the room of its edges) keeps the bounds too.
+Compared on the manufactured solutions below at refinement 2 (`fct_against_convex_limiting`), its
+L2 errors are 1.00 (steady diffusion and decay), 1.03 (advection, Peclet number 0.25) and 0.95
+(Peclet number 50) times those of convex limiting, all solutions non-negative. FCT is better by
+5 % at most, below the 20 % for which the plan would have chosen it; its limiter has no derivative
+the Jacobian can take (the sums over the edges of a node scale the fluxes together), so its steps
+are a defect correction with the low-order Jacobian and take many more iterations. Convex limiting
+stays.
+
+The operators are libCEED QFunctions (`crates/pde/qfunctions/transport.h`: mass, advection and
+diffusion), assembled into sparse matrices; the lumped terms, the edges of the low-order operator
+(their coefficients summed over the cells of every process on a section with dofs on the edges)
+and the limiter are in `crates/pde/src/operators.rs` and `crates/pde/src/afc.rs`.
 
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has
 zero diffusive flux. With advection, a tag through which the flow enters needs a Dirichlet
 condition, and where the flow leaves without a condition the outflow is free. At each Gauss point
 of a boundary edge without a Dirichlet condition where \(\mathbf{w} \cdot \mathbf{n} < 0\), the
-term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\) keeps advective flux from entering.
-
-## SUPG
-
-With advection, every term but diffusion is tested with the streamline upwind Petrov-Galerkin
-test function \(v + \tau\, \mathbf{w} \cdot \nabla v\), the transient term included. The
-parameter \(\tau\) per quadrature point follows Shakib, Hughes and Johan (1991) for the steady
-terms, with the reaction as in Codina (2000):
-
-\[
-\tau = \left( \left(\frac{2 |\mathbf{w}|}{h}\right)^2 + 9 \left(\frac{4\, d_w}{h^2}\right)^2 + r^2 \right)^{-1/2}
-\]
-
-with \(d_w = \mathbf{w} \cdot D \mathbf{w} / |\mathbf{w}|^2\) the diffusion along the flow, \(r\)
-the reaction, and \(h = 2 |\mathbf{w}| / \sum_i |\mathbf{w} \cdot \nabla N_i|\) the length of the
-element along the flow (Tezduyar's \(h_{UGN}\), for a triangle the longest chord parallel to
-\(\mathbf{w}\)). Its limits are \(h / (2 |\mathbf{w}|)\) for pure advection and
-\(h^2 / (12\, d_w)\) where diffusion dominates. \(\tau\) leaves out the time step: with an
-adaptive integrator it would change with every step and vanish for small steps, which brings
-back the oscillations SUPG removes.
+term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective flux from entering.
 
 ## Time stepping and solvers
 
 - **BDF2** of PETSc `TS`, with fixed steps `time.dt` or adaptive steps (`time.adaptive`). With
   cells, each field steps to the end of a split step, whose last step is shortened to end there.
-- **Linear solves**: CG for diffusion-reaction (symmetric positive definite), GMRES with advection,
-  the residual reduced by `solver.linear_rtol` of the study. Its default, 1e-10, keeps results of
-  different process counts within about the tolerance (on the generated lobule the fields of 1 and 2
-  processes differ by 5e-11; 1e-10 everywhere, the cells included, takes linear solves to 1e-12, see
-  [Running a study](../usage.md)). With fixed steps the time integration has no error estimate to
-  derive the tolerance from, so the study sets it: the SPT examples solve to 1e-6, where the fields
-  differ from those of 1e-12 by 6e-8 of their largest value on the generated lobule, below a
-  thousandth of the change from halving the time step, and the residuals of the mass balances grow
-  with the tolerance ([performance](../results/2026-11-m4-performance.md)). A solver which does not
-  converge is an error, not a silently wrong step.
+  BDF2, of the second order, is not positivity preserving (no linear method of order above one
+  is, Bolley and Crouzeix 1978): where values fall fast it can undershoot (a pulse at the cell
+  Peclet number 100: by 0.7 % of its height), and at the top of a rising front it overshoots (by
+  2 % on the toy lobule), whatever the spatial scheme. Backward Euler (`-ts_bdf_order 1`) keeps
+  the bounds of the limiter.
+- **Nonlinear solves**: the limiter makes the equations of a step nonlinear (piecewise linear in
+  the solution). Newton's method (`SNESNEWTONLS`, PETSc's backtracking line search) with the exact
+  derivative of the limited fluxes, which with the bounds fixed over the step depend on the values
+  of their own edge only: the Galerkin Jacobian where no flux is limited, the derivative of the
+  room (\(-\lambda_{ij}\) times that of the bar state) where one is. Its iterations converge once
+  the limiter settles: on the toy lobule (21 steps at the Courant number about 6) 4 to 6 a step;
+  for a pulse carried at the Courant number 0.5, 6 to 11; at a front entering the toy lobule at
+  the Courant number 0.5, 4 to 8. The step is solved when the norm of its residual fell by
+  `solver.linear_rtol` against that of the initial guess, or a Newton step is that small against
+  the solution.
+- **Linear solves**: GMRES (the Jacobian is not symmetric where a flux is limited, also without
+  advection), each to the tolerance of Eisenstat and Walker, which follows the reduction of the
+  nonlinear residual: on the toy lobule 97 Newton iterations of 210 Krylov iterations in all
+  (SUPG, linear: 21 solves of 155 iterations). The default of `solver.linear_rtol`, 1e-10,
+  keeps results of different process counts within about the tolerance (on the generated lobule
+  the fields of 1 and 2 processes differ by 5e-11; 1e-10 everywhere, the cells included, takes the
+  solves to 1e-12, see [Running a study](../usage.md)). With fixed steps the time integration has
+  no error estimate to derive the tolerance from, so the study sets it: the SPT examples solve to
+  1e-6. A solver which does not converge is an error, not a silently wrong step. The solution is
+  non-negative up to the tolerance of the solves: values near zero (ahead of a front) take on
+  errors of its size (-3e-11 at 1e-10 on the toy lobule).
 - **Geometric multigrid** (`PCMG`, V-cycles) over the refinement levels of the mesh. The coarser
   levels discretize the same equation again (coefficients and velocity at their own quadrature
   points), not the Galerkin product. Smoothers: 2 iterations of Chebyshev preconditioned by
@@ -81,9 +162,10 @@ back the oscillations SUPG removes.
   [performance](../results/2026-11-m4-performance.md)). Every level, the finest included, works
   on the operator assembled from libCEED, several times cheaper to apply than the matrix-free
   one for P1 triangles ([performance](../results/2026-11-m3-performance.md)).
-- **Reuse**: the operators and the multigrid are built once per field; a step changes only the
-  shift of the Jacobian, which is reassembled as the steady terms plus the shift times the mass
-  terms, one pass over the entries.
+- **Reuse**: the operators and the multigrid are built once per field; the multigrid is built
+  again only when the shift of the step moves by more than a factor of 2. The Jacobian is
+  assembled at each Newton iteration from the Galerkin entries kept from the first assembly and
+  the derivatives of the limited fluxes on the edges, one pass over the entries.
 
 The solvers of a field take the PETSc options prefix `<field id>_`, so every choice above can be
 changed per field from the study or the command line ([Running a study](../usage.md#petsc-options)).
@@ -101,10 +183,14 @@ changed per field from the study or the command line ([Running a study](../usage
 \]
 
 The diffusive inflow at a Dirichlet tag is the consistent flux, the residual of the discrete
-equations there; the advective part is the flux of the velocity times the concentration at the
-Gauss points of the edges. The terms are integrated by the weights of the BDF steps, the changes
-between steps (the exchange with the cells) included, and add up to the change of the amount
-exactly, up to the residuals of the linear solves. The `advection_defect` measures the
+equations there (the low-order operator and the limited fluxes of its edges); the advective part
+is the flux of the velocity times the concentration at the Gauss points of the edges. Summed over
+all nodes, the artificial diffusion and the limited fluxes cancel edge by edge, and the lumped
+terms have the sums of the consistent ones, so the balance has the terms of the Galerkin form.
+The terms are integrated by the weights of the BDF steps (the limited fluxes, which depend on the
+solution nonlinearly, as computed at each stage), the changes between steps (the exchange with
+the cells) included, and add up to the change of the amount exactly, up to the residuals of the
+solves. The `advection_defect` measures the
 non-conservation of the velocity: up to 21 % of the portal inflow with the primal P1 Darcy
 velocity of milestone 2 ([results](../results/2026-11-m2-real-slide.md#advection_defect)), zero to
 rounding with the conservative velocity of milestone 3.
@@ -113,7 +199,24 @@ rounding with the conservative velocity of milestone 3.
 
 - Manufactured solutions on the unit square and on tagged meshes, at 4 refinement levels: the
   convergence rates of P1, from a cell Peclet number below 1 to an advection-dominated case
-  (Peclet about 100), and a front test without oscillations.
+  (Peclet about 100), and a front test without oscillations. Under algebraic flux correction
+  (`crates/pde/tests/positivity.rs`, `afc_converges`), the L2 errors on refinements 1, 2 and 3 of
+  the unit square:
+
+  | case | error r1 | error r2 | error r3 | order 1-2 | order 2-3 |
+  |---|---|---|---|---|---|
+  | diffusion and decay, steady | 1.627e-2 | 4.134e-3 | 1.038e-3 | 1.98 | 1.99 |
+  | advection, Peclet 0.5 on refinement 1 | 9.162e-3 | 2.319e-3 | 5.953e-4 | 1.98 | 1.96 |
+  | advection, Peclet 100 on refinement 1 | 5.063e-3 | 7.433e-4 | 1.266e-4 | 2.77 | 2.55 |
+
+  The orders are those of P1 (SUPG: 2.01 and 2.00, 1.98 and 2.00, 2.23 and 2.14). The errors are
+  larger, by 3.1 times for the steady solution, 1.6 for the advected ones: the lumped reaction
+  (the decay rate 0.5 1/s dominates the diffusion of these solutions; without decay the errors of
+  the steady solution are those of SUPG, 2.57e-3 on refinement 2), and the low-order operator
+  where the limiter cuts the fluxes at the extrema.
+- Positivity (`positivity.rs`): a front entering the toy lobule at the cell Peclet number 100
+  stays non-negative at every step (up to the tolerance of the solves), and a pulse carried at
+  the cell Peclet number 100 with backward Euler stays within its initial bounds.
 - Conservation: the mass balance closes to 1e-8 relative or better (3e-13 on the real slide of
   milestone 2).
 - Parallel: the same results on 1, 2 and 3 processes within 1e-10 relative, with fixed steps

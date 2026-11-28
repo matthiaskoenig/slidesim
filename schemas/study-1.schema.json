@@ -690,7 +690,7 @@
       "additionalProperties": false,
       "properties": {
         "linear_rtol": {
-          "description": "Relative tolerance of the linear solves of the transport (the residual of each solve\nreduced by it), in (0, 1), default 1e-10. With fixed steps the time integration has no\nerror estimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options`\noverrides it.",
+          "description": "Relative tolerance of the solves of the transport (the nonlinear solve of each step\nreduces the norm of its residual by it; its linear solves take the tolerance of Eisenstat\nand Walker), in (0, 1), default 1e-10. With fixed steps the time integration has no error\nestimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options` overrides\nit.",
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,
           "format": "double",
