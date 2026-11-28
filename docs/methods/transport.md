@@ -252,8 +252,8 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   the innermost solver which diverged, with what the attempts to take it again ended with:
   `time integration of field 'c' failed at t = 0.25 s: SNES DIVERGED_FUNCTION_NANORINF; with
   backward Euler in 256 steps: SNES DIVERGED_FUNCTION_NANORINF` (under a time integration of the
-  options other than BDF: "with the time integration of the options in 256 steps"). A solver which does not converge
-  is not an error inside PETSc by default (`-ts_error_if_step_fails false`): such an error leaves
+  options other than BDF: "with the time integration of the options in 256 steps"). A solver
+  which does not converge is not an error inside PETSc by default (`-ts_error_if_step_fails false`): such an error leaves
   the solvers in a state from which they cannot step again (where the step taken again with
   backward Euler for a value below zero failed so, setting the order of BDF back reported
   `PETSc error 73: the TS failed in an earlier solve` instead of the cause). With
@@ -357,4 +357,7 @@ rounding with the conservative velocity of milestone 3.
 - Conservation: the mass balance closes to 1e-8 relative or better (3e-13 on the real slide of
   milestone 2).
 - Parallel: the same results on 1, 2 and 3 processes within 1e-10 relative, with fixed steps
-  (and, on the generated lobule with cells, the linear solves and the cells to 1e-12).
+  (and, on the generated lobule with cells, the linear solves and the cells to 1e-12), at an
+  upwinding Courant number of the steps up to about 1, or with `-afc_courant_limit` (which keeps
+  it there); at a larger Courant number without it, the shorter steps a failed solve is retaken
+  in may differ between the partitions, and the results agree within about 2e-4 relative.

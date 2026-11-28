@@ -1962,8 +1962,6 @@ fn apply_sink(levels: &[SharedOperator], sink: Option<&Sink>) -> Result<()> {
     Ok(())
 }
 
-/// The shares `share` of the processes (entries of local vectors of `disc`) summed into the
-/// global vector `global`, without the essential dofs. Collective.
 /// [`Problem::upwind_rate`] of the edges `edges` of `disc` with the lumped mass `mass` (a global
 /// vector without the essential dofs). Collective.
 fn upwind_rate(disc: &Discretization, edges: &Edges, mass: &Vector) -> Result<f64> {
@@ -1990,6 +1988,8 @@ fn upwind_rate(disc: &Discretization, edges: &Edges, mass: &Vector) -> Result<f6
     Ok(disc.dm().comm().max_real(rate)?)
 }
 
+/// The shares `share` of the processes (entries of local vectors of `disc`) summed into the
+/// global vector `global`, without the essential dofs. Collective.
 fn local_sum(disc: &Discretization, share: &[f64], global: &mut Vector) -> Result<()> {
     let mut local = disc.local_vector()?;
     local.with_array_mut(|l| l.copy_from_slice(share))?;

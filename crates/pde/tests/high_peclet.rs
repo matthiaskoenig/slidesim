@@ -234,6 +234,29 @@ fn failed_steps_are_taken_again() {
     assert!((problem.time() - front.time.end).abs() < 1e-12);
 }
 
+/// Adaptive steps keep the Courant number of their upwinding at the limit of
+/// `-afc_courant_limit 2` or below: the field of the front of refinement 1 at the Courant number
+/// 20, at its inflow value everywhere (a steady state, in which the adaptor takes the whole step
+/// of `dt` at once), with adaptive steps takes at least as many steps over `dt` as that limit
+/// allows, every step non-negative and its balance closed.
+#[test]
+fn adaptive_steps_keep_the_courant_limit() {
+    let p = Petsc::init(&[]).unwrap();
+    let mut front = Front::new(&p, 1, 1e4, 20.0, 1);
+    front.field.initial = 1.0;
+    front.time.adaptive = true;
+    let mut problem = front.problem(COURANT_LIMIT);
+    let rate = problem.upwind_rate();
+    let courant = front.time.dt * rate;
+    assert!(courant > 20.0, "upwinding Courant {courant}");
+    run(&p, &mut problem, &front.time, "adaptive steps");
+    let steps = problem.steps().unwrap();
+    let least = (courant / 2.0).ceil() as usize;
+    println!("upwinding Courant {courant:.2} of dt: {steps} adaptive steps (at least {least})");
+    assert!(steps >= least, "{steps} steps, at least {least}");
+    assert_eq!(problem.recovered_steps(), 0);
+}
+
 /// A checkpoint right after a step taken again in shorter steps is exact: the steps after a
 /// restore to it are those after it, bit for bit (the bounds of the limiter after the shorter
 /// steps are those of a restart).
