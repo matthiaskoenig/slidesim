@@ -34,6 +34,43 @@ impl Snes {
         unsafe { Ksp::shared(raw) }
     }
 
+    /// Sets the relative tolerance `rtol` of the norm of the residual, against that of the
+    /// initial guess, and the tolerance `stol` of the norm of a Newton step, relative to the
+    /// norm of the solution (`SNESSetTolerances`); the absolute tolerance and the maximum number
+    /// of iterations stay. Collective.
+    pub fn set_tolerances(&mut self, rtol: f64, stol: f64) -> Result<()> {
+        // SAFETY: a valid SNES; PETSC_CURRENT keeps a value.
+        let keep = sys::PETSC_CURRENT as sys::PetscReal;
+        chk!(unsafe {
+            sys::SNESSetTolerances(
+                self.raw,
+                keep,
+                rtol,
+                stol,
+                sys::PETSC_CURRENT as sys::PetscInt,
+                sys::PETSC_CURRENT as sys::PetscInt,
+            )
+        });
+        Ok(())
+    }
+
+    /// The relative tolerance of the residual and the tolerance of the steps, `[rtol, stol]`
+    /// (`SNESGetTolerances`).
+    pub fn tolerances(&self) -> Result<[f64; 2]> {
+        let (mut rtol, mut stol) = (0.0, 0.0);
+        chk!(unsafe {
+            sys::SNESGetTolerances(
+                self.raw,
+                null_mut(),
+                &mut rtol,
+                &mut stol,
+                null_mut(),
+                null_mut(),
+            )
+        });
+        Ok([rtol, stol])
+    }
+
     /// Why the last solve stopped (`SNESGetConvergedReason`).
     pub fn converged_reason(&self) -> Result<ConvergedReason> {
         let mut code = 0;

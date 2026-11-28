@@ -312,6 +312,15 @@ impl<C> Ts<C> {
         Ok(n as usize)
     }
 
+    /// The number of nonlinear iterations of all steps so far, failed ones included
+    /// (`TSGetSNESIterations`).
+    pub fn nonlinear_iterations(&self) -> Result<usize> {
+        let mut n = 0;
+        // SAFETY: a valid TS; PETSc writes one integer.
+        chk!(unsafe { sys::TSGetSNESIterations(self.raw, &mut n) });
+        Ok(n as usize)
+    }
+
     /// Starts the next step afresh, without the history of the steps before, as after a change
     /// of the solution (`TSRestartStep`): a multistep method starts with one step again.
     pub fn restart_step(&mut self) -> Result<()> {
@@ -429,12 +438,18 @@ unsafe extern "C" fn ijacobian<C: Implicit>(
             &unsafe { VecRef::lent(u_t) },
             shift,
         )?;
-        if changed {
-            let matrices = if a == p { vec![a] } else { vec![a, p] };
-            for m in matrices {
-                chk!(unsafe { sys::MatAssemblyBegin(m, sys::MAT_FINAL_ASSEMBLY) });
-                chk!(unsafe { sys::MatAssemblyEnd(m, sys::MAT_FINAL_ASSEMBLY) });
-            }
+        // The Jacobian always (for a matrix-free one, `-snes_mf_operator`, its assembly sets the
+        // point it differentiates at), its preconditioner matrix when it changed.
+        let mut matrices = Vec::with_capacity(2);
+        if a != p || changed {
+            matrices.push(a);
+        }
+        if a != p && changed {
+            matrices.push(p);
+        }
+        for m in matrices {
+            chk!(unsafe { sys::MatAssemblyBegin(m, sys::MAT_FINAL_ASSEMBLY) });
+            chk!(unsafe { sys::MatAssemblyEnd(m, sys::MAT_FINAL_ASSEMBLY) });
         }
         Ok(())
     })
