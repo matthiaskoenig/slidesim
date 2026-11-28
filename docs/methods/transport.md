@@ -176,7 +176,89 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   for a pulse carried at the Courant number 0.5, 6 to 11; at a front entering the toy lobule at
   the Courant number 0.5, 4 to 8. The step is solved when the norm of its residual fell by
   `solver.linear_rtol` against that of the initial guess, or a Newton step is that small against
-  the solution.
+  the solution. Where a flux equals its bound (the raw flux equals a room, or both are zero) the
+  derivative is that of the bound: at a state constant around an edge whose nodes have the bounds
+  of that state, a field of zero ahead of a front or a plateau behind it, the raw flux and the
+  rooms are zero, and so is the limited flux for every state near it. With the derivative of the
+  raw flux there, the first Newton iteration of a step from such a state solved the Galerkin
+  form in all of it, which the low-order multigrid cannot precondition where advection
+  dominates: a front entering a channel of zero at the Courant number 5 (refinement 2) stopped at
+  its first step with `KSP DIVERGED_ITS`, GMRES stagnating at 3.0 from 6.3 for 10,000
+  iterations.
+- **Courant number of the upwinding.** Where advection dominates and a step crosses more than
+  about one cell, the equations of a step can lose the monotonicity of the low-order operator.
+  On an edge \(ij\) with \(i\) upstream, \(l_{ji} = \lambda_{ij}\) and the bar state of \(j\)
+  is \(u_i\); a flux limited by the room of \(j\), \(\lambda_{ij} (u_i - u^{\min}_j)\) with the
+  bound fixed, grows with \(u_i\) as fast as the upwind outflow of \(i\). Where the fluxes of a
+  node sit at such rooms, its equation keeps only its mass term, \(m_i / \Delta t\) against
+  coefficients of the size of \(\lambda_{ij}\): the derivative is nearly singular at Courant
+  numbers well above 1, the pieces of the piecewise linear residual have solutions outside their
+  regions, and Newton's method stalls at their kinks (`SNES DIVERGED_LINE_SEARCH` or
+  `DIVERGED_MAX_IT`, the residual stuck at 2e-4 to 0.4 of its start, also with exact linear
+  solves) or the linear solve stagnates (`KSP DIVERGED_ITS`; the multigrid itself is not the
+  cause: on the low-order operator, a defect correction, the solves of the same steps took at
+  most 2 iterations). BDF2 makes this worse: at the Courant number 20 it overshoots the top of a
+  front by 15 %, beyond the bounds of the step. With bounds fixed over the step this is the
+  scheme itself (bounds of the whole range of the solution did not help), not the solver; and
+  whether Newton's method finds its way through depends on its path, so on the number of
+  processes (at the Courant number 5 a step stalled on 1 and 2 processes and converged on 3).
+  A step whose nonlinear solve does not converge is therefore taken again (below), by default.
+  With the option `-afc_courant_limit c` (under the prefix of the field, for example
+  `-substrate_afc_courant_limit 2` in `solver.petsc_options`) the length of the steps is chosen
+  before they are solved instead, the same on every process count, from the Courant number of the
+  upwinding, the step times
+  \(\max_i \sum_j \min(d_{ij}, |k_{ij} - k_{ji}| / 2) / m_i\) (`Problem::upwind_rate`): the
+  artificial diffusion of the advective part of each edge, zero where diffusion outweighs
+  advection; for an advection-dominated field it is 1.5 to 1.9 times the Courant number
+  \(|w| \Delta t / (\phi h)\). A fixed step of `time.dt` whose Courant number of the upwinding
+  is above `c` is taken in as many equal steps of the time integration as bring it to `c` or
+  below (`Problem::steps_per_step`); adaptive steps are kept at most at `c`. With `c` 2 no step
+  of the fronts was taken again: a front entering a field of zero on the unit square and on a
+  channel of 1000 x 40 um (refinements 0 to 2, cell Peclet numbers 1e2, 1e4 and 1e5, 24 steps
+  each, one process) converged at every step with BDF2 up to the Courant number of the upwinding
+  2.8 and failed from 3.0 (backward Euler: up to 7.4, failed from 9.2), and the results of 1, 2
+  and 3 processes agree within the tolerance of the solves (1e-14 at the Courant numbers 5 and
+  20). It is not the default: the rate measures where the limiter could act, not where it acts,
+  and overestimates the need where the solution is smooth. On the generated lobule
+  (`testdata/studies/lobules/linear.study.json`, steps of 15 s, Courant number of the upwinding
+  about 480) every step converges as it is, while `c` 2 took each in 240 steps: 60 s of the
+  study took 70 s instead of 6 to 10 s, and the CLI tests of the lobules exceeded their limit of
+  300 s. On the fronts it costs 1.9 to 6.4 times the Newton iterations and 0.5 to 5 times
+  (mostly 1 to 2 times) the Krylov iterations of the steps taken again (16 steps of refinements 0
+  to 2 at the Courant numbers 5, 20 and 50), and on the channel through the CLI about twice the
+  wall time at steps of 5 s. A caller which sets a source per step of `time.dt` holds it over the
+  shorter steps. Measured and not taken: backward Euler beyond 2, in steps of at most 5 (0.6 to
+  1.7 times the Newton and 0.15 to 1.4 times the Krylov iterations of the steps taken again),
+  first order in time for smooth solutions too.
+
+  Of the 27 runs on the channel through the CLI (refinements 0 to 2, \(d\) 10, 1 and 0.005
+  um^2/s, steps of 0.25, 1.25 and 5 s, Courant numbers up to 20), 13 failed before; all converge
+  now, by default and with `-afc_courant_limit 2`.
+- **Steps taken again.** A step whose nonlinear solve does not converge is taken again from its
+  start: with backward Euler unless it was a step of backward Euler, and
+  where that does not converge either, in 2, 4, ... up to 256 steps of backward Euler (each
+  checked for positivity and booked in the balance as any step); then the steps go on as before
+  (afresh after shorter steps, a ratio of steps above \(1 + \sqrt 2\) would make BDF2
+  unstable). A Newton iteration ends as stagnating (`SNES DIVERGED_LOCAL_MIN`) once its residual
+  fell by less than 10 % over 10 iterations, rather than at the 50 iterations of PETSc's limit
+  (on the fronts at the Courant numbers 5 to 50: 0 to 34 % fewer Newton iterations at the same
+  steps taken again), and a small Newton step (`CONVERGED_SNORM_RELATIVE`) is convergence only if
+  the line search took the full step: a step the line search cut short at a residual which had
+  not fallen was taken as converged before (after 1 iteration at 0.43 of the initial residual,
+  at the Courant number 20). The linear solves fail after 1000 iterations (`-ksp_max_it 1000`,
+  PETSc's default is 10,000).
+- **Errors.** A step which does not converge also in the shortest steps ends the run with an
+  error naming the field, the time of the last step which succeeded and the converged reason of
+  the innermost solver which diverged, with what the attempts to take it again ended with:
+  `time integration of field 'c' failed at t = 0.25 s: SNES DIVERGED_FUNCTION_NANORINF; with
+  backward Euler in 256 steps: SNES DIVERGED_FUNCTION_NANORINF` (under a time integration of the
+  options other than BDF: "with the time integration of the options in 256 steps"). A solver which does not converge
+  is not an error inside PETSc by default (`-ts_error_if_step_fails false`): such an error leaves
+  the solvers in a state from which they cannot step again (where the step taken again with
+  backward Euler for a value below zero failed so, setting the order of BDF back reported
+  `PETSc error 73: the TS failed in an earlier solve` instead of the cause). With
+  `-ksp_error_if_not_converged`, `-snes_error_if_not_converged` or `-ts_error_if_step_fails` in
+  the options the first failure is the error, with the converged reason or PETSc's message.
 - **Linear solves**: GMRES (the Jacobian is not symmetric where a flux is limited, also without
   advection), each to the tolerance of Eisenstat and Walker, which follows the reduction of the
   nonlinear residual: on the toy lobule 97 Newton iterations of 210 Krylov iterations in all
@@ -185,7 +267,9 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   the fields of 1 and 2 processes differ by 5e-11; 1e-10 everywhere, the cells included, takes the
   solves to 1e-12, see [Running a study](../usage.md)). With fixed steps the time integration has
   no error estimate to derive the tolerance from, so the study sets it: the SPT examples solve to
-  1e-6. A solver which does not converge is an error, not a silently wrong step. Values near zero
+  1e-6. A step whose solver does not converge is taken again (see above): it is accepted only
+  where its residual fell by the tolerance, or its last full Newton step was that small against
+  the solution. Values near zero
   (ahead of a front) take on errors of the size of the tolerance (-3e-11 at 1e-10 on the toy
   lobule), which the steps set to zero (see Positivity above).
 - **Geometric multigrid** (`PCMG`, V-cycles) over the refinement levels of the mesh. The coarser
@@ -262,6 +346,14 @@ rounding with the conservative velocity of milestone 3.
 - Positivity (`positivity.rs`): a front entering the toy lobule at the cell Peclet number 100
   stays non-negative at every step (up to the tolerance of the solves), and a pulse carried at
   the cell Peclet number 100 with backward Euler stays within its initial bounds.
+- Advection dominated (`high_peclet.rs`): a front entering a field of zero on refinements 0, 1
+  and 2 of the unit square at the cell Peclet numbers 1e4 and 1e5 and the Courant numbers 5 and
+  20, with `-afc_courant_limit 2`, converges at every step without a step taken again (each step
+  of `time.dt` in 5 to 19 steps of BDF2), stays non-negative, and the balance of every step
+  closes to 1e-9, and gives the same results on 1, 2 and 3 processes within 1e-10 (measured
+  2e-14); by default, 5 of 8 steps at the Courant number 20 are taken again (1 in shorter steps)
+  and a checkpoint after the shorter steps is exact; and a failed solve names the field, the time
+  and the reason.
 - Conservation: the mass balance closes to 1e-8 relative or better (3e-13 on the real slide of
   milestone 2).
 - Parallel: the same results on 1, 2 and 3 processes within 1e-10 relative, with fixed steps

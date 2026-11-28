@@ -93,11 +93,16 @@ pub enum PdeError {
     /// of its cell, and counts the points which fail. The same error on every process.
     #[error("{message}")]
     Map { message: String },
-    /// The time integration failed: a solver diverged or a step failed. `reason` is the PETSc
-    /// converged reason of the innermost solver which failed (for example `KSP DIVERGED_ITS`),
-    /// `t` the time reached (in s), at the last step which succeeded.
-    #[error("time integration failed at t = {t} s: {reason}")]
-    Diverged { reason: String, t: f64 },
+    /// The time integration of the field `field` failed: a solver diverged or a step failed.
+    /// `reason` is the PETSc converged reason of the innermost solver which failed (for example
+    /// `KSP DIVERGED_ITS`), with the attempts to take the step again; `t` the time reached (in
+    /// s), at the last step which succeeded.
+    #[error("time integration of field '{field}' failed at t = {t} s: {reason}")]
+    Diverged {
+        field: String,
+        reason: String,
+        t: f64,
+    },
     /// A steady solve which did not converge: `solve` names it (for example `perfusion`),
     /// `reason` is the PETSc converged reason of its solver (for example `KSP DIVERGED_ITS`),
     /// with where it failed. The same error on every process.

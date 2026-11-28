@@ -1,6 +1,6 @@
 //! `SNES`: nonlinear solvers.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 
 use crate::{ConvergedReason, Ksp, Result, alive, chk, sys};
@@ -71,6 +71,30 @@ impl Snes {
         Ok([rtol, stol])
     }
 
+    /// Makes the convergence test PETSc's default (`SNESConvergedDefault`) with two guards
+    /// (`SNESSetConvergenceTest`): a small step (`SNES_CONVERGED_SNORM_RELATIVE`) is
+    /// convergence only if the line search took the full Newton step (`lambda` 1), not a step
+    /// it cut short at a residual which did not fall; and the iterations end with
+    /// `SNES_DIVERGED_LOCAL_MIN` once the norm of the residual is above `reduction` times its
+    /// norm `window` iterations before (they stagnate), instead of going on to the limit of
+    /// iterations. Collective.
+    pub fn set_guarded_convergence_test(&mut self, window: usize, reduction: f64) -> Result<()> {
+        let guard = Box::into_raw(Box::new(Guard {
+            window,
+            reduction,
+            norms: Vec::new(),
+        }));
+        chk!(unsafe {
+            sys::SNESSetConvergenceTest(
+                self.raw,
+                Some(guarded_convergence),
+                guard.cast(),
+                Some(destroy_guard),
+            )
+        });
+        Ok(())
+    }
+
     /// Why the last solve stopped (`SNESGetConvergedReason`).
     pub fn converged_reason(&self) -> Result<ConvergedReason> {
         let mut code = 0;
@@ -80,6 +104,73 @@ impl Snes {
         chk!(unsafe { sys::SNESGetConvergedReasonString(self.raw, &mut name) });
         Ok(ConvergedReason::new(code, name))
     }
+}
+
+/// The state of the convergence test of [`Snes::set_guarded_convergence_test`].
+struct Guard {
+    window: usize,
+    reduction: f64,
+    /// The norms of the residual of the iterations of the solve so far.
+    norms: Vec<f64>,
+}
+
+/// The convergence test of [`Snes::set_guarded_convergence_test`].
+unsafe extern "C" fn guarded_convergence(
+    snes: sys::SNES,
+    it: sys::PetscInt,
+    xnorm: sys::PetscReal,
+    snorm: sys::PetscReal,
+    fnorm: sys::PetscReal,
+    reason: *mut sys::SNESConvergedReason,
+    ctx: sys::PetscCtx,
+) -> sys::PetscErrorCode {
+    // SAFETY: PETSc passes a valid SNES and reason, and the context of
+    // `set_guarded_convergence_test`, which lives until `destroy_guard`.
+    unsafe {
+        let ierr = sys::SNESConvergedDefault(snes, it, xnorm, snorm, fnorm, reason, null_mut());
+        if ierr != 0 {
+            return ierr;
+        }
+        let guard = &mut *ctx.cast::<Guard>();
+        if it == 0 {
+            guard.norms.clear();
+        }
+        guard.norms.push(fnorm);
+        if *reason == sys::SNES_CONVERGED_SNORM_RELATIVE {
+            let mut search = null_mut();
+            let mut lambda = 1.0;
+            let ierr = sys::SNESGetLineSearch(snes, &mut search);
+            if ierr != 0 {
+                return ierr;
+            }
+            let ierr = sys::SNESLineSearchGetLambda(search, &mut lambda);
+            if ierr != 0 {
+                return ierr;
+            }
+            if lambda < 1.0 {
+                *reason = sys::SNES_CONVERGED_ITERATING;
+            }
+        }
+        let n = guard.norms.len();
+        if *reason == sys::SNES_CONVERGED_ITERATING
+            && n > guard.window
+            && fnorm > guard.reduction * guard.norms[n - 1 - guard.window]
+        {
+            *reason = sys::SNES_DIVERGED_LOCAL_MIN;
+        }
+    }
+    0
+}
+
+/// Frees the context of [`guarded_convergence`]; PETSc passes its address.
+unsafe extern "C" fn destroy_guard(ctx: sys::PetscCtxRt) -> sys::PetscErrorCode {
+    // SAFETY: the address of the context of `set_guarded_convergence_test`, freed once.
+    unsafe {
+        let guard = ctx.cast::<*mut c_void>();
+        drop(Box::from_raw((*guard).cast::<Guard>()));
+        *guard = null_mut();
+    }
+    0
 }
 
 impl Drop for Snes {
