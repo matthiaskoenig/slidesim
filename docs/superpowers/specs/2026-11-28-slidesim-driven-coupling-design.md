@@ -175,17 +175,27 @@ Per split step `[t0, t1]` (equal steps of at most `cells.split_step`, ending on 
 3. **Cells driven by the field's path.** The means of each linked field over each coarse element
    at `t0` and `t1` (`Exchange::means`; non-negative, see Non-negativity), `m0` and `m1`, and,
    where the pass has a sink (`kappa_i > 0`), the time mean of the element mean as the transport
-   integrated it, `mbar_i = -Etilde_i / (kappa_i V_i h)` (`h = t1 - t0`; `Problem::carried`
+   integrated it, `mbar_i = (f_i h - Etilde_i) / (kappa_i V_i h)` (`h = t1 - t0`; `Problem::carried`
    integrates the element as `Exchange::means` averages it), give the linear path (`value`,
    `slope`, `t_ref = t0`): with a sink, the path of mean `mbar_i` ending at `m1` (from
    `2 mbar_i - m1`, or from 0 to `2 mbar_i` where that start would be negative); without (a
    release, or nothing), from `m0` to `m1` (a release carries `f_i h` whatever the path). The
    cells advance from `t0` to `t1` with it; the accumulators give the exchange `E_i` (model
    amounts, scaled to the field by `V_i / Vb_i` as today). From it the coefficients of the next
-   pass follow: for a net uptake `kappa_i = -E_i / (h V_i cbar_i)`, `cbar_i` the mean of the
-   drive path (zero where `cbar_i` is zero); for a net release `f_i = E_i / h`; the exchange is
-   accelerated per element by a secant step over the passes before it is turned into a
-   coefficient.
+   pass follow, with the exchange taken as linear in the blood, `E_i = a_i - b_i cbar_i`
+   (`cbar_i` the mean of the drive path): the slope `b_i > 0` from the secant through two passes
+   whose means differ by more than 1e-3 of them, kept per element from pass to pass and from
+   step to step; with it and `a_i = E_i + b_i cbar_i >= 0` both terms at once, the clearance
+   `kappa_i = b_i / (h V_i)` and the release `f_i = a_i / h`, a relaxation of the blood towards
+   `a_i / b_i` at the rate of the cells which the transport takes implicitly; without (no slope
+   known yet, or `a_i < 0`) the chord: for a net uptake `kappa_i = -E_i / (h V_i cbar_i)` (zero
+   where `cbar_i` is zero), for a net release `f_i = E_i / h`. A slope kept from step to step is
+   what keeps the passes of an element with a small blood volume and cells of a large capacity
+   (they exchange several times what the blood holds per step) from cycling between a release
+   and a clearance: the chord's release `E_i / h` there responds to the blood with a gain far
+   above 1. The slope from a second advance per pass along the drive raised a little (Newton on
+   the coefficients) is the alternative, measured at the same passes for twice the cost of the
+   cells.
 
    Why the transport's time mean and not the linear path from `m0` to `m1` (the first version):
    the cells would integrate the uptake along the linear interpolant,
@@ -208,8 +218,8 @@ Per split step `[t0, t1]` (equal steps of at most `cells.split_step`, ending on 
    `t1` (relative to the larger of the exchange and the content: the relative change of the
    coefficient, also where a released species washes out and `E_i` is many times `G_i`). After
    the first pass that reaches the fixed point, or after `N` passes, the step is accepted with
-   its remainder, unless giving it back would take more than half of what an element holds
-   (`Etilde_i - E_i > G_i / 2`, the positivity guard of `give_back`): then the passes go on, up to
+   its remainder, unless giving it back would take more than the element holds
+   (`Etilde_i - E_i > G_i`, the positivity guard of `give_back`): then the passes go on, up to
    `N_safe`, until it would not, and if it still would, the fields are reset to `t0`, the cells
    restored, and the split step is halved (collectively, on every process); at a split step of
    `time.dt` such a step ends the run with an error naming the element, the species and the time.
@@ -221,13 +231,14 @@ Per split step `[t0, t1]` (equal steps of at most `cells.split_step`, ending on 
    1 when flow-limited). Saturable uptake, filling cells and a species both released and taken up
    change the coefficient with the concentration; the passes then converge with that change (an
    exported species which the blood pushes back oscillates by a factor of about -0.5 per pass,
-   which the secant step damps). `tol`, `N` and `N_safe` are internal constants (a test or a
-   benchmark may set others), not study settings: `N` = 3 by default, fixed from the speed and
+   which the slope damps). `tol`, `N` and `N_safe` are internal constants, not study settings
+   (a test or a benchmark sets others through a hidden setter of the library, never through the
+   environment): `N` = 3 by default, fixed from the speed and
    accuracy at budgets 1, 2, 3 and converged (Task 11).
 5. **Exact correction.** The remainder `E_i - Etilde_i` goes into the field at `t1` through
    `Exchange::give_back` (its positivity safeguard and the resupply at Dirichlet walls as today).
    It is the coupling error of the step (what the passes left of the fixed point), measured
-   against the reference of 5 s; the guard keeps what it takes within `G_i / 2`, so the safeguard
+   against the reference of 5 s; the guard keeps what it takes within `G_i`, so the safeguard
    does not bind.
 6. Outputs at `t1` see consistent cells and fields: no half step, no pile-up; the blood
    concentrations of the cells at the outputs are the field values.
