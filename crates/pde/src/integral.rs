@@ -249,10 +249,10 @@ impl Integral {
         }
     }
 
-    /// A stage at the time `t` with the solution `y` (the entries of a global vector), the limited antidiffusive fluxes `fluxes`
-    /// (this process's share, a local vector) and the rates of the element terms `terms` (as
-    /// many as the points have), solved with the shift `shift` (the weight of its solution in
-    /// its time derivative), and the source of the steps.
+    /// A stage at the time `t` with the solution `y` (the entries of a global vector), the
+    /// limited antidiffusive fluxes `fluxes` (this process's share, a local vector) and the rates
+    /// of the element terms `terms` (as many as the points have), solved with the shift `shift`
+    /// (the weight of its solution in its time derivative), and the source of the steps.
     pub(crate) fn stage(
         &mut self,
         t: f64,

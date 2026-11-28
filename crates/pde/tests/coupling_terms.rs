@@ -511,9 +511,9 @@ fn small_sink_changes_keep_the_multigrid() {
 /// is 1e-3 of the Dirichlet value 1, and the undershoots of BDF2 under the stiff sink, of order
 /// 1e-4, are clamped instead of taken again. The steps are solved all the same: 6 Newton
 /// iterations each, whatever the residual (the limiter makes the equations piecewise linear,
-/// and Newton's method lands on their solution), with linear solves to 1e-12. The balance over the interval closes to 1e-12 with a
-/// positivity far above that, positive (substance added), and not the amount clamped: the
-/// steps of BDF2 after a change carry it on (see `Integral`).
+/// and Newton's method lands on their solution), with linear solves to 1e-12. The balance over
+/// the interval closes to 1e-12 with a positivity far above that, positive (substance added),
+/// and not the amount clamped: the steps of BDF2 after a change carry it on (see `Integral`).
 #[test]
 fn clamped_amounts_are_booked() {
     let p = Petsc::init(&[]).unwrap();
