@@ -1,30 +1,42 @@
 """Compare coupled runs at several split steps with a reference run (scripts/bench/split_step.sh).
 
 Usage: python3 scripts/bench/split_step.py REFERENCE RUN...
+       python3 scripts/bench/split_step.py --extraction RUN
 
-Each argument is the output folder of a run on one process, `<name>.study.json` beside it. All runs
+Each argument is the output folder of a run on one process, `<name>.study.json` beside it and
+`budget.txt` in it (the budget of passes, `conv`, or `strang` for the Strang splitting). All runs
 are of the same study and mesh, and their cells are in the same order (checked by the centroids).
-Prints Markdown tables:
+Missing runs (failed, or not run) are listed and left out. Prints Markdown tables:
 
-- uptake: the amount each field received from the cells since t = 0 (`cells.exchanged` of
-  summary.json) at the end, and its relative error against the reference, at the end and the
-  largest over the output times;
-- cell states: per state the difference to the reference at every output time after 0, scaled by
-  the largest magnitude of the reference's state over the cells at that time; the largest and
-  the mean over the cells and times;
-- necrosis: the necrotic share (the area of the cells with `necrosis > 0.5` over the area of all
-  cells) at the end, its difference to the reference, and the Dice coefficient of the necrotic
-  cells against the reference (area weighted) at the end and the smallest over the output times
-  at which either run has necrotic cells;
-- observed orders between successive split steps h1 > h2: from the errors against the reference,
-  ln(e1 / e2) / ln(h1 / h2), and from the differences of successive runs where the ratio of
-  successive split steps is constant;
-- cost: the phases of summary.json, the steps of the cells and the wall time (wall.txt).
+- goals: the amount each linked field received from the cells since t = 0 (`cells.exchanged` of
+  summary.json), its relative error against the reference at the end and the largest over the
+  output times (S is the substrate taken up, P the product given back); the necrotic share (the
+  area of the cells with `necrosis > 0.5` over the area of all cells), its largest difference to
+  the reference over the output times and the smallest Dice coefficient of the necrotic cells
+  against the reference (area weighted, over the output times at which either run has necrotic
+  cells); the output states S_ext, P_ext and P: per output time after 0 the mean over the cells
+  of the difference to the reference, scaled by the reference's largest magnitude over the cells
+  at that time, the largest over the output times; and whether all goals hold (uptake within
+  1 %, share within 0.01, Dice >= 0.99, output states within 5 %);
+- the scheme: the passes of the driven coupling (in all, per split step, the most of one), the
+  halvings, the tries which needed passes for a safe remainder (guarded), the steps accepted
+  without the fixed point (unconverged), the clamped drives, the fallbacks of the fields to
+  backward Euler, the smallest value of each field and of the cell states at the outputs (the
+  accumulators of the exchange left out), and what the positivity of the fields added;
+- cost: the phases of summary.json, the steps of the cells and the wall time (wall.txt) with the
+  load averages before and after, against the Strang run at 30 s where there is one;
+- for the reference (and the run of `--extraction` alone): per output interval the extraction ratio of the lobule
+  `E = 1 - C_out / C_in` (the advective flows of S through the walls over the interval, over the
+  flow of the perfusion), the clearance of the cells `CL` (the sum over the cells of their uptake
+  of S over the blood concentration, from the import SIM of the SPT model at the end of the
+  interval), `CL / Q` and the extraction of the parallel tube `1 - exp(-CL / Q)` and of the
+  well-stirred model `CL / (Q + CL)`; and the penetration length `v / k` (`v` the speed of the
+  blood at the cell, `k = CL_i / V_i` its rate of uptake) of the cells which take up, against the
+  size of the mesh.
 """
 
 from __future__ import annotations
 
-import itertools
 import json
 import math
 import re
@@ -35,12 +47,19 @@ import numpy as np
 
 TYPES = {"Float64": "<f8", "Float32": "<f4", "Int32": "<i4", "Int64": "<i8", "UInt8": "u1"}
 ARRAY = re.compile(r'type="(\w+)" Name="([^"]+)"\s+NumberOfComponents="(\d+)" format="appended" offset="(\d+)"')
-STATES = ["S_ext", "P_ext", "S", "P", "T", "necrosis"]
+STATES = ["S_ext", "P_ext", "P"]
 NECROTIC = 0.5
+MESH_ARRAYS = {"Position", "connectivity", "offsets", "types", "Rank"}
+BUDGETS = {"1": 0, "2": 1, "3": 2, "conv": 3, "strang": 4}
+# The goals: uptake within 1 %, necrotic share within 0.01, Dice at least 0.99, output states
+# within 5 % of the reference's largest value on average over the cells.
+UPTAKE, SHARE, DICE, STATE = 0.01, 0.01, 0.99, 0.05
+# SPT: the Michaelis constant of the import SIM (mM), the porosity of the blood.
+KM_S = 0.5
 
 
 def read_vtu(path: Path) -> dict[str, np.ndarray]:
-    """The arrays of a VTU file of slidesim with one piece (PETSc's raw appended data, 64 bit headers)."""
+    """The arrays of a VTU file of slidesim with one piece (raw appended data, 64 bit headers)."""
     raw = path.read_bytes()
     start = raw.index(b"<AppendedData")
     head = raw[:start].decode()
@@ -56,23 +75,34 @@ def read_vtu(path: Path) -> dict[str, np.ndarray]:
     return arrays
 
 
+def triangles(mesh: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """The areas and centroids of the triangles of a VTU file."""
+    p = mesh["Position"][:, :2]
+    tri = mesh["connectivity"].reshape(-1, 3)
+    a, b, c = p[tri[:, 0]], p[tri[:, 1]], p[tri[:, 2]]
+    area = 0.5 * np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+    return area, (a + b + c) / 3.0
+
+
 class Run:
     def __init__(self, folder: Path) -> None:
+        self.folder = folder
         self.name = folder.name
         self.summary = json.loads((folder / "summary.json").read_text())
-        study = json.loads(folder.with_name(folder.name + ".study.json").read_text())
-        self.split = float(study["cells"]["split_step"])
-        self.dt = float(study["time"]["dt"])
-        self.times = [float(t) for t in study["time"]["outputs"]]
+        self.study = json.loads(folder.with_name(folder.name + ".study.json").read_text())
+        self.split = float(self.study["cells"]["split_step"])
+        self.dt = float(self.study["time"]["dt"])
+        self.times = [float(t) for t in self.study["time"]["outputs"]]
+        self.budget = (folder / "budget.txt").read_text().strip()
         self.cells = [read_vtu(folder / f"cells_{i}.vtu") for i in range(len(self.times))]
-        wall = (folder / "wall.txt").read_text().split() if (folder / "wall.txt").exists() else ["nan"]
-        self.wall = float(wall[0])
-        mesh = self.cells[0]
-        p = mesh["Position"][:, :2]
-        tri = mesh["connectivity"].reshape(-1, 3)
-        a, b, c = p[tri[:, 0]], p[tri[:, 1]], p[tri[:, 2]]
-        self.area = 0.5 * np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
-        self.centroid = (a + b + c) / 3.0
+        wall = (folder / "wall.txt").read_text().split() if (folder / "wall.txt").exists() else ["nan"] * 3
+        self.wall, self.loads = float(wall[0]), wall[1:]
+        self.area, self.centroid = triangles(self.cells[0])
+        self.fields = [f["id"] for f in self.study["fields"]]
+        self.porosity = {f["id"]: f["porosity"] for f in self.study["fields"]}
+
+    def key(self) -> tuple[float, int]:
+        return (-self.split, BUDGETS.get(self.budget, 9))
 
     def exchanged(self, field: str) -> np.ndarray:
         return np.array(self.summary["cells"]["exchanged"][field])
@@ -83,131 +113,220 @@ class Run:
     def share(self, i: int) -> float:
         return float(self.area[self.necrotic(i)].sum() / self.area.sum())
 
+    def field_minimum(self, field: str) -> float:
+        return min(
+            float(read_vtu(self.folder / f"{field}_{i}.vtu")[f"{field}.mM"].min()) for i in range(len(self.times))
+        )
+
+    def cell_minimum(self) -> float:
+        return min(
+            float(np.nanmin(v))
+            for c in self.cells
+            for name, v in c.items()
+            if name not in MESH_ARRAYS and "__exchange" not in name
+        )
+
+    def positivity(self, field: str) -> float:
+        """What the positivity added to the field over the run (mM*um^2)."""
+        balances = self.summary["fields"][field]["mass_balance"]
+        return sum(
+            abs(b["positivity"]) * (t1 - t0)
+            for b, t0, t1 in zip(balances[1:], self.times[:-1], self.times[1:], strict=True)
+            if b is not None
+        )
+
 
 def dice(area: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     total = area[a].sum() + area[b].sum()
     return 1.0 if total == 0 else float(2.0 * area[a & b].sum() / total)
 
 
-def order(e1: float, e2: float, h1: float, h2: float) -> str:
-    if e1 <= 0 or e2 <= 0:
-        return "-"
-    return f"{math.log(e1 / e2) / math.log(h1 / h2):.2f}"
+def goals(ref: Run, r: Run) -> dict[str, float]:
+    """The measures of the goals of the run `r` against `ref`."""
+    out = {}
+    for f in ("S", "P"):
+        x, xr = r.exchanged(f), ref.exchanged(f)
+        err = np.abs(x[1:] - xr[1:]) / np.abs(xr[1:])
+        out[f"{f} end"], out[f"{f} max"] = float(err[-1]), float(err.max())
+    out["share"] = max(abs(r.share(i) - ref.share(i)) for i in range(len(ref.times)))
+    dices = [
+        dice(ref.area, r.necrotic(i), ref.necrotic(i))
+        for i in range(1, len(ref.times))
+        if r.necrotic(i).any() or ref.necrotic(i).any()
+    ]
+    out["dice"] = min(dices) if dices else float("nan")
+    for s in STATES:
+        worst = 0.0
+        for i in range(1, len(ref.times)):
+            xr = ref.cells[i][s]
+            scale = np.abs(xr).max()
+            d = np.abs(r.cells[i][s] - xr)
+            worst = max(worst, float((d / scale if scale > 0 else d).mean()))
+        out[s] = worst
+    out["met"] = (
+        max(out["S max"], out["P max"]) <= UPTAKE
+        and out["share"] <= SHARE
+        and (math.isnan(out["dice"]) or out["dice"] >= DICE)
+        and max(out[s] for s in STATES) <= STATE
+    )
+    return out
+
+
+def clearance(r: Run, i: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per cell at the output `i` of `r`: the uptake of S (mM*um^2/s, from the import SIM of the
+    SPT model) and the clearance (um^2/s, the uptake over the blood concentration)."""
+    c = r.cells[i]
+    unit = float(r.study["cells"].get("time_unit_s", 1.0))
+    sim = (
+        c["f_metabolism"] * (1.0 - c["necrosis"]) * c["Vli"] * c["SIM_Vmax"] / KM_S * (c["S_ext"] - c["S"])
+    ) / (1.0 + c["S_ext"] / KM_S + c["S"] / KM_S)
+    scale = r.porosity["S"] * r.area / c["Vext"]
+    uptake = sim * scale / unit
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cl = np.where(c["S_ext"] > 0, uptake / c["S_ext"], 0.0)
+    return uptake, cl
+
+
+def extraction(r: Run) -> None:
+    """The extraction ratio and the penetration length of the run `r`, per output interval."""
+    flows = r.summary["perfusion"]["tag_flows"]
+    q = max(flows.values())
+    inlet = max(flows, key=flows.get)
+    outlet = min(flows, key=flows.get)
+    refinements = int(r.study.get("mesh", {}).get("refinements", 0))
+    # The side of an equilateral triangle of the same area.
+    size = np.sqrt(4.0 * r.area / math.sqrt(3.0))
+    velocity = read_vtu(r.folder / "velocity.vtu")
+    try:
+        from scipy.spatial import cKDTree
+
+        nearest = cKDTree(velocity["Position"][:, :2]).query(r.centroid)[1]
+        speed = np.linalg.norm(velocity["velocity"][nearest, :2], axis=1) / r.porosity["S"]
+    except ImportError:
+        speed = None
+    print(
+        f"\nExtraction of the lobule ({r.name}): the flow Q = {q:.1f} um^2/s (Darcy, through `{inlet}`), "
+        "per output interval E = 1 - C_out / C_in from the advective flows of S, the clearance of the "
+        "cells CL at its end (um^2/s), the extraction of the parallel tube and of the well-stirred "
+        "model from CL / Q, the uptake of the cells against the exchange of the balance (its mean "
+        "over the interval), the necrotic share; the penetration length v / k (um) of the cells which "
+        "take up (k = CL_i / V_i), median and 10th percentile, the cells with v / k below the size "
+        "of the field's mesh (share of those which take up)\n"
+    )
+    print(
+        "| interval (s) | C_in (mM) | C_out (mM) | E | CL (um^2/s) | CL / Q | 1 - exp(-CL/Q) | CL / (Q + CL) "
+        "| uptake / exchange | necrotic | k median (1/s) | v/k median | v/k p10 | below mesh |"
+    )
+    print("|---" * 14 + "|")
+    balances = r.summary["fields"]["S"]["mass_balance"]
+    for i in range(1, len(r.times)):
+        b = balances[i]
+        if b is None:
+            continue
+        cin = b["boundary"][inlet]["advective"] / q
+        cout = -b["boundary"][outlet]["advective"] / q
+        e = 1.0 - cout / cin if cin > 0 else float("nan")
+        uptake, cl = clearance(r, i)
+        total = float(cl.sum())
+        ratio = total / q
+        exchange = -b["exchange"]
+        taking = cl > 1e-6 * max(cl.max(), 1e-300)
+        volume = r.porosity["S"] * r.area
+        k = np.where(taking, cl / volume, np.nan)
+        if speed is not None and taking.any():
+            length = speed[taking] / k[taking]
+            mesh = size[taking] / 2**refinements
+            pen = f"{np.median(length):.3g} | {np.percentile(length, 10):.3g} | {np.mean(length < mesh):.2f}"
+        else:
+            pen = "- | - | -"
+        print(
+            f"| {r.times[i - 1]:g}-{r.times[i]:g} | {cin:.4g} | {cout:.4g} | {e:.3g} | {total:.4g} | {ratio:.3g} | "
+            f"{1.0 - math.exp(-ratio):.3g} | {ratio / (1.0 + ratio):.3g} | "
+            f"{float(uptake.sum()) / exchange if exchange else float('nan'):.3g} | {r.share(i):.3f} | "
+            f"{np.nanmedian(k) if taking.any() else float('nan'):.3g} | {pen} |"
+        )
+    print(
+        f"\nMesh: the cells' (coarse) triangles of side {np.median(size):.3g} um (median, as equilateral; "
+        f"{size.min():.3g} to {size.max():.3g}), the fields on {refinements} refinement(s): "
+        f"{np.median(size) / 2**refinements:.3g} um"
+    )
 
 
 def main() -> None:
-    ref = Run(Path(sys.argv[1]))
-    runs = [Run(Path(a)) for a in sys.argv[2:] if Path(a).resolve() != Path(sys.argv[1]).resolve()]
-    runs.sort(key=lambda r: -r.split)
+    if sys.argv[1] == "--extraction":
+        extraction(Run(Path(sys.argv[2])))
+        return
+    ref_folder = Path(sys.argv[1])
+    if not (ref_folder / "summary.json").exists():
+        sys.exit(f"no reference run {ref_folder}")
+    ref = Run(ref_folder)
+    runs, missing = [], []
+    for a in sys.argv[2:]:
+        if Path(a).resolve() == ref_folder.resolve():
+            continue
+        if (Path(a) / "summary.json").exists():
+            runs.append(Run(Path(a)))
+        else:
+            missing.append(Path(a).name)
+    runs.sort(key=Run.key)
     for r in runs:
         if r.times != ref.times or not np.allclose(r.centroid, ref.centroid):
             sys.exit(f"{r.name}: other output times or cells than {ref.name}")
-    fields = sorted(ref.summary["cells"]["exchanged"])
-    last = len(ref.times) - 1
     print(
-        f"Reference {ref.name}: split step {ref.split:g} s, transport step {ref.dt:g} s, "
-        f"end {ref.times[-1]:g} s, {len(ref.area)} cells, outputs {len(ref.times)}\n"
+        f"Reference {ref.name}: split step {ref.split:g} s, transport step {ref.dt:g} s, budget {ref.budget}, "
+        f"end {ref.times[-1]:g} s, {len(ref.area)} cells, {len(ref.times)} outputs; it took up "
+        f"{ref.exchanged('S')[-1]:.5g} mM*um^2 of S and gave {ref.exchanged('P')[-1]:.5g} of P back; "
+        "necrotic share "
+        + ", ".join(f"{t / 3600:g} h {ref.share(i):.4f}" for i, t in enumerate(ref.times) if i % 2 == 0 or i == len(ref.times) - 1)
     )
+    if missing:
+        print(f"\nNo results (failed or not run): {', '.join(missing)}")
 
     print(
-        "Uptake: exchanged amount at the end (mM*um^2), relative error against the reference at the end "
-        "and the largest over the output times\n"
+        "\nGoals: uptake error at the end / largest over the outputs, the largest difference of the necrotic "
+        "share, the smallest Dice, the output states (mean over the cells of the difference scaled by the "
+        "reference's largest value, the largest over the outputs)\n"
     )
-    print("| run | split (s) | dt (s) | " + " | ".join(f"{f} end | {f} err end | {f} err max" for f in fields) + " |")
-    print("|---" * (3 + 3 * len(fields)) + "|")
-    uptake_err = {}
-    for r in [*runs, ref]:
-        cols = []
-        for f in fields:
-            x, xr = r.exchanged(f), ref.exchanged(f)
-            err = np.abs(x[1:] - xr[1:]) / np.abs(xr[1:])
-            uptake_err[(r.name, f)] = float(err[-1])
-            cols.append(f"{x[-1]:.6g} | {err[-1]:.2e} | {err.max():.2e}")
-        print(f"| {r.name} | {r.split:g} | {r.dt:g} | " + " | ".join(cols) + " |")
-
-    print(
-        "\nCell states: difference to the reference scaled by the reference's largest magnitude over the "
-        "cells at each output time, the largest / the mean over the cells and output times after 0\n"
-    )
-    print("| run | " + " | ".join(STATES) + " |")
-    print("|---" * (1 + len(STATES)) + "|")
+    print("| run | split (s) | dt (s) | budget | S end | S max | P end | P max | share | Dice | S_ext | P_ext | P | goals |")
+    print("|---" * 14 + "|")
     for r in runs:
-        cols = []
-        for s in STATES:
-            diffs = []
-            for i in range(1, len(ref.times)):
-                xr = ref.cells[i][s]
-                scale = np.abs(xr).max()
-                d = np.abs(r.cells[i][s] - xr)
-                diffs.append(d / scale if scale > 0 else d)
-            d = np.concatenate(diffs)
-            cols.append(f"{d.max():.1e} / {d.mean():.1e}")
-        print(f"| {r.name} | " + " | ".join(cols) + " |")
+        g = goals(ref, r)
+        print(
+            f"| {r.name} | {r.split:g} | {r.dt:g} | {r.budget} | {g['S end']:.2e} | {g['S max']:.2e} | "
+            f"{g['P end']:.2e} | {g['P max']:.2e} | {g['share']:.4f} | {g['dice']:.4f} | {g['S_ext']:.1e} | "
+            f"{g['P_ext']:.1e} | {g['P']:.1e} | {'met' if g['met'] else 'missed'} |"
+        )
 
     print(
-        f"\nNecrosis (cells with necrosis > {NECROTIC}, area weighted): share at the end, its difference to "
-        "the reference, Dice against the reference at the end and the smallest over the output times\n"
+        "\nScheme: passes (in all / per split step / most in one), halvings, guarded, unconverged, clamped "
+        "drives, fallbacks of S and P, field minima, cell minimum, positivity added (S, P; mM*um^2)\n"
     )
-    print("| run | share | share - ref | Dice end | Dice min |")
-    print("|---|---|---|---|---|")
-    share_err = {}
+    print("| run | passes | per step | max | halvings | guarded | unconverged | clamped | fallbacks | S min | P min | cells min | positivity |")
+    print("|---" * 13 + "|")
     for r in [*runs, ref]:
-        dices = [
-            dice(ref.area, r.necrotic(i), ref.necrotic(i))
-            for i in range(1, len(ref.times))
-            if r.necrotic(i).any() or ref.necrotic(i).any()
-        ]
-        share_err[r.name] = abs(r.share(last) - ref.share(last))
-        dice_min = f"{min(dices):.4f}" if dices else "-"
+        c = r.summary["cells"]
+        steps = round(r.times[-1] / r.split)
+        fallbacks = "/".join(str(r.summary["fields"][f]["fallbacks"][-1]) for f in ("S", "P"))
+        positivity = "/".join(f"{r.positivity(f):.1e}" for f in ("S", "P"))
         print(
-            f"| {r.name} | {r.share(last):.4f} | {r.share(last) - ref.share(last):+.4f} | "
-            f"{dice(ref.area, r.necrotic(last), ref.necrotic(last)):.4f} | {dice_min} |"
+            f"| {r.name} | {c['passes']['total']} | {c['passes']['total'] / steps:.2f} | {c['passes']['max']} | "
+            f"{c['halvings']} | {c['guarded']} | {c['unconverged']} | {c['clamped_drives']} | {fallbacks} | "
+            f"{r.field_minimum('S'):.1e} | {r.field_minimum('P'):.1e} | {r.cell_minimum():.1e} | {positivity} |"
         )
-    print(
-        "\nNecrotic share of the reference over time: "
-        + ", ".join(f"{t / 3600:g} h {ref.share(i):.4f}" for i, t in enumerate(ref.times))
-    )
 
-    print(
-        "\nObserved orders between successive split steps, from the errors against the reference "
-        "(uptake at the end per field, necrotic share)\n"
-    )
-    print("| h1 -> h2 (s) | " + " | ".join(f"{f} uptake" for f in fields) + " | necrotic share |")
-    print("|---" * (2 + len(fields)) + "|")
-    for r1, r2 in itertools.pairwise(runs):
-        cols = [order(uptake_err[(r1.name, f)], uptake_err[(r2.name, f)], r1.split, r2.split) for f in fields]
-        cols.append(order(share_err[r1.name], share_err[r2.name], r1.split, r2.split))
-        print(f"| {r1.split:g} -> {r2.split:g} | " + " | ".join(cols) + " |")
-    chain = [*runs, ref]
-    rows = []
-    for r1, r2, r3 in zip(chain, chain[1:], chain[2:]):
-        if math.isclose(r1.split / r2.split, r2.split / r3.split):
-            cols = []
-            for f in fields:
-                d1 = abs(r1.exchanged(f)[-1] - r2.exchanged(f)[-1])
-                d2 = abs(r2.exchanged(f)[-1] - r3.exchanged(f)[-1])
-                cols.append(order(d1, d2, r1.split, r2.split))
-            rows.append(f"| {r1.split:g}, {r2.split:g}, {r3.split:g} | " + " | ".join(cols) + " |")
-    if rows:
-        print(
-            "\nObserved orders from the differences of successive runs at a constant ratio of the split steps "
-            "(uptake at the end)\n"
-        )
-        print("| h1, h2, h3 (s) | " + " | ".join(f"{f} uptake" for f in fields) + " |")
-        print("|---" * (1 + len(fields)) + "|")
-        print("\n".join(rows))
-
-    print("\nCost: phases of summary.json (s), steps of the cells, wall time (s), against the run at split step 60 s\n")
-    print("| run | setup | pressure | transport | exchange | cells | output | cell steps | wall | wall / wall(60 s) |")
-    print("|---" * 10 + "|")
-    base = next((r.wall for r in [*runs, ref] if r.split == 60), float("nan"))
+    print("\nCost: phases of summary.json (s), steps of the cells, wall time (s) and the load averages before / after\n")
+    print("| run | setup | pressure | transport | exchange | cells | output | cell steps | wall | load | wall / Strang 30 s |")
+    print("|---" * 11 + "|")
+    base = next((r.wall for r in runs if r.budget == "strang" and r.split == 30), float("nan"))
     for r in [*runs, ref]:
         p = r.summary["phases"]
         print(
             f"| {r.name} | {p['setup']:.1f} | {p['pressure']:.1f} | {p['transport']:.1f} | {p['exchange']:.1f} | "
             f"{p['cells']:.1f} | {p['output']:.1f} | {r.summary['cells']['steps']} | {r.wall:.1f} | "
-            f"{r.wall / base:.2f} |"
+            f"{'/'.join(r.loads)} | {r.wall / base:.2f} |"
         )
+
+    extraction(ref)
 
 
 if __name__ == "__main__":
