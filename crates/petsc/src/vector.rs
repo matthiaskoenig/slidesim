@@ -168,6 +168,14 @@ macro_rules! read_ops {
             Ok(norm)
         }
 
+        /// The smallest and the largest entry, `[min, max]` (`VecMin`, `VecMax`). Collective.
+        pub fn min_max(&self) -> Result<[f64; 2]> {
+            let (mut min, mut max) = (0.0, 0.0);
+            chk!(unsafe { sys::VecMin(self.raw, std::ptr::null_mut(), &mut min) });
+            chk!(unsafe { sys::VecMax(self.raw, std::ptr::null_mut(), &mut max) });
+            Ok([min, max])
+        }
+
         /// The dot product with `y`.
         pub fn dot(&self, y: &impl AsVec) -> Result<f64> {
             let mut dot = 0.0;
@@ -216,6 +224,12 @@ macro_rules! write_ops {
         /// `self += alpha * x`.
         pub fn axpy(&mut self, alpha: f64, x: &impl AsVec) -> Result<()> {
             chk!(unsafe { sys::VecAXPY(self.raw, alpha, x.as_raw()) });
+            Ok(())
+        }
+
+        /// Copies the entries of `x`, a vector of the same layout (`VecCopy`).
+        pub fn copy_from(&mut self, x: &impl AsVec) -> Result<()> {
+            chk!(unsafe { sys::VecCopy(x.as_raw(), self.raw) });
             Ok(())
         }
 

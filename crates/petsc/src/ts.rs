@@ -296,6 +296,24 @@ impl<C> Ts<C> {
         Ok(())
     }
 
+    /// Makes each [`Ts::solve`] take at most `steps` steps (`TSSetRunSteps`), so that the
+    /// caller can look at each step before the next.
+    pub fn set_run_steps(&mut self, steps: usize) -> Result<()> {
+        self.usable()?;
+        let steps = crate::to_int(steps, "run steps")?;
+        chk!(unsafe { sys::TSSetRunSteps(self.raw, steps) });
+        Ok(())
+    }
+
+    /// Sets the number of steps taken (`TSSetStepNumber`), for example after a step which the
+    /// caller takes again.
+    pub fn set_step_number(&mut self, steps: usize) -> Result<()> {
+        self.usable()?;
+        let steps = crate::to_int(steps, "step number")?;
+        chk!(unsafe { sys::TSSetStepNumber(self.raw, steps) });
+        Ok(())
+    }
+
     /// The number of steps taken (`TSGetStepNumber`).
     pub fn step_number(&self) -> Result<usize> {
         let mut steps = 0;
