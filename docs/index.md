@@ -23,7 +23,7 @@ A slide passes three programs, joined by two contracts which slidesim defines
 ([Contracts](contracts.md)):
 
 <svg class="sim-diagram" viewBox="0 12 684 300" xmlns="http://www.w3.org/2000/svg" role="img"
-     aria-label="slideviz turns whole-slide images into a scene/1: the mesh and the maps. sbmlsim-core translates an SBML model into C code for the cells. slidesim reads the scene, the study/1 and the model code, solves the Darcy perfusion, the transport of the fields and the cell models on the elements, coupled by Strang splitting, and writes VTU files and summary.json.">
+     aria-label="slideviz turns whole-slide images into a scene/1: the mesh and the maps. sbmlsim-core translates an SBML model into C code for the cells. slidesim reads the scene, the study/1 and the model code, solves the Darcy perfusion, the transport of the fields and the cell models on the elements, coupled to each other, and writes VTU files and summary.json.">
   <defs>
     <marker id="sd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/>
@@ -100,7 +100,7 @@ A slide passes three programs, joined by two contracts which slidesim defines
 - **slidesim** reads the scene and the `study/1`, which names the fields, their coefficients
   (numbers or tables over maps), the perfusion, the cell model and the times. It reads the gmsh mesh
   of the scene, or meshes tagged polygons or ideal lobules itself ([Meshing](methods/meshing.md)).
-  It solves the steady Darcy flow, then steps the fields and the cells, coupled by Strang splitting,
+  It solves the steady Darcy flow, then steps the fields and the cells, coupled by the driven coupling,
   and writes the fields, the pressure, the velocity and the cell states as VTU, the fields and the
   cell states with the mesh as the Zarr store `result/1` for viewers, and a `summary.json` with the
   flows, the mass balance and the time per phase.

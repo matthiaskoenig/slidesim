@@ -257,7 +257,8 @@ before the first step otherwise), and outflow tags without a condition are free 
 | `species` | the model species exchanged with fields: `{"species": <model id>, "field": <field id>}` |
 | `volumes` | the compartments of the model set per element: `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters) |
 | `parameters` | model parameters set per element: `id` and `value` (a coefficient, averaged over the element's tissue); `replace` sets `value` of the replacement where the element mean of `map` is above `above` |
-| `split_step` | the Strang splitting step (s, > 0, at least `time.dt`) |
+| `split_step` | the split step of the coupling (s, > 0, at least `time.dt`) |
+| `coupling` | `driven` (default): the linked species follow the fields, the cells are driven along the blood of each split step and the transport carries what they exchange, corrected exactly; `split`: Strang splitting, the linked species states of the cells (kept to compare with milestone 4, removed once `driven` meets its goals). See [cells](methods/cells.md) |
 | `rtol`, `atol` | tolerances of the cell solver (default 1e-6 and 1e-9) |
 | `outputs` | extra targets of assignment rules written per cell to `cells_<index>.vtu` |
 

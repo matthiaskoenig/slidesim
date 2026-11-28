@@ -61,11 +61,21 @@ impl Artifacts {
         self.kernels.join("spt_liver_cell_driven")
     }
 
-    /// Runs `inputs` in `slidesim.wasm` with the SPT kernel.
+    /// The kernel of the SPT cell model for the coupling of `study` (`cells.coupling`, driven by
+    /// default): the linked species driven, or (split) states.
+    fn spt_kernel_of(&self, study: &Value) -> PathBuf {
+        if study["cells"]["coupling"] == "split" {
+            self.spt_kernel()
+        } else {
+            self.spt_driven_kernel()
+        }
+    }
+
+    /// Runs `inputs` in `slidesim.wasm` with the SPT kernel of the coupling of its study.
     fn run_wasm(&self, inputs: &Value, max_pages: Option<u64>) -> anyhow::Result<Outputs> {
         run(
             &self.slidesim_wasm,
-            &self.spt_kernel(),
+            &self.spt_kernel_of(&inputs["study"]),
             &self.mathlib,
             &inputs.to_string(),
             max_pages,
@@ -215,14 +225,39 @@ fn assert_bitwise(what: &str, a: &[f64], b: &[f64]) {
     );
 }
 
-/// The native run of the SPT study of one hour on the lobule (one process) and the wasm run on
-/// the native mesh agree: the mesh arrays bitwise, the fields within 1e-5 of each field's
-/// maximum at every output time, the cell values within `1e-4 |y| + 1e-8`.
+/// The native run of the SPT study of one hour on the lobule (one process) by Strang splitting
+/// (`cells.coupling` `split`) and the wasm run on the native mesh (the kernel without driven
+/// species) agree: the mesh arrays bitwise, the fields within 1e-5 of each field's maximum at
+/// every output time, the cell values within `1e-4 |y| + 1e-8`.
 #[test]
 fn lobule_matches_native() {
-    let study = lobules().join("spt_1h.study.json");
+    let study = spt_study("lobule_matches_native", "split");
     let (native, wasm) = native_and_wasm("lobule_matches_native", &study);
     assert_agreement(&native, &wasm);
+}
+
+/// [`lobule_matches_native`] by the driven coupling (`cells.coupling` `driven`, the default),
+/// the kernel with `S_ext` and `P_ext` driven: the passes of the coupling decide alike in both
+/// builds, and the results agree within the same bounds.
+#[test]
+fn driven_lobule_matches_native() {
+    let study = spt_study("driven_lobule_matches_native", "driven");
+    let (native, wasm) = native_and_wasm("driven_lobule_matches_native", &study);
+    assert_agreement(&native, &wasm);
+}
+
+/// The SPT study of one hour on the lobule with the coupling `coupling`, written into
+/// `target/tmp/<name>` with the paths of its scene and its model made absolute.
+fn spt_study(name: &str, coupling: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut study = read_json(&lobules().join("spt_1h.study.json"));
+    study["scene"] = json!(lobules().join("scene.json"));
+    study["cells"]["model"] = json!(root().join("testdata/models/spt_liver_cell.xml"));
+    study["cells"]["coupling"] = json!(coupling);
+    let path = dir.join("study.json");
+    std::fs::write(&path, study.to_string()).unwrap();
+    path
 }
 
 /// The targets of assignment rules among the outputs of the cells, evaluated by the kernel
@@ -301,7 +336,7 @@ fn cell_failure_matches_native() {
     });
     let wasm = format!("{:#}", a.run_wasm(&inputs, None).unwrap_err());
     eprintln!("native: {native}\nwasm: {wasm}");
-    // `element <id> at (<x>, <y>) um: the cell model failed from t = 0 s to t = 15 s at t =
+    // `element <id> at (<x>, <y>) um: the cell model failed from t = 0 s to t = 30 s at t =
     // <reached> s: its rejected steps ...`, from `element` on.
     let parts = |message: &str| {
         let message = &message[message.find("element ").expect("an element")..];
@@ -318,7 +353,7 @@ fn cell_failure_matches_native() {
     let (native_head, native_t, native_tail) = parts(native);
     let (wasm_head, wasm_t, wasm_tail) = parts(&wasm);
     assert_eq!(wasm_head, native_head);
-    assert!(native_head.contains("the cell model failed from t = 0 s to t = 15 s"));
+    assert!(native_head.contains("the cell model failed from t = 0 s to t = 30 s"));
     assert!(
         (wasm_t - native_t).abs() <= 1e-9 * native_t,
         "{wasm_t} against {native_t}"
@@ -326,11 +361,14 @@ fn cell_failure_matches_native() {
     assert_eq!(wasm_tail, native_tail);
 }
 
-/// The SPT study of one hour in `slidesim.wasm` with the kernel in `kernel_dir`: its error.
-fn wasm_error(a: &Artifacts, kernel_dir: &Path) -> String {
+/// The SPT study of one hour with the coupling `coupling` in `slidesim.wasm` with the kernel in
+/// `kernel_dir`: its error.
+fn wasm_error(a: &Artifacts, kernel_dir: &Path, coupling: &str) -> String {
+    let mut study = read_json(&lobules().join("spt_1h.study.json"));
+    study["cells"]["coupling"] = json!(coupling);
     let inputs = json!({
         "scene": read_json(&lobules().join("scene.json")),
-        "study": read_json(&lobules().join("spt_1h.study.json")),
+        "study": study,
     });
     let e = run(
         &a.slidesim_wasm,
@@ -354,7 +392,7 @@ fn kernel_1_is_refused() {
     layout["version"] = json!("kernel/1");
     std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
     std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
-    let message = wasm_error(&a, &dir);
+    let message = wasm_error(&a, &dir, "split");
     assert!(
         message.contains("the kernel is of the contract 'kernel/1', slidesim reads 'kernel/2'"),
         "{message}"
@@ -363,9 +401,9 @@ fn kernel_1_is_refused() {
 
 /// The kernel of the SPT model with the linked species driven (`S_ext` and `P_ext`,
 /// `compileKernel(sbml, { driven })`) gives cells of the driven coupling: the kernel initializes
-/// them (the paths and the accumulators among its parameters and states), and the split
-/// coupling of the study refuses them at its first advance, instead of running a model whose
-/// linked species are no states.
+/// them (the paths and the accumulators among its parameters and states), and a study of the
+/// split coupling refuses it when it starts, instead of running a model whose linked species
+/// are no states.
 #[test]
 fn driven_kernel_is_the_driven_coupling() {
     let a = Artifacts::load();
@@ -384,11 +422,11 @@ fn driven_kernel_is_the_driven_coupling() {
         .map(|s| s.as_str().unwrap())
         .collect();
     assert!(states.contains(&"S_ext__exchange") && !states.contains(&"S_ext"));
-    let message = wasm_error(&a, &a.spt_driven_kernel());
+    let message = wasm_error(&a, &a.spt_driven_kernel(), "split");
     assert!(
         message.contains(
-            "an advance of the split coupling (advance) on cells whose model is compiled for the \
-             driven coupling (advance_driven)"
+            "cells: the kernel drives the linked species, and cells.coupling \"split\" needs a \
+             kernel which drives none"
         ),
         "{message}"
     );

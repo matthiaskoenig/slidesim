@@ -16,8 +16,9 @@
 //   `slidesim_kernel.advance` and `slidesim_kernel.assign`, which are bound late, to the kernel
 //   once it is instantiated.
 // - The kernel (`compileKernel` of the SBML text with `compiler.wasm`, of the contract `kernel/2`
-//   of sbmlsim-core, without driven species: the split coupling of the cells) is instantiated
-//   after slidesim, with the same memory and `mathlib.wasm`.
+//   of sbmlsim-core, with the linked species of `cells.species` driven for the driven coupling,
+//   the default of `cells.coupling`, and without driven species for the split coupling) is
+//   instantiated after slidesim, with the same memory and `mathlib.wasm`.
 //
 // Each simulation has its own instance of `slidesim.wasm`: after a trap (a panic, an allocation
 // past the memory cap) the instance is in the middle of a call and is discarded with its
@@ -530,7 +531,14 @@ export async function createSimulation(options) {
   let kernel = null;
   if (cells) {
     const sbmlCompiler = await createCompiler({ compiler: await toModule(compiler, "compiler.wasm") });
-    kernel = sbmlCompiler.compileKernel(sbml);
+    // The driven coupling (the default of cells.coupling) drives the linked species; the split
+    // coupling keeps them as states.
+    kernel =
+      study.cells.coupling === "split"
+        ? sbmlCompiler.compileKernel(sbml)
+        : sbmlCompiler.compileKernel(sbml, {
+            driven: study.cells.species.map((link) => link.species),
+          });
   }
 
   const wasi = new Wasi();

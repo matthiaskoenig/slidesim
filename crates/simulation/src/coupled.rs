@@ -1,19 +1,22 @@
-//! Coupled runs: cell models on the coarse elements of the mesh and the fields of a study, by
-//! Strang splitting ([`Coupled`]).
+//! Coupled runs: cell models on the coarse elements of the mesh and the fields of a study
+//! ([`Coupled`]), by the driven coupling (`driven`) or by Strang splitting.
+
+mod driven;
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use ceed::Ceed;
 use cells::{CellModel, CellSetup, CellSolver, Cells};
-use contracts::{CellsSpec, Study};
+use contracts::{CellCoupling, CellsSpec, Study};
 use maps::Maps;
 use mesh::Mesh;
 use pde::{Exchange, Problem};
 use petsc::Comm;
 
+use crate::OnEveryProcess;
 use crate::phases::Phases;
-use crate::summary::{Attempts, Seconds};
+use crate::summary::{Attempts, Passes, Seconds};
 use crate::vtu::CellWriter;
 
 /// The steps of the cells of every process ([`Coupled::stats`]).
@@ -22,18 +25,72 @@ pub(crate) struct CellStats {
     pub(crate) rejected: u64,
     pub(crate) seconds: Seconds,
     pub(crate) attempts: Attempts,
+    /// The passes of the driven coupling (zero for the split coupling), the split steps it
+    /// halved, those it accepted without the fixed point and the drives it clamped at zero, of
+    /// every process.
+    pub(crate) passes: Passes,
+    pub(crate) halvings: u64,
+    pub(crate) unconverged: u64,
+    pub(crate) clamped_drives: u64,
 }
 
-/// The cells of a study coupled to its fields by Strang splitting.
+/// The work of the cells of this process: their steps and rejected steps, the time in them (s),
+/// and over the advances the largest step attempts of a process in each, summed.
+#[derive(Debug, Default)]
+struct Work {
+    steps: u64,
+    rejected: u64,
+    seconds: f64,
+    attempts_max: u64,
+}
+
+impl Work {
+    /// Adds the work of one advance of the cells. Collective.
+    fn add(&mut self, comm: &Comm, stats: cells::CellStats) -> Result<()> {
+        self.steps += stats.steps;
+        self.rejected += stats.rejected;
+        self.seconds += stats.seconds;
+        // Exact as a float: far below 2^53.
+        let attempts = (stats.steps + stats.rejected) as f64;
+        self.attempts_max += comm.max_real(attempts)? as u64;
+        Ok(())
+    }
+}
+
+/// The scheme of a coupled run ([`contracts::CellCoupling`]) and what it keeps from one step to
+/// the next.
+enum Scheme {
+    /// Strang splitting: per cell and linked species, the concentrations in the blood and
+    /// their values before a cell step.
+    Split { blood: Vec<f64>, before: Vec<f64> },
+    /// The driven coupling.
+    Driven(Box<driven::Driven>),
+}
+
+/// The context of an error of the cells: every process has it ([`cells::CellSolver::advance`]
+/// agrees on the errors of the processes).
+const CELLS: OnEveryProcess = OnEveryProcess("cells");
+
+/// The cells of a study coupled to its fields: by the driven coupling (`driven`, the default) or
+/// by Strang splitting (`cells.coupling`).
 ///
 /// The time from the current time to the next output time (or the end) is split into `n` equal
-/// split steps of at most `cells.split_step`, `[a_k, b_k]`. Each is: the cells over the first
-/// half, `[a_k, m_k]`; every field (linked or not) over the step, [`Problem::step_to`] `b_k`;
-/// the cells over the second half, `[m_k, b_k]`. Two half steps of the cells with no transport
-/// between them, the second half of a split step and the first half of the next, are one step
-/// of the cells from `m_k` to `m_(k+1)`: the same scheme with half the cell steps (and half the
-/// restarts of the time integration of the fields). At an output time the half steps are apart:
-/// the cells reach it before the outputs are written.
+/// split steps of at most `cells.split_step`, `[a_k, b_k]`.
+///
+/// **Driven coupling.** The linked species of the cell model are driven species: the cells read
+/// the blood from the fields and keep no copy of it. Each split step is a transport of the
+/// linked fields with the exchange of the cells as element terms, the cells driven along the
+/// path of the fields over the step, a check of the two amounts against each other and passes
+/// until they agree, and the remainder given back to the fields exactly (see `driven`). The
+/// fields without cells step over each accepted step.
+///
+/// **Strang splitting.** Each split step is: the cells over the first half, `[a_k, m_k]`;
+/// every field (linked or not) over the step, [`Problem::step_to`] `b_k`; the cells over the
+/// second half, `[m_k, b_k]`. Two half steps of the cells with no transport between them, the
+/// second half of a split step and the first half of the next, are one step of the cells from
+/// `m_k` to `m_(k+1)`: the same scheme with half the cell steps (and half the restarts of the
+/// time integration of the fields). At an output time the half steps are apart: the cells reach
+/// it before the outputs are written.
 ///
 /// A cell step from `t0` to `t1`: the means of the linked fields over each cell
 /// ([`Exchange::means`]), the concentrations of the linked species in its blood at `t0`; the
@@ -54,17 +111,10 @@ pub(crate) struct Coupled {
     split_step: f64,
     /// The time the cells reached (s).
     t: f64,
-    /// Per cell and linked species: the concentrations in the blood.
-    blood: Vec<f64>,
-    before: Vec<f64>,
-    work: Vec<f64>,
-    /// The steps and rejected steps of the cells this process advanced, and its time in them
-    /// (s).
-    steps: u64,
-    rejected: u64,
-    seconds: f64,
-    /// Over the cell steps, the largest step attempts of a process in each, summed.
-    attempts_max: u64,
+    scheme: Scheme,
+    /// One value per cell, kept from one step to the next.
+    values: Vec<f64>,
+    work: Work,
     /// For each linked species, the amount the cells gave to its field since t = 0 (mM*um^2),
     /// over every process.
     exchanged: Vec<f64>,
@@ -155,18 +205,26 @@ impl Coupled {
         let count =
             usize::try_from(comm.sum_int(petsc::sys::PetscInt::try_from(setup.cells.len())?)?)?;
         let n = solver.n_cells() * spec.species.len();
+        let scheme = match spec.coupling {
+            CellCoupling::Split => Scheme::Split {
+                blood: vec![0.0; n],
+                before: vec![0.0; n],
+            },
+            CellCoupling::Driven => Scheme::Driven(Box::new(driven::Driven::new(
+                &comm,
+                solver.n_cells(),
+                spec,
+                study.time.dt,
+            )?)),
+        };
         Ok(Coupled {
             solver,
             links,
             split_step: spec.split_step,
             t: problems[first].time(),
-            blood: vec![0.0; n],
-            before: vec![0.0; n],
-            work: Vec::new(),
-            steps: 0,
-            rejected: 0,
-            seconds: 0.0,
-            attempts_max: 0,
+            scheme,
+            values: Vec::new(),
+            work: Work::default(),
             exchanged: vec![0.0; spec.species.len()],
             setup,
             scale,
@@ -198,67 +256,63 @@ impl Coupled {
             .max(1.0);
         let h = (t_end - t0) / n;
         let n = n as usize;
-        for k in 0..n {
-            let a = t0 + k as f64 * h;
-            let b = if k + 1 == n {
+        let end = |k: usize| {
+            if k + 1 == n {
                 t_end
             } else {
                 t0 + (k + 1) as f64 * h
-            };
+            }
+        };
+        if matches!(self.scheme, Scheme::Driven(_)) {
+            for k in 0..n {
+                self.driven_split_step(study, problems, end(k), phases)?;
+            }
+            return Ok(());
+        }
+        for k in 0..n {
+            let a = t0 + k as f64 * h;
+            let b = end(k);
             self.cell_step(problems, 0.5 * (a + b), phases)?;
             for (field, problem) in study.fields.iter().zip(problems.iter_mut()) {
-                problem
-                    .step_to(b)
-                    .with_context(|| format!("field '{}'", field.id))?;
-                // Adaptive steps too: the last step is shortened to end at the split step.
-                if problem.time() != b {
-                    bail!(
-                        "field '{}' stepped to t = {} s instead of the end of the split step, \
-                         t = {b} s",
-                        field.id,
-                        problem.time()
-                    );
-                }
+                step_to(field, problem, b)?;
             }
             phases.end("transport")?;
         }
         self.cell_step(problems, t_end, phases)
     }
 
-    /// One step of the cells from where they are to `t1`, with the exchange before and after
-    /// it. Collective.
+    /// One step of the cells of the split coupling from where they are to `t1`, with the
+    /// exchange before and after it. Collective.
     fn cell_step(
         &mut self,
         problems: &mut [Problem],
         t1: f64,
         phases: &mut Phases<'_>,
     ) -> Result<()> {
+        let Scheme::Split { blood, before } = &mut self.scheme else {
+            unreachable!("a cell step of the split coupling");
+        };
         let n = self.solver.n_cells();
         let ns = self.links.len();
         for (s, (field, exchange)) in self.links.iter().enumerate() {
-            self.work.resize(n, 0.0);
-            exchange.means(&problems[*field], &mut self.work)?;
-            for (i, mean) in self.work.iter().enumerate() {
-                self.blood[i * ns + s] = *mean;
+            self.values.resize(n, 0.0);
+            exchange.means(&problems[*field], &mut self.values)?;
+            for (i, mean) in self.values.iter().enumerate() {
+                blood[i * ns + s] = *mean;
             }
         }
-        self.before.copy_from_slice(&self.blood);
+        before.copy_from_slice(blood);
         phases.end("exchange")?;
-        let stats = self.solver.advance(self.t, t1, &mut self.blood)?;
-        self.steps += stats.steps;
-        self.rejected += stats.rejected;
-        self.seconds += stats.seconds;
-        // Exact as a float: far below 2^53.
-        let attempts = (stats.steps + stats.rejected) as f64;
-        self.attempts_max += self.comm.comm().max_real(attempts)? as u64;
+        let stats = self.solver.advance(self.t, t1, blood).context(CELLS)?;
+        self.work.add(&self.comm.comm(), stats)?;
         self.t = t1;
         phases.end("cells")?;
         for (s, (field, exchange)) in self.links.iter().enumerate() {
-            self.work.clear();
-            self.work
-                .extend((0..n).map(|i| self.blood[i * ns + s] - self.before[i * ns + s]));
+            self.values.clear();
+            self.values
+                .extend((0..n).map(|i| blood[i * ns + s] - before[i * ns + s]));
             self.exchanged[s] += exchange
-                .give_back(&mut problems[*field], &self.work)?
+                .give_back(&mut problems[*field], &self.values)?
                 .exchange;
         }
         phases.end("exchange")?;
@@ -279,18 +333,28 @@ impl Coupled {
                 comm.sum_int(petsc::sys::PetscInt::try_from(x)?)?,
             )?)
         };
-        let (steps, rejected) = (sum(self.steps)?, sum(self.rejected)?);
+        let work = &self.work;
+        let (steps, rejected) = (sum(work.steps)?, sum(work.rejected)?);
+        let (passes, halvings, unconverged, clamped_drives) = match &self.scheme {
+            Scheme::Split { .. } => (Passes::default(), 0, 0, 0),
+            // The same on every process but the clamps.
+            Scheme::Driven(d) => (d.passes, d.halvings, d.unconverged, sum(d.clamped)?),
+        };
         Ok(CellStats {
             steps,
             rejected,
             seconds: Seconds {
-                mean: comm.sum_real(self.seconds)? / comm.size() as f64,
-                max: comm.max_real(self.seconds)?,
+                mean: comm.sum_real(work.seconds)? / comm.size() as f64,
+                max: comm.max_real(work.seconds)?,
             },
             attempts: Attempts {
                 mean: (steps + rejected) as f64 / comm.size() as f64,
-                max: self.attempts_max as f64,
+                max: work.attempts_max as f64,
             },
+            passes,
+            halvings,
+            unconverged,
+            clamped_drives,
         })
     }
 
@@ -413,4 +477,20 @@ fn parameter_ids(spec: &CellsSpec) -> Vec<String> {
         .map(|p| p.id.clone())
         .chain([spec.volumes.blood.clone(), spec.volumes.cells.clone()])
         .collect()
+}
+
+/// Steps the field `field` of the problem `problem` to `t`, which the step reaches exactly (an
+/// adaptive step too: the last step is shortened to end there). Collective.
+fn step_to(field: &contracts::FieldSpec, problem: &mut Problem, t: f64) -> Result<()> {
+    problem
+        .step_to(t)
+        .with_context(|| format!("field '{}'", field.id))?;
+    if problem.time() != t {
+        bail!(
+            "field '{}' stepped to t = {} s instead of the end of the split step, t = {t} s",
+            field.id,
+            problem.time()
+        );
+    }
+    Ok(())
 }

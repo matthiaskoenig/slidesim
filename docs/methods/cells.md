@@ -3,8 +3,9 @@
 A study with `cells` puts an SBML model into every element of the coarse mesh (the mesh before
 its refinements) whose area tag is in `cells.areas`: one ODE system per element, a "cell". The
 linked species of the model exchange with the fields of the blood, and the fields step on the
-finest level, coupled to the cells by Strang splitting. The model is data: slidesim knows its
-species, parameters and compartments only by the ids the study maps.
+finest level, coupled to the cells by the driven coupling (the default of `cells.coupling`) or
+by Strang splitting (`"coupling": "split"`). The model is data: slidesim knows its species,
+parameters and compartments only by the ids the study maps.
 
 ## Parameters and volumes per cell
 
@@ -99,6 +100,87 @@ behind. The batched path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1
 accumulator of the substrate); the kernel path in wasm agrees with the batched path natively at
 the tolerances of the study within about 1e-7 of that bound, with the same steps; and the amounts
 of a cell change by exactly minus what it exchanged (to about 2e-15 of the amounts).
+
+## Driven coupling
+
+The default coupling (`cells.coupling` `driven`). The blood exists once, in its field: the
+linked species are driven species of the cells (above), which follow a path of the field over a
+split step and whose accumulators say what the cells exchanged; the transport carries that
+exchange during the step, and what it did not carry is corrected exactly at its end. Per split
+step `[t0, t1]` of length `h` (equal steps of at most `cells.split_step`, ending on the outputs):
+
+1. The cells and the linked fields are kept (`CellSolver::checkpoint`, `Problem::checkpoint`),
+   right after the correction of the step before, where the time integration of the fields starts
+   afresh, so that a repeated pass is the first one bit for bit.
+2. Each linked field steps to `t1` with the exchange of the cells as element terms
+   (`Problem::set_element_terms`): per element a net uptake as the implicit sink `-kappa_i u`, its
+   clearance coefficient `kappa_i` (1/s), a net release as the explicit source `f_i` (an amount
+   rate), those of the pass before (of the split step before in the first pass, zero at the
+   start).
+3. The cells advance driven along a linear path of the blood. With a sink, the path has the mean
+   of the element over the step as the transport integrated it,
+   `mbar_i = -Etilde_i / (kappa_i V_i h)` (`Etilde_i` the amount the transport carried,
+   `Problem::carried`), and ends at the mean of the element at `t1`, `m1` (from `2 mbar_i - m1`, or
+   from 0 to `2 mbar_i` where that would start below zero). Without (a release, or nothing) it
+   runs from the mean at `t0` to the mean at `t1`; a release carries `f_i h` whatever the path.
+   Their exchange `E_i` (the accumulators, model amounts times `V_i / Vb_i`) gives the
+   coefficients of the next pass, `kappa_i = -E_i / (h V_i cbar_i)` (`cbar_i` the mean of the path)
+   or `f_i = E_i / h`, from the exchange accelerated per element by a secant step over the passes
+   (a species which the cells export and the blood pushes back, the product of SPT, oscillates
+   by a factor of about -0.5 per pass without it).
+4. The coefficients are at their fixed point when `|E_i - P_i| <= ACCEPT_TOL max(|E_i|, G_i) + a_i`
+   for every element and linked species: `P_i` the exchange the coefficients of the pass give
+   along its path, `G_i` the amount the element holds at `t1`, `a_i` the absolute tolerance of the
+   cells as an amount. The step is accepted at the first pass at its fixed point, or after
+   `MAX_PASSES` passes without it (`unconverged` in `summary.json`), with its remainder, unless
+   giving the remainder back would take more than half of what an element holds
+   (`Etilde_i - E_i > G_i / 2 + a_i`): then more passes run, up to `SAFE_PASSES`, until it would
+   not, and if it still would, the fields and the cells go back to `t0` and the split step is
+   halved on every process alike (`halvings`), down to `time.dt`, where such a step ends the run
+   with an error naming the element, the species and the time, on every process.
+5. The remainder `E_i - Etilde_i` goes into the field at `t1` (`Exchange::give_back`, with its
+   positivity safeguard and the resupply of the Dirichlet values): the mass balance of every
+   field closes exactly over every output interval (the carried part and the remainder are both
+   its `exchange`), and the remainder is the coupling error of the step.
+
+Driven by the transport's own time mean, the cells see the blood the transport had: for an uptake
+linear in the blood their exchange at the fixed point is what the transport carried, also for
+split steps long against the time in which the flow refills an element (a second or less on the
+lobules). The linear path from `m0` to `m1` would not do: the cells would integrate the uptake as
+`kappa_i V_i h (m0 + m1) / 2` and the transport, a single backward Euler step after the restart
+of a step of `time.dt`, as `kappa_i V_i h m1`, apart by `kappa_i h V_i |m1 - m0| / 2` at the fixed
+point. On the toy lobule that is 1.5 % of `G_i` at `time.dt`; on a channel of `k L / v` = 10 it
+took 33 passes and 5 halvings against 5 passes and none. The drive is the mean of the field,
+which the transport keeps non-negative; it is clamped at zero as a last guard (`clamped_drives`,
+0 in every test and example run).
+
+The constants are internal (a test or a benchmark sets others with the environment variables
+`SLIDESIM_DRIVEN_ACCEPT_TOL`, `SLIDESIM_DRIVEN_MAX_PASSES` and `SLIDESIM_DRIVEN_SAFE_PASSES`;
+they are not settings of a study):
+
+- `ACCEPT_TOL` = 1e-3: the tolerance of the exchange the cells resolve against their own
+  tolerances (1e-6 relative), not looser; the remainder a step at its fixed point leaves scales
+  with it. Passes until the fixed point (budget 20) on the toy lobule over 15 min (SPT, split
+  steps of 60 s, `time.dt` 15 s; the linear model, 1 s, 0.25 s): with `f_metabolism` 1, 77, 98
+  and 120 passes in 15 split steps at 1e-2, 3e-3 and 1e-3 (at most 12, 14 and 15 in one); with
+  `f_metabolism` 100, 125, 146 and 164 (13, 15, 17); the linear model 43, 56 and 73 in 20
+  split steps (3, 3, 4).
+- `MAX_PASSES` = 3, the default budget: within it the SPT studies take 50 passes in 15 split
+  steps (`f_metabolism` 1, 16 split steps of their halves and wholes accepted without the fixed
+  point, their remainder given back) and 67 (`f_metabolism` 100, at most 6 in one split step,
+  where the remainder needed more for its guard); the linear model 58 in 20 (15 without the fixed
+  point); the channel 5 in 4 (the second pass is at the fixed point for a linear uptake). With a
+  budget of 1 or 2, `f_metabolism` 100 needs a halving and 30 positivity fallbacks of the product
+  field. The budget trades the remainder (the coupling error) against the cost; the speed and
+  accuracy at budgets 1, 2, 3 and converged decide it (the results of the driven coupling).
+- `SAFE_PASSES` = 20: the SPT toy studies reach a safe remainder within it everywhere without a
+  halving.
+
+The secant through two passes where the exchange changed its sign (step 3) is what keeps a
+species which the cells take up and give back from alternating between a release and a clearance:
+with plain coefficients, or with a secant of the exchange alone, the product of SPT (`P_ext`)
+needed up to 20 passes for a safe remainder at its start, and a linearization of every element
+(also of a substrate whose cells fill) diverged.
 
 ## Strang splitting
 

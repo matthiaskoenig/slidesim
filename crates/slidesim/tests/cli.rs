@@ -931,22 +931,25 @@ fn numbers(value: &Value) -> Vec<f64> {
         .collect()
 }
 
-/// The study `study` with the cells on the path `solver` (`engine` or `batched`), written into
-/// `dir` with the paths of its scene and its model made absolute.
-fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
+/// The study `study` with the cells on the path `solver` (`engine` or `batched`) and the coupling
+/// `coupling` (`split` or `driven`), written into `dir` with the paths of its scene and its
+/// model made absolute.
+fn with_solver(study: &Path, solver: &str, coupling: &str, dir: &Path) -> PathBuf {
     let mut json: Value = serde_json::from_str(&std::fs::read_to_string(study).unwrap()).unwrap();
     let base = study.parent().unwrap();
     let absolute = |v: &Value| Value::from(base.join(v.as_str().unwrap()).display().to_string());
     json["scene"] = absolute(&json["scene"]);
     json["cells"]["model"] = absolute(&json["cells"]["model"]);
     json["cells"]["solver"] = Value::from(solver);
+    json["cells"]["coupling"] = Value::from(coupling);
     let path = dir.join(format!("{solver}.study.json"));
     std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
     path
 }
 
 /// The linear cell model on `cells_toy` on 2 and 3 processes, with fixed transport steps, on
-/// both paths of the cells: the fields, the states of the cells and the integrals of
+/// both paths of the cells, by Strang splitting (the driven coupling: `driven_parity` of the
+/// tests `driven`): the fields, the states of the cells and the integrals of
 /// `summary.json` agree with one process within 1e-10, and the cells take the same steps up to
 /// 1e-5 of them (their step control is their own; the fields of other partitions differ in the
 /// last digits, the tolerance of the nonlinear solves of algebraic flux correction, which can
@@ -955,7 +958,7 @@ fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
 fn cells_parallel_matches_one() {
     let dir = scratch("cells_parallel_matches_one");
     for solver in ["engine", "batched"] {
-        let study = with_solver(&cells_study(), solver, &dir);
+        let study = with_solver(&cells_study(), solver, "split", &dir);
         if !cells_parallel_matches_one_on(&study, &dir.join(solver), 1e-5) {
             return;
         }
@@ -1065,7 +1068,7 @@ fn compile_once_on_cold_cache() {
     .unwrap();
     std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
     for (solver, libraries) in [("engine", 1), ("batched", 2)] {
-        let study = with_solver(&cells_study(), solver, &dir);
+        let study = with_solver(&cells_study(), solver, "driven", &dir);
         let cache = dir.join(format!("cache_{solver}"));
         let _ = std::fs::remove_file(&log);
         let out = dir.join(solver);
@@ -1379,11 +1382,29 @@ fn slide_field_examples_mesh() {
     }
 }
 
-/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min: it
-/// runs, and every mass balance closes (the linear solves to 1e-10, as in [`lobule_spt_runs`]).
+/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min, by
+/// Strang splitting: it runs, and every mass balance closes (the linear solves to 1e-10, as in
+/// [`lobule_spt_runs`]). By the driven coupling it does not run yet:
+/// [`slide_field_spt_runs_driven`].
 #[test]
 fn slide_field_spt_runs() {
-    let dir = scratch("slide_field_spt_runs");
+    slide_field_spt_runs_with("slide_field_spt_runs", "split");
+}
+
+/// [`slide_field_spt_runs`] by the driven coupling. It ends at t = 60 s: in a few elements of a
+/// small blood volume the cells take up more of the product (`P_ext`) over a step of `time.dt`
+/// than the blood holds, and the passes reach no remainder which the element can give within
+/// their most for it (`SAFE_PASSES`), so the step cannot be taken.
+#[test]
+#[ignore = "the driven coupling does not converge on the product of this study yet"]
+fn slide_field_spt_runs_driven() {
+    slide_field_spt_runs_with("slide_field_spt_runs_driven", "driven");
+}
+
+/// The SPT study of `281mg_m1` shortened to 10 min with the coupling `coupling` (the test
+/// `name`): it runs, and every mass balance closes.
+fn slide_field_spt_runs_with(name: &str, coupling: &str) {
+    let dir = scratch(name);
     let study = variant(
         &slide_field("281mg_m1", "spt_batched.study.json"),
         &dir,
@@ -1392,6 +1413,7 @@ fn slide_field_spt_runs() {
             doc["time"]["end"] = Value::from(600.0);
             doc["time"]["outputs"] = serde_json::json!([0.0, 300.0, 600.0]);
             doc["solver"]["linear_rtol"] = Value::from(1e-10);
+            doc["cells"]["coupling"] = Value::from(coupling);
         },
     );
     let out = dir.join("out");

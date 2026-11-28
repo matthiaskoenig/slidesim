@@ -17,11 +17,11 @@
 //!
 //! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn
 //! (the last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields
-//! and the cells together by Strang splitting (`Coupled`). At each output time it records the
-//! values of the summary ([`Summary`], `summary.json`). The caller reads or writes the state of
-//! each output time before the next call: [`Simulation::field_values`],
-//! [`Simulation::cell_values`], [`Simulation::write_vtu`]. [`Simulation::write_vtu`] writes every
-//! field as
+//! and the cells together by the driven coupling or by Strang splitting (`Coupled`). At each
+//! output time it records the values of the summary ([`Summary`], `summary.json`). The caller
+//! reads or writes the state of each output time before the next call:
+//! [`Simulation::field_values`], [`Simulation::cell_values`], [`Simulation::write_vtu`].
+//! [`Simulation::write_vtu`] writes every field as
 //! `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`: point
 //! data `<field id>.mM` on the finest mesh level, Dirichlet values included, one file of the
 //! pieces of every process; with `cells`, the cells as `<out>/cells_<index>.vtu`: cell data of
@@ -65,10 +65,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
-use cells::CellModel;
-#[cfg(feature = "native")]
-use cells::Coupling;
-use contracts::{LobuleSpec, MeshSource, Scene, Study};
+use cells::{CellModel, Coupling};
+use contracts::{CellCoupling, LobuleSpec, MeshSource, Scene, Study};
 use maps::{Map, Maps};
 use mesh::Mesh;
 use mesher::{Lobules, Quality};
@@ -82,7 +80,7 @@ pub use crate::result::ResultLayout;
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{RESULT_STORE, ResultData, ResultWriter, read_result};
 pub use crate::summary::{
-    Attempts, BalanceSummary, CellsSummary, FieldSummary, InflowSummary, IslandsSummary,
+    Attempts, BalanceSummary, CellsSummary, FieldSummary, InflowSummary, IslandsSummary, Passes,
     PerfusionSummary, Seconds, SolverSummary, Summary,
 };
 
@@ -325,6 +323,9 @@ impl<'p> Simulation<'p> {
                 let stats = coupled.stats(&self.comm)?;
                 (cells.steps, cells.rejected, cells.seconds, cells.attempts) =
                     (stats.steps, stats.rejected, stats.seconds, stats.attempts);
+                (cells.passes, cells.halvings, cells.unconverged) =
+                    (stats.passes, stats.halvings, stats.unconverged);
+                cells.clamped_drives = stats.clamped_drives;
             }
             self.phases.end("output")?;
             self.summary.phases = self.phases.seconds().clone();
@@ -342,6 +343,7 @@ impl<'p> Simulation<'p> {
             values.times.push(problem.time());
             values.l2_norm.push(problem.l2_norm()?);
             values.total_mass.push(problem.total_mass()?);
+            values.fallbacks.push(problem.fallbacks());
             let balance = match problem.interval_balance() {
                 Ok(balance) => Some(balance.into()),
                 // An interval of no length (the output of time 0).
@@ -532,27 +534,54 @@ impl<'p> Simulation<'p> {
     }
 }
 
+/// The coupling of the cell model of `cells.coupling`: [`Coupling::Driven`] (the linked species
+/// driven) for the driven coupling, [`Coupling::Split`] (the linked species states) for the
+/// Strang scheme of `coupled`.
+fn coupling(coupling: CellCoupling) -> Coupling {
+    match coupling {
+        CellCoupling::Split => Coupling::Split,
+        CellCoupling::Driven => Coupling::Driven,
+    }
+}
+
 /// The cell model of the study of `inputs`, checked against it: its SBML compiled to native code
-/// ([`CellModel::new`]) for the split coupling of the cells ([`Coupling::Split`], the Strang
-/// scheme of `coupled`); none without `cells`. Collective.
+/// ([`CellModel::new`]) for the coupling of `cells.coupling` ([`coupling`]); none without
+/// `cells`. Collective.
 #[cfg(feature = "native")]
 fn cell_model(comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.model_sbml) {
         (Some(spec), Some(sbml)) => Ok(Some(
-            CellModel::new(comm, spec, sbml, Coupling::Split).context("cells")?,
+            CellModel::new(comm, spec, sbml, coupling(spec.coupling)).context("cells")?,
         )),
         _ => Ok(None),
     }
 }
 
 /// The cell model of the study of `inputs`, checked against it: the batched kernel of the inputs
-/// ([`CellModel::from_kernel`]); none without `cells`.
+/// ([`CellModel::from_kernel`]), compiled for the coupling of `cells.coupling` ([`coupling`]: the
+/// linked species driven for the driven coupling, no species driven for the split one); none
+/// without `cells`.
 #[cfg(not(feature = "native"))]
 fn cell_model(_comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.kernel) {
-        (Some(spec), Some(kernel)) => Ok(Some(
-            CellModel::from_kernel(spec, kernel.clone()).context("cells")?,
-        )),
+        (Some(spec), Some(kernel)) => {
+            let model = CellModel::from_kernel(spec, kernel.clone()).context("cells")?;
+            let expected = coupling(spec.coupling);
+            ensure!(
+                model.coupling() == expected,
+                OnEveryProcess(match expected {
+                    Coupling::Driven => {
+                        "cells: the kernel drives no species, and cells.coupling \"driven\" \
+                         needs the linked species driven (compileKernel(sbml, { driven }))"
+                    }
+                    Coupling::Split => {
+                        "cells: the kernel drives the linked species, and cells.coupling \
+                         \"split\" needs a kernel which drives none"
+                    }
+                })
+            );
+            Ok(Some(model))
+        }
         _ => Ok(None),
     }
 }

@@ -37,8 +37,8 @@ bounded by those errors. `slidesim run --help` describes the outputs.
    in one line; the zonation map of lobules is computed over the cells of each process.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)).
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
-   `time.end`: each field alone, or with `cells` all fields and the cells together by Strang
-   splitting ([Cell models](methods/cells.md)).
+   `time.end`: each field alone, or with `cells` all fields and the cells together by the
+   driven coupling (or Strang splitting, `cells.coupling` `split`; [Cell models](methods/cells.md)).
 5. At each output time (time 0 before any step) writes every field, and with cells the cells,
    as VTU files and into `result.zarr`; at the end, process 0 writes `summary.json`.
 
@@ -93,7 +93,7 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 
 ```text
 {"fields": {"<field id>": {
-    "times": [...], "l2_norm": [...], "total_mass": [...],
+    "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
     "mass_balance": [null | {
         "storage_rate": ..., "source": ..., "advection_defect": ...,
         "exchange": ..., "positivity": ...,
@@ -103,7 +103,9 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
  "cells": {"count": <n>, "steps": <n>, "rejected": <n>,
-           "seconds": {"mean": <s>, "max": <s>},
+           "seconds": {"mean": <s>, "max": <s>}, "attempts": {"mean": ..., "max": ...},
+           "passes": {"total": <n>, "max": <n>}, "halvings": <n>, "unconverged": <n>,
+           "clamped_drives": <n>,
            "exchanged": {"<field id>": [...]},
            "amounts": {"<species id>": [...]}},
  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
@@ -112,8 +114,10 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 
 `fields`
 :   Per output time: the time reached (s), the L2 norm of the field (mM*um) and its amount of
-    substance, the integral of the field weighed by the porosity (`total_mass`, mM*um^2).
-    `mass_balance` is the balance over the interval since the output time before, each term its
+    substance, the integral of the field weighed by the porosity (`total_mass`, mM*um^2), and
+    the steps since t = 0 taken again with backward Euler because they left a value below zero
+    (`fallbacks`, see [the transport](methods/transport.md); with the driven coupling those of
+    passes which were not kept count too). `mass_balance` is the balance over the interval since the output time before, each term its
     mean rate there (mM*um^2/s; `null` at time 0, and at every time if PETSc options chose a
     time integration other than BDF2, such as `-oxygen_ts_type cn`, which the run says in one
     line):
@@ -152,9 +156,17 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 :   With cells: their number, the steps and rejected steps of their integrators summed over the
     cells and the run, the time of each process in its cells over the run (`seconds`, s, without
     the wait for the other processes: the mean and the largest over the processes, whose ratio is
-    the imbalance of the work of the cells), and per output time the amount each linked field
-    received from the cells since t = 0 (`exchanged`) and the amount of each species of the cell
-    compartment in all cells (`amounts`), both in mM*um^2.
+    the imbalance of the work of the cells), the step attempts of a process (`attempts`, the mean
+    over the processes and the sum of the largest per cell step), and per output time the amount
+    each linked field received from the cells since t = 0 (`exchanged`) and the amount of each
+    species of the cell compartment in all cells (`amounts`), both in mM*um^2. With the driven
+    coupling ([cells](methods/cells.md#driven-coupling)): the passes over the split steps (`total`)
+    and the most of one split step (`max`), the split steps halved because giving their remainder
+    back would have taken too much from an element (`halvings`), those accepted after the budget
+    of passes without the fixed point of their coefficients (`unconverged`, their remainder given
+    back exactly), and the means of the fields clamped at zero for the drive of the cells
+    (`clamped_drives`, a last guard: the transport keeps the fields non-negative, so it stays 0);
+    all zero for the split coupling.
 
 `phases`
 :   The wall time of process 0 in each phase of the run (s), separated by barriers: `setup` (from
@@ -176,10 +188,12 @@ target/debug/slidesim run testdata/studies/lobule_toy/study.json --out out
 ## Cell models
 
 A study with a `cells` section runs an SBML cell model on every coarse element of the mesh (the
-mesh before its refinements), coupled to the fields by Strang splitting: per split step
-`cells.split_step`, the cells over half of it, the fields over all of it, the cells over the
-other half; the linked species of the model exchange with the means of their fields over the
-element. The run also writes `cells_<index>.vtu`, and `summary.json` gets `cells`.
+mesh before its refinements), coupled to the fields by the driven coupling: per split step
+`cells.split_step`, the linked fields step with what the cells exchange as sinks and sources of
+each element, the cells follow the blood of their element over the step, the passes repeat until
+the two agree, and the rest is given back to the fields exactly (with `"coupling": "split"`,
+Strang splitting: the cells over half of the split step, the fields over all of it, the cells
+over the other half). The run also writes `cells_<index>.vtu`, and `summary.json` gets `cells`.
 
 The model is translated to C and compiled with `$CC` (or `cc`) at the start of the run, and
 cached in `$SBMLSIM_C_CACHE` (default `$XDG_CACHE_HOME/sbmlsim/c` or `~/.cache/sbmlsim/c`), so a

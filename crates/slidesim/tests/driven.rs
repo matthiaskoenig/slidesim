@@ -1,0 +1,632 @@
+//! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
+//! `cells`, `cells.coupling` `driven`, the default): conservation, non-negativity, the parallel
+//! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
+//! field, outputs off the grid of the split steps, and the errors of a failing cell and of a
+//! step which cannot be taken.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use common::{
+    cells_by_centroid, points_by_position, relative_difference, variant, vtu_array, vtu_names,
+};
+use serde_json::{Value, json};
+use test_support::{Mpiexec, Run, run_with_timeout};
+
+/// How long one run may take.
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The linear model (`A_ext` taken up into `A`, `uptake_rate = k (A_ext - A)`) on the toy
+/// lobule.
+const CELLS_TOY: &str = "studies/cells_toy/cells.study.json";
+
+/// The SPT model on the toy lobule.
+const SPT_TOY: &str = "studies/cells_toy/spt.study.json";
+
+/// The linear model on the generated lobule.
+const LOBULE: &str = "studies/lobules/linear.study.json";
+
+/// The first-order uptake model in the straight channel.
+const CHANNEL: &str = "studies/channel/study.json";
+
+fn testdata(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(path)
+}
+
+/// An empty directory for the files of the test `name`.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("driven")
+        .join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The C compiler cache of the tests: in the target directory, not the user's cache.
+fn c_cache() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
+}
+
+/// `slidesim run <study> --out <out>` on `ranks` processes (one without `mpiexec`) with the
+/// environment variables `env`; `None` for several processes without `mpiexec`.
+fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Option<Run> {
+    let program = env!("CARGO_BIN_EXE_slidesim");
+    let mut cmd = if ranks == 1 {
+        Command::new(program)
+    } else {
+        let Some(mpiexec) = Mpiexec::find() else {
+            eprintln!("skipped: no mpiexec");
+            return None;
+        };
+        mpiexec.command(ranks, program)
+    };
+    cmd.args([
+        "run".as_ref(),
+        study.as_os_str(),
+        "--out".as_ref(),
+        out.as_os_str(),
+    ])
+    .env_remove("LD_LIBRARY_PATH")
+    .env("SBMLSIM_C_CACHE", c_cache())
+    .envs(env.iter().copied());
+    let run = run_with_timeout(cmd, TIMEOUT);
+    assert!(
+        run.status.is_some(),
+        "timed out:\n{}\n{}",
+        run.stdout,
+        run.stderr
+    );
+    Some(run)
+}
+
+/// `slidesim run <study> --out <out>` on one process, which succeeds.
+fn run(study: &Path, out: &Path) {
+    let run = run_on(1, study, out, &[]).expect("one process");
+    assert_success(&run);
+}
+
+fn assert_success(run: &Run) {
+    assert!(
+        run.status.unwrap().success(),
+        "{:?}:\n{}\n{}",
+        run.status,
+        run.stdout,
+        run.stderr
+    );
+}
+
+/// Whether the stderr of an `mpiexec` run tells of `MPI_Abort`.
+fn aborted(stderr: &str) -> bool {
+    stderr.to_lowercase().contains("mpi_abort")
+}
+
+fn summary(out: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
+}
+
+fn numbers(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {value}"))
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect()
+}
+
+/// The terms of a mass balance of `summary.json` and its residual: storage minus the sum of
+/// the others, and the largest term.
+fn residual(balance: &Value) -> (f64, f64) {
+    let term = |name: &str| balance[name].as_f64().unwrap();
+    let mut terms = vec![
+        term("source"),
+        term("exchange"),
+        term("positivity"),
+        -term("advection_defect"),
+    ];
+    for inflow in balance["boundary"].as_object().unwrap().values() {
+        for part in ["advective", "diffusive", "resupply"] {
+            terms.push(inflow[part].as_f64().unwrap());
+        }
+    }
+    let storage = term("storage_rate");
+    let scale = terms.iter().fold(storage.abs(), |m, t| m.max(t.abs()));
+    (storage - terms.iter().sum::<f64>(), scale)
+}
+
+/// The sum of the inflow through the walls of a mass balance (the resupply included).
+fn boundary(balance: &Value) -> f64 {
+    balance["boundary"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|i| {
+            ["advective", "diffusive", "resupply"]
+                .iter()
+                .map(|p| i[*p].as_f64().unwrap())
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+/// The checks of a driven run of the linear model on a lobule (`summary` of the run): every
+/// interval balance of the field closes to 1e-10 of its largest term, the exchange it books is
+/// what the cells took, the blood and the cells together change by the flows through the walls
+/// only, within 1e-8, and the drive was never clamped.
+fn assert_conserved(summary: &Value) {
+    let field = &summary["fields"]["substrate"];
+    let times = numbers(&field["times"]);
+    let mass = numbers(&field["total_mass"]);
+    let cells = numbers(&summary["cells"]["amounts"]["A"]);
+    let exchanged = numbers(&summary["cells"]["exchanged"]["substrate"]);
+    let balances = field["mass_balance"].as_array().unwrap();
+    assert!(balances[0].is_null());
+    assert!(times.len() >= 3);
+    let mut moved = 0.0;
+    for k in 1..times.len() {
+        let b = &balances[k];
+        let (residual, scale) = residual(b);
+        assert!(
+            residual.abs() <= 1e-10 * scale,
+            "output {k}: {residual:e} of {scale:e}: {b}"
+        );
+        let duration = times[k] - times[k - 1];
+        let taken = exchanged[k] - exchanged[k - 1];
+        let booked = b["exchange"].as_f64().unwrap() * duration;
+        assert!(taken < 0.0, "the cells take up: {taken}");
+        assert!(
+            (booked - taken).abs() <= 1e-10 * taken.abs(),
+            "output {k}: booked {booked} against {taken}"
+        );
+        moved += boundary(b) * duration;
+        let total = mass[k] + cells[k];
+        let expected = mass[0] + cells[0] + moved;
+        let error = (total - expected).abs() / total.abs();
+        eprintln!(
+            "t = {} s: blood {} cells {} error {error:e}",
+            times[k], mass[k], cells[k]
+        );
+        assert!(error <= 1e-8, "output {k}: {total} against {expected}");
+        assert!((cells[k] + exchanged[k]).abs() <= 1e-10 * cells[k]);
+    }
+    assert_eq!(summary["cells"]["clamped_drives"], 0);
+    let passes = &summary["cells"]["passes"];
+    assert!(passes["total"].as_u64().unwrap() > 0, "{passes}");
+}
+
+/// The linear model without decay on the toy lobule, the field carried from the portal to the
+/// central wall, by the driven coupling: the interval balances close to 1e-10 of their largest
+/// term, the blood and the cells change by the flows through the walls only.
+#[test]
+fn driven_conservation() {
+    let dir = scratch("driven_conservation");
+    let out = dir.join("out");
+    run(&testdata(CELLS_TOY), &out);
+    assert_conserved(&summary(&out));
+}
+
+/// [`driven_conservation`] on the mesh which slidesim generates for one lobule.
+#[test]
+fn driven_conservation_on_generated_lobule() {
+    let dir = scratch("driven_conservation_on_generated_lobule");
+    let out = dir.join("out");
+    run(&testdata(LOBULE), &out);
+    assert_conserved(&summary(&out));
+}
+
+/// The smallest value of the fields of `study` (their ids `fields`) and of the states of the
+/// cells at every output of the run in `out`: the accumulators of the exchange (`__exchange`,
+/// signed by their nature) and the parameters of the cells left out.
+fn minima(out: &Path, fields: &[&str], outputs: usize) -> (f64, f64) {
+    let (mut field_min, mut cell_min) = (f64::INFINITY, f64::INFINITY);
+    for index in 0..outputs {
+        for id in fields {
+            let values = vtu_array(&out.join(format!("{id}_{index}.vtu")), &format!("{id}.mM"));
+            field_min = values.iter().fold(field_min, |m, v| m.min(*v));
+        }
+        let path = out.join(format!("cells_{index}.vtu"));
+        for name in vtu_names(&path) {
+            if name.ends_with("__exchange") {
+                continue;
+            }
+            let values = vtu_array(&path, &name);
+            cell_min = values
+                .iter()
+                .filter(|v| !v.is_nan())
+                .fold(cell_min, |m, v| m.min(*v));
+        }
+    }
+    (field_min, cell_min)
+}
+
+/// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the
+/// model as published) and 100 (flow-limited): the minimum of every field and of every state of
+/// the cells is not below zero at any output, the drive of the cells was never clamped at zero
+/// (the guard that never fires), no linked field fell back to backward Euler beyond what it
+/// reports, and every interval balance closes.
+#[test]
+fn driven_non_negative() {
+    let dir = scratch("driven_non_negative");
+    for f in [1.0, 100.0] {
+        let name = format!("f_metabolism_{f}");
+        let study = variant(&testdata(SPT_TOY), &dir, &name, |doc| {
+            let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+            parameters.push(json!({"id": "f_metabolism", "value": f}));
+            doc["time"] = json!({"end": 900.0, "dt": 15.0, "adaptive": false,
+                                  "outputs": [0.0, 300.0, 600.0, 900.0]});
+        });
+        let out = dir.join(&name);
+        run(&study, &out);
+        let summary = summary(&out);
+        let (fields, cells) = minima(&out, &["S", "P"], 4);
+        let c = &summary["cells"];
+        eprintln!(
+            "f_metabolism {f}: field minimum {fields:e}, cell minimum {cells:e}, passes {}, \
+             halvings {}, unconverged {}, fallbacks S {} P {}",
+            c["passes"],
+            c["halvings"],
+            c["unconverged"],
+            summary["fields"]["S"]["fallbacks"],
+            summary["fields"]["P"]["fallbacks"]
+        );
+        assert!(fields >= 0.0, "f_metabolism {f}: field minimum {fields:e}");
+        assert!(cells >= 0.0, "f_metabolism {f}: cell minimum {cells:e}");
+        assert_eq!(c["clamped_drives"], 0, "f_metabolism {f}");
+        for id in ["S", "P"] {
+            for b in summary["fields"][id]["mass_balance"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+            {
+                let (residual, scale) = residual(b);
+                assert!(
+                    residual.abs() <= 1e-8 * scale,
+                    "{id}: {residual:e} of {scale:e}"
+                );
+            }
+        }
+    }
+}
+
+/// The steady concentration at the outlet of the channel relative to the inlet: the solution of
+/// `d u'' - v u' - k u = 0` on `[0, l]` with `u(0) = 1` and `u'(l) = 0` (the free outflow of the
+/// transport), which is `exp(-k l / v)` (the parallel tube) as the dispersion `d` vanishes.
+fn channel_outlet(k: f64, l: f64, v: f64, d: f64) -> f64 {
+    let root = (v * v + 4.0 * k * d).sqrt();
+    let (r1, r2) = ((v + root) / (2.0 * d), (v - root) / (2.0 * d));
+    (1.0 - r1 / r2) / ((-r1 * l).exp() - r1 / r2 * (-r2 * l).exp())
+}
+
+/// The channel (1000 x 40 um, porosity 0.5, Darcy velocity 10 um/s so `v` = 20 um/s, inlet 1 mM)
+/// with first-order uptake `k` per blood volume, by the driven coupling at split steps of
+/// 120 s, for `k L / v` = 0.1, 1 and 10 (`k` = 0.002, 0.02 and 0.2 /s; capacity- to
+/// flow-limited): the concentration at the outlet at 360 and 480 s (steady) within 1 % of the
+/// steady solution with the dispersion of the field (`d` = 20 um^2/s, Peclet `v L / d` = 1000),
+/// at 2 and 3 refinements of the mesh of 20 um, the error falling with the mesh where it is
+/// above 1e-4. The parallel tube itself (`d` -> 0, Peclet 2e4 and more) is
+/// [`channel_parallel_tube_high_peclet`].
+#[test]
+fn channel_parallel_tube() {
+    let dir = scratch("channel_parallel_tube");
+    let (l, v, d) = (1000.0, 20.0, 20.0);
+    for da in [0.1_f64, 1.0, 10.0] {
+        let k = da * v / l;
+        let expected = channel_outlet(k, l, v, d);
+        let mut errors = Vec::new();
+        for refinements in [2, 3] {
+            let name = format!("da_{da}_refinements_{refinements}");
+            let error = channel_error(&dir, &name, k, d, refinements, expected);
+            eprintln!(
+                "k L / v = {da}, refinements {refinements}: outlet against the dispersion \
+                 solution {expected:e} (parallel tube {:e}): relative error {error:e}",
+                (-da).exp()
+            );
+            assert!(
+                error <= 0.01,
+                "k L / v = {da}, refinements {refinements}: {error:e}"
+            );
+            errors.push(error);
+        }
+        if errors[0] > 1e-4 {
+            assert!(errors[1] < errors[0], "k L / v = {da}: {errors:?}");
+        }
+    }
+}
+
+/// The parallel tube without dispersion: [`channel_parallel_tube`] at a Peclet number of 2e4
+/// and more (diffusion 1 um^2/s and less), against `exp(-k L / v)` within 1 %. The transport
+/// does not converge there yet (the Newton iterations of the algebraic flux correction stall at
+/// a cell Peclet number above about 10; Task 7b of the driven coupling plan makes it robust).
+#[test]
+#[ignore = "needs the robust transport at high Peclet numbers (Task 7b)"]
+fn channel_parallel_tube_high_peclet() {
+    let dir = scratch("channel_parallel_tube_high_peclet");
+    let (l, v, d) = (1000.0, 20.0, 1.0);
+    for da in [0.1_f64, 1.0, 10.0] {
+        let k = da * v / l;
+        let expected = (-da).exp();
+        for refinements in [2, 3] {
+            let name = format!("da_{da}_refinements_{refinements}");
+            let error = channel_error(&dir, &name, k, d, refinements, expected);
+            eprintln!("k L / v = {da}, refinements {refinements}: relative error {error:e}");
+            assert!(
+                error <= 0.01,
+                "k L / v = {da}, refinements {refinements}: {error:e}"
+            );
+        }
+    }
+}
+
+/// The relative error against `expected` of the steady outlet concentration of the channel with
+/// the uptake `k`, the diffusion `d` and `refinements` refinements (the run `name` in `dir`),
+/// after checking that it is steady (360 and 480 s within 1e-3) and its run clean.
+fn channel_error(dir: &Path, name: &str, k: f64, d: f64, refinements: u32, expected: f64) -> f64 {
+    let study = variant(&testdata(CHANNEL), dir, name, |doc| {
+        doc["cells"]["parameters"][0]["value"] = Value::from(k);
+        doc["fields"][0]["diffusion"] = Value::from(d);
+        doc["mesh"]["refinements"] = Value::from(refinements);
+        doc["time"]["outputs"] = json!([0.0, 360.0, 480.0]);
+    });
+    let out = dir.join(name);
+    run(&study, &out);
+    let summary = summary(&out);
+    // The Darcy flow: 10 um/s over the width of 40 um.
+    let inflow = summary["perfusion"]["tag_flows"]["inlet"].as_f64().unwrap();
+    assert!((inflow - 400.0).abs() <= 1e-6 * 400.0, "{inflow}");
+    assert_eq!(summary["cells"]["clamped_drives"], 0);
+    let outlet = |index: usize| {
+        let points =
+            points_by_position(&out.join(format!("substrate_{index}.vtu")), "substrate.mM");
+        let at: Vec<f64> = points
+            .iter()
+            .filter(|(x, _)| x[0] == 1_000_000_000)
+            .map(|(_, u)| *u)
+            .collect();
+        assert!(!at.is_empty());
+        at.iter().sum::<f64>() / at.len() as f64
+    };
+    let (before, last) = (outlet(1), outlet(2));
+    assert!(
+        (last - before).abs() <= 1e-3 * last,
+        "{name}: not steady, {before} then {last}"
+    );
+    (last - expected).abs() / expected
+}
+
+/// [`driven_parity`] of the study `study` with the outputs in `dir`: 2 and 3 processes against 1
+/// within 1e-10 (the integrals, the balances, the field at its points and the cells by element);
+/// `false` without `mpiexec`.
+fn parity(study: &Path, dir: &Path) -> bool {
+    let serial = dir.join("serial");
+    run(study, &serial);
+    let one = summary(&serial);
+    let last = one["fields"]["substrate"]["times"]
+        .as_array()
+        .unwrap()
+        .len()
+        - 1;
+    let names = ["A_ext", "A", "uptake_rate"];
+    for ranks in [2, 3] {
+        let parallel = dir.join(format!("parallel_{ranks}"));
+        let Some(run) = run_on(ranks, study, &parallel, &[]) else {
+            return false;
+        };
+        assert_success(&run);
+        let many = summary(&parallel);
+        let field = |s: &Value, key: &str| numbers(&s["fields"]["substrate"][key]);
+        let mut largest = 0.0_f64;
+        for key in ["l2_norm", "total_mass"] {
+            largest = largest.max(relative_difference(&field(&one, key), &field(&many, key)));
+        }
+        for (group, key) in [("amounts", "A"), ("exchanged", "substrate")] {
+            let (a, b) = (&one["cells"][group][key], &many["cells"][group][key]);
+            largest = largest.max(relative_difference(&numbers(a), &numbers(b)));
+        }
+        for key in ["passes", "halvings", "unconverged", "clamped_drives"] {
+            assert_eq!(one["cells"][key], many["cells"][key], "{key}");
+        }
+        let path = |out: &Path| out.join(format!("substrate_{last}.vtu"));
+        let (a, b) = (
+            points_by_position(&path(&serial), "substrate.mM"),
+            points_by_position(&path(&parallel), "substrate.mM"),
+        );
+        assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
+        let values = |p: &[([i64; 2], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
+        let fields = relative_difference(&values(&a), &values(&b));
+        let path = |out: &Path| out.join(format!("cells_{last}.vtu"));
+        let (a, b) = (
+            cells_by_centroid(&path(&serial), &names),
+            cells_by_centroid(&path(&parallel), &names),
+        );
+        let mut cells = 0.0_f64;
+        for k in 0..names.len() {
+            assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
+            let column = |c: &[([i64; 2], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
+            cells = cells.max(relative_difference(&column(&a), &column(&b)));
+        }
+        eprintln!(
+            "{ranks} processes against 1: integrals {largest:e}, field {fields:e}, cells {cells:e}"
+        );
+        assert!(largest < 1e-10, "{largest:e}");
+        assert!(fields < 1e-10, "{fields:e}");
+        assert!(cells < 1e-10, "{cells:e}");
+    }
+    true
+}
+
+/// The linear model on the toy lobule by the driven coupling on 1, 2 and 3 processes, on both
+/// paths of the cells, the linear solves and the cells to 1e-12 (the settings of an agreement to
+/// 1e-10: at the solves of the study, 1e-10, the fields of other partitions differ by 1e-9,
+/// which the passes of the coupling carry into the cells, 2.7e-9): the integrals of `summary.json`, the field at its points and the cells by
+/// element agree within 1e-10, and so do the passes, halvings and steps without the fixed point.
+#[test]
+fn driven_parity() {
+    let dir = scratch("driven_parity");
+    for solver in ["engine", "batched"] {
+        let study = variant(&testdata(CELLS_TOY), &dir, solver, |doc| {
+            doc["cells"]["solver"] = Value::from(solver);
+            doc["cells"]["rtol"] = Value::from(1e-12);
+            doc["cells"]["atol"] = Value::from(1e-16);
+            doc["solver"] = json!({"linear_rtol": 1e-12});
+        });
+        if !parity(&study, &dir.join(solver)) {
+            return;
+        }
+    }
+}
+
+/// The linear model on the toy lobule from an empty field (the substrate enters at the portal
+/// wall) at split steps of 5 s, against split steps of `time.dt` (0.25 s), the reference: the
+/// front is carried into the field, the cells next to the portal see it at the first output,
+/// nothing is clamped or negative, and the amount the cells took up agrees with the reference
+/// within 2 % at every output.
+#[test]
+fn front_arrival_from_zero_field() {
+    let dir = scratch("front_arrival_from_zero_field");
+    let mut amounts = Vec::new();
+    for split in [5.0, 0.25] {
+        let name = format!("split_{split}");
+        let study = variant(&testdata(CELLS_TOY), &dir, &name, |doc| {
+            assert_eq!(doc["fields"][0]["initial"], 0.0);
+            doc["cells"]["split_step"] = Value::from(split);
+        });
+        let out = dir.join(&name);
+        run(&study, &out);
+        let summary = summary(&out);
+        assert_conserved(&summary);
+        let (fields, cells) = minima(&out, &["substrate"], 4);
+        assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
+        let blood = vtu_array(&out.join("cells_1.vtu"), "A_ext");
+        let largest = blood.iter().fold(0.0_f64, |m, v| m.max(*v));
+        assert!(largest > 0.5, "the front reached the cells: {largest}");
+        eprintln!("split step {split} s: {}", summary["cells"]);
+        amounts.push(numbers(&summary["cells"]["amounts"]["A"]));
+    }
+    let difference = relative_difference(&amounts[0][1..], &amounts[1][1..]);
+    eprintln!("amounts {amounts:?}: relative difference {difference:e}");
+    assert!(difference <= 0.02, "{difference:e}");
+}
+
+/// The linear model on the toy lobule with output times off the grid of the split steps (5 s;
+/// outputs at 3.7, 10, 17.3 and 20 s): every output time is reached exactly, its balance
+/// closes, and the cells at the end agree with a run of the outputs 0 and 20 s within 1e-2 (the
+/// split steps end on the outputs, so they differ between the runs by the coupling error at
+/// split steps of 5 s: measured 3.8e-3 of the amount, 6.0e-3 of a cell).
+#[test]
+fn outputs_off_the_split_grid() {
+    let dir = scratch("outputs_off_the_split_grid");
+    let outputs = [0.0, 3.7, 10.0, 17.3, 20.0];
+    let mut ends = Vec::new();
+    for (name, times) in [("off", &outputs[..]), ("ends", &[0.0, 20.0][..])] {
+        let study = variant(&testdata(CELLS_TOY), &dir, name, |doc| {
+            doc["cells"]["split_step"] = Value::from(5.0);
+            doc["time"]["outputs"] = json!(times);
+        });
+        let out = dir.join(name);
+        run(&study, &out);
+        let summary = summary(&out);
+        let field = &summary["fields"]["substrate"];
+        assert_eq!(numbers(&field["times"]), times, "{name}");
+        for b in field["mass_balance"].as_array().unwrap().iter().skip(1) {
+            let (residual, scale) = residual(b);
+            assert!(
+                residual.abs() <= 1e-10 * scale,
+                "{name}: {residual:e} of {scale:e}"
+            );
+        }
+        let last = times.len() - 1;
+        ends.push((
+            numbers(&summary["cells"]["amounts"]["A"])[last],
+            vtu_array(&out.join(format!("cells_{last}.vtu")), "A"),
+        ));
+    }
+    let amount = (ends[0].0 - ends[1].0).abs() / ends[1].0;
+    let cells = relative_difference(&ends[0].1, &ends[1].1);
+    eprintln!("at 20 s: amount {amount:e}, cells {cells:e}");
+    assert!(amount <= 1e-2 && cells <= 1e-2, "{amount:e} {cells:e}");
+}
+
+/// The SPT study on the toy lobule on 2 processes with the cells of some elements failing (a
+/// negative `SIM_Km_S`, a pole of the import rate, where the zonation is not above 0.05: next to
+/// the portal wall, elements of process 1 alone, 136 of its 537 cells, none of process 0):
+/// every process ends with the error of the element, in a pass of the driven coupling, without
+/// `MPI_Abort`.
+#[test]
+fn cell_failure_in_pass_stops_all() {
+    let dir = scratch("cell_failure_in_pass_stops_all");
+    let study = variant(&testdata(SPT_TOY), &dir, "failing", |doc| {
+        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+        parameters.push(json!({"id": "SIM_Km_S", "value": -1.0,
+            "replace": {"map": "zonation", "above": 0.05, "value": 0.1}}));
+        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
+                              "outputs": [0.0, 120.0]});
+    });
+    let Some(run) = run_on(2, &study, &dir.join("out"), &[]) else {
+        return;
+    };
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    for rank in 0..2 {
+        let prefix = format!("[rank {rank}] error: cells: element ");
+        assert!(
+            run.stderr
+                .lines()
+                .any(|l| l.starts_with(&prefix) && l.contains("failed")),
+            "no '{prefix}': {}",
+            run.stderr
+        );
+    }
+    assert!(!aborted(&run.stderr), "{}", run.stderr);
+    assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
+}
+
+/// A flow-limited case (SPT with `f_metabolism` 100 on the toy lobule) with one pass per split
+/// step and no more for a safe remainder (`SLIDESIM_DRIVEN_MAX_PASSES` and
+/// `SLIDESIM_DRIVEN_SAFE_PASSES` 1): the first split step, without coefficients yet, would take
+/// the whole uptake of the cells from the blood at its end, more than half of what an element
+/// holds, also when halved down to `time.dt`: on 2 processes every process ends with the error
+/// naming the element, the species and the time, without `MPI_Abort`.
+#[test]
+fn unaccepted_step_is_an_error() {
+    let dir = scratch("unaccepted_step_is_an_error");
+    let study = variant(&testdata(SPT_TOY), &dir, "flow_limited", |doc| {
+        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+        parameters.push(json!({"id": "f_metabolism", "value": 100.0}));
+        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
+                              "outputs": [0.0, 120.0]});
+    });
+    let env = [
+        ("SLIDESIM_DRIVEN_MAX_PASSES", "1"),
+        ("SLIDESIM_DRIVEN_SAFE_PASSES", "1"),
+    ];
+    let Some(run) = run_on(2, &study, &dir.join("out"), &env) else {
+        return;
+    };
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    let mut lines = Vec::new();
+    for rank in 0..2 {
+        let prefix =
+            format!("[rank {rank}] error: the driven coupling cannot take a step: element ");
+        let line = run
+            .stderr
+            .lines()
+            .find(|l| l.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no '{prefix}': {}", run.stderr));
+        assert!(
+            line.contains("species 'S_ext' (field 'S')")
+                || line.contains("species 'P_ext' (field 'P')"),
+            "{line}"
+        );
+        assert!(line.contains("from t = 0 s to t = 15 s"), "{line}");
+        lines.push(line.split_once("] ").unwrap().1.to_string());
+    }
+    assert_eq!(lines[0], lines[1], "the same error on every process");
+    assert!(!aborted(&run.stderr), "{}", run.stderr);
+}

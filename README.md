@@ -95,10 +95,11 @@ target/debug/slidesim run testdata/studies/lobule_toy/study.json --out out
 ```
 
 A study with a `cells` section runs an SBML cell model on every coarse element of the mesh (the
-mesh before its refinements), coupled to the fields by Strang splitting: per split step
-`cells.split_step`, the cells over half of it, the fields over all of it, the cells over the
-other half; the linked species of the model exchange with the means of their fields over the
-element. The model is translated to C and compiled with `$CC` (or `cc`) at the start of the run,
+mesh before its refinements), coupled to the fields by the driven coupling: per split step
+`cells.split_step`, the linked fields step with what the cells exchange as sinks and sources of
+each element, the cells follow the blood of their element over the step, the passes repeat until
+the two agree, and the rest is given back to the fields exactly (with `"coupling": "split"`,
+Strang splitting as in milestone 4). The model is translated to C and compiled with `$CC` (or `cc`) at the start of the run,
 cached in `$SBMLSIM_C_CACHE` (default `$XDG_CACHE_HOME/sbmlsim/c` or `~/.cache/sbmlsim/c`). The
 run also writes `cells_<index>.vtu` (the states, the outputs and the parameters of every element
 as cell data), and `summary.json` gets the steps of the cells and the amounts they exchanged and

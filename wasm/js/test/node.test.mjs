@@ -170,7 +170,7 @@ test("node_matches_wasmtime", async () => {
     a.SLIDESIM_HOST,
     [
       a.SLIDESIM_WASM,
-      join(a.SBMLSIM_KERNELS, "spt_liver_cell"),
+      join(a.SBMLSIM_KERNELS, "spt_liver_cell_driven"),
       a.SBMLSIM_MATHLIB,
       join(dir, "inputs.json"),
       join(dir, "wasmtime"),
@@ -230,7 +230,8 @@ test("node_matches_wasmtime", async () => {
 
 // The page's compiler.wasm compiles the kernels of the contract kernel/2 (sbmlsim-core 0.45.0):
 // without driven species, as createSimulation compiles it for the split coupling, and with the
-// linked species of the SPT study driven (`compileKernel(sbml, { driven })`), whose paths are
+// linked species of the SPT study driven (`compileKernel(sbml, { driven })`, as createSimulation
+// compiles it for the driven coupling, the default), whose paths are
 // parameters of each point and whose accumulators are states; both the bytes of the kernels of
 // scripts/wasm/build.sh, which the wasmtime host runs.
 test("page_compiles_kernel_2", async () => {

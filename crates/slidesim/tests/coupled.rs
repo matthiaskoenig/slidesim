@@ -1,7 +1,8 @@
-//! End to end tests of coupled runs of cell models and fields by Strang splitting
-//! (`slidesim run` with `cells`): the order of the splitting against the solution of a linear
-//! system of ODEs (`testdata/studies/cells_manufactured`), and the conservation of the
-//! substance in the blood and the cells (`testdata/studies/cells_toy/cells.study.json`).
+//! End to end tests of coupled runs of cell models and fields (`slidesim run` with `cells`): the
+//! order of Strang splitting (`cells.coupling` `split`) against the solution of a linear system
+//! of ODEs (`testdata/studies/cells_manufactured`), and the conservation of the substance in the
+//! blood and the cells (`testdata/studies/cells_toy/cells.study.json`, by the default coupling,
+//! the driven one; its own tests are `driven`).
 
 mod common;
 
@@ -112,6 +113,7 @@ fn strang_order_two() {
     for split in [8.0, 4.0, 2.0, 1.0] {
         let name = format!("split_{split}");
         let study = variant(&study, &dir, &name, |doc| {
+            doc["cells"]["coupling"] = Value::from("split");
             doc["cells"]["split_step"] = Value::from(split);
             doc["time"]["dt"] = Value::from(split / 16.0);
         });
@@ -199,6 +201,7 @@ fn strang_order_two_on_generated_lobule() {
             assert_eq!(doc["perfusion"]["boundaries"][0]["tag"], "portal_wall");
             doc["perfusion"]["boundaries"][0]["pressure"] = Value::from(3.9);
             doc["fields"][0]["diffusion"] = Value::from(10.0);
+            doc["cells"]["coupling"] = Value::from("split");
             doc["cells"]["split_step"] = Value::from(split);
             doc["time"]["outputs"] = serde_json::json!([0.0, 3600.0]);
         });

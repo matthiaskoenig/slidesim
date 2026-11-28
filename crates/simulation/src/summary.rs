@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! {"fields": {"<field id>": {
-//!     "times": [...], "l2_norm": [...], "total_mass": [...],
+//!     "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
 //!     "mass_balance": [null | {
 //!         "storage_rate": ..., "source": ..., "advection_defect": ..., "exchange": ...,
 //!         "positivity": ...,
@@ -12,6 +12,8 @@
 //!                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
 //!  "cells": {"count": <n>, "steps": <n>, "rejected": <n>, "seconds": {"mean": ..., "max": ...},
 //!            "attempts": {"mean": ..., "max": ...},
+//!            "passes": {"total": <n>, "max": <n>}, "halvings": <n>, "unconverged": <n>,
+//!            "clamped_drives": <n>,
 //!            "exchanged": {"<field id>": [...]}, "amounts": {"<species id>": [...]}},
 //!  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
 //!             "cells": ..., "output": ...}}
@@ -19,7 +21,9 @@
 //!
 //! with, per output time, the time reached (s), the L2 norm of the field (mM*um), its amount of
 //! substance in the domain, the integral of the field weighed by the porosity (mM*um^2,
-//! [`Problem::total_mass`]), and its mass balance over the interval since the output time
+//! [`Problem::total_mass`]), the steps taken again with backward Euler since t = 0
+//! (`fallbacks`, [`pde::Problem::fallbacks`]), and its mass balance over the interval since the
+//! output time
 //! before (since t = 0 for the first), each term its mean rate there
 //! ([`Problem::interval_balance`], every term in mM*um^2/s; `null` for an interval of no
 //! length, as at time 0):
@@ -41,7 +45,10 @@
 //! advanced over the run ([`Attempts`]: the mean over the processes, and the sum over the steps
 //! of the cells of the largest of a process in each, so that their ratio is the share of the
 //! work the processes would wait for, with the work of a cell in proportion to its attempts;
-//! with `cells.balance` a process advances cells of others), and per output time the amount each
+//! with `cells.balance` a process advances cells of others), the passes of the driven coupling
+//! ([`Passes`]), its split steps halved, those accepted without the fixed point of their
+//! coefficients, and the drives it clamped at zero (all zero for the split coupling), and per
+//! output time the amount each
 //! linked field received from the cells since t = 0 (mM*um^2) and the amount of each species
 //! of the cell compartment in all cells, in the units of the fields (mM*um^2: its
 //! concentration times the cell volume of the model, times the blood volume of the element in
@@ -107,6 +114,14 @@ pub struct Attempts {
     pub max: f64,
 }
 
+/// The passes of the driven coupling over the run: `total`, summed over the split steps, and
+/// `max`, the most of one split step (the passes of its halved steps included).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Passes {
+    pub total: u64,
+    pub max: u64,
+}
+
 /// The cells of the study.
 #[derive(Debug, Default, Serialize)]
 pub struct CellsSummary {
@@ -120,6 +135,17 @@ pub struct CellsSummary {
     pub seconds: Seconds,
     /// The step attempts of a process ([`Attempts`]).
     pub attempts: Attempts,
+    /// The passes of the driven coupling ([`Passes`]; zero for the split coupling).
+    pub passes: Passes,
+    /// The split steps of the driven coupling halved because giving their remainder back would
+    /// have taken more than half of what an element holds.
+    pub halvings: u64,
+    /// The split steps of the driven coupling accepted after the most passes without the fixed
+    /// point of their coefficients (with their remainder given back, exactly).
+    pub unconverged: u64,
+    /// The means of the fields below zero which the driven coupling clamped at zero for the
+    /// drive of the cells (a last guard: the transport keeps the fields non-negative).
+    pub clamped_drives: u64,
     /// Per linked field and output time, the amount the cells gave to the field since t = 0:
     /// mM*um^2.
     pub exchanged: BTreeMap<String, Vec<f64>>,
@@ -154,6 +180,10 @@ pub struct FieldSummary {
     /// The mass balance over the interval since the output time before, `null` for an interval
     /// of no length.
     pub mass_balance: Vec<Option<BalanceSummary>>,
+    /// The steps of the field taken again with backward Euler since t = 0
+    /// ([`pde::Problem::fallbacks`]), the steps of passes of the driven coupling which were not
+    /// accepted included.
+    pub fallbacks: Vec<u64>,
 }
 
 /// [`pde::MassBalance`] in `summary.json`: mM*um^2/s.
