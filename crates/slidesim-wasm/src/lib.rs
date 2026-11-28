@@ -4,7 +4,7 @@
 //! PETSc (MPIUNI, one process), libCEED and Mmg; `wasm/host` is a wasmtime host of it, Task 17's
 //! JavaScript the browser's.
 //!
-//! The cells run on the batched kernel of sbmlsim-core (`kernel/1`, `cells::KernelCells`): the
+//! The cells run on the batched kernel of sbmlsim-core (`kernel/2`, `cells::KernelCells`): the
 //! host compiles the kernel of the cell model (`kernel.wasm` and its `kernel.json`, which the
 //! inputs carry), instantiates it with slidesim's memory and mathlib, and binds
 //! slidesim's imports `slidesim_kernel.init`, `slidesim_kernel.advance` and

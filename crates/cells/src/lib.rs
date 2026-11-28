@@ -6,7 +6,11 @@
 //!   over the element's tissue (the quadrature points of its finest children in the areas), the
 //!   replacement rule applied, and the volumes of the blood and of the cells from the porosity.
 //! - A [`CellSolver`] advances the cells over an interval, exchanging the linked species with
-//!   the blood (`pde::Exchange` gives the means of the fields and takes the changes back):
+//!   the blood, in the [`Coupling`] its model is compiled for: as states set to the blood at the
+//!   start of an advance ([`CellSolver::advance`], the split coupling; `pde::Exchange` gives the
+//!   means of the fields and takes the changes back), or driven along prescribed paths of the
+//!   blood, with the amounts the cells exchanged over the advance as the result
+//!   ([`CellSolver::advance_driven`], sbmlsim-core's driven species):
 //!   [`EngineCells`] runs one sbmlsim-core engine instance ([`sbmlsim_engine::Stepper`]) per
 //!   cell, on the model compiled to native code by sbmlsim-core's C target, without
 //!   WebAssembly; [`BatchedCells`] runs the cells of a process as one libCEED operator of the
@@ -16,7 +20,7 @@
 //! - Both need native code: the C target compiles the model with a C compiler at the start of a
 //!   run. They are the feature `native` (on by default). Without it, in the browser build of
 //!   slidesim (wasm32-wasip1, `crates/slidesim-wasm`), the cells run on the batched kernel of
-//!   sbmlsim-core (`kernel/1`, [`KernelLayout`]: the model and RODAS4 in a WebAssembly module
+//!   sbmlsim-core (`kernel/2`, [`KernelLayout`]: the model and RODAS4 in a WebAssembly module
 //!   which the host compiles and links), `KernelCells`, for `"solver": "batched"`; `"engine"`
 //!   is refused ([`CellsError::EngineNeedsNative`]).
 //!
@@ -62,7 +66,7 @@ pub use engine::EngineCells;
 #[cfg(not(feature = "native"))]
 pub use kernel::KernelCells;
 pub use kernel::KernelLayout;
-pub use model::CellModel;
+pub use model::{CellModel, Coupling};
 pub use parameters::CellSetup;
 
 /// A solver of the cells of a process: advances every cell over an interval, exchanging the
@@ -86,7 +90,47 @@ pub trait CellSolver {
     /// Errors (on every process, the same): [`CellsError::Element`] naming the first element
     /// whose model fails, on the lowest process with one. After an error the cells are not
     /// advanced again: every later call returns the same error and leaves the cells as they are.
+    ///
+    /// Errors also: [`CellsError::Invalid`] (on every process, no cell advanced) for cells whose
+    /// model is compiled for [`Coupling::Driven`].
     fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats>;
+
+    /// Advances every cell from `t0` to `t1` (s) with the linked species driven: `path` holds
+    /// per cell and species (`path[i * ns + s]`, `ns = species().len()`, in the order of
+    /// [`CellSolver::species`]) the concentration of the blood at `t0` and its slope per s,
+    /// `[value, slope]`, which the species follows over the advance (`value + slope (t - t0)`,
+    /// in the model's units of concentration). `exchange` (as long as `path`) receives the
+    /// amount each cell gave to its blood over the advance, in the model's units of amount:
+    /// positive where it released the species, negative where it took it up. The accumulators
+    /// of the cells (the states `X__exchange`) are set to 0 at `t0`, so after the advance they
+    /// hold `exchange`. Collective.
+    ///
+    /// Errors: as [`CellSolver::advance`]; [`CellsError::Invalid`] (on every process, no cell
+    /// advanced) for cells whose model is compiled for [`Coupling::Split`], and for a path
+    /// which is not finite.
+    fn advance_driven(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats>;
+
+    /// Keeps the cells as they are for [`CellSolver::restore`]: their states, the step control
+    /// of the batched paths (the step each cell continues with), the step attempts of the last
+    /// advance (the weights of the balance of the work) and the time they reached. The
+    /// parameters are not kept: the paths of the driven species are those of the last advance
+    /// until the next one sets them. Not collective.
+    fn checkpoint(&mut self);
+
+    /// Takes the cells back to the last [`CellSolver::checkpoint`], so that an advance after it
+    /// repeats one after the checkpoint bit for bit. The engine path keeps nothing else of an
+    /// advance for a model without events, discontinuities and algebraic rules; for one with
+    /// them, what its events changed (parameters, the state of the triggers) is not taken back.
+    /// A failed advance stays failed (every later advance gives its error). Not collective.
+    ///
+    /// Panics: without a checkpoint.
+    fn restore(&mut self);
 
     /// The states of every cell (`n_cells * state_ids().len()` values, cell by cell), as the
     /// model stores them (a species of a concentration as its amount, in the model's units).
@@ -171,6 +215,17 @@ impl Cells {
             Cells::Kernel(cells) => cells.as_ref(),
         }
     }
+
+    fn solver_mut(&mut self) -> &mut dyn CellSolver {
+        match self {
+            #[cfg(feature = "native")]
+            Cells::Engine(cells) => cells.as_mut(),
+            #[cfg(feature = "native")]
+            Cells::Batched(cells) => cells.as_mut(),
+            #[cfg(not(feature = "native"))]
+            Cells::Kernel(cells) => cells.as_mut(),
+        }
+    }
 }
 
 impl CellSolver for Cells {
@@ -187,14 +242,25 @@ impl CellSolver for Cells {
     }
 
     fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-        match self {
-            #[cfg(feature = "native")]
-            Cells::Engine(cells) => cells.advance(t0, t1, blood),
-            #[cfg(feature = "native")]
-            Cells::Batched(cells) => cells.advance(t0, t1, blood),
-            #[cfg(not(feature = "native"))]
-            Cells::Kernel(cells) => cells.advance(t0, t1, blood),
-        }
+        self.solver_mut().advance(t0, t1, blood)
+    }
+
+    fn advance_driven(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
+        self.solver_mut().advance_driven(t0, t1, path, exchange)
+    }
+
+    fn checkpoint(&mut self) {
+        self.solver_mut().checkpoint();
+    }
+
+    fn restore(&mut self) {
+        self.solver_mut().restore();
     }
 
     fn states(&self) -> &[f64] {
@@ -236,6 +302,24 @@ pub(crate) fn failed_message(t0: f64, t1: f64, reached: f64) -> String {
          small to advance the time"
     )
 }
+
+/// What [`CellSolver::checkpoint`] keeps (each path the parts it has).
+#[derive(Debug, Default)]
+pub(crate) struct Checkpoint {
+    pub(crate) states: Vec<f64>,
+    pub(crate) control: Vec<f64>,
+    pub(crate) counts: Vec<f64>,
+    /// Of the engine path.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) attempts: Vec<u64>,
+    /// The weights of the balance of the work, of the native paths.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) weights: Vec<u64>,
+    pub(crate) t: f64,
+}
+
+/// The message of the panic of a restore without a checkpoint.
+pub(crate) const NO_CHECKPOINT: &str = "CellSolver::restore without a checkpoint";
 
 /// A value of the cells which [`CellSolver::outputs`] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]

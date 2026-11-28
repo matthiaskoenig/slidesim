@@ -59,7 +59,7 @@ small to advance the time, or after \(10^6\) step attempts in one advance.
 ### Kernel path
 
 The browser build runs the batched path without native code: on the batched kernel of
-sbmlsim-core (`kernel/1`), the model with the same RODAS4 integrator and step control in one
+sbmlsim-core (`kernel/2`), the model with the same RODAS4 integrator and step control in one
 WebAssembly module, which the host compiles from the SBML of the study (`compileKernel` of
 sbmlsim-core's compiler) and links to slidesim with slidesim's memory. One call advances every
 cell of the process (one process in the browser), with the same `H_MIN`, step attempts and
@@ -68,13 +68,33 @@ that of sbmlsim-core's mathlib, which agrees with the C library within the last 
 an hour of the SPT lobule agrees with the native one within about 1e-14 relatively). The outputs
 of `cells.outputs` which are targets of assignment rules are evaluated by the kernel at the time
 and the states of the cells whenever they are read (`sbmlsim_kernel_assign`, as `model_assign`
-evaluates them natively); a kernel without that function (its `kernel.json` has no
-`assigned_ids`) cannot give them, and such an output is refused. One difference: the kernel
+evaluates them natively); a kernel of another contract than `kernel/2` (sbmlsim-core before
+0.44.0) is refused. One difference: the kernel
 initializes the cells (a parameter of the cell fixed, every other one its SBML value and initial
 assignment), so a parameter of `cells.parameters` which is a state of the model (the initial
 amount of a species) is written into the state after the initialization and the initial
 assignments which read that state are not evaluated again. `"solver": "engine"` is refused
 there.
+
+### Driven cells
+
+Every path also runs the cell model with its linked species driven (sbmlsim-core's driven
+species, `cells::Coupling::Driven`): each linked species `X` leaves the states and follows the
+path `X__value + X__slope (t - driven__t_ref)` of three parameters, the concentration of the
+blood which the caller prescribes over an advance (`CellSolver::advance_driven`, the value at the
+start and the slope per s), and the accumulator state `X__exchange` integrates the amount the
+cell gave to its blood (negative for what it took up). The accumulators are set to 0 at the
+start of every advance, so after it they hold the amounts exchanged over it, which the transport
+takes up as sinks and sources. The model is compiled with the linked species driven on every
+path (`sbmlsim_c::generate_with`, `generate_qfunction_with`, `compileKernel(sbml, { driven })`),
+the paths written into the parameters of each cell before every advance (`Stepper::set_parameters`
+on the engine path, the parameters of each point on the batched and kernel paths). The cells can
+be kept and taken back (`CellSolver::checkpoint`, `restore`: their states, the step each cell of
+a batched path continues with, the step counts), so that a repeated advance is the first one bit
+for bit. The batched path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1e-14 within
+`4e-6 |y| + 4e-9` on the SPT model along random paths (at most 0.26 of that bound, the
+accumulator of the substrate), and the amounts of a cell change by exactly minus what it
+exchanged (to about 2e-15 of the amounts).
 
 ## Strang splitting
 

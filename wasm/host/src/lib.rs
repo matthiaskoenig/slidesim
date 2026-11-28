@@ -7,16 +7,15 @@
 //!
 //! - `slidesim.wasm`, a WASI preview 1 reactor (its `_initialize` is called first), imports
 //!   `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`, the functions
-//!   of the batched kernel (`kernel/1` of sbmlsim-core: `sbmlsim_kernel_init(n, parameters,
+//!   of the batched kernel (`kernel/2` of sbmlsim-core: `sbmlsim_kernel_init(n, parameters,
 //!   state) -> i32`, `sbmlsim_kernel_advance(n, state, parameters, control, counts, context,
 //!   scratch) -> i32` and `sbmlsim_kernel_assign(n, state, parameters, control) -> i32`, byte
-//!   offsets into the memory of slidesim). A kernel without `sbmlsim_kernel_assign` (before it
-//!   was added to sbmlsim-core) is linked too: `assign` is then an error if called, which slidesim
-//!   never does for such a kernel (it refuses outputs of rule targets without `assigned_ids`).
-//!   slidesim imports its memory (`env.memory`): the host creates it, at the minimum of the
-//!   import and with the cap as its maximum, and gives the same memory to the kernel, which is
-//!   instantiated after slidesim: the imports of slidesim are bound late, to host functions which
-//!   call the kernel once it is there.
+//!   offsets into the memory of slidesim; the paths of driven species are parameters of the
+//!   points, so a driven kernel has the same functions). slidesim imports its memory
+//!   (`env.memory`): the host creates it, at the minimum of the import and with the cap as its
+//!   maximum, and gives the same memory to the kernel, which is instantiated after slidesim: the
+//!   imports of slidesim are bound late, to host functions which call the kernel once it is
+//!   there.
 //! - `mathlib.wasm` of sbmlsim-core (no imports), whose functions the kernel imports as `math.*`.
 //! - `kernel.wasm` with `env.memory` (slidesim's memory) and `math.*`.
 //!
@@ -152,8 +151,7 @@ type AdvanceArgs = (i32, i32, i32, i32, i32, i32, i32);
 struct Kernel {
     init: TypedFunc<(i32, i32, i32), i32>,
     advance: TypedFunc<AdvanceArgs, i32>,
-    /// None for a kernel before `sbmlsim_kernel_assign`.
-    assign: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
+    assign: TypedFunc<(i32, i32, i32, i32), i32>,
 }
 
 struct State {
@@ -327,9 +325,7 @@ impl Host {
              p: i32,
              control: i32|
              -> wasmtime::Result<i32> {
-                let assign = kernel_of(&caller)?.assign.ok_or_else(|| {
-                    wasmtime::Error::msg("kernel.wasm has no sbmlsim_kernel_assign")
-                })?;
+                let assign = kernel_of(&caller)?.assign;
                 assign.call(&mut caller, (n, y, p, control))
             },
         )?;
@@ -361,9 +357,7 @@ impl Host {
         let kernel = Kernel {
             init: kernel.get_typed_func(&mut store, "sbmlsim_kernel_init")?,
             advance: kernel.get_typed_func(&mut store, "sbmlsim_kernel_advance")?,
-            assign: kernel
-                .get_typed_func(&mut store, "sbmlsim_kernel_assign")
-                .ok(),
+            assign: kernel.get_typed_func(&mut store, "sbmlsim_kernel_assign")?,
         };
         store.data_mut().kernel = Some(kernel);
         Ok(Host {

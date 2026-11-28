@@ -50,6 +50,11 @@ impl Artifacts {
         self.kernels.join("spt_liver_cell")
     }
 
+    /// The kernel of the SPT cell model with its linked species `S_ext` and `P_ext` driven.
+    fn spt_driven_kernel(&self) -> PathBuf {
+        self.kernels.join("spt_liver_cell_driven")
+    }
+
     /// Runs `inputs` in `slidesim.wasm` with the SPT kernel.
     fn run_wasm(&self, inputs: &Value, max_pages: Option<u64>) -> anyhow::Result<Outputs> {
         run(
@@ -315,36 +320,70 @@ fn cell_failure_matches_native() {
     assert_eq!(wasm_tail, native_tail);
 }
 
-/// A kernel which cannot evaluate rules (a `kernel.json` without `assigned_ids`, as before
-/// `sbmlsim_kernel_assign`) is refused for an output which is the target of a rule (SPT
-/// `protein`), naming it, instead of giving a value which does not follow the cell.
-#[test]
-fn rule_output_needs_assign() {
-    let a = Artifacts::load();
-    let dir = fresh_dir("rule_output_needs_assign");
-    let mut layout = read_json(&a.spt_kernel().join("kernel.json"));
-    layout
-        .as_object_mut()
-        .unwrap()
-        .remove("assigned_ids")
-        .unwrap();
-    std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
-    std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
+/// The SPT study of one hour in `slidesim.wasm` with the kernel in `kernel_dir`: its error.
+fn wasm_error(a: &Artifacts, kernel_dir: &Path) -> String {
     let inputs = json!({
         "scene": read_json(&lobules().join("scene.json")),
         "study": read_json(&lobules().join("spt_1h.study.json")),
     });
     let e = run(
         &a.slidesim_wasm,
-        &dir,
+        kernel_dir,
         &a.mathlib,
         &inputs.to_string(),
         None,
     )
     .unwrap_err();
-    let message = format!("{e:#}");
+    format!("{e:#}")
+}
+
+/// A kernel of another contract than `kernel/2` (sbmlsim-core before 0.44.0 compiled
+/// `kernel/1`, without driven species) is refused, naming both contracts.
+#[test]
+fn kernel_1_is_refused() {
+    let a = Artifacts::load();
+    let dir = fresh_dir("kernel_1_is_refused");
+    let mut layout = read_json(&a.spt_kernel().join("kernel.json"));
+    assert_eq!(layout["version"], "kernel/2");
+    layout["version"] = json!("kernel/1");
+    std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
+    std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
+    let message = wasm_error(&a, &dir);
     assert!(
-        message.contains("cells.outputs 'protein' is the target of an assignment rule"),
+        message.contains("the kernel is of the contract 'kernel/1', slidesim reads 'kernel/2'"),
+        "{message}"
+    );
+}
+
+/// The kernel of the SPT model with the linked species driven (`S_ext` and `P_ext`,
+/// `compileKernel(sbml, { driven })`) gives cells of the driven coupling: the kernel initializes
+/// them (the paths and the accumulators among its parameters and states), and the split
+/// coupling of the study refuses them at its first advance, instead of running a model whose
+/// linked species are no states.
+#[test]
+fn driven_kernel_is_the_driven_coupling() {
+    let a = Artifacts::load();
+    let layout = read_json(&a.spt_driven_kernel().join("kernel.json"));
+    let driven: Vec<&str> = layout["model"]["driven"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(driven, ["S_ext", "P_ext"]);
+    let states: Vec<&str> = layout["state_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    assert!(states.contains(&"S_ext__exchange") && !states.contains(&"S_ext"));
+    let message = wasm_error(&a, &a.spt_driven_kernel());
+    assert!(
+        message.contains(
+            "an advance of the split coupling (advance) on cells whose model is compiled for the \
+             driven coupling (advance_driven)"
+        ),
         "{message}"
     );
 }

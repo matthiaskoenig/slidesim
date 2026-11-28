@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { createCompiler } from "../sbmlsim-core/compile.mjs";
 import { createSimulation, lobuleScene } from "../slidesim.mjs";
 import {
   ROOT,
@@ -225,6 +226,45 @@ test("node_matches_wasmtime", async () => {
       `cell values, 3 output times bitwise equal; |S|^2 bits ${bits([S.reduce((s, v) => s + v * v, 0)])}`,
   );
   sim.free();
+});
+
+// The page's compiler.wasm compiles the kernels of the contract kernel/2 (sbmlsim-core 0.44.0):
+// without driven species, as createSimulation compiles it for the split coupling, and with the
+// linked species of the SPT study driven (`compileKernel(sbml, { driven })`), whose paths are
+// parameters of each point and whose accumulators are states; both the bytes of the kernels of
+// scripts/wasm/build.sh, which the wasmtime host runs.
+test("page_compiles_kernel_2", async () => {
+  const a = artifacts();
+  const { compiler, sbml } = await modules();
+  const sbmlCompiler = await createCompiler({ compiler });
+  const plain = sbmlCompiler.compileKernel(sbml);
+  assert.equal(plain.description.version, "kernel/2");
+  assert.equal(plain.description.model.driven, undefined);
+  assert.ok(plain.description.state_ids.includes("S_ext"));
+  const driven = sbmlCompiler.compileKernel(sbml, { driven: ["S_ext", "P_ext"] });
+  const { model, state_ids: states, parameter_ids: parameters } = driven.description;
+  assert.equal(driven.description.version, "kernel/2");
+  assert.deepEqual(
+    model.driven.map((d) => d.id),
+    ["S_ext", "P_ext"],
+  );
+  for (const d of model.driven) {
+    assert.equal(states[d.exchange], `${d.id}__exchange`);
+    assert.equal(parameters[d.value], `${d.id}__value`);
+    assert.equal(parameters[d.slope], `${d.id}__slope`);
+    assert.equal(d.amount, false);
+    assert.ok(!states.includes(d.id));
+  }
+  assert.equal(parameters[model.t_ref], "driven__t_ref");
+  for (const [kernel, name] of [
+    [plain, "spt_liver_cell"],
+    [driven, "spt_liver_cell_driven"],
+  ]) {
+    const built = readFileSync(join(a.SBMLSIM_KERNELS, name, "kernel.wasm"));
+    assert.ok(Buffer.from(kernel.wasm).equals(built), `${name}: kernel.wasm`);
+    const json = readFileSync(join(a.SBMLSIM_KERNELS, name, "kernel.json"), "utf8");
+    assert.deepEqual(kernel.description, JSON.parse(json), `${name}: kernel.json`);
+  }
 });
 
 test("engine_solver_is_refused_in_the_browser", async () => {

@@ -15,8 +15,9 @@
 //   stdout and stderr is kept for the messages of a trap), and `slidesim_kernel.init`,
 //   `slidesim_kernel.advance` and `slidesim_kernel.assign`, which are bound late, to the kernel
 //   once it is instantiated.
-// - The kernel (`compileKernel` of the SBML text with `compiler.wasm`) is instantiated after
-//   slidesim, with the same memory and `mathlib.wasm`.
+// - The kernel (`compileKernel` of the SBML text with `compiler.wasm`, of the contract `kernel/2`
+//   of sbmlsim-core, without driven species: the split coupling of the cells) is instantiated
+//   after slidesim, with the same memory and `mathlib.wasm`.
 //
 // Each simulation has its own instance of `slidesim.wasm`: after a trap (a panic, an allocation
 // past the memory cap) the instance is in the middle of a call and is discarded with its

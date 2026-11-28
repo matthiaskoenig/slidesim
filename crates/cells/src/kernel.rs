@@ -1,29 +1,31 @@
-//! The batched kernel of sbmlsim-core (`kernel/1`): its layout ([`KernelLayout`], from
+//! The batched kernel of sbmlsim-core (`kernel/2`): its layout ([`KernelLayout`], from
 //! `kernel.json`) and, without the feature `native`, the cells of a process on it
 //! (`KernelCells`).
 //!
 //! The kernel is a WebAssembly module of the cell model with the Rosenbrock integrator RODAS4 of
-//! the QFunction of the batched path (sbmlsim-core's `kernel/1`, see the documentation of
+//! the QFunction of the batched path (sbmlsim-core's `kernel/2`, see the documentation of
 //! `sbmlsim_abi` at the pinned revision `SBMLSIM_CORE_KERNEL_REV` of `deps/versions.env`), which
 //! the host compiles from the SBML of the study (`compiler.compileKernel` of sbmlsim-core's
-//! JavaScript, `sbmlsim-core compile --kernel`). Its functions take byte offsets into the
+//! JavaScript, `sbmlsim-core compile --kernel`), with the linked species driven for the driven
+//! coupling (`compileKernel(sbml, { driven })`, [`crate::Coupling`]: the paths are parameters of
+//! each point, the accumulators states). Its functions take byte offsets into the
 //! memory of their caller: the browser build of slidesim imports them as
 //! `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`, and the host
 //! instantiates the kernel with slidesim's memory and binds them (`wasm/host`, Task 17's
 //! JavaScript).
 
-use sbmlsim_abi::ModelDescription;
+use sbmlsim_abi::{KERNEL_CONTRACT, ModelDescription};
 use serde::Deserialize;
 
 use crate::{CellsError, Result};
 
 /// The layout of the points of a batched kernel and the description of its model: the keys of
-/// `kernel.json` which slidesim reads (the others, such as `version`, `control` and `counts`,
-/// are ignored: `kernel/1` fixes the four values of the control and the two of the counts).
-/// `assigned_ids` is optional: a kernel of sbmlsim-core before `sbmlsim_kernel_assign` has
-/// none, and then a target of an assignment rule cannot be an output ([`crate::CellModel`]).
+/// `kernel.json` which slidesim reads (the others, `control` and `counts`, are ignored:
+/// `kernel/2` fixes the four values of the control and the two of the counts).
 #[derive(Debug, Clone, Deserialize)]
 pub struct KernelLayout {
+    /// The contract of the kernel, [`sbmlsim_abi::KERNEL_CONTRACT`] (`kernel/2`).
+    pub version: String,
     /// The ids of the states of a point, in their order.
     pub state_ids: Vec<String>,
     /// The ids of the parameters of a point, in their order.
@@ -31,22 +33,31 @@ pub struct KernelLayout {
     /// The `f64` of the scratch of a point, the work of the integrator.
     pub scratch_per_point: usize,
     /// The parameters which `sbmlsim_kernel_assign` writes, the targets of the assignment rules
-    /// in the order of the rules; `None` for a kernel without `sbmlsim_kernel_assign`.
-    #[serde(default)]
-    pub assigned_ids: Option<Vec<String>>,
+    /// in the order of the rules.
+    pub assigned_ids: Vec<String>,
     /// The description of the model (of sbmlsim-core's C target), which the checks of a study
-    /// read as natively.
+    /// read as natively; with its driven species, if the kernel drives any.
     pub model: ModelDescription,
 }
 
 impl KernelLayout {
-    /// Checks the kernel: a model it integrates, of its states and parameters, and assigning
-    /// parameters of it.
+    /// Checks the kernel: of the contract `kernel/2`, a model it integrates, of its states and
+    /// parameters, and assigning parameters of it.
     ///
-    /// Errors: [`CellsError::Unsupported`] for a model with events, delays or algebraic rules
-    /// (which no kernel integrates), [`CellsError::Model`] for states or parameters other than
-    /// those of the model, or an assigned id which is not a parameter.
+    /// Errors: [`CellsError::Model`] for another contract (a kernel of sbmlsim-core before
+    /// 0.44.0 is `kernel/1`), for states or parameters other than those of the model, or an
+    /// assigned id which is not a parameter; [`CellsError::Unsupported`] for a model with
+    /// events, delays or algebraic rules (which no kernel integrates).
     pub fn check(&self) -> Result<()> {
+        if self.version != KERNEL_CONTRACT {
+            return Err(CellsError::Model {
+                message: format!(
+                    "the kernel is of the contract '{}', slidesim reads '{KERNEL_CONTRACT}' \
+                     (compiled by sbmlsim-core 0.44.0 or later)",
+                    self.version
+                ),
+            });
+        }
         let model = &self.model;
         let refused = [
             (!model.events.is_empty(), "events"),
@@ -73,7 +84,6 @@ impl KernelLayout {
         if let Some(id) = self
             .assigned_ids
             .iter()
-            .flatten()
             .find(|id| !self.parameter_ids.contains(id))
         {
             return Err(CellsError::Model {
@@ -99,10 +109,10 @@ mod solver {
     use petsc::OwnedComm;
     use sbmlsim_abi::EntityKind;
 
-    use crate::model::{Link, Outputs, Volume, Work};
+    use crate::model::{Blood, Exchange, Outputs, Volume, Work};
     use crate::{
-        CellModel, CellSetup, CellSolver, CellStats, CellsError, H_MIN, MAX_ATTEMPTS, OutputValue,
-        Poison, Result, agree, failed_message, unfinished_message,
+        CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, H_MIN, MAX_ATTEMPTS,
+        NO_CHECKPOINT, OutputValue, Poison, Result, agree, failed_message, unfinished_message,
     };
 
     /// The values of the control of a point (`kernel/1`): `t`, `h`, done, failed.
@@ -158,7 +168,9 @@ mod solver {
     /// assignments which read that state are not evaluated again (the native paths evaluate
     /// them with it).
     ///
-    /// An advance is one call of `sbmlsim_kernel_advance` for all cells, with the attempts of
+    /// An advance (with a driven kernel: the paths written into the parameters of each cell and
+    /// its accumulators set to 0 first) is one call of `sbmlsim_kernel_advance` for all cells,
+    /// with the attempts of
     /// the context `MAX_ATTEMPTS`: each cell steps until it is done or failed. The scratch of
     /// the integrator is slidesim's (`scratch_per_point` values per cell). The outputs which are
     /// targets of assignment rules are evaluated at the time and the states of the cells by one
@@ -180,7 +192,8 @@ mod solver {
         /// The accepted and rejected steps of every cell in the last advance.
         counts: Vec<f64>,
         scratch: Vec<f64>,
-        links: Vec<Link>,
+        /// The exchange with the blood.
+        exchange: Exchange,
         outputs: Outputs,
         time_unit_s: f64,
         rtol: f64,
@@ -191,6 +204,8 @@ mod solver {
         poison: Poison,
         /// The time the cells reached (s).
         t: f64,
+        /// The cells as [`CellSolver::checkpoint`] kept them.
+        checkpoint: Option<Checkpoint>,
     }
 
     impl std::fmt::Debug for KernelCells {
@@ -302,7 +317,7 @@ mod solver {
                 control: vec![0.0; n * CONTROL],
                 counts: vec![0.0; n * COUNTS],
                 scratch: vec![0.0; n * layout.scratch_per_point],
-                links: model.links.clone(),
+                exchange: model.exchange.clone(),
                 outputs: Outputs::new(model, spec),
                 time_unit_s: spec.time_unit_s,
                 rtol: spec.rtol,
@@ -312,24 +327,15 @@ mod solver {
                 comm,
                 poison: Poison::default(),
                 t: 0.0,
+                checkpoint: None,
             })
         }
 
         /// The advance of every cell; a failure an error of the first element which failed.
-        fn advance_local(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
+        fn advance_local(&mut self, t0: f64, t1: f64, blood: &mut Blood) -> Result<CellStats> {
             let n = self.elements.len();
-            let (ns, nb, np) = (self.state_ids.len(), self.links.len(), self.n_parameters);
-            if blood.len() != n * nb {
-                return Err(CellsError::Invalid(format!(
-                    "{} blood values for {n} cells of {nb} species",
-                    blood.len()
-                )));
-            }
-            if !(t0.is_finite() && t1.is_finite() && t0 <= t1) {
-                return Err(CellsError::Invalid(format!(
-                    "an advance of the cells from t = {t0} s to t = {t1} s"
-                )));
-            }
+            let (ns, nb, np) = (self.state_ids.len(), self.exchange.len(), self.n_parameters);
+            blood.check(&self.exchange, n, t0, t1)?;
             let (m0, m1) = (t0 / self.time_unit_s, t1 / self.time_unit_s);
             // Every cell which has not failed starts at t0, with the step it ended the last
             // advance with.
@@ -339,15 +345,17 @@ mod solver {
                     control[CONTROL_DONE] = 0.0;
                 }
             }
-            // The state of each cell with the concentrations of the blood.
+            // The state of each cell with the blood (the linked species set to it, or the
+            // accumulators to 0 and the paths into the parameters).
             self.next.copy_from_slice(&self.states);
+            let mut values = Vec::new();
             for i in 0..n {
                 let y = &mut self.next[i * ns..(i + 1) * ns];
-                let p = &self.parameters[i * np..(i + 1) * np];
-                for (link, c) in self.links.iter().zip(&blood[i * nb..(i + 1) * nb]) {
-                    let volume = link.volume.of(p, y);
-                    y[link.state] = c * volume;
+                let p = &mut self.parameters[i * np..(i + 1) * np];
+                if let Some(drives) = self.exchange.drives() {
+                    drives.write(p, blood.path(i, nb), m0, self.time_unit_s, &mut values);
                 }
+                blood.start(&self.exchange, i, p, y);
             }
             self.counts.fill(0.0);
             let context = [m1, self.rtol, self.atol, H_MIN, f64::from(MAX_ATTEMPTS)];
@@ -402,12 +410,19 @@ mod solver {
             for i in 0..n {
                 let y = &self.states[i * ns..(i + 1) * ns];
                 let p = &self.parameters[i * np..(i + 1) * np];
-                for (link, c) in self.links.iter().zip(&mut blood[i * nb..(i + 1) * nb]) {
-                    *c = y[link.state] / link.volume.of(p, y);
-                }
+                blood.finish(&self.exchange, i, p, y);
             }
             self.t = t1;
             Ok(stats)
+        }
+
+        /// An advance of every cell ([`KernelCells::advance_local`]), its error kept.
+        fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
+            blood.check_coupling(&self.exchange)?;
+            self.poison.check()?;
+            let local = self.advance_local(t0, t1, &mut blood);
+            let agreed = agree(&self.comm.comm(), local);
+            self.poison.keep(agreed)
         }
     }
 
@@ -453,10 +468,33 @@ mod solver {
         }
 
         fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-            self.poison.check()?;
-            let local = self.advance_local(t0, t1, blood);
-            let agreed = agree(&self.comm.comm(), local);
-            self.poison.keep(agreed)
+            self.advance_all(t0, t1, Blood::Split(blood))
+        }
+
+        fn advance_driven(
+            &mut self,
+            t0: f64,
+            t1: f64,
+            path: &[[f64; 2]],
+            exchange: &mut [f64],
+        ) -> Result<CellStats> {
+            self.advance_all(t0, t1, Blood::Driven { path, exchange })
+        }
+
+        fn checkpoint(&mut self) {
+            let checkpoint = self.checkpoint.get_or_insert_with(Checkpoint::default);
+            checkpoint.states.clone_from(&self.states);
+            checkpoint.control.clone_from(&self.control);
+            checkpoint.counts.clone_from(&self.counts);
+            checkpoint.t = self.t;
+        }
+
+        fn restore(&mut self) {
+            let checkpoint = self.checkpoint.as_ref().expect(NO_CHECKPOINT);
+            self.states.copy_from_slice(&checkpoint.states);
+            self.control.copy_from_slice(&checkpoint.control);
+            self.counts.copy_from_slice(&checkpoint.counts);
+            self.t = checkpoint.t;
         }
 
         fn states(&self) -> &[f64] {
@@ -524,12 +562,13 @@ mod tests {
     #[test]
     fn layout_reads_kernel_json() {
         let text = r#"{
-            "version": "kernel/1",
+            "version": "kernel/2",
             "state_ids": ["x"],
             "parameter_ids": ["k", "V"],
             "control": 4,
             "counts": 2,
             "scratch_per_point": 13,
+            "assigned_ids": [],
             "model": {
                 "contract": "model/2",
                 "compiler": "sbmlsim-compiler 0.38.0",
@@ -551,27 +590,30 @@ mod tests {
             }
         }"#;
         let layout: KernelLayout = serde_json::from_str(text).unwrap();
-        assert_eq!(
-            layout.assigned_ids, None,
-            "a kernel before sbmlsim_kernel_assign"
-        );
+        assert_eq!(layout.version, "kernel/2");
         assert_eq!(layout.state_ids, ["x"]);
         assert_eq!(layout.parameter_ids, ["k", "V"]);
         assert_eq!(layout.scratch_per_point, 13);
+        assert!(layout.assigned_ids.is_empty());
         layout.check().unwrap();
 
         let mut assigning = layout.clone();
-        assigning.assigned_ids = Some(vec!["k".into()]);
+        assigning.assigned_ids = vec!["k".into()];
         assigning.check().unwrap();
-        assigning.assigned_ids = Some(vec!["x".into()]);
+        assigning.assigned_ids = vec!["x".into()];
         let e = assigning.check().unwrap_err();
         assert!(e.to_string().contains("assigns 'x'"), "{e}");
-        let with_key = text.replace(
-            r#""scratch_per_point": 13,"#,
-            r#""scratch_per_point": 13, "assigned_ids": ["k"],"#,
+        // A kernel of sbmlsim-core before 0.44.0, without driven species.
+        let mut old = layout.clone();
+        old.version = "kernel/1".into();
+        let e = old.check().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("contract 'kernel/1', slidesim reads 'kernel/2'"),
+            "{e}"
         );
-        let read: KernelLayout = serde_json::from_str(&with_key).unwrap();
-        assert_eq!(read.assigned_ids, Some(vec!["k".to_string()]));
+        let without = text.replace(r#""assigned_ids": [],"#, "");
+        assert!(serde_json::from_str::<KernelLayout>(&without).is_err());
 
         let mut other = layout.clone();
         other.parameter_ids.reverse();

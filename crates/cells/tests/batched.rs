@@ -12,7 +12,9 @@ mod common;
 use std::collections::HashMap;
 
 use ceed::Ceed;
-use cells::{BatchedCells, CellModel, CellSetup, CellSolver, Cells, CellsError, EngineCells};
+use cells::{
+    BatchedCells, CellModel, CellSetup, CellSolver, Cells, CellsError, Coupling, EngineCells,
+};
 use common::{
     c_cache, ceed, finest, linear_spec, mesh, model, oscillator_model, parameter, spt_spec,
     testdata,
@@ -502,19 +504,19 @@ fn batched_refuses_events() {
         assert!(message.contains("\"engine\""), "{message}");
     };
     refused(BatchedCells::new(&setup, &batched, &sbml, &ceed).unwrap_err());
-    refused(CellModel::new(&comm, &batched, &sbml).unwrap_err());
+    refused(CellModel::new(&comm, &batched, &sbml, Coupling::Split).unwrap_err());
 
     let engine = CellsSpec {
         solver: CellSolverKind::Engine,
         ..batched.clone()
     };
-    let model_with_events = CellModel::new(&comm, &engine, &sbml).unwrap();
+    let model_with_events = CellModel::new(&comm, &engine, &sbml, Coupling::Split).unwrap();
     let mut cells = Cells::new(&setup, &engine, &model_with_events, &ceed).unwrap();
     assert!(matches!(cells, Cells::Engine(_)));
     let mut blood = vec![1.0; cells.n_cells()];
     cells.advance(0.0, 2.0, &mut blood).unwrap();
     let linear = model("linear_uptake.xml");
-    let model = CellModel::new(&comm, &batched, &linear).unwrap();
+    let model = CellModel::new(&comm, &batched, &linear, Coupling::Split).unwrap();
     let cells = Cells::new(&setup, &batched, &model, &ceed).unwrap();
     assert!(matches!(cells, Cells::Batched(_)));
     assert_eq!(cells.n_cells(), setup.cells.len());
@@ -560,7 +562,7 @@ fn rule_outputs_read_constants() {
             &Coefficient::Constant(0.2),
         )
         .unwrap();
-        let model = CellModel::new(&p.comm(), &spec, &sbml).unwrap();
+        let model = CellModel::new(&p.comm(), &spec, &sbml, Coupling::Split).unwrap();
         let mut cells = Cells::new(&setup, &spec, &model, &ceed).unwrap();
         let mut blood = vec![1.0; cells.n_cells()];
         cells.advance(0.0, 10.0, &mut blood).unwrap();

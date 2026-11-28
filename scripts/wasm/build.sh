@@ -7,8 +7,9 @@
 # - deps/install/sbmlsim-js/: compiler.wasm and mathlib.wasm of sbmlsim-core at
 #   SBMLSIM_CORE_KERNEL_REV (deps/versions.env), built from a clean checkout of that revision in
 #   deps/src/sbmlsim-core, with its js/compile.mjs and js/kernel.mjs, and in
-#   kernels/<model>/ the batched kernel (kernel.wasm, kernel.json; kernel/1) of each cell model
-#   of KERNEL_MODELS, compiled with that compiler.wasm in Node as a page compiles it;
+#   kernels/<name>/ the batched kernel (kernel.wasm, kernel.json; kernel/2) of each cell model
+#   of KERNEL_MODELS, compiled with that compiler.wasm in Node as a page compiles it, and of
+#   each of DRIVEN_KERNELS with its linked species driven (kernels/<name>_driven/);
 # - wasm/js/sbmlsim-core/: compile.mjs and kernel.mjs beside the JavaScript glue
 #   wasm/js/slidesim.mjs, which imports them from there (ignored by git);
 # - the native slidesim (target/release/slidesim, with deps/install/$NATIVE_DEPS, default
@@ -38,6 +39,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/deps/versions.env"
 NATIVE_DEPS="${NATIVE_DEPS:-native-check}"
 KERNEL_MODELS=("$ROOT/testdata/models/spt_liver_cell.xml")
+# <model>:<driven species>, compiled into kernels/<name>_driven.
+DRIVEN_KERNELS=("$ROOT/testdata/models/spt_liver_cell.xml:S_ext,P_ext")
 export WASI_SDK_PATH="${WASI_SDK_PATH:-$HOME/opt/wasi-sdk}"
 [[ -x "$WASI_SDK_PATH/bin/clang" ]] ||
   { echo "WASI_SDK_PATH ($WASI_SDK_PATH) has no bin/clang" >&2; exit 2; }
@@ -92,6 +95,12 @@ if [[ "$BROWSER" == 0 ]]; then
     name="$(basename "$model" .xml)"
     node "$ROOT/scripts/wasm/compile_kernel.mjs" "$JS/compile.mjs" "$JS/compiler.wasm" "$model" \
       "$JS/kernels/$name"
+  done
+  for entry in "${DRIVEN_KERNELS[@]}"; do
+    model="${entry%%:*}"
+    name="$(basename "$model" .xml)_driven"
+    node "$ROOT/scripts/wasm/compile_kernel.mjs" "$JS/compile.mjs" "$JS/compiler.wasm" "$model" \
+      "$JS/kernels/$name" "${entry#*:}"
   done
 
   # The native slidesim.

@@ -66,6 +66,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
 use cells::CellModel;
+#[cfg(feature = "native")]
+use cells::Coupling;
 use contracts::{LobuleSpec, MeshSource, Scene, Study};
 use maps::{Map, Maps};
 use mesh::Mesh;
@@ -531,11 +533,14 @@ impl<'p> Simulation<'p> {
 }
 
 /// The cell model of the study of `inputs`, checked against it: its SBML compiled to native code
-/// ([`CellModel::new`]); none without `cells`. Collective.
+/// ([`CellModel::new`]) for the split coupling of the cells ([`Coupling::Split`], the Strang
+/// scheme of `coupled`); none without `cells`. Collective.
 #[cfg(feature = "native")]
 fn cell_model(comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.model_sbml) {
-        (Some(spec), Some(sbml)) => Ok(Some(CellModel::new(comm, spec, sbml).context("cells")?)),
+        (Some(spec), Some(sbml)) => Ok(Some(
+            CellModel::new(comm, spec, sbml, Coupling::Split).context("cells")?,
+        )),
         _ => Ok(None),
     }
 }

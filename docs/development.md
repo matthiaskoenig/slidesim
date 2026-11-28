@@ -127,7 +127,7 @@ them, and `build.sh` does the same for the Rust sources of `slidesim.wasm`.
 
 `crates/slidesim-wasm` is slidesim for `wasm32-wasip1` (its crate documentation lists the
 exports, [Contracts](contracts.md#live-api) the arrays). The cells run on the batched kernel of
-sbmlsim-core (`kernel/1`, see [Cell models](methods/cells.md#kernel-path)), which the host
+sbmlsim-core (`kernel/2`, see [Cell models](methods/cells.md#kernel-path)), which the host
 compiles from the SBML of the study and links to slidesim; the engine path needs native code and
 is refused. The build reads no files: the inputs are JSON, a scene whose mesh or maps are files
 needs its mesh in the inputs. The crates choose by the feature `native` of `cells` and
