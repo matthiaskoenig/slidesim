@@ -326,6 +326,49 @@ fn restore_takes_back_the_paths() {
     }
 }
 
+/// The linked species of a driven model, which are no states, are among the outputs of the
+/// cells: the concentration of their path at the time the cells reached, the blood they see (in
+/// the blood compartment), on both paths; the rule `uptake_rate = k (A_ext - A)` reads the same
+/// value.
+#[test]
+fn driven_species_are_outputs() {
+    c_cache();
+    let p = Petsc::init(&[]).unwrap();
+    let ceed = ceed();
+    for solver in [CellSolverKind::Engine, CellSolverKind::Batched] {
+        let mut cells = driven_linear(&p, &ceed, solver, &model("linear_uptake.xml"));
+        let n = cells.n_cells();
+        let values = cells.output_values().to_vec();
+        let column = |id: &str| values.iter().position(|v| v.id == id).unwrap();
+        let (blood, a, rate) = (column("A_ext"), column("A"), column("uptake_rate"));
+        assert_eq!(values[blood].compartment.as_deref(), Some("Vext"));
+        assert!(!cells.state_ids().iter().any(|s| s == "A_ext"));
+        let mut exchange = vec![0.0; n];
+        cells
+            .advance_driven(10.0, 30.0, &vec![[2.0, -0.05]; n], &mut exchange)
+            .unwrap();
+        let mut out = Vec::new();
+        cells.outputs(&mut out);
+        let no = values.len();
+        for i in 0..n {
+            let row = &out[i * no..(i + 1) * no];
+            // 2 - 0.05 * 20 at the end of the advance.
+            assert!(
+                (row[blood] - 1.0).abs() <= 1e-14,
+                "{solver:?}: {}",
+                row[blood]
+            );
+            let k = 0.1;
+            let expected = k * (row[blood] - row[a]);
+            assert!(
+                (row[rate] - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+                "{solver:?}: {} against {expected}",
+                row[rate]
+            );
+        }
+    }
+}
+
 /// A model with events (`linear_uptake.xml` whose event sets `A` to 0 at t = 1 s): the engine
 /// path refuses it for the driven coupling when it is compiled, naming the events (its steppers
 /// keep what events change, which a restore cannot take back), and refuses a checkpoint of its

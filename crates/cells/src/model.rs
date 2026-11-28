@@ -32,6 +32,8 @@ enum Source {
     State(usize, Volume),
     /// A parameter after the assignment rules.
     Parameter(usize),
+    /// A driven species: its path at the time of the outputs, as a concentration.
+    Drive(Drive, Option<usize>),
 }
 
 /// A species exchanged with the blood: its state, and how its value is a concentration.
@@ -678,7 +680,7 @@ pub(crate) struct Work {
 impl Outputs {
     /// The outputs of `spec` with the model `model`.
     pub(crate) fn new(model: &CellModel, spec: &CellsSpec) -> Outputs {
-        let (values, sources) = outputs(&model.description, spec);
+        let (values, sources) = outputs(&model.description, model.exchange.drives(), spec);
         Outputs {
             #[cfg(feature = "native")]
             model: model.model.clone(),
@@ -731,6 +733,11 @@ impl Outputs {
             out.push(match *source {
                 Source::State(i, volume) => state[i] / volume.of(p, state),
                 Source::Parameter(k) => p[k],
+                Source::Drive(drive, t_ref) => {
+                    let t0 = t_ref.map_or(0.0, |k| p[k]);
+                    let value = p[drive.value] + p[drive.slope] * (t - t0);
+                    value / drive.amount.map_or(1.0, |v| p[v])
+                }
             });
         }
     }
@@ -778,9 +785,16 @@ impl Outputs {
 
 /// The outputs of the cells (see [`CellSolver::output_values`]) and how each is computed: the
 /// states, a species of a concentration stored as its amount divided by its compartment, then
-/// the outputs of `spec` which are parameters (targets of assignment rules; the check of the
-/// outputs makes sure every output is a state or one of these).
-fn outputs(description: &ModelDescription, spec: &CellsSpec) -> (Vec<OutputValue>, Vec<Source>) {
+/// the driven species of `drives` (the linked species of the driven coupling, which are no
+/// states: the concentration of their path at the time of the outputs, the blood the cells
+/// see, in the blood compartment), then the outputs of `spec` which are parameters (targets of
+/// assignment rules; the check of the outputs makes sure every output is a state, a driven
+/// species or one of these).
+fn outputs(
+    description: &ModelDescription,
+    drives: Option<&Drives>,
+    spec: &CellsSpec,
+) -> (Vec<OutputValue>, Vec<Source>) {
     let mut values = Vec::new();
     let mut sources = Vec::new();
     for (i, state) in description.states.iter().enumerate() {
@@ -818,8 +832,19 @@ fn outputs(description: &ModelDescription, spec: &CellsSpec) -> (Vec<OutputValue
         });
         sources.push(Source::State(i, volume));
     }
+    if let Some(drives) = drives {
+        for (link, drive) in spec.species.iter().zip(&drives.species) {
+            values.push(OutputValue {
+                id: link.species.clone(),
+                compartment: Some(spec.volumes.blood.clone()),
+            });
+            sources.push(Source::Drive(*drive, drives.t_ref));
+        }
+    }
     for id in &spec.outputs {
-        if description.states.iter().any(|s| &s.id == id) {
+        if description.states.iter().any(|s| &s.id == id)
+            || description.driven.iter().any(|d| &d.id == id)
+        {
             continue;
         }
         if let Some(k) = description.parameters.iter().position(|p| &p.id == id) {
@@ -952,8 +977,8 @@ fn check_parameters(description: &ModelDescription, spec: &CellsSpec) -> Result<
     Ok(())
 }
 
-/// Every output of `spec` is a state of the model or the target of an assignment rule (a
-/// parameter which no change may set).
+/// Every output of `spec` is a state of the model, a driven species or the target of an
+/// assignment rule (a parameter which no change may set).
 fn check_outputs(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
     let outputs = || {
         description
@@ -962,7 +987,7 @@ fn check_outputs(description: &ModelDescription, spec: &CellsSpec) -> Result<()>
             .chain(description.parameters.iter().filter(|p| !p.settable))
     };
     for id in &spec.outputs {
-        if !outputs().any(|e| &e.id == id) {
+        if !outputs().any(|e| &e.id == id) && !description.driven.iter().any(|d| &d.id == id) {
             return Err(unknown(
                 "cells.outputs",
                 id,

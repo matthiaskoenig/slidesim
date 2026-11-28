@@ -533,16 +533,30 @@ impl CellSolver for EngineCells {
         let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
         if let Some(drives) = self.exchange.drives() {
             let m = drives.indices().count();
+            // The steppers are the own cells of the process, every one of them, for the life of
+            // the cells: the balance of the work moves cells to the steppers of other processes
+            // (guests, whose paths come with each advance), never these. So the values of the
+            // checkpoint are one block per stepper, in their order.
+            if checkpoint.parameters.len() != self.steppers.len() * m {
+                return Err(CellsError::Invalid(format!(
+                    "a checkpoint of the paths of {} values for {} cells of {m} values",
+                    checkpoint.parameters.len(),
+                    self.steppers.len()
+                )));
+            }
             for (i, stepper) in self.steppers.iter_mut().enumerate() {
                 let values = &checkpoint.parameters[i * m..(i + 1) * m];
                 self.paths.values.clear();
                 self.paths
                     .values
                     .extend(drives.indices().zip(values.iter().copied()));
-                // The values the stepper had before. A failure of its model here (the values
-                // it took once, so not expected) leaves the stepper failed, which its next
-                // advance reports on every process, as any failure of a cell.
-                let _ = set_values(stepper, &mut self.paths);
+                // The values the stepper had before, which its model took once: a failure here
+                // is not expected, and it is the error of the cell.
+                set_values(stepper, &mut self.paths).map_err(|e| CellsError::Element {
+                    element: self.elements[i],
+                    centroid: self.centroids[i],
+                    message: format!("the cell model refused the paths of its checkpoint: {e}"),
+                })?;
             }
         }
         self.states.copy_from_slice(&checkpoint.states);
