@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Assembles the lobule demo with the browser build into a folder a static server serves:
 #
-# - the page of docs/demo/lobule (index.html, demo.mjs, worker.mjs);
+# - the page of docs/demo/lobule (index.html, demo.mjs, worker.mjs) and its service worker coi.js,
+#   which makes the page cross-origin isolated;
 # - the JavaScript glue wasm/js/slidesim.mjs with its kernel pool (pool.mjs, kernel-worker.mjs)
 #   and sbmlsim-core's compile.mjs and kernel.mjs in sbmlsim-core/;
 # - slidesim.wasm, sbmlsim-core's compiler.wasm and mathlib.wasm;
@@ -27,7 +28,7 @@ for file in "${files[@]}"; do
 done
 
 mkdir -p "$OUT/sbmlsim-core"
-cp "$ROOT"/docs/demo/lobule/{index.html,demo.mjs,worker.mjs} "$OUT/"
+cp "$ROOT"/docs/demo/lobule/{index.html,demo.mjs,worker.mjs,coi.js} "$OUT/"
 cp "$ROOT"/wasm/js/{slidesim.mjs,pool.mjs,kernel-worker.mjs} "$OUT/"
 cp "$ROOT/wasm/js/sbmlsim-core/compile.mjs" "$ROOT/wasm/js/sbmlsim-core/kernel.mjs" "$OUT/sbmlsim-core/"
 cp "$ROOT/target/wasm/slidesim.wasm" "$JS/compiler.wasm" "$JS/mathlib.wasm" "$OUT/"

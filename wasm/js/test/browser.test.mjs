@@ -1,5 +1,7 @@
 // The lobule demo in headless Chromium (Playwright): the bundle of scripts/wasm/bundle.sh served
-// statically, a run of 10 min through the page, and its result against the same run in Node.
+// statically (without the headers of cross-origin isolation, as GitHub Pages serves it: the
+// demo's service worker coi.js adds them), runs through the page on the kernel pool and on one
+// thread, and their results against the same run in Node.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -15,6 +17,7 @@ import { ROOT, bits, modules } from "./artifacts.mjs";
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
   ".wasm": "application/wasm",
   ".xml": "application/xml",
@@ -72,8 +75,37 @@ const canvasColours = () =>
     resolve(colours.size);
   });
 
-test("lobule_demo_runs_in_chromium", { timeout: 240_000 }, async () => {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+/** The run of `inputs` (the scene and the study of a page) in Node, on one thread. */
+const nodeRuns = new Map();
+function nodeRun(inputs) {
+  const key = JSON.stringify(inputs);
+  if (!nodeRuns.has(key)) {
+    nodeRuns.set(
+      key,
+      (async () => {
+        const sim = await createSimulation({ ...(await modules()), ...inputs });
+        while (sim.step() !== null);
+        const l2 = sim.summary().fields.S.l2_norm.at(-1);
+        let squares = 0;
+        for (const v of sim.field("S")) squares += v * v;
+        const time = sim.time;
+        sim.free();
+        return { time, l2, squares };
+      })(),
+    );
+  }
+  return nodeRuns.get(key);
+}
+
+/**
+ * A new page of the demo at `index.html?<query>`, once its Start button is enabled (the isolation
+ * settled, after the reload of the service worker's first visit). `errors` collects the console
+ * errors, the page errors and the failed responses; `loads()` counts the documents the page
+ * loaded; `workers` the URLs of every worker it started and `live` those still running (the
+ * nested kernel workers too). `options` are those of the page's context.
+ */
+async function openDemo(query, options = {}) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, ...options });
   const errors = [];
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
@@ -82,8 +114,25 @@ test("lobule_demo_runs_in_chromium", { timeout: 240_000 }, async () => {
   page.on("response", (response) => {
     if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
   });
-  await page.goto(`${origin}/index.html`);
-  await page.fill("#minutes", "10");
+  let loads = 0;
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) loads += 1;
+  });
+  const workers = [];
+  const live = new Set();
+  page.on("worker", (worker) => {
+    workers.push(new URL(worker.url()).pathname);
+    live.add(worker);
+    worker.on("close", () => live.delete(worker));
+  });
+  await page.goto(`${origin}/index.html?${query}`);
+  await page.waitForSelector("#start:enabled", { timeout: 60_000 });
+  return { page, errors, loads: () => loads, workers, live };
+}
+
+/** Runs the demo for `minutes` and gives `window.lobuleDemo` at its end. */
+async function runDemo(page, minutes) {
+  await page.fill("#minutes", String(minutes));
   await page.click("#start");
   await page.waitForFunction(
     () => window.lobuleDemo.done || !document.getElementById("error").hidden,
@@ -91,8 +140,42 @@ test("lobule_demo_runs_in_chromium", { timeout: 240_000 }, async () => {
     { timeout: 200_000, polling: 250 },
   );
   assert.equal(await page.isHidden("#error"), true, await page.textContent("#error"));
-  assert.equal(await page.textContent("#time"), "t = 600 s");
-  assert.match(await page.textContent("#status"), /^Done: 10 min simulated in [\d.]+ s\.$/);
+  assert.equal(await page.textContent("#time"), `t = ${minutes * 60} s`);
+  assert.match(
+    await page.textContent("#status"),
+    new RegExp(`^Done: ${minutes} min simulated in [\\d.]+ s\\.$`),
+  );
+  assert.match(await page.textContent("#phases"), /^cells [\d.]+ s, transport [\d.]+ s$/);
+  return page.evaluate(() => window.lobuleDemo);
+}
+
+/** The page's L2 norm of S and sum of squares against Node's, bit for bit. */
+async function assertSameAsNode(demo, label) {
+  const node = await nodeRun(demo.inputs);
+  assert.equal(demo.frame.time, node.time);
+  assert.equal(
+    bits([demo.frame.l2]),
+    bits([node.l2]),
+    `${label}: L2 norm of S, page ${demo.frame.l2}, Node ${node.l2}`,
+  );
+  assert.equal(bits([demo.frame.squares]), bits([node.squares]));
+  console.log(`${label}: page and Node L2 norm of S at ${node.time} s ${node.l2} (bits ${bits([node.l2])})`);
+}
+
+/** The workers of `urls` by file name: `{"worker.mjs": 1, "kernel-worker.mjs": 2}`. */
+function count(urls) {
+  const counts = {};
+  for (const url of urls) {
+    const name = url.slice(url.lastIndexOf("/") + 1);
+    counts[name] = (counts[name] ?? 0) + 1;
+  }
+  return counts;
+}
+
+test("lobule_demo_runs_in_chromium", { timeout: 240_000 }, async () => {
+  const { page, errors } = await openDemo("workers=2");
+  const demo = await runDemo(page, 10);
+  assert.equal(demo.frame.time, 600);
   // Drawing settles on the next animation frame.
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
   const colours = await page.evaluate(canvasColours);
@@ -101,42 +184,93 @@ test("lobule_demo_runs_in_chromium", { timeout: 240_000 }, async () => {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
   const cellColours = await page.evaluate(canvasColours);
   assert.ok(cellColours > 20, `the canvas of protein has ${cellColours} colours`);
-
-  const { inputs, frame } = await page.evaluate(() => window.lobuleDemo);
-  assert.equal(frame.time, 600);
   // The same run in Node: the L2 norm of S (slidesim's) and the sum of the squares of its nodal
   // values (the page's arithmetic) bit for bit.
-  const sim = await createSimulation({ ...(await modules()), ...inputs });
-  while (sim.step() !== null);
-  assert.equal(sim.time, 600);
-  const l2 = sim.summary().fields.S.l2_norm.at(-1);
-  let squares = 0;
-  for (const v of sim.field("S")) squares += v * v;
-  sim.free();
-  assert.equal(bits([frame.l2]), bits([l2]), `L2 norm of S: page ${frame.l2}, Node ${l2}`);
-  assert.equal(bits([frame.squares]), bits([squares]));
-  console.log(`lobule demo: page and Node L2 norm of S at 600 s ${l2} (bits ${bits([l2])})`);
+  await assertSameAsNode(demo, "lobule demo");
   assert.deepEqual(errors, [], "no console errors");
   await page.close();
 });
 
-test("stop_while_loading_cancels_the_run", { timeout: 120_000 }, async () => {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+test("demo_uses_the_pool_when_isolated", { timeout: 240_000 }, async () => {
+  const { page, errors, loads, workers } = await openDemo("workers=3");
+  assert.ok(loads() <= 2, `${loads()} loads: at most one reload`);
+  assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+  assert.equal(await page.textContent("#mode"), "4 cores");
+  assert.equal(await page.inputValue("#cores"), "4");
+  const demo = await runDemo(page, 5);
+  assert.equal(await page.textContent("#mode"), "4 cores");
+  assert.deepEqual(demo.mode, { cores: 4, workers: 3, reason: null });
+  assert.ok(demo.stats.pooled > 0, `pool stats ${JSON.stringify(demo.stats)}`);
+  assert.equal(demo.stats.calls, demo.stats.pooled + demo.stats.local);
+  assert.deepEqual(count(workers), { "worker.mjs": 1, "kernel-worker.mjs": 3 });
+  await assertSameAsNode(demo, "lobule demo on 3 kernel workers");
+  assert.ok(loads() <= 2, `${loads()} loads: at most one reload`);
+  assert.deepEqual(errors, [], "no console errors");
+  await page.close();
+});
+
+test("demo_runs_single_threaded_without_isolation", { timeout: 240_000 }, async () => {
+  const { page, errors, loads, workers } = await openDemo("coi=0");
+  assert.equal(await page.evaluate(() => crossOriginIsolated), false);
+  assert.equal(await page.textContent("#mode"), "1 core: page not cross-origin isolated");
+  assert.equal(await page.isDisabled("#cores"), true);
+  const demo = await runDemo(page, 5);
+  assert.equal(await page.textContent("#mode"), "1 core: page not cross-origin isolated");
+  assert.deepEqual(demo.mode, { cores: 1, workers: 0, reason: "page not cross-origin isolated" });
+  assert.equal(demo.stats, null);
+  assert.deepEqual(count(workers), { "worker.mjs": 1 });
+  await assertSameAsNode(demo, "lobule demo on one thread");
+  assert.equal(loads(), 1, "no reload");
+  assert.deepEqual(errors, [], "no console errors");
+  await page.close();
+});
+
+test("demo_settles_without_service_worker", { timeout: 60_000 }, async () => {
+  // A browser without service workers (or one which refuses the registration): the page settles
+  // on one thread without a reload.
+  const { page, errors, loads } = await openDemo("workers=2", { serviceWorkers: "block" });
+  assert.equal(await page.evaluate(() => crossOriginIsolated), false);
+  assert.equal(await page.textContent("#mode"), "1 core: page not cross-origin isolated");
+  assert.equal(await page.textContent("#status"), "Ready.");
+  await page.waitForTimeout(500);
+  assert.equal(loads(), 1, "no reload");
+  assert.deepEqual(errors, [], "no console errors");
+  await page.close();
+});
+
+test("demo_falls_back_when_the_pool_does_not_start", { timeout: 120_000 }, async () => {
+  // Isolated, but the kernel workers cannot load: the run goes on one core and says why.
+  const { page, errors } = await openDemo("workers=2");
+  await page.context().route("**/kernel-worker.mjs", (route) => route.fulfill({ status: 404 }));
+  const warnings = [];
   page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
+    if (message.type() === "warning") warnings.push(message.text());
   });
-  // slidesim.wasm arrives only when the test lets it: the run is still loading.
+  assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+  const demo = await runDemo(page, 2);
+  assert.equal(await page.textContent("#mode"), "1 core: the kernel workers did not start");
+  assert.equal(demo.mode.cores, 1);
+  assert.equal(demo.stats, null);
+  assert.equal(warnings.length, 1, warnings.join("\n"));
+  assert.match(warnings[0], /^lobule demo: the kernel workers did not start: kernel worker/);
+  await assertSameAsNode(demo, "lobule demo after the pool failed");
+  for (const error of errors) assert.match(error, /kernel-worker\.mjs/);
+  await page.close();
+});
+
+test("stop_while_loading_cancels_the_run", { timeout: 120_000 }, async () => {
+  const { page, errors, workers, live } = await openDemo("workers=2");
+  // slidesim.wasm arrives only when the test lets it: the run is still loading. The service
+  // worker fetches it, so the route is the context's.
   let release;
   const released = new Promise((resolve) => (release = resolve));
-  await page.route("**/slidesim.wasm", async (route) => {
+  let fetched;
+  const wasmFetched = new Promise((resolve) => (fetched = resolve));
+  await page.context().route("**/slidesim.wasm", async (route) => {
     await released;
     await route.continue();
+    fetched();
   });
-  const workers = [];
-  page.on("worker", (worker) => workers.push(worker.url()));
-  await page.goto(`${origin}/index.html`);
   await page.click("#start");
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Loading"));
   assert.equal(await page.isEnabled("#stop"), true);
@@ -146,19 +280,35 @@ test("stop_while_loading_cancels_the_run", { timeout: 120_000 }, async () => {
   assert.equal(await page.isEnabled("#stop"), false);
   assert.equal(await page.isHidden("#progress"), true);
   assert.equal(await page.isEnabled("#minutes"), true);
+  assert.equal(await page.isEnabled("#cores"), true);
   // The load finishes: the stopped run starts no worker.
   release();
-  await page.waitForResponse("**/slidesim.wasm");
+  await wasmFetched;
   await page.waitForTimeout(500);
   assert.deepEqual(workers, []);
   assert.equal(await page.textContent("#status"), "Stopped while loading slidesim.");
   assert.equal(await page.isHidden("#time"), true, "no time before a frame");
-  // A new run starts and draws.
+  // A new run starts and draws, on the simulation worker and its 2 kernel workers.
   await page.fill("#minutes", "1");
   await page.click("#start");
   await page.waitForFunction(() => window.lobuleDemo.done, null, { timeout: 100_000 });
   assert.equal(await page.textContent("#time"), "t = 60 s");
-  assert.equal(workers.length, 1);
+  assert.deepEqual(count(workers), { "worker.mjs": 1, "kernel-worker.mjs": 2 });
+  // Stopped while running, the simulation worker ends and its kernel workers with it.
+  await page.fill("#minutes", "30");
+  await page.click("#start");
+  await page.waitForFunction(
+    () => window.lobuleDemo.frame?.index >= 1 && window.lobuleDemo.stats?.pooled > 0,
+    null,
+    { timeout: 100_000 },
+  );
+  assert.equal(live.size, 3, "the simulation worker and 2 kernel workers run");
+  await page.click("#stop");
+  assert.match(await page.textContent("#status"), /^Stopped at t = \d+ s\.$/);
+  const deadline = Date.now() + 10_000;
+  while (live.size > 0 && Date.now() < deadline) await page.waitForTimeout(100);
+  assert.equal(live.size, 0, `${live.size} workers still run after the stop`);
+  assert.deepEqual(count(workers), { "worker.mjs": 1, "kernel-worker.mjs": 2 });
   assert.deepEqual(errors, []);
   await page.close();
 });

@@ -24,7 +24,8 @@ computer, in a worker beside the page.
   `testdata/studies/lobules/spt_batched.study.json` ([Example studies](examples.md)): S enters
   at 5 mM through the portal veins, the flow carries it to the central vein, the cells take it up
   and give P back; the cell model runs on the batched kernel with a split step of 30 s, the linear
-  solves to `1e-6`, an output every minute.
+  solves to `1e-6`, an output every minute. **Cores**: the cores of the run (see
+  [On all cores](#on-all-cores)).
 
 Start meshes and runs; Stop ends the run at once. **Show** selects a field (P1 values at the
 vertices, interpolated) or a value of the cells (one per element: the states of the model, its
@@ -40,13 +41,33 @@ On a laptop the default lobule simulates 30 minutes in under ten seconds; each r
 multiplies the mesh about seven times, and the time with it. Errors of slidesim (veins which would
 touch, a mesh the mesher cannot make) appear under the drawing with slidesim's message.
 
+## On all cores
+
+The cell models of a split step are independent of each other, so the worker shares them with
+kernel workers, by default one core each: "4 cores" is the simulation's worker and 3 kernel
+workers. The results are bitwise those of one thread. The transport stays on one thread, so a run
+gains less than its cells do. The line under the status shows the mode and the wall time of the
+run in the cells and in the transport.
+
+The kernel workers need `SharedArrayBuffer`, which a browser gives only to a cross-origin isolated
+page, and GitHub Pages cannot send the headers which isolate it. The demo's own service worker
+(`coi.js`, scoped to the demo's folder) adds them: on the first visit the page registers it and
+reloads once. Where that does not work (a browser without service workers, some private windows,
+`file://`), the page runs on one core and says so: "1 core: page not cross-origin isolated". It
+never reloads a second time.
+
+Two URL parameters: `?workers=N` runs on N kernel workers (N + 1 cores), and `?coi=0` skips the
+service worker, so the page is not isolated.
+
 ## The API under it
 
 The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declared in
 `wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and
 [Running a study](usage.md#in-the-browser)): `lobuleScene` builds the scene of the parameters,
 `createSimulation` creates the simulation, and each `step()` advances to the next output time,
-whose `field(id)` and `cellValues(name)` the worker posts to the page.
+whose `field(id)` and `cellValues(name)` the worker posts to the page. On an isolated page the
+worker creates a `createKernelPool` with `kernel-worker.mjs` once, keeps it across runs and hands
+it to `createSimulation`.
 
 ## Building it locally
 

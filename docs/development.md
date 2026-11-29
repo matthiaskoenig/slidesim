@@ -187,9 +187,12 @@ against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dum
 array of every output time bitwise equal; the refusals of the engine path and of a file scene,
 a memory cap (an `Error` naming it, then the next simulation runs), a trap (the simulation
 unusable after it, another untouched) and an error which is not a trap. `test/browser.test.mjs`
-serves the demo's bundle (`scripts/wasm/bundle.sh`) and runs 10 min in headless Chromium
-(Playwright): the drawing is not uniform, no console errors, and the page's L2 norm of S equals
-that of the same run in Node bitwise.
+serves the demo's bundle (`scripts/wasm/bundle.sh`, without isolation headers, as GitHub Pages)
+and runs it in headless Chromium (Playwright), with `?workers=2` or `3` for the CPU rules: 10 min
+with a drawing which is not uniform, no console errors, and the page's L2 norm of S equal to that
+of the same run in Node bitwise; the page isolated by its service worker after at most one reload
+and running on the kernel pool, bitwise as Node; `?coi=0` and blocked service workers on one
+core without a reload; and a Stop which ends the simulation worker with its kernel workers.
 
 Lint of the browser build's paths (the crates without `native`, for the wasm target):
 
