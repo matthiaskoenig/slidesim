@@ -35,7 +35,7 @@ the tissue.
 | Key | Meaning |
 | --- | --- |
 | `version` | exactly `scene/1` |
-| `dimension` | 2 or 3; the solvers take 2D triangle meshes, 3D meshes come in a later milestone |
+| `dimension` | 2 or 3; the solvers take 2D triangle meshes, 3D meshes come in a later milestone. A scene of dimension 3 takes a `gmsh` or a `lobules` mesh (not `polygons`) and no `maps` |
 | `units.length` | `um`, the only unit of the mesh coordinates |
 | `mesh` | where the mesh comes from, by `format`: `gmsh`, `polygons` or `lobules`, see below |
 | `maps` | raster maps over the tissue (optional), see below |
@@ -102,6 +102,7 @@ lengths in um.
 | `area_tag` | area tag of the tissue |
 | `size` | `wall_um` (default 5) and `interior_um` (default 20), `0 < wall_um <= interior_um` |
 | `zonation` | `map`, the id of the generated zonation map (0 periportal to 1 pericentral) |
+| `axial` | scenes of dimension 3 only: the extrusion along z, `height_um` (> 0, default 600) and `spacing_um` (> 0, default 300), the distance between the planes of the mesh; refused in 2D |
 
 The tags (`outer_tag`, `area_tag`, `centre.tag`, `corner.tag`) and `zonation.map` have no
 defaults; the four tags must differ and `zonation.map` must not be the id of an entry of `maps`.
@@ -128,7 +129,7 @@ gradient is the elementwise gradient of that field.
 }
 ```
 
-Both generated sources are 2D (`dimension` 2), meshed by process 0 of a run. An input the mesher
+The `polygons` source is 2D (`dimension` 2); the `lobules` source is meshed by process 0 of a run, in 2D or, with `dimension` 3, as lobules extruded along z. The zonation of a 3D scene is generated like the 2D one, and a scene of dimension 3 has no `maps`. An input the mesher
 cannot mesh is an error naming the polygons file and the place in um.
 
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled

@@ -188,6 +188,42 @@ pub struct LobuleSpec {
     pub size: LobuleSize,
     /// The zonation generated on the mesh; no default for the map id.
     pub zonation: ZonationSpec,
+    /// The extrusion of the lobules along z, for scenes of dimension 3 (default: 600 um high,
+    /// 300 um between the planes); not allowed in 2D.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial: Option<AxialSpec>,
+}
+
+/// The axial extent of 3D lobules: the section is extruded over `height_um`, with the planes of
+/// the generated mesh `spacing_um` apart.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AxialSpec {
+    /// Height of the lobules along z in um (default 600), must be > 0.
+    #[serde(default = "default_height")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub height_um: f64,
+    /// Distance between the planes along z in um (default 300), must be > 0.
+    #[serde(default = "default_spacing")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub spacing_um: f64,
+}
+
+fn default_height() -> f64 {
+    600.0
+}
+
+fn default_spacing() -> f64 {
+    300.0
+}
+
+impl Default for AxialSpec {
+    fn default() -> Self {
+        AxialSpec {
+            height_um: default_height(),
+            spacing_um: default_spacing(),
+        }
+    }
 }
 
 /// The most rings of neighbouring lobules (61 lobules), which bounds the size of the mesh.
@@ -319,6 +355,11 @@ pub struct ZonationSpec {
 }
 
 impl LobuleSpec {
+    /// The axial extent of a 3D scene: the given one or the defaults.
+    pub fn axial(&self) -> AxialSpec {
+        self.axial.unwrap_or_default()
+    }
+
     /// The size field of the lobule mesh: `wall_um` up to `2 wall_um` from the walls (centre and
     /// corner veins), linear to `interior_um` at `10 interior_um`.
     pub fn size_field(&self) -> SizeField {
@@ -416,6 +457,16 @@ impl LobuleSpec {
                  ({gap}): the veins would touch",
                 2.0 * self.corner.radius_um
             )));
+        }
+        if let Some(axial) = &self.axial {
+            for (key, v) in [
+                ("height_um", axial.height_um),
+                ("spacing_um", axial.spacing_um),
+            ] {
+                if !(v.is_finite() && v > 0.0) {
+                    return Err(invalid(format!("mesh.axial.{key} must be > 0, got {v}")));
+                }
+            }
         }
         let size = &self.size;
         for (key, v) in [("wall_um", size.wall_um), ("interior_um", size.interior_um)] {
@@ -521,13 +572,34 @@ impl Scene {
             }
             m.path = resolve(&base_dir(origin), &m.path);
         }
+        let dimension = scene.dimension;
+        if dimension == 3 && !scene.maps.is_empty() {
+            return Err(invalid(
+                "maps are 2D rasters: a scene of dimension 3 takes none (the zonation of a \
+                 lobules mesh is generated)"
+                    .to_string(),
+            ));
+        }
         match &mut scene.mesh {
             MeshSource::Gmsh { path } => *path = resolve(&base_dir(origin), path),
+            MeshSource::Polygons { .. } if dimension == 3 => {
+                return Err(invalid(
+                    "mesh.format polygons is 2D: a scene of dimension 3 takes a gmsh or a \
+                     lobules mesh"
+                        .to_string(),
+                ));
+            }
             MeshSource::Polygons { path, size } => {
                 *path = resolve(&base_dir(origin), path);
                 size.validate("size")?;
             }
             MeshSource::Lobules(spec) => {
+                if spec.axial.is_some() && dimension == 2 {
+                    return Err(invalid(
+                        "mesh.axial is for scenes of dimension 3, this scene has dimension 2"
+                            .to_string(),
+                    ));
+                }
                 let ids: Vec<&str> = scene.maps.iter().map(|m| m.id.as_str()).collect();
                 spec.validate(&ids)?;
             }

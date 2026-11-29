@@ -84,5 +84,8 @@ fn cell_parameter_of_a_vertex_map_is_the_p1_mean_not_the_pointwise_one() {
         );
         differs |= (p1 - exact).abs() > 1e-6 * exact.abs();
     }
-    assert!(differs, "x y must tell the P1 field from the pointwise values");
+    assert!(
+        differs,
+        "x y must tell the P1 field from the pointwise values"
+    );
 }

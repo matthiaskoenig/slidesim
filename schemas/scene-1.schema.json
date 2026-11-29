@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "AxialSpec": {
+      "additionalProperties": false,
+      "description": "The axial extent of 3D lobules: the section is extruded over `height_um`, with the planes of\nthe generated mesh `spacing_um` apart.",
+      "properties": {
+        "height_um": {
+          "default": 600.0,
+          "description": "Height of the lobules along z in um (default 600), must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "spacing_um": {
+          "default": 300.0,
+          "description": "Distance between the planes along z in um (default 300), must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "LengthUnit": {
       "enum": [
         "um"
@@ -131,6 +152,17 @@
             "area_tag": {
               "description": "Tag of the tissue area; no default.",
               "type": "string"
+            },
+            "axial": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AxialSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The extrusion of the lobules along z, for scenes of dimension 3 (default: 600 um high,\n300 um between the planes); not allowed in 2D."
             },
             "centre": {
               "additionalProperties": false,

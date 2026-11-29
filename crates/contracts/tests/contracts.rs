@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use contracts::{
-    Coefficient, Condition, MeshSource, Polygons, ResultMeta, Scene, Study, Table, check_maps,
+    AxialSpec, Coefficient, Condition, ContractError, MeshSource, Polygons, ResultMeta, Scene,
+    Study, Table, check_maps,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -1125,4 +1126,88 @@ fn invalid_slide_is_refused() {
             .to_string()
             .contains("um_per_px must be > 0")
     );
+}
+
+#[test]
+fn lobules_3d_default_axial() {
+    let scene = Scene::load(data("scene-lobules-3d.json")).unwrap();
+    assert_eq!(scene.dimension, 3);
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules: {:?}", scene.mesh)
+    };
+    assert_eq!(spec.axial, None);
+    assert_eq!(
+        spec.axial(),
+        AxialSpec {
+            height_um: 600.0,
+            spacing_um: 300.0
+        }
+    );
+    let scene = Scene::load(data("scene-lobules-3d-axial.json")).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules: {:?}", scene.mesh)
+    };
+    assert_eq!(
+        spec.axial(),
+        AxialSpec {
+            height_um: 150.0,
+            spacing_um: 75.0
+        }
+    );
+    // Written back as read: no axial when there was none.
+    for f in ["scene-lobules-3d.json", "scene-lobules-3d-axial.json"] {
+        let text = std::fs::read_to_string(data(f)).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let scene = Scene::load(data(f)).unwrap();
+        assert_eq!(serde_json::to_value(&scene).unwrap(), original, "{f}");
+        assert!(schema_accepts(contracts::schema_scene(), f), "{f}");
+    }
+    // A key of the axial extent alone takes the default of the other.
+    let mut value = json("scene-lobules-3d.json");
+    value["mesh"]["axial"] = serde_json::json!({"spacing_um": 100});
+    let scene = Scene::from_value(value, &data("scene-lobules-3d.json")).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules")
+    };
+    assert_eq!(spec.axial().height_um, 600.0);
+    assert_eq!(spec.axial().spacing_um, 100.0);
+}
+
+#[test]
+fn dimension_rules_of_the_sources() {
+    for (file, message) in [
+        (
+            "scene-bad-axial-2d.json",
+            "mesh.axial is for scenes of dimension 3, this scene has dimension 2",
+        ),
+        (
+            "scene-bad-axial-height.json",
+            "mesh.axial.height_um must be > 0, got 0",
+        ),
+        (
+            "scene-bad-polygons-3d.json",
+            "mesh.format polygons is 2D: a scene of dimension 3 takes a gmsh or a lobules mesh",
+        ),
+        (
+            "scene-bad-maps-3d.json",
+            "maps are 2D rasters: a scene of dimension 3 takes none (the zonation of a lobules \
+             mesh is generated)",
+        ),
+    ] {
+        match Scene::load(data(file)) {
+            Err(ContractError::Invalid(m)) => assert_eq!(m, message, "{file}"),
+            other => panic!("{file}: {other:?}"),
+        }
+    }
+    let mut value = json("scene-minimal.json");
+    value["dimension"] = serde_json::json!(3);
+    Scene::from_value(value, &data("scene-minimal.json")).unwrap();
+    let mut value = json("scene-lobules-3d-axial.json");
+    value["mesh"]["axial"]["spacing_um"] = serde_json::json!(-1.0);
+    let e = Scene::from_value(value, &data("scene-lobules-3d-axial.json")).unwrap_err();
+    assert_eq!(e.to_string(), "mesh.axial.spacing_um must be > 0, got -1");
+    assert!(!schema_accepts(
+        contracts::schema_scene(),
+        "scene-bad-axial-height.json"
+    ));
 }
