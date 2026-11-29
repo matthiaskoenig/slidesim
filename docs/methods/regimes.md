@@ -46,7 +46,7 @@ expected; the measured regimes are below):
 
 Measured on the generated lobule (one refinement, the fields on triangles of about 4 um, the
 cells on those of about 8 um), with the inflow held at 5 mM of `S` at the portal walls and the
-flow \(Q\) = 5932 um^2/s (per um of depth) through the lobule, by the driven coupling at split
+flow \(Q\) = 5931 um^2/s (per um of depth) through the lobule, by the driven coupling at split
 steps of 5 s ([results](../results/2026-11-driven-coupling.md), `scripts/bench/split_step.sh`):
 \(E\) from the advective flows of `S` through the walls, \(CL\) the sum over the cells of their
 uptake of `S` over the blood concentration (the import `SIM` of the model), against the
