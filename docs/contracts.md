@@ -361,7 +361,7 @@ Attributes (`ResultMeta`):
 | `complete` | the run finished; implies `written == times.len()` |
 | `fields` | `{id, units}` of every `fields/<id>`, ids unique, units `mM` |
 | `cell_values` | the names of the `cells/<value>` arrays |
-| `tags` | `{name, dim}` of every `mesh/tags/<name>`: `dim` 2 area, 1 edge |
+| `tags` | `{name, dim}` of every `mesh/tags/<name>`: `dim` 2 area, 1 edge; sorted by name (the same on any number of processes) |
 | `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
 | `raster` | optional `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
 

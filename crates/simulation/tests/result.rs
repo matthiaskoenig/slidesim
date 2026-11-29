@@ -168,6 +168,11 @@ fn result_round_trip() {
         .collect();
     assert_eq!(tags, expected);
     assert!(!tags.is_empty());
+    // the contract's order: by name, whatever order the scene declares them in
+    assert!(
+        tags.windows(2).all(|w| w[0].0 < w[1].0),
+        "tags not sorted by name: {tags:?}"
+    );
     assert_eq!(data.time, TIMES);
     let mut canonical = canonical;
     canonical.tags.retain(|t| t.dim > 0);
