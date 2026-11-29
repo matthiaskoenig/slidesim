@@ -28,8 +28,9 @@ Each folder holds:
   `field_cut` (those the field has). Coordinates in um on the H&E level-0 frame, x along the
   columns, y along the rows.
 - `scene.json`: the `scene/1` of slideviz `write_scene.py --polygons --size-um 5:20` (5 um
-  triangles at the walls, 20 um far from them), with the paths of this folder and, added by hand after the run, its `slide` (the slide name and
-  the level-0 pixel size, see [the slide frame](../../../docs/contracts.md#slide-frame)).
+  triangles at the walls, 20 um far from them), with the paths of this folder and, added by hand
+  after the run, its `slide` (the slide name and the level-0 pixel size, see
+  [the slide frame](../../../docs/contracts.md#slide-frame)).
 - `zonation.zarr`, `cyp2e1.zarr`, `necrosis.zarr`: the maps, cropped to the field: the zonation
   position (0 periportal, 1 pericentral), the CYP2E1 readout (0 to 1) and the necrosis calls
   (1 necrotic, 0 not), on the working grid of `zonation_layers.py`.

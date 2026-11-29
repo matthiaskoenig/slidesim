@@ -49,16 +49,20 @@ The um frame of such a scene is the pixel frame of level 0 times `um_per_px`, x 
 and y along the rows, with the centre of level-0 pixel (row i, col j) at `(j, i) * um_per_px`
 (pixel edges at half-integers, as slideviz `mesh/polygons.py` writes the polygons). So a viewer
 places level 0 of the slide image with its pixel (0, 0) centred at the um origin and scales it by
-`um_per_px`; coarser levels by their factor. This is not the `origin_um` of a map, which is the
-centre of the map's own pixel (0, 0). A scene without `slide` has no slide frame, and its result
+`um_per_px`. A coarser level k (pixels 2^k times as large) is not placed by its factor alone: its
+pixel j along an axis covers the level-0 pixels `j 2^k` to `j 2^k + 2^k - 1`, so its centre is at
+`(j 2^k + (2^k - 1) / 2) * um_per_px`, and its pixel (0, 0) is centred `(2^k - 1) / 2` level-0
+pixels from the um origin. This is not the `origin_um` of a map, which is the centre of the map's
+own pixel (0, 0). A scene without `slide` has no slide frame, and its result
 none. The slidesim run copies `slide` verbatim into the `result/1` attributes.
 
 The three slide fields of `testdata/studies/slide_fields/` (`000mg_m1`, `281mg_m1`, `500mg_m1`)
 carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025, the
 `PhysicalSizeX` and `PhysicalSizeY` (equal) of the level-0 image in `OME/METADATA.ome.xml` of each
 slide's Zarr store in the slide data (`$SLIDEVIZ_DATA`, see the README of that folder). It
-matches the maps: their pixel (1.7685842 um) is 8 times that of level 0 to 5 digits (level 3 of
-the pyramid; the maps are on the working grid of `zonation_layers.py`).
+matches the maps, which are on the working grid of `zonation_layers.py` at about level 3 of the
+pyramid: their pixel is 8 times that of level 0 (1.7685421 um) to 2.4e-5 relative for `281mg_m1`
+(1.7685842 um), 3.3e-5 for `000mg_m1` (1.7688478 um) and 2.0e-4 for `500mg_m1` (1.7687866 um).
 
 ### Mesh sources
 
@@ -320,7 +324,9 @@ on. That order holds against a crash of the process: a store left by a run which
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
 
-The raster pyramid (`result.raster` of the study) frames the results for a slide image. Level 0
+The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
+pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the
+[slide frame](#slide-frame), whose level-0 pixel (0, 0) is centred at the um origin. Level 0
 covers the bounding box of the mesh from `origin_um` (default: the lower corner of the box):
 `cols = ceil((x_max - x0) / um_per_px)` and `rows = ceil((y_max - y0) / um_per_px)`, at least 1
 each. Row 0 is at the smallest y (y grows with the row index). Pixel `(r, c)` has its centre at
