@@ -7,15 +7,26 @@
 // On a cross-origin isolated page the cells of each split step run on a kernel pool (pool.mjs):
 // the kernel workers and this worker together. The pool is kept across runs, made anew for
 // another number of workers and after an error. Without isolation, or when the pool does not
-// start, the run is on this worker alone. Every message of a run carries its mode: the cores
-// (`workers + 1`), the kernel workers, why there are none (`reason`, `null` on the pool or for
-// one core chosen) and the error of a pool which did not start (`detail`).
+// start or cannot take the simulation (then the run is created again without it), the run is on
+// this worker alone, and such a failure is remembered for that number of workers: later runs do
+// not try it again, so a pool which hangs costs its stall (`STALL_SECONDS`) once. Every message
+// of a run carries its mode: the cores (`workers + 1`), the kernel workers, why there are none
+// (`reason`, `null` on the pool or for one core chosen) and the error of the pool (`detail`).
 
 import { createKernelPool, createSimulation } from "./slidesim.mjs";
 
 /** The kernel pool and its workers, `null` without one. */
 let pool = null;
 let poolWorkers = 0;
+
+/**
+ * The longest wait for the kernel workers, in s: their start, the attach and a chunk of a call
+ * (a chunk of the largest lobule of the page takes well under a second).
+ */
+const STALL_SECONDS = 10;
+
+/** The modes of the numbers of workers whose pool failed in this worker, by that number. */
+const failed = new Map();
 
 const spawn = () => new Worker(new URL("./kernel-worker.mjs", import.meta.url), { type: "module" });
 
@@ -37,14 +48,39 @@ async function preparePool(workers) {
   }
   if (pool && poolWorkers === workers) return { cores: workers + 1, workers, reason: null };
   dropPool();
+  if (failed.has(workers)) return failed.get(workers);
   try {
-    pool = await createKernelPool({ workers, spawn });
+    pool = await createKernelPool({ workers, spawn, stallSeconds: STALL_SECONDS });
     poolWorkers = workers;
     return { cores: workers + 1, workers, reason: null };
   } catch (error) {
     dropPool();
-    const message = error instanceof Error ? error.message : String(error);
-    return { cores: 1, workers: 0, reason: "the kernel workers did not start", detail: message };
+    return poolFailed(workers, "the kernel workers did not start", error);
+  }
+}
+
+/** Remembers that the pool of `workers` failed (`reason`, `error`) and gives the mode without it. */
+function poolFailed(workers, reason, error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  const mode = { cores: 1, workers: 0, reason, detail };
+  failed.set(workers, mode);
+  return mode;
+}
+
+/**
+ * The simulation of `inputs` on the pool, if there is one. When the simulation cannot be
+ * created with the pool but can without it, the pool was at fault (its attach failed): it is
+ * dropped and remembered as failed, and `mode` becomes the mode without it.
+ */
+async function simulate(inputs, mode) {
+  if (!pool) return { sim: await createSimulation({ ...inputs, pool }), mode };
+  const workers = poolWorkers;
+  try {
+    return { sim: await createSimulation({ ...inputs, pool }), mode };
+  } catch (error) {
+    dropPool();
+    const sim = await createSimulation(inputs);
+    return { sim, mode: poolFailed(workers, "the kernel workers failed", error) };
   }
 }
 
@@ -62,17 +98,11 @@ self.onmessage = async ({ data }) => {
   let sim;
   try {
     const { slidesim, compiler, mathlib, sbml, scene, study, workers } = data;
-    const mode = await preparePool(workers);
+    const prepared = await preparePool(workers);
     const before = pool?.stats();
-    sim = await createSimulation({
-      slidesim,
-      compiler,
-      mathlib,
-      sbml,
-      scene,
-      study,
-      ...(pool ? { pool } : {}),
-    });
+    const created = await simulate({ slidesim, compiler, mathlib, sbml, scene, study }, prepared);
+    sim = created.sim;
+    const mode = created.mode;
     const meta = sim.meta;
     const mesh = sim.mesh;
     self.postMessage({

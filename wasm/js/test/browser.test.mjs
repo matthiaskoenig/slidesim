@@ -279,7 +279,11 @@ test("demo_settles_when_the_service_worker_fails", { timeout: 60_000 }, async (t
 test("demo_falls_back_when_the_pool_does_not_start", { timeout: 120_000 }, async (t) => {
   // Isolated, but the kernel workers cannot load: the run goes on one core and says why.
   const { page, errors } = await openDemo(t, "workers=2");
-  await page.context().route("**/kernel-worker.mjs", (route) => route.fulfill({ status: 404 }));
+  let requests = 0;
+  await page.context().route("**/kernel-worker.mjs", (route) => {
+    requests += 1;
+    return route.fulfill({ status: 404 });
+  });
   const warnings = [];
   page.on("console", (message) => {
     if (message.type() === "warning") warnings.push(message.text());
@@ -292,7 +296,46 @@ test("demo_falls_back_when_the_pool_does_not_start", { timeout: 120_000 }, async
   assert.equal(warnings.length, 1, warnings.join("\n"));
   assert.match(warnings[0], /^lobule demo: the kernel workers did not start: kernel worker/);
   await assertSameAsNode(demo, "lobule demo after the pool failed");
+  // The failure is remembered for 2 workers: the next run does not start them again.
+  const seen = requests;
+  assert.ok(seen >= 1 && seen <= 2, `${seen} requests of kernel-worker.mjs`);
+  await runDemo(page, 1);
+  assert.equal(await page.textContent("#mode"), "1 core: the kernel workers did not start");
+  assert.equal(requests, seen, "no second start");
   for (const error of errors) assert.match(error, /kernel-worker\.mjs/);
+});
+
+test("demo_falls_back_when_the_pool_cannot_attach", { timeout: 120_000 }, async (t) => {
+  // The kernel workers start but refuse the simulation's kernel (as a worker which cannot receive
+  // the Module would): the run is created again without the pool, on one core, and says why.
+  const { page, errors } = await openDemo(t, "workers=2");
+  let requests = 0;
+  await page.context().route("**/kernel-worker.mjs", (route) => {
+    requests += 1;
+    return route.fulfill({
+      contentType: "text/javascript",
+      body:
+        'self.onmessage = ({ data }) => self.postMessage(data.type === "setup" ? ' +
+        '{ type: "ready" } : { type: "error", message: "the attach is refused (test)" });',
+    });
+  });
+  const warnings = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  const demo = await runDemo(page, 2);
+  assert.equal(await page.textContent("#mode"), "1 core: the kernel workers failed");
+  assert.equal(demo.mode.cores, 1);
+  assert.equal(demo.stats, null);
+  assert.equal(warnings.length, 1, warnings.join("\n"));
+  assert.match(warnings[0], /^lobule demo: the kernel workers failed: .*the attach is refused \(test\)/);
+  await assertSameAsNode(demo, "lobule demo after the attach failed");
+  // Remembered for 2 workers: the next run does not start them again.
+  assert.equal(requests, 2);
+  await runDemo(page, 1);
+  assert.equal(await page.textContent("#mode"), "1 core: the kernel workers failed");
+  assert.equal(requests, 2, "no second start");
+  assert.deepEqual(errors, [], "no console errors");
 });
 
 test("stop_while_loading_cancels_the_run", { timeout: 120_000 }, async (t) => {
