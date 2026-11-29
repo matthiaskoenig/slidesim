@@ -101,6 +101,7 @@ class Run:
         self.area, self.centroid = triangles(self.cells[0])
         self.fields = [f["id"] for f in self.study["fields"]]
         self.porosity = {f["id"]: f["porosity"] for f in self.study["fields"]}
+        self.atol = float(self.study["cells"].get("atol", 1e-9))
 
     def key(self) -> tuple[float, int]:
         return (-self.split, BUDGETS.get(self.budget, 9))
@@ -162,9 +163,12 @@ def goals(ref: Run, r: Run, times: list[float]) -> dict[str, float]:
         worst = 0.0
         for i, k in pairs:
             xr = ref.cells[i][s]
-            scale = np.abs(xr).max()
+            # The largest value, at least what the cells resolve (their absolute tolerance): a
+            # state of the size of the rounding (a product washed out of dead cells) has no digits
+            # to compare.
+            scale = max(float(np.abs(xr).max()), ref.atol)
             d = np.abs(r.cells[k][s] - xr)
-            worst = max(worst, float((d / scale if scale > 0 else d).mean()))
+            worst = max(worst, float((d / scale).mean()))
         out[s] = worst
     out["met"] = (
         max(out["S max"], out["P max"]) <= UPTAKE
