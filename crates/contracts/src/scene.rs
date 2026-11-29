@@ -188,14 +188,15 @@ pub struct LobuleSpec {
     pub size: LobuleSize,
     /// The zonation generated on the mesh; no default for the map id.
     pub zonation: ZonationSpec,
-    /// The extrusion of the lobules along z, for scenes of dimension 3 (default: 600 um high,
-    /// 300 um between the planes); not allowed in 2D.
+    /// The height and the vessel control heights of 3D lobules, for scenes of dimension 3
+    /// (default: 600 um high, control heights 300 um apart); not allowed in 2D.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axial: Option<AxialSpec>,
 }
 
-/// The axial extent of 3D lobules: the section is extruded over `height_um`, with the planes of
-/// the generated mesh `spacing_um` apart.
+/// The axial extent of 3D lobules: a filled volume of height `height_um`, whose vessels are
+/// curves through control points displaced by their own jitter at heights `spacing_um` apart
+/// (the mesh has no planes or layers).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AxialSpec {

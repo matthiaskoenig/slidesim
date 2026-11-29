@@ -9,7 +9,9 @@ process, the solution of the step before as the initial guess instead of its ext
 `solver.linear_rtol` 1e-6 in the SPT example studies (the default stays 1e-10, the setting of
 the parity tests). The cells are now the larger part of a lobule run.
 
-Note (2026-11-29): the numbers of this page were measured on the raster zonation, before the P1 zonation of the generated lobules, and on milestone-4 code that no longer exists; they are historical and not regenerated.
+Note (2026-11-29): the numbers of this page were measured on the raster zonation, before the P1
+zonation of the generated lobules, and on milestone-4 code that no longer exists; they are
+historical and not regenerated.
 
 ## Setup
 

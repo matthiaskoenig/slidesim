@@ -2,7 +2,7 @@
   "$defs": {
     "AxialSpec": {
       "additionalProperties": false,
-      "description": "The axial extent of 3D lobules: the section is extruded over `height_um`, with the planes of\nthe generated mesh `spacing_um` apart.",
+      "description": "The axial extent of 3D lobules: a filled volume of height `height_um`, whose vessels are\ncurves through control points displaced by their own jitter at heights `spacing_um` apart\n(the mesh has no planes or layers).",
       "properties": {
         "height_um": {
           "default": 600.0,
@@ -162,7 +162,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The extrusion of the lobules along z, for scenes of dimension 3 (default: 600 um high,\n300 um between the planes); not allowed in 2D."
+              "description": "The height and the vessel control heights of 3D lobules, for scenes of dimension 3\n(default: 600 um high, control heights 300 um apart); not allowed in 2D."
             },
             "centre": {
               "additionalProperties": false,
