@@ -317,10 +317,11 @@ demo does ([On all cores](demo.md#on-all-cores)).
 
 Each process runs on a pool of threads, its own thread among them, started once at the start of
 the run. Their number per process is `--threads N`, else the environment variable
-`SLIDESIM_THREADS`, else the default: the CPUs the process may run on (its affinity mask),
-divided between the processes of its node when their masks overlap, as under an `mpiexec` which
-does not bind its processes or a `taskset` around all of them, and all of them when each process
-is bound to CPUs of its own. With 10 CPUs and 4 processes on them, 2 threads each:
+`SLIDESIM_THREADS`, else the default: the CPUs the process may run on (its affinity mask, or the
+CPU quota of its cgroup where that is lower, as in a container), divided between the processes of
+its node when their masks overlap, as under an `mpiexec` which does not bind its processes or a
+`taskset` around all of them, and all of them when each process is bound to CPUs of its own. With
+10 CPUs and 4 processes on them, 2 threads each:
 
 ```bash
 taskset -c 0-9 mpiexec -n 4 target/debug/slidesim run testdata/studies/lobules/spt.study.json \

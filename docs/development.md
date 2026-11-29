@@ -55,9 +55,10 @@ cargo test --doc --workspace    # doctests, among them compile_fail tests
 when other tests take their CPUs, and ends a test which hangs after ten minutes. The tests which
 compare runs on several threads (`*_across_threads`, and the pool of `crates/parallel`) are its
 test group `across-threads`, one at a time: each takes as many CPUs as it has threads. The other
-tests run on one thread each (`Threads::from_options(Some(1), ..)` in the tests of the library);
-the tests of the CLI and the browser build take the default. The tests run
-against the `native-check` build (`-O2` with PETSc's debugging checks).
+tests run on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,
+`SLIDESIM_THREADS=1` in those which run the CLI, unless a test is about the threads; the browser
+build takes the default. The tests run against the `native-check` build (`-O2` with PETSc's
+debugging checks).
 
 The default profile is the full suite. CI runs the profile `ci`
 (`cargo nextest run --workspace --profile ci`), which leaves out, by the filter of the profile in
@@ -70,7 +71,7 @@ The default profile is the full suite. CI runs the profile `ci`
   (every test named `*_on_generated_lobule`: `coupled_conservation_on_generated_lobule`,
   `driven_converges_on_generated_lobule`, `cells_parallel_matches_one_on_generated_lobule`;
   `mesh_override_matches_generated`, `simulation_matches_cli` (the library against the CLI),
-  `lobule_spt_runs`, `output_bytes_independent_of_threads`) and on the slide field
+  `lobule_spt_runs`, `output_bytes_equal_across_threads`) and on the slide field
   (`slide_field_*`),
   `result_is_partition_independent`, the convergence orders of the flow on the tagged mesh and
   of its conservative velocity and the bound of the multigrid iterations, and the 2-process

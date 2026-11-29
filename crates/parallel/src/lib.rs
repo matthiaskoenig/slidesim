@@ -25,6 +25,10 @@ pub enum ParallelError {
     /// The process has its pool, of another number of threads: a process has one pool.
     #[error("the threads of this process are {threads}, not {requested}: it has one pool")]
     OtherCount { threads: usize, requested: usize },
+    /// The pool of the process was built on another thread, and the calling thread is none of
+    /// its threads: work it handed to the pool would wait for the owner (with 1 thread, forever).
+    #[error("the thread pool of this process belongs to another thread")]
+    OtherThread,
     /// rayon could not build the pool (for example a thread which cannot be made, or the
     /// calling thread already a thread of another pool).
     #[error("cannot build the thread pool: {0}")]
@@ -42,11 +46,13 @@ pub struct Parallel {
 static POOL: Mutex<Option<Parallel>> = Mutex::new(None);
 
 impl Parallel {
-    /// The pool of the process, of `threads` threads, the calling thread one of them (its owner):
-    /// built at the first call, the same pool at every later one.
+    /// The pool of the process, of `threads` threads: built at the first call, the calling thread
+    /// one of them (its owner), and the same pool at every later call, from a thread of the pool.
     ///
     /// Errors: `threads` is 0 ([`ParallelError::NoThreads`]), the process has its pool already
-    /// of another number of threads ([`ParallelError::OtherCount`]), or rayon cannot build it.
+    /// of another number of threads ([`ParallelError::OtherCount`]) or built on another thread,
+    /// which the calling thread is not one of ([`ParallelError::OtherThread`]), or rayon cannot
+    /// build it.
     pub fn new(threads: usize) -> Result<Parallel, ParallelError> {
         if threads == 0 {
             return Err(ParallelError::NoThreads);
@@ -55,13 +61,15 @@ impl Parallel {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(parallel) = &*pool {
-            return if parallel.threads() == threads {
-                Ok(parallel.clone())
-            } else {
+            return if parallel.threads() != threads {
                 Err(ParallelError::OtherCount {
                     threads: parallel.threads(),
                     requested: threads,
                 })
+            } else if parallel.pool.current_thread_index().is_none() {
+                Err(ParallelError::OtherThread)
+            } else {
+                Ok(parallel.clone())
             };
         }
         let built = ThreadPoolBuilder::new()
@@ -144,5 +152,11 @@ mod tests {
             })
         ));
         assert!(matches!(Parallel::new(0), Err(ParallelError::NoThreads)));
+        // Not from a thread outside the pool: its work would wait for the owner.
+        let other = std::thread::spawn(|| Parallel::new(4).map(|_| ()));
+        assert!(matches!(
+            other.join().unwrap(),
+            Err(ParallelError::OtherThread)
+        ));
     }
 }

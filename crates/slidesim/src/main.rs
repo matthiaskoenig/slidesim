@@ -2,9 +2,8 @@
 //!
 //! `slidesim run <study.json> --out <dir> [--threads <n>] [-- <petsc options>]` runs a `study/1`
 //! end to end (see [`run`], over the library `simulation`), on one process or under `mpiexec`, on
-//! `n` threads per process. `slidesim mesh
-//! <scene.json> --out <dir>` writes the mesh of a `scene/1` and its quality ([`mesh_command`]),
-//! on one process.
+//! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
+//! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
@@ -134,7 +133,8 @@ struct RunArgs {
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
     /// The threads of each process, its own included. Default: $SLIDESIM_THREADS, else the CPUs
-    /// of its affinity mask, divided between the processes of its node when their masks overlap.
+    /// it may use (its affinity mask, or its cgroup's CPU quota where lower), divided between the
+    /// processes of its node when their masks overlap.
     #[arg(long, value_name = "N")]
     threads: Option<NonZeroUsize>,
     /// PETSc options, for example -oxygen_ksp_monitor.

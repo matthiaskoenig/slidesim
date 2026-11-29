@@ -40,7 +40,8 @@ fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// `slidesim run <study> --out <out>`, which succeeds.
+/// `slidesim run <study> --out <out>` on one thread (the tests run beside each other), which
+/// succeeds.
 fn run(study: &Path, out: &Path) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
     cmd.args([
@@ -50,7 +51,8 @@ fn run(study: &Path, out: &Path) {
         out.as_os_str(),
     ])
     .env_remove("LD_LIBRARY_PATH")
-    .env("SBMLSIM_C_CACHE", c_cache());
+    .env("SBMLSIM_C_CACHE", c_cache())
+    .env("SLIDESIM_THREADS", "1");
     let Run {
         status,
         stdout,

@@ -405,7 +405,7 @@
       "type": "object"
     },
     "ThreadsSource": {
-      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs of the affinity mask of the\nprocess, shared with the processes of its node whose masks overlap it (`default`).",
+      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
       "enum": [
         "cli",
         "env",

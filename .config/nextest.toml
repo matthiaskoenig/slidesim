@@ -43,11 +43,12 @@ test-group = "across-threads"
 #   (the MPI path of the code, the communication between ranks and their agreement);
 # - the tests which take more than 10 s there: the quality sweeps of the mesher (35 to 60 s
 #   each; the mesher's fixture, its lobule meshes and its small cases stay), the runs on the
-#   generated lobule and on the slide field (15 to 40 s, the outputs on 1 and 4 threads among
-#   them; the toy lobule and the SPT toy study stay, end to end through the CLI), the convergence orders of the flow on the tagged mesh and
-#   of the conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders
-#   on the square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid
-#   (14 to 28 s; their other parallel tests stay).
+#   generated lobule and on the slide field (15 to 40 s, the outputs on 1, 3 and 4 threads among
+#   them; the toy lobule and the SPT toy study stay, end to end through the CLI, its outputs on 1
+#   and 3 threads too), the convergence orders of the flow on the tagged mesh and of the
+#   conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders on the
+#   square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid (14 to
+#   28 s; their other parallel tests stay).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube, its runs on the coarse lobule (20 to 40 s each) and the builds of
 #   the summary on the generated lobule (12 s locally; its conservation, front, outputs and errors
@@ -62,7 +63,7 @@ not (
   | (binary_id(mesher::lobules) & test(/^quality_sweep_/))
   | test(/_on_generated_lobule$/)
   | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
-                                | test(=output_bytes_independent_of_threads)))
+                                | test(=output_bytes_equal_across_threads)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
                                    | test(/^channel_parallel_tube/) \

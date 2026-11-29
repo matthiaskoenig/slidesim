@@ -2,10 +2,12 @@
 # The check of a change which is not to change the numbers: this tree against the commit REV, on a
 # lobule and on ring1, one process and one thread each, byte for byte.
 #
-# Builds `slidesim` (release) of this tree and of REV (in a git worktree of its own,
-# target/bitwise/worktrees/<REV>, kept for the next check against it, with the target directory
-# target/bitwise/target), runs both on each study, shortened to END seconds with outputs at 0,
-# END/2 and END, and compares:
+# Builds `slidesim` (release) of this tree, in its target directory (`cargo metadata`, so also
+# CARGO_TARGET_DIR), and of REV, in a git worktree of its own, target/bitwise/worktrees/<REV>,
+# with the target directory target/bitwise/target. The worktree is kept for the next check
+# against REV, and made again where it is not a clean checkout of REV (an interrupted
+# `git worktree add`, or a `cargo clean` which deleted it). Runs both on each study, shortened to
+# END seconds with outputs at 0, END/2 and END, and compares:
 # - result.zarr: every file, chunks and metadata, byte for byte;
 # - summary.json without what depends on how it ran: the phases, the seconds of the cells and the
 #   threads (jq `del`), as JSON values.
@@ -24,6 +26,7 @@
 #   OUT         output folder of the runs [target/bitwise/<REV>]
 #   LIMIT       wall-clock limit of each run, a `timeout` duration [30m]
 #   PROC_CPUS   the CPUs of the runs and the builds, for taskset [0-9]
+#   CARGO_BUILD_JOBS  the jobs of each build [the number of CPUs of PROC_CPUS]
 #   PETSC_ENV   env.sh of the PETSc/libCEED install [deps/install/native-opt/env.sh]
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
@@ -43,7 +46,20 @@ END=${END:-120}
 OUT=$(realpath -m "${OUT:-$ROOT/target/bitwise/$short}")
 LIMIT=${LIMIT:-30m}
 PETSC_ENV=${PETSC_ENV:-$ROOT/deps/install/native-opt/env.sh}
-JOBS=${CARGO_BUILD_JOBS:-10}
+
+# The number of CPUs of the taskset list `$1` (for example 0-4,6).
+cpu_count() {
+    local count=0 part
+    for part in ${1//,/ }; do
+        if [[ $part == *-* ]]; then
+            count=$((count + ${part#*-} - ${part%-*} + 1))
+        else
+            count=$((count + 1))
+        fi
+    done
+    echo "$count"
+}
+JOBS=${CARGO_BUILD_JOBS:-$(cpu_count "$PROC_CPUS")}
 
 # shellcheck source=/dev/null
 source "$PETSC_ENV"
@@ -51,14 +67,21 @@ source "$PETSC_ENV"
 # The binaries: this tree's, and REV's from its worktree.
 (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release --locked \
     -j "$JOBS" -p slidesim)
+target=$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 worktree=$ROOT/target/bitwise/worktrees/$short
-if [[ ! -d $worktree ]]; then
-    git -C "$ROOT" worktree add --quiet --detach "$worktree" "$rev"
+# Forget worktrees whose folder is gone, then make this one again unless it is a clean checkout
+# of REV.
+git -C "$ROOT" worktree prune
+if [[ ! -d $worktree ]] || [[ $(git -C "$worktree" rev-parse HEAD 2>/dev/null) != "$rev" ]] ||
+    [[ -n $(git -C "$worktree" status --porcelain 2>&1) ]]; then
+    git -C "$ROOT" worktree remove --force "$worktree" 2>/dev/null || rm -rf "$worktree"
+    git -C "$ROOT" worktree prune
+    git -C "$ROOT" worktree add --quiet --force --detach "$worktree" "$rev"
 fi
 (cd "$worktree" && CARGO_TARGET_DIR=$ROOT/target/bitwise/target taskset -c "$PROC_CPUS" \
     nice -n 10 cargo build --quiet --release --locked -j "$JOBS" -p slidesim)
 declare -A binary=(
-    [new]=$ROOT/target/release/slidesim
+    [new]=$target/release/slidesim
     [old]=$ROOT/target/bitwise/target/release/slidesim
 )
 

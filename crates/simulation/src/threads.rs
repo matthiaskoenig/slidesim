@@ -1,10 +1,11 @@
 //! The threads of a run ([`Threads`]): the thread pool of the process ([`Parallel`]) and where
 //! its number of threads came from. `slidesim run --threads N` gives it, else the environment
 //! variable [`THREADS_ENV`], else the default: the CPUs of the process
-//! (`std::thread::available_parallelism`, its affinity mask on Linux), divided between the
-//! processes of its node when their affinity masks overlap (an `mpiexec` which does not bind its
-//! processes, or a `taskset` around all of them), as they are when each process has CPUs of its
-//! own ([`parallel::default_threads`]).
+//! (`std::thread::available_parallelism`: on Linux its affinity mask, or the CPU quota of its
+//! cgroup where that is lower), divided between the processes of its node when their affinity
+//! masks overlap (an `mpiexec` which does not bind its processes, or a `taskset` around all of
+//! them), as they are when each process has CPUs of its own ([`parallel::default_threads`]). A
+//! count given above the CPUs of the process is taken, with a warning on stderr.
 
 use anyhow::{Context, Result, anyhow};
 use contracts::ThreadsSource;
@@ -28,8 +29,9 @@ pub struct Threads {
 impl Threads {
     /// The threads of `cli` (`slidesim run --threads`), else of `env` (the value of
     /// [`THREADS_ENV`]), else the default, for a process of `comm`: the pool of the process,
-    /// built at the first call ([`Parallel::new`]), the calling thread one of its threads.
-    /// Collective: the processes of a node compare their affinity masks whatever is given.
+    /// built at the first call ([`Parallel::new`]), the calling thread one of its threads; a
+    /// warning on stderr where they are more than the CPUs of the process. Collective: the
+    /// processes of a node compare their affinity masks whatever is given.
     ///
     /// Errors: `env` is not an integer of at least 1, `cli` is 0, the process has its pool
     /// already of another number of threads, the pool cannot be built.
@@ -37,8 +39,16 @@ impl Threads {
         let masks = comm
             .gather_on_node(&affinity_mask())
             .context("cannot compare the affinity masks of the processes of the node")?;
-        let default = default_threads(available_cpus(), masks.len(), overlap(&masks));
+        let cpus = available_cpus();
+        let default = default_threads(cpus, masks.len(), overlap(&masks));
         let (threads, source) = requested(cli, env, default)?;
+        if threads > cpus {
+            eprintln!(
+                "warning: process {}: {threads} threads on {cpus} CPUs, so they wait for each \
+                 other's CPUs",
+                comm.rank()
+            );
+        }
         let parallel = Parallel::new(threads).context("cannot start the threads")?;
         Ok(Threads { parallel, source })
     }

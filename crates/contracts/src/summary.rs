@@ -115,8 +115,9 @@ pub struct ThreadsSummary {
 }
 
 /// Where the number of threads came from: `slidesim run --threads` (`cli`), the environment
-/// variable `SLIDESIM_THREADS` (`env`), or the default, the CPUs of the affinity mask of the
-/// process, shared with the processes of its node whose masks overlap it (`default`).
+/// variable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its
+/// affinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes
+/// of its node whose masks overlap it (`default`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ThreadsSource {

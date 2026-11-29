@@ -38,7 +38,8 @@ fn simulation_matches_cli() {
         .arg("--out")
         .arg(&out)
         .env_remove("LD_LIBRARY_PATH")
-        .env("SBMLSIM_C_CACHE", &cache);
+        .env("SBMLSIM_C_CACHE", &cache)
+        .env("SLIDESIM_THREADS", "1");
     let run = run_with_timeout(cmd, Duration::from_secs(300));
     assert!(
         run.status.is_some_and(|s| s.success()),

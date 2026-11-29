@@ -61,7 +61,8 @@ fn c_cache() -> PathBuf {
 }
 
 /// `slidesim run <study> --out <out>` on `ranks` processes (one without `mpiexec`) with the
-/// environment variables `env`; `None` for several processes without `mpiexec`.
+/// environment variables `env`, on one thread per process unless `env` sets `SLIDESIM_THREADS`
+/// (the tests run beside each other); `None` for several processes without `mpiexec`.
 fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Option<Run> {
     let program = env!("CARGO_BIN_EXE_slidesim");
     let mut cmd = if ranks == 1 {
@@ -81,6 +82,7 @@ fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Optio
     ])
     .env_remove("LD_LIBRARY_PATH")
     .env("SBMLSIM_C_CACHE", c_cache())
+    .env("SLIDESIM_THREADS", "1")
     .envs(env.iter().copied());
     let run = run_with_timeout(cmd, TIMEOUT);
     assert!(

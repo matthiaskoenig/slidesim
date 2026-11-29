@@ -19,6 +19,12 @@
 //! a pool) run Rust code on memory borrowed from PETSc between two calls of the owner. In debug
 //! builds every wrapper checks that it runs on the owner ([`owner_thread_check`]).
 //!
+//! The one exception is the end of the run on a panic ([`Petsc::abort_world_on_panic`]): the
+//! panicking thread, which may be one of a pool, flushes PETSc's output and calls `MPI_Abort`
+//! itself. PETSc initializes MPI at `MPI_THREAD_FUNNELED` at most, under which the MPI standard
+//! leaves a call from another thread undefined; MPICH and Open MPI end every process on it all
+//! the same, and the process ends there, so nothing runs after it.
+//!
 //! ```compile_fail
 //! fn send<T: Send>() {}
 //! send::<petsc::Comm>();

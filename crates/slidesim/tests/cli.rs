@@ -67,12 +67,14 @@ fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// [`slidesim`] with the environment variables `env` (name, value).
+/// [`slidesim`] with the environment variables `env` (name, value), on one thread unless `env`
+/// sets `SLIDESIM_THREADS` (the tests run beside each other).
 fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", c_cache())
+        .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
     finished(run_with_timeout(cmd, TIMEOUT))
 }
@@ -82,7 +84,8 @@ fn slidesim_parallel(ranks: usize, args: &[String]) -> Option<Run> {
     slidesim_parallel_with_env(ranks, args, &[])
 }
 
-/// [`slidesim_parallel`] with the environment variables `env` (name, value).
+/// [`slidesim_parallel`] with the environment variables `env` (name, value), one thread per
+/// process unless `env` sets `SLIDESIM_THREADS`.
 fn slidesim_parallel_with_env(ranks: usize, args: &[String], env: &[(&str, &Path)]) -> Option<Run> {
     let Some(mpiexec) = Mpiexec::find() else {
         eprintln!("skipped: no mpiexec");
@@ -92,6 +95,7 @@ fn slidesim_parallel_with_env(ranks: usize, args: &[String], env: &[(&str, &Path
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", c_cache())
+        .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
     Some(finished(run_with_timeout(cmd, TIMEOUT)))
 }
@@ -551,24 +555,41 @@ fn files_below(dir: &Path) -> Files {
 }
 
 /// The store `result.zarr` of a run of 5 min of the SPT model on the generated lobule is the
-/// same, byte for byte, on 1 and on 4 threads, every chunk and every metadata file: the bytes
-/// of a chunk do not depend on the threads which write them. So is `summary.json`, but for the
-/// wall times and the threads.
+/// same, byte for byte, on 1, 3 and 4 threads, every chunk and every metadata file: neither the
+/// numbers nor the bytes of a chunk depend on the threads. So is `summary.json`, but for the wall
+/// times and the threads. Local only; [`toy_output_bytes_equal_across_threads`] is its run in CI.
 #[test]
-fn output_bytes_independent_of_threads() {
-    let dir = scratch("output_bytes_independent_of_threads");
-    let study = variant(
+fn output_bytes_equal_across_threads() {
+    outputs_equal_across_threads(
         &lobules("spt_quick.study.json"),
-        &dir,
-        "five_minutes",
-        |doc| {
-            doc["time"]["end"] = Value::from(300.0);
-            doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
-        },
+        "output_bytes_equal_across_threads",
+        &[1, 3, 4],
     );
-    let runs: Vec<(Files, String)> = [1, 4]
-        .into_iter()
-        .map(|threads| {
+}
+
+/// As [`output_bytes_equal_across_threads`], on the SPT toy study on 1 and 3 threads: short
+/// enough for CI.
+#[test]
+fn toy_output_bytes_equal_across_threads() {
+    outputs_equal_across_threads(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/cells_toy/spt.study.json"),
+        "toy_output_bytes_equal_across_threads",
+        &[1, 3],
+    );
+}
+
+/// Runs `study`, shortened to 5 min, on each of `threads`: `result.zarr` the same, byte for byte,
+/// with cells, and `summary.json` but for the wall times and the threads.
+fn outputs_equal_across_threads(study: &Path, name: &str, threads: &[usize]) {
+    let dir = scratch(name);
+    let study = variant(study, &dir, "five_minutes", |doc| {
+        doc["time"]["end"] = Value::from(300.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
+    });
+    let runs: Vec<(Files, String)> = threads
+        .iter()
+        .map(|&threads| {
             let out = dir.join(format!("threads_{threads}"));
             let mut args = args(&study, &out, &[]);
             args.extend(["--threads".to_string(), threads.to_string()]);
@@ -581,19 +602,21 @@ fn output_bytes_independent_of_threads() {
             )
         })
         .collect();
-    let (one, four) = (&runs[0], &runs[1]);
     let names =
         |files: &Files| -> Vec<PathBuf> { files.iter().map(|(path, _)| path.clone()).collect() };
-    assert_eq!(names(&one.0), names(&four.0));
+    let one = &runs[0];
     assert!(
         one.0.iter().any(|(path, _)| path.starts_with("cells")),
         "{:?}",
         names(&one.0)
     );
-    for ((path, a), (_, b)) in one.0.iter().zip(&four.0) {
-        assert!(a == b, "{} differs", path.display());
+    for (other, &count) in runs.iter().zip(threads).skip(1) {
+        assert_eq!(names(&one.0), names(&other.0), "{count} threads");
+        for ((path, a), (_, b)) in one.0.iter().zip(&other.0) {
+            assert!(a == b, "{} differs on {count} threads", path.display());
+        }
+        assert_eq!(one.1, other.1, "{count} threads");
     }
-    assert_eq!(one.1, four.1);
 }
 
 /// The phases of a run in `summary.json`, the wall time of process 0 in each: together the time

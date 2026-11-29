@@ -28,10 +28,9 @@ use simulation::{Inputs, ResultWriter, Simulation, THREADS_ENV, Threads};
 
 /// Runs the study of the file `study_path` and writes its results into the directory `out` (see
 /// the module documentation) on `threads` threads (`--threads`, if given), for a process started
-/// at `started`. With `pass_counters`,
-/// process 0 also writes the work of the solvers per pass of the driven coupling
-/// ([`Simulation::pass_counters`], not a contract) as JSON to that file at the end: for
-/// `driven_run --pass-counters`, never `slidesim run`. Collective.
+/// at `started`. With `pass_counters`, process 0 also writes the work of the solvers per pass of
+/// the driven coupling ([`Simulation::pass_counters`], not a contract) as JSON to that file at
+/// the end: for `driven_run --pass-counters`, never `slidesim run`. Collective.
 pub fn run(
     petsc: &Petsc,
     study_path: &Path,
