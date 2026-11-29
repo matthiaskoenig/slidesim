@@ -17,7 +17,7 @@
 //!
 //! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn
 //! (the last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields
-//! and the cells together by the driven coupling or by Strang splitting (`Coupled`). At each
+//! and the cells together by the driven coupling (`Coupled`). At each
 //! output time it records the values of the summary ([`Summary`], `summary.json`). The caller
 //! reads or writes the state of each output time before the next call:
 //! [`Simulation::field_values`], [`Simulation::cell_values`], [`Simulation::write_vtu`].
@@ -65,8 +65,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
-use cells::{CellModel, Coupling};
-use contracts::{CellCoupling, LobuleSpec, MeshSource, Scene, Study};
+use cells::CellModel;
+use contracts::{LobuleSpec, MeshSource, Scene, Study};
 use maps::{Map, Maps};
 use mesh::Mesh;
 use mesher::{Lobules, Quality};
@@ -561,54 +561,24 @@ impl<'p> Simulation<'p> {
     }
 }
 
-/// The coupling of the cell model of `cells.coupling`: [`Coupling::Driven`] (the linked species
-/// driven) for the driven coupling, [`Coupling::Split`] (the linked species states) for the
-/// Strang scheme of `coupled`.
-fn coupling(coupling: CellCoupling) -> Coupling {
-    match coupling {
-        CellCoupling::Split => Coupling::Split,
-        CellCoupling::Driven => Coupling::Driven,
-    }
-}
-
 /// The cell model of the study of `inputs`, checked against it: its SBML compiled to native code
-/// ([`CellModel::new`]) for the coupling of `cells.coupling` ([`coupling`]); none without
-/// `cells`. Collective.
+/// with the linked species driven ([`CellModel::new`]); none without `cells`. Collective.
 #[cfg(feature = "native")]
 fn cell_model(comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.model_sbml) {
-        (Some(spec), Some(sbml)) => Ok(Some(
-            CellModel::new(comm, spec, sbml, coupling(spec.coupling)).context("cells")?,
-        )),
+        (Some(spec), Some(sbml)) => Ok(Some(CellModel::new(comm, spec, sbml).context("cells")?)),
         _ => Ok(None),
     }
 }
 
 /// The cell model of the study of `inputs`, checked against it: the batched kernel of the inputs
-/// ([`CellModel::from_kernel`]), compiled for the coupling of `cells.coupling` ([`coupling`]: the
-/// linked species driven for the driven coupling, no species driven for the split one); none
-/// without `cells`.
+/// ([`CellModel::from_kernel`]), compiled with the linked species driven; none without `cells`.
 #[cfg(not(feature = "native"))]
 fn cell_model(_comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.kernel) {
-        (Some(spec), Some(kernel)) => {
-            let model = CellModel::from_kernel(spec, kernel.clone()).context("cells")?;
-            let expected = coupling(spec.coupling);
-            ensure!(
-                model.coupling() == expected,
-                OnEveryProcess(match expected {
-                    Coupling::Driven => {
-                        "cells: the kernel drives no species, and cells.coupling \"driven\" \
-                         needs the linked species driven (compileKernel(sbml, { driven }))"
-                    }
-                    Coupling::Split => {
-                        "cells: the kernel drives the linked species, and cells.coupling \
-                         \"split\" needs a kernel which drives none"
-                    }
-                })
-            );
-            Ok(Some(model))
-        }
+        (Some(spec), Some(kernel)) => Ok(Some(
+            CellModel::from_kernel(spec, kernel.clone()).context("cells")?,
+        )),
         _ => Ok(None),
     }
 }

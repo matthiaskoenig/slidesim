@@ -143,5 +143,5 @@ study.
   (`from_tagged_matches_load_of_the_same_mesh`); the lobule scene loads with its tags and area on
   1 to 3 processes (`lobule_scene_loads`); an error of the mesher on process 0 ends every process
   with the error (`mesher_failure_on_process_0_stops_all`); and the coupled tests run on the
-  generated lobule: conservation, agreement of 1, 2 and 3 processes, and the order of the Strang
-  splitting ([Cell models](cells.md#verification)).
+  generated lobule: conservation, agreement of 1, 2 and 3 processes, and the convergence of the
+  driven coupling in the split step ([Cell models](cells.md#verification)).

@@ -6,9 +6,9 @@
 //! the QFunction of the batched path (sbmlsim-core's `kernel/2`, see the documentation of
 //! `sbmlsim_abi` at the pinned revision `SBMLSIM_CORE_KERNEL_REV` of `deps/versions.env`), which
 //! the host compiles from the SBML of the study (`compiler.compileKernel` of sbmlsim-core's
-//! JavaScript, `sbmlsim-core compile --kernel`), with the linked species driven for the driven
-//! coupling (`compileKernel(sbml, { driven })`, [`crate::Coupling`]: the paths are parameters of
-//! each point, the accumulators states). Its functions take byte offsets into the
+//! JavaScript, `sbmlsim-core compile --kernel`), with the linked species driven
+//! (`compileKernel(sbml, { driven })`: the paths are parameters of each point, the accumulators
+//! states). Its functions take byte offsets into the
 //! memory of their caller: the browser build of slidesim imports them as
 //! `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`, and the host
 //! instantiates the kernel with slidesim's memory and binds them (`wasm/host`, Task 17's
@@ -109,7 +109,7 @@ mod solver {
     use petsc::OwnedComm;
     use sbmlsim_abi::EntityKind;
 
-    use crate::model::{Blood, Exchange, Outputs, Volume, Work};
+    use crate::model::{Drives, Outputs, Volume, Work, check_driven_advance};
     use crate::{
         CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, H_MIN, MAX_ATTEMPTS,
         OutputValue, Poison, Result, agree, failed_message, no_checkpoint, unfinished_message,
@@ -193,7 +193,7 @@ mod solver {
         counts: Vec<f64>,
         scratch: Vec<f64>,
         /// The exchange with the blood.
-        exchange: Exchange,
+        drives: Drives,
         outputs: Outputs,
         time_unit_s: f64,
         rtol: f64,
@@ -317,7 +317,7 @@ mod solver {
                 control: vec![0.0; n * CONTROL],
                 counts: vec![0.0; n * COUNTS],
                 scratch: vec![0.0; n * layout.scratch_per_point],
-                exchange: model.exchange.clone(),
+                drives: model.drives.clone(),
                 outputs: Outputs::new(model, spec),
                 time_unit_s: spec.time_unit_s,
                 rtol: spec.rtol,
@@ -332,10 +332,20 @@ mod solver {
         }
 
         /// The advance of every cell; a failure an error of the first element which failed.
-        fn advance_local(&mut self, t0: f64, t1: f64, blood: &mut Blood) -> Result<CellStats> {
+        fn advance_local(
+            &mut self,
+            t0: f64,
+            t1: f64,
+            path: &[[f64; 2]],
+            exchange: &mut [f64],
+        ) -> Result<CellStats> {
             let n = self.elements.len();
-            let (ns, nb, np) = (self.state_ids.len(), self.exchange.len(), self.n_parameters);
-            blood.check(&self.exchange, n, t0, t1)?;
+            let (ns, nb, np) = (
+                self.state_ids.len(),
+                self.drives.species.len(),
+                self.n_parameters,
+            );
+            check_driven_advance(n, nb, t0, t1, path, exchange)?;
             let (m0, m1) = (t0 / self.time_unit_s, t1 / self.time_unit_s);
             // Every cell which has not failed starts at t0, with the step it ended the last
             // advance with.
@@ -345,17 +355,16 @@ mod solver {
                     control[CONTROL_DONE] = 0.0;
                 }
             }
-            // The state of each cell with the blood (the linked species set to it, or the
-            // accumulators to 0 and the paths into the parameters).
+            // The state of each cell with the accumulators at 0, the paths into the parameters.
             self.next.copy_from_slice(&self.states);
             let mut values = Vec::new();
             for i in 0..n {
                 let y = &mut self.next[i * ns..(i + 1) * ns];
                 let p = &mut self.parameters[i * np..(i + 1) * np];
-                if let Some(drives) = self.exchange.drives() {
-                    drives.write(p, blood.path(i, nb), m0, self.time_unit_s, &mut values);
-                }
-                blood.start(&self.exchange, i, p, y);
+                let cell = &path[i * nb..(i + 1) * nb];
+                self.drives
+                    .write(p, cell, m0, self.time_unit_s, &mut values);
+                self.drives.reset(y);
             }
             self.counts.fill(0.0);
             let context = [m1, self.rtol, self.atol, H_MIN, f64::from(MAX_ATTEMPTS)];
@@ -409,18 +418,22 @@ mod solver {
             std::mem::swap(&mut self.states, &mut self.next);
             for i in 0..n {
                 let y = &self.states[i * ns..(i + 1) * ns];
-                let p = &self.parameters[i * np..(i + 1) * np];
-                blood.finish(&self.exchange, i, p, y);
+                self.drives.read(y, &mut exchange[i * nb..(i + 1) * nb]);
             }
             self.t = t1;
             Ok(stats)
         }
 
         /// An advance of every cell ([`KernelCells::advance_local`]), its error kept.
-        fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
+        fn advance_all(
+            &mut self,
+            t0: f64,
+            t1: f64,
+            path: &[[f64; 2]],
+            exchange: &mut [f64],
+        ) -> Result<CellStats> {
             self.poison.check()?;
-            blood.check_coupling(&self.exchange)?;
-            let local = self.advance_local(t0, t1, &mut blood);
+            let local = self.advance_local(t0, t1, path, exchange);
             let agreed = agree(&self.comm.comm(), local);
             self.poison.keep(agreed)
         }
@@ -467,10 +480,6 @@ mod solver {
             &self.state_ids
         }
 
-        fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-            self.advance_all(t0, t1, Blood::Split(blood))
-        }
-
         fn advance_driven(
             &mut self,
             t0: f64,
@@ -478,7 +487,7 @@ mod solver {
             path: &[[f64; 2]],
             exchange: &mut [f64],
         ) -> Result<CellStats> {
-            self.advance_all(t0, t1, Blood::Driven { path, exchange })
+            self.advance_all(t0, t1, path, exchange)
         }
 
         fn checkpoint(&mut self) -> Result<()> {

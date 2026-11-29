@@ -1,5 +1,5 @@
 //! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
-//! `cells`, `cells.coupling` `driven`, the default): conservation, non-negativity, the parallel
+//! `cells`): conservation, non-negativity, the parallel
 //! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
 //! field, outputs off the grid of the split steps, and the errors of a failing cell and of a
 //! step which cannot be taken.

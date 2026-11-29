@@ -45,8 +45,7 @@ not (
     test(=parallel_on_3_processes)
   | (binary_id(mesher::lobules) & test(/^quality_sweep_/))
   | test(/_on_generated_lobule$/)
-  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
-                                 | test(=cells_parallel_matches_one)))
+  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=driven_non_negative) \
                                    | test(/^channel_parallel_tube/)))

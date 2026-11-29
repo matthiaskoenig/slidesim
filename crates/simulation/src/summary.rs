@@ -38,22 +38,20 @@
 //! `solver` holds the relative tolerance of the linear solves of the transport the run used
 //! (`solver.linear_rtol` of the study, unless its PETSc options set `-ksp_rtol`; the loosest
 //! of the fields if they set one per field): the residuals of the balances scale with it.
-//! `cells` is there for a study with cells: their number, the steps and rejected steps of
-//! their integrators summed over the cells and the run, the time of a process in its cells (s,
-//! the mean over the processes and the largest; the phase `cells` is the largest and the wait
-//! of the others for it), the step attempts (steps and rejected steps) of the cells a process
-//! advanced over the run ([`Attempts`]: the mean over the processes, and the sum over the steps
-//! of the cells of the largest of a process in each, so that their ratio is the share of the
-//! work the processes would wait for, with the work of a cell in proportion to its attempts;
-//! with `cells.balance` a process advances cells of others), the passes of the driven coupling
-//! ([`Passes`]), its split steps halved, those accepted without the fixed point of their
-//! coefficients, the tries which needed passes beyond the budget for a safe remainder, and the
-//! drives it clamped at zero (all zero for the split coupling), and per
-//! output time the amount each
-//! linked field received from the cells since t = 0 (mM*um^2) and the amount of each species
-//! of the cell compartment in all cells, in the units of the fields (mM*um^2: its
-//! concentration times the cell volume of the model, times the blood volume of the element in
-//! um^2 over the blood volume of the model). `perfusion` is there for a study with perfusion:
+//! `cells` is there for a study with cells: their number, the steps and rejected steps of their
+//! integrators summed over the cells and the run, the time of a process in its cells (s, the mean
+//! over the processes and the largest; the phase `cells` is the largest and the wait of the others
+//! for it), the step attempts (steps and rejected steps) of the cells a process advanced over the
+//! run ([`Attempts`]: the mean over the processes, and the sum over the steps of the cells of the
+//! largest of a process in each, so that their ratio is the share of the work the processes would
+//! wait for, with the work of a cell in proportion to its attempts; with `cells.balance` a process
+//! advances cells of others), the passes of the driven coupling ([`Passes`]), its split steps
+//! halved, those accepted without the fixed point of their coefficients, the tries which needed
+//! passes beyond the budget for a safe remainder, and the drives it clamped at zero, and per output
+//! time the amount each linked field received from the cells since t = 0 (mM*um^2) and the amount
+//! of each species of the cell compartment in all cells, in the units of the fields (mM*um^2: its
+//! concentration times the cell volume of the model, times the blood volume of the element in um^2
+//! over the blood volume of the model). `perfusion` is there for a study with perfusion:
 //! the flow through each pressure tag ([`Flow::tag_flows`], positive into the domain), and the
 //! pressure islands, the connected components of the mesh which no pressure tag reaches, whose
 //! pressure is 0 and which have no flow ([`Flow::islands`]): their number and area (0 and 0.0
@@ -136,7 +134,7 @@ pub struct CellsSummary {
     pub seconds: Seconds,
     /// The step attempts of a process ([`Attempts`]).
     pub attempts: Attempts,
-    /// The passes of the driven coupling ([`Passes`]; zero for the split coupling).
+    /// The passes of the driven coupling ([`Passes`]).
     pub passes: Passes,
     /// The split steps of the driven coupling halved because giving their remainder back would
     /// have taken more than an element holds.

@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CellModel, CellSetup, CellSolver, Cells, Result};
 
-/// What [`run`] does: the cells of `cells` (the model compiled for it with its linked species
-/// driven, [`crate::Coupling::Driven`]), one per entry of `parameters` (the changes of the
-/// model of each cell, as [`CellSetup::parameters`]), and the steps in their order.
+/// What [`run`] does: the cells of `cells` (the model compiled for it, its linked species
+/// driven), one per entry of `parameters` (the changes of the model of each cell, as
+/// [`CellSetup::parameters`]), and the steps in their order.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {

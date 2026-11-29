@@ -57,7 +57,7 @@ use pde::{Checkpoint, Exchange, Problem};
 use petsc::Comm;
 use petsc::sys::PetscInt;
 
-use super::{CELLS, Coupled, Scheme, step_to};
+use super::{CELLS, Coupled, step_to};
 use crate::OnEveryProcess;
 use crate::phases::Phases;
 use crate::summary::Passes;
@@ -435,9 +435,7 @@ impl Coupled {
                 }
                 Try::Rejected { passes, worst } => {
                     spent += passes;
-                    let Scheme::Driven(d) = &mut self.scheme else {
-                        unreachable!("a split step of the driven coupling");
-                    };
+                    let d = &mut self.driven;
                     let dt = d.dt;
                     if end - t <= dt * (1.0 + 1e-9) {
                         return Err(self.unaccepted(study, t, end, worst));
@@ -447,9 +445,7 @@ impl Coupled {
                 }
             }
         }
-        let Scheme::Driven(d) = &mut self.scheme else {
-            unreachable!("a split step of the driven coupling");
-        };
+        let d = &mut self.driven;
         d.passes.total += spent;
         d.passes.max = d.passes.max.max(spent);
         Ok(())
@@ -461,9 +457,7 @@ impl Coupled {
     fn unaccepted(&self, study: &Study, t0: f64, t1: f64, worst: Worst) -> anyhow::Error {
         let agree = || -> Result<anyhow::Error> {
             let comm = self.comm.comm();
-            let Scheme::Driven(d) = &self.scheme else {
-                unreachable!("a split step of the driven coupling");
-            };
+            let d = &self.driven;
             let best = comm.max_real(worst.ratio)?;
             let rank = PetscInt::try_from(comm.rank())?;
             let root = comm.max_int(if worst.ratio == best { rank } else { -1 })?;
@@ -514,9 +508,7 @@ impl Coupled {
         t1: f64,
         phases: &mut Phases<'_>,
     ) -> Result<Try> {
-        let Scheme::Driven(d) = &mut self.scheme else {
-            unreachable!("a split step of the driven coupling");
-        };
+        let d = &mut self.driven;
         let comm = self.comm.comm();
         let t0 = self.t;
         let h = t1 - t0;

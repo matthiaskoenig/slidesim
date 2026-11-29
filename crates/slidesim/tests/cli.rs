@@ -953,43 +953,24 @@ fn numbers(value: &Value) -> Vec<f64> {
         .collect()
 }
 
-/// The study `study` with the cells on the path `solver` (`engine` or `batched`) and the coupling
-/// `coupling` (`split` or `driven`), written into `dir` with the paths of its scene and its
-/// model made absolute.
-fn with_solver(study: &Path, solver: &str, coupling: &str, dir: &Path) -> PathBuf {
+/// The study `study` with the cells on the path `solver` (`engine` or `batched`), written into
+/// `dir` with the paths of its scene and its model made absolute.
+fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
     let mut json: Value = serde_json::from_str(&std::fs::read_to_string(study).unwrap()).unwrap();
     let base = study.parent().unwrap();
     let absolute = |v: &Value| Value::from(base.join(v.as_str().unwrap()).display().to_string());
     json["scene"] = absolute(&json["scene"]);
     json["cells"]["model"] = absolute(&json["cells"]["model"]);
     json["cells"]["solver"] = Value::from(solver);
-    json["cells"]["coupling"] = Value::from(coupling);
     let path = dir.join(format!("{solver}.study.json"));
     std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
     path
 }
 
-/// The linear cell model on `cells_toy` on 2 and 3 processes, with fixed transport steps, on
-/// both paths of the cells, by Strang splitting (the driven coupling: `driven_parity` of the
-/// tests `driven`): the fields, the states of the cells and the integrals of
-/// `summary.json` agree with one process within 1e-10, and the cells take the same steps up to
-/// 1e-5 of them (their step control is their own; the fields of other partitions differ in the
-/// last digits, the tolerance of the nonlinear solves of algebraic flux correction, which can
-/// make a cell decide otherwise for a step: measured 1 of 982,090).
-#[test]
-fn cells_parallel_matches_one() {
-    let dir = scratch("cells_parallel_matches_one");
-    for solver in ["engine", "batched"] {
-        let study = with_solver(&cells_study(), solver, "split", &dir);
-        if !cells_parallel_matches_one_on(&study, &dir.join(solver), 1e-5) {
-            return;
-        }
-    }
-}
-
-/// [`cells_parallel_matches_one`] of `study`, with the outputs in `dir`; `false` without
-/// `mpiexec`. The steps and the rejected steps of the cells may differ from those of one process
-/// by `steps_tolerance` times the steps (0: the same counts).
+/// The cells of `study` on 2 and 3 processes against one, with the outputs in `dir`: the fields,
+/// the states of the cells and the integrals of `summary.json` agree within 1e-10; `false`
+/// without `mpiexec`. The steps and the rejected steps of the cells may differ from those of one
+/// process by `steps_tolerance` times the steps (0: the same counts).
 fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64) -> bool {
     let serial = dir.join("serial");
     assert_success(&slidesim(&args(study, &serial, &[])));
@@ -1090,7 +1071,7 @@ fn compile_once_on_cold_cache() {
     .unwrap();
     std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
     for (solver, libraries) in [("engine", 1), ("batched", 2)] {
-        let study = with_solver(&cells_study(), solver, "driven", &dir);
+        let study = with_solver(&cells_study(), solver, &dir);
         let cache = dir.join(format!("cache_{solver}"));
         let _ = std::fs::remove_file(&log);
         let out = dir.join(solver);
@@ -1404,36 +1385,23 @@ fn slide_field_examples_mesh() {
     }
 }
 
-/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 5 min, by
-/// Strang splitting: it runs, and every mass balance closes (the linear solves to 1e-10, as in
-/// [`lobule_spt_runs`]).
+/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min: it runs,
+/// and every mass balance closes (the linear solves to 1e-10, as in [`lobule_spt_runs`]). In a
+/// few elements of a small blood volume the cells take up and give back several times what the
+/// blood holds per step; the coefficients of the coupling keep the slope of that exchange in the
+/// blood from step to step, so that their passes do not cycle: the coupling makes passes, and
+/// the drive of the cells is never clamped at zero.
 #[test]
 fn slide_field_spt_runs() {
-    slide_field_spt_runs_with("slide_field_spt_runs", "split");
-}
-
-/// [`slide_field_spt_runs`] by the driven coupling (the default): it runs, and every mass
-/// balance closes. In a few elements of a small blood volume the cells take up and give back
-/// several times what the blood holds per step; the coefficients of the coupling keep the
-/// slope of that exchange in the blood from step to step, so that their passes do not cycle.
-#[test]
-fn slide_field_spt_runs_driven() {
-    slide_field_spt_runs_with("slide_field_spt_runs_driven", "driven");
-}
-
-/// The SPT study of `281mg_m1` shortened to 5 min with the coupling `coupling` (the test
-/// `name`): it runs, and every mass balance closes.
-fn slide_field_spt_runs_with(name: &str, coupling: &str) {
-    let dir = scratch(name);
+    let dir = scratch("slide_field_spt_runs");
     let study = variant(
         &slide_field("281mg_m1", "spt_batched.study.json"),
         &dir,
         "short",
         |doc| {
-            doc["time"]["end"] = Value::from(300.0);
-            doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
+            doc["time"]["end"] = Value::from(600.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 300.0, 600.0]);
             doc["solver"]["linear_rtol"] = Value::from(1e-10);
-            doc["cells"]["coupling"] = Value::from(coupling);
         },
     );
     let out = dir.join("out");
@@ -1446,9 +1414,16 @@ fn slide_field_spt_runs_with(name: &str, coupling: &str) {
             assert_closes(terms);
         }
     }
+    let cells = &summary_json(&out)["cells"];
+    eprintln!(
+        "passes {}, halvings {}, unconverged {}, guarded {}",
+        cells["passes"], cells["halvings"], cells["unconverged"], cells["guarded"]
+    );
+    assert!(cells["passes"]["total"].as_u64().unwrap() > 0, "{cells}");
+    assert_eq!(cells["clamped_drives"], 0, "{cells}");
 }
 
-/// [`cells_parallel_matches_one`] on the mesh slidesim generates for one lobule (process 0
+/// [`cells_parallel_matches_one_on`] on the mesh slidesim generates for one lobule (process 0
 /// meshes, every process gets its part), with the linear study shortened to 15 min, the linear
 /// solves to 1e-12 and the cells to 1e-12 (rtol; atol 1e-16).
 ///

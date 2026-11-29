@@ -1,16 +1,14 @@
 //! Cell models on the coarse elements of a mesh: one instance of an SBML model per element
-//! ("cell"), coupled to the fields of a study by operator splitting.
+//! ("cell"), driven by the blood of the fields of a study.
 //!
 //! - [`CellSetup`] chooses the cells (the coarse elements in the `areas` of a [`CellsSpec`]) and
 //!   gives each its parameters: every [`contracts::CellParameter`] as the mean of its coefficient
 //!   over the element's tissue (the quadrature points of its finest children in the areas), the
 //!   replacement rule applied, and the volumes of the blood and of the cells from the porosity.
-//! - A [`CellSolver`] advances the cells over an interval, exchanging the linked species with
-//!   the blood, in the [`Coupling`] its model is compiled for: as states set to the blood at the
-//!   start of an advance ([`CellSolver::advance`], the split coupling; `pde::Exchange` gives the
-//!   means of the fields and takes the changes back), or driven along prescribed paths of the
-//!   blood, with the amounts the cells exchanged over the advance as the result
-//!   ([`CellSolver::advance_driven`], sbmlsim-core's driven species):
+//! - A [`CellSolver`] advances the cells over an interval with the linked species driven along
+//!   prescribed paths of the blood, with the amounts the cells exchanged over the advance as the
+//!   result ([`CellSolver::advance_driven`], sbmlsim-core's driven species; `pde::Exchange`
+//!   gives the means of the fields and takes the amounts back):
 //!   [`EngineCells`] runs one sbmlsim-core engine instance ([`sbmlsim_engine::Stepper`]) per
 //!   cell, on the model compiled to native code by sbmlsim-core's C target, without
 //!   WebAssembly; [`BatchedCells`] runs the cells of a process as one libCEED operator of the
@@ -67,7 +65,7 @@ pub use engine::EngineCells;
 #[cfg(not(feature = "native"))]
 pub use kernel::KernelCells;
 pub use kernel::KernelLayout;
-pub use model::{CellModel, Coupling};
+pub use model::CellModel;
 pub use parameters::CellSetup;
 
 /// A solver of the cells of a process: advances every cell over an interval, exchanging the
@@ -83,19 +81,6 @@ pub trait CellSolver {
     /// The ids of the states of the model, in the order of [`CellSolver::states`].
     fn state_ids(&self) -> &[String];
 
-    /// Advances every cell from `t0` to `t1` (s). `blood` holds per cell the concentrations of
-    /// the linked species in the blood (`n_cells * species().len()` values, cell by cell, in the
-    /// order of [`CellSolver::species`]), which are the cell's values at `t0`; it is replaced by
-    /// their values at `t1`. Collective.
-    ///
-    /// Errors (on every process, the same): [`CellsError::Element`] naming the first element
-    /// whose model fails, on the lowest process with one. After an error the cells are not
-    /// advanced again: every later call returns the same error and leaves the cells as they are.
-    ///
-    /// Errors also: [`CellsError::Invalid`] (on every process, no cell advanced) for cells whose
-    /// model is compiled for [`Coupling::Driven`].
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats>;
-
     /// Advances every cell from `t0` to `t1` (s) with the linked species driven: `path` holds
     /// per cell and species (`path[i * ns + s]`, `ns = species().len()`, in the order of
     /// [`CellSolver::species`]) the concentration of the blood at `t0` and its slope per s,
@@ -106,9 +91,11 @@ pub trait CellSolver {
     /// of the cells (the states `X__exchange`) are set to 0 at `t0`, so after the advance they
     /// hold `exchange`. Collective.
     ///
-    /// Errors: as [`CellSolver::advance`]; [`CellsError::Invalid`] (on every process, no cell
-    /// advanced) for cells whose model is compiled for [`Coupling::Split`], and for a path
-    /// which is not finite.
+    /// Errors (on every process, the same): [`CellsError::Element`] naming the first element
+    /// whose model fails, on the lowest process with one. After an error the cells are not
+    /// advanced again: every later call returns the same error and leaves the cells as they are.
+    /// [`CellsError::Invalid`] (on every process, no cell advanced) for a path which is not
+    /// finite or the wrong number of values.
     fn advance_driven(
         &mut self,
         t0: f64,
@@ -124,7 +111,7 @@ pub trait CellSolver {
     ///
     /// Errors: the kept error of a failed advance; [`CellsError::Unrestorable`] on the engine
     /// path for a model with events or algebraic rules (a stepper keeps what they change, which
-    /// a restore cannot take back; such a model is refused for the driven coupling when it is
+    /// a restore cannot take back; such a model is refused on the engine path when it is
     /// compiled, [`CellModel::new`]).
     fn checkpoint(&mut self) -> Result<()>;
 
@@ -245,10 +232,6 @@ impl CellSolver for Cells {
 
     fn state_ids(&self) -> &[String] {
         self.solver().state_ids()
-    }
-
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-        self.solver_mut().advance(t0, t1, blood)
     }
 
     fn advance_driven(

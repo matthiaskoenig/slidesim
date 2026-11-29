@@ -160,7 +160,12 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   integral of \(f_i - \kappa_i \int_{e_i} \phi u\) by the weights of the BDF steps over every node
   of the element, is what the coupling compares with the cells' exchange; at Dirichlet nodes the
   field neither loses nor gains it (the boundary holds them), and their share counts as
-  `resupply` of their tag.
+  `resupply` of their tag. The integrals of the terms start from zero at every start of the
+  amounts carried (`Problem::start_carried`, the start of a split step of the coupling): the
+  integral is affine in them, so every difference stays, and the amount an element carries
+  over a step is no difference of integrals since t = 0, which lost up to 0.2 % of it (the time
+  mean of the drive below zero in elements which exchanged much before and little now) where
+  the digits of the step drowned in those of the hours before.
 - **Checkpoints** (`Problem::checkpoint`, `Problem::restore`): the solution, its time and step,
   the integrals of the balance and of the element terms, the source and the terms, and the state of
   the multigrid (assembled and set up again if it was rebuilt since). A restore starts the time

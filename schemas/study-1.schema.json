@@ -42,21 +42,6 @@
       ],
       "type": "object"
     },
-    "CellCoupling": {
-      "description": "How the cells exchange the linked species with the fields.",
-      "oneOf": [
-        {
-          "const": "split",
-          "description": "The linked species are states of the cells, which a cell step depletes or fills without\ntransport, by Strang splitting: the coupling of milestone 4, kept for comparison until the\ndriven coupling replaces it.",
-          "type": "string"
-        },
-        {
-          "const": "driven",
-          "description": "The linked species follow the fields: the cells are driven along the path of the field\nover each split step, and the transport carries what they exchange, corrected exactly.",
-          "type": "string"
-        }
-      ]
-    },
     "CellParameter": {
       "additionalProperties": false,
       "description": "A model parameter set per element.",
@@ -133,7 +118,7 @@
     },
     "CellsSpec": {
       "additionalProperties": false,
-      "description": "Cell models at the elements of the mesh: one model instance per element, coupled to the\nfields by operator splitting.",
+      "description": "Cell models at the elements of the mesh: one model instance per element, driven by the fields\nthey are linked to over each split step, the transport carrying what they exchange.",
       "properties": {
         "areas": {
           "description": "Area tags of the mesh that hold cells; default all area tags.",
@@ -154,10 +139,6 @@
         "balance": {
           "description": "Spread the work of the cells evenly over the processes, default true: before each step\nof the cells, cells move from processes of more work to processes of less, by their step\nattempts in the step before (the mesh partition stays). A cell takes the same steps\nwherever it is advanced, so the results are the same either way, bit for bit. The\nengine path does not move the cells of a model with events, discontinuities or\nalgebraic rules (its integrator keeps state from one step to the next).",
           "type": "boolean"
-        },
-        "coupling": {
-          "$ref": "#/$defs/CellCoupling",
-          "description": "How the cells exchange the linked species with the fields, default `driven`."
         },
         "model": {
           "description": "SBML model, relative to the study file (`Study::load` leaves it as written).",
@@ -197,7 +178,7 @@
           "type": "array"
         },
         "split_step": {
-          "description": "Splitting step in s, must be > 0 and >= `time.dt`.",
+          "description": "Split step of the coupling of the cells and the fields in s (the longest advance of the\ncells along the fields), must be > 0 and >= `time.dt`.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"

@@ -331,26 +331,8 @@ pub enum CellSolverKind {
     Engine,
 }
 
-fn is_driven(coupling: &CellCoupling) -> bool {
-    *coupling == CellCoupling::Driven
-}
-
 fn batched() -> CellSolverKind {
     CellSolverKind::Batched
-}
-
-/// How the cells exchange the linked species with the fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CellCoupling {
-    /// The linked species are states of the cells, which a cell step depletes or fills without
-    /// transport, by Strang splitting: the coupling of milestone 4, kept for comparison until the
-    /// driven coupling replaces it.
-    Split,
-    /// The linked species follow the fields: the cells are driven along the path of the field
-    /// over each split step, and the transport carries what they exchange, corrected exactly.
-    #[default]
-    Driven,
 }
 
 fn default_rtol() -> f64 {
@@ -361,8 +343,8 @@ fn default_atol() -> f64 {
     1e-9
 }
 
-/// Cell models at the elements of the mesh: one model instance per element, coupled to the
-/// fields by operator splitting.
+/// Cell models at the elements of the mesh: one model instance per element, driven by the fields
+/// they are linked to over each split step, the transport carrying what they exchange.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CellsSpec {
@@ -383,12 +365,10 @@ pub struct CellsSpec {
     pub volumes: VolumeLink,
     /// Model parameters set per element.
     pub parameters: Vec<CellParameter>,
-    /// Splitting step in s, must be > 0 and >= `time.dt`.
+    /// Split step of the coupling of the cells and the fields in s (the longest advance of the
+    /// cells along the fields), must be > 0 and >= `time.dt`.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub split_step: f64,
-    /// How the cells exchange the linked species with the fields, default `driven`.
-    #[serde(default, skip_serializing_if = "is_driven")]
-    pub coupling: CellCoupling,
     /// Relative tolerance of the cell solver, default 1e-6.
     #[serde(default = "default_rtol")]
     pub rtol: f64,

@@ -18,11 +18,10 @@ use sbmlsim_c::{
 use sbmlsim_engine::Stepper;
 
 use crate::balance::Balance;
-use crate::model::{Blood, Exchange, Outputs, QModel, Work};
+use crate::model::{Drives, Outputs, QModel, Work, check_driven_advance};
 use crate::{
-    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, Coupling, H_MIN,
-    MAX_ATTEMPTS, OutputValue, Poison, Result, agree, failed_message, no_checkpoint,
-    unfinished_message,
+    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, H_MIN, MAX_ATTEMPTS,
+    OutputValue, Poison, Result, agree, failed_message, no_checkpoint, unfinished_message,
 };
 
 /// The QFunction of a library, of the signature of `CeedQFunctionUser`.
@@ -47,9 +46,7 @@ const _: () = assert!(size_of::<RosenbrockContext>() == 5 * size_of::<f64>());
 /// [`sbmlsim_engine::Stepper`] of the model of the C target per cell, the defaults, the cell's
 /// parameters, the initial assignments), so both paths start from the same states.
 ///
-/// An advance sets the linked species to their concentrations in the blood (as amounts, times
-/// the volume of their compartment, unless the model stores the concentration), or with the
-/// linked species driven ([`crate::Coupling::Driven`]) their paths into the parameters of each
+/// An advance sets the paths of the linked species (driven species) into the parameters of each
 /// cell and its accumulators to 0, then applies
 /// the operator once (it reads the fields of one set of vectors and writes the other): each cell
 /// steps until it reaches the end of the advance or fails, so a process reads and writes its
@@ -88,8 +85,8 @@ pub struct BatchedCells {
     /// other processes it advances ([`Balance`]); their states (with the blood), parameters and
     /// controls, then their states, controls and counts after it.
     points: Points,
-    /// The exchange with the blood.
-    exchange: Exchange,
+    /// The drives of the linked species.
+    drives: Drives,
     outputs: Outputs,
     time_unit_s: f64,
     rtol: f64,
@@ -278,8 +275,8 @@ fn finished(control: &[f64]) -> bool {
 
 impl BatchedCells {
     /// The cells of `setup` with the model `model_sbml` (an SBML document) as `spec` describes
-    /// it, on `ceed`: [`CellModel::new`] (for the batched path, whatever `spec.solver` says, and
-    /// [`Coupling::Split`]), then [`BatchedCells::with_model`]. Collective.
+    /// it, on `ceed`: [`CellModel::new`] (for the batched path, whatever `spec.solver` says),
+    /// then [`BatchedCells::with_model`]. Collective.
     pub fn new(
         setup: &CellSetup,
         spec: &CellsSpec,
@@ -290,7 +287,7 @@ impl BatchedCells {
             solver: contracts::CellSolverKind::Batched,
             ..spec.clone()
         };
-        let model = CellModel::new(&setup.comm(), &spec, model_sbml, Coupling::Split)?;
+        let model = CellModel::new(&setup.comm(), &spec, model_sbml)?;
         BatchedCells::with_model(setup, &spec, &model, ceed)
     }
 
@@ -366,7 +363,7 @@ impl BatchedCells {
             // At t = 0, a step to estimate, neither done nor failed.
             control: vec![0.0; n * CONTROL],
             counts: vec![0.0; n * COUNTS],
-            exchange: model.exchange.clone(),
+            drives: model.drives.clone(),
             outputs: Outputs::new(model, spec),
             time_unit_s: spec.time_unit_s,
             rtol: spec.rtol,
@@ -407,10 +404,20 @@ impl BatchedCells {
     /// which failed. With the balance on, the cells this process keeps and those of other
     /// processes it is sent are advanced here, and the others of this process elsewhere
     /// ([`Balance`]). Collective, if the balance is on.
-    fn advance_local(&mut self, t0: f64, t1: f64, blood: &mut Blood) -> Result<CellStats> {
+    fn advance_local(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
         let n = self.elements.len();
-        let (ns, nb, np) = (self.state_ids.len(), self.exchange.len(), self.n_parameters);
-        let valid = blood.check(&self.exchange, n, t0, t1);
+        let (ns, nb, np) = (
+            self.state_ids.len(),
+            self.drives.species.len(),
+            self.n_parameters,
+        );
+        let valid = check_driven_advance(n, nb, t0, t1, path, exchange);
         // Where a process cannot advance, none does: the error of the one which cannot.
         if !self.balance.plan(valid.is_ok())? {
             return valid.map(|()| CellStats::default());
@@ -425,17 +432,17 @@ impl BatchedCells {
                 control[CONTROL_DONE] = 0.0;
             }
         }
-        // The state of each cell with the blood, into `next` (the linked species set to it, or
-        // the accumulators to 0 and the paths into the parameters).
+        // The state of each cell into `next`, the accumulators set to 0, and the paths into the
+        // parameters.
         self.next.copy_from_slice(&self.states);
         let mut values = Vec::new();
         for i in 0..n {
             let y = &mut self.next[i * ns..(i + 1) * ns];
             let p = &mut self.parameters[i * np..(i + 1) * np];
-            if let Some(drives) = self.exchange.drives() {
-                drives.write(p, blood.path(i, nb), m0, self.time_unit_s, &mut values);
-            }
-            blood.start(&self.exchange, i, p, y);
+            let cell = &path[i * nb..(i + 1) * nb];
+            self.drives
+                .write(p, cell, m0, self.time_unit_s, &mut values);
+            self.drives.reset(y);
         }
         // The points: the cells kept, then those of other processes.
         let (next, parameters, control) = (&self.next, &self.parameters, &self.control);
@@ -542,8 +549,7 @@ impl BatchedCells {
         std::mem::swap(&mut self.states, &mut self.next);
         for i in 0..n {
             let y = &self.states[i * ns..(i + 1) * ns];
-            let p = &self.parameters[i * np..(i + 1) * np];
-            blood.finish(&self.exchange, i, p, y);
+            self.drives.read(y, &mut exchange[i * nb..(i + 1) * nb]);
         }
         self.t = t1;
         Ok(stats)
@@ -551,10 +557,15 @@ impl BatchedCells {
 
     /// An advance of every cell ([`BatchedCells::advance_local`]), its error on every process
     /// and kept. Collective.
-    fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
+    fn advance_all(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
         self.poison.check()?;
-        blood.check_coupling(&self.exchange)?;
-        let local = self.advance_local(t0, t1, &mut blood);
+        let local = self.advance_local(t0, t1, path, exchange);
         let agreed = agree(&self.comm.comm(), local);
         self.poison.keep(agreed)
     }
@@ -587,10 +598,6 @@ impl CellSolver for BatchedCells {
         &self.state_ids
     }
 
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-        self.advance_all(t0, t1, Blood::Split(blood))
-    }
-
     fn advance_driven(
         &mut self,
         t0: f64,
@@ -598,7 +605,7 @@ impl CellSolver for BatchedCells {
         path: &[[f64; 2]],
         exchange: &mut [f64],
     ) -> Result<CellStats> {
-        self.advance_all(t0, t1, Blood::Driven { path, exchange })
+        self.advance_all(t0, t1, path, exchange)
     }
 
     fn checkpoint(&mut self) -> Result<()> {

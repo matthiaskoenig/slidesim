@@ -11,10 +11,10 @@ use sbmlsim_c::CModel;
 use sbmlsim_engine::{EngineError, Stepper};
 
 use crate::balance::Balance;
-use crate::model::{Blood, Drives, Exchange, Outputs, Work, stateful};
+use crate::model::{Drives, Outputs, Work, check_driven_advance, stateful};
 use crate::{
-    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, Coupling, OutputValue,
-    Poison, Result, agree, agree_first, no_checkpoint, position,
+    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, OutputValue, Poison,
+    Result, agree, agree_first, no_checkpoint, position,
 };
 
 /// The cells of a process on sbmlsim-core's engine: the model translated to C, compiled once
@@ -22,14 +22,11 @@ use crate::{
 /// runs, see [`sbmlsim_c::Library::build`]), and one [`Stepper`] per cell, initialized with the
 /// cell's parameters ([`CellSetup::parameters`]) as a simulation initializes its model.
 ///
-/// An advance starts each stepper from the cell's state with the linked species set to their
-/// concentrations in the blood (as amounts, times the volume of their compartment, unless the
-/// model stores the concentration), and integrates it with CVODE (or IDA) and the tolerances of
-/// the spec, events included. Each stepper chooses its own steps, starting every advance
-/// afresh, so a cell does not depend on any other cell or on the number of processes. With the
-/// linked species driven ([`crate::Coupling::Driven`]), an advance sets their paths into the
-/// parameters of each stepper ([`Stepper::set_parameters`]) and starts it with the accumulators
-/// at 0 instead.
+/// An advance sets the paths of the linked species (driven species) into the parameters of each
+/// stepper ([`Stepper::set_parameters`]), starts it from the cell's state with the accumulators
+/// at 0, and integrates it with CVODE and the tolerances of the spec. Each stepper chooses its
+/// own steps, starting every advance afresh, so a cell does not depend on any other cell or on
+/// the number of processes.
 ///
 /// With the balance of the work ([`CellsSpec::balance`], `Balance`), a process advances some
 /// cells of others: each on a stepper of its own for the cell, made from the cell's parameters
@@ -43,8 +40,8 @@ pub struct EngineCells {
     state_ids: Vec<String>,
     /// Of every cell, `n_cells * state_ids.len()`.
     states: Vec<f64>,
-    /// The exchange with the blood.
-    exchange: Exchange,
+    /// The drives of the linked species.
+    drives: Drives,
     time_unit_s: f64,
     elements: Vec<u64>,
     centroids: Vec<[f64; 2]>,
@@ -101,10 +98,9 @@ impl std::fmt::Debug for EngineCells {
 
 impl EngineCells {
     /// The cells of `setup` with the model `model_sbml` (an SBML document) as `spec` describes
-    /// it: [`CellModel::new`] for [`Coupling::Split`], then [`EngineCells::with_model`].
-    /// Collective.
+    /// it: [`CellModel::new`], then [`EngineCells::with_model`]. Collective.
     pub fn new(setup: &CellSetup, spec: &CellsSpec, model_sbml: &str) -> Result<EngineCells> {
-        let model = CellModel::new(&setup.comm(), spec, model_sbml, Coupling::Split)?;
+        let model = CellModel::new(&setup.comm(), spec, model_sbml)?;
         EngineCells::with_model(setup, spec, &model)
     }
 
@@ -124,7 +120,7 @@ impl EngineCells {
         let CellModel {
             model,
             description,
-            exchange,
+            drives,
             ..
         } = model;
         let settings = IntegratorSettings {
@@ -180,7 +176,7 @@ impl EngineCells {
             species: spec.species.iter().map(|l| l.species.clone()).collect(),
             state_ids: description.states.iter().map(|s| s.id.clone()).collect(),
             states,
-            exchange: exchange.clone(),
+            drives: drives.clone(),
             time_unit_s: spec.time_unit_s,
             elements: setup.elements.clone(),
             centroids: setup.centroids.clone(),
@@ -217,19 +213,20 @@ impl EngineCells {
         &mut self,
         t0: f64,
         t1: f64,
-        blood: &mut Blood,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
     ) -> Result<CellStats, (u64, CellsError)> {
         let (n, ns) = (self.steppers.len(), self.state_ids.len());
-        let nb = self.exchange.len();
+        let nb = self.drives.species.len();
         let rank = self.comm.comm().rank();
         let here = |e: CellsError| (position(rank, 0), e);
-        let valid = blood.check(&self.exchange, n, t0, t1);
+        let valid = check_driven_advance(n, nb, t0, t1, path, exchange);
         // Where a process cannot advance, none does: the error of the one which cannot.
         if !self.balance.plan(valid.is_ok()).map_err(here)? {
             return valid.map(|()| CellStats::default()).map_err(here);
         }
         let (m0, m1) = (t0 / self.time_unit_s, t1 / self.time_unit_s);
-        let drives = self.exchange.drives();
+        let drives = &self.drives;
         // The first failure, by its position.
         let mut failure: Option<(u64, CellsError)> = None;
         let mut fail = |key: u64, e: CellsError| {
@@ -242,34 +239,29 @@ impl EngineCells {
             centroid,
             message: format!("the cell model failed from t = {t0} s to t = {t1} s: {e}"),
         };
-        // The state of each cell with the blood (the linked species set to it, or the
-        // accumulators to 0 and the paths into the parameters of its stepper). A cell whose
-        // paths its stepper refuses is not advanced.
+        // The state of each cell with the accumulators at 0, and the paths into the parameters
+        // of its stepper. A cell whose paths its stepper refuses is not advanced.
         self.inputs.copy_from_slice(&self.states);
         let mut refused = Vec::new();
         for (i, stepper) in self.steppers.iter_mut().enumerate() {
             let y = &mut self.inputs[i * ns..(i + 1) * ns];
-            blood.start(&self.exchange, i, stepper.parameters(), y);
-            if let Some(drives) = drives {
-                let path = blood.path(i, nb);
-                let unit = self.time_unit_s;
-                if let Err(e) = set_paths(stepper, drives, path, m0, unit, &mut self.paths) {
-                    fail(
-                        position(rank, i),
-                        failed(self.elements[i], self.centroids[i], e),
-                    );
-                    refused.push(i);
-                }
+            drives.reset(y);
+            let cell = &path[i * nb..(i + 1) * nb];
+            let unit = self.time_unit_s;
+            if let Err(e) = set_paths(stepper, drives, cell, m0, unit, &mut self.paths) {
+                fail(
+                    position(rank, i),
+                    failed(self.elements[i], self.centroids[i], e),
+                );
+                refused.push(i);
             }
         }
         // A cell sent: its element id (its bits), its index, its centroid, its parameters, its
         // state and its paths; back: its state, its steps and its rejected steps.
         let nc = self.change_ids.len();
-        let np = if drives.is_some() { 2 * nb } else { 0 };
-        let (sent, back) = (4 + nc + ns + np, ns + 2);
+        let (sent, back) = (4 + nc + ns + 2 * nb, ns + 2);
         let (inputs, elements, centroids) = (&self.inputs, &self.elements, &self.centroids);
         let changes = &self.changes;
-        let blood_ref = &*blood;
         let guests = self
             .balance
             .scatter(sent, |i, out| {
@@ -278,7 +270,7 @@ impl EngineCells {
                 out.extend_from_slice(&centroids[i]);
                 out.extend_from_slice(&changes[i * nc..(i + 1) * nc]);
                 out.extend_from_slice(&inputs[i * ns..(i + 1) * ns]);
-                out.extend(blood_ref.path(i, nb).iter().flatten());
+                out.extend(path[i * nb..(i + 1) * nb].iter().flatten());
             })
             .map_err(here)?;
         let start = Instant::now();
@@ -307,7 +299,7 @@ impl EngineCells {
         let mut from = 0;
         let mut received = self.balance.received().iter().copied().enumerate();
         let mut left = 0;
-        let mut path = Vec::with_capacity(nb);
+        let mut guest_path = Vec::with_capacity(nb);
         for record in guests.chunks_exact(sent) {
             while left == 0 {
                 let (q, count) = received.next().expect("a process of the cell");
@@ -318,8 +310,8 @@ impl EngineCells {
             let index = record[1] as usize;
             let centroid = [record[2], record[3]];
             let y = &record[4 + nc..4 + nc + ns];
-            path.clear();
-            path.extend(record[4 + nc + ns..].as_chunks::<2>().0);
+            guest_path.clear();
+            guest_path.extend(record[4 + nc + ns..].as_chunks::<2>().0);
             let error = |message: String| CellsError::Element {
                 element,
                 centroid,
@@ -344,17 +336,15 @@ impl EngineCells {
                 }
             };
             let advanced = stepper.and_then(|mut stepper| {
-                if let Some(drives) = drives {
-                    set_paths(
-                        &mut stepper,
-                        drives,
-                        &path,
-                        m0,
-                        self.time_unit_s,
-                        &mut self.paths,
-                    )
-                    .map_err(|e| failed(element, centroid, e))?;
-                }
+                set_paths(
+                    &mut stepper,
+                    drives,
+                    &guest_path,
+                    m0,
+                    self.time_unit_s,
+                    &mut self.paths,
+                )
+                .map_err(|e| failed(element, centroid, e))?;
                 let step = stepper
                     .advance(y, m0, m1)
                     .map_err(|e| failed(element, centroid, e))?;
@@ -387,9 +377,9 @@ impl EngineCells {
             return Err(failure);
         }
         self.balance.weights_mut().copy_from_slice(&self.attempts);
-        for (i, stepper) in self.steppers.iter().enumerate() {
+        for i in 0..n {
             let state = &self.states[i * ns..(i + 1) * ns];
-            blood.finish(&self.exchange, i, stepper.parameters(), state);
+            self.drives.read(state, &mut exchange[i * nb..(i + 1) * nb]);
         }
         self.t = t1;
         Ok(stats)
@@ -397,10 +387,15 @@ impl EngineCells {
 
     /// An advance of every cell ([`EngineCells::advance_local`]), its error on every process
     /// and kept. Collective.
-    fn advance_all(&mut self, t0: f64, t1: f64, mut blood: Blood) -> Result<CellStats> {
+    fn advance_all(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
         self.poison.check()?;
-        blood.check_coupling(&self.exchange)?;
-        let (local, key) = match self.advance_local(t0, t1, &mut blood) {
+        let (local, key) = match self.advance_local(t0, t1, path, exchange) {
             Ok(stats) => (Ok(stats), 0),
             Err((key, e)) => (Err(e), key),
         };
@@ -488,10 +483,6 @@ impl CellSolver for EngineCells {
         &self.state_ids
     }
 
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-        self.advance_all(t0, t1, Blood::Split(blood))
-    }
-
     fn advance_driven(
         &mut self,
         t0: f64,
@@ -499,7 +490,7 @@ impl CellSolver for EngineCells {
         path: &[[f64; 2]],
         exchange: &mut [f64],
     ) -> Result<CellStats> {
-        self.advance_all(t0, t1, Blood::Driven { path, exchange })
+        self.advance_all(t0, t1, path, exchange)
     }
 
     fn checkpoint(&mut self) -> Result<()> {
@@ -513,11 +504,11 @@ impl CellSolver for EngineCells {
         checkpoint.states.clone_from(&self.states);
         // The paths of the driven species of every cell, in the order of `Drives::indices`.
         checkpoint.parameters.clear();
-        if let Some(drives) = self.exchange.drives() {
-            for stepper in &self.steppers {
-                let p = stepper.parameters();
-                checkpoint.parameters.extend(drives.indices().map(|k| p[k]));
-            }
+        for stepper in &self.steppers {
+            let p = stepper.parameters();
+            checkpoint
+                .parameters
+                .extend(self.drives.indices().map(|k| p[k]));
         }
         checkpoint.attempts.clone_from(&self.attempts);
         checkpoint.weights.clear();
@@ -531,33 +522,32 @@ impl CellSolver for EngineCells {
     fn restore(&mut self) -> Result<()> {
         self.poison.check()?;
         let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
-        if let Some(drives) = self.exchange.drives() {
-            let m = drives.indices().count();
-            // The steppers are the own cells of the process, every one of them, for the life of
-            // the cells: the balance of the work moves cells to the steppers of other processes
-            // (guests, whose paths come with each advance), never these. So the values of the
-            // checkpoint are one block per stepper, in their order.
-            if checkpoint.parameters.len() != self.steppers.len() * m {
-                return Err(CellsError::Invalid(format!(
-                    "a checkpoint of the paths of {} values for {} cells of {m} values",
-                    checkpoint.parameters.len(),
-                    self.steppers.len()
-                )));
-            }
-            for (i, stepper) in self.steppers.iter_mut().enumerate() {
-                let values = &checkpoint.parameters[i * m..(i + 1) * m];
-                self.paths.values.clear();
-                self.paths
-                    .values
-                    .extend(drives.indices().zip(values.iter().copied()));
-                // The values the stepper had before, which its model took once: a failure here
-                // is not expected, and it is the error of the cell.
-                set_values(stepper, &mut self.paths).map_err(|e| CellsError::Element {
-                    element: self.elements[i],
-                    centroid: self.centroids[i],
-                    message: format!("the cell model refused the paths of its checkpoint: {e}"),
-                })?;
-            }
+        let drives = &self.drives;
+        let m = drives.indices().count();
+        // The steppers are the own cells of the process, every one of them, for the life of
+        // the cells: the balance of the work moves cells to the steppers of other processes
+        // (guests, whose paths come with each advance), never these. So the values of the
+        // checkpoint are one block per stepper, in their order.
+        if checkpoint.parameters.len() != self.steppers.len() * m {
+            return Err(CellsError::Invalid(format!(
+                "a checkpoint of the paths of {} values for {} cells of {m} values",
+                checkpoint.parameters.len(),
+                self.steppers.len()
+            )));
+        }
+        for (i, stepper) in self.steppers.iter_mut().enumerate() {
+            let values = &checkpoint.parameters[i * m..(i + 1) * m];
+            self.paths.values.clear();
+            self.paths
+                .values
+                .extend(drives.indices().zip(values.iter().copied()));
+            // The values the stepper had before, which its model took once: a failure here
+            // is not expected, and it is the error of the cell.
+            set_values(stepper, &mut self.paths).map_err(|e| CellsError::Element {
+                element: self.elements[i],
+                centroid: self.centroids[i],
+                message: format!("the cell model refused the paths of its checkpoint: {e}"),
+            })?;
         }
         self.states.copy_from_slice(&checkpoint.states);
         self.attempts.copy_from_slice(&checkpoint.attempts);

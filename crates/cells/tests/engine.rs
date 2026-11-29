@@ -15,8 +15,8 @@ use std::sync::Arc;
 use ceed::Ceed;
 use cells::{BatchedCells, CellSetup, CellSolver, CellsError, EngineCells};
 use common::{
-    c_cache, ceed, finest, linear_spec, mesh, model, oscillator_model, parameter, spt_spec, table,
-    testdata,
+    advance, advance_held, c_cache, ceed, finest, linear_spec, mesh, model, oscillator_model,
+    parameter, spt_spec, table, testdata,
 };
 use contracts::{
     CellParameter, CellSolverKind, CellsSpec, Coefficient, MapSpec, Replace, Scene, SpeciesLink,
@@ -411,8 +411,10 @@ fn study_start_checks() {
     assert!(ids.contains(&"k") && ids.contains(&"A"), "{e}");
 }
 
-/// The SPT model on 10 coarse elements of `lobule_toy`, the blood held fixed: each cell is the
-/// standalone stepper of its parameters (the same code, so the same values).
+/// The SPT model on 10 coarse elements of `lobule_toy`, the blood held fixed (`S_ext` and
+/// `P_ext` driven along constant paths): each cell is the standalone stepper of its parameters
+/// with the same paths (the same code, so the same values), and the exchange of each cell its
+/// accumulators.
 #[test]
 fn engine_cells_match_stepper() {
     c_cache();
@@ -437,7 +439,8 @@ fn engine_cells_match_stepper() {
     assert_eq!(cells.n_cells(), n);
     assert_eq!(cells.species(), ["S_ext", "P_ext"]);
 
-    let source = sbmlsim_c::generate(&sbml).unwrap();
+    let driven = ["S_ext".to_string(), "P_ext".to_string()];
+    let source = sbmlsim_c::generate_with(&sbml, &driven).unwrap();
     let library = sbmlsim_c::Library::build(&source.code).unwrap();
     let model = sbmlsim_c::CModel::new(library, &source.description).unwrap();
     let description = Arc::new(source.description);
@@ -450,11 +453,8 @@ fn engine_cells_match_stepper() {
     assert_eq!(cells.state_ids(), ids.as_slice());
     let ns = ids.len();
     let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
-    let vext = description
-        .parameters
-        .iter()
-        .position(|p| p.id == "Vext")
-        .unwrap();
+    let drives = description.driven.clone();
+    let t_ref = description.t_ref.unwrap();
     let mut steppers: Vec<Stepper> = setup
         .parameters
         .iter()
@@ -469,19 +469,24 @@ fn engine_cells_match_stepper() {
         })
         .collect();
     let fixed: Vec<f64> = (0..n).flat_map(|i| [0.5 + 0.4 * i as f64, 0.1]).collect();
-    let mut blood = vec![0.0; 2 * n];
+    let mut exchange = vec![0.0; 2 * n];
     let mut steps = 0;
     for step in 0..6 {
         let (t0, t1) = (600.0 * step as f64, 600.0 * (step + 1) as f64);
-        blood.copy_from_slice(&fixed);
-        let stats = cells.advance(t0, t1, &mut blood).unwrap();
+        let stats = advance_held(&mut cells, t0, t1, &fixed, &mut exchange).unwrap();
         steps += stats.steps;
         assert!(stats.seconds >= 0.0);
         for (i, stepper) in steppers.iter_mut().enumerate() {
-            let volume = stepper.parameters()[vext];
+            let mut paths = vec![(t_ref, t0 / 60.0)];
+            for (k, d) in drives.iter().enumerate() {
+                paths.push((d.value, fixed[2 * i + k]));
+                paths.push((d.slope, 0.0));
+            }
+            stepper.set_parameters(&paths).unwrap();
             let mut y = stepper.state().to_vec();
-            y[state("S_ext")] = fixed[2 * i] * volume;
-            y[state("P_ext")] = fixed[2 * i + 1] * volume;
+            for d in &drives {
+                y[d.exchange as usize] = 0.0;
+            }
             stepper.advance(&y, t0 / 60.0, t1 / 60.0).unwrap();
             let expected = stepper.state();
             let actual = &cells.states()[i * ns..(i + 1) * ns];
@@ -492,20 +497,20 @@ fn engine_cells_match_stepper() {
                     ids[k]
                 );
             }
-            for (k, species) in ["S_ext", "P_ext"].iter().enumerate() {
-                let e = expected[state(species)] / volume;
-                let a = blood[2 * i + k];
+            for (k, d) in drives.iter().enumerate() {
+                let e = expected[d.exchange as usize];
+                let a = exchange[2 * i + k];
                 assert!((a - e).abs() <= 1e-12 * e.abs(), "{a} against {e}");
             }
         }
     }
     assert!(steps > 0);
-    // The outputs: the states, species as concentrations, then the rule target protein, which
-    // pattern 7 sets to protein_ext.
+    // The outputs: the states, species as concentrations, the driven species (their paths), then
+    // the rule target protein, which pattern 7 sets to protein_ext.
     let values = cells.output_values();
     let names: Vec<&str> = values.iter().map(|v| v.id.as_str()).collect();
     let mut expected_names: Vec<&str> = ids.iter().map(String::as_str).collect();
-    expected_names.push("protein");
+    expected_names.extend(["S_ext", "P_ext", "protein"]);
     assert_eq!(names, expected_names);
     for (v, compartment) in [("S_ext", "Vext"), ("S", "Vli"), ("T", "Vli")] {
         let value = &values[names.iter().position(|n| *n == v).unwrap()];
@@ -532,9 +537,9 @@ fn engine_cells_match_stepper() {
             .1;
         assert!((row[no - 1] - protein).abs() <= 1e-14, "cell {i}: {row:?}");
     }
-    // The substrate is taken up: S_ext falls in every cell over a step.
+    // The substrate is taken up: every cell takes S_ext from the blood over a step.
     for i in 0..n {
-        assert!(blood[2 * i] < fixed[2 * i], "cell {i}");
+        assert!(exchange[2 * i] < 0.0, "cell {i}");
     }
     let per_cell = cells.memory_bytes() / n;
     println!("memory per cell: {per_cell} bytes");
@@ -589,8 +594,8 @@ fn failure_on_one_process_stops_all() {
         .unwrap();
     let element = u64::try_from(element).unwrap();
     let mut cells = EngineCells::new(&setup, &spec, &model("linear_uptake.xml")).unwrap();
-    let mut blood = vec![1.0; cells.n_cells()];
-    match cells.advance(0.0, 600.0, &mut blood) {
+    let blood = vec![1.0; cells.n_cells()];
+    match advance(&mut cells, 0.0, 600.0, &blood) {
         Err(CellsError::Element {
             element: id,
             message,
@@ -604,8 +609,7 @@ fn failure_on_one_process_stops_all() {
     }
     // The cells are not advanced again: the same error, the states as they were.
     let states = cells.states().to_vec();
-    let mut blood = vec![1.0; cells.n_cells()];
-    match cells.advance(600.0, 1200.0, &mut blood) {
+    match advance(&mut cells, 600.0, 1200.0, &blood) {
         Err(CellsError::Element { element: id, .. }) => assert_eq!(id, element),
         other => panic!("expected the error again, got {other:?}"),
     }
@@ -675,18 +679,24 @@ fn cells_outlive_the_mesh() {
     drop(fine);
     drop(mesh);
     let n = engine.n_cells();
-    let mut blood = vec![1.0; n];
-    engine.advance(0.0, 600.0, &mut blood).unwrap();
-    assert!(blood.iter().all(|b| b.is_finite() && *b < 1.0), "{blood:?}");
-    let mut blood = vec![1.0; n];
-    batched.advance(0.0, 600.0, &mut blood).unwrap();
-    assert!(blood.iter().all(|b| b.is_finite() && *b < 1.0), "{blood:?}");
+    let blood = vec![1.0; n];
+    let mut exchange = vec![0.0; n];
+    advance_held(&mut engine, 0.0, 600.0, &blood, &mut exchange).unwrap();
+    assert!(
+        exchange.iter().all(|e| e.is_finite() && *e < 0.0),
+        "{exchange:?}"
+    );
+    advance_held(&mut batched, 0.0, 600.0, &blood, &mut exchange).unwrap();
+    assert!(
+        exchange.iter().all(|e| e.is_finite() && *e < 0.0),
+        "{exchange:?}"
+    );
 }
 
 /// On 2 and 3 processes, the cells of the engine path advance alike with and without the
 /// balance of their work (`cells.balance`): the oscillator model on every coarse element of
 /// `lobule_toy`, its frequency a function of the centroid and 4 times higher on process 0, 3
-/// advances of 10 s: the states, the outputs and the blood of every cell bit for bit equal, and
+/// advances of 10 s: the states, the outputs and the exchange of every cell bit for bit equal, and
 /// the steps and rejected steps of every advance, summed over the processes. The balance moved
 /// work: the steps of a process differ in some advance.
 #[test]
@@ -724,21 +734,22 @@ fn balanced_cells_match_unbalanced() {
             cell.iter_mut().find(|(id, _)| id == "w").unwrap().1 = w;
         }
         let mut cells = EngineCells::new(&setup, &spec, &sbml).unwrap();
-        let mut blood: Vec<f64> = setup
+        let blood: Vec<f64> = setup
             .centroids
             .iter()
             .map(|[x, _]| 1.0 + 0.001 * x)
             .collect();
+        let mut exchange = vec![0.0; blood.len()];
         let local: Vec<(u64, u64)> = (0..3)
             .map(|k| {
                 let (t0, t1) = (10.0 * k as f64, 10.0 * (k + 1) as f64);
-                let stats = cells.advance(t0, t1, &mut blood).unwrap();
+                let stats = advance_held(&mut cells, t0, t1, &blood, &mut exchange).unwrap();
                 (stats.steps, stats.rejected)
             })
             .collect();
         let mut outputs = Vec::new();
         cells.outputs(&mut outputs);
-        (local, cells.states().to_vec(), outputs, blood)
+        (local, cells.states().to_vec(), outputs, exchange)
     };
     let (off, on) = (run(false), run(true));
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();

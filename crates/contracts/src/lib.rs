@@ -21,7 +21,7 @@ pub use scene::{
     SCENE_VERSION, Scene, SizeField, Units, ZonationSpec, schema_scene,
 };
 pub use study::{
-    BoundarySpec, CellCoupling, CellParameter, CellSolverKind, CellsSpec, Coefficient, Condition,
+    BoundarySpec, CellParameter, CellSolverKind, CellsSpec, Coefficient, Condition,
     DEFAULT_LINEAR_RTOL, Direction, FieldSpec, MeshOptions, Perfusion, PressureBoundary,
     RasterOptions, Replace, ResultOptions, STUDY_VERSION, SolverOptions, SpeciesLink, Study, Table,
     TimeSpec, VolumeLink, check_cells, check_maps, schema_study,

@@ -38,7 +38,7 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)).
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
-   driven coupling (or Strang splitting, `cells.coupling` `split`; [Cell models](methods/cells.md)).
+   driven coupling ([Cell models](methods/cells.md)).
 5. At each output time (time 0 before any step) writes every field, and with cells the cells,
    as VTU files and into `result.zarr`; at the end, process 0 writes `summary.json`.
 
@@ -166,8 +166,7 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     of passes without the fixed point of their coefficients (`unconverged`, their remainder given
     back exactly), the tries which needed passes beyond the budget for a remainder the elements
     can give (`guarded`), and the means of the fields clamped at zero for the drive of the cells
-    (`clamped_drives`, a last guard: the transport keeps the fields non-negative, so it stays 0);
-    all zero for the split coupling.
+    (`clamped_drives`, a last guard: the transport keeps the fields non-negative, so it stays 0).
 
 `phases`
 :   The wall time of process 0 in each phase of the run (s), separated by barriers: `setup` (from
@@ -192,9 +191,8 @@ A study with a `cells` section runs an SBML cell model on every coarse element o
 mesh before its refinements), coupled to the fields by the driven coupling: per split step
 `cells.split_step`, the linked fields step with what the cells exchange as sinks and sources of
 each element, the cells follow the blood of their element over the step, the passes repeat until
-the two agree, and the rest is given back to the fields exactly (with `"coupling": "split"`,
-Strang splitting: the cells over half of the split step, the fields over all of it, the cells
-over the other half). The run also writes `cells_<index>.vtu`, and `summary.json` gets `cells`.
+the two agree, and the rest is given back to the fields exactly. The run also writes
+`cells_<index>.vtu`, and `summary.json` gets `cells`.
 
 The model is translated to C and compiled with `$CC` (or `cc`) at the start of the run, and
 cached in `$SBMLSIM_C_CACHE` (default `$XDG_CACHE_HOME/sbmlsim/c` or `~/.cache/sbmlsim/c`), so a

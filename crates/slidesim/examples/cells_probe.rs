@@ -10,8 +10,8 @@
 use std::process::ExitCode;
 
 use ceed::{Ceed, DEFAULT_RESOURCE};
+use cells::CellModel;
 use cells::probe::{self, Probe};
-use cells::{CellModel, Coupling};
 use petsc::Petsc;
 
 fn main() -> ExitCode {
@@ -37,7 +37,7 @@ fn run() -> Result<String, Box<dyn std::error::Error>> {
     let petsc = Petsc::init(&[])?;
     let comm = petsc.comm();
     let ceed = Ceed::new(DEFAULT_RESOURCE)?;
-    let model = CellModel::new(&comm, &probe.cells, &sbml, Coupling::Driven)?;
+    let model = CellModel::new(&comm, &probe.cells, &sbml)?;
     let advances = probe::run(&comm, &ceed, &probe, &model)?;
     Ok(serde_json::to_string(&advances)?)
 }

@@ -51,31 +51,16 @@ impl Artifacts {
         }
     }
 
-    /// The kernel of the SPT cell model.
+    /// The kernel of the SPT cell model, its linked species `S_ext` and `P_ext` driven.
     fn spt_kernel(&self) -> PathBuf {
         self.kernels.join("spt_liver_cell")
     }
 
-    /// The kernel of the SPT cell model with its linked species `S_ext` and `P_ext` driven.
-    fn spt_driven_kernel(&self) -> PathBuf {
-        self.kernels.join("spt_liver_cell_driven")
-    }
-
-    /// The kernel of the SPT cell model for the coupling of `study` (`cells.coupling`, driven by
-    /// default): the linked species driven, or (split) states.
-    fn spt_kernel_of(&self, study: &Value) -> PathBuf {
-        if study["cells"]["coupling"] == "split" {
-            self.spt_kernel()
-        } else {
-            self.spt_driven_kernel()
-        }
-    }
-
-    /// Runs `inputs` in `slidesim.wasm` with the SPT kernel of the coupling of its study.
+    /// Runs `inputs` in `slidesim.wasm` with the SPT kernel.
     fn run_wasm(&self, inputs: &Value, max_pages: Option<u64>) -> anyhow::Result<Outputs> {
         run(
             &self.slidesim_wasm,
-            &self.spt_kernel_of(&inputs["study"]),
+            &self.spt_kernel(),
             &self.mathlib,
             &inputs.to_string(),
             max_pages,
@@ -225,36 +210,25 @@ fn assert_bitwise(what: &str, a: &[f64], b: &[f64]) {
     );
 }
 
-/// The native run of the SPT study of one hour on the lobule (one process) by Strang splitting
-/// (`cells.coupling` `split`) and the wasm run on the native mesh (the kernel without driven
-/// species) agree: the mesh arrays bitwise, the fields within 1e-5 of each field's maximum at
-/// every output time, the cell values within `1e-4 |y| + 1e-8`.
+/// The native run of the SPT study of one hour on the lobule (one process) and the wasm run on
+/// the native mesh (the kernel with `S_ext` and `P_ext` driven) agree: the passes of the
+/// coupling decide alike in both builds, the mesh arrays are bitwise equal, the fields within
+/// 1e-5 of each field's maximum at every output time, the cell values within `1e-4 |y| + 1e-8`.
 #[test]
 fn lobule_matches_native() {
-    let study = spt_study("lobule_matches_native", "split");
+    let study = spt_study("lobule_matches_native");
     let (native, wasm) = native_and_wasm("lobule_matches_native", &study);
     assert_agreement(&native, &wasm);
 }
 
-/// [`lobule_matches_native`] by the driven coupling (`cells.coupling` `driven`, the default),
-/// the kernel with `S_ext` and `P_ext` driven: the passes of the coupling decide alike in both
-/// builds, and the results agree within the same bounds.
-#[test]
-fn driven_lobule_matches_native() {
-    let study = spt_study("driven_lobule_matches_native", "driven");
-    let (native, wasm) = native_and_wasm("driven_lobule_matches_native", &study);
-    assert_agreement(&native, &wasm);
-}
-
-/// The SPT study of one hour on the lobule with the coupling `coupling`, written into
-/// `target/tmp/<name>` with the paths of its scene and its model made absolute.
-fn spt_study(name: &str, coupling: &str) -> PathBuf {
+/// The SPT study of one hour on the lobule, written into `target/tmp/<name>` with the paths of
+/// its scene and its model made absolute.
+fn spt_study(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let mut study = read_json(&lobules().join("spt_1h.study.json"));
     study["scene"] = json!(lobules().join("scene.json"));
     study["cells"]["model"] = json!(root().join("testdata/models/spt_liver_cell.xml"));
-    study["cells"]["coupling"] = json!(coupling);
     let path = dir.join("study.json");
     std::fs::write(&path, study.to_string()).unwrap();
     path
@@ -361,11 +335,9 @@ fn cell_failure_matches_native() {
     assert_eq!(wasm_tail, native_tail);
 }
 
-/// The SPT study of one hour with the coupling `coupling` in `slidesim.wasm` with the kernel in
-/// `kernel_dir`: its error.
-fn wasm_error(a: &Artifacts, kernel_dir: &Path, coupling: &str) -> String {
-    let mut study = read_json(&lobules().join("spt_1h.study.json"));
-    study["cells"]["coupling"] = json!(coupling);
+/// The SPT study of one hour in `slidesim.wasm` with the kernel in `kernel_dir`: its error.
+fn wasm_error(a: &Artifacts, kernel_dir: &Path) -> String {
+    let study = read_json(&lobules().join("spt_1h.study.json"));
     let inputs = json!({
         "scene": read_json(&lobules().join("scene.json")),
         "study": study,
@@ -392,22 +364,22 @@ fn kernel_1_is_refused() {
     layout["version"] = json!("kernel/1");
     std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
     std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
-    let message = wasm_error(&a, &dir, "split");
+    let message = wasm_error(&a, &dir);
     assert!(
         message.contains("the kernel is of the contract 'kernel/1', slidesim reads 'kernel/2'"),
         "{message}"
     );
 }
 
-/// The kernel of the SPT model with the linked species driven (`S_ext` and `P_ext`,
-/// `compileKernel(sbml, { driven })`) gives cells of the driven coupling: the kernel initializes
-/// them (the paths and the accumulators among its parameters and states), and a study of the
-/// split coupling refuses it when it starts, instead of running a model whose linked species
-/// are no states.
+/// The kernel of the SPT model drives the linked species (`S_ext` and `P_ext`,
+/// `compileKernel(sbml, { driven })`): the paths and the accumulators are among its parameters
+/// and states. A kernel which drives no species (its description without driven species) is
+/// refused when a study starts, naming the species, instead of running a model whose linked
+/// species are no states.
 #[test]
-fn driven_kernel_is_the_driven_coupling() {
+fn kernel_drives_the_linked_species() {
     let a = Artifacts::load();
-    let layout = read_json(&a.spt_driven_kernel().join("kernel.json"));
+    let mut layout = read_json(&a.spt_kernel().join("kernel.json"));
     let driven: Vec<&str> = layout["model"]["driven"]
         .as_array()
         .unwrap()
@@ -422,12 +394,13 @@ fn driven_kernel_is_the_driven_coupling() {
         .map(|s| s.as_str().unwrap())
         .collect();
     assert!(states.contains(&"S_ext__exchange") && !states.contains(&"S_ext"));
-    let message = wasm_error(&a, &a.spt_driven_kernel(), "split");
+    let dir = fresh_dir("kernel_drives_the_linked_species");
+    layout["model"]["driven"] = json!([]);
+    std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
+    std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
+    let message = wasm_error(&a, &dir);
     assert!(
-        message.contains(
-            "cells: the kernel drives the linked species, and cells.coupling \"split\" needs a \
-             kernel which drives none"
-        ),
+        message.contains("drives the species [], not the linked species of cells.species [S_ext, P_ext]"),
         "{message}"
     );
 }
@@ -527,7 +500,7 @@ fn kernel_driven_matches_native() {
     let native: Value = serde_json::from_slice(&output.stdout).unwrap();
     let wasm = probe(
         &a.probe_wasm,
-        &a.spt_driven_kernel(),
+        &a.spt_kernel(),
         &a.mathlib,
         &request.to_string(),
     )

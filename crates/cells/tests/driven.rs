@@ -1,4 +1,4 @@
-//! Tests of the driven coupling of the cells ([`Coupling::Driven`]): the linked species driven
+//! Tests of the driven cells: the linked species driven
 //! along prescribed paths of the blood ([`CellSolver::advance_driven`]), the amounts the cells
 //! exchanged as the result, the checkpoint and restore of the cells, on the engine and the
 //! batched paths. The kernel path (the browser build) runs in wasm only: `wasm/host` tests it.
@@ -9,7 +9,7 @@
 mod common;
 
 use ceed::Ceed;
-use cells::{BatchedCells, CellModel, CellSetup, CellSolver, CellsError, Coupling, EngineCells};
+use cells::{BatchedCells, CellModel, CellSetup, CellSolver, CellsError, EngineCells};
 use common::{
     c_cache, ceed, finest, linear_spec, mesh, model, oscillator_model, parameter, spt_spec,
     testdata,
@@ -105,14 +105,7 @@ fn driven_spt(
     atol: f64,
 ) -> Box<dyn CellSolver> {
     let (setup, spec) = spt_cells(p, ceed, solver, rtol, atol);
-    let model = CellModel::new(
-        &p.comm(),
-        &spec,
-        &model("spt_liver_cell.xml"),
-        Coupling::Driven,
-    )
-    .unwrap();
-    assert_eq!(model.coupling(), Coupling::Driven);
+    let model = CellModel::new(&p.comm(), &spec, &model("spt_liver_cell.xml")).unwrap();
     match solver {
         CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
         CellSolverKind::Batched => {
@@ -286,7 +279,7 @@ fn driven_linear(
     };
     let porosity = Coefficient::Constant(0.2);
     let setup = CellSetup::new(&fine, &mesh, &spec, &Maps::default(), &porosity).unwrap();
-    let model = CellModel::new(&p.comm(), &spec, sbml, Coupling::Driven).unwrap();
+    let model = CellModel::new(&p.comm(), &spec, sbml).unwrap();
     match solver {
         CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
         CellSolverKind::Batched => {
@@ -370,14 +363,12 @@ fn driven_species_are_outputs() {
 }
 
 /// A model with events (`linear_uptake.xml` whose event sets `A` to 0 at t = 1 s): the engine
-/// path refuses it for the driven coupling when it is compiled, naming the events (its steppers
-/// keep what events change, which a restore cannot take back), and refuses a checkpoint of its
-/// cells in the split coupling, which still runs; the batched path refuses events anyway.
+/// path refuses it when it is compiled, naming the events (its steppers keep what events change,
+/// which a restore of the cells cannot take back); the batched path refuses events anyway.
 #[test]
-fn engine_refuses_stateful_driven_models() {
+fn engine_refuses_unrestorable_models() {
     c_cache();
     let p = Petsc::init(&[]).unwrap();
-    let ceed = ceed();
     let event = r#"<listOfEvents><event id="reset" useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="A"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>"#;
     let sbml = model("linear_uptake.xml").replace("</model>", &format!("{event}</model>"));
     let spec = |solver| CellsSpec {
@@ -385,7 +376,7 @@ fn engine_refuses_stateful_driven_models() {
         ..linear_spec(vec![parameter("k", Coefficient::Constant(0.1))])
     };
     let engine = spec(CellSolverKind::Engine);
-    let e = CellModel::new(&p.comm(), &engine, &sbml, Coupling::Driven).unwrap_err();
+    let e = CellModel::new(&p.comm(), &engine, &sbml).unwrap_err();
     assert!(matches!(e, CellsError::Unrestorable { .. }), "{e:?}");
     assert!(
         e.to_string()
@@ -393,19 +384,8 @@ fn engine_refuses_stateful_driven_models() {
         "{e}"
     );
     let batched = spec(CellSolverKind::Batched);
-    let e = CellModel::new(&p.comm(), &batched, &sbml, Coupling::Driven).unwrap_err();
+    let e = CellModel::new(&p.comm(), &batched, &sbml).unwrap_err();
     assert!(matches!(e, CellsError::Unsupported { .. }), "{e:?}");
-
-    let mesh = mesh(&p, "lobule_toy.msh", 0);
-    let fine = finest(&mesh, &ceed);
-    let porosity = Coefficient::Constant(0.2);
-    let setup = CellSetup::new(&fine, &mesh, &engine, &Maps::default(), &porosity).unwrap();
-    let model = CellModel::new(&p.comm(), &engine, &sbml, Coupling::Split).unwrap();
-    let mut cells = EngineCells::with_model(&setup, &engine, &model).unwrap();
-    let e = cells.checkpoint().unwrap_err();
-    assert!(matches!(e, CellsError::Unrestorable { .. }), "{e:?}");
-    let mut blood = vec![1.0; cells.n_cells()];
-    cells.advance(0.0, 2.0, &mut blood).unwrap();
 }
 
 /// On both paths: over every advance, the amounts of the substrate and the product in a cell
@@ -454,15 +434,12 @@ fn exchange_is_conserved() {
     }
 }
 
-/// The couplings are not mixed: cells of a driven model refuse `advance`, cells of a split model
-/// `advance_driven`, on both paths, without advancing or failing the cells (a right advance
-/// works after it). Paths and exchanges not one per cell and species and paths which are not
-/// finite are refused (and, as every refused advance, fail the cells: every later call, of
-/// either coupling and a checkpoint, gives the same error). A driven model checks the
-/// compartments of its linked species as a split one does (on the model without driven
-/// species).
+/// Paths and exchanges not one per cell and species and paths which are not finite are refused,
+/// on both paths (and, as every refused advance, fail the cells: every later call and a
+/// checkpoint give the same error); a right advance works. The model checks the compartments of
+/// its linked species (on the model without driven species).
 #[test]
-fn couplings_are_not_mixed() {
+fn advances_are_checked() {
     c_cache();
     let p = Petsc::init(&[]).unwrap();
     let ceed = ceed();
@@ -474,66 +451,44 @@ fn couplings_are_not_mixed() {
     for solver in [CellSolverKind::Engine, CellSolverKind::Batched] {
         let (setup, spec) = spt_cells(&p, &ceed, solver, 1e-6, 1e-9);
         let n = setup.cells.len();
-        let models = [Coupling::Split, Coupling::Driven].map(|coupling| {
-            let model = CellModel::new(&p.comm(), &spec, &sbml, coupling).unwrap();
-            assert_eq!(model.coupling(), coupling);
-            model
-        });
-        let cells = |coupling: Coupling| -> Box<dyn CellSolver> {
-            let model = &models[usize::from(coupling == Coupling::Driven)];
+        let model = CellModel::new(&p.comm(), &spec, &sbml).unwrap();
+        let cells = || -> Box<dyn CellSolver> {
             match solver {
                 CellSolverKind::Engine => {
-                    Box::new(EngineCells::with_model(&setup, &spec, model).unwrap())
+                    Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap())
                 }
                 CellSolverKind::Batched => {
-                    Box::new(BatchedCells::with_model(&setup, &spec, model, &ceed).unwrap())
+                    Box::new(BatchedCells::with_model(&setup, &spec, &model, &ceed).unwrap())
                 }
             }
         };
-        let mut blood = vec![1.0; 2 * n];
         let path = vec![[1.0, 0.0]; 2 * n];
         let mut exchange = vec![0.0; 2 * n];
 
-        let mut split = cells(Coupling::Split);
-        let e = split
-            .advance_driven(0.0, 60.0, &path, &mut exchange)
-            .unwrap_err();
-        invalid(
-            e,
-            "an advance of the driven coupling (advance_driven) on cells whose model is \
-             compiled for the split coupling (advance)",
-        );
-        split.advance(0.0, 60.0, &mut blood).unwrap();
-
-        let mut driven = cells(Coupling::Driven);
-        let e = driven.advance(0.0, 60.0, &mut blood).unwrap_err();
-        invalid(
-            e,
-            "an advance of the split coupling (advance) on cells whose model is compiled for \
-             the driven coupling (advance_driven)",
-        );
-        driven
+        cells()
             .advance_driven(0.0, 60.0, &path, &mut exchange)
             .unwrap();
         assert!(exchange.iter().all(|e| e.is_finite() && *e != 0.0));
 
-        let mut failed = cells(Coupling::Driven);
+        let mut failed = cells();
         let e = failed
             .advance_driven(0.0, 60.0, &path[1..], &mut exchange)
             .unwrap_err();
         invalid(e, &format!("{} path values for {n} cells", 2 * n - 1));
         // Failed cells give their kept error, before any check of a later call.
-        let e = failed.advance(0.0, 60.0, &mut blood).unwrap_err();
+        let e = failed
+            .advance_driven(0.0, 60.0, &path, &mut exchange)
+            .unwrap_err();
         invalid(e, &format!("{} path values for {n} cells", 2 * n - 1));
         let e = failed.checkpoint().unwrap_err();
         invalid(e, &format!("{} path values for {n} cells", 2 * n - 1));
-        let e = cells(Coupling::Driven)
+        let e = cells()
             .advance_driven(0.0, 60.0, &path, &mut exchange[1..])
             .unwrap_err();
         invalid(e, &format!("{} exchange values for {n} cells", 2 * n - 1));
         let mut bad = path.clone();
         bad[3][1] = f64::NAN;
-        let e = cells(Coupling::Driven)
+        let e = cells()
             .advance_driven(0.0, 60.0, &bad, &mut exchange)
             .unwrap_err();
         invalid(e, "a path of the blood which is not finite");
@@ -544,7 +499,7 @@ fn couplings_are_not_mixed() {
             species: "S".to_string(),
             field: "S".to_string(),
         };
-        let e = CellModel::new(&p.comm(), &inside, &sbml, Coupling::Driven).unwrap_err();
+        let e = CellModel::new(&p.comm(), &inside, &sbml).unwrap_err();
         assert!(
             e.to_string()
                 .contains("cells.species 'S' is in the compartment 'Vli', not in the blood"),
@@ -592,7 +547,7 @@ fn balanced_run(p: &Petsc, ceed: &Ceed, solver: CellSolverKind, balance: bool) -
         let w = factor * (0.5 + 0.4 * (0.01 * x + 0.02 * y).sin());
         cell.iter_mut().find(|(id, _)| id == "w").unwrap().1 = w;
     }
-    let model = CellModel::new(&comm, &spec, &oscillator_model(), Coupling::Driven).unwrap();
+    let model = CellModel::new(&comm, &spec, &oscillator_model()).unwrap();
     let mut cells: Box<dyn CellSolver> = match solver {
         CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
         CellSolverKind::Batched => {

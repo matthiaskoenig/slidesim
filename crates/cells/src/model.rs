@@ -36,36 +36,6 @@ enum Source {
     Drive(Drive, Option<usize>),
 }
 
-/// A species exchanged with the blood: its state, and how its value is a concentration.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Link {
-    pub(crate) state: usize,
-    pub(crate) volume: Volume,
-}
-
-/// How the cells exchange the species linked to fields ([`contracts::CellsSpec::species`]) with
-/// the blood: the model the cells run, chosen when it is compiled ([`CellModel::new`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Coupling {
-    /// The linked species are states of the cells: an advance sets them to their concentrations
-    /// in the blood at its start and gives their values at its end
-    /// ([`crate::CellSolver::advance`]), the step of the operator splitting.
-    Split,
-    /// The linked species are driven (sbmlsim-core's driven species): each follows a path the
-    /// caller prescribes over an advance, and an accumulator state counts the amount the cell
-    /// gave to it ([`crate::CellSolver::advance_driven`]).
-    Driven,
-}
-
-/// The exchange of the cells with the blood of a [`CellModel`], per [`Coupling`].
-#[derive(Debug, Clone)]
-pub(crate) enum Exchange {
-    /// The links of the linked species, which are states.
-    Split(Vec<Link>),
-    /// The drives of the linked species.
-    Driven(Drives),
-}
-
 /// The driven species of a model compiled with the linked species driven: per linked species
 /// (in the order of [`contracts::CellsSpec::species`]) its path and accumulator, and the
 /// parameter of the reference time of the paths (`driven__t_ref`; none without linked
@@ -152,115 +122,23 @@ impl Drives {
     }
 }
 
-/// The blood of an advance of the cells, per coupling: what goes into the cells and what comes
-/// back.
-pub(crate) enum Blood<'a> {
-    /// The concentrations of the linked species in the blood per cell, replaced by their values
-    /// after the advance ([`crate::CellSolver::advance`]).
-    Split(&'a mut [f64]),
-    /// The paths of the linked species per cell, and the amounts the cells exchanged
-    /// ([`crate::CellSolver::advance_driven`]).
-    Driven {
-        path: &'a [[f64; 2]],
-        exchange: &'a mut [f64],
-    },
-}
-
-impl Blood<'_> {
-    /// Checks the coupling of an advance against the exchange `exchange` of the model, before
-    /// anything else: an advance of the other coupling is refused without failing the cells
-    /// (every process has the same model, so every process refuses it alike).
-    pub(crate) fn check_coupling(&self, exchange: &Exchange) -> Result<()> {
-        match (self, exchange) {
-            (Blood::Split(_), Exchange::Driven(_)) => {
-                Err(wrong_coupling(Coupling::Split, Coupling::Driven))
-            }
-            (Blood::Driven { .. }, Exchange::Split(_)) => {
-                Err(wrong_coupling(Coupling::Driven, Coupling::Split))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Checks an advance of `n` cells of the exchange `exchange` from `t0` to `t1` (s): the
-    /// coupling, the number of values and the time.
-    pub(crate) fn check(&self, exchange: &Exchange, n: usize, t0: f64, t1: f64) -> Result<()> {
-        match (self, exchange) {
-            (Blood::Split(blood), Exchange::Split(links)) => {
-                check_advance(n, links.len(), t0, t1, &[("blood values", blood.len())])
-            }
-            (Blood::Driven { path, exchange }, Exchange::Driven(drives)) => {
-                let values = [
-                    ("path values", path.len()),
-                    ("exchange values", exchange.len()),
-                ];
-                check_advance(n, drives.species.len(), t0, t1, &values)?;
-                check_path(path)
-            }
-            _ => self.check_coupling(exchange),
-        }
-    }
-
-    /// The paths of the cell `i` of `nb` species; none for the split coupling.
-    pub(crate) fn path(&self, i: usize, nb: usize) -> &[[f64; 2]] {
-        match self {
-            Blood::Split(_) => &[],
-            Blood::Driven { path, .. } => &path[i * nb..(i + 1) * nb],
-        }
-    }
-
-    /// The state `y` of the cell `i` of the parameters `p` at the start of the advance: the
-    /// linked species set to the blood (split), the accumulators to 0 (driven). The paths of the
-    /// driven species go into the parameters ([`Drives::write`], [`Drives::values`]).
-    pub(crate) fn start(&self, exchange: &Exchange, i: usize, p: &[f64], y: &mut [f64]) {
-        match (self, exchange) {
-            (Blood::Split(blood), Exchange::Split(links)) => {
-                let nb = links.len();
-                for (link, c) in links.iter().zip(&blood[i * nb..(i + 1) * nb]) {
-                    let volume = link.volume.of(p, y);
-                    y[link.state] = c * volume;
-                }
-            }
-            (Blood::Driven { .. }, Exchange::Driven(drives)) => drives.reset(y),
-            _ => unreachable!("Blood::check refuses another coupling"),
-        }
-    }
-
-    /// The results of the cell `i` of the parameters `p` and the state `y` after the advance:
-    /// the values of the linked species (split), the accumulators (driven).
-    pub(crate) fn finish(&mut self, exchange: &Exchange, i: usize, p: &[f64], y: &[f64]) {
-        match (self, exchange) {
-            (Blood::Split(blood), Exchange::Split(links)) => {
-                let nb = links.len();
-                for (link, c) in links.iter().zip(&mut blood[i * nb..(i + 1) * nb]) {
-                    *c = y[link.state] / link.volume.of(p, y);
-                }
-            }
-            (Blood::Driven { exchange, .. }, Exchange::Driven(drives)) => {
-                let nb = drives.species.len();
-                drives.read(y, &mut exchange[i * nb..(i + 1) * nb]);
-            }
-            _ => unreachable!("Blood::check refuses another coupling"),
-        }
-    }
-}
-
-impl Exchange {
-    /// The number of linked species.
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            Exchange::Split(links) => links.len(),
-            Exchange::Driven(drives) => drives.species.len(),
-        }
-    }
-
-    /// The drives, for the driven coupling.
-    pub(crate) fn drives(&self) -> Option<&Drives> {
-        match self {
-            Exchange::Split(_) => None,
-            Exchange::Driven(drives) => Some(drives),
-        }
-    }
+/// Checks an advance of `n` cells of `nb` linked species from `t0` to `t1` (s) along the
+/// paths `path`, with the amounts exchanged into `exchange`: the number of values, the time and
+/// finite paths.
+pub(crate) fn check_driven_advance(
+    n: usize,
+    nb: usize,
+    t0: f64,
+    t1: f64,
+    path: &[[f64; 2]],
+    exchange: &[f64],
+) -> Result<()> {
+    let values = [
+        ("path values", path.len()),
+        ("exchange values", exchange.len()),
+    ];
+    check_advance(n, nb, t0, t1, &values)?;
+    check_path(path)
 }
 
 /// Checks the arguments of an advance of `n` cells of `nb` linked species from `t0` to `t1`
@@ -295,20 +173,6 @@ pub(crate) fn check_path(path: &[[f64; 2]]) -> Result<()> {
     }
 }
 
-/// The error of an advance of the coupling `called` of cells whose model is compiled for
-/// `compiled`.
-pub(crate) fn wrong_coupling(called: Coupling, compiled: Coupling) -> CellsError {
-    let name = |c: Coupling| match c {
-        Coupling::Split => "the split coupling (advance)",
-        Coupling::Driven => "the driven coupling (advance_driven)",
-    };
-    CellsError::Invalid(format!(
-        "an advance of {} on cells whose model is compiled for {}",
-        name(called),
-        name(compiled)
-    ))
-}
-
 /// The volume which divides the value of a species into its concentration.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Volume {
@@ -338,16 +202,15 @@ impl Volume {
 /// the model. Without the feature `native`, the batched kernel of the model instead
 /// ([`CellModel::from_kernel`]), which the host compiled and links.
 ///
-/// The model is compiled for one [`Coupling`]: with [`Coupling::Driven`] the linked species are
-/// driven species of every target (their states replaced by the paths `X__value`, `X__slope`,
-/// `driven__t_ref` and the accumulators `X__exchange`), and the cells advance with
-/// [`crate::CellSolver::advance_driven`]; with [`Coupling::Split`] they are states, and the cells
-/// advance with [`crate::CellSolver::advance`].
+/// The model is compiled with the linked species driven on every target (sbmlsim-core's driven
+/// species: their states replaced by the paths `X__value`, `X__slope`, `driven__t_ref` and the
+/// accumulators `X__exchange`), and the cells advance along the paths of the blood with
+/// [`crate::CellSolver::advance_driven`].
 pub struct CellModel {
     #[cfg(feature = "native")]
     pub(crate) model: CModel,
     pub(crate) description: Arc<ModelDescription>,
-    pub(crate) exchange: Exchange,
+    pub(crate) drives: Drives,
     /// For the batched path.
     #[cfg(feature = "native")]
     pub(crate) qfunction: Option<Arc<QModel>>,
@@ -376,12 +239,13 @@ fn check_tolerances(spec: &CellsSpec) -> Result<()> {
     Ok(())
 }
 
-/// The checks of the model `description` against `spec`, on every path ([`CellModel::new`]):
-/// its links (the linked species states of the model in the blood compartment).
-fn check(description: &ModelDescription, spec: &CellsSpec) -> Result<Vec<Link>> {
-    let links = links(description, spec)?;
-    check_rest(description, spec)?;
-    Ok(links)
+/// The checks of the model `description` without driven species against `spec`
+/// ([`CellModel::new`]): its links (the linked species states of the model in the blood
+/// compartment) and [`check_rest`].
+#[cfg(feature = "native")]
+fn check(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
+    check_links(description, spec)?;
+    check_rest(description, spec)
 }
 
 /// The checks of [`check`] but the links: the volumes, the parameters and the outputs.
@@ -448,28 +312,19 @@ pub(crate) fn stateful(description: &ModelDescription) -> Option<&'static str> {
     }
 }
 
-/// The ids of the species `spec` links, which a model of [`Coupling::Driven`] drives.
+/// The ids of the species `spec` links, which the model drives.
 #[cfg(feature = "native")]
 fn linked_ids(spec: &CellsSpec) -> Vec<String> {
     spec.species.iter().map(|l| l.species.clone()).collect()
 }
 
 impl CellModel {
-    /// The coupling the model is compiled for.
-    pub fn coupling(&self) -> Coupling {
-        match self.exchange {
-            Exchange::Split(_) => Coupling::Split,
-            Exchange::Driven(_) => Coupling::Driven,
-        }
-    }
-
     /// The cell model of the batched kernel `kernel` (`kernel.json` of sbmlsim-core, which the
     /// host compiled from the SBML of the study and links), checked as `spec` uses it, as
     /// [`CellModel::new`] checks a model: on [`KernelLayout::model`]. Without the feature
-    /// `native`. Its coupling is the kernel's: [`Coupling::Driven`] for a kernel which drives
-    /// the linked species, [`Coupling::Split`] for one which drives none. For a driven kernel,
-    /// the compartments of the linked species cannot be checked (its description has no state
-    /// of them left): the native paths check them on the same study.
+    /// `native`. The kernel drives the linked species; the compartments of the linked species
+    /// cannot be checked (its description has no state of them left): the native paths check
+    /// them on the same study.
     ///
     /// Errors: [`CellsError::EngineNeedsNative`] for the engine path; [`CellsError::Model`] for
     /// a kernel of another contract than `kernel/2`, whose states or parameters are not those
@@ -484,21 +339,16 @@ impl CellModel {
         check_tolerances(spec)?;
         kernel.check()?;
         let description = Arc::new(kernel.model.clone());
-        let exchange = if description.driven.is_empty() {
-            Exchange::Split(check(&description, spec)?)
-        } else {
-            Exchange::Driven(check_driven(&description, spec)?)
-        };
+        let drives = check_driven(&description, spec)?;
         Ok(CellModel {
             description,
-            exchange,
+            drives,
             kernel,
         })
     }
 
-    /// The model `model_sbml` (an SBML document) for the coupling `coupling` (with
-    /// [`Coupling::Driven`] the linked species driven, [`sbmlsim_c::generate_with`]),
-    /// translated to C and compiled once (`sbmlsim_c`, cached across processes and runs, see
+    /// The model `model_sbml` (an SBML document) with the linked species driven
+    /// ([`sbmlsim_c::generate_with`]), translated to C and compiled once (`sbmlsim_c`, cached across processes and runs, see
     /// [`sbmlsim_c::Library::build`]: process 0 first, then the others, which load it from the
     /// cache, see `first_on_root`), and checked as `spec` uses it: every linked species is a
     /// species state of the model in the blood compartment (of the model without driven
@@ -511,41 +361,28 @@ impl CellModel {
     /// has) and [`CellsError::Invalid`] for the checks; on every process,
     /// [`CellsError::Model`] if the model cannot be translated, compiled or loaded, and
     /// [`CellsError::Unsupported`] for a model the batched path does not integrate (events,
-    /// delays, algebraic rules); [`CellsError::Unrestorable`] for the driven coupling on the
-    /// engine path of a model with events or algebraic rules (the driven
-    /// coupling repeats advances from checkpoints, [`crate::CellSolver::restore`]). With the
+    /// delays, algebraic rules); [`CellsError::Unrestorable`] on the engine path for a model
+    /// with events or algebraic rules (the coupling repeats advances from checkpoints,
+    /// [`crate::CellSolver::restore`], which the engine cannot take back for those). With the
     /// feature `native`.
     #[cfg(feature = "native")]
-    pub fn new(
-        comm: &Comm,
-        spec: &CellsSpec,
-        model_sbml: &str,
-        coupling: Coupling,
-    ) -> Result<CellModel> {
+    pub fn new(comm: &Comm, spec: &CellsSpec, model_sbml: &str) -> Result<CellModel> {
         check_tolerances(spec)?;
-        let driven = match coupling {
-            Coupling::Split => Vec::new(),
-            Coupling::Driven => {
-                // The links on the model without driven species: the C code only, not compiled.
-                let undriven = sbmlsim_c::generate(model_sbml).map_err(|e| CellsError::Model {
-                    message: e.to_string(),
-                })?;
-                check(&undriven.description, spec)?;
-                if spec.solver == CellSolverKind::Engine
-                    && let Some(feature) = stateful(&undriven.description)
-                {
-                    return Err(CellsError::Unrestorable {
-                        feature: feature.to_string(),
-                    });
-                }
-                linked_ids(spec)
-            }
-        };
+        // The links on the model without driven species: the C code only, not compiled.
+        let undriven = sbmlsim_c::generate(model_sbml).map_err(|e| CellsError::Model {
+            message: e.to_string(),
+        })?;
+        check(&undriven.description, spec)?;
+        if spec.solver == CellSolverKind::Engine
+            && let Some(feature) = stateful(&undriven.description)
+        {
+            return Err(CellsError::Unrestorable {
+                feature: feature.to_string(),
+            });
+        }
+        let driven = linked_ids(spec);
         let (model, description) = first_on_root(comm, || compile(model_sbml, &driven))?;
-        let exchange = match coupling {
-            Coupling::Split => Exchange::Split(check(&description, spec)?),
-            Coupling::Driven => Exchange::Driven(check_driven(&description, spec)?),
-        };
+        let drives = check_driven(&description, spec)?;
         let qfunction = match spec.solver {
             CellSolverKind::Batched => Some(Arc::new(first_on_root(comm, || {
                 QModel::new(model_sbml, &driven, &description)
@@ -555,7 +392,7 @@ impl CellModel {
         Ok(CellModel {
             model,
             description,
-            exchange,
+            drives,
             qfunction,
         })
     }
@@ -680,7 +517,7 @@ pub(crate) struct Work {
 impl Outputs {
     /// The outputs of `spec` with the model `model`.
     pub(crate) fn new(model: &CellModel, spec: &CellsSpec) -> Outputs {
-        let (values, sources) = outputs(&model.description, model.exchange.drives(), spec);
+        let (values, sources) = outputs(&model.description, &model.drives, spec);
         Outputs {
             #[cfg(feature = "native")]
             model: model.model.clone(),
@@ -792,7 +629,7 @@ impl Outputs {
 /// species or one of these).
 fn outputs(
     description: &ModelDescription,
-    drives: Option<&Drives>,
+    drives: &Drives,
     spec: &CellsSpec,
 ) -> (Vec<OutputValue>, Vec<Source>) {
     let mut values = Vec::new();
@@ -832,14 +669,12 @@ fn outputs(
         });
         sources.push(Source::State(i, volume));
     }
-    if let Some(drives) = drives {
-        for (link, drive) in spec.species.iter().zip(&drives.species) {
-            values.push(OutputValue {
-                id: link.species.clone(),
-                compartment: Some(spec.volumes.blood.clone()),
-            });
-            sources.push(Source::Drive(*drive, drives.t_ref));
-        }
+    for (link, drive) in spec.species.iter().zip(&drives.species) {
+        values.push(OutputValue {
+            id: link.species.clone(),
+            compartment: Some(spec.volumes.blood.clone()),
+        });
+        sources.push(Source::Drive(*drive, drives.t_ref));
     }
     for id in &spec.outputs {
         if description.states.iter().any(|s| &s.id == id)
@@ -879,55 +714,47 @@ fn compile(sbml: &str, driven: &[String]) -> Result<(CModel, Arc<ModelDescriptio
     Ok((model, Arc::new(source.description)))
 }
 
-/// The links of the species of `spec` to the states of the model: each a species state in the
-/// blood compartment.
-fn links(description: &ModelDescription, spec: &CellsSpec) -> Result<Vec<Link>> {
+/// The links of the species of `spec` to the states of the model without driven species: each a
+/// species state in the blood compartment, which is a state or a parameter where the species
+/// is stored as an amount.
+#[cfg(feature = "native")]
+fn check_links(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
     let blood = &spec.volumes.blood;
-    spec.species
-        .iter()
-        .map(|link| {
-            let id = &link.species;
-            let found = description
-                .states
-                .iter()
-                .enumerate()
-                .find_map(|(i, s)| match &s.kind {
-                    EntityKind::Species {
-                        compartment,
-                        stores_concentration,
-                        ..
-                    } if &s.id == id => Some((i, compartment, *stores_concentration)),
-                    _ => None,
-                });
-            let Some((state, compartment, stores_concentration)) = found else {
-                return Err(unknown(
-                    "cells.species",
-                    id,
-                    "species which is a state",
-                    description.states.iter().filter(|s| is_species(&s.kind)),
-                ));
-            };
-            if compartment != blood {
-                return Err(CellsError::Invalid(format!(
-                    "cells.species '{id}' is in the compartment '{compartment}', not in the \
+    spec.species.iter().try_for_each(|link| {
+        let id = &link.species;
+        let found = description.states.iter().find_map(|s| match &s.kind {
+            EntityKind::Species {
+                compartment,
+                stores_concentration,
+                ..
+            } if &s.id == id => Some((compartment, *stores_concentration)),
+            _ => None,
+        });
+        let Some((compartment, stores_concentration)) = found else {
+            return Err(unknown(
+                "cells.species",
+                id,
+                "species which is a state",
+                description.states.iter().filter(|s| is_species(&s.kind)),
+            ));
+        };
+        if compartment != blood {
+            return Err(CellsError::Invalid(format!(
+                "cells.species '{id}' is in the compartment '{compartment}', not in the \
                      blood compartment '{blood}' (cells.volumes.blood)"
-                )));
-            }
-            let volume = if stores_concentration {
-                Volume::None
-            } else if let Some(i) = description.parameters.iter().position(|p| &p.id == blood) {
-                Volume::Parameter(i)
-            } else if let Some(i) = description.states.iter().position(|s| &s.id == blood) {
-                Volume::State(i)
-            } else {
-                return Err(CellsError::Invalid(format!(
-                    "the compartment '{blood}' of the species '{id}' is neither a state nor a \
+            )));
+        }
+        let volume = stores_concentration
+            || description.parameters.iter().any(|p| &p.id == blood)
+            || description.states.iter().any(|s| &s.id == blood);
+        if !volume {
+            return Err(CellsError::Invalid(format!(
+                "the compartment '{blood}' of the species '{id}' is neither a state nor a \
                      parameter of the model"
-                )));
-            };
-            Ok(Link { state, volume })
-        })
-        .collect()
+            )));
+        }
+        Ok(())
+    })
 }
 
 /// Both volumes of `spec` are settable compartments of the model.

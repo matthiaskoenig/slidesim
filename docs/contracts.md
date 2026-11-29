@@ -258,7 +258,6 @@ before the first step otherwise), and outflow tags without a condition are free 
 | `volumes` | the compartments of the model set per element: `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters) |
 | `parameters` | model parameters set per element: `id` and `value` (a coefficient, averaged over the element's tissue); `replace` sets `value` of the replacement where the element mean of `map` is above `above` |
 | `split_step` | the split step of the coupling (s, > 0, at least `time.dt`) |
-| `coupling` | `driven` (default): the linked species follow the fields, the cells are driven along the blood of each split step and the transport carries what they exchange, corrected exactly; `split`: Strang splitting, the linked species states of the cells (kept to compare with milestone 4, removed once `driven` meets its goals). See [cells](methods/cells.md) |
 | `rtol`, `atol` | tolerances of the cell solver (default 1e-6 and 1e-9) |
 | `outputs` | extra targets of assignment rules written per cell to `cells_<index>.vtu` |
 
@@ -400,10 +399,9 @@ a scene whose mesh (without `mesh`) or maps are files is an error naming the fil
 `slidesim_kernel.assign`, which the host binds to the kernel's `sbmlsim_kernel_init`,
 `sbmlsim_kernel_advance` and `sbmlsim_kernel_assign` once the kernel is instantiated (`assign`
 evaluates the targets of the assignment rules in `cells.outputs`). The kernel is of the contract
-`kernel/2` of sbmlsim-core (0.44.0 and later; a `kernel/1` is refused): compiled without driven
-species for the split coupling of the cells, or with the linked species of `cells.species`
-driven (`compileKernel(sbml, { driven })`) for the driven coupling, whose cells refuse the split
-step.
+`kernel/2` of sbmlsim-core (0.44.0 and later; a `kernel/1` is refused), compiled with the
+linked species of `cells.species` driven (`compileKernel(sbml, { driven })`); a kernel which
+drives other species, or none, is refused.
 The arrays are the names of `result/1`, little endian (`fields/<id>`, `cells/<value>` and
 `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written` and `complete` as
 above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs) as JSON, and
