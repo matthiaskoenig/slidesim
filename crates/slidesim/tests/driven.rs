@@ -247,51 +247,76 @@ fn minima(out: &Path, fields: &[&str], outputs: usize) -> (f64, f64) {
 }
 
 /// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the
-/// model as published) and 100 (flow-limited): the minimum of every field and of every state of
-/// the cells is not below zero at any output, the drive of the cells was never clamped at zero
-/// (the guard that never fires), no linked field fell back to backward Euler beyond what it
-/// reports, and every interval balance closes.
+/// model as published), 10 and 100 (filling, then dying within minutes): the minimum of every
+/// field and of every state of the cells is not below zero at any output, the drive of the cells
+/// was never clamped at zero (the guard that never fires), and every interval balance closes to
+/// 1e-10 of its largest term; the summary counts the 15 split steps of the run and the passes
+/// over them, and the safety-net retakes of the fields next to their fallbacks.
 #[test]
 fn driven_non_negative() {
-    let dir = scratch("driven_non_negative");
-    for f in [1.0, 100.0] {
-        let name = format!("f_metabolism_{f}");
-        let study = variant(&testdata(SPT_TOY), &dir, &name, |doc| {
-            let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
-            parameters.push(json!({"id": "f_metabolism", "value": f}));
-            doc["time"] = json!({"end": 900.0, "dt": 15.0, "adaptive": false,
-                                  "outputs": [0.0, 300.0, 600.0, 900.0]});
-        });
-        let out = dir.join(&name);
-        run(&study, &out);
-        let summary = summary(&out);
-        let (fields, cells) = minima(&out, &["S", "P"], 4);
-        let c = &summary["cells"];
-        eprintln!(
-            "f_metabolism {f}: field minimum {fields:e}, cell minimum {cells:e}, passes {}, \
-             halvings {}, unconverged {}, fallbacks S {} P {}",
-            c["passes"],
-            c["halvings"],
-            c["unconverged"],
-            summary["fields"]["S"]["fallbacks"],
-            summary["fields"]["P"]["fallbacks"]
-        );
-        assert!(fields >= 0.0, "f_metabolism {f}: field minimum {fields:e}");
-        assert!(cells >= 0.0, "f_metabolism {f}: cell minimum {cells:e}");
-        assert_eq!(c["clamped_drives"], 0, "f_metabolism {f}");
-        for id in ["S", "P"] {
-            for b in summary["fields"][id]["mass_balance"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .skip(1)
-            {
-                let (residual, scale) = residual(b);
-                assert!(
-                    residual.abs() <= 1e-8 * scale,
-                    "{id}: {residual:e} of {scale:e}"
-                );
-            }
+    for f in [1.0, 10.0, 100.0] {
+        non_negative("driven_non_negative", f, 1);
+    }
+}
+
+/// [`driven_non_negative`] with `f_metabolism` 100 on 2 processes.
+#[test]
+fn driven_non_negative_on_2_processes() {
+    non_negative("driven_non_negative_on_2_processes", 100.0, 2);
+}
+
+/// The run of [`driven_non_negative`] with `f_metabolism` `f` on `ranks` processes (skipped
+/// without `mpiexec`), in the directory of the test `test`.
+fn non_negative(test: &str, f: f64, ranks: usize) {
+    let dir = scratch(&format!("{test}_{f}"));
+    let name = format!("f_metabolism_{f}");
+    let study = variant(&testdata(SPT_TOY), &dir, &name, |doc| {
+        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+        parameters.push(json!({"id": "f_metabolism", "value": f}));
+        doc["time"] = json!({"end": 900.0, "dt": 15.0, "adaptive": false,
+                              "outputs": [0.0, 300.0, 600.0, 900.0]});
+    });
+    let out = dir.join(&name);
+    let Some(run) = run_on(ranks, &study, &out, &[]) else {
+        return;
+    };
+    assert_success(&run);
+    let summary = summary(&out);
+    let (fields, cells) = minima(&out, &["S", "P"], 4);
+    let c = &summary["cells"];
+    eprintln!(
+        "f_metabolism {f} on {ranks} processes: field minimum {fields:e}, cell minimum {cells:e}, \
+         split steps {}, passes {}, halvings {}, unconverged {}, fallbacks S {} P {}, recovered \
+         S {} P {}",
+        c["split_steps"],
+        c["passes"],
+        c["halvings"],
+        c["unconverged"],
+        summary["fields"]["S"]["fallbacks"],
+        summary["fields"]["P"]["fallbacks"],
+        summary["fields"]["S"]["recovered_steps"],
+        summary["fields"]["P"]["recovered_steps"]
+    );
+    assert!(fields >= 0.0, "f_metabolism {f}: field minimum {fields:e}");
+    assert!(cells >= 0.0, "f_metabolism {f}: cell minimum {cells:e}");
+    assert_eq!(c["clamped_drives"], 0, "f_metabolism {f}");
+    // 300 s between the outputs in split steps of 60 s.
+    assert_eq!(c["split_steps"], 15, "f_metabolism {f}");
+    assert!(
+        c["passes"]["total"].as_u64().unwrap() >= 15,
+        "f_metabolism {f}"
+    );
+    for id in ["S", "P"] {
+        let field = &summary["fields"][id];
+        for key in ["fallbacks", "recovered_steps", "shortened_attempts"] {
+            assert_eq!(field[key].as_array().unwrap().len(), 4, "{id} {key}");
+        }
+        for b in field["mass_balance"].as_array().unwrap().iter().skip(1) {
+            let (residual, scale) = residual(b);
+            assert!(
+                residual.abs() <= 1e-10 * scale,
+                "f_metabolism {f}, {id}: {residual:e} of {scale:e}"
+            );
         }
     }
 }

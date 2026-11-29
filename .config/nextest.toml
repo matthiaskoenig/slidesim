@@ -20,7 +20,8 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=write_failure_of_process_0_is_on_every_process) \
 | binary_id(slidesim::cli) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
-                                  | test(=unaccepted_step_is_an_error)))\
+                                  | test(=unaccepted_step_is_an_error) \
+                                  | test(=driven_non_negative_on_2_processes)))\
 """
 threads-required = "num-test-threads"
 
@@ -47,7 +48,7 @@ not (
   | test(/_on_generated_lobule$/)
   | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
-  | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=driven_non_negative) \
+  | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \
                                    | test(=remainder_never_takes_more_than_the_element_holds)))
