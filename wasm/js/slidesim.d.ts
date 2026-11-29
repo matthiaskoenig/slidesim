@@ -173,9 +173,9 @@ export interface CreateOptions {
    * together, bitwise as one thread. The simulation holds the pool from `createSimulation` until
    * `free()`: a pool which holds another simulation, is broken or was terminated is refused. The
    * thread must be one which may block (a worker, or Node's main thread). A study without cells
-   * holds the pool without using it.
+   * holds the pool without using it. `null` (or no `pool`) runs on this thread alone.
    */
-  pool?: KernelPool;
+  pool?: KernelPool | null;
 }
 
 /**
@@ -224,7 +224,11 @@ export interface KernelPoolStats {
   calls: number;
   /** The calls run on the pool. */
   pooled: number;
-  /** The calls below `minPoints`, run on the simulation's thread alone. */
+  /**
+   * The calls run on the simulation's thread alone: those below `minPoints`, those the kernel
+   * refuses, and every call after `terminate()` (a simulation whose pool was terminated under it
+   * goes on, on its own thread).
+   */
   local: number;
   /** The points of the pooled calls. */
   points: number;

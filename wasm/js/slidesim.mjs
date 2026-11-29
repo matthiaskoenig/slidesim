@@ -531,8 +531,8 @@ export async function createSimulation(options) {
   }
 
   // The pool is held from here on (it throws when it is broken or holds another simulation), and
-  // released again when this simulation is freed or cannot be created.
-  const held = pool === undefined ? null : holdPool(pool);
+  // released again when this simulation is freed or cannot be created. `null` is no pool.
+  const held = pool === undefined || pool === null ? null : holdPool(pool);
   try {
     return await create(options, maximumPages, cells, held);
   } catch (error) {

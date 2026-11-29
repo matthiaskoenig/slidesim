@@ -39,7 +39,7 @@ async function run(modulesOfRun, pool) {
     ...modulesOfRun,
     scene: lobuleScene({ rings }, TAGS),
     study,
-    ...(pool ? { pool } : {}),
+    pool,
   });
   try {
     while (sim.step() !== null);

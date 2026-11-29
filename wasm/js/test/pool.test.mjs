@@ -66,7 +66,7 @@ async function run({ params = {}, mesh, end = 600, pool }) {
     scene: lobuleScene(params, TAGS),
     study: await sptStudy(end, [0, end]),
     ...(mesh ? { mesh } : {}),
-    ...(pool ? { pool } : {}),
+    pool,
   });
   try {
     const outputs = [];
@@ -123,6 +123,11 @@ test("pool_matches_single_thread", async () => {
       });
     }
   }
+});
+
+test("null_pool_is_no_pool", async () => {
+  // `pool: null` (as `pool: cond ? await createKernelPool(...) : null` gives it) runs as no pool.
+  assertSame(await run({ end: 60, pool: null }), await run({ end: 60 }), "pool null");
 });
 
 test("small_calls_stay_local", async () => {

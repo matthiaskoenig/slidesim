@@ -9,7 +9,9 @@
     ".": {
       "types": "./slidesim.d.ts",
       "default": "./slidesim.mjs"
-    }
+    },
+    "./kernel-worker.mjs": "./kernel-worker.mjs",
+    "./pool.mjs": "./pool.mjs"
   },
   "scripts": {
     "test": "node --test --test-concurrency=1 test/node.test.mjs test/pool.test.mjs test/browser.test.mjs",
