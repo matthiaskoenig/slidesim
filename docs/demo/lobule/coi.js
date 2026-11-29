@@ -5,6 +5,10 @@
 // demo.mjs registers it and reloads once when it takes control (guarded in sessionStorage, so a
 // page it cannot isolate stays on one thread and never reloads in a loop). `?coi=0` in the page's
 // URL skips it: the page then loads as the server sends it, not isolated.
+//
+// Every resource of the demo must be same-origin: Cross-Origin-Embedder-Policy require-corp
+// blocks a resource of another origin which does not opt in (CORP or CORS), such as a font or a
+// script from a CDN.
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));

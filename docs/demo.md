@@ -54,7 +54,9 @@ page, and GitHub Pages cannot send the headers which isolate it. The demo's own 
 (`coi.js`, scoped to the demo's folder) adds them: on the first visit the page registers it and
 reloads once. Where that does not work (a browser without service workers, some private windows,
 `file://`), the page runs on one core and says so: "1 core: page not cross-origin isolated". It
-never reloads a second time.
+never reloads a second time. Isolation has a rule of its own: every resource of the demo is
+same-origin, since `Cross-Origin-Embedder-Policy: require-corp` blocks a font or a script of
+another origin which does not opt in.
 
 Two URL parameters: `?workers=N` runs on N kernel workers (N + 1 cores), and `?coi=0` skips the
 service worker, so the page is not isolated.

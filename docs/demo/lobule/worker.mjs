@@ -104,6 +104,7 @@ self.onmessage = async ({ data }) => {
           fields,
           cells,
           summary: sim.summary(),
+          seconds: (performance.now() - started) / 1000,
         },
         transfer,
       );

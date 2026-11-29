@@ -139,6 +139,8 @@
     /* The mode of the run and, once it runs, its time in the cells and in the transport. */
     .timing {
       display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -4px 0 0;
+      /* the height of the mode's pill, also before the page settles and shows it */
+      min-height: calc(1.45em + 4px);
       font-size: 0.85rem; color: var(--muted); font-variant-numeric: tabular-nums;
     }
     #mode { padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
@@ -219,7 +221,7 @@
       </div>
       <progress id="progress" max="1" value="0" aria-label="Progress of the run" hidden></progress>
       <p id="status" role="status">Setting up the page…</p>
-      <p class="timing"><span id="mode">1 core</span><span id="phases" hidden></span></p>
+      <p class="timing"><span id="mode" hidden></span><span id="phases" hidden></span></p>
       <p id="error" role="alert" hidden></p>
       <section id="summary" aria-labelledby="totals-heading" hidden>
         <h2 id="totals-heading">Totals</h2>

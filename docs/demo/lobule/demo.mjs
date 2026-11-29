@@ -135,19 +135,33 @@ const MACHINE_CORES = Math.max(1, navigator.hardwareConcurrency || 1);
 /** Whether the page is cross-origin isolated, once settled. */
 let isolated = false;
 
-/** Resolves with `promise`, or rejects after `ms`. */
-function within(promise, ms) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), ms)),
-  ]);
+/**
+ * Resolves once `registration` has an active service worker. Rejects at once when its worker
+ * becomes redundant (an install which failed), and after `ms` without either.
+ */
+function activated(registration, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the service worker did not activate")), ms);
+    const settle = (f, value) => {
+      clearTimeout(timer);
+      f(value);
+    };
+    if (registration.active) return settle(resolve);
+    const worker = registration.installing ?? registration.waiting;
+    if (!worker) return settle(reject, new Error("no service worker"));
+    worker.addEventListener("statechange", () => {
+      if (worker.state === "activated") settle(resolve);
+      else if (worker.state === "redundant") settle(reject, new Error("the install failed"));
+    });
+  });
 }
 
 /**
  * Whether the page is cross-origin isolated. On the first visit it registers coi.js, and once
  * the service worker is active it reloads the page, which then loads isolated: that promise never
- * resolves. A second reload never happens: the guard in sessionStorage stops it, and without
- * sessionStorage there is no reload at all.
+ * resolves. The guard in sessionStorage is set before the wait, so there is one attempt per
+ * session: no second reload, and no second wait after an install which failed or hung. Without
+ * sessionStorage there is no attempt at all.
  */
 async function settleIsolation() {
   if (crossOriginIsolated) {
@@ -166,8 +180,8 @@ async function settleIsolation() {
     const registration = await navigator.serviceWorker.register(new URL("./coi.js", import.meta.url));
     // A browser which stubs the service workers out (an automation's option) registers nothing.
     if (!(registration instanceof ServiceWorkerRegistration)) return false;
-    await within(navigator.serviceWorker.ready, 10_000);
     sessionStorage.setItem(RELOADED, "1");
+    await activated(registration, 10_000);
   } catch {
     return false;
   }
@@ -199,13 +213,24 @@ function showMode(mode) {
   modeOutput.textContent = modeText(mode ?? plannedMode());
 }
 
-/** A number for people: 3 significant digits, exponents for the very large and small. */
+/** The digits of `x` (in plain notation) grouped in threes by a narrow no-break space. */
+function grouped(x) {
+  const [whole, fraction] = String(Math.abs(x)).split(".");
+  const digits = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f");
+  return `${x < 0 ? "-" : ""}${digits}${fraction ? `.${fraction}` : ""}`;
+}
+
+/**
+ * A number for people, the same way everywhere on the page: 3 significant digits, grouped in
+ * threes ("852 000", "193", "0.0412"), and an exponent only below 0.001 or from 10^9 on
+ * ("1.23e-4", "4.56e9").
+ */
 function format(x) {
   if (!Number.isFinite(x)) return String(x);
   if (x === 0) return "0";
   const a = Math.abs(x);
-  if (a >= 1e5 || a < 1e-3) return x.toExponential(2).replace("e+", "e");
-  return String(Number(x.toPrecision(3)));
+  if (a >= 1e9 || a < 1e-3) return x.toExponential(2).replace("e+", "e");
+  return grouped(Number(x.toPrecision(3)));
 }
 
 /** The modules and the model, fetched and compiled once. */
@@ -418,7 +443,8 @@ function receive(current, data) {
     timeOutput.hidden = false;
     progress.value = data.time / current.end;
     showTotals(current, data.summary);
-    showPhases(data.summary.phases);
+    current.phases = data.summary.phases;
+    showPhases(current.phases, data.seconds);
     scheduleDraw();
   } else if (data.type === "done") {
     current.active = false;
@@ -426,7 +452,8 @@ function receive(current, data) {
     setRunning(false);
     progress.value = 1;
     state.done = true;
-    status.textContent = `Done: ${current.end / 60} min simulated in ${data.seconds.toFixed(1)} s.`;
+    status.textContent = `Done: ${current.end / 60} min simulated in ${format(data.seconds)} s.`;
+    if (current.phases) showPhases(current.phases, data.seconds);
   } else if (data.type === "error") {
     fail(current, data.message);
   }
@@ -484,7 +511,7 @@ function showTotals(current, summary) {
     const exchanged = summary.cells?.exchanged?.[id];
     if (exchanged) items.push([`${id} from the cells`, `${format(exchanged.at(-1))} mM·µm²`]);
   }
-  if (summary.cells) items.push(["Cells", String(summary.cells.count)]);
+  if (summary.cells) items.push(["Cells", grouped(summary.cells.count)]);
   const inflow = summary.perfusion?.tag_flows?.[TAGS.corner];
   if (inflow !== undefined) items.push(["Portal inflow", `${format(inflow)} µm²/s`]);
   $("totals").replaceChildren(
@@ -500,9 +527,15 @@ function showTotals(current, summary) {
   );
 }
 
-/** The wall time of the run in the cells and in the transport, next to the mode. */
-function showPhases(phases) {
-  phasesOutput.textContent = `cells ${phases.cells.toFixed(1)} s, transport ${phases.transport.toFixed(1)} s`;
+/**
+ * The wall time of the run in the cells and in the transport (of `summary().phases`) and in all
+ * (`seconds` since the worker received the run: the setup, the mesh and the posting too), next
+ * to the mode.
+ */
+function showPhases(phases, seconds) {
+  phasesOutput.textContent =
+    `cells ${format(phases.cells)} s, transport ${format(phases.transport)} s, ` +
+    `total ${format(seconds)} s`;
   phasesOutput.hidden = false;
 }
 
@@ -648,7 +681,8 @@ form.addEventListener("submit", (event) => {
   if (!startButton.disabled) start();
 });
 coresInput.addEventListener("input", () => {
-  if (!run?.active) showMode();
+  // While a count is typed, the mode stays that of the last valid one.
+  if (!run?.active && coresInput.checkValidity()) showMode();
 });
 stopButton.addEventListener("click", () => stop());
 show.addEventListener("change", scheduleDraw);
@@ -668,5 +702,6 @@ settleIsolation().then((value) => {
   if (!isolated) coresInput.value = "1";
   setRunning(false);
   showMode();
+  modeOutput.hidden = false;
   status.textContent = "Ready.";
 });
