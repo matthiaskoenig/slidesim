@@ -3,19 +3,20 @@
 Status: 2026-11-29, slidesim branch `feat/driven-coupling` (Task 11 of the driven-coupling plan).
 
 Verdict: the driven coupling meets every goal of the spec at a split step of **120 s in the
-capacity-limited and the intermediate regime** (`f_metabolism` 1 and 10), on the lobule over 1 h
-and on the coarse lobule over 4 h, with a budget of 2, 3 or converged passes: S uptake within
-0.3 %, P given back within 1 % (0.99 % in the intermediate regime on the lobule, the narrowest
-margin), necrotic share within 0.004 and Dice at least 0.991, the output states `S_ext`, `P_ext`
-and `P` within 3.7 % of the reference's largest value. With `f_metabolism` 100 (flow-limited while
-its cells fill, then dying within 10 min) 120 s misses the output states of the product (`P_ext`
-41 %, `P` 17 % on the lobule), 60 s too (15 %, 6.7 %); 30 s meets them at the edge (`P_ext`
-4.9 %, and 5.4 % with the transport step of the reference, 2 s), **15 s with a margin** (`P_ext`
-1.5 %, `P` 0.9 %), and the regime example uses 15 s. That error is the split step's: with the
-transport step 2 s instead of 10 s it is the same at 120 and 60 s, and the passes do not change
-it. The Strang splitting of milestone 4 misses at 30 s in every regime (`P_ext` off by 4 to
-80 times the reference's largest value). Nothing is negative in any run (fields, cells, drives),
-and the balances close.
+capacity-limited and the intermediate regime** (`f_metabolism` 1 and 10), on the lobule over 1 h and
+on the coarse lobule over 4 h, with a budget of 2, 3 or converged passes: S uptake within 0.3 %, P
+given back within 1 % (0.99 % in the intermediate regime on the lobule, the narrowest margin),
+necrotic share within 0.004 and Dice at least 0.991, the output states `S_ext`, `P_ext` and `P`
+within 3.7 % of the reference's largest value. With `f_metabolism` 100 (flow-limited while its cells
+fill, then dying within 10 min) 120 s misses the output states of the product (`P_ext` 41 %, `P` 17
+% on the lobule), 60 s too (15 %, 6.7 %); 30 s meets them at the edge (`P_ext` 4.9 %, and 5.4 % with
+the transport step of the reference, 2 s), **15 s with a margin** (`P_ext` 1.5 %, `P` 0.9 %), and
+the regime example uses 15 s. That error is the split step's: with the transport step 2 s instead of
+10 s it is the same at 120 and 60 s, and the passes do not change it. The Strang splitting of
+milestone 4 misses at 30 s in every regime (`P_ext` off by 4 to 80 times the reference's largest
+value). On the 7 lobules (capacity-limited, the first 20 min) 120 s misses the P given back by a
+little (1.1 % at 4 min) and 60 s meets every goal. Nothing is negative in any run (fields, cells,
+drives), and the balances close.
 
 The **speed goal, 2.3 times faster than the Strang splitting at 30 s, is met in the
 capacity-limited regime only**: the driven coupling at 120 s takes 3.4 times less wall time there
@@ -54,7 +55,10 @@ scheme.
   - **lobule**: the generated lobule with one refinement (5,902 cells), **1 h**, outputs every
     10 min;
   - **coarse**: the same lobule meshed coarser (walls 15 um, interior 60 um, no refinement:
-    1,665 cells), **4 h**, outputs every 30 min, for the necrosis of the capacity-limited regime.
+    1,665 cells), **4 h**, outputs every 30 min, for the necrosis of the capacity-limited regime;
+  - **lobules7**: the 7 lobules of `ring1.scene.json` (41,094 cells), the capacity-limited study
+    only, the first 20 min, outputs every 4 min (in fix round 1 of the review, with the binary of
+    sbmlsim-core 0.46.0).
 - Split steps 120, 60 and 30 s, the transport step `time.dt` 10 s (milestone 4's setting), each
   with the budgets of passes 1, 2, 3 and converged (`conv`: passes until the fixed point, up to
   100). A budget `N` accepts a split step at its fixed point or after `N` passes with its exact
@@ -67,7 +71,7 @@ scheme.
 - The binary of the driven runs is the example `driven_run` at d35558c (the scheme of this
   branch).
 - Measures (`scripts/bench/split_step.py`), at the output times after 0, the goals of the
-  [spec](../superpowers/specs/2026-11-28-slidesim-driven-coupling-design.md):
+  spec (`docs/superpowers/specs/2026-11-28-slidesim-driven-coupling-design.md`):
   - S uptake and P given back: the amount the field received from the cells since t = 0
     (`cells.exchanged`), the largest relative error over the outputs; within 1 %;
   - necrotic share (the area of the cells with `necrosis` > 0.5), its largest difference over the
@@ -98,6 +102,7 @@ cells' absolute tolerance, the largest over the outputs); the goals are 1 %, 1 %
 | lobule, 1 h | 100 | 120 | 2.2e-03 | 2.3e-03 | 0.0000 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed |
 | lobule, 1 h | 100 | 60 | 5.9e-04 | 4.2e-04 | 0.0000 | 1.000 | 8.4e-04 | 1.5e-01 | 6.7e-02 | missed |
 | lobule, 1 h | 100 | 30 | 6.2e-05 | 3.8e-04 | 0.0000 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met |
+| lobule, 1 h | 100 | 15 | 2.6e-04 | 5.2e-04 | 0.0000 | 1.000 | 8.8e-05 | 1.5e-02 | 9.3e-03 | met |
 | coarse, 4 h | 1 | 120 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.7e-03 | 2.7e-03 | met |
 | coarse, 4 h | 1 | 60 | 8.0e-05 | 7.5e-04 | 0.0000 | 1.000 | 3.0e-06 | 4.8e-03 | 2.4e-03 | met |
 | coarse, 4 h | 1 | 30 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.0e-07 | 3.8e-03 | 2.0e-03 | met |
@@ -107,6 +112,7 @@ cells' absolute tolerance, the largest over the outputs); the goals are 1 %, 1 %
 | coarse, 4 h | 100 | 120 | 2.0e-03 | 1.5e-03 | 0.0000 | 1.000 | 3.6e-05 | 6.8e-02 | 1.0e-01 | missed |
 | coarse, 4 h | 100 | 60 | 5.2e-04 | 1.9e-04 | 0.0000 | 1.000 | 2.0e-05 | 3.8e-02 | 4.6e-02 | met |
 | coarse, 4 h | 100 | 30 | 9.8e-05 | 4.3e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.2e-02 | 2.3e-02 | met |
+| coarse, 4 h | 100 | 15 | 3.0e-04 | 5.5e-04 | 0.0000 | 1.000 | 6.1e-06 | 1.3e-02 | 1.0e-02 | met |
 
 The intermediate regime on the lobule meets the goals at 120 s with thin margins (P given back
 0.99 % at the first output, 10 min, while the cells fill; Dice 0.991 at 20 min, the first output
@@ -119,8 +125,8 @@ product of the dead cells keeps the difference of the time they died (`P` 11 % a
 the error is that of the split step, of first order there (from 120 to 30 s the error of `P`
 falls by 6). At 30 s the goals hold at the edge (`P_ext` 4.9 %; 5.4 % with the transport step
 2 s, so that the transport step of 10 s happens to make up some of the coupling error there); at
-15 s they hold with a margin (lobule: S 2.6e-4, P 5.2e-4, `P_ext` 1.5 %, `P` 0.9 %; coarse
-lobule: `P_ext` 1.3 %, `P` 1.0 %; 2.95 and 1.69 passes per split step, 83.9 s and 29.7 s).
+15 s (the split step of the example `spt_flow`) they hold with a margin (the rows of 15 s above:
+2.95 and 1.69 passes per split step on the lobule and the coarse lobule, 83.9 s and 29.7 s).
 
 ## Budget of passes
 
@@ -134,14 +140,18 @@ without the fixed point, tries which needed passes for a safe remainder, and the
 | 3 | 1.47, 1, 0; met | 2.87, 2, 0; met (`P_ext` 3.7 %) | 3.00, 4, 0; missed |
 | converged | 1.50, 0, 0; met | 2.93, 0, 0; met (`P_ext` 3.7 %) | 3.17, 0, 0; missed |
 
-Three passes are as accurate as converged passes in every run of this study (the measures of the
-goals agree to a few 1e-4), leave a few steps without the fixed point (their remainder given back
-exactly), and need the safety net of `SAFE_PASSES` at most once per run. Two passes leave nearly
-every step of the intermediate and flow regimes without the fixed point and `P_ext` 25 % further
-from the reference; one pass misses the goals in the capacity-limited regime. The default
-`MAX_PASSES` stays 3. The converged passes (up to 100) reach the fixed point in at most 4 to 6
-passes per split step at 120 s; the reference at 5 s needs up to 100 in single steps of the
-filling (a few per run).
+`ACCEPT_TOL` (1e-3) was not tuned, though step 2 of the task allowed it for a split step which
+misses: a tighter tolerance only adds passes towards the fixed point, and three passes are already
+as accurate as converged passes to a few 1e-4 of the measures, while the miss of `f_metabolism` 100
+at 120 and 60 s is the same with converged passes and with the transport step of the reference (2
+s): it is the error of the split step, which no tolerance of the passes reaches. Three passes are as
+accurate as converged passes in every run of this study (the measures of the goals agree to a few
+1e-4), leave a few steps without the fixed point (their remainder given back exactly), and need the
+safety net of `SAFE_PASSES` at most once per run. Two passes leave nearly every step of the
+intermediate and flow regimes without the fixed point and `P_ext` 25 % further from the reference;
+one pass misses the goals in the capacity-limited regime. The default `MAX_PASSES` stays 3. The
+converged passes (up to 100) reach the fixed point in at most 4 to 6 passes per split step at 120 s;
+the reference at 5 s needs up to 100 in single steps of the filling (a few per run).
 
 ## Speed
 
@@ -243,14 +253,38 @@ milestone 4's reference.
 - The evaluation is at outputs every 10 min (1 h) and 30 min (4 h). The production runs (24 h on
   the production mesh and on slides) were not run here.
 
+## Seven lobules
+
+The 7 lobules of `ring1.scene.json` (one refinement, 41,094 cells), the capacity-limited study
+(`f_metabolism` 1, the regime of `ring1_spt*.study.json`), over the first 20 min (milestone 4's
+worst case of the coupling there: the substrate front entering), outputs every 4 min, budget 3,
+against the driven reference at 5 s and 2 s (the setup `lobules7` of the script):
+
+| split (s) | S uptake | P given back | S_ext | P_ext | P | goals | passes / step | wall (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 120 | 8.9e-03 | 1.1e-02 | 1.2e-02 | 2.1e-02 | 1.3e-02 | missed (P given back) | 2.30 | 130 |
+| 60 | 2.6e-03 | 7.4e-03 | 4.4e-03 | 1.9e-03 | 3.4e-03 | met | 2.00 | 146 |
+| 30 | 3.1e-04 | 5.4e-03 | 1.4e-03 | 1.5e-03 | 9.0e-04 | met | 1.80 | 95 |
+| 5 (reference) | | | | | | | 1.41 | 353 |
+
+No cell is necrotic within the 20 min. The largest errors are those of the first output (4 min): at
+120 s the S uptake is off by 0.89 % and the P given back by 1.1 % there, 0.16 % and 0.35 % at 8 min;
+at 60 s 0.26 % and 0.74 % at 4 min. Milestone 4's Strang splitting at 30 s was off in the S uptake
+by 13 % at 5 min and 1.7 % at 15 min against its 10 s run. So the 7 lobules need 60 s where the
+single lobule takes 120 s; the wall times are of a loaded machine (load average 2 to 24) and not a
+speed measure.
+
 ## Recommendation
 
 1. The regime examples use what their results support: `spt_capacity` and `spt_intermediate`
    `split_step` 120 s, `spt_flow` 15 s (30 s meets the goals only at their edge), all with
    `time.dt` 10 s as measured.
-2. The other lobule SPT examples (`spt`, `spt_batched`, `spt_quick`, `ring1_spt`,
-   `ring1_spt_batched`, `f_metabolism` 1) move from 30 s to 120 s with `time.dt` 10 s (the
-   capacity-limited results, on the same lobule). The slide fields keep 30 s (not measured here).
+2. The other SPT examples of the generated lobule (`spt`, `spt_batched`, `spt_quick`,
+   `f_metabolism` 1) move from 30 s to 120 s with `time.dt` 10 s (the capacity-limited results on
+   the same lobule); those of the 7 lobules (`ring1_spt`, `ring1_spt_batched`) to 60 s with
+   `time.dt` 10 s (their own run, below: 120 s misses the P given back while the substrate front
+   enters). The browser-agreement fixture `spt_1h` keeps 30 s and `time.dt` 15 s, the slide fields
+   30 s (not measured here).
 3. `MAX_PASSES` stays 3, `ACCEPT_TOL` 1e-3, `SAFE_PASSES` 20.
 4. The speed of the intermediate and flow regimes is a matter of the passes over the transport;
    whether to accept it or to work on fewer transport steps per pass is a decision for later.

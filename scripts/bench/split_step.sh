@@ -13,7 +13,10 @@
 # - lobule: the study as it is (its mesh, one refinement), shortened to END;
 # - coarse: the same study on a coarser mesh of the lobule (the scene's wall and interior sizes
 #   COARSE_SIZE, COARSE_REFINEMENTS refinements), so that its cells are fewer and the run long
-#   enough for the necrosis of the capacity-limited regime, END_COARSE.
+#   enough for the necrosis of the capacity-limited regime, END_COARSE;
+# - lobules7: the same study on the 7 lobules of testdata/studies/lobules/ring1.scene.json (one
+#   refinement), shortened to END7: the first minutes, while the substrate front enters, are the
+#   worst case of the coupling there (milestone 4).
 #
 # The runs, per setup and regime (names <setup>_<regime>_...):
 # - _s<split>_b<budget>: the driven coupling at each split step of SPLITS with each budget of
@@ -41,7 +44,7 @@
 # run.log and wall.txt (the wall time and the loads).
 #
 # Settings (environment variables, defaults in brackets):
-#   STUDIES             the setups to run: lobule, coarse [lobule coarse]
+#   STUDIES             the setups to run: lobule, coarse, lobules7 [lobule coarse]
 #   REGIMES             the regimes: capacity, intermediate, flow [capacity intermediate flow]
 #   SPLITS              split steps (s) [120 60 30]
 #   BUDGETS             budgets of passes: numbers and conv [1 2 3 conv]
@@ -51,6 +54,7 @@
 #   DT_MAX              largest transport step (s): time.dt = min(DT_MAX, split step) [10]
 #   END, EVERY          simulated time and output interval of lobule (s) [3600, 600]
 #   END_COARSE, EVERY_COARSE  the same of coarse (s) [14400, 1800]
+#   END7, EVERY7        the same of lobules7 (s) [1200, 240]
 #   EXTRACT_END, EXTRACT_EVERY  the same of the run _extract (s) [600, 30]; EXTRACT_END 0: none
 #   COARSE_SIZE         wall and interior size of the coarse mesh (um) [15 60]
 #   COARSE_REFINEMENTS  refinements of the coarse mesh [0]
@@ -79,6 +83,8 @@ END=${END:-3600}
 EVERY=${EVERY:-600}
 END_COARSE=${END_COARSE:-14400}
 EVERY_COARSE=${EVERY_COARSE:-1800}
+END7=${END7:-1200}
+EVERY7=${EVERY7:-240}
 EXTRACT_END=${EXTRACT_END:-600}
 EXTRACT_EVERY=${EXTRACT_EVERY:-30}
 COARSE_SIZE=${COARSE_SIZE:-15 60}
@@ -106,8 +112,9 @@ setting() {
     lobule) echo "$lobules/scene.json $END $EVERY keep" ;;
     extract) echo "$lobules/scene.json $EXTRACT_END $EXTRACT_EVERY keep" ;;
     coarse) echo "$OUT/coarse.scene.json $END_COARSE $EVERY_COARSE $COARSE_REFINEMENTS" ;;
+    lobules7) echo "$lobules/ring1.scene.json $END7 $EVERY7 keep" ;;
     *)
-        echo "unknown setup $1 (lobule, coarse)" >&2
+        echo "unknown setup $1 (lobule, coarse, lobules7)" >&2
         exit 1
         ;;
     esac
