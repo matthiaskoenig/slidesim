@@ -507,7 +507,7 @@ test('live_stop_and_restart', async ({ browser }) => {
     null,
     { timeout: 100_000 },
   )
-  await expectTimeBar(page, 2, `60.0${NBSP}s`)
+  await expectTimeBar(page, 2, `60${NBSP}s`)
   expect(count(workers)).toEqual({ 'worker.mjs': 2, 'kernel-worker.mjs': 4 })
   expect(errors).toEqual([])
 })
@@ -667,7 +667,7 @@ test('stop_while_loading_cancels_the_run', async ({ browser }) => {
   // a new run starts and draws, on the simulation worker and its 2 kernel workers
   const run = await runLive(page, 1)
   expect(run.frame?.time).toBe(60)
-  await expectTimeBar(page, 2, `60.0${NBSP}s`)
+  await expectTimeBar(page, 2, `60${NBSP}s`)
   expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 2 })
   expect(errors).toEqual([])
 })
@@ -742,15 +742,16 @@ test('live_page_holds_at_390_px', async ({ browser }) => {
 
 test('live_page_holds_at_1280_px', async ({ browser }) => {
   // nothing moves while the frames come in: the header's count (from 1 to 2 digits), the time
-  // bar with its texts, the legend and the panel
+  // bar with the slots of its texts (a time is as wide as its digits, 2 min or 14 min, at the
+  // right edge of a slot as wide as the widest), the legend and the panel
   const { page, errors } = await openLive(browser, 'workers=2')
   const parts = [
     '.head .status',
     '.time-bar',
     '.time-bar .slider',
     '.time-bar .play',
-    '.time-now',
-    '.time-end',
+    '.time-slot:has(.time-now)',
+    '.time-slot:has(.time-end)',
     '.time-bar .speed',
     '.legend',
     '#run',
@@ -784,6 +785,9 @@ test('live_page_holds_at_1280_px', async ({ browser }) => {
   const right = (box: { x: number; width: number } | null | undefined) =>
     box ? box.x + box.width : NaN
   expect(right(done[0])).toBeCloseTo(right(early[0]), 3)
+  // the times end where their slots do
+  const [now, slot] = await boxesOf(page, ['.time-now', '.time-slot:has(.time-now)'])
+  expect(right(now)).toBeCloseTo(right(slot), 3)
   expect(errors, 'no console errors').toEqual([])
 })
 
@@ -807,7 +811,7 @@ test('live_error_then_run_again', async ({ browser }) => {
   await page.locator('#centreRadiusUm').fill('30')
   const run = await runLive(page, 1)
   await expect(page.locator('#error')).toHaveCount(0)
-  await expectTimeBar(page, 2, `60.0${NBSP}s`)
+  await expectTimeBar(page, 2, `60${NBSP}s`)
   await expectSameAsNode(run, 'live page after an error')
   // the worker stayed; it made its pool anew after the error
   expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 4 })

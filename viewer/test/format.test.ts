@@ -88,22 +88,46 @@ describe('format', () => {
 
   test('one_time_unit_per_store', () => {
     // by the last time: s below 10 min, min up to 10 h, h beyond
-    expect(timeUnit([0, 60, 119])).toEqual({ name: 's', seconds: 1 })
-    expect(timeUnit([0, 300, 599])).toEqual({ name: 's', seconds: 1 })
-    expect(timeUnit([0, 300, 600])).toEqual({ name: 'min', seconds: 60 })
-    expect(timeUnit([0, 600, 1800])).toEqual({ name: 'min', seconds: 60 })
-    expect(timeUnit([0, 3600, 7200])).toEqual({ name: 'min', seconds: 60 })
+    expect(timeUnit([0, 60, 119])).toMatchObject({ name: 's', seconds: 1 })
+    expect(timeUnit([0, 300, 599])).toMatchObject({ name: 's', seconds: 1 })
+    expect(timeUnit([0, 300, 600])).toMatchObject({ name: 'min', seconds: 60 })
+    expect(timeUnit([0, 600, 1800])).toMatchObject({ name: 'min', seconds: 60 })
+    expect(timeUnit([0, 3600, 7200])).toMatchObject({ name: 'min', seconds: 60 })
     // a run of 600 min reads in minutes, also at 7 min
     const run = timeUnit([0, 420, 36000])
-    expect(run).toEqual({ name: 'min', seconds: 60 })
-    expect(formatTime(420, run)).toBe('7.00\u00a0min')
-    expect(timeUnit([0, 36001])).toEqual({ name: 'h', seconds: 3600 })
-    expect(timeUnit([0, 86400])).toEqual({ name: 'h', seconds: 3600 })
-    expect(timeUnit([])).toEqual({ name: 's', seconds: 1 })
-    const min = timeUnit([0, 1800])
-    expect(formatTime(0, min)).toBe('0.00 min')
-    expect(formatTime(90, min)).toBe('1.50 min')
-    expect(formatTime(1800, min)).toBe('30.0 min')
+    expect(run).toMatchObject({ name: 'min', seconds: 60 })
+    expect(formatTime(420, run)).toBe('7\u00a0min')
+    expect(timeUnit([0, 36001])).toMatchObject({ name: 'h', seconds: 3600 })
+    expect(timeUnit([0, 86400])).toMatchObject({ name: 'h', seconds: 3600 })
+    expect(timeUnit([])).toEqual({ name: 's', seconds: 1, digits: 3 })
+  })
+
+  test('output_times_without_trailing_zeros', () => {
+    const min = timeUnit([0, 90, 1800])
+    expect(formatTime(0, min)).toBe('0\u00a0min')
+    expect(formatTime(90, min)).toBe('1.5\u00a0min')
+    expect(formatTime(1800, min)).toBe('30\u00a0min')
+    const s = timeUnit([0, 60, 120])
+    expect([0, 60, 120].map((t) => formatTime(t, s))).toEqual([
+      '0\u00a0s',
+      '60\u00a0s',
+      '120\u00a0s',
+    ])
+    expect(formatTime(0.5, s)).toBe('0.5\u00a0s')
+    // the digits which tell the times apart: every minute of 24 h, in hours
+    const times = Array.from({ length: 1441 }, (_, k) => 60 * k)
+    const day = timeUnit(times)
+    expect(day).toEqual({ name: 'h', seconds: 3600, digits: 4 })
+    const texts = times.map((t) => formatTime(t, day))
+    expect(new Set(texts).size).toBe(times.length)
+    expect([texts[1], texts[60], texts[601], texts[1440]]).toEqual([
+      '0.01667\u00a0h',
+      '1\u00a0h',
+      '10.02\u00a0h',
+      '24\u00a0h',
+    ])
+    // an exponent keeps its form
+    expect(formatTime(1.5e-4, s)).toBe('1.5e\u22124\u00a0s')
   })
 
   test('positions_to_a_tenth_of_a_micrometre', () => {

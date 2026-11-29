@@ -158,7 +158,7 @@ test.describe('the shell on a synthetic store', () => {
     await open(page)
     await expect(timeText(page)).toHaveText(formatTime(0, UNIT))
     // 4 min of output times read in seconds
-    expect(formatTime(60, UNIT)).toBe('60.0\u00a0s')
+    expect(formatTime(60, UNIT)).toBe('60\u00a0s')
     const first = await shot(page)
     const colours = new Set<string>()
     for (let k = 0; k < first.data.length; k += 4 * 97) {
