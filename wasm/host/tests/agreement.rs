@@ -400,7 +400,9 @@ fn kernel_drives_the_linked_species() {
     std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
     let message = wasm_error(&a, &dir);
     assert!(
-        message.contains("drives the species [], not the linked species of cells.species [S_ext, P_ext]"),
+        message.contains(
+            "drives the species [], not the linked species of cells.species [S_ext, P_ext]"
+        ),
         "{message}"
     );
 }

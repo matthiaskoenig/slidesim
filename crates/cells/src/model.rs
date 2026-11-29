@@ -826,6 +826,7 @@ fn check_outputs(description: &ModelDescription, spec: &CellsSpec) -> Result<()>
     Ok(())
 }
 
+#[cfg(feature = "native")]
 fn is_species(kind: &EntityKind) -> bool {
     matches!(kind, EntityKind::Species { .. })
 }
