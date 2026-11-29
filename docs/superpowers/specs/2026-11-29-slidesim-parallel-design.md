@@ -1,9 +1,10 @@
 # slidesim: the transport and the cells in parallel, natively and in the browser
 
-Status: approach approved by the user on 2026-11-29 ("go ahead with the revised plan"). The user's
-instructions were "transport in parallel; things should be parallelized as much as possible
-(natively rayon) and webworkers. This will be run on larger machine." Every decision below that
-the user did not state is marked as a ruling, with what it costs if wrong.
+Status: approach approved by the user on 2026-11-29 ("go ahead with the revised plan"), revised
+after the builder check. The user's instructions were "transport in parallel; things should be
+parallelized as much as possible (natively rayon) and webworkers. This will be run on larger
+machine." Every decision below that the user did not state is marked as a ruling, with what it
+costs if wrong.
 
 ## Intent
 
@@ -13,15 +14,17 @@ thread runs anywhere in a process. In the browser the cells run on the kernel po
 transport runs on one thread. The transport is now 63 to 70 % of a native run and 44 to 60 % of a
 browser run, so it bounds every speedup the cells get.
 
-The user wants everything parallel that can be: the transport and the cells, natively with rayon
-threads next to MPI, and in the browser with Web Workers. One code path should serve both.
+The user wants everything parallel that can be: the transport, the cells and the output, natively
+with rayon threads next to MPI, and in the browser with Web Workers. One code path should serve
+both.
 
 ## The measured profile
 
-Measured on 2026-11-29 at ae86cc5 (main with the kernel pool): release build, PETSc 3.26.1,
-libCEED `/cpu/self/opt`. The machine is shared (`taskset -c 0-5`, another job loading it at about
-5), so the MPI numbers are noisy. The logs are local evidence and are not committed. They are in
-the session scratchpad, under `profile/`:
+Measured on 2026-11-29 on the branch head ae86cc5 of `feat/browser-multicore`. Its tree is the
+one main has as the squash 92c2ae7. Release build, PETSc 3.26.1, libCEED `/cpu/self/opt`. The
+machine is shared (`taskset -c 0-5`, another job loading it at about 5), so the MPI numbers are
+noisy. The logs are local evidence and are not committed. They are in the session scratchpad,
+under `profile/`:
 - the `-log_view` outputs: `int1`, `r1_np1`, `r1_np2` and `r1_np4`;
 - the callgrind outputs `cg2/cg.out` (restricted to `Problem::step`) and `cg/cg.out`;
 - the V8 profiles: `prof/*.cpuprofile`.
@@ -32,8 +35,9 @@ Problem sizes:
 - **Ring1** (7 lobules): the fine level has 82,508 DOFs and the coarse one 20,692.
 
 Solver behaviour per solve:
-- 1.2 to 1.5 Krylov iterations (GMRES with Eisenstat-Walker, a PCMG V-cycle, Chebyshev(2)/Jacobi
-  smoothers, coarse LU).
+- 1.2 to 1.5 Krylov iterations. The solver is GMRES with Eisenstat-Walker and a PCMG V-cycle,
+  with Chebyshev(2)/Jacobi smoothers. The coarse solver is LU on one process and PCGAMG on
+  several (`multigrid.rs:206-211`).
 - 1.8 to 2.4 Newton iterations.
 - About 69 TS steps per split step on the lobule: 12 per field per pass, at 2.87 passes on
   average.
@@ -50,7 +54,7 @@ The transport, by share (native `-log_view` and callgrind; the V8 profile in Nod
 
 | part | lobule | ring1 | wasm (Node) |
 |---|---|---|---|
-| Chebyshev eigenvalue estimate (GMRES, `KSPSetUp`), redone after every Jacobian change | 22 % | 21 % | in the mat-vecs |
+| `KSPSetUp`, almost all of it the Chebyshev eigenvalue estimate (GMRES) | 22 % | 21 % | in the mat-vecs |
 | AFC limiter and fluxes (Rust, `Afc::assemble`, `fluxes_of`, `Rooms::of`) | about 24 % | | 23 % |
 | limited reassembly (Rust) and `MatSetValuesCOO` | 9-14 % | 14 % (COO) | 15 % |
 | sparse mat-vecs on AIJ: residual, smoothers, GMRES | 25-30 % | 27 % | 31 % |
@@ -72,66 +76,113 @@ Ring1 over 600 s on MPI:
 The cells scale almost linearly. The transport does not:
 - the Jacobian evaluations take 8.9, 6.1 and 5.5 s;
 - `MatSetValuesCOO` takes 5.4, 3.1 and 3.6 s;
-- Krylov iterations rise from 1.5 to 1.8 per solve, and Jacobians from 787 to 953 (block LU in
-  place of the exact coarse LU);
+- Krylov iterations rise from 1.5 to 1.8 per solve, and Jacobians from 787 to 953, with PCGAMG as
+  the coarse solver in place of the exact LU;
 - `VecScatterEnd` takes 5 % at 4 processes, with a max/min imbalance of 9.3.
 
+Where the 22 % comes from is open. The preconditioner and the smoothers work on the low-order
+level matrices. Their eigenvalues are estimated again only when the multigrid is rebuilt, by the
+shift and sink rule of `Problem::jacobian`:
+- a shift that leaves the preconditioner's range, or one that two stages in a row have;
+- a sink that moved the diagonal beyond `SINK_RANGE` (1.25);
+- the shift and sink rule is in `problem.rs:2506-2556`, the setup flag in `ts.rs:459-471`, and
+  the count in `preconditioner_builds`.
+
+The Jacobian of the Krylov method changes in every Newton iteration (the limiter's derivative),
+but it does not trigger an estimate by itself. Candidates for the 22 %:
+- many rebuilds, for example after the restart of every pass, or every new sink of the coupling;
+- an estimate that PETSc repeats because the preconditioner's matrix state changes;
+- or the estimate's 10 GMRES iterations being expensive next to solves of 1.2 iterations.
+
+Phase 1 measures this before it changes anything.
+
 What the profile decides:
-- About a fifth of the transport is waste, the eigenvalue estimate, and no thread count fixes
-  waste. It goes first.
-- About 70 % of the transport can be threaded: the AFC loops, the reassembly and the mat-vecs.
-- The vector ops are the serial part that remains, at about 15-20 %.
+- A fifth of the transport is spent around `KSPSetUp`. No thread count fixes that, so it goes
+  first, once its cause is known.
+- About 70 % of the transport can be threaded: the AFC loops, the reassembly values, the mat-vecs
+  and the vector ops.
 - The problems are small (12k and 82k DOFs), so the overhead of a thread matters. Blocks have to
   be large and the threads persistent.
 
 ## Goals
 
-1. **Phase 1, the waste.** The transport is at least 25 % faster on the lobule and on ring1 at
-   the same thread count, and the run stays as accurate:
-   - every goal of the driven-coupling spec still holds against its reference: S uptake and P
-     given back within 1 %, necrotic share within 0.01, Dice >= 0.99, and output states within
-     5 % of the reference's largest value;
-   - the regime examples stay within their tolerances: their agreement numbers in
+The speed goals are on the **stepping time**: transport, cells and exchange over the split steps,
+from summary.json `phases`. The whole run is reported alongside. Setup, meshing (Mmg) and the
+pressure solve stay serial. They are measured and reported, and if they bound the whole run, the
+results page says so. Ruling: stepping time, because the serial setup and meshing would hide the
+parallel speedup of a short benchmark run, and they grow more slowly than the simulated time. Cost
+if wrong: a long run's wall time gains a little less than the stepping time shows.
+
+**Acceptance runs on this machine.** Ruling: the acceptance numbers are stand-ins scaled to this
+machine's cap. That is 10 CPUs, 5 physical P-cores with hyperthreading, shared with other jobs,
+and MPI -n at most 4. The large-machine numbers are targets that the user checks with
+`scripts/bench/scaling.sh`, and the plan does not block on them. Cost if wrong: an effect that
+appears only beyond 10 CPUs (memory bandwidth, NUMA) is found by the user's study, not by the
+acceptance.
+
+1. **Phase 1, the waste.** Its goal comes out of its first measurement: what the time around
+   `KSPSetUp` is made of, and how much of it can go without losing accuracy. Ruling: the goal is
+   to remove at least half of the measured removable part. Accuracy is unchanged:
+   - every goal of the driven-coupling spec holds against its reference: S uptake and P given back
+     within 1 %, necrotic share within 0.01, Dice >= 0.99, and output states within 5 % of the
+     reference's largest value;
+   - the regime examples stay within their bounds. Their agreement numbers in
      `docs/results/2026-11-driven-coupling.md` move by at most a tenth of the margin to the
      spec's bound, or the change is reported and ruled.
-2. **Phase 2, threads natively.** Ring1 on 1 process with 8 threads against the same process on
-   1 thread, both after phase 1:
-   - the cells at least 6 times faster;
-   - the transport at least 2.5 times;
-   - the wall time at least 3 times.
 
-   On 2 processes × 4 threads, the wall time is no slower than on 8 processes × 1 thread. The
-   lobule on 1 to 8 threads is never slower than on 1.
-3. **Phase 3, threads in the browser.** On the default lobule in Chromium with 4 threads, against
-   1 thread of the same build, the whole run is at least 2 times faster. Today the kernel pool
-   gives 1.40: 2.57 s to 1.84 s.
-4. **Bitwise reproducibility.** At a fixed number of processes, every field and cell array is
-   bitwise identical for every thread count, 1 to N. This holds natively and in the browser. The
-   browser builds with and without threads are bitwise equal to each other. They are equal to
-   native wherever the agreement tests say so today.
-5. **Phase 4, MPI.** On ring1 at 4 processes, `MatSetValuesCOO` and the Jacobian evaluation take
-   at most 40 % of their time on 1 process. The scatter imbalance is below 2. All of this is
-   measured on a quiet machine.
-6. **The large machine.** A scaling study runs there with one documented command over processes
-   × threads with binding. It writes a table that the results page takes up.
+   Cost if wrong: a smaller gain than the 22 % suggests.
+2. **Phase 2 and 5, threads natively, stand-in.** Ring1 on 1 process, stepping time, at 5 threads
+   against 1 thread of the same build:
+   - the cells at least 4 times faster;
+   - the transport at least 2.5 times, after phase 5;
+   - the stepping time at least 2.5 times.
+
+   10 threads, the hyperthreads, are measured and reported, not gated. On 2 processes × 2 threads
+   the stepping time is no slower than on 4 processes × 1 thread. The lobule on 1 to 5 threads is
+   never slower than on 1.
+3. **Phase 3, threads in the browser, stand-in.** The default lobule in Chromium with `threads=5`
+   in total, against `threads=1`, gets a stepping time at least 2 times faster. The baseline is
+   today's pool: `?workers=4` is 5 threads in total and makes the whole run 1.40 times faster
+   (2.57 s to 1.84 s, `docs/results/2026-11-browser-multicore.md`).
+4. **Reproducibility.** At a fixed number of processes, every field and cell array is bitwise
+   identical for every thread count, 1 to N. This holds natively and in the browser. The browser
+   builds with and without threads are bitwise equal to each other, and equal to native wherever
+   the agreement tests say so today.
+
+   Ruling: only three switches may change the numbers, each once:
+   - phase 1's solver change;
+   - the first fixed-order AFC sums of phase 2;
+   - the fixed-block reductions of phase 5.
+
+   Each is measured against the reference metrics of Goal 1. Cost if wrong: none; any other change
+   of the numbers is a defect.
+5. **Phase 4, MPI, stand-in.** On ring1 at 4 processes, on a quiet window of this machine:
+   - `MatSetValuesCOO` plus the Jacobian evaluation take at most 40 % of their time on 1
+     process;
+   - the scatter imbalance (max/min) is below 2.
+6. **The large machine, target.** A scaling study runs there with one documented command over
+   processes × threads with binding, and it writes a table that the results page takes up. The
+   targets for the user to check are:
+   - ring1 and rings 2 reach a parallel efficiency of at least 50 % in stepping time at 32 cores;
+   - processes × threads is no slower than processes alone at the same cores.
 
 ## Non-goals
 
 - A GPU backend (libCEED or PETSc on CUDA or HIP).
 - Our own MPI over SharedArrayBuffer in the browser, to split the domain across wasm instances.
-- Threaded PETSc internals (PETSc with OpenMP or Kokkos). PETSc stays a serial library that one
-  thread per process calls.
-- Changing the numerics beyond phase 1: the AFC scheme, BDF2 with the BDF1 fallback, and the
-  driven coupling stay as they are.
+- Threaded PETSc internals (PETSc with OpenMP or Kokkos). Our threads run Rust loops on PETSc's
+  arrays, and one thread per process calls PETSc.
+- Parallel setup, meshing (Mmg) or pressure solve inside a process.
+- Changing the numerics beyond the three switches: the AFC scheme, BDF2 with the BDF1 fallback,
+  and the driven coupling stay as they are.
 
 ## Anti-goals
 
-- Results that change with the thread count, the block size or the scheduling.
+- Results that change with the thread count or the scheduling.
 - Two parallel code paths for the same work: a rayon path natively and a JS pool in the browser.
   The browser threads run the same Rust code as native, and `pool.mjs` goes.
 - Small runs (the lobule, tests, CI) that get slower than on one thread.
-- A thread default that oversubscribes the machine under MPI, for example 4 processes each
-  starting one thread per core.
+- A thread default that oversubscribes the machine under MPI.
 
 ## Approaches (decided in the conversation)
 
@@ -145,108 +196,136 @@ browser alike.
 
 ## Design
 
-### Phase 1: the solver waste (measurement decides)
+### Phase 1: the solver waste (measured first)
 
-The candidates are measured on the lobule and on ring1 in all three regimes, against the
-driven-coupling references:
+1. **Measure.** For the lobule and ring1 in the three regimes, per split step and per pass:
+   - the multigrid rebuilds (`preconditioner_builds`) and their reason: the shift out of range, a
+     shift two stages in a row have, or a sink beyond `SINK_RANGE`;
+   - the eigenvalue estimates PETSc runs (the `KSPSetUp` events of the smoothers) and their cost;
+   - the restarts of BDF2 per pass.
 
-1. **Chebyshev bounds that are not re-estimated after every Jacobian change.** The multigrid is
-   rebuilt only when the shift leaves its factor of 2 (`problem.rs`). Today the AFC weights change
-   the limited operator in every Newton iteration, and PETSc then runs a new GMRES estimate (10
-   iterations).
-   - (a) Estimate at the build of a shift, then fix the bounds (`KSPChebyshevSetEigenvalues`)
-     until the next build.
-   - (b) A Gershgorin bound of the Jacobi-scaled operator, computed in the reassembly.
-2. **No multigrid at all.** With 1.2 to 1.5 iterations per solve, the systems are dominated by
-   their mass matrix. Candidates:
-   - GMRES with Jacobi;
-   - GMRES with SOR or ILU(0) on one process, block Jacobi with ILU(0) on several;
-   - Chebyshev-preconditioned GMRES with fixed bounds.
-   The cost of a solve is the work per iteration times the iterations. The rarely needed large
-   steps (diffusion-dominated after a fallback) must still converge.
-3. **SNES lagging** (`-snes_lag_jacobian`, `-snes_lag_preconditioner`), if the nonlinear solves
-   keep their convergence.
+   The measurement says where the 22 % comes from.
+2. **Candidates**, chosen by what the measurement shows:
+   - fewer rebuilds: the sink and shift rule tuned, with the pass restarts no longer counted as
+     new stages;
+   - bounds kept across rebuilds whose operator moved little (`KSPChebyshevSetEigenvalues`), or a
+     Gershgorin bound of the Jacobi-scaled level matrix;
+   - no multigrid on these mass-dominated systems: GMRES with Jacobi, or SOR/ILU(0) on one process
+     and block Jacobi with ILU(0) on several. The cost is the work per iteration times the
+     iterations, and the rare diffusion-dominated large steps must still converge.
+   - SNES lagging, if the nonlinear solves keep their convergence.
 
 Ruling: the winner becomes the default of `Problem` (problem.rs and multigrid.rs), and its
-documentation and tests change with it. The study's `petsc_options` can still choose any other.
+documentation and tests change with it. A study's `petsc_options` can still choose any other.
 Cost if wrong: one option string, which a study can override.
-
-Ruling: the eigenvalue estimate moves out of the per-iteration path even if multigrid stays,
-because its 21-22 % buys nothing that a reused bound does not. Cost if wrong: a few more Krylov
-iterations where the operator changes fast, and the tests of the advection solves catch a
-stagnation.
-
-Phase 1 changes the numbers once. That is the only phase that may: each later phase keeps them
-bitwise.
 
 ### Phase 2: rayon natively
 
 - **One thread pool per process.** It starts once in `simulation` and persists, so no thread is
   created per step.
   - The thread count comes from `slidesim run --threads N` or from `SLIDESIM_THREADS`.
-  - Ruling: the default is `available_parallelism()` divided by the processes of this node
-    (`MPI_Comm_split_type(MPI_COMM_TYPE_SHARED)`). On Linux, `available_parallelism` honours the
-    affinity mask, so `taskset` and the MPI binding are respected. Cost if wrong: under an
-    unusual launcher the user passes `--threads`.
+  - Ruling: the default is the process's affinity mask (`available_parallelism()`, which honours
+    the mask on Linux). The default is divided by the processes of the node
+    (`MPI_Comm_split_type(MPI_COMM_TYPE_SHARED)`) only when their masks overlap, as with an
+    unbound `mpiexec` or `taskset` around all of them. A process bound to its own cores uses its
+    mask as it is. Cost if wrong: under an unusual launcher the user passes `--threads`.
   - summary.json records the threads used.
+- **The output in parallel.** Ruling: zarrs' `with_concurrent_target` follows the thread count in
+  place of `one_thread()` (`crates/simulation/src/result.rs:514`), natively. Cost if wrong: none;
+  the chunk bytes do not depend on it.
 - **PETSc from one thread.** Every PETSc call stays on the thread that owns the `Problem`. rayon
   runs only Rust loops on raw slices borrowed from PETSc arrays (`VecGetArray`,
-  `MatSeqAIJGetArray`), between a PETSc call and the next. PETSc is built `--with-pthread=0` and
-  is never entered from a pool thread. Ruling: no thread-safety layer around PETSc. Cost if wrong:
-  none, as long as the rule holds. A debug assertion checks the calling thread at the PETSc
-  wrapper boundary.
-- **Fixed blocks, fixed order.** Each threaded loop works on blocks whose boundaries depend on the
-  problem only, never on the thread count. Each block computes into its own output range. No
-  output value is summed across threads.
-  - **AFC:** node-centric. Each node gathers its incident edges in the fixed order of a node-to-
-    edge CSR, both for the limiter sums (P+, P-, Q+, Q-) and for the limited fluxes. The edge
-    fluxes are computed per edge and stored, and each node reads them, so there are no atomic or
+  `MatSeqAIJGetArray`), between one PETSc call and the next.
+  - The wasi PETSc build is `--with-pthread=0`. The native configure does not pass that option
+    (`build-native.sh:81-88`), and this design does not depend on it either way.
+  - Ruling: no thread-safety layer around PETSc. A debug assertion checks the calling thread at
+    the `petsc` crate's boundary. Cost if wrong: none, as long as the rule holds.
+- **Fixed order, independent of the thread count.**
+  - **AFC: node-centric gathers.** Each node gathers its incident edges in the fixed order of a
+    node-to-edge CSR, for the limiter sums (P+, P-, Q+, Q-) and for the limited fluxes. The edge
+    fluxes are computed per edge and stored, and the nodes read them. There are no atomic or
     scattered adds.
-  - **Limited reassembly:** row-centric. Each row writes its own CSR values directly into the
-    local AIJ arrays: the diagonal and off-diagonal blocks of MPIAIJ. A map from the COO entries
-    to CSR positions is built once per sparsity. That replaces `MatSetValuesCOO` on the hot path,
-    and PETSc sees only `MatAssemblyBegin/End` (no stash: every row is local) and the state bump.
-  - **Mat-vec:** `MatMult` of the seq blocks of the level matrices, the fine one and the coarse
-    ones, becomes our threaded row-parallel CSR multiply. Each row is a sequential sum.
-    - It is installed with `MatSetOperation(MATOP_MULT / MATOP_MULT_ADD)` on the `MATSEQAIJ`
-      blocks.
-    - PETSc's MPIAIJ multiply keeps the halo scatter (begin, diagonal block, end, off-diagonal
-      block multiply-add), so the distribution stays PETSc's.
-    - The coarse LU, interpolation and restriction stay PETSc's. Phase 1 may remove the
-      multigrid, and then only the fine level remains.
-  - Ruling: the gather order is used for every thread count, 1 included. So the code path is
-    single, and phase 2 changes no numbers against itself. Against phase 1 the sums of the AFC
-    may change their order once, which the phase 2 change records. Cost if wrong: a one-time
-    change of the last bits, which the agreement tests are regenerated for.
+    - A node's sums depend on its CSR order only, so they are independent of the block size as
+      well as of the thread count.
+    - This order replaces today's edge scatter for every thread count, 1 included: the second of
+      the three switches.
+  - **Limited reassembly: COO values in parallel.**
+    - Ruling: the COO value array is computed in parallel over fixed element blocks. Each element
+      writes its own entries, as today, so the values are bitwise today's.
+    - `MatSetValuesCOO` keeps the insertion. It covers remote rows too, which it sends through its
+      PetscSF.
+    - If COO insertion is still above 10 % of the transport after phase 2, phase 4 writes the
+      owned interior rows directly into the local AIJ arrays and keeps COO only for the interface
+      rows.
+    - Cost if wrong: the serial COO insertion stays the bound until phase 4.
+  - **Mat-vec.** `MatMult` and `MatMultAdd` of the `MATSEQAIJ` blocks of the level matrices (the
+    diagonal and off-diagonal blocks of MPIAIJ, and the seq matrix on one process) become our
+    threaded row-parallel CSR multiply.
+    - It is installed with `MatSetOperation`. PETSc's MPIAIJ multiply keeps the halo scatter.
+    - Ruling: each row sums in the order of PETSc's own SeqAIJ kernel, so the mat-vec is bitwise
+      today's. Cost if wrong: none; a test pins it.
+    - The coarse LU, PCGAMG, interpolation and restriction stay PETSc's.
 - **The cells.**
   - Batched, the default: `BatchedCells` splits its points into fixed blocks. Each pool thread
     has its own `Batch`, with its own `Ceed` and `QFunction`, because `ceed::Ceed` holds an
     `Rc<Handle>` and a libCEED object is not used across threads. Points are independent, so the
-    result is the same for any assignment of blocks to threads.
-  - Engine: `sbmlsim_engine::Stepper` is not `Send` today. It holds a `Box<dyn ModelFns>` and
-    CVODE/IDA memory as raw pointers (`crates/engine/src/stepper.rs`,
-    `crates/engine/src/solver.rs` in sbmlsim-core 0.46.0).
-    - Ruling: sbmlsim-core gains `Send` for `Stepper`: a `ModelFns: Send` bound, and
+    result is the same for any assignment.
+  - Engine: `sbmlsim_engine::Stepper` is not `Send` in sbmlsim-core 0.46.0. It holds a
+    `Box<dyn ModelFns>` and CVODE/IDA memory as raw pointers (`crates/engine/src/stepper.rs`,
+    `crates/engine/src/solver.rs`).
+    - Ruling: sbmlsim-core gains `Send` for `Stepper`: a `ModelFns: Send` bound, and an
       `unsafe impl Send` with the reason that SUNDIALS memory is plain heap memory owned by one
       stepper.
-    - This is a small public change, released as sbmlsim-core 0.47.0. Until then the engine path
-      runs on one thread.
+    - The engine path is threaded in a last task, which waits for the release of sbmlsim-core
+      0.47.0 (open question below). Until then it runs on one thread.
     - Cost if wrong: the engine path, which has no coupled use today, stays serial.
-  - The balance across processes (`balance.rs`) stays. Within a process, dynamic block
-    scheduling (`par_iter` over blocks) evens out the stiff points.
+  - The balance across processes (`balance.rs`) stays. Within a process, dynamic scheduling over
+    the fixed blocks evens out the stiff points.
 - **Rust types.** `Rc` becomes `Arc` where a value crosses into the pool: `Rc<Edges>` in AFC, and
   `PointData` and `Shared` in `operators.rs` if the loops read them. A `RefCell` that the hot
   loops touch is replaced by plain borrows passed in. Anything that stays on the owning thread
   keeps its `Rc`.
 
+### Phase 5: the vector ops (planned)
+
+The vector ops are 15 to 20 % of the transport. With the rest threaded, they bound the transport
+at 5 threads, so this phase is planned, not conditional.
+- Our threaded vector ops are installed with `VecSetOperation`: dot, mdot, norm, axpy, aypx,
+  waxpy, maxpy, pointwise mult, scale, set and copy.
+- On several processes they replace the local part, and PETSc keeps the `MPI_Allreduce`.
+- Ruling: the element-wise ops are trivially independent of the threads. A reduction is summed in
+  fixed blocks of one constant size (`REDUCTION_BLOCK`, one constant for every vector). The block
+  sums are added in block order, so the result depends on that constant and never on the thread
+  count.
+  - This is the third switch. It changes the numbers once, against PETSc's serial sums.
+  - Cost if wrong: none; the switch is measured like the others.
+- The work vectors of a KSP come from `VecDuplicate`, so whether a duplicate keeps the overridden
+  operations is verified. If it does not, slidesim registers its own Vec type derived from the
+  standard one, which keeps them by construction.
+
+### Phase 4: the MPI imbalance
+
+- Measure first, on a quiet window with binding:
+  - the share of `MatSetValuesCOO` in remote entries through its PetscSF;
+  - where the scatter imbalance of 9.3 comes from: the partitioner (PT-Scotch or `simple`),
+    vertex weights and halo sizes.
+- Fixes, where the cause is:
+  - the direct write of owned interior rows, if COO insertion is still above 10 % (see phase 2);
+  - partitioning weighted by the work per vertex and its edges;
+  - a check that PT-Scotch is used.
+
 ### Phase 3: the wasm threads build
+
+Ruling: phase 3 builds on main after the viewer PR (`feat/viewer-v1`) is merged. The live page is
+then the viewer (`viewer/src/live`, with `docs/demo/lobule` as the viewer in live mode), so phase
+3 changes those pages and their Playwright tests. Cost if wrong: phase 3 waits for that merge.
 
 - **Targets.**
   - `slidesim.wasm` is built for `wasm32-wasip1-threads`: atomics, bulk memory, `--shared-memory`,
     `--import-memory`, and a maximum memory.
   - Every C dependency is rebuilt against wasi-sdk 34's `wasm32-wasip1-threads` sysroot with
-    `-pthread`, because `wasm-ld` refuses to mix objects without atomics into a shared memory:
-    PETSc (still `--with-pthread=0 --with-mpi=0`), libCEED, Mmg and f2cblaslapack.
+    `-pthread`, because `wasm-ld` refuses objects without atomics in a shared memory: PETSc (still
+    `--with-pthread=0 --with-mpi=0`), libCEED, Mmg and f2cblaslapack.
   - The build without threads stays `wasm32-wasip1` from the same Rust and C sources. CI builds
     both.
   - Ruling: the maximum memory is 2 GiB, set at link time and recorded in the existing
@@ -254,11 +333,15 @@ bitwise.
     out-of-memory error; a larger maximum is one link flag.
 - **Threads in JS.** The JS host (`slidesim.mjs`) implements wasi-threads `thread-spawn`, the
   import Rust's std uses on this target.
-  - Ruling: `createSimulation({ threads })` pre-starts `threads - 1` Workers asynchronously and
-    awaits them before the first step. `thread-spawn` then hands a ready Worker its start
-    argument synchronously. A Worker cannot be started synchronously in the browser, and rayon
-    blocks while its pool comes up. Cost if wrong: none; it is how wasm-bindgen-rayon and
-    Emscripten pools work.
+  - Ruling: `createSimulation({ threads })` counts the threads in total, the simulation's own
+    included. It pre-starts `threads - 1` Workers asynchronously and awaits them before the first
+    step. `thread-spawn` then hands a ready Worker its start argument synchronously. A Worker
+    cannot be started synchronously, and rayon blocks while its pool comes up. Cost if wrong:
+    none; it is how wasm-bindgen-rayon and Emscripten pools work.
+  - Ruling: `threads > 1` works in a Worker and in Node only. On the browser main thread
+    `createSimulation` throws an error that names the reason: the threads block with
+    `Atomics.wait`, which a page's main thread may not do. `threads: 1` works everywhere. The API
+    docs line says so. Cost if wrong: none; a page runs its simulation in a Worker anyway.
   - Each Worker instantiates `slidesim.wasm` on the shared memory and calls `wasi_thread_start`.
   - Each Worker also instantiates its own sbmlsim-core kernel and mathlib on a private memory, as
     `kernel-worker.mjs` does today. Ruling: kernels keep private memories and copy their block in
@@ -271,37 +354,18 @@ bitwise.
 - **Removed:** `wasm/js/pool.mjs`, `wasm/js/kernel-worker.mjs`, `createKernelPool` and the `pool`
   option of `createSimulation`. They are replaced by the `threads` option, with no compatibility
   kept.
-  - The demo and the viewer's live mode pass `threads` from `?workers=N` (renamed `?threads=N`).
-    The default is `hardwareConcurrency`.
+  - The viewer's live mode and the demo page take `?threads=N` in place of `?workers=N`, with N as
+    the total. The default is `hardwareConcurrency`.
   - The isolation through `coi.js` and the fallback stay. Without isolation the page loads the
     build without threads.
 - **rayon without threads.** rayon-core 1.13 falls back to the current thread when the global
   pool cannot spawn (`default_global_registry`, `registry.rs:208-226`), but only for the global
-  pool. Ruling: slidesim builds its pool with `ThreadPoolBuilder`. On a target without threads, or
-  with `threads: 1`, it uses `num_threads(1).use_current_thread()`, so no spawn is attempted. Cost
-  if wrong: none.
+  pool. Ruling: slidesim builds its pool with `ThreadPoolBuilder`. On a target without threads,
+  or with `threads: 1`, it uses `num_threads(1).use_current_thread()`, so no spawn is attempted.
+  Cost if wrong: none.
 - **The state of the instance.** `thread_local! STATE` in `crates/slidesim-wasm/src/lib.rs` stays
   on the owning thread. The pool threads never enter the C ABI functions, only the Rust loops the
   owner hands them.
-
-### Phase 4: the MPI imbalance
-
-- Measure first, on a quiet machine with binding: whether `MatSetValuesCOO` gets entries for rows
-  of other processes, which go through the stash and communicate, and where the scatter imbalance
-  of 9.3 comes from (the partitioner: PT-Scotch or `simple`, vertex weights, the halo sizes).
-- Expected fixes:
-  - phase 2's row-local assembly, which already removes the stash;
-  - partitioning weighted by the work per vertex and its edges;
-  - a check that PT-Scotch is used.
-- Ruling: the fix goes where the cause is, and the goal of Goals 5 is checked by the study.
-
-### Phase 5: the vector ops (only if they bound the speedup)
-
-If after phase 2 the PETSc vector ops are more than 25 % of the transport at 8 threads, a design
-note decides between two options. Otherwise this phase is dropped.
-- Our own threaded vector ops behind `VecSetOperation`, which needs deterministic reductions in
-  fixed blocks.
-- A Krylov loop of our own on raw arrays for the transport solves.
 
 ### Benchmarks, the scaling study and the results page
 
@@ -309,29 +373,41 @@ note decides between two options. Otherwise this phase is dropped.
   1,2,4,8 --threads 1,2,4,8 --max-cores N`. It runs every combination within the cores, with
   binding: Open MPI `--map-by ppr:<r>:node:PE=<t> --bind-to core`, and MPICH `-bind-to
   core:<t>`.
-  - It writes a CSV and a Markdown table of wall time and phases.
-  - It refuses combinations over the cores and runs under `scripts/lib/proc.sh`.
+  - It writes a CSV and a Markdown table of the stepping time, the whole run and every phase.
+  - It refuses combinations over the cores, and runs under `scripts/lib/proc.sh`.
 - The command for the large machine is documented in `docs/development.md`, with the lobule,
   ring1 and rings 2 studies.
 - The results page is `docs/results/<date>-parallel.md`. It has:
-  - phase 1: the candidates, the winner and the accuracy table;
-  - phase 2 on this machine (at most 10 CPUs), and the browser numbers;
+  - phase 1: the measurement, the candidates, the winner and the accuracy table;
+  - the three switches against the reference metrics;
+  - the stand-in acceptance on this machine and the browser numbers;
+  - the serial parts (setup, meshing and pressure) and whether they bound the run;
   - the large-machine table, once the user has run it.
 
 ## Tests
 
-- **Bitwise, natively:** the lobule and ring1 for 10 min, on 1, 2, 3 and 4 threads and on 1 and
-  2 processes. Within each process count, every field and cell array is bitwise equal across the
-  thread counts. Also with a forced block size of 7, against the default.
-- **Bitwise, in the browser:** in Node, the threads build with 1, 2 and 3 threads is bitwise equal
-  to the build without threads and to the wasmtime dump. In Chromium, the demo with `?threads=3`
-  is bitwise equal to Node (L2 norm of S). The existing agreement tests against native stay.
-- **Phase 1 accuracy:** the driven-coupling goal tests and the regime agreement tests keep their
-  bounds. The manufactured-solution tests of the transport keep their convergence orders.
-- **PETSc stays on its thread:** a debug assertion at the `petsc` crate's entry points. One test
-  runs a threaded step in debug mode.
-- **Small runs:** a benchmark test records the lobule on 1 and 4 threads. A slowdown is reported,
-  not failed, because CI timing is noisy. The results page has the numbers.
+- **Bitwise across threads, natively:** the lobule and ring1 for 10 min, on 1, 2, 3 and 4 threads
+  and on 1 and 2 processes. Within each process count, every field and cell array is bitwise
+  equal across the thread counts.
+- **Block size:** the AFC gathers and the cells are bitwise equal with a forced block size of 7
+  and the default. Reductions are not part of this test: they depend on `REDUCTION_BLOCK` by
+  design.
+- **Unchanged parts:** the threaded mat-vec equals PETSc's `MatMult` bitwise on the level
+  matrices. The threaded COO values equal today's.
+- **Bitwise in the browser:**
+  - in Node, the threads build with 1, 2 and 3 threads is bitwise equal to the build without
+    threads and to the wasmtime dump;
+  - in Chromium, the live page with `?threads=3` is bitwise equal to Node (L2 norm of S);
+  - the existing agreement tests against native stay.
+- **The switches:** after each, the driven-coupling goal tests and the regime agreement tests
+  keep their bounds, and the manufactured-solution tests of the transport keep their convergence
+  orders.
+- **PETSc stays on its thread:** a debug assertion at the `petsc` crate's entry points, and one
+  test that runs a threaded step in debug mode.
+- **The main thread in the browser:** `createSimulation({threads: 2})` on a page's main thread
+  throws the named error, and `threads: 1` runs there.
+- **Small runs:** a benchmark records the lobule on 1 and 4 threads. A slowdown is reported, not
+  failed, because CI timing is noisy, and the results page has the numbers.
 - **Error paths:** a cell block that fails on a pool thread gives the same error as on one thread,
   naming the cell. A panic on a pool thread becomes an error, never an abort. In the browser, a
   Worker that fails to start gives a named error, and the page falls back to 1 thread, as the
@@ -345,23 +421,42 @@ note decides between two options. Otherwise this phase is dropped.
   and covers only the global pool (`registry.rs:208-226`).
 - `Stepper` is not `Send`: it holds `Box<dyn ModelFns>` and raw SUNDIALS pointers, and has no
   `unsafe impl`. `Ceed` holds `Rc<Handle>`, and `Correction` holds `Rc<Edges>`.
-- Every level is assembled into AIJ, and the Chebyshev bounds are renewed when the level operator
-  changes (`multigrid.rs`).
+- Every level is assembled into AIJ. The multigrid is rebuilt by the shift and sink rule
+  (`problem.rs:2506-2556`), and the preconditioner is set up again only then (`ts.rs:459-471`).
+- The coarse solver is LU on one process and PCGAMG on several (`multigrid.rs:206-211`).
+- The native PETSc configure does not pass `--with-pthread=0` (`build-native.sh:81-88`), and the
+  wasi one does.
+- The writer uses one thread for zarrs (`result.rs:514`).
 - `slidesim.wasm` is a reactor with an imported memory. The kernel runs on that memory in the
   main instance and on private memories in the pool (`scripts/wasm/build.sh`, `pool.mjs`).
 
-## To verify in phase 3 (before its plan is final)
+## To verify in their phases
 
-- Rust std on `wasm32-wasip1-threads` linked by wasi-sdk 34's `wasm-ld` as a reactor, with the
-  threads sysroot. Also how `_initialize` and `wasi_thread_start` interact for a reactor: the
-  constructors run once, and each thread gets its TLS and stack.
-- PETSc, libCEED, Mmg and f2cblaslapack configured against the threads sysroot.
-- The `thread-spawn` handshake with pre-started Workers in Chromium, Firefox and Safari.
-- `MatSetOperation` on `MATSEQAIJ` blocks inside MPIAIJ, and that MPIAIJ's multiply calls the
-  blocks' operations. This also needs verifying for phase 2.
+- Phase 1: the cause of the 22 % around `KSPSetUp`.
+- Phase 2:
+  - `MatSetOperation` on the `MATSEQAIJ` blocks inside MPIAIJ, and that MPIAIJ's multiply calls
+    the blocks' operations;
+  - the order of PETSc's SeqAIJ row sum.
+- Phase 5: whether `VecDuplicate` keeps operations set by `VecSetOperation`.
+- Phase 3:
+  - Rust std on `wasm32-wasip1-threads` linked by wasi-sdk 34's `wasm-ld` as a reactor, with the
+    threads sysroot;
+  - how `_initialize` and `wasi_thread_start` interact: the constructors run once, and each
+    thread gets its TLS and stack;
+  - the C dependencies against the threads sysroot;
+  - the pre-started Worker handshake in Chromium, Firefox and Safari.
+
+## Open question for the user
+
+- The release of sbmlsim-core 0.47.0 with `Stepper: Send`. May Claude merge and release it, as for
+  the driven coupling, or does the user release it? Only the engine cell path needs it, and that
+  path is threaded in a last task gated on the release.
 
 ## Left to the builder
 
-The block sizes (fixed per problem, at least a few thousand rows or points), the module layout of
-the threaded kernels in `pde` and `cells`, the JS message protocol of the thread Workers, the
-wording of options and messages, and the order of the work within each phase.
+- The block sizes: fixed per problem, at least a few thousand rows or points.
+- `REDUCTION_BLOCK`.
+- The module layout of the threaded kernels in `pde` and `cells`.
+- The JS message protocol of the thread Workers.
+- The wording of options and messages.
+- The order of work within each task.
