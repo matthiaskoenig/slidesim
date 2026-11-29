@@ -27,6 +27,11 @@ are not part of CI.
   splitting of cells and transport at split steps from 120 to 10 s against a reference at 5 s,
   on the generated lobule and the 7 lobules: first order, 30 s the largest split step within
   1 % of the uptake and 0.01 of the necrosis, at 1.7 times the cost of 60 s.
+- **[Driven coupling: regimes and split steps](2026-11-driven-coupling.md)**: the driven
+  coupling of the cells to their blood against a reference at 5 s in three regimes of SPT uptake
+  (`f_metabolism` 1, 10, 100) on the generated lobule and a coarse lobule: every goal met at
+  120 s for `f_metabolism` 1 and 10, 30 s for 100; 3.4, 1.6 and 1.25 times faster than the Strang
+  splitting at 30 s; nothing negative.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

@@ -181,6 +181,10 @@ and exchange phases grow with it (dt 10 s, and a restart of BDF2 per split step)
 
 ## Reproduce
 
+With `scripts/bench/split_step.sh` of 273a1c9 and a build before the driven coupling: the script
+measures the driven coupling since, and the Strang splitting is removed
+([driven coupling](2026-11-driven-coupling.md)).
+
 ```bash
 scripts/bench/split_step.sh                         # all three studies, about 12 min
 STUDIES=coarse SPLITS=10 DT_MAX=2 REF_RUN=0 OUT=<copy of the coarse reference> scripts/bench/split_step.sh

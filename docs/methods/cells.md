@@ -21,8 +21,9 @@ species, parameters and compartments only by the ids the study maps.
 ## Two paths behind one interface
 
 A cell solver sets up the cells of a process from their parameters, advances all of them from
-\(t_0\) to \(t_1\) along given paths of the blood (driven cells, below), and reports their
-states, the amounts they exchanged, their steps and rejected steps. The study chooses the path with `cells.solver`.
+\(t_0\) to \(t_1\) along given paths of the blood (driven cells, below), and reports their states,
+the amounts they exchanged, their steps and rejected steps. The study chooses the path with
+`cells.solver`.
 
 ### Engine path
 
@@ -80,29 +81,29 @@ there.
 
 ### Driven cells
 
-Every path runs the cell model with its linked species driven (sbmlsim-core's driven species):
-each linked species `X` leaves the states and follows the
-path `X__value + X__slope (t - driven__t_ref)` of three parameters, the concentration of the
-blood which the caller prescribes over an advance (`CellSolver::advance_driven`, the value at the
-start and the slope per s), and the accumulator state `X__exchange` integrates the amount the
-cell gave to its blood (negative for what it took up). The accumulators are set to 0 at the
-start of every advance, so after it they hold the amounts exchanged over it, which the transport
-takes up as sinks and sources. The model is compiled with the linked species driven on every
-path (`sbmlsim_c::generate_with`, `generate_qfunction_with`, `compileKernel(sbml, { driven })`),
-the paths written into the parameters of each cell before every advance (`Stepper::set_parameters`
-on the engine path, the parameters of each point on the batched and kernel paths). The cells can
-be kept and taken back (`CellSolver::checkpoint`, `restore`: their states, the paths in their
-parameters, the step each cell of a batched path continues with, the step counts), so that a
-repeated advance is the first one bit for bit. The engine path refuses a model with events or
-algebraic rules, whose steppers keep what those change (the triggers, the parameters events
-assign), which a restore cannot take back; discontinuities alone leave nothing behind. Since the
-batched and kernel paths refuse events, delays and algebraic rules anyway, **a model with events
+Every path runs the cell model with its linked species driven (sbmlsim-core's driven species): each
+linked species `X` leaves the states and follows the path `X__value + X__slope (t - driven__t_ref)`
+of three parameters, the concentration of the blood which the caller prescribes over an advance
+(`CellSolver::advance_driven`, the value at the start and the slope per s), and the accumulator
+state `X__exchange` integrates the amount the cell gave to its blood (negative for what it took up).
+The accumulators are set to 0 at the start of every advance, so after it they hold the amounts
+exchanged over it, which the transport takes up as sinks and sources. The model is compiled with the
+linked species driven on every path (`sbmlsim_c::generate_with`, `generate_qfunction_with`,
+`compileKernel(sbml, { driven })`), the paths written into the parameters of each cell before every
+advance (`Stepper::set_parameters` on the engine path, the parameters of each point on the batched
+and kernel paths). The cells can be kept and taken back (`CellSolver::checkpoint`, `restore`: their
+states, the paths in their parameters, the step each cell of a batched path continues with, the step
+counts), so that a repeated advance is the first one bit for bit. The engine path refuses a model
+with events or algebraic rules, whose steppers keep what those change (the triggers, the parameters
+events assign), which a restore cannot take back; discontinuities alone leave nothing behind. Since
+the batched and kernel paths refuse events, delays and algebraic rules anyway, **a model with events
 or algebraic rules cannot run in a coupled study at all** at present; the follow-up is a snapshot
-and restore of sbmlsim-core's `Stepper`, after which the engine path takes them again. The batched path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1e-14 within
-`4e-6 |y| + 4e-9` on the SPT model along random paths (at most 0.26 of that bound, the
-accumulator of the substrate); the kernel path in wasm agrees with the batched path natively at
-the tolerances of the study within about 1e-7 of that bound, with the same steps; and the amounts
-of a cell change by exactly minus what it exchanged (to about 2e-15 of the amounts).
+and restore of sbmlsim-core's `Stepper`, after which the engine path takes them again. The batched
+path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1e-14 within `4e-6 |y| + 4e-9` on the SPT
+model along random paths (at most 0.26 of that bound, the accumulator of the substrate); the kernel
+path in wasm agrees with the batched path natively at the tolerances of the study within about 1e-7
+of that bound, with the same steps; and the amounts of a cell change by exactly minus what it
+exchanged (to about 2e-15 of the amounts).
 
 ## Driven coupling
 
@@ -119,12 +120,12 @@ step `[t0, t1]` of length `h` (equal steps of at most `cells.split_step`, ending
    (`Problem::set_element_terms`): per element the implicit sink `-kappa_i u`, its clearance
    coefficient `kappa_i` (1/s), and the explicit source `f_i` (an amount rate), those of the pass
    before (of the split step before in the first pass, zero at the start).
-3. The cells advance driven along a linear path of the blood. With a sink, the path has the mean
-   of the element over the step as the transport integrated it,
-   `mbar_i = (f_i h - Etilde_i) / (kappa_i V_i h)` (`Etilde_i` the amount the transport carried,
-   `Problem::carried`), and ends at the mean of the element at `t1`, `m1` (from `2 mbar_i - m1`, or
-   from 0 to `2 mbar_i` where that would start below zero). Without (a release, or nothing) it
-   runs from the mean at `t0` to the mean at `t1`; a release carries `f_i h` whatever the path.
+3. The cells advance driven along a linear path of the blood: the path has the mean of the
+   element over the step as the transport integrated it, `mbar_i` (`Problem::time_means`, the
+   time mean of the element mean by the weights of the BDF steps; with a sink it is
+   `(f_i h - Etilde_i) / (kappa_i V_i h)`, `Etilde_i` the amount the transport carried,
+   `Problem::carried`), and ends at the mean of the element at `t1`, `m1` (from `2 mbar_i - m1`,
+   or from 0 to `2 mbar_i` where that would start below zero), for a sink and a release alike.
    Their exchange `E_i` (the accumulators, model amounts times `V_i / Vb_i`) gives the
    coefficients of the next pass, with the exchange taken as linear in the blood,
    `E_i = a_i - b_i cbar_i` (`cbar_i` the mean of the path): the slope `b_i > 0` from the secant
@@ -143,14 +144,20 @@ step `[t0, t1]` of length `h` (equal steps of at most `cells.split_step`, ending
    cells as an amount. The step is accepted at the first pass at its fixed point, or after
    `MAX_PASSES` passes without it (`unconverged` in `summary.json`), with its remainder, unless
    giving the remainder back would take more than the element holds (`Etilde_i - E_i > G_i + a_i`):
-   then more passes run, up to `SAFE_PASSES` (`guarded`), until it would not, and if it still
-   would, the fields and the cells go back to `t0` and the split step is halved on every process
-   alike (`halvings`), down to `time.dt`, where such a step ends the run with an error naming the
-   element, the species and the time, on every process.
+   then more passes run, up to `SAFE_PASSES` (`guarded`), until it would not. Where the passes do
+   not contract, the last pass need not be the
+   safe one: after `SAFE_PASSES` the safe pass nearest to the fixed point is repeated (with the
+   coefficients it used, which give it again exactly) and accepted. Only a try without a safe
+   pass goes back to `t0` and is halved, on every process alike (`halvings`), down to `time.dt`,
+   where such a step ends the run with an error naming the element, the species and the time, on
+   every process.
 5. The remainder `E_i - Etilde_i` goes into the field at `t1` (`Exchange::give_back`, with its
    positivity safeguard and the resupply of the Dirichlet values): the mass balance of every
    field closes exactly over every output interval (the carried part and the remainder are both
-   its `exchange`), and the remainder is the coupling error of the step.
+   its `exchange`), and the remainder is the coupling error of the step. A remainder which would
+   take more than the element holds by less than `a_i` (the guard lets it pass: the cells resolve
+   no less) takes what the element holds, so that no value of the field falls below zero; the
+   field's `exchanged` is what it got, the cells differ from it by at most their tolerance.
 
 Driven by the transport's own time mean, the cells see the blood the transport had: for an uptake
 linear in the blood their exchange at the fixed point is what the transport carried, also for
@@ -167,36 +174,36 @@ mean where that is less than half of it).
 
 The constants are internal; a test or a benchmark sets others through a hidden setter of the
 library (`simulation::set_driven_limits`), never through the environment, and they are not
-settings of a study. Measured on the toy lobule (SPT over 15 min, split steps of 60 s and
-`time.dt` 15 s, 15 split steps; the linear model over 20 s, 1 s and 0.25 s, 20 split steps) and
-on the slide field `281mg_m1` (SPT over 10 min, 30 s and 10 s, 20 split steps), as passes in all
-(the most in one split step), split steps accepted without the fixed point, tries which needed
-passes for a safe remainder:
+settings of a study. Measured on the generated lobule over 1 h at split steps of 120 s and
+`time.dt` 10 s (30 split steps; SPT with `f_metabolism` 1, 10 and 100,
+[results](../results/2026-11-driven-coupling.md)), as passes per split step, split steps
+accepted without the fixed point, tries which needed passes for a safe remainder, and whether
+the goals of the coupling hold against the reference at 5 s:
 
-| budget `MAX_PASSES` | SPT, `f_metabolism` 1 | SPT, `f_metabolism` 100 | linear | slide field (time in the cells) |
-| --- | --- | --- | --- | --- |
-| 1 | 21 (3), 16, 4 | 43 (5), 12, 16 | 20 (1), 20, 0 | |
-| 2 | 35 (4), 6, 2 | 43 (5), 12, 9 | 40 (2), 2, 0 | 48 (7), 20, 3 |
-| 3 (default) | 39 (4), 3, 1 | 50 (5), 10, 1 | 42 (3), 1, 0 | 65 (7), 20, 2 (11.8 s) |
-| 20 | 50 (13), 0, 0 | ends at 15 s: no safe remainder within 20 passes | 43 (4), 0, 0 | 220 (20), 7, 0 (50.6 s) |
+| budget `MAX_PASSES` | `f_metabolism` 1 | `f_metabolism` 10 | `f_metabolism` 100 |
+| --- | --- | --- | --- |
+| 1 | 1.07, 9, 1; `S_ext` off by 8 % | 1.87, 29, 25; `S_ext` off by 6.5 % | 2.60, 16, 30 |
+| 2 | 1.40, 3, 1; met | 2.03, 27, 1; met | 2.60, 16, 18 |
+| 3 (default) | 1.47, 1, 0; met | 2.87, 2, 0; met | 3.00, 4, 0 |
+| converged (100) | 1.50, 0, 0; met | 2.93, 0, 0; met | 3.17, 0, 0 |
 
-- `MAX_PASSES` = 3: about 3 passes per split step, every remainder within what its element holds
-  without a halving; a budget of 1 leaves the product of SPT with positivity fallbacks of its
-  field. The fixed point to `ACCEPT_TOL` in a flow-limited element (the cells taking up 50 times
-  what the blood holds per step) is not reached even in 20 passes: the exchange depends on the
-  shape of the drive path as well as on its mean, which the coefficients do not control. The
-  budget trades the remainder (the coupling error) against the cost; the speed and accuracy at
-  budgets 1, 2, 3 and converged decide it (the results of the driven coupling).
+(`f_metabolism` 100 misses the goals at 120 s with every budget: its error is that of the
+split step, not of the passes.)
+
+- `MAX_PASSES` = 3: as accurate as the converged passes at every split step and regime (the
+  measures of the goals within a few 1e-4 of each other), with a few steps left without the fixed
+  point, at 2 to 6 % fewer passes than the converged ones and 5 to 40 % more than 2; 2 passes leave
+  nearly every step of the intermediate regime without its fixed point (27 of 30) and the output
+  `P_ext` 25 % further from the reference, 1 pass misses the goals in the capacity-limited regime.
 - `ACCEPT_TOL` = 1e-3: the tolerance of the exchange the cells resolve against their own
   tolerances (1e-6 relative), not looser; the remainder a step at its fixed point leaves scales
   with it.
-- `SAFE_PASSES` = 20: a bounded safety net, needed in 1 or 2 tries per run above (the first
-  split step, before the coefficients exist).
-- `NEWTON` = off: the slope from a second advance per pass along the drive raised by 1e-3 of it
-  (Newton on the coefficients) takes as many passes at the budget of 3 (39, 50 and 57 for the
-  toy studies, 62 on the slide field) for twice the time in the cells (21.7 s on the slide field),
-  and does not reach the fixed point there either (176 passes at a budget of 20, 3 split steps
-  without it, a halving).
+- `SAFE_PASSES` = 20: a bounded safety net; with the budget of 3 it is needed in at most 1 try per
+  run above (and 1 to 2 on the slide field `281mg_m1`, the first split steps, before the
+  coefficients exist).
+- The slope from a second advance per pass along the drive raised a little (Newton on the
+  coefficients) was measured as an alternative and removed: as many passes as the secant for twice
+  the time in the cells.
 
 ## Exchange with the blood
 

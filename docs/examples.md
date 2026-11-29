@@ -14,11 +14,12 @@ polygons.
 | `cells_toy/spt.study.json` | the scene of `lobule_toy` | the SPT liver cell model `spt_liver_cell.xml`, `S_ext` and `P_ext` coupled to the fields `S` (5 mM at the portal wall) and `P`, for 60 min, with a lowered necrosis threshold so that necrosis starts within the hour |
 | `lobules/spt.study.json`, `lobules/spt_batched.study.json` | `lobules/scene.json`: one ideal lobule, generated | the SPT model on one lobule, 24 h, hourly outputs, engine and batched path |
 | `lobules/spt_quick.study.json` | `lobules/scene.json` | the batched SPT study on the unrefined mesh for 1 h: the quick case of the benchmarks |
+| `lobules/spt_capacity.study.json`, `lobules/spt_intermediate.study.json`, `lobules/spt_flow.study.json` | `lobules/scene.json` | the batched SPT study with `f_metabolism` 1 (the model as published), 10 and 100: capacity-limited, intermediate and flow-limited uptake ([regimes](methods/regimes.md)) |
 | `lobules/ring1_spt.study.json`, `lobules/ring1_spt_batched.study.json` | `lobules/ring1.scene.json`: 7 ideal lobules, generated | the same on a ring of lobules |
-| `lobules/linear.study.json` | `lobules/scene.json` | the linear cell model on the generated lobule for 1 h: conservation, agreement across process counts, order of the splitting |
+| `lobules/linear.study.json` | `lobules/scene.json` | the linear cell model on the generated lobule for 1 h: conservation, agreement across process counts, convergence in the split step |
 | `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
 | `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling |
-| `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the order of the Strang splitting |
+| `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the convergence of the driven coupling in the split step |
 | `m2_real_slide/*.study.json` | a real slide (not in the repository) | the four perfusion studies of the [milestone 2 results](results/2026-11-m2-real-slide.md): baseline, calibrated, whole blood, radial10 |
 | `m3_real_slide/spt.study.json` | a dosed real slide (not in the repository) | the SPT model for 24 h on the 281 mg/kg slide, the coupled baseline of the [performance results](results/2026-11-m3-performance.md) |
 
@@ -156,11 +157,13 @@ refinement), the model's own necrosis threshold, and the linear solves of the tr
 thousandth of that of the time steps, [performance](results/2026-11-m4-performance.md)).
 `spt.study.json` and `ring1_spt.study.json` take the engine path, the `_batched` studies the
 batched one. `spt_quick.study.json` is `spt_batched.study.json` on the unrefined mesh for 1 h,
-a run of seconds, the default case of `scripts/bench/coupled.sh`. The lobule and slide field SPT
-studies use `cells.split_step` 30 s since the commit "feat(examples): split step 30 s in the SPT
-examples" ([split step](results/2026-11-m4-split-step.md)); `cells_toy/spt.study.json` and
-`m3_real_slide/spt.study.json` keep 60 s. A supply-aware coupling of the cells to their blood is a
-separate design task after milestone 4.
+a run of seconds, the default case of `scripts/bench/coupled.sh`. The lobule SPT studies use
+`cells.split_step` 120 s and `time.dt` 10 s, which the driven coupling supports for the model as
+published ([driven coupling](results/2026-11-driven-coupling.md)); the regime examples
+`spt_capacity`, `spt_intermediate` and `spt_flow` (`f_metabolism` 1, 10 and 100,
+[regimes](methods/regimes.md)) use 120, 120 and 30 s, the largest split steps which meet the goals
+of the coupling in each. The slide field SPT studies keep 30 s (not measured with the driven
+coupling), `cells_toy/spt.study.json` and `m3_real_slide/spt.study.json` 60 s.
 
 ```bash
 target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh

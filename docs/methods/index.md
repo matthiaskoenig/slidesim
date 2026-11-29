@@ -15,12 +15,12 @@ backends now and are what libCEED's JIT compiles for GPUs later.
 | Solvers | CG for the Darcy pressure; Newton's method for the transport (the limiter makes it nonlinear) with GMRES, relative tolerance `solver.linear_rtol` (1e-10 by default) |
 | Preconditioner | geometric multigrid (`PCMG`) over the refinement levels, the operator discretized again on every level, Chebyshev-Jacobi smoothers; on the coarse level LU on one process, algebraic multigrid (`PCGAMG`) on several |
 | Cells | sbmlsim-core: the engine (CVODE) per element on native C model code, or the model with a Rosenbrock integrator as a libCEED QFunction over all elements of a process |
-| Coupling | Strang splitting of cells and fields, exchange by element means and conservative give-back |
+| Coupling | the driven coupling: the cells driven by the blood of the fields over each split step, the transport carrying their exchange as element sinks and sources, passes to the fixed point of the coefficients, the remainder given back exactly |
 
 ## A run in time
 
 <svg class="sim-diagram" viewBox="0 10 684 186" xmlns="http://www.w3.org/2000/svg" role="img"
-     aria-label="The pressure is solved once. Then each split step of length dt runs the cells over the first half, every field over the whole step, and the cells over the second half. Before each cell step the means of the fields over the elements are read, after it the changes are given back to the fields.">
+     aria-label="The pressure is solved once. Then each split step of length h steps the linked fields with the exchange of the cells as sinks and sources of each element, advances the cells driven by the blood of the fields over the step, and repeats both from t with new coefficients until they agree; the remainder is given back to the fields exactly.">
   <defs>
     <marker id="sd-arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/>
@@ -35,22 +35,22 @@ backends now and are what libCEED's JIT compiles for GPUs later.
   <g class="sd-instance">
     <rect x="158" y="20" width="504" height="132" rx="10"/>
   </g>
-  <text class="sd-title" x="410" y="40">one split step from t to t + dt, to each output time</text>
+  <text class="sd-title" x="410" y="40">one split step from t to t + h, to each output time</text>
   <g class="sd-module">
     <rect x="172" y="56" width="146" height="56" rx="6"/>
     <rect x="336" y="56" width="146" height="56" rx="6"/>
     <rect x="500" y="56" width="146" height="56" rx="6"/>
   </g>
-  <text x="245" y="80">cells, dt / 2</text>
-  <text class="sd-sub" x="245" y="97">means in, changes out</text>
-  <text x="409" y="80">fields, dt</text>
-  <text class="sd-sub" x="409" y="97">BDF2 steps of time.dt</text>
-  <text x="573" y="80">cells, dt / 2</text>
-  <text class="sd-sub" x="573" y="97">means in, changes out</text>
+  <text x="245" y="80">fields, h</text>
+  <text class="sd-sub" x="245" y="97">cells as sinks, sources</text>
+  <text x="409" y="80">cells, h</text>
+  <text class="sd-sub" x="409" y="97">driven by the blood</text>
+  <text x="573" y="80">remainder</text>
+  <text class="sd-sub" x="573" y="97">given back exactly</text>
   <line x1="320" y1="84" x2="332" y2="84" marker-end="url(#sd-arrow-m)"/>
   <line x1="484" y1="84" x2="496" y2="84" marker-end="url(#sd-arrow-m)"/>
   <text class="sd-sub" x="410" y="136">without cells: the fields step alone, from output time to output time</text>
-  <text class="sd-sub" x="410" y="180">two half steps of the cells with no output between them run as one cell step</text>
+  <text class="sd-sub" x="410" y="180">fields and cells repeat from t with new coefficients until their exchanges agree (passes)</text>
 </svg>
 
 The pages of this section:
@@ -61,7 +61,9 @@ The pages of this section:
   correction, BDF2, the multigrid, the mass balance.
 - [Perfusion](perfusion.md): the Darcy pressure with an anisotropic permeability, and the
   conservative velocity from equilibrated edge fluxes.
-- [Cell models](cells.md): the engine and the batched path, the Strang splitting and the
+- [Cell models](cells.md): the engine, batched and kernel paths, the driven coupling and the
   exchange with the blood.
+- [Regimes](regimes.md): capacity- and flow-limited uptake, the extraction of a lobule, and what
+  the coupling does in each.
 - [Perfusion parameters](../parameters/m2-perfusion-mouse.md): the literature parameters of the
   mouse liver lobule behind the perfusion studies.

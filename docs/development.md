@@ -64,9 +64,9 @@ The default profile is the full suite. CI runs the profile `ci`
 - the tests which take more than 10 s on a CI runner: the quality sweeps of the mesher
   (`quality_sweep_rings_0`, `_rings_1`, `_radius_limits`), the runs on the generated lobule
   (every test named `*_on_generated_lobule`: `coupled_conservation_on_generated_lobule`,
-  `strang_order_two_on_generated_lobule`, `cells_parallel_matches_one_on_generated_lobule`;
+  `driven_converges_on_generated_lobule`, `cells_parallel_matches_one_on_generated_lobule`;
   `mesh_override_matches_generated`, `simulation_matches_cli` (the library against the CLI),
-  `lobule_spt_runs`) and on the slide field (`slide_field_*`), `cells_parallel_matches_one`,
+  `lobule_spt_runs`) and on the slide field (`slide_field_*`),
   `result_is_partition_independent`, the convergence orders of the flow on the tagged mesh and
   of its conservative velocity and the bound of the multigrid iterations, and the 2-process
   runs of the mesh, the flow and the multigrid.
@@ -252,11 +252,13 @@ These need the slides, which are not in the repository, and run on the optimized
   ([performance](results/2026-11-m4-performance.md)). It starts every simulation through
   `run_sim` of `scripts/lib/proc.sh`: a wall-clock limit, CPUs 0-9 at nice 10, and no process
   left behind when the script ends, however it ends.
-- `scripts/bench/split_step.sh`: the batched SPT study of one lobule at several split steps of
-  the Strang splitting against a reference, on the lobule's mesh (1 h), a coarser mesh (4 h,
-  with necrosis) and the 7 lobules (15 min), compared by `scripts/bench/split_step.py` (uptake,
-  cell states, necrotic share and Dice, observed orders, cost); about 12 min, no slide needed
-  ([split step](results/2026-11-m4-split-step.md)).
+- `scripts/bench/split_step.sh`: the three regime examples of SPT on one lobule at several split
+  steps and budgets of passes of the driven coupling against a reference at 5 s, on the lobule's
+  mesh (1 h) and a coarser mesh (4 h, with necrosis), through the example `driven_run` (the
+  limits of the passes set), compared by `scripts/bench/split_step.py` (uptake, necrotic share
+  and Dice, output states, passes, fallbacks, minima, cost, the extraction of the lobule and the
+  penetration length); about 2 h, no slide needed
+  ([driven coupling](results/2026-11-driven-coupling.md)).
 
 All of these scripts source `scripts/lib/proc.sh` and start every `slidesim` and `mpiexec` run
 through its `run_sim <limit> <cmd...>`: a wall-clock limit (`LIMIT`), the CPUs `PROC_CPUS` (default
