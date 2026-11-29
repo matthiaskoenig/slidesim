@@ -99,9 +99,13 @@ The image is RGB (uint8, three channels on a channel axis or interleaved) or one
 `um_per_px`, at the pixel centres. The viewer places level 0 so, and a coarser level of factor
 f (its pixels f times as large) by the pyramid's geometry: its pixel j covers the level-0 pixels
 j f to j f + f - 1, so it is centred (f - 1) / 2 level-0 pixels further than its scale alone says.
-The slide's level-0 pixel size must be the scene's `slide.um_per_px` (to 1e-6): another slide, or
-a slide under a result without `slide`, is refused with a message, and the result is shown
-without it.
+The slide's level-0 pixel size must be the scene's `slide.um_per_px` (to 1e-6), and its name the
+scene's `slide.name`. The slide's names are its multiscale's `name` and the last part of its URL
+without `.ome.zarr` or `.zarr`, and either may match: the stores of the slide data are named by
+their slide (`mouse_apap_281mg_m1_he.zarr`), while their series carry the scanner's name (`Scene
+1`). Slides of one scanner share a pixel size, so the name is what tells them apart. A slide of
+another pixel size or name, or a slide under a result without `slide`, is refused with a message
+which names both, and the result is shown without it.
 
 **Loading.** The viewer draws the level whose pixel is the coarsest not coarser than a screen
 pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
@@ -112,8 +116,8 @@ the browser's console, for that probe: this is expected.
 
 **Display.** Magnified, the slide's pixels are drawn sharp, with an edge of one screen pixel;
 smaller than the screen's pixels, they are filtered linearly. Each tile holds its neighbours'
-edge pixels, so that there are no seams. The toolbar shows the slide or not and sets its
-brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide at first.
+edge pixels, so that there are no seams. The toolbar names the slide, shows it or not and sets
+its brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide at first.
 
 ## A real slide, locally
 

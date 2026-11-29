@@ -10,7 +10,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { cellIndexOfTriangles } from '../gpu/geometry'
 import type { SlideState } from '../gpu/renderer'
-import { openSlide, slideMismatch, type SlideSource } from '../source/slide'
+import { openSlide, shownSlideName, slideMismatch, type SlideSource } from '../source/slide'
 import type { ResultSource } from '../source/types'
 import ColorLegend from './ColorLegend.vue'
 import { fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
@@ -569,7 +569,7 @@ const canvasDescription = computed(() => {
       :layers="layers"
       :tag-names="tagNames"
       :range="range"
-      :has-slide="slideSource !== undefined"
+      :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
       @fit="fitView"
     />
     <div class="stage">
@@ -730,7 +730,8 @@ h1 {
   background: var(--_bg-card);
   box-shadow: var(--_shadow);
   color: var(--_error);
-  pointer-events: none;
+  /* over the top of the canvas only: its text (a URL, a CORS message) is there to be copied */
+  user-select: text;
 }
 
 .stage-errors p {

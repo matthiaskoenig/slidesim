@@ -41,8 +41,10 @@ export interface SlideTile {
 export interface SlideSource {
   /** The URL of the store (absolute). */
   readonly url: string
-  /** The name of the image (the multiscale's), or the last part of the URL. */
+  /** The name of the image: the multiscale's, else `storeName`. */
   readonly name: string
+  /** The last part of the URL without `.ome.zarr` or `.zarr`: the slide data's `<slide>.zarr`. */
+  readonly storeName: string
   /** The OME-Zarr version: `0.4` or `0.5`. */
   readonly version: string
   /** The levels, finest first, each coarser than the one before. */
@@ -248,13 +250,15 @@ export async function openSlide(url: string, options: SlideOptions = {}): Promis
 
   const omero = ome.omero as Omero | undefined
   const window = greyWindow(dtype, omero)
-  const given = ms.name?.replace(/^'(.*)'$/, '$1')
+  const storeName = storeNameOf(href)
   // an empty name is none
-  const name = [given, href.split('/').pop()].find((n) => n !== undefined && n !== '') ?? href
+  const given = ms.name?.replace(/^'(.*)'$/, '$1')
+  const name = given !== undefined && given !== '' ? given : storeName
 
   return {
     url: href,
     name,
+    storeName,
     version: omeVersion,
     levels,
     channels,
@@ -342,9 +346,25 @@ export function tilesInBox(
   return { cols: range(0), rows: range(1) }
 }
 
+/** The last part of `href` without `.ome.zarr` or `.zarr` (and its percent escapes). */
+function storeNameOf(href: string): string {
+  const last = href.split('/').pop() ?? ''
+  let decoded = last
+  try {
+    decoded = decodeURIComponent(last)
+  } catch {
+    // a malformed escape: the name as it is written
+  }
+  const name = decoded.replace(/\.ome\.zarr$|\.zarr$/i, '')
+  return name === '' ? href : name
+}
+
 /**
  * Why `slide` is not shown under a result whose root attributes give `meta`, or `undefined` when
- * it is: the result must lie in a slide's frame, with the slide's level-0 pixel size.
+ * it is: the result must lie in a slide's frame, with the slide's level-0 pixel size, and the
+ * slide must be the result's, by its name or its store's. Both count: the series of the
+ * bioformats2raw stores of the slide data carry the scanner's names (`Scene 1`), their stores
+ * the slide's (`mouse_apap_281mg_m1_he.zarr`); slides of one scanner share a pixel size.
  */
 export function slideMismatch(meta: { slide?: SlideMeta }, slide: SlideSource): string | undefined {
   const frame = meta.slide
@@ -361,7 +381,21 @@ export function slideMismatch(meta: { slide?: SlideMeta }, slide: SlideSource): 
       `${String(frame.um_per_px)} um of the scene's slide ${frame.name}, so it is not shown`
     )
   }
+  if (slide.name !== frame.name && slide.storeName !== frame.name) {
+    const named =
+      slide.name === slide.storeName ? slide.name : `${slide.name} (its store ${slide.storeName})`
+    return (
+      `the slide at ${slide.url} is named ${named}, the result's slide ${frame.name}, so it is ` +
+      `not shown`
+    )
+  }
   return undefined
+}
+
+/** The name of `slide` under a result it is shown under: the one of the result's slide. */
+export function shownSlideName(meta: { slide?: SlideMeta }, slide: SlideSource): string {
+  const frame = meta.slide?.name
+  return frame !== undefined && slide.storeName === frame ? slide.storeName : slide.name
 }
 
 /** The pixels of a tile as RGBA bytes: RGB as they are, grey in its window. */
