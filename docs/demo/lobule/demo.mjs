@@ -1,8 +1,17 @@
 // The lobule demo: the parameters of a parametric liver lobule and the SPT study on it, run by
 // slidesim's browser build in a worker (worker.mjs), the field or cell value of the current output
 // time drawn on a canvas. The page needs the bundle beside it (scripts/wasm/bundle.sh):
-// slidesim.mjs with sbmlsim-core/, slidesim.wasm, compiler.wasm, mathlib.wasm and the SBML of the
-// SPT model.
+// slidesim.mjs with pool.mjs, kernel-worker.mjs and sbmlsim-core/, slidesim.wasm, compiler.wasm,
+// mathlib.wasm, the SBML of the SPT model and the service worker coi.js.
+//
+// The page makes itself cross-origin isolated with coi.js, so that the worker can run the cells
+// on a kernel pool: on the first visit it registers the service worker and reloads once, under a
+// guard in sessionStorage, and enables Start once that is settled. Without isolation (no service
+// worker, a private window, `?coi=0`) it runs on one thread. The URL parameters:
+//
+// - `?workers=N`: N kernel workers (N + 1 cores with the simulation's worker), the default
+//   `navigator.hardwareConcurrency - 1`;
+// - `?coi=0`: without the service worker, not isolated.
 
 import { lobuleScene } from "./slidesim.mjs";
 
@@ -103,18 +112,125 @@ const status = $("status");
 const errorBox = $("error");
 const progress = $("progress");
 const timeOutput = $("time");
+const coresInput = $("cores");
+const modeOutput = $("mode");
+const phasesOutput = $("phases");
 
-/** What the tests (and a curious reader) can see of the run: its inputs and the last frame. */
-const state = { inputs: null, frame: null, done: false };
+/**
+ * What the tests (and a curious reader) can see of the run: its inputs, the last frame, the mode
+ * of the run (`{cores, workers, reason}` of worker.mjs) and the calls of its kernel pool (`null`
+ * without one).
+ */
+const state = { inputs: null, frame: null, done: false, mode: null, stats: null };
 window.lobuleDemo = state;
 
-/** A number for people: 3 significant digits, exponents for the very large and small. */
+const query = new URLSearchParams(location.search);
+
+/** The key in sessionStorage of the one reload under the service worker. */
+const RELOADED = "slidesim.lobule-demo.coi-reload";
+
+/** The cores of the machine, as the browser tells them. */
+const MACHINE_CORES = Math.max(1, navigator.hardwareConcurrency || 1);
+
+/** Whether the page is cross-origin isolated, once settled. */
+let isolated = false;
+
+/**
+ * Resolves once `registration` has an active service worker. Rejects at once when its worker
+ * becomes redundant (an install which failed), and after `ms` without either.
+ */
+function activated(registration, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the service worker did not activate")), ms);
+    const settle = (f, value) => {
+      clearTimeout(timer);
+      f(value);
+    };
+    if (registration.active) return settle(resolve);
+    const worker = registration.installing ?? registration.waiting;
+    if (!worker) return settle(reject, new Error("no service worker"));
+    worker.addEventListener("statechange", () => {
+      if (worker.state === "activated") settle(resolve);
+      else if (worker.state === "redundant") settle(reject, new Error("the install failed"));
+    });
+  });
+}
+
+/**
+ * Whether the page is cross-origin isolated. On the first visit it registers coi.js, and once
+ * the service worker is active it reloads the page, which then loads isolated: that promise never
+ * resolves. The guard in sessionStorage is set before the wait, so there is one attempt per
+ * session: no second reload, and no second wait after an install which failed or hung. Without
+ * sessionStorage there is no attempt at all.
+ */
+async function settleIsolation() {
+  if (crossOriginIsolated) {
+    try {
+      sessionStorage.removeItem(RELOADED);
+    } catch {}
+    return true;
+  }
+  if (query.get("coi") === "0" || !("serviceWorker" in navigator)) return false;
+  try {
+    if (sessionStorage.getItem(RELOADED) !== null) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const registration = await navigator.serviceWorker.register(new URL("./coi.js", import.meta.url));
+    // A browser which stubs the service workers out (an automation's option) registers nothing.
+    if (!(registration instanceof ServiceWorkerRegistration)) return false;
+    sessionStorage.setItem(RELOADED, "1");
+    await activated(registration, 10_000);
+  } catch {
+    return false;
+  }
+  location.reload();
+  return new Promise(() => {});
+}
+
+/** The kernel workers of `?workers=N`, `null` without (or with an invalid) one. */
+function requestedWorkers() {
+  const text = query.get("workers");
+  if (text === null || !/^\d+$/.test(text)) return null;
+  return Number(text);
+}
+
+/** "4 cores", "1 core: page not cross-origin isolated". */
+function modeText({ cores, reason }) {
+  return `${cores} ${cores === 1 ? "core" : "cores"}${reason ? `: ${reason}` : ""}`;
+}
+
+/** The mode the next run asks for: the cores of the control on an isolated page. */
+function plannedMode() {
+  if (!isolated) return { cores: 1, workers: 0, reason: "page not cross-origin isolated" };
+  const cores = Number(coresInput.value);
+  return { cores, workers: cores - 1, reason: null };
+}
+
+/** Shows the mode of a run, or of the next one (from the control) without `mode`. */
+function showMode(mode) {
+  modeOutput.textContent = modeText(mode ?? plannedMode());
+}
+
+/** The digits of `x` (in plain notation) grouped in threes by a narrow no-break space. */
+function grouped(x) {
+  const [whole, fraction] = String(Math.abs(x)).split(".");
+  const digits = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f");
+  return `${x < 0 ? "-" : ""}${digits}${fraction ? `.${fraction}` : ""}`;
+}
+
+/**
+ * A number for people, the same way everywhere on the page: 3 significant digits, grouped in
+ * threes ("852 000", "193", "0.0412"), and an exponent only below 0.001 or from 10^9 on
+ * ("1.23e-4", "4.56e9").
+ */
 function format(x) {
   if (!Number.isFinite(x)) return String(x);
   if (x === 0) return "0";
   const a = Math.abs(x);
-  if (a >= 1e5 || a < 1e-3) return x.toExponential(2).replace("e+", "e");
-  return String(Number(x.toPrecision(3)));
+  if (a >= 1e9 || a < 1e-3) return x.toExponential(2).replace("e+", "e");
+  return grouped(Number(x.toPrecision(3)));
 }
 
 /** The modules and the model, fetched and compiled once. */
@@ -152,7 +268,7 @@ function loadAssets() {
 function readParameters() {
   const ids = [
     "lobuleRadiusUm", "rings", "jitter", "seed", "centreRadiusUm", "cornerRadiusUm",
-    "wallSizeUm", "interiorSizeUm", "minutes",
+    "wallSizeUm", "interiorSizeUm", "minutes", "cores",
   ];
   const values = {};
   for (const id of ids) {
@@ -164,17 +280,30 @@ function readParameters() {
     }
     values[id] = Number(input.value);
   }
-  const { minutes, ...lobule } = values;
-  return { lobule, minutes };
+  const { minutes, cores, ...lobule } = values;
+  return { lobule, minutes, workers: isolated ? cores - 1 : 0 };
 }
 
-/** The current run: its worker, mesh and drawing, `null` before the first. */
+/** The current run: its mesh and drawing, `null` before the first. */
 let run = null;
+
+/**
+ * The simulation worker, kept across runs with its kernel pool (`null` before the first run and
+ * after a stop or a crash, which end it).
+ */
+let simulationWorker = null;
+
+function endSimulationWorker() {
+  simulationWorker?.terminate();
+  simulationWorker = null;
+}
 
 function setRunning(running) {
   startButton.disabled = running;
   stopButton.disabled = !running;
-  for (const input of form.querySelectorAll("input")) input.disabled = running;
+  for (const input of form.querySelectorAll("input")) {
+    input.disabled = running || (input === coresInput && !isolated);
+  }
 }
 
 /** Empties the drawing of an earlier run: a failed one has none of its own. */
@@ -183,6 +312,7 @@ function clearDrawing() {
   canvas.setAttribute("aria-label", "No simulation");
   $("legend").hidden = true;
   $("summary").hidden = true;
+  phasesOutput.hidden = true;
   timeOutput.hidden = true;
   $("placeholder").hidden = false;
 }
@@ -208,6 +338,9 @@ function start() {
   state.inputs = { scene, study };
   state.frame = null;
   state.done = false;
+  state.mode = null;
+  state.stats = null;
+  showMode();
   const current = {
     /** Until the run is done, failed or stopped. */
     active: true,
@@ -227,22 +360,24 @@ function start() {
     .then((modules) => {
       if (run !== current || !current.active) return;
       status.textContent = "Meshing the lobule and setting up the simulation…";
-      const worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
+      simulationWorker ??= new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
+      const worker = simulationWorker;
       current.worker = worker;
       worker.onmessage = ({ data }) => receive(current, data);
       worker.onerror = (event) => {
         event.preventDefault();
+        endSimulationWorker();
         fail(current, event.message || "the worker failed");
       };
-      worker.postMessage({ ...modules, scene, study });
+      worker.postMessage({ ...modules, scene, study, workers: parameters.workers });
     })
     .catch((error) => fail(current, error.message));
 }
 
+/** Ends `current` with `message`; the worker stays for the next run (it reported the error). */
 function fail(current, message) {
   if (run !== current || !current.active) return;
   current.active = false;
-  current.worker?.terminate();
   current.worker = null;
   setRunning(false);
   progress.hidden = true;
@@ -257,7 +392,8 @@ function stop(say = true) {
   if (!run?.active) return;
   run.active = false;
   const loading = !run.worker;
-  run.worker?.terminate();
+  // Terminating the simulation worker ends its kernel workers too.
+  if (run.worker) endSimulationWorker();
   run.worker = null;
   setRunning(false);
   if (!say) return;
@@ -275,6 +411,14 @@ function stop(say = true) {
 
 function receive(current, data) {
   if (run !== current || !current.active) return;
+  if (data.mode) {
+    state.mode = data.mode;
+    showMode(data.mode);
+    if (data.type === "mesh" && data.mode.detail) {
+      console.warn(`lobule demo: ${data.mode.reason}: ${data.mode.detail}`);
+    }
+  }
+  if ("stats" in data) state.stats = data.stats;
   if (data.type === "mesh") {
     current.mesh = prepareMesh(data);
     current.fieldIds = data.meta.fields.map((f) => f.id);
@@ -299,15 +443,17 @@ function receive(current, data) {
     timeOutput.hidden = false;
     progress.value = data.time / current.end;
     showTotals(current, data.summary);
+    current.phases = data.summary.phases;
+    showPhases(current.phases, data.seconds);
     scheduleDraw();
   } else if (data.type === "done") {
     current.active = false;
-    current.worker?.terminate();
     current.worker = null;
     setRunning(false);
     progress.value = 1;
     state.done = true;
-    status.textContent = `Done: ${current.end / 60} min simulated in ${data.seconds.toFixed(1)} s.`;
+    status.textContent = `Done: ${current.end / 60} min simulated in ${format(data.seconds)} s.`;
+    if (current.phases) showPhases(current.phases, data.seconds);
   } else if (data.type === "error") {
     fail(current, data.message);
   }
@@ -365,7 +511,7 @@ function showTotals(current, summary) {
     const exchanged = summary.cells?.exchanged?.[id];
     if (exchanged) items.push([`${id} from the cells`, `${format(exchanged.at(-1))} mM·µm²`]);
   }
-  if (summary.cells) items.push(["Cells", String(summary.cells.count)]);
+  if (summary.cells) items.push(["Cells", grouped(summary.cells.count)]);
   const inflow = summary.perfusion?.tag_flows?.[TAGS.corner];
   if (inflow !== undefined) items.push(["Portal inflow", `${format(inflow)} µm²/s`]);
   $("totals").replaceChildren(
@@ -379,6 +525,18 @@ function showTotals(current, summary) {
       return div;
     }),
   );
+}
+
+/**
+ * The wall time of the run in the cells and in the transport (of `summary().phases`) and in all
+ * (`seconds` since the worker received the run: the setup, the mesh and the posting too), next
+ * to the mode.
+ */
+function showPhases(phases, seconds) {
+  phasesOutput.textContent =
+    `cells ${format(phases.cells)} s, transport ${format(phases.transport)} s, ` +
+    `total ${format(seconds)} s`;
+  phasesOutput.hidden = false;
 }
 
 let drawPending = false;
@@ -520,9 +678,30 @@ function draw() {
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  start();
+  if (!startButton.disabled) start();
+});
+coresInput.addEventListener("input", () => {
+  // While a count is typed, the mode stays that of the last valid one.
+  if (!run?.active && coresInput.checkValidity()) showMode();
 });
 stopButton.addEventListener("click", () => stop());
 show.addEventListener("change", scheduleDraw);
 new ResizeObserver(scheduleDraw).observe(canvas);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleDraw);
+
+// The cores control: the machine's by default, or `?workers=N` + 1 (also beyond the machine's,
+// for a test or a comparison).
+{
+  const workers = requestedWorkers();
+  const cores = workers === null ? MACHINE_CORES : workers + 1;
+  coresInput.max = String(Math.max(MACHINE_CORES, cores));
+  coresInput.value = String(cores);
+}
+settleIsolation().then((value) => {
+  isolated = value;
+  if (!isolated) coresInput.value = "1";
+  setRunning(false);
+  showMode();
+  modeOutput.hidden = false;
+  status.textContent = "Ready.";
+});

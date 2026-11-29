@@ -155,6 +155,23 @@ test("lobule_runs_in_node", async () => {
   sim.free(); // twice is no error
 });
 
+test("summary_reports_phases", async () => {
+  const study = await sptStudy(600, [0, 600]);
+  const sim = await createSimulation({
+    ...(await modules()),
+    scene: lobuleScene({}, TAGS),
+    study,
+  });
+  while (sim.step() !== null);
+  const { phases } = sim.summary();
+  for (const name of ["setup", "pressure", "transport", "exchange", "cells", "output"]) {
+    assert.equal(typeof phases[name], "number", `phase ${name}`);
+  }
+  assert.ok(phases.cells > 0, `cells: ${phases.cells}`);
+  assert.ok(phases.transport > 0, `transport: ${phases.transport}`);
+  sim.free();
+});
+
 test("node_matches_wasmtime", async () => {
   const a = artifacts();
   assert.ok(a.SLIDESIM_NATIVE && a.SLIDESIM_HOST, "run scripts/wasm/build.sh");

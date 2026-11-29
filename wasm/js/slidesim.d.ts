@@ -95,6 +95,15 @@ export interface SimulationMesh {
   tags: Record<string, Uint32Array>;
 }
 
+/** The phases of a run, as the `phases` of `summary.json` name them. */
+export type SimulationPhase =
+  | "setup"
+  | "pressure"
+  | "transport"
+  | "exchange"
+  | "cells"
+  | "output";
+
 /**
  * A running simulation. After `createSimulation` resolves it is at output index 0, the state at
  * `times[0]` (the initial state when `times[0] == 0`; `study/1` requires at least one output
@@ -121,7 +130,11 @@ export interface Simulation {
   readonly cellIds: BigUint64Array;
   /** Per-element values `[C]` of a cell value at the current time, a copy the caller owns. */
   cellValues(name: string): Float64Array;
-  summary(): object;
+  /**
+   * `summary.json` of `slidesim run`. `phases` is the wall time of the run in each phase (s):
+   * `setup`, `pressure`, `transport`, `exchange`, `cells` and `output`.
+   */
+  summary(): { phases: Record<SimulationPhase, number>; [key: string]: unknown };
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**
@@ -129,7 +142,7 @@ export interface Simulation {
    * generated mesh, which `slidesim run` prints; empty for a loaded mesh.
    */
   log(): string;
-  /** Release the wasm memory; the simulation is unusable afterwards. */
+  /** Release the wasm memory and the kernel pool; the simulation is unusable afterwards. */
   free(): void;
 }
 
@@ -155,7 +168,92 @@ export interface CreateOptions {
    * a cap below that is the one which holds; without a cap the browser's limit holds.
    */
   memory?: { maximumPages: number };
+  /**
+   * A kernel pool which integrates the cells of each split step on its workers and this thread
+   * together, bitwise as one thread. The simulation holds the pool from `createSimulation` until
+   * `free()`: a pool which holds another simulation, is broken or was terminated is refused. The
+   * thread must be one which may block (a worker, or Node's main thread). A study without cells
+   * holds the pool without using it. `null` (or no `pool`) runs on this thread alone.
+   */
+  pool?: KernelPool | null;
 }
+
+/**
+ * The surface of a Web Worker which a kernel pool uses: a module Web Worker of
+ * `kernel-worker.mjs` in a browser, an adapter of a worker thread elsewhere.
+ */
+export interface WorkerLike {
+  postMessage(message: unknown): void;
+  terminate(): void;
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: "error",
+    listener: (event: { message?: string; error?: unknown }) => void,
+  ): void;
+}
+
+export interface KernelPoolOptions {
+  /** The kernel workers, an integer of at least 1; the thread of the simulation computes too. */
+  workers: number;
+  /**
+   * Starts one worker running `kernel-worker.mjs`, in a browser
+   * `() => new Worker(new URL("./kernel-worker.mjs", import.meta.url), { type: "module" })`.
+   */
+  spawn: () => WorkerLike;
+  /**
+   * The points of a chunk, the unit the participants take (default
+   * `max(8, ceil(n / (4 * (workers + 1))))` of a call of `n` points). Any chunk gives the same
+   * numbers.
+   */
+  chunk?: number;
+  /** A call of fewer points runs on this thread alone (default 64). */
+  minPoints?: number;
+  /**
+   * The longest wait without progress of the workers, in s (default 60): setting up, attaching
+   * and the chunks of a call. Longer is an error, and the pool is broken.
+   */
+  stallSeconds?: number;
+}
+
+/**
+ * The calls of `slidesim_kernel.advance` of the simulations of a pool which returned, since its
+ * creation (a call which broke the pool is not counted).
+ */
+export interface KernelPoolStats {
+  /** All calls, `pooled + local`. */
+  calls: number;
+  /** The calls run on the pool. */
+  pooled: number;
+  /**
+   * The calls run on the simulation's thread alone: those below `minPoints`, those the kernel
+   * refuses, and every call after `terminate()` (a simulation whose pool was terminated under it
+   * goes on, on its own thread).
+   */
+  local: number;
+  /** The points of the pooled calls. */
+  points: number;
+  /** The wall time of the pooled calls in s. */
+  seconds: number;
+}
+
+/**
+ * Kernel workers, each with its own kernel instance on a private memory, which integrate the
+ * cells of a simulation's split steps (the data in a `SharedArrayBuffer`, so the page must be
+ * cross-origin isolated). It serves one simulation at a time and consecutive ones; the caller
+ * owns its lifetime: `createSimulation` never creates or ends a pool. After an error in a worker
+ * the pool is broken: the simulation which used it is unusable, and a new pool is needed.
+ */
+export interface KernelPool {
+  stats(): KernelPoolStats;
+  /** Ends the workers; the pool is unusable afterwards. */
+  terminate(): void;
+}
+
+/**
+ * Starts the workers of a kernel pool and waits until each is ready. Rejects without
+ * `SharedArrayBuffer` and on a thread which may not block (the page's thread).
+ */
+export function createKernelPool(options: KernelPoolOptions): Promise<KernelPool>;
 
 /**
  * Compiles the kernel of the cell model (with `compiler`, sbmlsim-core's `kernel/2` with the linked

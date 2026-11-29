@@ -363,6 +363,18 @@ for a loaded mesh, and `log()` the array `log` (the quality line of a generated 
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
 and the map `zonation`); slidesim fixes no names.
 
+`summary()` is the `summary.json` of the run so far; its `phases` are the wall time of the run in
+each phase (`setup`, `pressure`, `transport`, `exchange`, `cells`, `output`, in s).
+`CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of `createKernelPool({workers, spawn, chunk?,
+minPoints?, stallSeconds?})`: the cells of every split step then run on its workers and the
+simulation's thread together, bitwise as on one thread. The pool needs `SharedArrayBuffer` (a
+cross-origin isolated page) and a thread which may block (a worker or Node's main thread; its
+creation rejects otherwise). A simulation holds the pool from `createSimulation` to `free()`, one
+at a time; a pool which holds another simulation, was terminated or is broken (after an error
+of a worker, which `step()` throws as an `Error` naming the worker) is refused, and the
+caller makes a new one. `stats()` counts the calls of `advance` (`pooled + local`), the pooled
+points and seconds; `terminate()` ends the workers.
+
 `CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host
 creates for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error`
 naming the cap: an error of slidesim when PETSc's allocation failed (the simulation stays

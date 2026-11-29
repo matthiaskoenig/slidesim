@@ -19,7 +19,7 @@ dependencies are in [Installation](installation.md).
 | `crates/slidesim` | the command line: `slidesim run` over `crates/simulation`, `slidesim mesh` |
 | `crates/slidesim-wasm` | the browser build: slidesim in `wasm32-wasip1`, a reactor with a C ABI over its memory (not a member of the native workspace) |
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
-| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its TypeScript declarations and its Node and browser tests |
+| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node and browser tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
@@ -187,9 +187,42 @@ against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dum
 array of every output time bitwise equal; the refusals of the engine path and of a file scene,
 a memory cap (an `Error` naming it, then the next simulation runs), a trap (the simulation
 unusable after it, another untouched) and an error which is not a trap. `test/browser.test.mjs`
-serves the demo's bundle (`scripts/wasm/bundle.sh`) and runs 10 min in headless Chromium
-(Playwright): the drawing is not uniform, no console errors, and the page's L2 norm of S equals
-that of the same run in Node bitwise.
+serves the demo's bundle (`scripts/wasm/bundle.sh`, without isolation headers, as GitHub Pages)
+and runs it in headless Chromium (Playwright), with `?workers=2` or `3` for the CPU rules: 10 min
+with a drawing which is not uniform, no console errors, and the page's L2 norm of S equal to that
+of the same run in Node bitwise; the page isolated by its service worker after at most one reload
+and running on the kernel pool, bitwise as Node; `?coi=0` and blocked service workers on one
+core without a reload; a service worker whose install fails, which settles at once and is not
+tried again on the next load; kernel workers which do not start and kernel workers which refuse
+the attach, both on one core with the reason shown, bitwise as Node and not tried again; and a
+Stop which ends the simulation worker with its kernel workers.
+
+The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
+`slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
+of `kernel-worker.mjs` and the simulation's thread together. The points of a call of
+`slidesim_kernel.advance` lie in a `SharedArrayBuffer`, every participant takes chunks of them,
+and each worker advances its chunks on a kernel instance of its own. Every point is an independent
+integration, so the numbers are bitwise those of one thread for every pool size and chunk. The
+pool needs `SharedArrayBuffer` (a cross-origin isolated page) and a thread which may block in
+`Atomics.wait` (a worker, or Node's main thread; never a page's thread). The transport stays
+serial. `test/pool.test.mjs` runs the pool in Node on worker threads (the adapter
+`test/node-worker.mjs`): pools of 1, 2 and 3 workers with chunks of 3 and 17 points bitwise equal
+to the run without a pool (`pool_matches_single_thread`), a worker which throws and one which
+stalls give an `Error` which names it, calls below `minPoints` stay on the simulation's thread,
+a pool serves one simulation at a time, and its buffer grows for a larger simulation.
+
+The tests use at most 4 kernel workers. On a shared machine, cap them and the benchmark as the
+scripts cap theirs (`PROC_CPUS`, default `0-9`, at nice 10):
+
+```bash
+taskset -c 0-9 nice -n 10 npm test --prefix wasm/js
+taskset -c 0-9 nice -n 10 node wasm/js/bench/pool.mjs --workers 1,2,4 --rings 2 --end 1800
+```
+
+`wasm/js/bench/pool.mjs` runs the SPT study on the generated lobule (`--rings` 0, 1 or 2) without
+a pool and with pools of the given numbers of kernel workers, and prints the wall time, the
+speedup and the phases (`summary().phases`); its numbers are in
+[the browser on all cores](results/2026-11-browser-multicore.md).
 
 Lint of the browser build's paths (the crates without `native`, for the wasm target):
 

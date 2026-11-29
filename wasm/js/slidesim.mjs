@@ -18,6 +18,10 @@
 // - The kernel (`compileKernel` of the SBML text with `compiler.wasm`, of the contract `kernel/2`
 //   of sbmlsim-core, with the linked species of `cells.species` driven) is instantiated after
 //   slidesim, with the same memory and `mathlib.wasm`.
+// - With a kernel pool (`createKernelPool` of `pool.mjs`, the option `pool`), the compiled kernel
+//   is attached to the pool's workers as well, and `slidesim_kernel.advance` runs a call of many
+//   points on the pool and the kernel on slidesim's memory together; `init` and `assign` stay on
+//   that kernel. `Simulation.free()` detaches the pool.
 //
 // Each simulation has its own instance of `slidesim.wasm`: after a trap (a panic, an allocation
 // past the memory cap) the instance is in the middle of a call and is discarded with its
@@ -25,8 +29,11 @@
 // error of slidesim (a refused input, a failed step) is not a trap: it is thrown as an `Error`
 // with slidesim's message and the simulation stays usable.
 
+import { holdPool } from "./pool.mjs";
 import { createCompiler } from "./sbmlsim-core/compile.mjs";
 import { instantiateKernel } from "./sbmlsim-core/kernel.mjs";
+
+export { createKernelPool } from "./pool.mjs";
 
 /** The bytes of a wasm page. */
 const PAGE = 65536;
@@ -379,9 +386,13 @@ class Simulation {
   #times;
   #cellIds;
 
-  constructor(instance, handle) {
+  /** The held kernel pool, released by `free`, or `null`. */
+  #pool;
+
+  constructor(instance, handle, pool) {
     this.#instance = instance;
     this.#handle = handle;
+    this.#pool = pool;
     this.#meta = instance.json(handle, "meta");
     this.#times = new Float64Array(instance.array(handle, "time"));
     const tags = {};
@@ -475,8 +486,13 @@ class Simulation {
   free() {
     if (this.#freed) return;
     this.#freed = true;
-    if (!this.#instance.trap) this.#instance.call("slidesim_destroy", this.#handle);
-    this.#instance = null;
+    try {
+      if (!this.#instance.trap) this.#instance.call("slidesim_destroy", this.#handle);
+    } finally {
+      this.#instance = null;
+      this.#pool?.release();
+      this.#pool = null;
+    }
   }
 }
 
@@ -490,7 +506,7 @@ export async function createSimulation(options) {
   if (options === null || typeof options !== "object") {
     throw new TypeError("createSimulation needs its options");
   }
-  const { slidesim, compiler, mathlib, sbml, scene, study, mesh, memory } = options;
+  const { slidesim, compiler, mathlib, sbml, scene, study, mesh, memory, pool } = options;
   for (const [name, value] of Object.entries({ slidesim, compiler, mathlib })) {
     if (!value) throw new TypeError(`createSimulation needs ${name}`);
   }
@@ -514,6 +530,20 @@ export async function createSimulation(options) {
     }
   }
 
+  // The pool is held from here on (it throws when it is broken or holds another simulation), and
+  // released again when this simulation is freed or cannot be created. `null` is no pool.
+  const held = pool === undefined || pool === null ? null : holdPool(pool);
+  try {
+    return await create(options, maximumPages, cells, held);
+  } catch (error) {
+    held?.release();
+    throw error;
+  }
+}
+
+/** The rest of `createSimulation`, with the checked options and the held pool `held`. */
+async function create(options, maximumPages, cells, held) {
+  const { slidesim, compiler, mathlib, sbml, scene, study, mesh } = options;
   const slidesimModule = await toModule(slidesim, "slidesim.wasm");
   // The memory slidesim imports and the kernel works in: created here, capped at maximumPages.
   const initial = minimumPages(slidesimModule);
@@ -538,6 +568,8 @@ export async function createSimulation(options) {
 
   const wasi = new Wasi();
   let bound = null;
+  /** The advance of the pool once it is attached. */
+  let pooled = null;
   const kernelCall = (name) => {
     if (!bound) throw new Error(`slidesim_kernel.${name} called before the kernel is instantiated`);
     return bound[name];
@@ -548,7 +580,9 @@ export async function createSimulation(options) {
     slidesim_kernel: {
       init: (n, parameters, state) => kernelCall("init")(n, parameters, state),
       advance: (n, state, parameters, control, counts, context, scratch) =>
-        kernelCall("advance")(n, state, parameters, control, counts, context, scratch),
+        pooled
+          ? pooled(n, state, parameters, control, counts, context, scratch)
+          : kernelCall("advance")(n, state, parameters, control, counts, context, scratch),
       assign: (n, state, parameters, control) =>
         kernelCall("assign")(n, state, parameters, control),
     },
@@ -568,6 +602,10 @@ export async function createSimulation(options) {
       mathlib: mathlibModule,
       memory: wasmMemory,
     });
+    if (held) {
+      await held.attach(bound.module, mathlibModule, kernel.description);
+      pooled = (...args) => held.advance(bound, wasmMemory, ...args);
+    }
   }
 
   const request = { scene, study };
@@ -578,5 +616,5 @@ export async function createSimulation(options) {
   const handle = instance.call("slidesim_create", ptr, bytes.length);
   instance.release(ptr, bytes.length);
   if (handle < 0) throw new Error(instance.error());
-  return new Simulation(instance, handle);
+  return new Simulation(instance, handle, held);
 }
