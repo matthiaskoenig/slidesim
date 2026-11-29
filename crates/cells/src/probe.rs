@@ -7,6 +7,7 @@
 
 use ceed::Ceed;
 use contracts::CellsSpec;
+use parallel::Parallel;
 use petsc::Comm;
 use serde::{Deserialize, Serialize};
 
@@ -51,18 +52,20 @@ pub struct ProbeAdvance {
 }
 
 /// Runs `probe` with the model `model` (compiled for `probe.cells`) on the path of the spec
-/// ([`Cells::new`], on `ceed`): the cells after each advance. The cells are numbered from 0,
+/// ([`Cells::new`], on the backend of `ceed` and the threads `parallel`): the cells after each
+/// advance. The cells are numbered from 0,
 /// their element ids their numbers and their centroids at the origin. Collective.
 ///
 /// Errors: those of [`Cells::new`] and of the steps.
 pub fn run(
     comm: &Comm,
     ceed: &Ceed,
+    parallel: &Parallel,
     probe: &Probe,
     model: &CellModel,
 ) -> Result<Vec<ProbeAdvance>> {
     let setup = CellSetup::from_parameters(comm, probe.parameters.clone())?;
-    let mut cells = Cells::new(&setup, &probe.cells, model, ceed)?;
+    let mut cells = Cells::new(&setup, &probe.cells, model, ceed, parallel)?;
     let mut advances = Vec::new();
     for step in &probe.steps {
         match step {

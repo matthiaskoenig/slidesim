@@ -462,7 +462,9 @@ fn cells_probe(state: &mut State, bytes: &[u8]) -> Result<Vec<u8>> {
         .context("the kernel is not a kernel.json")?;
     let model = cells::CellModel::from_kernel(&probe.cells, kernel)?;
     let ceed = ceed::Ceed::new(ceed::DEFAULT_RESOURCE)?;
-    let advances = probe::run(&petsc.comm(), &ceed, &probe, &model)?;
+    // One thread, as the simulations.
+    let threads = Threads::from_options(None, None, &petsc.comm())?;
+    let advances = probe::run(&petsc.comm(), &ceed, &threads.parallel, &probe, &model)?;
     Ok(serde_json::to_vec(&advances)?)
 }
 

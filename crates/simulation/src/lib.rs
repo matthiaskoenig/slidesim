@@ -283,7 +283,14 @@ impl<'p> Simulation<'p> {
             .collect::<Result<Vec<_>>>()?;
         let coupled = match (&study.cells, &model) {
             (Some(spec), Some(model)) => Some(Coupled::new(
-                &study, spec, model, &mesh, &maps, &problems, &ceed,
+                &study,
+                spec,
+                model,
+                &mesh,
+                &maps,
+                &problems,
+                &ceed,
+                &threads.parallel,
             )?),
             _ => None,
         };

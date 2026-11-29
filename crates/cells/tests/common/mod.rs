@@ -57,6 +57,11 @@ pub fn ceed() -> Ceed {
     Ceed::new(DEFAULT_RESOURCE).unwrap()
 }
 
+/// The threads of the test: 1, unless it runs on more ([`test_support::on_threads`]).
+pub fn parallel() -> parallel::Parallel {
+    parallel::Parallel::new(test_support::threads()).unwrap()
+}
+
 pub fn table(map: &str, points: &[[f64; 2]]) -> Coefficient {
     Coefficient::Table(Table {
         map: map.to_string(),

@@ -182,3 +182,25 @@ pub fn vtu_names(path: &Path) -> Vec<String> {
         })
         .collect()
 }
+
+/// Files by their path, with their bytes.
+pub type Files = Vec<(PathBuf, Vec<u8>)>;
+
+/// Every file of the directory `dir` and below, by its path in `dir`, with its bytes.
+pub fn files_below(dir: &Path) -> Files {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes));
+            }
+        }
+    }
+    files.sort();
+    files
+}

@@ -14,6 +14,7 @@ use cells::{CellModel, CellSetup, CellSolver, Cells};
 use contracts::{Attempts, CellsSpec, Passes, Seconds, Study};
 use maps::Maps;
 use mesh::Mesh;
+use parallel::Parallel;
 use pde::{Exchange, Problem};
 use petsc::Comm;
 
@@ -113,10 +114,12 @@ impl Coupled {
     /// The cells of `spec`, the `cells` of `study`, with the model `model` (compiled and checked
     /// at the start of the study), on `mesh` with the maps `maps`, coupled to the fields of
     /// `problems` (those of `study.fields`, in order), on the path of `spec` (the batched one
-    /// on `ceed`). Collective.
+    /// on the backend of `ceed` and the threads `parallel`). Collective.
     ///
     /// Errors: those of [`linked_fields`], [`CellSetup::new`], [`Cells::new`] and
     /// [`Exchange::new`].
+    // The inputs of the coupling and where it runs: the libCEED context and the threads.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         study: &Study,
         spec: &CellsSpec,
@@ -125,13 +128,14 @@ impl Coupled {
         maps: &Maps,
         problems: &[Problem],
         ceed: &Ceed,
+        parallel: &Parallel,
     ) -> Result<Coupled> {
         let fields = linked_fields(study, spec)?;
         let first = fields[0];
         let porosity = &study.fields[first].porosity;
         let disc = problems[first].discretization();
         let setup = CellSetup::new(disc, mesh, spec, maps, porosity).context("cells")?;
-        let solver = Cells::new(&setup, spec, model, ceed).context("cells")?;
+        let solver = Cells::new(&setup, spec, model, ceed, parallel).context("cells")?;
         let links = fields
             .iter()
             .map(|&f| {

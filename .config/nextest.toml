@@ -18,22 +18,27 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=balance_evens_the_work) | test(=result_is_partition_independent) \
 | test(=process_without_points_counts_nothing) \
 | test(=write_failure_of_process_0_is_on_every_process) \
+| test(=failing_cell_block_agrees_on_2_processes) \
 | binary_id(slidesim::cli) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
-                                  | test(=driven_non_negative_on_2_processes)))\
+                                  | test(=driven_non_negative_on_2_processes) \
+                                  | test(=driven_bitwise_across_threads)))\
 """
 threads-required = "num-test-threads"
 
-# The tests which compare runs on several threads (`*_across_threads`, and the pool of
-# `crates/parallel`) one at a time: each takes as many CPUs as it has threads, and beside another
-# such test the threads of both would wait for CPUs.
+# The tests which run on several threads (`*_across_threads`, the failing cells on threads and the
+# pool of `crates/parallel`) one at a time: each takes as many CPUs as it has threads, and beside
+# another such test the threads of both would wait for CPUs.
 [test-groups]
 across-threads = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = """
-test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_the_owner$/))\
+test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_the_owner$/)) \
+| test(=caught_panic_on_a_pool_thread_does_not_end_the_run) \
+| test(=failing_cell_block_names_the_cell_on_threads) \
+| test(=failing_cell_block_agrees_on_2_processes)\
 """
 test-group = "across-threads"
 
@@ -50,9 +55,9 @@ test-group = "across-threads"
 #   square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid (14 to
 #   28 s; their other parallel tests stay).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
-#   regimes, its parallel tube, its runs on the coarse lobule (20 to 40 s each) and the builds of
-#   the summary on the generated lobule (12 s locally; its conservation, front, outputs and errors
-#   stay).
+#   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
+#   locally), its runs on the coarse lobule (20 to 40 s each) and the builds of the summary on the
+#   generated lobule (12 s locally; its conservation, front, outputs and errors stay).
 # Together about 567 s of the 915 s of test time (the builds of the summary at 14 s, from its local
 # time and the ratio of CI to local of the others, 1.18), and most of the time of the tests which
 # run alone.
@@ -69,7 +74,8 @@ not (
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \
                                    | test(=remainder_never_takes_more_than_the_element_holds) \
-                                   | test(=summary_reports_builds_by_reason)))
+                                   | test(=summary_reports_builds_by_reason) \
+                                   | test(=driven_bitwise_across_threads)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \

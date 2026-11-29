@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use common::{cells_by_centroid, points_by_position, relative_difference, variant, vtu_array};
+use common::{
+    Files, cells_by_centroid, files_below, points_by_position, relative_difference, variant,
+    vtu_array,
+};
 use serde_json::Value;
 use test_support::{Mpiexec, Run, run_with_timeout};
 
@@ -530,28 +533,6 @@ fn summary_records_threads() {
         run.stderr
     );
     assert!(!out.join("summary.json").exists());
-}
-
-/// Files by their path, with their bytes.
-type Files = Vec<(PathBuf, Vec<u8>)>;
-
-/// Every file of the directory `dir` and below, by its path in `dir`, with its bytes.
-fn files_below(dir: &Path) -> Files {
-    let mut files = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        for entry in std::fs::read_dir(&next).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                let bytes = std::fs::read(&path).unwrap();
-                files.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes));
-            }
-        }
-    }
-    files.sort();
-    files
 }
 
 /// The store `result.zarr` of a run of 5 min of the SPT model on the generated lobule is the

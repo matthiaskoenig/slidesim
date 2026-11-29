@@ -209,7 +209,8 @@ impl Petsc {
     /// `RUST_BACKTRACE` asks for one. Without it, a panicking process would finalize PETSc and MPI
     /// while unwinding (dropping `Petsc`) and wait there for the others, which wait for it in a
     /// collective call: the run hangs. Replaces the panic hook of the process; a panic after
-    /// PETSc is finalized only prints.
+    /// PETSc is finalized only prints, and so does a panic which `parallel::catch_panic` catches
+    /// (a bug in a block of work of a pool thread, whose caller returns it as an error).
     pub fn abort_world_on_panic(&self, code: i32) {
         let rank = self.comm().rank();
         std::panic::set_hook(Box::new(move |info| {
@@ -222,8 +223,9 @@ impl Petsc {
             if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
                 eprintln!("{backtrace}");
             }
-            // On any thread: a panic of a thread of a pool ends the run too.
-            if initialized() {
+            // On any thread: a panic of a thread of a pool ends the run too, unless it is caught
+            // there, to become an error of the run.
+            if initialized() && !parallel::panic_is_caught() {
                 abort_world(code);
             }
         }));

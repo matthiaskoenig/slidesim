@@ -12,7 +12,17 @@
 //!
 //! [`default_threads`] is the count of a process without one given: the CPUs of its affinity
 //! mask, shared with the other processes of its node when their masks overlap.
+//!
+//! The work of a pool thread returns `Result`s; a panic in it is a bug. [`catch_panic`] turns a
+//! panic in a block of work into an error ([`Panicked`]), so that a bug on one thread ends the
+//! run with an error, as on one thread, never a hang. A panic hook which ends the process (as
+//! `petsc`'s, on every process of the run) leaves a panic [`catch_panic`] catches to it
+//! ([`panic_is_caught`]). Where panics abort (the browser build, `panic = "abort"`) nothing is
+//! caught: the panic traps and the page reports it.
 
+use std::any::Any;
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
@@ -33,6 +43,54 @@ pub enum ParallelError {
     /// calling thread already a thread of another pool).
     #[error("cannot build the thread pool: {0}")]
     Build(#[from] rayon::ThreadPoolBuildError),
+}
+
+/// A panic in a block of work, caught ([`catch_panic`]): a bug, with the panic's message.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a bug: a thread panicked: {message}")]
+pub struct Panicked {
+    pub message: String,
+}
+
+thread_local! {
+    /// The calls of [`catch_panic`] this thread is in.
+    static CATCHING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `f` on this thread and returns its result, or [`Panicked`] with the message of a panic
+/// in it. While `f` runs, [`panic_is_caught`] is true on this thread. Without unwinding
+/// (`panic = "abort"`) a panic in `f` ends the process as any other.
+pub fn catch_panic<R>(f: impl FnOnce() -> R) -> Result<R, Panicked> {
+    /// Leaves the catch also where `f` panics.
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            CATCHING.with(|c| c.set(c.get() - 1));
+        }
+    }
+    CATCHING.with(|c| c.set(c.get() + 1));
+    let leave = Leave;
+    // `f` is not used after a panic: only its message is.
+    let result = catch_unwind(AssertUnwindSafe(f));
+    drop(leave);
+    result.map_err(|payload| Panicked {
+        message: message(&*payload),
+    })
+}
+
+/// Whether a panic on this thread now is caught by [`catch_panic`]: for a panic hook, which then
+/// leaves the panic to it instead of ending the process.
+pub fn panic_is_caught() -> bool {
+    CATCHING.with(Cell::get) > 0
+}
+
+/// The message of the payload of a panic.
+fn message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_else(|| "a panic without a message".to_string())
 }
 
 /// The thread pool of the process (see the crate documentation): cheap to clone, every clone
@@ -114,6 +172,39 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    /// A panic in `catch_panic` is its error, with its message, on any thread of a pool; inside it
+    /// `panic_is_caught` holds, and after it (also after the panic) no longer.
+    #[test]
+    fn catch_panic_turns_a_panic_into_an_error() {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| assert!(panic_is_caught())));
+        assert!(!panic_is_caught());
+        assert_eq!(catch_panic(|| 3), Ok(3));
+        let caught = catch_panic(|| -> usize { panic!("a bug in block {}", 7) });
+        assert_eq!(
+            caught,
+            Err(Panicked {
+                message: "a bug in block 7".to_string()
+            })
+        );
+        assert_eq!(
+            caught.unwrap_err().to_string(),
+            "a bug: a thread panicked: a bug in block 7"
+        );
+        assert!(!panic_is_caught());
+        let threads = std::thread::spawn(|| {
+            catch_panic(|| {
+                assert!(panic_is_caught());
+                std::panic::panic_any(5_i32)
+            })
+        });
+        assert_eq!(
+            threads.join().unwrap().unwrap_err().message,
+            "a panic without a message"
+        );
+        std::panic::set_hook(hook);
+    }
 
     #[test]
     fn default_threads_divides_overlapping_masks() {

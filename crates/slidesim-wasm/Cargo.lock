@@ -178,6 +178,7 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "parallel",
  "pde",
  "petsc",
  "sbmlsim-abi",
@@ -884,6 +885,7 @@ dependencies = [
 name = "petsc"
 version = "0.1.0"
 dependencies = [
+ "parallel",
  "petsc-sys",
 ]
 

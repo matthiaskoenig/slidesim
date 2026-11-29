@@ -11,7 +11,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{
-    cells_by_centroid, points_by_position, relative_difference, variant, vtu_array, vtu_names,
+    Files, cells_by_centroid, files_below, points_by_position, relative_difference, variant,
+    vtu_array, vtu_names,
 };
 use serde_json::{Value, json};
 use test_support::{Mpiexec, Run, run_with_timeout};
@@ -28,6 +29,9 @@ const SPT_TOY: &str = "studies/cells_toy/spt.study.json";
 
 /// The linear model on the generated lobule.
 const LOBULE: &str = "studies/lobules/linear.study.json";
+
+/// The SPT model on the generated lobule, on the batched path.
+const SPT_LOBULE: &str = "studies/lobules/spt_batched.study.json";
 
 /// The first-order uptake model in the straight channel.
 const CHANNEL: &str = "studies/channel/study.json";
@@ -108,6 +112,62 @@ fn assert_success(run: &Run) {
         run.stdout,
         run.stderr
     );
+}
+
+/// The driven coupling on the generated lobule (the SPT model, on the batched path) for 10 min,
+/// on 1 and on 4 threads per process: `result.zarr` the same, byte for byte, every field and the
+/// cells, and `summary.json` but for the wall times and the threads; on 1 process and on 2
+/// (where the cells of each process are advanced on its threads). Local only (about 80 s).
+#[test]
+fn driven_bitwise_across_threads() {
+    let dir = scratch("driven_bitwise_across_threads");
+    let study = variant(&testdata(SPT_LOBULE), &dir, "ten_minutes", |doc| {
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+    });
+    for ranks in [1, 2] {
+        let mut runs: Vec<(usize, Files, String)> = Vec::new();
+        for threads in [1, 4] {
+            let out = dir.join(format!("{ranks}_processes_{threads}_threads"));
+            let env = [("SLIDESIM_THREADS", threads.to_string())];
+            let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let Some(run) = run_on(ranks, &study, &out, &env) else {
+                return;
+            };
+            assert_success(&run);
+            assert_eq!(summary(&out)["threads"]["count"], threads);
+            let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+            runs.push((
+                threads,
+                files_below(&out.join("result.zarr")),
+                test_support::without_run_details(&text),
+            ));
+        }
+        let names = |files: &Files| -> Vec<PathBuf> {
+            files.iter().map(|(path, _)| path.clone()).collect()
+        };
+        let (_, one, one_summary) = &runs[0];
+        assert!(
+            one.iter().any(|(path, _)| path.starts_with("cells")),
+            "{:?}",
+            names(one)
+        );
+        for (threads, files, summary) in &runs[1..] {
+            assert_eq!(
+                names(one),
+                names(files),
+                "{ranks} processes, {threads} threads"
+            );
+            for ((path, a), (_, b)) in one.iter().zip(files) {
+                assert!(
+                    a == b,
+                    "{} differs on {ranks} processes of {threads} threads",
+                    path.display()
+                );
+            }
+            assert_eq!(one_summary, summary, "{ranks} processes, {threads} threads");
+        }
+    }
 }
 
 /// Whether the stderr of an `mpiexec` run tells of `MPI_Abort`.

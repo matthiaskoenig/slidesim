@@ -537,6 +537,42 @@ fn panic_ends_every_process() {
     );
 }
 
+/// With [`Petsc::abort_world_on_panic`], a panic which `parallel::catch_panic` catches on a
+/// thread of the pool (a bug in a block of work) is that block's error: the process goes on, with
+/// the message on stderr.
+#[test]
+fn caught_panic_on_a_pool_thread_does_not_end_the_run() {
+    use rayon::prelude::*;
+    let p = Petsc::init(&[]).unwrap();
+    p.abort_world_on_panic(4);
+    let pool = parallel::Parallel::new(3).unwrap();
+    let results: Vec<Result<usize, parallel::Panicked>> = pool.run(|| {
+        (0..12_usize)
+            .into_par_iter()
+            .map(|k| {
+                parallel::catch_panic(|| {
+                    assert_ne!(k, 7, "a bug in block {k}");
+                    k
+                })
+            })
+            .collect()
+    });
+    for (k, result) in results.iter().enumerate() {
+        match result {
+            Ok(value) => assert_eq!(*value, k),
+            Err(e) => {
+                assert_eq!(k, 7);
+                assert!(e.message.contains("a bug in block 7"), "{e}");
+            }
+        }
+    }
+    assert!(results[7].is_err());
+    assert_eq!(
+        p.comm().sum_real(1.0).unwrap(),
+        test_support::ranks() as f64
+    );
+}
+
 unsafe extern "C" {
     fn printf(format: *const std::ffi::c_char, ...) -> std::ffi::c_int;
 }

@@ -71,13 +71,12 @@ The default profile is the full suite. CI runs the profile `ci`
   (every test named `*_on_generated_lobule`: `coupled_conservation_on_generated_lobule`,
   `driven_converges_on_generated_lobule`, `cells_parallel_matches_one_on_generated_lobule`;
   `mesh_override_matches_generated`, `simulation_matches_cli` (the library against the CLI),
-  `lobule_spt_runs`, `output_bytes_equal_across_threads`) and on the slide field
-  (`slide_field_*`),
-  `result_is_partition_independent`, the convergence orders of the flow on the tagged mesh and
-  of its conservative velocity and the bound of the multigrid iterations, and the 2-process
-  runs of the mesh, the flow and the multigrid.
+  `lobule_spt_runs`, `output_bytes_equal_across_threads`, `driven_bitwise_across_threads`) and on
+  the slide field (`slide_field_*`), `result_is_partition_independent`, the convergence orders
+  of the flow on the tagged mesh and of its conservative velocity and the bound of the multigrid
+  iterations, and the 2-process runs of the mesh, the flow and the multigrid.
 
-They are 42 of the 586 tests and about 567 s of the 915 s of test time on a CI runner, most of it in
+They are 43 of the 594 tests and about 567 s of the 915 s of test time on a CI runner, most of it in
 tests which run alone. CI keeps the contracts and schemas, the mesher's fixture and small
 meshes, the toy lobule and the SPT toy study end to end through the CLI, and the 2-process runs
 of the other crates on both MPI implementations. A test which grows beyond 10 s on a CI runner
