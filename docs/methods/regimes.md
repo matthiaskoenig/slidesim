@@ -98,11 +98,15 @@ its element holds.
 In these examples the numerics see the regimes as follows
 ([results](../results/2026-11-driven-coupling.md)):
 
-- capacity-limited (`f_metabolism` 1): 1.3 to 1.5 passes per split step, every goal of the
-  coupling met at split steps of 120 s with 2 or 3 passes;
-- intermediate with necrosis (`f_metabolism` 10) and the filling and the necrosis wave of
-  `f_metabolism` 100: about 3 passes per split step, a necrosis front whose timing the split
-  step moves (see the results for the split step meeting the goals).
+- capacity-limited (`f_metabolism` 1): 1.5 passes per split step, every goal of the coupling met
+  at split steps of 120 s (the example's split step) with 2 or 3 passes;
+- `f_metabolism` 10, its cells filling within minutes and dying from 20 min on: about 3 passes
+  per split step, every goal met at 120 s (with thin margins in the P given back and the Dice of
+  the necrosis front);
+- `f_metabolism` 100, its cells filling within seconds and dying within 10 min: about 3 passes
+  per split step; the output states of the product miss at 120 and 60 s (the cells die at a time
+  the split step moves), meet at 30 s at the edge and at 15 s (the example's split step) with a
+  margin.
 
 ## References
 

@@ -52,7 +52,7 @@
       {"id": "protein_ext", "value": {"map": "zonation", "points": [[0, 0.1], [1, 1]]}},
       {"id": "f_metabolism", "value": 100}
     ],
-    "split_step": 30.0,
+    "split_step": 15.0,
     "outputs": ["protein"]
   },
   "solver": {"linear_rtol": 1e-6},

@@ -161,9 +161,10 @@ a run of seconds, the default case of `scripts/bench/coupled.sh`. The lobule SPT
 `cells.split_step` 120 s and `time.dt` 10 s, which the driven coupling supports for the model as
 published ([driven coupling](results/2026-11-driven-coupling.md)); the regime examples
 `spt_capacity`, `spt_intermediate` and `spt_flow` (`f_metabolism` 1, 10 and 100,
-[regimes](methods/regimes.md)) use 120, 120 and 30 s, the largest split steps which meet the goals
-of the coupling in each. The slide field SPT studies keep 30 s (not measured with the driven
-coupling), `cells_toy/spt.study.json` and `m3_real_slide/spt.study.json` 60 s.
+[regimes](methods/regimes.md)) use 120, 120 and 15 s, the largest split steps which meet the goals
+of the coupling in each with a margin (30 s for `spt_flow` meets them at their edge). The slide
+field SPT studies keep 30 s (not measured with the driven coupling), `cells_toy/spt.study.json` and
+`m3_real_slide/spt.study.json` 60 s.
 
 ```bash
 target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh

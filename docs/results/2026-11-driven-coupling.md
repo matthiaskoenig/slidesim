@@ -9,18 +9,20 @@ and on the coarse lobule over 4 h, with a budget of 2, 3 or converged passes: S 
 margin), necrotic share within 0.004 and Dice at least 0.991, the output states `S_ext`, `P_ext`
 and `P` within 3.7 % of the reference's largest value. With `f_metabolism` 100 (flow-limited while
 its cells fill, then dying within 10 min) 120 s misses the output states of the product (`P_ext`
-41 %, `P` 17 % on the lobule), 60 s too (15 %, 6.7 %); **30 s is the largest measured split step
-which meets the goals there** (`P_ext` 4.9 %), and the regime example uses it. That error is the
-split step's: with the transport step 2 s instead of 10 s it is the same, and the passes do not
-change it. The Strang splitting of milestone 4 misses at 30 s in every regime (`P_ext` off by 4 to
+41 %, `P` 17 % on the lobule), 60 s too (15 %, 6.7 %); 30 s meets them at the edge (`P_ext`
+4.9 %, and 5.4 % with the transport step of the reference, 2 s), **15 s with a margin** (`P_ext`
+1.5 %, `P` 0.9 %), and the regime example uses 15 s. That error is the split step's: with the
+transport step 2 s instead of 10 s it is the same at 120 and 60 s, and the passes do not change
+it. The Strang splitting of milestone 4 misses at 30 s in every regime (`P_ext` off by 4 to
 80 times the reference's largest value). Nothing is negative in any run (fields, cells, drives),
 and the balances close.
 
 The **speed goal, 2.3 times faster than the Strang splitting at 30 s, is met in the
 capacity-limited regime only**: the driven coupling at 120 s takes 3.4 times less wall time there
 (12.8 s against 43.2 s on the lobule for 1 h), 1.6 times less in the intermediate regime (28.7 s
-against 45.9 s) and 1.25 times less with `f_metabolism` 100 (29.1 s against 36.2 s), where 30 s,
-which its goals need, is 1.4 times slower than the Strang splitting at 30 s (52.3 s). The cost of
+against 45.9 s) and 1.25 times less with `f_metabolism` 100 (29.1 s against 36.2 s), where 15 s,
+which its goals need, is 2.3 times slower than the Strang splitting at 30 s (83.9 s; 30 s, at the
+edge of the goals, 1.4 times, 52.3 s). The cost of
 the driven coupling is the transport (two thirds of the wall time): every pass steps the linked
 fields over the whole split step again, and the intermediate and flow regimes take 3 passes per
 split step against 1.5 in the capacity-limited one. The cells cost 1.5 to 9 times less than with the
@@ -115,7 +117,10 @@ product of the dead cells keeps the difference of the time they died (`P` 11 % a
 30 s, the same at every later output). The same runs with the transport step 2 s instead of 10 s
 (the reference's) give the same numbers to two digits (`P_ext` 0.41 and 0.15 at 120 and 60 s):
 the error is that of the split step, of first order there (from 120 to 30 s the error of `P`
-falls by 6).
+falls by 6). At 30 s the goals hold at the edge (`P_ext` 4.9 %; 5.4 % with the transport step
+2 s, so that the transport step of 10 s happens to make up some of the coupling error there); at
+15 s they hold with a margin (lobule: S 2.6e-4, P 5.2e-4, `P_ext` 1.5 %, `P` 0.9 %; coarse
+lobule: `P_ext` 1.3 %, `P` 1.0 %; 2.95 and 1.69 passes per split step, 83.9 s and 29.7 s).
 
 ## Budget of passes
 
@@ -157,6 +162,7 @@ cells (millions) and the speed-up against the Strang splitting at 30 s:
 | 100 | driven, 120 s | 29.1 | 20.3 | 5.8 | 0.3 | 2.5 | 90 | 7.0 | 1.25 |
 | 100 | driven, 60 s | 38.3 | 26.5 | 8.7 | 0.5 | 2.5 | 181 | 10.2 | 0.95 |
 | 100 | driven, 30 s | 52.3 | 35.2 | 13.7 | 0.9 | 2.5 | 358 | 15.3 | 0.69 |
+| 100 | driven, 15 s (1 run) | 83.9 | 57.6 | 21.6 | 2.0 | 2.6 | 709 | 23.7 | 0.43 |
 | 100 | Strang, 30 s | 36.2 | 24.6 | 8.8 | 0.2 | 2.5 | - | 10.9 | 1.00 |
 
 - **The transport is the cost of the driven coupling.** A pass steps the linked fields over the
@@ -240,7 +246,8 @@ milestone 4's reference.
 ## Recommendation
 
 1. The regime examples use what their results support: `spt_capacity` and `spt_intermediate`
-   `split_step` 120 s, `spt_flow` 30 s, all with `time.dt` 10 s as measured.
+   `split_step` 120 s, `spt_flow` 15 s (30 s meets the goals only at their edge), all with
+   `time.dt` 10 s as measured.
 2. The other lobule SPT examples (`spt`, `spt_batched`, `spt_quick`, `ring1_spt`,
    `ring1_spt_batched`, `f_metabolism` 1) move from 30 s to 120 s with `time.dt` 10 s (the
    capacity-limited results, on the same lobule). The slide fields keep 30 s (not measured here).
