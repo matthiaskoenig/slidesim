@@ -344,11 +344,13 @@ impl<'p> Simulation<'p> {
                 (cells.steps, cells.rejected, cells.seconds, cells.attempts) =
                     (stats.steps, stats.rejected, stats.seconds, stats.attempts);
                 (
+                    cells.split_steps,
                     cells.passes,
                     cells.halvings,
                     cells.unconverged,
                     cells.guarded,
                 ) = (
+                    stats.split_steps,
                     stats.passes,
                     stats.halvings,
                     stats.unconverged,
@@ -373,6 +375,8 @@ impl<'p> Simulation<'p> {
             values.l2_norm.push(problem.l2_norm()?);
             values.total_mass.push(problem.total_mass()?);
             values.fallbacks.push(problem.fallbacks());
+            values.recovered_steps.push(problem.recovered_steps());
+            values.shortened_attempts.push(problem.shortened_attempts());
             let balance = match problem.interval_balance() {
                 Ok(balance) => Some(balance.into()),
                 // An interval of no length (the output of time 0).

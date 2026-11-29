@@ -94,6 +94,7 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 ```text
 {"fields": {"<field id>": {
     "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
+    "recovered_steps": [...], "shortened_attempts": [...],
     "mass_balance": [null | {
         "storage_rate": ..., "source": ..., "advection_defect": ...,
         "exchange": ..., "positivity": ...,
@@ -104,8 +105,8 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
  "cells": {"count": <n>, "steps": <n>, "rejected": <n>,
            "seconds": {"mean": <s>, "max": <s>}, "attempts": {"mean": ..., "max": ...},
-           "passes": {"total": <n>, "max": <n>}, "halvings": <n>, "unconverged": <n>,
-           "guarded": <n>, "clamped_drives": <n>,
+           "split_steps": <n>, "passes": {"total": <n>, "max": <n>}, "halvings": <n>,
+           "unconverged": <n>, "guarded": <n>, "clamped_drives": <n>,
            "exchanged": {"<field id>": [...]},
            "amounts": {"<species id>": [...]}},
  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
@@ -117,10 +118,12 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     substance, the integral of the field weighed by the porosity (`total_mass`, mM*um^2), and
     the steps since t = 0 taken again with backward Euler because they left a value below zero
     (`fallbacks`, see [the transport](methods/transport.md); with the driven coupling those of
-    passes which were not kept count too). `mass_balance` is the balance over the interval since the output time before, each term its
-    mean rate there (mM*um^2/s; `null` at time 0, and at every time if PETSc options chose a
-    time integration other than BDF2, such as `-oxygen_ts_type cn`, which the run says in one
-    line):
+    passes which were not kept count too), the steps whose nonlinear solve did not converge and
+    which were taken again with backward Euler or in shorter steps (`recovered_steps`) and the
+    attempts of those in shorter steps (`shortened_attempts`). `mass_balance` is the balance
+    over the interval since the output time before, each term its mean rate there (mM*um^2/s;
+    `null` at time 0, and at every time if PETSc options chose a time integration other than
+    BDF2, such as `-oxygen_ts_type cn`, which the run says in one line):
 
     \[
     \begin{aligned}
@@ -160,8 +163,9 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     over the processes and the sum of the largest per cell step), and per output time the amount
     each linked field received from the cells since t = 0 (`exchanged`) and the amount of each
     species of the cell compartment in all cells (`amounts`), both in mM*um^2. With the driven
-    coupling ([cells](methods/cells.md#driven-coupling)): the passes over the split steps (`total`)
-    and the most of one split step (`max`), the split steps halved because giving their remainder
+    coupling ([cells](methods/cells.md#driven-coupling)): the split steps of the grid to the outputs
+    (`split_steps`, a halved one counted once), the passes over them (`total`) and the most of one
+    split step (`max`), the split steps halved because giving their remainder
     back would have taken more than an element holds (`halvings`), those accepted after the budget
     of passes without the fixed point of their coefficients (`unconverged`, their remainder given
     back exactly), the tries which needed passes beyond the budget for a remainder the elements

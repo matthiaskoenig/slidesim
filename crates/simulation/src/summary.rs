@@ -3,6 +3,7 @@
 //! ```text
 //! {"fields": {"<field id>": {
 //!     "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
+//!     "recovered_steps": [...], "shortened_attempts": [...],
 //!     "mass_balance": [null | {
 //!         "storage_rate": ..., "source": ..., "advection_defect": ..., "exchange": ...,
 //!         "positivity": ...,
@@ -12,7 +13,8 @@
 //!                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
 //!  "cells": {"count": <n>, "steps": <n>, "rejected": <n>, "seconds": {"mean": ..., "max": ...},
 //!            "attempts": {"mean": ..., "max": ...},
-//!            "passes": {"total": <n>, "max": <n>}, "halvings": <n>, "unconverged": <n>,
+//!            "split_steps": <n>, "passes": {"total": <n>, "max": <n>}, "halvings": <n>,
+//!            "unconverged": <n>,
 //!            "guarded": <n>, "clamped_drives": <n>,
 //!            "exchanged": {"<field id>": [...]}, "amounts": {"<species id>": [...]}},
 //!  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
@@ -21,12 +23,13 @@
 //!
 //! with, per output time, the time reached (s), the L2 norm of the field (mM*um), its amount of
 //! substance in the domain, the integral of the field weighed by the porosity (mM*um^2,
-//! [`Problem::total_mass`]), the steps taken again with backward Euler since t = 0
-//! (`fallbacks`, [`pde::Problem::fallbacks`]), and its mass balance over the interval since the
-//! output time
-//! before (since t = 0 for the first), each term its mean rate there
-//! ([`Problem::interval_balance`], every term in mM*um^2/s; `null` for an interval of no
-//! length, as at time 0):
+//! [`Problem::total_mass`]), the steps taken again with backward Euler since t = 0 (`fallbacks`,
+//! [`pde::Problem::fallbacks`]), the steps whose nonlinear solve failed and which were taken again
+//! (`recovered_steps`, [`pde::Problem::recovered_steps`]) and the attempts of those in shorter
+//! steps (`shortened_attempts`, [`pde::Problem::shortened_attempts`]), all since t = 0, and its
+//! mass balance over the interval since the output time before (since t = 0 for the first), each
+//! term its mean rate there ([`Problem::interval_balance`], every term in mM*um^2/s; `null` for an
+//! interval of no length, as at time 0):
 //! `storage_rate = source + sum over the tags of (advective + diffusive + resupply) + exchange
 //! + positivity - advection_defect`, the inflow through each tag of the boundary positive into
 //! the domain ([`pde::BoundaryInflow`]), `exchange` what the cells gave to the field,
@@ -45,13 +48,14 @@
 //! run ([`Attempts`]: the mean over the processes, and the sum over the steps of the cells of the
 //! largest of a process in each, so that their ratio is the share of the work the processes would
 //! wait for, with the work of a cell in proportion to its attempts; with `cells.balance` a process
-//! advances cells of others), the passes of the driven coupling ([`Passes`]), its split steps
-//! halved, those accepted without the fixed point of their coefficients, the tries which needed
-//! passes beyond the budget for a safe remainder, and the drives it clamped at zero, and per output
-//! time the amount each linked field received from the cells since t = 0 (mM*um^2) and the amount
-//! of each species of the cell compartment in all cells, in the units of the fields (mM*um^2: its
-//! concentration times the cell volume of the model, times the blood volume of the element in um^2
-//! over the blood volume of the model). `perfusion` is there for a study with perfusion:
+//! advances cells of others), the split steps of the driven coupling (`split_steps`, of the grid of
+//! equal steps to each output, halved ones counted once) and its passes ([`Passes`]), its split
+//! steps halved, those accepted without the fixed point of their coefficients, the tries which
+//! needed passes beyond the budget for a safe remainder, and the drives it clamped at zero, and per
+//! output time the amount each linked field received from the cells since t = 0 (mM*um^2) and the
+//! amount of each species of the cell compartment in all cells, in the units of the fields
+//! (mM*um^2: its concentration times the cell volume of the model, times the blood volume of the
+//! element in um^2 over the blood volume of the model). `perfusion` is there for a study with perfusion:
 //! the flow through each pressure tag ([`Flow::tag_flows`], positive into the domain), and the
 //! pressure islands, the connected components of the mesh which no pressure tag reaches, whose
 //! pressure is 0 and which have no flow ([`Flow::islands`]): their number and area (0 and 0.0
@@ -134,6 +138,10 @@ pub struct CellsSummary {
     pub seconds: Seconds,
     /// The step attempts of a process ([`Attempts`]).
     pub attempts: Attempts,
+    /// The split steps of the driven coupling: those of the grid of equal steps to each output
+    /// (a split step it halved counts once), so that `passes.total / split_steps` is the mean of
+    /// the passes per split step.
+    pub split_steps: u64,
     /// The passes of the driven coupling ([`Passes`]).
     pub passes: Passes,
     /// The split steps of the driven coupling halved because giving their remainder back would
@@ -186,6 +194,12 @@ pub struct FieldSummary {
     /// ([`pde::Problem::fallbacks`]), the steps of passes of the driven coupling which were not
     /// accepted included.
     pub fallbacks: Vec<u64>,
+    /// The steps of the field whose nonlinear solve did not converge, taken again with backward
+    /// Euler or in shorter steps, since t = 0 ([`pde::Problem::recovered_steps`]).
+    pub recovered_steps: Vec<u64>,
+    /// The attempts of those in shorter steps since t = 0
+    /// ([`pde::Problem::shortened_attempts`]).
+    pub shortened_attempts: Vec<u64>,
 }
 
 /// [`pde::MassBalance`] in `summary.json`: mM*um^2/s.

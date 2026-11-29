@@ -166,6 +166,9 @@ pub(super) struct Driven {
     /// Per cell and linked species, of the pass before: the mean of its drive and the exchange
     /// it found, for the secant of the exchange in the blood ([`coefficients`]).
     history: Vec<Option<[f64; 2]>>,
+    /// The split steps of the grid to the outputs, a halved one counted once (the same on every
+    /// process).
+    pub(super) split_steps: u64,
     /// The passes of the split steps (the same on every process).
     pub(super) passes: Passes,
     /// The halvings of a split step (the same on every process).
@@ -243,6 +246,7 @@ impl Driven {
             path: vec![[0.0; 2]; n * ns],
             exchange: vec![0.0; n * ns],
             history: vec![None; n * ns],
+            split_steps: 0,
             passes: Passes::default(),
             halvings: 0,
             unconverged: 0,
@@ -411,6 +415,7 @@ impl Coupled {
             }
         }
         let d = &mut self.driven;
+        d.split_steps += 1;
         d.passes.total += spent;
         d.passes.max = d.passes.max.max(spent);
         Ok(())
@@ -489,7 +494,14 @@ impl Coupled {
         }
         d.history.fill(None);
         phases.end("exchange")?;
+        // The blood volumes of the cells, the same for every linked species: `linked_fields`
+        // refuses linked fields of different porosities, and every exchange has the cells of the
+        // setup.
         let volumes = self.links[0].1.volumes();
+        debug_assert!(
+            self.links.iter().all(|(_, e)| e.volumes() == volumes),
+            "the blood volumes of the linked fields differ"
+        );
         let mut pass = 0;
         // The safe pass nearest to the fixed point so far; `redo` while it is repeated.
         let mut best: Option<Best> = None;
@@ -507,9 +519,7 @@ impl Coupled {
             for (s, (field, exchange)) in self.links.iter().enumerate() {
                 let problem = &mut problems[*field];
                 problem.set_element_terms(&d.kappa[s], &d.release[s], exchange)?;
-                problem
-                    .step_to(t1)
-                    .map_err(|e| crate::step_error(e, &study.fields[*field].id))?;
+                step_to(&study.fields[*field], problem, t1)?;
                 problem.carried(exchange, &mut d.carried[s])?;
                 problem.time_means(exchange, &mut d.mbar[s])?;
             }
