@@ -174,6 +174,44 @@ test("pool_reports_worker_error", async () => {
   }
 });
 
+test("pool_reports_a_stalled_worker", async () => {
+  // Workers whose kernel never returns: no error reaches the pool, only its stall timeout.
+  const pool = await createKernelPool({
+    workers: 2,
+    spawn: nodeSpawn({ fault: "hang" }),
+    chunk: 1,
+    minPoints: 1,
+    stallSeconds: 1,
+  });
+  try {
+    const sim = await createSimulation({
+      ...(await modules()),
+      scene: lobuleScene({}, TAGS),
+      study: await sptStudy(600, [0, 600]),
+      pool,
+    });
+    const started = performance.now();
+    assert.throws(() => sim.step(), /the kernel pool made no progress within 1 s/);
+    const seconds = (performance.now() - started) / 1000;
+    assert.ok(seconds >= 1 && seconds < 4, `${seconds} s`);
+    sim.free();
+    await assert.rejects(
+      createSimulation({
+        ...(await modules()),
+        scene: lobuleScene({}, TAGS),
+        study: await sptStudy(30, [0, 30]),
+        pool,
+      }),
+      /the kernel pool is broken/,
+    );
+    const stats = pool.stats();
+    assert.equal(stats.calls, stats.pooled + stats.local, JSON.stringify(stats));
+  } finally {
+    // The stuck threads end as well: else this test file would not exit.
+    pool.terminate();
+  }
+});
+
 test("pool_holds_one_simulation", async () => {
   await withPool({ workers: 1, minPoints: 1 }, async (pool) => {
     const options = async () => ({

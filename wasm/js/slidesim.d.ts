@@ -215,9 +215,12 @@ export interface KernelPoolOptions {
   stallSeconds?: number;
 }
 
-/** The calls of `slidesim_kernel.advance` of the simulations of a pool, since its creation. */
+/**
+ * The calls of `slidesim_kernel.advance` of the simulations of a pool which returned, since its
+ * creation (a call which broke the pool is not counted).
+ */
 export interface KernelPoolStats {
-  /** All calls. */
+  /** All calls, `pooled + local`. */
   calls: number;
   /** The calls run on the pool. */
   pooled: number;

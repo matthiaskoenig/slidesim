@@ -49,7 +49,8 @@
 // the caller makes a new pool. No wait is unbounded: `stallSeconds` (60) without a finished chunk
 // is an error as well, which covers a worker that died silently.
 //
-// The messages, used for the setup, attach, detach's return and a new data buffer only:
+// The messages, used for the setup, the attach and a new data buffer only (a call, the detach
+// and the stop go through the control block):
 //
 // - to a worker: `{type: "setup", control, index}`; `{type: "attach", kernel, mathlib, layout,
 //   generation, data, version}`; `{type: "data", data, version, generation}`;
@@ -378,7 +379,6 @@ class Pool {
    * kernel on slidesim's memory) below `minPoints`, else on the pool.
    */
   advance(local, memory, n, state, parameters, control, counts, context, scratch) {
-    this.stats.calls += 1;
     if (this.broken) throw this.broken;
     const layout = this.layout;
     const pointers = [state, parameters, control, counts, context, scratch].map((p) => p >>> 0);
@@ -395,11 +395,14 @@ class Pool {
     if (n < this.minPoints || !valid || this.terminated) {
       // A small call, one the kernel refuses with -1 (changing nothing), or one after the
       // caller terminated the pool under its simulation.
+      const failed = local.advance(n, state, parameters, control, counts, context, scratch);
+      this.stats.calls += 1;
       this.stats.local += 1;
-      return local.advance(n, state, parameters, control, counts, context, scratch);
+      return failed;
     }
     const started = performance.now();
     const failed = this.#pooled(local, memory, n, pointers);
+    this.stats.calls += 1;
     this.stats.pooled += 1;
     this.stats.points += n;
     this.stats.seconds += (performance.now() - started) / 1000;

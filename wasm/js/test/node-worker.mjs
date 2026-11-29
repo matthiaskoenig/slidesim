@@ -5,9 +5,11 @@
 //
 // This file is both sides: imported on the thread of the pool it exports `nodeSpawn`; as the
 // entry of a worker thread it gives the worker the global `self` of a Web Worker
-// (`self.postMessage`, `self.onmessage`) over `parentPort` and then imports kernel-worker.mjs.
+// (`self.postMessage`, `self.onmessage`, `self.onmessageerror`) over `parentPort` and then imports
+// kernel-worker.mjs.
 // `nodeSpawn({ fault: "advance" })` makes workers whose kernel throws in every advance, the
-// trap of a kernel worker in the tests.
+// trap of a kernel worker in the tests; `nodeSpawn({ fault: "hang" })` workers whose kernel never
+// returns from an advance, a worker which stops answering without an error.
 
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
@@ -17,14 +19,16 @@ const MARK = "slidesim-kernel-worker";
 /**
  * The `spawn` of a kernel pool on worker threads of Node.
  *
- * @param {{fault?: "advance"}} [options] `fault: "advance"`: the kernel of the worker throws in
- *   every advance
+ * @param {{fault?: "advance" | "hang"}} [options] `fault: "advance"`: the kernel of the worker
+ *   throws in every advance; `"hang"`: it blocks in every advance, forever
  * @returns {() => {postMessage: (message: unknown, transfer?: Transferable[]) => void,
  *   terminate: () => void, addEventListener: (type: string, listener: (event: any) => void) =>
  *   void}}
  */
 export function nodeSpawn({ fault } = {}) {
-  if (fault !== undefined && fault !== "advance") throw new TypeError(`no fault ${fault}`);
+  if (fault !== undefined && fault !== "advance" && fault !== "hang") {
+    throw new TypeError(`no fault ${fault}`);
+  }
   return () => {
     const worker = new Worker(new URL(import.meta.url), { workerData: { [MARK]: true, fault } });
     let terminated = false;
@@ -48,8 +52,12 @@ export function nodeSpawn({ fault } = {}) {
   };
 }
 
-/** Makes the kernel of every instance `WebAssembly.instantiate` gives throw in its advance. */
-function injectAdvanceFault() {
+/**
+ * Replaces the advance of every kernel `WebAssembly.instantiate` gives: by one which throws
+ * (`fault` "advance") or one which blocks forever in `Atomics.wait` (`fault` "hang").
+ */
+function injectFault(fault) {
+  const hang = new Int32Array(new SharedArrayBuffer(4));
   const instantiate = WebAssembly.instantiate;
   WebAssembly.instantiate = async function (...args) {
     const result = await instantiate.apply(WebAssembly, args);
@@ -58,6 +66,7 @@ function injectAdvanceFault() {
     const exports = {
       ...instance.exports,
       sbmlsim_kernel_advance: () => {
+        if (fault === "hang") Atomics.wait(hang, 0, 0);
         throw new Error("an injected fault in the kernel");
       },
     };
@@ -75,8 +84,10 @@ if (!isMainThread && workerData?.[MARK]) {
   globalThis.self = {
     postMessage: (message, transfer) => parentPort.postMessage(message, transfer),
     onmessage: null,
+    onmessageerror: null,
   };
-  if (workerData.fault === "advance") injectAdvanceFault();
+  parentPort.on("messageerror", (error) => globalThis.self.onmessageerror?.({ error }));
+  if (workerData.fault) injectFault(workerData.fault);
   await import(new URL("../kernel-worker.mjs", import.meta.url).href);
   receive = (data) => globalThis.self.onmessage?.({ data });
   for (const data of early.splice(0)) receive(data);

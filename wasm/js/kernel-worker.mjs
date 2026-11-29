@@ -5,8 +5,9 @@
 // A module Web Worker in a browser (`new Worker(url, { type: "module" })`), or a worker thread of
 // Node behind the adapter of `test/node-worker.mjs`, which gives it the same `self`. Plain
 // ECMAScript without APIs of Node. It talks over `self.onmessage` and `self.postMessage` for the
-// setup and the attach only; a call is the control block: the worker blocks in `Atomics.wait` on
-// the generation in its loop, so the thread of the simulation can wait for it synchronously.
+// setup, the attach and a new data buffer only; a call, the detach and the stop are the control
+// block: the worker blocks in `Atomics.wait` on the generation in its loop, so the thread of the
+// simulation can wait for it synchronously.
 
 import { instantiateKernel } from "./sbmlsim-core/kernel.mjs";
 import {
@@ -206,9 +207,23 @@ async function receive(message) {
   }
 }
 
+/** Tells the pool that this worker failed, with the message of `error`. */
+function report(error) {
+  const text = error instanceof Error ? error.message : String(error);
+  self.postMessage({ type: "error", message: text });
+}
+
 self.onmessage = (event) => {
-  receive(event.data).catch((error) => {
-    const text = error instanceof Error ? error.message : String(error);
-    self.postMessage({ type: "error", message: text });
-  });
+  receive(event.data).catch(report);
+};
+
+// A message which cannot be read here (a Module or a SharedArrayBuffer of another agent cluster,
+// a page which is not cross-origin isolated) is an error the pool names, not a silent stall.
+self.onmessageerror = () => {
+  report(
+    new Error(
+      "a message of the pool could not be read (a WebAssembly.Module or SharedArrayBuffer " +
+        "which this worker cannot receive: is the page cross-origin isolated?)",
+    ),
+  );
 };
