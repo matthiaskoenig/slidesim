@@ -30,10 +30,11 @@
 #   END            time.end of the runs (s), with outputs at 0 and END only [that of the study]
 #   OUT            output folder of the runs [E2E/bench/transport]
 #   NAME           the name of the runs in OUT [baseline_r<REFINEMENTS>_<fixed|adaptive>, or
-#                  <study name>_r<REFINEMENTS> with STUDY]
+#                  <study name>_r<REFINEMENTS>_<fixed|adaptive> with STUDY]
 #   NPS            process counts, at most 4 each [1 4]
-#   REFINEMENTS    mesh refinements [1]
-#   ADAPTIVE       1 for adaptive steps (time.adaptive), 0 for the fixed steps of the study [0]
+#   REFINEMENTS    mesh refinements [1; with STUDY, its mesh.refinements]
+#   ADAPTIVE       1 for adaptive steps, 0 for fixed steps (time.adaptive) [0; with STUDY, its
+#                  time.adaptive]
 #   LIMIT          wall-clock limit of each run, a `timeout` duration [1h]
 #   PROC_CPUS      the CPUs of the runs and the build, for taskset [0-9]
 #   MPIEXEC_FLAGS  extra mpiexec flags, e.g. --oversubscribe []
@@ -54,8 +55,8 @@ END=${END:-}
 OUT=$(realpath -m "${OUT:-$E2E/bench/transport}")
 NPS=${NPS:-1 4}
 LIMIT=${LIMIT:-1h}
-REFINEMENTS=${REFINEMENTS:-1}
-ADAPTIVE=${ADAPTIVE:-0}
+REFINEMENTS=${REFINEMENTS:-}
+ADAPTIVE=${ADAPTIVE:-}
 MPIEXEC_FLAGS=${MPIEXEC_FLAGS:-}
 PETSC_ARGS=${PETSC_ARGS:-}
 PETSC_ENV=${PETSC_ENV:-$ROOT/deps/install/native-opt/env.sh}
@@ -71,13 +72,19 @@ if [[ -n $STUDY ]]; then
     scene=$(of_study "$(jq -r .scene "$STUDY")")
     model=$(jq -r '.cells.model // empty' "$STUDY")
     model=${model:+$(of_study "$model")}
-    NAME=${NAME:-$(basename "$STUDY" .study.json)_r$REFINEMENTS}
+    # The study's own refinements and steps, unless set.
+    REFINEMENTS=${REFINEMENTS:-$(jq -r '.mesh.refinements // 0' "$STUDY")}
+    ADAPTIVE=${ADAPTIVE:-$(jq -r 'if .time.adaptive then 1 else 0 end' "$STUDY")}
+    name=$(basename "$STUDY" .study.json)
 else
     source_study=$ROOT/testdata/studies/m2_real_slide/baseline.study.json
     scene=$E2E/scene/scene.json
     model=
-    NAME=${NAME:-baseline_r${REFINEMENTS}_$([[ $ADAPTIVE == 1 ]] && echo adaptive || echo fixed)}
+    REFINEMENTS=${REFINEMENTS:-1}
+    ADAPTIVE=${ADAPTIVE:-0}
+    name=baseline
 fi
+NAME=${NAME:-${name}_r${REFINEMENTS}_$([[ $ADAPTIVE == 1 ]] && echo adaptive || echo fixed)}
 if [[ ! -f $scene ]]; then
     echo "no scene $scene" >&2
     if [[ -z $STUDY ]]; then

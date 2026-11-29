@@ -15,22 +15,22 @@
 //! builds one [`Problem`] per field and, with `cells`, the cells and their exchange with the
 //! fields (`Coupled`).
 //!
-//! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn
-//! (the last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields
-//! and the cells together by the driven coupling (`Coupled`). At each output time it records the
-//! values of the summary ([`contracts::Summary`], `summary.json`). The caller reads or writes the state of each output time before the next call:
-//! [`Simulation::field_values`], [`Simulation::cell_values`], [`Simulation::write_vtu`].
-//! [`Simulation::write_vtu`] writes every field as
-//! `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`: point
-//! data `<field id>.mM` on the finest mesh level, Dirichlet values included, one file of the
-//! pieces of every process; with `cells`, the cells as `<out>/cells_<index>.vtu`: cell data of
-//! the coarse elements, one array per value named after it (NaN in elements without a cell):
-//! every state of the model (a species of a concentration as its concentration, in the model's
-//! units), the outputs of `cells.outputs` (targets of assignment rules) and the parameters of
-//! the element (`cells.parameters` and the two volumes). [`Simulation::write_flow`] writes the
-//! flow as `<out>/pressure.vtu` (point data `pressure.Pa`) and `<out>/velocity.vtu` (the point
-//! vectors `velocity`, the conservative velocity the fields are carried by, and
-//! `primal_velocity`, `-K grad p / mu`, um/s).
+//! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn (the
+//! last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields and the
+//! cells together by the driven coupling (`Coupled`). At each output time it records the values of
+//! the summary ([`contracts::Summary`], `summary.json`). The caller reads or writes the state of
+//! each output time before the next call: [`Simulation::field_values`],
+//! [`Simulation::cell_values`], [`Simulation::write_vtu`]. [`Simulation::write_vtu`] writes every
+//! field as `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`:
+//! point data `<field id>.mM` on the finest mesh level, Dirichlet values included, one file of the
+//! pieces of every process; with `cells`, the cells as `<out>/cells_<index>.vtu`: cell data of the
+//! coarse elements, one array per value named after it (NaN in elements without a cell): every
+//! state of the model (a species of a concentration as its concentration, in the model's units),
+//! the outputs of `cells.outputs` (targets of assignment rules) and the parameters of the element
+//! (`cells.parameters` and the two volumes). [`Simulation::write_flow`] writes the flow as
+//! `<out>/pressure.vtu` (point data `pressure.Pa`) and `<out>/velocity.vtu` (the point vectors
+//! `velocity`, the conservative velocity the fields are carried by, and `primal_velocity`, `-K grad
+//! p / mu`, um/s).
 //!
 //! [`ResultWriter`] writes the state of each output time into the store `result/1`,
 //! `<out>/result.zarr`, for viewers: the canonical finest mesh, the fields at its vertices and

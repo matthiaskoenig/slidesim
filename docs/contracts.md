@@ -1,11 +1,12 @@
 # Contracts
 
-slidesim reads three versioned contracts. Each has one Rust definition (serde, crate
-`contracts`) and a JSON Schema generated from it: `schemas/scene-1.schema.json`,
-`schemas/polygons-1.schema.json` and `schemas/study-1.schema.json`. It writes two: `result/1`
-(`schemas/result-1.schema.json`) and `summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and
-`polygons/1` against a copy of the schema, which its tests validate the files against. Unknown
-keys are errors in all of them.
+slidesim reads three versioned contracts and writes two more. Each has one Rust definition
+(serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
+and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
+`schemas/study-1.schema.json`), and writes `result/1` (`schemas/result-1.schema.json`) and
+`summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and `polygons/1`
+against a copy of the schema, which its tests validate the files against. Unknown keys are
+errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
 viscosity Pa*s, velocity um/s; porosity is dimensionless.

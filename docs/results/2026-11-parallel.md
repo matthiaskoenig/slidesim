@@ -7,10 +7,11 @@ first section is the measurement of the solver waste, phase 1, part 1.
 ## Where the transport's 22 % comes from
 
 Verdict: the fifth of the transport in `KSPSetUp` is **one Chebyshev eigenvalue estimate per
-Newton iteration**, not the rebuilds of the multigrid. In every run of this section the estimates
-of a field equal its Newton iterations exactly (1,689 of 1,689 on the lobule in the
-capacity-limited regime, 11,490 of 11,490 with `f_metabolism` 100), while the multigrid is built
-4 to 36 times per field and run. The cause is PETSc's `PCMG`. `multigrid.rs` sets the operators
+Newton iteration**, not the rebuilds of the multigrid. In every run of this section with the
+default options (all but the preview `noamat` below) the estimates of both fields together equal
+their Newton iterations exactly (1,689 of 1,689 on the lobule in the capacity-limited regime,
+11,490 of 11,490 with `f_metabolism` 100), while the multigrid is built 4 to 36 times per field
+and run. The cause is PETSc's `PCMG`. `multigrid.rs` sets the operators
 of the finest smoother to the low-order matrix of the finest level, which is also the
 preconditioner matrix of the Krylov solver. `PCSetUp_MG` treats a finest smoother whose
 preconditioner matrix is the solver's as one whose operators were not set, and sets them to the
@@ -211,5 +212,19 @@ PROC_CPUS=0-7 STUDY=testdata/studies/lobules/spt_intermediate.study.json END=360
     OUT=target/bench/parallel scripts/bench/transport.sh
 ```
 
-ring1: the study `ring1_spt_batched.study.json` with `cells.parameters` `f_metabolism` set to 1,
-10 or 100 and `cells.split_step` 60 s (15 s for 100), `END=600`.
+ring1: the study `ring1_spt_batched.study.json` with the parameter `f_metabolism` 1, 10 or 100
+and the split step 60 s (15 s for 100), 10 min, the 3 variants written by jq:
+
+```bash
+mkdir -p target/bench/parallel
+for f in 1 10 100; do
+    jq --arg dir "$PWD/testdata/studies/lobules" --argjson f "$f" \
+        --argjson split "$([[ $f == 100 ]] && echo 15 || echo 60)" '
+        .scene = "\($dir)/\(.scene)" | .cells.model = "\($dir)/\(.cells.model)"
+        | .cells.parameters += [{id: "f_metabolism", value: $f}] | .cells.split_step = $split' \
+        testdata/studies/lobules/ring1_spt_batched.study.json \
+        >target/bench/parallel/ring1_f$f.study.json
+    PROC_CPUS=0-7 STUDY=target/bench/parallel/ring1_f$f.study.json END=600 NPS=1 \
+        OUT=target/bench/parallel scripts/bench/transport.sh
+done
+```

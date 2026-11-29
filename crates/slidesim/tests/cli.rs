@@ -487,6 +487,33 @@ fn summary_has_phases_with_cells() {
     phases_sum_to_the_run(&cells_study(), "summary_has_phases_with_cells");
 }
 
+/// `<out>/summary.json` parses as the contract ([`contracts::Summary`], unknown keys are errors),
+/// and every field has the builds of its multigrid by their reason, one of them the first.
+fn assert_summary_contract(out: &Path) {
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let parsed: contracts::Summary = serde_json::from_str(&text).unwrap();
+    let summary = summary_json(out);
+    let fields = summary["fields"].as_object().unwrap();
+    assert_eq!(parsed.fields.len(), fields.len());
+    for (id, field) in fields {
+        let builds = field["preconditioner_builds"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no preconditioner_builds in {field}"));
+        let mut keys: Vec<&str> = builds.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["initial", "out_of_range", "repeated_shift", "sink"],
+            "{id}"
+        );
+        assert!(
+            builds.values().all(|v| v.as_u64().is_some()),
+            "{id}: {builds:?}"
+        );
+        assert_eq!(builds["initial"], 1, "{id}: {builds:?}");
+    }
+}
+
 fn phases_sum_to_the_run(study: &Path, name: &str) {
     let out = scratch(name);
     // The cell model compiled before the clock starts.
@@ -519,6 +546,7 @@ fn phases_sum_to_the_run(study: &Path, name: &str) {
         sum += seconds;
     }
     println!("phases {phases:?} sum to {sum} s, the summary written after {wall} s");
+    assert_summary_contract(&out);
     // Plus half a second for what a loaded machine adds outside the phases (the start of the
     // process before its clock, the summary written after it).
     assert!(

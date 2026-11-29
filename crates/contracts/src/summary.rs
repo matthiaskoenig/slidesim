@@ -31,9 +31,9 @@
 //! (`recovered_steps`, `pde::Problem::recovered_steps`) and the attempts of those in shorter
 //! steps (`shortened_attempts`, `pde::Problem::shortened_attempts`), all since t = 0, the builds
 //! of the multigrid preconditioner of the field since t = 0 by their reason
-//! (`preconditioner_builds`, [`BuildsSummary`], at the last output time), and its
-//! mass balance over the interval since the output time before (since t = 0 for the first), each
-//! term its mean rate there (`pde::Problem::interval_balance`, every term in mM*um^2/s; `null` for an
+//! (`preconditioner_builds`, [`BuildsSummary`], at the last output time), and its mass balance
+//! over the interval since the output time before (since t = 0 for the first), each term its
+//! mean rate there (`pde::Problem::interval_balance`, every term in mM*um^2/s; `null` for an
 //! interval of no length, as at time 0):
 //! `storage_rate = source + sum over the tags of (advective + diffusive + resupply) + exchange
 //! + positivity - advection_defect`, the inflow through each tag of the boundary positive into
@@ -60,18 +60,17 @@
 //! output time the amount each linked field received from the cells since t = 0 (mM*um^2) and the
 //! amount of each species of the cell compartment in all cells, in the units of the fields
 //! (mM*um^2: its concentration times the cell volume of the model, times the blood volume of the
-//! element in um^2 over the blood volume of the model). `perfusion` is there for a study with perfusion:
-//! the flow through each pressure tag (`pde::Flow::tag_flows`, positive into the domain), and the
-//! pressure islands, the connected components of the mesh which no pressure tag reaches, whose
-//! pressure is 0 and which have no flow (`pde::Flow::islands`): their number and area (0 and 0.0
-//! without). `phases` is the wall time
-//! of process 0 in each phase of the run (s), the phases separated by barriers: `setup` (from the
-//! start of the process: PETSc, the study, the cell model, the mesh, the maps, the problems of
-//! the fields and the cells), `pressure` (the flow, zero without perfusion), `transport` (the
-//! steps of the fields), `exchange` (the means of the fields over the cells and the changes
-//! given back), `cells` (the steps of the cells) and `output` (the values of the summary and
-//! what the caller does between the output times, the files of `slidesim run`); together the
-//! time of the run but the writing of `summary.json` itself.
+//! element in um^2 over the blood volume of the model). `perfusion` is there for a study with
+//! perfusion: the flow through each pressure tag (`pde::Flow::tag_flows`, positive into the
+//! domain), and the pressure islands, the connected components of the mesh which no pressure
+//! tag reaches, whose pressure is 0 and which have no flow (`pde::Flow::islands`): their number
+//! and area (0 and 0.0 without). `phases` is the wall time of process 0 in each phase of the run
+//! (s), the phases separated by barriers: `setup` (from the start of the process: PETSc, the study,
+//! the cell model, the mesh, the maps, the problems of the fields and the cells), `pressure` (the
+//! flow, zero without perfusion), `transport` (the steps of the fields), `exchange` (the means of
+//! the fields over the cells and the changes given back), `cells` (the steps of the cells) and
+//! `output` (the values of the summary and what the caller does between the output times, the files
+//! of `slidesim run`); together the time of the run but the writing of `summary.json` itself.
 
 use std::collections::BTreeMap;
 
