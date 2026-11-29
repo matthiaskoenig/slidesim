@@ -577,6 +577,19 @@ test.describe('the shell at 390 px', () => {
 test.describe('the shell at 1280 px', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
+  test('a_narrow_element_sizes_its_canvas_by_its_own_width', async ({ page }) => {
+    await open(page)
+    // embedded 400 px wide in the wide page: the narrow layout, its canvas 72 % of the element's
+    // width tall (not of the page's: 60 % of its height, 480 px)
+    await page.locator('slidesim-viewer').evaluate((e: HTMLElement) => {
+      e.style.width = '400px'
+      e.style.height = 'auto'
+    })
+    await expect
+      .poll(async () => (await page.locator('.stage').boundingBox())?.height)
+      .toBeCloseTo(0.72 * 400, 0)
+  })
+
   test('layout_at_1280_px', async ({ page }) => {
     await open(page)
     await checkLayout(page, 1280)
