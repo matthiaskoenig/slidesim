@@ -285,9 +285,10 @@ read by zarrita from the file system; it is skipped without that binary, as in C
 The end-to-end tests (`e2e/`, Playwright) drive the renderer on a page of the Vite dev server
 (`e2e/harness/render.html`) in headless Chromium with WebGPU on SwiftShader, Chromium's CPU
 implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
---use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-features=Vulkan`
-(`playwright.config.ts`): without the last two, the first frame presented to a canvas ends the
-GPU instance. They compare the pixels of screenshots with the colormap: a linear field at
+--use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-features=Vulkan
+--use-vulkan=swiftshader` (`playwright.config.ts`): without the last three, the first frame
+presented to a canvas ends the GPU instance (on a machine without a GPU, as the CI runners,
+already without the last one). They compare the pixels of screenshots with the colormap: a linear field at
 device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell values, edges
 and tags (also across a change of store), a lost device (restored, or not), `destroy()`, a change
 of the device-pixel ratio, and a store of `slidesim run` (skipped without the binary). The slide
