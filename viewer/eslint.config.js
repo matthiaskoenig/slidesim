@@ -29,8 +29,16 @@ export default tseslint.config(
     languageOptions: { parserOptions: { parser: tseslint.parser } },
   },
   {
-    // what runs in Node: the configuration, the scripts which write the test data, the tests
-    files: ['vite.config.ts', 'scripts/**/*.ts', 'test/**/*.ts', '**/*.js'],
+    // what runs in Node: the configuration, the scripts which write the test data, the tests (the
+    // end-to-end ones drive the browser from Node; their pages, e2e/harness, run in it)
+    files: [
+      'vite.config.ts',
+      'playwright.config.ts',
+      'scripts/**/*.ts',
+      'test/**/*.ts',
+      'e2e/**/*.spec.ts',
+      '**/*.js',
+    ],
     languageOptions: { globals: { ...globals.node } },
   },
   {

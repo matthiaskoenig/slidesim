@@ -21,7 +21,7 @@ dependencies are in [Installation](installation.md).
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
 | `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node and browser tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md) |
-| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), the script of its test stores (`scripts/`) and its tests (`test/`) |
+| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), the script of its test stores (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
@@ -247,11 +247,25 @@ mesh, the times and the cell ids, and reads one output time of one field or cell
 chunk. A store still being written opens with the times written so far, and `refresh()` reads
 its root attributes again.
 
+`createRenderer(canvas)` in `src/gpu/renderer.ts` draws a mesh with WebGPU (only: without it,
+it rejects with a message naming the browsers which have it): the fine triangles coloured by
+nodal values (P1, linear within each triangle, the colour looked up per pixel) or by one value
+per triangle (cell values, flat, through `geometry.ts` `perTriangle`), through a 256-entry
+colormap (`colormap.ts`: viridis, cividis, magma, a diverging map and grey) with its entries at
+the texel centres; then the mesh edges and the outlines of tags, all 4x multisampled. The vertices
+go to the GPU relative to the scene's centre in f32, and the view (`view.ts`: fit, zoom about a
+point, pan, um to CSS px and back) carries the offset, so that a scene in a slide's frame (about
+3e4 um) keeps its precision zoomed in to single triangles. The canvas's backing store follows its
+size in device pixels. The renderer keeps what it draws on the CPU, and a lost device is acquired
+again and everything drawn again without a reload.
+
 ```bash
 npm ci --prefix viewer
 npm run lint --prefix viewer        # eslint and prettier
 npm run typecheck --prefix viewer   # vue-tsc
 npm test --prefix viewer            # vitest
+(cd viewer && npx playwright install chromium)
+npm run e2e --prefix viewer         # Playwright: Chromium with WebGPU on SwiftShader
 ```
 
 The tests serve their stores from a static HTTP server of Node's `http` (`test/http.ts`), so
@@ -262,6 +276,16 @@ refuses the later ones until a refresh finds them. `zarr_source_matches_slidesim
 default lobule with the SPT model for 3 outputs (`target/release/slidesim`, with the native
 dependencies' `env.sh` sourced) and compares every array of the source bitwise with the store
 read by zarrita from the file system; it is skipped without that binary, as in CI.
+
+The end-to-end tests (`e2e/`, Playwright) drive the renderer on a page of the Vite dev server
+(`e2e/harness/render.html`) in headless Chromium with WebGPU on SwiftShader, Chromium's CPU
+implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
+--use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-features=Vulkan`
+(`playwright.config.ts`): without the last two, the first frame presented to a canvas ends the
+GPU instance. They compare the pixels of screenshots with the colormap: a linear field at
+device-pixel ratios 1 and 2, flat cell values, edges and tags, a lost device, and a store of
+`slidesim run` (skipped without the binary), and keep the screenshots in `test-results/` for a
+look by eye. There are no console errors in any of them.
 
 ## CI
 
@@ -279,9 +303,9 @@ browser build on Ubuntu 24.04: the native dependencies from the cache of the Ope
 there on a miss), the wasi dependencies, sbmlsim-core's artifacts and the target directories
 cached, `scripts/wasm/build.sh`, the format and Clippy of the browser build's crates, the tests
 of `wasm/host`, the type check of `slidesim.d.ts` and the Node and browser tests of `wasm/js`.
-The job `viewer` runs the lint, the type check and the tests of the [viewer](#the-viewer) in
-Node 24; the test against a store of `slidesim run` needs the native build and runs in
-`scripts/check.sh`.
+The job `viewer` runs the lint, the type check, the unit tests and the end-to-end tests of the
+[viewer](#the-viewer) in Node 24; the tests against a store of `slidesim run` need the native
+build and run in `scripts/check.sh`.
 The Cargo caches (rust-cache of both jobs, and the whole `target` of the job `wasm` under the
 exact key of its dependencies, locks, toolchain, Cargo configuration, `build.sh` and the
 workflow) are saved by runs on `main` only, when their key is new; pull requests restore

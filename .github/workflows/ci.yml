@@ -120,9 +120,11 @@ jobs:
           cargo test --doc --workspace
 
   viewer:
-    # The viewer (viewer/): eslint and prettier, the type check (vue-tsc) and the unit tests in
-    # Node against synthetic result/1 stores served over HTTP. The test against a store of
-    # `slidesim run` needs the native build and runs in scripts/check.sh; here it is skipped.
+    # The viewer (viewer/): eslint and prettier, the type check (vue-tsc), the unit tests in Node
+    # against synthetic result/1 stores served over HTTP, and the end-to-end tests of the
+    # renderer in headless Chromium with WebGPU on SwiftShader (Playwright). The tests against a
+    # store of `slidesim run` need the native build and run in scripts/check.sh; here they are
+    # skipped.
     name: viewer
     runs-on: ubuntu-24.04
     steps:
@@ -138,6 +140,10 @@ jobs:
         run: npm run typecheck --prefix viewer
       - name: Test
         run: npm test --prefix viewer
+      - name: End-to-end tests
+        run: |
+          (cd viewer && npx playwright install --with-deps chromium)
+          npm run e2e --prefix viewer
 
   wasm:
     # The browser build (scripts/wasm/build.sh): slidesim.wasm against the wasi builds of PETSc,

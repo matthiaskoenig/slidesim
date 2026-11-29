@@ -10,6 +10,7 @@
   },
   "scripts": {
     "test": "vitest run",
+    "e2e": "playwright test",
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write ."
@@ -21,12 +22,15 @@
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.65.0",
     "@types/node": "26.6.6",
+    "@types/pngjs": "6.0.5",
     "@vitejs/plugin-vue": "6.0.11",
+    "@webgpu/types": "0.1.74",
     "@zarrita/storage": "0.2.1",
     "eslint": "10.15.0",
     "eslint-config-prettier": "10.1.8",
     "eslint-plugin-vue": "10.12.1",
     "globals": "17.14.0",
+    "pngjs": "7.0.0",
     "prettier": "3.10.1",
     "typescript": "5.9.3",
     "typescript-eslint": "8.72.2",

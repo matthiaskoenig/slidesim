@@ -13,7 +13,8 @@
 #    of wasm/host and, when the packages of wasm/js are installed (npm ci --prefix wasm/js), its
 #    type check and its Node and browser tests;
 # 6. the viewer when its packages are installed (npm ci --prefix viewer): its lint, its type check
-#    and its tests, among them the one against a store of the release build of slidesim.
+#    and its unit and end-to-end tests (Playwright's Chromium: cd viewer && npx playwright install
+#    chromium), among them those against a store of the release build of slidesim.
 #
 # Usage: scripts/check.sh [--ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests,
@@ -115,11 +116,13 @@ if [[ "$CI_ONLY" == 0 ]]; then
   fi
 
   if [[ -d viewer/node_modules ]]; then
-    # zarr_source_matches_slidesim_run reads a store of target/release/slidesim, which CI lacks.
+    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read a store of
+    # target/release/slidesim, which CI lacks.
     step "release build of slidesim" cargo build --release --locked -p slidesim
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
     step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer
+    step "viewer end-to-end tests" env HWLOC_COMPONENTS=-gl npm run e2e --prefix viewer
   else
     echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
   fi

@@ -1,6 +1,7 @@
 // A small synthetic result/1 store for the tests, written with zarrita as docs/contracts.md lays
 // it out (Zarr v3, zstd): the mesh, two fields, one cell value per triangle, an area and an edge
-// tag. The values are `fixtureField` and `fixtureCells`, so a test knows what it should read.
+// tag. The values are `fixtureField` (or the test's own) and `fixtureCells`, so a test knows what
+// it should read.
 // Times from `written` on have no chunks, as in a store whose run is still going on.
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -21,6 +22,8 @@ export interface FixtureOptions {
   cells?: boolean
   /** The coarse id of triangle 0 (default 0n): triangle i has `firstId + i`. */
   firstId?: bigint
+  /** `[V]` the values of field `id` at time index `t` (default `fixtureField`). */
+  field?: (id: string, t: number) => Float64Array
 }
 
 /** The fields of the fixture. */
@@ -57,6 +60,7 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
   const { vertices, triangles, times, written, cells = true, firstId = 0n } = options
   const V = vertices.length / 2
   const N = triangles.length / 3
+  const field = options.field ?? ((id: string, t: number) => fixtureField(id, t, V))
   const T = times.length
   if (!Number.isInteger(V) || !Number.isInteger(N) || written < 0 || written > T) {
     throw new Error('the fixture needs [V, 2] vertices, [N, 3] triangles and written <= times')
@@ -108,7 +112,7 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
   )
 
   for (const id of FIXTURE_FIELDS) {
-    await rows(root, `fields/${id}`, T, V, written, (t) => fixtureField(id, t, V))
+    await rows(root, `fields/${id}`, T, V, written, (t) => field(id, t))
   }
   if (cells) {
     await rows(root, `cells/${FIXTURE_CELL_VALUE}`, T, N, written, (t) =>

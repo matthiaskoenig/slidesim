@@ -1,5 +1,6 @@
 // A static HTTP server of a directory for the tests, on a free port of 127.0.0.1: the source
-// reads the stores over HTTP, as the viewer does. GET and HEAD, 404 for what is not a file.
+// reads the stores over HTTP, as the viewer does. GET and HEAD, 404 for what is not a file. Every
+// response allows any origin (CORS), as the viewer's pages read the stores from another one.
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { readFile, stat } from 'node:fs/promises'
@@ -22,6 +23,7 @@ export interface ServeOptions {
 export async function serve(root: string, options: ServeOptions = {}): Promise<Served> {
   const base = resolve(root)
   const server = createServer((request, response) => {
+    response.setHeader('Access-Control-Allow-Origin', '*')
     void (async () => {
       const path = decodeURIComponent(new URL(request.url ?? '/', 'http://x').pathname)
       const file = resolve(base, `.${path}`)
