@@ -424,9 +424,9 @@ passes, the fallbacks and the minima. The tests of the accuracy gates of Task 2
 (`driven_non_negative` with `f_metabolism` 1, 10 and 100 on 2 processes, the regimes' parallel
 tube, the manufactured-solution orders of `verification.rs`, `high_peclet`, `positivity` and
 `advection`) pass with their bounds unchanged (`scripts/check.sh`). The unit test
-`afc_gather_matches_scatter_to_rounding` compares the gathers with a loop over the edges which
-adds into both ends: equal to the rounding of the sum of the sizes of the terms of each node,
-and in fact 0 apart.
+`afc_gather_equals_scatter` compares the gathers (the fluxes of both limiters and Zalesak's sums)
+with a loop over the edges which adds into both ends: equal bit for bit, which keeps the "no
+change" of this switch in the suite.
 
 ### On the threads
 
@@ -435,7 +435,8 @@ process, and the 7 lobules (`ring1_spt_batched`, 10 min) on 1 and 4: `result.zar
 files) and `summary.json` are identical across the threads, on one process and on two (each
 process count against its own 1 thread). The tests:
 `afc_bitwise_across_threads` (a grid of 6,400 nodes and 18,881 edges, 1 to 4 threads, the
-bounds, the limited fluxes and their linearizations, the gathers and Zalesak's sums as bytes)
+bounds, the limited fluxes and their linearizations, the gathers, Zalesak's sums and the fluxes
+of Zalesak's limiter as bytes)
 and `afc_independent_of_block_size` (blocks of 7 against 1024), and the end-to-end
 `driven_bitwise_across_threads` (the SPT lobule on 1 and 4 threads, 1 and 2 processes).
 
@@ -450,9 +451,10 @@ nodes divides; the rest of the transport (PETSc's mat-vecs, vector ops and coars
 limited reassembly) stays on one thread until the next phases.
 
 The lobule, `f_metabolism` 10, 1 h, one process, the parent and this commit alternating, the
-least of 3 runs at a load average of 2.8 to 8.8, on CPUs 0-4 at nice 10 while another job ran on
-CPUs 5-9 (noisy: single runs differ by up to 20 %; the scaling over 10 CPUs comes later in the
-plan):
+least of 3 runs, on CPUs 0-4 at nice 10 while another job ran on CPUs 5-9 (noisy: single runs
+differ by up to 20 %, and one 2-thread run took 40 s against 15 s; the scaling over 10 CPUs comes
+later in the plan). The load average was 2.8 to 8.8 during the runs of the table and up to 22
+during the other runs:
 
 | binary | threads | transport (s) | change | cells (s) |
 | --- | --- | --- | --- | --- |

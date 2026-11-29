@@ -175,9 +175,9 @@ mod tests {
 
     /// A panic in `catch_panic` is its error, with its message, on the calling thread and on
     /// another; inside it `panic_is_caught` holds, and after it (also after the panic) no longer.
-    /// The panic hook of the test sees whether each of its two panics is caught; a panic of
-    /// another thread (another test, under `cargo test`) goes to the hook before it, which is set
-    /// again also when the test fails.
+    /// The panic hook of the test sees whether each of its two panics is caught; a panic it
+    /// does not catch (a failed assertion of the test, or a panic of another test under `cargo
+    /// test`) goes to the hook before it, which is set again also when the test fails.
     #[test]
     fn catch_panic_turns_a_panic_into_an_error() {
         type Hook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync;
@@ -197,9 +197,13 @@ mod tests {
         let restore = Restore(Arc::clone(&before));
         std::panic::set_hook(Box::new(move |info| {
             let current = std::thread::current();
+            let caught = panic_is_caught();
             if current.id() == ours || current.name() == Some(SPAWNED) {
-                CAUGHT.lock().unwrap().push(panic_is_caught());
-            } else {
+                CAUGHT.lock().unwrap().push(caught);
+            }
+            // A panic the test does not catch (its own failed assertion, or another test's)
+            // with its message and location.
+            if !caught {
                 before(info);
             }
         }));

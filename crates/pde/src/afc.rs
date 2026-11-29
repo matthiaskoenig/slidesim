@@ -44,7 +44,7 @@
 //! threads: the sums are those of that loop, bit for bit.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parallel::Parallel;
 use petsc::{Dm, InsertMode, Vector};
@@ -72,24 +72,36 @@ pub(crate) struct Edges {
     steady: Vec<[f64; 2]>,
     /// `m_ij` of the mass term.
     mass: Vec<f64>,
-    /// The edges of each entry of local vectors.
-    nodes: NodeEdges,
+    /// The number of entries of local vectors.
+    node_count: usize,
+    /// The edges of each entry of local vectors, made at their first use ([`Edges::nodes`]):
+    /// only the finest level of a problem gathers, the coarser levels of its multigrid take
+    /// their low-order operators from the edges alone.
+    nodes: OnceLock<NodeEdges>,
 }
 
 /// The edges of each node of [`Edges`] (the entries of local vectors), a compressed sparse row
 /// layout made once with the edges: those of node `n` are `edges[offsets[n]..offsets[n + 1]]`,
 /// in increasing order of the edges, the order in which the node sums what they give it. An
 /// entry is `2 e + side` for the edge `e = [i, j]`: `side` 0 where the node is `i`, 1 where it is
-/// `j` (the node reads the sign of the flux of its edge from its entry, not from the edge).
+/// `j` (the node reads the sign of the flux of its edge from its entry, not from the edge); the
+/// same entry of `neighbours` is the other end of the edge, for the bounds without a read of the
+/// edge. In `u32`, half the memory of `usize`: a process has fewer than 2^31 edges.
 #[derive(Debug)]
 pub(crate) struct NodeEdges {
-    offsets: Vec<usize>,
-    edges: Vec<usize>,
+    offsets: Vec<u32>,
+    edges: Vec<u32>,
+    neighbours: Vec<u32>,
 }
 
 impl NodeEdges {
     /// The edges of each of the `nodes` nodes, of the edges with the ends `ends`.
+    ///
+    /// Panics if the entries do not fit in `u32` (2^31 edges or more).
     fn new(nodes: usize, ends: &[[usize; 2]]) -> NodeEdges {
+        let small = |n: usize| u32::try_from(n).expect("fewer than 2^31 edges on a process");
+        small(nodes);
+        small(2 * ends.len());
         let mut offsets = vec![0; nodes + 1];
         for &[i, j] in ends {
             offsets[i + 1] += 1;
@@ -98,15 +110,22 @@ impl NodeEdges {
         for n in 0..nodes {
             offsets[n + 1] += offsets[n];
         }
-        let mut next = offsets[..nodes].to_vec();
-        let mut edges = vec![0; offsets[nodes]];
-        for (e, ends) in ends.iter().enumerate() {
+        let mut next: Vec<u32> = offsets[..nodes].to_vec();
+        let mut edges = vec![0; offsets[nodes] as usize];
+        let mut neighbours = vec![0; edges.len()];
+        for (e, &ends) in ends.iter().enumerate() {
             for (side, &n) in ends.iter().enumerate() {
-                edges[next[n]] = 2 * e + side;
+                let k = next[n] as usize;
+                edges[k] = small(2 * e + side);
+                neighbours[k] = small(ends[1 - side]);
                 next[n] += 1;
             }
         }
-        NodeEdges { offsets, edges }
+        NodeEdges {
+            offsets,
+            edges,
+            neighbours,
+        }
     }
 
     /// The number of nodes.
@@ -114,12 +133,22 @@ impl NodeEdges {
         self.offsets.len() - 1
     }
 
+    /// The entries of node `n`.
+    fn range(&self, n: usize) -> std::ops::Range<usize> {
+        self.offsets[n] as usize..self.offsets[n + 1] as usize
+    }
+
     /// The edges of node `n`, in their order, with the side of the node: 0 where it is the
     /// first end, 1 where the second.
     fn of(&self, n: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.edges[self.offsets[n]..self.offsets[n + 1]]
+        self.edges[self.range(n)]
             .iter()
-            .map(|&entry| (entry / 2, entry % 2))
+            .map(|&entry| (entry as usize / 2, entry as usize % 2))
+    }
+
+    /// The other ends of the edges of node `n`, in their order.
+    fn neighbours_of(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+        self.neighbours[self.range(n)].iter().map(|&m| m as usize)
     }
 }
 
@@ -230,11 +259,18 @@ impl Edges {
         mass: Vec<f64>,
     ) -> Edges {
         Edges {
-            nodes: NodeEdges::new(nodes, &ends),
             ends,
             steady,
             mass,
+            node_count: nodes,
+            nodes: OnceLock::new(),
         }
+    }
+
+    /// The edges of each node, made at the first call.
+    fn nodes(&self) -> &NodeEdges {
+        self.nodes
+            .get_or_init(|| NodeEdges::new(self.node_count, &self.ends))
     }
 
     /// The number of edges (of this process).
@@ -267,21 +303,16 @@ impl Edges {
     /// each node in the order of its edges, on the threads of `parallel` in blocks of `block`
     /// nodes.
     fn gather(&self, parallel: &Parallel, block: usize, values: &[f64], out: &mut [f64]) {
-        let nodes = &self.nodes;
+        let nodes = self.nodes();
         assert!(values.len() == self.len() && out.len() == nodes.len());
-        parallel.run(|| {
-            out.par_chunks_mut(block).enumerate().for_each(|(b, out)| {
-                for (k, out) in out.iter_mut().enumerate() {
-                    let n = b * block + k;
-                    for (e, side) in nodes.of(n) {
-                        if side == 0 {
-                            *out += values[e];
-                        } else {
-                            *out -= values[e];
-                        }
-                    }
+        in_blocks(parallel, block, out.par_iter_mut(), |n, out| {
+            for (e, side) in nodes.of(n) {
+                if side == 0 {
+                    *out += values[e];
+                } else {
+                    *out -= values[e];
                 }
-            });
+            }
         });
     }
 
@@ -296,24 +327,17 @@ impl Edges {
         max: &mut [f64],
         negated_min: &mut [f64],
     ) {
-        let nodes = &self.nodes;
+        let nodes = self.nodes();
         assert!(u.len() == nodes.len() && max.len() == u.len() && negated_min.len() == u.len());
-        parallel.run(|| {
-            max.par_chunks_mut(block)
-                .zip(negated_min.par_chunks_mut(block))
-                .enumerate()
-                .for_each(|(b, (max, negated_min))| {
-                    for (k, (max, negated_min)) in max.iter_mut().zip(negated_min).enumerate() {
-                        let n = b * block + k;
-                        let (mut high, mut low) = (u[n], -u[n]);
-                        for (e, side) in nodes.of(n) {
-                            let other = u[self.ends[e][1 - side]];
-                            high = high.max(other);
-                            low = low.max(-other);
-                        }
-                        (*max, *negated_min) = (high, low);
-                    }
-                });
+        let bounds = max.par_iter_mut().zip(negated_min.par_iter_mut());
+        in_blocks(parallel, block, bounds, |n, (max, negated_min)| {
+            let (mut high, mut low) = (u[n], -u[n]);
+            for other in nodes.neighbours_of(n) {
+                let other = u[other];
+                high = high.max(other);
+                low = low.max(-other);
+            }
+            (*max, *negated_min) = (high, low);
         });
     }
 }
@@ -396,6 +420,11 @@ struct Work {
     sums: [Vector; 2],
     /// A global vector of the DM.
     global: Vector,
+    /// For the limiter of Zalesak, kept from one evaluation to the next: the room of the nodes
+    /// of each edge ([`Rooms::of`]), and the sums of each node `[P+, P-, Q+, Q-]` (entries of
+    /// local vectors).
+    rooms: Vec<[[f64; 2]; 2]>,
+    zalesak: [Vec<f64>; 4],
 }
 
 impl Correction {
@@ -426,6 +455,8 @@ impl Correction {
                 min: local()?,
                 sums: [local()?, local()?],
                 global: free.global_vector()?,
+                rooms: Vec::new(),
+                zalesak: Default::default(),
             },
         })
     }
@@ -521,7 +552,7 @@ impl Correction {
         } else {
             &self.start
         };
-        let rooms = Rooms {
+        let rooms_at = Rooms {
             u,
             u_t,
             max,
@@ -535,7 +566,7 @@ impl Correction {
                     parallel,
                     block,
                     edges,
-                    &rooms,
+                    &rooms_at,
                     &mut self.limited,
                     &mut self.linearization,
                 );
@@ -544,43 +575,28 @@ impl Correction {
             Limiter::Fct => {
                 // The raw flux of each edge and the room of its nodes, and the sums of the
                 // positive and negative fluxes into each node and of its room.
-                let mut rooms_of = vec![[[0.0; 2]; 2]; edges.len()];
-                raw(
+                let Work { rooms, zalesak, .. } = &mut self.work;
+                rooms.resize(edges.len(), [[0.0; 2]; 2]);
+                raw(parallel, block, edges, &rooms_at, &mut self.limited, rooms);
+                for sums in zalesak.iter_mut() {
+                    sums.resize(u.len(), 0.0);
+                }
+                zalesak_sums(parallel, block, edges, &self.limited, rooms, zalesak);
+                // The ratios R+ and R- of the nodes, from the sums of every process.
+                let [p_plus, p_minus, q_plus, q_minus] = std::mem::take(zalesak);
+                let r_plus = self.ratios(&p_plus, &q_plus);
+                let r_minus = self.ratios(&p_minus, &q_minus);
+                self.work.zalesak = [p_plus, p_minus, q_plus, q_minus];
+                let (r_plus, r_minus) = (r_plus?, r_minus?);
+                let (parallel, edges) = (&self.parallel, &*self.edges);
+                fct(
                     parallel,
                     block,
                     edges,
-                    &rooms,
-                    &mut self.limited,
-                    &mut rooms_of,
-                );
-                let mut sums = vec![[0.0; 4]; u.len()];
-                zalesak_sums(parallel, block, edges, &self.limited, &rooms_of, &mut sums);
-                let sum = |k: usize| sums.iter().map(|s| s[k]).collect::<Vec<f64>>();
-                let [p_plus, p_minus, q_plus, q_minus] = [0, 1, 2, 3].map(sum);
-                // The ratios R+ and R- of the nodes, from the sums of every process.
-                let r_plus = self.ratios(&p_plus, &q_plus)?;
-                let r_minus = self.ratios(&p_minus, &q_minus)?;
-                let (parallel, edges, essential) = (&self.parallel, &*self.edges, &self.essential);
-                let ratio = |n: usize, r: &[f64]| if essential[n] { 1.0 } else { r[n] };
-                in_edge_blocks(
-                    parallel,
-                    block,
+                    &self.essential,
+                    [&r_plus, &r_minus],
                     &mut self.limited,
                     &mut self.linearization,
-                    |e, flux, linear| {
-                        let [i, j] = edges.ends[e];
-                        let f = *flux;
-                        let alpha = if f > 0.0 {
-                            ratio(i, &r_plus).min(ratio(j, &r_minus))
-                        } else if f < 0.0 {
-                            ratio(i, &r_minus).min(ratio(j, &r_plus))
-                        } else {
-                            1.0
-                        };
-                        // No derivative: the low-order Jacobian, a defect correction.
-                        *linear = Linearization::Fraction(0.0);
-                        *flux = alpha * f;
-                    },
                 );
                 edges.gather(parallel, block, &self.limited, out);
             }
@@ -672,26 +688,18 @@ fn limit(e: &Edge, f: f64, [ri, rj]: [[f64; 2]; 2]) -> (f64, Linearization) {
     (limited, linear)
 }
 
-/// Runs `f(e, value, linear)` for each edge `e` with its entries of `values` and `linear` (one
-/// per edge), on the threads of `parallel` in blocks of `block` edges.
-fn in_edge_blocks(
-    parallel: &Parallel,
-    block: usize,
-    values: &mut [f64],
-    linear: &mut [Linearization],
-    f: impl Fn(usize, &mut f64, &mut Linearization) + Sync,
-) {
-    assert_eq!(values.len(), linear.len());
+/// Runs `f(index, entry)` for each entry of `entries`, one per edge or one per node (of one array,
+/// or of several zipped), on the threads of `parallel` in blocks of `block` entries: block `b`
+/// is the entries `b block..(b + 1) block`, run by one thread in their order.
+fn in_blocks<I>(parallel: &Parallel, block: usize, entries: I, f: impl Fn(usize, I::Item) + Sync)
+where
+    I: IndexedParallelIterator,
+{
     parallel.run(|| {
-        values
-            .par_chunks_mut(block)
-            .zip(linear.par_chunks_mut(block))
+        entries
             .enumerate()
-            .for_each(|(b, (values, linear))| {
-                for (k, (value, linear)) in values.iter_mut().zip(linear).enumerate() {
-                    f(b * block + k, value, linear);
-                }
-            });
+            .fold_chunks(block, || (), |(), (index, entry)| f(index, entry))
+            .for_each(drop);
     });
 }
 
@@ -706,8 +714,9 @@ fn convex(
     limited: &mut [f64],
     linear: &mut [Linearization],
 ) {
-    assert_eq!(limited.len(), edges.len());
-    in_edge_blocks(parallel, block, limited, linear, |e, limited, linear| {
+    assert!(limited.len() == edges.len() && linear.len() == edges.len());
+    let entries = limited.par_iter_mut().zip(linear.par_iter_mut());
+    in_blocks(parallel, block, entries, |e, (limited, linear)| {
         let e = edges.edge(e);
         let (f, room) = rooms.of(&e);
         (*limited, *linear) = limit(&e, f, room);
@@ -726,16 +735,9 @@ fn raw(
     room: &mut [[[f64; 2]; 2]],
 ) {
     assert!(fluxes.len() == edges.len() && room.len() == edges.len());
-    parallel.run(|| {
-        fluxes
-            .par_chunks_mut(block)
-            .zip(room.par_chunks_mut(block))
-            .enumerate()
-            .for_each(|(b, (fluxes, room))| {
-                for (k, (flux, room)) in fluxes.iter_mut().zip(room).enumerate() {
-                    (*flux, *room) = rooms.of(&edges.edge(b * block + k));
-                }
-            });
+    let entries = fluxes.par_iter_mut().zip(room.par_iter_mut());
+    in_blocks(parallel, block, entries, |e, (flux, room)| {
+        (*flux, *room) = rooms.of(&edges.edge(e));
     });
 }
 
@@ -749,27 +751,66 @@ fn zalesak_sums(
     edges: &Edges,
     fluxes: &[f64],
     room: &[[[f64; 2]; 2]],
-    sums: &mut [[f64; 4]],
+    sums: &mut [Vec<f64>; 4],
 ) {
-    let nodes = &edges.nodes;
+    let nodes = edges.nodes();
     assert!(fluxes.len() == edges.len() && room.len() == edges.len());
-    assert_eq!(sums.len(), nodes.len());
-    parallel.run(|| {
-        sums.par_chunks_mut(block)
-            .enumerate()
-            .for_each(|(b, sums)| {
-                for (k, sum) in sums.iter_mut().enumerate() {
-                    let n = b * block + k;
-                    for (e, side) in nodes.of(n) {
-                        let sign = if side == 0 { 1.0 } else { -1.0 };
-                        let g: f64 = sign * fluxes[e];
-                        sum[0] += g.max(0.0);
-                        sum[1] += g.min(0.0);
-                        sum[2] += room[e][side][0];
-                        sum[3] += room[e][side][1];
-                    }
-                }
-            });
+    assert!(sums.iter().all(|s| s.len() == nodes.len()));
+    let [p_plus, p_minus, q_plus, q_minus] = sums;
+    let entries = (
+        p_plus.par_iter_mut(),
+        p_minus.par_iter_mut(),
+        q_plus.par_iter_mut(),
+        q_minus.par_iter_mut(),
+    )
+        .into_par_iter();
+    in_blocks(
+        parallel,
+        block,
+        entries,
+        |n, (p_plus, p_minus, q_plus, q_minus)| {
+            let mut sum = [0.0; 4];
+            for (e, side) in nodes.of(n) {
+                let sign = if side == 0 { 1.0 } else { -1.0 };
+                let g: f64 = sign * fluxes[e];
+                sum[0] += g.max(0.0);
+                sum[1] += g.min(0.0);
+                sum[2] += room[e][side][0];
+                sum[3] += room[e][side][1];
+            }
+            [*p_plus, *p_minus, *q_plus, *q_minus] = sum;
+        },
+    );
+}
+
+/// Zalesak's limiter of the raw fluxes `fluxes` of `edges` with the ratios `[R+, R-]` of the nodes
+/// (1 at the Dirichlet nodes `essential`), in place, and their linearization into `linear` (none:
+/// the low-order Jacobian, a defect correction), on the threads of `parallel` in blocks of
+/// `block` edges.
+fn fct(
+    parallel: &Parallel,
+    block: usize,
+    edges: &Edges,
+    essential: &[bool],
+    [r_plus, r_minus]: [&[f64]; 2],
+    fluxes: &mut [f64],
+    linear: &mut [Linearization],
+) {
+    assert!(fluxes.len() == edges.len() && linear.len() == edges.len());
+    let ratio = |n: usize, r: &[f64]| if essential[n] { 1.0 } else { r[n] };
+    let entries = fluxes.par_iter_mut().zip(linear.par_iter_mut());
+    in_blocks(parallel, block, entries, |e, (flux, linear)| {
+        let [i, j] = edges.ends[e];
+        let f = *flux;
+        let alpha = if f > 0.0 {
+            ratio(i, r_plus).min(ratio(j, r_minus))
+        } else if f < 0.0 {
+            ratio(i, r_minus).min(ratio(j, r_plus))
+        } else {
+            1.0
+        };
+        *linear = Linearization::Fraction(0.0);
+        *flux = alpha * f;
     });
 }
 
@@ -934,7 +975,8 @@ mod tests {
     /// What the threads compute of the fluxes of `grid` in blocks of `block`: the bounds of the
     /// nodes from their neighbours (`[max, negated min]`), the convex limiter's limited fluxes
     /// (by edge) and their linearizations, the limited fluxes gathered by the nodes, the raw
-    /// fluxes and rooms (by edge), and Zalesak's sums of the nodes.
+    /// fluxes and rooms (by edge), Zalesak's sums of the nodes, and the fluxes Zalesak's limiter
+    /// limits with them (by edge) and gathered by the nodes.
     struct Computed {
         bounds: [Vec<f64>; 2],
         limited: Vec<f64>,
@@ -942,7 +984,9 @@ mod tests {
         gathered: Vec<f64>,
         raw: Vec<f64>,
         room: Vec<[[f64; 2]; 2]>,
-        sums: Vec<[f64; 4]>,
+        sums: [Vec<f64>; 4],
+        fct: Vec<f64>,
+        fct_gathered: Vec<f64>,
     }
 
     fn compute(parallel: &Parallel, block: usize, grid: &Grid) -> Computed {
@@ -971,15 +1015,45 @@ mod tests {
         edges.gather(parallel, block, &limited, &mut gathered);
         let (mut raw_fluxes, mut room) = (vec![0.0; m], vec![[[0.0; 2]; 2]; m]);
         raw(parallel, block, edges, &rooms, &mut raw_fluxes, &mut room);
-        let mut sums = vec![[0.0; 4]; n];
+        let mut sums: [Vec<f64>; 4] = std::array::from_fn(|_| vec![0.0; n]);
         zalesak_sums(parallel, block, edges, &raw_fluxes, &room, &mut sums);
-        // The grid limits some fluxes, others not.
+        // The ratios of one process ([`Correction::ratios`] without the sum over processes).
+        let ratio = |p: &[f64], q: &[f64]| -> Vec<f64> {
+            (p.iter().zip(q))
+                .map(|(p, q)| if p.abs() > q.abs() { q / p } else { 1.0 })
+                .collect()
+        };
+        let [r_plus, r_minus] = [ratio(&sums[0], &sums[2]), ratio(&sums[1], &sums[3])];
+        let mut fct_fluxes = raw_fluxes.clone();
+        let mut fct_linear = vec![Linearization::Fraction(1.0); m];
+        let ratios = [&r_plus[..], &r_minus[..]];
+        fct(
+            parallel,
+            block,
+            edges,
+            essential,
+            ratios,
+            &mut fct_fluxes,
+            &mut fct_linear,
+        );
+        assert!(
+            fct_linear
+                .iter()
+                .all(|l| *l == Linearization::Fraction(0.0))
+        );
+        let mut fct_gathered = vec![0.0; n];
+        edges.gather(parallel, block, &fct_fluxes, &mut fct_gathered);
+        // The grid limits some fluxes, others not, with either limiter.
         let limits = |l: &&Linearization| matches!(l, Linearization::Room(_));
         let limited_edges = linear.iter().filter(limits).count();
         assert!(
             limited_edges > m / 10 && limited_edges < m - m / 10,
             "{limited_edges} of {m}"
         );
+        let scaled = (fct_fluxes.iter().zip(&raw_fluxes))
+            .filter(|(f, r)| f != r)
+            .count();
+        assert!(scaled > m / 10 && scaled < m - m / 10, "{scaled} of {m}");
         Computed {
             bounds,
             limited,
@@ -988,6 +1062,8 @@ mod tests {
             raw: raw_fluxes,
             room,
             sums,
+            fct: fct_fluxes,
+            fct_gathered,
         }
     }
 
@@ -1006,11 +1082,14 @@ mod tests {
         values.extend(&computed.raw);
         values.extend(computed.room.iter().flatten().flatten());
         values.extend(computed.sums.iter().flatten());
+        values.extend(&computed.fct);
+        values.extend(&computed.fct_gathered);
         values.iter().flat_map(|v: &f64| v.to_le_bytes()).collect()
     }
 
-    /// The limiter's sums and the limited fluxes of a grid of 6,400 nodes and 18,881 edges (19
-    /// blocks of edges, 7 of nodes) on 1, 2, 3 and 4 threads: the same, as bytes.
+    /// The limiters' sums and the limited fluxes of a grid of 6,400 nodes and 18,881 edges (19
+    /// blocks of edges, 7 of nodes), convex and Zalesak's, on 1, 2, 3 and 4 threads: the same,
+    /// as bytes.
     #[test]
     fn afc_bitwise_across_threads() {
         let grid = grid(80);
@@ -1046,47 +1125,49 @@ mod tests {
     }
 
     /// The gathers of the nodes against a loop over the edges which adds into both nodes of
-    /// each edge (the scheme before the threads, here only), the limited fluxes and Zalesak's
-    /// sums: equal to the rounding of the sum of the sizes of the terms of each node. The
-    /// limiter itself is that of the reference: both take [`limit`] and [`Rooms::of`].
+    /// each edge (the scheme before the threads, here only), the limited fluxes of both limiters
+    /// and Zalesak's sums: the same, bit for bit (each node sums its edges in the order of the
+    /// loop, see the module documentation). The limiters themselves are those of the reference:
+    /// both take [`limit`], [`Rooms::of`] and [`fct`].
     #[test]
-    fn afc_gather_matches_scatter_to_rounding() {
+    fn afc_gather_equals_scatter() {
         let grid = grid(80);
         let parallel = Parallel::new(test_support::threads()).unwrap();
         let computed = compute(&parallel, AFC_BLOCK, &grid);
         let n = grid.u.len();
-        // The reference: the scatter, with the size of the terms of each node.
-        let mut fluxes = vec![[0.0; 2]; n];
-        let mut sums = vec![[[0.0; 2]; 4]; n];
+        // The reference: the scatter, as the loop over the edges did it.
+        let (mut fluxes, mut fct_fluxes) = (vec![0.0; n], vec![0.0; n]);
+        let mut sums = [vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]];
         for (e, edge) in grid.edges.iter().enumerate() {
             let [i, j] = edge.ends;
-            let f = computed.limited[e];
-            for (node, g) in [(i, f), (j, -f)] {
-                fluxes[node] = [fluxes[node][0] + g, fluxes[node][1] + g.abs()];
+            for (out, f) in [
+                (&mut fluxes, computed.limited[e]),
+                (&mut fct_fluxes, computed.fct[e]),
+            ] {
+                out[i] += f;
+                out[j] -= f;
             }
-            let r = computed.raw[e];
-            for (k, (node, g)) in [(i, r), (j, -r)].into_iter().enumerate() {
+            for (k, (node, sign)) in [(i, 1.0), (j, -1.0)].into_iter().enumerate() {
+                let g: f64 = sign * computed.raw[e];
                 let room = computed.room[e][k];
-                let terms = [g.max(0.0), g.min(0.0), room[0], room[1]];
-                for (sum, term) in sums[node].iter_mut().zip(terms) {
-                    *sum = [sum[0] + term, sum[1] + term.abs()];
-                }
+                sums[0][node] += g.max(0.0);
+                sums[1][node] += g.min(0.0);
+                sums[2][node] += room[0];
+                sums[3][node] += room[1];
             }
         }
-        // Equal where a term is infinite (the room of a Dirichlet node).
-        let close =
-            |a: f64, [b, size]: [f64; 2]| a == b || (a - b).abs() <= 4.0 * f64::EPSILON * size;
-        let mut largest = 0.0_f64;
-        for node in 0..n {
-            let [b, size] = fluxes[node];
-            assert!(close(computed.gathered[node], fluxes[node]), "node {node}");
-            largest =
-                largest.max((computed.gathered[node] - b).abs() / size.max(f64::MIN_POSITIVE));
-            for (a, b) in computed.sums[node].iter().zip(sums[node]) {
-                assert!(close(*a, b), "node {node}: {a} against {b:?}");
-            }
+        let bits = |v: &[f64]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert!(
+            bits(&computed.gathered) == bits(&fluxes),
+            "the convex fluxes"
+        );
+        assert!(
+            bits(&computed.fct_gathered) == bits(&fct_fluxes),
+            "Zalesak's fluxes"
+        );
+        for (k, (a, b)) in computed.sums.iter().zip(&sums).enumerate() {
+            assert!(bits(a) == bits(b), "sum {k} of [P+, P-, Q+, Q-]");
         }
-        println!("the largest difference of a gathered flux: {largest:e} of the size of its terms");
     }
 
     /// At a state of zero whose bounds are zero (a field of zero ahead of a front) the raw flux
