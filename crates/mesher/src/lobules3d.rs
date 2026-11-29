@@ -2,8 +2,9 @@
 //! along z, its signed distances, size field and zonation.
 //!
 //! The lobules of a [`LobuleSpec`] are drawn at the control heights `z_k = k H / m`, `k = 0..m`,
-//! `m = max(1, round(H / s))` (`s` the spacing `spacing_um`: a spacing above the height gives one
-//! interval, the heights 0 and `H`). At each height the veins are the 2D generator's (the
+//! `m = max(1, round(H / s))` (`s` the spacing `spacing_um`, so the heights are `H / m` apart, not
+//! `s`: a spacing above the height gives one interval, the heights 0 and `H`; more than 1000
+//! intervals are refused). At each height the veins are the 2D generator's (the
 //! hexagonal lattice out to the ghost ring `rings + 1`, each vein displaced by its own uniform
 //! point of the disc of radius `jitter R`, two draws per vein in lattice order) and the corners
 //! the circumcentres of their Delaunay triangles around a vein within `rings`, by the function
@@ -33,7 +34,16 @@
 //!
 //! Accepted lobules have both clearances at least `2 wall_um - 1e-3 um`. A refusal names a point
 //! closer than `2 wall_um`, unless a search stopped at its limit of splits (2^20) without
-//! deciding, which refuses as well.
+//! deciding, which refuses as well (and says that it did not prove the clearance).
+//!
+//! The cost of a query ([`Lobules3d::vessel_distance`], [`Lobules3d::border_distance`],
+//! [`Lobules3d::level_set`], [`Lobules3d::size`], [`Lobules3d::position`]): per kind of axis
+//! (central, portal, ghost) the R-tree of the boxes of the whole curves gives the few curves which
+//! may be the nearest, and each of them costs a scan of the boxes of its `m` segments and about
+//! one or two quintic solves of the nearest point (the segments whose box is farther than the best
+//! found are skipped). Each query searches its kinds anew: `level_set` searches the central axes
+//! twice (in the vessel and in the border distance), and a caller of several queries at one point
+//! pays each of them.
 
 use std::collections::BTreeMap;
 
@@ -50,6 +60,10 @@ use crate::size::ramp;
 
 type P3 = [f64; 3];
 type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
+
+/// The most intervals `m` of the control heights (see the module): `round(H / s)` above it is
+/// refused, so a tiny spacing cannot ask for an unbounded number of heights.
+const MAX_INTERVALS: usize = 1000;
 
 /// The multiplier of the height in the seed of a control height (the odd constant of
 /// SplitMix64's relatives), so the heights draw unrelated streams.
@@ -132,8 +146,9 @@ impl Lobules3d {
     ///
     /// Errors as [`Lobules::new`](crate::Lobules::new) for the radii, the jitter, the tags and
     /// the sizes; [`MesherError::InvalidLobules`] for a height or spacing which is not finite and
-    /// positive, or cells which change their neighbours between heights (the triangles of the
-    /// veins differ, which the jitter bound of the contract rules out);
+    /// positive, more than 1000 intervals of the control heights, or cells which change their
+    /// neighbours between heights (the triangles of the veins differ, which the jitter bound of
+    /// the contract rules out; the message names the height and the veins);
     /// [`MesherError::VesselsTooClose`] if the walls of two vessels (central veins and portal
     /// tracts) come closer than `2 wall_um` along their axes (see the module for the tolerance),
     /// with the two vessels at the closest points of the pair of the smallest clearance;
@@ -151,7 +166,14 @@ impl Lobules3d {
                 )));
             }
         }
-        let m = ((height / spacing).round() as usize).max(1);
+        let intervals = (height / spacing).round().max(1.0);
+        if intervals > MAX_INTERVALS as f64 {
+            return Err(MesherError::InvalidLobules(format!(
+                "axial.height_um {height} over axial.spacing_um {spacing} gives {intervals} \
+                 intervals of the control heights, more than {MAX_INTERVALS}"
+            )));
+        }
+        let m = intervals as usize;
         let heights: Vec<f64> = (0..=m)
             .map(|k| {
                 if k == m {
@@ -175,25 +197,9 @@ impl Lobules3d {
 
         // The corners of every height in the order of height 0, matched by their veins.
         let base = &layers[0];
-        let mut order: Vec<Vec<usize>> = Vec::with_capacity(layers.len());
-        for layer in &layers {
-            let index: BTreeMap<[usize; 3], usize> = layer
-                .triples
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (*t, i))
-                .collect();
-            let matched: Option<Vec<usize>> =
-                base.triples.iter().map(|t| index.get(t).copied()).collect();
-            match matched {
-                Some(matched) if layer.triples.len() == base.triples.len() => order.push(matched),
-                _ => {
-                    return Err(MesherError::InvalidLobules(
-                        "the cells change their neighbours between heights".into(),
-                    ));
-                }
-            }
-        }
+        let order: Vec<Vec<usize>> = (layers.iter().enumerate())
+            .map(|(k, layer)| match_corners(&base.triples, &layer.triples, k))
+            .collect::<Result<_, _>>()?;
 
         let curve = |point: &dyn Fn(usize) -> [f64; 2]| {
             Curve::new(
@@ -367,6 +373,36 @@ impl Lobules3d {
     }
 }
 
+/// The index in `layer` (the corners of height `k`) of each corner of `base` (of height 0),
+/// matched by the veins which meet there. Errors ([`MesherError::InvalidLobules`]) unless the
+/// two have the same triples of veins, naming `k` and the first triple of one which the other
+/// lacks.
+fn match_corners(
+    base: &[[usize; 3]],
+    layer: &[[usize; 3]],
+    k: usize,
+) -> Result<Vec<usize>, MesherError> {
+    let changed = |triple: &[usize; 3], at: usize, not: usize| {
+        MesherError::InvalidLobules(format!(
+            "the cells change their neighbours between heights: the veins {triple:?} meet at \
+             height {at}, not at height {not}"
+        ))
+    };
+    let index: BTreeMap<[usize; 3], usize> =
+        (layer.iter().enumerate()).map(|(i, t)| (*t, i)).collect();
+    let matched = (base.iter())
+        .map(|t| index.get(t).copied().ok_or_else(|| changed(t, 0, k)))
+        .collect::<Result<Vec<usize>, _>>()?;
+    if layer.len() != base.len() {
+        let base: std::collections::BTreeSet<&[usize; 3]> = base.iter().collect();
+        let extra = (layer.iter())
+            .find(|t| !base.contains(t))
+            .expect("a layer of more distinct triples than height 0 has one height 0 lacks");
+        return Err(changed(extra, k, 0));
+    }
+    Ok(matched)
+}
+
 /// [`MesherError::VesselsTooClose`] for the smallest clearance below `2 wall_um` between two
 /// vessel axes: candidate pairs by the boxes of the curves, then [`closest`] on them.
 fn check_clearance(
@@ -425,5 +461,31 @@ fn check_clearance(
             clearance_um: clearance,
             required_um: required,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_are_matched_by_their_veins() {
+        let base = [[0, 1, 2], [0, 2, 3], [1, 2, 4]];
+        let layer = [[1, 2, 4], [0, 1, 2], [0, 2, 3]];
+        assert_eq!(match_corners(&base, &layer, 1).unwrap(), vec![1, 2, 0]);
+        // A triple of height 0 which height 3 lacks.
+        let lacks = [[1, 2, 4], [0, 1, 2], [0, 2, 5]];
+        assert_eq!(
+            match_corners(&base, &lacks, 3).unwrap_err().to_string(),
+            "lobules: the cells change their neighbours between heights: the veins [0, 2, 3] \
+             meet at height 0, not at height 3"
+        );
+        // Height 2 has every triple of height 0, and one more.
+        let more = [[1, 2, 4], [0, 1, 2], [0, 2, 3], [2, 3, 4]];
+        assert_eq!(
+            match_corners(&base, &more, 2).unwrap_err().to_string(),
+            "lobules: the cells change their neighbours between heights: the veins [2, 3, 4] \
+             meet at height 2, not at height 0"
+        );
     }
 }

@@ -280,6 +280,46 @@ fn size_field_values() {
 }
 
 #[test]
+fn size_field_caps_small_vessels() {
+    // A corner of 6 um: h_w = min(5, 2 pi 6 / 12) = pi um, up to 2 pi from the wall, linear to
+    // interior_um 20 at 200 um; the centre wall (30 um, h_w 5) is 264 um away along the line
+    // from the corner axis to the central one.
+    let mut spec = spec3(300.0, 0, 0.0, 0, 600.0, 300.0);
+    spec.corner.radius_um = 6.0;
+    let l = Lobules3d::new(&spec).unwrap();
+    let pi = std::f64::consts::PI;
+    let ramp = |min: f64, d: f64| {
+        let (from, to) = (2.0 * min, 200.0);
+        if d <= from {
+            min
+        } else if d >= to {
+            20.0
+        } else {
+            min + (20.0 - min) * (d - from) / (to - from)
+        }
+    };
+    let corner = l.portals()[0].points()[0];
+    let length = corner[0].hypot(corner[1]);
+    for d in [0.0, 1.0, 2.0 * pi, 10.0, 100.0, 250.0] {
+        let s = 6.0 + d;
+        let expected = ramp(pi, d).min(ramp(5.0, length - 30.0 - s));
+        for z in [0.0, 200.0, 600.0] {
+            let x = [
+                corner[0] * (1.0 - s / length),
+                corner[1] * (1.0 - s / length),
+                z,
+            ];
+            let size = l.size(x);
+            assert!(
+                (size - expected).abs() <= 1e-9,
+                "d {d} z {z}: {size} vs {expected}"
+            );
+        }
+    }
+    assert!((l.size([corner[0], corner[1], 300.0]) - pi).abs() <= 1e-12);
+}
+
+#[test]
 fn clearance_violation_is_an_error() {
     let mut spec = spec3(100.0, 0, 0.0, 0, 600.0, 300.0);
     spec.centre.radius_um = 20.0;
@@ -354,8 +394,90 @@ fn vessel_reaching_the_border_is_an_error() {
 }
 
 #[test]
+fn interior_portal_tract_reaching_the_border_is_an_error() {
+    // Seven lobules without jitter, R 100: an interior corner is R from its central axis and 2 R
+    // from the nearest ghost axis, so its border distance (d_g - d_t) / 2 is R / 2 and the wall
+    // of the corner (8 um) is 42 um from the border, less than 2 wall_um = 50 um; the central
+    // veins of ring 1 (10 um) keep sqrt(3) R / 2 - 10 = 76.6 um, and the portal tracts on the
+    // border are cut open by it, not checked. So the refusal is of a corner.
+    let mut spec = spec3(100.0, 1, 0.0, 0, 60.0, 30.0);
+    spec.size.wall_um = 25.0;
+    spec.size.interior_um = 25.0;
+    Lobules::new(&spec).unwrap();
+    let e = Lobules3d::new(&spec).unwrap_err();
+    let MesherError::VesselReachesBorder {
+        vessel,
+        at,
+        clearance_um,
+        required_um,
+        ..
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!(vessel, "corner");
+    assert!((clearance_um - 42.0).abs() <= 1e-3, "{clearance_um}");
+    assert_eq!(required_um, 50.0);
+    assert!((at[0].hypot(at[1]) - 100.0).abs() <= 1e-9, "{at:?}");
+    // 40 um walls pass the corners (42 >= 40); the central veins would need 76.6 >= 2 wall_um.
+    spec.size.wall_um = 20.0;
+    Lobules3d::new(&spec).unwrap();
+}
+
+#[test]
+fn clearance_refusals_say_whether_they_are_proven() {
+    // A search which stops at its limit of splits refuses with a clearance it found, which may be
+    // above the required one: the message says that it was not proven.
+    let border = |clearance_um| MesherError::VesselReachesBorder {
+        vessel: "centre".into(),
+        at: [0.0, 0.0, 10.0],
+        border: "outer".into(),
+        clearance_um,
+        required_um: 10.0,
+    };
+    let close = border(4.0);
+    assert_eq!(
+        close.to_string(),
+        "the wall of \"centre\" at (0, 0, 10) um is 4.00 um from the lateral border \"outer\", \
+         less than 2 wall_um = 10.00 um"
+    );
+    let unproven = border(10.5);
+    assert_eq!(
+        unproven.to_string(),
+        "the wall of \"centre\" at (0, 0, 10) um is 10.50 um from the lateral border \"outer\" \
+         at the closest points found, but the search stopped at its limit of 2^20 splits before \
+         it proved the clearance of 2 wall_um = 10.00 um"
+    );
+    let unproven = MesherError::VesselsTooClose {
+        a: "centre".into(),
+        a_at: [0.0; 3],
+        b: "corner".into(),
+        b_at: [1.0, 2.0, 3.0],
+        clearance_um: 10.0,
+        required_um: 10.0,
+    };
+    assert_eq!(
+        unproven.to_string(),
+        "the walls of \"centre\" at (0, 0, 0) um and \"corner\" at (1, 2, 3) um are 10.00 um \
+         apart at the closest points found, but the search stopped at its limit of 2^20 splits \
+         before it proved the clearance of 2 wall_um = 10.00 um"
+    );
+}
+
+#[test]
 fn invalid_input_is_an_error() {
-    for (height, spacing) in [(f64::NAN, 300.0), (600.0, 0.0), (-1.0, 300.0)] {
+    let spec = spec3(300.0, 0, 0.0, 0, 600.0, 0.5);
+    assert_eq!(
+        Lobules3d::new(&spec).unwrap_err().to_string(),
+        "lobules: axial.height_um 600 over axial.spacing_um 0.5 gives 1200 intervals of the \
+         control heights, more than 1000"
+    );
+    for (height, spacing) in [
+        (f64::NAN, 300.0),
+        (600.0, 0.0),
+        (-1.0, 300.0),
+        (600.0, 1e-300),
+    ] {
         let spec = spec3(300.0, 0, 0.0, 0, height, spacing);
         assert!(
             matches!(Lobules3d::new(&spec), Err(MesherError::InvalidLobules(_))),

@@ -91,11 +91,12 @@ pub enum MesherError {
     },
     /// The walls of two vessels of [`Lobules3d`] (of tags `a` and `b`) closer than `2 wall_um`
     /// (`required_um`): `clearance_um` apart at the nearest points `a_at` and `b_at` of their
-    /// axes, whose z is the height.
+    /// axes, whose z is the height. A `clearance_um` of at least `required_um` is a search which
+    /// stopped at its limit of splits before it proved the clearance, which the message says.
     #[error(
-        "the walls of {a:?} at ({}, {}, {}) um and {b:?} at ({}, {}, {}) um are {clearance_um:.2} \
-         um apart, less than 2 wall_um = {required_um:.2} um",
-        a_at[0], a_at[1], a_at[2], b_at[0], b_at[1], b_at[2]
+        "the walls of {a:?} at ({}, {}, {}) um and {b:?} at ({}, {}, {}) um are {}",
+        a_at[0], a_at[1], a_at[2], b_at[0], b_at[1], b_at[2],
+        shortfall("apart", *clearance_um, *required_um)
     )]
     VesselsTooClose {
         a: String,
@@ -107,11 +108,13 @@ pub enum MesherError {
     },
     /// The wall of a central vein or an interior portal tract of [`Lobules3d`] (of tag
     /// `vessel`) closer than `2 wall_um` (`required_um`) to the lateral border (tag `border`):
-    /// `clearance_um` from it at the point `at` of its axis, whose z is the height.
+    /// `clearance_um` from it at the point `at` of its axis, whose z is the height. A
+    /// `clearance_um` of at least `required_um` is a search which stopped at its limit of splits
+    /// before it proved the clearance, which the message says.
     #[error(
-        "the wall of {vessel:?} at ({}, {}, {}) um is {clearance_um:.2} um from the lateral \
-         border {border:?}, less than 2 wall_um = {required_um:.2} um",
-        at[0], at[1], at[2]
+        "the wall of {vessel:?} at ({}, {}, {}) um is {}",
+        at[0], at[1], at[2],
+        shortfall(&format!("from the lateral border {border:?}"), *clearance_um, *required_um)
     )]
     VesselReachesBorder {
         vessel: String,
@@ -158,6 +161,21 @@ pub enum MesherError {
     Mmg { step: &'static str, code: i32 },
     #[error(transparent)]
     Petsc(#[from] petsc::Error),
+}
+
+/// The end of the message of a clearance `clearance` (um) `relation` the other wall or border
+/// against the `required` one: less than it, or (a search stopped at its limit of splits, see
+/// [`Lobules3d::new`]) not proven to be at least it.
+fn shortfall(relation: &str, clearance: f64, required: f64) -> String {
+    if clearance < required {
+        format!("{clearance:.2} um {relation}, less than 2 wall_um = {required:.2} um")
+    } else {
+        format!(
+            "{clearance:.2} um {relation} at the closest points found, but the search stopped \
+             at its limit of 2^20 splits before it proved the clearance of 2 wall_um = \
+             {required:.2} um"
+        )
+    }
 }
 
 /// [`triangulate`], [`adapt`] (on `PETSC_COMM_SELF`), a local improvement of the elements which
