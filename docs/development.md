@@ -276,9 +276,12 @@ These need the slides, which are not in the repository, and run on the optimized
 - `scripts/e2e/m2_real_slide.sh`: the chain from a slide pair through slideviz to the four
   perfusion studies of milestone 2 and their analysis and figures
   ([results](results/2026-11-m2-real-slide.md#reproduce)).
-- `scripts/bench/transport.sh`: the transport of the milestone 2 baseline on 1, 4 and 8
-  processes with `-log_view`, seconds per step and the phases of `summary.json`
-  ([performance](results/2026-11-m3-performance.md)).
+- `scripts/bench/transport.sh`: the transport of the milestone 2 baseline (or of any study,
+  `STUDY`) on 1, 4 and 8 processes with `-log_view`, seconds per step and the phases of
+  `summary.json`, the KSPSetUp events, per field the builds of the multigrid by reason, the
+  eigenvalue estimates of the smoothers and the iterations, and with cells the work of the
+  solver per pass of the driven coupling ([performance](results/2026-11-m3-performance.md),
+  [parallel](results/2026-11-parallel.md)).
 - `scripts/bench/coupled.sh`: the batched SPT studies of cells and fields, shortened, with
   `-log_view`, the Krylov iterations per solve, the phases and the load of the machine; its
   default case, one coarse lobule for 1 h, runs in seconds and needs no slide

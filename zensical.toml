@@ -52,6 +52,7 @@ nav = [
     { "M4: split step of the coupled SPT runs" = "results/2026-11-m4-split-step.md" },
     { "Driven coupling: regimes and split steps" = "results/2026-11-driven-coupling.md" },
     { "The browser on all cores" = "results/2026-11-browser-multicore.md" },
+    { "The transport and the cells in parallel" = "results/2026-11-parallel.md" },
     { "Cells on dosed slides (deferred)" = "results/m3-dosed-slides.md" },
   ] },
   { "Development" = "development.md" },
