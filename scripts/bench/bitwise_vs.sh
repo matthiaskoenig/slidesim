@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# The check of a change which is not to change the numbers: this tree against the commit REV, on a
+# lobule and on ring1, one process and one thread each, byte for byte.
+#
+# Builds `slidesim` (release) of this tree and of REV (in a git worktree of its own,
+# target/bitwise/worktrees/<REV>, kept for the next check against it, with the target directory
+# target/bitwise/target), runs both on each study, shortened to END seconds with outputs at 0,
+# END/2 and END, and compares:
+# - result.zarr: every file, chunks and metadata, byte for byte;
+# - summary.json without what depends on how it ran: the phases, the seconds of the cells and the
+#   threads (jq `del`), as JSON values.
+# Prints one line per study and part, `identical` or what differs, and exits 1 if anything does.
+#
+# Both binaries get SLIDESIM_THREADS=1 (a REV before the threads ignores it). Every run goes
+# through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS (0-9) at nice 10, with
+# a wall-clock limit, and taken down with the script however it ends.
+#
+# Usage: scripts/bench/bitwise_vs.sh <rev>
+#
+# Settings (environment variables, defaults in brackets):
+#   LOBULE      the lobule study [testdata/studies/lobules/spt_flow.study.json]
+#   RING1       the ring1 study [testdata/studies/lobules/ring1_spt.study.json]
+#   END         time.end of the runs (s) [120]
+#   OUT         output folder of the runs [target/bitwise/<REV>]
+#   LIMIT       wall-clock limit of each run, a `timeout` duration [30m]
+#   PROC_CPUS   the CPUs of the runs and the builds, for taskset [0-9]
+#   PETSC_ENV   env.sh of the PETSc/libCEED install [deps/install/native-opt/env.sh]
+# shellcheck source=scripts/lib/proc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
+set -euo pipefail
+
+if [[ $# != 1 ]]; then
+    echo "usage: scripts/bench/bitwise_vs.sh <rev>" >&2
+    exit 2
+fi
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+rev=$(git -C "$ROOT" rev-parse --verify --quiet "$1^{commit}") ||
+    { echo "not a commit: $1" >&2; exit 2; }
+short=${rev:0:9}
+LOBULE=$(realpath -m "${LOBULE:-$ROOT/testdata/studies/lobules/spt_flow.study.json}")
+RING1=$(realpath -m "${RING1:-$ROOT/testdata/studies/lobules/ring1_spt.study.json}")
+END=${END:-120}
+OUT=$(realpath -m "${OUT:-$ROOT/target/bitwise/$short}")
+LIMIT=${LIMIT:-30m}
+PETSC_ENV=${PETSC_ENV:-$ROOT/deps/install/native-opt/env.sh}
+JOBS=${CARGO_BUILD_JOBS:-10}
+
+# shellcheck source=/dev/null
+source "$PETSC_ENV"
+
+# The binaries: this tree's, and REV's from its worktree.
+(cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release --locked \
+    -j "$JOBS" -p slidesim)
+worktree=$ROOT/target/bitwise/worktrees/$short
+if [[ ! -d $worktree ]]; then
+    git -C "$ROOT" worktree add --quiet --detach "$worktree" "$rev"
+fi
+(cd "$worktree" && CARGO_TARGET_DIR=$ROOT/target/bitwise/target taskset -c "$PROC_CPUS" \
+    nice -n 10 cargo build --quiet --release --locked -j "$JOBS" -p slidesim)
+declare -A binary=(
+    [new]=$ROOT/target/release/slidesim
+    [old]=$ROOT/target/bitwise/target/release/slidesim
+)
+
+# A path of the study `$1`: `$2` as it is if absolute, else from the folder of the study.
+of_study() {
+    if [[ $2 == /* ]]; then echo "$2"; else realpath -m "$(dirname "$1")/$2"; fi
+}
+
+# summary.json `$1` without the wall times and the threads.
+results_of() {
+    jq -S 'del(.phases, .threads, .cells.seconds)' "$1"
+}
+
+status=0
+mkdir -p "$OUT"
+for name in lobule ring1; do
+    source_study=$([[ $name == lobule ]] && echo "$LOBULE" || echo "$RING1")
+    study=$OUT/$name.study.json
+    scene=$(of_study "$source_study" "$(jq -r .scene "$source_study")")
+    model=$(jq -r '.cells.model // empty' "$source_study")
+    model=${model:+$(of_study "$source_study" "$model")}
+    jq --arg scene "$scene" --arg model "$model" --argjson end "$END" '
+        .scene = $scene | .time.end = $end | .time.outputs = [0, $end / 2, $end]
+        | if $model != "" then .cells.model = $model else . end' "$source_study" >"$study"
+    for side in old new; do
+        dir=$OUT/${name}_$side
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        run_sim "$LIMIT" env SLIDESIM_THREADS=1 "${binary[$side]}" run "$study" --out "$dir" \
+            >"$dir/run.log" 2>&1 || {
+            echo "$name: the run of $side failed (status $?, 124: over $LIMIT)" >&2
+            tail -20 "$dir/run.log" >&2
+            exit 1
+        }
+    done
+    old=$OUT/${name}_old
+    new=$OUT/${name}_new
+    if differs=$(diff -rq "$old/result.zarr" "$new/result.zarr"); then
+        files=$(find "$new/result.zarr" -type f | wc -l)
+        echo "$name: result.zarr identical ($files files)"
+    else
+        echo "$name: result.zarr differs:"
+        echo "$differs" | head -20
+        status=1
+    fi
+    if diff -q <(results_of "$old/summary.json") <(results_of "$new/summary.json") >/dev/null
+    then
+        echo "$name: summary.json identical (without phases, threads and seconds)"
+    else
+        echo "$name: summary.json differs:"
+        diff <(results_of "$old/summary.json") <(results_of "$new/summary.json") | head -20
+        status=1
+    fi
+done
+exit "$status"

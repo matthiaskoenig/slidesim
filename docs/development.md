@@ -300,6 +300,11 @@ These need the slides, which are not in the repository, and run on the optimized
   and Dice, output states, passes, fallbacks, minima, cost, the extraction of the lobule and the
   penetration length); about 2 h, no slide needed
   ([driven coupling](results/2026-11-driven-coupling.md)).
+- `scripts/bench/bitwise_vs.sh <rev>`: the check of a change which is not to change the
+  numbers: this tree against the commit `<rev>` (built in a worktree of its own under
+  `target/bitwise/`), a lobule and a ring1 run of 2 min on one process and one thread each,
+  their `result.zarr` compared byte for byte and their `summary.json` without the wall times and
+  the threads; it exits 1 if anything differs. No slide needed.
 
 All of these scripts source `scripts/lib/proc.sh` and start every `slidesim` and `mpiexec` run
 through its `run_sim <limit> <cmd...>`: a wall-clock limit (`LIMIT`), the CPUs `PROC_CPUS` (default
