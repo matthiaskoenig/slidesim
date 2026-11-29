@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use ceed::Ceed;
 use cells::{CellModel, CellSetup, CellSolver, Cells};
-use contracts::{CellsSpec, Study};
+use contracts::{Attempts, CellsSpec, Passes, Seconds, Study};
 use maps::Maps;
 use mesh::Mesh;
 use pde::{Exchange, Problem};
@@ -19,7 +19,6 @@ use petsc::Comm;
 
 use crate::OnEveryProcess;
 use crate::phases::Phases;
-use crate::summary::{Attempts, Passes, Seconds};
 use crate::vtu::CellWriter;
 
 /// The steps of the cells of every process ([`Coupled::stats`]).
@@ -285,6 +284,23 @@ impl Coupled {
             guarded,
             clamped_drives,
         })
+    }
+
+    /// The split steps of the driven coupling, its work of the solvers per pass number (see
+    /// `Driven::per_pass`) and the indices of the linked fields, in the order of the counts of a
+    /// pass.
+    pub(crate) fn pass_counts(
+        &self,
+    ) -> (
+        u64,
+        &[(u64, Vec<crate::SolverCounts>)],
+        impl Iterator<Item = usize> + Clone + '_,
+    ) {
+        (
+            self.driven.split_steps,
+            &self.driven.per_pass,
+            self.links.iter().map(|(f, _)| *f),
+        )
     }
 
     /// For each linked species, the index of its field and the amount the cells gave to it

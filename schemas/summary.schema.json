@@ -1,0 +1,457 @@
+{
+  "$defs": {
+    "Attempts": {
+      "additionalProperties": false,
+      "description": "The step attempts (steps and rejected steps) of the cells a process advanced, over the\nrun: `mean`, their mean over the processes; `max`, the sum over the steps of the cells of the\nlargest of a process in each step. `max / mean >= 1` is the imbalance of the work, step by\nstep.",
+      "properties": {
+        "max": {
+          "format": "double",
+          "type": "number"
+        },
+        "mean": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "mean",
+        "max"
+      ],
+      "type": "object"
+    },
+    "BalanceSummary": {
+      "additionalProperties": false,
+      "description": "The mass balance of a field over an interval (`pde::MassBalance`) in `summary.json`:\nmM*um^2/s.",
+      "properties": {
+        "advection_defect": {
+          "format": "double",
+          "type": "number"
+        },
+        "boundary": {
+          "additionalProperties": {
+            "$ref": "#/$defs/InflowSummary"
+          },
+          "description": "The inflow through each tag of the boundary, positive into the domain.",
+          "type": "object"
+        },
+        "exchange": {
+          "format": "double",
+          "type": "number"
+        },
+        "positivity": {
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "format": "double",
+          "type": "number"
+        },
+        "storage_rate": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "storage_rate",
+        "source",
+        "advection_defect",
+        "exchange",
+        "positivity",
+        "boundary"
+      ],
+      "type": "object"
+    },
+    "BuildsSummary": {
+      "additionalProperties": false,
+      "description": "The builds of the multigrid preconditioner of a field at a new shift by their reason\n(`pde::BuildReasons`), at the first Newton iteration of a stage of the time integration. Each\nbuild has one reason, the first that applies in this order: `initial`, the first build;\n`out_of_range`, the diagonal of the Jacobian (the shift times the lumped mass, plus the sink of\nthe cells) left the factor 2 either way around the one the preconditioner was built for;\n`repeated_shift`, two stages in a row have a shift other than the one it was built at (BDF2\nafter its first step of backward Euler); `sink`, two stages in a row have a sink of the cells\nother than the one it was built with, which moved the diagonal beyond the factor 1.25. All\nzero when the PETSc options of the study chose another preconditioner.",
+      "properties": {
+        "initial": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "out_of_range": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repeated_shift": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sink": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "initial",
+        "out_of_range",
+        "repeated_shift",
+        "sink"
+      ],
+      "type": "object"
+    },
+    "CellsSummary": {
+      "additionalProperties": false,
+      "description": "The cells of the study.",
+      "properties": {
+        "amounts": {
+          "additionalProperties": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "description": "Per species of the cell compartment and output time, its amount in all cells: mM*um^2.",
+          "type": "object"
+        },
+        "attempts": {
+          "$ref": "#/$defs/Attempts",
+          "description": "The step attempts of a process ([`Attempts`])."
+        },
+        "clamped_drives": {
+          "description": "The means of the fields below zero which the driven coupling clamped at zero for the\ndrive of the cells (a last guard: the transport keeps the fields non-negative).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "description": "The number of cells.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exchanged": {
+          "additionalProperties": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "description": "Per linked field and output time, the amount the cells gave to the field since t = 0:\nmM*um^2.",
+          "type": "object"
+        },
+        "guarded": {
+          "description": "The tries of a split step of the driven coupling which needed passes beyond the budget\nfor a remainder the elements can give.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "halvings": {
+          "description": "The split steps of the driven coupling halved because giving their remainder back would\nhave taken more than an element holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passes": {
+          "$ref": "#/$defs/Passes",
+          "description": "The passes of the driven coupling ([`Passes`])."
+        },
+        "rejected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seconds": {
+          "$ref": "#/$defs/Seconds",
+          "description": "The time of each process in its cells (without the wait for the others) over the\nprocesses: the mean and the largest; their ratio is the imbalance of the work."
+        },
+        "split_steps": {
+          "description": "The split steps of the driven coupling: those of the grid of equal steps to each output\n(a split step it halved counts once), so that `passes.total / split_steps` is the mean of\nthe passes per split step.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps": {
+          "description": "The steps of the integrators of the cells and the rejected step attempts, summed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unconverged": {
+          "description": "The split steps of the driven coupling accepted after the most passes without the fixed\npoint of their coefficients (with their remainder given back, exactly).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "steps",
+        "rejected",
+        "seconds",
+        "attempts",
+        "split_steps",
+        "passes",
+        "halvings",
+        "unconverged",
+        "guarded",
+        "clamped_drives",
+        "exchanged",
+        "amounts"
+      ],
+      "type": "object"
+    },
+    "FieldSummary": {
+      "additionalProperties": false,
+      "description": "The values of one field at the output times.",
+      "properties": {
+        "fallbacks": {
+          "description": "The steps of the field taken again with backward Euler since t = 0\n(`pde::Problem::fallbacks`), the steps of passes of the driven coupling which were not\naccepted included.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "l2_norm": {
+          "description": "mM*um.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "mass_balance": {
+          "description": "The mass balance over the interval since the output time before, `null` for an interval\nof no length.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BalanceSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "preconditioner_builds": {
+          "$ref": "#/$defs/BuildsSummary",
+          "description": "The builds of the multigrid preconditioner of the field since t = 0, by their reason, at\nthe last output time."
+        },
+        "recovered_steps": {
+          "description": "The steps of the field whose nonlinear solve did not converge, taken again with backward\nEuler or in shorter steps, since t = 0 (`pde::Problem::recovered_steps`).",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "shortened_attempts": {
+          "description": "The attempts of those in shorter steps since t = 0\n(`pde::Problem::shortened_attempts`).",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "times": {
+          "description": "s.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "total_mass": {
+          "description": "The amount of substance, `int phi c` (porosity `phi`): mM*um^2.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "times",
+        "l2_norm",
+        "total_mass",
+        "mass_balance",
+        "fallbacks",
+        "recovered_steps",
+        "shortened_attempts",
+        "preconditioner_builds"
+      ],
+      "type": "object"
+    },
+    "InflowSummary": {
+      "additionalProperties": false,
+      "description": "The inflow through a tag of the boundary (`pde::BoundaryInflow`) in `summary.json`:\nmM*um^2/s.",
+      "properties": {
+        "advective": {
+          "format": "double",
+          "type": "number"
+        },
+        "diffusive": {
+          "format": "double",
+          "type": "number"
+        },
+        "resupply": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "advective",
+        "diffusive",
+        "resupply"
+      ],
+      "type": "object"
+    },
+    "IslandsSummary": {
+      "additionalProperties": false,
+      "description": "The pressure islands of the flow (`pde::Flow::islands`) in `summary.json`: their number and\narea (um^2).",
+      "properties": {
+        "area_um2": {
+          "format": "double",
+          "type": "number"
+        },
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "area_um2"
+      ],
+      "type": "object"
+    },
+    "Passes": {
+      "additionalProperties": false,
+      "description": "The passes of the driven coupling over the run: `total`, summed over the split steps, and\n`max`, the most of one split step (the passes of its halved steps included).",
+      "properties": {
+        "max": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "max"
+      ],
+      "type": "object"
+    },
+    "PerfusionSummary": {
+      "additionalProperties": false,
+      "description": "The flow of the study.",
+      "properties": {
+        "pressure_islands": {
+          "$ref": "#/$defs/IslandsSummary"
+        },
+        "tag_flows": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "The flow through each pressure tag, positive into the domain: um^2/s.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "tag_flows",
+        "pressure_islands"
+      ],
+      "type": "object"
+    },
+    "Seconds": {
+      "additionalProperties": false,
+      "description": "A time over the processes: its mean and its largest value (s).",
+      "properties": {
+        "max": {
+          "format": "double",
+          "type": "number"
+        },
+        "mean": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "mean",
+        "max"
+      ],
+      "type": "object"
+    },
+    "SolverSummary": {
+      "additionalProperties": false,
+      "description": "The settings of the solvers the run used.",
+      "properties": {
+        "linear_rtol": {
+          "description": "The relative tolerance of the linear solves of the transport: `solver.linear_rtol` of the\nstudy, or `-ksp_rtol` of its PETSc options; the loosest of the fields if the options set\none per field.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "linear_rtol"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`summary.json` (see the module documentation).",
+  "properties": {
+    "cells": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CellsSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "fields": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FieldSummary"
+      },
+      "type": "object"
+    },
+    "perfusion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PerfusionSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "phases": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "The wall time of process 0 in each phase: s.",
+      "type": "object"
+    },
+    "solver": {
+      "$ref": "#/$defs/SolverSummary"
+    }
+  },
+  "required": [
+    "fields",
+    "solver",
+    "phases"
+  ],
+  "title": "Summary",
+  "type": "object"
+}

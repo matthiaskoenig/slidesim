@@ -95,6 +95,8 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 {"fields": {"<field id>": {
     "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
     "recovered_steps": [...], "shortened_attempts": [...],
+    "preconditioner_builds": {"initial": <n>, "out_of_range": <n>,
+                              "repeated_shift": <n>, "sink": <n>},
     "mass_balance": [null | {
         "storage_rate": ..., "source": ..., "advection_defect": ...,
         "exchange": ..., "positivity": ...,
@@ -120,7 +122,13 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     (`fallbacks`, see [the transport](methods/transport.md); with the driven coupling those of
     passes which were not kept count too), the steps whose nonlinear solve did not converge and
     which were taken again with backward Euler or in shorter steps (`recovered_steps`) and the
-    attempts of those in shorter steps (`shortened_attempts`). `mass_balance` is the balance
+    attempts of those in shorter steps (`shortened_attempts`). `preconditioner_builds` counts the
+    builds of the field's multigrid preconditioner since t = 0 by their reason, at the last
+    output time: the first (`initial`), the diagonal of the Jacobian beyond the factor 2 of the
+    one it was built for (`out_of_range`), a new shift at two stages in a row (`repeated_shift`)
+    and a new sink of the cells at two stages in a row, beyond the factor 1.25 (`sink`; see
+    [the transport](methods/transport.md)); all zero when PETSc options choose another
+    preconditioner. `mass_balance` is the balance
     over the interval since the output time before, each term its mean rate there (mM*um^2/s;
     `null` at time 0, and at every time if PETSc options chose a time integration other than
     BDF2, such as `-oxygen_ts_type cn`, which the run says in one line):

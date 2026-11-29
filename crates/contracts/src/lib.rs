@@ -1,5 +1,5 @@
 //! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
-//! output contract `result/1`.
+//! output contracts `result/1` and `summary.json`.
 //!
 //! Units are fixed: length um, time s, concentration mM; diffusion um^2/s,
 //! decay 1/s, source mM/s, flux mM*um/s, pressure Pa, permeability um^2, viscosity Pa*s,
@@ -11,6 +11,7 @@ mod reserved;
 mod result;
 mod scene;
 mod study;
+mod summary;
 
 pub use error::ContractError;
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
@@ -25,6 +26,10 @@ pub use study::{
     DEFAULT_LINEAR_RTOL, Direction, FieldSpec, MeshOptions, Perfusion, PressureBoundary,
     RasterOptions, Replace, ResultOptions, STUDY_VERSION, SolverOptions, SpeciesLink, Study, Table,
     TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
+};
+pub use summary::{
+    Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, InflowSummary,
+    IslandsSummary, Passes, PerfusionSummary, Seconds, SolverSummary, Summary, schema_summary,
 };
 
 use std::path::{Path, PathBuf};

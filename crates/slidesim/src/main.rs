@@ -196,7 +196,7 @@ fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
         // A panic is a bug, but it must not leave the other processes waiting forever.
         petsc.abort_world_on_panic(1);
     }
-    match run::run(&petsc, &args.study, &args.out, started) {
+    match run::run(&petsc, &args.study, &args.out, started, None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let comm = petsc.comm();

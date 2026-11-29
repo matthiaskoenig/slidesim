@@ -17,9 +17,8 @@
 //!
 //! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn
 //! (the last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields
-//! and the cells together by the driven coupling (`Coupled`). At each
-//! output time it records the values of the summary ([`Summary`], `summary.json`). The caller
-//! reads or writes the state of each output time before the next call:
+//! and the cells together by the driven coupling (`Coupled`). At each output time it records the
+//! values of the summary ([`contracts::Summary`], `summary.json`). The caller reads or writes the state of each output time before the next call:
 //! [`Simulation::field_values`], [`Simulation::cell_values`], [`Simulation::write_vtu`].
 //! [`Simulation::write_vtu`] writes every field as
 //! `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`: point
@@ -56,6 +55,7 @@ mod inputs;
 mod phases;
 pub mod raster;
 mod result;
+mod solver_counts;
 mod summary;
 pub mod vtu;
 
@@ -66,7 +66,10 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
 use cells::CellModel;
-use contracts::{LobuleSpec, MeshSource, Scene, Study};
+use contracts::{
+    CellsSummary, FieldSummary, IslandsSummary, LobuleSpec, MeshSource, PerfusionSummary, Scene,
+    SolverSummary, Study, Summary,
+};
 use maps::{Map, Maps};
 use mesh::Mesh;
 use mesher::{Lobules, Quality};
@@ -81,10 +84,17 @@ use crate::phases::Phases;
 pub use crate::result::ResultLayout;
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{RESULT_STORE, ResultData, ResultWriter, read_result};
-pub use crate::summary::{
-    Attempts, BalanceSummary, CellsSummary, FieldSummary, InflowSummary, IslandsSummary, Passes,
-    PerfusionSummary, Seconds, SolverSummary, Summary,
-};
+#[doc(hidden)]
+pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
+
+/// The wall time of process 0 in each phase so far (s), for the summary.
+fn phase_seconds(phases: &Phases<'_>) -> std::collections::BTreeMap<String, f64> {
+    phases
+        .seconds()
+        .iter()
+        .map(|(phase, seconds)| ((*phase).to_string(), *seconds))
+        .collect()
+}
 
 /// The context of an error which every process meets at the same point of a simulation, with
 /// the same message: a collective error, after which no process waits for another (`slidesim
@@ -295,7 +305,7 @@ impl<'p> Simulation<'p> {
                 count: coupled.count(),
                 ..CellsSummary::default()
             }),
-            phases: phases.seconds().clone(),
+            phases: phase_seconds(&phases),
         };
         Ok(Simulation {
             coupled,
@@ -359,7 +369,7 @@ impl<'p> Simulation<'p> {
                 cells.clamped_drives = stats.clamped_drives;
             }
             self.phases.end("output")?;
-            self.summary.phases = self.phases.seconds().clone();
+            self.summary.phases = phase_seconds(&self.phases);
             self.finished = true;
             return Ok(None);
         };
@@ -377,8 +387,10 @@ impl<'p> Simulation<'p> {
             values.fallbacks.push(problem.fallbacks());
             values.recovered_steps.push(problem.recovered_steps());
             values.shortened_attempts.push(problem.shortened_attempts());
+            values.preconditioner_builds =
+                summary::builds(problem.preconditioner_builds_by_reason());
             let balance = match problem.interval_balance() {
-                Ok(balance) => Some(balance.into()),
+                Ok(balance) => Some(summary::balance(balance)),
                 // An interval of no length (the output of time 0).
                 Err(PdeError::NotStepped { .. }) => None,
                 // Another time integration, as the notes say.
@@ -397,7 +409,7 @@ impl<'p> Simulation<'p> {
                 cells.exchanged.entry(id).or_default().push(amount);
             }
         }
-        self.summary.phases = self.phases.seconds().clone();
+        self.summary.phases = phase_seconds(&self.phases);
         let index = self.next;
         self.next += 1;
         self.current = Some(index);
@@ -470,6 +482,40 @@ impl<'p> Simulation<'p> {
     /// [`Simulation::cell_value_names`].
     pub fn cell_values(&self) -> Option<(&[u64], Vec<f64>)> {
         self.coupled.as_ref().map(|c| (c.elements(), c.table()))
+    }
+
+    /// The work of the solvers of the fields per pass of the driven coupling so far
+    /// ([`PassCounters`]); `None` without cells. For the measurements of the solver
+    /// (`scripts/bench/transport.sh`), not a contract. Collective.
+    #[doc(hidden)]
+    pub fn pass_counters(&self) -> Result<Option<PassCounters>> {
+        let Some(coupled) = &self.coupled else {
+            return Ok(None);
+        };
+        let ids = |f: usize| self.study.fields[f].id.clone();
+        let total = self
+            .problems
+            .iter()
+            .enumerate()
+            .map(|(f, problem)| Ok((ids(f), SolverCounts::of(problem)?)))
+            .collect::<Result<_>>()?;
+        let (split_steps, per_pass, linked) = coupled.pass_counts();
+        let passes = per_pass
+            .iter()
+            .map(|(count, fields)| PassCount {
+                count: *count,
+                fields: linked
+                    .clone()
+                    .zip(fields)
+                    .map(|(f, c)| (ids(f), *c))
+                    .collect(),
+            })
+            .collect();
+        Ok(Some(PassCounters {
+            split_steps,
+            total,
+            passes,
+        }))
     }
 
     /// The summary: the values of the output times so far and, after the end, the statistics of

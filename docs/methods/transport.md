@@ -156,7 +156,8 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   per split step and pass) gets a multigrid of its own only once the diagonal moved by more than
   a factor of 1.25: a rebuild costs the assembly of every level and the setup of the smoothers and
   the coarse solver, and a preconditioner of a sink 10 % apart costs no Krylov iterations (133
-  against 134 rebuilt on the unit square at `kappa dt` 5). What the terms carry per element, the
+  against 134 rebuilt on the unit square at `kappa dt` 5). `summary.json` counts the builds by
+  these reasons (`preconditioner_builds`). What the terms carry per element, the
   integral of \(f_i - \kappa_i \int_{e_i} \phi u\) by the weights of the BDF steps over every node
   of the element, is what the coupling compares with the cells' exchange; at Dirichlet nodes the
   field neither loses nor gains it (the boundary holds them), and their share counts as

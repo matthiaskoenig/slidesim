@@ -321,6 +321,45 @@ fn non_negative(test: &str, f: f64, ranks: usize) {
     }
 }
 
+/// The linear model on the generated lobule over 10 min: `summary.json` gives, per field, the
+/// builds of the multigrid preconditioner by their reason, four counts with one `initial` build.
+#[test]
+fn summary_reports_builds_by_reason() {
+    let dir = scratch("summary_reports_builds_by_reason");
+    let study = variant(&testdata(LOBULE), &dir, "lobule", |doc| {
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 600.0]);
+    });
+    let out = dir.join("out");
+    run(&study, &out);
+    // Every key of the file is one of the contract.
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let parsed: contracts::Summary = serde_json::from_str(&text).unwrap();
+    let summary = summary(&out);
+    assert_eq!(
+        parsed.fields.len(),
+        summary["fields"].as_object().unwrap().len()
+    );
+    for (id, field) in summary["fields"].as_object().unwrap() {
+        let builds = field["preconditioner_builds"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no preconditioner_builds in {field}"));
+        let mut keys: Vec<&str> = builds.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["initial", "out_of_range", "repeated_shift", "sink"],
+            "{id}"
+        );
+        eprintln!("{id}: preconditioner builds {builds:?}");
+        assert_eq!(builds["initial"], 1, "{id}: {builds:?}");
+        assert!(
+            builds.values().all(|v| v.as_u64().is_some()),
+            "{id}: {builds:?}"
+        );
+    }
+}
+
 /// The steady concentration at the outlet of the channel relative to the inlet: the solution of
 /// `d u'' - v u' - k u = 0` on `[0, l]` with `u(0) = 1` and `u'(l) = 0` (the free outflow of the
 /// transport), which is `exp(-k l / v)` (the parallel tube) as the dispersion `d` vanishes.

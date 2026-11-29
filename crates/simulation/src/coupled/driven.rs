@@ -57,7 +57,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use cells::CellSolver;
-use contracts::{CellsSpec, Study};
+use contracts::{CellsSpec, Passes, Study};
 use pde::{Checkpoint, Exchange, Problem};
 use petsc::Comm;
 use petsc::sys::PetscInt;
@@ -65,7 +65,7 @@ use petsc::sys::PetscInt;
 use super::{CELLS, Coupled, step_to};
 use crate::OnEveryProcess;
 use crate::phases::Phases;
-use crate::summary::Passes;
+use crate::solver_counts::SolverCounts;
 
 /// The relative change of the exchange of a cell between the coefficients of a pass and the
 /// ones it finds, relative to the larger of the exchange and the amount the element holds,
@@ -191,6 +191,10 @@ pub(super) struct Driven {
     /// Per cell and linked species: the mean of the field over the element after the step
     /// accepted last (its remainder given back), the blood of the cells at an output (mM).
     pub(super) blood: Vec<f64>,
+    /// Per pass number (the first pass of a try first): the passes of that number, and per linked
+    /// species the work of the solver of its field in them, its restore included (the same on
+    /// every process). For the measurements of the solver ([`crate::PassCounters`]).
+    pub(super) per_pass: Vec<(u64, Vec<SolverCounts>)>,
 }
 
 /// The cell and linked species whose remainder takes the most from its element, against the
@@ -256,6 +260,7 @@ impl Driven {
             clamped: 0,
             slope: vec![0.0; n * ns],
             blood: vec![0.0; n * ns],
+            per_pass: Vec::new(),
         }
     }
 }
@@ -511,6 +516,11 @@ impl Coupled {
         let (fixed, safe, worst) = loop {
             pass += 1;
             let used = (!redo).then(|| (d.kappa.clone(), d.release.clone()));
+            let before = self
+                .links
+                .iter()
+                .map(|(field, _)| SolverCounts::of(&problems[*field]))
+                .collect::<Result<Vec<_>>>()?;
             if pass > 1 {
                 for ((field, _), checkpoint) in self.links.iter().zip(&checkpoints) {
                     problems[*field].restore(checkpoint)?;
@@ -524,6 +534,14 @@ impl Coupled {
                 step_to(&study.fields[*field], problem, t1)?;
                 problem.carried(exchange, &mut d.carried[s])?;
                 problem.time_means(exchange, &mut d.mbar[s])?;
+            }
+            if d.per_pass.len() < pass {
+                d.per_pass.push((0, vec![SolverCounts::default(); ns]));
+            }
+            let (count, fields) = &mut d.per_pass[pass - 1];
+            *count += 1;
+            for (((field, _), before), sum) in self.links.iter().zip(&before).zip(fields) {
+                sum.add(&SolverCounts::of(&problems[*field])?.since(before));
             }
             phases.end("transport")?;
             for (s, (field, exchange)) in self.links.iter().enumerate() {

@@ -37,8 +37,9 @@ threads-required = "num-test-threads"
 #   on the square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid
 #   (14 to 28 s; their other parallel tests stay).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
-#   regimes, its parallel tube and its runs on the coarse lobule (20 to 40 s each; its
-#   conservation, front, outputs and errors stay).
+#   regimes, its parallel tube, its runs on the coarse lobule (20 to 40 s each) and the builds of
+#   the summary on the generated lobule (12 s locally; its conservation, front, outputs and errors
+#   stay).
 # Together 537 s of the 876 s of test time, and most of the time of the tests which run alone.
 [profile.ci]
 default-filter = """
@@ -51,7 +52,8 @@ not (
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \
-                                   | test(=remainder_never_takes_more_than_the_element_holds)))
+                                   | test(=remainder_never_takes_more_than_the_element_holds) \
+                                   | test(=summary_reports_builds_by_reason)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \

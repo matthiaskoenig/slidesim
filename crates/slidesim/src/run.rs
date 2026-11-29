@@ -15,7 +15,7 @@
 //! store `result/1`, `<out>/result.zarr` ([`ResultWriter`]: made before the first output time,
 //! an earlier store removed whole, each output time written as it is reached; `study` names the
 //! study by the file name given on the command line). At the end, process 0 writes the summary
-//! ([`Simulation::summary`], see [`simulation::Summary`]) as `<out>/summary.json`.
+//! ([`Simulation::summary`], see [`contracts::Summary`]) as `<out>/summary.json`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -26,8 +26,17 @@ use petsc::Petsc;
 use simulation::{Inputs, ResultWriter, Simulation};
 
 /// Runs the study of the file `study_path` and writes its results into the directory `out` (see
-/// the module documentation), for a process started at `started`. Collective.
-pub fn run(petsc: &Petsc, study_path: &Path, out: &Path, started: Instant) -> Result<()> {
+/// the module documentation), for a process started at `started`. With `pass_counters`,
+/// process 0 also writes the work of the solvers per pass of the driven coupling
+/// ([`Simulation::pass_counters`], not a contract) as JSON to that file at the end: for
+/// `driven_run --pass-counters`, never `slidesim run`. Collective.
+pub fn run(
+    petsc: &Petsc,
+    study_path: &Path,
+    out: &Path,
+    started: Instant,
+    pass_counters: Option<&Path>,
+) -> Result<()> {
     let inputs = Inputs::load(study_path)?;
     // The log of the simulation (the quality of a generated mesh, on process 0) to stdout.
     let mut simulation = Simulation::new(petsc, inputs, started, &mut |line| println!("{line}"))?;
@@ -56,6 +65,14 @@ pub fn run(petsc: &Petsc, study_path: &Path, out: &Path, started: Instant) -> Re
         let path = out.join("summary.json");
         let text = serde_json::to_string_pretty(simulation.summary())? + "\n";
         std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    if let Some(path) = pass_counters {
+        let counters = simulation.pass_counters()?;
+        if comm.rank() == 0 {
+            let text = serde_json::to_string_pretty(&counters)? + "\n";
+            std::fs::write(path, text)
+                .with_context(|| format!("cannot write {}", path.display()))?;
+        }
     }
     Ok(())
 }

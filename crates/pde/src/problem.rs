@@ -117,6 +117,34 @@ const SINK_RANGE: f64 = 1.25;
 /// tag has inflow ([`PdeError::Inflow`]).
 const INFLOW_THRESHOLD: f64 = 1e-10;
 
+/// The builds of the multigrid preconditioner at a new shift of a [`Problem`] by their reason
+/// ([`Problem::preconditioner_builds_by_reason`]), at the first Newton iteration of a stage. Each
+/// build has one reason, the first that applies in this order:
+/// - `initial`: the first build (the multigrid is configured at shift 0);
+/// - `out_of_range`: the diagonal of the Jacobian (the shift times the lumped mass, plus the sink
+///   of the element terms) left the factor 2 (`PRECONDITIONER_RANGE`) either way around the one
+///   the preconditioner was built for;
+/// - `repeated_shift`: two stages in a row have a shift other than the one it was built at (the
+///   shift of BDF2 after the first step of backward Euler);
+/// - `sink`: two stages in a row have a sink of the element terms other than the one it was
+///   built with, which moved the diagonal of the Jacobian beyond the factor 1.25 (`SINK_RANGE`).
+///
+/// A [`Problem::restore`] which puts the multigrid of its checkpoint back is not a build.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BuildReasons {
+    pub initial: u64,
+    pub out_of_range: u64,
+    pub repeated_shift: u64,
+    pub sink: u64,
+}
+
+impl BuildReasons {
+    /// The builds of every reason.
+    pub fn total(&self) -> u64 {
+        self.initial + self.out_of_range + self.repeated_shift + self.sink
+    }
+}
+
 /// The state of a [`Problem`] at a time, to go back to ([`Problem::checkpoint`],
 /// [`Problem::restore`]).
 #[derive(Debug)]
@@ -347,6 +375,8 @@ pub struct Problem {
     /// [`Problem::step_to`]), and of those taken again in shorter steps (each attempt).
     recovered: u64,
     shortened: u64,
+    /// The number of times the time integration started afresh (see [`Problem::restarts`]).
+    restarts: u64,
     /// [`Problem::upwind_rate`], and the largest Courant number of the upwinding of a step (see
     /// [`COURANT_LIMIT_OPTION`]; infinite if not set).
     upwind_rate: f64,
@@ -559,6 +589,8 @@ impl Problem {
             afc: RefCell::new(afc),
             built_shift: 0.0,
             preconditioner_builds: 0,
+            build_reasons: BuildReasons::default(),
+            preconditioner_restores: 0,
             shifts: Vec::new(),
             new_stage: true,
             multigrid: None,
@@ -715,6 +747,7 @@ impl Problem {
             fallbacks: 0,
             recovered: 0,
             shortened: 0,
+            restarts: 0,
             upwind_rate,
             courant_limit,
             clamped: 0.0,
@@ -784,6 +817,7 @@ impl Problem {
     /// before, and with the rate of change unknown until the next step.
     fn restart(&mut self) -> Result<()> {
         self.ts.restart_step()?;
+        self.restarts += 1;
         let equation = self.ts.context_mut();
         equation.rate_shift = None;
         equation.integral.restart();
@@ -1150,6 +1184,7 @@ impl Problem {
             multigrid.set_shift(checkpoint.built_shift)?;
             apply_sink(&self.level_operators, equation.sink.as_deref())?;
             equation.setup_pending = true;
+            equation.preconditioner_restores += 1;
         }
         equation.built_shift = checkpoint.built_shift;
         equation.built_sink = checkpoint.built_sink.clone();
@@ -1472,6 +1507,7 @@ impl Problem {
     /// at the end of the step stay those of the step which ended. Collective.
     fn restart_history(&mut self) -> Result<()> {
         self.ts.restart_step()?;
+        self.restarts += 1;
         let equation = self.ts.context_mut();
         equation.integral.restart();
         equation.afc.get_mut().start_afresh(&self.u)
@@ -1679,14 +1715,40 @@ impl Problem {
         self.disc.shared().counts.jacobian_assemblies.get()
     }
 
-    /// The number of times the preconditioner was built at a new shift: with multigrid, when the
-    /// shift left the factor 2 either way around the shift it was built at
-    /// (including the first Jacobian, as the multigrid is configured at shift 0), or two
-    /// Jacobians in a row had a shift other than it; without, at every change of the shift. For
-    /// tests.
+    /// The number of times the multigrid preconditioner was built at a new shift: when the
+    /// shift left the factor 2 either way around the shift it was built at (including the first
+    /// Jacobian, as the multigrid is configured at shift 0), or two Jacobians in a row had a
+    /// shift other than it, or a sink of the element terms which moved the diagonal beyond
+    /// [`SINK_RANGE`]; none without multigrid. Counted apart from
+    /// [`Problem::preconditioner_builds_by_reason`], which adds up to it. For tests.
     #[doc(hidden)]
     pub fn preconditioner_builds(&self) -> usize {
         self.ts.context().preconditioner_builds
+    }
+
+    /// The builds of the multigrid preconditioner at a new shift so far, by their reason
+    /// ([`BuildReasons`]); all zero without multigrid (when the PETSc options chose another
+    /// preconditioner). The same on every process.
+    pub fn preconditioner_builds_by_reason(&self) -> BuildReasons {
+        self.ts.context().build_reasons
+    }
+
+    /// The number of [`Problem::restore`]s which put back the multigrid of their checkpoint (its
+    /// levels assembled again, and set up again at the next Jacobian) because it was built again
+    /// since: not builds of [`Problem::preconditioner_builds_by_reason`]. For the measurements of
+    /// the solver.
+    #[doc(hidden)]
+    pub fn preconditioner_restores(&self) -> u64 {
+        self.ts.context().preconditioner_restores
+    }
+
+    /// The number of times the time integration started afresh, its next step one of backward
+    /// Euler without the history of the steps before: after [`Problem::set_initial_condition`],
+    /// [`Problem::modify`] and [`Problem::restore`], and within the steps after a failed solve
+    /// or a step which fell back to backward Euler. For the measurements of the solver.
+    #[doc(hidden)]
+    pub fn restarts(&self) -> u64 {
+        self.restarts
     }
 
     /// The shifts the time integration evaluated the Jacobian at, one per stage (its first Newton
@@ -2273,8 +2335,13 @@ struct Equation {
     /// assembled at: within the factor [`PRECONDITIONER_RANGE`] of the shift of the time
     /// integration.
     built_shift: f64,
-    /// The number of builds of the preconditioner at a new shift.
+    /// The number of builds of the preconditioner at a new shift, and the same builds by their
+    /// reason (counted apart, see [`Problem::preconditioner_builds_by_reason`]).
     preconditioner_builds: usize,
+    build_reasons: BuildReasons,
+    /// The number of restores which put the multigrid of their checkpoint back (see
+    /// [`Problem::preconditioner_restores`]).
+    preconditioner_restores: u64,
     /// The shifts of the Jacobians of the stages of the time integration, in order (see
     /// [`Problem::jacobian_shifts`]).
     shifts: Vec<f64>,
@@ -2546,6 +2613,17 @@ impl Equation {
         let close = 1.0 / SINK_RANGE <= low && high <= SINK_RANGE;
         let rebuild = !near || (kept && (changed(self.built_shift) || (now != built && !close)));
         if rebuild {
+            let reasons = &mut self.build_reasons;
+            let reason = if self.preconditioner_builds == 0 {
+                &mut reasons.initial
+            } else if !near {
+                &mut reasons.out_of_range
+            } else if changed(self.built_shift) {
+                &mut reasons.repeated_shift
+            } else {
+                &mut reasons.sink
+            };
+            *reason += 1;
             let multigrid = self.multigrid.as_mut().expect("checked above");
             multigrid.set_shift(shift)?;
             self.built_shift = shift;

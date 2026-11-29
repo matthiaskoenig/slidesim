@@ -230,6 +230,7 @@ fn schemas_are_current() {
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
         ("result-1.schema.json", contracts::schema_result()),
+        ("summary.schema.json", contracts::schema_summary()),
     ] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
         let on_disk: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -237,6 +238,42 @@ fn schemas_are_current() {
             on_disk, schema,
             "schemas/{name} is stale, run `cargo run -p contracts --example write-schemas`"
         );
+    }
+}
+
+/// The schema of `summary.json` has, per field, the builds of the multigrid preconditioner by
+/// their reason: an object of the four counts, each required, nothing else.
+#[test]
+fn summary_schema_covers_preconditioner_builds() {
+    let schema = contracts::schema_summary();
+    let defs = &schema["$defs"];
+    let field = &defs["FieldSummary"];
+    assert!(
+        field["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"preconditioner_builds".into()),
+        "{field}"
+    );
+    let reference = field["properties"]["preconditioner_builds"]["$ref"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no preconditioner_builds in {field}"));
+    let builds = &defs[reference.trim_start_matches("#/$defs/")];
+    let mut required: Vec<&str> = builds["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    required.sort_unstable();
+    assert_eq!(
+        required,
+        ["initial", "out_of_range", "repeated_shift", "sink"],
+        "{builds}"
+    );
+    assert_eq!(builds["additionalProperties"], false, "{builds}");
+    for key in required {
+        assert_eq!(builds["properties"][key]["type"], "integer", "{builds}");
     }
 }
 
