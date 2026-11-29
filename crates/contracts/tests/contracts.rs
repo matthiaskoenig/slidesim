@@ -1185,6 +1185,10 @@ fn dimension_rules_of_the_sources() {
             "mesh.axial.height_um must be > 0, got 0",
         ),
         (
+            "scene-bad-axial-spacing.json",
+            "mesh.axial.spacing_um must be > 0, got 0",
+        ),
+        (
             "scene-bad-polygons-3d.json",
             "mesh.format polygons is 2D: a scene of dimension 3 takes a gmsh or a lobules mesh",
         ),
@@ -1206,8 +1210,10 @@ fn dimension_rules_of_the_sources() {
     value["mesh"]["axial"]["spacing_um"] = serde_json::json!(-1.0);
     let e = Scene::from_value(value, &data("scene-lobules-3d-axial.json")).unwrap_err();
     assert_eq!(e.to_string(), "mesh.axial.spacing_um must be > 0, got -1");
-    assert!(!schema_accepts(
-        contracts::schema_scene(),
-        "scene-bad-axial-height.json"
-    ));
+    for f in [
+        "scene-bad-axial-height.json",
+        "scene-bad-axial-spacing.json",
+    ] {
+        assert!(!schema_accepts(contracts::schema_scene(), f), "{f}");
+    }
 }

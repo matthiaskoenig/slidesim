@@ -13,7 +13,7 @@
         },
         "spacing_um": {
           "default": 300.0,
-          "description": "Distance between the planes along z in um (default 300), must be > 0.",
+          "description": "Spacing of the control heights along z in um (default 300), must be > 0; a spacing above\n`height_um` gives one interval.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"

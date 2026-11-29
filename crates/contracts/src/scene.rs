@@ -204,7 +204,8 @@ pub struct AxialSpec {
     #[serde(default = "default_height")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub height_um: f64,
-    /// Distance between the planes along z in um (default 300), must be > 0.
+    /// Spacing of the control heights along z in um (default 300), must be > 0; a spacing above
+    /// `height_um` gives one interval.
     #[serde(default = "default_spacing")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub spacing_um: f64,
