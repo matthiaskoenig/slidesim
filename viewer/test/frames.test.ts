@@ -117,6 +117,35 @@ describe('frame loader', () => {
     expect(loader.extent(S, 0)).toEqual([0, 0])
   })
 
+  test('a_frame_stored_twice_is_counted_once', async () => {
+    // a read which ignores its abort once its bytes are there (zarr.ts checks the signal only
+    // before and during the read)
+    const reads: ((values: Float64Array) => void)[] = []
+    const source = {
+      field: () => new Promise<Float64Array>((resolve) => reads.push(resolve)),
+    } as unknown as ResultSource
+    const loader = new FrameLoader(source, { cacheBytes: 64 })
+    const controller = new AbortController()
+    const given = loader.load(S, 0, { signal: controller.signal })
+    controller.abort()
+    await expect(given).rejects.toSatisfy(isAbort)
+    const again = loader.load(S, 0)
+    expect(reads).toHaveLength(2)
+    reads[0]?.(Float64Array.of(1, 2))
+    reads[1]?.(Float64Array.of(1, 2))
+    await again
+    await tick()
+    expect(loader.cachedBytes).toBe(16)
+    // and the cache still holds frames up to its bound
+    for (const t of [1, 2, 3]) {
+      const load = loader.load(S, t)
+      reads.at(-1)?.(Float64Array.of(t, t))
+      await load
+    }
+    expect(loader.cachedBytes).toBe(64)
+    expect(loader.peek(S, 0)).toEqual(Float64Array.of(1, 2))
+  })
+
   test('a_failed_read_rejects_and_is_not_cached', async () => {
     const { source, reads } = fakeSource()
     const loader = new FrameLoader(source)

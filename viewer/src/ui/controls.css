@@ -83,3 +83,16 @@ input[type='range'],
 input[type='checkbox'] {
   accent-color: var(--_accent);
 }
+
+/*
+ * The swatch of a tag: its outline colour as the canvas draws it, a line with a thin casing,
+ * which a token keeps visible on the surfaces of both schemes.
+ */
+.swatch {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 3px;
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--_fg) 40%, transparent);
+}

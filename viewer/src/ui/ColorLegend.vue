@@ -6,7 +6,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { tagColour } from '../gpu/style'
-import { displayUnits, formatQuantity } from './format'
+import { displayUnits, formatQuantity, readable } from './format'
 
 const props = defineProps<{
   colormap: ColormapName
@@ -58,7 +58,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
     <p class="note">{{ note }}&#8203;</p>
     <ul v-if="tags.length" class="tags">
       <li v-for="name in tags" :key="name">
-        <span class="swatch" :style="{ background: swatch(name) }"></span>{{ name }}
+        <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
       </li>
     </ul>
   </section>
@@ -121,13 +121,5 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   display: inline-flex;
   gap: 6px;
   align-items: center;
-}
-
-.swatch {
-  display: inline-block;
-  width: 14px;
-  height: 3px;
-  border-radius: 1px;
-  box-shadow: 0 0 0 1px rgb(15 15 15);
 }
 </style>

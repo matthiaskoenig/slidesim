@@ -11,6 +11,9 @@ for (const name of ['result', 'slide', 'theme'] as const) {
   const value = params.get(name)
   if (value) viewer.setAttribute(name, value)
 }
+// the page's own surface (index.html) follows a scheme asked for by name, as the viewer does
+const theme = params.get('theme')
+if (theme === 'light' || theme === 'dark') document.documentElement.style.colorScheme = theme
 viewer.addEventListener('open', (event) => {
   const [url] = (event as CustomEvent<[string]>).detail
   const next = new URL(location.href)

@@ -193,6 +193,11 @@ export class FrameLoader {
     this.pump()
   }
 
+  /** The bytes of the frames in the cache. */
+  get cachedBytes(): number {
+    return this.cached
+  }
+
   /** The reads in flight (cancelled ones included, until they have stopped). */
   get inFlight(): number {
     return this.active
@@ -208,6 +213,13 @@ export class FrameLoader {
 
   private store(key: string, values: Float64Array): void {
     this.extents.set(key, extent(values) ?? null)
+    // a load given up whose read still arrived, and the new load of the same frame, both store
+    // it: the old copy's bytes go before the new one's count
+    const old = this.cache.get(key)
+    if (old) {
+      this.cache.delete(key)
+      this.cached -= old.byteLength
+    }
     if (values.byteLength > this.cacheBytes) return
     this.cache.set(key, values)
     this.cached += values.byteLength

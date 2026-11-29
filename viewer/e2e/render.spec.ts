@@ -1,11 +1,8 @@
 // The renderer in Chromium with WebGPU (SwiftShader): the pixels of a synthetic store against
 // what the colormap says they are, read from screenshots of the canvas (what a user sees).
-import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import {
@@ -18,10 +15,8 @@ import {
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { tagColour } from '../src/gpu/style'
 import { serve, type Served } from '../test/http'
+import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 import type { Range } from './harness/render'
-
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const SLIDESIM = join(REPO, 'target/release/slidesim')
 
 /** The page background of the harness (render.html), which no colormap entry has. */
 const BACKGROUND = [240, 128, 0] as const
@@ -460,38 +455,23 @@ test.describe('at device-pixel ratio 1', () => {
 })
 
 test.describe('a store of slidesim run', () => {
-  test.skip(!existsSync(SLIDESIM), 'needs target/release/slidesim (scripts/check.sh)')
+  const run = process.env[LOBULE_RUN_ENV]
+  test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
   test.use({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 2 })
 
   test('renders_a_slidesim_run', async ({ page }, testInfo) => {
-    // The default lobule with the SPT model, for 3 outputs over 10 min (as the source's test).
-    const lobules = join(REPO, 'testdata/studies/lobules')
-    const study = JSON.parse(await readFile(join(lobules, 'spt_quick.study.json'), 'utf8')) as {
-      scene: string
-      cells: { model: string }
-      time: { end: number; outputs: number[] }
-    }
-    study.scene = join(lobules, study.scene)
-    study.cells.model = join(lobules, study.cells.model)
-    study.time.end = 600
-    study.time.outputs = [0, 300, 600]
-    const run = join(dir, 'run')
-    const file = join(dir, 'run.study.json')
-    await writeFile(file, JSON.stringify(study))
-    const done = spawnSync(SLIDESIM, ['run', file, '--out', run], {
-      encoding: 'utf8',
-      timeout: 120_000,
-      env: { ...process.env, HWLOC_COMPONENTS: '-gl' },
-    })
-    expect(done.status, `${done.stdout}\n${done.stderr}`).toBe(0)
-    const store = `${server.url}${relative(dir, join(run, 'result.zarr'))}`
+    // the store of the global setup: the default lobule with the SPT model, 10 min
+    if (run === undefined) return
+    const lobule = await serve(run)
+    const store = `${lobule.url}result.zarr`
+    const last = LOBULE_TIMES.length - 1
 
     await page.goto('/e2e/harness/render.html')
     await page.waitForFunction(() => 'harness' in window)
     const meta = await page.evaluate((u) => window.harness.open(u), store)
     const id = meta.fields[0]?.id ?? ''
     const edgeTags = meta.tags.filter((tag) => tag.dim === 1).map((tag) => tag.name)
-    await field(page, id, 2, 'viridis', 'auto')
+    await field(page, id, last, 'viridis', 'auto')
     await page.evaluate((tags) => window.harness.layers({ tags }), edgeTags)
     const fieldShot = await shot(page)
     // non-uniform, and the mesh covers most of a row through the middle (the central vein
@@ -509,12 +489,16 @@ test.describe('a store of slidesim run', () => {
 
     const cellValue = meta.cell_values[0]
     if (cellValue) {
-      await page.evaluate((name) => window.harness.cells(name, 2, 'magma', 'auto'), cellValue)
+      await page.evaluate(([name, t]) => window.harness.cells(name, t, 'magma', 'auto'), [
+        cellValue,
+        last,
+      ] as const)
       await save(page, testInfo, 'lobule-cells.png')
     }
-    await field(page, id, 2, 'viridis', 'auto')
+    await field(page, id, last, 'viridis', 'auto')
     await page.evaluate(() => window.harness.layers({ edges: true }))
     await page.evaluate(() => window.harness.zoom([400, 300], 8))
     await save(page, testInfo, 'lobule-zoomed.png')
+    await lobule.close()
   })
 })

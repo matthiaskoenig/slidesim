@@ -25,9 +25,17 @@ const emit = defineEmits<{
 }>()
 
 const url = ref(props.result ?? '')
+/** The text of the form's URL field. */
+const typed = ref(props.result ?? '')
+/** One more on every opening, also of the same URL again (a retry): what the viewer is keyed by. */
+const generation = ref(0)
 watch(
   () => props.result,
-  (next) => (url.value = next ?? ''),
+  (next) => {
+    url.value = next ?? ''
+    typed.value = next ?? ''
+    generation.value++
+  },
 )
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
@@ -35,12 +43,11 @@ const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
 const error = ref('')
 const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', busy: false })
-let opening = 0
 
 watch(
-  url,
-  async (next) => {
-    const mine = ++opening
+  generation,
+  async (mine) => {
+    const next = url.value
     source.value = undefined
     error.value = ''
     status.value = { drawn: '', drawnRange: '', busy: false }
@@ -51,28 +58,35 @@ watch(
     phase.value = 'opening'
     try {
       const opened = await openZarrResult(next)
-      if (mine !== opening) return
+      if (mine !== generation.value) return
       source.value = opened
       phase.value = 'ready'
     } catch (e) {
-      if (mine !== opening) return
+      if (mine !== generation.value) return
       fail(e instanceof Error ? e.message : String(e))
     }
   },
   { immediate: true },
 )
 
+/** A message as a sentence: the sources write theirs to be quoted after a colon. */
+function sentence(message: string): string {
+  const text = message.charAt(0).toUpperCase() + message.slice(1)
+  return /[.!?]$/.test(text) ? text : `${text}.`
+}
+
 function fail(message: string): void {
-  error.value = message
+  error.value = sentence(message)
   phase.value = 'error'
   source.value = undefined
 }
 
-const typed = ref(props.result ?? '')
+/** Opens the URL of the form: again, if it is the one open or failed. */
 function submit(): void {
   const next = typed.value.trim()
   if (!next) return
   url.value = next
+  generation.value++
   emit('open', next)
 }
 
@@ -89,7 +103,7 @@ const busy = computed(() => (status.value.busy || phase.value === 'opening' ? 't
   >
     <ResultViewer
       v-if="source"
-      :key="url"
+      :key="generation"
       :source="source"
       @status="(s) => (status = s)"
       @error="fail"

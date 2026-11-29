@@ -1,6 +1,8 @@
 // The one number format of the shell: 3 significant digits, with units, for the times, the values
-// of the probe, the legend and the plot. Trailing zeros stay (2.00, not 2), so that a number keeps
-// its width while it changes; very small and large numbers take an exponent (1.23e−4).
+// of the probe and the legend. The digits are grouped in threes by a narrow space which does not
+// break (1 230, 852 000); an exponent only below 0.001 and from 10^9 on (1.23e−4, 4.56e9).
+// Trailing zeros stay (2.00, not 2), so that a number keeps its width while it changes. The
+// ticks of a plot have a format of their own (`formatTicks`): their step says the digits.
 
 /** The minus sign of the numbers shown (U+2212), not the hyphen. */
 const MINUS = '−'
@@ -8,24 +10,58 @@ const MINUS = '−'
 /** Between a number and its units: a space which does not break. */
 const NBSP = ' '
 
+/** Between groups of three digits: a narrow space which does not break. */
+const GROUP = ' '
+
+/** The digits before the decimal point of `text` grouped in threes. */
+function group(text: string): string {
+  const [whole = '', fraction] = text.split('.')
+  const digits = whole.replace(/\B(?=(\d{3})+(?!\d))/g, GROUP)
+  return fraction === undefined ? digits : `${digits}.${fraction}`
+}
+
+/** `1.23e-4` as shown: `1.23e−4`. */
+function exponential(v: number, digits: number): string {
+  const [mantissa = '', exponent = '0'] = v.toExponential(digits).split('e')
+  return `${mantissa}e${exponent.replace('+', '').replace('-', MINUS)}`
+}
+
 /** `v` to 3 significant digits. */
 export function formatNumber(v: number): string {
   if (Number.isNaN(v)) return 'NaN'
   if (!Number.isFinite(v)) return v > 0 ? '∞' : `${MINUS}∞`
-  // rounded first, so that the choice of notation is that of the number shown (999.6 is 1.00e3)
+  // rounded first, so that the choice of notation is that of the number shown (999.6 is 1 000)
   const r = Number(Math.abs(v).toPrecision(3))
   let digits: string
   if (r === 0) {
     digits = '0.00'
-  } else if (r < 1e-3 || r >= 1e4) {
-    const [mantissa = '', exponent = '0'] = r.toExponential(2).split('e')
-    digits = `${mantissa}e${exponent.replace('+', '').replace('-', MINUS)}`
+  } else if (r < 1e-3 || r >= 1e9) {
+    digits = exponential(r, 2)
   } else if (r >= 100) {
-    digits = r.toFixed(0)
+    digits = group(r.toFixed(0))
   } else {
     digits = r.toPrecision(3)
   }
   return v < 0 && r !== 0 ? `${MINUS}${digits}` : digits
+}
+
+/**
+ * The labels of the ticks of an axis, `step` apart: as many decimals as the step has (0, 5, 10;
+ * 4.990, 4.992), grouped as `formatNumber`; an exponent (by the step's digits) where the ticks are
+ * below 0.001 or from 10^9 on.
+ */
+export function formatTicks(ticks: readonly number[], step: number): string[] {
+  const largest = Math.max(...ticks.map(Math.abs))
+  const stepPower = Math.floor(Math.log10(Math.abs(step)))
+  if (!Number.isFinite(stepPower)) return ticks.map(formatNumber)
+  const sign = (v: number, text: string) => (v < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text)
+  if (largest >= 1e9 || largest < 1e-3) {
+    const power = Math.floor(Math.log10(largest || Math.abs(step)))
+    const digits = Math.max(0, power - stepPower)
+    return ticks.map((v) => (v === 0 ? '0' : sign(v, exponential(Math.abs(v), digits))))
+  }
+  const decimals = Math.max(0, -stepPower)
+  return ticks.map((v) => sign(v, group(Math.abs(v).toFixed(decimals))))
 }
 
 /** The units as shown: `um` is µm. */
@@ -63,4 +99,15 @@ export function formatTime(t: number, unit: TimeUnit): string {
 export function formatPosition(um: number): string {
   const text = Math.abs(um).toFixed(1)
   return um < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text
+}
+
+/** An id as words: `central_wall` is "central wall". */
+export function readable(id: string): string {
+  return id.replace(/_+/g, ' ').trim()
+}
+
+/** The name of a study or scene file without its directory and extensions, as words. */
+export function fileTitle(file: string): string {
+  const base = file.split(/[\\/]/).pop() ?? file
+  return readable(base.replace(/(\.(study|scene))?\.json$/, ''))
 }

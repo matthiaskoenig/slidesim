@@ -1,12 +1,9 @@
 // The shell of the viewer in Chromium with WebGPU (SwiftShader): the app page (index.html) on a
 // synthetic store, driven as a user does (keys, clicks, the pointer), and checked against the
 // store's values, which the tests know, and against the pixels of the canvas.
-import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import {
@@ -20,9 +17,7 @@ import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity, formatTime, timeUnit } from '../src/ui/format'
 import { serve, type Served } from '../test/http'
-
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const SLIDESIM = join(REPO, 'target/release/slidesim')
+import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 
 const MESH = fixtureGrid()
 const V = MESH.vertices.length / 2
@@ -345,6 +340,25 @@ test.describe('the shell on a synthetic store', () => {
     await expect(viewer).toHaveAttribute('data-state', 'ready')
   })
 
+  test('a_failed_refresh_shows_over_the_canvas', async ({ page }) => {
+    expectedErrors = [/404/]
+    await rm(join(dir, 'flaky'), { recursive: true, force: true })
+    await cp(join(dir, 'partial'), join(dir, 'flaky'), { recursive: true })
+    const store = join(dir, 'flaky/result.zarr')
+    await open(page, `${server.url}flaky/result.zarr`)
+    const canvas = await page.locator(CANVAS).boundingBox()
+    // the root attributes are gone for a moment: the refresh fails, the layout stays
+    await rename(join(store, 'zarr.json'), join(store, 'zarr.json.away'))
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    const alert = page.locator('.stage-errors')
+    await expect(alert).toContainText('No result/1 store at')
+    expect(await page.locator(CANVAS).boundingBox()).toEqual(canvas)
+    await rename(join(store, 'zarr.json.away'), join(store, 'zarr.json'))
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(alert).toHaveCount(0)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'field:S@0')
+  })
+
   test('scrub_draws_the_last_requested', async ({ page }) => {
     // the earlier a time, the later its chunk of S arrives
     const chunk = /\/grid\/result\.zarr\/fields\/S\/c\/(\d+)\/0$/
@@ -402,18 +416,78 @@ test.describe('the shell on a synthetic store', () => {
     await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
   })
 
+  test('probe_follows_the_view', async ({ page }) => {
+    await open(page)
+    const probe = page.locator('.probe-cursor')
+    const box = await page.locator(CANVAS).boundingBox()
+    if (!box) throw new Error('no canvas')
+    // whole px: a wheel event's coordinates are (a pointer move's are fractional)
+    const a: [number, number] = [
+      Math.round(box.x + box.width * 0.3),
+      Math.round(box.y + box.height * 0.4),
+    ]
+    const b: [number, number] = [a[0] + 40, a[1] + 30]
+    await page.mouse.move(...a)
+    await expect(probe).toHaveAttribute('data-value', /./)
+    const atA = await probe.getAttribute('data-value')
+    // zoomed in about the pointer: the same point stays under it
+    await page.mouse.wheel(0, -400)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect(probe).toHaveAttribute('data-value', atA ?? '')
+    await page.mouse.move(...b)
+    const zoomedB = await probe.getAttribute('data-value')
+    // a double click fits the view while the pointer stays: the probe reads the point now under
+    // it, as a new hover there does
+    await page.mouse.dblclick(...b)
+    await expect(probe).not.toHaveAttribute('data-value', zoomedB ?? '')
+    const afterFit = await probe.getAttribute('data-value')
+    await page.mouse.move(...a)
+    await page.mouse.move(...b)
+    await expect(probe).toHaveAttribute('data-value', afterFit ?? '')
+  })
+
   test('a_missing_store_says_so', async ({ page }) => {
     expectedErrors = [/404/]
-    await page.goto(`/?result=${encodeURIComponent(`${server.url}none/result.zarr`)}`)
+    const later = `${server.url}later/result.zarr`
+    await rm(join(dir, 'later'), { recursive: true, force: true })
+    await page.goto(`/?result=${encodeURIComponent(later)}`)
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-state', 'error')
-    await expect(page.getByRole('alert')).toContainText('none/result.zarr')
-    // another store opens from the form
+    const alert = page.getByRole('alert')
+    await expect(alert).toContainText(`No result/1 store at ${later}`)
+    await expect(page.getByLabel('Result URL')).toHaveValue(later)
+    // the same URL again, still missing: opened again, the same message
+    let asked = 0
+    page.on('request', (request) => {
+      if (request.url() === `${later}/zarr.json`) asked++
+    })
+    await page.getByRole('button', { name: 'Open' }).click()
+    await expect.poll(() => asked).toBe(1)
+    await expect(viewer).toHaveAttribute('data-state', 'error')
+    // the store appears: the same URL opens it
+    await cp(join(dir, 'grid'), join(dir, 'later'), { recursive: true })
+    await page.getByRole('button', { name: 'Open' }).click()
+    await expect(viewer).toHaveAttribute('data-state', 'ready')
+    await drawn(page, 'field:S', 0)
+    // another store opens from the form, and goes into the page's URL
+    await page.goto(`/?result=${encodeURIComponent(`${server.url}none/result.zarr`)}`)
+    await expect(viewer).toHaveAttribute('data-state', 'error')
     await page.getByLabel('Result URL').fill(gridUrl)
     await page.getByRole('button', { name: 'Open' }).click()
     await expect(viewer).toHaveAttribute('data-state', 'ready')
     await drawn(page, 'field:S', 0)
     expect(new URL(page.url()).searchParams.get('result')).toBe(gridUrl)
+  })
+
+  test('an_unreachable_store_names_cors', async ({ page }) => {
+    expectedErrors = [/ERR_CONNECTION_REFUSED|Failed to load resource/]
+    // a port nothing listens on
+    await page.goto(`/?result=${encodeURIComponent('http://127.0.0.1:9/x/result.zarr')}`)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'error')
+    await expect(page.getByRole('alert')).toHaveText(
+      'Cannot read the result/1 store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
+        'unreachable, or its server does not let this page read it (CORS).',
+    )
   })
 
   test('without_webgpu_the_browsers_are_named', async ({ page }) => {
@@ -443,6 +517,14 @@ test.describe('the shell on a synthetic store', () => {
       element.setAttribute('theme', 'dark')
     })
     expect(await colours(viewer)).toEqual(['rgb(20, 23, 28)', 'rgb(230, 233, 238)'])
+    // ?theme=dark on a light page: the page's surface too
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&theme=dark`)
+    await expect(viewer).toHaveAttribute('data-state', 'ready')
+    expect(await colours(viewer)).toEqual(['rgb(20, 23, 28)', 'rgb(230, 233, 238)'])
+    const root = await page.evaluate(
+      () => getComputedStyle(document.documentElement).backgroundColor,
+    )
+    expect(root).toBe('rgb(20, 23, 28)')
   })
 })
 
@@ -546,31 +628,18 @@ for (const size of SIZES) {
 }
 
 test.describe('the shell on a store of slidesim run', () => {
-  test.skip(!existsSync(SLIDESIM), 'needs target/release/slidesim (scripts/check.sh)')
+  const run = process.env[LOBULE_RUN_ENV]
+  test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
 
+  let lobule: Served | undefined
   let store: string
   test.beforeAll(async () => {
-    // The default lobule with the SPT model, 6 outputs over 10 min.
-    const lobules = join(REPO, 'testdata/studies/lobules')
-    const run = join(dir, 'run')
-    const study = JSON.parse(await readFile(join(lobules, 'spt_quick.study.json'), 'utf8')) as {
-      scene: string
-      cells: { model: string }
-      time: { end: number; outputs: number[] }
-    }
-    study.scene = join(lobules, study.scene)
-    study.cells.model = join(lobules, study.cells.model)
-    study.time.end = 600
-    study.time.outputs = [0, 120, 240, 360, 480, 600]
-    const file = join(dir, 'run.study.json')
-    await writeFile(file, JSON.stringify(study))
-    const done = spawnSync(SLIDESIM, ['run', file, '--out', run], {
-      encoding: 'utf8',
-      timeout: 120_000,
-      env: { ...process.env, HWLOC_COMPONENTS: '-gl' },
-    })
-    expect(done.status, `${done.stdout}\n${done.stderr}`).toBe(0)
-    store = `${server.url}${relative(dir, join(run, 'result.zarr'))}`
+    if (run === undefined) return
+    lobule = await serve(run)
+    store = `${lobule.url}result.zarr`
+  })
+  test.afterAll(async () => {
+    await lobule?.close()
   })
 
   for (const size of SIZES) {
@@ -586,11 +655,11 @@ test.describe('the shell on a store of slidesim run', () => {
           await open(page, store)
           await timeSlider(page).focus()
           await page.keyboard.press('End')
-          await drawn(page, 'field:S', 5)
+          await drawn(page, 'field:S', LOBULE_TIMES.length - 1)
           const box = await page.locator(CANVAS).boundingBox()
           if (!box) throw new Error('no canvas')
           await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.4)
-          await expect(page.locator('.course .point')).toHaveCount(6)
+          await expect(page.locator('.course .point')).toHaveCount(LOBULE_TIMES.length)
           await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.55)
           await review(page, testInfo, `shell-lobule-${String(size.width)}-${scheme}.png`)
         })

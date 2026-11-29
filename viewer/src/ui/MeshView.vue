@@ -20,6 +20,8 @@ const props = defineProps<{
   tags: string[]
   /** The pinned point, um. */
   pin: [number, number] | undefined
+  /** What the canvas shows, in words (its accessible name). */
+  description: string
 }>()
 
 const emit = defineEmits<{
@@ -126,6 +128,15 @@ function placeMarker(): void {
 function fit(): void {
   renderer?.view.fit()
   draw()
+  hoverAgain()
+}
+
+/** The mouse over the canvas (CSS px), while it is there: the probe follows a zoom under it. */
+let mouse: [number, number] | undefined
+
+/** The probe at the mouse again, after the view moved under it. */
+function hoverAgain(): void {
+  if (renderer && mouse) emit('hover', renderer.view.toUm(mouse))
 }
 
 defineExpose({ fit })
@@ -165,6 +176,7 @@ function onPointerDown(event: PointerEvent): void {
 
 function onPointerMove(event: PointerEvent): void {
   const at = point(event)
+  if (event.pointerType === 'mouse') mouse = at
   const before = pointers.get(event.pointerId)
   if (!renderer) return
   if (!before) {
@@ -178,6 +190,7 @@ function onPointerMove(event: PointerEvent): void {
       renderer.view.zoomAt(pinch.centre, next.distance / pinch.distance)
       renderer.view.panBy(next.centre[0] - pinch.centre[0], next.centre[1] - pinch.centre[1])
       draw()
+      hoverAgain()
     }
     pinch = next
     return
@@ -216,12 +229,16 @@ function onWheel(event: WheelEvent): void {
   event.preventDefault()
   // pixels, lines or pages of scroll alike: a notch of a wheel is about 100 px
   const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
-  renderer.view.zoomAt(point(event), Math.exp((-event.deltaY * scale) / 500))
+  mouse = point(event)
+  renderer.view.zoomAt(mouse, Math.exp((-event.deltaY * scale) / 500))
   draw()
+  hoverAgain()
 }
 
 function onLeave(event: PointerEvent): void {
-  if (event.pointerType === 'mouse') emit('hover', null)
+  if (event.pointerType !== 'mouse') return
+  mouse = undefined
+  emit('hover', null)
 }
 </script>
 
@@ -229,6 +246,8 @@ function onLeave(event: PointerEvent): void {
   <div class="mesh-view">
     <canvas
       ref="canvas"
+      role="img"
+      :aria-label="description"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"

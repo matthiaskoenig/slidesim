@@ -5,8 +5,15 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { displayUnits, formatNumber, formatPosition, formatTime, type TimeUnit } from './format'
-import { domainOf, niceTicks } from './ticks'
+import {
+  displayUnits,
+  formatNumber,
+  formatPosition,
+  formatTicks,
+  formatTime,
+  type TimeUnit,
+} from './format'
+import { domainOf, niceTicks, tickStep } from './ticks'
 import type { CoursePoint } from './types'
 
 const props = defineProps<{
@@ -48,25 +55,27 @@ const plot = computed(() => {
   if (points.length === 0 || width.value <= 0) return undefined
   const [y0, y1] = domainOf(points.map((p) => p.value))
   const yTicks = niceTicks(y0, y1, 4)
-  const labels = yTicks.map(formatNumber)
+  const labels = formatTicks(yTicks, tickStep(y0, y1, 4))
   const left = Math.ceil(Math.max(...labels.map((l) => l.length)) * DIGIT) + 10
   const top = 8
   const bottom = 22
   const innerH = HEIGHT - top - bottom
-  // room for half the last time's label right of the axis's end
   const seconds = props.unit.seconds
   const tFirst = points[0]?.time ?? 0
   const tLast = points.at(-1)?.time ?? 0
-  const right = Math.ceil((formatNumber(tLast / seconds).length * DIGIT) / 2) + 2
-  const innerW = Math.max(width.value - left - right, 10)
   const [x0, x1] = tLast > tFirst ? [tFirst, tLast] : [tFirst - 1, tFirst + 1]
+  // about one time tick per 70 px
+  const count = Math.max(2, Math.floor((width.value - left - 12) / 70))
+  const xValues = niceTicks(x0 / seconds, x1 / seconds, count)
+  const xLabels = formatTicks(xValues, tickStep(x0 / seconds, x1 / seconds, count))
+  // room for half the label of a tick at the axis's end
+  const right = Math.max(12, Math.ceil(((xLabels.at(-1)?.length ?? 0) * DIGIT) / 2) + 2)
+  const innerW = Math.max(width.value - left - right, 10)
   const sx = (time: number) => left + ((time - x0) / (x1 - x0)) * innerW
   const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
   // 1 px lines on the pixel grid
   const crisp = (n: number) => Math.round(n) + 0.5
-  const xTicks = niceTicks(x0 / seconds, x1 / seconds, Math.max(2, Math.floor(innerW / 70))).map(
-    (v) => ({ x: crisp(sx(v * seconds)), label: formatNumber(v) }),
-  )
+  const xTicks = xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' }))
   const finite = points.filter((p) => Number.isFinite(p.value))
   return {
     left,
@@ -120,8 +129,8 @@ const where = computed(() =>
       >
         <g class="grid">
           <line
-            v-for="tick in plot.yTicks"
-            :key="`y${tick.label}`"
+            v-for="(tick, i) in plot.yTicks"
+            :key="`y${String(i)}`"
             :x1="plot.left"
             :x2="plot.right"
             :y1="tick.y"
@@ -132,8 +141,8 @@ const where = computed(() =>
           <line :x1="plot.crispLeft" :x2="plot.crispLeft" :y1="plot.top" :y2="plot.bottom" />
           <line :x1="plot.left" :x2="plot.right" :y1="plot.crispBottom" :y2="plot.crispBottom" />
           <text
-            v-for="tick in plot.yTicks"
-            :key="`yl${tick.label}`"
+            v-for="(tick, i) in plot.yTicks"
+            :key="`yl${String(i)}`"
             :x="plot.left - 6"
             :y="tick.y"
             text-anchor="end"
@@ -142,8 +151,8 @@ const where = computed(() =>
             {{ tick.label }}
           </text>
           <text
-            v-for="tick in plot.xTicks"
-            :key="`xl${tick.label}`"
+            v-for="(tick, i) in plot.xTicks"
+            :key="`xl${String(i)}`"
             :x="tick.x"
             :y="plot.bottom + 15"
             text-anchor="middle"

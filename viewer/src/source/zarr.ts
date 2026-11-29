@@ -149,7 +149,13 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   try {
     bytes = await store.get('/zarr.json', { cache: 'no-store' })
   } catch (error) {
-    throw new Error(`cannot read the result/1 store at ${href}: ${String(error)}`, { cause: error })
+    // fetch rejects with a TypeError, and says no more, where the network or the server's CORS
+    // headers keep the response from the page
+    const reason =
+      error instanceof TypeError
+        ? 'the URL is unreachable, or its server does not let this page read it (CORS)'
+        : String(error)
+    throw new Error(`cannot read the result/1 store at ${href}: ${reason}`, { cause: error })
   }
   if (!bytes) throw new Error(`no result/1 store at ${href} (no zarr.json)`)
   let root: { zarr_format?: unknown; node_type?: unknown; attributes?: Partial<ResultMeta> }

@@ -6,7 +6,7 @@
 import { ref, watch } from 'vue'
 import { COLORMAP_NAMES, type ColormapName } from '../gpu/colormap'
 import { tagColour } from '../gpu/style'
-import { displayUnits } from './format'
+import { displayUnits, readable } from './format'
 import { RANGE_MODES, round3, type RangeMode } from './range'
 import type { LayerOption } from './types'
 
@@ -99,7 +99,6 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
         <select
           id="range-mode"
           class="input"
-          aria-label="Range"
           :value="rangeMode"
           @change="setMode(($event.target as HTMLSelectElement).value as RangeMode)"
         >
@@ -155,7 +154,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
             @change="toggleTag(name, ($event.target as HTMLInputElement).checked)"
           />
           <span class="swatch" :style="{ background: swatch(name) }"></span>
-          <span>{{ name }}</span>
+          <span>{{ readable(name) }}</span>
         </label>
       </div>
     </div>
@@ -232,14 +231,6 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 
 .check input {
   margin: 0;
-}
-
-.swatch {
-  display: inline-block;
-  width: 12px;
-  height: 3px;
-  border-radius: 1px;
-  box-shadow: 0 0 0 1px rgb(15 15 15);
 }
 
 @container (max-width: 719px) {

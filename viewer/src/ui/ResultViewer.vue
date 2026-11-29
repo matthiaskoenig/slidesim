@@ -10,7 +10,7 @@ import type { ColormapName } from '../gpu/colormap'
 import { cellIndexOfTriangles } from '../gpu/geometry'
 import type { ResultSource } from '../source/types'
 import ColorLegend from './ColorLegend.vue'
-import { formatTime, timeUnit } from './format'
+import { fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
 import { extent, FrameLoader, isAbort, layerKey, type Layer } from './frames'
 import { interpolate, Locator, type Hit } from './locate'
 import MeshView from './MeshView.vue'
@@ -70,7 +70,10 @@ const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(n
 const tags = ref(meta.value.tags.filter((tag) => tag.dim === 1).map((tag) => tag.name))
 const playing = ref(false)
 const speed = ref(2)
-const error = ref('')
+/** A load of the store's values failed (cleared by the next which succeeds). */
+const frameError = ref('')
+/** Looking for new times failed (cleared by the next refresh which succeeds). */
+const refreshError = ref('')
 
 // the frame on the canvas: the one of the slider's time once it is loaded
 interface Frame {
@@ -131,9 +134,10 @@ watch(
       .load(l, time, { signal: controller.signal, urgent: true })
       .then((values) => {
         if (controller.signal.aborted) return
+        frameError.value = ''
         show(values)
       })
-      .catch(fail)
+      .catch(failFrame)
       .finally(() => {
         if (frameController !== controller) return
         frameController = undefined
@@ -143,25 +147,36 @@ watch(
   { immediate: true },
 )
 
-// the range over all written times: every frame of the layer, loaded in the background
+// the range over all written times: every frame of the layer, loaded in the background; when
+// more times are written, only those load, and their extents join the known one
 const allExtent = shallowRef<[number, number]>()
 const allProgress = ref<[number, number]>()
 let allController: AbortController | undefined
+/** The extent of the layer's times `0 .. upTo - 1`, once all of them were loaded. */
+let allKnown: { layer: Layer; upTo: number; extent: [number, number] | undefined } | undefined
 watch(
   [layer, written, rangeMode],
-  ([l, w, mode], previous) => {
+  ([l, w, mode]) => {
     allController?.abort()
     allController = undefined
-    // (the first call has no previous values: `[]`)
-    if (previous[0] !== l) allExtent.value = undefined
+    if (allKnown && allKnown.layer !== l) {
+      allKnown = undefined
+      allExtent.value = undefined
+    }
     if (!l || mode !== 'all') {
+      allProgress.value = undefined
+      return
+    }
+    const known = allKnown ?? { layer: l, upTo: 0, extent: undefined }
+    if (known.upTo >= w) {
+      allExtent.value = known.extent
       allProgress.value = undefined
       return
     }
     const controller = new AbortController()
     allController = controller
-    const times = Array.from({ length: w }, (_, k) => k)
-    let done = times.filter((k) => loader.extent(l, k) !== undefined).length
+    const times = Array.from({ length: w - known.upTo }, (_, k) => known.upTo + k)
+    let done = known.upTo + times.filter((k) => loader.extent(l, k) !== undefined).length
     allProgress.value = [done, w]
     Promise.all(
       times.map(async (k) => {
@@ -173,10 +188,15 @@ watch(
     )
       .then(() => {
         if (controller.signal.aborted) return
-        allExtent.value = unionOf(times.map((k) => loader.extent(l, k) ?? null))
+        const extent = unionOf([
+          known.extent ?? null,
+          ...times.map((k) => loader.extent(l, k) ?? null),
+        ])
+        allKnown = { layer: l, upTo: w, extent }
+        allExtent.value = extent
         allProgress.value = undefined
       })
-      .catch(fail)
+      .catch(failFrame)
   },
   { immediate: true },
 )
@@ -223,21 +243,28 @@ const probeValue = computed(() => {
 const course = shallowRef<CoursePoint[]>([])
 const courseProgress = ref<[number, number]>()
 let courseController: AbortController | undefined
+/** The points of the course shown: a new point or layer starts again, more times add to it. */
+let courseKnown: { hit: Hit; layer: Layer; points: CoursePoint[] } | undefined
 watch(
   [pinHit, layer, written],
-  ([hit, l, w], previous) => {
+  ([hit, l, w]) => {
     courseController?.abort()
     courseController = undefined
-    // a new point or layer starts empty; more times keep the points until the new ones are in
-    if (previous[0] !== hit || previous[1] !== l) course.value = []
     courseProgress.value = undefined
+    if (!courseKnown || courseKnown.hit !== hit || courseKnown.layer !== l) {
+      courseKnown = undefined
+      course.value = []
+    }
     if (!hit || !l) return
+    const have = courseKnown?.points ?? []
+    if (have.length >= w) return
     const controller = new AbortController()
     courseController = controller
-    let done = 0
-    courseProgress.value = [0, w]
+    let done = have.length
+    courseProgress.value = [done, w]
     Promise.all(
-      Array.from({ length: w }, async (_, k) => {
+      Array.from({ length: w - have.length }, async (_, i) => {
+        const k = have.length + i
         const values = await loader.load(l, k, { signal: controller.signal })
         done++
         if (!controller.signal.aborted) courseProgress.value = [done, w]
@@ -246,10 +273,11 @@ watch(
     )
       .then((points) => {
         if (controller.signal.aborted) return
-        course.value = points
+        courseKnown = { hit, layer: l, points: [...have, ...points] }
+        course.value = courseKnown.points
         courseProgress.value = undefined
       })
-      .catch(fail)
+      .catch(failFrame)
   },
   { immediate: true },
 )
@@ -289,7 +317,7 @@ function step(): void {
   if (l) {
     for (const k of [t.value + 1, t.value + 2]) {
       if (k < written.value) {
-        loader.load(l, k, { signal: aheadController?.signal }).catch(ignoreAbort)
+        loader.load(l, k, { signal: aheadController?.signal }).catch(failFrame)
       }
     }
   }
@@ -321,10 +349,10 @@ function refresh(): Promise<void> {
     .refresh()
     .then(
       () => {
-        error.value = ''
+        refreshError.value = ''
       },
       (e: unknown) => {
-        error.value = e instanceof Error ? e.message : String(e)
+        refreshError.value = message(e)
       },
     )
     .finally(() => {
@@ -350,13 +378,17 @@ onBeforeUnmount(() => {
   offChange()
 })
 
-function ignoreAbort(e: unknown): void {
-  if (!isAbort(e)) fail(e)
+/** A failed load (not a cancelled one): shown over the canvas. */
+function failFrame(e: unknown): void {
+  if (isAbort(e)) return
+  frameError.value = message(e)
 }
 
-function fail(e: unknown): void {
-  if (isAbort(e)) return
-  error.value = e instanceof Error ? e.message : String(e)
+/** An error as a sentence. */
+function message(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e)
+  const capital = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`
 }
 
 function onDrawn(key: string, r: string): void {
@@ -399,15 +431,39 @@ const statusText = computed(() =>
     : `${String(written.value)} of ${String(T)} times written`,
 )
 const timeShown = computed(() => formatTime(source.times[frame.value?.t ?? 0] ?? 0, unit))
-const title = computed(() => meta.value.study.replace(/\.study\.json$/, ''))
+/** The study by name; the scene, and the slide it lies on, beside it. */
+const title = computed(() => fileTitle(meta.value.study))
+const facts = computed(() => {
+  const out = [{ key: 'scene', value: fileTitle(meta.value.scene), title: meta.value.scene }]
+  const slide = meta.value.slide
+  if (slide) out.push({ key: 'slide', value: slide.name, title: slide.name })
+  const n = meta.value.refinements
+  if (n > 0)
+    out.push({ key: 'refined', value: `${String(n)}\u00d7`, title: `${String(n)} refinements` })
+  return out
+})
+
+/** The canvas in words: the layer, the time, the colormap and its range. */
+const canvasDescription = computed(() => {
+  const name = layerOption.value?.id ?? ''
+  if (!frame.value) return `The mesh of ${title.value}`
+  const [lo, hi] = range.value
+  const u = units.value
+  return (
+    `${readable(name)} on the mesh at ${timeShown.value}, ${colormap.value} from ` +
+    `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
+  )
+})
 </script>
 
 <template>
   <div class="shell">
     <header class="head">
       <div class="title">
-        <h1>{{ title }}</h1>
-        <span class="scene">{{ meta.scene }}</span>
+        <h1 :title="meta.study">{{ title }}</h1>
+        <span v-for="fact in facts" :key="fact.key" class="fact" :title="fact.title">
+          <span class="fact-key">{{ fact.key }}</span> {{ fact.value }}
+        </span>
       </div>
       <div class="state">
         <span class="status">{{ statusText }}</span>
@@ -437,7 +493,6 @@ const title = computed(() => meta.value.study.replace(/\.study\.json$/, ''))
       :range="range"
       @fit="fitView"
     />
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div class="stage">
       <MeshView
         ref="meshView"
@@ -449,12 +504,17 @@ const title = computed(() => meta.value.study.replace(/\.study\.json$/, ''))
         :edges="edges"
         :tags="tags"
         :pin="pin"
+        :description="canvasDescription"
         @hover="(um) => (hover = um ?? undefined)"
         @pin="(um) => (pin = um)"
         @drawn="onDrawn"
         @error="(message) => emit('error', message)"
       />
       <p v-if="written === 0" class="stage-note">No output time is written yet.</p>
+      <div v-if="frameError || refreshError" class="stage-errors" role="alert">
+        <p v-if="frameError">{{ frameError }}</p>
+        <p v-if="refreshError">{{ refreshError }}</p>
+      </div>
     </div>
     <TimeBar
       v-model:t="t"
@@ -502,10 +562,9 @@ const title = computed(() => meta.value.study.replace(/\.study\.json$/, ''))
   grid-template-areas:
     'head head'
     'tools tools'
-    'error error'
     'stage side'
     'times side';
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr) 300px;
   box-sizing: border-box;
   height: 100%;
@@ -523,7 +582,7 @@ const title = computed(() => meta.value.study.replace(/\.study\.json$/, ''))
 
 .title {
   display: flex;
-  gap: 8px;
+  gap: 14px;
   align-items: baseline;
   min-width: 0;
 }
@@ -537,7 +596,15 @@ h1 {
   white-space: nowrap;
 }
 
-.scene,
+.fact {
+  white-space: nowrap;
+}
+
+.fact-key {
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+}
+
 .status {
   overflow: hidden;
   color: var(--_fg-soft);
@@ -558,12 +625,28 @@ h1 {
   border-bottom: 1px solid var(--_line);
 }
 
-.error {
-  grid-area: error;
-  margin: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--_line);
+.stage-errors {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+  box-shadow: var(--_shadow);
   color: var(--_error);
+  pointer-events: none;
+}
+
+.stage-errors p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .stage {
@@ -606,7 +689,6 @@ h1 {
     grid-template-areas:
       'head'
       'tools'
-      'error'
       'stage'
       'times'
       'side';

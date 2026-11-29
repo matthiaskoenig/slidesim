@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { domainOf, niceTicks } from '../src/ui/ticks'
+import { formatTicks } from '../src/ui/format'
+import { domainOf, niceTicks, tickStep } from '../src/ui/ticks'
 
 describe('ticks', () => {
   test('round_steps_within_the_domain', () => {
@@ -8,6 +9,17 @@ describe('ticks', () => {
     expect(niceTicks(-1.2, 1.2)).toEqual([-1, 0, 1])
     expect(niceTicks(-1.2, 1.2, 6)).toEqual([-1, -0.5, 0, 0.5, 1])
     expect(niceTicks(2, 2)).toEqual([2])
+  })
+
+  test('a_narrow_domain_has_distinct_labels', () => {
+    const [lo, hi] = domainOf([4.99, 4.993, 4.998])
+    const step = tickStep(lo, hi)
+    const ticks = niceTicks(lo, hi)
+    expect(ticks.length).toBeGreaterThan(1)
+    const labels = formatTicks(ticks, step)
+    expect(new Set(labels).size).toBe(ticks.length)
+    for (const [i, label] of labels.entries())
+      expect(Number(label)).toBeCloseTo(ticks[i] ?? NaN, 12)
   })
 
   test('domain_padded', () => {

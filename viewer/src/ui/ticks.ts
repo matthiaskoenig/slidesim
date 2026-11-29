@@ -15,12 +15,18 @@ export function domainOf(values: readonly number[]): [number, number] {
   return [lo - pad, hi + pad]
 }
 
-/** Round values within [lo, hi], about `count` of them. */
-export function niceTicks(lo: number, hi: number, count = 4): number[] {
-  if (!(hi > lo) || !Number.isFinite(lo) || !Number.isFinite(hi)) return [lo]
+/** The step of about `count` ticks over [lo, hi]: 1, 2 or 5 times a power of ten. */
+export function tickStep(lo: number, hi: number, count = 4): number {
+  if (!(hi > lo) || !Number.isFinite(lo) || !Number.isFinite(hi)) return 0
   const raw = (hi - lo) / Math.max(count, 1)
   const power = 10 ** Math.floor(Math.log10(raw))
-  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw) ?? 10 * power
+  return [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw) ?? 10 * power
+}
+
+/** Round values within [lo, hi], `tickStep` apart. */
+export function niceTicks(lo: number, hi: number, count = 4): number[] {
+  const step = tickStep(lo, hi, count)
+  if (step === 0) return [lo]
   const ticks: number[] = []
   for (let k = Math.ceil(lo / step); k * step <= hi + step * 1e-9; k++) {
     // k * step, not a running sum: no 0.30000000000000004

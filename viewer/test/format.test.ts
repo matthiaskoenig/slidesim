@@ -1,14 +1,19 @@
 import { describe, expect, test } from 'vitest'
 import {
+  fileTitle,
   formatNumber,
+  formatTicks,
   formatPosition,
   formatQuantity,
   formatTime,
+  readable,
   timeUnit,
 } from '../src/ui/format'
 
 describe('format', () => {
   test('three_significant_digits', () => {
+    const g = ' '
+    const m = '−'
     const cases: [number, string][] = [
       [0, '0.00'],
       [-0, '0.00'],
@@ -17,21 +22,46 @@ describe('format', () => {
       [12.345, '12.3'],
       [99.96, '100'],
       [123.4, '123'],
-      [999.6, '1000'],
-      [1234, '1230'],
-      [9996, '1.00e4'],
-      [12345, '1.23e4'],
+      [999.4, '999'],
+      [999.6, `1${g}000`],
+      [1234, `1${g}230`],
+      [9996, `10${g}000`],
+      [12345, `12${g}300`],
+      [852_049, `852${g}000`],
+      [999_499_999, `999${g}000${g}000`],
+      [999_500_000, '1.00e9'],
+      [4.56e9, '4.56e9'],
       [0.001, '0.00100'],
       [0.0012345, '0.00123'],
       [0.00099996, '0.00100'],
-      [0.00012345, '1.23e−4'],
-      [-1.5, '−1.50'],
-      [-0.0004, '−4.00e−4'],
-      [-1e-30, '−1.00e−30'],
+      [0.00099949, `9.99e${m}4`],
+      [0.00012345, `1.23e${m}4`],
+      [-1.5, `${m}1.50`],
+      [-1234, `${m}1${g}230`],
+      [-0.0004, `${m}4.00e${m}4`],
+      [-1e-30, `${m}1.00e${m}30`],
       [Infinity, '∞'],
       [NaN, 'NaN'],
     ]
     for (const [v, text] of cases) expect(formatNumber(v), String(v)).toBe(text)
+  })
+
+  test('ticks_take_the_digits_of_their_step', () => {
+    const m = '\u2212'
+    expect(formatTicks([0, 2, 4], 2)).toEqual(['0', '2', '4'])
+    expect(formatTicks([0, 5, 10], 5)).toEqual(['0', '5', '10'])
+    expect(formatTicks([0.2, 0.4, 0.6], 0.2)).toEqual(['0.2', '0.4', '0.6'])
+    // a narrow domain: every label differs
+    const narrow = [4.99, 4.992, 4.994, 4.996, 4.998]
+    const labels = formatTicks(narrow, 0.002)
+    expect(labels).toEqual(['4.990', '4.992', '4.994', '4.996', '4.998'])
+    expect(new Set(labels).size).toBe(narrow.length)
+    expect(formatTicks([-1, 0, 1], 1)).toEqual([`${m}1`, '0', '1'])
+    expect(formatTicks([0, 5000, 10000], 5000)).toEqual(['0', '5\u202f000', '10\u202f000'])
+    // extreme magnitudes: an exponent with the step's digits
+    expect(formatTicks([2e-4, 4e-4], 2e-4)).toEqual([`2e${m}4`, `4e${m}4`])
+    expect(formatTicks([1.5e-4, 1.6e-4], 1e-5)).toEqual([`1.5e${m}4`, `1.6e${m}4`])
+    expect(formatTicks([0, 2e9, 4e9], 2e9)).toEqual(['0', '2e9', '4e9'])
   })
 
   test('units_after_a_space_which_does_not_break', () => {
@@ -55,5 +85,13 @@ describe('format', () => {
     expect(formatPosition(30123.456)).toBe('30123.5')
     expect(formatPosition(-2.04)).toBe('−2.0')
     expect(formatPosition(-0.04)).toBe('0.0')
+  })
+
+  test('names_as_words', () => {
+    expect(readable('central_wall')).toBe('central wall')
+    expect(readable('S_ext__exchange')).toBe('S ext exchange')
+    expect(fileTitle('spt_quick.study.json')).toBe('spt quick')
+    expect(fileTitle('ring1.scene.json')).toBe('ring1')
+    expect(fileTitle('/a/b/scene.json')).toBe('scene')
   })
 })

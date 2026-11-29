@@ -12,6 +12,8 @@ const PORT = 5181
 
 export default defineConfig({
   testDir: 'e2e',
+  // the store of slidesim run, once for all workers (where the native binary exists)
+  globalSetup: './e2e/global-setup.ts',
   outputDir: 'test-results',
   workers: 1,
   fullyParallel: false,
