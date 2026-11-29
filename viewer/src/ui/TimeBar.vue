@@ -27,14 +27,17 @@ const now = computed(() =>
 const end = computed(() =>
   props.written > 0 ? formatTime(props.times[last.value] ?? 0, props.unit) : '-',
 )
-/** The widest time of the store, so that the text keeps its width while it plays. */
-const widest = computed(() => {
-  let wide = ''
-  for (const time of props.times) {
-    const text = formatTime(time, props.unit)
-    if (text.length > wide.length) wide = text
-  }
-  return wide
+/**
+ * Texts at least as wide as any time of the store, so that the texts keep their slots while it
+ * plays: each form of the times (`# min`, `#.# min`) with each digit in all of its places. The
+ * widest of them is as wide as the widest time whatever the widths of the font's digits.
+ */
+const ghosts = computed(() => {
+  const forms = new Set<string>()
+  for (const time of props.times) forms.add(formatTime(time, props.unit).replace(/\d/g, '#'))
+  return [...forms].flatMap((form) =>
+    Array.from({ length: 10 }, (_, d) => form.replaceAll('#', String(d))),
+  )
 })
 
 function onSlider(event: Event): void {
@@ -73,14 +76,14 @@ function onSlider(event: Event): void {
       @input="onSlider"
     />
     <span class="times">
-      <span class="time-slot">
+      <span class="time-slot time-slot-now">
         <span class="time-now">{{ now }}</span>
-        <span class="time-ghost" aria-hidden="true">{{ widest }}</span>
+        <span v-for="g in ghosts" :key="g" class="time-ghost" aria-hidden="true">{{ g }}</span>
       </span>
       <span class="time-sep">/</span>
       <span class="time-slot">
         <span class="time-end">{{ end }}</span>
-        <span class="time-ghost" aria-hidden="true">{{ widest }}</span>
+        <span v-for="g in ghosts" :key="g" class="time-ghost" aria-hidden="true">{{ g }}</span>
       </span>
     </span>
     <label class="speed">
@@ -128,9 +131,13 @@ function onSlider(event: Event): void {
   visibility: hidden;
 }
 
+/* the time shown in bold, its slot's ghosts too: they are as wide as it */
+.time-slot-now {
+  font-weight: 600;
+}
+
 .time-now {
   color: var(--_fg);
-  font-weight: 600;
 }
 
 .time-sep,

@@ -8,9 +8,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
-import { cellIndexOfTriangles } from '../gpu/geometry'
+import { cellIndexOfTriangles, perTriangle } from '../gpu/geometry'
 import type { SlideState } from '../gpu/renderer'
-import { openSlide, slideMismatch, type SlideSource } from '../source/slide'
+import { openSlide, shownSlideName, slideMismatch, type SlideSource } from '../source/slide'
 import type { ResultSource } from '../source/types'
 import ColorLegend from './ColorLegend.vue'
 import { fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
@@ -149,12 +149,7 @@ const meshValues = computed<MeshValues | undefined>(() => {
   if (!f) return undefined
   const key = frameKey(f.layer, f.t)
   if (f.layer.kind === 'field') return { key, kind: 'nodal', data: f.values }
-  const data = new Float64Array(cellIndex.length)
-  for (let k = 0; k < cellIndex.length; k++) {
-    const i = cellIndex[k] ?? -1
-    data[k] = i < 0 ? NaN : (f.values[i] ?? NaN)
-  }
-  return { key, kind: 'element', data }
+  return { key, kind: 'element', data: perTriangle(cellIndex, f.values) }
 })
 
 let frameController: AbortController | undefined
@@ -569,7 +564,7 @@ const canvasDescription = computed(() => {
       :layers="layers"
       :tag-names="tagNames"
       :range="range"
-      :has-slide="slideSource !== undefined"
+      :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
       @fit="fitView"
     />
     <div class="stage">
@@ -730,7 +725,8 @@ h1 {
   background: var(--_bg-card);
   box-shadow: var(--_shadow);
   color: var(--_error);
-  pointer-events: none;
+  /* over the top of the canvas only: its text (a URL, a CORS message) is there to be copied */
+  user-select: text;
 }
 
 .stage-errors p {
@@ -791,8 +787,9 @@ h1 {
     gap: 2px 12px;
   }
 
+  /* proportional to the element's width (its container's), also embedded narrow in a wide page */
   .stage {
-    height: min(72vw, 60vh);
+    height: min(72cqw, 60vh);
     min-height: 240px;
   }
 

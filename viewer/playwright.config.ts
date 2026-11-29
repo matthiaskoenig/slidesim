@@ -6,9 +6,9 @@ import { defineConfig } from '@playwright/test'
 // SwiftShader also on a machine with a GPU, so that the pixels are the same everywhere. Without
 // `--use-angle=swiftshader`, `--enable-features=Vulkan` and `--use-vulkan=swiftshader`, a frame
 // presented to a canvas ends the GPU instance ("A valid external Instance reference no longer
-// exists"), while drawing into a texture works; the last one matters on a machine without a GPU
-// (as the CI runners), where the first two alone are not enough. One worker: the local runs share the machine with the simulations
-// (docs/development.md).
+// exists"), while drawing into a texture works. On a machine with a GPU the first two are enough;
+// one without (the CI runners) needs the third as well. One worker: the local runs share the
+// machine with the simulations (docs/development.md).
 const PORT = 5181
 
 export default defineConfig({

@@ -4,6 +4,8 @@
 // Trailing zeros stay (2.00, not 2), so that a number keeps its width while it changes. Labels
 // which 3 digits would not tell apart take more (`distinctDigits`: the legend of a narrow range).
 // The ticks of a plot have a format of their own (`formatTicks`): their step says the digits.
+// The output times have theirs too (`formatTime`): the digits which tell them apart, without
+// trailing zeros (0 s, 60 s, 1.5 min), since they are read beside one another (0 s / 120 s).
 
 /** The minus sign of the numbers shown (U+2212), not the hyphen. */
 const MINUS = '−'
@@ -93,23 +95,28 @@ export interface TimeUnit {
   name: 's' | 'min' | 'h'
   /** Seconds per unit. */
   seconds: number
+  /** The significant digits which tell the times apart in this unit (`distinctDigits`). */
+  digits: number
 }
 
 /**
  * The unit of `times` (s), by the last one, also of a run not computed to its end (so that the
- * unit never changes during it): s below 10 min, min up to 10 h (a run of 600 min reads 7.00 min
- * at 7 min), h beyond.
+ * unit never changes during it): s below 10 min, min up to 10 h (a run of 600 min reads 7 min
+ * at 7 min), h beyond. With it the digits which tell all of `times` apart.
  */
 export function timeUnit(times: ArrayLike<number>): TimeUnit {
   const last = times.length > 0 ? Math.abs(times[times.length - 1] ?? 0) : 0
-  if (last < 600) return { name: 's', seconds: 1 }
-  if (last <= 36000) return { name: 'min', seconds: 60 }
-  return { name: 'h', seconds: 3600 }
+  const [name, seconds]: [TimeUnit['name'], number] =
+    last < 600 ? ['s', 1] : last <= 36000 ? ['min', 60] : ['h', 3600]
+  return { name, seconds, digits: distinctDigits(Array.from(times, (t) => t / seconds)) }
 }
 
-/** The time `t` (s) in `unit`, as `formatQuantity`. */
+/** The time `t` (s) in `unit`, to its digits, without trailing zeros: `0 s`, `1.5 min`. */
 export function formatTime(t: number, unit: TimeUnit): string {
-  return formatQuantity(t / unit.seconds, unit.name)
+  const text = formatNumber(t / unit.seconds, unit.digits)
+    .replace(/(\.\d*?)0+(?=e|$)/, '$1')
+    .replace(/\.(?=e|$)/, '')
+  return `${text}${NBSP}${unit.name}`
 }
 
 /** A position in um, to 0.1 um: a coordinate, not a value of the model. */

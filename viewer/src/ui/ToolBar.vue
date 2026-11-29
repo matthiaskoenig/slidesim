@@ -1,10 +1,10 @@
 <!--
   The toolbar: what the mesh is coloured by (layer, colormap, range, opacity) and the lines over it
   (edges, the outlines of the tags), a fit of the view, and, under a result with a slide, the
-  slide (shown or not, its brightness, contrast and opacity) on a row of its own.
+  slide (its name, shown or not, its brightness, contrast and opacity) on a row of its own.
 -->
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { COLORMAP_NAMES, type ColormapName } from '../gpu/colormap'
 import { tagColour } from '../gpu/style'
 import { displayUnits, readable } from './format'
@@ -16,9 +16,10 @@ const props = defineProps<{
   tagNames: string[]
   /** The range drawn now: what the inputs show while the range is not fixed. */
   range: [number, number]
-  /** Whether there is a slide under the mesh: its controls are shown. */
-  hasSlide?: boolean
+  /** The name of the slide under the mesh, if there is one: its controls are shown. */
+  slideName?: string | undefined
 }>()
+const hasSlide = computed(() => props.slideName !== undefined)
 
 const layer = defineModel<string>('layer', { required: true })
 const colormap = defineModel<ColormapName>('colormap', { required: true })
@@ -186,6 +187,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
             <input v-model="slideOn" type="checkbox" aria-label="Show the slide" />
             <span>Show</span>
           </label>
+          <span class="slide-name" :title="slideName">{{ slideName }}</span>
         </div>
       </div>
       <label class="control control-slider">
@@ -303,6 +305,14 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 
 .check input {
   margin: 0;
+}
+
+.slide-name {
+  overflow: hidden;
+  max-width: 28ch;
+  color: var(--_fg-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* the slide's controls start a row of their own */

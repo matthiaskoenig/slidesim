@@ -18,6 +18,7 @@ function fakeSource(tile = 256): { source: SlideSource; pending: Pending[]; abor
   const source: SlideSource = {
     url: 'http://x/slide.zarr',
     name: 'fake',
+    storeName: 'slide',
     version: '0.5',
     channels: 3,
     rgb: true,

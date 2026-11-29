@@ -286,22 +286,25 @@ The end-to-end tests (`e2e/`, Playwright) drive the renderer on a page of the Vi
 (`e2e/harness/render.html`) in headless Chromium with WebGPU on SwiftShader, Chromium's CPU
 implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
 --use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-features=Vulkan
---use-vulkan=swiftshader` (`playwright.config.ts`): without the last three, the first frame
-presented to a canvas ends the GPU instance (on a machine without a GPU, as the CI runners,
-already without the last one). They compare the pixels of screenshots with the colormap: a linear field at
-device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell values, edges
-and tags (also across a change of store), a lost device (restored, or not), `destroy()`, a change
-of the device-pixel ratio, and a store of `slidesim run` (skipped without the binary). The slide
-tests (`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts` in both layouts:
-marks at known micrometres under mesh vertices at the corners of a slide-sized scene, at every
-level, within 0.15 device px; the pixels across tile borders equal to the source pixels, their
-means, and the apron's share; the requests of only the visible tiles; brightness, contrast and
-opacity; and the slide's controls and refusals in the app. They keep screenshots on a neutral
-background in `test-results/` for a look by eye. `e2e/site.spec.ts` bundles the viewer's page of
-the site (`scripts/viewer/bundle.sh`, below) with a synthetic store as its example and serves it
-as GitHub Pages would: the page opens its example, the store and the slide of `?result=` and
-`?slide=`, takes the colour scheme of the documentation's palette, fills the page below its header,
-and holds at 390 px without horizontal scroll. There are no console errors in any of them.
+--use-vulkan=swiftshader` (`playwright.config.ts`). Without the last three, the first frame
+presented to a canvas ends the GPU instance. A machine with a GPU needs only
+`--use-angle=swiftshader` and `--enable-features=Vulkan`; one without a GPU, such as a CI runner,
+needs `--use-vulkan=swiftshader` too. They compare the pixels of screenshots with the colormap: a
+linear field at device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell
+values, edges and tags (also across a change of store), a lost device (restored, or not),
+`destroy()`, a change of the device-pixel ratio, and a store of `slidesim run` (skipped without the
+binary). The slide tests (`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts`
+in both layouts: marks at known micrometres under mesh vertices at the corners of a slide-sized
+scene, at every level, within 0.15 device px; the pixels across tile borders equal to the source
+pixels, their means, and the apron's share; the requests of only the visible tiles; brightness,
+contrast and opacity; and the slide's controls and refusals in the app. They keep screenshots on a
+neutral background in `test-results/` for a look by eye. `e2e/site.spec.ts` bundles the viewer's
+page of the site (`scripts/viewer/bundle.sh`, below) with a synthetic store as its example and
+serves it as GitHub Pages would: the page opens its example, the store and the slide of `?result=`
+and `?slide=` (the slide's tiles drawn), takes the colour scheme of its own site's palette of the
+documentation (not another project site's of the origin), inside the element's shadow root too,
+fills the page below its header, and holds at 390 px without horizontal scroll. There are no console
+errors in any of them.
 
 The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
 result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it

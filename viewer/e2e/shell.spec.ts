@@ -158,7 +158,7 @@ test.describe('the shell on a synthetic store', () => {
     await open(page)
     await expect(timeText(page)).toHaveText(formatTime(0, UNIT))
     // 4 min of output times read in seconds
-    expect(formatTime(60, UNIT)).toBe('60.0\u00a0s')
+    expect(formatTime(60, UNIT)).toBe('60\u00a0s')
     const first = await shot(page)
     const colours = new Set<string>()
     for (let k = 0; k < first.data.length; k += 4 * 97) {
@@ -401,15 +401,12 @@ test.describe('the shell on a synthetic store', () => {
     expect(panned.data.equals(fitted.data)).toBe(false)
     await expect(page.locator('.pin-marker')).toHaveCount(0)
     // the wheel zooms about the pointer
+    // (a change of the view alone is not tracked by data-busy: the frames are polled for)
     await page.mouse.wheel(0, -300)
-    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
-    await page.waitForTimeout(100)
-    expect((await shot(page)).data.equals(panned.data)).toBe(false)
+    await expect.poll(async () => (await shot(page)).data.equals(panned.data)).toBe(false)
     // Fit view goes back to the fitted view
     await page.getByRole('button', { name: 'Fit view' }).click()
-    await page.waitForTimeout(100)
-    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
-    expect((await shot(page)).data.equals(fitted.data)).toBe(true)
+    await expect.poll(async () => (await shot(page)).data.equals(fitted.data)).toBe(true)
     // a click pins, where the pointer is
     const v = 2 * GRID.cols + 3
     await page.mouse.click(...(await pagePoint(page, vertex(v))))
@@ -576,6 +573,19 @@ test.describe('the shell at 390 px', () => {
 
 test.describe('the shell at 1280 px', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('a_narrow_element_sizes_its_canvas_by_its_own_width', async ({ page }) => {
+    await open(page)
+    // embedded 400 px wide in the wide page: the narrow layout, its canvas 72 % of the element's
+    // width tall (not of the page's: 60 % of its height, 480 px)
+    await page.locator('slidesim-viewer').evaluate((e: HTMLElement) => {
+      e.style.width = '400px'
+      e.style.height = 'auto'
+    })
+    await expect
+      .poll(async () => (await page.locator('.stage').boundingBox())?.height)
+      .toBeCloseTo(0.72 * 400, 0)
+  })
 
   test('layout_at_1280_px', async ({ page }) => {
     await open(page)

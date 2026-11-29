@@ -105,7 +105,11 @@ export const INVALID = Math.fround(-1e30)
  * each triangle before the colormap clamps them, so a value beyond the range must stay where it
  * is for the colour to saturate where the field leaves the range (exact P1). The bound only keeps
  * the values finite in f32 and away from `INVALID`; at 1e6 a triangle's saturation boundary is
- * off by at most a millionth of its size.
+ * off by at most a millionth of its size. The cost is in the ramp zone of such a triangle, the
+ * part of it whose values lie in [0, 1]: there the interpolated value carries the f32 error of
+ * its corners, about the bound times 2^-24 (0.06 at 1e6), so its colours can be off by that much
+ * of the colormap. That zone is a millionth of the triangle wide: under a pixel unless the
+ * triangle is drawn a million pixels wide.
  */
 export const NORMALISED_BOUND = 1e6
 

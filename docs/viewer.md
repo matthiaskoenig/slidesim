@@ -99,9 +99,13 @@ The image is RGB (uint8, three channels on a channel axis or interleaved) or one
 `um_per_px`, at the pixel centres. The viewer places level 0 so, and a coarser level of factor
 f (its pixels f times as large) by the pyramid's geometry: its pixel j covers the level-0 pixels
 j f to j f + f - 1, so it is centred (f - 1) / 2 level-0 pixels further than its scale alone says.
-The slide's level-0 pixel size must be the scene's `slide.um_per_px` (to 1e-6): another slide, or
-a slide under a result without `slide`, is refused with a message, and the result is shown
-without it.
+The slide's level-0 pixel size must be the scene's `slide.um_per_px` (to 1e-6), and its name the
+scene's `slide.name`. The slide's names are its multiscale's `name` and the last part of its URL
+without `.ome.zarr` or `.zarr`, and either may match: the stores of the slide data are named by
+their slide (`mouse_apap_281mg_m1_he.zarr`), while their series carry the scanner's name (`Scene
+1`). Slides of one scanner share a pixel size, so the name is what tells them apart. A slide of
+another pixel size or name, or a slide under a result without `slide`, is refused with a message
+which names both, and the result is shown without it.
 
 **Loading.** The viewer draws the level whose pixel is the coarsest not coarser than a screen
 pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
@@ -112,28 +116,44 @@ the browser's console, for that probe: this is expected.
 
 **Display.** Magnified, the slide's pixels are drawn sharp, with an edge of one screen pixel;
 smaller than the screen's pixels, they are filtered linearly. Each tile holds its neighbours'
-edge pixels, so that there are no seams. The toolbar shows the slide or not and sets its
-brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide at first.
+edge pixels, so that there are no seams. The toolbar names the slide, shows it or not and sets
+its brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide at first.
 
 ## A real slide, locally
 
 The slides are not on the site. To look at one under its result, serve the slide's store and the
-run's directory over HTTP with CORS (`scripts/serve.ts`, on 127.0.0.1), and open the viewer's dev
-server on both. For the 281 mg slide and a run of its study:
+run's directory over HTTP with CORS (`scripts/serve.ts`, on 127.0.0.1, which needs Node 22.18 or
+later to run TypeScript as it is), and open the viewer's dev server on both. For the 281 mg slide,
+first a run of its study cut to 5 min of simulated time, an output every minute, which is enough to
+look at the alignment (a minute or two on two cores; the study itself runs 24 h):
 
 ```bash
 cd viewer
-slidesim run ../testdata/studies/slide_fields/281mg_m1/spt_batched.study.json --out /tmp/run281
-trap 'kill 0' EXIT                              # the servers stop with this shell
-node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &   # the slide data: mouse_apap_281mg_m1_he.zarr
-node scripts/serve.ts /tmp/run281 8002 &        # the run: result.zarr
-npx vite --port 5173                            # Ctrl-C stops it, and with it the servers
+S=$PWD/../testdata/studies/slide_fields/281mg_m1
+mkdir -p /tmp/run281
+jq --arg s "$S" '.scene = "\($s)/scene.json"
+  | .cells.model = "\($s)/../../../models/spt_liver_cell.xml"
+  | .time.end = 300 | .time.outputs = [0, 60, 120, 180, 240, 300]' \
+  "$S/spt_batched.study.json" > /tmp/run281/short.study.json
+taskset -c 0-9 nice -n 10 slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
 ```
 
-Then open
+Then the three servers, in a subshell, so that Ctrl-C stops them all (a subshell has no job
+control: its background jobs get the signal with it, and the trap ends what is left):
+
+```bash
+(
+  trap 'kill 0' EXIT
+  node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &   # the slide data: mouse_apap_281mg_m1_he.zarr
+  node scripts/serve.ts /tmp/run281/out 8002 &    # the run: result.zarr
+  npx vite --port 5173
+)
+```
+
+and open
 `http://localhost:5173/?result=http://127.0.0.1:8002/result.zarr&slide=http://127.0.0.1:8001/mouse_apap_281mg_m1_he.zarr`.
-A study cut to a few minutes of simulated time (`time.end`, `time.outputs`) is enough to look at
-the alignment. Check by eye that the portal and central veins of the mesh (the tag outlines) lie
+The toolbar names the slide; another slide of the data (`mouse_apap_000mg_m1_he.zarr`) is refused
+with a message. Check by eye that the portal and central veins of the mesh (the tag outlines) lie
 on the vessels of the slide, at the fitted view and zoomed in on a few vessels near the borders
 of the tissue, and that no tile borders show while zooming through the levels. Screenshots of a
 real slide stay local: the slide data is private.

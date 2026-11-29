@@ -14,6 +14,7 @@ import {
 import {
   chooseLevel,
   openSlide,
+  shownSlideName,
   slideMismatch,
   tilesInBox,
   type SlideTile,
@@ -44,6 +45,9 @@ beforeAll(async () => {
   await writeFixtureSlide(dir, 'v2.zarr', smallSlide('0.4'))
   await writeFixtureSlide(dir, 'v3.zarr', smallSlide('0.5'))
   await writeFixtureSlide(dir, 'odd.zarr', odd)
+  // as the slide data: the series by the scanner's name, the store by the slide's
+  await writeFixtureSlide(dir, 'mouse_slide.ome.zarr', { ...smallSlide('0.4'), name: "'Scene 1'" })
+  await writeFixtureSlide(dir, 'another.zarr', { ...smallSlide('0.5'), name: 'another' })
   await writeFixtureSlide(dir, 'translated.zarr', {
     ...odd,
     translations: (k) => [10 + 0.25 * k, -4 + 2 * k],
@@ -262,6 +266,30 @@ describe('SlideSource', () => {
       'the result has no slide frame (its scene is not made from a slide), so the slide at ' +
         `${server.url}v2.zarr is not shown`,
     )
+  })
+
+  test('a_slide_of_another_name_is_refused', async () => {
+    // the pixel size of the result's slide, another name
+    const another = await openSlide(`${server.url}another.zarr`)
+    expect([another.name, another.storeName]).toEqual(['another', 'another'])
+    expect(slideMismatch({ slide: { name: 'small', um_per_px: S } }, another)).toBe(
+      `the slide at ${server.url}another.zarr is named another, the result's slide small, so it ` +
+        'is not shown',
+    )
+    // the slide data: the multiscale's name is the scanner's, the store's the slide's
+    const data = await openSlide(`${server.url}mouse_slide.ome.zarr/`)
+    expect([data.name, data.storeName]).toEqual(['Scene 1', 'mouse_slide'])
+    const mine = { slide: { name: 'mouse_slide', um_per_px: S } }
+    expect(slideMismatch(mine, data)).toBeUndefined()
+    expect(shownSlideName(mine, data)).toBe('mouse_slide')
+    expect(slideMismatch({ slide: { name: 'mouse_other', um_per_px: S } }, data)).toBe(
+      `the slide at ${server.url}mouse_slide.ome.zarr is named Scene 1 (its store ` +
+        "mouse_slide), the result's slide mouse_other, so it is not shown",
+    )
+    // by the multiscale's name: a store of another file name
+    const small = await openSlide(`${server.url}v2.zarr`)
+    expect([small.name, small.storeName]).toEqual(['small', 'v2'])
+    expect(shownSlideName({ slide: { name: 'small', um_per_px: S } }, small)).toBe('small')
   })
 
   test('what_is_not_a_slide_says_so', async () => {
