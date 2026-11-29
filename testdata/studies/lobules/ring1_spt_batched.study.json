@@ -51,13 +51,13 @@
       {"id": "position", "value": {"map": "zonation", "points": [[0, 0], [1, 1]]}},
       {"id": "protein_ext", "value": {"map": "zonation", "points": [[0, 0.1], [1, 1]]}}
     ],
-    "split_step": 30.0,
+    "split_step": 120.0,
     "outputs": ["protein"]
   },
   "solver": {"linear_rtol": 1e-6},
   "time": {
     "end": 86400.0,
-    "dt": 15.0,
+    "dt": 10.0,
     "adaptive": false,
     "outputs": [0, 3600, 7200, 10800, 14400, 18000, 21600, 25200, 28800, 32400, 36000, 39600, 43200,
                 46800, 50400, 54000, 57600, 61200, 64800, 68400, 72000, 75600, 79200, 82800, 86400]
