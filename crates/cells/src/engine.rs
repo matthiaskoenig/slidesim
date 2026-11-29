@@ -28,12 +28,11 @@ use crate::{
 /// own steps, starting every advance afresh, so a cell does not depend on any other cell or on
 /// the number of processes.
 ///
-/// With the balance of the work ([`CellsSpec::balance`], `Balance`), a process advances some
-/// cells of others: each on a stepper of its own for the cell, made from the cell's parameters
-/// and kept while the cell comes, from the cell's state with the blood (and its paths). A
-/// stepper keeps nothing else from one advance to the next for a model without events,
-/// discontinuities and algebraic rules, so a cell takes the same steps on either; the cells of
-/// any other model stay.
+/// With the balance of the work ([`CellsSpec::balance`], `Balance`), a process advances some cells
+/// of others: each on a stepper of its own for the cell, made from the cell's parameters and kept
+/// while the cell comes, from the cell's state and its paths. A stepper keeps nothing else from one
+/// advance to the next for a model without events, discontinuities and algebraic rules, so a cell
+/// takes the same steps on either; the cells of any other model stay.
 pub struct EngineCells {
     steppers: Vec<Stepper>,
     species: Vec<String>,
@@ -48,7 +47,7 @@ pub struct EngineCells {
     comm: OwnedComm,
     /// The error of a failed advance, after which the cells are not advanced again.
     poison: Poison,
-    /// The state of every cell with the blood, at the start of an advance.
+    /// The state of every cell at the start of an advance (its accumulators at 0).
     inputs: Vec<f64>,
     /// The step attempts of every cell in an advance.
     attempts: Vec<u64>,

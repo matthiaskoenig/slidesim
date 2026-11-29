@@ -82,8 +82,8 @@ pub struct BatchedCells {
     /// The accepted and rejected steps of every cell in the last advance.
     counts: Vec<f64>,
     /// The points of the operator in an advance: the cells this process keeps, then those of
-    /// other processes it advances ([`Balance`]); their states (with the blood), parameters and
-    /// controls, then their states, controls and counts after it.
+    /// other processes it advances ([`Balance`]); their states, parameters and controls, then
+    /// their states, controls and counts after it.
     points: Points,
     /// The drives of the linked species.
     drives: Drives,

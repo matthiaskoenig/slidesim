@@ -307,14 +307,15 @@ fn drive([m0, m1]: [f64; 2], h: f64, mut mbar: f64, clamped: &mut u64) -> [f64; 
 /// and the exchange of the pass before in the same step, if any, and `slope` the slope of the
 /// exchange in the blood of the cell (per s), kept from pass to pass and step to step.
 ///
-/// The exchange is taken as linear in the blood, `E = a - b m` (`b = slope h`): `b` from the
-/// secant through two passes, where their means differ by more than 1e-3 of them and the secant is positive (the cells take up more, or give less, from more
-/// blood), else the `b` known from before. With a `b` and `a = E + b m >= 0`, both terms at once:
-/// the clearance `b / (h v)` and the release `a / h`, a relaxation of the blood towards `a / b`
-/// with the rate of the cells, which the transport makes implicit (so the release a cell gives with
-/// blood present comes back as a smaller net release where the blood rises, instead of overshooting
-/// it in elements of a small blood volume). Otherwise one term (the chord): a net uptake as the
-/// clearance `-E / (h v m)`, a net release as the release `E / h`, nothing within the floor.
+/// The exchange is taken as linear in the blood, `E = a - b m` (`b = slope h`): `b` from the secant
+/// through two passes, where their means differ by more than 1e-3 of them and the secant is
+/// positive (the cells take up more, or give less, from more blood), else the `b` known from
+/// before. With a `b` and `a = E + b m >= 0`, both terms at once: the clearance `b / (h v)` and the
+/// release `a / h`, a relaxation of the blood towards `a / b` with the rate of the cells, which the
+/// transport makes implicit (so the release a cell gives with blood present comes back as a smaller
+/// net release where the blood rises, instead of overshooting it in elements of a small blood
+/// volume). Otherwise one term (the chord): a net uptake as the clearance `-E / (h v m)`, a net
+/// release as the release `E / h`, nothing within the floor.
 fn coefficients(
     before: Option<[f64; 2]>,
     slope: &mut f64,

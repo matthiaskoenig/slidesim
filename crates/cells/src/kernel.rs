@@ -192,7 +192,7 @@ mod solver {
         /// The accepted and rejected steps of every cell in the last advance.
         counts: Vec<f64>,
         scratch: Vec<f64>,
-        /// The exchange with the blood.
+        /// The drives of the linked species.
         drives: Drives,
         outputs: Outputs,
         time_unit_s: f64,

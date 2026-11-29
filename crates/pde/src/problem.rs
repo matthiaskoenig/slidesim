@@ -226,32 +226,31 @@ pub struct Exchanged {
 /// mean rate: the terms integrated by the weights of the BDF steps (`Integral`), so that they
 /// add up to the change of the amount exactly (up to the residuals of the solves).
 ///
-/// Time integration: `TSBDF` of order 2 with the time step [`TimeSpec::dt`]: fixed, or the
-/// initial step of `TSAdapt` `basic` if [`TimeSpec::adaptive`], one step at a time, each checked
-/// for values below zero (with a fallback to backward Euler, see [`Problem::step_to`]). The limiter makes the equations
-/// of a step nonlinear (piecewise linear): Newton's method (`SNESNEWTONLS`, PETSc's backtracking
-/// line search) with the exact derivative of the limited fluxes, which with the bounds fixed
-/// over the step depend on the values of their own edge only (the Galerkin Jacobian where no
+/// Time integration: `TSBDF` of order 2 with the time step [`TimeSpec::dt`]: fixed, or the initial
+/// step of `TSAdapt` `basic` if [`TimeSpec::adaptive`], one step at a time, each checked for values
+/// below zero (with a fallback to backward Euler, see [`Problem::step_to`]). The limiter makes the
+/// equations of a step nonlinear (piecewise linear): Newton's method (`SNESNEWTONLS`, PETSc's
+/// backtracking line search) with the exact derivative of the limited fluxes, which with the bounds
+/// fixed over the step depend on the values of their own edge only (the Galerkin Jacobian where no
 /// flux is limited, where the step is one Newton iteration), to the relative tolerance
-/// [`SolverOptions::linear_rtol`], for the norm of the residual against that of the initial
-/// guess and for the norm of the Newton step against that of the solution (on the toy lobule 4
-/// to 6 iterations a step). Each Newton iteration is one linear solve, to the tolerance of
-/// Eisenstat and Walker (looser while the nonlinear residual is far from converged): GMRES, with
-/// advection and without (the Jacobian is not symmetric where a flux is limited),
-/// preconditioned by geometric multigrid over the levels of the mesh ([`configure_multigrid`]),
-/// with the low-order operator of every level (an M-matrix: robust smoothing however strong
-/// the advection; a mesh without refinements is solved by its coarse solver, algebraic
-/// multigrid, alone). The operators of libCEED ([`Transport::low_order`]) are built once and
-/// assembled into sparse matrices, which the steps apply: an assembled matrix is several times
-/// cheaper to apply than its operator, and equals it up to rounding. The residual applies the
-/// assembled low-order steady terms and lumped mass, with the steady terms of the Dirichlet
-/// values computed once, the limited fluxes, and the source integrated when it changed
-/// ([`Problem::source_mut`]). The Jacobian is assembled at each Newton iteration in the pattern
-/// of the finest level of the multigrid ([`Multigrid::finest`]); the multigrid preconditioner
-/// stays as it was built while the shift is within a factor of 2 of its shift, and is built
-/// again at the new shift beyond, and at a shift two steps in a row have (the operators of the
-/// levels assembled again, the smoothers and the coarse solver set up again). The operators,
-/// their matrices and the multigrid are kept from step to step and from one
+/// [`SolverOptions::linear_rtol`], for the norm of the residual against that of the initial guess
+/// and for the norm of the Newton step against that of the solution (on the toy lobule 4 to 6
+/// iterations a step). Each Newton iteration is one linear solve, to the tolerance of Eisenstat and
+/// Walker (looser while the nonlinear residual is far from converged): GMRES, with advection and
+/// without (the Jacobian is not symmetric where a flux is limited), preconditioned by geometric
+/// multigrid over the levels of the mesh ([`configure_multigrid`]), with the low-order operator of
+/// every level (an M-matrix: robust smoothing however strong the advection; a mesh without
+/// refinements is solved by its coarse solver, algebraic multigrid, alone). The operators of
+/// libCEED ([`Transport::low_order`]) are built once and assembled into sparse matrices, which the
+/// steps apply: an assembled matrix is several times cheaper to apply than its operator, and equals
+/// it up to rounding. The residual applies the assembled low-order steady terms and lumped mass,
+/// with the steady terms of the Dirichlet values computed once, the limited fluxes, and the source
+/// integrated when it changed ([`Problem::source_mut`]). The Jacobian is assembled at each Newton
+/// iteration in the pattern of the finest level of the multigrid ([`Multigrid::finest`]); the
+/// multigrid preconditioner stays as it was built while the shift is within a factor of 2 of its
+/// shift, and is built again at the new shift beyond, and at a shift two steps in a row have (the
+/// operators of the levels assembled again, the smoothers and the coarse solver set up again). The
+/// operators, their matrices and the multigrid are kept from step to step and from one
 /// [`Problem::step_to`] to the next.
 ///
 /// PETSc options: the `TS` and its solvers have the options prefix `<field id>_` (`u_` for the
@@ -1019,8 +1018,8 @@ impl Problem {
     /// integrated it (the weights of its BDF steps, the integral of the balance), into `out`
     /// (one value per cell, mM): the time mean of [`Exchange::means`]. Collective.
     ///
-    /// Errors (on every process): [`PdeError::Unsupported`] if `problem` is not the problem of
-    /// the exchange or `out` is not one value per cell; [`PdeError::NotStepped`] before a step
+    /// Errors (on every process): [`PdeError::Unsupported`] if this problem is not the problem
+    /// of the exchange or `out` is not one value per cell; [`PdeError::NotStepped`] before a step
     /// since the start; [`PdeError::Unsupported`] where the integral does not follow the steps
     /// (another time integration of the options).
     pub fn time_means(&self, exchange: &Exchange, out: &mut [f64]) -> Result<()> {

@@ -348,13 +348,13 @@ impl CellModel {
     }
 
     /// The model `model_sbml` (an SBML document) with the linked species driven
-    /// ([`sbmlsim_c::generate_with`]), translated to C and compiled once (`sbmlsim_c`, cached across processes and runs, see
-    /// [`sbmlsim_c::Library::build`]: process 0 first, then the others, which load it from the
-    /// cache, see `first_on_root`), and checked as `spec` uses it: every linked species is a
-    /// species state of the model in the blood compartment (of the model without driven
-    /// species), both volumes are settable compartments, every parameter a settable entity,
-    /// every output a state or the target of an assignment rule, and both tolerances positive.
-    /// For the batched path, also the QFunction of the model, compiled the same way (see
+    /// ([`sbmlsim_c::generate_with`]), translated to C and compiled once (`sbmlsim_c`, cached
+    /// across processes and runs, see [`sbmlsim_c::Library::build`]: process 0 first, then the
+    /// others, which load it from the cache, see `first_on_root`), and checked as `spec` uses it:
+    /// every linked species is a species state of the model in the blood compartment (of the model
+    /// without driven species), both volumes are settable compartments, every parameter a settable
+    /// entity, every output a state or the target of an assignment rule, and both tolerances
+    /// positive. For the batched path, also the QFunction of the model, compiled the same way (see
     /// `QModel`). Collective.
     ///
     /// Errors: [`CellsError::Tolerance`], [`CellsError::UnknownId`] (listing what the model

@@ -28,8 +28,9 @@ pub(crate) struct CellStats {
     pub(crate) rejected: u64,
     pub(crate) seconds: Seconds,
     pub(crate) attempts: Attempts,
-    /// The passes of the driven coupling, the split steps it halved, those it accepted without the fixed point, the tries which needed passes for a
-    /// safe remainder and the drives it clamped at zero, of every process.
+    /// The passes of the driven coupling, the split steps it halved, those it accepted without the
+    /// fixed point, the tries which needed passes for a safe remainder and the drives it clamped at
+    /// zero, of every process.
     pub(crate) passes: Passes,
     pub(crate) halvings: u64,
     pub(crate) unconverged: u64,
