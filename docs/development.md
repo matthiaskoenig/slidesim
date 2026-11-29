@@ -19,7 +19,7 @@ dependencies are in [Installation](installation.md).
 | `crates/slidesim` | the command line: `slidesim run` over `crates/simulation`, `slidesim mesh` |
 | `crates/slidesim-wasm` | the browser build: slidesim in `wasm32-wasip1`, a reactor with a C ABI over its memory (not a member of the native workspace) |
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
-| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its TypeScript declarations and its Node and browser tests |
+| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node and browser tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
@@ -192,7 +192,10 @@ and runs it in headless Chromium (Playwright), with `?workers=2` or `3` for the 
 with a drawing which is not uniform, no console errors, and the page's L2 norm of S equal to that
 of the same run in Node bitwise; the page isolated by its service worker after at most one reload
 and running on the kernel pool, bitwise as Node; `?coi=0` and blocked service workers on one
-core without a reload; and a Stop which ends the simulation worker with its kernel workers.
+core without a reload; a service worker whose install fails, which settles at once and is not
+tried again on the next load; kernel workers which do not start and kernel workers which refuse
+the attach, both on one core with the reason shown, bitwise as Node and not tried again; and a
+Stop which ends the simulation worker with its kernel workers.
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
 `slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers

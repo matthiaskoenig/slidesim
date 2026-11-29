@@ -48,7 +48,7 @@ kernel workers, by default one core each: "4 cores" is the simulation's worker a
 workers. The results are bitwise those of one thread. The transport stays on one thread, so a run
 gains less than its cells do: [the browser on all cores](results/2026-11-browser-multicore.md)
 has the measurements. The line under the status shows the mode and the wall time of the
-run in the cells and in the transport.
+run in the cells, in the transport and in total.
 
 The kernel workers need `SharedArrayBuffer`, which a browser gives only to a cross-origin isolated
 page, and GitHub Pages cannot send the headers which isolate it. The demo's own service worker
@@ -69,8 +69,11 @@ The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declare
 [Running a study](usage.md#in-the-browser)): `lobuleScene` builds the scene of the parameters,
 `createSimulation` creates the simulation, and each `step()` advances to the next output time,
 whose `field(id)` and `cellValues(name)` the worker posts to the page. On an isolated page the
-worker creates a `createKernelPool` with `kernel-worker.mjs` once, keeps it across runs and hands
-it to `createSimulation`.
+worker creates a `createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it
+to `createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which
+does not start, or cannot take the simulation (then the run is created again without it), leaves
+the run on one core with the reason in the mode, and that number of workers is not tried again
+until the page is reloaded.
 
 ## Building it locally
 

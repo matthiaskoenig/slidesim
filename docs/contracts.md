@@ -365,7 +365,7 @@ and the map `zonation`); slidesim fixes no names.
 
 `summary()` is the `summary.json` of the run so far; its `phases` are the wall time of the run in
 each phase (`setup`, `pressure`, `transport`, `exchange`, `cells`, `output`, in s).
-`CreateOptions.pool` takes a `KernelPool` of `createKernelPool({workers, spawn, chunk?,
+`CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of `createKernelPool({workers, spawn, chunk?,
 minPoints?, stallSeconds?})`: the cells of every split step then run on its workers and the
 simulation's thread together, bitwise as on one thread. The pool needs `SharedArrayBuffer` (a
 cross-origin isolated page) and a thread which may block (a worker or Node's main thread; its

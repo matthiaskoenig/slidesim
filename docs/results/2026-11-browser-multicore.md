@@ -73,7 +73,8 @@ measured here) should gain less still, as that share keeps falling.
 The lobule demo in headless Chromium (Playwright 1.65.1) on the same CPUs, isolated by its service
 worker, the default lobule for 30 min as the page runs it (an output every minute,
 `linear_rtol` 1e-6), the median of 3 runs in one page (the pool kept across them). `total` is the
-worker's wall time of a run (setup, mesh and posting the frames included):
+worker's wall time of a run (setup, mesh and posting the frames included), and "cells faster" is
+relative to the isolated page on one core (`?workers=0`):
 
 | page | mode | total | cells | transport | cells faster |
 |---|---|---|---|---|---|

@@ -286,13 +286,14 @@ created once and kept across simulations (the transport stays on the worker's th
 ```js
 import { createKernelPool, createSimulation } from "./slidesim.mjs";
 
-const pool = crossOriginIsolated
+// A pool needs isolation and at least one kernel worker beside this one.
+const pool = crossOriginIsolated && navigator.hardwareConcurrency > 1
   ? await createKernelPool({
       workers: navigator.hardwareConcurrency - 1, // this worker computes too
       spawn: () => new Worker(new URL("./kernel-worker.mjs", import.meta.url), { type: "module" }),
     })
   : null;
-const sim = await createSimulation({ ...inputs, ...(pool ? { pool } : {}) });
+const sim = await createSimulation({ ...inputs, pool }); // null: on this thread alone
 ```
 
 The results are bitwise those without a pool. A page served without the headers of isolation
