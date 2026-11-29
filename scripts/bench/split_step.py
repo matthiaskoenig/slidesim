@@ -42,6 +42,7 @@ import json
 import math
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -55,8 +56,6 @@ BUDGETS = {"1": 0, "2": 1, "3": 2, "conv": 3, "strang": 4}
 # The goals: uptake within 1 %, necrotic share within 0.01, Dice at least 0.99, output states
 # within 5 % of the reference's largest value on average over the cells.
 UPTAKE, SHARE, DICE, STATE = 0.01, 0.01, 0.99, 0.05
-# SPT: the Michaelis constant of the import SIM (mM), the porosity of the blood.
-KM_S = 0.5
 
 
 def read_vtu(path: Path) -> dict[str, np.ndarray]:
@@ -102,6 +101,16 @@ class Run:
         self.fields = [f["id"] for f in self.study["fields"]]
         self.porosity = {f["id"]: f["porosity"] for f in self.study["fields"]}
         self.atol = float(self.study["cells"].get("atol", 1e-9))
+
+    def parameter(self, pid: str) -> float:
+        """The value of the parameter `pid` of the cell model of the study (in its SBML)."""
+        model = Path(self.study["cells"]["model"])
+        if not model.is_absolute():
+            model = self.folder.parent / model
+        for p in ET.parse(model).iter():
+            if p.tag.endswith("}parameter") and p.get("id") == pid:
+                return float(p.get("value"))
+        sys.exit(f"{model}: no parameter {pid}")
 
     def key(self) -> tuple[float, int]:
         return (-self.split, BUDGETS.get(self.budget, 9))
@@ -183,10 +192,12 @@ def clearance(r: Run, i: int) -> tuple[np.ndarray, np.ndarray]:
     """Per cell at the output `i` of `r`: the uptake of S (mM*um^2/s, from the import SIM of the
     SPT model) and the clearance (um^2/s, the uptake over the blood concentration)."""
     c = r.cells[i]
+    # The Michaelis constant of the import: of the cells where the study sets it, else the model's.
+    km = c["SIM_Km_S"] if "SIM_Km_S" in c else r.parameter("SIM_Km_S")
     unit = float(r.study["cells"].get("time_unit_s", 1.0))
     sim = (
-        c["f_metabolism"] * (1.0 - c["necrosis"]) * c["Vli"] * c["SIM_Vmax"] / KM_S * (c["S_ext"] - c["S"])
-    ) / (1.0 + c["S_ext"] / KM_S + c["S"] / KM_S)
+        c["f_metabolism"] * (1.0 - c["necrosis"]) * c["Vli"] * c["SIM_Vmax"] / km * (c["S_ext"] - c["S"])
+    ) / (1.0 + c["S_ext"] / km + c["S"] / km)
     scale = r.porosity["S"] * r.area / c["Vext"]
     uptake = sim * scale / unit
     with np.errstate(divide="ignore", invalid="ignore"):
