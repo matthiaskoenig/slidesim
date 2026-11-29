@@ -8,7 +8,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
-import { cellIndexOfTriangles } from '../gpu/geometry'
+import { cellIndexOfTriangles, perTriangle } from '../gpu/geometry'
 import type { SlideState } from '../gpu/renderer'
 import { openSlide, shownSlideName, slideMismatch, type SlideSource } from '../source/slide'
 import type { ResultSource } from '../source/types'
@@ -149,12 +149,7 @@ const meshValues = computed<MeshValues | undefined>(() => {
   if (!f) return undefined
   const key = frameKey(f.layer, f.t)
   if (f.layer.kind === 'field') return { key, kind: 'nodal', data: f.values }
-  const data = new Float64Array(cellIndex.length)
-  for (let k = 0; k < cellIndex.length; k++) {
-    const i = cellIndex[k] ?? -1
-    data[k] = i < 0 ? NaN : (f.values[i] ?? NaN)
-  }
-  return { key, kind: 'element', data }
+  return { key, kind: 'element', data: perTriangle(cellIndex, f.values) }
 })
 
 let frameController: AbortController | undefined
@@ -787,12 +782,12 @@ h1 {
     height: auto;
   }
 
-  /* proportional to the element's width (its container's), also embedded narrow in a wide page */
   .head {
     flex-wrap: wrap;
     gap: 2px 12px;
   }
 
+  /* proportional to the element's width (its container's), also embedded narrow in a wide page */
   .stage {
     height: min(72cqw, 60vh);
     min-height: 240px;

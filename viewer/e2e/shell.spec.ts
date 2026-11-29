@@ -401,15 +401,12 @@ test.describe('the shell on a synthetic store', () => {
     expect(panned.data.equals(fitted.data)).toBe(false)
     await expect(page.locator('.pin-marker')).toHaveCount(0)
     // the wheel zooms about the pointer
+    // (a change of the view alone is not tracked by data-busy: the frames are polled for)
     await page.mouse.wheel(0, -300)
-    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
-    await page.waitForTimeout(100)
-    expect((await shot(page)).data.equals(panned.data)).toBe(false)
+    await expect.poll(async () => (await shot(page)).data.equals(panned.data)).toBe(false)
     // Fit view goes back to the fitted view
     await page.getByRole('button', { name: 'Fit view' }).click()
-    await page.waitForTimeout(100)
-    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
-    expect((await shot(page)).data.equals(fitted.data)).toBe(true)
+    await expect.poll(async () => (await shot(page)).data.equals(fitted.data)).toBe(true)
     // a click pins, where the pointer is
     const v = 2 * GRID.cols + 3
     await page.mouse.click(...(await pagePoint(page, vertex(v))))

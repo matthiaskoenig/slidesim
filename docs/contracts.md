@@ -53,8 +53,8 @@ places level 0 of the slide image with its pixel (0, 0) centred at the um origin
 pixel j along an axis covers the level-0 pixels `j 2^k` to `j 2^k + 2^k - 1`, so its centre is at
 `(j 2^k + (2^k - 1) / 2) * um_per_px`, and its pixel (0, 0) is centred `(2^k - 1) / 2` level-0
 pixels from the um origin. This is not the `origin_um` of a map, which is the centre of the map's
-own pixel (0, 0). A scene without `slide` has no slide frame, and its result
-none. The slidesim run copies `slide` verbatim into the `result/1` attributes.
+own pixel (0, 0). A scene without `slide` has no slide frame, and neither has its result. The
+slidesim run copies `slide` verbatim into the `result/1` attributes.
 
 The three slide fields of `testdata/studies/slide_fields/` (`000mg_m1`, `281mg_m1`, `500mg_m1`)
 carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025, the
