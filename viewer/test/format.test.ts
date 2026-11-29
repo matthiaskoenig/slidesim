@@ -87,9 +87,18 @@ describe('format', () => {
   })
 
   test('one_time_unit_per_store', () => {
+    // by the last time: s below 10 min, min up to 10 h, h beyond
     expect(timeUnit([0, 60, 119])).toEqual({ name: 's', seconds: 1 })
+    expect(timeUnit([0, 300, 599])).toEqual({ name: 's', seconds: 1 })
+    expect(timeUnit([0, 300, 600])).toEqual({ name: 'min', seconds: 60 })
     expect(timeUnit([0, 600, 1800])).toEqual({ name: 'min', seconds: 60 })
-    expect(timeUnit([0, 3600, 7200])).toEqual({ name: 'h', seconds: 3600 })
+    expect(timeUnit([0, 3600, 7200])).toEqual({ name: 'min', seconds: 60 })
+    // a run of 600 min reads in minutes, also at 7 min
+    const run = timeUnit([0, 420, 36000])
+    expect(run).toEqual({ name: 'min', seconds: 60 })
+    expect(formatTime(420, run)).toBe('7.00\u00a0min')
+    expect(timeUnit([0, 36001])).toEqual({ name: 'h', seconds: 3600 })
+    expect(timeUnit([0, 86400])).toEqual({ name: 'h', seconds: 3600 })
     expect(timeUnit([])).toEqual({ name: 's', seconds: 1 })
     const min = timeUnit([0, 1800])
     expect(formatTime(0, min)).toBe('0.00 min')

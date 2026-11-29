@@ -1,10 +1,14 @@
 // The live page, the lobule demo (docs/demo/lobule), in Chromium: the bundle of
-// scripts/wasm/bundle.sh (global-setup.ts) served statically without the headers of cross-origin
-// isolation, as GitHub Pages serves it (the page's service worker coi.js adds them). It runs on
-// the kernel pool and on one thread, its results against the same run in Node, the time bar
-// covering the frames computed so far; the isolation and the pool fall back as they should. At
-// most 3 kernel workers, by `?workers=N`, for the CPU rules (docs/development.md).
-import { readFile } from 'node:fs/promises'
+// scripts/wasm/bundle.sh, made once for this file where the browser build exists, served
+// statically without the headers of cross-origin isolation, as GitHub Pages serves it (the page's
+// service worker coi.js adds them). It runs on the kernel pool and on one thread, its results
+// against the same run in Node, the time bar covering the frames computed so far; the isolation
+// and the pool fall back as they should. At most 3 kernel workers, by `?workers=N`, for the CPU
+// rules (docs/development.md).
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -16,24 +20,71 @@ import {
   type Page,
   type Worker,
 } from '@playwright/test'
+import { PNG } from 'pngjs'
+import { bounds } from '../src/gpu/geometry'
+import { View } from '../src/gpu/view'
 import { serve, type Served } from '../scripts/serve'
-import { LIVE_BUNDLE_ENV } from './global-setup'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const bundle = process.env[LIVE_BUNDLE_ENV]
 
-test.skip(!bundle, 'no browser build of slidesim: scripts/wasm/build.sh')
+/** What bundle.sh copies of the browser build (scripts/wasm/build.sh makes them). */
+const BROWSER_BUILD = [
+  'target/wasm/slidesim.wasm',
+  'target/wasm/artifacts.env',
+  'deps/install/sbmlsim-js/compiler.wasm',
+  'deps/install/sbmlsim-js/mathlib.wasm',
+  'wasm/js/sbmlsim-core/compile.mjs',
+  'wasm/js/sbmlsim-core/kernel.mjs',
+].map((path) => join(REPO, path))
+
+/** The longest the bundle may take. */
+const BUNDLE_MS = 180_000
+
+test.skip(
+  !BROWSER_BUILD.every((file) => existsSync(file)),
+  'no browser build of slidesim: scripts/wasm/build.sh',
+)
 test.describe.configure({ timeout: 240_000 })
 
+let dir: string | undefined
 let served: Served | undefined
 
 test.beforeAll(async () => {
-  if (bundle) served = await serve(bundle)
+  test.setTimeout(BUNDLE_MS + 30_000)
+  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-live-'))
+  const out = join(dir, 'lobule')
+  await bundle(out)
+  served = await serve(out)
 })
 
 test.afterAll(async () => {
   await served?.close()
+  if (dir) await rm(dir, { recursive: true, force: true })
 })
+
+/**
+ * Runs scripts/wasm/bundle.sh into `out`. At the time limit it gets TERM: it runs in a process
+ * group of its own (scripts/lib/proc.sh), whose cleanup ends the build with it, and it would end
+ * with this process too.
+ */
+async function bundle(out: string): Promise<void> {
+  const child = spawn(join(REPO, 'scripts/wasm/bundle.sh'), [out], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()))
+  child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()))
+  const timer = setTimeout(() => child.kill('SIGTERM'), BUNDLE_MS)
+  const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((done) => {
+    child.on('close', (c, s) => {
+      done([c, s])
+    })
+  })
+  clearTimeout(timer)
+  if (code !== 0) {
+    throw new Error(`bundle.sh failed (${String(code ?? signal)}):\n${output}`)
+  }
+}
 
 /** What the page tells of its run (the `liveRun` of `<slidesim-viewer live>`). */
 interface LiveRun {
@@ -131,7 +182,33 @@ async function runLive(page: Page, minutes: number): Promise<LiveRun> {
   for (const id of ['#time-cells', '#time-transport', '#time-total']) {
     await expect(page.locator(id)).toHaveText(/^[\d.]+$/)
   }
+  await expectTotals(page)
   return liveRun(page)
+}
+
+/** The totals of the run's summary, each in the one number format of the shell. */
+async function expectTotals(page: Page): Promise<void> {
+  await expect(page.locator('#totals dt')).toHaveText([
+    'Amount of S',
+    'Amount of P',
+    'S from the cells',
+    'P from the cells',
+    'Cells',
+    'Portal inflow',
+  ])
+  const values = await page.locator('#totals dd').allTextContents()
+  // the cells counted, all their digits
+  expect(values.at(4)).toMatch(/^\d{1,3}(\u202f\d{3})*$/)
+  for (const value of values.filter((_, k) => k !== 4)) {
+    // 3 significant digits, grouped in threes by a narrow space, an exponent only below 0.001 or
+    // from 10^9 on, the units after a space which does not break
+    expect(value).toMatch(
+      /^\u2212?(\d{1,3}(\u202f\d{3})*(\.\d+)?|\d\.\d{2}e\u2212?\d+)(\u00a0(mM·µm²|µm²\/s))?$/,
+    )
+    const mantissa = value.split('e')[0] ?? ''
+    const digits = mantissa.replace(/\D/g, '').replace(/^0+/, '').replace(/0+$/, '')
+    expect(digits.length, value).toBeLessThanOrEqual(3)
+  }
 }
 
 function timeSlider(page: Page): Locator {
@@ -152,7 +229,10 @@ interface Slidesim {
   createSimulation(options: object): Promise<{
     step(): number | null
     readonly time: number
+    readonly mesh: { vertices: Float64Array; triangles: Uint32Array; element: BigUint64Array }
+    readonly cellIds: BigUint64Array
     field(id: string): Float64Array
+    cellValues(name: string): Float64Array
     summary(): { fields: Record<string, { l2_norm: number[] }> }
     free(): void
   }>
@@ -177,8 +257,22 @@ async function modules(): Promise<object> {
 }
 
 /** The run of `inputs` (the scene and the study of a page) in Node, on one thread. */
-const nodeRuns = new Map<string, Promise<{ time: number; l2: number; squares: number }>>()
-function nodeRun(inputs: object): Promise<{ time: number; l2: number; squares: number }> {
+/** The end of a run in Node: what the page's is compared with. */
+interface NodeRun {
+  time: number
+  l2: number
+  squares: number
+  vertices: Float64Array
+  triangles: Uint32Array
+  element: BigUint64Array
+  cellIds: BigUint64Array
+  /** The nodal values of S and the cell values of protein at the last output time. */
+  S: Float64Array
+  protein: Float64Array
+}
+
+const nodeRuns = new Map<string, Promise<NodeRun>>()
+function nodeRun(inputs: object): Promise<NodeRun> {
   const key = JSON.stringify(inputs)
   let run = nodeRuns.get(key)
   if (!run) {
@@ -191,8 +285,17 @@ function nodeRun(inputs: object): Promise<{ time: number; l2: number; squares: n
       let squares = 0
       for (const v of sim.field('S')) squares += v * v
       const time = sim.time
+      // the mesh is the simulation's own: copied before it is freed
+      const mesh = {
+        vertices: Float64Array.from(sim.mesh.vertices),
+        triangles: Uint32Array.from(sim.mesh.triangles),
+        element: BigUint64Array.from(sim.mesh.element),
+        cellIds: BigUint64Array.from(sim.cellIds),
+      }
+      const S = sim.field('S')
+      const protein = sim.cellValues('protein')
       sim.free()
-      return { time, l2, squares }
+      return { time, l2, squares, ...mesh, S, protein }
     })()
     nodeRuns.set(key, run)
   }
@@ -248,6 +351,48 @@ async function frameAt(page: Page, index: number): Promise<void> {
 
 const NBSP = '\u00a0'
 
+const CANVAS = '.mesh-view canvas'
+
+/** The number of distinct colours of the canvas as the page shows it. */
+async function canvasColours(page: Page): Promise<number> {
+  const png = PNG.sync.read(await page.locator(CANVAS).screenshot({ animations: 'disabled' }))
+  const colours = new Set<number>()
+  for (let k = 0; k < png.data.length; k += 4) {
+    colours.add(((png.data[k] ?? 0) << 16) | ((png.data[k + 1] ?? 0) << 8) | (png.data[k + 2] ?? 0))
+  }
+  return colours.size
+}
+
+/** The page point of `um` (um) on the canvas fitted to `vertices`. */
+async function pagePoint(
+  page: Page,
+  vertices: Float64Array,
+  um: [number, number],
+): Promise<[number, number]> {
+  const box = await page.locator(CANVAS).boundingBox()
+  if (!box) throw new Error('no canvas')
+  const view = new View()
+  view.setSize({ width: box.width, height: box.height, dpr: 1 })
+  view.setBounds(bounds(vertices))
+  const [x, y] = view.toPx(um)
+  return [box.x + x, box.y + y]
+}
+
+/** The vertex of `vertices` nearest to `um`. */
+function nearestVertex(vertices: Float64Array, um: [number, number]): number {
+  let best = 0
+  let distance = Infinity
+  for (let v = 0; v < vertices.length / 2; v++) {
+    const d = Math.hypot((vertices[2 * v] ?? 0) - um[0], (vertices[2 * v + 1] ?? 0) - um[1])
+    if (d < distance) [best, distance] = [v, d]
+  }
+  return best
+}
+
+function relative1e6(actual: number, expected: number): void {
+  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1e-6 * Math.abs(expected))
+}
+
 /** A promise and the function which resolves it. */
 function deferred(): [Promise<void>, () => void] {
   let resolve = () => undefined as unknown
@@ -280,14 +425,44 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   expect(run.stats?.calls).toBe((run.stats?.pooled ?? 0) + (run.stats?.local ?? 0))
   expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 2 })
   // the 6 output times of 5 min, the newest drawn
-  await expectTimeBar(page, 6, `5.00${NBSP}min`)
+  await expectTimeBar(page, 6, `300${NBSP}s`)
   await expect(page.locator('.status')).toHaveText('6 times')
+  await expectSameAsNode(run, 'live page on 2 kernel workers')
+  // the drawing is that of the worker's frame: a field which varies, and the probe at a vertex
+  // reads the value of the same run in Node
+  const node = await nodeRun(run.inputs ?? {})
+  const colours = await canvasColours(page)
+  expect(colours, `the canvas of S has ${String(colours)} colours`).toBeGreaterThan(50)
+  const { min, max } = bounds(node.vertices)
+  const centre: [number, number] = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2]
+  const v = nearestVertex(node.vertices, [centre[0] + 0.3 * (max[0] - min[0]), centre[1]])
+  const at: [number, number] = [node.vertices[2 * v] ?? 0, node.vertices[2 * v + 1] ?? 0]
+  const probe = page.locator('.probe-cursor')
+  await page.mouse.move(...(await pagePoint(page, node.vertices, at)))
+  await expect(probe).toHaveAttribute('data-value', /./)
+  relative1e6(Number(await probe.getAttribute('data-value')), node.S[v] ?? NaN)
+  // a cell value: flat over the triangles of its element
+  await page.getByRole('combobox', { name: 'Layer' }).selectOption('cells:protein')
+  await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
+  await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+  const cellColours = await canvasColours(page)
+  expect(cellColours, `the canvas of protein has ${String(cellColours)} colours`).toBeGreaterThan(
+    20,
+  )
+  const k = node.triangles.findIndex((corner) => corner === v) / 3
+  const triangle = Math.floor(k)
+  const corners = [0, 1, 2].map((i) => node.triangles[3 * triangle + i] ?? 0)
+  const centroid: [number, number] = [
+    corners.reduce((sum, c) => sum + (node.vertices[2 * c] ?? 0), 0) / 3,
+    corners.reduce((sum, c) => sum + (node.vertices[2 * c + 1] ?? 0), 0) / 3,
+  ]
+  const cell = node.cellIds.indexOf(node.element[triangle] ?? -1n)
+  expect(cell).toBeGreaterThanOrEqual(0)
+  await page.mouse.move(...(await pagePoint(page, node.vertices, centroid)))
+  await expect(probe).toHaveAttribute('data-value', String(node.protein[cell]))
   // the slider reaches every frame of the run
   await scrub(page, 2)
-  await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'field:S@2')
-  await page.getByRole('combobox', { name: 'Layer' }).selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@2')
-  await expectSameAsNode(run, 'live page on 2 kernel workers')
   expect(loads(), 'at most one reload').toBeLessThanOrEqual(2)
   expect(errors, 'no console errors').toEqual([])
 })
@@ -348,7 +523,7 @@ test('live_page_without_isolation_runs_single_threaded', async ({ browser }) => 
   expect(run.mode).toEqual({ cores: 1, workers: 0, reason: 'page not cross-origin isolated' })
   expect(run.stats).toBeNull()
   expect(count(workers)).toEqual({ 'worker.mjs': 1 })
-  await expectTimeBar(page, 6, `5.00${NBSP}min`)
+  await expectTimeBar(page, 6, `300${NBSP}s`)
   await expectSameAsNode(run, 'live page on one thread')
   expect(loads(), 'no reload').toBe(1)
   expect(errors, 'no console errors').toEqual([])
@@ -376,7 +551,9 @@ test('live_page_settles_when_the_service_worker_fails', async ({ browser }) => {
     await page.context().route('**/coi.js', (route) =>
       route.fulfill({
         contentType: 'text/javascript',
-        body: 'self.addEventListener("install", (e) => e.waitUntil(Promise.reject(new Error("no"))));',
+        body:
+          'self.addEventListener("install", ' +
+          '(e) => e.waitUntil(Promise.reject(new Error("no"))));',
       }),
     )
   })
@@ -496,39 +673,115 @@ test('stop_while_loading_cancels_the_run', async ({ browser }) => {
   expect(errors).toEqual([])
 })
 
-test('live_page_holds_at_390_px', async ({ browser }) => {
-  // a phone: no horizontal scroll, and nothing of the panel moves while the frames come in
-  const { page, errors } = await openLive(browser, 'workers=2', {
-    viewport: { width: 390, height: 844 },
-    colorScheme: 'dark',
-  })
-  const noScroll = () =>
-    page.evaluate(
-      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
-    )
-  expect(await noScroll()).toBe(true)
-  const boxes = () =>
-    Promise.all(
-      ['#run', '#stop', '#mode', '.timing', '#status', '#minutes', '.live-panel'].map((s) =>
-        page.locator(s).boundingBox(),
-      ),
-    )
-  await page.locator('#minutes').fill('20')
-  const before = await boxes()
-  await page.locator('#run').click()
-  await frameAt(page, 2)
-  const streaming = await boxes()
-  expect(await noScroll()).toBe(true)
-  await frameAt(page, 8)
-  expect(await boxes()).toEqual(streaming)
-  expect(streaming).toEqual(before)
+/** The boxes of `selectors` on the page (`null` for one not shown). */
+function boxesOf(page: Page, selectors: string[]) {
+  return Promise.all(selectors.map((s) => page.locator(s).boundingBox()))
+}
+
+/** Whether the page has no horizontal scroll. */
+function noScroll(page: Page): Promise<boolean> {
+  return page.evaluate(
+    () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+  )
+}
+
+/** Waits for the end of the page's run. */
+async function runDone(page: Page): Promise<void> {
   await page.waitForFunction(
     () =>
       (document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
     null,
     { timeout: 100_000 },
   )
-  expect(await boxes()).toEqual(before)
-  expect(await noScroll()).toBe(true)
+}
+
+test('live_page_holds_at_390_px', async ({ browser }) => {
+  // a phone: no horizontal scroll, and nothing of the panel moves while the frames come in
+  const { page, errors } = await openLive(browser, 'workers=2', {
+    viewport: { width: 390, height: 844 },
+    colorScheme: 'dark',
+  })
+  expect(await noScroll(page)).toBe(true)
+  // what is there before the run, and what comes with its first output time (the totals)
+  const panel = ['#run', '#stop', '#mode', '.timing', '#status', '#minutes']
+  const withTotals = [...panel, '.totals', '.live-panel']
+  await page.locator('#minutes').fill('20')
+  const before = await boxesOf(page, panel)
+  await page.locator('#run').click()
+  await frameAt(page, 2)
+  await expect(page.locator('.totals')).toBeVisible()
+  const streaming = await boxesOf(page, withTotals)
+  expect(await noScroll(page)).toBe(true)
+  await frameAt(page, 8)
+  expect(await boxesOf(page, withTotals)).toEqual(streaming)
+  expect(streaming.slice(0, panel.length)).toEqual(before)
+  await runDone(page)
+  expect(await boxesOf(page, withTotals)).toEqual(streaming)
+  expect(await noScroll(page)).toBe(true)
+  expect(errors, 'no console errors').toEqual([])
+})
+
+test('live_page_holds_at_1280_px', async ({ browser }) => {
+  // nothing moves while the frames come in: the header's count (from 1 to 2 digits), the time
+  // bar with its texts, the legend and the panel
+  const { page, errors } = await openLive(browser, 'workers=2')
+  const parts = [
+    '.head .status',
+    '.time-bar',
+    '.time-bar .slider',
+    '.time-bar .play',
+    '.time-now',
+    '.time-end',
+    '.time-bar .speed',
+    '.legend',
+    '#run',
+    '.timing',
+    '#status',
+    '.totals',
+  ]
+  await page.locator('#minutes').fill('20')
+  await page.locator('#run').click()
+  await frameAt(page, 3)
+  await expect(page.locator('.head .status')).toHaveText(/^\d of 21 times computed$/)
+  const early = await boxesOf(page, parts)
+  expect(early.every((box) => box !== null)).toBe(true)
+  await frameAt(page, 15)
+  await expect(page.locator('.head .status')).toHaveText(/^\d\d of 21 times computed$/)
+  expect(await boxesOf(page, parts)).toEqual(early)
+  await runDone(page)
+  // at the end the count says no more than the times: shorter, at the same right edge
+  await expect(page.locator('.head .status')).toHaveText('21 times')
+  const done = await boxesOf(page, parts)
+  expect(done.slice(1)).toEqual(early.slice(1))
+  const right = (box: { x: number; width: number } | null | undefined) =>
+    box ? box.x + box.width : NaN
+  expect(right(done[0])).toBeCloseTo(right(early[0]), 3)
+  expect(errors, 'no console errors').toEqual([])
+})
+
+test('live_error_then_run_again', async ({ browser }) => {
+  // an error of slidesim (veins which would touch) ends the run with its message; the next run
+  // goes on the same simulation worker, without the message
+  const { page, errors, workers } = await openLive(browser, 'workers=2')
+  await page.locator('#centreRadiusUm').fill('280')
+  await page.locator('#minutes').fill('1')
+  await page.locator('#run').click()
+  await expect(page.locator('#error')).toHaveText(
+    /^Cannot load the scene: .*the veins would touch\.$/,
+  )
+  await expect(page.locator('#status')).toHaveText('The run failed.')
+  await expect(page.locator('#run')).toBeEnabled()
+  await expect(page.locator('#stop')).toBeDisabled()
+  await expect(page.locator('#centreRadiusUm')).toBeEnabled()
+  await expect(page.locator('.result-note')).toHaveText(
+    'Nothing to draw: the run failed, see the message in the panel.',
+  )
+  await page.locator('#centreRadiusUm').fill('30')
+  const run = await runLive(page, 1)
+  await expect(page.locator('#error')).toHaveCount(0)
+  await expectTimeBar(page, 2, `60.0${NBSP}s`)
+  await expectSameAsNode(run, 'live page after an error')
+  // the worker stayed; it made its pool anew after the error
+  expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 4 })
   expect(errors, 'no console errors').toEqual([])
 })

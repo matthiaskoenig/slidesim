@@ -7,13 +7,14 @@
 // workers too; the next run starts a new one. An error the worker reports leaves it for the next
 // run (it remembers which pools failed).
 import { reactive, shallowRef, type ShallowRef } from 'vue'
-import { formatNumber, formatTime, timeUnit, type TimeUnit } from '../ui/format'
+import { formatNumber, formatQuantity, formatTime, timeUnit, type TimeUnit } from '../ui/format'
 import {
   createLiveSource,
   LiveBudgetError,
   type LiveMessage,
   type LiveMode,
   type LiveSource,
+  type LiveSummary,
   type PoolStats,
 } from '../source/live'
 import { settleIsolation } from './isolation'
@@ -45,8 +46,20 @@ export interface LiveState {
   timing: { cells: number; transport: number; total: number } | null
   /** The output times computed of all, `null` while it loads and meshes. */
   progress: { done: number; total: number } | null
+  /**
+   * The totals of the run's `summary.json` at the newest output time, in the order of the study's
+   * fields: the amount of each field, what it received from the cells, the cells and the portal
+   * inflow. `null` before the first output time.
+   */
+  totals: Total[] | null
   /** The text where the result would be, without one of this run to show. */
   note: string
+}
+
+/** One of the totals: what it is and its value with units, formatted. */
+export interface Total {
+  term: string
+  value: string
 }
 
 /**
@@ -90,6 +103,8 @@ interface Run {
   minutes: number
   unit: TimeUnit | null
   total: number
+  /** The fields of the study, in its order. */
+  fieldIds: string[]
   /** The time of the newest frame, s; `null` before the first. */
   time: number | null
 }
@@ -105,6 +120,31 @@ function count(n: number): string {
 }
 
 const NOT_ISOLATED = 'page not cross-origin isolated'
+
+/** The units of an amount of a field over the lobule's area. */
+const AMOUNT = 'mM·µm²'
+
+/**
+ * The totals of `summary`, as the old page showed them: the amount of each field of `fieldIds`,
+ * then what each received from the cells since the start (negative: taken up), the cells and the
+ * inflow through the portal veins, those of the cells and the inflow only where the run has them.
+ */
+export function totals(fieldIds: string[], summary: LiveSummary): Total[] {
+  const out: Total[] = []
+  const amount = (v: number | undefined) => formatQuantity(v ?? NaN, AMOUNT)
+  for (const id of fieldIds) {
+    out.push({ term: `Amount of ${id}`, value: amount(summary.fields[id]?.total_mass.at(-1)) })
+  }
+  for (const id of fieldIds) {
+    const exchanged = summary.cells?.exchanged?.[id]
+    if (exchanged) out.push({ term: `${id} from the cells`, value: amount(exchanged.at(-1)) })
+  }
+  if (summary.cells) out.push({ term: 'Cells', value: count(summary.cells.count) })
+  const inflow = summary.perfusion?.tag_flows?.[TAGS.corner]
+  if (inflow !== undefined)
+    out.push({ term: 'Portal inflow', value: formatQuantity(inflow, 'µm²/s') })
+  return out
+}
 
 /**
  * The live runs of the bundle at `base` (the folder of worker.mjs, slidesim.mjs, the wasm
@@ -138,6 +178,7 @@ export function useLiveRuns(
     error: '',
     timing: null,
     progress: null,
+    totals: null,
     note: 'Set the lobule and press Run: the mesh and the simulation run in your browser.',
   })
   const source = shallowRef<LiveSource>()
@@ -215,6 +256,7 @@ export function useLiveRuns(
       minutes: request.minutes,
       unit: null,
       total: 0,
+      fieldIds: [],
       time: null,
     }
     run = current
@@ -225,6 +267,7 @@ export function useLiveRuns(
     liveRun.stats = null
     state.error = ''
     state.timing = null
+    state.totals = null
     state.progress = null
     state.mode = planned(request.cores)
     state.phase = 'loading'
@@ -242,7 +285,13 @@ export function useLiveRuns(
         worker ??= new Worker(new URL('worker.mjs', base), { type: 'module' })
         const w = worker
         current.worker = w
-        createLiveSource(w, { study: STUDY_NAME, signal: current.abort.signal }).then(
+        const onError = (message: string) => {
+          if (run !== current || !current.active) return
+          endWorker()
+          fail(current, message)
+        }
+        const options = { study: STUDY_NAME, signal: current.abort.signal, onError }
+        createLiveSource(w, options).then(
           (opened) => {
             if (run !== current || !current.active) {
               opened.close()
@@ -286,6 +335,7 @@ export function useLiveRuns(
     if (data.type === 'mesh') {
       current.unit = timeUnit(data.times)
       current.total = data.times.length
+      current.fieldIds = data.meta.fields.map((f) => f.id)
       state.phase = 'running'
       state.progress = { done: 0, total: current.total }
       state.status =
@@ -298,10 +348,11 @@ export function useLiveRuns(
       liveRun.frame = {
         index: data.index,
         time: data.time,
-        l2: data.summary.fields?.S?.l2_norm.at(-1) ?? NaN,
+        l2: data.summary.fields.S?.l2_norm.at(-1) ?? NaN,
         squares,
       }
       state.progress = { done: data.index + 1, total: current.total }
+      state.totals = totals(current.fieldIds, data.summary)
       state.timing = {
         cells: data.summary.phases.cells ?? 0,
         transport: data.summary.phases.transport ?? 0,
@@ -313,7 +364,8 @@ export function useLiveRuns(
       liveRun.done = true
       state.phase = 'done'
       if (state.timing) state.timing = { ...state.timing, total: data.seconds }
-      state.status = `Done: ${String(current.minutes)} min simulated in ${formatNumber(data.seconds)} s.`
+      const seconds = formatNumber(data.seconds)
+      state.status = `Done: ${String(current.minutes)} min simulated in ${seconds} s.`
     } else {
       fail(current, data.message)
     }

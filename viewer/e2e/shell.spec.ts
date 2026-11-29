@@ -157,7 +157,8 @@ test.describe('the shell on a synthetic store', () => {
   test('open_draws_and_scrub_changes', async ({ page }) => {
     await open(page)
     await expect(timeText(page)).toHaveText(formatTime(0, UNIT))
-    expect(formatTime(60, UNIT)).toBe('1.00 min')
+    // 4 min of output times read in seconds
+    expect(formatTime(60, UNIT)).toBe('60.0\u00a0s')
     const first = await shot(page)
     const colours = new Set<string>()
     for (let k = 0; k < first.data.length; k += 4 * 97) {
@@ -168,7 +169,7 @@ test.describe('the shell on a synthetic store', () => {
     await timeSlider(page).focus()
     await page.keyboard.press('ArrowRight')
     await drawn(page, 'field:S', 1)
-    await expect(timeText(page)).toHaveText('1.00 min')
+    await expect(timeText(page)).toHaveText(formatTime(60, UNIT))
     await expect(timeSlider(page)).toHaveValue('1')
     const second = await shot(page)
     expect(second.data.equals(first.data)).toBe(false)

@@ -538,7 +538,7 @@ const canvasDescription = computed(() => {
       <div class="state">
         <!-- the count keeps the width of the largest, so that the text does not move -->
         <span class="status"
-          ><span class="count" :style="{ minWidth: `${String(T).length}ch` }">{{ written }}</span
+          ><span class="count" :style="{ width: `${String(T).length}ch` }">{{ written }}</span
           >{{ progressText }}</span
         >
         <button

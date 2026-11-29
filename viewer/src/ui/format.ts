@@ -95,11 +95,15 @@ export interface TimeUnit {
   seconds: number
 }
 
-/** The unit of `times` (s): by the last one, s below 2 min, min below 2 h, h from there. */
+/**
+ * The unit of `times` (s), by the last one, also of a run not computed to its end (so that the
+ * unit never changes during it): s below 10 min, min up to 10 h (a run of 600 min reads 7.00 min
+ * at 7 min), h beyond.
+ */
 export function timeUnit(times: ArrayLike<number>): TimeUnit {
   const last = times.length > 0 ? Math.abs(times[times.length - 1] ?? 0) : 0
-  if (last < 120) return { name: 's', seconds: 1 }
-  if (last < 7200) return { name: 'min', seconds: 60 }
+  if (last < 600) return { name: 's', seconds: 1 }
+  if (last <= 36000) return { name: 'min', seconds: 60 }
   return { name: 'h', seconds: 3600 }
 }
 

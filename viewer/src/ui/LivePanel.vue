@@ -62,6 +62,8 @@ const fraction = computed(() =>
 const indeterminate = computed(
   () => props.state.phase === 'loading' || props.state.phase === 'meshing',
 )
+/** A failed run's status keeps no second line: its message follows. */
+const statusClass = computed(() => ['run-status', { failed: props.state.error !== '' }])
 const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber(v))
 </script>
 
@@ -147,27 +149,34 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
       >
         <span class="bar" :style="{ width: indeterminate ? '' : `${String(fraction * 100)}%` }" />
       </div>
-      <dl class="facts">
-        <div class="fact fact-mode">
-          <dt class="label">Mode</dt>
-          <dd id="mode" :class="{ pending: !settled }">{{ modeText(state.mode) }}</dd>
+      <dl class="fact fact-mode">
+        <dt class="label">Mode</dt>
+        <dd id="mode" :class="{ pending: !settled }">{{ modeText(state.mode) }}</dd>
+      </dl>
+      <dl id="phases" class="timing" :class="{ pending: !state.timing }">
+        <div class="fact">
+          <dt class="label">Cells (s)</dt>
+          <dd id="time-cells">{{ seconds(state.timing?.cells) }}</dd>
         </div>
-        <div id="phases" class="timing" :class="{ pending: !state.timing }">
-          <div class="fact">
-            <dt class="label">Cells (s)</dt>
-            <dd id="time-cells">{{ seconds(state.timing?.cells) }}</dd>
-          </div>
-          <div class="fact">
-            <dt class="label">Transport (s)</dt>
-            <dd id="time-transport">{{ seconds(state.timing?.transport) }}</dd>
-          </div>
-          <div class="fact">
-            <dt class="label">Total (s)</dt>
-            <dd id="time-total">{{ seconds(state.timing?.total) }}</dd>
-          </div>
+        <div class="fact">
+          <dt class="label">Transport (s)</dt>
+          <dd id="time-transport">{{ seconds(state.timing?.transport) }}</dd>
+        </div>
+        <div class="fact">
+          <dt class="label">Total (s)</dt>
+          <dd id="time-total">{{ seconds(state.timing?.total) }}</dd>
         </div>
       </dl>
-      <p id="status" class="run-status" role="status">{{ state.status }}</p>
+      <p id="status" :class="statusClass" role="status">{{ state.status }}</p>
+      <section v-if="state.totals" class="totals" aria-labelledby="totals-heading">
+        <h2 id="totals-heading" class="heading">Totals</h2>
+        <dl id="totals" class="totals-list">
+          <div v-for="total in state.totals" :key="total.term" class="fact">
+            <dt class="label">{{ total.term }}</dt>
+            <dd :title="total.value">{{ total.value }}</dd>
+          </div>
+        </dl>
+      </section>
       <p v-if="state.error" id="error" class="run-error" role="alert">{{ state.error }}</p>
     </div>
   </form>
@@ -307,10 +316,7 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
   }
 }
 
-.facts {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+dl {
   margin: 0;
 }
 
@@ -327,9 +333,10 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
   white-space: nowrap;
 }
 
+/* a mode with its reason may take a second line ("1 core: the kernel workers did not start"); it
+   changes when a run starts, never while its frames come in */
 .fact-mode dd {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .timing {
@@ -346,11 +353,33 @@ dd.pending {
   visibility: hidden;
 }
 
-/* where the run is: two lines kept, so that a longer sentence moves nothing */
+/* where the run is: two lines kept, so that a longer sentence moves nothing; a failed run says
+   no more, its message follows */
 .run-status {
   min-height: calc(2 * 1.45em);
   margin: 0;
   color: var(--_fg-soft);
+}
+
+.run-status.failed {
+  min-height: 0;
+}
+
+.totals {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.totals-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.totals-list dd {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .run-error {

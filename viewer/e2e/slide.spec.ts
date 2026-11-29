@@ -272,7 +272,8 @@ test.describe('the slide under the mesh, at device-pixel ratio 2', () => {
         expect(Math.abs(meshY - markY), report.at(-1)).toBeLessThan(0.25)
       }
     }
-    console.log(report.join('\n'))
+    // the offsets go with the test's results, not into the runner's output
+    await test.info().attach('offsets', { body: report.join('\n'), contentType: 'text/plain' })
   })
 })
 

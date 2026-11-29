@@ -14,7 +14,10 @@
 # Usage: scripts/wasm/bundle.sh <out dir>
 # Needs: scripts/wasm/build.sh (or build.sh --browser) first, and the viewer's packages
 # (npm ci --prefix viewer). The docs workflow bundles into site/demo/lobule after the site is
-# built; locally a folder under target/ is ignored by git.
+# built; locally a folder under target/ is ignored by git. No process it starts outlives it
+# (scripts/lib/proc.sh): the end-to-end tests run it with a time limit.
+# shellcheck source=scripts/lib/proc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -33,7 +36,10 @@ done
 [[ -d "$ROOT/viewer/node_modules" ]] ||
   { echo "no viewer/node_modules: run npm ci --prefix viewer" >&2; exit 2; }
 
-npm run build --prefix "$ROOT/viewer" --silent >/dev/null
+# in the background, waited for: a signal reaches the traps of proc.sh at once, which end the
+# build's processes too
+npm run build --prefix "$ROOT/viewer" --silent >/dev/null &
+wait "$!"
 mkdir -p "$OUT/sbmlsim-core"
 rm -rf "$OUT/viewer"
 cp -R "$ROOT/viewer/dist" "$OUT/viewer"

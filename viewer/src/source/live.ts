@@ -37,11 +37,19 @@ export interface MeshMessage {
   seconds: number
 }
 
-/** `summary.json` of the run so far, as far as the page reads it. */
+/** `summary.json` of the run so far (docs/usage.md), as far as the page reads it. */
 export interface LiveSummary {
+  /** The wall time of the run in each phase, s. */
   phases: Record<string, number>
-  fields?: Record<string, { l2_norm: number[] } & Record<string, unknown>>
-  [key: string]: unknown
+  /** Per field, one entry per output time so far. */
+  fields: Record<string, { total_mass: number[]; l2_norm: number[] }>
+  cells?: {
+    count: number
+    /** What each linked field received from the cells since the start, per output time. */
+    exchanged?: Record<string, number[]>
+  }
+  /** The flows through the tags of the perfusion, um^2/s. */
+  perfusion?: { tag_flows?: Record<string, number> }
 }
 
 /** One output time: every field and cell value. */
@@ -96,6 +104,11 @@ export interface LiveSourceOptions {
   maxBytes?: number
   /** Gives up the run before its mesh: the source rejects with an `AbortError`. */
   signal?: AbortSignal
+  /**
+   * Called when the worker posts what the source cannot take (an output time out of order); the
+   * source stops listening, its frames so far stay.
+   */
+  onError?: (message: string) => void
 }
 
 /**
@@ -168,7 +181,8 @@ export function createLiveSource(
             reject(
               new LiveBudgetError(
                 `the run would keep ${gigabytes(bytes)} of output times in the browser, more ` +
-                  `than its ${gigabytes(maxBytes)}: shorten the duration or make the lobule smaller`,
+                  `than its ${gigabytes(maxBytes)}: shorten the duration or make the lobule ` +
+                  'smaller',
               ),
             )
             return
@@ -183,6 +197,10 @@ export function createLiveSource(
       if (data.type === 'frame') {
         if (data.index !== frames.length) {
           close()
+          options.onError?.(
+            `the worker posted output time ${String(data.index)} where ` +
+              `${String(frames.length)} was next`,
+          )
           return
         }
         frames.push({ fields: data.fields, cells: data.cells })
@@ -223,7 +241,8 @@ export function createLiveSource(
           const T = mesh.times.length
           if (!Number.isInteger(t) || t < 0 || t >= frames.length) {
             throw new Error(
-              `time index ${String(t)} is not computed yet (${String(frames.length)} of ${String(T)})`,
+              `time index ${String(t)} is not computed yet ` +
+                `(${String(frames.length)} of ${String(T)})`,
             )
           }
           const frame = frames[t]

@@ -28,17 +28,20 @@ every output time appears as it is computed, and the time bar reaches all of the
   solves to `1e-6`, an output every minute. **Cores**: the cores of the run (see
   [On all cores](#on-all-cores)).
 
-**Run** meshes and runs; **Stop** ends the run at once and keeps the output times computed so
-far. The panel shows the progress, the mode (the cores of the run, see
-[On all cores](#on-all-cores)), the wall time of the run in the cells, in the transport and in
-all, and where the run is. Beside it the viewer shows the run as the viewer shows a stored result
-([Viewer](viewer.md)): **Layer** selects a field (P1 values at the vertices, interpolated) or a
-value of the cells (one per element: the states of the model, its parameters such as `position`
-from the zonation, and `protein`), with the colormap, the range (by default that of the time
-shown), the lines of the veins and the mesh, the probe under the cursor and the time course of a
-pinned point. While the run goes on, the time bar ends at the newest output time and follows it,
-until you move the slider back. All output times stay in the page's memory, at most 1 GB of them:
-a run which would keep more (many rings and a long duration) is refused once its mesh is made.
+**Run** meshes and runs; **Stop** ends the run at once and keeps the output times computed so far.
+The panel shows the progress, the mode (the cores of the run, see [On all cores](#on-all-cores)),
+the wall time of the run in the cells, in the transport and in all, and where the run is. Its
+**Totals** are those of the run's `summary.json` ([Running a study](usage.md#summaryjson)) at the
+newest output time: the amount of each field in the lobule and what it received from the cells since
+the start (negative: taken up), the number of cells and the inflow through the portal veins. Beside
+it the viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Layer**
+selects a field (P1 values at the vertices, interpolated) or a value of the cells (one per element:
+the states of the model, its parameters such as `position` from the zonation, and `protein`), with
+the colormap, the range (by default that of the time shown), the lines of the veins and the mesh,
+the probe under the cursor and the time course of a pinned point. While the run goes on, the time
+bar ends at the newest output time and follows it, until you move the slider back. All output times
+stay in the page's memory, at most 1 GB of them: a run which would keep more (many rings and a long
+duration) is refused once its mesh is made.
 
 On a laptop the default lobule simulates 30 minutes in under ten seconds; each ring of neighbours
 multiplies the mesh about seven times, and the time with it. Errors of slidesim (veins which would

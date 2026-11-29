@@ -320,18 +320,22 @@ scripts/wasm/bundle.sh target/wasm/demo/lobule
 node viewer/scripts/serve.ts target/wasm/demo 8000   # http://127.0.0.1:8000/lobule/
 ```
 
-`e2e/live.spec.ts` bundles the page (in `e2e/global-setup.ts`, skipped without the browser
-build), serves it without isolation headers, as GitHub Pages, and runs it in headless Chromium
-with `?workers=2` for the CPU rules: 5 min on the kernel pool after at most one reload, the time
-bar over all 6 frames and the page's L2 norm of S and sum of squares of S bitwise those of the
-same run in Node; a Stop which ends the simulation worker with its kernel workers, the frames
-computed kept, the slider following the newest frame until scrubbed back, and a new run after
-it; `?coi=0` and blocked service workers on one core without a reload, bitwise as Node; a
-service worker whose install fails, which settles at once and is not tried again on the next
-load; kernel workers which do not start and kernel workers which refuse the attach, both on one
-core with the reason shown, bitwise as Node and not tried again; a Stop while slidesim loads;
-and the page at 390 px without horizontal scroll and with nothing of the panel moving while the
-frames come in. There are no console errors.
+`e2e/live.spec.ts` bundles the page once for its tests (skipped without the browser build;
+`bundle.sh` runs under `scripts/lib/proc.sh`, so a time limit ends the build with it), serves it
+without isolation headers, as GitHub Pages, and runs it in headless Chromium with `?workers=2` for
+the CPU rules: 5 min on the kernel pool after at most one reload, the time bar over all 6 frames,
+the page's L2 norm of S and sum of squares of S bitwise those of the same run in Node, the totals
+in the shell's number format, more than 50 colours on the canvas for S and 20 for `protein`, and
+the probe at a vertex and in a cell equal to the values of the Node run; a Stop which ends the
+simulation worker with its kernel workers, the frames computed kept, the slider following the
+newest frame until scrubbed back, and a new run after it; an error of slidesim with its message,
+then a run on the same worker; `?coi=0` and blocked service workers on one core without a
+reload, bitwise as Node; a service worker whose install fails, which settles at once and is not
+tried again on the next load; kernel workers which do not start and kernel workers which refuse
+the attach, both on one core with the reason shown, bitwise as Node and not tried again; a Stop
+while slidesim loads; and the page at 390 px without horizontal scroll and at 1280 px, with
+nothing of the panel, the header's count, the time bar or the legend moving while the frames
+come in. There are no console errors.
 
 ## CI
 

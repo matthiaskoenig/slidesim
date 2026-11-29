@@ -73,7 +73,15 @@ function frame(index: number): LiveMessage {
       P: Float64Array.of(-index, 0, 0, 0),
     },
     cells: { protein: Float64Array.of(10 + index) },
-    summary: { phases: { cells: 0.1, transport: 0.2 } },
+    summary: {
+      phases: { cells: 0.1, transport: 0.2 },
+      fields: {
+        S: { total_mass: [1, 2], l2_norm: [3, 4] },
+        P: { total_mass: [0, 0.5], l2_norm: [0, 0.1] },
+      },
+      cells: { count: 1, exchanged: { S: [0, -0.5], P: [0, 0.5] } },
+      perfusion: { tag_flows: { portal_wall: 12.5, central_wall: -12.5 } },
+    },
     seconds: 1 + index,
   }
 }
@@ -157,6 +165,21 @@ describe('live source', () => {
     expect(source.written()).toBe(1)
     expect(source.meta.complete).toBe(false)
     expect(Array.from(await source.cells('protein', 0))).toEqual([10])
+  })
+
+  test('live_source_reports_a_frame_out_of_order', async () => {
+    const worker = new FakeWorker()
+    const errors: string[] = []
+    const opening = createLiveSource(worker, { onError: (message) => errors.push(message) })
+    worker.post(mesh())
+    const source = await opening
+    worker.post(frame(0))
+    worker.post(frame(2))
+    expect(errors).toEqual(['the worker posted output time 2 where 1 was next'])
+    // it no longer listens: the frames so far stay
+    worker.post(frame(1))
+    expect(source.written()).toBe(1)
+    expect(errors).toHaveLength(1)
   })
 
   test('live_source_close_ends_it', async () => {

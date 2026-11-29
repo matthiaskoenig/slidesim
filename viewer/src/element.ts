@@ -1,6 +1,7 @@
 // The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>">` or, in live
-// mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the shell and its styles: a page embeds the viewer without its
-// styles reaching the page or the page's reaching it (but for the theme tokens, `theme.css`).
+// mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the shell and its
+// styles: a page embeds the viewer without its styles reaching the page or the page's reaching it
+// (but for the theme tokens, `theme.css`).
 import { defineCustomElement } from 'vue'
 import App from './App.vue'
 import type { LiveRun } from './live/run'
@@ -26,8 +27,8 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 
 /**
  * The class of `<slidesim-viewer>`. Attributes: `result`, `slide` and `theme`; `live` and
- * `workers` for live mode. It dispatches
- * `open`, with the URL in `detail[0]`, when a store is opened from the viewer's own form.
+ * `workers` for live mode. It dispatches `open`, with the URL in `detail[0]`, when a store is
+ * opened from the viewer's own form.
  */
 export const SlidesimViewerElement = build()
 
