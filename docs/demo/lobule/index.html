@@ -13,14 +13,13 @@
     isolated. URL parameters: `?workers=N` (N kernel workers), `?coi=0` (not isolated).
   -->
   <script>
-    // The colour scheme chosen with the palette toggle of the documentation (stored as
-    // "<site path>.__palette"), else the system's.
+    // The colour scheme chosen with the palette toggle of the documentation, else the system's.
+    // The toggle stores it as "<site path>.__palette"; the site is two folders up. Only this
+    // site's key: the project sites of one github.io origin share its storage.
     try {
-      for (let k = 0; k < localStorage.length; k++) {
-        const key = localStorage.key(k);
-        if (!key.endsWith(".__palette")) continue;
-        const color = JSON.parse(localStorage.getItem(key))?.color;
-        if (!color || color.media === "(prefers-color-scheme)") continue;
+      const key = new URL("../../", location).pathname + ".__palette";
+      const color = JSON.parse(localStorage.getItem(key))?.color;
+      if (color && color.media !== "(prefers-color-scheme)") {
         document.documentElement.style.colorScheme = color.scheme === "slate" ? "dark" : "light";
       }
     } catch {}
