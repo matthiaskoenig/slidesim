@@ -40,7 +40,8 @@ are not part of CI.
 - **[The transport and the cells in parallel](2026-11-parallel.md)**: where the fifth of the
   transport in `KSPSetUp` comes from: one Chebyshev eigenvalue estimate per Newton iteration, as
   `PCMG` gives the finest smoother the Newton Jacobian, not the rebuilds of the multigrid (0.4 to
-  3.9 % of the estimates); 18 to 21 % of the transport removable, the goal of phase 1 half of it.
+  3.9 % of the estimates); the estimate replaced by a Gershgorin bound of the Jacobian, the
+  transport 17 to 20 % faster at unchanged accuracy, the goal of phase 1 met.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

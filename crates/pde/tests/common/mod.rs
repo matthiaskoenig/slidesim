@@ -65,6 +65,11 @@ impl Scratch {
         Scratch(dir)
     }
 
+    /// The file `file` of the directory.
+    pub fn path(&self, file: &str) -> PathBuf {
+        self.0.join(file)
+    }
+
     /// The map `id` of `f` at the pixel centres, `PIXELS` rows (y) and `cols` columns (x) from
     /// the origin.
     pub fn map(&self, id: &str, cols: usize, f: impl Fn([f64; 2]) -> f64) -> MapSpec {

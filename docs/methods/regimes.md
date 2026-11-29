@@ -79,10 +79,11 @@ What the numbers say:
   filling the extraction of an interval and the clearance at its end differ (the uptake changes
   within the interval), so the organ models are not compared there.
 - The penetration length is far above the mesh size in every regime (no cell where it is below
-  the size of the field's triangles; its 10th percentile is 250 um even in the first 30 s at
-  `f_metabolism` 100): the front zones are resolved. The spec's estimate of 40 um at
-  `f_metabolism` 100 assumed a linear uptake at the rate of the filling; the saturation keeps
-  \(k\) below 0.1 per s.
+  the size of the field's triangles; its 10th percentile is 221 um even in the first 30 s at
+  `f_metabolism` 100, where the unconverged split steps of the filling make it follow the
+  solves: 221 to 252 um in [the runs of the parallel plan](../results/2026-11-parallel.md)): the
+  front zones are resolved. The spec's estimate of 40 um at `f_metabolism` 100 assumed a linear
+  uptake at the rate of the filling; the saturation keeps \(k\) below 0.1 per s.
 
 ## What the coupling does in each
 

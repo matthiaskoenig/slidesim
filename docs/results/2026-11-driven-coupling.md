@@ -207,7 +207,7 @@ the definitions), from the reference's settings with outputs every 30 s over the
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 0.47 | 0.0024 (from 20 min) | 0.0024 | 0.0024 | 7,400 um | none |
 | 10 | 0.81 | 0.024 (from 3 min) | 0.024 | 0.024 | 7,400 um | none |
-| 100 | 0.91 | 0.25 (1.5 to 2 min; the cells die after) | 0.24 | 0.21 | 650 um (250 um in the first 30 s) | none |
+| 100 | 0.91 | 0.25 (1.5 to 2 min; the cells die after) | 0.24 | 0.21 | 650 um (221 um in the first 30 s) | none |
 
 The SPT model saturates (its import is reversible, `SIM_Km_S` 0.5 mM against 5 mM in the blood):
 once the cells are filled, the clearance is that of the conversion, and the extraction is low

@@ -215,9 +215,7 @@ fn front_at_high_peclet_converges() {
 /// The front of refinement 3 at the Courant number 20 with steps of `dt` of BDF2 (the default,
 /// without `-afc_courant_limit`): 6 of its 8 steps do not converge and are taken again, 5 with
 /// backward Euler at the full step and 1 also in 2 steps of it (after the full step failed),
-/// each non-negative with its balance closed. (At refinement 2 the solver converges more often
-/// since the smoother of the finest level has a bound for its interval in place of an estimate
-/// at every Newton iteration: 3 of 8 steps taken again, none in shorter steps; 5 and 1 before.)
+/// each non-negative with its balance closed.
 #[test]
 fn failed_steps_are_taken_again() {
     let p = Petsc::init(&[]).unwrap();

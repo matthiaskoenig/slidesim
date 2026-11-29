@@ -88,6 +88,12 @@ pub enum PdeError {
     /// [`Discretization::hierarchy`], for [`configure_multigrid`].
     #[error("not a multigrid hierarchy: {0}")]
     NotHierarchy(String),
+    /// A zero on the diagonal of the finest assembled level of a multigrid, which
+    /// [`Multigrid::bound_finest_smoother`] divides by. The same error on every process.
+    #[error(
+        "a zero on the diagonal of the finest level of the multigrid: no bound of its smoother"
+    )]
+    ZeroDiagonal,
     /// A coefficient which cannot be evaluated from its map at a quadrature point: outside the
     /// raster, or on a no-value pixel. The message names the map, the point and the area tag
     /// of its cell, and counts the points which fail. The same error on every process.

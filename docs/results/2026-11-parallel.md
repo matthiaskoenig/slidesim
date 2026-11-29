@@ -347,7 +347,7 @@ converged passes, outputs every 30 s over 10 min): `E` of the first 30 s (0.47, 
 every quasi-steady `E`, `1 - exp(-CL/Q)` and `CL / (Q + CL)` of the table of the regimes are
 unchanged at their digits. What moved is the clearance at the end of the first 30 s with
 `f_metabolism` 100, while the cells fill: `CL` 3,946 to 4,263 um^2/s, the 10th percentile of
-`v / k` 252 to 221 um (the regimes page: "250 um in the first 30 s"; the mesh is 4.2 um). Those
+`v / k` 252 to 221 um (the value of the regimes page now; the mesh is 4.2 um). Those
 split steps end unconverged at the cap of 100 passes in both runs (5 split steps of the run
 with the default and with the bound; with `f_metabolism` 10, 4 and 3), so their state at 30 s
 follows any change of the solves:

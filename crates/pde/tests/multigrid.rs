@@ -272,6 +272,31 @@ fn bound_replaces_the_estimate_of_the_finest_smoother() {
     );
 }
 
+/// A zero on the diagonal of the finest assembled level leaves the bound without a value: an
+/// error, not an infinite interval (here an operator without diffusion, reaction or shift).
+#[test]
+fn zero_diagonal_is_error() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = tissue_small(&p, 1);
+    let discs = Discretization::hierarchy(&mesh, &ceed(), 1, &BOUNDARY).unwrap();
+    let levels: Vec<SharedOperator> = discs
+        .iter()
+        .map(|disc| {
+            let n = disc.num_quadrature_points();
+            let zero = vec![0.0; n];
+            let data = PointData::isotropic(disc, &vec![1.0; n], &zero, &zero);
+            let op = Transport::new(disc, Rc::new(data), Terms::Jacobian).unwrap();
+            SharedOperator(Rc::new(RefCell::new(op)))
+        })
+        .collect();
+    let a = levels.last().unwrap().0.borrow().assemble().unwrap();
+    let mut ksp = Ksp::create(&discs[1].dm().comm()).unwrap();
+    ksp.set_operators(&a, &a).unwrap();
+    let mut multigrid = configure_multigrid(&mut ksp, &mesh, &levels, true).unwrap();
+    let e = multigrid.bound_finest_smoother(&a).unwrap_err();
+    assert!(matches!(e, PdeError::ZeroDiagonal), "{e}");
+}
+
 #[test]
 fn one_level_is_the_coarse_solve() {
     let p = Petsc::init(&[]).unwrap();

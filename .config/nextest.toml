@@ -40,7 +40,7 @@ threads-required = "num-test-threads"
 #   regimes, its parallel tube, its runs on the coarse lobule (20 to 40 s each) and the builds of
 #   the summary on the generated lobule (12 s locally; its conservation, front, outputs and errors
 #   stay).
-# Together about 551 s of the 890 s of test time (the builds of the summary at 14 s, from its local
+# Together about 551 s of the 893 s of test time (the builds of the summary at 14 s, from its local
 # time and the ratio of CI to local of the others, 1.18), and most of the time of the tests which
 # run alone.
 [profile.ci]

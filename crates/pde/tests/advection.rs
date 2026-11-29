@@ -299,6 +299,76 @@ fn front_without_oscillations() {
     assert!((mass - 0.5).abs() < 0.02, "{mass}");
 }
 
+/// The interval of the Chebyshev smoother of the finest level of a [`Problem`], `[min, max]`,
+/// at every linear solve of a run with `-ksp_view ascii:<view>`, and whether it was estimated.
+/// The view of `PCMG` gives each smoother after `Down solver (pre-smoother) on level <l>`.
+fn finest_smoother_intervals(view: &std::path::Path, finest: usize) -> Vec<([f64; 2], bool)> {
+    let text = std::fs::read_to_string(view).unwrap();
+    let header = format!("Down solver (pre-smoother) on level {finest} ");
+    text.split(&header)
+        .skip(1)
+        .map(|section| {
+            let section = section.split("Up solver").next().unwrap();
+            let targets = section
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("eigenvalue targets used: min "))
+                .unwrap();
+            let (min, max) = targets.split_once(", max ").unwrap();
+            let interval = [min.parse().unwrap(), max.parse().unwrap()];
+            (interval, section.contains("eigenvalues estimated via"))
+        })
+        .collect()
+}
+
+/// A [`Problem`] bounds the interval of the smoother of its finest level at every Newton
+/// iteration ([`pde::Multigrid::bound_finest_smoother`]): none of its linear solves estimates
+/// it, and the interval has the factors of the estimate, `[0.5 g, 1.2 g]` with advection and
+/// `[0.1 g, 1.1 g]` without.
+#[test]
+fn problem_bounds_the_finest_smoother() {
+    let p = Petsc::init(&[]).unwrap();
+    let refinements = 2;
+    let mesh = unit_square(&p, refinements);
+    let scratch = Scratch::new("problem_bounds_the_finest_smoother");
+    let maps = direction_maps(&scratch, &mesh);
+    let flow = flow_along_x(&mesh, &maps, 1.0);
+    for (advection, [low, high]) in [(true, [0.5, 1.2]), (false, [0.1, 1.1])] {
+        let view = scratch.path(&format!("ksp_view_{advection}.txt"));
+        let field = FieldSpec {
+            advection,
+            ..field(D, K, POROSITY, vec![dirichlet("left", 1.0)])
+        };
+        let inputs = Inputs {
+            maps: &maps,
+            flow: advection.then_some(&flow),
+        };
+        let options = format!("-ksp_view ascii:{}", view.display());
+        let mut problem = Problem::new(
+            &mesh,
+            &field,
+            &fixed(0.1, DT),
+            &ceed(),
+            &SolverOptions::with_petsc_options(options),
+            &inputs,
+        )
+        .unwrap();
+        problem.step_to(0.1).unwrap();
+        drop(problem);
+        let intervals = finest_smoother_intervals(&view, refinements as usize);
+        assert!(!intervals.is_empty(), "advection {advection}");
+        for ([min, max], estimated) in intervals {
+            assert!(!estimated, "advection {advection}");
+            assert!(min > 0.0, "advection {advection}: {min}");
+            // The view prints 6 digits.
+            let ratio = min / max;
+            assert!(
+                (ratio - low / high).abs() < 1e-5,
+                "advection {advection}: {ratio}"
+            );
+        }
+    }
+}
+
 #[test]
 fn inflow_without_dirichlet_is_error() {
     let p = Petsc::init(&[]).unwrap();

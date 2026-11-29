@@ -27,6 +27,15 @@ const CHEBYSHEV_TRANSFORM: [f64; 4] = [0.0, 0.1, 0.0, 1.1];
 /// for large steps, where diffusion dominates.
 const CHEBYSHEV_TRANSFORM_NONSYMMETRIC: [f64; 4] = [0.0, 0.5, 0.0, 1.2];
 
+// The bound of the finest smoother takes the factors of `emax` alone
+// ([`FinestSmoother::interval`]): the transforms have none of `emin`.
+const _: () = assert!(
+    CHEBYSHEV_TRANSFORM[0] == 0.0
+        && CHEBYSHEV_TRANSFORM[2] == 0.0
+        && CHEBYSHEV_TRANSFORM_NONSYMMETRIC[0] == 0.0
+        && CHEBYSHEV_TRANSFORM_NONSYMMETRIC[2] == 0.0
+);
+
 /// The equations of the coarsest level of the algebraic multigrid of the coarse solve on several
 /// processes, at most, which its coarse solver solves directly (PETSc's default is 50). Fewer
 /// levels with a larger direct solve make the coarse solve more exact and cheaper in messages:
@@ -61,10 +70,22 @@ struct FinestSmoother {
     /// and high: those of the estimate in [`CHEBYSHEV_TRANSFORM`] or
     /// [`CHEBYSHEV_TRANSFORM_NONSYMMETRIC`].
     interval: [f64; 2],
-    /// The sums of the absolute values of the rows of the operator, and the diagonal of the
-    /// assembled finest level: vectors of the finest level.
+    /// The sums of the absolute values of the rows of the operator, a vector of the finest
+    /// level.
     rows: Vector,
+    /// The absolute values of the diagonal of the assembled finest level, a vector of the finest
+    /// level, in step with it ([`Multigrid::set_shift`]).
     diagonal: Vector,
+}
+
+impl FinestSmoother {
+    /// Takes the diagonal of `assembled`, the finest level assembled again.
+    fn update_diagonal(&mut self, assembled: &Matrix) -> Result<()> {
+        assembled.diagonal(&mut self.diagonal)?;
+        self.diagonal
+            .with_array_mut(|d| d.iter_mut().for_each(|d| *d = d.abs()))?;
+        Ok(())
+    }
 }
 
 /// Makes the preconditioner of `ksp` geometric multigrid (`PCMG`, V-cycles) over the levels of
@@ -90,9 +111,8 @@ struct FinestSmoother {
 ///   is the finest assembled one, `PCMG` gives the smoother and the residual the operators of
 ///   `ksp` instead (its Amat under `PCSetUseAmat`, PETSc's default for `PCMG`): in a
 ///   [`crate::Problem`] the Jacobian of the Newton iterations, with the derivative of the
-///   limiter, which the smoother needs at high Peclet numbers (on the low-order matrix, the
-///   front of `orders_high_peclet` in `tests/advection.rs` went below zero by 4e-4). The Krylov
-///   method of `ksp` applies the operator of `ksp`.
+///   limiter, which the smoother needs at high Peclet numbers. The Krylov method of `ksp`
+///   applies the operator of `ksp`.
 /// - Smoothers, on every level but the coarse one: 2 iterations of Chebyshev, preconditioned
 ///   by Jacobi (the diagonal of the assembled operator), on `[0.1 emax, 1.1 emax]` for the
 ///   largest eigenvalue `emax` estimated by 10 iterations of CG if `symmetric`, else on
@@ -213,15 +233,18 @@ pub fn configure_multigrid(
             // through them (DMRestrict); without them it would create DMs which cannot.
             smoother.set_dm(discs[level].dm(), false)?;
         }
-        // On the finest level too, in place of the operators of `ksp` PCMG would take.
+        // On the finest level too: PCMG keeps them unless the matrix of the preconditioner of
+        // `ksp` is this assembled one, where it gives the smoother the operators of `ksp`.
         smoother.set_operators(&assembled[level], &assembled[level])?;
         if level == n - 1 {
-            finest_smoother = Some(FinestSmoother {
+            let mut finest = FinestSmoother {
                 smoother,
                 interval: [b, d],
                 rows: discs[level].global_vector()?,
                 diagonal: discs[level].global_vector()?,
-            });
+            };
+            finest.update_diagonal(&assembled[level])?;
+            finest_smoother = Some(finest);
         }
     }
 
@@ -272,6 +295,9 @@ impl Multigrid {
     /// a mesh of one level, or a smoother the options made other than Chebyshev with Jacobi; the
     /// options `-<p>mg_levels_ksp_chebyshev_eigenvalues` and `-<p>mg_levels_ksp_chebyshev_esteig`
     /// of the finest level are replaced by the bound. Collective.
+    ///
+    /// Errors (on every process): [`PdeError::ZeroDiagonal`] if the diagonal of the finest
+    /// assembled level has a zero, where the bound has no value (Jacobi would take 1 there).
     pub fn bound_finest_smoother(&mut self, operator: &Matrix) -> Result<()> {
         let Some(finest) = &mut self.finest_smoother else {
             return Ok(());
@@ -282,13 +308,13 @@ impl Multigrid {
             return Ok(());
         }
         operator.row_sums_abs(&mut finest.rows)?;
-        let assembled = self.assembled.last().expect("a multigrid has a level");
-        assembled.diagonal(&mut finest.diagonal)?;
+        // A zero of the diagonal makes the bound of this process infinite, and so the reduced
+        // one of every process.
         let local = finest.rows.with_array(|rows| {
             finest.diagonal.with_array(|diagonal| {
-                rows.iter()
-                    .zip(diagonal)
-                    .fold(0.0_f64, |g, (r, d)| g.max(r / d.abs()))
+                rows.iter().zip(diagonal).fold(0.0_f64, |g, (r, &d)| {
+                    g.max(if d == 0.0 { f64::INFINITY } else { r / d })
+                })
             })
         })??;
         let disc = self
@@ -299,6 +325,9 @@ impl Multigrid {
             .borrow()
             .discretization();
         let bound = disc.dm().comm().max_real(local)?;
+        if bound == f64::INFINITY {
+            return Err(PdeError::ZeroDiagonal);
+        }
         let [low, high] = finest.interval;
         finest
             .smoother
@@ -316,6 +345,9 @@ impl Multigrid {
             let mut op = op.0.borrow_mut();
             op.shift = shift;
             op.reassemble(matrix)?;
+        }
+        if let Some(finest) = &mut self.finest_smoother {
+            finest.update_diagonal(self.assembled.last().expect("a multigrid has a level"))?;
         }
         Ok(())
     }
