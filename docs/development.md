@@ -283,9 +283,11 @@ implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
 --use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-features=Vulkan`
 (`playwright.config.ts`): without the last two, the first frame presented to a canvas ends the
 GPU instance. They compare the pixels of screenshots with the colormap: a linear field at
-device-pixel ratios 1 and 2, flat cell values, edges and tags, a lost device, and a store of
-`slidesim run` (skipped without the binary), and keep the screenshots in `test-results/` for a
-look by eye. There are no console errors in any of them.
+device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell values, edges
+and tags (also across a change of store), a lost device (restored, or not), `destroy()`, a change
+of the device-pixel ratio, and a store of `slidesim run` (skipped without the binary). They keep
+screenshots on a neutral background in `test-results/` for a look by eye. There are no console
+errors in any of them.
 
 ## CI
 

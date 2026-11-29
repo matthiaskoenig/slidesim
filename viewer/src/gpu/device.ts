@@ -66,7 +66,9 @@ function exact(device: number | undefined, css: number): number {
 
 /**
  * Watches the size of `canvas` in device pixels (`exact`), sets its backing store to it and
- * calls `fn`. Resolves after the first notification; the returned function stops it.
+ * calls `fn`: on a resize (ResizeObserver), and on a change of `devicePixelRatio` (the
+ * resolution media query), which a ResizeObserver does not report where the device-pixel box is
+ * missing or emulated. Resolves after the first notification; the returned function stops it.
  */
 export async function watchSize(
   canvas: HTMLCanvasElement,
@@ -74,12 +76,10 @@ export async function watchSize(
 ): Promise<() => void> {
   let first: () => void = () => undefined
   const notified = new Promise<void>((done) => (first = done))
-  const observer = new ResizeObserver(([entry]) => {
-    if (!entry) return
-    const css = entry.contentBoxSize[0]
-    // not in Safari, whatever the types say
-    const boxes = entry.devicePixelContentBoxSize as readonly ResizeObserverSize[] | undefined
-    const device = boxes?.[0]
+  // the last sizes the observer reported: CSS px, and device px where the browser has them
+  let css: ResizeObserverSize | undefined
+  let device: ResizeObserverSize | undefined
+  const apply = () => {
     const width = css?.inlineSize ?? 0
     const height = css?.blockSize ?? 0
     const deviceWidth = exact(device?.inlineSize, width)
@@ -90,6 +90,14 @@ export async function watchSize(
     if (canvas.width !== w) canvas.width = w
     if (canvas.height !== h) canvas.height = h
     fn({ width, height, deviceWidth, deviceHeight })
+  }
+  const observer = new ResizeObserver(([entry]) => {
+    if (!entry) return
+    css = entry.contentBoxSize[0]
+    // not in Safari, whatever the types say
+    const boxes = entry.devicePixelContentBoxSize as readonly ResizeObserverSize[] | undefined
+    device = boxes?.[0]
+    apply()
     first()
   })
   try {
@@ -97,8 +105,21 @@ export async function watchSize(
   } catch {
     observer.observe(canvas, { box: 'content-box' })
   }
+  // one query per ratio: when it stops matching, the ratio changed; then a query for the new one
+  let resolution: MediaQueryList | undefined
+  const onResolution = () => {
+    watchResolution()
+    if (css) apply()
+  }
+  const watchResolution = () => {
+    resolution?.removeEventListener('change', onResolution)
+    resolution = matchMedia(`(resolution: ${String(devicePixelRatio)}dppx)`)
+    resolution.addEventListener('change', onResolution)
+  }
+  watchResolution()
   await notified
   return () => {
     observer.disconnect()
+    resolution?.removeEventListener('change', onResolution)
   }
 }

@@ -34,7 +34,11 @@ export interface Renderer {
   setEdges(on: boolean): void
   /** The tags whose outlines are drawn (names of `mesh.tags`), in `style.ts` `tagColour`. */
   setTags(names: readonly string[]): void
-  /** Draws on the next animation frame (calls coalesce); resolves once the GPU has done it. */
+  /**
+   * Draws on the next animation frame (calls coalesce); resolves once the GPU has done it. While
+   * the device is lost it waits for the restore; when the device cannot be restored, it rejects
+   * (and so do the draws after). After `destroy()` it resolves at once without drawing.
+   */
   draw(): Promise<void>
   /** `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again. */
   on(event: RendererEvent, fn: () => void): () => void
@@ -91,7 +95,9 @@ class WebGPURenderer implements Renderer {
     lost: new Set(),
     restored: new Set(),
   }
-  private waiting: (() => void)[] = []
+  private waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
+  /** Set when a lost device could not be restored: draws reject with it. */
+  private failed: Error | undefined
   private frame: number | undefined
   private unwatch: (() => void) | undefined
   private destroyed = false
@@ -161,7 +167,8 @@ class WebGPURenderer implements Renderer {
 
   draw(): Promise<void> {
     if (this.destroyed) return Promise.resolve()
-    const done = new Promise<void>((resolve) => this.waiting.push(resolve))
+    if (this.failed) return Promise.reject(this.failed)
+    const done = new Promise<void>((resolve, reject) => this.waiting.push({ resolve, reject }))
     this.frame ??= requestAnimationFrame(() => {
       this.frame = undefined
       this.render()
@@ -179,7 +186,7 @@ class WebGPURenderer implements Renderer {
     this.destroyed = true
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
     this.unwatch?.()
-    for (const done of this.waiting.splice(0)) done()
+    for (const { resolve } of this.waiting.splice(0)) resolve()
     const gpu = this.gpu
     this.gpu = undefined
     this.context.unconfigure()
@@ -207,6 +214,8 @@ class WebGPURenderer implements Renderer {
   /** Follows the canvas size: the backing store in device px, the view in CSS px. */
   async watch(canvas: HTMLCanvasElement): Promise<void> {
     this.unwatch = await watchSize(canvas, ({ width, height, deviceWidth }) => {
+      // the device px per CSS px of the backing store as it is, from the width (the height has
+      // the same ratio but for the rounding of the device px)
       const dpr = width > 0 ? deviceWidth / width : devicePixelRatio
       this.view.setSize({ width, height, dpr })
       void this.draw()
@@ -219,6 +228,11 @@ class WebGPURenderer implements Renderer {
   }
 
   private uploadMesh(gpu: Gpu): void {
+    // the line layers of the old mesh point at its positions and segments: rebuilt below
+    gpu.edges?.destroy()
+    gpu.edges = undefined
+    for (const layer of gpu.tags.values()) layer.destroy()
+    gpu.tags.clear()
     gpu.positions?.destroy()
     gpu.triangles?.destroy()
     gpu.positions = undefined
@@ -320,7 +334,7 @@ class WebGPURenderer implements Renderer {
     gpu.device.queue.submit([encoder.finish()])
     gpu.device.queue.onSubmittedWorkDone().then(
       () => {
-        for (const resolve of done) resolve()
+        for (const { resolve } of done) resolve()
       },
       () => {
         // the device went: these draws are done by the one after the restore
@@ -353,7 +367,9 @@ class WebGPURenderer implements Renderer {
       void this.draw()
       return
     }
-    console.error('WebGPU device lost and not restored: reload the page')
+    this.failed = new Error('WebGPU device lost and not restored: reload the page')
+    console.error(this.failed.message)
+    for (const { reject } of this.waiting.splice(0)) reject(this.failed)
   }
 
   private emit(event: RendererEvent): void {

@@ -101,9 +101,18 @@ export function perTriangle(index: Int32Array, cells: Float64Array): Float64Arra
 export const INVALID = Math.fround(-1e30)
 
 /**
- * `values` normalised to `[lo, hi]` in f32: lo is 0, hi 1. The result is clamped to [-1, 2]
- * (the colormap clamps at [0, 1]), so that no value reaches `INVALID`, which marks the values
- * that are not finite. A range of no width puts its value in the middle.
+ * The bound of a normalised value. Not [0, 1]: the GPU interpolates the normalised values over
+ * each triangle before the colormap clamps them, so a value beyond the range must stay where it
+ * is for the colour to saturate where the field leaves the range (exact P1). The bound only keeps
+ * the values finite in f32 and away from `INVALID`; at 1e6 a triangle's saturation boundary is
+ * off by at most a millionth of its size.
+ */
+export const NORMALISED_BOUND = 1e6
+
+/**
+ * `values` normalised to `[lo, hi]` in f32: lo is 0, hi 1, clamped to +-`NORMALISED_BOUND`.
+ * `INVALID` marks the values that are not finite. A range of no width puts its value in the
+ * middle.
  */
 export function normalise(values: Float64Array, lo: number, hi: number): Float32Array {
   const out = new Float32Array(values.length)
@@ -115,7 +124,7 @@ export function normalise(values: Float64Array, lo: number, hi: number): Float32
       continue
     }
     const t = width !== 0 ? (v - lo) / width : v < lo ? 0 : v > lo ? 1 : 0.5
-    out[k] = Math.min(Math.max(t, -1), 2)
+    out[k] = Math.min(Math.max(t, -NORMALISED_BOUND), NORMALISED_BOUND)
   }
   return out
 }

@@ -6,11 +6,25 @@
     <title>Renderer harness</title>
     <style>
       /* The page of the renderer's end-to-end tests: one canvas of a known size at the top left,
-         on a background no colormap entry has. */
+         on a background no colormap entry has (the sentinel of the pixel checks), or on a
+         neutral surface for the screenshots reviewed by eye (harness.background). */
+      :root {
+        --sentinel: rgb(240, 128, 0);
+        --surface: #f6f7f8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --surface: #17191c;
+        }
+      }
       html,
       body {
         margin: 0;
-        background: rgb(240, 128, 0);
+        background: var(--sentinel);
+      }
+      html[data-background='neutral'],
+      html[data-background='neutral'] body {
+        background: var(--surface);
       }
       canvas {
         display: block;

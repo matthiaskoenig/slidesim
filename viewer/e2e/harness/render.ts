@@ -28,6 +28,26 @@ export interface Harness {
   events: string[]
   /** Resolves on the next `restored`. */
   restored(): Promise<void>
+  /**
+   * Tells the resolution media queries that the ratio changed, as a browser does when a window
+   * moves to another screen. Chromium's emulated ratio (CDP) changes `devicePixelRatio` but
+   * neither fires their change event nor a ResizeObserver.
+   */
+  resolutionChanged(): void
+  /** From now on no adapter is found: a lost device cannot be restored. */
+  failAdapters(): void
+  /** Draws, and tells how the draw settled. */
+  draw(): Promise<'resolved' | `rejected: ${string}`>
+  /**
+   * Destroys the renderer, then draws once more; how that draw settled, the reason of the
+   * device's loss, and whether the canvas is still configured.
+   */
+  destroy(): Promise<{ draw: string; lost: string; configured: boolean }>
+  /**
+   * The page background: `sentinel`, which no colormap entry has, for the pixel checks, or
+   * `neutral`, a surface colour for the screenshots reviewed by eye.
+   */
+  background(kind: 'sentinel' | 'neutral'): void
 }
 
 declare global {
@@ -46,6 +66,15 @@ GPUAdapter.prototype.requestDevice = async function (this: GPUAdapter, descripto
   return device
 }
 
+// The resolution media queries of the page, for `resolutionChanged`.
+const resolutions: MediaQueryList[] = []
+const matchMedia = window.matchMedia.bind(window)
+window.matchMedia = (query: string) => {
+  const list = matchMedia(query)
+  if (query.includes('resolution')) resolutions.push(list)
+  return list
+}
+
 const canvas = document.querySelector('canvas')
 if (!canvas) throw new Error('the harness has no canvas')
 let renderer: Renderer | undefined
@@ -61,12 +90,14 @@ window.harness = {
   events: [],
   async open(url) {
     source = await openZarrResult(url)
-    renderer ??= await createRenderer(canvas)
-    renderer.on('lost', () => window.harness.events.push('lost'))
-    renderer.on('restored', () => {
-      window.harness.events.push('restored')
-      for (const done of waiting.splice(0)) done()
-    })
+    if (!renderer) {
+      renderer = await createRenderer(canvas)
+      renderer.on('lost', () => window.harness.events.push('lost'))
+      renderer.on('restored', () => {
+        window.harness.events.push('restored')
+        for (const done of waiting.splice(0)) done()
+      })
+    }
     renderer.setMesh(source.mesh)
     renderer.view.fit()
     await renderer.draw()
@@ -112,6 +143,39 @@ window.harness = {
   },
   restored() {
     return new Promise((done) => waiting.push(done))
+  },
+  resolutionChanged() {
+    for (const list of resolutions.splice(0)) list.dispatchEvent(new Event('change'))
+  },
+  failAdapters() {
+    navigator.gpu.requestAdapter = () => Promise.resolve(null)
+  },
+  draw() {
+    return ready()
+      .renderer.draw()
+      .then(
+        () => 'resolved' as const,
+        (error: unknown) => `rejected: ${String(error)}` as const,
+      )
+  },
+  async destroy() {
+    const { renderer } = ready()
+    const lostDevice = device
+    if (!lostDevice) throw new Error('no device yet')
+    renderer.destroy()
+    renderer.destroy()
+    const draw = await window.harness.draw()
+    const lost = (await lostDevice.lost).reason
+    let configured = true
+    try {
+      canvas.getContext('webgpu')?.getCurrentTexture()
+    } catch {
+      configured = false
+    }
+    return { draw, lost, configured }
+  },
+  background(kind) {
+    document.documentElement.dataset.background = kind
   },
 }
 

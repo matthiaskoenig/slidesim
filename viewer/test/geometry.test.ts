@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   INVALID,
+  NORMALISED_BOUND,
   bounds,
   cellIndexOfTriangles,
   normalise,
@@ -60,6 +61,15 @@ describe('geometry', () => {
     ]).toEqual([0, -1, 0])
   })
 
+  test('values beyond a narrow range keep their place for the interpolation', () => {
+    // an edge from 0 to 10 with the range [0, 1]: the colour saturates at a tenth of the edge,
+    // where the interpolated normalised value reaches 1
+    const [a = 0, b = 0] = normalise(Float64Array.from([0, 10]), 0, 1)
+    expect([a, b]).toEqual([0, 10])
+    const saturates = (1 - a) / (b - a)
+    expect(saturates).toBeCloseTo(0.1, 12)
+  })
+
   test('values are normalised to the range in f32, the missing ones marked', () => {
     const out = normalise(
       Float64Array.from([1e6, 1e6 + 0.25, 1e6 + 1, NaN, Infinity, -5e9]),
@@ -71,7 +81,7 @@ describe('geometry', () => {
     expect(out[3]).toBe(INVALID)
     expect(out[4]).toBe(INVALID)
     // far out of the range: clamped to a bounded value, still drawn (as the low colour)
-    expect(out[5]).toBe(-1)
+    expect(out[5]).toBe(-NORMALISED_BOUND)
     // a range of no width: the middle colour
     expect([...normalise(Float64Array.from([2, 2]), 2, 2)]).toEqual([0.5, 0.5])
   })
