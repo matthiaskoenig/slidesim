@@ -80,6 +80,7 @@ fn stepped(mesh: &Mesh, maps: &Maps, field: &FieldSpec, adaptive: bool) -> Probl
         field,
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -329,6 +330,7 @@ fn restarts_at_inexact_times_build_no_preconditioner() {
         &field(1.0, 1.0),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -556,6 +558,7 @@ fn interval_balance_of_other_steps_is_an_error() {
         &field(0.0, 2.0),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ts_type beuler"),
         &inputs,
     )

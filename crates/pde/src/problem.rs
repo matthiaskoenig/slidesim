@@ -4,12 +4,14 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ceed::Ceed;
 use contracts::{Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::Mesh;
+use parallel::Parallel;
 use petsc::{
     AsVec, Dm, ExactFinalTime, Implicit, InsertMode, Matrix, OptionsScope, Point, ProblemType, Ts,
     VecMut, VecRef, Vector, sys,
@@ -404,7 +406,8 @@ impl Problem {
     /// The problem of the field `field` on the finest level of `mesh`, at t = 0 with the uniform
     /// initial value `field.initial` and the source `field.source`, with its coefficients from
     /// the maps of `inputs` and, with advection, the velocity of the flow of `inputs` (solved on
-    /// `mesh`), stepped as `time` says (its time step and adaptivity), with the tolerance of the
+    /// `mesh`), stepped as `time` says (its time step and adaptivity), on the backend of `ceed`
+    /// and the threads of `parallel` (the limiter of the fluxes), with the tolerance of the
     /// linear solves `solver.linear_rtol` and the PETSc options `solver.petsc_options` (for
     /// example `-ksp_type bcgs`), which override the defaults of the problem (`-ksp_rtol`
     /// included) and give way to options under the prefix already in the database (see
@@ -423,6 +426,7 @@ impl Problem {
         field: &FieldSpec,
         time: &TimeSpec,
         ceed: &Ceed,
+        parallel: &Parallel,
         solver: &SolverOptions,
         inputs: &Inputs,
     ) -> Result<Problem> {
@@ -559,24 +563,8 @@ impl Problem {
             .borrow()
             .apply_local(&dirichlet_values, &mut lift)?;
         let free = disc.without_essential(mesh, finest)?;
-        let edges = Rc::clone(jacobian.borrow().edges().expect("a low-order operator"));
-        let mut is_essential = vec![false; dirichlet_values.local_size()?];
-        for (_, dofs) in disc.essential() {
-            for &i in dofs {
-                is_essential[i] = true;
-            }
-        }
-        let afc = Afc {
-            correction: Correction::new(edges, &free, is_essential, Limiter::Convex)?,
-            dm: disc.dm().clone(),
-            u: dirichlet_values.duplicate()?,
-            u_t: disc.local_vector()?,
-            fluxes: disc.local_vector()?,
-            dirichlet: dirichlet_values,
-            at_u: disc.global_vector()?,
-            at_u_t: disc.global_vector()?,
-            cached: None,
-        };
+        let edges = Arc::clone(jacobian.borrow().edges().expect("a low-order operator"));
+        let afc = Afc::new(&disc, &free, edges, dirichlet_values, parallel)?;
         // The Jacobian of the Newton iterations, in the pattern of the low-order operator.
         let krylov = jacobian
             .borrow()
@@ -2052,7 +2040,7 @@ impl Problem {
                 fluxes: &fluxes,
                 edge_tags: &self.edge_tags,
                 edge_velocity: &self.edge_velocity,
-                edges: &Rc::clone(equation.afc.borrow().correction.edges()),
+                edges: &Arc::clone(equation.afc.borrow().correction.edges()),
             })?;
             self.balance.get_or_init(|| balance);
         }
@@ -2461,6 +2449,35 @@ struct Afc {
 }
 
 impl Afc {
+    /// The limited fluxes of the edges `edges` of the problem on `disc`, whose level without
+    /// essential boundaries is `free`, with the Dirichlet values `dirichlet` (a local vector, zero
+    /// elsewhere): limited by the convex limiter, on the threads of `parallel`.
+    fn new(
+        disc: &Discretization,
+        free: &Discretization,
+        edges: Arc<Edges>,
+        dirichlet: Vector,
+        parallel: &Parallel,
+    ) -> Result<Afc> {
+        let mut is_essential = vec![false; dirichlet.local_size()?];
+        for (_, dofs) in disc.essential() {
+            for &i in dofs {
+                is_essential[i] = true;
+            }
+        }
+        Ok(Afc {
+            correction: Correction::new(edges, free, is_essential, Limiter::Convex, parallel)?,
+            dm: disc.dm().clone(),
+            u: dirichlet.duplicate()?,
+            u_t: disc.local_vector()?,
+            fluxes: disc.local_vector()?,
+            dirichlet,
+            at_u: disc.global_vector()?,
+            at_u_t: disc.global_vector()?,
+            cached: None,
+        })
+    }
+
     /// Takes the bounds of the steps from the solution `u` (a global vector, without the
     /// essential dofs) at the start of a step. Collective.
     fn start_step(&mut self, u: &impl AsVec, restart: bool) -> Result<()> {

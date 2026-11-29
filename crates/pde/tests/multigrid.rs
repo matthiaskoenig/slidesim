@@ -77,6 +77,11 @@ fn fixture(file: &str) -> PathBuf {
         .join(file)
 }
 
+/// The threads of the test: one.
+fn parallel() -> parallel::Parallel {
+    parallel::Parallel::new(1).unwrap()
+}
+
 fn ceed() -> Ceed {
     Ceed::new(DEFAULT_RESOURCE).unwrap()
 }
@@ -459,6 +464,7 @@ fn run(
         &tissue_field(),
         time,
         &ceed(),
+        &parallel(),
         &SolverOptions::with_petsc_options(options),
         &no_maps(),
     )
@@ -545,6 +551,7 @@ fn inner_solve_failure_is_error() {
             &tissue_field(),
             &time,
             &ceed(),
+            &parallel(),
             &SolverOptions::with_petsc_options(format!("{options}{errors}")),
             &no_maps(),
         )
@@ -575,6 +582,7 @@ fn tissue_results(p: &Petsc) -> [f64; 2] {
         &tissue_field(),
         &time,
         &ceed(),
+        &parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )

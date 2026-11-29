@@ -123,6 +123,7 @@ impl Front {
             &self.field,
             &self.time,
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options(options),
             &inputs,
         )

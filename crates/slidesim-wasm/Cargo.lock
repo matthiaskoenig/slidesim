@@ -877,7 +877,9 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "parallel",
  "petsc",
+ "rayon",
  "thiserror",
 ]
 

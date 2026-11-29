@@ -111,7 +111,13 @@ stays.
 The operators are libCEED QFunctions (`crates/pde/qfunctions/transport.h`: mass, advection and
 diffusion), assembled into sparse matrices; the lumped terms, the edges of the low-order operator
 (their coefficients summed over the cells of every process on a section with dofs on the edges)
-and the limiter are in `crates/pde/src/operators.rs` and `crates/pde/src/afc.rs`.
+and the limiter are in `crates/pde/src/operators.rs` and `crates/pde/src/afc.rs`. The limiter
+runs on the threads of the process: each edge computes its flux into an array of one entry per
+edge, and each node gathers the fluxes of its edges (and the sums of Zalesak's limiter and its
+bounds from its neighbours) in the fixed order of its edges, in blocks of 1024 edges or nodes.
+No two threads write one entry and every sum of a node is in that order, the order of the edges,
+so the results are the same, bit for bit, on any number of threads, and those of the loop over
+the edges before the threads.
 
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has

@@ -80,6 +80,7 @@ fn problem(mesh: &Mesh, field: &FieldSpec, dt: f64, adaptive: bool) -> Problem {
         field,
         &time(dt, adaptive),
         &ceed(),
+        &common::parallel(),
         &solver(),
         &inputs,
     )
@@ -688,8 +689,16 @@ fn clamped_amounts_are_booked() {
         flow: None,
     };
     let field = field(1.0, Some(1.0));
-    let mut problem =
-        Problem::new(&mesh, &field, &time(1.0, false), &ceed(), &solver, &inputs).unwrap();
+    let mut problem = Problem::new(
+        &mesh,
+        &field,
+        &time(1.0, false),
+        &ceed(),
+        &common::parallel(),
+        &solver,
+        &inputs,
+    )
+    .unwrap();
     assert_eq!(problem.linear_rtol().unwrap(), 1e-3);
     let exchange = exchange(&mesh, &problem);
     let n = exchange.len();

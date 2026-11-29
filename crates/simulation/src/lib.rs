@@ -275,6 +275,7 @@ impl<'p> Simulation<'p> {
                     field,
                     &study.time,
                     &ceed,
+                    &threads.parallel,
                     &study.solver,
                     &problem_inputs,
                 )

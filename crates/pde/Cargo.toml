@@ -13,7 +13,9 @@ ceed-sys.workspace = true
 contracts = { path = "../contracts" }
 maps = { path = "../maps" }
 mesh = { path = "../mesh" }
+parallel = { path = "../parallel" }
 petsc = { path = "../petsc" }
+rayon.workspace = true
 thiserror = "2"
 
 [dev-dependencies]

@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ceed::{CVector, EvalMode, FieldVector, Operator, QFunction};
 use petsc::{AsVec, AsVecMut, InsertMode, Matrix, ShellOperator, VecMut, VecRef, Vector};
@@ -81,7 +82,7 @@ pub struct Transport {
     /// The reaction and the backflow term alone.
     reaction: Vec<f64>,
     /// The edges of the low-order form, which this process owns; none for the Galerkin form.
-    edges: Option<Rc<Edges>>,
+    edges: Option<Arc<Edges>>,
     /// Local vectors: the input of [`ShellOperator::mult`], and results.
     work: RefCell<Work>,
 }
@@ -212,7 +213,7 @@ impl Transport {
         let affine = op.affine()?;
         let edges = Edges::new(disc, &rows, &cols, &affine.steady, &affine.mass)?;
         drop(affine);
-        op.edges = Some(Rc::new(edges));
+        op.edges = Some(Arc::new(edges));
         Ok(op)
     }
 
@@ -223,7 +224,7 @@ impl Transport {
         disc: &Discretization,
         data: Rc<PointData>,
         terms: Terms,
-        edges: Rc<Edges>,
+        edges: Arc<Edges>,
     ) -> Result<Transport> {
         let mut op = Transport::new(disc, data, terms)?;
         op.edges = Some(edges);
@@ -269,7 +270,7 @@ impl Transport {
     }
 
     /// The edges of the low-order form; none for the Galerkin form.
-    pub(crate) fn edges(&self) -> Option<&Rc<Edges>> {
+    pub(crate) fn edges(&self) -> Option<&Arc<Edges>> {
         self.edges.as_ref()
     }
 

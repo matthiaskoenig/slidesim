@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use petsc::{InsertMode, Point, Vector};
 
@@ -138,7 +139,7 @@ pub(crate) struct Setup<'a> {
     /// The tags of edges of the mesh, in its order.
     pub(crate) edge_tags: &'a [String],
     /// The edges of the low-order operator of `disc`.
-    pub(crate) edges: &'a Rc<Edges>,
+    pub(crate) edges: &'a Arc<Edges>,
     /// The velocity at the Gauss points of the edges of the boundary of `disc`, sorted by edge;
     /// none without advection.
     pub(crate) edge_velocity: &'a [(Point, [[f64; 2]; 2])],
@@ -327,13 +328,13 @@ impl Balance {
                 free,
                 Rc::clone(data),
                 Terms::Steady,
-                Rc::clone(low_order),
+                Arc::clone(low_order),
             )?,
             mass: Transport::low_order_with(
                 free,
                 Rc::clone(data),
                 Terms::Mass,
-                Rc::clone(low_order),
+                Arc::clone(low_order),
             )?,
             advection: Transport::new(free, velocity, Terms::Steady)?,
             sources: RefCell::new(SourceField::new(free)?),

@@ -125,3 +125,8 @@ pub fn read_maps(specs: &[MapSpec], mesh: &Mesh) -> Maps {
     )
     .unwrap()
 }
+
+/// The threads of the test: 1, unless it runs on more ([`test_support::on_threads`]).
+pub fn parallel() -> parallel::Parallel {
+    parallel::Parallel::new(test_support::threads()).unwrap()
+}

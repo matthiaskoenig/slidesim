@@ -189,6 +189,7 @@ fn advection_errors(p: &Petsc, test: &str, peclet: f64, at: u32) -> Vec<f64> {
                 &field,
                 &fixed(1.0, DT),
                 &ceed(),
+                &common::parallel(),
                 &SolverOptions::with_petsc_options(ACCURATE),
                 &inputs,
             )
@@ -267,6 +268,7 @@ fn front(p: &Petsc, test: &str) -> (Problem, Mesh) {
         &field,
         &fixed(0.5, FRONT_DT),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -348,6 +350,7 @@ fn problem_bounds_the_finest_smoother() {
             &field,
             &fixed(0.1, DT),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options(options),
             &inputs,
         )
@@ -387,6 +390,7 @@ fn inflow_without_dirichlet_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -413,6 +417,7 @@ fn inflow_without_dirichlet_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -428,6 +433,7 @@ fn inflow_without_dirichlet_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -473,6 +479,7 @@ fn rounding_flow_is_not_inflow() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -494,6 +501,7 @@ fn advection_without_flow_is_unsupported() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -550,6 +558,7 @@ fn mass_balance_closes() {
         &field,
         &fixed(0.5, 1.0 / 32.0),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &inputs,
     )
@@ -627,6 +636,7 @@ fn mass_balance_of_a_uniform_flow() {
         &field,
         &fixed(0.25, 1.0 / 32.0),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &inputs,
     )
@@ -690,6 +700,7 @@ fn no_advection_defect_with_conservative_velocity() {
         field,
         &study.time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(options),
         &inputs,
     )
@@ -749,6 +760,7 @@ fn no_advection_defect_at_a_point_contact() {
         &field,
         &fixed(1.0, dt),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &inputs,
     )
@@ -839,6 +851,7 @@ fn backflow_without_condition() {
         &field,
         &fixed(1.0, dt),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &inputs,
     )
@@ -943,6 +956,7 @@ fn total_mass_weighs_the_porosity() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )

@@ -3,7 +3,9 @@
 Status: 2026-11-29, slidesim branch `feat/parallel` (from main 92c2ae7). This page grows with the
 phases of the [parallel design](../superpowers/specs/2026-11-29-slidesim-parallel-design.md): the
 measurement of the solver waste (phase 1, part 1) and its removal, the first switch of the numbers
-([below](#the-estimate-removed-phase-1-switch-1)).
+([below](#the-estimate-removed-phase-1-switch-1)), and the flux correction on the threads, the
+second switch ([below](#the-flux-correction-on-threads-phase-2-switch-2)), which changes no
+number.
 
 ## Where the transport's 22 % comes from
 
@@ -386,4 +388,94 @@ STUDIES="lobule coarse" REGIMES=flow SPLITS=15 BUDGETS=3 REF_RUN=0 EXTRACT_END=0
     OUT=target/bench/phase1 scripts/bench/split_step.sh
 STUDIES=lobules7 REGIMES=capacity SPLITS=60 BUDGETS=3 REF_RUN=0 EXTRACT_END=0 \
     OUT=target/bench/phase1 scripts/bench/split_step.sh
+```
+
+## The flux correction on threads (phase 2, switch 2)
+
+Verdict: the algebraic flux correction runs on the threads of the process, node-centric, and
+**changes no number**. Each edge computes its limited flux (and, for Zalesak's limiter, its raw
+flux and the room of its nodes) into an array of one entry per edge, in blocks of `AFC_BLOCK`
+(1024) edges, and each node gathers what its edges give it (the limited fluxes, the sums `P+`,
+`P-`, `Q+`, `Q-` of Zalesak's limiter, the bounds from its neighbours) in the order of a
+node-to-edge CSR made once per mesh (`NodeEdges`), in blocks of 1024 nodes. No two threads write
+one entry and every sum of a node is in that fixed order, so the results do not depend on the
+threads nor on the blocks. The CSR lists the edges of a node in the order of the edges, which is
+the order in which the loop over the edges before it added into the node: the sums are those of
+that loop bit for bit: the switch the plan expected (a new order of the sums, measured against
+the reference metrics) changes nothing, and the results of the transport are those of switch 1.
+
+### Accuracy
+
+`scripts/bench/bitwise_vs.sh` against the parent commit (c649963), one process and one thread,
+`result.zarr` byte for byte and `summary.json` without the wall times:
+
+| study | simulated | `result.zarr` | `summary.json` |
+| --- | --- | --- | --- |
+| lobule, `f_metabolism` 1 (`spt_capacity`) | 1 h | identical (95 files) | identical |
+| lobule, `f_metabolism` 10 (`spt_intermediate`) | 1 h | identical (95 files) | identical |
+| lobule, `f_metabolism` 100 (`spt_flow`) | 1 h and 20 min | identical (95 files each) | identical |
+| 7 lobules, batched cells (`ring1_spt_batched`) | 20 min | identical (91 files) | identical |
+| 7 lobules, engine cells (`ring1_spt`) | 1 h | identical (91 files) | identical |
+
+These are the setups of the goals of the driven coupling (the split steps and the budget of the
+examples), so every measure of the accuracy table of switch 1
+([above](#accuracy)) is unchanged to the bit, and with it the extraction of the regimes, the
+passes, the fallbacks and the minima. The tests of the accuracy gates of Task 2
+(`driven_non_negative` with `f_metabolism` 1, 10 and 100 on 2 processes, the regimes' parallel
+tube, the manufactured-solution orders of `verification.rs`, `high_peclet`, `positivity` and
+`advection`) pass with their bounds unchanged (`scripts/check.sh`). The unit test
+`afc_gather_matches_scatter_to_rounding` compares the gathers with a loop over the edges which
+adds into both ends: equal to the rounding of the sum of the sizes of the terms of each node,
+and in fact 0 apart.
+
+### On the threads
+
+The lobule (`spt_intermediate`, 10 min, outputs at 0, 5 and 10 min) on 1, 2, 3 and 4 threads per
+process, and the 7 lobules (`ring1_spt_batched`, 10 min) on 1 and 4: `result.zarr` (95 and 91
+files) and `summary.json` are identical across the threads, on one process and on two (each
+process count against its own 1 thread). The tests:
+`afc_bitwise_across_threads` (a grid of 6,400 nodes and 18,881 edges, 1 to 4 threads, the
+bounds, the limited fluxes and their linearizations, the gathers and Zalesak's sums as bytes)
+and `afc_independent_of_block_size` (blocks of 7 against 1024), and the end-to-end
+`driven_bitwise_across_threads` (the SPT lobule on 1 and 4 threads, 1 and 2 processes).
+
+### Time
+
+On one thread the gathers are a second pass over the nodes, which the loop over the edges did in
+the same pass: on the lobule (`spt_capacity`, 4 min, one process, callgrind) the flux
+correction takes 5.02e9 instructions against 4.11e9 (the edges 1.78e9 against 1.70e9 of the loop,
+the limiter's rooms 1.70e9 as before, the gathers of the fluxes 0.72e9 and of the bounds 0.82e9
+against 0.71e9), 2.1 % more of the whole run. On the threads the work of the edges and of the
+nodes divides; the rest of the transport (PETSc's mat-vecs, vector ops and coarse solve, the
+limited reassembly) stays on one thread until the next phases.
+
+The lobule, `f_metabolism` 10, 1 h, one process, the parent and this commit alternating, the
+least of 3 runs at a load average of 2.8 to 8.8, on CPUs 0-4 at nice 10 while another job ran on
+CPUs 5-9 (noisy: single runs differ by up to 20 %; the scaling over 10 CPUs comes later in the
+plan):
+
+| binary | threads | transport (s) | change | cells (s) |
+| --- | --- | --- | --- | --- |
+| parent | 1 | 16.22 | | 6.45 |
+| this commit | 1 | 17.58 | +8.4 % | 6.48 |
+| this commit | 2 | 14.59 | -10.0 % | 3.33 |
+| this commit | 4 | 13.75 | -15.2 % | 1.99 |
+
+### Reproduce
+
+```bash
+# The accuracy: this tree against its parent, one study pair per call.
+LOBULE=testdata/studies/lobules/spt_capacity.study.json \
+    RING1=testdata/studies/lobules/spt_intermediate.study.json END=3600 \
+    scripts/bench/bitwise_vs.sh HEAD~1
+LOBULE=testdata/studies/lobules/spt_flow.study.json \
+    RING1=testdata/studies/lobules/ring1_spt_batched.study.json END=1200 \
+    scripts/bench/bitwise_vs.sh HEAD~1
+LOBULE=testdata/studies/lobules/spt_flow.study.json \
+    RING1=testdata/studies/lobules/ring1_spt.study.json END=3600 scripts/bench/bitwise_vs.sh HEAD~1
+# On the threads: the same study on 1 to 4 threads, compared with diff -r.
+for t in 1 2 3 4; do
+    target/release/slidesim run study.json --out out_t$t --threads $t
+    mpiexec -n 2 target/release/slidesim run study.json --out out_np2_t$t --threads $t
+done
 ```
