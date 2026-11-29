@@ -3,13 +3,16 @@
 //! test in its own process, so every test initializes PETSc once. `parallel_on_2_processes` and
 //! `parallel_on_3_processes` run some of them again under `mpiexec`.
 //!
-//! The maps are test Zarr arrays over `unit_square.msh` (see `common`).
+//! The maps are test Zarr arrays over `unit_square.msh` (see `common`), or vertex maps: the P1
+//! fields of functions at the vertices of each level (the generated zonation of lobules).
 
 mod common;
 
 use common::{ORIGIN, PIXEL, PIXELS, Scratch, ceed, read_maps, unit_square};
-use contracts::{Coefficient, Table};
-use maps::Maps;
+use contracts::{Coefficient, MeshSource, Scene, Table};
+use maps::{MapRef, Maps, VertexMap};
+use mesh::Mesh;
+use mesher::Lobules;
 use pde::{Discretization, PdeError, coefficient_values};
 use petsc::{Comm, Petsc};
 
@@ -34,7 +37,9 @@ fn table_over_map_at_points() {
     let values = coefficient_values(&disc, &c, &maps).unwrap();
     assert_eq!(values.len(), disc.num_quadrature_points());
     assert!(!values.is_empty());
-    let map = maps.get("position").unwrap();
+    let Ok(MapRef::Raster(map)) = maps.get("position") else {
+        panic!("position is not a raster");
+    };
     for (&v, &x) in values.iter().zip(disc.quadrature_points()) {
         assert_eq!(v, c.eval(map.sample(x).unwrap()), "at {x:?}");
         // x + 2 y in [0, 3]: the table is 1 + x + 2 y there.
@@ -237,6 +242,160 @@ fn map_error_on_one_process_is_error_on_all() {
         message.contains(&format!("{total} quadrature points")),
         "{message}"
     );
+}
+
+/// The values of `f` at the nodes of `disc` (its vertices).
+fn nodal(disc: &Discretization, f: impl Fn([f64; 2]) -> f64) -> Vec<f64> {
+    disc.node_coordinates().iter().map(|&x| f(x)).collect()
+}
+
+/// The node coordinates of the three vertices of each local cell of `disc`, from its DM.
+fn cell_vertices(disc: &Discretization) -> Vec<[usize; 3]> {
+    let dm = disc.dm();
+    let vertices = dm.depth_stratum(0).unwrap();
+    dm.height_stratum(0)
+        .unwrap()
+        .map(|cell| {
+            let nodes: Vec<usize> = dm
+                .closure(cell)
+                .unwrap()
+                .into_iter()
+                .filter(|v| vertices.contains(v))
+                .map(|v| dm.local_dofs(v).unwrap().start)
+                .collect();
+            nodes.try_into().unwrap()
+        })
+        .collect()
+}
+
+/// The P1 field of an affine function is the function, at every quadrature point, and its
+/// gradient the function's.
+#[test]
+fn p1_of_an_affine_function_is_exact() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, 1);
+    let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
+    let f = |[x, y]: [f64; 2]| 0.25 + 0.5 * x - 0.75 * y;
+    let nodal = nodal(&disc, f);
+    let values = disc.p1_values(&nodal);
+    let gradients = disc.p1_gradients(&nodal);
+    let points = disc.quadrature_points();
+    assert!(!points.is_empty());
+    assert_eq!(
+        (values.len(), gradients.len()),
+        (points.len(), points.len())
+    );
+    for ((&v, g), &x) in values.iter().zip(&gradients).zip(points) {
+        assert!((v - f(x)).abs() <= 1e-12, "at {x:?}: {v} against {}", f(x));
+        assert!(
+            (g[0] - 0.5).abs() <= 1e-12 && (g[1] + 0.75).abs() <= 1e-12,
+            "at {x:?}: {g:?}"
+        );
+    }
+}
+
+/// The P1 field of `x y` is the linear interpolant of its vertex values in each cell (by the
+/// barycentric coordinates of the point), its gradient the gradient of that linear function.
+#[test]
+fn p1_values_are_the_linear_interpolant() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, 1);
+    let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
+    let f = |[x, y]: [f64; 2]| x * y;
+    let nodal = nodal(&disc, f);
+    let values = disc.p1_values(&nodal);
+    let gradients = disc.p1_gradients(&nodal);
+    let (points, nodes) = (disc.quadrature_points(), disc.node_coordinates());
+    let cells = cell_vertices(&disc);
+    let q = points.len() / cells.len();
+    assert_eq!(q * cells.len(), points.len());
+    for (e, &[a, b, c]) in cells.iter().enumerate() {
+        let [va, vb, vc] = [nodes[a], nodes[b], nodes[c]];
+        let det = (vb[0] - va[0]) * (vc[1] - va[1]) - (vc[0] - va[0]) * (vb[1] - va[1]);
+        // The linear function of the vertex values: f(va) + g . (x - va).
+        let (da, db, dc) = (nodal[a], nodal[b] - nodal[a], nodal[c] - nodal[a]);
+        let g = [
+            (db * (vc[1] - va[1]) - dc * (vb[1] - va[1])) / det,
+            (dc * (vb[0] - va[0]) - db * (vc[0] - va[0])) / det,
+        ];
+        for k in e * q..(e + 1) * q {
+            let x = points[k];
+            let lb = ((x[0] - va[0]) * (vc[1] - va[1]) - (vc[0] - va[0]) * (x[1] - va[1])) / det;
+            let lc = ((vb[0] - va[0]) * (x[1] - va[1]) - (x[0] - va[0]) * (vb[1] - va[1])) / det;
+            let la = 1.0 - lb - lc;
+            assert!(
+                [la, lb, lc].iter().all(|&l| l > -1e-12),
+                "point {x:?} outside its cell"
+            );
+            let expected = la * nodal[a] + lb * nodal[b] + lc * nodal[c];
+            assert!(
+                (values[k] - expected).abs() <= 1e-12,
+                "at {x:?}: {} against {expected}",
+                values[k]
+            );
+            let linear = da + g[0] * (x[0] - va[0]) + g[1] * (x[1] - va[1]);
+            assert!((values[k] - linear).abs() <= 1e-12, "at {x:?}");
+            for axis in 0..2 {
+                assert!(
+                    (gradients[k][axis] - g[axis]).abs() <= 1e-12,
+                    "at {x:?}: {:?} against {g:?}",
+                    gradients[k]
+                );
+            }
+        }
+    }
+}
+
+/// A table over a vertex map is the table of its P1 field at the quadrature points.
+#[test]
+fn table_of_a_vertex_map_reads_the_p1_field() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, 1);
+    let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
+    let mut maps = Maps::default();
+    maps.insert_vertices(VertexMap::new("xy", |x| x[0] * x[1]));
+    let c = table("xy", &[[0.0, 0.0], [1.0, 1.0]]);
+    let values = coefficient_values(&disc, &c, &maps).unwrap();
+    let expected = disc.p1_values(&nodal(&disc, |[x, y]| x * y));
+    assert_eq!(values.len(), expected.len());
+    for (v, e) in values.iter().zip(&expected) {
+        assert_eq!(v.to_bits(), e.to_bits());
+    }
+}
+
+/// The generated zonation of the lobule scene, as the P1 field of its exact values at the
+/// vertices of each level, is in [0, 1] at every quadrature point, and its gradient finite.
+#[test]
+fn zonation_is_bounded_on_every_level() {
+    let p = Petsc::init(&[]).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/lobules/scene.json");
+    let scene = Scene::load(path).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules: {:?}", scene.mesh)
+    };
+    let lobules = Lobules::new(spec).unwrap();
+    let mesh = Mesh::load(&p, &scene, 2).unwrap();
+    assert_eq!(mesh.levels().len(), 3);
+    let ceed = ceed();
+    for level in 0..mesh.levels().len() {
+        let disc = Discretization::new(&mesh, level, &ceed, 1).unwrap();
+        let nodal = nodal(&disc, |x| lobules.position(x));
+        let values = disc.p1_values(&nodal);
+        let gradients = disc.p1_gradients(&nodal);
+        assert_eq!(values.len(), disc.num_quadrature_points());
+        assert!(!values.is_empty(), "level {level}");
+        for ((&v, g), x) in values.iter().zip(&gradients).zip(disc.quadrature_points()) {
+            assert!(
+                v.is_finite() && (0.0..=1.0).contains(&v),
+                "level {level} at {x:?}: {v}"
+            );
+            assert!(
+                g.iter().all(|c| c.is_finite()),
+                "level {level} at {x:?}: {g:?}"
+            );
+        }
+    }
 }
 
 /// The tests `parallel_on_*_processes` run on several processes: tables at the points of each

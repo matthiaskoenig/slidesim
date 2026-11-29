@@ -139,7 +139,7 @@ the geometry (0 at the portal walls, 1 at the central walls):
     "outer_tag": "field_cut",
     "area_tag": "tissue",
     "size": {"wall_um": 5.0, "interior_um": 20.0},
-    "zonation": {"map": "zonation", "um_per_px": 2.0}
+    "zonation": {"map": "zonation"}
   }
 }
 ```

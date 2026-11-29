@@ -126,7 +126,6 @@ pub struct Lobules {
     /// The size fields of the hole walls, and the size field they make (built when needed).
     size_fields: Vec<SizeField>,
     size: OnceLock<Size>,
-    bounds: [P; 2],
     centre_radius: f64,
     corner_radius: f64,
     vein_tree: RTree<P>,
@@ -404,15 +403,6 @@ impl Lobules {
             rings.push(hole);
         }
 
-        let bounds = rings[0].iter().fold(
-            [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-            |[lo, hi], x| {
-                [
-                    [lo[0].min(x[0]), lo[1].min(x[1])],
-                    [hi[0].max(x[0]), hi[1].max(x[1])],
-                ]
-            },
-        );
         let domain = Domain::from_polygons(&Polygons {
             areas: vec![AreaPolygon {
                 tag: spec.area_tag.clone(),
@@ -431,7 +421,6 @@ impl Lobules {
                 .map(|h| wall_field(spec, h))
                 .to_vec(),
             size: OnceLock::new(),
-            bounds,
             centre_radius: rc,
             corner_radius: rk,
         })
@@ -462,11 +451,6 @@ impl Lobules {
             Size::min_of(&self.size_fields, &self.domain)
                 .expect("Lobules::new checks the sizes, and the domain has both walls")
         })
-    }
-
-    /// The bounding box `[min, max]` of the domain in um.
-    pub fn bounds(&self) -> [P; 2] {
-        self.bounds
     }
 
     /// The relative position of `x` between the walls: `d_p / (d_p + d_c)` with `d_p` the

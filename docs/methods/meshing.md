@@ -124,11 +124,13 @@ $$
 
 with \(d_p\) the distance to the nearest corner wall and \(d_c\) the distance to the nearest centre
 wall (the circles, both 0 inside a hole): 0 on the corner (portal) walls, 1 on the centre
-(central) walls, and monotone on the line between them. Each process computes it at the pixel
-centres of a raster of `zonation.um_per_px` over the bounding box of the lobules (the first pixel
-centred at its lower corner), for the window over its own cells only, and samples it bilinearly
-like a map read from a file; its gradient gives the direction of the permeability of a perfusion
-study.
+(central) walls, and monotone on the line between them. It is a P1 field on each mesh level:
+each process computes \(p\) exactly at the vertices of its cells of the level and interpolates it
+linearly in each element, so at the quadrature points it is the linear interpolant of the exact
+values, in \([0, 1]\) like them. Its gradient, which gives the direction of the permeability of a
+perfusion study, is the elementwise gradient of that field, constant in each element: the
+gradient of \(p\) itself jumps on the lines halfway between two veins of a kind (where the nearest
+vein changes), which a P1 field resolves at the size of the mesh. No raster is involved.
 
 ## Verification
 

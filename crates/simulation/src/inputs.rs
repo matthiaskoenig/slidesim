@@ -32,7 +32,7 @@ pub struct Inputs {
     /// The coarse mesh, in place of the mesh of the scene (as `slidesim mesh` writes it as
     /// `mesh.json`): the tags of the scene's mesh, refined `mesh.refinements` times. The scene
     /// gives the rest: its maps, and the zonation map of a `lobules` source, which is computed
-    /// from the lobules as without a mesh. Only process 0's mesh is used.
+    /// from the lobules at the vertices of this mesh. Only process 0's mesh is used.
     pub mesh: Option<TaggedMesh>,
 }
 

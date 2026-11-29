@@ -742,10 +742,25 @@ fn lobules_scene_loads_with_defaults() {
     assert_eq!(spec.corner.radius_um, 25.0);
     assert_eq!(spec.size.wall_um, 5.0);
     assert_eq!(spec.size.interior_um, 20.0);
-    assert_eq!(spec.zonation.um_per_px, 2.0);
     assert_eq!(scene.map_ids(), ["zonation"]);
     assert!(scene.mesh.path().is_none());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn zonation_um_per_px_is_refused() {
+    // The zonation is a field on the mesh, without a raster: scene-lobules.json has no
+    // um_per_px, and a zonation with one is a parse error naming it.
+    let mut value = json("scene-lobules.json");
+    assert_eq!(
+        value["mesh"]["zonation"],
+        serde_json::json!({"map": "zonation"})
+    );
+    Scene::from_value(value.clone(), &data("scene-lobules.json")).unwrap();
+    value["mesh"]["zonation"] = serde_json::json!({"map": "z", "um_per_px": 2});
+    let e = Scene::from_value(value, &data("scene-lobules.json")).unwrap_err();
+    assert!(matches!(e, contracts::ContractError::Parse { .. }), "{e:?}");
+    assert!(e.to_string().contains("um_per_px"), "{e}");
 }
 
 #[test]

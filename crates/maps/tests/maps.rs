@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use contracts::MapSpec;
-use maps::{Map, MapError, Maps, write_test_map};
+use maps::{Map, MapError, MapRef, Maps, VertexMap, write_test_map};
 
 const FULL: [[f64; 2]; 2] = [[-1e9, -1e9], [1e9, 1e9]];
 
@@ -140,6 +140,7 @@ fn unknown_map_lists_available() {
 
     let maps = Maps::read(&specs, &["linear"], FULL).unwrap();
     assert_eq!(maps.get("linear").unwrap().id(), "linear");
+    assert!(matches!(maps.get("linear"), Ok(MapRef::Raster(_))));
     let err = maps.get("no_value").unwrap_err();
     assert!(err.to_string().contains("linear"));
 }
@@ -258,6 +259,41 @@ fn insert_adds_or_replaces_by_id() {
     maps.insert(Map::from_fn("a", 1.0, [0.0, 0.0], [8, 8], window, |_| 1.0));
     maps.insert(Map::from_fn("b", 1.0, [0.0, 0.0], [8, 8], window, |_| 2.0));
     maps.insert(Map::from_fn("a", 1.0, [0.0, 0.0], [8, 8], window, |_| 3.0));
-    assert_eq!(maps.get("a").unwrap().sample([1.0, 1.0]).unwrap(), 3.0);
-    assert_eq!(maps.get("b").unwrap().sample([1.0, 1.0]).unwrap(), 2.0);
+    let sample = |id: &str| match maps.get(id).unwrap() {
+        MapRef::Raster(map) => map.sample([1.0, 1.0]).unwrap(),
+        MapRef::Vertices(map) => panic!("{map:?} is not a raster"),
+    };
+    assert_eq!(sample("a"), 3.0);
+    assert_eq!(sample("b"), 2.0);
+}
+
+/// A vertex map is its function, at points of any dimension; `Maps` holds it beside the rasters
+/// by id, and an id it does not hold is an error naming the id and the maps it holds.
+#[test]
+fn vertex_map_is_its_function() {
+    let z = VertexMap::new("z", |x| x[0] + 2.0 * x[1]);
+    assert_eq!(z.value(&[1.0, 2.0]), 5.0);
+    assert_eq!(z.id(), "z");
+    assert_eq!(format!("{z:?}"), "VertexMap { id: \"z\" }");
+    let mut maps = Maps::default();
+    maps.insert_vertices(z.clone());
+    let window = [[0.0, 0.0], [4.0, 4.0]];
+    maps.insert(Map::from_fn("r", 1.0, [0.0, 0.0], [8, 8], window, |_| 1.0));
+    let Ok(MapRef::Vertices(got)) = maps.get("z") else {
+        panic!("z is not a vertex map");
+    };
+    assert_eq!(got.value(&[3.0, -1.0]), 1.0);
+    assert_eq!(maps.get("z").unwrap().id(), "z");
+    assert!(matches!(maps.get("r"), Ok(MapRef::Raster(_))));
+    let err = maps.get("none").unwrap_err();
+    assert!(
+        matches!(&err, MapError::Unknown { map, available } if map == "none" && available == &["r", "z"]),
+        "{err:?}"
+    );
+    assert_eq!(err.to_string(), "unknown map 'none', available: [r, z]");
+    // A raster of the id replaces the vertex map, and the other way round.
+    maps.insert(Map::from_fn("z", 1.0, [0.0, 0.0], [8, 8], window, |_| 1.0));
+    assert!(matches!(maps.get("z"), Ok(MapRef::Raster(_))));
+    maps.insert_vertices(z);
+    assert!(matches!(maps.get("z"), Ok(MapRef::Vertices(_))));
 }

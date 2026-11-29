@@ -67,7 +67,7 @@ use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
 use cells::CellModel;
 use contracts::{LobuleSpec, MeshSource, Scene, Slide, Study};
-use maps::{Map, Maps};
+use maps::{Maps, VertexMap};
 use mesh::Mesh;
 use mesher::{Lobules, Quality};
 use pde::{Flow, PdeError, Problem};
@@ -633,16 +633,15 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
     };
     ids.retain(|id| zonation.is_none_or(|spec| *id != spec.zonation.map));
     let read = match mesh.local_bounds() {
-        Some(bounds) => Maps::read(&scene.maps, &ids, bounds)
-            .map_err(anyhow::Error::from)
-            .and_then(|mut maps| {
-                if let Some(spec) = zonation {
-                    maps.insert(zonation_map(spec, bounds)?);
-                }
-                Ok(maps)
-            }),
+        Some(bounds) => Maps::read(&scene.maps, &ids, bounds).map_err(anyhow::Error::from),
         None => Ok(Maps::default()),
-    };
+    }
+    .and_then(|mut maps| {
+        if let Some(spec) = zonation {
+            maps.insert_vertices(zonation_map(spec)?);
+        }
+        Ok(maps)
+    });
     // Agreed: an error of one process is an error of every process.
     let failed = comm.max_int(read.is_err().into())?;
     match read {
@@ -653,31 +652,51 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
     }
 }
 
-/// The zonation map of the lobules of `spec` over the window `bounds` (the local bounds of
-/// the cells of a process): the relative position between the walls ([`Lobules::position`], 0
-/// on the corner walls, 1 on the centre walls) at the pixel centres of a raster of
-/// `zonation.um_per_px` whose first pixel is centred at the lower corner of the bounding box of
-/// the lobules and which covers it.
-fn zonation_map(spec: &LobuleSpec, bounds: [[f64; 2]; 2]) -> Result<Map> {
+/// The zonation map of the lobules of `spec`, a map at the vertices: the relative position
+/// between the walls ([`Lobules::position`], 0 on the corner walls, 1 on the centre walls) of the
+/// first two coordinates of a point, exact at the vertices of each mesh level and linear in its
+/// elements (the P1 field the consumers take of a [`VertexMap`]).
+fn zonation_map(spec: &LobuleSpec) -> Result<VertexMap> {
     let lobules = Lobules::new(spec).context("lobules")?;
-    let [lo, hi] = lobules.bounds();
-    let h = spec.zonation.um_per_px;
-    let pixels = |axis: usize| (((hi[axis] - lo[axis]) / h).ceil() as usize + 1).max(2);
-    let shape = [pixels(1), pixels(0)];
-    Ok(Map::from_fn(
-        &spec.zonation.map,
-        h,
-        lo,
-        shape,
-        bounds,
-        |x| lobules.position(x),
-    ))
+    Ok(VertexMap::new(&spec.zonation.map, move |x| {
+        lobules.position([x[0], x[1]])
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{OnEveryProcess, causes, significant, step_error};
+    use super::{OnEveryProcess, causes, significant, step_error, zonation_map};
+    use contracts::{MeshSource, Scene};
+    use mesher::Lobules;
     use pde::PdeError;
+
+    /// The zonation map of the lobules is their exact relative position between the walls, at
+    /// any point (here 2D).
+    #[test]
+    fn zonation_map_is_the_exact_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/lobules/scene.json");
+        let scene = Scene::load(path).unwrap();
+        let MeshSource::Lobules(spec) = &scene.mesh else {
+            panic!("not lobules: {:?}", scene.mesh)
+        };
+        let map = zonation_map(spec).unwrap();
+        assert_eq!(map.id(), "zonation");
+        let lobules = Lobules::new(spec).unwrap();
+        for x in [
+            [0.0, 0.0],
+            [100.0, 50.0],
+            [-200.0, 130.0],
+            [250.0, -140.0],
+            [17.5, -260.25],
+        ] {
+            assert_eq!(
+                map.value(&x).to_bits(),
+                lobules.position(x).to_bits(),
+                "at {x:?}"
+            );
+        }
+    }
 
     #[test]
     fn log_values_have_significant_digits() {

@@ -22,7 +22,7 @@ use contracts::{
     CellParameter, CellSolverKind, CellsSpec, Coefficient, MapSpec, Replace, Scene, SpeciesLink,
     Study, VolumeLink,
 };
-use maps::Maps;
+use maps::{MapRef, Maps};
 use mesh::Mesh;
 use pde::Discretization;
 use petsc::Petsc;
@@ -205,7 +205,9 @@ fn replace_rule_switches_value() {
         }),
     }]);
     let setup = CellSetup::new(&fine, &mesh, &spec, &maps, &Coefficient::Constant(0.2)).unwrap();
-    let flag_map = maps.get("flag").unwrap();
+    let Ok(MapRef::Raster(flag_map)) = maps.get("flag") else {
+        panic!("flag is not a raster");
+    };
     let flags = child_means(&mesh, &fine, |x| flag_map.sample(x).unwrap());
     let centroids = centroids(&mesh, &ceed);
     let mut replaced = 0;

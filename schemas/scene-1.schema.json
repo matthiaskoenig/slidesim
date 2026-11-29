@@ -219,7 +219,7 @@
             },
             "zonation": {
               "$ref": "#/$defs/ZonationSpec",
-              "description": "The zonation raster generated over the domain; no default for the map id."
+              "description": "The zonation generated on the mesh; no default for the map id."
             }
           },
           "required": [
@@ -316,19 +316,12 @@
     },
     "ZonationSpec": {
       "additionalProperties": false,
-      "description": "The zonation map generated for the lobules.",
+      "description": "The zonation map generated for the lobules: `d_p / (d_p + d_c)` (`d_p`, `d_c` the distances\nto the nearest portal and central wall) at the vertices of each mesh level, linear in its\nelements.",
       "properties": {
         "map": {
           "description": "Map id a study refers to: an ASCII letter, then ASCII letters, digits and `_`; must not\nbe the id of an entry of `maps`.",
           "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
           "type": "string"
-        },
-        "um_per_px": {
-          "default": 2.0,
-          "description": "Pixel size in um (default 2), must be > 0.",
-          "exclusiveMinimum": 0,
-          "format": "double",
-          "type": "number"
         }
       },
       "required": [

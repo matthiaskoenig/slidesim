@@ -101,7 +101,7 @@ lengths in um.
 | `outer_tag` | edge tag of the outer boundary |
 | `area_tag` | area tag of the tissue |
 | `size` | `wall_um` (default 5) and `interior_um` (default 20), `0 < wall_um <= interior_um` |
-| `zonation` | `map`, the id of the generated zonation map (0 periportal to 1 pericentral), and `um_per_px` (default 2) |
+| `zonation` | `map`, the id of the generated zonation map (0 periportal to 1 pericentral) |
 
 The tags (`outer_tag`, `area_tag`, `centre.tag`, `corner.tag`) and `zonation.map` have no
 defaults; the four tags must differ and `zonation.map` must not be the id of an entry of `maps`.
@@ -110,8 +110,9 @@ and `2 corner.radius_um` are both below `(1 - 2 jitter) lobule_radius_um / 2`. T
 the mesh is `wall_um` up to `2 wall_um` from the vein walls (the centre and corner tags), linear
 to `interior_um` at `10 interior_um`. Studies refer to the zonation map like to an entry of
 `maps`. It is computed, not read: the relative position `d_p / (d_p + d_c)` between the walls
-(`d_p` the distance to the nearest corner wall, `d_c` to the nearest centre wall), at the pixel
-centres of a raster of `um_per_px` over the bounding box of the lobules.
+(`d_p` the distance to the nearest corner wall, `d_c` to the nearest centre wall), exact at the
+vertices of each mesh level and linear in its elements (the P1 field of these values); its
+gradient is the elementwise gradient of that field.
 
 ```json
 "mesh": {
@@ -123,7 +124,7 @@ centres of a raster of `um_per_px` over the bounding box of the lobules.
   "outer_tag": "field_cut",
   "area_tag": "tissue",
   "size": {"wall_um": 5.0, "interior_um": 20.0},
-  "zonation": {"map": "zonation", "um_per_px": 2.0}
+  "zonation": {"map": "zonation"}
 }
 ```
 

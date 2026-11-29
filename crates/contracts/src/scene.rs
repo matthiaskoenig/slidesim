@@ -186,7 +186,7 @@ pub struct LobuleSpec {
     pub area_tag: String,
     #[serde(default)]
     pub size: LobuleSize,
-    /// The zonation raster generated over the domain; no default for the map id.
+    /// The zonation generated on the mesh; no default for the map id.
     pub zonation: ZonationSpec,
 }
 
@@ -306,7 +306,9 @@ impl Default for LobuleSize {
     }
 }
 
-/// The zonation map generated for the lobules.
+/// The zonation map generated for the lobules: `d_p / (d_p + d_c)` (`d_p`, `d_c` the distances
+/// to the nearest portal and central wall) at the vertices of each mesh level, linear in its
+/// elements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZonationSpec {
@@ -314,14 +316,6 @@ pub struct ZonationSpec {
     /// be the id of an entry of `maps`.
     #[schemars(extend("pattern" = "^[A-Za-z][A-Za-z0-9_]*$"))]
     pub map: String,
-    /// Pixel size in um (default 2), must be > 0.
-    #[serde(default = "default_um_per_px")]
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub um_per_px: f64,
-}
-
-fn default_um_per_px() -> f64 {
-    2.0
 }
 
 impl LobuleSpec {
@@ -440,12 +434,6 @@ impl LobuleSpec {
             return Err(invalid(format!(
                 "zonation.map '{}' must match ^[A-Za-z][A-Za-z0-9_]*$",
                 z.map
-            )));
-        }
-        if !(z.um_per_px.is_finite() && z.um_per_px > 0.0) {
-            return Err(invalid(format!(
-                "zonation.um_per_px must be > 0, got {}",
-                z.um_per_px
             )));
         }
         if map_ids.contains(&z.map.as_str()) {
