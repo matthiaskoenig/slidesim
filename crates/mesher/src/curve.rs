@@ -15,8 +15,22 @@
 //! each bracket (a step out of the bracket bisects it), so the nearest point is the best of the
 //! zeros and the two ends: global on the segment, no sampling. Segments are skipped when the box
 //! of their Bezier control points (which contains them) is farther than the best point so far.
+//!
+//! The closest points of two curves and the smallest value of a 1-Lipschitz function along a
+//! curve are global too, to within [`TOLERANCE_UM`]: branch and bound on pieces of the segments
+//! (de Casteljau halves of their Bezier control polygons), the most promising piece first.
+
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 
 use crate::MesherError;
+
+/// The absolute tolerance in um of [`closest`] and [`Curve::lowest`]: the smallest distance or
+/// value they find is at most this above the true one.
+pub(crate) const TOLERANCE_UM: f64 = 1e-3;
+
+/// The most pieces a branch and bound splits before it stops with the bounds it has.
+const MAX_SPLITS: usize = 1 << 20;
 
 type P3 = [f64; 3];
 
@@ -78,8 +92,13 @@ struct Segment {
     tangents: [P3; 2],
     /// The coefficients of the cubic, constant first: `c(t) = sum_k coefficients[k] t^k`.
     coefficients: [P3; 4],
-    /// The box of the Bezier control points, which contains the segment.
+    /// The Bezier control points, whose convex hull contains the segment.
+    control: [P3; 4],
+    /// Their box.
     bounds: [P3; 2],
+    /// A bound of the speed `|c'(t)|`: the largest control point of the derivative (a quadratic
+    /// Bezier curve whose convex hull contains it).
+    speed: f64,
 }
 
 impl Segment {
@@ -111,17 +130,22 @@ impl Segment {
             combine([(3.0, chord), (-2.0, start), (-1.0, end)]),
             combine([(-2.0, chord), (1.0, start), (1.0, end)]),
         ];
-        let bounds = bounding_box([
+        let control = [
             p,
             combine([(1.0, p), (1.0 / 3.0, start)]),
             combine([(1.0, r), (-1.0 / 3.0, end)]),
             r,
-        ]);
+        ];
+        let speed = (0..3)
+            .map(|i| 3.0 * norm(sub(control[i + 1], control[i])))
+            .fold(0.0, f64::max);
         Segment {
             ends: [p, r],
             tangents: [start, end],
             coefficients,
-            bounds,
+            control,
+            bounds: bounding_box(control),
+            speed,
         }
     }
 
@@ -379,49 +403,289 @@ impl Curve {
         }
         best
     }
+
+    /// The lowest value of `f`, a 1-Lipschitz function of space, along the curve, as far as it
+    /// decides whether it goes below `below`: branch and bound on parameter ranges of the
+    /// segments, the one of the smallest bound first (the value at its middle less the segment's
+    /// speed bound times half its width), halved. It stops at the first point whose value is below
+    /// `below`, when no open range can go below `below - TOLERANCE_UM`, or when the best value is
+    /// within [`TOLERANCE_UM`] of the smallest bound.
+    pub(crate) fn lowest(&self, f: impl Fn(P3) -> f64, below: f64) -> Lowest {
+        let mut best = Lowest {
+            value: f64::INFINITY,
+            at: self.points[0],
+            lower: f64::INFINITY,
+        };
+        let mut dropped = f64::INFINITY;
+        let mut heap = BinaryHeap::new();
+        let mut order = 0;
+        let visit = |segment: usize, range: [f64; 2], best: &mut Lowest| {
+            let s = &self.segments[segment];
+            let at = s.at(0.5 * (range[0] + range[1]));
+            let value = f(at);
+            if value < best.value {
+                (best.value, best.at) = (value, at);
+            }
+            (
+                value - 0.5 * s.speed * (range[1] - range[0]),
+                (segment, range),
+            )
+        };
+        for i in 0..self.segments.len() {
+            let (lower, item) = visit(i, [0.0, 1.0], &mut best);
+            heap.push(Open { lower, order, item });
+            order += 1;
+        }
+        let mut splits = 0;
+        while let Some(open) = heap.pop() {
+            let done = best.value < below
+                || open.lower >= below - TOLERANCE_UM
+                || best.value - open.lower <= TOLERANCE_UM
+                || splits >= MAX_SPLITS;
+            if done {
+                dropped = dropped.min(open.lower);
+                break;
+            }
+            splits += 1;
+            let (segment, [lo, hi]) = open.item;
+            let mid = 0.5 * (lo + hi);
+            for range in [[lo, mid], [mid, hi]] {
+                let (lower, item) = visit(segment, range, &mut best);
+                if lower >= below - TOLERANCE_UM || best.value - lower <= TOLERANCE_UM {
+                    dropped = dropped.min(lower);
+                } else {
+                    heap.push(Open { lower, order, item });
+                    order += 1;
+                }
+            }
+        }
+        let open = heap.peek().map_or(f64::INFINITY, |o| o.lower);
+        best.lower = dropped.min(open).min(best.value);
+        best
+    }
 }
 
-/// The closest points of two curves which a descent finds.
+/// The lowest value of a function along a curve which [`Curve::lowest`] finds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lowest {
+    /// The value at `at`.
+    pub value: f64,
+    pub at: P3,
+    /// A lower bound of the function along the curve.
+    pub lower: f64,
+}
+
+/// A piece of a segment: its range of the segment's parameter and its Bezier control points.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    segment: usize,
+    range: [f64; 2],
+    control: [P3; 4],
+}
+
+impl Piece {
+    fn whole(segment: usize, s: &Segment) -> Piece {
+        Piece {
+            segment,
+            range: [0.0, 1.0],
+            control: s.control,
+        }
+    }
+
+    /// The two halves (de Casteljau at the middle of the range).
+    fn split(&self) -> [Piece; 2] {
+        let half = |a: P3, b: P3| combine([(0.5, a), (0.5, b)]);
+        let [p0, p1, p2, p3] = self.control;
+        let (q0, q1, q2) = (half(p0, p1), half(p1, p2), half(p2, p3));
+        let (r0, r1) = (half(q0, q1), half(q1, q2));
+        let m = half(r0, r1);
+        let [lo, hi] = self.range;
+        let mid = self.middle();
+        [
+            Piece {
+                segment: self.segment,
+                range: [lo, mid],
+                control: [p0, q0, r0, m],
+            },
+            Piece {
+                segment: self.segment,
+                range: [mid, hi],
+                control: [m, r1, q2, p3],
+            },
+        ]
+    }
+
+    fn middle(&self) -> f64 {
+        0.5 * (self.range[0] + self.range[1])
+    }
+
+    /// The diagonal of the box of the control points.
+    fn size(&self) -> f64 {
+        let [lo, hi] = bounding_box(self.control);
+        norm(sub(hi, lo))
+    }
+}
+
+/// A lower bound of the distance between two pieces: the larger of the distance of the boxes of
+/// their control points and of their gap along the line through the centroids of the control
+/// points (a separating axis); both bound the distance of the convex hulls, which contain the
+/// pieces.
+fn lower_bound(a: &Piece, b: &Piece) -> f64 {
+    let boxes = boxes_distance2(&bounding_box(a.control), &bounding_box(b.control)).sqrt();
+    let centroid = |p: &Piece| combine(p.control.map(|c| (0.25, c)));
+    let n = sub(centroid(a), centroid(b));
+    let length = norm(n);
+    if length == 0.0 || length.is_nan() {
+        return boxes;
+    }
+    let n = n.map(|v| v / length);
+    let low = a
+        .control
+        .iter()
+        .map(|c| dot(*c, n))
+        .fold(f64::INFINITY, f64::min);
+    let high = b
+        .control
+        .iter()
+        .map(|c| dot(*c, n))
+        .fold(f64::NEG_INFINITY, f64::max);
+    boxes.max(low - high)
+}
+
+/// An open node of a branch and bound: its lower bound, the order it was made in (which breaks
+/// ties, so the search is deterministic) and its pieces. The heap gives the smallest bound first.
+struct Open<T> {
+    lower: f64,
+    order: usize,
+    item: T,
+}
+
+impl<T> PartialEq for Open<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl<T> Eq for Open<T> {}
+
+impl<T> PartialOrd for Open<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for Open<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (other.lower.total_cmp(&self.lower)).then(other.order.cmp(&self.order))
+    }
+}
+
+/// The closest points of two curves.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Closest {
+    /// The distance of the points `at`, at most [`TOLERANCE_UM`] above the smallest distance of
+    /// the curves unless the search stopped at its limit of splits (then `lower` says so).
     pub distance: f64,
+    /// A lower bound of the smallest distance of the curves.
+    pub lower: f64,
     /// The points on the first and the second curve.
     pub at: [P3; 2],
 }
 
-/// The closest points of `a` and `b` among their pairs of segments whose boxes are within
-/// `within` of each other (`None` if no pair is): on each such pair, a projected Newton descent
-/// of `|a(u) - b(v)|^2` on `[0, 1]^2` from the closest pair of the segments' ends (control
-/// points), each step accepted only if it decreases the distance. A local minimum of each pair;
-/// the smallest over the pairs.
+/// The closest points of `a` and `b` if their smallest distance may be `within` or less (`None`
+/// if it is larger, proven): branch and bound on the pairs of pieces of their segments, the pair
+/// of the smallest [`lower_bound`] first, its larger piece halved; a pair is dropped when its
+/// bound exceeds `within` or comes within [`TOLERANCE_UM`] of the best distance found (of the
+/// points at the middles of the pieces, and of a projected Newton descent on each pair of
+/// segments from the closest pair of their ends), and the best is refined by that descent.
 pub(crate) fn closest(a: &Curve, b: &Curve, within: f64) -> Option<Closest> {
-    let mut best: Option<Closest> = None;
-    for sa in &a.segments {
-        for sb in &b.segments {
-            if boxes_distance2(&sa.bounds, &sb.bounds) > within * within {
+    let distance = |pa: (usize, f64), pb: (usize, f64)| {
+        norm(sub(a.segments[pa.0].at(pa.1), b.segments[pb.0].at(pb.1)))
+    };
+    // The best distance and its segments and parameters; the smallest bound of a dropped pair.
+    let mut best: Option<(f64, usize, f64, usize, f64)> = None;
+    let mut dropped = f64::INFINITY;
+    let mut heap = BinaryHeap::new();
+    let mut order = 0;
+    for (i, sa) in a.segments.iter().enumerate() {
+        for (j, sb) in b.segments.iter().enumerate() {
+            let (pa, pb) = (Piece::whole(i, sa), Piece::whole(j, sb));
+            let lower = lower_bound(&pa, &pb);
+            if lower > within {
+                dropped = dropped.min(lower);
                 continue;
             }
-            let found = descend(sa, sb);
-            if best.is_none_or(|b| found.distance < b.distance) {
-                best = Some(found);
+            let start = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+                .into_iter()
+                .min_by(|x, y| {
+                    distance((i, x[0]), (j, x[1])).total_cmp(&distance((i, y[0]), (j, y[1])))
+                })
+                .unwrap_or([0.0, 0.0]);
+            let ([u, v], d) = descend(sa, sb, start);
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, i, u, j, v));
+            }
+            heap.push(Open {
+                lower,
+                order,
+                item: (pa, pb),
+            });
+            order += 1;
+        }
+    }
+    let mut splits = 0;
+    while let Some(open) = heap.pop() {
+        let best_distance = best.map_or(f64::INFINITY, |b| b.0);
+        if open.lower > within || best_distance - open.lower <= TOLERANCE_UM || splits >= MAX_SPLITS
+        {
+            dropped = dropped.min(open.lower);
+            break;
+        }
+        splits += 1;
+        let (pa, pb) = open.item;
+        let d = distance((pa.segment, pa.middle()), (pb.segment, pb.middle()));
+        if d < best_distance {
+            best = Some((d, pa.segment, pa.middle(), pb.segment, pb.middle()));
+        }
+        let best_distance = best.map_or(f64::INFINITY, |b| b.0);
+        let children = if pa.size() >= pb.size() {
+            pa.split().map(|h| (h, pb))
+        } else {
+            pb.split().map(|h| (pa, h))
+        };
+        for (ca, cb) in children {
+            let lower = lower_bound(&ca, &cb);
+            if lower > within || best_distance - lower <= TOLERANCE_UM {
+                dropped = dropped.min(lower);
+            } else {
+                heap.push(Open {
+                    lower,
+                    order,
+                    item: (ca, cb),
+                });
+                order += 1;
             }
         }
     }
-    best
+    let (_, i, u, j, v) = best?;
+    let ([u, v], d) = descend(&a.segments[i], &b.segments[j], [u, v]);
+    let lower = dropped.min(d);
+    if lower > within {
+        return None;
+    }
+    Some(Closest {
+        distance: d,
+        lower,
+        at: [a.segments[i].at(u), b.segments[j].at(v)],
+    })
 }
 
-/// The projected Newton descent of [`closest`] on one pair of segments.
-fn descend(a: &Segment, b: &Segment) -> Closest {
+/// A projected Newton descent of `|a(u) - b(v)|^2` on `[0, 1]^2` from `start`, each step
+/// accepted only if it decreases the distance: the parameters and the distance it ends at.
+fn descend(a: &Segment, b: &Segment, start: [f64; 2]) -> ([f64; 2], f64) {
     let gap = |w: [f64; 2]| dot(sub(a.at(w[0]), b.at(w[1])), sub(a.at(w[0]), b.at(w[1])));
-    let corners = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
-    let mut w = corners[0];
+    let mut w = start;
     let mut f = gap(w);
-    for c in &corners[1..] {
-        let fc = gap(*c);
-        if fc < f {
-            (w, f) = (*c, fc);
-        }
-    }
     for _ in 0..100 {
         let d = sub(a.at(w[0]), b.at(w[1]));
         let ([da, dda], [db, ddb]) = (a.derivatives(w[0]), b.derivatives(w[1]));
@@ -477,10 +741,7 @@ fn descend(a: &Segment, b: &Segment) -> Closest {
             break;
         }
     }
-    Closest {
-        distance: f.sqrt(),
-        at: [a.at(w[0]), b.at(w[1])],
-    }
+    (w, f.sqrt())
 }
 
 #[cfg(test)]
@@ -518,8 +779,128 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(
                 c.distance <= sampled + 1e-9 && sampled - c.distance <= 1e-2,
-                "case {case}: descent {} sampled {sampled}",
+                "case {case}: closest {} sampled {sampled}",
                 c.distance
+            );
+        }
+    }
+
+    /// An axis through the heights 0 to 600 every `spacing` um, each control point displaced by
+    /// a uniform point of the disc of radius 75 um around `(x, 0)` (R 300 at jitter 0.25).
+    fn jittered(random: &mut Random, x: f64, spacing: f64) -> Curve {
+        let m = (600.0 / spacing) as usize;
+        Curve::new(
+            (0..=m)
+                .map(|k| {
+                    let rho = 75.0 * random.uniform().sqrt();
+                    let angle = std::f64::consts::TAU * random.uniform();
+                    [
+                        x + rho * angle.cos(),
+                        rho * angle.sin(),
+                        600.0 * k as f64 / m as f64,
+                    ]
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    /// The best of 64 samples per segment of `a`, each with its exact nearest point on `b`, then
+    /// the local descent from it: an upper bound of the smallest distance, close to it.
+    fn sampled_and_refined(a: &Curve, b: &Curve) -> f64 {
+        let n = 64;
+        let (mut best, mut start) = (f64::INFINITY, (0, 0.0, 0, 0.0));
+        for s in 0..a.segments() {
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                let near = b.nearest(a.at(s, t));
+                if near.distance < best {
+                    (best, start) = (near.distance, (s, t, near.segment, near.t));
+                }
+            }
+        }
+        let (s, t, sb, tb) = start;
+        descend(&a.segments[s], &b.segments[sb], [t, tb])
+            .1
+            .min(best)
+    }
+
+    /// 3000 seeded pairs of jittered axes (the geometry where the descent from the closest ends
+    /// alone missed minima by up to 10 um): the branch and bound is never above the sampled and
+    /// refined distance by more than the tolerance, and its lower bound never above it.
+    #[test]
+    fn closest_is_the_global_minimum() {
+        let mut random = Random(23);
+        let mut worst: f64 = 0.0;
+        for (spacing, separation) in [
+            (300.0, 150.0),
+            (300.0, 300.0),
+            (150.0, 150.0),
+            (150.0, 300.0),
+            (75.0, 150.0),
+            (75.0, 300.0),
+        ] {
+            for case in 0..500 {
+                let a = jittered(&mut random, 0.0, spacing);
+                let b = jittered(&mut random, separation, spacing);
+                let c = closest(&a, &b, f64::INFINITY).unwrap();
+                assert_eq!(c.distance, norm(sub(c.at[0], c.at[1])));
+                assert!(c.lower <= c.distance && c.distance - c.lower <= TOLERANCE_UM);
+                let sampled = sampled_and_refined(&a, &b);
+                worst = worst.max(c.distance - sampled);
+                assert!(
+                    c.distance <= sampled + TOLERANCE_UM && c.lower <= sampled + 1e-9,
+                    "spacing {spacing} separation {separation} case {case}: closest {} (lower \
+                     {}) sampled {sampled}",
+                    c.distance,
+                    c.lower
+                );
+            }
+        }
+        assert!(worst <= TOLERANCE_UM, "{worst}");
+    }
+
+    /// Pruned by `within`: `None` exactly when the smallest distance is larger.
+    #[test]
+    fn closest_within() {
+        let mut random = Random(5);
+        for _ in 0..200 {
+            let a = jittered(&mut random, 0.0, 300.0);
+            let b = jittered(&mut random, 200.0, 300.0);
+            let full = closest(&a, &b, f64::INFINITY).unwrap();
+            assert!(closest(&a, &b, full.lower - 1.0).is_none());
+            let near = closest(&a, &b, full.distance + 1.0).unwrap();
+            assert!((near.distance - full.distance).abs() <= TOLERANCE_UM);
+        }
+    }
+
+    /// The distance to a point is 1-Lipschitz and its minimum along the curve is the nearest
+    /// point's: [`Curve::lowest`] finds a value below a level above that minimum, and none below
+    /// a level under it, with its lower bound at most the minimum.
+    #[test]
+    fn lowest_decides_against_the_nearest_point() {
+        let mut random = Random(9);
+        for case in 0..300 {
+            let curve = jittered(&mut random, 0.0, [300.0, 75.0][case % 2]);
+            let q = [
+                400.0 * (random.uniform() - 0.5),
+                400.0 * (random.uniform() - 0.5),
+                700.0 * random.uniform() - 50.0,
+            ];
+            let m = curve.nearest(q).distance;
+            let f = |x: P3| norm(sub(x, q));
+            let above = curve.lowest(f, m + 0.01);
+            assert!(
+                above.value < m + 0.01 && above.lower <= m + 1e-9,
+                "case {case}"
+            );
+            assert_eq!(above.value, f(above.at));
+            let under = curve.lowest(f, m - 0.01);
+            assert!(under.value >= m - 0.01, "case {case}");
+            assert!(
+                under.lower >= m - 0.01 - TOLERANCE_UM && under.lower <= m + 1e-9,
+                "case {case}: {} vs {m}",
+                under.lower
             );
         }
     }

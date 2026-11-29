@@ -314,6 +314,46 @@ fn clearance_violation_is_an_error() {
 }
 
 #[test]
+fn vessel_reaching_the_border_is_an_error() {
+    // One lobule without jitter: the bisector with the ghost ring is sqrt(3) R / 2 = 259.81 um
+    // from the central axis. A centre of 255 um passes the 2D check (it stays inside the cell)
+    // but its wall is 4.81 um from the border, less than 2 wall_um = 10 um.
+    let mut spec = spec3(300.0, 0, 0.0, 0, 600.0, 300.0);
+    spec.centre.radius_um = 255.0;
+    spec.corner.radius_um = 30.0;
+    Lobules::new(&spec).unwrap();
+    let e = Lobules3d::new(&spec).unwrap_err();
+    let message = e.to_string();
+    let MesherError::VesselReachesBorder {
+        vessel,
+        at,
+        border,
+        clearance_um,
+        required_um,
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!((vessel.as_str(), border.as_str()), ("centre", "outer"));
+    let expected = 3f64.sqrt() * 300.0 / 2.0 - 255.0;
+    assert!((clearance_um - expected).abs() <= 1e-3, "{clearance_um}");
+    assert_eq!(required_um, 10.0);
+    assert!(
+        at[0].hypot(at[1]) <= 1e-9 && (0.0..=600.0).contains(&at[2]),
+        "{at:?}"
+    );
+    assert!(
+        message.contains(
+            "um is 4.81 um from the lateral border \"outer\", less than 2 wall_um = 10.00 um"
+        ),
+        "{message}"
+    );
+    // 10.8 um is enough; the portal tracts on the border are cut open by it, not refused.
+    spec.centre.radius_um = 249.0;
+    Lobules3d::new(&spec).unwrap();
+}
+
+#[test]
 fn invalid_input_is_an_error() {
     for (height, spacing) in [(f64::NAN, 300.0), (600.0, 0.0), (-1.0, 300.0)] {
         let spec = spec3(300.0, 0, 0.0, 0, height, spacing);

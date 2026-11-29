@@ -17,8 +17,23 @@
 //! tissue and are no vessels) and the portal tracts (the corners). A vessel is the tube of its
 //! radius around its axis; the tissue is the part of `0 <= z <= H` outside every tube whose
 //! nearest central axis (3D distance) is one within `rings`, so its lateral border is the 3D
-//! bisector between the last ring and the ghost ring. Every two vessels keep their walls `2
-//! wall_um` apart along the whole axes.
+//! bisector between the last ring and the ghost ring.
+//!
+//! The generator refuses lobules whose walls come too close, along the whole axes and to within
+//! `TOLERANCE_UM` (1e-3 um):
+//!
+//! - every two vessels (central veins and portal tracts) keep their walls `2 wall_um` apart: the
+//!   smallest distance of their axes is the global minimum by branch and bound on the Bezier
+//!   pieces of the curves;
+//! - every central vein and interior portal tract (whose three veins are all within `rings`; the
+//!   portal tracts on the border are cut open by it) keeps its wall `2 wall_um` from the lateral
+//!   border, measured as the smallest [`Lobules3d::border_distance`] along its axis less its
+//!   radius: a lower bound of the distance of the wall to the bisector (the one the level set
+//!   sees), found by branch and bound on the 1-Lipschitz border distance.
+//!
+//! Accepted lobules have both clearances at least `2 wall_um - 1e-3 um`. A refusal names a point
+//! closer than `2 wall_um`, unless a search stopped at its limit of splits (2^20) without
+//! deciding, which refuses as well.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +43,7 @@ use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
 
 use crate::MesherError;
-use crate::curve::{Curve, bounding_box, closest};
+use crate::curve::{Curve, TOLERANCE_UM, bounding_box, closest};
 use crate::lobules::{Cells, cells, check_spec, wall_field};
 use crate::random::Random;
 use crate::size::ramp;
@@ -120,8 +135,11 @@ impl Lobules3d {
     /// positive, or cells which change their neighbours between heights (the triangles of the
     /// veins differ, which the jitter bound of the contract rules out);
     /// [`MesherError::VesselsTooClose`] if the walls of two vessels (central veins and portal
-    /// tracts) come closer than `2 wall_um` anywhere along their axes, with the two vessels at
-    /// the closest points, the smallest such clearance.
+    /// tracts) come closer than `2 wall_um` along their axes (see the module for the tolerance),
+    /// with the two vessels at the closest points of the pair of the smallest clearance;
+    /// [`MesherError::VesselReachesBorder`] if the wall of a central vein or an interior portal
+    /// tract comes closer than `2 wall_um` to the lateral border, with the vessel and the point of
+    /// its axis (its z the height) of the smallest clearance found.
     pub fn new(spec: &LobuleSpec) -> Result<Lobules3d, MesherError> {
         check_spec(spec)?;
         let axial = spec.axial();
@@ -212,7 +230,7 @@ impl Lobules3d {
                 dist_max: f.dist_max_um,
             }
         });
-        Ok(Lobules3d {
+        let lobules = Lobules3d {
             heights,
             central_boxes: boxes(&centrals),
             portal_boxes: boxes(&portals),
@@ -224,7 +242,42 @@ impl Lobules3d {
             corner_radius: rk,
             sizes,
             bounds: [[lo[0], lo[1], 0.0], [hi[0], hi[1], height]],
-        })
+        };
+        lobules.check_border(spec, &base.interior)?;
+        Ok(lobules)
+    }
+
+    /// [`MesherError::VesselReachesBorder`] for the smallest border clearance below `2 wall_um`
+    /// of a central vein or an interior portal tract (`interior` of the corners of height 0).
+    fn check_border(&self, spec: &LobuleSpec, interior: &[bool]) -> Result<(), MesherError> {
+        let required = 2.0 * spec.size.wall_um;
+        let vessels = (self.centrals.iter())
+            .map(|c| (c, self.centre_radius, &spec.centre.tag))
+            .chain(
+                (self.portals.iter().zip(interior))
+                    .filter(|(_, interior)| **interior)
+                    .map(|(c, _)| (c, self.corner_radius, &spec.corner.tag)),
+            );
+        let mut worst: Option<(f64, &String, P3)> = None;
+        for (axis, r, tag) in vessels {
+            let below = r + required;
+            let low = axis.lowest(|x| self.border_distance(x), below);
+            let close = low.value < below || low.lower < below - TOLERANCE_UM;
+            let clearance = low.value - r;
+            if close && worst.is_none_or(|w| clearance < w.0) {
+                worst = Some((clearance, tag, low.at));
+            }
+        }
+        match worst {
+            None => Ok(()),
+            Some((clearance, tag, at)) => Err(MesherError::VesselReachesBorder {
+                vessel: tag.clone(),
+                at,
+                border: spec.outer_tag.clone(),
+                clearance_um: clearance,
+                required_um: required,
+            }),
+        }
     }
 
     /// The control heights `z_k = k H / m` (see the module), from 0 to `H` exactly.
@@ -356,7 +409,8 @@ fn check_clearance(
                 continue;
             };
             let clearance = found.distance - ra - rb;
-            if clearance < required && worst.is_none_or(|w| clearance < w.0) {
+            let close = clearance < required || found.lower - ra - rb < required - TOLERANCE_UM;
+            if close && worst.is_none_or(|w| clearance < w.0) {
                 worst = Some((clearance, i, j, found.at));
             }
         }

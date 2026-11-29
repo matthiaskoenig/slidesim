@@ -105,6 +105,21 @@ pub enum MesherError {
         clearance_um: f64,
         required_um: f64,
     },
+    /// The wall of a central vein or an interior portal tract of [`Lobules3d`] (of tag
+    /// `vessel`) closer than `2 wall_um` (`required_um`) to the lateral border (tag `border`):
+    /// `clearance_um` from it at the point `at` of its axis, whose z is the height.
+    #[error(
+        "the wall of {vessel:?} at ({}, {}, {}) um is {clearance_um:.2} um from the lateral \
+         border {border:?}, less than 2 wall_um = {required_um:.2} um",
+        at[0], at[1], at[2]
+    )]
+    VesselReachesBorder {
+        vessel: String,
+        at: [f64; 3],
+        border: String,
+        clearance_um: f64,
+        required_um: f64,
+    },
     /// Points which give no [`Curve`]: fewer than 2, not finite, or two consecutive ones equal.
     #[error("curve: {0}")]
     InvalidCurve(String),
