@@ -38,9 +38,13 @@
 //!    point is repeated (with the coefficients it used, which give it again exactly) and
 //!    accepted, and if no pass was safe, the fields and the cells go back to `t0` and the split
 //!    step is halved (on every process alike), down to `time.dt`, where such a step is an error
-//!    naming the element, the species and the time;
+//!    naming the element, the species and the time. An element whose remainder would take too
+//!    much drops the slope it kept: its next pass has the chord;
 //! 5. the remainder `E_i - Etilde_i` goes into the field at `t1` ([`Exchange::give_back`]): mass
-//!    stays exact, and the remainder is the coupling error of the step.
+//!    stays exact, and the remainder is the coupling error of the step; where it would take more
+//!    than the element holds by less than the floor `a_i` (what the cells resolve), it takes what
+//!    the element holds, so that the field stays non-negative (the field gets what it got, the
+//!    cells differ from it by at most their absolute tolerance).
 //!
 //! The drive is the mean of the field, which the transport keeps non-negative; it and the time
 //! mean are clamped at zero as a last guard, counted ([`Driven::clamped`]), which never fires.
@@ -578,14 +582,15 @@ impl Coupled {
                             held,
                         };
                     }
-                    [d.kappa[s][i], d.release[s][i]] = coefficients(
-                        d.history[k],
-                        &mut d.slope[k],
-                        [mean, exchanged],
-                        h,
-                        v,
-                        floor,
-                    );
+                    // Where the remainder would take more than the element holds, the slope kept
+                    // misled the coefficients of the pass (it is of other blood, or of another
+                    // shape of the drive): the chord for the next pass, and a slope of its own.
+                    if ratio > 1.0 {
+                        d.slope[k] = 0.0;
+                    }
+                    let before = if ratio > 1.0 { None } else { d.history[k] };
+                    [d.kappa[s][i], d.release[s][i]] =
+                        coefficients(before, &mut d.slope[k], [mean, exchanged], h, v, floor);
                     d.history[k] = Some([mean, exchanged]);
                 }
             }
@@ -636,13 +641,21 @@ impl Coupled {
         if !fixed {
             d.unconverged += 1;
         }
-        // The remainder into the fields at t1, exactly.
+        // The remainder into the fields at t1, exactly, but where it would take more than the
+        // element holds by less than what the cells resolve (the floor of the guard): there it
+        // takes what the element holds, so that no value of the field falls below zero.
         for (s, (field, exchange)) in self.links.iter().enumerate() {
             let delta: Vec<f64> = (0..n)
-                .map(|i| (d.exchange[i * ns + s] - d.carried[s][i]) / volumes[i])
+                .map(|i| {
+                    let remainder = d.exchange[i * ns + s] - d.carried[s][i];
+                    remainder.max(-d.means1[s][i] * volumes[i]) / volumes[i]
+                })
                 .collect();
             exchange.give_back(&mut problems[*field], &delta)?;
-            let local: f64 = (0..n).map(|i| d.exchange[i * ns + s]).sum();
+            // What the field received from the cells.
+            let local: f64 = (0..n)
+                .map(|i| d.carried[s][i] + delta[i] * volumes[i])
+                .sum();
             self.exchanged[s] += comm.sum_real(local)?;
             // The blood of the cells at t1: the field with the remainder.
             exchange.means(&problems[*field], &mut d.means1[s])?;

@@ -761,3 +761,121 @@ fn best_safe_pass_is_accepted() {
     assert!(cells.guarded >= 1, "no pass beyond the budget");
     assert_eq!(cells.clamped_drives, 0);
 }
+
+/// The scene of the generated lobule meshed coarser (walls 15 um, interior 60 um: 1,665 cells,
+/// the coarse lobule of the split-step study, `scripts/bench/split_step.sh`), written into `dir`.
+fn coarse_lobule_scene(dir: &Path) -> PathBuf {
+    let path = testdata("studies/lobules/scene.json");
+    let mut scene: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    scene["mesh"]["size"] = json!({"wall_um": 15.0, "interior_um": 60.0});
+    let out = dir.join("coarse.scene.json");
+    std::fs::write(&out, scene.to_string()).unwrap();
+    out
+}
+
+/// The regime example `spt_<regime>.study.json` on the coarse lobule without refinements, with
+/// the split step `split`, the transport step `dt` and the outputs `outputs` (the last the end),
+/// in `dir` as the study `name`.
+fn coarse_regime(
+    regime: &str,
+    dir: &Path,
+    name: &str,
+    split: f64,
+    dt: f64,
+    outputs: Value,
+) -> PathBuf {
+    let scene = coarse_lobule_scene(dir);
+    let source = testdata(&format!("studies/lobules/spt_{regime}.study.json"));
+    variant(&source, dir, name, |doc| {
+        doc["scene"] = json!(scene);
+        doc["mesh"]["refinements"] = json!(0);
+        doc["cells"]["split_step"] = json!(split);
+        let end = outputs.as_array().unwrap().last().unwrap().clone();
+        doc["time"] = json!({"end": end, "dt": dt, "adaptive": false, "outputs": outputs});
+    })
+}
+
+/// The intermediate regime (SPT with `f_metabolism` 10) on the coarse lobule at split steps of
+/// 5 s and transport steps of 2 s with converged passes (budget and safe passes 100, the
+/// reference of the split-step study, [`simulation::set_driven_limits`]): where a pass would give
+/// back more than an element holds, the slope kept for the element (of other blood, or of another
+/// shape of the drive) gives way to the chord in the next pass, so that the passes find a safe
+/// remainder. Before, every pass of the first split step left an element of the product unsafe
+/// (its two terms releasing 18 times what its cells gave), down to `time.dt`, and the run ended
+/// there.
+#[test]
+fn unsafe_slope_gives_way_to_the_chord() {
+    let dir = scratch("unsafe_slope_gives_way_to_the_chord");
+    let study = coarse_regime(
+        "intermediate",
+        &dir,
+        "reference",
+        5.0,
+        2.0,
+        json!([0.0, 20.0]),
+    );
+    // SAFETY: the test runs alone in its process (nextest); this is the first thing it does.
+    unsafe { std::env::set_var("SBMLSIM_C_CACHE", c_cache()) };
+    let petsc = petsc::Petsc::init(&[]).unwrap();
+    simulation::set_driven_limits(Some(simulation::DrivenLimits {
+        max_passes: 100,
+        safe_passes: 100,
+        ..simulation::DrivenLimits::default()
+    }));
+    let inputs = simulation::Inputs::load(&study).unwrap();
+    let mut sim =
+        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
+            .unwrap();
+    while sim
+        .next_output()
+        .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))
+        .is_some()
+    {}
+    simulation::set_driven_limits(None);
+    let cells = sim.summary().cells.as_ref().unwrap();
+    eprintln!(
+        "passes {:?}, halvings {}, unconverged {}, guarded {}",
+        cells.passes, cells.halvings, cells.unconverged, cells.guarded
+    );
+    assert_eq!(cells.clamped_drives, 0);
+}
+
+/// The flow-limited regime (SPT with `f_metabolism` 100) on the coarse lobule over 2 h 10 min at
+/// split steps of 120 s: the cells of an element can exchange what it holds within their
+/// absolute tolerance only, and a remainder which would take more than it holds by less than
+/// that takes what it holds, so that the field stays non-negative (before, a value of the
+/// product fell to -3e-10 mM at 2 h 2 min, beyond the tolerance of the solves, and the next step
+/// refused it). The run reaches its end, nothing is negative and every balance closes.
+#[test]
+fn remainder_never_takes_more_than_the_element_holds() {
+    let dir = scratch("remainder_never_takes_more_than_the_element_holds");
+    let study = coarse_regime(
+        "flow",
+        &dir,
+        "flow",
+        120.0,
+        10.0,
+        json!([0.0, 3600.0, 7800.0]),
+    );
+    let out = dir.join("out");
+    run(&study, &out);
+    let summary = summary(&out);
+    let (fields, cells) = minima(&out, &["S", "P"], 3);
+    eprintln!("field minimum {fields:e}, cell minimum {cells:e}");
+    assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
+    assert_eq!(summary["cells"]["clamped_drives"], 0);
+    for id in ["S", "P"] {
+        for b in summary["fields"][id]["mass_balance"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+        {
+            let (residual, scale) = residual(b);
+            assert!(
+                residual.abs() <= 1e-8 * scale,
+                "{id}: {residual:e} of {scale:e}"
+            );
+        }
+    }
+}
