@@ -2,7 +2,9 @@
 // by the tests through `window.harness`.
 import type { ColormapName } from '../../src/gpu/colormap'
 import { cellIndexOfTriangles, perTriangle } from '../../src/gpu/geometry'
-import { createRenderer, type Renderer } from '../../src/gpu/renderer'
+import { createRenderer, type Renderer, type SlideState } from '../../src/gpu/renderer'
+import type { SlideDisplay } from '../../src/gpu/slide-pass'
+import { openSlide, type SlideLevel, type SlideSource } from '../../src/source/slide'
 import type { ResultMeta, ResultSource } from '../../src/source/types'
 import { openZarrResult } from '../../src/source/zarr'
 
@@ -22,6 +24,17 @@ export interface Harness {
   layers(options: { edges?: boolean; tags?: string[]; opacity?: number }): Promise<void>
   /** CSS px of the canvas of a point in um. */
   toPx(um: [number, number]): [number, number]
+  /**
+   * Opens the slide at `url` under the mesh (`null`: none), only its levels `levels` when given
+   * (the renderer then draws one of those at every zoom). Resolves once its tiles are drawn.
+   */
+  slide(url: string | null, levels?: number[]): Promise<SlideLevel[]>
+  /** The slide's brightness, contrast and opacity; resolves once drawn. */
+  slideDisplay(display: SlideDisplay): Promise<void>
+  /** The loading of the slide's tiles. */
+  slideState(): SlideState
+  /** Centres the view on `um` at `scale` CSS px per um; resolves once the slide is drawn. */
+  lookAt(um: [number, number], scale: number): Promise<void>
   /** Loses the device, as a driver reset would (`GPUDevice.destroy()`). */
   loseDevice(): void
   /** The renderer's `lost` and `restored` events so far. */
@@ -86,6 +99,33 @@ function ready(): { renderer: Renderer; source: ResultSource } {
   return { renderer, source }
 }
 
+/** Draws until the tiles the view needs are on the screen. */
+async function settle(renderer: Renderer): Promise<void> {
+  for (;;) {
+    await renderer.draw()
+    if (renderer.slideState().loading === 0) return
+    await new Promise<void>((done) => {
+      const off = renderer.on('slide', () => {
+        off()
+        done()
+      })
+    })
+  }
+}
+
+/** `source` with only its levels `keep`. */
+function only(source: SlideSource, keep: number[]): SlideSource {
+  return {
+    ...source,
+    levels: keep.map((k) => {
+      const level = source.levels[k]
+      if (!level) throw new Error(`the slide has no level ${String(k)}`)
+      return level
+    }),
+    tile: (level, row, col, signal) => source.tile(keep[level] ?? -1, row, col, signal),
+  }
+}
+
 window.harness = {
   events: [],
   async open(url) {
@@ -136,6 +176,32 @@ window.harness = {
   },
   toPx(um) {
     return ready().renderer.view.toPx(um)
+  },
+  async slide(url, levels) {
+    const { renderer } = ready()
+    if (url === null) {
+      renderer.setSlide(null)
+      await renderer.draw()
+      return []
+    }
+    const opened = await openSlide(url)
+    const source = levels ? only(opened, levels) : opened
+    renderer.setSlide(source)
+    await settle(renderer)
+    return [...source.levels]
+  },
+  async slideDisplay(display) {
+    const { renderer } = ready()
+    renderer.setSlideDisplay(display)
+    await settle(renderer)
+  },
+  slideState() {
+    return ready().renderer.slideState()
+  },
+  async lookAt(um, scale) {
+    const { renderer } = ready()
+    renderer.view.lookAt(um, scale)
+    await settle(renderer)
   },
   loseDevice() {
     if (!device) throw new Error('no device yet')

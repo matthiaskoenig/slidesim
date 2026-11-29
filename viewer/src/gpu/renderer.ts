@@ -1,19 +1,43 @@
-// The renderer of a canvas: the mesh coloured by nodal or cell values, its edges and the
-// outlines of its tags, in that order, under the view's pan and zoom. It keeps what it draws on
-// the CPU, so that a lost device (a driver reset, a background tab) is recreated and drawn again
-// without the caller doing anything. 4x multisampling smooths the mesh's border and the lines.
+// The renderer of a canvas: the slide under the mesh, the mesh coloured by nodal or cell values,
+// its edges and the outlines of its tags, in that order, under the view's pan and zoom. It keeps
+// what it draws on the CPU, so that a lost device (a driver reset, a background tab) is recreated
+// and drawn again without the caller doing anything; the slide's tiles then load again. 4x
+// multisampling smooths the mesh's border and the lines.
+//
+// The slide's tiles load as the view needs them: those of the level of the view which it shows,
+// at most `MAX_TILE_LOADS` at a time, nearest the centre first; a load the view no longer needs is
+// cancelled. Loaded tiles stay on the GPU within `SLIDE_CACHE_BYTES`, least recently used out.
+import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import { colormaps, type ColormapName } from './colormap'
 import { acquireDevice, canvasFormat, configure, watchSize, WebGPUUnavailableError } from './device'
 import { bounds, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
 import { MeshPass, source } from './mesh-pass'
+import {
+  DEFAULT_SLIDE_DISPLAY,
+  planSlide,
+  SlidePass,
+  tileKey,
+  type SlideDisplay,
+  type TileRef,
+} from './slide-pass'
 import { EDGE_STYLE, tagStyles } from './style'
 import { View } from './view'
 
 export type ValueKind = 'nodal' | 'element'
 
-export type RendererEvent = 'lost' | 'restored' | 'resize'
+export type RendererEvent = 'lost' | 'restored' | 'slide' | 'resize'
+
+/** The loading of the slide's tiles. */
+export interface SlideState {
+  /** Tile loads in flight or waiting. */
+  loading: number
+  /** Why a tile did not load (the last such), if one did not. */
+  error?: string
+}
+
+export type { SlideDisplay }
 
 export interface Renderer {
   /** Pan and zoom; call `draw()` after changing it. */
@@ -30,6 +54,15 @@ export interface Renderer {
   setColormap(name: ColormapName, range: readonly [number, number]): void
   /** The opacity of the coloured mesh, 0 to 1 (the lines stay opaque). */
   setOpacity(opacity: number): void
+  /**
+   * The slide drawn under the mesh, in the um of the mesh (the slide frame), or none. Its tiles
+   * stay cached while it is set again after `null`; another slide drops them.
+   */
+  setSlide(slide: SlideSource | null): void
+  /** The slide's brightness, contrast and opacity. */
+  setSlideDisplay(display: SlideDisplay): void
+  /** The loading of the slide's tiles; `slide` events tell when it changed. */
+  slideState(): SlideState
   /** Whether the mesh edges are drawn. */
   setEdges(on: boolean): void
   /** The tags whose outlines are drawn (names of `mesh.tags`), in `style.ts` `tagColour`. */
@@ -42,7 +75,7 @@ export interface Renderer {
   draw(): Promise<void>
   /**
    * `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again;
-   * `resize`: the canvas's size changed, and the view with it.
+   * `slide`: `slideState()` changed; `resize`: the canvas's size changed, and the view with it.
    */
   on(event: RendererEvent, fn: () => void): () => void
   /** Frees the device; the renderer draws no more. */
@@ -53,6 +86,10 @@ export { WebGPUUnavailableError }
 
 /** The samples per pixel. */
 const SAMPLES = 4
+/** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
+export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
+/** Tile loads at a time (each one request per chunk: three for the channels of bioformats2raw). */
+export const MAX_TILE_LOADS = 6
 
 /** A renderer of `canvas`; rejects with `WebGPUUnavailableError` without WebGPU. */
 export async function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer> {
@@ -73,6 +110,7 @@ interface Gpu {
   device: GPUDevice
   mesh: MeshPass
   lines: LinePass
+  slide: SlidePass
   positions?: GPUBuffer | undefined
   triangles?: GPUBuffer | undefined
   edges?: LineLayer | undefined
@@ -94,9 +132,23 @@ class WebGPURenderer implements Renderer {
   private opacity = 1
   private edges = false
   private tags: string[] = []
+  private slide: SlideSource | undefined
+  /** The slide whose tiles the cache holds. */
+  private cached: SlideSource | undefined
+  private slideDisplay: SlideDisplay = { ...DEFAULT_SLIDE_DISPLAY }
+  /** Tile loads in flight, by key. */
+  private readonly loads = new Map<string, AbortController>()
+  /** Tiles waiting to load, nearest the view's centre first. */
+  private queue: TileRef[] = []
+  /** Tiles which did not load: not asked for again until another slide is set. */
+  private readonly failedTiles = new Set<string>()
+  private slideError: string | undefined
+  /** The tiles the last frame showed, kept in the cache. */
+  private shown = new Set<string>()
   private readonly listeners: Record<RendererEvent, Set<() => void>> = {
     lost: new Set(),
     restored: new Set(),
+    slide: new Set(),
     resize: new Set(),
   }
   private waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
@@ -112,12 +164,7 @@ class WebGPURenderer implements Renderer {
     this.mesh = mesh
     const box = bounds(mesh.vertices)
     this.view.setBounds(box)
-    const [ox, oy] = this.view.origin
-    this.positions = new Float32Array(mesh.vertices.length)
-    for (let k = 0; k + 1 < mesh.vertices.length; k += 2) {
-      this.positions[k] = (mesh.vertices[k] ?? 0) - ox
-      this.positions[k + 1] = (mesh.vertices[k + 1] ?? 0) - oy
-    }
+    this.positions = this.relative(mesh)
     this.edgePairs = undefined
     this.outlines.clear()
     this.values = undefined
@@ -155,6 +202,37 @@ class WebGPURenderer implements Renderer {
     this.opacity = Math.min(Math.max(opacity, 0), 1)
   }
 
+  setSlide(slide: SlideSource | null): void {
+    if (slide === (this.slide ?? null)) return
+    this.slide = slide ?? undefined
+    for (const controller of this.loads.values()) controller.abort()
+    this.loads.clear()
+    this.queue = []
+    if (slide && slide !== this.cached) {
+      this.gpu?.slide.cache.clear()
+      this.cached = slide
+      this.failedTiles.clear()
+    }
+    this.slideError = undefined
+    this.shown.clear()
+    this.emit('slide')
+  }
+
+  setSlideDisplay(display: SlideDisplay): void {
+    const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
+    this.slideDisplay = {
+      brightness: clamp(display.brightness, -1, 1),
+      contrast: Math.max(display.contrast, 0),
+      opacity: clamp(display.opacity, 0, 1),
+    }
+  }
+
+  slideState(): SlideState {
+    const state: SlideState = { loading: this.loads.size + this.queue.length }
+    if (this.slideError !== undefined) state.error = this.slideError
+    return state
+  }
+
   setEdges(on: boolean): void {
     this.edges = on
     if (this.gpu) this.uploadLines(this.gpu)
@@ -190,10 +268,14 @@ class WebGPURenderer implements Renderer {
     this.destroyed = true
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
     this.unwatch?.()
+    for (const controller of this.loads.values()) controller.abort()
+    this.loads.clear()
+    this.queue = []
     for (const { resolve } of this.waiting.splice(0)) resolve()
     const gpu = this.gpu
     this.gpu = undefined
     this.context.unconfigure()
+    gpu?.slide.destroy()
     gpu?.device.destroy()
   }
 
@@ -205,8 +287,12 @@ class WebGPURenderer implements Renderer {
       device,
       mesh: new MeshPass(device, format, SAMPLES),
       lines: new LinePass(device, format, SAMPLES),
+      slide: new SlidePass(device, format, SAMPLES, SLIDE_CACHE_BYTES),
       tags: new Map(),
     }
+    // the tiles of the lost device load again
+    this.cached = this.slide
+    this.shown.clear()
     gpu.mesh.setColormap(colormaps[this.colormap])
     this.gpu = gpu
     this.uploadMesh(gpu)
@@ -225,6 +311,90 @@ class WebGPURenderer implements Renderer {
       this.emit('resize')
       void this.draw()
     })
+  }
+
+  /** The vertices of `mesh` relative to the view's origin, f32. */
+  private relative(mesh: Mesh): Float32Array<ArrayBuffer> {
+    const [ox, oy] = this.view.origin
+    const out = new Float32Array(mesh.vertices.length)
+    for (let k = 0; k + 1 < mesh.vertices.length; k += 2) {
+      out[k] = (mesh.vertices[k] ?? 0) - ox
+      out[k + 1] = (mesh.vertices[k + 1] ?? 0) - oy
+    }
+    return out
+  }
+
+  /**
+   * The tiles of the slide this frame draws, its loads started for those missing (and those it
+   * no longer needs cancelled); the quads to draw.
+   */
+  private planSlide(gpu: Gpu): ReturnType<typeof planSlide> | undefined {
+    const slide = this.slide
+    if (!slide) return undefined
+    const { dpr } = this.view.getSize()
+    const plan = planSlide(slide.levels, this.view.visible(), 1 / (this.view.scale * dpr), (key) =>
+      gpu.slide.cache.has(key),
+    )
+    this.shown = new Set(plan.visible.map(tileKey))
+    for (const q of plan.quads) this.shown.add(tileKey(q.tile))
+    const wanted = plan.visible.filter((t) => {
+      const key = tileKey(t)
+      return !gpu.slide.cache.has(key) && !this.failedTiles.has(key)
+    })
+    const keys = new Set(wanted.map(tileKey))
+    const before = this.loads.size + this.queue.length
+    for (const [key, controller] of this.loads) {
+      if (!keys.has(key)) {
+        controller.abort()
+        this.loads.delete(key)
+      }
+    }
+    this.queue = wanted.filter((t) => !this.loads.has(tileKey(t)))
+    this.pump(slide)
+    if (this.loads.size + this.queue.length !== before) this.emit('slide')
+    return plan
+  }
+
+  /** Starts the waiting loads, up to `MAX_TILE_LOADS` in flight. */
+  private pump(slide: SlideSource): void {
+    while (this.loads.size < MAX_TILE_LOADS) {
+      const tile = this.queue.shift()
+      if (!tile) return
+      const key = tileKey(tile)
+      const level = slide.levels[tile.level]
+      const max = this.gpu?.slide.maxTile ?? Infinity
+      if (level && Math.max(...level.tile) > max) {
+        this.failedTiles.add(key)
+        this.slideError =
+          `the slide's tiles of ${level.tile.join(' x ')} px are larger than this GPU's ` +
+          `textures (${String(max)} px)`
+        continue
+      }
+      const controller = new AbortController()
+      this.loads.set(key, controller)
+      slide.tile(tile.level, tile.row, tile.col, controller.signal).then(
+        (data) => {
+          if (this.loads.get(key) !== controller) return
+          this.loads.delete(key)
+          const gpu = this.gpu
+          if (gpu && this.slide === slide && !this.destroyed) gpu.slide.add(tile, data, this.shown)
+          this.pump(slide)
+          this.emit('slide')
+          void this.draw()
+        },
+        (error: unknown) => {
+          if (this.loads.get(key) !== controller) return
+          this.loads.delete(key)
+          if (!controller.signal.aborted) {
+            this.failedTiles.add(key)
+            this.slideError = error instanceof Error ? error.message : String(error)
+            console.warn(`slide tile ${key}:`, error)
+          }
+          this.pump(slide)
+          this.emit('slide')
+        },
+      )
+    }
   }
 
   private requireMesh(): Mesh {
@@ -301,6 +471,11 @@ class WebGPURenderer implements Renderer {
     // lost: the waiting draws resolve once the device is back and drawn again
     if (!gpu || this.destroyed) return
     const done = this.waiting.splice(0)
+    // far from the origin, the vertices are uploaded again relative to the view (view.ts)
+    if (this.view.recentre() && this.mesh) {
+      this.positions = this.relative(this.mesh)
+      if (gpu.positions) gpu.device.queue.writeBuffer(gpu.positions, 0, this.positions)
+    }
     const texture = this.context.getCurrentTexture()
     if (gpu.target?.width !== texture.width || gpu.target.height !== texture.height) {
       gpu.target?.destroy()
@@ -328,6 +503,11 @@ class WebGPURenderer implements Renderer {
     const view = this.view.uniforms()
     const viewport = [texture.width, texture.height] as const
     const { dpr } = this.view.getSize()
+    const plan = this.planSlide(gpu)
+    if (plan) {
+      const scale = [view[0] ?? 0, view[1] ?? 0] as const
+      gpu.slide.encode(pass, plan.quads, this.view.getCentre(), scale, this.slideDisplay)
+    }
     gpu.mesh.encode(pass, view, this.opacity)
     gpu.edges?.encode(pass, 0, view, viewport, dpr)
     const tags = this.tags.flatMap((name) => gpu.tags.get(name) ?? [])

@@ -259,6 +259,17 @@ point, pan, um to CSS px and back) carries the offset, so that a scene in a slid
 size in device pixels. The renderer keeps what it draws on the CPU, and a lost device is acquired
 again and everything drawn again without a reload.
 
+Under a result of a slide scene, the renderer draws the slide pyramid first
+([Viewer](viewer.md#slides)). `openSlide(url)` in `src/source/slide.ts` reads OME-Zarr 0.4 (Zarr
+v2, the bioformats2raw layout) and 0.5 (Zarr v3) with zarrita, places the levels in the slide
+frame (coarser levels by the pyramid's geometry) and reads a tile as its chunks.
+`src/gpu/slide-pass.ts` plans each frame (the visible tiles of the level of the view, coarser or
+finer loaded tiles standing in for missing ones) and keeps the tiles as textures with an apron of
+their neighbours' edges in a cache bounded by bytes (`lru.ts`). The slide's quads go to the GPU
+relative to the view's centre, and the view moves the origin of the mesh's vertices to its centre
+when it is zoomed in far from it (`View.recentre`), so that slide and mesh stay within a small
+fraction of a device pixel of each other also at the corners of a slide.
+
 ```bash
 npm ci --prefix viewer
 npm run lint --prefix viewer        # eslint and prettier
@@ -285,7 +296,12 @@ implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
 GPU instance. They compare the pixels of screenshots with the colormap: a linear field at
 device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell values, edges
 and tags (also across a change of store), a lost device (restored, or not), `destroy()`, a change
-of the device-pixel ratio, and a store of `slidesim run` (skipped without the binary). They keep
+of the device-pixel ratio, and a store of `slidesim run` (skipped without the binary). The slide
+tests (`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts` in both layouts:
+marks at known micrometres under mesh vertices at the corners of a slide-sized scene, at every
+level, within 0.15 device px; the pixels across tile borders equal to the source pixels, their
+means, and the apron's share; the requests of only the visible tiles; brightness, contrast and
+opacity; and the slide's controls and refusals in the app. They keep
 screenshots on a neutral background in `test-results/` for a look by eye. There are no console
 errors in any of them.
 

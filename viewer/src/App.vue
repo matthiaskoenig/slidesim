@@ -105,6 +105,7 @@ const busy = computed(() => (status.value.busy || phase.value === 'opening' ? 't
       v-if="source"
       :key="generation"
       :source="source"
+      :slide="props.slide"
       @status="(s) => (status = s)"
       @error="fail"
     />

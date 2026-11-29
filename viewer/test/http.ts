@@ -20,6 +20,8 @@ export interface ServeOptions {
    * request in flight with the file as it was when it arrived.
    */
   before?: (path: string) => Promise<void>
+  /** The port (default: a free one). */
+  port?: number
 }
 
 export async function serve(root: string, options: ServeOptions = {}): Promise<Served> {
@@ -47,7 +49,10 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
       response.writeHead(500).end(String(error))
     })
   })
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  await new Promise<void>((done, fail) => {
+    server.once('error', fail)
+    server.listen(options.port ?? 0, '127.0.0.1', done)
+  })
   const { port } = server.address() as AddressInfo
   return {
     url: `http://127.0.0.1:${String(port)}/`,

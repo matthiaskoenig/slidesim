@@ -2,7 +2,9 @@
 // the canvas (CSS px, y down as in the slide frame: um = level-0 pixel index times the pixel
 // size) and to clip space. The GPU gets the vertices relative to the scene's centre (`origin`) in
 // f32, and the view's offset from it, so that a scene at slide-frame magnitudes (about 3e4 um)
-// keeps its precision when zoomed in to single triangles.
+// keeps its precision when zoomed in to single triangles. Zoomed in far from that centre, the
+// offset itself grows to where f32 would misplace the vertices by a visible fraction of a device
+// pixel: `recentre` then moves the origin to the view (the renderer uploads the vertices again).
 import type { Bounds } from './geometry'
 
 /** The canvas in CSS px, and its device pixels per CSS px. */
@@ -19,6 +21,11 @@ export class View {
   static readonly MIN_ZOOM = 0.25
   /** The furthest zoom in, CSS px per um (unless the fitted scale is larger). */
   static readonly MAX_SCALE = 500
+  /**
+   * Device px between the origin and the view's centre beyond which the origin moves: f32 keeps
+   * points that far from it to 2^15 x 2^-24 = 2^-9 device px.
+   */
+  static readonly RECENTRE_PX = 2 ** 15
 
   /** The scene's centre in um: what the vertices are uploaded relative to. */
   origin: [number, number] = [0, 0]
@@ -50,7 +57,9 @@ export class View {
 
   /** Frames the whole scene, centred, `MARGIN` from the border in the limiting direction. */
   fit(): void {
-    this.centre = [...this.origin]
+    // the box's centre (the origin may have moved since, `recentre`)
+    const { min, max } = this.bounds
+    this.centre = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2]
     this.scale = this.fitScale()
     this.fitted = true
   }
@@ -67,6 +76,41 @@ export class View {
     ]
     this.clampCentre()
     this.fitted = false
+  }
+
+  /** Centres the view on `um` at `scale` CSS px per um (within the zoom's limits). */
+  lookAt(um: readonly [number, number], scale: number): void {
+    const fit = this.fitScale()
+    this.scale = Math.min(Math.max(scale, fit * View.MIN_ZOOM), Math.max(View.MAX_SCALE, fit))
+    this.centre = [um[0], um[1]]
+    this.clampCentre()
+    this.fitted = false
+  }
+
+  /**
+   * Moves the origin to the view's centre when the centre is more than `RECENTRE_PX` device px
+   * from it; whether it moved (the vertices relative to the origin are then to be uploaded again).
+   */
+  recentre(): boolean {
+    const far =
+      Math.hypot(this.centre[0] - this.origin[0], this.centre[1] - this.origin[1]) *
+      this.scale *
+      this.size.dpr
+    if (!(far > View.RECENTRE_PX)) return false
+    this.origin = [...this.centre]
+    return true
+  }
+
+  /** The point at the canvas centre, um. */
+  getCentre(): [number, number] {
+    return [...this.centre]
+  }
+
+  /** The box of the slide frame the canvas shows, um. */
+  visible(): Bounds {
+    const [x0, y0] = this.toUm([0, 0])
+    const [x1, y1] = this.toUm([this.size.width, this.size.height])
+    return { min: [x0, y0], max: [x1, y1] }
   }
 
   /** Moves the scene by `dx`, `dy` CSS px, with the pointer; its box stays under the centre. */

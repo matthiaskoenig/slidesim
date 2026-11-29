@@ -7,7 +7,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import FileSystemStore from '@zarrita/storage/fs'
 import * as zarr from 'zarrita'
-import type { ResultMeta } from '../src/source/types'
+import type { ResultMeta, SlideMeta } from '../src/source/types'
 
 export interface FixtureOptions {
   /** `[V, 2]` row-major, um. */
@@ -24,6 +24,8 @@ export interface FixtureOptions {
   firstId?: bigint
   /** `[V]` the values of field `id` at time index `t` (default `fixtureField`). */
   field?: (id: string, t: number) => Float64Array
+  /** The slide whose frame the scene lies in (default: none). */
+  slide?: SlideMeta
 }
 
 /** The fields of the fixture. */
@@ -117,6 +119,7 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
       { name: 'wall', dim: 1 },
     ],
   }
+  if (options.slide) meta.slide = options.slide
   for (const group of ['mesh', 'mesh/tags', 'fields', 'cells']) {
     await zarr.create(root.resolve(group))
   }

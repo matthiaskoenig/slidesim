@@ -1,6 +1,7 @@
 <!--
   The toolbar: what the mesh is coloured by (layer, colormap, range, opacity) and the lines over it
-  (edges, the outlines of the tags), and a fit of the view.
+  (edges, the outlines of the tags), a fit of the view, and, under a result with a slide, the
+  slide (shown or not, its brightness, contrast and opacity) on a row of its own.
 -->
 <script setup lang="ts">
 import { ref, watch } from 'vue'
@@ -15,6 +16,8 @@ const props = defineProps<{
   tagNames: string[]
   /** The range drawn now: what the inputs show while the range is not fixed. */
   range: [number, number]
+  /** Whether there is a slide under the mesh: its controls are shown. */
+  hasSlide?: boolean
 }>()
 
 const layer = defineModel<string>('layer', { required: true })
@@ -24,6 +27,16 @@ const fixed = defineModel<[number, number]>('fixed', { required: true })
 const opacity = defineModel<number>('opacity', { required: true })
 const edges = defineModel<boolean>('edges', { required: true })
 const tags = defineModel<string[]>('tags', { required: true })
+const slideOn = defineModel<boolean>('slideOn', { default: true })
+const brightness = defineModel<number>('brightness', { default: 0 })
+const contrast = defineModel<number>('contrast', { default: 1 })
+const slideOpacity = defineModel<number>('slideOpacity', { default: 1 })
+
+/** A share as a percentage, signed when asked (`+20 %`). */
+const percent = (v: number, signed = false) => {
+  const n = Math.round(v * 100)
+  return `${signed && n > 0 ? '+' : ''}${n < 0 ? '\u2212' : ''}${String(Math.abs(n))}\u00a0%`
+}
 
 const emit = defineEmits<{ fit: [] }>()
 
@@ -127,7 +140,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       </div>
     </div>
     <label class="control control-opacity">
-      <span class="label">Opacity</span>
+      <span class="label">{{ hasSlide ? 'Mesh opacity' : 'Opacity' }}</span>
       <span class="slider-body">
         <input
           v-model.number="opacity"
@@ -135,9 +148,9 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
           min="0"
           max="1"
           step="0.05"
-          aria-label="Opacity"
+          :aria-label="hasSlide ? 'Mesh opacity' : 'Opacity'"
         />
-        <span class="slider-value">{{ Math.round(opacity * 100) }}&nbsp;%</span>
+        <span class="slider-value">{{ percent(opacity) }}</span>
       </span>
     </label>
     <div class="control control-lines">
@@ -162,6 +175,63 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       <span class="label" aria-hidden="true">&nbsp;</span>
       <button type="button" class="button" @click="emit('fit')">Fit view</button>
     </div>
+    <template v-if="hasSlide">
+      <div class="row-break" aria-hidden="true"></div>
+      <div class="control control-slide">
+        <span class="label">Slide</span>
+        <div class="checks">
+          <label class="check">
+            <input v-model="slideOn" type="checkbox" aria-label="Show the slide" />
+            <span>Show</span>
+          </label>
+        </div>
+      </div>
+      <label class="control control-slider">
+        <span class="label">Brightness</span>
+        <span class="slider-body">
+          <input
+            v-model.number="brightness"
+            type="range"
+            min="-0.5"
+            max="0.5"
+            step="0.01"
+            aria-label="Brightness"
+            :disabled="!slideOn"
+          />
+          <span class="slider-value">{{ percent(brightness, true) }}</span>
+        </span>
+      </label>
+      <label class="control control-slider">
+        <span class="label">Contrast</span>
+        <span class="slider-body">
+          <input
+            v-model.number="contrast"
+            type="range"
+            min="0"
+            max="3"
+            step="0.05"
+            aria-label="Contrast"
+            :disabled="!slideOn"
+          />
+          <span class="slider-value">{{ percent(contrast) }}</span>
+        </span>
+      </label>
+      <label class="control control-slider">
+        <span class="label">Slide opacity</span>
+        <span class="slider-body">
+          <input
+            v-model.number="slideOpacity"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            aria-label="Slide opacity"
+            :disabled="!slideOn"
+          />
+          <span class="slider-value">{{ percent(slideOpacity) }}</span>
+        </span>
+      </label>
+    </template>
   </div>
 </template>
 
@@ -209,7 +279,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 }
 
 .slider-value {
-  min-width: 4ch;
+  min-width: 5ch;
   color: var(--_fg-soft);
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -233,6 +303,16 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   margin: 0;
 }
 
+/* the slide's controls start a row of their own */
+.row-break {
+  flex-basis: 100%;
+  height: 0;
+}
+
+input[type='range']:disabled + .slider-value {
+  opacity: 0.5;
+}
+
 @container (max-width: 719px) {
   .toolbar {
     display: grid;
@@ -249,9 +329,18 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
     grid-column: 1 / -1;
   }
 
-  /* the lines last: opacity and the fit share a row */
+  /* the lines after the fit: opacity and the fit share a row; the slide's controls last */
   .control-lines {
     order: 1;
+  }
+
+  .control-slide,
+  .control-slider {
+    order: 2;
+  }
+
+  .row-break {
+    display: none;
   }
 
   .range-body select {

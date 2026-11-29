@@ -50,6 +50,37 @@ describe('view', () => {
     expect(Math.abs(clipX - exact)).toBeLessThan((0.05 * 2) / 1600)
   })
 
+  test('recentre_keeps_f32_precision_far_from_the_scene_centre', () => {
+    // a slide-wide scene, 3e4 x 2e4 um: zoomed all the way in at a corner, dpr 2
+    const view = new View()
+    view.setBounds({ min: [0, 0], max: [30_000, 20_000] })
+    view.setSize({ width: 800, height: 600, dpr: 2 })
+    const corner: [number, number] = [123.4567, 19_876.5432]
+    view.lookAt(corner, View.MAX_SCALE)
+    expect(view.toPx(corner)).toEqual([400, 300])
+    // device px of the GPU's transform (the vertex relative to the origin in f32, less the
+    // offset in f32) against f64, at a point 100 CSS px from the view's centre
+    const um: [number, number] = [corner[0] + 0.2 + 1e-7, corner[1] - 0.1 + 3e-7]
+    const error = () => {
+      const u = view.uniforms()
+      const x = (Math.fround(um[0] - view.origin[0]) - (u[2] ?? 0)) * (u[0] ?? 0)
+      const y = (Math.fround(um[1] - view.origin[1]) - (u[3] ?? 0)) * (u[1] ?? 0)
+      const [ex, ey] = view.toClip(um)
+      return Math.max(Math.abs(x - ex) * 800, Math.abs(y - ey) * 600)
+    }
+    // relative to the scene's centre, about 1.5e4 um away: up to about a device px off
+    expect(error()).toBeGreaterThan(0.1)
+    expect(view.recentre()).toBe(true)
+    expect(view.origin).toEqual(corner)
+    expect(error()).toBeLessThan(1e-3)
+    // near the new origin it stays
+    expect(view.recentre()).toBe(false)
+    // fitted again: centred on the scene, not on the moved origin; that far out it needs none
+    view.fit()
+    expect(view.toPx([15_000, 10_000])).toEqual([400, 300])
+    expect(view.recentre()).toBe(false)
+  })
+
   test('fit_frames_the_mesh', () => {
     const view = slideView(1)
     // the scene is 2:1 and the canvas 4:3, so the width limits: it spans the canvas less the

@@ -1,13 +1,16 @@
 <!--
   The viewer of one source: its state (the layer, the time, the colormap and range, the lines, the
-  probe and the pinned point, playback) and the layout of the toolbar, the canvas, the time bar,
-  the legend, the probe and the time course. Frames load through one loader (at most 4 requests
-  in flight); the canvas always ends on the time the slider shows.
+  probe and the pinned point, playback, the slide under the mesh) and the layout of the toolbar,
+  the canvas, the time bar, the legend, the probe and the time course. Frames load through one
+  loader (at most 4 requests in flight); the canvas always ends on the time the slider shows. The
+  slide of `slide` (a URL) is shown when the result lies in its frame, with its pixel size.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { cellIndexOfTriangles } from '../gpu/geometry'
+import type { SlideState } from '../gpu/renderer'
+import { openSlide, slideMismatch, type SlideSource } from '../source/slide'
 import type { ResultSource } from '../source/types'
 import ColorLegend from './ColorLegend.vue'
 import { fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
@@ -21,7 +24,11 @@ import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
 import type { CoursePoint, LayerOption, MeshValues, ViewerStatus } from './types'
 
-const props = defineProps<{ source: ResultSource }>()
+const props = defineProps<{
+  source: ResultSource
+  /** The URL of the slide pyramid (OME-Zarr) to draw under the mesh. */
+  slide?: string | undefined
+}>()
 const emit = defineEmits<{ status: [status: ViewerStatus]; error: [message: string] }>()
 
 const source = props.source
@@ -74,6 +81,51 @@ const speed = ref(2)
 const frameError = ref('')
 /** Looking for new times failed (cleared by the next refresh which succeeds). */
 const refreshError = ref('')
+
+// the slide under the mesh
+const slideSource = shallowRef<SlideSource>()
+const slideOpening = ref(false)
+/** The slide is not shown: it could not be opened, or it is not the result's. */
+const slideError = ref('')
+const slideOn = ref(true)
+const brightness = ref(0)
+const contrast = ref(1)
+const slideOpacity = ref(1)
+const slideState = ref<SlideState>({ loading: 0 })
+const slideDisplay = computed(() => ({
+  brightness: brightness.value,
+  contrast: contrast.value,
+  opacity: slideOpacity.value,
+}))
+/** The mesh's opacity once a slide is under it: the slide shows through. */
+const OPACITY_OVER_SLIDE = 0.6
+let slideRequest = 0
+watch(
+  () => props.slide,
+  async (url) => {
+    const mine = ++slideRequest
+    slideSource.value = undefined
+    slideError.value = ''
+    if (!url) return
+    slideOpening.value = true
+    try {
+      const opened = await openSlide(url)
+      if (mine !== slideRequest) return
+      const mismatch = slideMismatch(meta.value, opened)
+      if (mismatch) {
+        slideError.value = message(mismatch)
+        return
+      }
+      slideSource.value = opened
+      opacity.value = Math.min(opacity.value, OPACITY_OVER_SLIDE)
+    } catch (e) {
+      if (mine === slideRequest) slideError.value = message(e)
+    } finally {
+      if (mine === slideRequest) slideOpening.value = false
+    }
+  },
+  { immediate: true },
+)
 
 // the frame on the canvas: the one of the slider's time once it is loaded
 interface Frame {
@@ -410,10 +462,11 @@ const status = computed<ViewerStatus>(() => {
     written.value > 0 &&
     layer.value !== undefined &&
     (drawn.value !== want || drawnRange.value !== `${String(r[0])},${String(r[1])}`)
+  const slideBusy = slideOpening.value || (slideSource.value && slideState.value.loading > 0)
   return {
     drawn: drawn.value,
     drawnRange: drawnRange.value,
-    busy: busyLoads.value > 0 || frameLoading.value || behind,
+    busy: busyLoads.value > 0 || frameLoading.value || behind || !!slideBusy,
   }
 })
 watch(
@@ -422,6 +475,16 @@ watch(
     emit('status', s)
   },
   { immediate: true },
+)
+
+/** What went wrong, over the canvas: loading values, looking for new times, the slide. */
+const stageErrors = computed(() =>
+  [
+    frameError.value,
+    refreshError.value,
+    slideError.value,
+    slideSource.value && slideState.value.error ? message(slideState.value.error) : '',
+  ].filter(Boolean),
 )
 
 const T = source.times.length
@@ -492,10 +555,15 @@ const canvasDescription = computed(() => {
       v-model:opacity="opacity"
       v-model:edges="edges"
       v-model:tags="tags"
+      v-model:slide-on="slideOn"
+      v-model:brightness="brightness"
+      v-model:contrast="contrast"
+      v-model:slide-opacity="slideOpacity"
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
       :range="range"
+      :has-slide="slideSource !== undefined"
       @fit="fitView"
     />
     <div class="stage">
@@ -510,15 +578,17 @@ const canvasDescription = computed(() => {
         :tags="tags"
         :pin="pin"
         :description="canvasDescription"
+        :slide="slideOn ? slideSource : undefined"
+        :slide-display="slideDisplay"
+        @slide="(state) => (slideState = state)"
         @hover="(um) => (hover = um ?? undefined)"
         @pin="(um) => (pin = um)"
         @drawn="onDrawn"
         @error="(message) => emit('error', message)"
       />
       <p v-if="written === 0" class="stage-note">No output time is written yet.</p>
-      <div v-if="frameError || refreshError" class="stage-errors" role="alert">
-        <p v-if="frameError">{{ frameError }}</p>
-        <p v-if="refreshError">{{ refreshError }}</p>
+      <div v-if="stageErrors.length" class="stage-errors" role="alert">
+        <p v-for="text in stageErrors" :key="text">{{ text }}</p>
       </div>
     </div>
     <TimeBar

@@ -1,12 +1,14 @@
 <!--
   The canvas of the mesh: the renderer, pan and zoom by the pointer (drag, wheel, pinch, a double
   click fits), the hover of the probe and the click which pins a point, and the marker of the
-  pinned point. It applies what it is given and tells when that is on the screen (`drawn`).
+  pinned point; the slide under the mesh. It applies what it is given and tells when that is on
+  the screen (`drawn`), and how the slide's tiles load (`slide`).
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
-import { createRenderer, type Renderer } from '../gpu/renderer'
+import { createRenderer, type Renderer, type SlideDisplay, type SlideState } from '../gpu/renderer'
+import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import type { MeshValues } from './types'
 
@@ -22,6 +24,9 @@ const props = defineProps<{
   pin: [number, number] | undefined
   /** What the canvas shows, in words (its accessible name). */
   description: string
+  /** The slide drawn under the mesh, if one is. */
+  slide?: SlideSource | undefined
+  slideDisplay?: SlideDisplay
 }>()
 
 const emit = defineEmits<{
@@ -31,6 +36,8 @@ const emit = defineEmits<{
   /** On the screen: the values of `key` in `range` (`lo,hi`). */
   drawn: [key: string, range: string]
   error: [message: string]
+  /** The loading of the slide's tiles changed. */
+  slide: [state: SlideState]
 }>()
 
 const canvas = ref<HTMLCanvasElement>()
@@ -59,6 +66,10 @@ onMounted(async () => {
   renderer.on('restored', () => (lost.value = false))
   // the view follows the canvas's size (a fitted one fits again): so does the marker
   renderer.on('resize', placeMarker)
+  const r = renderer
+  renderer.on('slide', () => {
+    emit('slide', r.slideState())
+  })
   renderer.setMesh(props.mesh)
   apply()
 })
@@ -77,6 +88,8 @@ watch(
     props.opacity,
     props.edges,
     props.tags,
+    props.slide,
+    props.slideDisplay,
   ],
   apply,
 )
@@ -93,6 +106,8 @@ function apply(): void {
   renderer.setOpacity(props.opacity)
   renderer.setEdges(props.edges)
   renderer.setTags(props.tags)
+  renderer.setSlide(props.slide ?? null)
+  if (props.slideDisplay) renderer.setSlideDisplay(props.slideDisplay)
   draw()
 }
 

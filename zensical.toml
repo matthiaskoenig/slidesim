@@ -32,6 +32,7 @@ nav = [
     { "Contracts" = "contracts.md" },
     { "Example studies" = "examples.md" },
     { "Lobule demo" = "demo.md" },
+    { "Viewer" = "viewer.md" },
   ] },
   { "Methods" = [
     { "Overview" = "methods/index.md" },
