@@ -249,7 +249,8 @@ fn nodal(disc: &Discretization, f: impl Fn([f64; 2]) -> f64) -> Vec<f64> {
     disc.node_coordinates().iter().map(|&x| f(x)).collect()
 }
 
-/// The node coordinates of the three vertices of each local cell of `disc`, from its DM.
+/// The local dof indices (into `node_coordinates`) of the three vertices of each local cell of
+/// `disc`, from its DM.
 fn cell_vertices(disc: &Discretization) -> Vec<[usize; 3]> {
     let dm = disc.dm();
     let vertices = dm.depth_stratum(0).unwrap();
@@ -400,13 +401,15 @@ fn zonation_is_bounded_on_every_level() {
 
 /// The tests `parallel_on_*_processes` run on several processes: tables at the points of each
 /// process, and map errors found on some processes only.
-const PARALLEL_TESTS: [&str; 6] = [
+const PARALLEL_TESTS: [&str; 8] = [
     "mpi_world_has_the_expected_size",
     "table_over_map_at_points",
     "values_beyond_table_hold_end_values",
     "map_error_names_map_point_and_tag",
     "no_value_pixel_is_error",
     "map_error_on_one_process_is_error_on_all",
+    "p1_values_are_the_linear_interpolant",
+    "table_of_a_vertex_map_reads_the_p1_field",
 ];
 
 #[test]
