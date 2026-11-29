@@ -787,13 +787,14 @@ h1 {
     height: auto;
   }
 
+  /* proportional to the element's width (its container's), also embedded narrow in a wide page */
   .head {
     flex-wrap: wrap;
     gap: 2px 12px;
   }
 
   .stage {
-    height: min(72vw, 60vh);
+    height: min(72cqw, 60vh);
     min-height: 240px;
   }
 

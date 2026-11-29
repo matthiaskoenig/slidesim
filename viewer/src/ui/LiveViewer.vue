@@ -141,7 +141,7 @@ onBeforeUnmount(() => {
   }
 
   .result-empty {
-    height: min(72vw, 60vh);
+    height: min(72cqw, 60vh);
     min-height: 240px;
   }
 }
