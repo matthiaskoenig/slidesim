@@ -1,16 +1,19 @@
 // The viewer's page of the site (docs/viewer/app) in Chromium, as scripts/viewer/bundle.sh
 // assembles it and GitHub Pages serves it, with a synthetic store as its example (the docs
 // workflow bundles a run of slidesim): it opens its example by default, the store and the slide
-// of its URL parameters otherwise, takes the colour scheme of the documentation's palette, and
-// holds at 390 px without horizontal scroll.
+// of its URL parameters otherwise (the slide's tiles drawn), takes the colour scheme of the
+// documentation's palette (its own site's, also inside the element's shadow root, so in the
+// built bundle), and holds at 390 px without horizontal scroll. The site is served under
+// /slidesim/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
+import { PNG } from 'pngjs'
 import { fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
-import { SLIDE_UM_PER_PX, smallSlide, writeFixtureSlide } from '../scripts/fixture-slide'
+import { SLIDE_UM_PER_PX, writeFixtureSlide, type Rgb } from '../scripts/fixture-slide'
 import { serve, type Served } from '../scripts/serve'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -22,36 +25,55 @@ const BUNDLE_MS = 120_000
 const EXAMPLE_TIMES = [0, 60, 120, 180]
 const OTHER_TIMES = [0, 600]
 
+/** The one colour of the synthetic slide. */
+const SLIDE_RGB: Rgb = [200, 60, 40]
+/** The slide's level 0, px square, and the square of it (px) the store's mesh covers. */
+const SLIDE_PX = 1024
+const MESH_PX: [number, number] = [448, 576]
+
 let dir: string
+/** The folder GitHub Pages serves: the site under `slidesim/`. */
+let site: string
 let server: Served
 
 test.beforeAll(async () => {
   test.setTimeout(BUNDLE_MS + 60_000)
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-site-'))
+  site = join(dir, 'pages/slidesim')
   const grid = fixtureGrid()
   const example = await writeFixtureResult(join(dir, 'example'), {
     ...grid,
     times: EXAMPLE_TIMES,
     written: EXAMPLE_TIMES.length,
   })
-  await bundle(join(dir, 'site/viewer/app'), example)
-  await writeFixtureResult(join(dir, 'site/stores/other'), {
+  await bundle(join(site, 'viewer/app'), example)
+  await writeFixtureResult(join(site, 'stores/other'), {
     ...grid,
     times: OTHER_TIMES,
     written: OTHER_TIMES.length,
   })
-  // a scene in the frame of the slide `small` (Zarr v3: no probe of a missing zarr.json)
+  // a scene on the middle of the slide `small`, which shows around it (Zarr v3: no probe of a
+  // missing zarr.json)
   const S = SLIDE_UM_PER_PX
-  await writeFixtureResult(join(dir, 'site/stores/small'), {
-    vertices: Float64Array.from([0, 0, 1024 * S, 0, 1024 * S, 1024 * S, 0, 1024 * S]),
+  const [a, b] = MESH_PX.map((px) => px * S) as [number, number]
+  await writeFixtureResult(join(site, 'stores/small'), {
+    vertices: Float64Array.from([a, a, b, a, b, b, a, b]),
     triangles: Uint32Array.from([0, 1, 2, 0, 2, 3]),
     times: [0],
     written: 1,
     field: () => Float64Array.from([0, 1, 2, 3]),
     slide: { name: 'small', um_per_px: S },
   })
-  await writeFixtureSlide(join(dir, 'site/slides'), 'small.zarr', smallSlide('0.5'))
-  server = await serve(join(dir, 'site'))
+  await writeFixtureSlide(join(site, 'slides'), 'small.zarr', {
+    format: '0.5',
+    shape: [SLIDE_PX, SLIDE_PX],
+    levels: 3,
+    tile: 256,
+    um_per_px: S,
+    name: 'small',
+    pixel: () => SLIDE_RGB,
+  })
+  server = await serve(join(dir, 'pages'))
 })
 
 test.afterAll(async () => {
@@ -100,7 +122,7 @@ test.afterEach(() => {
 
 /** Opens the viewer's page with `query` and waits for its first frame (field S at time 0). */
 async function openPage(page: Page, query = ''): Promise<void> {
-  await page.goto(`${server.url}viewer/app/${query}`)
+  await page.goto(`${server.url}slidesim/viewer/app/${query}`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
   await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0')
@@ -132,27 +154,65 @@ test('site_page_opens_its_example', async ({ page }) => {
 test('site_page_opens_the_store_and_slide_of_its_url', async ({ page }) => {
   await openPage(page, `?result=${encodeURIComponent('../../stores/other/result.zarr')}`)
   await expect(page.locator('.head .status')).toHaveText(`${String(OTHER_TIMES.length)} times`)
-  const result = `${server.url}stores/small/result.zarr`
-  const slide = `${server.url}slides/small.zarr`
+  const result = `${server.url}slidesim/stores/small/result.zarr`
+  const slide = `${server.url}slidesim/slides/small.zarr`
   await openPage(page, `?${new URLSearchParams({ result, slide }).toString()}`)
   await expect(page.getByRole('checkbox', { name: 'Slide' })).toBeChecked()
+  await expect(page.locator('.slide-name')).toHaveText('small')
   await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false', { timeout: 30_000 })
+  // the slide's tiles are drawn: beside the mesh (the fitted view makes it the canvas's height,
+  // the canvas is wider), the slide's colour, in full at the slide's opacity of 100 %
+  await expect
+    .poll(async () => {
+      const png = PNG.sync.read(await page.locator('.mesh-view canvas').screenshot())
+      const y = Math.round(png.height / 2)
+      return [Math.round(png.width / 8), Math.round((7 * png.width) / 8)].map((x) => {
+        const k = 4 * (y * png.width + x)
+        const pixel = [png.data[k] ?? 0, png.data[k + 1] ?? 0, png.data[k + 2] ?? 0]
+        return Math.max(...pixel.map((v, c) => Math.abs(v - (SLIDE_RGB[c] ?? 0))))
+      })
+    })
+    .toEqual([0, 0])
 })
 
 test('site_page_takes_the_palette_of_the_documentation', async ({ page }) => {
   // the documentation's toggle set to dark (its "slate") in a system scheme of light
   await page.emulateMedia({ colorScheme: 'light' })
+  // another project site of the origin chose light: its key is not this site's
   await page.addInitScript(() => {
     localStorage.setItem(
       '/slidesim/.__palette',
       JSON.stringify({ index: 2, color: { media: '', scheme: 'slate', primary: 'indigo' } }),
     )
+    localStorage.setItem(
+      '/zz-other/.__palette',
+      JSON.stringify({ index: 1, color: { media: '', scheme: 'default', primary: 'indigo' } }),
+    )
   })
   await openPage(page)
-  const surface = await page.evaluate(
-    () => getComputedStyle(document.documentElement).backgroundColor,
-  )
-  expect(surface).toBe('rgb(20, 23, 28)')
+  const dark = 'rgb(20, 23, 28)'
+  const surface = () =>
+    page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)
+  expect(await surface()).toBe(dark)
+  // inside the shadow root of the built element: its light-dark() tokens resolve to dark (a
+  // build which rewrote them, `cssTarget`, would not)
+  const inner = () =>
+    page.evaluate(() => {
+      const viewer = document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+      return viewer ? getComputedStyle(viewer).backgroundColor : ''
+    })
+  expect(await inner()).toBe(dark)
+  // another site's choice alone sets nothing: the system's scheme, light
+  await page.addInitScript(() => {
+    localStorage.removeItem('/slidesim/.__palette')
+    localStorage.setItem(
+      '/zz-other/.__palette',
+      JSON.stringify({ index: 2, color: { media: '', scheme: 'slate', primary: 'indigo' } }),
+    )
+  })
+  await openPage(page)
+  expect(await surface()).toBe('rgb(255, 255, 255)')
+  expect(await inner()).toBe('rgb(255, 255, 255)')
 })
 
 for (const scheme of ['light', 'dark'] as const) {
