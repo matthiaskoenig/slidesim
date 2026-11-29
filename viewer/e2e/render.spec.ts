@@ -8,7 +8,13 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { FIXTURE_CELL_VALUE, fixtureCells, writeFixtureResult } from '../scripts/fixture-result'
+import {
+  FIXTURE_CELL_VALUE,
+  fixtureCells,
+  fixtureGrid,
+  GRID,
+  writeFixtureResult,
+} from '../scripts/fixture-result'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { tagColour } from '../src/gpu/style'
 import { serve, type Served } from '../test/http'
@@ -20,40 +26,9 @@ const SLIDESIM = join(REPO, 'target/release/slidesim')
 /** The page background of the harness (render.html), which no colormap entry has. */
 const BACKGROUND = [240, 128, 0] as const
 
-/** The fixture's scene: 800 x 400 um at slide-frame magnitudes. */
-const X0 = 30_000
-const Y0 = 20_000
-const COLS = 9
-const ROWS = 5
-const SPACING = 100
-
-/**
- * A grid of `COLS` x `ROWS` vertices `SPACING` um apart from (X0, Y0), the interior ones moved
- * off the grid, two triangles per square with alternating diagonals.
- */
-function mesh(): { vertices: Float64Array; triangles: Uint32Array } {
-  const vertices: number[] = []
-  for (let i = 0; i < ROWS; i++) {
-    for (let j = 0; j < COLS; j++) {
-      const inside = i > 0 && i < ROWS - 1 && j > 0 && j < COLS - 1
-      vertices.push(
-        X0 + SPACING * j + (inside ? 23 * Math.sin(1.7 * i + 0.3 * j) : 0),
-        Y0 + SPACING * i + (inside ? 19 * Math.cos(1.1 * i + 2.3 * j) : 0),
-      )
-    }
-  }
-  const triangles: number[] = []
-  for (let i = 0; i + 1 < ROWS; i++) {
-    for (let j = 0; j + 1 < COLS; j++) {
-      const a = i * COLS + j
-      if ((i + j) % 2 === 0) triangles.push(a, a + 1, a + COLS + 1, a, a + COLS + 1, a + COLS)
-      else triangles.push(a, a + 1, a + COLS, a + 1, a + COLS + 1, a + COLS)
-    }
-  }
-  return { vertices: Float64Array.from(vertices), triangles: Uint32Array.from(triangles) }
-}
-
-const MESH = mesh()
+/** The fixture's scene (`fixtureGrid`): 800 x 400 um at slide-frame magnitudes. */
+const { x0: X0, y0: Y0, cols: COLS } = GRID
+const MESH = fixtureGrid()
 const V = MESH.vertices.length / 2
 const N = MESH.triangles.length / 3
 

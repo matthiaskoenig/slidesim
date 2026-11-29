@@ -47,6 +47,37 @@ export function fixtureCells(name: string, t: number, cells: number): Float64Arr
   return Float64Array.from({ length: cells }, (_, c) => offset + Math.log(c + 2) * (t + 1))
 }
 
+/** The grid of `fixtureGrid`: its first vertex in um, its vertices per row and column, their spacing. */
+export const GRID = { x0: 30_000, y0: 20_000, cols: 9, rows: 5, spacing: 100 } as const
+
+/**
+ * The scene of the end-to-end tests, 800 x 400 um at slide-frame magnitudes: a grid of
+ * `GRID.cols` x `GRID.rows` vertices `GRID.spacing` um apart from (`GRID.x0`, `GRID.y0`), the
+ * interior ones moved off the grid, two triangles per square with alternating diagonals.
+ */
+export function fixtureGrid(): { vertices: Float64Array; triangles: Uint32Array } {
+  const { x0, y0, cols, rows, spacing } = GRID
+  const vertices: number[] = []
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const inside = i > 0 && i < rows - 1 && j > 0 && j < cols - 1
+      vertices.push(
+        x0 + spacing * j + (inside ? 23 * Math.sin(1.7 * i + 0.3 * j) : 0),
+        y0 + spacing * i + (inside ? 19 * Math.cos(1.1 * i + 2.3 * j) : 0),
+      )
+    }
+  }
+  const triangles: number[] = []
+  for (let i = 0; i + 1 < rows; i++) {
+    for (let j = 0; j + 1 < cols; j++) {
+      const a = i * cols + j
+      if ((i + j) % 2 === 0) triangles.push(a, a + 1, a + cols + 1, a, a + cols + 1, a + cols)
+      else triangles.push(a, a + 1, a + cols, a + 1, a + cols + 1, a + cols)
+    }
+  }
+  return { vertices: Float64Array.from(vertices), triangles: Uint32Array.from(triangles) }
+}
+
 const ZSTD: zarr.CodecMetadata[] = [
   { name: 'bytes', configuration: { endian: 'little' } },
   { name: 'zstd', configuration: { level: 3, checksum: false } },

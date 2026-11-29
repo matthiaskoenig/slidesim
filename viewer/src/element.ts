@@ -1,0 +1,47 @@
+// The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>">`, with an
+// open shadow root which holds the shell and its styles: a page embeds the viewer without its
+// styles reaching the page or the page's reaching it (but for the theme tokens, `theme.css`).
+import { defineCustomElement } from 'vue'
+import App from './App.vue'
+
+/** The tag of the viewer. */
+export const VIEWER_TAG = 'slidesim-viewer'
+
+/** `<slidesim-viewer>`: its attributes, as properties too. */
+export interface SlidesimViewerHTMLElement extends HTMLElement {
+  /** The URL of a result/1 store (`result.zarr`), relative to the page. */
+  result?: string
+  /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
+  slide?: string
+  /** `light` or `dark`: the scheme by name; otherwise the page's. */
+  theme?: string
+}
+
+/**
+ * The class of `<slidesim-viewer>`. Attributes: `result`, `slide` and `theme`. It dispatches
+ * `open`, with the URL in `detail[0]`, when a store is opened from the viewer's own form.
+ */
+export const SlidesimViewerElement = build()
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'slidesim-viewer': SlidesimViewerHTMLElement
+  }
+}
+
+/** A class of the element: one per tag, as a custom element's class belongs to one tag. */
+function build(): new () => SlidesimViewerHTMLElement {
+  return typed(defineCustomElement(App))
+}
+
+/** Its properties are optional: any element class is one of `<slidesim-viewer>` for the types. */
+function typed(built: CustomElementConstructor): new () => SlidesimViewerHTMLElement {
+  return built
+}
+
+/** Defines the element under `tag`, unless that tag is taken; whether this call defined it. */
+export function register(tag: string = VIEWER_TAG): boolean {
+  if (customElements.get(tag)) return false
+  customElements.define(tag, tag === VIEWER_TAG ? SlidesimViewerElement : build())
+  return true
+}
