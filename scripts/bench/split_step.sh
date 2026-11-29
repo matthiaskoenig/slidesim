@@ -5,7 +5,8 @@
 # and budgets of passes, each against a reference of the driven coupling at a small split step
 # and transport step with converged passes. The results are in
 # docs/results/2026-11-driven-coupling.md (milestone 4's study of the Strang splitting, with an
-# earlier version of this script, in docs/results/2026-11-m4-split-step.md).
+# earlier version of this script, in docs/results/2026-11-m4-split-step.md; the runs of the
+# Strang splitting of the results page were made with this script at 3d766f3, its STRANG).
 #
 # The setups (those of milestone 4, one process each, the transport step min(DT_MAX, split
 # step)):
@@ -24,8 +25,8 @@
 # - _extract (lobule only): the reference's settings over EXTRACT_END with outputs every
 #   EXTRACT_EVERY, for the extraction ratio of the lobule while the cells fill (short intervals,
 #   over which the clearance of the cells changes little);
-# - _strang<split>: the Strang splitting of milestone 4 (`cells.coupling` "split") at each split
-#   step of STRANG, the transport step min(DT_MAX, split step), REF_DT below DT_MAX.
+# The output intervals are multiples of every split step: the split steps of a run are equal
+# steps from one output to the next, so another interval would shorten them.
 # The binary is the example driven_run (`slidesim run` with the limits of the passes set,
 # never a setting of a study). The cells write SIM_Vmax in addition, for the clearance of each
 # cell (scripts/bench/split_step.py).
@@ -45,11 +46,10 @@
 #   SPLITS              split steps (s) [120 60 30]
 #   BUDGETS             budgets of passes: numbers and conv [1 2 3 conv]
 #   CONVERGED           the most passes of the budget conv [100]
-#   STRANG              split steps of the Strang splitting (s) []
 #   REF_SPLIT           split step of the reference (s) [5]
 #   REF_DT              transport step of the reference (s) [2]
 #   DT_MAX              largest transport step (s): time.dt = min(DT_MAX, split step) [10]
-#   END, EVERY          simulated time and output interval of lobule (s) [3600, 300]
+#   END, EVERY          simulated time and output interval of lobule (s) [3600, 600]
 #   END_COARSE, EVERY_COARSE  the same of coarse (s) [14400, 1800]
 #   EXTRACT_END, EXTRACT_EVERY  the same of the run _extract (s) [600, 30]; EXTRACT_END 0: none
 #   COARSE_SIZE         wall and interior size of the coarse mesh (um) [15 60]
@@ -72,12 +72,11 @@ REGIMES=${REGIMES:-capacity intermediate flow}
 SPLITS=${SPLITS:-120 60 30}
 BUDGETS=${BUDGETS:-1 2 3 conv}
 CONVERGED=${CONVERGED:-100}
-STRANG=${STRANG:-}
 REF_SPLIT=${REF_SPLIT:-5}
 REF_DT=${REF_DT:-2}
 DT_MAX=${DT_MAX:-10}
 END=${END:-3600}
-EVERY=${EVERY:-300}
+EVERY=${EVERY:-600}
 END_COARSE=${END_COARSE:-14400}
 EVERY_COARSE=${EVERY_COARSE:-1800}
 EXTRACT_END=${EXTRACT_END:-600}
@@ -118,7 +117,6 @@ setting() {
 limits() {
     case $1 in
     conv) echo "--max-passes $CONVERGED --safe-passes $CONVERGED" ;;
-    strang) echo "" ;;
     *) echo "--max-passes $1" ;;
     esac
 }
@@ -137,8 +135,7 @@ run() {
          | .time.end = $end | .time.outputs = [range(0; $end + 1; $every)]
          | if (.time.outputs | last) != $end then .time.outputs += [$end] else . end
          | if $level == "keep" then . else .mesh.refinements = ($level | tonumber) end
-         | .cells.outputs += ["SIM_Vmax"]
-         | if $budget == "strang" then .cells.coupling = "split" else . end' \
+         | .cells.outputs += ["SIM_Vmax"]' \
         "$lobules/spt_$2.study.json" >"$path"
     rm -rf "$dir"
     mkdir -p "$dir"
@@ -183,10 +180,6 @@ if [[ $COMPARE != 1 ]]; then
             done
             [[ $REF_RUN == 0 ]] ||
                 run "$study" "$regime" "${study}_${regime}_ref" "$REF_SPLIT" "$REF_DT" conv
-            for split in $STRANG; do
-                run "$study" "$regime" "${study}_${regime}_strang$split" "$split" \
-                    "$((split < DT_MAX ? (split < REF_DT ? split : REF_DT) : DT_MAX))" strang
-            done
             if [[ $study == lobule && $EXTRACT_END != 0 ]]; then
                 run extract "$regime" "${study}_${regime}_extract" "$REF_SPLIT" "$REF_DT" conv
             fi
@@ -204,9 +197,6 @@ for study in $STUDIES; do
             for budget in $BUDGETS; do
                 runs+=("$OUT/${study}_${regime}_s${split}_b$budget")
             done
-        done
-        for split in $STRANG; do
-            runs+=("$OUT/${study}_${regime}_strang$split")
         done
         python3 "$ROOT/scripts/bench/split_step.py" "$OUT/${study}_${regime}_ref" "${runs[@]}"
         if [[ -f $OUT/${study}_${regime}_extract/summary.json ]]; then

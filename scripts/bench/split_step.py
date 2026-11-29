@@ -5,7 +5,8 @@ Usage: python3 scripts/bench/split_step.py REFERENCE RUN...
 
 Each argument is the output folder of a run on one process, `<name>.study.json` beside it and
 `budget.txt` in it (the budget of passes, `conv`, or `strang` for the Strang splitting). All runs
-are of the same study and mesh, and their cells are in the same order (checked by the centroids).
+are of the same study, mesh and end, and their cells are in the same order (checked by the
+centroids); the goals are measured at the output times which every run and the reference have.
 Missing runs (failed, or not run) are listed and left out. Prints Markdown tables:
 
 - goals: the amount each linked field received from the cells since t = 0 (`cells.exchanged` of
@@ -141,26 +142,28 @@ def dice(area: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     return 1.0 if total == 0 else float(2.0 * area[a & b].sum() / total)
 
 
-def goals(ref: Run, r: Run) -> dict[str, float]:
-    """The measures of the goals of the run `r` against `ref`."""
+def goals(ref: Run, r: Run, times: list[float]) -> dict[str, float]:
+    """The measures of the goals of the run `r` against `ref` at the output times `times` (after
+    0, output times of both)."""
+    pairs = [(ref.times.index(t), r.times.index(t)) for t in times]
     out = {}
     for f in ("S", "P"):
         x, xr = r.exchanged(f), ref.exchanged(f)
-        err = np.abs(x[1:] - xr[1:]) / np.abs(xr[1:])
-        out[f"{f} end"], out[f"{f} max"] = float(err[-1]), float(err.max())
-    out["share"] = max(abs(r.share(i) - ref.share(i)) for i in range(len(ref.times)))
+        err = [abs(x[k] - xr[i]) / abs(xr[i]) for i, k in pairs]
+        out[f"{f} end"], out[f"{f} max"] = float(err[-1]), float(max(err))
+    out["share"] = max(abs(r.share(k) - ref.share(i)) for i, k in pairs)
     dices = [
-        dice(ref.area, r.necrotic(i), ref.necrotic(i))
-        for i in range(1, len(ref.times))
-        if r.necrotic(i).any() or ref.necrotic(i).any()
+        dice(ref.area, r.necrotic(k), ref.necrotic(i))
+        for i, k in pairs
+        if r.necrotic(k).any() or ref.necrotic(i).any()
     ]
     out["dice"] = min(dices) if dices else float("nan")
     for s in STATES:
         worst = 0.0
-        for i in range(1, len(ref.times)):
+        for i, k in pairs:
             xr = ref.cells[i][s]
             scale = np.abs(xr).max()
-            d = np.abs(r.cells[i][s] - xr)
+            d = np.abs(r.cells[k][s] - xr)
             worst = max(worst, float((d / scale if scale > 0 else d).mean()))
         out[s] = worst
     out["met"] = (
@@ -270,8 +273,10 @@ def main() -> None:
             missing.append(Path(a).name)
     runs.sort(key=Run.key)
     for r in runs:
-        if r.times != ref.times or not np.allclose(r.centroid, ref.centroid):
-            sys.exit(f"{r.name}: other output times or cells than {ref.name}")
+        if r.times[-1] != ref.times[-1] or not np.allclose(r.centroid, ref.centroid):
+            sys.exit(f"{r.name}: another end or other cells than {ref.name}")
+    # The output times after 0 of every run and the reference.
+    times = [t for t in ref.times[1:] if all(t in r.times for r in runs)]
     print(
         f"Reference {ref.name}: split step {ref.split:g} s, transport step {ref.dt:g} s, budget {ref.budget}, "
         f"end {ref.times[-1]:g} s, {len(ref.area)} cells, {len(ref.times)} outputs; it took up "
@@ -282,6 +287,7 @@ def main() -> None:
     if missing:
         print(f"\nNo results (failed or not run): {', '.join(missing)}")
 
+    print(f"\nOutput times of the goals (s): {', '.join(f'{t:g}' for t in times)}")
     print(
         "\nGoals: uptake error at the end / largest over the outputs, the largest difference of the necrotic "
         "share, the smallest Dice, the output states (mean over the cells of the difference scaled by the "
@@ -290,7 +296,7 @@ def main() -> None:
     print("| run | split (s) | dt (s) | budget | S end | S max | P end | P max | share | Dice | S_ext | P_ext | P | goals |")
     print("|---" * 14 + "|")
     for r in runs:
-        g = goals(ref, r)
+        g = goals(ref, r, times)
         print(
             f"| {r.name} | {r.split:g} | {r.dt:g} | {r.budget} | {g['S end']:.2e} | {g['S max']:.2e} | "
             f"{g['P end']:.2e} | {g['P max']:.2e} | {g['share']:.4f} | {g['dice']:.4f} | {g['S_ext']:.1e} | "
