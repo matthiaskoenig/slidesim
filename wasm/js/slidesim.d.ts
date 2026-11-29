@@ -95,6 +95,15 @@ export interface SimulationMesh {
   tags: Record<string, Uint32Array>;
 }
 
+/** The phases of a run, as the `phases` of `summary.json` name them. */
+export type SimulationPhase =
+  | "setup"
+  | "pressure"
+  | "transport"
+  | "exchange"
+  | "cells"
+  | "output";
+
 /**
  * A running simulation. After `createSimulation` resolves it is at output index 0, the state at
  * `times[0]` (the initial state when `times[0] == 0`; `study/1` requires at least one output
@@ -121,7 +130,11 @@ export interface Simulation {
   readonly cellIds: BigUint64Array;
   /** Per-element values `[C]` of a cell value at the current time, a copy the caller owns. */
   cellValues(name: string): Float64Array;
-  summary(): object;
+  /**
+   * `summary.json` of `slidesim run`. `phases` is the wall time of the run in each phase (s):
+   * `setup`, `pressure`, `transport`, `exchange`, `cells` and `output`.
+   */
+  summary(): { phases: Record<SimulationPhase, number>; [key: string]: unknown };
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**
