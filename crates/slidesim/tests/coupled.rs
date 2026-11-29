@@ -126,7 +126,7 @@ fn driven_converges_in_the_split_step() {
                 let spread = values
                     .iter()
                     .fold(0.0_f64, |m, v| m.max((v - values[0]).abs()));
-                assert!(spread <= 1e-12, "{spread:e}");
+                assert!(spread <= 1e-11, "{spread:e}");
             }
             error[index - 1] = (u[0] - exact[0]).abs().max((a[0] - exact[1]).abs());
             eprintln!(

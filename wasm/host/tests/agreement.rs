@@ -265,7 +265,7 @@ fn rule_outputs_match_native() {
     assert_agreement(&native, &wasm);
 }
 
-/// A cell model which fails (SPT with a negative `SIM_Km_S`, a pole of its import rate) is the
+/// A cell model which fails (SPT with `SIM_Km_S` 0, its import rate not finite) is the
 /// error of the browser build as of the native build: the same element, centroid and message
 /// of the batched path (the controls of the kernel read as those of its QFunction), the time
 /// the cell reached within 1e-9 relative (mathlib and the C library differ in the last bits); on
@@ -279,7 +279,7 @@ fn cell_failure_matches_native() {
     study["cells"]["model"] = json!(root().join("testdata/models/spt_liver_cell.xml"));
     study["time"] = json!({"end": 60.0, "dt": 15.0, "adaptive": false, "outputs": [0.0, 60.0]});
     let parameters = study["cells"]["parameters"].as_array_mut().unwrap();
-    parameters.push(json!({"id": "SIM_Km_S", "value": -1.0}));
+    parameters.push(json!({"id": "SIM_Km_S", "value": 0.0}));
     let path = dir.join("failing.study.json");
     std::fs::write(&path, study.to_string()).unwrap();
     let scene = lobules().join("scene.json");

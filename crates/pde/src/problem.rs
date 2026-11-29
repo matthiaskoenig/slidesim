@@ -131,6 +131,7 @@ pub struct Checkpoint {
     integral: Integral,
     mark: Mark,
     carried: Vec<f64>,
+    carried_t: f64,
     f: Vec<f64>,
     terms: Option<ElementTerms>,
     sink: Option<Rc<Sink>>,
@@ -358,6 +359,8 @@ pub struct Problem {
     /// The rates of the element terms (see [`Cells::rates`]) integrated by the steps at the last
     /// [`Problem::start_carried`].
     carried_mark: Vec<f64>,
+    /// The time of the last [`Problem::start_carried`] (s), the start of [`Problem::time_means`].
+    carried_t: f64,
     /// Dropped after the `TS`, which may read options until it is destroyed.
     _options: OptionsScope,
 }
@@ -718,6 +721,7 @@ impl Problem {
             clamped: 0.0,
             dirichlet_max,
             carried_mark: Vec::new(),
+            carried_t: 0.0,
             _options: options,
         };
         problem.mark.mass = problem.total_mass()?;
@@ -991,17 +995,55 @@ impl Problem {
         Ok(())
     }
 
-    /// Starts the amounts of [`Problem::carried`] at the current time. The integrals of the
-    /// element terms start from zero here (the start of the interval of
-    /// [`Problem::interval_balance`] moved with them), so that the amounts carried from now on
-    /// keep their digits however much the terms exchanged before.
-    pub fn start_carried(&mut self) {
-        let base = self.ts.context_mut().integral.rebase_terms();
-        self.mark.terms.resize(base.len(), 0.0);
-        for (m, b) in self.mark.terms.iter_mut().zip(&base) {
+    /// Starts the amounts of [`Problem::carried`] and the time means of [`Problem::time_means`] at
+    /// the current time. The integrals of the solution and of the element terms start from zero
+    /// here (the start of the interval of [`Problem::interval_balance`] moved with them), so that
+    /// what comes from now on keeps its digits however much came before. Collective.
+    ///
+    /// Errors: those of PETSc.
+    pub fn start_carried(&mut self) -> Result<()> {
+        let equation = self.ts.context_mut();
+        let (c, terms) = equation.integral.rebase()?;
+        self.carried_t = equation.integral.current().t;
+        self.mark.integral.axpy(-1.0, &c)?;
+        self.mark.terms.resize(terms.len(), 0.0);
+        for (m, b) in self.mark.terms.iter_mut().zip(&terms) {
             *m -= b;
         }
-        self.carried_mark = vec![0.0; base.len()];
+        self.carried_mark = vec![0.0; terms.len()];
+        Ok(())
+    }
+
+    /// The mean of the solution over each cell of `exchange` and over the time since the last
+    /// [`Problem::start_carried`] (since t = 0 before the first), as the time integration
+    /// integrated it (the weights of its BDF steps, the integral of the balance), into `out`
+    /// (one value per cell, mM): the time mean of [`Exchange::means`]. Collective.
+    ///
+    /// Errors (on every process): [`PdeError::Unsupported`] if `problem` is not the problem of
+    /// the exchange or `out` is not one value per cell; [`PdeError::NotStepped`] before a step
+    /// since the start; [`PdeError::Unsupported`] where the integral does not follow the steps
+    /// (another time integration of the options).
+    pub fn time_means(&self, exchange: &Exchange, out: &mut [f64]) -> Result<()> {
+        exchange.collective(exchange.check(self, out.len()))?;
+        let equation = self.ts.context();
+        equation.integral.check()?;
+        let now = equation.integral.current();
+        let duration = now.t - self.carried_t;
+        if duration <= 0.0 || duration.is_nan() {
+            return Err(PdeError::NotStepped { t: self.t });
+        }
+        let scaled: Vec<(String, f64)> = self
+            .dirichlet
+            .iter()
+            .map(|(tag, value)| (tag.clone(), value * duration))
+            .collect();
+        let mut c = local_with_dirichlet(&self.disc, &scaled)?;
+        self.disc.dm().global_to_local(&now.c, &mut c)?;
+        exchange.means_of(&c, out)?;
+        for m in out.iter_mut() {
+            *m /= duration;
+        }
+        Ok(())
     }
 
     /// The number of steps which left a value below zero beyond the tolerance of the solves and
@@ -1055,6 +1097,7 @@ impl Problem {
             integral: equation.integral.try_clone()?,
             mark: self.mark.try_clone()?,
             carried: self.carried_mark.clone(),
+            carried_t: self.carried_t,
             f: equation.f.clone(),
             terms: equation.terms.clone(),
             sink: equation.sink.clone(),
@@ -1116,6 +1159,7 @@ impl Problem {
         equation.last_clamp = 0.0;
         self.mark = checkpoint.mark.try_clone()?;
         self.carried_mark.clone_from(&checkpoint.carried);
+        self.carried_t = checkpoint.carried_t;
         self.restart()
     }
 

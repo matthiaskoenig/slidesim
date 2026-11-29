@@ -285,7 +285,7 @@ fn carried_amounts_keep_their_digits() {
     problem.step_to(10.0).unwrap();
     // Nothing given back, but the time integration starts afresh (as in a driven split step).
     exchange.give_back(&mut problem, &zero).unwrap();
-    problem.start_carried();
+    problem.start_carried().unwrap();
     problem
         .set_element_terms(&zero, &release, &exchange)
         .unwrap();
@@ -313,6 +313,60 @@ fn carried_amounts_keep_their_digits() {
     );
 }
 
+/// The time means of the field over the cells ([`Problem::time_means`]) are those the amounts
+/// carried by a sink imply, `-carried_i / (kappa_i V_i h)`, within 1e-12 (the same weights of
+/// the BDF steps), next to a Dirichlet wall too, over two split steps with a restart between them
+/// and a start of the means at each; a field held at its value has that value as its time mean.
+#[test]
+fn time_means_are_those_of_the_carried_amounts() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, REFINEMENTS);
+    let mut problem = problem(&mesh, &field(0.5, Some(1.0)), 0.25, false);
+    let exchange = exchange(&mesh, &problem);
+    let rank = mesh.finest().comm().rank() as u64;
+    let mut random = Random(19 + rank);
+    let n = exchange.len();
+    let mut t = 0.0;
+    for _ in 0..2 {
+        problem.start_carried().unwrap();
+        let kappa: Vec<f64> = (0..n).map(|_| 0.1 + 2.0 * random.uniform()).collect();
+        problem
+            .set_element_terms(&kappa, &vec![0.0; n], &exchange)
+            .unwrap();
+        let h = 1.5;
+        t += h;
+        problem.step_to(t).unwrap();
+        let carried = carried(&problem, &exchange);
+        let mut means = vec![0.0; n];
+        problem.time_means(&exchange, &mut means).unwrap();
+        for i in 0..n {
+            let implied = -carried[i] / (kappa[i] * exchange.volumes()[i] * h);
+            assert!(
+                (means[i] - implied).abs() <= 1e-12 * implied.abs(),
+                "cell {i}: {} against {implied}",
+                means[i]
+            );
+        }
+        exchange.give_back(&mut problem, &vec![0.0; n]).unwrap();
+    }
+    // Without terms, a uniform field at the Dirichlet value stays there.
+    drop(problem);
+    let mut held = problem_at(&mesh, 1.0);
+    let exchange = self::exchange(&mesh, &held);
+    held.start_carried().unwrap();
+    held.step_to(1.0).unwrap();
+    let mut means = vec![0.0; exchange.len()];
+    held.time_means(&exchange, &mut means).unwrap();
+    for m in &means {
+        assert!((m - 1.0).abs() <= 1e-12, "{m}");
+    }
+}
+
+/// A problem of [`field`] with the initial value and the Dirichlet value `value`.
+fn problem_at(mesh: &Mesh, value: f64) -> Problem {
+    problem(mesh, &field(value, Some(value)), 0.25, false)
+}
+
 /// Sinks and releases which change between the intervals, next to a Dirichlet wall, with
 /// changes by the cells among them: the balance of each interval closes, its exchange is what
 /// the terms carried and the cells gave, and the amounts carried restart with
@@ -328,7 +382,7 @@ fn balance_books_terms_as_exchange() {
     let mut t = 0.0;
     for interval in 0..3 {
         problem.start_interval().unwrap();
-        problem.start_carried();
+        problem.start_carried().unwrap();
         let start = problem.total_mass().unwrap();
         let kappa: Vec<f64> = (0..exchange.len())
             .map(|_| 3.0 * random.uniform())
@@ -448,7 +502,7 @@ fn restore_repeats_bitwise(adaptive: bool) {
         let checkpoint = problem.checkpoint().unwrap();
         assert!(checkpoint.exact());
         end += 0.75;
-        problem.start_carried();
+        problem.start_carried().unwrap();
         let first = pass(&mut problem, &exchange, &checkpoint, &mild, end);
         let builds = problem.preconditioner_builds();
         pass(&mut problem, &exchange, &checkpoint, &stiff, end);

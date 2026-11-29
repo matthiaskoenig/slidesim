@@ -49,7 +49,7 @@ not (
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=driven_non_negative) \
                                    | test(/^channel_parallel_tube/) \
-                                   | test(=unsafe_slope_gives_way_to_the_chord) \
+                                   | test(=reference_finds_a_safe_pass) \
                                    | test(=remainder_never_takes_more_than_the_element_holds)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))

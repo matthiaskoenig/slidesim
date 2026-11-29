@@ -611,20 +611,19 @@ fn blood_of_the_cells_is_the_field() {
     }
 }
 
-/// The SPT study on the toy lobule on 2 processes with the cells of some elements failing (a
-/// negative `SIM_Km_S`, a pole of the import rate, where the zonation is not above 0.05: next to
-/// the portal wall, elements of process 1 alone, 136 of its 537 cells, none of process 0):
+/// The linear model on the toy lobule on 2 processes with the cells of some elements failing (a
+/// decay rate of -1e6 per s, whose growth overflows, where the zonation is not above 0.05: next
+/// to the portal wall, elements of process 1 alone, 136 of its 537 cells, none of process 0):
 /// every process ends with the error of the element, in a pass of the driven coupling, without
 /// `MPI_Abort`.
 #[test]
 fn cell_failure_in_pass_stops_all() {
     let dir = scratch("cell_failure_in_pass_stops_all");
-    let study = variant(&testdata(SPT_TOY), &dir, "failing", |doc| {
-        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
-        parameters.push(json!({"id": "SIM_Km_S", "value": -1.0,
-            "replace": {"map": "zonation", "above": 0.05, "value": 0.1}}));
-        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
-                              "outputs": [0.0, 120.0]});
+    let study = variant(&testdata(CELLS_TOY), &dir, "failing", |doc| {
+        assert_eq!(doc["cells"]["parameters"][1]["id"], "d");
+        doc["cells"]["parameters"][1] = json!({"id": "d", "value": -1e6,
+            "replace": {"map": "zonation", "above": 0.05, "value": 0.0}});
+        doc["time"] = json!({"end": 2.0, "dt": 0.25, "adaptive": false, "outputs": [0.0, 2.0]});
     });
     let Some(run) = run_on(2, &study, &dir.join("out"), &[]) else {
         return;
@@ -797,15 +796,16 @@ fn coarse_regime(
 
 /// The intermediate regime (SPT with `f_metabolism` 10) on the coarse lobule at split steps of
 /// 5 s and transport steps of 2 s with converged passes (budget and safe passes 100, the
-/// reference of the split-step study, [`simulation::set_driven_limits`]): where a pass would give
-/// back more than an element holds, the slope kept for the element (of other blood, or of another
-/// shape of the drive) gives way to the chord in the next pass, so that the passes find a safe
-/// remainder. Before, every pass of the first split step left an element of the product unsafe
-/// (its two terms releasing 18 times what its cells gave), down to `time.dt`, and the run ended
-/// there.
+/// reference of the split-step study, [`simulation::set_driven_limits`]): every element, also
+/// one which releases, is driven by the time mean of the transport, so that the means of two
+/// passes, whose secant gives the slope kept for the element, are of the same kind, and the
+/// passes find a safe remainder. Before, the cells of a release were driven by the line of the
+/// means at the ends of the step, and every pass of the first split step left an element of the
+/// product unsafe (its two terms releasing 18 times what its cells gave), down to `time.dt`,
+/// where the run ended.
 #[test]
-fn unsafe_slope_gives_way_to_the_chord() {
-    let dir = scratch("unsafe_slope_gives_way_to_the_chord");
+fn reference_finds_a_safe_pass() {
+    let dir = scratch("reference_finds_a_safe_pass");
     let study = coarse_regime(
         "intermediate",
         &dir,

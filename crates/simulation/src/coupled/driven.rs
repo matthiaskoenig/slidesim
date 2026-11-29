@@ -11,16 +11,16 @@
 //!    ([`Problem::set_element_terms`]): per cell `i` the implicit sink `-kappa_i u` with the
 //!    clearance coefficient `kappa_i` (1/s) and the explicit source `f_i` (an amount rate), of
 //!    the pass before (of the split step before in the first pass, zero in the first split step);
-//! 3. the cells advance driven along a linear path of the blood ([`CellSolver::advance_driven`]).
-//!    Where the pass has a sink, the path has the mean of the field over the element and the
-//!    step as the transport integrated it, `mbar_i = (f_i h - Etilde_i) / (kappa_i V_i h)`
-//!    (`Etilde_i` the amount the transport carried, [`Problem::carried`], which integrates the
-//!    element as [`Exchange::means`] averages it), and ends at the mean at `t1`, `m1` (it starts at
-//!    `2 mbar_i - m1`; where that is negative, it runs from 0 to `2 mbar_i`): the cells see the
-//!    blood the transport had, so that at the fixed point their exchange is what the transport
-//!    carried, also for steps long against the time in which the flow refills an element.
-//!    Elsewhere (a release, or nothing) the path runs from the mean at `t0` to the mean at `t1`;
-//!    a release carries `f_i h` whatever the path. The exchange of the cells `E_i` (model amounts
+//! 3. the cells advance driven along a linear path of the blood ([`CellSolver::advance_driven`]):
+//!    the path has the mean of the field over the element and the step as the transport
+//!    integrated it, `mbar_i` ([`Problem::time_means`], the time mean of [`Exchange::means`] by
+//!    the weights of the BDF steps; with a sink `(f_i h - Etilde_i) / (kappa_i V_i h)`,
+//!    `Etilde_i` the amount the transport carried, [`Problem::carried`]), and ends at the mean at
+//!    `t1`, `m1` (it starts at `2 mbar_i - m1`; where that is negative, it runs from 0 to
+//!    `2 mbar_i`): the cells see the blood the transport had, so that at the fixed point their
+//!    exchange is what the transport carried, also for steps long against the time in which the
+//!    flow refills an element, and the means of two passes, whose secant gives the slope of the
+//!    exchange in the blood, are of the same kind. The exchange of the cells `E_i` (model amounts
 //!    times `V_i / Vb_i`) gives the coefficients of the next pass ([`coefficients`]): with the
 //!    exchange linear in the blood, `E_i = a_i - b_i m` (`b_i` from the secant through two
 //!    passes, kept from pass to pass and step to step), the clearance `b_i / (h V_i)` and the
@@ -38,8 +38,7 @@
 //!    point is repeated (with the coefficients it used, which give it again exactly) and
 //!    accepted, and if no pass was safe, the fields and the cells go back to `t0` and the split
 //!    step is halved (on every process alike), down to `time.dt`, where such a step is an error
-//!    naming the element, the species and the time. An element whose remainder would take too
-//!    much drops the slope it kept: its next pass has the chord;
+//!    naming the element, the species and the time;
 //! 5. the remainder `E_i - Etilde_i` goes into the field at `t1` ([`Exchange::give_back`]): mass
 //!    stays exact, and the remainder is the coupling error of the step; where it would take more
 //!    than the element holds by less than the floor `a_i` (what the cells resolve), it takes what
@@ -157,6 +156,9 @@ pub(super) struct Driven {
     means0: Vec<Vec<f64>>,
     means1: Vec<Vec<f64>>,
     carried: Vec<Vec<f64>>,
+    /// Per linked species and cell: the time mean of the field over the element and the step as
+    /// the transport integrated it (mM).
+    mbar: Vec<Vec<f64>>,
     /// Per cell and linked species: the paths of the drive and the exchange of the cells (model
     /// amounts, then amounts of the fields).
     path: Vec<[f64; 2]>,
@@ -237,6 +239,7 @@ impl Driven {
             means0: per_cell(),
             means1: per_cell(),
             carried: per_cell(),
+            mbar: per_cell(),
             path: vec![[0.0; 2]; n * ns],
             exchange: vec![0.0; n * ns],
             history: vec![None; n * ns],
@@ -278,37 +281,23 @@ fn agreed(comm: &Comm, local: cells::Result<()>) -> Result<()> {
 }
 
 /// The drive of a cell over a step of length `h` whose blood has the means `m0` at its start and
-/// `m1` at its end and, where the pass has the clearance `kappa > 0` (and the release `release`)
-/// and the transport carried `carried` of an element of the blood volume `v`, the time mean
-/// `(release h - carried) / (kappa h v)`: the linear path `[value, slope]` (see the module
-/// documentation), never negative. A time mean below zero beyond the rounding of its terms is
-/// set to zero and counted in `clamped` (a guard which never fires: the transport keeps the
-/// field non-negative).
-fn drive(
-    [m0, m1]: [f64; 2],
-    h: f64,
-    [kappa, release]: [f64; 2],
-    carried: f64,
-    v: f64,
-    clamped: &mut u64,
-) -> [f64; 2] {
-    if kappa > 0.0 && v > 0.0 {
-        let mut mbar = (release * h - carried) / (kappa * h * v);
-        if mbar < 0.0 {
-            let rounding = 1e-12 * (release * h).abs().max(carried.abs()) / (kappa * h * v);
-            if mbar < -rounding {
-                *clamped += 1;
-            }
-            mbar = 0.0;
+/// `m1` at its end and the time mean `mbar` (as the transport integrated it): the linear path
+/// `[value, slope]` of the mean `mbar` which ends at `m1` (from `2 mbar - m1`, or from 0 to
+/// `2 mbar` where that start would be below zero), never negative. A time mean below zero beyond
+/// the rounding of the means is set to zero and counted in `clamped` (a guard which never fires:
+/// the transport keeps the field non-negative).
+fn drive([m0, m1]: [f64; 2], h: f64, mut mbar: f64, clamped: &mut u64) -> [f64; 2] {
+    if mbar < 0.0 {
+        if mbar < -1e-12 * m0.max(m1) {
+            *clamped += 1;
         }
-        let start = 2.0 * mbar - m1;
-        if start >= 0.0 {
-            [start, (m1 - start) / h]
-        } else {
-            [0.0, 2.0 * mbar / h]
-        }
+        mbar = 0.0;
+    }
+    let start = 2.0 * mbar - m1;
+    if start >= 0.0 {
+        [start, (m1 - start) / h]
     } else {
-        [m0, (m1 - m0) / h]
+        [0.0, 2.0 * mbar / h]
     }
 }
 
@@ -493,7 +482,7 @@ impl Coupled {
         let mut checkpoints: Vec<Checkpoint> = Vec::with_capacity(ns);
         for (s, (field, exchange)) in self.links.iter().enumerate() {
             let problem = &mut problems[*field];
-            problem.start_carried();
+            problem.start_carried()?;
             checkpoints.push(problem.checkpoint()?);
             means(exchange, problem, &mut d.means0[s], &mut d.clamped)?;
         }
@@ -521,6 +510,7 @@ impl Coupled {
                     .step_to(t1)
                     .map_err(|e| crate::step_error(e, &study.fields[*field].id))?;
                 problem.carried(exchange, &mut d.carried[s])?;
+                problem.time_means(exchange, &mut d.mbar[s])?;
             }
             phases.end("transport")?;
             for (s, (field, exchange)) in self.links.iter().enumerate() {
@@ -534,9 +524,7 @@ impl Coupled {
                     d.path[i * ns + s] = drive(
                         [d.means0[s][i], d.means1[s][i]],
                         h,
-                        [d.kappa[s][i], d.release[s][i]],
-                        d.carried[s][i],
-                        volumes[i],
+                        d.mbar[s][i],
                         &mut d.clamped,
                     );
                 }
@@ -582,15 +570,14 @@ impl Coupled {
                             held,
                         };
                     }
-                    // Where the remainder would take more than the element holds, the slope kept
-                    // misled the coefficients of the pass (it is of other blood, or of another
-                    // shape of the drive): the chord for the next pass, and a slope of its own.
-                    if ratio > 1.0 {
-                        d.slope[k] = 0.0;
-                    }
-                    let before = if ratio > 1.0 { None } else { d.history[k] };
-                    [d.kappa[s][i], d.release[s][i]] =
-                        coefficients(before, &mut d.slope[k], [mean, exchanged], h, v, floor);
+                    [d.kappa[s][i], d.release[s][i]] = coefficients(
+                        d.history[k],
+                        &mut d.slope[k],
+                        [mean, exchanged],
+                        h,
+                        v,
+                        floor,
+                    );
                     d.history[k] = Some([mean, exchanged]);
                 }
             }

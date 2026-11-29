@@ -343,7 +343,13 @@ impl Exchange {
         self.collective(self.check(problem, out.len()))?;
         let mut work = self.work.borrow_mut();
         problem.local_solution_into(&mut work.local)?;
-        work.local.with_array(|u| {
+        self.means_of(&work.local, out)
+    }
+
+    /// The means of the local vector `local` (of the discretization of the exchange, Dirichlet
+    /// values included) over the cells, into `out`.
+    pub(crate) fn means_of(&self, local: &Vector, out: &mut [f64]) -> Result<()> {
+        local.with_array(|u| {
             for (i, (m, v)) in out.iter_mut().zip(self.volumes()).enumerate() {
                 *m = self.cells.cell_sum(i, |j| u[j]) / v;
             }

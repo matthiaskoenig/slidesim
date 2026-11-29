@@ -36,7 +36,8 @@ const SHIFT_MATCH: f64 = 1e-8;
 /// `t_s` first, then the step with the points `t_s` and the half step. A stage which an adaptive
 /// step control rejects is followed by a stage of the same step at an earlier time, which
 /// replaces it and every stage after it. Each stage checks its weight `a_0` against the shift
-/// the step took; if they differ, the integral is broken: [`Integral::check`] says why.
+/// the step took (where it took one); if they differ, the integral is broken: [`Integral::check`]
+/// says why.
 ///
 /// The amounts added between steps where values within the tolerance of the solves below zero
 /// are set to zero ([`Integral::add_positivity`]) change the solution of a history point after
@@ -230,19 +231,21 @@ impl Integral {
         }
     }
 
-    /// Subtracts the integrals of the rates of the element terms at the current time from those
-    /// of every point (the integral is affine in them, so that its later values move by the same
-    /// and every difference stays), and returns what it subtracted: the integrals stay of the
-    /// size of what the terms exchanged since, so that a difference of two of them is not lost
-    /// in the rounding of what they exchanged before.
-    pub(crate) fn rebase_terms(&mut self) -> Vec<f64> {
-        let base = self.current().terms.clone();
+    /// Subtracts the integrals of the solution and of the rates of the element terms at the
+    /// current time from those of every point (the integral is affine in them, so that its later
+    /// values move by the same and every difference stays), and returns what it subtracted: the
+    /// integrals stay of the size of what came since, so that a difference of two of them is not
+    /// lost in the rounding of what came before. Collective.
+    pub(crate) fn rebase(&mut self) -> Result<(Vector, Vec<f64>)> {
+        let current = self.current();
+        let base = (current.c.duplicate()?, current.terms.clone());
         for node in self.history.iter_mut().chain(&mut self.stages) {
-            for (x, b) in node.terms.iter_mut().zip(&base) {
+            node.c.axpy(-1.0, &base.0)?;
+            for (x, b) in node.terms.iter_mut().zip(&base.1) {
                 *x -= b;
             }
         }
-        base
+        Ok(base)
     }
 
     /// Adds the amount `amount` (mM*um^2, the same on every process) which the positivity of the
@@ -308,7 +311,9 @@ impl Integral {
                 )
             }
         };
-        let mismatch = (a0 - shift).abs() > SHIFT_MATCH * shift.abs() || shift.is_nan();
+        // A stage whose step took no Jacobian (its Newton iterations converged at the first
+        // residual, after a restart) has no shift to check: unchecked, not broken.
+        let mismatch = !shift.is_nan() && (a0 - shift).abs() > SHIFT_MATCH * shift.abs();
         // X_0 = X_1 + (x_0 - a_2 (X_2 - X_1)) / a_0, with x_0 the solution, the fluxes and the
         // source.
         let Spare {
