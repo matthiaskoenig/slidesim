@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  distinctDigits,
   fileTitle,
   formatNumber,
   formatTicks,
@@ -44,6 +45,21 @@ describe('format', () => {
       [NaN, 'NaN'],
     ]
     for (const [v, text] of cases) expect(formatNumber(v), String(v)).toBe(text)
+  })
+
+  test('labels_take_the_digits_which_tell_them_apart', () => {
+    const g = '\u202f'
+    // a narrow range far from zero: 3 digits would read 4.99, 4.99 and 5.00
+    expect(distinctDigits([4.99, 4.995, 5])).toBe(4)
+    expect([4.99, 4.995, 5].map((v) => formatNumber(v, 4))).toEqual(['4.990', '4.995', '5.000'])
+    expect(distinctDigits([0, 0.5, 1])).toBe(3)
+    // equal values cannot be told apart: no more digits for them
+    expect(distinctDigits([2, 2, 2])).toBe(3)
+    expect(distinctDigits([1, 1 + 1e-12, 1 + 2e-12])).toBe(8)
+    expect(formatNumber(1234.5, 4)).toBe(`1${g}235`)
+    expect(formatNumber(0, 4)).toBe('0.000')
+    expect(formatNumber(1.23456e-5, 4)).toBe('1.235e−5')
+    expect(formatNumber(-0.012345, 4)).toBe('−0.01235')
   })
 
   test('ticks_take_the_digits_of_their_step', () => {

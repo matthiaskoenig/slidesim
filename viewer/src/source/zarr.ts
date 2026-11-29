@@ -84,6 +84,7 @@ export async function openZarrResult(
   }
 
   return {
+    kind: 'store',
     get meta() {
       return meta
     },

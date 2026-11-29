@@ -2,9 +2,10 @@
 // isolation to every response of the demo, which GitHub Pages cannot send itself. An isolated page
 // has SharedArrayBuffer, which the kernel pool needs to run the cells on every core.
 //
-// demo.mjs registers it and reloads once when it takes control (guarded in sessionStorage, so a
-// page it cannot isolate stays on one thread and never reloads in a loop). `?coi=0` in the page's
-// URL skips it: the page then loads as the server sends it, not isolated.
+// The viewer's live mode registers it (viewer/src/live/isolation.ts) and reloads once when it
+// takes control (guarded in sessionStorage, so a page it cannot isolate stays on one thread and
+// never reloads in a loop). `?coi=0` in the page's URL skips it: the page then loads as the server
+// sends it, not isolated.
 //
 // Every resource of the demo must be same-origin: Cross-Origin-Embedder-Policy require-corp
 // blocks a resource of another origin which does not opt in (CORP or CORS), such as a font or a

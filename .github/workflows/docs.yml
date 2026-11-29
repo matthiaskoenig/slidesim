@@ -21,7 +21,8 @@ jobs:
   bundle:
     # The browser build of the lobule demo (scripts/wasm/build.sh --browser, then bundle.sh):
     # slidesim.wasm against the wasi dependencies, which the job wasm of ci.yml caches under the
-    # same key (built here on a miss), and sbmlsim-core's modules. Nothing of it is committed.
+    # same key (built here on a miss), sbmlsim-core's modules and the viewer's build. Nothing of
+    # it is committed.
     name: bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -72,7 +73,10 @@ jobs:
       - name: Build
         run: scripts/wasm/build.sh --browser
       - name: Bundle the lobule demo
-        run: scripts/wasm/bundle.sh bundle/lobule
+        # the page is the viewer in live mode: bundle.sh builds the viewer beside the modules
+        run: |
+          npm ci --prefix viewer
+          scripts/wasm/bundle.sh bundle/lobule
       - uses: actions/upload-artifact@v6
         with:
           name: lobule-demo

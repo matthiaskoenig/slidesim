@@ -1,8 +1,9 @@
-// The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>">`, with an
-// open shadow root which holds the shell and its styles: a page embeds the viewer without its
+// The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>">` or, in live
+// mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the shell and its styles: a page embeds the viewer without its
 // styles reaching the page or the page's reaching it (but for the theme tokens, `theme.css`).
 import { defineCustomElement } from 'vue'
 import App from './App.vue'
+import type { LiveRun } from './live/run'
 
 /** The tag of the viewer. */
 export const VIEWER_TAG = 'slidesim-viewer'
@@ -15,10 +16,17 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   slide?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
+  /** The URL of the live bundle of the lobule demo: live mode (`result` and `slide` unused). */
+  live?: string
+  /** Live mode: the kernel workers at first (a count), else the machine's cores but one. */
+  workers?: string
+  /** Live mode: the current run, as far as a test or a curious reader may see it. */
+  readonly liveRun?: LiveRun
 }
 
 /**
- * The class of `<slidesim-viewer>`. Attributes: `result`, `slide` and `theme`. It dispatches
+ * The class of `<slidesim-viewer>`. Attributes: `result`, `slide` and `theme`; `live` and
+ * `workers` for live mode. It dispatches
  * `open`, with the URL in `detail[0]`, when a store is opened from the viewer's own form.
  */
 export const SlidesimViewerElement = build()

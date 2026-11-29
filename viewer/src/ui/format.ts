@@ -1,8 +1,9 @@
 // The one number format of the shell: 3 significant digits, with units, for the times, the values
 // of the probe and the legend. The digits are grouped in threes by a narrow space which does not
 // break (1 230, 852 000); an exponent only below 0.001 and from 10^9 on (1.23e−4, 4.56e9).
-// Trailing zeros stay (2.00, not 2), so that a number keeps its width while it changes. The
-// ticks of a plot have a format of their own (`formatTicks`): their step says the digits.
+// Trailing zeros stay (2.00, not 2), so that a number keeps its width while it changes. Labels
+// which 3 digits would not tell apart take more (`distinctDigits`: the legend of a narrow range).
+// The ticks of a plot have a format of their own (`formatTicks`): their step says the digits.
 
 /** The minus sign of the numbers shown (U+2212), not the hyphen. */
 const MINUS = '−'
@@ -26,23 +27,35 @@ function exponential(v: number, digits: number): string {
   return `${mantissa}e${exponent.replace('+', '').replace('-', MINUS)}`
 }
 
-/** `v` to 3 significant digits. */
-export function formatNumber(v: number): string {
+/** `v` to `digits` significant digits (3 unless labels need more to differ). */
+export function formatNumber(v: number, digits = 3): string {
   if (Number.isNaN(v)) return 'NaN'
   if (!Number.isFinite(v)) return v > 0 ? '∞' : `${MINUS}∞`
   // rounded first, so that the choice of notation is that of the number shown (999.6 is 1 000)
-  const r = Number(Math.abs(v).toPrecision(3))
-  let digits: string
+  const r = Number(Math.abs(v).toPrecision(digits))
+  let text: string
   if (r === 0) {
-    digits = '0.00'
+    text = (0).toFixed(digits - 1)
   } else if (r < 1e-3 || r >= 1e9) {
-    digits = exponential(r, 2)
-  } else if (r >= 100) {
-    digits = group(r.toFixed(0))
+    text = exponential(r, digits - 1)
+  } else if (r >= 10 ** (digits - 1)) {
+    text = group(r.toFixed(0))
   } else {
-    digits = r.toPrecision(3)
+    text = r.toPrecision(digits)
   }
-  return v < 0 && r !== 0 ? `${MINUS}${digits}` : digits
+  return v < 0 && r !== 0 ? `${MINUS}${text}` : text
+}
+
+/**
+ * The significant digits, from 3 up to 8, with which the labels of `values` differ where the
+ * values do: the ends and middle of a narrow range far from zero (4.990, 4.995, 5.000).
+ */
+export function distinctDigits(values: readonly number[]): number {
+  const distinct = new Set(values).size
+  for (let digits = 3; digits < 8; digits++) {
+    if (new Set(values.map((v) => formatNumber(v, digits))).size === distinct) return digits
+  }
+  return 8
 }
 
 /**
@@ -53,7 +66,7 @@ export function formatNumber(v: number): string {
 export function formatTicks(ticks: readonly number[], step: number): string[] {
   const largest = Math.max(...ticks.map(Math.abs))
   const stepPower = Math.floor(Math.log10(Math.abs(step)))
-  if (!Number.isFinite(stepPower)) return ticks.map(formatNumber)
+  if (!Number.isFinite(stepPower)) return ticks.map((v) => formatNumber(v))
   const sign = (v: number, text: string) => (v < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text)
   if (largest >= 1e9 || largest < 1e-3) {
     const power = Math.floor(Math.log10(largest || Math.abs(step)))
@@ -69,10 +82,10 @@ export function displayUnits(units: string): string {
   return units === 'um' ? 'µm' : units
 }
 
-/** `v` to 3 significant digits with its units (none for `''`). */
-export function formatQuantity(v: number, units: string): string {
+/** `v` to `digits` significant digits with its units (none for `''`). */
+export function formatQuantity(v: number, units: string, digits = 3): string {
   const shown = displayUnits(units)
-  return shown ? `${formatNumber(v)}${NBSP}${shown}` : formatNumber(v)
+  return shown ? `${formatNumber(v, digits)}${NBSP}${shown}` : formatNumber(v, digits)
 }
 
 /** The unit of the times of a store: one for all of them, so the text keeps its form in a run. */

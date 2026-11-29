@@ -1,0 +1,198 @@
+import { describe, expect, test } from 'vitest'
+import {
+  createLiveSource,
+  LiveBudgetError,
+  liveBytes,
+  type LiveMessage,
+  type LiveWorker,
+  type MeshMessage,
+} from '../src/source/live'
+
+/** A worker of the protocol of docs/demo/lobule/worker.mjs whose messages the test posts. */
+class FakeWorker implements LiveWorker {
+  private readonly target = new EventTarget()
+
+  addEventListener(type: 'message', listener: (event: MessageEvent<LiveMessage>) => void): void {
+    this.target.addEventListener(type, listener as EventListener)
+  }
+
+  removeEventListener(type: 'message', listener: (event: MessageEvent<LiveMessage>) => void): void {
+    this.target.removeEventListener(type, listener as EventListener)
+  }
+
+  post(data: LiveMessage): void {
+    this.target.dispatchEvent(new MessageEvent('message', { data }))
+  }
+}
+
+const MODE = { cores: 3, workers: 2, reason: null }
+
+/** Two triangles, 4 vertices, 2 coarse elements of which one holds cells; 3 output times. */
+function mesh(): MeshMessage {
+  return {
+    type: 'mesh',
+    mode: MODE,
+    meta: {
+      version: 'result/1',
+      study: 'study.json',
+      scene: 'scene.json',
+      refinements: 0,
+      times: [0, 60, 120],
+      written: 1,
+      complete: false,
+      fields: [
+        { id: 'S', units: 'mM' },
+        { id: 'P', units: 'mM' },
+      ],
+      cell_values: ['protein'],
+      tags: [
+        { name: 'portal_wall', dim: 1 },
+        { name: 'tissue', dim: 2 },
+      ],
+    },
+    times: Float64Array.of(0, 60, 120),
+    vertices: Float64Array.of(0, 0, 10, 0, 10, 10, 0, 10),
+    triangles: Uint32Array.of(0, 1, 2, 0, 2, 3),
+    element: BigUint64Array.of(4n, 7n),
+    tags: { portal_wall: Uint32Array.of(0, 1), tissue: Uint32Array.of(0, 1) },
+    cellIds: BigUint64Array.of(7n),
+    quality: { min_angle_deg: 45 },
+    seconds: 0.25,
+  }
+}
+
+function frame(index: number): LiveMessage {
+  return {
+    type: 'frame',
+    mode: MODE,
+    stats: null,
+    index,
+    time: index * 60,
+    fields: {
+      S: Float64Array.of(index, index + 0.5, index + 0.25, 1 / 3),
+      P: Float64Array.of(-index, 0, 0, 0),
+    },
+    cells: { protein: Float64Array.of(10 + index) },
+    summary: { phases: { cells: 0.1, transport: 0.2 } },
+    seconds: 1 + index,
+  }
+}
+
+describe('live source', () => {
+  test('live_source_collects_the_frames', async () => {
+    const worker = new FakeWorker()
+    const opening = createLiveSource(worker, { study: 'SPT on the lobule' })
+    const posted = mesh()
+    worker.post(posted)
+    const source = await opening
+    expect(source.kind).toBe('live')
+    expect(source.meta.study).toBe('SPT on the lobule')
+    expect(source.meta.scene).toBe('scene.json')
+    expect(source.written()).toBe(0)
+    expect(source.meta.written).toBe(0)
+    expect(source.meta.complete).toBe(false)
+    expect(Array.from(source.times)).toEqual([0, 60, 120])
+    expect(source.mesh.vertices).toBe(posted.vertices)
+    expect(source.mesh.triangles).toBe(posted.triangles)
+    expect(source.mesh.element).toBe(posted.element)
+    expect(source.cellElement).toBe(posted.cellIds)
+    expect(source.mesh.tags).toEqual({
+      portal_wall: { dim: 1, data: posted.tags.portal_wall },
+      tissue: { dim: 2, data: posted.tags.tissue },
+    })
+    await expect(source.field('S', 0)).rejects.toThrow(/not computed yet \(0 of 3\)/)
+
+    let changes = 0
+    const off = source.on('change', () => changes++)
+    const first = frame(0)
+    worker.post(first)
+    expect(changes).toBe(1)
+    expect(source.written()).toBe(1)
+    expect(source.meta.written).toBe(1)
+    worker.post(frame(1))
+    expect(changes).toBe(2)
+    expect(source.written()).toBe(2)
+    // the posted arrays themselves, bit for bit
+    if (first.type !== 'frame') throw new Error('a frame')
+    expect(await source.field('S', 0)).toBe(first.fields.S)
+    expect(Array.from(await source.field('S', 1))).toEqual([1, 1.5, 1.25, 1 / 3])
+    expect(Array.from(await source.cells('protein', 1))).toEqual([11])
+    await expect(source.field('S', 2)).rejects.toThrow(/time index 2 is not computed yet/)
+    await expect(source.field('X', 0)).rejects.toThrow(/no field X/)
+    await expect(source.cells('X', 0)).rejects.toThrow(/no cell value X/)
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(source.field('S', 0, aborted.signal)).rejects.toThrow()
+
+    // a refresh finds nothing: the frames come by themselves
+    await source.refresh()
+    expect(changes).toBe(2)
+
+    worker.post(frame(2))
+    worker.post({ type: 'done', mode: MODE, stats: null, seconds: 4 })
+    expect(changes).toBe(4)
+    expect(source.written()).toBe(3)
+    expect(source.meta.complete).toBe(true)
+    // the run is over: the source no longer listens
+    worker.post(frame(3))
+    expect(source.written()).toBe(3)
+    off()
+  })
+
+  test('live_source_rejects_an_error_before_the_mesh', async () => {
+    const worker = new FakeWorker()
+    const opening = createLiveSource(worker)
+    worker.post({ type: 'error', message: 'the veins touch' })
+    await expect(opening).rejects.toThrow('the veins touch')
+  })
+
+  test('live_source_keeps_its_frames_after_an_error', async () => {
+    const worker = new FakeWorker()
+    const opening = createLiveSource(worker)
+    worker.post(mesh())
+    const source = await opening
+    worker.post(frame(0))
+    worker.post({ type: 'error', message: 'a trap' })
+    worker.post(frame(1))
+    expect(source.written()).toBe(1)
+    expect(source.meta.complete).toBe(false)
+    expect(Array.from(await source.cells('protein', 0))).toEqual([10])
+  })
+
+  test('live_source_close_ends_it', async () => {
+    const worker = new FakeWorker()
+    const opening = createLiveSource(worker)
+    worker.post(mesh())
+    const source = await opening
+    worker.post(frame(0))
+    source.close()
+    worker.post(frame(1))
+    expect(source.written()).toBe(1)
+  })
+
+  test('live_source_aborted_before_the_mesh', async () => {
+    const worker = new FakeWorker()
+    const controller = new AbortController()
+    const opening = createLiveSource(worker, { signal: controller.signal })
+    controller.abort()
+    await expect(opening).rejects.toMatchObject({ name: 'AbortError' })
+    // a mesh after the abort (of the next run) is not this source's
+    const next = createLiveSource(worker)
+    worker.post(mesh())
+    expect((await next).written()).toBe(0)
+  })
+
+  test('live_source_refuses_a_run_beyond_its_budget', async () => {
+    const posted = mesh()
+    // 3 times of 2 fields of 4 vertices and 1 cell value of 1 element, 8 bytes each
+    expect(liveBytes(posted)).toBe(3 * (2 * 4 + 1) * 8)
+    const worker = new FakeWorker()
+    const opening = createLiveSource(worker, { maxBytes: liveBytes(posted) - 1 })
+    worker.post(posted)
+    await expect(opening).rejects.toBeInstanceOf(LiveBudgetError)
+    await expect(opening).rejects.toThrow(/would keep .* in the browser/)
+    const fits = createLiveSource(worker, { maxBytes: liveBytes(posted) })
+    worker.post(mesh())
+    expect((await fits).written()).toBe(0)
+  })
+})

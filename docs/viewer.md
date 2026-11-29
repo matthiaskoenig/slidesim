@@ -2,7 +2,8 @@
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
 a `result/1` store ([Contracts](contracts.md#result1)) on the mesh over time, and, for a scene made
-from a slide, the slide under the mesh.
+from a slide, the slide under the mesh. The same viewer shows a run in the browser as it is
+computed: the [lobule demo](demo.md) is the viewer in live mode.
 
 ## Slides
 

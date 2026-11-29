@@ -1,10 +1,12 @@
 /*
  * The controls of the shell, alike everywhere in it: the element is the container of the queries
  * of the layouts (`@container`), its own width and not the page's deciding which one it takes.
+ * A query of the element's width where a nearer container lies between names it
+ * (`slidesim-viewer`).
  */
 :host {
   display: block;
-  container-type: inline-size;
+  container: slidesim-viewer / inline-size;
 }
 
 .label {

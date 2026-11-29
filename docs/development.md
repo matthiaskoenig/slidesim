@@ -19,9 +19,9 @@ dependencies are in [Installation](installation.md).
 | `crates/slidesim` | the command line: `slidesim run` over `crates/simulation`, `slidesim mesh` |
 | `crates/slidesim-wasm` | the browser build: slidesim in `wasm32-wasip1`, a reactor with a C ABI over its memory (not a member of the native workspace) |
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
-| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node and browser tests and the benchmark of the pool (`bench/`) |
-| `docs/demo/lobule` | the page of the [lobule demo](demo.md) |
-| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), the script of its test stores (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
+| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
+| `docs/demo/lobule` | the page of the [lobule demo](demo.md), the viewer in live mode, with its simulation worker and its service worker |
+| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
@@ -178,7 +178,6 @@ per simulation. Its tests:
 ```bash
 scripts/wasm/build.sh                     # also wasm/js/sbmlsim-core/ and the host's dump
 npm ci --prefix wasm/js
-npx --prefix wasm/js playwright install chromium
 npm test --prefix wasm/js
 npm run typecheck --prefix wasm/js         # tsc of slidesim.d.ts (TypeScript of the lock)
 ```
@@ -188,16 +187,8 @@ balance closes within 1e-8 of its largest term), the same study on the native me
 against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every
 array of every output time bitwise equal; the refusals of the engine path and of a file scene,
 a memory cap (an `Error` naming it, then the next simulation runs), a trap (the simulation
-unusable after it, another untouched) and an error which is not a trap. `test/browser.test.mjs`
-serves the demo's bundle (`scripts/wasm/bundle.sh`, without isolation headers, as GitHub Pages)
-and runs it in headless Chromium (Playwright), with `?workers=2` or `3` for the CPU rules: 10 min
-with a drawing which is not uniform, no console errors, and the page's L2 norm of S equal to that
-of the same run in Node bitwise; the page isolated by its service worker after at most one reload
-and running on the kernel pool, bitwise as Node; `?coi=0` and blocked service workers on one
-core without a reload; a service worker whose install fails, which settles at once and is not
-tried again on the next load; kernel workers which do not start and kernel workers which refuse
-the attach, both on one core with the reason shown, bitwise as Node and not tried again; and a
-Stop which ends the simulation worker with its kernel workers.
+unusable after it, another untouched) and an error which is not a trap. The lobule demo, which
+runs the browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
 `slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
@@ -266,10 +257,10 @@ frame (coarser levels by the pyramid's geometry) and reads a tile as its chunks.
 `src/gpu/slide-pass.ts` plans each frame (the visible tiles of the level of the view, coarser or
 finer loaded tiles standing in for missing ones) and keeps the tiles as textures with an apron of
 their neighbours' edges in a cache bounded by bytes (`lru.ts`); `slide-loader.ts` loads the tiles
-the view wants, six at a time, nearest the centre first, and cancels those it leaves. The slide's quads go to the GPU
-relative to the view's centre, and the view moves the origin of the mesh's vertices to its centre
-when it is zoomed in far from it (`View.recentre`), so that slide and mesh stay within a small
-fraction of a device pixel of each other also at the corners of a slide.
+the view wants, six at a time, nearest the centre first, and cancels those it leaves. The slide's
+quads go to the GPU relative to the view's centre, and the view moves the origin of the mesh's
+vertices to its centre when it is zoomed in far from it (`View.recentre`), so that slide and mesh
+stay within a small fraction of a device pixel of each other also at the corners of a slide.
 
 ```bash
 npm ci --prefix viewer
@@ -302,17 +293,53 @@ tests (`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts`
 marks at known micrometres under mesh vertices at the corners of a slide-sized scene, at every
 level, within 0.15 device px; the pixels across tile borders equal to the source pixels, their
 means, and the apron's share; the requests of only the visible tiles; brightness, contrast and
-opacity; and the slide's controls and refusals in the app. They keep
-screenshots on a neutral background in `test-results/` for a look by eye. There are no console
-errors in any of them.
+opacity; and the slide's controls and refusals in the app. They keep screenshots on a neutral
+background in `test-results/` for a look by eye. There are no console errors in any of them.
+
+### Live mode
+
+`<slidesim-viewer live="<url>">` is the viewer of a run in the browser: the page of the
+[lobule demo](demo.md) (`docs/demo/lobule/index.html`, `live="./"`). `src/live/run.ts` fetches
+and compiles the modules of the bundle at that URL once, keeps the simulation worker
+(`docs/demo/lobule/worker.mjs`, whose protocol is unchanged) across runs with its kernel pool,
+and stops a run by terminating it; `src/live/isolation.ts` makes the page cross-origin isolated
+with the service worker `coi.js` (one reload, guarded in `sessionStorage`). `createLiveSource` in
+`src/source/live.ts` is a `ResultSource` of the worker's frames: `written()` grows with each,
+`refresh()` has nothing to do, and the time bar covers the frames computed so far (on the newest
+until the user scrubs back). Every frame stays in memory, at most 1 GB of them
+(`LIVE_MAX_BYTES`): a run which would keep more is refused at its mesh. The panel
+(`src/ui/LivePanel.vue`) holds the parameters, Run and Stop, the mode and the timing.
+
+`npm run build --prefix viewer` builds the viewer as `dist/slidesim-viewer.js` (and its chunks),
+which `scripts/wasm/bundle.sh` places in `viewer/` beside the page and the browser build:
+
+```bash
+scripts/wasm/build.sh --browser
+npm ci --prefix viewer
+scripts/wasm/bundle.sh target/wasm/demo/lobule
+node viewer/scripts/serve.ts target/wasm/demo 8000   # http://127.0.0.1:8000/lobule/
+```
+
+`e2e/live.spec.ts` bundles the page (in `e2e/global-setup.ts`, skipped without the browser
+build), serves it without isolation headers, as GitHub Pages, and runs it in headless Chromium
+with `?workers=2` for the CPU rules: 5 min on the kernel pool after at most one reload, the time
+bar over all 6 frames and the page's L2 norm of S and sum of squares of S bitwise those of the
+same run in Node; a Stop which ends the simulation worker with its kernel workers, the frames
+computed kept, the slider following the newest frame until scrubbed back, and a new run after
+it; `?coi=0` and blocked service workers on one core without a reload, bitwise as Node; a
+service worker whose install fails, which settles at once and is not tried again on the next
+load; kernel workers which do not start and kernel workers which refuse the attach, both on one
+core with the reason shown, bitwise as Node and not tried again; a Stop while slidesim loads;
+and the page at 390 px without horizontal scroll and with nothing of the panel moving while the
+frames come in. There are no console errors.
 
 ## CI
 
 `.github/workflows/ci.yml` runs on every push to `main` (each to its end) and every pull request
-(a newer push to a pull request cancels its running run): the format, the process hygiene of the scripts,
-Clippy, the fast tests (the profile `ci`, [above](#tests)) and the doctests, on Ubuntu 24.04
-with Open MPI and on Ubuntu 22.04 with MPICH, against the `native-check` dependencies, which it
-caches (the key covers `deps/versions.env` but for the revision of sbmlsim-core, the build
+(a newer push to a pull request cancels its running run): the format, the process hygiene of the
+scripts, Clippy, the fast tests (the profile `ci`, [above](#tests)) and the doctests, on Ubuntu
+24.04 with Open MPI and on Ubuntu 22.04 with MPICH, against the `native-check` dependencies,
+which it caches (the key covers `deps/versions.env` but for the revision of sbmlsim-core, the build
 scripts and the patches; saved right after their build), with the Cargo registry and the
 dependencies' build artifacts in the target directory (rust-cache, keyed by the native
 dependencies). The full suite, the heavy quality sweep of the mesher (`quality_sweep_heavy`:
@@ -321,10 +348,11 @@ and Ruff run locally, in `scripts/check.sh`. Beside the job `check`, the job `wa
 browser build on Ubuntu 24.04: the native dependencies from the cache of the Open MPI leg (built
 there on a miss), the wasi dependencies, sbmlsim-core's artifacts and the target directories
 cached, `scripts/wasm/build.sh`, the format and Clippy of the browser build's crates, the tests
-of `wasm/host`, the type check of `slidesim.d.ts` and the Node and browser tests of `wasm/js`.
-The job `viewer` runs the lint, the type check, the unit tests and the end-to-end tests of the
+of `wasm/host`, the type check of `slidesim.d.ts`, the Node tests of `wasm/js` and the
+end-to-end tests of the viewer's [live mode](#live-mode) on that browser build. The job `viewer`
+runs the lint, the type check, the unit tests and the end-to-end tests of the
 [viewer](#the-viewer) in Node 24; the tests against a store of `slidesim run` need the native
-build and run in `scripts/check.sh`.
+build and run in `scripts/check.sh`, those of the live page run in the job `wasm`.
 The Cargo caches (rust-cache of both jobs, and the whole `target` of the job `wasm` under the
 exact key of its dependencies, locks, toolchain, Cargo configuration, `build.sh` and the
 workflow) are saved by runs on `main` only, when their key is new; pull requests restore
@@ -333,8 +361,8 @@ workflow) are saved by runs on `main` only, when their key is new; pull requests
 the dependencies from scratch until `main` has run with it. The dependency builds (native,
 wasi, sbmlsim-core's artifacts) are saved by every run on a miss.
 `.github/workflows/docs.yml` builds these pages (below), and in a job of its own the browser build
-(`build.sh --browser`, the wasi dependencies from the cache of the job `wasm`), whose bundle goes
-to `demo/lobule/` of the site.
+(`build.sh --browser`, the wasi dependencies from the cache of the job `wasm`), whose bundle with
+the viewer's build goes to `demo/lobule/` of the site.
 
 Before a pull request is merged, check on its CI run that `fixture_mesh_is_stable`
 (`crates/mesher/tests/mesher.rs`) passed on both legs of the job `check`: it compares the hash of

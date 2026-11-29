@@ -62,9 +62,11 @@ export interface Mesh {
 /**
  * What the viewer draws: the mesh, the output times and, per written time, the fields and the
  * cell values. `written()` grows while a run goes on; `refresh()` looks for new times and emits
- * `change` when there are.
+ * `change` when there are. A live source (live.ts) grows by itself and has nothing to refresh.
  */
 export interface ResultSource {
+  /** `store`: a result/1 store, whose new times a refresh finds; `live`: a run in the browser. */
+  readonly kind: 'store' | 'live'
   /** The root attributes, as of the last refresh. */
   readonly meta: ResultMeta
   readonly mesh: Mesh

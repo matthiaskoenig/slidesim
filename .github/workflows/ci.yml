@@ -123,8 +123,8 @@ jobs:
     # The viewer (viewer/): eslint and prettier, the type check (vue-tsc), the unit tests in Node
     # against synthetic result/1 stores served over HTTP, and the end-to-end tests of the
     # renderer in headless Chromium with WebGPU on SwiftShader (Playwright). The tests against a
-    # store of `slidesim run` need the native build and run in scripts/check.sh; here they are
-    # skipped.
+    # store of `slidesim run` need the native build and run in scripts/check.sh, those of the live
+    # page need the browser build and run in the job wasm; here they are skipped.
     name: viewer
     runs-on: ubuntu-24.04
     steps:
@@ -149,8 +149,8 @@ jobs:
     # The browser build (scripts/wasm/build.sh): slidesim.wasm against the wasi builds of PETSc,
     # libCEED and Mmg, the batched kernel of sbmlsim-core, and the wasmtime host whose tests
     # compare it with the native build (on the native dependencies of the Open MPI leg of the
-    # job check, from the same cache, built here on a miss), and the JavaScript glue of wasm/js
-    # in Node and Chromium. It runs beside the job check.
+    # job check, from the same cache, built here on a miss), the JavaScript glue of wasm/js in
+    # Node, and the live page in Chromium. It runs beside the job check.
     name: wasm
     runs-on: ubuntu-24.04
     env:
@@ -271,13 +271,19 @@ jobs:
           path: target
           key: ${{ steps.deps-key.outputs.target }}
       - name: JavaScript glue
-        # slidesim.mjs and its declarations: the type check of slidesim.d.ts, the Node tests (the
-        # lobule study, bitwise against the wasmtime host) and the lobule demo in headless
-        # Chromium (Playwright).
+        # slidesim.mjs and its declarations: the type check of slidesim.d.ts and the Node tests
+        # (the lobule study, bitwise against the wasmtime host, and the kernel pool).
         env:
           HWLOC_COMPONENTS: -gl
         run: |
           npm ci --prefix wasm/js
           npm run typecheck --prefix wasm/js
-          (cd wasm/js && npx playwright install --with-deps chromium)
           npm test --prefix wasm/js
+      - name: Live page
+        # The lobule demo, the viewer in live mode, bundled with this browser build
+        # (scripts/wasm/bundle.sh) and run in headless Chromium (Playwright): on the kernel pool
+        # and on one thread, bitwise as Node. The job viewer skips it: it has no browser build.
+        run: |
+          npm ci --prefix viewer
+          (cd viewer && npx playwright install --with-deps chromium)
+          (cd viewer && npx playwright test e2e/live.spec.ts)

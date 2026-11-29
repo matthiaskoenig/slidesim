@@ -1,12 +1,16 @@
 <!--
   The viewer: `<slidesim-viewer result="<url>" slide="<url>">` (element.ts), and the app's page
   (main.ts, with `?result=` and `?slide=`). It opens the result/1 store at `result` and shows it;
-  without one, or when it cannot be opened, it asks for a store's URL.
+  without one, or when it cannot be opened, it asks for a store's URL. With `live="<url>"` it runs
+  the lobule demo of the bundle at that URL instead and shows its frames as they are computed
+  (LiveViewer.vue, the live page docs/demo/lobule).
 -->
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, useHost, watch } from 'vue'
+import type { LiveRun } from './live/run'
 import type { ResultSource } from './source/types'
 import { openZarrResult } from './source/zarr'
+import LiveViewer from './ui/LiveViewer.vue'
 import ResultViewer from './ui/ResultViewer.vue'
 import type { ViewerStatus } from './ui/types'
 
@@ -17,7 +21,17 @@ const props = defineProps<{
   slide?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
+  /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
+  live?: string
+  /** Live mode: the kernel workers at first, else the machine's cores but one. */
+  workers?: string
 }>()
+
+const host = useHost() as (HTMLElement & { liveRun?: LiveRun }) | null
+/** The live run, on the element for the tests and a curious reader. */
+function exposeRun(run: LiveRun): void {
+  if (host) host.liveRun = run
+}
 
 const emit = defineEmits<{
   /** A store was opened from the viewer's own form: its URL. */
@@ -91,18 +105,28 @@ function submit(): void {
 }
 
 const busy = computed(() => (status.value.busy || phase.value === 'opening' ? 'true' : 'false'))
+const isLive = props.live !== undefined
+const state = computed(() => (isLive ? 'live' : phase.value))
 </script>
 
 <template>
   <div
     class="viewer"
-    :data-state="phase"
+    :class="{ live: isLive }"
+    :data-state="state"
     :data-drawn="status.drawn"
     :data-drawn-range="status.drawnRange"
     :data-busy="busy"
   >
+    <LiveViewer
+      v-if="isLive"
+      :base="props.live ?? ''"
+      :workers="props.workers"
+      @status="(s) => (status = s)"
+      @run="exposeRun"
+    />
     <ResultViewer
-      v-if="source"
+      v-else-if="source"
       :key="generation"
       :source="source"
       :slide="props.slide"
@@ -183,8 +207,16 @@ const busy = computed(() => (status.value.busy || phase.value === 'opening' ? 't
   min-width: 0;
 }
 
-@container (max-width: 719px) {
+@container slidesim-viewer (max-width: 719px) {
   .viewer {
+    height: auto;
+    min-height: 0;
+  }
+}
+
+/* the live panel above the viewer: the page scrolls */
+@container slidesim-viewer (max-width: 1099px) {
+  .viewer.live {
     height: auto;
     min-height: 0;
   }

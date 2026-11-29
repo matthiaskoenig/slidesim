@@ -9,6 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "build": "vite build",
     "test": "vitest run",
     "e2e": "playwright test",
     "typecheck": "vue-tsc --noEmit",

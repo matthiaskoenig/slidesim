@@ -3,18 +3,46 @@ import { defineConfig } from 'vitest/config'
 
 // Every component is compiled as a custom element's (`features.customElement`): the viewer lives
 // in the shadow root of `<slidesim-viewer>` (src/element.ts), into which Vue puts the styles of
-// all of them. The tests run in Node against stores served over HTTP by the test itself
-// (test/http.ts), so that the source reads them as the viewer does. At most two workers: the
-// local runs share the machine with the simulations (docs/development.md).
+// all of them.
+//
+// The build (`npm run build`) is the module of the viewer's pages, `src/main.ts`, as
+// `dist/slidesim-viewer.js`: a stable name, which the pages of the docs load (the chunks it
+// imports carry a hash), with the styles inside; scripts/wasm/bundle.sh places it beside the live
+// page. Its URLs are relative to the module (`base: './'`), wherever a page loads it from. The
+// largest chunks are the codecs of numcodecs with their WebAssembly (zstd, blosc), which load
+// only when a store or slide needs them. The CSS stays as written for the browsers with WebGPU
+// (`cssTarget`): for older targets the minifier would rewrite `light-dark()` into variables which
+// only a `color-scheme` of the same stylesheet sets, and the shadow root's tokens would be lost.
+//
+// The tests run in Node against stores served over HTTP by the test itself (scripts/serve.ts),
+// so that the source reads them as the viewer does. At most two workers: the local runs share the
+// machine with the simulations (docs/development.md). The test files share their workers
+// (`isolate: false`): none of them mocks, stubs or changes the state of a module.
 export default defineConfig({
   plugins: [vue({ features: { customElement: true } })],
+  base: './',
+  // the pages' console stays in the browser: the end-to-end tests read it themselves, and the
+  // messages the lost-device tests provoke on purpose are no news in the runner's output
+  server: { forwardConsole: false },
   build: {
     target: 'es2022',
     sourcemap: true,
+    outDir: 'dist',
+    cssTarget: ['chrome123', 'edge123', 'firefox120', 'safari17.5'],
+    chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      input: { 'slidesim-viewer': 'src/main.ts' },
+      output: {
+        entryFileNames: '[name].js',
+        chunkFileNames: 'chunks/[name]-[hash].js',
+        assetFileNames: 'assets/[name]-[hash][extname]',
+      },
+    },
   },
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
     maxWorkers: 2,
+    isolate: false,
   },
 })

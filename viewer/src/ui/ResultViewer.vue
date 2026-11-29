@@ -414,7 +414,8 @@ function refresh(): Promise<void> {
 }
 
 function poll(): void {
-  if (!alive || meta.value.complete) return
+  // a live source grows by itself
+  if (!alive || meta.value.complete || source.kind === 'live') return
   polling = setTimeout(() => {
     void refresh().then(poll)
   }, REFRESH_MS)
@@ -488,10 +489,11 @@ const stageErrors = computed(() =>
 )
 
 const T = source.times.length
-const statusText = computed(() =>
+/** After the count of the times: of how many, written to a store or computed in the browser. */
+const progressText = computed(() =>
   meta.value.complete
-    ? `${String(T)} times`
-    : `${String(written.value)} of ${String(T)} times written`,
+    ? ' times'
+    : ` of ${String(T)} times ${source.kind === 'live' ? 'computed' : 'written'}`,
 )
 const timeShown = computed(() => formatTime(source.times[frame.value?.t ?? 0] ?? 0, unit))
 /** The study by name; the scene, and the slide it lies on, beside it. */
@@ -534,9 +536,13 @@ const canvasDescription = computed(() => {
         </span>
       </div>
       <div class="state">
-        <span class="status">{{ statusText }}</span>
+        <!-- the count keeps the width of the largest, so that the text does not move -->
+        <span class="status"
+          ><span class="count" :style="{ minWidth: `${String(T).length}ch` }">{{ written }}</span
+          >{{ progressText }}</span
+        >
         <button
-          v-if="!meta.complete"
+          v-if="!meta.complete && source.kind === 'store'"
           type="button"
           class="button small"
           aria-label="Refresh"
@@ -586,7 +592,9 @@ const canvasDescription = computed(() => {
         @drawn="onDrawn"
         @error="(message) => emit('error', message)"
       />
-      <p v-if="written === 0" class="stage-note">No output time is written yet.</p>
+      <p v-if="written === 0" class="stage-note">
+        No output time is {{ source.kind === 'live' ? 'computed' : 'written' }} yet.
+      </p>
       <div v-if="stageErrors.length" class="stage-errors" role="alert">
         <p v-for="text in stageErrors" :key="text">{{ text }}</p>
       </div>
@@ -683,8 +691,14 @@ h1 {
 .status {
   overflow: hidden;
   color: var(--_fg-soft);
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.count {
+  display: inline-block;
+  text-align: right;
 }
 
 .state {

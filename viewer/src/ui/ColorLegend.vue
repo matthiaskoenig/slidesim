@@ -6,7 +6,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { tagColour } from '../gpu/style'
-import { displayUnits, formatQuantity, readable } from './format'
+import { displayUnits, distinctDigits, formatQuantity, readable } from './format'
 
 const props = defineProps<{
   colormap: ColormapName
@@ -33,9 +33,16 @@ function paint(): void {
 onMounted(paint)
 watch(() => props.colormap, paint)
 
-const lo = computed(() => formatQuantity(props.range[0], props.units))
-const mid = computed(() => formatQuantity((props.range[0] + props.range[1]) / 2, props.units))
-const hi = computed(() => formatQuantity(props.range[1], props.units))
+/** The ends and the middle, with the digits which tell them apart. */
+const ticks = computed(() => {
+  const [a, b] = props.range
+  const values = [a, (a + b) / 2, b]
+  const digits = distinctDigits(values)
+  return values.map((v) => formatQuantity(v, props.units, digits))
+})
+const lo = computed(() => ticks.value[0])
+const mid = computed(() => ticks.value[1])
+const hi = computed(() => ticks.value[2])
 const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 </script>
 
