@@ -16,20 +16,28 @@
 //! [`Lobules`] builds the domain of parametric ideal lobules (a hexagonal lattice of veins, the
 //! Voronoi cells around them, circular holes at their centres and corners) from a
 //! [`contracts::LobuleSpec`], and the relative position of a point between the two kinds of holes.
+//! [`Lobules3d`] is their 3D geometry for the volume mesher: the vessel axes as [`Curve`]s through
+//! points jittered per control height, the signed distances of the tubes and of the lateral
+//! border, the size field and the relative position, all in 3D distances.
 
 mod adapt;
+mod curve;
 mod domain;
 mod improve;
 mod lobules;
+mod lobules3d;
 mod mmg;
 mod quality;
+mod random;
 mod size;
 mod tagged;
 mod triangulate;
 
 pub use adapt::adapt;
+pub use curve::{Curve, Nearest};
 pub use domain::{Domain, MeshTag};
 pub use lobules::Lobules;
+pub use lobules3d::{Lobules3d, Vessel};
 pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
@@ -81,6 +89,25 @@ pub enum MesherError {
         at: [f64; 2],
         border: String,
     },
+    /// The walls of two vessels of [`Lobules3d`] (of tags `a` and `b`) closer than `2 wall_um`
+    /// (`required_um`): `clearance_um` apart at the nearest points `a_at` and `b_at` of their
+    /// axes, whose z is the height.
+    #[error(
+        "the walls of {a:?} at ({}, {}, {}) um and {b:?} at ({}, {}, {}) um are {clearance_um:.2} \
+         um apart, less than 2 wall_um = {required_um:.2} um",
+        a_at[0], a_at[1], a_at[2], b_at[0], b_at[1], b_at[2]
+    )]
+    VesselsTooClose {
+        a: String,
+        a_at: [f64; 3],
+        b: String,
+        b_at: [f64; 3],
+        clearance_um: f64,
+        required_um: f64,
+    },
+    /// Points which give no [`Curve`]: fewer than 2, not finite, or two consecutive ones equal.
+    #[error("curve: {0}")]
+    InvalidCurve(String),
     /// A [`LobuleSpec`](contracts::LobuleSpec) which gives no lobules: a radius which is not
     /// finite and positive, a jitter out of range, tags which are not distinct, ...
     #[error("lobules: {0}")]
