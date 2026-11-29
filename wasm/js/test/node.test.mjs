@@ -228,7 +228,7 @@ test("node_matches_wasmtime", async () => {
   sim.free();
 });
 
-// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.45.0)
+// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.46.0)
 // with the linked species of the SPT study driven (`compileKernel(sbml, { driven })`, as
 // createSimulation compiles it), whose paths are parameters of each point and whose
 // accumulators are states: the bytes of the kernel of scripts/wasm/build.sh, which the wasmtime
