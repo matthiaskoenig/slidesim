@@ -15,7 +15,9 @@ the regime example uses 15 s. That error is the split step's: with the transport
 10 s it is the same at 120 and 60 s, and the passes do not change it. The Strang splitting of
 milestone 4 misses at 30 s in every regime (`P_ext` off by 4 to 80 times the reference's largest
 value). On the 7 lobules (capacity-limited, the first 20 min) 120 s misses the P given back by a
-little (1.1 % at 4 min) and 60 s meets every goal. Nothing is negative in any run (fields, cells,
+little (1.1 % at 4 min) and 60 s meets every goal. The reference of 5 s is itself off by 1.6 % in
+`P_ext` with `f_metabolism` 100 (against 2.5 s, coarse lobule), under which 15 s still meets the
+goals and the coarse lobule's 60 s no longer does. Nothing is negative in any run (fields, cells,
 drives), and the balances close.
 
 The **speed goal, 2.3 times faster than the Strang splitting at 30 s, is met in the
@@ -57,8 +59,7 @@ scheme.
   - **coarse**: the same lobule meshed coarser (walls 15 um, interior 60 um, no refinement:
     1,665 cells), **4 h**, outputs every 30 min, for the necrosis of the capacity-limited regime;
   - **lobules7**: the 7 lobules of `ring1.scene.json` (41,094 cells), the capacity-limited study
-    only, the first 20 min, outputs every 4 min (in fix round 1 of the review, with the binary of
-    sbmlsim-core 0.46.0).
+    only, the first 20 min, outputs every 4 min.
 - Split steps 120, 60 and 30 s, the transport step `time.dt` 10 s (milestone 4's setting), each
   with the budgets of passes 1, 2, 3 and converged (`conv`: passes until the fixed point, up to
   100). A budget `N` accepts a split step at its fixed point or after `N` passes with its exact
@@ -68,8 +69,12 @@ scheme.
 - **Reference**: the driven coupling at split step 5 s, transport step 2 s, converged passes.
   The Strang splitting of milestone 4 at 5 s and 2 s is the sanity check of the reference, and at
   30 s the baseline of the speed (the binary of cb4a3e2, before it was removed).
-- The binary of the driven runs is the example `driven_run` at d35558c (the scheme of this
-  branch).
+- The binaries: the example `driven_run` at d35558c (sbmlsim-core 0.45.0) for the driven runs
+  on the lobule and the coarse lobule, at 32b8513 (sbmlsim-core 0.46.0) for the 7 lobules and the
+  check of the reference below; nothing of the coupling, the transport or the cells changed
+  between them, and the two give the coarse references of `f_metabolism` 1 and 100 alike to the
+  last digit (the exchanged amounts and the passes); the Strang splitting from the build of
+  cb4a3e2, before it was removed.
 - Measures (`scripts/bench/split_step.py`), at the output times after 0, the goals of the
   spec (`docs/superpowers/specs/2026-11-28-slidesim-driven-coupling-design.md`):
   - S uptake and P given back: the amount the field received from the cells since t = 0
@@ -239,6 +244,23 @@ pile-up of the Strang splitting's half step without transport, which milestone 4
 necrotic share of the coarse reference with `f_metabolism` 1 is 0.158 at 3 h and 0.338 at 4 h, as
 milestone 4's reference.
 
+The reference itself, against the driven coupling at 2.5 s (transport step 2 s, converged
+passes, the binary of 32b8513), on the coarse lobule over 4 h:
+
+| `f_metabolism` | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 8.2e-06 | 8.3e-05 | 0.0000 | 1.000 | 4.4e-08 | 9.2e-04 | 5.0e-04 |
+| 100 | 4.6e-05 | 6.4e-05 | 0.0000 | 1.000 | 5.6e-06 | 1.6e-02 | 5.2e-03 |
+
+With `f_metabolism` 1 the reference is exact to 1e-4 of the goals' measures or better. With
+`f_metabolism` 100 it carries an error of its own in the output state of the product, `P_ext`
+1.6 % (a third of the goal of 5 %), so the margins of that regime against the reference of 5 s
+are wider than against the exact solution: against the reference of 2.5 s the coarse lobule's
+60 s misses (`P_ext` 5.5 %, `P` 5.1 %, where against 5 s it met with 3.8 % and 4.6 %), 30 s meets
+(3.8 %, 2.9 %) and 15 s, the split step of `spt_flow`, meets with a margin (3.0 %, 1.6 %); at
+120 s with `f_metabolism` 1 nothing moves (`P_ext` 0.66 %). The lobule (1 h) was not checked
+against a reference of 2.5 s.
+
 ## Known limits
 
 - **Models with events or algebraic rules cannot run coupled.** The coupling repeats the cells'
@@ -279,12 +301,13 @@ speed measure.
 1. The regime examples use what their results support: `spt_capacity` and `spt_intermediate`
    `split_step` 120 s, `spt_flow` 15 s (30 s meets the goals only at their edge), all with
    `time.dt` 10 s as measured.
-2. The other SPT examples of the generated lobule (`spt`, `spt_batched`, `spt_quick`,
-   `f_metabolism` 1) move from 30 s to 120 s with `time.dt` 10 s (the capacity-limited results on
-   the same lobule); those of the 7 lobules (`ring1_spt`, `ring1_spt_batched`) to 60 s with
-   `time.dt` 10 s (their own run, below: 120 s misses the P given back while the substrate front
-   enters). The browser-agreement fixture `spt_1h` keeps 30 s and `time.dt` 15 s, the slide fields
-   30 s (not measured here).
+2. The other SPT examples of the generated lobule (`spt`, `spt_batched`, `spt_quick`, `f_metabolism`
+   1) move from 30 s to 120 s with `time.dt` 10 s (the capacity-limited results on the same lobule);
+   those of the 7 lobules (`ring1_spt`, `ring1_spt_batched`) to 60 s with `time.dt` 10 s (their own
+   run, below: 120 s misses the P given back while the substrate front enters; measured over the
+   first 20 min only, while the studies run 24 h, so the hours of the necrosis on the 7 lobules are
+   not covered). The browser-agreement fixture `spt_1h` keeps 30 s and `time.dt` 15 s, the slide
+   fields 30 s (not measured here).
 3. `MAX_PASSES` stays 3, `ACCEPT_TOL` 1e-3, `SAFE_PASSES` 20.
 4. The speed of the intermediate and flow regimes is a matter of the passes over the transport;
    whether to accept it or to work on fewer transport steps per pass is a decision for later.
@@ -417,6 +440,10 @@ STUDIES=lobule SPLITS="120 60 30" BUDGETS=3 REF_RUN=0 EXTRACT_END=0 \
     OUT=target/bench/speed scripts/bench/split_step.sh      # the speed runs
 STUDIES=lobule REGIMES=flow SPLITS="120 60 30" BUDGETS=3 DT_MAX=2 REF_RUN=0 EXTRACT_END=0 \
     OUT=target/bench/dt2 scripts/bench/split_step.sh        # the transport step 2 s
+STUDIES=lobules7 REGIMES=capacity SPLITS="120 60 30" BUDGETS=3 EXTRACT_END=0 \
+    OUT=target/bench/lobules7 scripts/bench/split_step.sh   # the 7 lobules
+STUDIES=coarse REGIMES="flow capacity" SPLITS=" " BUDGETS=" " REF_SPLIT=2.5 EXTRACT_END=0 \
+    OUT=target/bench/ref2.5 scripts/bench/split_step.sh     # the reference of 2.5 s
 python3 scripts/bench/split_step.py <reference> <runs...>   # the tables of any runs
 ```
 
