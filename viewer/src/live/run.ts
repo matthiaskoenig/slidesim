@@ -18,7 +18,7 @@ import {
   type PoolStats,
 } from '../source/live'
 import { settleIsolation } from './isolation'
-import { demoStudy, STUDY_NAME, TAGS, type LobuleParams } from './study'
+import { demoStudy, FIELD_IDS, STUDY_NAME, TAGS, type LobuleParams } from './study'
 
 /** Where a run is. */
 export type LivePhase =
@@ -49,7 +49,7 @@ export interface LiveState {
   /**
    * The totals of the run's `summary.json` at the newest output time, in the order of the study's
    * fields: the amount of each field, what it received from the cells, the cells and the portal
-   * inflow. `null` before the first output time.
+   * inflow. `null` before the first output time (the panel shows `PENDING_TOTALS` then).
    */
   totals: Total[] | null
   /** The text where the result would be, without one of this run to show. */
@@ -145,6 +145,17 @@ export function totals(fieldIds: string[], summary: LiveSummary): Total[] {
     out.push({ term: 'Portal inflow', value: formatQuantity(inflow, 'µm²/s') })
   return out
 }
+
+/**
+ * The totals of a run of the demo's study before its first output time: their terms, without
+ * values. The panel shows them from the start, so that it does not grow at the first frame.
+ */
+export const PENDING_TOTALS: Total[] = totals(FIELD_IDS, {
+  phases: {},
+  fields: Object.fromEntries(FIELD_IDS.map((id) => [id, { total_mass: [], l2_norm: [] }])),
+  cells: { count: 0, exchanged: Object.fromEntries(FIELD_IDS.map((id) => [id, []])) },
+  perfusion: { tag_flows: { [TAGS.corner]: 0 } },
+}).map(({ term }) => ({ term, value: '-' }))
 
 /**
  * The live runs of the bundle at `base` (the folder of worker.mjs, slidesim.mjs, the wasm

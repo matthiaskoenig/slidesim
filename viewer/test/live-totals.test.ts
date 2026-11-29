@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { totals } from '../src/live/run'
+import { PENDING_TOTALS, totals } from '../src/live/run'
 
 const NBSP = ' '
 const GROUP = ' '
@@ -28,5 +28,18 @@ describe('live totals', () => {
   test('totals_without_cells_or_perfusion', () => {
     const summary = { phases: {}, fields: { S: { total_mass: [2], l2_norm: [1] } } }
     expect(totals(['S'], summary)).toEqual([{ term: 'Amount of S', value: `2.00${NBSP}mM·µm²` }])
+  })
+
+  test('pending_totals_are_the_terms_of_a_run_of_the_demo', () => {
+    // the panel's place for the totals before the first frame: the same lines a frame fills
+    const summary = {
+      phases: {},
+      fields: { S: { total_mass: [1], l2_norm: [1] }, P: { total_mass: [1], l2_norm: [1] } },
+      cells: { count: 1, exchanged: { S: [1], P: [1] } },
+      perfusion: { tag_flows: { portal_wall: 1 } },
+    }
+    expect(PENDING_TOTALS).toEqual(
+      totals(['S', 'P'], summary).map(({ term }) => ({ term, value: '-' })),
+    )
   })
 })

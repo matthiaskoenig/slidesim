@@ -256,7 +256,6 @@ async function modules(): Promise<object> {
   }
 }
 
-/** The run of `inputs` (the scene and the study of a page) in Node, on one thread. */
 /** The end of a run in Node: what the page's is compared with. */
 interface NodeRun {
   time: number
@@ -695,6 +694,20 @@ async function runDone(page: Page): Promise<void> {
   )
 }
 
+/**
+ * Holds slidesim.wasm until the returned function lets it go: the run started meanwhile stays
+ * loading, before its first output time. The service worker fetches it, so the route is the
+ * context's.
+ */
+async function holdWasm(page: Page): Promise<() => void> {
+  const [released, release] = deferred()
+  await page.context().route('**/slidesim.wasm', async (route) => {
+    await released
+    await route.continue()
+  })
+  return release
+}
+
 test('live_page_holds_at_390_px', async ({ browser }) => {
   // a phone: no horizontal scroll, and nothing of the panel moves while the frames come in
   const { page, errors } = await openLive(browser, 'workers=2', {
@@ -702,21 +715,27 @@ test('live_page_holds_at_390_px', async ({ browser }) => {
     colorScheme: 'dark',
   })
   expect(await noScroll(page)).toBe(true)
-  // what is there before the run, and what comes with its first output time (the totals)
-  const panel = ['#run', '#stop', '#mode', '.timing', '#status', '#minutes']
-  const withTotals = [...panel, '.totals', '.live-panel']
+  // the panel, its totals among it, is all there before the run: from Run on nothing moves
+  const panel = ['#run', '#stop', '#mode', '.timing', '#status', '#minutes', '.totals']
+  const parts = [...panel, '.live-panel']
   await page.locator('#minutes').fill('20')
-  const before = await boxesOf(page, panel)
+  const before = await boxesOf(page, parts)
+  expect(before.every((box) => box !== null)).toBe(true)
+  await expect(page.locator('#totals dd')).toHaveText(Array<string>(6).fill('-'))
+  const release = await holdWasm(page)
   await page.locator('#run').click()
+  // loading, before the first output time
+  await expect(page.locator('#status')).toHaveText(/^Loading/)
+  expect(await boxesOf(page, parts)).toEqual(before)
+  release()
   await frameAt(page, 2)
-  await expect(page.locator('.totals')).toBeVisible()
-  const streaming = await boxesOf(page, withTotals)
+  await expect(page.locator('#totals dd').first()).not.toHaveText('-')
+  expect(await boxesOf(page, parts)).toEqual(before)
   expect(await noScroll(page)).toBe(true)
   await frameAt(page, 8)
-  expect(await boxesOf(page, withTotals)).toEqual(streaming)
-  expect(streaming.slice(0, panel.length)).toEqual(before)
+  expect(await boxesOf(page, parts)).toEqual(before)
   await runDone(page)
-  expect(await boxesOf(page, withTotals)).toEqual(streaming)
+  expect(await boxesOf(page, parts)).toEqual(before)
   expect(await noScroll(page)).toBe(true)
   expect(errors, 'no console errors').toEqual([])
 })
@@ -739,12 +758,21 @@ test('live_page_holds_at_1280_px', async ({ browser }) => {
     '#status',
     '.totals',
   ]
+  // the panel's parts are there before the run, the totals' terms among them
+  const panel = ['#run', '.timing', '#status', '.totals']
   await page.locator('#minutes').fill('20')
+  const before = await boxesOf(page, panel)
+  expect(before.every((box) => box !== null)).toBe(true)
+  const release = await holdWasm(page)
   await page.locator('#run').click()
+  await expect(page.locator('#status')).toHaveText(/^Loading/)
+  expect(await boxesOf(page, panel)).toEqual(before)
+  release()
   await frameAt(page, 3)
   await expect(page.locator('.head .status')).toHaveText(/^\d of 21 times computed$/)
   const early = await boxesOf(page, parts)
   expect(early.every((box) => box !== null)).toBe(true)
+  expect(early.slice(-panel.length)).toEqual(before)
   await frameAt(page, 15)
   await expect(page.locator('.head .status')).toHaveText(/^\d\d of 21 times computed$/)
   expect(await boxesOf(page, parts)).toEqual(early)

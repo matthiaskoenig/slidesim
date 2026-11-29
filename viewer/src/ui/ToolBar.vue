@@ -91,7 +91,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   <div class="toolbar">
     <label class="control control-layer">
       <span class="label">Layer</span>
-      <select v-model="layer" class="input" aria-label="Layer">
+      <select v-model="layer" name="layer" class="input" aria-label="Layer">
         <optgroup v-if="fields().length" label="Fields">
           <option v-for="l in fields()" :key="l.key" :value="l.key">{{ optionLabel(l) }}</option>
         </optgroup>
@@ -102,7 +102,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
     </label>
     <label class="control">
       <span class="label">Colormap</span>
-      <select v-model="colormap" class="input" aria-label="Colormap">
+      <select v-model="colormap" name="colormap" class="input" aria-label="Colormap">
         <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
       </select>
     </label>
@@ -119,6 +119,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
         </select>
         <input
           v-model="lo"
+          name="range-min"
           class="input number"
           type="number"
           step="any"
@@ -129,6 +130,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
         />
         <input
           v-model="hi"
+          name="range-max"
           class="input number"
           type="number"
           step="any"

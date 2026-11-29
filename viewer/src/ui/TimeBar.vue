@@ -85,7 +85,7 @@ function onSlider(event: Event): void {
     </span>
     <label class="speed">
       <span class="label">Speed</span>
-      <select v-model.number="speed" class="input" aria-label="Speed">
+      <select v-model.number="speed" name="speed" class="input" aria-label="Speed">
         <option v-for="s in SPEEDS" :key="s" :value="s">{{ s }}/s</option>
       </select>
     </label>

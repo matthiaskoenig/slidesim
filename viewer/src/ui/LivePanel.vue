@@ -1,13 +1,14 @@
 <!--
   The live panel: the parameters of the lobule, its mesh and the simulation (its duration and
   cores), Run and Stop, the progress, the mode of the run (its cores, or why it has one), its wall
-  time in the cells, in the transport and in all, and where it is. Everything which changes while
-  the frames come in keeps its place: nothing follows a changing number on its line (the units
-  are in the labels), and the lines keep their height.
+  time in the cells, in the transport and in all, where it is, and its totals. Everything which
+  changes while the frames come in keeps its place: nothing follows a changing number on its line
+  (the units are in the labels), the lines keep their height, and the totals' terms are there
+  before the first frame brings their values.
 -->
 <script setup lang="ts">
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
-import { modeText, RUNNING, type LiveState, type RunRequest } from '../live/run'
+import { modeText, PENDING_TOTALS, RUNNING, type LiveState, type RunRequest } from '../live/run'
 import { MINUTES, PARAM_GROUPS, type LobuleParams, type ParamSpec } from '../live/study'
 import { formatNumber } from './format'
 
@@ -168,10 +169,10 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
         </div>
       </dl>
       <p id="status" :class="statusClass" role="status">{{ state.status }}</p>
-      <section v-if="state.totals" class="totals" aria-labelledby="totals-heading">
+      <section class="totals" :class="{ pending: !state.totals }" aria-labelledby="totals-heading">
         <h2 id="totals-heading" class="heading">Totals</h2>
         <dl id="totals" class="totals-list">
-          <div v-for="total in state.totals" :key="total.term" class="fact">
+          <div v-for="total in state.totals ?? PENDING_TOTALS" :key="total.term" class="fact">
             <dt class="label">{{ total.term }}</dt>
             <dd :title="total.value">{{ total.value }}</dd>
           </div>

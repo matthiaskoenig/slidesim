@@ -67,6 +67,12 @@ export const MINUTES: ParamSpec = {
 /** Seconds between the output times (the frames). */
 export const OUTPUT_EVERY_S = 60
 
+/** The fields of the study, S and P, with their concentration at the portal walls (mM). */
+const PORTAL_MM: Record<string, number> = { S: 5.0, P: 0.0 }
+
+/** The ids of the study's fields, in its order. */
+export const FIELD_IDS = Object.keys(PORTAL_MM)
+
 /** The study by name, as the viewer's title shows it. */
 export const STUDY_NAME = 'SPT on the lobule'
 
@@ -92,7 +98,7 @@ export function demoStudy(minutes: number): object {
   return {
     version: 'study/1',
     scene: 'scene.json',
-    fields: [field('S', 5.0), field('P', 0.0)],
+    fields: FIELD_IDS.map((id) => field(id, PORTAL_MM[id] ?? 0)),
     perfusion: {
       viscosity: 0.0024,
       k_along: 0.0156,
