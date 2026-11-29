@@ -77,15 +77,6 @@ pub(crate) const MAX_PASSES: usize = 3;
 /// fixed point, the remainder down) until it is safe, and the step is halved only after these.
 pub(crate) const SAFE_PASSES: usize = 20;
 
-/// Whether each pass advances the cells a second time along the drive raised a little, for the
-/// slope of their exchange in the blood (Newton on the coefficients), instead of the secant
-/// through two passes ([`coefficients`]).
-pub(crate) const NEWTON: bool = false;
-
-/// The rise of the drive of the second advance of [`NEWTON`], relative to the mean of the drive,
-/// and its least value (mM).
-const RISE: [f64; 2] = [1e-3, 1e-9];
-
 /// The largest remainder an accepted step takes from an element, relative to the amount the
 /// element holds at its end: giving back more would take more than the element holds (the
 /// positivity safeguard of [`Exchange::give_back`] would bind).
@@ -99,9 +90,6 @@ pub struct Limits {
     pub max_passes: usize,
     pub safe_passes: usize,
     pub accept_tol: f64,
-    /// The slope of the exchange of each cell in the blood from a second advance per pass along
-    /// the drive raised a little ([`NEWTON`]), instead of the secant through two passes.
-    pub newton: bool,
 }
 
 impl Default for Limits {
@@ -110,7 +98,6 @@ impl Default for Limits {
             max_passes: MAX_PASSES,
             safe_passes: SAFE_PASSES,
             accept_tol: ACCEPT_TOL,
-            newton: NEWTON,
         }
     }
 }
@@ -153,7 +140,6 @@ pub(super) struct Driven {
     /// At least `max_passes`.
     safe_passes: usize,
     accept_tol: f64,
-    newton: bool,
     /// The absolute tolerance of the cells.
     atol: f64,
     /// The linked species of the model, in the order of the links.
@@ -194,10 +180,6 @@ pub(super) struct Driven {
     /// Per cell and linked species: the mean of the field over the element after the step
     /// accepted last (its remainder given back), the blood of the cells at an output (mM).
     pub(super) blood: Vec<f64>,
-    /// Per cell and linked species, with [`NEWTON`]: the raised drive and the exchange along
-    /// it.
-    raised: Vec<[f64; 2]>,
-    raised_exchange: Vec<f64>,
 }
 
 /// The cell and linked species whose remainder takes the most from its element, against the
@@ -235,7 +217,6 @@ impl Driven {
             max_passes,
             safe_passes,
             accept_tol,
-            newton,
         } = limits();
         let safe_passes = safe_passes.max(max_passes);
         let ns = spec.species.len();
@@ -245,7 +226,6 @@ impl Driven {
             max_passes,
             safe_passes,
             accept_tol,
-            newton,
             atol: spec.atol,
             species: spec.species.iter().map(|l| l.species.clone()).collect(),
             kappa: per_cell(),
@@ -263,8 +243,6 @@ impl Driven {
             clamped: 0,
             slope: vec![0.0; n * ns],
             blood: vec![0.0; n * ns],
-            raised: vec![[0.0; 2]; n * ns],
-            raised_exchange: vec![0.0; n * ns],
         }
     }
 }
@@ -336,10 +314,8 @@ fn drive(
 /// and the exchange of the pass before in the same step, if any, and `slope` the slope of the
 /// exchange in the blood of the cell (per s), kept from pass to pass and step to step.
 ///
-/// The exchange is taken as linear in the blood, `E = a - b m` (`b = slope h`): `b` from `fit`
-/// (with [`NEWTON`], the difference quotient of a second advance along the drive raised a little)
-/// where it is positive, else from the secant through two passes, where their means differ by more
-/// than 1e-3 of them and the secant is positive (the cells take up more, or give less, from more
+/// The exchange is taken as linear in the blood, `E = a - b m` (`b = slope h`): `b` from the
+/// secant through two passes, where their means differ by more than 1e-3 of them and the secant is positive (the cells take up more, or give less, from more
 /// blood), else the `b` known from before. With a `b` and `a = E + b m >= 0`, both terms at once:
 /// the clearance `b / (h v)` and the release `a / h`, a relaxation of the blood towards `a / b`
 /// with the rate of the cells, which the transport makes implicit (so the release a cell gives with
@@ -348,18 +324,13 @@ fn drive(
 /// clearance `-E / (h v m)`, a net release as the release `E / h`, nothing within the floor.
 fn coefficients(
     before: Option<[f64; 2]>,
-    fit: Option<f64>,
     slope: &mut f64,
     [mean, exchanged]: [f64; 2],
     h: f64,
     v: f64,
     floor: f64,
 ) -> [f64; 2] {
-    if let Some(b) = fit {
-        if b > 0.0 && b.is_finite() {
-            *slope = b / h;
-        }
-    } else if let Some([m0, e0]) = before {
+    if let Some([m0, e0]) = before {
         let dm = mean - m0;
         if dm.abs() > 1e-3 * mean.abs().max(m0.abs()) {
             let b = -(exchanged - e0) / dm;
@@ -567,19 +538,6 @@ impl Coupled {
                 }
             }
             phases.end("exchange")?;
-            if d.newton {
-                // The exchange along the drive raised a little, then the cells back to t0.
-                for (raised, &[value, slope]) in d.raised.iter_mut().zip(&d.path) {
-                    let mean = value + 0.5 * slope * h;
-                    *raised = [value + (RISE[0] * mean).max(RISE[1]), slope];
-                }
-                let stats = self
-                    .solver
-                    .advance_driven(t0, t1, &d.raised, &mut d.raised_exchange)
-                    .context(CELLS)?;
-                self.work.add(&comm, stats)?;
-                agreed(&comm, self.solver.restore())?;
-            }
             let stats = self
                 .solver
                 .advance_driven(t0, t1, &d.path, &mut d.exchange)
@@ -620,14 +578,8 @@ impl Coupled {
                             held,
                         };
                     }
-                    // With NEWTON: the slope of the exchange in the blood over the step.
-                    let fit = d.newton.then(|| {
-                        let rise = d.raised[k][0] - value;
-                        -(d.raised_exchange[k] * self.scale[i] - exchanged) / rise
-                    });
                     [d.kappa[s][i], d.release[s][i]] = coefficients(
                         d.history[k],
-                        fit,
                         &mut d.slope[k],
                         [mean, exchanged],
                         h,

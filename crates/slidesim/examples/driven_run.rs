@@ -1,7 +1,7 @@
 //! `slidesim run` with other limits of the driven coupling (`simulation::set_driven_limits`): for
 //! the benchmarks of the pass budget (`scripts/bench/split_step.sh`), never a setting of a study.
 //!
-//! Usage: `driven_run [--max-passes N] [--safe-passes N] [--accept-tol X] [--newton] <study>
+//! Usage: `driven_run [--max-passes N] [--safe-passes N] [--accept-tol X] <study>
 //! --out <dir> [-- <petsc options>]`: the study run as `slidesim run` runs it (the same outputs),
 //! with the limits given (the constants of the library for those not given). `--max-passes`
 //! at least `--safe-passes` is the converged budget: passes until the fixed point, up to that
@@ -57,7 +57,7 @@ fn main() -> ExitCode {
 /// The limits, the study, the output directory and the PETSc options of the arguments.
 fn parse(args: Vec<String>) -> Result<(DrivenLimits, PathBuf, PathBuf, Vec<String>), String> {
     let usage = "usage: driven_run [--max-passes N] [--safe-passes N] [--accept-tol X] \
-                 [--newton] <study> --out <dir> [-- <petsc options>]";
+                 <study> --out <dir> [-- <petsc options>]";
     let mut limits = DrivenLimits::default();
     let (mut study, mut out) = (None, None);
     let mut args = args.into_iter();
@@ -71,7 +71,6 @@ fn parse(args: Vec<String>) -> Result<(DrivenLimits, PathBuf, PathBuf, Vec<Strin
             "--max-passes" => limits.max_passes = number(&value()?)?,
             "--safe-passes" => limits.safe_passes = number(&value()?)?,
             "--accept-tol" => limits.accept_tol = number(&value()?)?,
-            "--newton" => limits.newton = true,
             "--out" => out = Some(PathBuf::from(value()?)),
             "--" => {
                 options.extend(args.by_ref());
