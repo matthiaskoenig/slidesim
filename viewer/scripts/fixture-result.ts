@@ -19,6 +19,8 @@ export interface FixtureOptions {
   written: number
   /** Whether the triangles hold cells (default true); without, as a study without cells. */
   cells?: boolean
+  /** The coarse id of triangle 0 (default 0n): triangle i has `firstId + i`. */
+  firstId?: bigint
 }
 
 /** The fields of the fixture. */
@@ -52,7 +54,7 @@ const ZSTD: zarr.CodecMetadata[] = [
  * edge tag `wall` holds the edges of triangle 0, the area tag `tissue` every triangle.
  */
 export async function writeFixtureResult(dir: string, options: FixtureOptions): Promise<string> {
-  const { vertices, triangles, times, written, cells = true } = options
+  const { vertices, triangles, times, written, cells = true, firstId = 0n } = options
   const V = vertices.length / 2
   const N = triangles.length / 3
   const T = times.length
@@ -84,7 +86,7 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
     await zarr.create(root.resolve(group))
   }
 
-  const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
+  const element = BigUint64Array.from({ length: N }, (_, i) => firstId + BigInt(i))
   await whole(root, 'time', 'float64', [T], Float64Array.from(times))
   await whole(root, 'mesh/vertices', 'float64', [V, 2], vertices)
   await whole(root, 'mesh/triangles', 'uint32', [N, 3], triangles)

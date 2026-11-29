@@ -163,6 +163,66 @@ describe('the source of a result/1 store', () => {
     expect(changes).toBe(1)
   })
 
+  test('zarr_source_refreshes_one_at_a_time', async () => {
+    // The first refresh's answer (written 1) is held by the server while the run writes on
+    // (written 3) and a second refresh starts. The second waits for the first and then reads
+    // the news: one change, and the first's older answer is not taken for a rewritten store.
+    const at = join(dir, 'growing')
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 1 })
+    let holdNext = false
+    let arrived: () => void = () => undefined
+    const asked = new Promise<void>((done) => (arrived = done))
+    let release: () => void = () => undefined
+    const held = new Promise<void>((done) => (release = done))
+    const slow = await serve(dir, {
+      before: async (path) => {
+        if (holdNext && path === '/growing/result.zarr/zarr.json') {
+          holdNext = false
+          arrived()
+          await held
+        }
+      },
+    })
+    try {
+      const source = await openZarrResult(`${slow.url}growing/result.zarr`)
+      let changes = 0
+      source.on('change', () => changes++)
+      holdNext = true
+      const first = source.refresh()
+      await asked
+      await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 3 })
+      const second = source.refresh()
+      await new Promise((done) => setTimeout(done, 50))
+      expect(changes).toBe(0)
+      release()
+      await Promise.all([first, second])
+      expect(changes).toBe(1)
+      expect(source.written()).toBe(3)
+
+      await Promise.all([source.refresh(), source.refresh()])
+      expect(changes).toBe(1)
+    } finally {
+      release()
+      await slow.close()
+    }
+  })
+
+  test('zarr_source_reads_ids_above_2_53_exactly', async () => {
+    const firstId = 2n ** 60n
+    await writeFixtureResult(join(dir, 'large-ids'), {
+      vertices,
+      triangles,
+      times: TIMES,
+      written: 1,
+      firstId,
+    })
+    const source = await openZarrResult(`${server.url}large-ids/result.zarr`)
+    const ids = BigUint64Array.from({ length: N }, (_, i) => firstId + BigInt(i))
+    expectBitwise('element', source.mesh.element, ids)
+    expectBitwise('cells/element', source.cellElement, ids)
+    expect(source.cellElement[N - 1]).toBe(2n ** 60n + BigInt(N - 1))
+  })
+
   test('zarr_source_reads_a_store_without_cells', async () => {
     const at = join(dir, 'no-cells')
     await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 4, cells: false })
@@ -187,6 +247,36 @@ describe('the source of a result/1 store', () => {
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
       /version result\/2, not result\/1/,
     )
+  })
+
+  test('zarr_source_read_aborted_in_flight_rejects_and_the_source_lives_on', async () => {
+    // the chunk of S at 2 is held by the server until the read is aborted
+    let arrived: () => void = () => undefined
+    const asked = new Promise<void>((done) => (arrived = done))
+    let release: () => void = () => undefined
+    const held = new Promise<void>((done) => (release = done))
+    const slow = await serve(dir, {
+      before: async (path) => {
+        if (path.endsWith('/fields/S/c/2/0')) {
+          arrived()
+          await held
+        }
+      },
+    })
+    try {
+      const source = await openZarrResult(`${slow.url}complete/result.zarr`)
+      const abort = new AbortController()
+      const read = source.field('S', 2, abort.signal)
+      await asked
+      abort.abort()
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+      release()
+      expectBitwise('S at 2', await source.field('S', 2), fixtureField('S', 2, V))
+      expectBitwise('P at 0', await source.field('P', 0), fixtureField('P', 0, V))
+    } finally {
+      release()
+      await slow.close()
+    }
   })
 
   test.skipIf(!existsSync(SLIDESIM))(

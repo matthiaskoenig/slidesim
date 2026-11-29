@@ -62,6 +62,7 @@ export async function openZarrResult(
   const cells = new Map(await Promise.all(meta.cell_values.map((n) => rows(`cells/${n}`, C))))
 
   const listeners = new Set<() => void>()
+  let refreshing = Promise.resolve()
   const read = async (
     arrays: Map<string, zarr.Array<'float64', Store>>,
     path: string,
@@ -98,21 +99,29 @@ export async function openZarrResult(
         listeners.delete(fn)
       }
     },
-    async refresh() {
-      const next = await readMeta(store, href)
-      if (same(next, meta)) return
-      if (
-        !same(next.times, meta.times) ||
-        !same(next.fields, meta.fields) ||
-        !same(next.cell_values, meta.cell_values) ||
-        !same(next.tags, meta.tags) ||
-        next.written < meta.written
-      ) {
-        throw storeError(href, 'the store was written again by another run: open it again')
-      }
-      meta = next
-      for (const fn of [...listeners]) fn()
+    refresh() {
+      // One refresh at a time: a second one waits for the first and then reads again, so that
+      // each growth is seen once and a slower older read never follows a newer one.
+      const run = refreshing.then(update)
+      refreshing = run.catch(() => undefined)
+      return run
     },
+  }
+
+  async function update(): Promise<void> {
+    const next = await readMeta(store, href)
+    if (same(next, meta)) return
+    if (
+      !same(next.times, meta.times) ||
+      !same(next.fields, meta.fields) ||
+      !same(next.cell_values, meta.cell_values) ||
+      !same(next.tags, meta.tags) ||
+      next.written < meta.written
+    ) {
+      throw storeError(href, 'the store was written again by another run: open it again')
+    }
+    meta = next
+    for (const fn of [...listeners]) fn()
   }
 }
 

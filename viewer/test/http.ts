@@ -11,7 +11,15 @@ export interface Served {
   close(): Promise<void>
 }
 
-export async function serve(root: string): Promise<Served> {
+export interface ServeOptions {
+  /**
+   * Awaited before each response, with the path asked for, after the file is read: to hold a
+   * request in flight with the file as it was when it arrived.
+   */
+  before?: (path: string) => Promise<void>
+}
+
+export async function serve(root: string, options: ServeOptions = {}): Promise<Served> {
   const base = resolve(root)
   const server = createServer((request, response) => {
     void (async () => {
@@ -24,6 +32,7 @@ export async function serve(root: string): Promise<Served> {
         return
       }
       const body = await readFile(file)
+      await options.before?.(path)
       response.writeHead(200, {
         'Content-Length': body.length,
         'Content-Type': path.endsWith('.json') ? 'application/json' : 'application/octet-stream',
