@@ -265,7 +265,8 @@ v2, the bioformats2raw layout) and 0.5 (Zarr v3) with zarrita, places the levels
 frame (coarser levels by the pyramid's geometry) and reads a tile as its chunks.
 `src/gpu/slide-pass.ts` plans each frame (the visible tiles of the level of the view, coarser or
 finer loaded tiles standing in for missing ones) and keeps the tiles as textures with an apron of
-their neighbours' edges in a cache bounded by bytes (`lru.ts`). The slide's quads go to the GPU
+their neighbours' edges in a cache bounded by bytes (`lru.ts`); `slide-loader.ts` loads the tiles
+the view wants, six at a time, nearest the centre first, and cancels those it leaves. The slide's quads go to the GPU
 relative to the view's centre, and the view moves the origin of the mesh's vertices to its centre
 when it is zoomed in far from it (`View.recentre`), so that slide and mesh stay within a small
 fraction of a device pixel of each other also at the corners of a slide.
@@ -279,7 +280,7 @@ npm test --prefix viewer            # vitest
 npm run e2e --prefix viewer         # Playwright: Chromium with WebGPU on SwiftShader
 ```
 
-The tests serve their stores from a static HTTP server of Node's `http` (`test/http.ts`), so
+The tests serve their stores from a static HTTP server of Node's `http` (`scripts/serve.ts`), so
 that the source reads them as the viewer does. `scripts/fixture-result.ts` writes a small
 synthetic store with zarrita, following the contract: the mesh and times are read back bitwise,
 one output time of one field is exactly one request, and a store with 2 of 4 times written

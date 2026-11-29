@@ -34,8 +34,8 @@ without it.
 pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
 at a time; a load the view no longer needs is cancelled. A tile not loaded yet is stood in for by
 a coarser tile already there. Loaded tiles stay on the GPU within 256 MiB, the least recently
-used leaving first. The source looks for `zarr.json` first, so a slide on Zarr v2 shows one 404
-in the browser's console.
+used leaving first. The source looks for `zarr.json` first, so a slide on Zarr v2 logs one 404 in
+the browser's console, for that probe: this is expected.
 
 **Display.** Magnified, the slide's pixels are drawn sharp, with an edge of one screen pixel;
 smaller than the screen's pixels, they are filtered linearly. Each tile holds its neighbours'
@@ -45,15 +45,16 @@ brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide
 ## A real slide, locally
 
 The slides are not on the site. To look at one under its result, serve the slide's store and the
-run's directory over HTTP with CORS, and open the viewer's dev server on both. For the 281 mg
-slide and a run of its study:
+run's directory over HTTP with CORS (`scripts/serve.ts`, on 127.0.0.1), and open the viewer's dev
+server on both. For the 281 mg slide and a run of its study:
 
 ```bash
 cd viewer
 slidesim run ../testdata/studies/slide_fields/281mg_m1/spt_batched.study.json --out /tmp/run281
+trap 'kill 0' EXIT                              # the servers stop with this shell
 node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &   # the slide data: mouse_apap_281mg_m1_he.zarr
 node scripts/serve.ts /tmp/run281 8002 &        # the run: result.zarr
-npx vite --port 5173
+npx vite --port 5173                            # Ctrl-C stops it, and with it the servers
 ```
 
 Then open

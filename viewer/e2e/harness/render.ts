@@ -29,6 +29,8 @@ export interface Harness {
    * (the renderer then draws one of those at every zoom). Resolves once its tiles are drawn.
    */
   slide(url: string | null, levels?: number[]): Promise<SlideLevel[]>
+  /** Hides the slide opened last, or shows it again (the same source); resolves once drawn. */
+  slideShown(on: boolean): Promise<void>
   /** The slide's brightness, contrast and opacity; resolves once drawn. */
   slideDisplay(display: SlideDisplay): Promise<void>
   /** The loading of the slide's tiles. */
@@ -92,6 +94,8 @@ const canvas = document.querySelector('canvas')
 if (!canvas) throw new Error('the harness has no canvas')
 let renderer: Renderer | undefined
 let source: ResultSource | undefined
+/** The slide opened last (as drawn: only its levels asked for). */
+let slideSource: SlideSource | undefined
 const waiting: (() => void)[] = []
 
 function ready(): { renderer: Renderer; source: ResultSource } {
@@ -186,9 +190,15 @@ window.harness = {
     }
     const opened = await openSlide(url)
     const source = levels ? only(opened, levels) : opened
+    slideSource = source
     renderer.setSlide(source)
     await settle(renderer)
     return [...source.levels]
+  },
+  async slideShown(on) {
+    const { renderer } = ready()
+    renderer.setSlide(on ? (slideSource ?? null) : null)
+    await settle(renderer)
   },
   async slideDisplay(display) {
     const { renderer } = ready()

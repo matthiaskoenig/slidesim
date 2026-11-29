@@ -4,9 +4,8 @@
 // and drawn again without the caller doing anything; the slide's tiles then load again. 4x
 // multisampling smooths the mesh's border and the lines.
 //
-// The slide's tiles load as the view needs them: those of the level of the view which it shows,
-// at most `MAX_TILE_LOADS` at a time, nearest the centre first; a load the view no longer needs is
-// cancelled. Loaded tiles stay on the GPU within `SLIDE_CACHE_BYTES`, least recently used out.
+// The slide's tiles load as the view needs them (slide-loader.ts): those of the level of the view
+// which it shows. Loaded tiles stay on the GPU within `SLIDE_CACHE_BYTES`, least recently used out.
 import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import { colormaps, type ColormapName } from './colormap'
@@ -14,13 +13,13 @@ import { acquireDevice, canvasFormat, configure, watchSize, WebGPUUnavailableErr
 import { bounds, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
 import { MeshPass, source } from './mesh-pass'
+import { SlideLoader, type SlideState } from './slide-loader'
 import {
   DEFAULT_SLIDE_DISPLAY,
   planSlide,
   SlidePass,
   tileKey,
   type SlideDisplay,
-  type TileRef,
 } from './slide-pass'
 import { EDGE_STYLE, tagStyles } from './style'
 import { View } from './view'
@@ -29,15 +28,7 @@ export type ValueKind = 'nodal' | 'element'
 
 export type RendererEvent = 'lost' | 'restored' | 'slide' | 'resize'
 
-/** The loading of the slide's tiles. */
-export interface SlideState {
-  /** Tile loads in flight or waiting. */
-  loading: number
-  /** Why a tile did not load (the last such), if one did not. */
-  error?: string
-}
-
-export type { SlideDisplay }
+export type { SlideDisplay, SlideState }
 
 export interface Renderer {
   /** Pan and zoom; call `draw()` after changing it. */
@@ -56,7 +47,8 @@ export interface Renderer {
   setOpacity(opacity: number): void
   /**
    * The slide drawn under the mesh, in the um of the mesh (the slide frame), or none. Its tiles
-   * stay cached while it is set again after `null`; another slide drops them.
+   * stay cached while it is set again after `null`, and those which did not load are asked for
+   * again; another slide drops them.
    */
   setSlide(slide: SlideSource | null): void
   /** The slide's brightness, contrast and opacity. */
@@ -88,8 +80,6 @@ export { WebGPUUnavailableError }
 const SAMPLES = 4
 /** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
 export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
-/** Tile loads at a time (each one request per chunk: three for the channels of bioformats2raw). */
-export const MAX_TILE_LOADS = 6
 
 /** A renderer of `canvas`; rejects with `WebGPUUnavailableError` without WebGPU. */
 export async function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer> {
@@ -136,13 +126,8 @@ class WebGPURenderer implements Renderer {
   /** The slide whose tiles the cache holds. */
   private cached: SlideSource | undefined
   private slideDisplay: SlideDisplay = { ...DEFAULT_SLIDE_DISPLAY }
-  /** Tile loads in flight, by key. */
-  private readonly loads = new Map<string, AbortController>()
-  /** Tiles waiting to load, nearest the view's centre first. */
-  private queue: TileRef[] = []
-  /** Tiles which did not load: not asked for again until another slide is set. */
-  private readonly failedTiles = new Set<string>()
-  private slideError: string | undefined
+  /** The loads of the slide's tiles: one loader per setting of a slide. */
+  private loader: SlideLoader | undefined
   /** The tiles the last frame showed, kept in the cache. */
   private shown = new Set<string>()
   private readonly listeners: Record<RendererEvent, Set<() => void>> = {
@@ -205,15 +190,25 @@ class WebGPURenderer implements Renderer {
   setSlide(slide: SlideSource | null): void {
     if (slide === (this.slide ?? null)) return
     this.slide = slide ?? undefined
-    for (const controller of this.loads.values()) controller.abort()
-    this.loads.clear()
-    this.queue = []
-    if (slide && slide !== this.cached) {
-      this.gpu?.slide.cache.clear()
-      this.cached = slide
-      this.failedTiles.clear()
+    this.loader?.stop()
+    this.loader = undefined
+    if (slide) {
+      if (slide !== this.cached) {
+        this.gpu?.slide.cache.clear()
+        this.cached = slide
+      }
+      this.loader = new SlideLoader(slide, {
+        onTile: (ref, tile) => {
+          const gpu = this.gpu
+          if (gpu && !this.destroyed) gpu.slide.add(ref, tile, this.shown)
+          void this.draw()
+        },
+        onChange: () => {
+          this.emit('slide')
+        },
+        maxTile: () => this.gpu?.slide.maxTile ?? Infinity,
+      })
     }
-    this.slideError = undefined
     this.shown.clear()
     this.emit('slide')
   }
@@ -228,9 +223,7 @@ class WebGPURenderer implements Renderer {
   }
 
   slideState(): SlideState {
-    const state: SlideState = { loading: this.loads.size + this.queue.length }
-    if (this.slideError !== undefined) state.error = this.slideError
-    return state
+    return this.loader?.state() ?? { loading: 0 }
   }
 
   setEdges(on: boolean): void {
@@ -268,9 +261,7 @@ class WebGPURenderer implements Renderer {
     this.destroyed = true
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
     this.unwatch?.()
-    for (const controller of this.loads.values()) controller.abort()
-    this.loads.clear()
-    this.queue = []
+    this.loader?.stop()
     for (const { resolve } of this.waiting.splice(0)) resolve()
     const gpu = this.gpu
     this.gpu = undefined
@@ -325,7 +316,7 @@ class WebGPURenderer implements Renderer {
   }
 
   /**
-   * The tiles of the slide this frame draws, its loads started for those missing (and those it
+   * The tiles of the slide this frame draws, the loads of those missing asked for (and those it
    * no longer needs cancelled); the quads to draw.
    */
   private planSlide(gpu: Gpu): ReturnType<typeof planSlide> | undefined {
@@ -337,64 +328,8 @@ class WebGPURenderer implements Renderer {
     )
     this.shown = new Set(plan.visible.map(tileKey))
     for (const q of plan.quads) this.shown.add(tileKey(q.tile))
-    const wanted = plan.visible.filter((t) => {
-      const key = tileKey(t)
-      return !gpu.slide.cache.has(key) && !this.failedTiles.has(key)
-    })
-    const keys = new Set(wanted.map(tileKey))
-    const before = this.loads.size + this.queue.length
-    for (const [key, controller] of this.loads) {
-      if (!keys.has(key)) {
-        controller.abort()
-        this.loads.delete(key)
-      }
-    }
-    this.queue = wanted.filter((t) => !this.loads.has(tileKey(t)))
-    this.pump(slide)
-    if (this.loads.size + this.queue.length !== before) this.emit('slide')
+    this.loader?.want(plan.visible.filter((t) => !gpu.slide.cache.has(tileKey(t))))
     return plan
-  }
-
-  /** Starts the waiting loads, up to `MAX_TILE_LOADS` in flight. */
-  private pump(slide: SlideSource): void {
-    while (this.loads.size < MAX_TILE_LOADS) {
-      const tile = this.queue.shift()
-      if (!tile) return
-      const key = tileKey(tile)
-      const level = slide.levels[tile.level]
-      const max = this.gpu?.slide.maxTile ?? Infinity
-      if (level && Math.max(...level.tile) > max) {
-        this.failedTiles.add(key)
-        this.slideError =
-          `the slide's tiles of ${level.tile.join(' x ')} px are larger than this GPU's ` +
-          `textures (${String(max)} px)`
-        continue
-      }
-      const controller = new AbortController()
-      this.loads.set(key, controller)
-      slide.tile(tile.level, tile.row, tile.col, controller.signal).then(
-        (data) => {
-          if (this.loads.get(key) !== controller) return
-          this.loads.delete(key)
-          const gpu = this.gpu
-          if (gpu && this.slide === slide && !this.destroyed) gpu.slide.add(tile, data, this.shown)
-          this.pump(slide)
-          this.emit('slide')
-          void this.draw()
-        },
-        (error: unknown) => {
-          if (this.loads.get(key) !== controller) return
-          this.loads.delete(key)
-          if (!controller.signal.aborted) {
-            this.failedTiles.add(key)
-            this.slideError = error instanceof Error ? error.message : String(error)
-            console.warn(`slide tile ${key}:`, error)
-          }
-          this.pump(slide)
-          this.emit('slide')
-        },
-      )
-    }
   }
 
   private requireMesh(): Mesh {

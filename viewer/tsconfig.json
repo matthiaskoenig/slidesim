@@ -19,8 +19,7 @@
     "noUnusedParameters": true,
     "exactOptionalPropertyTypes": true,
     "useDefineForClassFields": true,
-    "noEmit": true,
-    "allowImportingTsExtensions": true
+    "noEmit": true
   },
   "include": [
     "src/**/*.ts",

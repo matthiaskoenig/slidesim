@@ -14,7 +14,7 @@ import {
 } from '../scripts/fixture-result'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { tagColour } from '../src/gpu/style'
-import { serve, type Served } from '../test/http'
+import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 import type { Range } from './harness/render'
 

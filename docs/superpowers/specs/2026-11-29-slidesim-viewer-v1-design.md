@@ -91,7 +91,9 @@ a Canvas2D page that draws the latest frame of a live run without a time axis, z
   `cells(name, t)`, which return `Float64Array` promises, and a change event.
   - `ZarrSource(url)` reads a result/1 store.
   - `LiveSource(worker)` collects the worker's frames.
-  - `SlideSource(url)` reads an OME-Zarr pyramid, with `tile(level, channel, row, col)`.
+  - `SlideSource(url)` reads an OME-Zarr pyramid, with `tile(level, row, col, signal?)`, which
+    returns the tile's pixels as RGBA (RGB as they are, grey in its window). Per-channel
+    composites (fluorescence) come later, with a per-channel tile then.
 - **Renderer** (`viewer/src/gpu/`): a WebGPU device and context per canvas.
   - The layer passes are drawn in order: slide, mesh values, edges, tags, probe marker.
   - A view transform takes micrometres to clip space.

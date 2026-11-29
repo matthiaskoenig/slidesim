@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import { fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
+import { bounds } from '../src/gpu/geometry'
+import { View } from '../src/gpu/view'
 import {
   MARKED,
   markedSlide,
@@ -17,7 +19,7 @@ import {
   tissueSlide,
   writeFixtureSlide,
 } from '../scripts/fixture-slide'
-import { serve, type Served } from '../test/http'
+import { serve, type Served } from '../scripts/serve'
 
 const S = SLIDE_UM_PER_PX
 const SMALL_LEVELS = smallLevels()
@@ -49,6 +51,8 @@ let dir: string
 let server: Served
 /** The delay of each response by its path, in ms (0: none); a test sets it. */
 let delay: (path: string) => number = () => 0
+/** A status to answer with instead of the file, by its path; a test sets it. */
+let failing: (path: string) => number | undefined = () => undefined
 
 test.beforeAll(async () => {
   test.setTimeout(120_000)
@@ -86,6 +90,7 @@ test.beforeAll(async () => {
       const ms = delay(path)
       if (ms > 0) await new Promise((done) => setTimeout(done, ms))
     },
+    status: (path) => failing(path),
   })
 })
 
@@ -94,11 +99,12 @@ test.afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-// No console errors in any test (but those a test expects).
+// No console errors in any test (but those a test expects, each by its text and URL).
 let errors: string[] = []
-let expectedErrors: RegExp[] = []
+let expectedErrors: string[] = []
 test.beforeEach(async ({ page }) => {
   delay = () => 0
+  failing = () => undefined
   errors = []
   expectedErrors = []
   await page.addInitScript(() => {
@@ -107,13 +113,26 @@ test.beforeEach(async ({ page }) => {
     })
   })
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() === 'error') errors.push(`${message.text()} [${message.location().url}]`)
   })
   page.on('pageerror', (error) => errors.push(String(error)))
 })
 test.afterEach(() => {
-  expect(errors.filter((error) => !expectedErrors.some((re) => re.test(error)))).toEqual([])
+  expect(errors.filter((error) => !expectedErrors.includes(error))).toEqual([])
 })
+
+/** The console error of a request answered 404, `url` (absolute). */
+function notFound(url: string): string {
+  return `Failed to load resource: the server responded with a status of 404 (Not Found) [${url}]`
+}
+
+/**
+ * Expects the one 404 of opening a slide on Zarr v2 (`slide`, relative to the server): the source
+ * looks for zarr.json first.
+ */
+function expectProbe(slide: string): void {
+  if (!slide.includes('v3')) expectedErrors.push(notFound(`${server.url}${slide}/zarr.json`))
+}
 
 /** Opens the result `name` in the renderer's harness; draws `slide` under it when given. */
 async function open(page: Page, name: string, slide?: string, levels?: number[]): Promise<void> {
@@ -125,8 +144,7 @@ async function open(page: Page, name: string, slide?: string, levels?: number[])
 
 /** Draws `slide` under the mesh (all its levels, or `levels`). */
 async function showSlide(page: Page, slide: string, levels?: number[]): Promise<void> {
-  // a slide on Zarr v2 has no zarr.json, which the source looks for first
-  if (!slide.includes('v3')) expectedErrors.push(/404/)
+  expectProbe(slide)
   await page.evaluate(([u, l]) => window.harness.slide(u, l ?? undefined), [
     `${server.url}${slide}`,
     levels ?? null,
@@ -439,6 +457,56 @@ test.describe('the slide at device-pixel ratio 1', () => {
     await opening
   })
 
+  test('a_failed_tile_loads_again_when_the_slide_is_shown_again', async ({ page }) => {
+    // tile (0, 0) of level 0 alone in view (pixels 0 to 200 x 25 to 175); its chunk fails
+    await open(page, 'small')
+    await lookAt(page, [100 * S, 100 * S], 4 / S)
+    const chunk = '/small-v3.zarr/0/c/0/0/0'
+    failing = (path) => (path === chunk ? 500 : undefined)
+    expectedErrors.push(
+      'Failed to load resource: the server responded with a status of 500 (Internal Server Error) ' +
+        `[${server.url}${chunk.slice(1)}]`,
+    )
+    await showSlide(page, 'small-v3.zarr')
+    const state = await page.evaluate(() => window.harness.slideState())
+    expect(state.loading).toBe(0)
+    expect(state.error).toMatch(/500/)
+    // the device px at the view's centre shows level-0 pixel (100, 100), 4 device px wide
+    const centre = async () => rgb(await shot(page), 400, 300)
+    const want = source(0, 100, 100)
+    expect(diff(await centre(), want)).toBeGreaterThan(20)
+    // the server is back; hidden and shown again, the slide asks for the tile again
+    failing = () => undefined
+    await page.evaluate(() => window.harness.slideShown(false))
+    await page.evaluate(() => window.harness.slideShown(true))
+    expect(await page.evaluate(() => window.harness.slideState())).toEqual({ loading: 0 })
+    expect(diff(await centre(), want)).toBeLessThanOrEqual(1)
+  })
+
+  test('a_lost_device_draws_the_slide_again', async ({ page }) => {
+    await open(page, 'small', 'small-v3.zarr')
+    await page.evaluate(() => window.harness.field('S', 0, 'viridis', [0, 1]))
+    await page.evaluate(() => window.harness.layers({ opacity: 0.5 }))
+    await lookAt(page, [256.5 * S, 256.5 * S], 1 / S)
+    const before = await shot(page)
+    const restored = page.evaluate(() => window.harness.restored())
+    await page.evaluate(() => {
+      window.harness.loseDevice()
+    })
+    await restored
+    // the tiles load again into the new device's cache
+    await lookAt(page, [256.5 * S, 256.5 * S], 1 / S)
+    const after = await shot(page)
+    expect([after.width, after.height]).toEqual([before.width, before.height])
+    let worst = 0
+    for (let k = 0; k < before.data.length; k++) {
+      worst = Math.max(worst, Math.abs((before.data[k] ?? 0) - (after.data[k] ?? 0)))
+    }
+    expect(worst).toBeLessThanOrEqual(1)
+    // and the slide is in it (not the page's background)
+    expect(diff(rgb(after, 450, 350), [240, 128, 0])).toBeGreaterThan(20)
+  })
+
   test('brightness_contrast_opacity', async ({ page }) => {
     await open(page, 'small', 'small-v3.zarr')
     await lookAt(page, [256.5 * S, 256.5 * S], 1 / S)
@@ -489,8 +557,7 @@ const CANVAS = '.mesh-view canvas'
 async function openApp(page: Page, result: string, slide?: string): Promise<void> {
   const params = new URLSearchParams({ result: `${server.url}${result}/result.zarr` })
   if (slide) params.set('slide', `${server.url}${slide}`)
-  // a slide on Zarr v2 has no zarr.json, which the source looks for first
-  if (slide) expectedErrors.push(/404/)
+  if (slide) expectProbe(slide)
   await page.goto(`/?${params.toString()}`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
@@ -555,6 +622,7 @@ test.describe('the slide in the shell at 1280 px', () => {
     await openApp(page, 'grid-none', 'tissue.zarr')
     await expect(page.getByRole('alert')).toContainText('The result has no slide frame')
     // a slide which cannot be read says so; the result is shown all the same
+    expectedErrors.push(notFound(`${server.url}none.zarr/.zattrs`))
     await openApp(page, 'grid', 'none.zarr')
     await expect(page.getByRole('alert')).toHaveText(
       `No OME-Zarr image at ${server.url}none.zarr (no zarr.json or .zattrs).`,
@@ -588,10 +656,15 @@ for (const size of SIZES) {
         await openApp(page, 'grid', 'tissue.zarr')
         await settled(page)
         await review(page, testInfo, `slide-fixture-${String(size.width)}-${scheme}.png`)
-        // zoomed in on the border of the mesh: the tiles of a finer level, no seams
+        // zoomed in on the bottom border of the mesh, over the slide: the tiles of a finer level,
+        // no seams, the mesh's edge across the middle
         const box = await page.locator(CANVAS).boundingBox()
         if (!box) throw new Error('no canvas')
-        await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.3)
+        const view = new View()
+        view.setSize({ width: box.width, height: box.height, dpr: 1 })
+        view.setBounds(bounds(fixtureGrid().vertices))
+        const [x, y] = view.toPx([30_400, 20_400])
+        await page.mouse.move(box.x + x, box.y + y)
         for (let k = 0; k < 6; k++) await page.mouse.wheel(0, -200)
         await settled(page)
         await review(page, testInfo, `slide-zoomed-${String(size.width)}-${scheme}.png`)

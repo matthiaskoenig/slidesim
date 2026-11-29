@@ -16,7 +16,7 @@ import {
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity, formatTime, timeUnit } from '../src/ui/format'
-import { serve, type Served } from '../test/http'
+import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 
 const MESH = fixtureGrid()

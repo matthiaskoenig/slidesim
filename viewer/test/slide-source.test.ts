@@ -18,13 +18,15 @@ import {
   tilesInBox,
   type SlideTile,
 } from '../src/source/slide'
-import { serve, type Served } from './http'
+import { serve, type Served } from '../scripts/serve'
 
 const S = SLIDE_UM_PER_PX
 const LEVELS = smallLevels()
 
 let dir: string
 let server: Served
+/** Holds a response of the server until it resolves, by the path; a test sets it. */
+let hold: (path: string) => Promise<void> = () => Promise.resolve()
 
 /** A pixel of every level of an odd-sized pyramid: level, row and col in its bytes. */
 const odd: SlideFixture = {
@@ -46,7 +48,7 @@ beforeAll(async () => {
     ...odd,
     translations: (k) => [10 + 0.25 * k, -4 + 2 * k],
   })
-  server = await serve(dir)
+  server = await serve(dir, { before: (path) => hold(path) })
 }, 60_000)
 
 afterAll(async () => {
@@ -182,9 +184,30 @@ describe('SlideSource', () => {
 
   test('a_tile_load_can_be_aborted', async () => {
     const slide = await openSlide(`${server.url}v3.zarr`)
-    const controller = new AbortController()
-    controller.abort()
-    await expect(slide.tile(0, 0, 0, controller.signal)).rejects.toThrow(/abort/i)
+    // before it starts: no request
+    const before = new AbortController()
+    before.abort()
+    await expect(slide.tile(0, 0, 0, before.signal)).rejects.toThrow(/abort/i)
+    // in flight: the request arrived and its response is held, then the load is cancelled
+    let arrived: () => void = () => undefined
+    const reached = new Promise<void>((done) => (arrived = done))
+    let release: () => void = () => undefined
+    const released = new Promise<void>((done) => (release = done))
+    hold = (path) => {
+      if (path !== '/v3.zarr/0/c/0/1/1') return Promise.resolve()
+      arrived()
+      return released
+    }
+    try {
+      const controller = new AbortController()
+      const load = slide.tile(0, 1, 1, controller.signal)
+      await reached
+      controller.abort()
+      await expect(load).rejects.toThrow(/abort/i)
+    } finally {
+      release()
+      hold = () => Promise.resolve()
+    }
   })
 
   test('level_choice_follows_the_screen', () => {

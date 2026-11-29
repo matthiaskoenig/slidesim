@@ -15,7 +15,7 @@ import {
 } from '../scripts/fixture-result'
 import type { ResultMeta } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
-import { serve, type Served } from './http'
+import { serve, type Served } from '../scripts/serve'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const SLIDESIM = join(REPO, 'target/release/slidesim')
