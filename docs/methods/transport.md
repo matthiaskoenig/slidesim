@@ -291,7 +291,15 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   cut the GMRES iterations per solve from 19.6 to 15.1 and the transport phase by 20 %,
   [performance](../results/2026-11-m4-performance.md)). Every level, the finest included, works
   on the operator assembled from libCEED, several times cheaper to apply than the matrix-free
-  one for P1 triangles ([performance](../results/2026-11-m3-performance.md)).
+  one for P1 triangles ([performance](../results/2026-11-m3-performance.md)). The smoother of
+  the finest level applies the Jacobian of the Newton iterations, with the derivative of the
+  limiter (the operator of GMRES, which `PCMG` gives it; on the low-order matrix alone a front
+  at high Peclet numbers went below zero). Its interval is the Gershgorin bound \(g\) of that
+  Jacobian, preconditioned by the diagonal of the low-order matrix, at every Newton iteration
+  (\([0.1, 1.1]\, g\) or \([0.5, 1.2]\, g\)): one pass over the matrix, where Chebyshev's
+  estimate of \(\lambda_{max}\), renewed with every new Jacobian, took a fifth of the transport
+  ([parallel](../results/2026-11-parallel.md)). The coarser smoothers keep their estimates,
+  renewed when the multigrid is built.
 - **Reuse**: the operators and the multigrid are built once per field; the multigrid is built
   again only when the shift of the step (or the sink of the element terms) moves the diagonal of
   the Jacobian by more than a factor of 2. The Jacobian is assembled at each Newton iteration

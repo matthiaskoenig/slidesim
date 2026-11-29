@@ -1,8 +1,9 @@
 # The transport and the cells in parallel
 
 Status: 2026-11-29, slidesim branch `feat/parallel` (from main 92c2ae7). This page grows with the
-phases of the [parallel design](../superpowers/specs/2026-11-29-slidesim-parallel-design.md); its
-first section is the measurement of the solver waste, phase 1, part 1.
+phases of the [parallel design](../superpowers/specs/2026-11-29-slidesim-parallel-design.md): the
+measurement of the solver waste (phase 1, part 1) and its removal, the first switch of the numbers
+([below](#the-estimate-removed-phase-1-switch-1)).
 
 ## Where the transport's 22 % comes from
 
@@ -167,8 +168,8 @@ time of `KSPSetUp` (`KSPSolve` 28.6 to 14.3 s with `f_metabolism` 100 on the lob
 changes of the transport beyond that are not the estimates: the assembly of the Jacobian and
 `MatSetValuesCOO`, which the preview does not change, are 26 and 31 % faster in that pair of runs
 too, the noise of the shared machine (load average 4.2 against 2.7) or effects of the cache which
-these runs do not separate. The numbers change, so this is a switch of phase 1 (Task 2) with its accuracy
-checks, not a measurement of its gain.
+these runs do not separate. The numbers change, so this is a switch of phase 1 (Task 2) with its
+accuracy checks, not a measurement of its gain.
 
 ### On several processes
 
@@ -198,7 +199,9 @@ algebraic multigrid in place of LU (725 to 877).
   build); or a Jacobi-scaled Gershgorin bound of the level matrix. Each changes the numbers (the
   smoother or its interval), so each is measured against the reference metrics.
 - `multigrid.rs` says the smoothers work on the assembled operator of each level, the finest
-  included; on the finest level they do not today (see above).
+  included; on the finest level they do not today (see above). Phase 1 keeps the Jacobian there
+  and documents it ([below](#the-estimate-removed-phase-1-switch-1)): on the low-order matrix a
+  front at high Peclet numbers went below zero.
 
 ### Reproduce
 
@@ -227,4 +230,160 @@ for f in 1 10 100; do
     PROC_CPUS=0-7 STUDY=target/bench/parallel/ring1_f$f.study.json END=600 NPS=1 \
         OUT=target/bench/parallel scripts/bench/transport.sh
 done
+```
+
+## The estimate removed (phase 1, switch 1)
+
+Verdict: the smoother of the finest level keeps the Jacobian of the Newton iterations as its
+operator and takes the interval of its Chebyshev polynomial from the **Gershgorin bound** of that
+Jacobian at every Newton iteration, in place of the estimate. The estimates fall from one per
+Newton iteration to none, `KSPSetUp` from 21 % of the transport to 0.1 to 0.3 %, and **the
+transport takes 17 to 20 % less time** in every regime on the lobule and the 7 lobules, at -0.1
+to +3.7 % Krylov iterations; the goals of the driven coupling move by at most 2e-9, 4e-6 of a tenth
+of their margins. The goal of phase 1 is met in every run.
+
+The bound: for the Jacobian `J` and the diagonal `d` of the low-order matrix of the finest level
+(the Jacobi preconditioner of the smoother, from the preconditioner matrix of the solver), every
+eigenvalue of `diag(d)^-1 J` has a real part of at most `g = max_i sum_j |J_ij| / |d_i|`
+(Gershgorin's discs); the interval is `[0.5 g, 1.2 g]` with advection and `[0.1 g, 1.1 g]`
+without, the factors the estimate had. It costs one pass over the matrix (`MatGetRowSumAbs`) and
+one reduction per Newton iteration, where the estimate took 10 iterations of GMRES. The coarser
+smoothers (with two or more refinements) keep their estimates, which run only when the multigrid
+is built or put back. On the lobule (the intermediate regime, its first 4 min) the bound is 2.00
+to 2.23, against an estimated largest eigenvalue of about 1.81 (the intervals `[1.0, 2.4]` to
+`[1.12, 2.68]` against `[0.906, 2.175]` estimated).
+
+### The candidates
+
+The lobule in the intermediate regime (`f_metabolism` 10, 1 h), one process. The first rows were
+run at a load average of 2 to 13 (the least of 1 to 3 runs; the number of runs in brackets), the
+last at 1.2 to 3 with the default run beside it again:
+
+| candidate | tried as | transport (s) | change | estimates | Newton | Krylov | tests |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| default: an estimate per Newton iteration | | 21.52 (3) | | 4,062 | 4,062 | 5,343 | |
+| the rebuild rule tuned | the counts | at least 21.45 | at most -0.3 % | at least 4,003 | | | not run: the builds and restores are 1.5 % of the estimates |
+| SNES lagging, `-snes_lag_jacobian 2` | options | 26.69 (1) | +24 % | 2,759 | 4,120 | 5,353 | the count gate missed (2,759 against at most 2,060) |
+| GMRES with Jacobi, no multigrid | `-pc_type jacobi` | 39.16 (1) | +82 % | 0 | 5,298 | 174,989 | |
+| GMRES with ILU(0), no multigrid | `-pc_type ilu` | 33.96 (1) | +58 % | 0 | 5,499 | 61,851 | |
+| the smoother on the low-order matrix | `-pc_use_amat false`, then code | 15.50 (3) | -28.0 % | 59 | 4,117 | 5,729 | 5 tests fail (below) |
+| the interval of the estimate kept | `-mg_levels_ksp_chebyshev_eigenvalues 0.906,2.175` | 14.94 (3) | -30.6 % | 0 | 4,064 | 5,345 | a constant, not a rule |
+| a Gershgorin bound, constant | the same, `1.0,2.4` | 15.20 (3) | -29.4 % | 0 | 4,082 | 5,446 | a constant, not a rule |
+| default, again | | 19.31 (2) | | 4,062 | 4,062 | 5,343 | |
+| **the Gershgorin bound at every Newton iteration** | code | 15.76 (2) | **-18.4 %** | 0 | 4,099 | 5,542 | all pass |
+
+The three ways without an estimate take the same time within the noise of the machine
+(14.9 to 15.8 s), and every way without multigrid is slower. What decided between them is the
+tests:
+
+- **The smoother on the low-order matrix** (`PCSetUseAmat` false, so that `PCMG` gives the finest
+  smoother the preconditioner matrix of the solver, as `multigrid.rs` documented; the simplest
+  change, one line) loses the antidiffusion and the consistent mass of the limited fluxes in the
+  smoother and in the residual of the finest level. Its numbers in the production runs were
+  fine (the preview above, +0.3 to +7.2 % Krylov iterations), but the tests failed:
+  `orders_high_peclet` (the front at the cell Peclet number 1e4 went below zero by 4.5e-4, a
+  step taken again with backward Euler and still negative), `sink_matches_closed_form` (a
+  uniform field within 3.1e-13, beyond its 2.0e-13), `adaptive_problem_matches_jacobi` on 3
+  processes (800 Krylov iterations against Jacobi's 1,572, where multigrid needs fewer than half;
+  600 before), and the scenarios of `failed_steps_are_taken_again` and
+  `checkpoint_after_shorter_steps_is_exact`, whose steps in shorter steps no longer happened.
+- **The interval kept from an estimate at the build**, the closest to the old numbers (the
+  constant interval of the estimate above: the Krylov iterations of the default to 2), needs
+  either PETSc's internal estimate (it has no getter: the estimator would be solved again by us,
+  or the extreme singular values read from it after Chebyshev's own solve) or an operator whose
+  state PETSc does not see change (a shell around the Jacobian, with a second preconditioner
+  matrix so that `PCMG` does not replace it). Its interval would also age over the steps between
+  builds (up to 34 per split step), where the Jacobian changes with the limiter.
+- **The Gershgorin bound** is a rule (a bound, computed for each Jacobian, never stale), costs
+  less than the estimate it replaces, needs no state of PETSc's, keeps the smoother on the
+  Jacobian, and passes every test: with it the adaptive steps of
+  `adaptive_problem_matches_jacobi` take 578 Krylov iterations (600 with the estimate, 765 on
+  the low-order matrix), and the steps of `problem_matches_jacobi_after_step_changes` 119 (132).
+
+### The runs of phase 1
+
+One process, the least of 2 runs (of 4 for ring1 with `f_metabolism` 1, whose first pair ran at
+a load average of 5 to 7 against 2 for the default), load average 1.2 to 7.7, the default and
+the bound alternating:
+
+| run | transport (s), default | with the bound | change | `KSPSetUp` (s) | goal: at most (s) | estimates | Newton | Krylov |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lobule, `f_metabolism` 1 | 8.22 | 6.61 | -19.6 % | 0.020 | 0.87 | 1,689 to 0 | 1,689 to 1,697 | 2,064 to 2,090 |
+| lobule, `f_metabolism` 10 | 19.31 | 15.76 | -18.4 % | 0.051 | 2.09 | 4,062 to 0 | 4,062 to 4,099 | 5,343 to 5,542 |
+| lobule, `f_metabolism` 100 | 55.16 | 44.18 | -19.9 % | 0.144 | 6.54 | 11,490 to 0 | 11,490 to 11,483 | 17,496 to 17,482 |
+| ring1, `f_metabolism` 1 | 32.89 | 27.21 | -17.3 % | 0.094 | 3.31 | 787 to 0 | 787 to 787 | 1,208 to 1,227 |
+| ring1, `f_metabolism` 10 | 30.97 | 25.58 | -17.4 % | 0.081 | 3.16 | 725 to 0 | 725 to 725 | 1,106 to 1,133 |
+| ring1, `f_metabolism` 100 | 101.25 | 83.77 | -17.3 % | 0.287 | 10.86 | 2,469 to 0 | 2,469 to 2,483 | 4,228 to 4,283 |
+
+**Goal 1** (the ruling above: at least 10.4 % of the transport on the lobule and 8.9 % on ring1,
+`KSPSetUp` at most the goal of its run, at most `(estimates + needed) / 2` estimates): met in
+every run, 18.4 to 19.9 % on the lobule and 17.3 to 17.4 % on ring1, `KSPSetUp` at most 0.29 s,
+no estimate. The builds of the multigrid and their reasons are those of the default in every
+run (the rule decides on the shifts and sinks, which the smoother does not change).
+
+### Accuracy
+
+The goals of the driven coupling ([driven coupling](2026-11-driven-coupling.md)) at the budget
+of 3 passes and the split steps of the examples (120 s; 15 s with `f_metabolism` 100; 60 s on the
+7 lobules), against the references of that page (`scripts/bench/split_step.sh` with `REF_RUN=0`),
+the default and the bound built from the same commit:
+
+| setup | `f_metabolism` | the largest change of a goal's measure | the narrowest margin, a tenth of it | goals |
+| --- | --- | --- | --- | --- |
+| lobule, 1 h | 1 | 2.8e-10 (`P_ext`) | 7.3e-04 (P given back) | met |
+| lobule, 1 h | 10 | 3.1e-10 (`P_ext`) | 1.2e-05 (P given back, 9.884e-03 against 1e-2) | met |
+| lobule, 1 h | 100 | 6.9e-10 (`S_ext`) | 9.5e-04 (P given back) | met |
+| coarse, 4 h | 1, 10, 100 | 0 (one level: no smoother, bitwise the default) | | met |
+| 7 lobules, 20 min | 1 | 2.0e-09 (`P_ext`) | 2.7e-04 (P given back) | met |
+
+The largest change against a tenth of its margin is 3.7e-6 of it (the P given back of the
+intermediate regime, -4.3e-11 of its 1.2e-5). The channel of first-order uptake, the regimes'
+check of the numerics against the parallel tube (`channel_parallel_tube` and
+`channel_parallel_tube_high_peclet`, `k L / v` 0.1 to 10 at refinements 2 and 3): the relative
+errors of the outlet, 4.4e-7 to 5.2e-3 against the bound of 1e-2, move by at most 1.8e-10.
+
+The extraction of the regimes (the runs `_extract`: the reference's settings, split steps of 5 s,
+converged passes, outputs every 30 s over 10 min): `E` of the first 30 s (0.47, 0.81, 0.91) and
+every quasi-steady `E`, `1 - exp(-CL/Q)` and `CL / (Q + CL)` of the table of the regimes are
+unchanged at their digits. What moved is the clearance at the end of the first 30 s with
+`f_metabolism` 100, while the cells fill: `CL` 3,946 to 4,263 um^2/s, the 10th percentile of
+`v / k` 252 to 221 um (the regimes page: "250 um in the first 30 s"; the mesh is 4.2 um). Those
+split steps end unconverged at the cap of 100 passes in both runs (5 split steps of the run
+with the default and with the bound; with `f_metabolism` 10, 4 and 3), so their state at 30 s
+follows any change of the solves:
+the default with the linear tolerance 0.9e-6 in place of 1e-6 gives 3,591 and 247 um. The
+penetration length stays 50 times the mesh. The passes, the guarded and unconverged split
+steps, the fallbacks and the minima of the fields and the cells (all 0) are those of the default
+in every run. The tests of the regimes, the manufactured solutions, the high Peclet numbers and
+the non-negativity of the driven coupling (`driven_non_negative` with `f_metabolism` 1, 10 and
+100, on 1 and 2 processes) pass (`scripts/check.sh`).
+
+### On several processes
+
+ring1 with `f_metabolism` 10 on 2 and 4 processes, one run each (load average 7.4 and 7.9; the
+default from the table [above](#on-several-processes), at 9.2 and 7.9):
+
+| processes | transport (s), default | with the bound | `KSPSetUp` (s) | estimates | Newton | builds S / P |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 20.42 | 17.98 | 3.73 to 0.078 | 877 to 0 | 877 to 889 | 6 / 15 |
+| 4 | 13.13 | 12.17 | 2.19 to 0.046 | 872 to 0 | 872 to 884 | 6 / 15 |
+
+No estimate of a finest smoother is left (the coarse solver, algebraic multigrid, estimates the
+eigenvalues of its own smoothers at its setups, as before), and the builds and their reasons are
+those of one process. The bound costs one reduction per Newton iteration on several processes.
+
+### Reproduce
+
+The runs of this section: `scripts/bench/transport.sh` as [above](#reproduce), with the default
+of this commit and of its parent; the candidates through `PETSC_ARGS`, for example
+`PETSC_ARGS="-S_snes_lag_jacobian 2 -P_snes_lag_jacobian 2"`; the accuracy with
+
+```bash
+# The references of the driven coupling in OUT (or REF_RUN=1, about 1 h more).
+STUDIES="lobule coarse" REGIMES="capacity intermediate" SPLITS=120 BUDGETS=3 REF_RUN=0 \
+    EXTRACT_END=0 OUT=target/bench/phase1 scripts/bench/split_step.sh
+STUDIES="lobule coarse" REGIMES=flow SPLITS=15 BUDGETS=3 REF_RUN=0 EXTRACT_END=0 \
+    OUT=target/bench/phase1 scripts/bench/split_step.sh
+STUDIES=lobules7 REGIMES=capacity SPLITS=60 BUDGETS=3 REF_RUN=0 EXTRACT_END=0 \
+    OUT=target/bench/phase1 scripts/bench/split_step.sh
 ```

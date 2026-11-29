@@ -212,14 +212,16 @@ fn front_at_high_peclet_converges() {
     }
 }
 
-/// The front of refinement 2 at the Courant number 20 with steps of `dt` of BDF2 (the default,
-/// without `-afc_courant_limit`): 5 of its 8 steps do not converge and are taken
-/// again, 4 with backward Euler at the full step and 1 also in 2 steps of it (after the full
-/// step failed), each non-negative with its balance closed.
+/// The front of refinement 3 at the Courant number 20 with steps of `dt` of BDF2 (the default,
+/// without `-afc_courant_limit`): 6 of its 8 steps do not converge and are taken again, 5 with
+/// backward Euler at the full step and 1 also in 2 steps of it (after the full step failed),
+/// each non-negative with its balance closed. (At refinement 2 the solver converges more often
+/// since the smoother of the finest level has a bound for its interval in place of an estimate
+/// at every Newton iteration: 3 of 8 steps taken again, none in shorter steps; 5 and 1 before.)
 #[test]
 fn failed_steps_are_taken_again() {
     let p = Petsc::init(&[]).unwrap();
-    let front = Front::new(&p, 2, 1e4, 20.0, 8);
+    let front = Front::new(&p, 3, 1e4, 20.0, 8);
     let mut problem = front.problem("");
     assert_eq!(problem.steps_per_step(), 1);
     run(&p, &mut problem, &front.time, "steps of dt");
@@ -229,7 +231,7 @@ fn failed_steps_are_taken_again() {
         problem.shortened_attempts(),
         problem.nonlinear_iterations().unwrap()
     );
-    assert_eq!(problem.recovered_steps(), 5);
+    assert_eq!(problem.recovered_steps(), 6);
     assert_eq!(problem.shortened_attempts(), 1);
     assert!((problem.time() - front.time.end).abs() < 1e-12);
 }
@@ -263,12 +265,13 @@ fn adaptive_steps_keep_the_courant_limit() {
 #[test]
 fn checkpoint_after_shorter_steps_is_exact() {
     let p = Petsc::init(&[]).unwrap();
-    let front = Front::new(&p, 2, 1e4, 20.0, 8);
+    let front = Front::new(&p, 3, 1e4, 20.0, 8);
     let dt = front.time.dt;
     let mut problem = front.problem("");
     let mut n = 0;
     while problem.shortened_attempts() == 0 {
         n += 1;
+        assert!(n <= 8, "no step in shorter steps within 8 steps of dt");
         problem.step_to(f64::from(n) * dt).unwrap();
     }
     let checkpoint = problem.checkpoint().unwrap();

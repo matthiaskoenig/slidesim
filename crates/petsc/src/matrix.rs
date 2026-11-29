@@ -208,6 +208,12 @@ impl Matrix {
         chk!(unsafe { sys::MatGetDiagonal(self.raw, d.as_raw()) });
         Ok(())
     }
+
+    /// `s_i = sum_j |a_ij|`, the sums of the absolute values of the rows (`MatGetRowSumAbs`).
+    pub fn row_sums_abs(&self, s: &mut impl AsVecMut) -> Result<()> {
+        chk!(unsafe { sys::MatGetRowSumAbs(self.raw, s.as_raw()) });
+        Ok(())
+    }
 }
 
 impl Drop for Matrix {

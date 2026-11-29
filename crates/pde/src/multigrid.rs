@@ -2,7 +2,7 @@
 //! operator discretized again on every level.
 
 use mesh::Mesh;
-use petsc::{Ksp, Matrix};
+use petsc::{Ksp, Matrix, Vector};
 
 use crate::discretization::Counts;
 use crate::{Discretization, PdeError, Result, SharedOperator};
@@ -48,6 +48,23 @@ pub struct Multigrid {
     levels: Vec<SharedOperator>,
     /// The operators of the levels assembled, coarse first.
     assembled: Vec<Matrix>,
+    /// The smoother of the finest level, with what [`Multigrid::bound_finest_smoother`] needs;
+    /// none for a mesh of one level (the coarse solver alone).
+    finest_smoother: Option<FinestSmoother>,
+}
+
+/// The smoother of the finest level of a [`Multigrid`] and what its bound needs.
+#[derive(Debug)]
+struct FinestSmoother {
+    smoother: Ksp,
+    /// The factors of the bound of [`Multigrid::bound_finest_smoother`] its interval takes, low
+    /// and high: those of the estimate in [`CHEBYSHEV_TRANSFORM`] or
+    /// [`CHEBYSHEV_TRANSFORM_NONSYMMETRIC`].
+    interval: [f64; 2],
+    /// The sums of the absolute values of the rows of the operator, and the diagonal of the
+    /// assembled finest level: vectors of the finest level.
+    rows: Vector,
+    diagonal: Vector,
 }
 
 /// Makes the preconditioner of `ksp` geometric multigrid (`PCMG`, V-cycles) over the levels of
@@ -66,17 +83,24 @@ pub struct Multigrid {
 ///   Restriction: its transpose.
 /// - Coarser levels: the operator discretized again on the level (its [`SharedOperator`]), not
 ///   the Galerkin product.
-/// - Every level works on the operator of the level assembled ([`crate::Transport::assemble`]),
-///   the finest included: the smoothers, the residuals of the levels and the coarse solver apply
-///   the assembled matrices, which are several times cheaper to apply than the operators of
-///   libCEED, and equal them up to rounding. The Krylov method of `ksp` applies the operator of
-///   `ksp`.
+/// - Every level works on the operator of the level assembled ([`crate::Transport::assemble`]):
+///   the smoothers, the residuals of the levels and the coarse solver apply the assembled
+///   matrices, which are several times cheaper to apply than the operators of libCEED, and equal
+///   them up to rounding. On the finest level, where the matrix of the preconditioner of `ksp`
+///   is the finest assembled one, `PCMG` gives the smoother and the residual the operators of
+///   `ksp` instead (its Amat under `PCSetUseAmat`, PETSc's default for `PCMG`): in a
+///   [`crate::Problem`] the Jacobian of the Newton iterations, with the derivative of the
+///   limiter, which the smoother needs at high Peclet numbers (on the low-order matrix, the
+///   front of `orders_high_peclet` in `tests/advection.rs` went below zero by 4e-4). The Krylov
+///   method of `ksp` applies the operator of `ksp`.
 /// - Smoothers, on every level but the coarse one: 2 iterations of Chebyshev, preconditioned
 ///   by Jacobi (the diagonal of the assembled operator), on `[0.1 emax, 1.1 emax]` for the
 ///   largest eigenvalue `emax` estimated by 10 iterations of CG if `symmetric`, else on
 ///   `[0.5 emax, 1.2 emax]` estimated by GMRES (`KSPChebyshevEstEigSet`, with the estimator
 ///   set explicitly). The estimates are renewed when the operator of the level changes. The
-///   assembled operators are marked symmetric positive definite if `symmetric`.
+///   assembled operators are marked symmetric positive definite if `symmetric`. A caller whose
+///   operator of `ksp` changes more often than the levels (the Jacobian of Newton iterations)
+///   bounds the interval of the finest smoother instead ([`Multigrid::bound_finest_smoother`]).
 /// - Coarse level (level 0), `preonly` on the assembled operator: on one process its LU
 ///   factorization (`PCLU`, PETSc's own), an exact coarse solve; on several, one application of
 ///   algebraic multigrid (`PCGAMG`), which runs on any number of processes without external
@@ -165,6 +189,7 @@ pub fn configure_multigrid(
     let prefix = pc.options_prefix()?;
     pc.set_type("mg")?;
     pc.mg_set_levels(n)?;
+    let mut finest_smoother = None;
     for level in 1..n {
         let interpolation = discs[level - 1]
             .dm()
@@ -190,6 +215,14 @@ pub fn configure_multigrid(
         }
         // On the finest level too, in place of the operators of `ksp` PCMG would take.
         smoother.set_operators(&assembled[level], &assembled[level])?;
+        if level == n - 1 {
+            finest_smoother = Some(FinestSmoother {
+                smoother,
+                interval: [b, d],
+                rows: discs[level].global_vector()?,
+                diagonal: discs[level].global_vector()?,
+            });
+        }
     }
 
     let mut coarse_solve = pc.mg_smoother(0)?;
@@ -212,6 +245,7 @@ pub fn configure_multigrid(
     Ok(Multigrid {
         levels: levels.to_vec(),
         assembled,
+        finest_smoother,
     })
 }
 
@@ -222,6 +256,54 @@ impl Multigrid {
     /// operator the Krylov method applies.
     pub fn finest(&self) -> &Matrix {
         self.assembled.last().expect("a multigrid has a level")
+    }
+
+    /// Sets the interval of the Chebyshev smoother of the finest level from a bound of the
+    /// spectrum of its Jacobi preconditioned operator, where it would estimate it: for the
+    /// operator `operator` of the solver, which `PCMG` gives that smoother (see
+    /// [`configure_multigrid`]), preconditioned by the diagonal `d` of the finest assembled level,
+    /// the Gershgorin bound `g = max_i sum_j |a_ij| / |d_i|` of the real parts of its
+    /// eigenvalues, and the interval `[0.1 g, 1.1 g]` if the levels are symmetric, else
+    /// `[0.5 g, 1.2 g]` (the factors of the estimate). For an operator which changes at every
+    /// Newton iteration, where PETSc would estimate the eigenvalues again at the next linear
+    /// solve (10 iterations of GMRES, a fifth of the transport in
+    /// `docs/results/2026-11-parallel.md`): one pass over the matrix and one reduction. Call it
+    /// after each change of `operator`, as long as it is the operator of the solver. Nothing for
+    /// a mesh of one level, or a smoother the options made other than Chebyshev with Jacobi; the
+    /// options `-<p>mg_levels_ksp_chebyshev_eigenvalues` and `-<p>mg_levels_ksp_chebyshev_esteig`
+    /// of the finest level are replaced by the bound. Collective.
+    pub fn bound_finest_smoother(&mut self, operator: &Matrix) -> Result<()> {
+        let Some(finest) = &mut self.finest_smoother else {
+            return Ok(());
+        };
+        if finest.smoother.type_name()? != "chebyshev"
+            || finest.smoother.pc()?.type_name()? != "jacobi"
+        {
+            return Ok(());
+        }
+        operator.row_sums_abs(&mut finest.rows)?;
+        let assembled = self.assembled.last().expect("a multigrid has a level");
+        assembled.diagonal(&mut finest.diagonal)?;
+        let local = finest.rows.with_array(|rows| {
+            finest.diagonal.with_array(|diagonal| {
+                rows.iter()
+                    .zip(diagonal)
+                    .fold(0.0_f64, |g, (r, d)| g.max(r / d.abs()))
+            })
+        })??;
+        let disc = self
+            .levels
+            .last()
+            .expect("a multigrid has a level")
+            .0
+            .borrow()
+            .discretization();
+        let bound = disc.dm().comm().max_real(local)?;
+        let [low, high] = finest.interval;
+        finest
+            .smoother
+            .chebyshev_set_eigenvalues(low * bound, high * bound)?;
+        Ok(())
     }
 
     /// Sets the shift of the operators of every level (see [`crate::Transport`]) and assembles

@@ -278,8 +278,11 @@ pub struct Exchanged {
 /// multigrid preconditioner stays as it was built while the shift is within a factor of 2 of its
 /// shift, and is built again at the new shift beyond, and at a shift two steps in a row have (the
 /// operators of the levels assembled again, the smoothers and the coarse solver set up again). The
-/// operators, their matrices and the multigrid are kept from step to step and from one
-/// [`Problem::step_to`] to the next.
+/// smoother of the finest level applies the Jacobian of the Newton iterations, the operator of the
+/// Krylov method, which `PCMG` gives it; the interval of that Chebyshev smoother is the Gershgorin
+/// bound of the Jacobian at each Newton iteration ([`Multigrid::bound_finest_smoother`]), where
+/// PETSc would estimate it again at every linear solve. The operators, their matrices and the
+/// multigrid are kept from step to step and from one [`Problem::step_to`] to the next.
 ///
 /// PETSc options: the `TS` and its solvers have the options prefix `<field id>_` (`u_` for the
 /// field `u`, so its linear solver reads `-u_ksp_type`). Their options, lowest precedence first:
@@ -2567,8 +2570,9 @@ impl Equation {
     }
 
     /// The Jacobian at `u` with `u_t` and the shift `shift`: the matrix of the Krylov method
-    /// with the derivative of the limiter at `u`, and at the first Newton iteration of a stage, the
-    /// multigrid preconditioner at the shift if it is to be built again. Returns whether the
+    /// with the derivative of the limiter at `u`, at the first Newton iteration of a stage the
+    /// multigrid preconditioner at the shift if it is to be built again, and the interval of the
+    /// smoother of its finest level ([`Multigrid::bound_finest_smoother`]). Returns whether the
     /// preconditioner is to be set up again.
     fn jacobian(&mut self, u: &VecRef<'_>, u_t: &VecRef<'_>, shift: f64) -> Result<bool> {
         self.rate.set(0.0)?;
@@ -2586,9 +2590,18 @@ impl Equation {
             // The preconditioner the options chose, of the Jacobian.
             return Ok(true);
         }
-        if !std::mem::take(&mut self.new_stage) {
-            return Ok(false);
-        }
+        let setup = std::mem::take(&mut self.new_stage)
+            && (self.build_for_stage(shift)? || std::mem::take(&mut self.setup_pending));
+        // The interval of the smoother of the finest level, for this Jacobian.
+        let krylov = self.krylov.as_ref().expect("set by Problem::new");
+        let multigrid = self.multigrid.as_mut().expect("checked above");
+        multigrid.bound_finest_smoother(krylov)?;
+        Ok(setup)
+    }
+
+    /// At the first Newton iteration of a stage at the shift `shift`: builds the multigrid
+    /// preconditioner again at the shift if the rule says so, and returns whether it did.
+    fn build_for_stage(&mut self, shift: f64) -> Result<bool> {
         self.shifts.push(shift);
         let now = generation(&self.sink);
         let built = generation(&self.built_sink);
@@ -2630,7 +2643,7 @@ impl Equation {
             self.built_sink = self.sink.clone();
             self.preconditioner_builds += 1;
         }
-        Ok(rebuild || std::mem::take(&mut self.setup_pending))
+        Ok(rebuild)
     }
 
     /// The smallest and the largest ratio, over the free nodes of every process, of the diagonal

@@ -94,6 +94,8 @@ struct Steady {
     a: Matrix,
     b: Vector,
     fine: Discretization,
+    /// The operators of the levels, coarse first.
+    levels: Vec<SharedOperator>,
 }
 
 impl Steady {
@@ -127,6 +129,7 @@ impl Steady {
             a,
             b,
             fine,
+            levels,
         }
     }
 
@@ -225,6 +228,48 @@ fn refreshed_preconditioner_matches_a_new_one() {
     let (fresh_v, _) = fresh.solve();
     let distance = relative_distance(&steady.fine, &refreshed_v, &fresh_v);
     assert!(distance < 1e-14, "{distance}");
+}
+
+/// Where the matrix of the preconditioner of the solver is the finest assembled level and the
+/// operator of the solver another one (in a [`Problem`]: the Jacobian of the Newton iterations,
+/// assembled again at each), `PCMG` gives the smoother of the finest level the operators of the
+/// solver, and Chebyshev would estimate its interval again at every change of the operator.
+/// [`Multigrid::bound_finest_smoother`] sets the interval from a bound instead: the estimator is
+/// gone, and the solve converges as with the estimate.
+#[test]
+fn bound_replaces_the_estimate_of_the_finest_smoother() {
+    let p = Petsc::init(&[]).unwrap();
+    let solve = |bound: bool| {
+        let mut steady = Steady::new(&p, 2, SHIFT);
+        // The operator of the solver assembled: a matrix of its own, as the Jacobian.
+        steady.a = steady.levels.last().unwrap().0.borrow().assemble().unwrap();
+        steady.ksp.set_type("gmres").unwrap();
+        steady
+            .ksp
+            .set_operators(&steady.a, steady.multigrid.finest())
+            .unwrap();
+        if bound {
+            steady.multigrid.bound_finest_smoother(&steady.a).unwrap();
+        }
+        let (u, iterations) = steady.solve();
+        let pc = steady.ksp.pc().unwrap();
+        let smoother = pc.mg_smoother(pc.mg_levels().unwrap() - 1).unwrap();
+        assert_eq!(
+            smoother.operators_raw().unwrap(),
+            Some([steady.a.as_raw(), steady.multigrid.finest().as_raw()])
+        );
+        let estimator = smoother.chebyshev_est_eig_ksp().unwrap();
+        assert_eq!(estimator.is_some(), !bound);
+        (steady, u, iterations)
+    };
+    let (steady, estimated, estimated_iterations) = solve(false);
+    let (_, bounded, bounded_iterations) = solve(true);
+    println!("iterations: estimated {estimated_iterations}, bounded {bounded_iterations}");
+    assert!(relative_distance(&steady.fine, &bounded, &estimated) < 1e-8);
+    assert!(
+        bounded_iterations <= estimated_iterations + 2,
+        "{bounded_iterations} {estimated_iterations}"
+    );
 }
 
 #[test]
