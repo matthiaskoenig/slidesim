@@ -173,12 +173,36 @@ mod tests {
 
     use super::*;
 
-    /// A panic in `catch_panic` is its error, with its message, on any thread of a pool; inside it
-    /// `panic_is_caught` holds, and after it (also after the panic) no longer.
+    /// A panic in `catch_panic` is its error, with its message, on the calling thread and on
+    /// another; inside it `panic_is_caught` holds, and after it (also after the panic) no longer.
+    /// The panic hook of the test sees whether each of its two panics is caught; a panic of
+    /// another thread (another test, under `cargo test`) goes to the hook before it, which is set
+    /// again also when the test fails.
     #[test]
     fn catch_panic_turns_a_panic_into_an_error() {
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| assert!(panic_is_caught())));
+        type Hook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync;
+        /// Sets the hook before the test again when the test ends.
+        struct Restore(Arc<Hook>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let before = Arc::clone(&self.0);
+                drop(std::panic::take_hook());
+                std::panic::set_hook(Box::new(move |info| before(info)));
+            }
+        }
+        const SPAWNED: &str = "catch_panic_spawned";
+        static CAUGHT: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        let ours = std::thread::current().id();
+        let before: Arc<Hook> = Arc::from(std::panic::take_hook());
+        let restore = Restore(Arc::clone(&before));
+        std::panic::set_hook(Box::new(move |info| {
+            let current = std::thread::current();
+            if current.id() == ours || current.name() == Some(SPAWNED) {
+                CAUGHT.lock().unwrap().push(panic_is_caught());
+            } else {
+                before(info);
+            }
+        }));
         assert!(!panic_is_caught());
         assert_eq!(catch_panic(|| 3), Ok(3));
         let caught = catch_panic(|| -> usize { panic!("a bug in block {}", 7) });
@@ -193,17 +217,21 @@ mod tests {
             "a bug: a thread panicked: a bug in block 7"
         );
         assert!(!panic_is_caught());
-        let threads = std::thread::spawn(|| {
-            catch_panic(|| {
-                assert!(panic_is_caught());
-                std::panic::panic_any(5_i32)
+        let spawned = std::thread::Builder::new()
+            .name(SPAWNED.to_string())
+            .spawn(|| {
+                catch_panic(|| {
+                    assert!(panic_is_caught());
+                    std::panic::panic_any(5_i32)
+                })
             })
-        });
+            .unwrap();
         assert_eq!(
-            threads.join().unwrap().unwrap_err().message,
+            spawned.join().unwrap().unwrap_err().message,
             "a panic without a message"
         );
-        std::panic::set_hook(hook);
+        drop(restore);
+        assert_eq!(*CAUGHT.lock().unwrap(), [true, true]);
     }
 
     #[test]

@@ -53,8 +53,8 @@ pub struct ProbeAdvance {
 
 /// Runs `probe` with the model `model` (compiled for `probe.cells`) on the path of the spec
 /// ([`Cells::new`], on the backend of `ceed` and the threads `parallel`): the cells after each
-/// advance. The cells are numbered from 0,
-/// their element ids their numbers and their centroids at the origin. Collective.
+/// advance. The cells are numbered from 0, their element ids their numbers and their centroids
+/// at the origin. Collective.
 ///
 /// Errors: those of [`Cells::new`] and of the steps.
 pub fn run(

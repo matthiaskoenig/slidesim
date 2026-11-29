@@ -618,6 +618,100 @@ fn failing_cell_block_agrees_on_2_processes() {
     assert!(first.starts_with("element "), "{first}");
 }
 
+/// The cells of the toy lobule on the processes of `p` in blocks of 7 points, the blocks 2 and
+/// 5 of the last process panicking (a bug in a block): the error of the first advance, as text,
+/// which is that of block 2, the first in order, and is kept (the next advance returns it and
+/// leaves the states as they were).
+fn panicking_cells(p: &Petsc) -> String {
+    let comm = p.comm();
+    let mesh = mesh(p, "lobule_toy.msh", 0);
+    let ceed = ceed();
+    let fine = finest(&mesh, &ceed);
+    let spec = CellsSpec {
+        areas: None,
+        solver: CellSolverKind::Batched,
+        ..linear_spec(vec![
+            parameter("k", Coefficient::Constant(0.1)),
+            parameter("d", Coefficient::Constant(0.01)),
+        ])
+    };
+    let setup = CellSetup::new(
+        &fine,
+        &mesh,
+        &spec,
+        &Maps::default(),
+        &Coefficient::Constant(0.2),
+    )
+    .unwrap();
+    let mut cells = BatchedCells::new(
+        &setup,
+        &spec,
+        &model("linear_uptake.xml"),
+        &ceed,
+        &common::parallel(),
+    )
+    .unwrap();
+    cells.set_block(7);
+    if comm.rank() == comm.size() - 1 {
+        cells.panic_in_blocks(&[5, 2]);
+    }
+    let blood = vec![1.0; cells.n_cells()];
+    let text = match advance(&mut cells, 0.0, 600.0, &blood) {
+        Err(e @ CellsError::Panicked(_)) => e.to_string(),
+        other => panic!("expected the panic of a block, got {other:?}"),
+    };
+    assert_eq!(text, "a bug: a thread panicked: a test panic in block 2");
+    let states = cells.states().to_vec();
+    match advance(&mut cells, 600.0, 1200.0, &blood) {
+        Err(e @ CellsError::Panicked(_)) => assert_eq!(e.to_string(), text),
+        other => panic!("expected the error again, got {other:?}"),
+    }
+    assert_eq!(cells.states(), states.as_slice());
+    text
+}
+
+/// A panic in two blocks of the cells on 1 and on 3 threads: the error of the first block in
+/// order on both, the same to the byte ([`panicking_cells`]).
+#[test]
+fn panicking_cell_block_is_the_error_on_threads() {
+    let Some(runs) = test_support::on_threads(
+        1,
+        &[1, 3],
+        "panicking_cell_block_is_the_error_on_threads",
+        || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            Some(panicking_cells(&p).into_bytes())
+        },
+    ) else {
+        return;
+    };
+    assert_eq!(runs[0], runs[1]);
+}
+
+/// A panic in two blocks of the cells of the second of 2 processes of 2 threads each: both
+/// processes return its error ([`panicking_cells`]), and neither waits for the other.
+#[test]
+fn panicking_cell_block_agrees_on_2_processes() {
+    let Some(runs) = test_support::on_threads(
+        2,
+        &[2],
+        "panicking_cell_block_agrees_on_2_processes",
+        || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            let text = panicking_cells(&p);
+            let texts = p.comm().gather_bytes(0, text.as_bytes()).unwrap()?;
+            Some(texts.concat())
+        },
+    ) else {
+        return;
+    };
+    let both = String::from_utf8(runs[0].clone()).unwrap();
+    let (first, second) = both.split_at(both.len() / 2);
+    assert_eq!(first, second);
+}
+
 /// An event of `linear_uptake.xml`: `A` is set to 0 at t = 1.
 const EVENT: &str = r#"<listOfEvents><event id="reset" useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="A"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>"#;
 

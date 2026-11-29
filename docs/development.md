@@ -76,8 +76,9 @@ The default profile is the full suite. CI runs the profile `ci`
   of the flow on the tagged mesh and of its conservative velocity and the bound of the multigrid
   iterations, and the 2-process runs of the mesh, the flow and the multigrid.
 
-They are 43 of the 594 tests and about 567 s of the 915 s of test time on a CI runner, most of it in
-tests which run alone. CI keeps the contracts and schemas, the mesher's fixture and small
+They were about 567 s of the 915 s of test time on a CI runner when last measured, before the
+bytes of the driven coupling on 1 and 4 threads (about 80 s locally) joined, most of it in tests
+which run alone. CI keeps the contracts and schemas, the mesher's fixture and small
 meshes, the toy lobule and the SPT toy study end to end through the CLI, and the 2-process runs
 of the other crates on both MPI implementations. A test which grows beyond 10 s on a CI runner
 joins the filter.

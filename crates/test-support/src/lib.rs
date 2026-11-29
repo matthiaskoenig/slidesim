@@ -28,6 +28,7 @@
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -101,7 +102,9 @@ pub fn threads() -> usize {
 /// gathering those of the others) for the test which started it, and returns `None`. Else runs
 /// `test` again, directly for one process and under `mpiexec` for several, once per entry of
 /// `threads`, and returns the results of each, in their order; `None`, with a message, where
-/// several processes need an `mpiexec` there is not. Panics unless every run passes.
+/// several processes need an `mpiexec` there is not. The results pass through files beside the
+/// test binary (in the target directory; unit tests have no `CARGO_TARGET_TMPDIR`), removed also
+/// when a run fails. Panics unless every run passes.
 pub fn on_threads(
     ranks: usize,
     threads: &[usize],
@@ -119,27 +122,37 @@ pub fn on_threads(
         eprintln!("skipped: no mpiexec");
         return None;
     }
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().expect("the directory of the test binary");
     let results = threads
         .iter()
         .map(|threads| {
-            let out = std::env::temp_dir().join(format!(
+            let file = Removed(dir.join(format!(
                 "slidesim-{test}-{ranks}-{threads}-{}.bin",
                 std::process::id()
-            ));
-            let _ = std::fs::remove_file(&out);
+            )));
+            let out = &file.0;
+            let _ = std::fs::remove_file(out);
             let env = [
                 (TEST_THREADS, threads.to_string()),
                 (TEST_OUT, out.display().to_string()),
             ];
             let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
             run_test(mpiexec.filter(|_| ranks > 1), ranks, test, &env);
-            let results = std::fs::read(&out)
-                .unwrap_or_else(|e| panic!("{test} on {threads} threads wrote no results: {e}"));
-            let _ = std::fs::remove_file(&out);
-            results
+            std::fs::read(out)
+                .unwrap_or_else(|e| panic!("{test} on {threads} threads wrote no results: {e}"))
         })
         .collect();
     Some(results)
+}
+
+/// A file removed when it is dropped, also in a panic.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Runs the test `test` of the current test binary on `ranks` processes, under `mpiexec` if

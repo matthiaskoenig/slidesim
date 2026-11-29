@@ -122,6 +122,9 @@ pub struct BatchedCells {
     parallel: Parallel,
     /// The points of a block ([`CELL_BLOCK`]).
     block: usize,
+    /// The blocks (by their order in an advance) which panic, for the tests of the errors of
+    /// the blocks ([`BatchedCells::panic_in_blocks`]): none in a run.
+    panics: Vec<usize>,
     /// The work of the cells spread over the processes.
     balance: Balance,
     /// The QFunction of the model, for the operators of the threads.
@@ -179,7 +182,24 @@ struct Batch {
 // `BatchedCells` keeps each `Batch` behind a `Mutex` and only the thread of its index uses it.
 // The library of the QFunction is shared (`Arc`), and its function only reads its inputs and
 // context and writes its outputs, with no state of its own, so the threads may call it at once.
+// The argument covers every field of `Batch` (the `Ceed` objects, the library and `capacity`):
+// a new field joins it, which `send_fields` asks for.
 unsafe impl Send for Batch {}
+
+/// Fails to compile when `Batch` gains a field: the SAFETY argument of its `Send` is to cover it.
+#[allow(dead_code)]
+fn send_fields(batch: Batch) {
+    let Batch {
+        capacity: _,
+        qfunction: _,
+        operator: _,
+        state: _,
+        parameters: _,
+        control: _,
+        counts: _,
+        _library: _,
+    } = batch;
+}
 
 impl Batch {
     /// The operator of the QFunction of `qmodel` for `n` points, with `context`, on a `Ceed` of
@@ -458,6 +478,7 @@ impl BatchedCells {
             batches,
             parallel: parallel.clone(),
             block: CELL_BLOCK,
+            panics: Vec::new(),
             n_parameters: qmodel.q.parameter_ids.len(),
             species: spec.species.iter().map(|l| l.species.clone()).collect(),
             state_ids: qmodel.q.state_ids.clone(),
@@ -487,6 +508,14 @@ impl BatchedCells {
     pub fn set_block(&mut self, block: usize) {
         assert!(block > 0, "a block of no points");
         self.block = block;
+    }
+
+    /// Makes the blocks `blocks` (by their order in an advance) of the next advances of this
+    /// process panic, with the message `a test panic in block <k>`: for the tests of the errors
+    /// of the blocks, which take the error of the first block in order, on every process.
+    #[doc(hidden)]
+    pub fn panic_in_blocks(&mut self, blocks: &[usize]) {
+        self.panics = blocks.to_vec();
     }
 
     /// An estimate of the memory of the cells of this process in bytes: the vectors of the
@@ -686,14 +715,17 @@ impl BatchedCells {
     fn run_points(&mut self, context: &RosenbrockContext, m: usize) -> Result<()> {
         let capacity = capacity(m, self.block);
         let (batches, qmodel, resource) = (&self.batches, &*self.qmodel, &*self.resource);
+        let panics = &self.panics;
         let mut blocks = blocks(&mut self.points, m, self.block);
         let ran: Vec<Result<()>> = self.parallel.run(|| {
             blocks
                 .par_iter_mut()
                 // One block per task: a thread which is done takes the next.
                 .with_max_len(1)
-                .map(|block| {
+                .enumerate()
+                .map(|(k, block)| {
                     catch_panic(|| {
+                        assert!(!panics.contains(&k), "a test panic in block {k}");
                         let mut batch = lock(&batches[thread_index()?]);
                         let n = block.control.len() / CONTROL;
                         if batch.as_ref().is_none_or(|b| b.capacity < n) {

@@ -8,7 +8,10 @@
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
 //! for the failing one in a collective call forever; each failing process prints its error
-//! prefixed with its rank. So does a panic (a bug): `[rank <k>] panic: <message> (at <location>)`.
+//! prefixed with its rank. So does a panic (a bug): `[rank <k>] panic: <message> (at <location>)`,
+//! which ends every process; a panic in a block of work of a thread of the pool (the cells)
+//! prints that line too and then ends the run as an error, `a bug: a thread panicked: <message>`
+//! (exit code 1, through `MPI_Abort` on several processes).
 //! An error which every process meets at the same point ([`simulation::OnEveryProcess`], as an
 //! error of the mesher on process 0, which reaches the others) ends each process alone: each
 //! prints it prefixed with its rank and exits with 1, without `MPI_Abort`.
