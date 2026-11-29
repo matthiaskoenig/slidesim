@@ -47,29 +47,35 @@ is its part A, "Base and order").
   `zonation.um_per_px` and `Mesh::from_tagged` go, no aliases.
 - **Contract changes at the root:** `crates/contracts`, the schemas, `docs/contracts.md`, every
   consumer (Rust, `wasm/js`, the viewer, testdata, the docs).
-- **2D results** stay within relative 1e-12 of `main` (44bb5b5) except the named zonation change
-  (Task 2, regenerated in Task 3).
-- **`scripts/check.sh` passes at the end of every task**, with one named exception: at the end of
-  Task 2 only the assertions on values of generated-lobule runs fail (the ruling wants their
-  regeneration in a commit of its own, Task 3); Task 2's report lists them.
+- **Base.** The worktree's local `main` is stale (dab348f). Every bitwise comparison and the
+  whole-branch review diff run against 44bb5b5 (`origin/main`), never local `main`.
+- **2D results** stay within relative 1e-12 of 44bb5b5 except the named zonation change (Task 2,
+  regenerated in its second commit).
+- **`scripts/check.sh` passes at the end of every task.** Task 2 has two commits (the code, then
+  the regeneration of the values it changes); the check is green after the second. Never mark
+  an assertion `#[ignore]` to get there.
 - **Units** um, s; lengths of the generator in um.
 
 ## Review Focus
 
 1. **Specs at the edge of the contract** (jitter 0.25 with the largest radii the 2D check
    allows): the generator either meshes or refuses with `VesselsTooClose`, never an Mmg failure,
-   a panic or a hang. Task 6 test `edge_specs_mesh_or_refuse`.
-2. **Mmg failing** (a strong or low failure, the wasm memory cap): a named error with the step
-   (`adapt` or `level set`) and Mmg's code, on every process of a run, no process waiting. Task 1
-   test `mmg_failure_is_an_error`, Task 8 test `failure_of_a_3d_lobule_on_process_0_stops_all`.
+   a panic or a hang. Task 5 test `edge_specs_mesh_or_refuse`.
+2. **Mmg failing** (a real failure, provoked through Mmg's memory cap `memory_mb`, as the wasm
+   memory cap would): a named error with the step (`adapt` or `level set`) and Mmg's code, on
+   every process of a run, no process waiting. Task 1 tests `mmg_failure_is_an_error` (the real
+   failure) and `wrong_sizes_length_is_invalid_mesh`, Task 7 test
+   `failure_of_a_3d_lobule_on_process_0_stops_all` (the broadcast).
 3. **The P1 zonation on refined levels**: vertices of a refined level lie inside the hole circles
    (chord midpoints) where the distance clamps; the values stay in [0, 1], finite, and the
    gradient finite on every level. Task 2 test `zonation_is_bounded_on_every_level`.
 4. **Where three surfaces meet** (a portal tract crossing the lateral border and a plane): every
-   boundary face gets a tag, and the tissue is one connected piece (no sliver cut off between a
-   tube and the bisector). Task 6 test `ring_1_faces_are_tagged_and_connected`.
+   boundary face gets a tag, the faces at a crease go to the nearer surface only within the band
+   `h_w` of the crease, and the tissue is one connected piece (no sliver cut off between a tube
+   and the bisector). Task 5 tests `ring_1_faces_are_tagged_and_connected` and
+   `faces_at_a_crease_go_to_the_nearer_surface`.
 5. **A 3D `mesh.json` given back** (the inputs' mesh of the browser build, `Inputs.mesh`): it
-   parses as tetrahedra, and a 2D mesh with a 3D scene (or the reverse) is a named error. Task 7
+   parses as tetrahedra, and a 2D mesh with a 3D scene (or the reverse) is a named error. Task 6
    test `generated_mesh_round_trips_through_json`, `input_mesh_dimension_must_match_the_scene`.
 
 ## Shared files with feat/parallel
@@ -85,15 +91,17 @@ Shared, and how part A keeps its side small:
 | `crates/mesh/src/lib.rs` | T8 (partition weights in `from_dm`, `select_partitioner`) | `from_dm` untouched; changes in `generate`, `from_generated`, `mesh_serial`, docs |
 | `crates/pde/src/coefficients.rs` | T5 (`PointData` to `Arc`) | only `map_values_at` and its two callers; `PointData` untouched |
 | `crates/pde/src/discretization.rs` | T5 (`Shared` to `Arc`) | two new methods appended at the end of `impl Discretization` |
+| `crates/pde/Cargo.toml` | T5 (dependencies) | one line: `mesher` as a dev-dependency (Task 2) |
 | `crates/slidesim/src/main.rs` | T3 (`--threads`) | only the help text of `mesh` |
-| `crates/slidesim-wasm/src/lib.rs`, its `Cargo.lock` | T11, lock | the type of the inputs' mesh and of the quality (two lines); lock gains `mmg-sys` |
+| `crates/slidesim-wasm/src/lib.rs` | T11 | the type of the inputs' mesh and of the quality (two lines) |
+| `crates/slidesim-wasm/Cargo.lock` | lock | gains `mmg-sys` under `mesher` in Task 1 (`scripts/wasm/build.sh:140` builds `--locked`, so the browser step of Task 1's check needs it) |
 | `crates/cells/tests/engine.rs` | T13 | one `Maps::get` call site |
-| `crates/slidesim/tests/{cli,driven,coupled}.rs` | T1-T8 tests | new CLI tests go into a new file `tests/mesh3d.rs`; only the regenerated values (Task 3) touch these |
+| `crates/slidesim/tests/{cli,driven,coupled}.rs` | T1-T8 tests | new CLI tests go into a new file `tests/mesh3d.rs`; the regenerated values (Task 2's second commit) touch these, and Task 7 moves the helpers `slidesim`, `slidesim_parallel`, `mesh_args` out of `cli.rs` into `tests/common/mod.rs` (moved, not copied) |
 | `docs/contracts.md`, `docs/usage.md`, `docs/development.md` | T1, T3, T9, T11 | edits in the scene/1 and `slidesim mesh` sections, one crate row |
-| `docs/results/2026-11-driven-coupling.md`, `docs/results/index.md`, `zensical.toml` | T1, T9 | numbers lines only (Task 3); one nav line each (Task 8) |
+| `docs/results/2026-11-driven-coupling.md`, `docs/results/index.md`, `zensical.toml` | T1, T9 | numbers lines only (Task 2's second commit); one nav line each (Task 7) |
 | `Cargo.lock` | rayon | `mmg-sys` |
 
-If `feat/parallel` merged first, Task 3 regenerates on top of it, and its ledger
+If `feat/parallel` merged first, Task 2's regeneration commit goes on top of it, and its ledger
 (`docs/results/2026-11-parallel.md`, measured on the raster zonation) gets a one-line note, not
 new numbers. If part A merged first, the parallel rebase reruns its `bitwise_vs.sh` against the
 new parent.
@@ -103,12 +111,20 @@ new parent.
 - `tol` of the surfaces that are no tubes (step 5's `wall_um^2 / (4 r)` is 0 for `r` infinite):
   the planes 1e-6 um (exact faces of the box), the lateral bisector `interior_um^2 / R` (its P1
   cut at the interior size).
-- The size field keeps 2D's small-vessel cap: `h_w = min(wall_um, 2 pi r / 12)` (Task 5).
-- Seeding per height: `k = 0` is the 2D draw, so the plane `z = 0` is the 2D lobule (Task 5).
+- The size field keeps 2D's small-vessel cap: `h_w = min(wall_um, 2 pi r / 12)` (Task 4).
+- Seeding per height: `k = 0` is the 2D draw, so the plane `z = 0` is the 2D lobule (Task 4).
 - The tissue is the positive side of the level set, Mmg's `MG_PLUS` (checked in Task 1).
-- `Inputs.mesh` (the browser build's mesh of the inputs) takes a 3D `mesh.json` too (Task 7).
-- The fixtures of the zonation change are regenerated in Task 3's own commit; Task 2 ends with
-  exactly those red (Global Constraints).
+- `Inputs.mesh` (the browser build's mesh of the inputs) takes a 3D `mesh.json` too (Task 6).
+- The fixtures of the zonation change are regenerated in Task 2's second commit (fixtures and
+  `docs/results` numbers together); the first commit's body names the value assertions that the
+  code changes (Global Constraints).
+- `p1_gradients` returns `[f64; 2]` (2D), as the existing `quadrature_points` and
+  `map_gradients_at` are 2D; part B generalises them together (Task 2).
+- The 2D displaced lattice, Delaunay and corners per height are one function that `Lobules` and
+  `Lobules3d` both call, not a copy (Task 4).
+- The faces at a crease (where a tube meets the lateral bisector, chamfered by Mmg by O(h)) go to
+  the nearer surface within `h_w` of the crease; a face claimed by no surface outside that band
+  stays an error (Task 5).
 
 ---
 
@@ -119,7 +135,9 @@ new parent.
   `crates/mesher/src/mmg.rs`.
 - Modify: `crates/mesher/{Cargo.toml,src/lib.rs}` (`mod mmg`, `MesherError::Mmg`), `Cargo.toml`
   (workspace dependency `mmg-sys = { path = "crates/mmg-sys" }`), `Cargo.lock`,
-  `docs/development.md` (crate row), `docs/licenses.md` (one line: mmg-sys binds the same Mmg).
+  `crates/slidesim-wasm/Cargo.lock` (gains `mmg-sys` under `mesher`; the browser build of
+  check.sh is `--locked`), `docs/development.md` (crate row), `docs/licenses.md` (one line:
+  mmg-sys binds the same Mmg).
 
 **Interfaces:**
 - Produces (`mmg-sys`): the raw bindings of `mmg/mmg3d/libmmg3d.h` (allowlist `MMG3D_.*`,
@@ -137,8 +155,10 @@ new parent.
     (`MMG3D_mmg3dls` with the metric of `set_sizes`, `MMG3D_IPARAM_iso` 1, `MMG3D_DPARAM_ls` 0);
   - `vertices(&self) -> Vec<[f64; 3]>`;
   - `tetrahedra(&self) -> Vec<([u32; 4], i32)>` (0-based, with Mmg's reference);
-  - `struct Mmg3dOptions { gradation: f64, hausdorff: f64, verbosity: i32 }` (`Default`:
-    1.3, 0.01, -1), angle detection on.
+  - `struct Mmg3dOptions { gradation: f64, hausdorff: f64, verbosity: i32, memory_mb:
+    Option<i32> }`: `hausdorff` (um) has no unit-free default, so there is no `Default`;
+    `Mmg3dOptions::new(hausdorff: f64)` sets gradation 1.3, verbosity -1, `memory_mb` `None`
+    (`Some(m)` sets `MMG3D_IPARAM_mem`); angle detection on.
   - `MesherError::Mmg { step: &'static str, code: i32 }`: "Mmg failed in {step} (code {code})";
     `MMG5_LOWFAILURE` is an error too.
   - The sign convention: after `cut`, the tetrahedra where the level set is positive carry
@@ -161,25 +181,31 @@ fn init_check_and_free_a_tetrahedron() {
 ```rust
 #[test]
 fn adapt_refines_a_cube_to_the_size() {
-    // one cube, sizes 250: more than 6 tetrahedra, every one of positive volume,
+    // hausdorff 1.0 (the flat cube is insensitive to it); one cube, sizes 250: more than 6 tetrahedra, every one of positive volume,
     // |sum of volumes - 1e9| <= 1e-9 * 1e9, mean edge length within [0.7, 1.4] * 250.
 }
 #[test]
 fn cut_keeps_the_sign_of_the_level_set() {
-    // 10^3 cubes of side 100, sizes 50, phi = |x - (500,500,500)| - 300:
+    // hausdorff 1.0 (= h^2 / (8 r) = 50^2 / (8 * 300)); 10^3 cubes of side 100, sizes 50, phi = |x - (500,500,500)| - 300:
     // volume of the MG_PLUS tetrahedra = 1e9 - 4/3 pi 300^3 within 1 %,
     // of the MG_MINUS ones = 4/3 pi 300^3 within 1 %.
 }
 #[test]
+fn wrong_sizes_length_is_invalid_mesh() {
+    // Mmg3d::new(&[], &[]) is Err(InvalidMesh); set_sizes with a length other than the vertex
+    // count is Err(InvalidMesh) whose message names both counts; never a panic.
+}
+#[test]
 fn mmg_failure_is_an_error() {
-    // Mmg3d::new(&[], &[]) and set_sizes of the wrong length: Err(MesherError::Mmg { .. })
-    // or InvalidMesh naming the counts; never a panic.
+    // a real failure: the 10^3 cube of cut_keeps..., sizes 5 (fine), options with
+    // memory_mb Some(1): adapt is Err(MesherError::Mmg { step: "adapt", code }) with code != 0
+    // and the message "Mmg failed in adapt (code {code})"; never a panic.
 }
 ```
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `taskset -c 5-9 nice -n 10 cargo nextest run -p mmg-sys -p mesher --test-threads 2 -E 'test(init_check) | test(/adapt_refines|cut_keeps|mmg_failure/)'`
+Run: `taskset -c 5-9 nice -n 10 cargo nextest run -p mmg-sys -p mesher --test-threads 2 -E 'test(init_check) | test(/adapt_refines|cut_keeps|mmg_failure|wrong_sizes/)'`
 Expected: FAIL (crate and module missing).
 
 - [ ] **Step 3: Implement `mmg-sys`**
@@ -198,7 +224,8 @@ The crate docs say so.
 - [ ] **Step 5: Run the tests to verify they pass**
 
 Same command. Expected: PASS. Then `PROC_CPUS=5-9 TEST_THREADS=2 CARGO_BUILD_JOBS=5 scripts/check.sh`
-(includes the browser build: mmg-sys must compile for wasm32-wasip1).
+(includes the browser build: mmg-sys must compile for wasm32-wasip1, with the updated
+`crates/slidesim-wasm/Cargo.lock` under `--locked`).
 
 - [ ] **Step 6: Commit**
 
@@ -213,12 +240,19 @@ Same command. Expected: PASS. Then `PROC_CPUS=5-9 TEST_THREADS=2 CARGO_BUILD_JOB
   and its check go), `schemas/scene-1.schema.json` (regenerated), `crates/contracts/tests/contracts.rs`,
   `testdata/contracts/scene-lobules*.json`, `testdata/studies/lobules/{scene,ring1.scene}.json`;
   `crates/maps/src/lib.rs`; `crates/pde/src/{discretization,coefficients,flow}.rs`;
-  `crates/cells/src/parameters.rs`; `crates/simulation/src/{lib,inputs}.rs`;
+  `crates/cells/src/parameters.rs`; `crates/pde/Cargo.toml` (`mesher` a dev-dependency, for the
+  test `zonation_is_bounded_on_every_level`); `crates/simulation/src/{lib,inputs}.rs`;
   `crates/mesher/src/lobules.rs` (`Lobules::bounds` goes if nothing else uses it), its tests;
   `crates/cells/tests/engine.rs`, `crates/pde/tests/coefficients.rs` (call sites of `Maps::get`);
   `docs/contracts.md` (the `zonation` row, the paragraph after the table, the JSON example),
   `docs/methods/meshing.md` (section Zonation), `docs/methods/perfusion.md` (the gradient of the
   generated zonation is elementwise).
+- Modify in the second commit (values only): the tests that the first commit leaves red
+  (`crates/slidesim/tests/{cli,driven,coupled}.rs`, `crates/simulation/tests/simulation.rs`,
+  `wasm/js/test/node.test.mjs`, as the check shows), `docs/results/*.md` and `docs/examples.md`
+  where a number comes from a generated-lobule run and depends on the zonation (flows, uptakes,
+  outlets, balances, counts of steps and iterations; not the meshes of
+  `2026-11-m4-meshing.md`, which do not depend on it).
 - Test: `crates/maps/tests/maps.rs`, `crates/pde/tests/coefficients.rs`, new
   `crates/cells/tests/vertex_maps.rs`, the unit tests of `crates/simulation/src/lib.rs`.
 
@@ -235,7 +269,8 @@ Same command. Expected: PASS. Then `PROC_CPUS=5-9 TEST_THREADS=2 CARGO_BUILD_JOB
     (one per local node, order of `node_coordinates`) at the quadrature points, in the layout of
     `quadrature_points` (`basis_values` and `cell_dofs`);
   - `pub fn p1_gradients(&self, nodal: &[f64]) -> Vec<[f64; 2]>`: its elementwise gradient at
-    each quadrature point (constant per cell, from the cell's vertex coordinates).
+    each quadrature point (constant per cell, from the cell's vertex coordinates). The `[f64; 2]`
+    is 2D, as `quadrature_points` and `map_gradients_at` are; part B generalises them together.
 - `coefficient_values(disc, c, maps)` keeps its signature; `coefficient_values_at` and
   `map_gradients_at` lose `points` and `cell` (both callers pass the quadrature points with
   `i / q`). For a `VertexMap`: nodal values `map.value(x)` at `disc.node_coordinates()`, then
@@ -286,8 +321,8 @@ fn zonation_is_bounded_on_every_level() {
 "points": [[0, 0], [1000, 1000]]}` of `VertexMap` `lin = 2 + x`: each cell's value equals
 `2 + x_c` (x_c the x of its tissue centroid, the weighted quadrature mean) within 1e-12 relative.
 
-`crates/simulation/src/lib.rs` unit test `zonation_map_is_the_exact_position`: at 5 points of
-the lobule scene, `zonation_map(spec)?.value(&x) == Lobules::new(spec)?.position(x)` bitwise.
+`crates/simulation/src/lib.rs` unit test `zonation_map_is_the_exact_position` (Task 7 moves it to
+the signature with the dimension): at 5 points of the lobule scene, `zonation_map(spec)?.value(&x) == Lobules::new(spec)?.position(x)` bitwise.
 
 `crates/contracts/tests/contracts.rs`: `scene-lobules.json` without `um_per_px` loads; a scene
 with `"zonation": {"map": "z", "um_per_px": 2}` is a parse error naming `um_per_px`
@@ -313,45 +348,33 @@ Run: `PROC_CPUS=5-9 TEST_THREADS=2 CARGO_BUILD_JOBS=5 scripts/check.sh`
 Expected: every failure is an assertion on a value of a generated-lobule run (candidates:
 `crates/slidesim/tests/{cli,driven,coupled}.rs`, `crates/simulation/tests/simulation.rs`,
 `wasm/js/test/node.test.mjs`). A failure on a raster map, a gmsh or polygons scene, or a crash is
-a bug of this task: fix it here. Write the list into the task report for Task 3.
+a bug of this task: fix it here. Keep the list for the regeneration.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 6: Commit 1 (the code)**
 
 `feat(maps): the generated zonation a P1 field on each mesh level, its gradient elementwise; zonation.um_per_px removed`
-(the body names the failing value assertions and that Task 3's commit regenerates them).
+(the body names the red value assertions and that the next commit regenerates them).
 
----
+- [ ] **Step 7: Inventory the regeneration**
 
-### Task 3: The 2D lobule fixtures and results regenerated for the P1 zonation
-
-**Files:**
-- Modify: the test files of Task 2's list (values only), `docs/results/*.md` and
-  `docs/examples.md` where a number comes from a generated-lobule run and depends on the
-  zonation (flows, uptakes, outlets, balances, counts of steps and iterations; not the meshes of
-  `2026-11-m4-meshing.md`, which do not depend on it).
-
-**Interfaces:** none (values only).
-
-- [ ] **Step 1: Inventory**
-
-For each failing assertion of Task 2 and each docs number: the test or script that makes it
+For each failing assertion of Step 5 and each docs number: the test or script that makes it
 (`scripts/bench/{coupled,split_step,transport}.sh`, the CLI runs the page quotes), its CPU time
 estimate on 5 CPUs. Runs above 30 minutes: ask the controller to schedule them (the track
 pauses while the parallel plan measures scaling).
 
-- [ ] **Step 2: Rerun and update**
+- [ ] **Step 8: Rerun and update**
 
 Each value from its rerun on `taskset -c 5-9` under `scripts/lib/proc.sh`; record old, new and the
 relative change. Timing columns keep their numbers with a note that they were measured on the
 raster zonation, unless the page's subject is timing and it was rerun anyway. A dated page gets
-a line under its title: "Regenerated 2026-11-.. for the P1 zonation (Task 3 of the 3D part A)".
+a line under its title: "Regenerated 2026-11-.. for the P1 zonation (Task 2 of the 3D part A)".
 
-- [ ] **Step 3: Verify**
+- [ ] **Step 9: Verify**
 
 Run: `PROC_CPUS=5-9 TEST_THREADS=2 CARGO_BUILD_JOBS=5 scripts/check.sh`
-Expected: all checks passed.
+Expected: all checks passed. The task ends green.
 
-- [ ] **Step 4: Commit (its own commit)**
+- [ ] **Step 10: Commit 2 (the regeneration, fixtures and docs numbers together)**
 
 `test: the 2D lobule fixtures and docs/results numbers regenerated for the P1 zonation`; the body
 states the largest relative deviation of a fixture and the headline numbers old -> new (the
@@ -360,7 +383,7 @@ tracer).
 
 ---
 
-### Task 4: The scene contract of 3D lobules
+### Task 3: The scene contract of 3D lobules
 
 **Files:**
 - Modify: `crates/contracts/src/scene.rs`, `schemas/scene-1.schema.json` (regenerated),
@@ -417,16 +440,19 @@ Same command, then `scripts/check.sh` as in the constraints. Expected: PASS.
 
 ---
 
-### Task 5: The 3D lobule geometry
+### Task 4: The 3D lobule geometry
 
 **Files:**
 - Create: `crates/mesher/src/curve.rs`, `crates/mesher/src/lobules3d.rs`,
   `crates/mesher/src/random.rs` (SplitMix64 moved out of `lobules.rs`, 2D draws unchanged),
-  `crates/mesher/tests/lobules3d.rs`.
-- Modify: `crates/mesher/src/{lib.rs,lobules.rs}`.
+  `crates/mesher/tests/lobules3d.rs`, `crates/mesher/tests/common/mod.rs` (`spec3`, shared by the
+  test binaries `lobules3d` and `volume`; Task 5 adds `prism_mesh`).
+- Modify: `crates/mesher/src/{lib.rs,lobules.rs}` (the displaced lattice, the Delaunay and the
+  corners per height factored out of `Lobules::new` into one function that `Lobules` and
+  `Lobules3d` both call).
 
 **Interfaces:**
-- Consumes: `LobuleSpec::axial()` (Task 4).
+- Consumes: `LobuleSpec::axial()` (Task 3).
 - Produces:
   - `pub struct Curve`: `Curve::new(points: Vec<[f64; 3]>) -> Result<Curve, MesherError>` (at
     least 2 points, consecutive points distinct; centripetal Catmull-Rom, alpha 0.5, the end
@@ -446,12 +472,13 @@ Same command, then `scripts/check.sh` as in the constraints. Expected: PASS.
     the walls, clamped at 0); `bounds(&self) -> [[f64; 3]; 2]` (z exactly `[0, H]`).
   - `MesherError::VesselsTooClose { a: String, a_at: [f64; 3], b: String, b_at: [f64; 3],
     clearance_um: f64, required_um: f64 }`: "the walls of {a:?} at (x, y, z) um and {b:?} at
-    (x, y, z) um are {clearance} um apart, less than 2 wall_um = {required} um" (the points are
-    the nearest points of the two axes, so their z is the height).
+    (x, y, z) um are {clearance_um:.2} um apart, less than 2 wall_um = {required_um:.2} um" (the
+    points are the nearest points of the two axes, so their z is the height).
 - Decisions the implementer cannot make alone:
   - Control heights `z_k = k H / m`, `m = max(1, round(H / s))`.
-  - Seeding: height `k = 0` draws from `Random(seed)` exactly as the 2D generator (two draws per
-    vein in lattice order), so the plane `z = 0` is the 2D lobule of the same spec; height
+  - Seeding: height `k = 0` draws from `Random(seed)` through the function shared with the 2D
+    generator (two draws per vein in lattice order), so the plane `z = 0` is the 2D lobule of the
+    same spec; height
     `k >= 1` from `Random(s_k)`, `s_k` the first output of SplitMix64 seeded with
     `seed ^ (k as u64).wrapping_mul(0xd1b5_4a32_d192_ed03)`, same draw order.
   - Portal tracts: per height the Delaunay triangulation of the displaced points (as 2D), a
@@ -465,7 +492,8 @@ Same command, then `scripts/check.sh` as in the constraints. Expected: PASS.
     pair by bounding boxes, minimized by Newton from the closest control points).
 
 - [ ] **Step 1: Write the failing tests** (`crates/mesher/tests/lobules3d.rs`; `spec3(R, rings,
-  jitter, seed, H, s)` with centre 0.1 R, corner 0.08 R, wall 5, interior 20 unless named)
+  jitter, seed, H, s)` lives in `tests/common/mod.rs`, with centre 0.1 R, corner 0.08 R, wall 5,
+  interior 20 unless named)
 
 ```rust
 #[test] fn control_heights() {
@@ -483,7 +511,7 @@ Same command, then `scripts/check.sh` as in the constraints. Expected: PASS.
     // every displacement from the lattice point <= jitter R + 1e-12.
 }
 #[test] fn nearest_point_beats_dense_sampling() {
-    // a wandering curve (rings 0, jitter 0.25, seed 3) and the tilted line through
+    // R 300; a wandering curve (rings 0, jitter 0.25, seed 3) and the tilted line through
     // (0,0,0), (100,0,300), (200,0,600); 200 seeded points of the box: d_newton <= d_sampled + 1e-9
     // and d_sampled - d_newton <= 1e-3 (10^4 samples per segment).
 }
@@ -501,8 +529,10 @@ Same command, then `scripts/check.sh` as in the constraints. Expected: PASS.
     // axis' nearest point), monotone along the segment between the two axes at fixed z.
 }
 #[test] fn size_field_values() {
-    // rings 0, jitter 0, R 300: on the radial line from the central axis: h_w at the wall,
-    // h_w at 2 h_w, interior_um at 10 interior_um (where no portal wall is nearer), linear between.
+    // rings 0, jitter 0, R 300, interior_um 10 (centre 30, corner 24, wall 5): on the radial line
+    // from the central axis: h_w at the wall, h_w at 2 h_w, interior_um 10 at radius 130 (10
+    // interior_um from the wall; every portal wall is at least 146 um away there, so the interior
+    // size holds in every direction), linear between.
 }
 #[test] fn clearance_violation_is_an_error() {
     // R 100, centre 20, corner 20, jitter 0, wall 35, interior 40 (passes the 2D check, gap 60):
@@ -519,7 +549,7 @@ Expected: FAIL (module missing).
 - [ ] **Step 3: Implement `random.rs`, `curve.rs`, `lobules3d.rs`**
 
 The 2D tests (`crates/mesher/tests/lobules.rs`) must stay bitwise: `Random` moves, its draws do
-not change.
+not change, and `Lobules::new` calls the shared lattice function (no copy of its lines 186-240).
 
 - [ ] **Step 4: Run them to verify they pass, then the check**
 
@@ -531,16 +561,17 @@ Same command; then `scripts/check.sh` as in the constraints. Expected: PASS.
 
 ---
 
-### Task 6: The volume mesher: Kuhn box, mmg3d, mmg3dls, tagging and quality
+### Task 5: The volume mesher: Kuhn box, mmg3d, mmg3dls, tagging and quality
 
 **Files:**
 - Create: `crates/mesher/src/volume.rs`, `crates/mesher/src/tetra.rs` (`TetMesh`, `validate`,
   `TetQuality`), `crates/mesher/tests/volume.rs`.
-- Modify: `crates/mesher/src/{lib.rs,lobules3d.rs}` (`Lobules3d::domain`), `scripts/check.sh` (a
-  release step for `lobule_3d_quality_heavy`, beside the 2D heavy sweep).
+- Modify: `crates/mesher/src/{lib.rs,lobules3d.rs}` (`Lobules3d::domain`),
+  `crates/mesher/tests/common/mod.rs` (`prism_mesh()`: the mesh of `straight_lobule_is_a_prism`),
+  `scripts/check.sh` (a release step for `lobule_3d_quality_heavy`, beside the 2D heavy sweep).
 
 **Interfaces:**
-- Consumes: `Mmg3d` (Task 1), `Lobules3d` (Task 5).
+- Consumes: `Mmg3d` (Task 1), `Lobules3d` (Task 4).
 - Produces:
   - `pub struct TetMesh { pub tags: Vec<MeshTag>, pub vertices: Vec<[f64; 3]>, pub tetrahedra:
     Vec<[u32; 4]>, pub tetrahedron_tags: Vec<u16>, pub faces: Vec<[u32; 3]>, pub face_tags:
@@ -553,13 +584,15 @@ Same command; then `scripts/check.sh` as in the constraints. Expected: PASS.
     pub wall_deviation: Option<f64>, pub edge_ratio: Option<[f64; 2]> }` (`Serialize`):
     `dihedral_15_share` the fraction of dihedral angles of at least 15 degrees, `components` the
     tetrahedra connected through faces, `wall_deviation` the largest `|d_s(v)| / tol_s` over the
-    vertices of the tagged faces (at most 1), `edge_ratio` against the size field. The two
-    options are `None` for a mesh read from a file. `TetMesh::quality(&self, size: Option<&dyn
-    Fn([f64; 3]) -> f64>) -> Result<TetQuality, MesherError>`.
+    vertices of the tagged faces (at most 1), `edge_ratio` against the size field.
+    `TetMesh::quality(&self, domain: Option<&VolumeDomain>) -> Result<TetQuality, MesherError>`
+    takes the size and the surfaces from the domain; with `None` (a mesh read from a file, gmsh)
+    both options are `None`.
   - `pub struct Surface<'a> { pub tag: u16, pub distance: Box<dyn Fn([f64; 3]) -> f64 + 'a>,
     pub tol: f64 }`; `pub struct VolumeDomain<'a> { pub tags: Vec<MeshTag>, pub volume_tag: u16,
     pub bounds: [[f64; 3]; 2], pub level_set: Box<dyn Fn([f64; 3]) -> f64 + 'a>, pub size:
-    Box<dyn Fn([f64; 3]) -> f64 + 'a>, pub surfaces: Vec<Surface<'a>> }`.
+    Box<dyn Fn([f64; 3]) -> f64 + 'a>, pub surfaces: Vec<Surface<'a>>, pub crease_band: f64 }`
+    (`crease_band` in um: for the lobules the smallest tube `h_w`).
   - `pub fn generate_volume(domain: &VolumeDomain) -> Result<(TetMesh, TetQuality),
     MesherError>`; `Lobules3d::domain(&self, spec: &LobuleSpec) -> VolumeDomain<'_>`.
   - `MesherError::UntaggedFace { at: [f64; 3] }`: "a boundary face at (x, y, z) um lies on no
@@ -569,16 +602,21 @@ Same command; then `scripts/check.sh` as in the constraints. Expected: PASS.
      in every cube) of spacing `interior_um` in x and y, extended by one cell beyond `bounds`;
      in z `nz = max(1, ceil(H / interior_um))` layers of `H / nz`, so `z = 0` and `z = H` are
      exact faces.
-  2. `adapt` to `sizes = size(v)` at the box vertices (gradation 1.3, hausdorff `tol_min / 2`,
-     `tol_min` the smallest `tol` of the surfaces).
+  2. `adapt` to `sizes = size(v)` at the box vertices (gradation 1.3, hausdorff
+     `tol_tube / 2 = min h_w^2 / (8 r)` over the tubes, which is `h_w` at the walls; the planes,
+     the sides and the bisector do not count). `Mmg3dOptions::new(hausdorff)` with the same value
+     goes to `adapt` and to `cut`.
   3. `level_set(v)` and `size(v)` again at the adapted vertices; one `cut`.
   4. Keep the `MG_PLUS` tetrahedra, drop the unused vertices (order kept), rotate each
      tetrahedron to a positive orientation; an inverted one (volume <= 0) is
      `InvalidMesh("tetrahedron {i} at (x, y, z) um is inverted")`.
   5. Tag the boundary faces (one tetrahedron): for every surface `e_s = max over the three
      vertices of |d_s(v)| / tol_s`; the face takes the surface of smallest `e_s` (ties: smaller
-     `|d_s(centroid)| / tol_s`, then the order of `surfaces`); `e_s > 1` for all is
-     `UntaggedFace`.
+     `|d_s(centroid)| / tol_s`, then the order of `surfaces`). If `e_s > 1` for all, the face may
+     lie at a crease, where a tube meets the lateral bisector and Mmg chamfers the P1 cut by
+     O(h): when at least two surfaces have `|d_s(centroid)| <= crease_band`, the face is claimed
+     by the nearer of them (smallest `|d_s(centroid)|`); a face claimed by no surface outside
+     that band is `UntaggedFace`.
   6. Lobules' surfaces, in this order: the planes `z = 0`, `z = H` (`outer_tag`, `tol` 1e-6 um,
      exact box faces); every tube (its tag, `|x - c(z*)| - r` of that vessel, `tol = h_w^2 /
      (4 r)`); the lateral border (`outer_tag`, `border_distance`, `tol = interior_um^2 / R`).
@@ -588,26 +626,40 @@ Same command; then `scripts/check.sh` as in the constraints. Expected: PASS.
 
 ```rust
 #[test] fn straight_tube_walls_are_the_cylinder() {
-    // box [0,200]^2 x [0,100], tube x = y = 100, r 30; level_set = min(hypot - 30,
-    // x, 200 - x, y, 200 - y); size wall 5 to 10, linear to 20 at 200; surfaces: planes,
-    // tube (tol 25 / 120), four sides (tol 1e-6).
+    // no crease in this domain: box [0,200]^2 x [0,100], tube axis x = y = 100, r 30, outer
+    // boundary the coaxial cylinder r 90; level_set = min(hypot - 30, 90 - hypot); size wall 5
+    // to 10, linear to 20 at 200; surfaces: planes z = 0 and z = 100 (exact box faces, tol 1e-6),
+    // tube (tol 25 / 120), outer cylinder (tol 20^2 / 360); crease_band 5.
     // Every vertex of a tube face: |hypot - 30| <= 25.0 / 120.0; for 360 x 21 points of the
-    // cylinder the nearest tube-face vertex is within 5.0; volume = 200*200*100 - pi 30^2 100
+    // cylinder the nearest tube-face vertex is within 5.0; volume = pi (90^2 - 30^2) 100
     // within 0.5 %; every tag has faces; components == 1; min_dihedral_deg > 0.
 }
 #[test] fn untagged_face_is_an_error() {
-    // the same domain without the tube surface: Err(UntaggedFace { at }) with
-    // |hypot(at - axis) - 30| <= 1.0.
+    // the same domain without the tube surface: Err(UntaggedFace { at }) with the centroid near
+    // the tube, |hypot(at - axis) - 30| <= 1.0 (no other surface within crease_band of it).
+}
+#[test] fn faces_at_a_crease_go_to_the_nearer_surface() {
+    // spec3(R 100, rings 0, jitter 0, H 60, s 30), centre 15, corner 12, wall 4, interior 12:
+    // the portal tracts lie on the lateral border (their axes on the bisector corners), so each
+    // meets the bisector in a crease. generate_volume is Ok: every boundary face (one
+    // tetrahedron) has a tag, i.e. faces.len() == the boundary faces counted from the
+    // tetrahedra. Let band = the faces of outer_tag whose centroid is within h_w of a portal
+    // surface and strictly between the planes (0 < z < H); their total area < 2 * h_w * L, with
+    // L the total length of the creases (the curves where a portal tube meets the bisector,
+    // from the straight geometry: 2 H per portal tube on the border). And the tube-only
+    // removal of untagged_face_is_an_error still fails: outside the band a face stays an error.
 }
 #[test] fn straight_lobule_is_a_prism() {
-    // spec3(R 100, rings 0, jitter 0, H 60, s 30), centre 15, corner 12, wall 4, interior 12:
-    // volume = 60 * (3 sqrt(3)/2 * 100^2 - pi 15^2 - 2 pi 12^2) within 1 %; tags
+    // prism_mesh() = spec3(R 100, rings 0, jitter 0, H 60, s 30), centre 15, corner 12, wall 4,
+    // interior 12: volume = 60 * (3 sqrt(3)/2 * 100^2 - pi 15^2 - 2 pi 12^2) within 1 %; tags
     // [area 3, centre 2, corner 2, outer 2] all with entities; components == 1;
     // every central-wall vertex within tol of its straight axis.
 }
 #[test] fn mesh_is_deterministic() {
     // spec3(100, rings 0, jitter 0.25, seed 1, H 60, s 30) twice: TetMesh equal, vertices
-    // compared by to_bits.
+    // compared by to_bits; and on the native target (`#[cfg(not(target_arch = "wasm32"))]`)
+    // the hash of prism_mesh() (vertices by to_bits, tetrahedra, tags, faces, hashed as
+    // FIXTURE_HASH of crates/mesher/tests/mesher.rs does) == FIXTURE_HASH_3D, a pinned constant.
 }
 #[test] fn ring_1_faces_are_tagged_and_connected() {
     // spec3(100, rings 1, jitter 0.25, seed 2, H 40, s 20), wall 4, interior 12: Ok; components
@@ -639,7 +691,8 @@ Expected: FAIL.
 - [ ] **Step 4: Run them to verify they pass**
 
 Same command, and `taskset -c 5-9 nice -n 10 cargo test --release -p mesher --test volume -- --ignored --exact lobule_3d_quality_heavy --nocapture`.
-Expected: PASS; keep the printed quality for Task 8's results page. Then `scripts/check.sh`.
+Expected: PASS; keep the printed quality for Task 7's results page (`FIXTURE_HASH_3D` is
+taken from the first green native run and then pinned). Then `scripts/check.sh`.
 
 - [ ] **Step 5: Commit**
 
@@ -647,7 +700,7 @@ Expected: PASS; keep the printed quality for Task 8's results page. Then `script
 
 ---
 
-### Task 7: The 3D mesh into a DMPlex and through `crates/mesh`
+### Task 6: The 3D mesh into a DMPlex and through `crates/mesh`
 
 **Files:**
 - Create: `crates/mesher/src/generated.rs`, `crates/mesh/tests/volume.rs`,
@@ -656,11 +709,12 @@ Expected: PASS; keep the printed quality for Task 8's results page. Then `script
 - Modify: `crates/mesher/src/{tetra.rs,lib.rs}`, `crates/petsc/src/dm.rs` (`check_geometry`),
   `crates/mesh/src/lib.rs`, `crates/mesh/tests/mesh.rs` (`from_tagged` call sites),
   `crates/simulation/src/{lib.rs,inputs.rs}`, `crates/simulation/tests/simulation.rs`,
-  `crates/slidesim/src/mesh_command.rs`, `crates/slidesim-wasm/src/lib.rs`, its `Cargo.lock`,
-  `crates/mesher/tests/mesher.rs`.
+  `crates/slidesim/src/mesh_command.rs`, `crates/slidesim-wasm/src/lib.rs`,
+  `crates/mesher/tests/mesher.rs`, `crates/mesher/tests/volume.rs` (the two tests below; Task 5
+  creates the file).
 
 **Interfaces:**
-- Consumes: `TetMesh`, `TetQuality`, `generate_volume`, `Lobules3d` (Tasks 5, 6).
+- Consumes: `TetMesh`, `TetQuality`, `generate_volume`, `Lobules3d` (Tasks 4, 5).
 - Produces:
   - `TetMesh::to_dm(&self, comm: &Comm) -> petsc::Result<Dm>` (process 0 holds it, labels as
     `TaggedMesh::to_dm`: volume tags on the cells, face tags on the height-1 points; PETSc's
@@ -678,15 +732,15 @@ Expected: PASS; keep the printed quality for Task 8's results page. Then `script
     MeshError>` replaces `Mesh::from_tagged`; `Mesh::generated(&self) -> Option<&(GeneratedMesh,
     MeshQuality)>`; `mesh_serial(petsc, scene) -> Result<(GeneratedMesh, MeshQuality),
     MeshError>`: 3D lobules through `Lobules3d` and `generate_volume` (errors prefixed
-    `cannot mesh the lobules: ` as in 2D), 3D gmsh through `TetMesh::from_dm` and its quality
-    without size; `two_dimensional` goes.
+    `cannot mesh the lobules: ` as in 2D), 3D gmsh through `TetMesh::from_dm` and `quality(None)`; `two_dimensional` goes.
   - `Tag.dim`: 2 areas and 1 edges in 2D, 3 volumes and 2 faces in 3D (doc). The pinched-vertex
     split stays 2D: its doc says a 3D mesh is used as it is (the clearance keeps the mesher's
     tubes apart).
   - `Inputs.mesh: Option<GeneratedMesh>`; `Simulation::new` checks `mesh.dimension() ==
     scene.dimension`: `"the mesh of the inputs is {m}D, the scene {s}D"` (`OnEveryProcess`).
   - `simulation::quality_line(q: &MeshQuality) -> String`; 3D: `mesh: {n} tetrahedra, {v}
-    vertices, dihedral angles {min:.2} to {max:.2} deg, {share:.1} % at least 15 deg` then, if
+    vertices, dihedral angles {min:.2} to {max:.2} deg, {share:.1} % at least 15 deg` with
+    `share = 100 * dihedral_15_share` (the field is a fraction) then, if
     present, `, wall deviation / tol {wd:.2}, edge length / size {lo:.2} to {hi:.2}`; 2D text
     unchanged.
   - `mesh_command`: `mesh.json` the `GeneratedMesh`, `quality.json` the `MeshQuality`,
@@ -698,7 +752,7 @@ Expected: PASS; keep the printed quality for Task 8's results page. Then `script
 ```rust
 // crates/mesher/tests/volume.rs
 #[test] fn tet_mesh_round_trips_through_dmplex() {
-    // the mesh of straight_lobule_is_a_prism: to_dm on PETSC_COMM_SELF passes check_geometry;
+    // prism_mesh() (tests/common): to_dm on PETSC_COMM_SELF passes check_geometry;
     // TetMesh::from_dm(&dm) == the mesh up to the canonical order (compare sorted tetrahedra
     // as vertex sets with their tags, faces with their tags, vertices bitwise).
 }
@@ -747,16 +801,18 @@ bitwise unchanged). Expected: PASS.
 
 ---
 
-### Task 8: The deliverable: `slidesim mesh` and runs of 3D lobules, VTU, docs
+### Task 7: The deliverable: `slidesim mesh` and runs of 3D lobules, VTU, docs
 
 **Files:**
 - Create: `crates/slidesim/tests/mesh3d.rs`, `testdata/studies/lobules3d/small.study.json` (a
   tracer study on `small.scene.json` with perfusion, direction the zonation),
   `wasm/host/tests/lobule3d.rs`, `docs/results/2026-11-lobule-3d-meshing.md`.
 - Modify: `crates/slidesim/src/{mesh_command.rs,main.rs}` (help text: the files per
-  dimension, `faces.vtu`), `crates/slidesim/tests/common/mod.rs` (helpers moved there if only
-  `cli.rs` has them: `slidesim`, `slidesim_parallel`, `mesh_args`), `crates/simulation/src/lib.rs`
-  (`zonation_map` of a 3D lobule source: `Lobules3d::position`), `docs/usage.md` (`slidesim mesh`
+  dimension, `faces.vtu`), `crates/slidesim/tests/common/mod.rs` and `crates/slidesim/tests/cli.rs`
+  (the helpers `slidesim`, `slidesim_parallel`, `mesh_args`, which only `cli.rs` has, move to
+  `common/mod.rs`; moved, not copied, `cli.rs` imports them), `crates/simulation/src/lib.rs`
+  (`zonation_map` of a 3D lobule source: `Lobules3d::position`; its unit test moves to the new
+  signature), `docs/usage.md` (`slidesim mesh`
   section and table), `docs/contracts.md`, `docs/methods/meshing.md` (new section "Lobules in
   3D": geometry, the six steps, tags and `tol`, quality, determinism; the zonation in 3D),
   `docs/results/index.md`, `zensical.toml` (nav).
@@ -766,7 +822,8 @@ bitwise unchanged). Expected: PASS.
 - Produces: `faces.vtu` from `slidesim mesh`: the tagged boundary entities (VTK_LINE 3 in 2D,
   VTK_TRIANGLE 5 in 3D) on the mesh's points, one Float64 cell array per face or edge tag named
   after it (its value, NaN elsewhere), ASCII, written by a small writer in `mesh_command.rs`.
-  `zonation_map(spec: &LobuleSpec, dimension: u8) -> Result<VertexMap>`.
+  `zonation_map(spec: &LobuleSpec, dimension: u8) -> Result<VertexMap>` (Task 2's unit test
+  `zonation_map_is_the_exact_position` moves to it with `dimension` 2).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -790,8 +847,14 @@ bitwise unchanged). Expected: PASS.
 }
 #[test] fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     // 2 processes, small.scene.json with wall_um 35 and interior 40 and radii 20 (clearance
-    // error): exit 1 on both, stderr of each names "VesselsTooClose"'s message ("are 60 um
-    // apart"), within 120 s.
+    // error): exit 1 on both, stderr of each contains the VesselsTooClose message with "are 60.00 um apart",
+    // within 120 s (the real Mmg failure is covered in Task 1; this covers the broadcast).
+}
+
+// crates/simulation/src/lib.rs, unit test
+#[test] fn zonation_map_3d_is_the_exact_position() {
+    // small.scene.json with dimension 3: zonation_map(spec, 3)?.value(&x) ==
+    // Lobules3d::new(spec)?.position([x0, x1, x2]) bitwise at 5 points.
 }
 
 // wasm/host/tests/lobule3d.rs (as agreement.rs drives the browser build)
@@ -803,14 +866,18 @@ bitwise unchanged). Expected: PASS.
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `taskset -c 5-9 nice -n 10 cargo nextest run -p slidesim --test mesh3d --test-threads 2`
-Expected: FAIL (`faces.vtu` missing, the 3D zonation not wired).
+Run: `taskset -c 5-9 nice -n 10 cargo nextest run -p slidesim -p simulation --test-threads 2 -E 'binary(mesh3d) | test(zonation_map)'`
+Expected: only `mesh_writes_a_3d_lobule`, `mesh_writes_faces_in_2d` and
+`zonation_map_3d_is_the_exact_position` FAIL (`faces.vtu` missing, the 3D zonation not wired).
+`run_of_a_3d_lobule_stops_at_the_solver` and `failure_of_a_3d_lobule_on_process_0_stops_all`
+already pass (the gate exists, the zonation map of Task 2 works on a 3D spec, `VesselsTooClose`
+comes from Task 4): they stay as regression tests.
 
 - [ ] **Step 3: Implement `faces.vtu`, the 3D zonation, the help text**
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Same command, and `cargo test --manifest-path wasm/host/Cargo.toml --test lobule3d` after
+Same command (all pass), and `cargo test --manifest-path wasm/host/Cargo.toml --test lobule3d` after
 `scripts/wasm/build.sh` (both under `taskset -c 5-9 nice -n 10`). Expected: PASS. Open
 `mesh.vtu` and `faces.vtu` of `small.scene.json` in ParaView (or `pvpython`, if installed) and
 look: walls round, no stray faces on the box sides, the tags on the right surfaces; fix what
