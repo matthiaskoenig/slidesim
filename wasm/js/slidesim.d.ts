@@ -158,8 +158,8 @@ export interface CreateOptions {
 }
 
 /**
- * Compiles the kernel of the cell model (with `compiler`, sbmlsim-core's `kernel/2` without driven
- * species; not for a study without `cells`),
+ * Compiles the kernel of the cell model (with `compiler`, sbmlsim-core's `kernel/2` with the linked
+ * species of `cells.species` driven; not for a study without `cells`),
  * instantiates `slidesim.wasm`, the kernel and `mathlib` and creates the simulation: the checks,
  * the mesh, the maps, the flow and the setup, at output index 0. Errors of slidesim and traps
  * reject with an `Error` (see the top of this file).

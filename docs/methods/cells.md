@@ -98,12 +98,14 @@ with events or algebraic rules, whose steppers keep what those change (the trigg
 events assign), which a restore cannot take back; discontinuities alone leave nothing behind. Since
 the batched and kernel paths refuse events, delays and algebraic rules anyway, **a model with events
 or algebraic rules cannot run in a coupled study at all** at present; the follow-up is a snapshot
-and restore of sbmlsim-core's `Stepper`, after which the engine path takes them again. The batched
-path at 1e-8 and 1e-11 agrees with the engine at 1e-12 and 1e-14 within `4e-6 |y| + 4e-9` on the SPT
-model along random paths (at most 0.26 of that bound, the accumulator of the substrate); the kernel
-path in wasm agrees with the batched path natively at the tolerances of the study within about 1e-7
-of that bound, with the same steps; and the amounts of a cell change by exactly minus what it
-exchanged (to about 2e-15 of the amounts).
+and restore of sbmlsim-core's `Stepper`, after which the engine path takes them again. The driven
+coupling has not been run over 24 h on a slide: its runs in this repository are of the generated
+lobules (up to 4 h) and the slide field `281mg_m1` (10 min). The batched path at 1e-8 and 1e-11
+agrees with the engine at 1e-12 and 1e-14 within `4e-6 |y| + 4e-9` on the SPT model along random
+paths (at most 0.26 of that bound, the accumulator of the substrate); the kernel path in wasm agrees
+with the batched path natively at the tolerances of the study within about 1e-7 of that bound, with
+the same steps; and the amounts of a cell change by exactly minus what it exchanged (to about 2e-15
+of the amounts).
 
 ## Driven coupling
 
@@ -139,18 +141,19 @@ step `[t0, t1]` of length `h` (equal steps of at most `cells.split_step`, ending
    SPT on the slide field `281mg_m1`) from cycling between a release and a clearance: the chord's
    release responds to the blood with a gain far above 1 there.
 4. The coefficients are at their fixed point when `|E_i - P_i| <= ACCEPT_TOL max(|E_i|, G_i) + a_i`
-   for every element and linked species: `P_i` the exchange the coefficients of the pass give
-   along its path, `G_i` the amount the element holds at `t1`, `a_i` the absolute tolerance of the
-   cells as an amount. The step is accepted at the first pass at its fixed point, or after
-   `MAX_PASSES` passes without it (`unconverged` in `summary.json`), with its remainder, unless
-   giving the remainder back would take more than the element holds (`Etilde_i - E_i > G_i + a_i`):
-   then more passes run, up to `SAFE_PASSES` (`guarded`), until it would not. Where the passes do
-   not contract, the last pass need not be the
-   safe one: after `SAFE_PASSES` the safe pass nearest to the fixed point is repeated (with the
-   coefficients it used, which give it again exactly) and accepted. Only a try without a safe
-   pass goes back to `t0` and is halved, on every process alike (`halvings`), down to `time.dt`,
-   where such a step ends the run with an error naming the element, the species and the time, on
-   every process.
+   for every element and linked species: `P_i` the exchange the coefficients of the pass give along
+   its path, `G_i` the amount the element holds at `t1`, `a_i` the absolute tolerance of the cells
+   as an amount. The step is accepted at the first pass at its fixed point, or after `MAX_PASSES`
+   passes without it (`unconverged` in `summary.json`), with its remainder, unless giving the
+   remainder back would take more than the element holds (`Etilde_i - E_i > G_i + a_i`): then more
+   passes run, up to `SAFE_PASSES` (`guarded`), until it would not. Where the passes do not
+   contract, the last pass need not be the safe one: after `SAFE_PASSES` the safe pass nearest to
+   the fixed point is repeated (with the coefficients it used, which give it again exactly) and
+   accepted. Only a try without a safe pass goes back to `t0` and is halved, on every process alike
+   (`halvings`), down to `time.dt`, where such a step ends the run with an error naming the element,
+   the species and the time, on every process. A pass at its fixed point ends the passes whatever
+   its remainder (more passes would repeat it): if that remainder is unsafe, the safe pass nearest
+   to the fixed point is repeated, and if no pass was safe, the step is halved at once.
 5. The remainder `E_i - Etilde_i` goes into the field at `t1` (`Exchange::give_back`, with its
    positivity safeguard and the resupply of the Dirichlet values): the mass balance of every
    field closes exactly over every output interval (the carried part and the remainder are both
@@ -270,9 +273,11 @@ was built at).
   (`best_safe_pass_is_accepted`).
 - Conservation: the amount of substance in blood and cells together changes by the boundary
   flows only (`coupled_conservation`, also with adaptive steps).
-- End to end on a real slide, 24 h on 41,252 cells: the two paths agree on every cell's
-  `necrosis` within 3.8e-6, and the mass balances close within 9.2e-11
+- Historical, milestone 3 with the Strang splitting (removed since): 24 h on a real slide of
+  41,252 cells, the two paths agreed on every cell's `necrosis` within 3.8e-6 and the mass
+  balances closed within 9.2e-11
   ([performance results](../results/2026-11-m3-performance.md#coupled-baseline-on-the-batched-path)).
+  The driven coupling has not been run 24 h on a slide.
 
 ## The SPT liver cell model
 

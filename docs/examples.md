@@ -18,7 +18,7 @@ polygons.
 | `lobules/ring1_spt.study.json`, `lobules/ring1_spt_batched.study.json` | `lobules/ring1.scene.json`: 7 ideal lobules, generated | the same on a ring of lobules |
 | `lobules/linear.study.json` | `lobules/scene.json` | the linear cell model on the generated lobule for 1 h: conservation, agreement across process counts, convergence in the split step |
 | `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
-| `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling |
+| `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-substrate_afc_courant_limit 2` among the PETSc options ([transport](methods/transport.md)) |
 | `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the convergence of the driven coupling in the split step |
 | `m2_real_slide/*.study.json` | a real slide (not in the repository) | the four perfusion studies of the [milestone 2 results](results/2026-11-m2-real-slide.md): baseline, calibrated, whole blood, radial10 |
 | `m3_real_slide/spt.study.json` | a dosed real slide (not in the repository) | the SPT model for 24 h on the 281 mg/kg slide, the coupled baseline of the [performance results](results/2026-11-m3-performance.md) |
@@ -160,14 +160,15 @@ batched one. `spt_quick.study.json` is `spt_batched.study.json` on the unrefined
 a run of seconds, the default case of `scripts/bench/coupled.sh`. The SPT studies of the generated
 lobule use `cells.split_step` 120 s and `time.dt` 10 s, which the driven coupling supports for the
 model as published ([driven coupling](results/2026-11-driven-coupling.md)), those of the 7 lobules
-60 s and 10 s (measured on them: 120 s misses the P given back while the substrate front enters);
-`spt_1h.study.json`, the fixture of the browser build's agreement with native, keeps 30 s and 15 s.
-The regime examples `spt_capacity`, `spt_intermediate` and `spt_flow` (`f_metabolism` 1, 10 and
-100, [regimes](methods/regimes.md)) use 120, 120 and 15 s, the largest of the measured split steps
-(120, 60, 30 and, for `spt_flow`, 15 s) which meet the goals of the coupling, with thin margins for
-`spt_intermediate` at 120 s (P given back 0.99 %, Dice 0.991); 30 s for `spt_flow` meets them at
-their edge. The slide field SPT studies keep 30 s (not measured with the driven coupling),
-`cells_toy/spt.study.json` and `m3_real_slide/spt.study.json` 60 s.
+60 s and 10 s (measured over their first 20 min, not over the 24 h they run: 120 s misses the P
+given back while the substrate front enters); `spt_1h.study.json`, the fixture of the browser
+build's agreement with native, keeps 30 s and 15 s. The regime examples `spt_capacity`,
+`spt_intermediate` and `spt_flow` (`f_metabolism` 1, 10 and 100, [regimes](methods/regimes.md)) use
+120, 120 and 15 s, the largest of the measured split steps (120, 60, 30 and, for `spt_flow`, 15 s)
+which meet the goals of the coupling, with thin margins for `spt_intermediate` at 120 s (P given
+back 0.99 %, Dice 0.991); 30 s for `spt_flow` meets them at their edge. The slide field SPT studies
+keep 30 s (not measured with the driven coupling), `cells_toy/spt.study.json` and
+`m3_real_slide/spt.study.json` 60 s.
 
 ```bash
 target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh

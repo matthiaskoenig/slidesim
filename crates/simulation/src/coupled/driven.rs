@@ -38,7 +38,9 @@
 //!    point is repeated (with the coefficients it used, which give it again exactly) and
 //!    accepted, and if no pass was safe, the fields and the cells go back to `t0` and the split
 //!    step is halved (on every process alike), down to `time.dt`, where such a step is an error
-//!    naming the element, the species and the time;
+//!    naming the element, the species and the time. A pass at its fixed point ends the passes
+//!    whatever its remainder (more passes would repeat it): an unsafe one gives way to the safe
+//!    pass nearest to the fixed point, or, if no pass was safe, the step is halved at once;
 //! 5. the remainder `E_i - Etilde_i` goes into the field at `t1` ([`Exchange::give_back`]): mass
 //!    stays exact, and the remainder is the coupling error of the step; where it would take more
 //!    than the element holds by less than the floor `a_i` (what the cells resolve), it takes what

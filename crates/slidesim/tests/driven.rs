@@ -508,11 +508,12 @@ fn parity(study: &Path, dir: &Path) -> bool {
     true
 }
 
-/// The linear model on the toy lobule by the driven coupling on 1, 2 and 3 processes, on both
-/// paths of the cells, the linear solves and the cells to 1e-12 (the settings of an agreement to
-/// 1e-10: at the solves of the study, 1e-10, the fields of other partitions differ by 1e-9,
-/// which the passes of the coupling carry into the cells, 2.7e-9): the integrals of `summary.json`, the field at its points and the cells by
-/// element agree within 1e-10, and so do the passes, halvings and steps without the fixed point.
+/// The linear model on the toy lobule by the driven coupling on 1, 2 and 3 processes, on both paths
+/// of the cells, the linear solves and the cells to 1e-12 (the settings of an agreement to 1e-10:
+/// at the solves of the study, 1e-10, the fields of other partitions differ by 1e-9, which the
+/// passes of the coupling carry into the cells, 2.7e-9): the integrals of `summary.json`, the field
+/// at its points and the cells by element agree within 1e-10, and so do the passes, halvings and
+/// steps without the fixed point.
 #[test]
 fn driven_parity() {
     let dir = scratch("driven_parity");
