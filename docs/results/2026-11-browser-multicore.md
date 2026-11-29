@@ -3,6 +3,8 @@
 Status: 2026-11-29, slidesim branch `feat/browser-multicore`, on the driven coupling
 (`feat/driven-coupling`).
 
+Note (2026-11-29): the numbers of this page were measured on the raster zonation, before the P1 zonation of the generated lobules; they are not regenerated.
+
 Verdict: the kernel pool makes the cells of the browser build about **3 times faster with 4
 kernel workers** (2.5 to 3.1 times in Node, 2.9 times in Chromium), and the results are bitwise
 those of one thread. The whole run gains **1.25 to 1.4 times**, because the transport stays on one

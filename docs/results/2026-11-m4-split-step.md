@@ -16,6 +16,8 @@ few seconds in which the perfusion refills a cell's blood. The lobule and slide 
 SPT studies use `split_step` 30 s since 2ee0cb5 (the user's decision of 2026-11-27); a
 supply-aware coupling is a separate design task after milestone 4.
 
+Note (2026-11-29): the numbers of this page were measured on the raster zonation, before the P1 zonation of the generated lobules, and on milestone-4 code that no longer exists; they are historical and not regenerated.
+
 ## Setup
 
 - Machine: Intel Core i7-12700 (20 threads), Open MPI 4.1.6, PETSc 3.26.1
