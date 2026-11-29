@@ -11,7 +11,9 @@
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
 #    of wasm/host and, when the packages of wasm/js are installed (npm ci --prefix wasm/js), its
-#    type check and its Node and browser tests.
+#    type check and its Node and browser tests;
+# 6. the viewer when its packages are installed (npm ci --prefix viewer): its lint, its type check
+#    and its tests, among them the one against a store of the release build of slidesim.
 #
 # Usage: scripts/check.sh [--ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests,
@@ -110,6 +112,16 @@ if [[ "$CI_ONLY" == 0 ]]; then
     fi
   else
     echo "==> browser build skipped: no deps/install/wasi or no wasi-sdk at $WASI_SDK_PATH"
+  fi
+
+  if [[ -d viewer/node_modules ]]; then
+    # zarr_source_matches_slidesim_run reads a store of target/release/slidesim, which CI lacks.
+    step "release build of slidesim" cargo build --release --locked -p slidesim
+    step "lint of the viewer" npm run lint --prefix viewer
+    step "type check of the viewer" npm run typecheck --prefix viewer
+    step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer
+  else
+    echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
   fi
 fi
 

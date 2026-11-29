@@ -1,0 +1,49 @@
+// A static HTTP server of a directory for the tests, on a free port of 127.0.0.1: the source
+// reads the stores over HTTP, as the viewer does. GET and HEAD, 404 for what is not a file.
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { readFile, stat } from 'node:fs/promises'
+import { resolve, sep } from 'node:path'
+
+export interface Served {
+  /** The URL of the directory, with a trailing slash. */
+  url: string
+  close(): Promise<void>
+}
+
+export async function serve(root: string): Promise<Served> {
+  const base = resolve(root)
+  const server = createServer((request, response) => {
+    void (async () => {
+      const path = decodeURIComponent(new URL(request.url ?? '/', 'http://x').pathname)
+      const file = resolve(base, `.${path}`)
+      const inside = file === base || file.startsWith(base + sep)
+      const isFile = inside && (await stat(file).catch(() => null))?.isFile() === true
+      if (!isFile || (request.method !== 'GET' && request.method !== 'HEAD')) {
+        response.writeHead(isFile ? 405 : 404).end()
+        return
+      }
+      const body = await readFile(file)
+      response.writeHead(200, {
+        'Content-Length': body.length,
+        'Content-Type': path.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+      })
+      response.end(request.method === 'HEAD' ? undefined : body)
+    })().catch((error: unknown) => {
+      response.writeHead(500).end(String(error))
+    })
+  })
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  const { port } = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${String(port)}/`,
+    close: () =>
+      new Promise<void>((done, fail) => {
+        server.closeAllConnections()
+        server.close((error) => {
+          if (error) fail(error)
+          else done()
+        })
+      }),
+  }
+}

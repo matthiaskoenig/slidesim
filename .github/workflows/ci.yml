@@ -119,6 +119,26 @@ jobs:
           . deps/install/native-check/env.sh
           cargo test --doc --workspace
 
+  viewer:
+    # The viewer (viewer/): eslint and prettier, the type check (vue-tsc) and the unit tests in
+    # Node against synthetic result/1 stores served over HTTP. The test against a store of
+    # `slidesim run` needs the native build and runs in scripts/check.sh; here it is skipped.
+    name: viewer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install
+        run: npm ci --prefix viewer
+      - name: Lint
+        run: npm run lint --prefix viewer
+      - name: Type check
+        run: npm run typecheck --prefix viewer
+      - name: Test
+        run: npm test --prefix viewer
+
   wasm:
     # The browser build (scripts/wasm/build.sh): slidesim.wasm against the wasi builds of PETSc,
     # libCEED and Mmg, the batched kernel of sbmlsim-core, and the wasmtime host whose tests

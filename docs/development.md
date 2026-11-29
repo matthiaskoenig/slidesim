@@ -21,6 +21,7 @@ dependencies are in [Installation](installation.md).
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
 | `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node and browser tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md) |
+| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), the script of its test stores (`scripts/`) and its tests (`test/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
@@ -40,8 +41,9 @@ scripts/check.sh        # 20 to 30 min on 10 CPUs; --ci: what the job check of C
 
 It runs what CI runs and what CI leaves out: the format, the process hygiene of the scripts,
 Clippy, the full test suite, the doctests, the heavy quality sweep of the mesher in a release
-build, ShellCheck and Ruff (with `uvx`), and the browser build with its Clippy and its tests
-when its prerequisites are there (below). Every step runs through `run_sim` of
+build, ShellCheck and Ruff (with `uvx`), the browser build with its Clippy and its tests
+when its prerequisites are there (below), and the checks of the [viewer](#the-viewer) when its
+packages are installed. Every step runs through `run_sim` of
 `scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left behind); the tests run
 on 4 threads. The single commands:
 
@@ -234,6 +236,33 @@ CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 \
   --manifest-path crates/slidesim-wasm/Cargo.toml --release -- -D warnings
 ```
 
+## The viewer
+
+`viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue
+3.5, Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
+eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/1` stores
+([Contracts](contracts.md#result1)) over HTTP with `zarrita`: `openZarrResult(url)` in
+`src/source/zarr.ts` gives a `ResultSource` (`src/source/types.ts`) with the root attributes, the
+mesh, the times and the cell ids, and reads one output time of one field or cell value as its one
+chunk. A store still being written opens with the times written so far, and `refresh()` reads
+its root attributes again.
+
+```bash
+npm ci --prefix viewer
+npm run lint --prefix viewer        # eslint and prettier
+npm run typecheck --prefix viewer   # vue-tsc
+npm test --prefix viewer            # vitest
+```
+
+The tests serve their stores from a static HTTP server of Node's `http` (`test/http.ts`), so
+that the source reads them as the viewer does. `scripts/fixture-result.ts` writes a small
+synthetic store with zarrita, following the contract: the mesh and times are read back bitwise,
+one output time of one field is exactly one request, and a store with 2 of 4 times written
+refuses the later ones until a refresh finds them. `zarr_source_matches_slidesim_run` runs the
+default lobule with the SPT model for 3 outputs (`target/release/slidesim`, with the native
+dependencies' `env.sh` sourced) and compares every array of the source bitwise with the store
+read by zarrita from the file system; it is skipped without that binary, as in CI.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push to `main` (each to its end) and every pull request
@@ -250,6 +279,9 @@ browser build on Ubuntu 24.04: the native dependencies from the cache of the Ope
 there on a miss), the wasi dependencies, sbmlsim-core's artifacts and the target directories
 cached, `scripts/wasm/build.sh`, the format and Clippy of the browser build's crates, the tests
 of `wasm/host`, the type check of `slidesim.d.ts` and the Node and browser tests of `wasm/js`.
+The job `viewer` runs the lint, the type check and the tests of the [viewer](#the-viewer) in
+Node 24; the test against a store of `slidesim run` needs the native build and runs in
+`scripts/check.sh`.
 The Cargo caches (rust-cache of both jobs, and the whole `target` of the job `wasm` under the
 exact key of its dependencies, locks, toolchain, Cargo configuration, `build.sh` and the
 workflow) are saved by runs on `main` only, when their key is new; pull requests restore
