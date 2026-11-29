@@ -241,6 +241,34 @@ fn schemas_are_current() {
     }
 }
 
+/// The schema of `summary.json` has the threads of the run: their count and where it came from,
+/// one of `cli`, `env` and `default`, both required.
+#[test]
+fn summary_schema_covers_threads() {
+    let schema = contracts::schema_summary();
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"threads".into()),
+        "{schema}"
+    );
+    let defs = &schema["$defs"];
+    let threads = &defs["ThreadsSummary"];
+    assert_eq!(
+        threads["required"],
+        serde_json::json!(["count", "source"]),
+        "{threads}"
+    );
+    assert_eq!(threads["additionalProperties"], false, "{threads}");
+    let source = &defs["ThreadsSource"];
+    assert_eq!(
+        source["enum"],
+        serde_json::json!(["cli", "env", "default"]),
+        "{source}"
+    );
+}
+
 /// The schema of `summary.json` has, per field, the builds of the multigrid preconditioner by
 /// their reason: an object of the four counts, each required, nothing else.
 #[test]

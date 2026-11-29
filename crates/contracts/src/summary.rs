@@ -12,6 +12,7 @@
 //!         "positivity": ...,
 //!         "boundary": {"<tag>": {"advective": ..., "diffusive": ..., "resupply": ...}}}]}},
 //!  "solver": {"linear_rtol": ...},
+//!  "threads": {"count": <n>, "source": "cli" | "env" | "default"},
 //!  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
 //!                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
 //!  "cells": {"count": <n>, "steps": <n>, "rejected": <n>, "seconds": {"mean": ..., "max": ...},
@@ -46,6 +47,8 @@
 //! `solver` holds the relative tolerance of the linear solves of the transport the run used
 //! (`solver.linear_rtol` of the study, unless its PETSc options set `-ksp_rtol`; the loosest
 //! of the fields if they set one per field): the residuals of the balances scale with it.
+//! `threads` holds the threads of the pool of process 0, its own thread included, and where their
+//! number came from ([`ThreadsSource`]); the values of the run do not depend on it.
 //! `cells` is there for a study with cells: their number, the steps and rejected steps of their
 //! integrators summed over the cells and the run, the time of a process in its cells (s, the mean
 //! over the processes and the largest; the phase `cells` is the largest and the wait of the others
@@ -83,6 +86,7 @@ use serde::{Deserialize, Serialize};
 pub struct Summary {
     pub fields: BTreeMap<String, FieldSummary>,
     pub solver: SolverSummary,
+    pub threads: ThreadsSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perfusion: Option<PerfusionSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +103,26 @@ pub struct SolverSummary {
     /// study, or `-ksp_rtol` of its PETSc options; the loosest of the fields if the options set
     /// one per field.
     pub linear_rtol: f64,
+}
+
+/// The threads of the run: those of the pool of process 0, its own thread included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadsSummary {
+    #[schemars(range(min = 1))]
+    pub count: usize,
+    pub source: ThreadsSource,
+}
+
+/// Where the number of threads came from: `slidesim run --threads` (`cli`), the environment
+/// variable `SLIDESIM_THREADS` (`env`), or the default, the CPUs of the affinity mask of the
+/// process, shared with the processes of its node whose masks overlap it (`default`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ThreadsSource {
+    Cli,
+    Env,
+    Default,
 }
 
 /// A time over the processes: its mean and its largest value (s).

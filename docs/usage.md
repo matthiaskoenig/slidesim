@@ -5,7 +5,7 @@ compiles the cell model if the study has one, solves the flow, steps the fields 
 to every output time and writes the results.
 
 ```text
-slidesim run <STUDY> --out <DIR> [-- <PETSC OPTIONS>...]
+slidesim run <STUDY> --out <DIR> [--threads <N>] [-- <PETSC OPTIONS>...]
 ```
 
 ```bash
@@ -157,6 +157,11 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     the options set one per field), or `-snes_rtol`, which sets that of the nonlinear solve of
     each step alone. The residuals of the mass balances scale with it.
 
+`threads`
+:   The threads of process 0, its own included (`count`), and where their number came from
+    (`source`): `cli` (`--threads`), `env` (`SLIDESIM_THREADS`) or `default` (see
+    [Threads](#threads)). The results do not depend on it.
+
 `perfusion`
 :   With perfusion: the flow through each pressure tag (`tag_flows`, um^2/s, positive into the
     domain), and the pressure islands, the connected parts of the mesh which no pressure tag
@@ -307,6 +312,25 @@ const sim = await createSimulation({ ...inputs, pool }); // null: on this thread
 The results are bitwise those without a pool. A page served without the headers of isolation
 (COOP `same-origin`, COEP `require-corp`) can add them with a service worker of its own, as the
 demo does ([On all cores](demo.md#on-all-cores)).
+
+## Threads
+
+Each process runs on a pool of threads, its own thread among them, started once at the start of
+the run. Their number per process is `--threads N`, else the environment variable
+`SLIDESIM_THREADS`, else the default: the CPUs the process may run on (its affinity mask),
+divided between the processes of its node when their masks overlap, as under an `mpiexec` which
+does not bind its processes or a `taskset` around all of them, and all of them when each process
+is bound to CPUs of its own. With 10 CPUs and 4 processes on them, 2 threads each:
+
+```bash
+taskset -c 0-9 mpiexec -n 4 target/debug/slidesim run testdata/studies/lobules/spt.study.json \
+  --out out   # 2 threads per process (an mpiexec which does not bind, as MPICH's)
+target/debug/slidesim run testdata/studies/lobules/spt.study.json --out out --threads 4
+```
+
+PETSc runs on the thread of the process alone; the other threads run the loops of slidesim
+between its calls. The results are the same, byte for byte, on any number of threads, and
+`summary.json` records the threads (`threads`).
 
 ## PETSc options
 

@@ -403,6 +403,34 @@
         "linear_rtol"
       ],
       "type": "object"
+    },
+    "ThreadsSource": {
+      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs of the affinity mask of the\nprocess, shared with the processes of its node whose masks overlap it (`default`).",
+      "enum": [
+        "cli",
+        "env",
+        "default"
+      ],
+      "type": "string"
+    },
+    "ThreadsSummary": {
+      "additionalProperties": false,
+      "description": "The threads of the run: those of the pool of process 0, its own thread included.",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/ThreadsSource"
+        }
+      },
+      "required": [
+        "count",
+        "source"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -445,11 +473,15 @@
     },
     "solver": {
       "$ref": "#/$defs/SolverSummary"
+    },
+    "threads": {
+      "$ref": "#/$defs/ThreadsSummary"
     }
   },
   "required": [
     "fields",
     "solver",
+    "threads",
     "phases"
   ],
   "title": "Summary",

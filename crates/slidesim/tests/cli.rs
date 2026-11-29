@@ -472,6 +472,130 @@ fn summary_reports_linear_rtol() {
     }
 }
 
+/// `slidesim run` of the arguments `args` with `SLIDESIM_THREADS` set to `env`, or not set.
+fn slidesim_with_threads_env(args: &[String], env: Option<&str>) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+    cmd.args(args)
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("SLIDESIM_THREADS")
+        .env("SBMLSIM_C_CACHE", c_cache());
+    if let Some(env) = env {
+        cmd.env("SLIDESIM_THREADS", env);
+    }
+    finished(run_with_timeout(cmd, TIMEOUT))
+}
+
+/// The threads of a run in `summary.json`, their count and its source: `--threads` before
+/// `SLIDESIM_THREADS` before the default, the CPUs of the process (here alone on its node). A
+/// count of 0 is an error before anything is solved, of either.
+#[test]
+fn summary_records_threads() {
+    let dir = scratch("summary_records_threads");
+    let cpus = std::thread::available_parallelism().unwrap().get();
+    for (name, cli, env, count, source) in [
+        ("cli", Some("2"), Some("3"), 2, "cli"),
+        ("env", None, Some("3"), 3, "env"),
+        ("default", None, None, cpus, "default"),
+    ] {
+        let out = dir.join(name);
+        let mut args = args(&lobule_study(), &out, &[]);
+        if let Some(threads) = cli {
+            args.extend(["--threads".to_string(), threads.to_string()]);
+        }
+        assert_success(&slidesim_with_threads_env(&args, env));
+        assert_summary_contract(&out);
+        let summary = summary_json(&out);
+        assert_eq!(
+            summary["threads"],
+            serde_json::json!({"count": count, "source": source}),
+            "{name}"
+        );
+    }
+    let out = dir.join("zero");
+    let mut zero = args(&lobule_study(), &out, &[]);
+    zero.extend(["--threads".to_string(), "0".to_string()]);
+    let run = slidesim_with_threads_env(&zero, None);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("--threads"), "{}", run.stderr);
+    let run = slidesim_with_threads_env(&args(&lobule_study(), &out, &[]), Some("0"));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("SLIDESIM_THREADS=\"0\" is not a number of threads"),
+        "{}",
+        run.stderr
+    );
+    assert!(!out.join("summary.json").exists());
+}
+
+/// Files by their path, with their bytes.
+type Files = Vec<(PathBuf, Vec<u8>)>;
+
+/// Every file of the directory `dir` and below, by its path in `dir`, with its bytes.
+fn files_below(dir: &Path) -> Files {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The store `result.zarr` of a run of 5 min of the SPT model on the generated lobule is the
+/// same, byte for byte, on 1 and on 4 threads, every chunk and every metadata file: the bytes
+/// of a chunk do not depend on the threads which write them. So is `summary.json`, but for the
+/// wall times and the threads.
+#[test]
+fn output_bytes_independent_of_threads() {
+    let dir = scratch("output_bytes_independent_of_threads");
+    let study = variant(
+        &lobules("spt_quick.study.json"),
+        &dir,
+        "five_minutes",
+        |doc| {
+            doc["time"]["end"] = Value::from(300.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
+        },
+    );
+    let runs: Vec<(Files, String)> = [1, 4]
+        .into_iter()
+        .map(|threads| {
+            let out = dir.join(format!("threads_{threads}"));
+            let mut args = args(&study, &out, &[]);
+            args.extend(["--threads".to_string(), threads.to_string()]);
+            assert_success(&slidesim_with_threads_env(&args, None));
+            assert_eq!(summary_json(&out)["threads"]["count"], threads);
+            let summary = std::fs::read_to_string(out.join("summary.json")).unwrap();
+            (
+                files_below(&out.join("result.zarr")),
+                test_support::without_run_details(&summary),
+            )
+        })
+        .collect();
+    let (one, four) = (&runs[0], &runs[1]);
+    let names =
+        |files: &Files| -> Vec<PathBuf> { files.iter().map(|(path, _)| path.clone()).collect() };
+    assert_eq!(names(&one.0), names(&four.0));
+    assert!(
+        one.0.iter().any(|(path, _)| path.starts_with("cells")),
+        "{:?}",
+        names(&one.0)
+    );
+    for ((path, a), (_, b)) in one.0.iter().zip(&four.0) {
+        assert!(a == b, "{} differs", path.display());
+    }
+    assert_eq!(one.1, four.1);
+}
+
 /// The phases of a run in `summary.json`, the wall time of process 0 in each: together the time
 /// of the run until it writes the summary. (Not until the process ends: it then still destroys
 /// its objects and finalizes PETSc and MPI, about 0.1 s, which no phase can hold, and which would

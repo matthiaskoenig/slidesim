@@ -818,6 +818,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallel"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1220,9 +1228,11 @@ dependencies = [
  "ceed",
  "cells",
  "contracts",
+ "libc",
  "maps",
  "mesh",
  "mesher",
+ "parallel",
  "pde",
  "petsc",
  "serde",

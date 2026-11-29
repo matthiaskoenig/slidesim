@@ -57,6 +57,7 @@ pub mod raster;
 mod result;
 mod solver_counts;
 mod summary;
+mod threads;
 pub mod vtu;
 
 use std::fmt;
@@ -73,6 +74,7 @@ use contracts::{
 use maps::{Map, Maps};
 use mesh::Mesh;
 use mesher::{Lobules, Quality};
+use parallel::Parallel;
 use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
@@ -86,6 +88,7 @@ pub use crate::result::ResultLayout;
 pub use crate::result::{RESULT_STORE, ResultData, ResultWriter, read_result};
 #[doc(hidden)]
 pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
+pub use crate::threads::{THREADS_ENV, Threads};
 
 /// The wall time of process 0 in each phase so far (s), for the summary.
 fn phase_seconds(phases: &Phases<'_>) -> std::collections::BTreeMap<String, f64> {
@@ -186,6 +189,7 @@ pub struct Simulation<'p> {
     _model: Option<CellModel>,
     study: Study,
     comm: Comm<'p>,
+    threads: Threads,
     phases: Phases<'p>,
     summary: Summary,
     /// The index in `time.outputs` of the next output time.
@@ -198,10 +202,11 @@ pub struct Simulation<'p> {
 }
 
 impl<'p> Simulation<'p> {
-    /// The simulation of `inputs` on the processes of `petsc`, for a process started at
-    /// `started` (the start of the phase `setup` of the summary): every check, the setup and the
-    /// flow (see the crate documentation). Gives `log` the quality of a mesh it generates in one
-    /// line ([`quality_line`], on process 0), as soon as it is made. Collective.
+    /// The simulation of `inputs` on the processes of `petsc` with the threads `threads` (of
+    /// [`Threads::from_options`], on this thread), for a process started at `started` (the start
+    /// of the phase `setup` of the summary): every check, the setup and the flow (see the crate
+    /// documentation). Gives `log` the quality of a mesh it generates in one line
+    /// ([`quality_line`], on process 0), as soon as it is made. Collective.
     ///
     /// Errors: those of [`Inputs::load`]'s checks; a study without fields, or with `cells` and
     /// no cell model in the inputs (these with [`OnEveryProcess`]); the cell model (one which
@@ -212,6 +217,7 @@ impl<'p> Simulation<'p> {
     pub fn new(
         petsc: &'p Petsc,
         inputs: Inputs,
+        threads: Threads,
         started: Instant,
         log: &mut dyn FnMut(&str),
     ) -> Result<Simulation<'p>> {
@@ -294,6 +300,7 @@ impl<'p> Simulation<'p> {
                 .map(|field| (field.id.clone(), FieldSummary::default()))
                 .collect(),
             solver: SolverSummary { linear_rtol },
+            threads: summary::threads(&threads),
             perfusion: flow.as_ref().map(|flow| PerfusionSummary {
                 tag_flows: flow.tag_flows().iter().cloned().collect(),
                 pressure_islands: IslandsSummary {
@@ -315,6 +322,7 @@ impl<'p> Simulation<'p> {
             _model: model,
             study,
             comm,
+            threads,
             phases,
             summary,
             next: 0,
@@ -522,6 +530,11 @@ impl<'p> Simulation<'p> {
     /// the cells and the phases of the whole run; `summary.json` of `slidesim run`.
     pub fn summary(&self) -> &Summary {
         &self.summary
+    }
+
+    /// The thread pool of the run (of the process).
+    pub fn parallel(&self) -> &Parallel {
+        &self.threads.parallel
     }
 
     /// Remarks on the run for its log, one line each: the fields without a mass balance over

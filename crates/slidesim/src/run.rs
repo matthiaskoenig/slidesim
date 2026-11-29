@@ -1,15 +1,16 @@
 //! `slidesim run`: a study end to end, a loop over the library `simulation`.
 //!
-//! Loads the inputs of the study ([`Inputs::load`]: the study, its scene and its cell model) and
-//! makes the [`Simulation`] (every check, the cell model compiled, the mesh, the maps, the flow,
-//! the problems of the fields and the cells; its log, the quality of a generated mesh in one line,
-//! printed). Then process 0 removes the outputs `<out>/<field id>_<index>.vtu` and
-//! `<out>/cells_<index>.vtu` of an earlier run (`pressure.vtu` and `velocity.vtu` included;
-//! other files in `<out>` stay) and prints the notes of the simulation
-//! ([`Simulation::notes`]: fields without a mass balance over the output intervals, pressure
-//! islands of the flow), and the run writes the flow as `<out>/pressure.vtu` and
-//! `<out>/velocity.vtu` ([`Simulation::write_flow`]). It steps to each output time in turn, the
-//! last at `time.end` ([`Simulation::next_output`], output 0 at time 0 before any step), and
+//! Starts the threads of the process ([`Threads::from_options`]: `--threads`, else
+//! `SLIDESIM_THREADS`, else the default), loads the inputs of the study ([`Inputs::load`]: the
+//! study, its scene and its cell model) and makes the [`Simulation`] (every check, the cell model
+//! compiled, the mesh, the maps, the flow, the problems of the fields and the cells; its log, the
+//! quality of a generated mesh in one line, printed). Then process 0 removes the outputs
+//! `<out>/<field id>_<index>.vtu` and `<out>/cells_<index>.vtu` of an earlier run
+//! (`pressure.vtu` and `velocity.vtu` included; other files in `<out>` stay) and prints the notes
+//! of the simulation ([`Simulation::notes`]: fields without a mass balance over the output
+//! intervals, pressure islands of the flow), and the run writes the flow as `<out>/pressure.vtu`
+//! and `<out>/velocity.vtu` ([`Simulation::write_flow`]). It steps to each output time in turn,
+//! the last at `time.end` ([`Simulation::next_output`], output 0 at time 0 before any step), and
 //! writes the fields and the cells there ([`Simulation::write_vtu`]:
 //! `<out>/<field id>_<index>.vtu`, `<out>/cells_<index>.vtu`). Beside the VTU files it writes the
 //! store `result/1`, `<out>/result.zarr` ([`ResultWriter`]: made before the first output time,
@@ -23,10 +24,11 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use contracts::Study;
 use petsc::Petsc;
-use simulation::{Inputs, ResultWriter, Simulation};
+use simulation::{Inputs, ResultWriter, Simulation, THREADS_ENV, Threads};
 
 /// Runs the study of the file `study_path` and writes its results into the directory `out` (see
-/// the module documentation), for a process started at `started`. With `pass_counters`,
+/// the module documentation) on `threads` threads (`--threads`, if given), for a process started
+/// at `started`. With `pass_counters`,
 /// process 0 also writes the work of the solvers per pass of the driven coupling
 /// ([`Simulation::pass_counters`], not a contract) as JSON to that file at the end: for
 /// `driven_run --pass-counters`, never `slidesim run`. Collective.
@@ -34,13 +36,24 @@ pub fn run(
     petsc: &Petsc,
     study_path: &Path,
     out: &Path,
+    threads: Option<usize>,
     started: Instant,
     pass_counters: Option<&Path>,
 ) -> Result<()> {
+    let comm = petsc.comm();
+    let env = match std::env::var(THREADS_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(value)) => {
+            anyhow::bail!("{THREADS_ENV}={value:?} is not a number of threads")
+        }
+    };
+    let threads = Threads::from_options(threads, env.as_deref(), &comm)?;
     let inputs = Inputs::load(study_path)?;
     // The log of the simulation (the quality of a generated mesh, on process 0) to stdout.
-    let mut simulation = Simulation::new(petsc, inputs, started, &mut |line| println!("{line}"))?;
-    let comm = petsc.comm();
+    let mut simulation = Simulation::new(petsc, inputs, threads, started, &mut |line| {
+        println!("{line}");
+    })?;
     // Refuse what the result store cannot hold before anything is written or removed.
     simulation.check_result_options()?;
     // Process 0 writes every file, after it removed the outputs of an earlier run.

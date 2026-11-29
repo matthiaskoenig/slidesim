@@ -29,7 +29,8 @@ pub use study::{
 };
 pub use summary::{
     Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, InflowSummary,
-    IslandsSummary, Passes, PerfusionSummary, Seconds, SolverSummary, Summary, schema_summary,
+    IslandsSummary, Passes, PerfusionSummary, Seconds, SolverSummary, Summary, ThreadsSource,
+    ThreadsSummary, schema_summary,
 };
 
 use std::path::{Path, PathBuf};

@@ -38,6 +38,12 @@ int petsc_sys_mpi_alltoallv_bytes(const void *sends, const int *send_counts,
                                   const int *receive_counts, const int *receive_offsets,
                                   MPI_Comm comm);
 
+/* MPI_Comm_split_type(MPI_COMM_TYPE_SHARED), the processes of a communicator on this node, and
+   MPI_Comm_free of the communicator it makes; MPI_Allgather of bytes (macros in MPIUNI too). */
+int petsc_sys_mpi_comm_split_shared(MPI_Comm comm, MPI_Comm *node);
+int petsc_sys_mpi_comm_free(MPI_Comm *comm);
+int petsc_sys_mpi_allgather_bytes(const void *data, int count, void *gathered, MPI_Comm comm);
+
 /* PetscFree of an array PETSc allocated for the caller. */
 PetscErrorCode petsc_sys_free(void *p);
 

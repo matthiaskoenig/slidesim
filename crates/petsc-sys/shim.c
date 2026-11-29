@@ -71,6 +71,18 @@ int petsc_sys_mpi_alltoallv_bytes(const void *sends, const int *send_counts,
 #endif
 }
 
+/* The processes of `comm` on this node, a communicator for the caller to free; MPI_Allgather of
+   `count` bytes of every process (the same count on all), as the calls above. */
+int petsc_sys_mpi_comm_split_shared(MPI_Comm comm, MPI_Comm *node)
+{
+  return MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, node);
+}
+int petsc_sys_mpi_comm_free(MPI_Comm *comm) { return MPI_Comm_free(comm); }
+int petsc_sys_mpi_allgather_bytes(const void *data, int count, void *gathered, MPI_Comm comm)
+{
+  return MPI_Allgather(data, count, MPI_BYTE, gathered, count, MPI_BYTE, comm);
+}
+
 /* PetscFree of an array PETSc allocated for the caller (PetscFree is a macro). */
 PetscErrorCode petsc_sys_free(void *p) { return PetscFree(p); }
 

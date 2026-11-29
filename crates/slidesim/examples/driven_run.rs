@@ -42,7 +42,8 @@ fn main() -> ExitCode {
     if petsc.comm().size() > 1 {
         petsc.abort_world_on_panic(1);
     }
-    match run::run(&petsc, &study, &out, started, counters.as_deref()) {
+    // The threads of SLIDESIM_THREADS, else the default.
+    match run::run(&petsc, &study, &out, None, started, counters.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(

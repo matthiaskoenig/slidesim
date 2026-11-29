@@ -39,14 +39,15 @@ pub fn ranks() -> usize {
     std::env::var(MPI_RANKS).map_or(1, |n| n.parse().expect("number of processes"))
 }
 
-/// `text`, a `summary.json`, without its wall times: `phases`, the last key, and the `seconds` of
-/// the cells.
-pub fn without_timings(text: &str) -> String {
+/// `text`, a `summary.json`, without what depends on how it ran rather than on the study: its wall
+/// times (`phases`, the last key, and the `seconds` of the cells) and its `threads`.
+pub fn without_run_details(text: &str) -> String {
     let at = text.find(",\n  \"phases\": {").expect("phases last");
     let mut kept = Vec::new();
     let mut lines = text[..at].lines();
     while let Some(line) = lines.next() {
-        if line.trim_start().starts_with("\"seconds\": {") {
+        let key = line.trim_start();
+        if key.starts_with("\"seconds\": {") || key.starts_with("\"threads\": {") {
             // Up to the end of the object.
             lines.find(|l| l.trim_start().starts_with('}'));
             continue;

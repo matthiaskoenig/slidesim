@@ -454,6 +454,10 @@ change with slidesim, contracts, schema, these docs and its readers together.
   stages in a row which moved the diagonal beyond the factor 1.25. All zero when the PETSc
   options of the study choose another preconditioner.
 - `solver.linear_rtol`: the relative tolerance of the linear solves of the transport.
+- `threads`: the threads of process 0, its own included (`count`, at least 1), and where their
+  number came from (`source`): `cli` (`slidesim run --threads`), `env` (`SLIDESIM_THREADS`) or
+  `default` (the CPUs of the process, shared with the processes of its node whose CPUs overlap
+  its own). The values of the run do not depend on it.
 - `perfusion` (with perfusion): the flow through each pressure tag and the pressure islands.
 - `cells` (with cells): the cells' steps, times and step attempts, and the split steps, passes,
   halvings, unconverged and guarded steps and clamped drives of the driven coupling, and per

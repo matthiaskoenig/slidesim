@@ -14,7 +14,10 @@
 //! them can free memory twice. If PETSc reports an error when a vector, matrix, mesh or solver is
 //! destroyed, the drop panics with it: the state of PETSc is corrupt.
 //!
-//! PETSc is not thread safe: no type here is `Send` or `Sync`.
+//! PETSc is not thread safe: no type here is `Send` or `Sync`, and PETSc is called from one
+//! thread, its owner, the thread which initialized it ([`Petsc::init`]). Other threads (those of
+//! a pool) run Rust code on memory borrowed from PETSc between two calls of the owner. In debug
+//! builds every wrapper checks that it runs on the owner ([`owner_thread_check`]).
 //!
 //! ```compile_fail
 //! fn send<T: Send>() {}
@@ -43,6 +46,7 @@ mod ts;
 mod vector;
 mod viewer;
 
+use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::io::Write;
 use std::marker::PhantomData;
@@ -70,8 +74,34 @@ pub use viewer::Viewer;
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-/// Whether PETSc is initialized and not yet finalized: PETSc objects may be destroyed.
+thread_local! {
+    /// Whether this thread initialized PETSc: its owner.
+    static OWNER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Panics, in debug builds, unless PETSc is not initialized yet or this thread is its owner, the
+/// thread which initialized it ([`Petsc::init`]): the check of the wrappers before each call into
+/// PETSc and MPI (also when they destroy an object). Nothing in release builds.
+pub fn owner_thread_check() {
+    #[cfg(debug_assertions)]
+    assert!(
+        !INITIALIZED.load(Ordering::Relaxed) || OWNER.with(Cell::get),
+        "PETSc called from {:?}, not from its owner, the thread which initialized it",
+        std::thread::current()
+            .name()
+            .unwrap_or("a thread without a name")
+    );
+}
+
+/// Whether PETSc is initialized and not yet finalized, PETSc objects may be destroyed, on the
+/// owner thread ([`owner_thread_check`]).
 pub(crate) fn alive() -> bool {
+    owner_thread_check();
+    initialized()
+}
+
+/// Whether PETSc is initialized and not yet finalized, on any thread.
+fn initialized() -> bool {
     unsafe { sys::PetscInitializeCalled && !sys::PetscFinalizeCalled }
 }
 
@@ -129,6 +159,7 @@ impl Petsc {
                 "PETSc can be initialized once per process",
             ));
         }
+        OWNER.with(|owner| owner.set(true));
         let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr().cast_mut()).collect();
         argv.push(null_mut());
         let mut argc = args.len() as c_int;
@@ -185,7 +216,8 @@ impl Petsc {
             if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
                 eprintln!("{backtrace}");
             }
-            if alive() {
+            // On any thread: a panic of a thread of a pool ends the run too.
+            if initialized() {
                 abort_world(code);
             }
         }));
@@ -482,6 +514,65 @@ impl<'a> Comm<'a> {
                 .map(|(&o, &n)| gathered[o as usize..(o + n) as usize].to_vec())
                 .collect(),
         ))
+    }
+
+    /// The bytes `data` of every process of this communicator on this node, on each of them, one
+    /// vector per process in the order of their ranks among them
+    /// (`MPI_Comm_split_type(MPI_COMM_TYPE_SHARED)`, `MPI_Allgather`): what the processes which
+    /// share the memory of a machine compare, as their affinity masks. Collective.
+    ///
+    /// Errors (on every process) if the processes give bytes of different lengths, or more than
+    /// MPI can count in an `int`.
+    pub fn gather_on_node(&self, data: &[u8]) -> Result<Vec<Vec<u8>>> {
+        error::ensure_alive("MPI_Allgather")?;
+        let length = sys::PetscInt::try_from(data.len()).map_err(|_| {
+            Error::new(
+                sys::PETSC_ERR_ARG_OUTOFRANGE,
+                format!("{} bytes to gather", data.len()),
+            )
+        })?;
+        let longest = self.max_int(length)?;
+        if -self.max_int(-length)? != longest {
+            return Err(Error::new(
+                sys::PETSC_ERR_ARG_SIZ,
+                "the processes gather bytes of different lengths on their node",
+            ));
+        }
+        let mut node: sys::MPI_Comm = self.0;
+        // SAFETY: a valid communicator; `node` receives a communicator of its own.
+        let ierr = unsafe { sys::petsc_sys_mpi_comm_split_shared(self.0, &mut node) };
+        mpi_result(ierr, "MPI_Comm_split_type")?;
+        let node = Comm::<'_>::new(node);
+        let gathered = (|| {
+            let size = node.size();
+            let count = c_int::try_from(data.len()).map_err(|_| {
+                Error::new(
+                    sys::PETSC_ERR_ARG_OUTOFRANGE,
+                    format!("{} bytes to gather", data.len()),
+                )
+            })?;
+            if data.is_empty() {
+                return Ok(vec![Vec::new(); size]);
+            }
+            let mut gathered = vec![0u8; data.len() * size];
+            // SAFETY: `data` holds `count` bytes, `gathered` `count` per process of `node`.
+            let ierr = unsafe {
+                sys::petsc_sys_mpi_allgather_bytes(
+                    data.as_ptr().cast(),
+                    count,
+                    gathered.as_mut_ptr().cast(),
+                    node.0,
+                )
+            };
+            mpi_result(ierr, "MPI_Allgather")?;
+            Ok(gathered.chunks(data.len()).map(<[u8]>::to_vec).collect())
+        })();
+        let mut raw = node.0;
+        // SAFETY: the communicator of the split, not used after.
+        let freed = unsafe { sys::petsc_sys_mpi_comm_free(&mut raw) };
+        let gathered = gathered?;
+        mpi_result(freed, "MPI_Comm_free")?;
+        Ok(gathered)
     }
 
     /// The bytes `sends[q]` of every process `p` on the process `q`, for every pair of processes

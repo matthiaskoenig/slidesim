@@ -8,8 +8,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use petsc::Petsc;
-use simulation::{Inputs, Simulation};
+use simulation::{Inputs, Simulation, Threads};
 use test_support::run_with_timeout;
+
+/// The threads of the runs of the tests: one, the tests run beside each other.
+fn one_thread(petsc: &Petsc) -> Threads {
+    Threads::from_options(Some(1), None, &petsc.comm()).unwrap()
+}
 
 /// The C compiler cache of the tests: in the target directory, not the user's cache.
 fn c_cache() -> PathBuf {
@@ -46,11 +51,18 @@ fn simulation_matches_cli() {
 
     let petsc = Petsc::init(&[]).unwrap();
     let inputs = Inputs::load(&study).unwrap();
-    let mut simulation = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while simulation.next_output().unwrap().is_some() {}
     let library = serde_json::to_string_pretty(simulation.summary()).unwrap() + "\n";
     assert_eq!(
-        test_support::without_timings(&library),
-        test_support::without_timings(&cli)
+        test_support::without_run_details(&library),
+        test_support::without_run_details(&cli)
     );
 }

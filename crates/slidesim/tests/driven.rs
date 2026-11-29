@@ -50,6 +50,11 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The threads of the runs of the tests: one, the tests run beside each other.
+fn one_thread(petsc: &petsc::Petsc) -> simulation::Threads {
+    simulation::Threads::from_options(Some(1), None, &petsc.comm()).unwrap()
+}
+
 /// The C compiler cache of the tests: in the target directory, not the user's cache.
 fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
@@ -750,9 +755,14 @@ fn unaccepted_step_is_an_error() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let e = loop {
         match sim.next_output() {
             Ok(Some(_)) => {}
@@ -807,9 +817,14 @@ fn best_safe_pass_is_accepted() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while sim
         .next_output()
         .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))
@@ -888,9 +903,14 @@ fn reference_finds_a_safe_pass() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while sim
         .next_output()
         .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))

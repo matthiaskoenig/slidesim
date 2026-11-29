@@ -87,7 +87,7 @@ use contracts::{MeshSource, Scene, Study};
 use mesher::{Quality, TaggedMesh};
 use petsc::Petsc;
 use serde_json::Value;
-use simulation::{Inputs, ResultLayout, Simulation, causes};
+use simulation::{Inputs, ResultLayout, Simulation, Threads, causes};
 
 /// The name of the study in `meta.study`: the inputs carry its JSON, not a file.
 const STUDY: &str = "study.json";
@@ -162,7 +162,9 @@ impl State {
             mesh,
         };
         let mut log = String::new();
-        let simulation = Simulation::new(petsc, inputs, Instant::now(), &mut |line| {
+        // The default: one thread, wasm32-wasip1 has no others.
+        let threads = Threads::from_options(None, None, &petsc.comm())?;
+        let simulation = Simulation::new(petsc, inputs, threads, Instant::now(), &mut |line| {
             log.push_str(line);
             log.push('\n');
         })?;

@@ -133,9 +133,14 @@ export interface Simulation {
   /**
    * `summary.json` of `slidesim run` (`schemas/summary.schema.json`). `phases` is the wall time
    * of the run in each phase (s): `setup`, `pressure`, `transport`, `exchange`, `cells` and
-   * `output`.
+   * `output`. `threads` is the count of the threads of the run and where it came from (`default`
+   * in the browser: one).
    */
-  summary(): { phases: Record<SimulationPhase, number>; [key: string]: unknown };
+  summary(): {
+    phases: Record<SimulationPhase, number>;
+    threads: { count: number; source: "cli" | "env" | "default" };
+    [key: string]: unknown;
+  };
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**

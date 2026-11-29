@@ -604,10 +604,31 @@ fn exchange_bytes_delivers_to_each_process() {
     );
 }
 
+/// Every process of the node (here every process: the runs are on one machine) gets the bytes of
+/// each, in the order of the ranks; bytes of different lengths are an error on every process.
+#[test]
+fn gather_on_node_gives_every_process_the_bytes_of_each() {
+    let p = Petsc::init(&[]).unwrap();
+    let comm = p.comm();
+    let (rank, size) = (comm.rank(), comm.size());
+    let gathered = comm.gather_on_node(&[rank as u8; 3]).unwrap();
+    let expected: Vec<Vec<u8>> = (0..size).map(|r| vec![r as u8; 3]).collect();
+    assert_eq!(gathered, expected);
+    assert_eq!(
+        comm.gather_on_node(&[]).unwrap(),
+        vec![Vec::<u8>::new(); size]
+    );
+    if size > 1 {
+        let e = comm.gather_on_node(&vec![0u8; rank + 1]).unwrap_err();
+        assert!(e.message.contains("different lengths"), "{e}");
+    }
+}
+
 /// The tests `parallel_on_*_processes` run on several processes.
-const PARALLEL_TESTS: [&str; 2] = [
+const PARALLEL_TESTS: [&str; 3] = [
     "gather_bytes_collects_in_rank_order",
     "exchange_bytes_delivers_to_each_process",
+    "gather_on_node_gives_every_process_the_bytes_of_each",
 ];
 
 #[test]

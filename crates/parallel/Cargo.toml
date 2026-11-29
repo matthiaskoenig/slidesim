@@ -1,0 +1,11 @@
+[package]
+name = "parallel"
+description = "The thread pool of a slidesim process (rayon), below the crates which run on it"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rayon.workspace = true
+thiserror = "2"
