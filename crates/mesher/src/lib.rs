@@ -21,6 +21,7 @@ mod adapt;
 mod domain;
 mod improve;
 mod lobules;
+mod mmg;
 mod quality;
 mod size;
 mod tagged;
@@ -108,6 +109,11 @@ pub enum MesherError {
     /// The input cannot be triangulated (degenerate rings, too many tags, ...).
     #[error("triangulation: {0}")]
     Triangulation(String),
+    /// Mmg's 3D library failed in `step` (the remeshing, or a setter) with the return value
+    /// `code`; a remeshing which ends in `MMG5_LOWFAILURE` (a conform mesh, but not the one asked
+    /// for) is a failure too.
+    #[error("Mmg failed in {step} (code {code})")]
+    Mmg { step: &'static str, code: i32 },
     #[error(transparent)]
     Petsc(#[from] petsc::Error),
 }

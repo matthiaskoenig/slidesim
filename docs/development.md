@@ -7,7 +7,7 @@ dependencies are in [Installation](installation.md).
 
 | Path | Content |
 | --- | --- |
-| `crates/petsc-sys`, `crates/ceed-sys` | `bindgen` bindings of PETSc and libCEED |
+| `crates/petsc-sys`, `crates/ceed-sys`, `crates/mmg-sys` | `bindgen` bindings of PETSc, libCEED and Mmg's 3D library (linked through PETSc, which carries Mmg) |
 | `crates/petsc`, `crates/ceed` | thin safe wrappers of the calls slidesim uses |
 | `crates/contracts` | `scene/1` and `study/1` (serde), and their JSON Schemas in `schemas/` |
 | `crates/mesh` | gmsh files and generated meshes to DMPlex with tags, refinement, partitioning, partition-independent element ids |
