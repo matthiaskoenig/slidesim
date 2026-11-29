@@ -21,11 +21,13 @@ dependencies are in [Installation](installation.md).
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
 | `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md), the viewer in live mode, with its simulation worker and its service worker |
+| `docs/viewer/app` | the [viewer](viewer.md)'s page of the site, on its example result by default |
 | `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
 | `scripts/wasm/` | the build of the browser build and of what its tests need (`build.sh`), and the bundle of the lobule demo (`bundle.sh`) |
+| `scripts/viewer/` | the bundle of the viewer's page of the site with a store (`bundle.sh`) |
 | `scripts/check.sh` | the checks before a push: what CI runs, the full test suite, the heavy mesher sweep and the browser build's tests |
 | `scripts/e2e/`, `scripts/bench/` | the end-to-end runs on real slides, and the benchmarks |
 | `spike/petsc-wasm/`, `spike/mmg/RESULT.md` | the spikes of milestone 0 (PETSc and libCEED from Rust in `wasm32-wasip1`) and milestone 4 (Mmg through `DMAdaptMetric`, natively and in `wasm32-wasip1`: its result; the code is in the history) |
@@ -294,7 +296,16 @@ marks at known micrometres under mesh vertices at the corners of a slide-sized s
 level, within 0.15 device px; the pixels across tile borders equal to the source pixels, their
 means, and the apron's share; the requests of only the visible tiles; brightness, contrast and
 opacity; and the slide's controls and refusals in the app. They keep screenshots on a neutral
-background in `test-results/` for a look by eye. There are no console errors in any of them.
+background in `test-results/` for a look by eye. `e2e/site.spec.ts` bundles the viewer's page of
+the site (`scripts/viewer/bundle.sh`, below) with a synthetic store as its example and serves it
+as GitHub Pages would: the page opens its example, the store and the slide of `?result=` and
+`?slide=`, takes the colour scheme of the documentation's palette, fills the page below its header,
+and holds at 390 px without horizontal scroll. There are no console errors in any of them.
+
+The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
+result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it
+from `scripts/viewer/bundle.sh <out dir> <result.zarr>`, which the docs workflow runs on the store
+of `testdata/studies/lobules/viewer_example.study.json` ([Viewer](viewer.md#building-it-locally)).
 
 ### Live mode
 
@@ -308,7 +319,8 @@ with the service worker `coi.js` (one reload, guarded in `sessionStorage`). `cre
 `refresh()` has nothing to do, and the time bar covers the frames computed so far (on the newest
 until the user scrubs back). Every frame stays in memory, at most 1 GB of them
 (`LIVE_MAX_BYTES`): a run which would keep more is refused at its mesh. The panel
-(`src/ui/LivePanel.vue`) holds the parameters, Run and Stop, the mode and the timing.
+(`src/ui/LivePanel.vue`) holds the parameters, Run and Stop, the mode, the timing and the totals,
+whose terms it shows before the first frame (`PENDING_TOTALS`), so that it keeps its size.
 
 `npm run build --prefix viewer` builds the viewer as `dist/slidesim-viewer.js` (and its chunks),
 which `scripts/wasm/bundle.sh` places in `viewer/` beside the page and the browser build:
@@ -334,8 +346,9 @@ reload, bitwise as Node; a service worker whose install fails, which settles at 
 tried again on the next load; kernel workers which do not start and kernel workers which refuse
 the attach, both on one core with the reason shown, bitwise as Node and not tried again; a Stop
 while slidesim loads; and the page at 390 px without horizontal scroll and at 1280 px, with
-nothing of the panel, the header's count, the time bar or the legend moving while the frames
-come in. There are no console errors.
+nothing of the panel (its totals too, from before the run through its loading, held there) nor
+the header's count, the time bar or the legend moving while the frames come in. There are no
+console errors.
 
 ## CI
 
@@ -366,7 +379,11 @@ the dependencies from scratch until `main` has run with it. The dependency build
 wasi, sbmlsim-core's artifacts) are saved by every run on a miss.
 `.github/workflows/docs.yml` builds these pages (below), and in a job of its own the browser build
 (`build.sh --browser`, the wasi dependencies from the cache of the job `wasm`), whose bundle with
-the viewer's build goes to `demo/lobule/` of the site.
+the viewer's build goes to `demo/lobule/` of the site. Its job `example` builds the native
+slidesim in release (the native dependencies from the cache of the Open MPI leg of the job
+`check`, under the same key, built there on a miss; rust-cache saved by `main`), runs the
+viewer's example (`testdata/studies/lobules/viewer_example.study.json`, about 10 s) and bundles
+its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site.
 
 Before a pull request is merged, check on its CI run that `fixture_mesh_is_stable`
 (`crates/mesher/tests/mesher.rs`) passed on both legs of the job `check`: it compares the hash of

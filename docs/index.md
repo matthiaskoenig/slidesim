@@ -10,7 +10,7 @@ parameters come from whole-slide scans and spatial transcriptomics, preprocessed
 (diffusion, perfusion along the sinusoids, advection), and every mesh element carries an SBML ODE
 network which supplies local sources and sinks. slidesim is written in Rust on
 [PETSc](https://petsc.org) and [libCEED](https://libceed.org), runs on one process or many with
-MPI, and writes its results for ParaView.
+MPI, and writes its results for ParaView and for its [viewer](viewer.md) in the browser.
 
 ![Darcy flow over the H&E of a 1500 um field of a mouse liver](results/2026-11-m2-real-slide/velocity.png)
 
@@ -117,15 +117,20 @@ studies of the liver.
 | 1 | Diffusion-reaction on slideviz meshes, P1 on DMPlex, libCEED operators, BDF2, geometric multigrid, MPI | |
 | 2 | Maps in the scene, coefficients as tables over maps, anisotropic Darcy perfusion, advection with SUPG, mass balance | [Perfusion on a real slide](results/2026-11-m2-real-slide.md) |
 | 3 | Conservative Darcy velocity, SBML cell models on every element (engine and batched libCEED paths), Strang coupling, performance | [Wall classes](results/2026-11-m3-wall-classes.md), [performance](results/2026-11-m3-performance.md) |
+| 4 | Meshing in Rust (tagged polygons and parametric lobules), faster transport solves, the `result/1` output, the browser build in WebAssembly | [Meshing real slides](results/2026-11-m4-meshing.md), [transport solves](results/2026-11-m4-performance.md), [split step](results/2026-11-m4-split-step.md) |
+| Driven coupling | The cells driven by their blood, positivity-preserving transport, the regimes of uptake | [Regimes and split steps](results/2026-11-driven-coupling.md) |
+| Browser on all cores | The cells of the browser build on a pool of kernel workers, bitwise as one thread | [The browser on all cores](results/2026-11-browser-multicore.md) |
+| Viewer v1 | The web viewer (WebGPU): the fields and cell values of a `result/1` store or a live run on the mesh over time, the slide under it; on this site with an example result and as the lobule demo | [Viewer](viewer.md), [lobule demo](demo.md) |
 
-Later milestones bring the `result/1` output and a web viewer, the browser build, GPUs (libCEED's
-CUDA and HIP backends) and 3D meshes from stacks of serial sections; the cell models on the dosed
-slides, calibrated to their necrosis, wait for larger hardware
-([deferred](results/m3-dosed-slides.md)).
+Later milestones bring GPUs (libCEED's CUDA and HIP backends) and 3D meshes from stacks of serial
+sections; the cell models on the dosed slides, calibrated to their necrosis, wait for larger
+hardware ([deferred](results/m3-dosed-slides.md)).
 
 ## Where to go next
 
 - [Installation](installation.md): the native dependencies and the build.
 - [Running a study](usage.md): the command line, the outputs and `summary.json`.
+- [Viewer](viewer.md): the results in the browser, with an example, and the
+  [lobule demo](demo.md), slidesim run live in the browser.
 - [Methods](methods/index.md): the numerics of transport, perfusion and the cell models.
 - [Results](results/index.md): the milestone runs on real slides, with their numbers and figures.

@@ -1,9 +1,81 @@
 # Viewer
 
+[Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
+
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
 a `result/1` store ([Contracts](contracts.md#result1)) on the mesh over time, and, for a scene made
 from a slide, the slide under the mesh. The same viewer shows a run in the browser as it is
-computed: the [lobule demo](demo.md) is the viewer in live mode.
+computed: the [lobule demo](demo.md) is the viewer in live mode. It draws with WebGPU, and it
+loads only what it shows: one output time of one field is one chunk of the store.
+
+## The example
+
+The viewer's page opens an example: the SPT study on the default lobule
+(`testdata/studies/lobules/viewer_example.study.json`, that of `spt_1h.study.json` for 30 min with
+an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
+the SPT model in each of the 5,902 elements at 31 output times. The site's build in CI runs it
+with the native slidesim and publishes its store beside the page, `viewer/app/example/result.zarr`
+(about 15 MB, of which the first view loads 140 kB: the mesh and one output time of S); nothing
+of it is in the repository.
+
+## What it shows
+
+- **Layer**: a field, its P1 values at the vertices interpolated linearly over each triangle, or a
+  value of the cells, one per element, flat over its triangles (the states of the model, its
+  parameters, and the outputs of the study's `cells.outputs`).
+- **Colormap**: viridis (the default), cividis, magma, a diverging map (for changes)
+  and grey, with the legend beside the mesh. **Range**: auto over the time shown, auto over all
+  written times, or fixed between two values. **Opacity** of the mesh's colours.
+- **Lines**: the edges of the mesh and the outlines of the edge tags (the portal and central
+  veins of a lobule), each a toggle.
+- **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double
+  click fits the scene again.
+- **Time**: the slider (its keys too: arrows, Home, End), play and pause, the speed in output
+  times per second, and the time shown with its unit.
+- **Probe**: the value under the cursor; a click pins a point, whose time course over the written
+  times is plotted below, the missing times loaded a few at a time.
+
+A store which is still being written (`written` below the number of times, see
+[Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
+viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
+
+## URL parameters
+
+The viewer's page (`viewer/app/`) takes:
+
+- `?result=<url>`: the store to open instead of the example, its `result.zarr`, absolute or
+  relative to the page. A store of another origin needs a server which allows it (CORS), as
+  `scripts/serve.ts` does (see [A real slide, locally](#a-real-slide-locally)).
+- `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
+- `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
+  chosen with the toggle of this documentation, else the system's.
+
+A store which cannot be opened is reported with the reason, beside a field for another URL; one
+opened from that field goes into the URL, so that a reload or a link shows it again. The live page
+has parameters of its own, `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)).
+
+## The custom element
+
+The viewer is the custom element `<slidesim-viewer>`, defined by the module
+`slidesim-viewer.js` of the viewer's build (`npm run build --prefix viewer`, in `viewer/dist`; its
+chunks load beside it). A page embeds it as the viewer's page does:
+
+```html
+<script type="module" src="viewer/slidesim-viewer.js"></script>
+<slidesim-viewer result="example/result.zarr" style="height: 600px"></slidesim-viewer>
+```
+
+Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
+page, and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live mode,
+with `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`, when a
+store is opened from its own form. The element holds the viewer in an open shadow root: the
+page's styles do not reach it and its styles do not leave it, but for the colours, which it reads
+from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the
+others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too. It
+follows the page's `color-scheme`. It fills the height its page gives it; narrower than 720 px
+(its own width) it stacks the toolbar, the mesh, the time bar and the legend with the probe, and
+needs the height they take, so that a page leaves its height free there, as the viewer's page
+does.
 
 ## Slides
 
@@ -65,3 +137,29 @@ the alignment. Check by eye that the portal and central veins of the mesh (the t
 on the vessels of the slide, at the fitted view and zoomed in on a few vessels near the borders
 of the tissue, and that no tile borders show while zooming through the levels. Screenshots of a
 real slide stay local: the slide data is private.
+
+## Browser support
+
+The viewer needs WebGPU: a recent Chrome or Edge, Safari 26 or later, or Firefox on Windows or
+macOS. A browser without it gets a message which names these, and no fallback: a second renderer
+in WebGL would double the code for a shrinking set of browsers. The layout holds from 390 px wide
+up, in light and dark.
+
+## Building it locally
+
+The site's build in CI puts the viewer's build and the example's store beside the page
+(`scripts/viewer/bundle.sh`). Locally, with a store of your own:
+
+```bash
+cargo build --release -p slidesim
+target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out /tmp/example
+npm ci --prefix viewer
+scripts/viewer/bundle.sh target/viewer/app /tmp/example/result.zarr
+python3 -m http.server --directory target/viewer 8000
+# open http://localhost:8000/app/
+```
+
+For work on the viewer itself, its dev server (`npx vite` in `viewer/`) serves the app's page,
+`viewer/index.html`, which takes the same parameters and asks for a store without `?result=`. A
+copy of the site built without the bundle (`zensical serve`) has the page but not the viewer: it
+says so.

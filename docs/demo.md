@@ -33,9 +33,10 @@ The panel shows the progress, the mode (the cores of the run, see [On all cores]
 the wall time of the run in the cells, in the transport and in all, and where the run is. Its
 **Totals** are those of the run's `summary.json` ([Running a study](usage.md#summaryjson)) at the
 newest output time: the amount of each field in the lobule and what it received from the cells since
-the start (negative: taken up), the number of cells and the inflow through the portal veins. Beside
-it the viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Layer**
-selects a field (P1 values at the vertices, interpolated) or a value of the cells (one per element:
+the start (negative: taken up), the number of cells and the inflow through the portal veins (a dash
+until the first output time, so that the panel keeps its size while a run starts). Beside it the
+viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Layer** selects a
+field (P1 values at the vertices, interpolated) or a value of the cells (one per element:
 the states of the model, its parameters such as `position` from the zonation, and `protein`), with
 the colormap, the range (by default that of the time shown), the lines of the veins and the mesh,
 the probe under the cursor and the time course of a pinned point. While the run goes on, the time
