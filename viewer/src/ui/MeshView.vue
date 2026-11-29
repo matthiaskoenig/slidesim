@@ -40,19 +40,11 @@ const lost = ref(false)
 const marker = ref<[number, number]>()
 let renderer: Renderer | undefined
 let shownValues: MeshValues | undefined
-let observer: ResizeObserver | undefined
 let alive = true
 
 onMounted(async () => {
   const element = canvas.value
   if (!element) return
-  // the marker follows the view, which a resize changes (a fitted view fits again). Observed
-  // before the renderer's own observer reports: an observation begun while the observers
-  // deliver (where the renderer resolves) waits for the next frame with a loop error.
-  observer = new ResizeObserver(() => {
-    placeMarker()
-  })
-  observer.observe(element)
   try {
     renderer = await createRenderer(element)
   } catch (error) {
@@ -65,13 +57,14 @@ onMounted(async () => {
   }
   renderer.on('lost', () => (lost.value = true))
   renderer.on('restored', () => (lost.value = false))
+  // the view follows the canvas's size (a fitted one fits again): so does the marker
+  renderer.on('resize', placeMarker)
   renderer.setMesh(props.mesh)
   apply()
 })
 
 onBeforeUnmount(() => {
   alive = false
-  observer?.disconnect()
   renderer?.destroy()
 })
 

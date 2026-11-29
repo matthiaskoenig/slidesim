@@ -15,7 +15,7 @@ const props = defineProps<{
   label: string
   units: string
   tags: string[]
-  /** A line under the bar (how the range is made), or empty. */
+  /** A line under the ticks (how the range is made), or empty for none. */
   note: string
 }>()
 
@@ -55,7 +55,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       <span class="tick-mid">{{ mid }}</span>
       <span class="tick-hi">{{ hi }}</span>
     </div>
-    <p class="note">{{ note }}&#8203;</p>
+    <p v-if="note" class="note">{{ note }}</p>
     <ul v-if="tags.length" class="tags">
       <li v-for="name in tags" :key="name">
         <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
@@ -103,9 +103,11 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 }
 
 .note {
-  margin: 0;
+  /* close under the ticks it qualifies */
+  margin: -2px 0 0;
   color: var(--_fg-soft);
   font-size: var(--_font-size-small);
+  line-height: 1.3;
 }
 
 .tags {

@@ -434,7 +434,12 @@ const timeShown = computed(() => formatTime(source.times[frame.value?.t ?? 0] ??
 /** The study by name; the scene, and the slide it lies on, beside it. */
 const title = computed(() => fileTitle(meta.value.study))
 const facts = computed(() => {
-  const out = [{ key: 'scene', value: fileTitle(meta.value.scene), title: meta.value.scene }]
+  // the scene by name, unless it says nothing more (`scene.json`, or the study's name)
+  const scene = fileTitle(meta.value.scene)
+  const out =
+    scene === 'scene' || scene === title.value
+      ? []
+      : [{ key: 'scene', value: scene, title: meta.value.scene }]
   const slide = meta.value.slide
   if (slide) out.push({ key: 'slide', value: slide.name, title: slide.name })
   const n = meta.value.refinements

@@ -13,7 +13,7 @@ import { View } from './view'
 
 export type ValueKind = 'nodal' | 'element'
 
-export type RendererEvent = 'lost' | 'restored'
+export type RendererEvent = 'lost' | 'restored' | 'resize'
 
 export interface Renderer {
   /** Pan and zoom; call `draw()` after changing it. */
@@ -40,7 +40,10 @@ export interface Renderer {
    * (and so do the draws after). After `destroy()` it resolves at once without drawing.
    */
   draw(): Promise<void>
-  /** `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again. */
+  /**
+   * `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again;
+   * `resize`: the canvas's size changed, and the view with it.
+   */
   on(event: RendererEvent, fn: () => void): () => void
   /** Frees the device; the renderer draws no more. */
   destroy(): void
@@ -94,6 +97,7 @@ class WebGPURenderer implements Renderer {
   private readonly listeners: Record<RendererEvent, Set<() => void>> = {
     lost: new Set(),
     restored: new Set(),
+    resize: new Set(),
   }
   private waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
   /** Set when a lost device could not be restored: draws reject with it. */
@@ -218,6 +222,7 @@ class WebGPURenderer implements Renderer {
       // the same ratio but for the rounding of the device px)
       const dpr = width > 0 ? deviceWidth / width : devicePixelRatio
       this.view.setSize({ width, height, dpr })
+      this.emit('resize')
       void this.draw()
     })
   }
