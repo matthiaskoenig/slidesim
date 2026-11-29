@@ -62,7 +62,7 @@ carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025
 slide's Zarr store in the slide data (`$SLIDEVIZ_DATA`, see the README of that folder). It
 matches the maps, which are on the working grid of `zonation_layers.py` at about level 3 of the
 pyramid: their pixel is 8 times that of level 0 (1.7685421 um) to 2.4e-5 relative for `281mg_m1`
-(1.7685842 um), 3.3e-5 for `000mg_m1` (1.7688478 um) and 2.0e-4 for `500mg_m1` (1.7687866 um).
+(1.7685842 um), 1.7e-4 for `000mg_m1` (1.7688478 um) and 1.4e-4 for `500mg_m1` (1.7687866 um).
 
 ### Mesh sources
 
