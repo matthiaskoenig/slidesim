@@ -194,6 +194,33 @@ of the same run in Node bitwise; the page isolated by its service worker after a
 and running on the kernel pool, bitwise as Node; `?coi=0` and blocked service workers on one
 core without a reload; and a Stop which ends the simulation worker with its kernel workers.
 
+The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
+`slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
+of `kernel-worker.mjs` and the simulation's thread together. The points of a call of
+`slidesim_kernel.advance` lie in a `SharedArrayBuffer`, every participant takes chunks of them,
+and each worker advances its chunks on a kernel instance of its own. Every point is an independent
+integration, so the numbers are bitwise those of one thread for every pool size and chunk. The
+pool needs `SharedArrayBuffer` (a cross-origin isolated page) and a thread which may block in
+`Atomics.wait` (a worker, or Node's main thread; never a page's thread). The transport stays
+serial. `test/pool.test.mjs` runs the pool in Node on worker threads (the adapter
+`test/node-worker.mjs`): pools of 1, 2 and 3 workers with chunks of 3 and 17 points bitwise equal
+to the run without a pool (`pool_matches_single_thread`), a worker which throws and one which
+stalls give an `Error` which names it, calls below `minPoints` stay on the simulation's thread,
+a pool serves one simulation at a time, and its buffer grows for a larger simulation.
+
+The tests use at most 4 kernel workers. On a shared machine, cap them and the benchmark as the
+scripts cap theirs (`PROC_CPUS`, default `0-9`, at nice 10):
+
+```bash
+taskset -c 0-9 nice -n 10 npm test --prefix wasm/js
+taskset -c 0-9 nice -n 10 node wasm/js/bench/pool.mjs --workers 1,2,4 --rings 2 --end 1800
+```
+
+`wasm/js/bench/pool.mjs` runs the SPT study on the generated lobule (`--rings` 0, 1 or 2) without
+a pool and with pools of the given numbers of kernel workers, and prints the wall time, the
+speedup and the phases (`summary().phases`); its numbers are in
+[the browser on all cores](results/2026-11-browser-multicore.md).
+
 Lint of the browser build's paths (the crates without `native`, for the wasm target):
 
 ```bash

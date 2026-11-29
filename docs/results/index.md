@@ -33,6 +33,10 @@ are not part of CI.
   120 s for `f_metabolism` 1 and 10, 15 s for 100 (30 s at the edge), 60 s on 7 lobules; at 120 s
   3.4, 1.6 and 1.25 times faster than the Strang splitting at 30 s (2.3 times slower at 15 s);
   nothing negative.
+- **[The browser on all cores](2026-11-browser-multicore.md)**: the kernel pool of the browser
+  build on 1, 7 and 19 lobules in Node and the demo in Chromium: the cells about 3 times faster
+  with 4 kernel workers, bitwise as one thread; the run 1.25 to 1.4 times, near the bound of the
+  serial transport.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

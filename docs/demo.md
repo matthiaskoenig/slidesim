@@ -46,7 +46,8 @@ touch, a mesh the mesher cannot make) appear under the drawing with slidesim's m
 The cell models of a split step are independent of each other, so the worker shares them with
 kernel workers, by default one core each: "4 cores" is the simulation's worker and 3 kernel
 workers. The results are bitwise those of one thread. The transport stays on one thread, so a run
-gains less than its cells do. The line under the status shows the mode and the wall time of the
+gains less than its cells do: [the browser on all cores](results/2026-11-browser-multicore.md)
+has the measurements. The line under the status shows the mode and the wall time of the
 run in the cells and in the transport.
 
 The kernel workers need `SharedArrayBuffer`, which a browser gives only to a cross-origin isolated

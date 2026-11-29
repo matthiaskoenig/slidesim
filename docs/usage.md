@@ -280,6 +280,25 @@ whether it is an error (PETSc's allocation) or a trap. Compile `slidesim.wasm` o
 (`WebAssembly.compile`) and pass the module to create many simulations, capped or not. A step
 blocks its thread, so a page runs the simulation in a worker, as the demo does.
 
+On a cross-origin isolated page that worker can run the cells on all cores with a kernel pool,
+created once and kept across simulations (the transport stays on the worker's thread):
+
+```js
+import { createKernelPool, createSimulation } from "./slidesim.mjs";
+
+const pool = crossOriginIsolated
+  ? await createKernelPool({
+      workers: navigator.hardwareConcurrency - 1, // this worker computes too
+      spawn: () => new Worker(new URL("./kernel-worker.mjs", import.meta.url), { type: "module" }),
+    })
+  : null;
+const sim = await createSimulation({ ...inputs, ...(pool ? { pool } : {}) });
+```
+
+The results are bitwise those without a pool. A page served without the headers of isolation
+(COOP `same-origin`, COEP `require-corp`) can add them with a service worker of its own, as the
+demo does ([On all cores](demo.md#on-all-cores)).
+
 ## PETSc options
 
 PETSc options follow `--` and go to PETSc's options database. The solvers of a field take the
