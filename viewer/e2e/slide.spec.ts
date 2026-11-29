@@ -61,6 +61,8 @@ test.beforeAll(async () => {
   await writeFixtureSlide(dir, 'small-v3.zarr', smallSlide('0.5'))
   await writeFixtureSlide(dir, 'marked.zarr', markedSlide('0.4'))
   await writeFixtureSlide(dir, 'tissue.zarr', tissueSlide('0.4'))
+  // another slide of the same scanner: the pixel size of the tissue's, another name
+  await writeFixtureSlide(dir, 'another.zarr', { ...tissueSlide('0.4'), name: 'another' })
   const once = { times: [0], written: 1, field: () => new Float64Array(4) }
   await writeFixtureResult(join(dir, 'small'), {
     ...square([0, 0], [1024 * S, 1024 * S]),
@@ -588,6 +590,8 @@ test.describe('the slide in the shell at 1280 px', () => {
     await openApp(page, 'grid', 'tissue.zarr')
     const show = page.getByRole('checkbox', { name: 'Slide' })
     await expect(show).toBeChecked()
+    // the slide by its name, on its row
+    await expect(page.locator('.slide-name')).toHaveText('tissue')
     // the mesh lets the slide through at first
     await expect(page.getByLabel('Mesh opacity')).toHaveValue('0.6')
     await settled(page)
@@ -620,6 +624,18 @@ test.describe('the slide in the shell at 1280 px', () => {
         "the scene's slide other, so it is not shown.",
     )
     await expect(page.getByRole('checkbox', { name: 'Slide' })).toHaveCount(0)
+    // a slide of the same pixel size but another name: the result is shown, the slide is not
+    await openApp(page, 'grid', 'another.zarr')
+    await expect(page.getByRole('alert')).toHaveText(
+      `The slide at ${server.url}another.zarr is named another, the result's slide tissue, so ` +
+        'it is not shown.',
+    )
+    await expect(page.getByRole('checkbox', { name: 'Slide' })).toHaveCount(0)
+    // the message can be selected, to be copied
+    await page.getByRole('alert').click({ clickCount: 3 })
+    expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe(
+      await page.getByRole('alert').innerText(),
+    )
     await openApp(page, 'grid-none', 'tissue.zarr')
     await expect(page.getByRole('alert')).toContainText('The result has no slide frame')
     // a slide which cannot be read says so; the result is shown all the same
