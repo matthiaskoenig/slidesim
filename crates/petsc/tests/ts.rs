@@ -165,6 +165,52 @@ fn bdf2_converges_with_order_two() {
     assert!((1.9..=2.1).contains(&order), "{errors:?}: order {order}");
 }
 
+/// With one step per solve, the steps are those of one solve to the same time, and the step
+/// number can be set back.
+#[test]
+fn run_steps_take_one_step_per_solve() {
+    let p = Petsc::init(&["-decay_ksp_rtol", "1e-14"]).unwrap();
+    let (mut whole, mut expected, _) = decay(&p, 0.1, None);
+    whole.set_max_time(0.45).unwrap();
+    whole.solve(&mut expected).unwrap();
+    let (mut ts, mut u, _) = decay(&p, 0.1, None);
+    ts.set_max_time(0.45).unwrap();
+    ts.set_run_steps(1).unwrap();
+    let mut times = Vec::new();
+    while ts.time().unwrap() < 0.45 {
+        ts.solve(&mut u).unwrap();
+        times.push(ts.time().unwrap());
+    }
+    assert_eq!(times.len(), whole.step_number().unwrap(), "{times:?}");
+    assert_eq!(ts.step_number().unwrap(), times.len());
+    assert_eq!(ts.time().unwrap(), 0.45);
+    let same = u
+        .with_array(|u| expected.with_array(|e| u == e))
+        .unwrap()
+        .unwrap();
+    assert!(same, "one step per solve differs from one solve");
+    ts.set_step_number(2).unwrap();
+    assert_eq!(ts.step_number().unwrap(), 2);
+}
+
+/// `min_max` and `copy_from` of a vector.
+#[test]
+fn vector_extrema_and_copy() {
+    let p = Petsc::init(&[]).unwrap();
+    let mut u = Vector::create_seq(&p, 4).unwrap();
+    u.with_array_mut(|u| u.copy_from_slice(&[0.5, -2.0, 3.0, 1.0]))
+        .unwrap();
+    assert_eq!(u.min_max().unwrap(), [-2.0, 3.0]);
+    let mut v = Vector::create_seq(&p, 4).unwrap();
+    assert!(!v.local_entries_equal(&u).unwrap());
+    v.copy_from(&u).unwrap();
+    assert!(v.local_entries_equal(&u).unwrap());
+    assert_eq!(
+        v.with_array(<[f64]>::to_vec).unwrap(),
+        [0.5, -2.0, 3.0, 1.0]
+    );
+}
+
 /// The state of `m` (`PetscObjectStateGet`), which increases with each change.
 fn state(m: &Matrix) -> sys::PetscObjectState {
     let mut state = 0;
@@ -361,6 +407,13 @@ fn options_scope_sets_and_removes_prefixed_options() {
     assert_eq!(p.option("-s_ksp_rtol").unwrap(), None);
     assert_eq!(p.option("-s_ksp_type").unwrap().as_deref(), Some("gmres"));
     assert_eq!(p.option("-t_ksp_type").unwrap().as_deref(), Some("bcgs"));
+    // What the database holds under the prefix of a scope, whoever set it.
+    assert_eq!(other.get("-ksp_type").unwrap().as_deref(), Some("bcgs"));
+    assert_eq!(other.get("-ksp_rtol").unwrap(), None);
+    assert_eq!(
+        other.get("ksp_type").unwrap_err().code,
+        sys::PETSC_ERR_ARG_WRONG
+    );
     drop(other);
     assert_eq!(p.option("-t_ksp_type").unwrap(), None);
     OptionsScope::new("s_", &[]).unwrap();

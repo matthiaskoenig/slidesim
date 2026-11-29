@@ -39,6 +39,7 @@ nav = [
     { "Transport" = "methods/transport.md" },
     { "Perfusion" = "methods/perfusion.md" },
     { "Cell models" = "methods/cells.md" },
+    { "Regimes" = "methods/regimes.md" },
     { "Perfusion parameters" = "parameters/m2-perfusion-mouse.md" },
   ] },
   { "Results" = [
@@ -49,6 +50,7 @@ nav = [
     { "M4: meshing real slides" = "results/2026-11-m4-meshing.md" },
     { "M4: transport solves" = "results/2026-11-m4-performance.md" },
     { "M4: split step of the coupled SPT runs" = "results/2026-11-m4-split-step.md" },
+    { "Driven coupling: regimes and split steps" = "results/2026-11-driven-coupling.md" },
     { "Cells on dosed slides (deferred)" = "results/m3-dosed-slides.md" },
   ] },
   { "Development" = "development.md" },

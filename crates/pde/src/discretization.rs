@@ -101,8 +101,6 @@ pub(crate) struct Shared {
     pub(crate) area_tags: Vec<String>,
     /// For each local cell, the index in `area_tags` of its area tag, if any.
     cell_tags: Vec<Option<u32>>,
-    /// The gradients of the basis functions on the reference cell (constant for P1).
-    reference_gradients: Vec<[f64; 2]>,
     /// The local dofs of the nodes of each local cell, [cell][node] (closure order, the order of
     /// the basis).
     cell_dofs: Vec<usize>,
@@ -335,12 +333,6 @@ impl Discretization {
         let tabulation = fe.tabulation()?;
         let basis_values = tabulation.values.clone();
         let cell_dofs = offsets.offsets.iter().map(|&d| d as usize).collect();
-        let reference_gradients = (0..tabulation.num_basis)
-            .map(|b| {
-                let at = b * tabulation.dim;
-                [tabulation.derivatives[at], tabulation.derivatives[at + 1]]
-            })
-            .collect();
         let q = basis.num_quadrature_points();
         let restriction = restriction_of(ceed, &offsets, 1)?;
         let restriction_x = restriction_of(ceed, &x_offsets, dim)?;
@@ -446,7 +438,6 @@ impl Discretization {
                 floating,
                 area_tags,
                 cell_tags,
-                reference_gradients,
                 cell_dofs,
                 basis_values,
                 counts: Counts::default(),
@@ -486,12 +477,6 @@ impl Discretization {
         &self.shared.weights
     }
 
-    /// The gradients of the basis functions on PETSc's reference cell, against which the
-    /// inverse Jacobians of the quadrature data are taken (constant for P1).
-    pub(crate) fn reference_gradients(&self) -> &[[f64; 2]] {
-        &self.shared.reference_gradients
-    }
-
     /// The local dofs of the nodes of each local cell, `nodes_per_cell` per cell (in the order
     /// of [`Discretization::basis_values`]).
     pub(crate) fn cell_dofs(&self) -> &[usize] {
@@ -503,24 +488,6 @@ impl Discretization {
     /// `sum_b basis_values[q * nodes + b] u[cell_dofs[e * nodes + b]]`.
     pub(crate) fn basis_values(&self) -> &[f64] {
         &self.shared.basis_values
-    }
-
-    /// The inverse Jacobian `dX_j/dx_c` at each quadrature point of the local cells, as
-    /// `[[b00, b01], [b10, b11]]` (`b_jc`), in the layout of
-    /// [`Discretization::quadrature_points`].
-    pub(crate) fn inverse_jacobians(&self) -> Result<Vec<[[f64; 2]; 2]>> {
-        let q = self.points_per_cell();
-        Ok(self.shared.q_data.with_array(|values| {
-            values
-                .chunks_exact(GEOMETRY_2D_SIZE * q)
-                .flat_map(|cell| {
-                    (0..q).map(move |i| {
-                        let b = |k: usize| cell[k * q + i];
-                        [[b(1), b(2)], [b(3), b(4)]]
-                    })
-                })
-                .collect()
-        })?)
     }
 
     /// The number of quadrature points of each cell.

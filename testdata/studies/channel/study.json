@@ -1,0 +1,43 @@
+{
+  "version": "study/1",
+  "scene": "scene.json",
+  "fields": [
+    {
+      "id": "substrate",
+      "diffusion": 20.0,
+      "decay": 0.0,
+      "source": 0.0,
+      "porosity": 0.5,
+      "advection": true,
+      "initial": 1.0,
+      "boundaries": [
+        {"tag": "inlet", "dirichlet": 1.0}
+      ]
+    }
+  ],
+  "perfusion": {
+    "viscosity": 0.001,
+    "k_along": 1.0,
+    "k_across": 1.0,
+    "direction": {"map": "position", "g0": 0.0001},
+    "boundaries": [
+      {"tag": "inlet", "pressure": 10.0},
+      {"tag": "outlet", "pressure": 0.0}
+    ]
+  },
+  "cells": {
+    "model": "../../models/first_order_uptake.xml",
+    "solver": "engine",
+    "time_unit_s": 1.0,
+    "species": [{"species": "A_ext", "field": "substrate"}],
+    "volumes": {"blood": "Vext", "cells": "Vli"},
+    "parameters": [
+      {"id": "k", "value": 0.02}
+    ],
+    "split_step": 120.0,
+    "rtol": 1e-8,
+    "atol": 1e-12
+  },
+  "time": {"end": 480.0, "dt": 5.0, "adaptive": false, "outputs": [0.0, 240.0, 480.0]},
+  "mesh": {"refinements": 2}
+}

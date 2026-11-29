@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use slidesim_host::{Outputs, run};
+use slidesim_host::{Outputs, probe, run};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
@@ -22,6 +22,10 @@ fn root() -> PathBuf {
 struct Artifacts {
     slidesim_wasm: PathBuf,
     slidesim_native: PathBuf,
+    /// `slidesim.wasm` with the export `slidesim_cells_probe`.
+    probe_wasm: PathBuf,
+    /// The example `cells_probe` of `crates/slidesim`, natively.
+    probe_native: PathBuf,
     mathlib: PathBuf,
     kernels: PathBuf,
 }
@@ -40,12 +44,14 @@ impl Artifacts {
         Artifacts {
             slidesim_wasm: get("SLIDESIM_WASM"),
             slidesim_native: get("SLIDESIM_NATIVE"),
+            probe_wasm: get("SLIDESIM_PROBE_WASM"),
+            probe_native: get("CELLS_PROBE_NATIVE"),
             mathlib: get("SBMLSIM_MATHLIB"),
             kernels: get("SBMLSIM_KERNELS"),
         }
     }
 
-    /// The kernel of the SPT cell model.
+    /// The kernel of the SPT cell model, its linked species `S_ext` and `P_ext` driven.
     fn spt_kernel(&self) -> PathBuf {
         self.kernels.join("spt_liver_cell")
     }
@@ -205,13 +211,27 @@ fn assert_bitwise(what: &str, a: &[f64], b: &[f64]) {
 }
 
 /// The native run of the SPT study of one hour on the lobule (one process) and the wasm run on
-/// the native mesh agree: the mesh arrays bitwise, the fields within 1e-5 of each field's
-/// maximum at every output time, the cell values within `1e-4 |y| + 1e-8`.
+/// the native mesh (the kernel with `S_ext` and `P_ext` driven) agree: the passes of the
+/// coupling decide alike in both builds, the mesh arrays are bitwise equal, the fields within
+/// 1e-5 of each field's maximum at every output time, the cell values within `1e-4 |y| + 1e-8`.
 #[test]
 fn lobule_matches_native() {
-    let study = lobules().join("spt_1h.study.json");
+    let study = spt_study("lobule_matches_native");
     let (native, wasm) = native_and_wasm("lobule_matches_native", &study);
     assert_agreement(&native, &wasm);
+}
+
+/// The SPT study of one hour on the lobule, written into `target/tmp/<name>` with the paths of
+/// its scene and its model made absolute.
+fn spt_study(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut study = read_json(&lobules().join("spt_1h.study.json"));
+    study["scene"] = json!(lobules().join("scene.json"));
+    study["cells"]["model"] = json!(root().join("testdata/models/spt_liver_cell.xml"));
+    let path = dir.join("study.json");
+    std::fs::write(&path, study.to_string()).unwrap();
+    path
 }
 
 /// The targets of assignment rules among the outputs of the cells, evaluated by the kernel
@@ -245,7 +265,7 @@ fn rule_outputs_match_native() {
     assert_agreement(&native, &wasm);
 }
 
-/// A cell model which fails (SPT with a negative `SIM_Km_S`, a pole of its import rate) is the
+/// A cell model which fails (SPT with `SIM_Km_S` 0, its import rate not finite) is the
 /// error of the browser build as of the native build: the same element, centroid and message
 /// of the batched path (the controls of the kernel read as those of its QFunction), the time
 /// the cell reached within 1e-9 relative (mathlib and the C library differ in the last bits); on
@@ -259,7 +279,7 @@ fn cell_failure_matches_native() {
     study["cells"]["model"] = json!(root().join("testdata/models/spt_liver_cell.xml"));
     study["time"] = json!({"end": 60.0, "dt": 15.0, "adaptive": false, "outputs": [0.0, 60.0]});
     let parameters = study["cells"]["parameters"].as_array_mut().unwrap();
-    parameters.push(json!({"id": "SIM_Km_S", "value": -1.0}));
+    parameters.push(json!({"id": "SIM_Km_S", "value": 0.0}));
     let path = dir.join("failing.study.json");
     std::fs::write(&path, study.to_string()).unwrap();
     let scene = lobules().join("scene.json");
@@ -290,7 +310,7 @@ fn cell_failure_matches_native() {
     });
     let wasm = format!("{:#}", a.run_wasm(&inputs, None).unwrap_err());
     eprintln!("native: {native}\nwasm: {wasm}");
-    // `element <id> at (<x>, <y>) um: the cell model failed from t = 0 s to t = 15 s at t =
+    // `element <id> at (<x>, <y>) um: the cell model failed from t = 0 s to t = 30 s at t =
     // <reached> s: its rejected steps ...`, from `element` on.
     let parts = |message: &str| {
         let message = &message[message.find("element ").expect("an element")..];
@@ -307,7 +327,7 @@ fn cell_failure_matches_native() {
     let (native_head, native_t, native_tail) = parts(native);
     let (wasm_head, wasm_t, wasm_tail) = parts(&wasm);
     assert_eq!(wasm_head, native_head);
-    assert!(native_head.contains("the cell model failed from t = 0 s to t = 15 s"));
+    assert!(native_head.contains("the cell model failed from t = 0 s to t = 30 s"));
     assert!(
         (wasm_t - native_t).abs() <= 1e-9 * native_t,
         "{wasm_t} against {native_t}"
@@ -315,38 +335,221 @@ fn cell_failure_matches_native() {
     assert_eq!(wasm_tail, native_tail);
 }
 
-/// A kernel which cannot evaluate rules (a `kernel.json` without `assigned_ids`, as before
-/// `sbmlsim_kernel_assign`) is refused for an output which is the target of a rule (SPT
-/// `protein`), naming it, instead of giving a value which does not follow the cell.
-#[test]
-fn rule_output_needs_assign() {
-    let a = Artifacts::load();
-    let dir = fresh_dir("rule_output_needs_assign");
-    let mut layout = read_json(&a.spt_kernel().join("kernel.json"));
-    layout
-        .as_object_mut()
-        .unwrap()
-        .remove("assigned_ids")
-        .unwrap();
-    std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
-    std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
+/// The SPT study of one hour in `slidesim.wasm` with the kernel in `kernel_dir`: its error.
+fn wasm_error(a: &Artifacts, kernel_dir: &Path) -> String {
+    let study = read_json(&lobules().join("spt_1h.study.json"));
     let inputs = json!({
         "scene": read_json(&lobules().join("scene.json")),
-        "study": read_json(&lobules().join("spt_1h.study.json")),
+        "study": study,
     });
     let e = run(
         &a.slidesim_wasm,
-        &dir,
+        kernel_dir,
         &a.mathlib,
         &inputs.to_string(),
         None,
     )
     .unwrap_err();
-    let message = format!("{e:#}");
+    format!("{e:#}")
+}
+
+/// A kernel of another contract than `kernel/2` (sbmlsim-core before 0.44.0 compiled
+/// `kernel/1`, without driven species) is refused, naming both contracts.
+#[test]
+fn kernel_1_is_refused() {
+    let a = Artifacts::load();
+    let dir = fresh_dir("kernel_1_is_refused");
+    let mut layout = read_json(&a.spt_kernel().join("kernel.json"));
+    assert_eq!(layout["version"], "kernel/2");
+    layout["version"] = json!("kernel/1");
+    std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
+    std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
+    let message = wasm_error(&a, &dir);
     assert!(
-        message.contains("cells.outputs 'protein' is the target of an assignment rule"),
+        message.contains("the kernel is of the contract 'kernel/1', slidesim reads 'kernel/2'"),
         "{message}"
     );
+}
+
+/// The kernel of the SPT model drives the linked species (`S_ext` and `P_ext`,
+/// `compileKernel(sbml, { driven })`): the paths and the accumulators are among its parameters
+/// and states. A kernel which drives no species (its description without driven species) is
+/// refused when a study starts, naming the species, instead of running a model whose linked
+/// species are no states.
+#[test]
+fn kernel_drives_the_linked_species() {
+    let a = Artifacts::load();
+    let mut layout = read_json(&a.spt_kernel().join("kernel.json"));
+    let driven: Vec<&str> = layout["model"]["driven"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(driven, ["S_ext", "P_ext"]);
+    let states: Vec<&str> = layout["state_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    assert!(states.contains(&"S_ext__exchange") && !states.contains(&"S_ext"));
+    let dir = fresh_dir("kernel_drives_the_linked_species");
+    layout["model"]["driven"] = json!([]);
+    std::fs::write(dir.join("kernel.json"), layout.to_string()).unwrap();
+    std::fs::copy(a.spt_kernel().join("kernel.wasm"), dir.join("kernel.wasm")).unwrap();
+    let message = wasm_error(&a, &dir);
+    assert!(
+        message.contains(
+            "drives the species [], not the linked species of cells.species [S_ext, P_ext]"
+        ),
+        "{message}"
+    );
+}
+
+/// SplitMix64, a seeded generator of uniform numbers in `[0, 1)`, as the tests of the cells have
+/// it.
+struct Random(u64);
+
+impl Random {
+    fn uniform(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.uniform()
+    }
+
+    /// Random paths of `n` values over an advance of `interval` s: a value in `[0, 5]` mM and a
+    /// slope which keeps the path positive over the advance.
+    fn paths(&mut self, n: usize, interval: f64) -> Value {
+        let paths: Vec<[f64; 2]> = (0..n)
+            .map(|_| {
+                let value = self.between(0.0, 5.0);
+                [value, self.between(-value, 5.0) / interval]
+            })
+            .collect();
+        json!(paths)
+    }
+}
+
+/// The kernel path of the driven coupling (`cells::KernelCells::advance_driven`, in
+/// `slidesim-probe.wasm`) against the batched path of the native build (the example
+/// `cells_probe`): the SPT model with `S_ext` and `P_ext` driven, 50 cells of random
+/// parameters, 6 advances of 10 min along random paths, then a checkpoint, an advance, a
+/// restore, an advance along other paths, a restore and the first advance again. Every state
+/// (the accumulators included) and every exchange of every advance within `4e-6 |y| + 4e-9` of
+/// the native ones (the bound of the driven paths of the native tests), and the repeated advance
+/// the first bit for bit in both builds (states, exchanges, steps).
+#[test]
+fn kernel_driven_matches_native() {
+    let a = Artifacts::load();
+    let dir = fresh_dir("kernel_driven_matches_native");
+    let study = read_json(&lobules().join("spt_1h.study.json"));
+    let cells = study["cells"].clone();
+    let interval = 600.0;
+    let n = 50;
+    let mut random = Random(7);
+    let parameters: Vec<Value> = (0..n)
+        .map(|_| {
+            json!([
+                ["pattern", 7.0],
+                ["protein_ext", random.uniform()],
+                ["position", random.uniform()],
+                ["Vext", 0.15],
+                ["Vli", 0.85]
+            ])
+        })
+        .collect();
+    let advance = |k: usize, path: &Value| {
+        json!({"advance": {
+            "t0": interval * k as f64,
+            "t1": interval * (k + 1) as f64,
+            "path": path,
+        }})
+    };
+    let mut steps: Vec<Value> = (0..6)
+        .map(|k| advance(k, &random.paths(2 * n, interval)))
+        .collect();
+    let (first, other) = (random.paths(2 * n, interval), random.paths(2 * n, interval));
+    steps.extend([
+        json!("checkpoint"),
+        advance(6, &first),
+        json!("restore"),
+        advance(6, &other),
+        json!("restore"),
+        advance(6, &first),
+    ]);
+    let request = json!({"cells": cells, "parameters": parameters, "steps": steps});
+    let path = dir.join("probe.json");
+    std::fs::write(&path, request.to_string()).unwrap();
+    let output = Command::new(&a.probe_native)
+        .arg(&path)
+        .arg(root().join("testdata/models/spt_liver_cell.xml"))
+        .env("HWLOC_COMPONENTS", "-gl")
+        .output()
+        .expect("cells_probe runs");
+    assert!(
+        output.status.success(),
+        "cells_probe: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let wasm = probe(
+        &a.probe_wasm,
+        &a.spt_kernel(),
+        &a.mathlib,
+        &request.to_string(),
+    )
+    .unwrap();
+    let advances = |v: &Value| v.as_array().unwrap().clone();
+    let (native, wasm) = (advances(&native), advances(&wasm));
+    assert_eq!(native.len(), 9);
+    assert_eq!(wasm.len(), 9);
+    let floats = |v: &Value| -> Vec<f64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect()
+    };
+    let mut worst: f64 = 0.0;
+    for (k, (w, n)) in wasm.iter().zip(&native).enumerate() {
+        for key in ["states", "exchange"] {
+            let (w, n) = (floats(&w[key]), floats(&n[key]));
+            assert_eq!(w.len(), n.len(), "{key} of advance {k}");
+            for (x, y) in w.iter().zip(&n) {
+                worst = worst.max((x - y).abs() / (4e-6 * y.abs() + 4e-9));
+            }
+        }
+        eprintln!(
+            "advance {k}: steps {} (native {}), rejected {} (native {})",
+            w["steps"], n["steps"], w["rejected"], n["rejected"]
+        );
+    }
+    eprintln!("the worst value of the kernel is {worst:.3e} times the bound");
+    assert!(worst <= 1.0, "{worst} times the bound");
+    for (name, run) in [("wasm", &wasm), ("native", &native)] {
+        assert_ne!(run[6], run[7], "{name}: other paths");
+        for key in ["states", "exchange"] {
+            let bits = |v: &Value| -> Vec<u64> { floats(v).iter().map(|x| x.to_bits()).collect() };
+            assert_eq!(
+                bits(&run[8][key]),
+                bits(&run[6][key]),
+                "{name}: {key} repeated"
+            );
+        }
+        assert_eq!(run[8]["steps"], run[6]["steps"], "{name}: steps repeated");
+        assert_eq!(
+            run[8]["rejected"], run[6]["rejected"],
+            "{name}: rejected repeated"
+        );
+    }
 }
 
 /// The native mesh of the lobule scene, the native run of the study `study` on one process, and

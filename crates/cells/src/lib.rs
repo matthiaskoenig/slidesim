@@ -1,12 +1,14 @@
 //! Cell models on the coarse elements of a mesh: one instance of an SBML model per element
-//! ("cell"), coupled to the fields of a study by operator splitting.
+//! ("cell"), driven by the blood of the fields of a study.
 //!
 //! - [`CellSetup`] chooses the cells (the coarse elements in the `areas` of a [`CellsSpec`]) and
 //!   gives each its parameters: every [`contracts::CellParameter`] as the mean of its coefficient
 //!   over the element's tissue (the quadrature points of its finest children in the areas), the
 //!   replacement rule applied, and the volumes of the blood and of the cells from the porosity.
-//! - A [`CellSolver`] advances the cells over an interval, exchanging the linked species with
-//!   the blood (`pde::Exchange` gives the means of the fields and takes the changes back):
+//! - A [`CellSolver`] advances the cells over an interval with the linked species driven along
+//!   prescribed paths of the blood, with the amounts the cells exchanged over the advance as the
+//!   result ([`CellSolver::advance_driven`], sbmlsim-core's driven species; `pde::Exchange`
+//!   gives the means of the fields and takes the amounts back):
 //!   [`EngineCells`] runs one sbmlsim-core engine instance ([`sbmlsim_engine::Stepper`]) per
 //!   cell, on the model compiled to native code by sbmlsim-core's C target, without
 //!   WebAssembly; [`BatchedCells`] runs the cells of a process as one libCEED operator of the
@@ -16,7 +18,7 @@
 //! - Both need native code: the C target compiles the model with a C compiler at the start of a
 //!   run. They are the feature `native` (on by default). Without it, in the browser build of
 //!   slidesim (wasm32-wasip1, `crates/slidesim-wasm`), the cells run on the batched kernel of
-//!   sbmlsim-core (`kernel/1`, [`KernelLayout`]: the model and RODAS4 in a WebAssembly module
+//!   sbmlsim-core (`kernel/2`, [`KernelLayout`]: the model and RODAS4 in a WebAssembly module
 //!   which the host compiles and links), `KernelCells`, for `"solver": "batched"`; `"engine"`
 //!   is refused ([`CellsError::EngineNeedsNative`]).
 //!
@@ -49,6 +51,7 @@ mod engine;
 mod kernel;
 mod model;
 mod parameters;
+pub mod probe;
 
 use ceed::Ceed;
 use contracts::{CellSolverKind, CellsSpec};
@@ -78,15 +81,49 @@ pub trait CellSolver {
     /// The ids of the states of the model, in the order of [`CellSolver::states`].
     fn state_ids(&self) -> &[String];
 
-    /// Advances every cell from `t0` to `t1` (s). `blood` holds per cell the concentrations of
-    /// the linked species in the blood (`n_cells * species().len()` values, cell by cell, in the
-    /// order of [`CellSolver::species`]), which are the cell's values at `t0`; it is replaced by
-    /// their values at `t1`. Collective.
+    /// Advances every cell from `t0` to `t1` (s) with the linked species driven: `path` holds
+    /// per cell and species (`path[i * ns + s]`, `ns = species().len()`, in the order of
+    /// [`CellSolver::species`]) the concentration of the blood at `t0` and its slope per s,
+    /// `[value, slope]`, which the species follows over the advance (`value + slope (t - t0)`,
+    /// in the model's units of concentration). `exchange` (as long as `path`) receives the
+    /// amount each cell gave to its blood over the advance, in the model's units of amount:
+    /// positive where it released the species, negative where it took it up. The accumulators
+    /// of the cells (the states `X__exchange`) are set to 0 at `t0`, so after the advance they
+    /// hold `exchange`. Collective.
     ///
     /// Errors (on every process, the same): [`CellsError::Element`] naming the first element
     /// whose model fails, on the lowest process with one. After an error the cells are not
     /// advanced again: every later call returns the same error and leaves the cells as they are.
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats>;
+    /// [`CellsError::Invalid`] (on every process, no cell advanced) for a path which is not
+    /// finite or the wrong number of values.
+    fn advance_driven(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats>;
+
+    /// Keeps the cells as they are for [`CellSolver::restore`]: their states, the paths of the
+    /// driven species in their parameters, the step control of the batched paths (the step each
+    /// cell continues with), the step attempts of the last advance (the weights of the balance
+    /// of the work) and the time they reached. Not collective.
+    ///
+    /// Errors: the kept error of a failed advance; [`CellsError::Unrestorable`] on the engine
+    /// path for a model with events or algebraic rules (a stepper keeps what they change, which
+    /// a restore cannot take back; such a model is refused on the engine path when it is
+    /// compiled, [`CellModel::new`]).
+    fn checkpoint(&mut self) -> Result<()>;
+
+    /// Takes the cells back to the last [`CellSolver::checkpoint`], so that an advance after it
+    /// repeats one after the checkpoint bit for bit, and the outputs are those of the
+    /// checkpoint. Not collective.
+    ///
+    /// Errors: the kept error of a failed advance (a failed advance stays failed, a restore
+    /// does not take it back); [`CellsError::Invalid`] without a checkpoint; on the engine path
+    /// [`CellsError::Element`] for a cell whose model refuses the paths of the checkpoint back.
+    /// Not collective: the caller agrees on the errors of the processes.
+    fn restore(&mut self) -> Result<()>;
 
     /// The states of every cell (`n_cells * state_ids().len()` values, cell by cell), as the
     /// model stores them (a species of a concentration as its amount, in the model's units).
@@ -171,6 +208,17 @@ impl Cells {
             Cells::Kernel(cells) => cells.as_ref(),
         }
     }
+
+    fn solver_mut(&mut self) -> &mut dyn CellSolver {
+        match self {
+            #[cfg(feature = "native")]
+            Cells::Engine(cells) => cells.as_mut(),
+            #[cfg(feature = "native")]
+            Cells::Batched(cells) => cells.as_mut(),
+            #[cfg(not(feature = "native"))]
+            Cells::Kernel(cells) => cells.as_mut(),
+        }
+    }
 }
 
 impl CellSolver for Cells {
@@ -186,15 +234,22 @@ impl CellSolver for Cells {
         self.solver().state_ids()
     }
 
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
-        match self {
-            #[cfg(feature = "native")]
-            Cells::Engine(cells) => cells.advance(t0, t1, blood),
-            #[cfg(feature = "native")]
-            Cells::Batched(cells) => cells.advance(t0, t1, blood),
-            #[cfg(not(feature = "native"))]
-            Cells::Kernel(cells) => cells.advance(t0, t1, blood),
-        }
+    fn advance_driven(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
+        self.solver_mut().advance_driven(t0, t1, path, exchange)
+    }
+
+    fn checkpoint(&mut self) -> Result<()> {
+        self.solver_mut().checkpoint()
+    }
+
+    fn restore(&mut self) -> Result<()> {
+        self.solver_mut().restore()
     }
 
     fn states(&self) -> &[f64] {
@@ -235,6 +290,32 @@ pub(crate) fn failed_message(t0: f64, t1: f64, reached: f64) -> String {
          Jacobian) made its step smaller than {H_MIN} (in the time unit of the model), or too \
          small to advance the time"
     )
+}
+
+/// What [`CellSolver::checkpoint`] keeps (each path the parts it has).
+#[derive(Debug, Default)]
+pub(crate) struct Checkpoint {
+    pub(crate) states: Vec<f64>,
+    /// Batched and kernel paths: every parameter of every cell (the parameters of the points,
+    /// `n_cells * n_parameters`), among them the paths of the driven species, which a restore
+    /// puts back. Engine path: only the parameters of the paths of the driven species of each
+    /// own stepper (`Drives::indices`, cell by cell in the order of the steppers); its other
+    /// parameters do not change between advances.
+    pub(crate) parameters: Vec<f64>,
+    pub(crate) control: Vec<f64>,
+    pub(crate) counts: Vec<f64>,
+    /// Of the engine path.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) attempts: Vec<u64>,
+    /// The weights of the balance of the work, of the native paths.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) weights: Vec<u64>,
+    pub(crate) t: f64,
+}
+
+/// The error of a restore without a checkpoint.
+pub(crate) fn no_checkpoint() -> CellsError {
+    CellsError::Invalid("a restore of the cells without a checkpoint".to_string())
 }
 
 /// A value of the cells which [`CellSolver::outputs`] writes.
@@ -295,6 +376,14 @@ pub enum CellsError {
          does (\"solver\": \"engine\")"
     )]
     Unsupported { feature: String },
+    /// The engine path cannot take a model back to a checkpoint (`feature` names what the model
+    /// has): its steppers keep what events and algebraic rules change. Such a model is refused
+    /// for the driven coupling, which repeats its advances. The same on every process.
+    #[error(
+        "cell model: cells.solver \"engine\" cannot restore the cells of a model with {feature} \
+         (its steppers keep what they change), so it does not run it in the driven coupling"
+    )]
+    Unrestorable { feature: String },
     /// A failure at one element: `element` is its element id (`mesh::Mesh::element_ids`, the
     /// same on any number of processes), `centroid` its centroid (um). The same on every
     /// process.
@@ -320,8 +409,9 @@ pub type Result<T, E = CellsError> = std::result::Result<T, E>;
 
 /// The first error of the processes of `comm`, on every process: `local` where no process has
 /// one, else the error of the lowest process with one, the same on every process (an
-/// [`CellsError::Element`] and a [`CellsError::Unsupported`] as they are, any other error as
-/// its message in a [`CellsError::Model`] or [`CellsError::Invalid`]). Collective.
+/// [`CellsError::Element`], a [`CellsError::Unsupported`] and a [`CellsError::Unrestorable`] as
+/// they are, any other error as its message in a [`CellsError::Model`] or
+/// [`CellsError::Invalid`]). Collective.
 pub(crate) fn agree<T>(comm: &Comm, local: Result<T>) -> Result<T> {
     agree_first(comm, local, position(comm.rank(), 0))
 }
@@ -387,6 +477,7 @@ const ELEMENT: u8 = 1;
 const MODEL: u8 = 2;
 const OTHER: u8 = 3;
 const UNSUPPORTED: u8 = 4;
+const UNRESTORABLE: u8 = 5;
 
 /// `e` as bytes for [`decode`]: its kind, an element's number and centroid, the message.
 fn encode(e: &CellsError) -> Vec<u8> {
@@ -409,6 +500,10 @@ fn encode(e: &CellsError) -> Vec<u8> {
         }
         CellsError::Unsupported { feature } => {
             bytes.push(UNSUPPORTED);
+            bytes.extend(feature.as_bytes());
+        }
+        CellsError::Unrestorable { feature } => {
+            bytes.push(UNRESTORABLE);
             bytes.extend(feature.as_bytes());
         }
         CellsError::Invalid(message) => {
@@ -437,6 +532,9 @@ fn decode(bytes: &[u8]) -> CellsError {
             message: text(&bytes[1..]),
         },
         Some(&UNSUPPORTED) => CellsError::Unsupported {
+            feature: text(&bytes[1..]),
+        },
+        Some(&UNRESTORABLE) => CellsError::Unrestorable {
             feature: text(&bytes[1..]),
         },
         _ => CellsError::Invalid(text(bytes.get(1..).unwrap_or_default())),
@@ -481,6 +579,13 @@ mod tests {
             panic!("not an unsupported feature");
         };
         assert_eq!(feature, "a model with events");
+        let unrestorable = CellsError::Unrestorable {
+            feature: "events".into(),
+        };
+        let CellsError::Unrestorable { feature } = decode(&encode(&unrestorable)) else {
+            panic!("not an unrestorable model");
+        };
+        assert_eq!(feature, "events");
         let other = CellsError::Invalid("lengths".into());
         assert_eq!(decode(&encode(&other)).to_string(), "cells: lengths");
     }

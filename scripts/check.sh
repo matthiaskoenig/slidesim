@@ -94,8 +94,8 @@ if [[ "$CI_ONLY" == 0 ]]; then
         --target wasm32-wasip1 -p simulation -p cells -p maps --no-default-features --lib -- \
         -D warnings
       step "clippy of slidesim-wasm" env CARGO_TARGET_DIR=target/wasm cargo clippy --locked \
-        --target wasm32-wasip1 --manifest-path crates/slidesim-wasm/Cargo.toml --release -- \
-        -D warnings
+        --target wasm32-wasip1 --manifest-path crates/slidesim-wasm/Cargo.toml --release \
+        --all-features -- -D warnings
     )
     step "clippy of the host" env CARGO_TARGET_DIR=target/wasm/host cargo clippy \
       --manifest-path wasm/host/Cargo.toml --all-targets --locked -- -D warnings

@@ -8,7 +8,7 @@
 #include "geometry.h"
 #include "transport.h"
 
-/// u = -D grad p, with D00, D01, D11 at components 2, 3, 4 of the point data (TRANSPORT_DATA_SIZE
+/// u = -D grad p, with D00, D01, D11 at components 1, 2, 3 of the point data (TRANSPORT_DATA_SIZE
 /// components; the others are not read).
 ///
 /// Inputs: dp (reference gradient of the pressure, [j]), q_data (geometry.h), p_data
@@ -22,7 +22,7 @@ CEED_QFUNCTION(Velocity2D)(void *ctx, CeedInt Q, const CeedScalar *const *in, Ce
   CeedPragmaSIMD for (CeedInt i = 0; i < Q; i++) {
     // b_jc = dX_j/dx_c
     const CeedScalar b00 = q_data[1][i], b01 = q_data[2][i], b10 = q_data[3][i], b11 = q_data[4][i];
-    const CeedScalar D00 = p_data[2][i], D01 = p_data[3][i], D11 = p_data[4][i];
+    const CeedScalar D00 = p_data[1][i], D01 = p_data[2][i], D11 = p_data[3][i];
     // The physical gradient: dp/dx_c = sum_j dp/dX_j b_jc.
     const CeedScalar p0 = dp[0][i] * b00 + dp[1][i] * b10;
     const CeedScalar p1 = dp[0][i] * b01 + dp[1][i] * b11;

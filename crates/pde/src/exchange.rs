@@ -59,8 +59,10 @@ use crate::{
 /// - only if a cell model ends with a negative blood concentration (`|A_i| > G_i`, within its
 ///   integration tolerance for a model which keeps its concentrations nonnegative) is
 ///   `r_i = 1` and the rest `|A_i| - G_i` taken as an increase is given: exact, and the field
-///   takes on the negative value the model reached. Not an error, so that a run does not end on
-///   the rounding of an integrator at a concentration of zero.
+///   takes on the negative value the model reached. Not an error here: a negative value within
+///   the tolerance of the solves (the rounding of an integrator at a concentration of zero) is
+///   set to zero after the next step ([`Problem::step_to`]); beyond it, the next step is an error
+///   naming the field and the value ([`PdeError::NegativeData`]).
 ///
 /// Then the change of `int phi u` is `sum_i A_i` plus the resupply, exactly up to rounding. A
 /// Dirichlet node of several tags counts for the tag listed last, as its value does.
@@ -69,30 +71,101 @@ use crate::{
 #[derive(Debug)]
 pub struct Exchange {
     disc: Discretization,
-    /// The number of cells.
-    n: usize,
-    /// `w_ij`: of cell `i`, the local dofs `dofs[starts[i]..starts[i + 1]]` (each once, in
-    /// ascending order) and their weights `w` at the same indices.
-    starts: Vec<usize>,
-    dofs: Vec<usize>,
-    w: Vec<f64>,
+    /// The cells and their weights, shared with the problems whose element terms they carry
+    /// ([`Problem::set_element_terms`]).
+    cells: Rc<Cells>,
     /// The porosity at the quadrature points of the level.
     porosity: Vec<f64>,
-    /// `V_i`.
-    volumes: Vec<f64>,
     /// The share of `V_i` at the free nodes, `F_i = sum_(j free) w_ij`.
     free_volumes: Vec<f64>,
-    /// The Dirichlet tags (the essential tags of the discretization, in their order, then
-    /// [`UNTAGGED`] if a Dirichlet dof is of none).
-    tags: Vec<String>,
-    /// Of each local entry of the level: `None` for a free dof, else the index of its tag.
-    tag_of: Vec<Option<usize>>,
     /// The share of `V_i` at the Dirichlet nodes of each tag: `[tag][cell]`.
     tag_volumes: Vec<Vec<f64>>,
     /// `m_j`, a global vector.
     lumped: Vector,
     /// The vectors of the sums, kept from one call to the next.
     work: RefCell<Work>,
+}
+
+/// The cells of an [`Exchange`]: their coarse elements, the weights `w_ij` of the nodes of each,
+/// their blood volumes and the Dirichlet tags of the nodes.
+#[derive(Debug)]
+pub(crate) struct Cells {
+    /// The coarse element of each cell (a local cell of level 0).
+    pub(crate) coarse: Vec<usize>,
+    /// `w_ij`: of cell `i`, the local dofs `dofs[starts[i]..starts[i + 1]]` (each once, in
+    /// ascending order) and their weights `w` at the same indices.
+    starts: Vec<usize>,
+    dofs: Vec<usize>,
+    w: Vec<f64>,
+    /// `V_i`.
+    volumes: Vec<f64>,
+    /// The Dirichlet tags (the essential tags of the discretization, in their order, then
+    /// [`UNTAGGED`] if a Dirichlet dof is of none).
+    pub(crate) tags: Vec<String>,
+    /// Of each local entry of the level: `None` for a free dof, else the index of its tag.
+    tag_of: Vec<Option<usize>>,
+}
+
+impl Cells {
+    /// The number of cells.
+    pub(crate) fn len(&self) -> usize {
+        self.volumes.len()
+    }
+
+    /// `V_i`.
+    pub(crate) fn volumes(&self) -> &[f64] {
+        &self.volumes
+    }
+
+    /// The nodes of cell `i` (entries of local vectors) and their weights `w_ij`.
+    fn nodes(&self, i: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+        let range = self.starts[i]..self.starts[i + 1];
+        self.dofs[range.clone()]
+            .iter()
+            .copied()
+            .zip(self.w[range].iter().copied())
+    }
+
+    /// `sum_j w_ij x(j)` of cell `i`, over the nodes `j` of its element.
+    fn cell_sum(&self, i: usize, x: impl Fn(usize) -> f64) -> f64 {
+        self.nodes(i).map(|(j, w)| w * x(j)).sum()
+    }
+
+    /// Adds `sum_i x_i w_ij` into `y` (the entries of a local vector, this process's share).
+    pub(crate) fn add_weighted(&self, x: &[f64], y: &mut [f64]) {
+        for (i, &xi) in x.iter().enumerate() {
+            for (j, w) in self.nodes(i) {
+                y[j] += xi * w;
+            }
+        }
+    }
+
+    /// The rates of the element terms (see [`Problem::set_element_terms`]) at the state `u` (the
+    /// entries of a local vector, with the Dirichlet values) into `out`: per cell, the amount
+    /// rate into the field, `release_i - kappa_i sum_j w_ij u_j` (mM*um^2/s, over every node of
+    /// its element); then per Dirichlet tag ([`Cells::tags`]), this process's share of the rates
+    /// at the nodes of the tag, `sum_i w_ij (release_i / V_i - kappa_i u_j)` over its nodes `j`.
+    pub(crate) fn rates(&self, kappa: &[f64], release: &[f64], u: &[f64], out: &mut [f64]) {
+        let n = self.len();
+        let (cells, tags) = out.split_at_mut(n);
+        tags.fill(0.0);
+        for i in 0..n {
+            let volume = self.volumes[i];
+            let per_volume = if volume > 0.0 {
+                release[i] / volume
+            } else {
+                0.0
+            };
+            let mut sink = 0.0;
+            for (j, w) in self.nodes(i) {
+                sink += w * u[j];
+                if let Some(t) = self.tag_of[j] {
+                    tags[t] += w * (per_volume - kappa[i] * u[j]);
+                }
+            }
+            cells[i] = release[i] - kappa[i] * sink;
+        }
+    }
 }
 
 /// The vectors of [`Exchange`], kept from one call to the next.
@@ -196,6 +269,19 @@ impl Exchange {
             starts.push(dofs.len());
         }
         let (tags, tag_of) = dirichlet_tags(&disc)?;
+        let mut cells = Cells {
+            coarse: cells.to_vec(),
+            starts,
+            dofs,
+            w,
+            volumes: Vec::new(),
+            tags,
+            tag_of,
+        };
+        let ones = vec![1.0; cells.tag_of.len()];
+        cells.volumes = (0..cells.coarse.len())
+            .map(|i| cells.cell_sum(i, |j| ones[j]))
+            .collect();
         let mut lumped = disc.global_vector()?;
         let mut source = SourceField::new(&disc)?;
         source.values_mut().copy_from_slice(&porosity);
@@ -207,22 +293,14 @@ impl Exchange {
             share: disc.global_vector()?,
         };
         let mut exchange = Exchange {
-            n: cells.len(),
-            starts,
-            dofs,
-            w,
+            cells: Rc::new(cells),
             porosity,
-            volumes: Vec::new(),
             free_volumes: Vec::new(),
-            tags,
-            tag_of,
             tag_volumes: Vec::new(),
             lumped,
             work: RefCell::new(work),
             disc,
         };
-        let ones = vec![1.0; exchange.tag_of.len()];
-        exchange.volumes = exchange.per_cell(&ones);
         let (free, tagged) = exchange.split(&ones);
         exchange.free_volumes = free;
         exchange.tag_volumes = tagged;
@@ -231,24 +309,29 @@ impl Exchange {
 
     /// The number of cells.
     pub fn len(&self) -> usize {
-        self.n
+        self.cells.len()
     }
 
     /// Whether there are no cells (on this process).
     pub fn is_empty(&self) -> bool {
-        self.n == 0
+        self.len() == 0
     }
 
     /// The blood volume `V_i = int_(e_i) phi` of each cell (um^2 in 2D).
     pub fn volumes(&self) -> &[f64] {
-        &self.volumes
+        &self.cells.volumes
+    }
+
+    /// The cells, for the element terms of a problem.
+    pub(crate) fn cells(&self) -> &Rc<Cells> {
+        &self.cells
     }
 
     /// The Dirichlet tags of the field, in the order of [`Exchange::give_back`]'s resupply:
     /// the tags of its Dirichlet conditions in the order listed, then [`UNTAGGED`] if a
     /// Dirichlet dof is of none. The same on every process.
     pub fn dirichlet_tags(&self) -> &[String] {
-        &self.tags
+        &self.cells.tags
     }
 
     /// The porosity-weighted mean of the field of `problem` over each cell, its Dirichlet values
@@ -260,9 +343,15 @@ impl Exchange {
         self.collective(self.check(problem, out.len()))?;
         let mut work = self.work.borrow_mut();
         problem.local_solution_into(&mut work.local)?;
-        work.local.with_array(|u| {
-            for (i, (m, v)) in out.iter_mut().zip(&self.volumes).enumerate() {
-                *m = self.cell_sum(i, |j| u[j]) / v;
+        self.means_of(&work.local, out)
+    }
+
+    /// The means of the local vector `local` (of the discretization of the exchange, Dirichlet
+    /// values included) over the cells, into `out`.
+    pub(crate) fn means_of(&self, local: &Vector, out: &mut [f64]) -> Result<()> {
+        local.with_array(|u| {
+            for (i, (m, v)) in out.iter_mut().zip(self.volumes()).enumerate() {
+                *m = self.cells.cell_sum(i, |j| u[j]) / v;
             }
         })?;
         Ok(())
@@ -305,9 +394,9 @@ impl Exchange {
         // (`r_i`); per tag the resupply.
         let mut increase = vec![0.0; self.len()];
         let mut share = vec![0.0; self.len()];
-        let mut resupply = vec![0.0; self.tags.len()];
+        let mut resupply = vec![0.0; self.cells.tags.len()];
         for i in 0..self.len() {
-            let amount = delta[i] * self.volumes[i];
+            let amount = delta[i] * self.volumes()[i];
             let substance = free[i] + tagged.iter().map(|t| t[i]).sum::<f64>();
             let volume = self.free_volumes[i] + self.tag_volumes.iter().map(|t| t[i]).sum::<f64>();
             let mut added = amount;
@@ -327,8 +416,9 @@ impl Exchange {
         self.integrate(&share, &mut work.local, &mut work.share)?;
         let (b_increase, b_share) = (&work.increase, &work.share);
         let comm = self.disc.dm().comm();
-        let amount: f64 = delta.iter().zip(&self.volumes).map(|(d, v)| d * v).sum();
+        let amount: f64 = delta.iter().zip(self.volumes()).map(|(d, v)| d * v).sum();
         let resupply = self
+            .cells
             .tags
             .iter()
             .zip(resupply)
@@ -360,7 +450,7 @@ impl Exchange {
 
     /// `local` on every process if no process has an error, else an error on every process:
     /// this process's, or one naming another process. Collective.
-    fn collective(&self, local: Result<()>) -> Result<()> {
+    pub(crate) fn collective(&self, local: Result<()>) -> Result<()> {
         let comm = self.disc.dm().comm();
         if comm.max_int(local.is_err().into())? > 0 {
             return Err(local.err().unwrap_or_else(|| {
@@ -372,7 +462,7 @@ impl Exchange {
 
     /// [`PdeError::Unsupported`] unless `problem` is the problem of the exchange and `n` is the
     /// number of cells.
-    fn check(&self, problem: &Problem, n: usize) -> Result<()> {
+    pub(crate) fn check(&self, problem: &Problem, n: usize) -> Result<()> {
         if !Rc::ptr_eq(problem.discretization().shared(), self.disc.shared()) {
             return Err(PdeError::Unsupported(
                 "an exchange with the field of a problem on another discretization".into(),
@@ -392,32 +482,17 @@ impl Exchange {
         Ok(())
     }
 
-    /// `sum_j w_ij x(j)` of cell `i`, over the nodes `j` of its element.
-    fn cell_sum(&self, i: usize, x: impl Fn(usize) -> f64) -> f64 {
-        let range = self.starts[i]..self.starts[i + 1];
-        self.dofs[range.clone()]
-            .iter()
-            .zip(&self.w[range])
-            .map(|(&j, w)| w * x(j))
-            .sum()
-    }
-
-    /// `int_(e_i) phi x` per cell of the interpolant of the nodal values `x` (of the local
-    /// entries).
-    fn per_cell(&self, x: &[f64]) -> Vec<f64> {
-        (0..self.n).map(|i| self.cell_sum(i, |j| x[j])).collect()
-    }
-
     /// The nodal values `x` (of the local entries) split by node: `int_(e_i) phi x` per cell of
     /// the interpolant of `x` at the free nodes only (and zero elsewhere), and of `x` at the
     /// Dirichlet nodes of each tag only (`[tag][cell]`).
     fn split(&self, x: &[f64]) -> (Vec<f64>, Vec<Vec<f64>>) {
-        let mut free = vec![0.0; self.n];
-        let mut tagged = vec![vec![0.0; self.n]; self.tags.len()];
-        for i in 0..self.n {
-            let range = self.starts[i]..self.starts[i + 1];
-            for (&j, w) in self.dofs[range.clone()].iter().zip(&self.w[range]) {
-                match self.tag_of[j] {
+        let cells = &self.cells;
+        let n = cells.len();
+        let mut free = vec![0.0; n];
+        let mut tagged = vec![vec![0.0; n]; cells.tags.len()];
+        for i in 0..n {
+            for (j, w) in cells.nodes(i) {
+                match cells.tag_of[j] {
                     None => free[i] += w * x[j],
                     Some(t) => tagged[t][i] += w * x[j],
                 }
@@ -431,12 +506,7 @@ impl Exchange {
     fn integrate(&self, x: &[f64], local: &mut Vector, b: &mut Vector) -> Result<()> {
         local.with_array_mut(|y| {
             y.fill(0.0);
-            for (i, &xi) in x.iter().enumerate() {
-                let range = self.starts[i]..self.starts[i + 1];
-                for (&j, w) in self.dofs[range.clone()].iter().zip(&self.w[range]) {
-                    y[j] += xi * w;
-                }
-            }
+            self.cells.add_weighted(x, y);
         })?;
         b.set(0.0)?;
         self.disc

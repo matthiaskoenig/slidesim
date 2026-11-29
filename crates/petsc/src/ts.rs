@@ -296,6 +296,24 @@ impl<C> Ts<C> {
         Ok(())
     }
 
+    /// Makes each [`Ts::solve`] take at most `steps` steps (`TSSetRunSteps`), so that the
+    /// caller can look at each step before the next.
+    pub fn set_run_steps(&mut self, steps: usize) -> Result<()> {
+        self.usable()?;
+        let steps = crate::to_int(steps, "run steps")?;
+        chk!(unsafe { sys::TSSetRunSteps(self.raw, steps) });
+        Ok(())
+    }
+
+    /// Sets the number of steps taken (`TSSetStepNumber`), for example after a step which the
+    /// caller takes again.
+    pub fn set_step_number(&mut self, steps: usize) -> Result<()> {
+        self.usable()?;
+        let steps = crate::to_int(steps, "step number")?;
+        chk!(unsafe { sys::TSSetStepNumber(self.raw, steps) });
+        Ok(())
+    }
+
     /// The number of steps taken (`TSGetStepNumber`).
     pub fn step_number(&self) -> Result<usize> {
         let mut steps = 0;
@@ -309,6 +327,15 @@ impl<C> Ts<C> {
         let mut n = 0;
         // SAFETY: a valid TS; PETSc writes one integer.
         chk!(unsafe { sys::TSGetKSPIterations(self.raw, &mut n) });
+        Ok(n as usize)
+    }
+
+    /// The number of nonlinear iterations of all steps so far, failed ones included
+    /// (`TSGetSNESIterations`).
+    pub fn nonlinear_iterations(&self) -> Result<usize> {
+        let mut n = 0;
+        // SAFETY: a valid TS; PETSc writes one integer.
+        chk!(unsafe { sys::TSGetSNESIterations(self.raw, &mut n) });
         Ok(n as usize)
     }
 
@@ -429,12 +456,18 @@ unsafe extern "C" fn ijacobian<C: Implicit>(
             &unsafe { VecRef::lent(u_t) },
             shift,
         )?;
-        if changed {
-            let matrices = if a == p { vec![a] } else { vec![a, p] };
-            for m in matrices {
-                chk!(unsafe { sys::MatAssemblyBegin(m, sys::MAT_FINAL_ASSEMBLY) });
-                chk!(unsafe { sys::MatAssemblyEnd(m, sys::MAT_FINAL_ASSEMBLY) });
-            }
+        // The Jacobian always (for a matrix-free one, `-snes_mf_operator`, its assembly sets the
+        // point it differentiates at), its preconditioner matrix when it changed.
+        let mut matrices = Vec::with_capacity(2);
+        if a != p || changed {
+            matrices.push(a);
+        }
+        if a != p && changed {
+            matrices.push(p);
+        }
+        for m in matrices {
+            chk!(unsafe { sys::MatAssemblyBegin(m, sys::MAT_FINAL_ASSEMBLY) });
+            chk!(unsafe { sys::MatAssemblyEnd(m, sys::MAT_FINAL_ASSEMBLY) });
         }
         Ok(())
     })

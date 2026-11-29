@@ -449,9 +449,11 @@ fn adaptive_problem_matches_jacobi() {
 
 /// A solver inside the multigrid preconditioner of a time step which fails in the middle of a
 /// V-cycle (here the coarse solver, diverging on its first application) makes the time
-/// integration fail, and the problem can be dropped: PETSc returns the error without restoring
-/// the state of the preconditioner, so destroying the `TS` (with its `KSP`) ended in a
-/// segmentation fault, or with PETSc's debugging checks in `Object already free`.
+/// integration fail, and the problem can be dropped: with `-ksp_error_if_not_converged` PETSc
+/// returns the error without restoring the state of the preconditioner, so destroying the `TS`
+/// (with its `KSP`) ended in a segmentation fault, or with PETSc's debugging checks in `Object
+/// already free`. Without it (the default) the preconditioner reports its failure, the steps
+/// are taken again and fail too, and the error names it.
 #[test]
 fn inner_solve_failure_is_error() {
     let p = Petsc::init(&[]).unwrap();
@@ -464,19 +466,24 @@ fn inner_solve_failure_is_error() {
     };
     let options = "-mg_coarse_ksp_type richardson -mg_coarse_ksp_richardson_scale 1000 \
                    -mg_coarse_ksp_divtol 10 -mg_coarse_ksp_max_it 5 -mg_coarse_pc_type none";
-    let mut problem = Problem::new(
-        &mesh,
-        &tissue_field(),
-        &time,
-        &ceed(),
-        &SolverOptions::with_petsc_options(options),
-        &no_maps(),
-    )
-    .unwrap();
-    let e = problem.step_to(0.1).unwrap_err();
-    assert!(matches!(e, PdeError::Diverged { .. }), "{e}");
-    assert!(e.to_string().contains("inner solve"), "{e}");
-    drop(problem);
+    for (errors, expected) in [
+        (" -ksp_error_if_not_converged", "inner solve"),
+        ("", "KSP DIVERGED_PC_FAILED"),
+    ] {
+        let mut problem = Problem::new(
+            &mesh,
+            &tissue_field(),
+            &time,
+            &ceed(),
+            &SolverOptions::with_petsc_options(format!("{options}{errors}")),
+            &no_maps(),
+        )
+        .unwrap();
+        let e = problem.step_to(0.1).unwrap_err();
+        assert!(matches!(e, PdeError::Diverged { .. }), "{e}");
+        assert!(e.to_string().contains(expected), "{e}");
+        drop(problem);
+    }
 }
 
 /// The results of this process in [`two_processes_match_one`]: the L2 norm and the total mass

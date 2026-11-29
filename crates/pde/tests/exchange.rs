@@ -361,11 +361,12 @@ fn restarts_at_inexact_times_build_no_preconditioner() {
     assert_eq!(problem.preconditioner_builds(), builds);
 }
 
-/// The residual of the balance `b`, `storage_rate - (source + inflows + exchange -
+/// The residual of the balance `b`, `storage_rate - (source + inflows + exchange + positivity -
 /// advection_defect)`, and its largest term.
 fn closure(b: &MassBalance) -> (f64, f64) {
     let inflows: f64 = b.boundary.iter().map(|i| i.total()).sum();
-    let residual = b.storage_rate - (b.source + inflows + b.exchange - b.advection_defect);
+    let residual =
+        b.storage_rate - (b.source + inflows + b.exchange + b.positivity - b.advection_defect);
     let mut scale = [b.storage_rate, b.source, b.exchange, b.advection_defect]
         .iter()
         .fold(0.0_f64, |m, x| m.max(x.abs()));
@@ -478,7 +479,10 @@ fn interval_balance_closes_with_a_changing_source(adaptive: bool) {
         problem.step_to(t).unwrap();
         set_source(&mut problem, 0.02 * (k as f64 + 1.0));
         if k % 2 == 1 {
-            let delta = vec![-0.3; exchange.len()];
+            // Uptake of 30 % of the blood: no value becomes negative.
+            let mut means = vec![0.0; exchange.len()];
+            exchange.means(&problem, &mut means).unwrap();
+            let delta: Vec<f64> = means.iter().map(|m| -0.3 * m).collect();
             given += exchanged(&exchange, &delta, &mesh);
             exchange.give_back(&mut problem, &delta).unwrap();
         }
@@ -605,6 +609,36 @@ fn wrong_length_on_one_process_is_an_error_everywhere() {
     ));
 }
 
+/// A cell model which takes more than the field holds leaves negative values (exactly, see
+/// `Exchange`): the next step refuses them, naming the field, without poisoning the problem.
+#[test]
+fn negative_data_are_named() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = lobule(&p);
+    let maps = lobule_maps(&mesh);
+    let mut problem = problem(&mesh, &maps, &field(0.1, 0.1));
+    let exchange = exchange(&mesh, &maps, &problem);
+    exchange
+        .give_back(&mut problem, &vec![-0.5; exchange.len()])
+        .unwrap();
+    assert!(negative_values(&problem, &mesh) > 0);
+    for _ in 0..2 {
+        match problem.step_to(1.0) {
+            Err(PdeError::NegativeData { field, t, value }) => {
+                assert_eq!(field, "s");
+                assert_eq!(t, 0.0);
+                assert!(value < -0.1, "{value}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // Usable: a release brings the values back, and the steps go on.
+    exchange
+        .give_back(&mut problem, &vec![0.5; exchange.len()])
+        .unwrap();
+    problem.step_to(1.0).unwrap();
+}
+
 #[test]
 fn mpi_world_has_the_expected_size() {
     let p = Petsc::init(&[]).unwrap();
@@ -629,6 +663,7 @@ fn parallel_on_2_processes() {
             "restarts_at_inexact_times_build_no_preconditioner",
             "other_discretization_is_an_error",
             "wrong_length_on_one_process_is_an_error_everywhere",
+            "negative_data_are_named",
         ],
     );
 }

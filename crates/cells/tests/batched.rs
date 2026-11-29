@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use ceed::Ceed;
 use cells::{BatchedCells, CellModel, CellSetup, CellSolver, Cells, CellsError, EngineCells};
 use common::{
-    c_cache, ceed, finest, linear_spec, mesh, model, oscillator_model, parameter, spt_spec,
-    testdata,
+    advance, advance_held, c_cache, ceed, finest, linear_spec, mesh, model, oscillator_model,
+    parameter, spt_spec, testdata,
 };
 use contracts::{CellSolverKind, CellsSpec, Coefficient, Scene, Study};
 use maps::Maps;
@@ -23,10 +23,11 @@ use mesh::Mesh;
 use petsc::Petsc;
 
 /// The bound of the states of the QFunction at the tolerances 1e-6 and 1e-9 against the engine
-/// at 1e-12 and 1e-14: `RELATIVE |y| + ABSOLUTE`, the bound of `rosenbrock_matches_stepper` of
-/// sbmlsim-c (its QFunction against its stepper).
-const RELATIVE: f64 = 2e-6;
-const ABSOLUTE: f64 = 2e-9;
+/// at 1e-12 and 1e-14: `RELATIVE |y| + ABSOLUTE`, the bound of sbmlsim-core's driven QFunction
+/// against its stepper (`driven_matches_stepper`; of the model without driven species,
+/// `rosenbrock_matches_stepper`, it is half of it).
+const RELATIVE: f64 = 4e-6;
+const ABSOLUTE: f64 = 4e-9;
 
 /// The results of one process for the runs on several processes (a file of them).
 const REFERENCE: &str = "SLIDESIM_TEST_BATCHED_REFERENCE";
@@ -46,19 +47,20 @@ impl Random {
 }
 
 /// The 50 parameter sets of the SPT model of sbmlsim-c's tests of the QFunction: the pattern,
-/// the protein and the position of the cell, and the concentration of the external substrate.
-fn cell_parameter_sets() -> Vec<Vec<(String, f64)>> {
+/// the protein and the position of the cell; and the concentration of the external substrate
+/// of each (its blood).
+fn cell_parameter_sets() -> (Vec<Vec<(String, f64)>>, Vec<f64>) {
     let mut random = Random(7);
     (0..50)
         .map(|_| {
-            vec![
+            let set = vec![
                 ("pattern".to_string(), 7.0),
                 ("protein_ext".to_string(), random.uniform()),
                 ("position".to_string(), random.uniform()),
-                ("[S_ext]".to_string(), 5.0 * random.uniform()),
-            ]
+            ];
+            (set, 5.0 * random.uniform())
         })
-        .collect()
+        .unzip()
 }
 
 /// The cells of the SPT model of `solver` on every coarse element of `lobule_toy`, the
@@ -79,7 +81,7 @@ fn spt_setup(p: &Petsc, ceed: &Ceed, solver: CellSolverKind) -> (Mesh, CellSetup
 /// elements), and the blood of each: the substrate of its set, no product.
 fn fifty_cells(p: &Petsc, ceed: &Ceed) -> (Mesh, CellSetup, CellsSpec, Vec<f64>) {
     let (mesh, mut setup, spec) = spt_setup(p, ceed, CellSolverKind::Batched);
-    let sets = cell_parameter_sets();
+    let (sets, substrates) = cell_parameter_sets();
     let n = sets.len();
     assert!(setup.cells.len() >= n, "{} cells", setup.cells.len());
     setup.cells.truncate(n);
@@ -96,7 +98,7 @@ fn fifty_cells(p: &Petsc, ceed: &Ceed) -> (Mesh, CellSetup, CellsSpec, Vec<f64>)
         *cell = set.clone();
         cell.extend(volumes);
     }
-    let blood = sets.iter().flat_map(|set| [set[3].1, 0.0]).collect();
+    let blood = substrates.iter().flat_map(|&s| [s, 0.0]).collect();
     (mesh, setup, spec, blood)
 }
 
@@ -109,23 +111,22 @@ fn close(a: f64, b: f64, relative: f64) -> bool {
 struct Day {
     worst: Vec<Vec<f64>>,
     steps: Vec<(u64, u64)>,
-    blood: Vec<Vec<f64>>,
+    exchange: Vec<Vec<f64>>,
 }
 
 /// Advances each of `cells` over 1440 min in steps of 60 min, the blood held at `fixed`: the
 /// largest difference of the states of each from those of the first, per state, in multiples of
-/// the bound `RELATIVE |y| + ABSOLUTE`, the steps and rejected steps of each, and the blood of
-/// each after the last step.
+/// the bound `RELATIVE |y| + ABSOLUTE`, the steps and rejected steps of each, and the amounts
+/// each exchanged in the last step.
 fn day(cells: &mut [&mut dyn CellSolver], fixed: &[f64]) -> Day {
     let ns = cells[0].state_ids().len();
     let mut worst = vec![vec![0.0; ns]; cells.len()];
     let mut steps = vec![(0, 0); cells.len()];
-    let mut blood = vec![fixed.to_vec(); cells.len()];
+    let mut exchange = vec![vec![0.0; fixed.len()]; cells.len()];
     for k in 0..24 {
         let (t0, t1) = (3600.0 * k as f64, 3600.0 * (k + 1) as f64);
         for (c, cells) in cells.iter_mut().enumerate() {
-            blood[c].copy_from_slice(fixed);
-            let stats = cells.advance(t0, t1, &mut blood[c]).unwrap();
+            let stats = advance_held(*cells, t0, t1, fixed, &mut exchange[c]).unwrap();
             assert!(stats.seconds >= 0.0);
             steps[c].0 += stats.steps;
             steps[c].1 += stats.rejected;
@@ -140,27 +141,35 @@ fn day(cells: &mut [&mut dyn CellSolver], fixed: &[f64]) -> Day {
     Day {
         worst,
         steps,
-        blood,
+        exchange,
     }
 }
 
+/// The largest difference of the accumulators of the exchange (`X__exchange`) of the batched path
+/// from the reference away from the switch of the necrosis of [`batched_matches_engine`], in
+/// multiples of the bound: about twice the 5.7 measured. An accumulator integrates the exchange
+/// over the advance of an hour (it starts from 0 at each advance), so its error is the integral
+/// of the errors of the rates, which the error control of the states bounds only per step.
+const EXCHANGE_CAP: f64 = 12.0;
+
 /// The largest difference of the batched path from the reference at the switch of the necrosis
-/// of [`batched_matches_engine`], in multiples of the bound: about twice the 473 measured (for
-/// `P_ext`), so that a change of the batched path which makes it worse there fails.
-const SWITCH_CAP: f64 = 1000.0;
+/// of [`batched_matches_engine`], in multiples of the bound: about twice the 2.1 measured (for
+/// the accumulators), so that a change of the batched path which makes it worse there fails.
+const SWITCH_CAP: f64 = 5.0;
 
 /// The SPT model with the 50 parameter sets as cells on `lobule_toy`, the blood held fixed,
 /// 1440 min in steps of 60 min: the batched path at the tolerances of the spec agrees with the
-/// engine at tight tolerances within the bound of sbmlsim-c's QFunction against its stepper;
+/// engine at tight tolerances within the bound of sbmlsim-core's driven QFunction against its
+/// stepper (the accumulators of the exchange within [`EXCHANGE_CAP`] of it);
 /// both start from the same initial state; the rule target `protein` (pattern 7 sets it to
 /// `protein_ext`) is evaluated per cell.
 ///
 /// The bound holds away from the switch of the necrosis (the threshold of the toxic product `T`
 /// raised to 20 mM, above the 12 mM the cells reach). With the threshold of the model (5 mM),
-/// the cells which reach it amplify the differences of their trajectories, so neither path
-/// keeps the bound there (measured: the batched path up to 473 times it, the engine at the
-/// tolerances of the spec up to 7818 times); the batched path is within the bound or the closer
-/// one for every state, which the test prints; it asserts the cap [`SWITCH_CAP`].
+/// the cells which reach it amplify the differences of their trajectories (measured: the engine
+/// at the tolerances of the spec up to 4942 times the bound, the batched path up to 2.1 times,
+/// its accumulators); the test prints both and asserts the cap [`SWITCH_CAP`] of the batched
+/// path.
 #[test]
 fn batched_matches_engine() {
     c_cache();
@@ -191,11 +200,16 @@ fn batched_matches_engine() {
     let Day {
         worst,
         steps,
-        blood,
+        exchange,
     } = day(&mut [&mut engine, &mut batched], &fixed);
     for (id, w) in ids.iter().zip(&worst[1]) {
         eprintln!("{id}: the largest difference is {w:.3} of the bound");
-        assert!(*w <= 1.0, "{id}: {w} of the bound");
+        let cap = if id.ends_with("__exchange") {
+            EXCHANGE_CAP
+        } else {
+            1.0
+        };
+        assert!(*w <= cap, "{id}: {w} of the bound");
     }
     eprintln!(
         "{:.1} steps and {:.2} rejected per cell and 60 min",
@@ -203,7 +217,8 @@ fn batched_matches_engine() {
         steps[1].1 as f64 / (n * 24) as f64
     );
     assert!(steps[1].0 > 0);
-    // The outputs: those of the engine path; the blood the linked species of the states; the
+    // The outputs: those of the engine path; the linked species the blood they were driven at;
+    // the exchanges of the last step those of the engine within the bound (of an amount); the
     // rule target protein = protein_ext.
     assert_eq!(batched.output_values(), engine.output_values());
     let values = batched.output_values();
@@ -215,10 +230,15 @@ fn batched_matches_engine() {
     assert_eq!(a.len(), n * no);
     for (i, cell) in setup.parameters.iter().enumerate() {
         for (s, species) in ["S_ext", "P_ext"].iter().enumerate() {
-            let column = ids.iter().position(|id| id == species).unwrap();
+            let column = values.iter().position(|v| &v.id == species).unwrap();
             assert!(
-                close(blood[1][2 * i + s], a[i * no + column], 1e-15),
+                close(fixed[2 * i + s], a[i * no + column], 1e-15),
                 "cell {i}, {species}"
+            );
+            let (x, y) = (exchange[1][2 * i + s], exchange[0][2 * i + s]);
+            assert!(
+                (x - y).abs() <= EXCHANGE_CAP * (RELATIVE * y.abs() + ABSOLUTE),
+                "cell {i}, {species}: exchange batched {x}, engine {y}"
             );
         }
         let protein = cell.iter().find(|(id, _)| id == "protein_ext").unwrap().1;
@@ -268,7 +288,7 @@ fn same_on_backends() {
         let mut steps = Vec::new();
         for k in 0..6 {
             let (t0, t1) = (3600.0 * k as f64, 3600.0 * (k + 1) as f64);
-            let stats = cells.advance(t0, t1, &mut fixed.clone()).unwrap();
+            let stats = advance(&mut cells, t0, t1, &fixed).unwrap();
             steps.push((stats.steps, stats.rejected));
         }
         (cells.states().to_vec(), steps)
@@ -314,7 +334,7 @@ fn every_cell(p: &Petsc) -> (ByCentroid, u64) {
     let mut steps = 0;
     for k in 0..6 {
         let (t0, t1) = (3600.0 * k as f64, 3600.0 * (k + 1) as f64);
-        steps += cells.advance(t0, t1, &mut fixed.clone()).unwrap().steps;
+        steps += advance(&mut cells, t0, t1, &fixed).unwrap().steps;
     }
     let steps = p.comm().sum_int(steps.try_into().unwrap()).unwrap();
     let ns = cells.state_ids().len();
@@ -435,8 +455,8 @@ fn failure_on_one_process_stops_all() {
         .unwrap();
     let element = u64::try_from(element).unwrap();
     let mut cells = BatchedCells::new(&setup, &spec, &model("linear_uptake.xml"), &ceed).unwrap();
-    let mut blood = vec![1.0; cells.n_cells()];
-    match cells.advance(0.0, 600.0, &mut blood) {
+    let blood = vec![1.0; cells.n_cells()];
+    match advance(&mut cells, 0.0, 600.0, &blood) {
         Err(e @ CellsError::Element { .. }) => {
             let text = e.to_string();
             println!("{text}");
@@ -459,8 +479,7 @@ fn failure_on_one_process_stops_all() {
     }
     // The cells are not advanced again: the same error, the states as they were.
     let states = cells.states().to_vec();
-    let mut blood = vec![1.0; cells.n_cells()];
-    match cells.advance(600.0, 1200.0, &mut blood) {
+    match advance(&mut cells, 600.0, 1200.0, &blood) {
         Err(CellsError::Element { element: id, .. }) => assert_eq!(id, element),
         other => panic!("expected the error again, got {other:?}"),
     }
@@ -471,8 +490,9 @@ fn failure_on_one_process_stops_all() {
 const EVENT: &str = r#"<listOfEvents><event id="reset" useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="A"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>"#;
 
 /// A model with events on the batched path: an error naming the feature and the engine path,
-/// at the start of a study ([`CellModel::new`]) and for the cells; on the engine path the same
-/// model runs. [`Cells::new`] chooses the path of the spec.
+/// at the start of a study ([`CellModel::new`]) and for the cells (the engine path refuses it
+/// too, `engine_refuses_unrestorable_models` of the tests of the driven cells). [`Cells::new`]
+/// chooses the path of the spec.
 #[test]
 fn batched_refuses_events() {
     c_cache();
@@ -504,20 +524,20 @@ fn batched_refuses_events() {
     refused(BatchedCells::new(&setup, &batched, &sbml, &ceed).unwrap_err());
     refused(CellModel::new(&comm, &batched, &sbml).unwrap_err());
 
-    let engine = CellsSpec {
-        solver: CellSolverKind::Engine,
-        ..batched.clone()
-    };
-    let model_with_events = CellModel::new(&comm, &engine, &sbml).unwrap();
-    let mut cells = Cells::new(&setup, &engine, &model_with_events, &ceed).unwrap();
-    assert!(matches!(cells, Cells::Engine(_)));
-    let mut blood = vec![1.0; cells.n_cells()];
-    cells.advance(0.0, 2.0, &mut blood).unwrap();
     let linear = model("linear_uptake.xml");
     let model = CellModel::new(&comm, &batched, &linear).unwrap();
     let cells = Cells::new(&setup, &batched, &model, &ceed).unwrap();
     assert!(matches!(cells, Cells::Batched(_)));
     assert_eq!(cells.n_cells(), setup.cells.len());
+    let engine = CellsSpec {
+        solver: CellSolverKind::Engine,
+        ..batched.clone()
+    };
+    let model = CellModel::new(&comm, &engine, &linear).unwrap();
+    let mut cells = Cells::new(&setup, &engine, &model, &ceed).unwrap();
+    assert!(matches!(cells, Cells::Engine(_)));
+    let blood = vec![1.0; cells.n_cells()];
+    advance(&mut cells, 0.0, 2.0, &blood).unwrap();
 }
 
 /// `linear_uptake.xml` with the rule target `scaled = k^0.75 [A]`, whose `k^0.75` the C target
@@ -562,25 +582,27 @@ fn rule_outputs_read_constants() {
         .unwrap();
         let model = CellModel::new(&p.comm(), &spec, &sbml).unwrap();
         let mut cells = Cells::new(&setup, &spec, &model, &ceed).unwrap();
-        let mut blood = vec![1.0; cells.n_cells()];
-        cells.advance(0.0, 10.0, &mut blood).unwrap();
+        let blood = vec![1.0; cells.n_cells()];
+        advance(&mut cells, 0.0, 10.0, &blood).unwrap();
         let names: Vec<&str> = cells
             .output_values()
             .iter()
             .map(|v| v.id.as_str())
             .collect();
-        assert_eq!(names, ["A_ext", "A", "uptake_rate", "scaled"], "{solver:?}");
+        let at = |id: &str| names.iter().position(|n| *n == id).unwrap();
+        let (a_ext, a, rate, scaled) = (at("A_ext"), at("A"), at("uptake_rate"), at("scaled"));
+        let no = names.len();
         let mut outputs = Vec::new();
         cells.outputs(&mut outputs);
-        for (i, row) in outputs.chunks(4).enumerate() {
-            let (a_ext, a) = (row[0], row[1]);
-            assert!(a > 0.0, "{solver:?}, cell {i}: {row:?}");
+        for (i, row) in outputs.chunks(no).enumerate() {
+            assert!(row[a] > 0.0, "{solver:?}, cell {i}: {row:?}");
+            assert_eq!(row[a_ext], 1.0, "{solver:?}, cell {i}: {row:?}");
             assert!(
-                close(row[2], 0.3 * (a_ext - a), 1e-14),
+                close(row[rate], 0.3 * (row[a_ext] - row[a]), 1e-14),
                 "{solver:?}: {row:?}"
             );
             assert!(
-                close(row[3], 0.3f64.powf(0.75) * a, 1e-14),
+                close(row[scaled], 0.3f64.powf(0.75) * row[a], 1e-14),
                 "{solver:?}: {row:?}"
             );
         }
@@ -588,30 +610,31 @@ fn rule_outputs_read_constants() {
 }
 
 /// What [`balanced_run`] gives: per advance the steps and rejected steps of this process, then
-/// the states, the outputs and the blood of its cells at the end.
+/// the states, the outputs and the amounts exchanged in the last advance of its cells.
 struct BalancedRun {
     local: Vec<(u64, u64)>,
     states: Vec<f64>,
     outputs: Vec<f64>,
-    blood: Vec<f64>,
+    exchange: Vec<f64>,
 }
 
 /// The SPT model on every coarse element of `lobule_toy` (the parameters from the map), the
-/// blood at first a function of the centroid, then as the cells leave it, 4 h in steps of 1 h,
-/// with the balance of the work `balance`.
+/// blood held at a function of the centroid, 4 h in steps of 1 h, with the balance of the work
+/// `balance`.
 fn balanced_run(p: &Petsc, ceed: &Ceed, balance: bool) -> BalancedRun {
     let (_mesh, setup, spec) = spt_setup(p, ceed, CellSolverKind::Batched);
     let spec = CellsSpec { balance, ..spec };
     let mut cells = BatchedCells::new(&setup, &spec, &model("spt_liver_cell.xml"), ceed).unwrap();
-    let mut blood: Vec<f64> = setup
+    let blood: Vec<f64> = setup
         .centroids
         .iter()
         .flat_map(|[x, y]| [2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(), 0.0])
         .collect();
+    let mut exchange = vec![0.0; blood.len()];
     let local = (0..4)
         .map(|k| {
             let (t0, t1) = (3600.0 * k as f64, 3600.0 * (k + 1) as f64);
-            let stats = cells.advance(t0, t1, &mut blood).unwrap();
+            let stats = advance_held(&mut cells, t0, t1, &blood, &mut exchange).unwrap();
             (stats.steps, stats.rejected)
         })
         .collect();
@@ -621,12 +644,12 @@ fn balanced_run(p: &Petsc, ceed: &Ceed, balance: bool) -> BalancedRun {
         local,
         states: cells.states().to_vec(),
         outputs,
-        blood,
+        exchange,
     }
 }
 
 /// On 2 and 3 processes, the cells advance alike with and without the balance of their work
-/// (`cells.balance`): the states, the outputs and the blood of every cell bit for bit equal, and
+/// (`cells.balance`): the states, the outputs and the exchange of every cell bit for bit equal, and
 /// the steps and rejected steps of every advance, summed over the processes. The balance moved
 /// work: the steps of a process differ in some advance.
 #[test]
@@ -645,7 +668,7 @@ fn balanced_cells_match_unbalanced() {
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&off.states), bits(&on.states));
     assert_eq!(bits(&off.outputs), bits(&on.outputs));
-    assert_eq!(bits(&off.blood), bits(&on.blood));
+    assert_eq!(bits(&off.exchange), bits(&on.exchange));
     let sum = |x: u64| comm.sum_int(x.try_into().unwrap()).unwrap();
     for (a, b) in off.local.iter().zip(&on.local) {
         assert_eq!((sum(a.0), sum(a.1)), (sum(b.0), sum(b.1)));
@@ -701,9 +724,9 @@ fn balance_evens_the_work() {
             }
         }
         let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
-        let mut blood = vec![1.0; cells.n_cells()];
-        cells.advance(0.0, 6.0, &mut blood).unwrap();
-        let stats = cells.advance(6.0, 12.0, &mut blood).unwrap();
+        let blood = vec![1.0; cells.n_cells()];
+        advance(&mut cells, 0.0, 6.0, &blood).unwrap();
+        let stats = advance(&mut cells, 6.0, 12.0, &blood).unwrap();
         let attempts = (stats.steps + stats.rejected) as f64;
         let max = comm.max_real(attempts).unwrap();
         let mean = comm.sum_real(attempts).unwrap() / comm.size() as f64;
@@ -769,10 +792,10 @@ fn process_without_points_counts_nothing() {
             w.1 = 100.0;
         }
         let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
-        let mut blood = vec![1.0; cells.n_cells()];
+        let blood = vec![1.0; cells.n_cells()];
         let steps: Vec<u64> = [(0.0, 6.0), (6.0, 12.0), (12.0, 18.0)]
             .into_iter()
-            .map(|(t0, t1)| cells.advance(t0, t1, &mut blood).unwrap().steps)
+            .map(|(t0, t1)| advance(&mut cells, t0, t1, &blood).unwrap().steps)
             .collect();
         runs.push(steps);
     }

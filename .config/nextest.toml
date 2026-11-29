@@ -18,7 +18,10 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=balance_evens_the_work) | test(=result_is_partition_independent) \
 | test(=process_without_points_counts_nothing) \
 | test(=write_failure_of_process_0_is_on_every_process) \
-| binary_id(slidesim::cli)\
+| binary_id(slidesim::cli) \
+| (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
+                                  | test(=unaccepted_step_is_an_error) \
+                                  | test(=driven_non_negative_on_2_processes)))\
 """
 threads-required = "num-test-threads"
 
@@ -33,6 +36,9 @@ threads-required = "num-test-threads"
 #   of the conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders
 #   on the square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid
 #   (14 to 28 s; their other parallel tests stay).
+# - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
+#   regimes, its parallel tube and its runs on the coarse lobule (20 to 40 s each; its
+#   conservation, front, outputs and errors stay).
 # Together 537 s of the 876 s of test time, and most of the time of the tests which run alone.
 [profile.ci]
 default-filter = """
@@ -40,9 +46,12 @@ not (
     test(=parallel_on_3_processes)
   | (binary_id(mesher::lobules) & test(/^quality_sweep_/))
   | test(/_on_generated_lobule$/)
-  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
-                                 | test(=cells_parallel_matches_one)))
+  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
+  | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
+                                   | test(/^channel_parallel_tube/) \
+                                   | test(=reference_finds_a_safe_pass) \
+                                   | test(=remainder_never_takes_more_than_the_element_holds)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \

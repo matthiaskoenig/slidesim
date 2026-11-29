@@ -118,7 +118,7 @@
     },
     "CellsSpec": {
       "additionalProperties": false,
-      "description": "Cell models at the elements of the mesh: one model instance per element, coupled to the\nfields by operator splitting.",
+      "description": "Cell models at the elements of the mesh: one model instance per element, driven by the fields\nthey are linked to over each split step, the transport carrying what they exchange.",
       "properties": {
         "areas": {
           "description": "Area tags of the mesh that hold cells; default all area tags.",
@@ -178,7 +178,7 @@
           "type": "array"
         },
         "split_step": {
-          "description": "Splitting step in s, must be > 0 and >= `time.dt`.",
+          "description": "Split step of the coupling of the cells and the fields in s (the longest advance of the\ncells along the fields), must be > 0 and >= `time.dt`.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
@@ -690,7 +690,7 @@
       "additionalProperties": false,
       "properties": {
         "linear_rtol": {
-          "description": "Relative tolerance of the linear solves of the transport (the residual of each solve\nreduced by it), in (0, 1), default 1e-10. With fixed steps the time integration has no\nerror estimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options`\noverrides it.",
+          "description": "Relative tolerance of the solves of the transport (the nonlinear solve of each step\nreduces the norm of its residual by it; its linear solves take the tolerance of Eisenstat\nand Walker), in (0, 1), default 1e-10. With fixed steps the time integration has no error\nestimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options` overrides\nit.",
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,
           "format": "double",

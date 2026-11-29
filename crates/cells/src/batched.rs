@@ -18,10 +18,10 @@ use sbmlsim_c::{
 use sbmlsim_engine::Stepper;
 
 use crate::balance::Balance;
-use crate::model::{Link, Outputs, QModel, Work};
+use crate::model::{Drives, Outputs, QModel, Work, check_driven_advance};
 use crate::{
-    CellModel, CellSetup, CellSolver, CellStats, CellsError, H_MIN, MAX_ATTEMPTS, OutputValue,
-    Poison, Result, agree, failed_message, unfinished_message,
+    CellModel, CellSetup, CellSolver, CellStats, CellsError, Checkpoint, H_MIN, MAX_ATTEMPTS,
+    OutputValue, Poison, Result, agree, failed_message, no_checkpoint, unfinished_message,
 };
 
 /// The QFunction of a library, of the signature of `CeedQFunctionUser`.
@@ -46,8 +46,8 @@ const _: () = assert!(size_of::<RosenbrockContext>() == 5 * size_of::<f64>());
 /// [`sbmlsim_engine::Stepper`] of the model of the C target per cell, the defaults, the cell's
 /// parameters, the initial assignments), so both paths start from the same states.
 ///
-/// An advance sets the linked species to their concentrations in the blood (as amounts, times
-/// the volume of their compartment, unless the model stores the concentration), then applies
+/// An advance sets the paths of the linked species (driven species) into the parameters of each
+/// cell and its accumulators to 0, then applies
 /// the operator once (it reads the fields of one set of vectors and writes the other): each cell
 /// steps until it reaches the end of the advance or fails, so a process reads and writes its
 /// cells once per advance and a cell which is done waits for no other. (One attempt per
@@ -82,11 +82,11 @@ pub struct BatchedCells {
     /// The accepted and rejected steps of every cell in the last advance.
     counts: Vec<f64>,
     /// The points of the operator in an advance: the cells this process keeps, then those of
-    /// other processes it advances ([`Balance`]); their states (with the blood), parameters and
-    /// controls, then their states, controls and counts after it.
+    /// other processes it advances ([`Balance`]); their states, parameters and controls, then
+    /// their states, controls and counts after it.
     points: Points,
-    /// Of each linked species.
-    links: Vec<Link>,
+    /// The drives of the linked species.
+    drives: Drives,
     outputs: Outputs,
     time_unit_s: f64,
     rtol: f64,
@@ -106,6 +106,8 @@ pub struct BatchedCells {
     ceed: Ceed,
     /// The time the cells reached (s).
     t: f64,
+    /// The cells as [`CellSolver::checkpoint`] kept them.
+    checkpoint: Option<Checkpoint>,
 }
 
 impl std::fmt::Debug for BatchedCells {
@@ -361,7 +363,7 @@ impl BatchedCells {
             // At t = 0, a step to estimate, neither done nor failed.
             control: vec![0.0; n * CONTROL],
             counts: vec![0.0; n * COUNTS],
-            links: model.links.clone(),
+            drives: model.drives.clone(),
             outputs: Outputs::new(model, spec),
             time_unit_s: spec.time_unit_s,
             rtol: spec.rtol,
@@ -372,6 +374,7 @@ impl BatchedCells {
             poison: Poison::default(),
             batch,
             t: 0.0,
+            checkpoint: None,
         })
     }
 
@@ -401,21 +404,20 @@ impl BatchedCells {
     /// which failed. With the balance on, the cells this process keeps and those of other
     /// processes it is sent are advanced here, and the others of this process elsewhere
     /// ([`Balance`]). Collective, if the balance is on.
-    fn advance_local(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
+    fn advance_local(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
         let n = self.elements.len();
-        let (ns, nb, np) = (self.state_ids.len(), self.links.len(), self.n_parameters);
-        let valid = if blood.len() != n * nb {
-            Err(CellsError::Invalid(format!(
-                "{} blood values for {n} cells of {nb} species",
-                blood.len()
-            )))
-        } else if !(t0.is_finite() && t1.is_finite() && t0 <= t1) {
-            Err(CellsError::Invalid(format!(
-                "an advance of the cells from t = {t0} s to t = {t1} s"
-            )))
-        } else {
-            Ok(())
-        };
+        let (ns, nb, np) = (
+            self.state_ids.len(),
+            self.drives.species.len(),
+            self.n_parameters,
+        );
+        let valid = check_driven_advance(n, nb, t0, t1, path, exchange);
         // Where a process cannot advance, none does: the error of the one which cannot.
         if !self.balance.plan(valid.is_ok())? {
             return valid.map(|()| CellStats::default());
@@ -430,15 +432,17 @@ impl BatchedCells {
                 control[CONTROL_DONE] = 0.0;
             }
         }
-        // The state of each cell with the concentrations of the blood, into `next`.
+        // The state of each cell into `next`, the accumulators set to 0, and the paths into the
+        // parameters.
         self.next.copy_from_slice(&self.states);
+        let mut values = Vec::new();
         for i in 0..n {
             let y = &mut self.next[i * ns..(i + 1) * ns];
-            let p = &self.parameters[i * np..(i + 1) * np];
-            for (link, c) in self.links.iter().zip(&blood[i * nb..(i + 1) * nb]) {
-                let volume = link.volume.of(p, y);
-                y[link.state] = c * volume;
-            }
+            let p = &mut self.parameters[i * np..(i + 1) * np];
+            let cell = &path[i * nb..(i + 1) * nb];
+            self.drives
+                .write(p, cell, m0, self.time_unit_s, &mut values);
+            self.drives.reset(y);
         }
         // The points: the cells kept, then those of other processes.
         let (next, parameters, control) = (&self.next, &self.parameters, &self.control);
@@ -545,13 +549,25 @@ impl BatchedCells {
         std::mem::swap(&mut self.states, &mut self.next);
         for i in 0..n {
             let y = &self.states[i * ns..(i + 1) * ns];
-            let p = &self.parameters[i * np..(i + 1) * np];
-            for (link, c) in self.links.iter().zip(&mut blood[i * nb..(i + 1) * nb]) {
-                *c = y[link.state] / link.volume.of(p, y);
-            }
+            self.drives.read(y, &mut exchange[i * nb..(i + 1) * nb]);
         }
         self.t = t1;
         Ok(stats)
+    }
+
+    /// An advance of every cell ([`BatchedCells::advance_local`]), its error on every process
+    /// and kept. Collective.
+    fn advance_all(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
+        self.poison.check()?;
+        let local = self.advance_local(t0, t1, path, exchange);
+        let agreed = agree(&self.comm.comm(), local);
+        self.poison.keep(agreed)
     }
 
     /// Applies the operator to the `m` points of [`BatchedCells::points`], for an operator of
@@ -582,11 +598,43 @@ impl CellSolver for BatchedCells {
         &self.state_ids
     }
 
-    fn advance(&mut self, t0: f64, t1: f64, blood: &mut [f64]) -> Result<CellStats> {
+    fn advance_driven(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        path: &[[f64; 2]],
+        exchange: &mut [f64],
+    ) -> Result<CellStats> {
+        self.advance_all(t0, t1, path, exchange)
+    }
+
+    fn checkpoint(&mut self) -> Result<()> {
         self.poison.check()?;
-        let local = self.advance_local(t0, t1, blood);
-        let agreed = agree(&self.comm.comm(), local);
-        self.poison.keep(agreed)
+        let checkpoint = self.checkpoint.get_or_insert_with(Checkpoint::default);
+        checkpoint.states.clone_from(&self.states);
+        checkpoint.parameters.clone_from(&self.parameters);
+        checkpoint.control.clone_from(&self.control);
+        checkpoint.counts.clone_from(&self.counts);
+        checkpoint.weights.clear();
+        checkpoint
+            .weights
+            .extend_from_slice(self.balance.weights_mut());
+        checkpoint.t = self.t;
+        Ok(())
+    }
+
+    fn restore(&mut self) -> Result<()> {
+        self.poison.check()?;
+        let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
+        self.states.copy_from_slice(&checkpoint.states);
+        self.parameters.copy_from_slice(&checkpoint.parameters);
+        self.control.copy_from_slice(&checkpoint.control);
+        self.counts.copy_from_slice(&checkpoint.counts);
+        self.balance
+            .weights_mut()
+            .copy_from_slice(&checkpoint.weights);
+        self.t = checkpoint.t;
+        Ok(())
     }
 
     fn states(&self) -> &[f64] {

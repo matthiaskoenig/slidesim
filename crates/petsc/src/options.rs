@@ -146,6 +146,23 @@ impl OptionsScope {
     }
 }
 
+impl OptionsScope {
+    /// The value of the option `name` under the prefix of the scope (`-snes_rtol` for
+    /// `-<prefix>snes_rtol`) in the global options database, whoever set it: the scope, or the
+    /// command line. `None` if it is not set, `Some("")` if it is set without a value.
+    ///
+    /// Errors: `name` does not start with `-` (`PETSC_ERR_ARG_WRONG`).
+    pub fn get(&self, name: &str) -> Result<Option<String>> {
+        let Some(name) = name.strip_prefix('-') else {
+            return Err(Error::new(
+                sys::PETSC_ERR_ARG_WRONG,
+                format!("PETSc option {name:?} does not start with '-'"),
+            ));
+        };
+        get(&format!("-{}{name}", self.key))
+    }
+}
+
 impl Drop for OptionsScope {
     fn drop(&mut self) {
         if alive() {

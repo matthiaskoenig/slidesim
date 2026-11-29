@@ -1,31 +1,59 @@
 //! One field stepped in time: BDF2 of PETSc's `TS` on the P1 discretization of the finest mesh
 //! level, with the coefficients of the field at the quadrature points, and advection by the
-//! velocity of a [`Flow`] stabilized by SUPG.
+//! velocity of a [`Flow`], by algebraic flux correction ([`crate::afc`]).
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ceed::Ceed;
 use contracts::{Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::Mesh;
 use petsc::{
-    ExactFinalTime, Implicit, Matrix, OptionsScope, Point, ProblemType, Ts, VecMut, VecRef, Vector,
-    sys,
+    AsVec, Dm, ExactFinalTime, Implicit, InsertMode, Matrix, OptionsScope, Point, ProblemType, Ts,
+    VecMut, VecRef, Vector, sys,
 };
 
+use crate::afc::{Correction, Edges, Limiter};
 use crate::balance::{Balance, Setup, State};
+use crate::exchange::Cells;
 use crate::integral::Integral;
 use crate::operators::PointValues;
 use crate::{
-    BoundaryInflow, Discretization, Flow, MassBalance, Multigrid, PdeError, PointData, Result,
-    SharedOperator, SourceField, Terms, Transport, coefficient_values, configure_multigrid,
+    BoundaryInflow, Discretization, Exchange, Flow, MassBalance, Multigrid, PdeError, PointData,
+    Result, SharedOperator, SourceField, Terms, Transport, coefficient_values, configure_multigrid,
 };
 
-/// The options every problem sets before those of the caller, who may override them: a solver
-/// which does not converge is an error ([`PdeError::Diverged`]), not a silently wrong step.
-const ERRORS_IF_NOT_CONVERGED: &str =
-    "-ksp_error_if_not_converged -snes_error_if_not_converged -ts_error_if_step_fails";
+/// The options every problem sets before those of the caller, who may override them: the linear
+/// solve of a Newton iteration fails after 1000 iterations (PETSc's default is 10,000, which a
+/// solve that stagnates spends before the step is taken again), and a time step which fails is
+/// not an error inside PETSc (its default for `TS`). An error inside PETSc leaves the solvers in
+/// a state from which they cannot step again; without one, the steps read the converged reasons,
+/// take a step whose nonlinear solve did not converge again with backward Euler and in shorter
+/// steps, and return [`PdeError::Diverged`] where that fails too (see [`Problem::step_to`]).
+/// With `-ksp_error_if_not_converged`, `-snes_error_if_not_converged` or
+/// `-ts_error_if_step_fails` in the options a solve which does not converge is an error at once.
+const SOLVER_LIMITS: &str = "-ksp_max_it 1000 -ts_error_if_step_fails false";
+
+/// The option which sets the largest Courant number of the upwinding of a step (the step times
+/// [`Problem::upwind_rate`]): a step of `TimeSpec::dt` beyond it is taken in as many equal
+/// steps as bring it below (see [`Problem::step_to`]). Not set by default: steps of `dt`. With
+/// fronts where advection dominates, 2 (measured: BDF2 converged up to 2.8) makes the steps
+/// independent of the number of processes.
+const COURANT_LIMIT_OPTION: &str = "-afc_courant_limit";
+
+/// The window of iterations over which the Newton iterations of a step must reduce the norm of
+/// their residual by [`STAGNATION_REDUCTION`], or end as stagnating
+/// ([`petsc::Snes::set_guarded_convergence_test`]).
+const STAGNATION_WINDOW: usize = 10;
+
+/// See [`STAGNATION_WINDOW`].
+const STAGNATION_REDUCTION: f64 = 0.9;
+
+/// The halvings of a step whose nonlinear solve did not converge, at most: the step is taken
+/// again in up to `2^MAX_HALVINGS` steps of backward Euler (see [`Problem::step_to`]).
+const MAX_HALVINGS: u32 = 8;
 
 /// The initial guess of each step is the solution of the step before, not PETSc's default, its
 /// extrapolation from the steps before. The steps are far longer than the time in which the
@@ -36,6 +64,13 @@ const ERRORS_IF_NOT_CONVERGED: &str =
 /// 1e-12 by 4e-7 with extrapolation and by 6e-8 without, at the same Krylov iterations; on the
 /// 281 mg/kg slide 7 % fewer iterations (`docs/results/2026-11-m4-performance.md`).
 const PREVIOUS_SOLUTION_AS_GUESS: &str = "-ts_bdf_initial_guess_extrapolate 0";
+
+/// The linear solves of the Newton iterations of a step to the tolerance of Eisenstat and Walker,
+/// which follows the reduction of the nonlinear residual, instead of each to the tolerance of the
+/// step: on the toy lobule (`testdata/studies/lobule_toy`, 21 steps at the Courant number about
+/// 6) the steps took 97 Newton iterations of 210 Krylov iterations in all (SUPG, linear: 21
+/// solves of 155).
+const NONLINEAR_ITERATIONS: &str = "-snes_ksp_ew";
 
 /// The unit of concentrations (of the contracts): the name of the component of the field, for
 /// viewers.
@@ -68,9 +103,56 @@ const PRECONDITIONER_RANGE: f64 = 2.0;
 /// step for times up to about 1e6 steps), far below any change of the step.
 const PRECONDITIONER_ROUNDING: f64 = 1e-8;
 
+/// The factor by which the diagonal terms of the Jacobian (see [`Equation::diagonal_ratios`]) may
+/// differ from those the multigrid was built with, either way, at an unchanged shift, for the
+/// preconditioner to be kept when only the sink of the element terms changed: the sink changes at
+/// every split step and pass of the coupling of the cells, mostly by a little, and a rebuild
+/// costs the assembly of every level and the setup of the smoothers and the coarse solver. On the
+/// unit square (refinement 2, `kappa dt` 5, `small_sink_changes_keep_the_multigrid`), the split
+/// step after a change of the sink by 10 % took 133 Krylov iterations with the preconditioner of
+/// the sink before, and 134 with one rebuilt for it.
+const SINK_RANGE: f64 = 1.25;
+
 /// The net flow through a tag, relative to the largest net flow through a tag, above which the
 /// tag has inflow ([`PdeError::Inflow`]).
 const INFLOW_THRESHOLD: f64 = 1e-10;
+
+/// The state of a [`Problem`] at a time, to go back to ([`Problem::checkpoint`],
+/// [`Problem::restore`]).
+#[derive(Debug)]
+pub struct Checkpoint {
+    /// The problem's number ([`Problem::checkpoint`]).
+    serial: u64,
+    u: Vector,
+    t: f64,
+    dt: f64,
+    /// Whether the time integration started afresh at the checkpoint.
+    exact: bool,
+    integral: Integral,
+    mark: Mark,
+    carried: Vec<f64>,
+    carried_t: f64,
+    f: Vec<f64>,
+    terms: Option<ElementTerms>,
+    sink: Option<Rc<Sink>>,
+    release: Option<Rc<Vector>>,
+    built_shift: f64,
+    built_sink: Option<Rc<Sink>>,
+    stage_before: Option<(f64, u64)>,
+}
+
+impl Checkpoint {
+    /// The time of the checkpoint (s).
+    pub fn time(&self) -> f64 {
+        self.t
+    }
+
+    /// Whether the time integration starts afresh at the checkpoint, so that the steps after a
+    /// restore are those after it, bit for bit (see [`Problem::checkpoint`]).
+    pub fn exact(&self) -> bool {
+        self.exact
+    }
+}
 
 /// What a [`Problem`] takes besides its field: the maps its coefficient tables refer to, and
 /// the flow which carries a field with advection.
@@ -105,15 +187,20 @@ pub struct Exchanged {
 /// `M_phi u_t + (A_w + K_(phi d) + M_(phi k)) u = int phi f v + sum_i int_(Gamma_i) q_i v`,
 ///
 /// `M_c` the mass matrix weighted with `c`, `A_w` advection (`int (w . grad u) v`) and `K_c` the
-/// stiffness matrix of `c`; with advection, every term but diffusion is tested with the SUPG
-/// test function `v + tau w . grad v` instead of `v` (streamline upwind Petrov-Galerkin, `tau`
-/// per point from [`PointData::stabilized`]; see [`Terms`]). The velocity of a flow is its
+/// stiffness matrix of `c`, discretized by algebraic flux correction ([`crate::afc`]): the
+/// low-order operator `M_L u_t + (A_w + K_(phi d) + D + R_L) u` (the lumped mass `M_L` of `phi`,
+/// the lumped reaction `R_L` of `phi k`, the artificial diffusion `D` of discrete upwinding on
+/// the edges of the mesh, an M-matrix), and the antidiffusive fluxes which make it the Galerkin
+/// form again, limited by monolithic convex limiting so that each node stays within bounds from
+/// the values of its neighbours at the start of the step and their prediction (fixed over the
+/// step): with backward Euler no value leaves them and none becomes negative; the same scheme
+/// with and without advection (`docs/methods/transport.md`). The velocity of a flow is its
 /// conservative velocity, with `div w = 0` in each cell and a continuous normal component
 /// (Darcy without sources), so the advective form equals the conservative one. The coefficients
 /// are numbers or tables over maps ([`Coefficient`]), evaluated at the quadrature points of every
 /// level of the mesh ([`coefficient_values`]), with the velocity of the flow on that level
 /// ([`Flow::velocity`], solved on every level): the coarser levels of the multigrid
-/// preconditioner discretize the same equation again.
+/// preconditioner discretize the same equation again (their low-order operators).
 ///
 /// Boundary conditions, by tag ([`FieldSpec::boundaries`]): a Dirichlet value is fixed on the
 /// tag (an essential boundary; where tags meet, the value of the tag listed last holds); a flux
@@ -137,56 +224,69 @@ pub struct Exchanged {
 /// [`Problem::interval_balance`] is the balance over the steps since a time
 /// ([`Problem::start_interval`]), the changes of [`Problem::modify`] included, each term its
 /// mean rate: the terms integrated by the weights of the BDF steps (`Integral`), so that they
-/// add up to the change of the amount exactly (up to the residuals of the linear solves).
+/// add up to the change of the amount exactly (up to the residuals of the solves).
 ///
-/// Time integration: `TSBDF` of order 2 with the time step [`TimeSpec::dt`]: fixed, or the
-/// initial step of `TSAdapt` `basic` if [`TimeSpec::adaptive`]. The equation is linear, so each
-/// step is one linear solve (`SNESKSPONLY`) with the Jacobian
-/// `shift M_phi + A_w + K_(phi d) + M_(phi k)`: CG without advection (the Jacobian is symmetric
-/// positive definite), GMRES with it; preconditioned by geometric multigrid over the levels of
-/// the mesh ([`configure_multigrid`]; a mesh without refinements is solved by its coarse solver,
-/// algebraic multigrid, alone). The operators of libCEED ([`Transport`]) are built once and
-/// assembled into sparse matrices, which the steps apply: an assembled matrix is several times
-/// cheaper to apply than its operator, and equals it up to rounding. The Jacobian is the
-/// assembled operator of the finest level, at the shift of the step, in the pattern of the
-/// finest level of the multigrid ([`Multigrid::finest`]); if the options replace the multigrid
-/// preconditioner, the matrix-free operator. The residual applies the assembled steady terms and
-/// mass matrix, with the steady terms of the Dirichlet values computed once, and the source
-/// integrated matrix-free when it changed ([`Problem::source_mut`]). A step changes the shift only:
-/// when it changes, the Jacobian is assembled again; the multigrid preconditioner stays as it was
-/// built while the shift is within a factor of 2 of its shift, and is built again at the new shift
-/// beyond, and at a shift two steps in a row have (the operators of the levels assembled again,
-/// the smoothers and the coarse solver set up again). The operators, their
-/// matrices and the multigrid are kept from step to step and from one [`Problem::step_to`] to the
-/// next.
+/// Time integration: `TSBDF` of order 2 with the time step [`TimeSpec::dt`]: fixed, or the initial
+/// step of `TSAdapt` `basic` if [`TimeSpec::adaptive`], one step at a time, each checked for values
+/// below zero (with a fallback to backward Euler, see [`Problem::step_to`]). The limiter makes the
+/// equations of a step nonlinear (piecewise linear): Newton's method (`SNESNEWTONLS`, PETSc's
+/// backtracking line search) with the exact derivative of the limited fluxes, which with the bounds
+/// fixed over the step depend on the values of their own edge only (the Galerkin Jacobian where no
+/// flux is limited, where the step is one Newton iteration), to the relative tolerance
+/// [`SolverOptions::linear_rtol`], for the norm of the residual against that of the initial guess
+/// and for the norm of the Newton step against that of the solution (on the toy lobule 4 to 6
+/// iterations a step). Each Newton iteration is one linear solve, to the tolerance of Eisenstat and
+/// Walker (looser while the nonlinear residual is far from converged): GMRES, with advection and
+/// without (the Jacobian is not symmetric where a flux is limited), preconditioned by geometric
+/// multigrid over the levels of the mesh ([`configure_multigrid`]), with the low-order operator of
+/// every level (an M-matrix: robust smoothing however strong the advection; a mesh without
+/// refinements is solved by its coarse solver, algebraic multigrid, alone). The operators of
+/// libCEED ([`Transport::low_order`]) are built once and assembled into sparse matrices, which the
+/// steps apply: an assembled matrix is several times cheaper to apply than its operator, and equals
+/// it up to rounding. The residual applies the assembled low-order steady terms and lumped mass,
+/// with the steady terms of the Dirichlet values computed once, the limited fluxes, and the source
+/// integrated when it changed ([`Problem::source_mut`]). The Jacobian is assembled at each Newton
+/// iteration in the pattern of the finest level of the multigrid ([`Multigrid::finest`]); the
+/// multigrid preconditioner stays as it was built while the shift is within a factor of 2 of its
+/// shift, and is built again at the new shift beyond, and at a shift two steps in a row have (the
+/// operators of the levels assembled again, the smoothers and the coarse solver set up again). The
+/// operators, their matrices and the multigrid are kept from step to step and from one
+/// [`Problem::step_to`] to the next.
 ///
 /// PETSc options: the `TS` and its solvers have the options prefix `<field id>_` (`u_` for the
 /// field `u`, so its linear solver reads `-u_ksp_type`). Their options, lowest precedence first:
-/// 1. the defaults of the problem: `-ksp_error_if_not_converged -snes_error_if_not_converged
-///    -ts_error_if_step_fails`, `-ts_bdf_initial_guess_extrapolate 0` (the solution of the step
-///    before as the initial guess of a step), and `-ksp_rtol` of [`SolverOptions::linear_rtol`]
-///    (the residual of each linear solve reduced by it; 1e-10 by default);
+/// 1. the defaults of the problem: `-ksp_max_it 1000 -ts_error_if_step_fails false` (see
+///    [`Problem::step_to`]), `-ts_bdf_initial_guess_extrapolate 0` (the solution of the step
+///    before as the initial guess of a step), `-snes_ksp_ew` (the linear solves of the Newton
+///    iterations to the tolerance of Eisenstat and Walker), and `-ksp_rtol` of
+///    [`SolverOptions::linear_rtol`] (the residual of the nonlinear solve of each step reduced
+///    by it; 1e-10 by default);
 /// 2. the options of the caller ([`SolverOptions::petsc_options`] of [`Problem::new`], for
 ///    example `solver.petsc_options` of a study), written without the prefix;
 /// 3. options under the prefix already in the global options database, from the command line
 ///    (or set by the caller of PETSc), for example `-u_ksp_rtol 1e-6`.
 ///
-/// The problem sets the options of 1 and 2 which are not in the database already under the
-/// prefix while it lives ([`OptionsScope`]), and removes them when dropped; it leaves those of
-/// 3 as they are. The options override the multigrid preconditioner too: for example
-/// `-pc_type jacobi` replaces it, `-mg_levels_ksp_max_it 3` changes its smoothers and
-/// `-mg_coarse_pc_type gamg` its coarse solver (algebraic multigrid on one process too). Options
-/// which change the time integration (`-ts_type cn`, `-ts_bdf_order 1`) are followed, without
-/// [`Problem::interval_balance`], which follows the steps of BDF2
+/// The problem sets the options of 1 and 2 which are not in the database already under the prefix
+/// while it lives ([`OptionsScope`]), and removes them when dropped; it leaves those of 3 as they
+/// are. The tolerances of the nonlinear solve follow the relative tolerance of the linear solves
+/// the options leave (`-snes_rtol` and `-snes_stol` default to it; options which set them win).
+/// The options override the
+/// multigrid preconditioner too: for example `-pc_type jacobi` replaces it,
+/// `-mg_levels_ksp_max_it 3` changes its smoothers and `-mg_coarse_pc_type gamg` its coarse solver
+/// (algebraic multigrid on one process too). Options which change the time integration
+/// (`-ts_type cn`, `-ts_bdf_order 1`) are followed, without [`Problem::interval_balance`], which
+/// follows the steps of BDF2
 /// ([`Problem::without_interval_balance`] says why).
 ///
-/// Processes: the solution depends on the number of processes up to the tolerance of the linear
-/// solves, since the preconditioner does (algebraic multigrid aggregates the coarse level by
-/// partition, and the eigenvalue estimates of the smoothers start from a vector of the global
-/// numbering of the dofs, which follows the partition). With the default
-/// [`SolverOptions::linear_rtol`] of `1e-10`, runs on different numbers of processes agree to
-/// about the tolerance (integrals of the solution within `1e-11` relative on `tissue_small`),
-/// where PETSc's default (`1e-5`) would not; a looser tolerance loosens this too.
+/// Processes: the limiter takes the bounds of every node from its neighbours on every process, and
+/// each edge's flux is computed once, by the process which owns the edge, so the discrete equations
+/// do not depend on the partition. The solution depends on the number of processes up to the
+/// tolerance of the solves, since the preconditioner does (algebraic multigrid aggregates the
+/// coarse level by partition, and the eigenvalue estimates of the smoothers start from a vector of
+/// the global numbering of the dofs, which follows the partition). With the default
+/// [`SolverOptions::linear_rtol`] of `1e-10`, runs on different numbers of processes agree to about
+/// the tolerance (integrals of the solution within `1e-11` relative on `tissue_small`), where
+/// PETSc's default (`1e-5`) would not; a looser tolerance loosens this too.
 ///
 /// Limit: one problem per field id lives at a time in a process, since it owns the options under
 /// its prefix; [`Problem::new`] fails for a second one until the first is dropped. Field ids
@@ -225,9 +325,47 @@ pub struct Problem {
     without_interval_balance: Option<String>,
     /// The discretizations of the levels, coarse first, for tests of the reuse of operators.
     levels: Vec<Discretization>,
+    /// The operators of the levels of the multigrid, coarse first: the finest is the Jacobian.
+    level_operators: Vec<SharedOperator>,
+    /// Of each level but the finest: the coarse element (local cell of level 0) of each local
+    /// cell, and the integral of values at its quadrature points, for the sink of the element
+    /// terms there (built at the first [`Problem::set_element_terms`]).
+    coarse_of: Vec<Vec<usize>>,
+    sink_sources: Vec<SourceField>,
+    /// The field id.
+    id: String,
+    /// The number of the problem in the process, for its checkpoints.
+    serial: u64,
+    /// The solution at the start of the step being taken, for the positivity fallback.
+    start: Vector,
+    /// The BDF order of the time integration if a step can fall back to backward Euler (`TSBDF`
+    /// of an order above one), else `None`.
+    fallback_order: Option<usize>,
+    /// The number of steps taken again with backward Euler.
+    fallbacks: u64,
+    /// The number of steps whose nonlinear solve failed and which were taken again (see
+    /// [`Problem::step_to`]), and of those taken again in shorter steps (each attempt).
+    recovered: u64,
+    shortened: u64,
+    /// [`Problem::upwind_rate`], and the largest Courant number of the upwinding of a step (see
+    /// [`COURANT_LIMIT_OPTION`]; infinite if not set).
+    upwind_rate: f64,
+    courant_limit: f64,
+    /// The amount the positivity of the solution added in all (mM*um^2).
+    clamped: f64,
+    /// The largest absolute Dirichlet value.
+    dirichlet_max: f64,
+    /// The rates of the element terms (see [`Cells::rates`]) integrated by the steps at the last
+    /// [`Problem::start_carried`].
+    carried_mark: Vec<f64>,
+    /// The time of the last [`Problem::start_carried`] (s), the start of [`Problem::time_means`].
+    carried_t: f64,
     /// Dropped after the `TS`, which may read options until it is destroyed.
     _options: OptionsScope,
 }
+
+/// The numbers of the problems of the process ([`Problem::checkpoint`]).
+static SERIALS: AtomicU64 = AtomicU64::new(0);
 
 impl Problem {
     /// The problem of the field `field` on the finest level of `mesh`, at t = 0 with the uniform
@@ -270,8 +408,9 @@ impl Problem {
         let options = OptionsScope::new(
             &prefix,
             &[
-                ERRORS_IF_NOT_CONVERGED,
+                SOLVER_LIMITS,
                 PREVIOUS_SOLUTION_AS_GUESS,
+                NONLINEAR_ITERATIONS,
                 tolerance.as_str(),
                 solver.petsc_options.as_str(),
             ],
@@ -360,24 +499,20 @@ impl Problem {
         // of the solution, where there is one.
         let fine = Coefficients::new(&disc, field, inputs.maps, true)?;
         let data = Rc::new(fine.point_data(&disc, velocity(finest, &disc)?)?);
-        let jacobian = Rc::new(RefCell::new(Transport::new(
+        // The low-order operators of the levels, the finest last: the Jacobian.
+        let jacobian = Rc::new(RefCell::new(Transport::low_order(
             &disc,
             Rc::clone(&data),
             Terms::Jacobian,
         )?));
         let symmetric = flow.is_none();
-        let mut shell = disc.shell_matrix(SharedOperator(Rc::clone(&jacobian)))?;
-        if symmetric {
-            shell.set_spd()?;
-        }
-        // The operators of the coarser levels, then the Jacobian on the finest.
         let level_operators = levels[..finest]
             .iter()
             .enumerate()
             .map(|(l, level)| {
                 let coefficients = Coefficients::new(level, field, inputs.maps, false)?;
                 let data = Rc::new(coefficients.point_data(level, velocity(l, level)?)?);
-                let op = Transport::new(level, data, Terms::Jacobian)?;
+                let op = Transport::low_order(level, data, Terms::Jacobian)?;
                 Ok(SharedOperator(Rc::new(RefCell::new(op))))
             })
             .chain(std::iter::once(Ok(SharedOperator(Rc::clone(&jacobian)))))
@@ -385,49 +520,127 @@ impl Problem {
         // The steady terms and the mass term from the Jacobian, whose shift is still 0: there it
         // is the steady terms.
         let [steady, mass] = jacobian.borrow().assemble_terms()?;
+        let dirichlet_values = local_with_dirichlet(&disc, &dirichlet)?;
         let mut lift = disc.global_vector()?;
         jacobian
             .borrow()
-            .apply_local(&local_with_dirichlet(&disc, &dirichlet)?, &mut lift)?;
+            .apply_local(&dirichlet_values, &mut lift)?;
+        let free = disc.without_essential(mesh, finest)?;
+        let edges = Rc::clone(jacobian.borrow().edges().expect("a low-order operator"));
+        let mut is_essential = vec![false; dirichlet_values.local_size()?];
+        for (_, dofs) in disc.essential() {
+            for &i in dofs {
+                is_essential[i] = true;
+            }
+        }
+        let afc = Afc {
+            correction: Correction::new(edges, &free, is_essential, Limiter::Convex)?,
+            dm: disc.dm().clone(),
+            u: dirichlet_values.duplicate()?,
+            u_t: disc.local_vector()?,
+            fluxes: disc.local_vector()?,
+            dirichlet: dirichlet_values,
+            at_u: disc.global_vector()?,
+            at_u_t: disc.global_vector()?,
+            cached: None,
+        };
+        // The Jacobian of the Newton iterations, in the pattern of the low-order operator.
+        let krylov = jacobian
+            .borrow()
+            .assemble_limited(afc.correction.linearization())?;
+        let lumped_mass = lumped_mass(&disc, &fine.porosity)?;
+        let upwind_rate = upwind_rate(&disc, afc.correction.edges(), &lumped_mass)?;
         let equation = Equation {
             steady,
             lift,
             mass,
             data: Rc::clone(&data),
             jacobian,
+            afc: RefCell::new(afc),
             built_shift: 0.0,
             preconditioner_builds: 0,
             shifts: Vec::new(),
+            new_stage: true,
             multigrid: None,
             krylov: None,
-            source: SourceField::stabilized(&disc, data)?,
+            source: SourceField::new(&disc)?,
             f: fine.source,
             porosity: fine.porosity,
             load,
             forcing: disc.global_vector()?,
             forcing_stale: true,
             work: disc.global_vector()?,
+            stage_rate: disc.global_vector()?,
             rate: disc.global_vector()?,
             rate_shift: None,
-            integral: Integral::new(0.0, zeros(&disc)?, disc.num_quadrature_points()),
+            integral: Integral::new(
+                0.0,
+                zeros(&disc)?,
+                local_zeros(&disc)?,
+                disc.num_quadrature_points(),
+            ),
+            terms: None,
+            stage_terms: Vec::new(),
+            generations: 0,
+            sink: None,
+            built_sink: None,
+            stage_before: None,
+            setup_pending: false,
+            lumped_mass,
+            release: None,
+            last_clamp: 0.0,
         };
 
-        let mut ts = Ts::implicit(&disc.dm().comm(), equation, &shell, &shell)?;
+        let mut ts = Ts::implicit(&disc.dm().comm(), equation, &krylov, &krylov)?;
         ts.set_options_prefix(&prefix)?;
         ts.set_type("bdf")?;
         ts.set_bdf_order(2)?;
-        ts.set_problem_type(ProblemType::Linear)?;
+        ts.set_problem_type(ProblemType::Nonlinear)?;
         ts.set_adapt_type(if time.adaptive { "basic" } else { "none" })?;
         ts.set_exact_final_time(ExactFinalTime::MatchStep)?;
         ts.set_time(0.0)?;
         ts.set_time_step(time.dt)?;
         let mut ksp = ts.snes()?.ksp()?;
-        ksp.set_type(if symmetric { "cg" } else { "gmres" })?;
+        // GMRES also without advection: the Jacobian of the limiter is not symmetric where a
+        // flux is at the room of a node.
+        ksp.set_type("gmres")?;
         // The SNES sets the same operators when it solves; set here, configure_multigrid checks
         // the levels against them.
-        ksp.set_operators(&shell, &shell)?;
+        ksp.set_operators(&krylov, &krylov)?;
         let multigrid = configure_multigrid(&mut ksp, mesh, &level_operators, symmetric)?;
         ts.set_from_options()?;
+        // The nonlinear solve to the tolerance of the linear solves, unless the options set its
+        // tolerances (which set_from_options applied).
+        let rtol = ksp.rtol()?;
+        let [snes_rtol, snes_stol] = ts.snes()?.tolerances()?;
+        let default = |name: &str, set: f64| -> Result<f64> {
+            Ok(if options.get(name)?.is_some() {
+                set
+            } else {
+                rtol
+            })
+        };
+        let tolerances = (
+            default("-snes_rtol", snes_rtol)?,
+            default("-snes_stol", snes_stol)?,
+        );
+        let mut snes = ts.snes()?;
+        snes.set_tolerances(tolerances.0, tolerances.1)?;
+        snes.set_guarded_convergence_test(STAGNATION_WINDOW, STAGNATION_REDUCTION)?;
+        let courant_limit = match options.get(COURANT_LIMIT_OPTION)? {
+            None => f64::INFINITY,
+            Some(value) => value
+                .parse::<f64>()
+                .ok()
+                .filter(|limit| *limit > 0.0)
+                .ok_or_else(|| {
+                    PdeError::Unsupported(format!(
+                        "PETSc option {COURANT_LIMIT_OPTION} of field '{}': {value:?} is not a \
+                         positive number",
+                        field.id
+                    ))
+                })?,
+        };
         let without_interval_balance = match ts.type_name()?.as_str() {
             "bdf" => match ts.bdf_order()? {
                 2 => None,
@@ -435,16 +648,19 @@ impl Problem {
             },
             other => Some(format!("the options chose the TS type '{other}'")),
         };
-        // Unless the options replaced it.
+        let fallback_order = match ts.type_name()?.as_str() {
+            "bdf" => Some(ts.bdf_order()?).filter(|&order| order > 1),
+            _ => None,
+        };
+        // One step per solve: each step is checked before the next (see `Problem::step_to`).
+        ts.set_run_steps(1)?;
+        // Unless the options replaced it, the multigrid preconditions the Jacobian at its own
+        // shift; else the Jacobian is its own preconditioner matrix.
         if ksp.pc()?.type_name()? == "mg" {
-            // The Jacobian at the shift of the step, of the pattern of the finest level of the
-            // multigrid, which preconditions it at its own shift.
-            let krylov = multigrid.finest().duplicate()?;
             ts.set_jacobian_matrices(&krylov, multigrid.finest())?;
-            let equation = ts.context_mut();
-            equation.multigrid = Some(multigrid);
-            equation.krylov = Some((krylov, None));
+            ts.context_mut().multigrid = Some(multigrid);
         }
+        ts.context_mut().krylov = Some(krylov);
 
         let mut u = disc.global_vector()?;
         u.set(field.initial)?;
@@ -452,13 +668,26 @@ impl Problem {
         let mark = Mark {
             t: 0.0,
             integral: integral.current().c.duplicate()?,
+            fluxes: integral.current().g.duplicate()?,
             source: integral.current_source(&ts.context().f),
             c: u.duplicate()?,
             mass: 0.0,
             jumps: zeros(&disc)?,
             exchanged: Exchanged::default(),
+            terms: Vec::new(),
+            positivity: 0.0,
         };
+        let coarse_of = levels[..finest]
+            .iter()
+            .enumerate()
+            .map(|(l, level)| {
+                let cells = level.num_quadrature_points() / level.points_per_cell().max(1);
+                (0..cells).map(|e| mesh.coarse_cell(l, e)).collect()
+            })
+            .collect();
+        let dirichlet_max = dirichlet.iter().fold(0.0_f64, |m, (_, v)| m.max(v.abs()));
         let mut problem = Problem {
+            start: u.duplicate()?,
             ts,
             u,
             t: 0.0,
@@ -466,7 +695,7 @@ impl Problem {
             adaptive: time.adaptive,
             failure: None,
             values: PointValues::new(&disc)?,
-            free: disc.without_essential(mesh, finest)?,
+            free,
             disc,
             dirichlet,
             fluxes,
@@ -477,9 +706,26 @@ impl Problem {
             mark,
             without_interval_balance,
             levels,
+            level_operators,
+            coarse_of,
+            sink_sources: Vec::new(),
+            id: field.id.clone(),
+            serial: SERIALS.fetch_add(1, Ordering::Relaxed),
+            fallback_order,
+            fallbacks: 0,
+            recovered: 0,
+            shortened: 0,
+            upwind_rate,
+            courant_limit,
+            clamped: 0.0,
+            dirichlet_max,
+            carried_mark: Vec::new(),
+            carried_t: 0.0,
             _options: options,
         };
         problem.mark.mass = problem.total_mass()?;
+        let Problem { ts, u, .. } = &mut problem;
+        ts.context_mut().afc.get_mut().start_step(u, true)?;
         Ok(problem)
     }
 
@@ -541,7 +787,7 @@ impl Problem {
         let equation = self.ts.context_mut();
         equation.rate_shift = None;
         equation.integral.restart();
-        Ok(())
+        equation.afc.get_mut().start_step(&self.u, true)
     }
 
     /// The porosity of the field at the quadrature points of the local cells, in the layout of
@@ -561,14 +807,404 @@ impl Problem {
         &mut equation.f
     }
 
+    /// Sets the element terms of the cells of `exchange` (an exchange with the field of this
+    /// problem), in effect from now on until they are set again: per cell `i` (on the coarse
+    /// element of the cell) a sink `-kappa[i] u` (1/s, implicit, lumped as the reaction: with
+    /// backward Euler, which a step falls back to, no value becomes negative by it, however
+    /// large `kappa[i] dt`) and a source of the amount rate
+    /// `release[i]` (mM*um^2/s, explicit), distributed over the nodes of the element as the
+    /// weights `w_ij / V_i` of [`Exchange`]. Of the nodes on Dirichlet boundaries the terms take
+    /// and give nothing (the boundary holds them fixed): their share is part of what the terms
+    /// carried ([`Problem::carried`]) and of the `exchange` of the balance, and minus it is the
+    /// resupply of their tag ([`Problem::interval_balance`]), as [`Exchange::give_back`] books
+    /// its changes. The sink is a part of the operator: its lumped
+    /// diagonal is assembled into the steady terms and the operators of every level of the
+    /// multigrid (from the coarse elements, which every level resolves); the multigrid is kept
+    /// while the diagonal terms of the Jacobian stay within a factor of 2 of those it was built
+    /// with (the rule of the shift, see [`Problem`]). The terms of one problem are those of one
+    /// exchange. Collective.
+    ///
+    /// What the terms carry is integrated by the weights of the BDF steps, as the other terms of
+    /// the balance: [`Problem::carried`] per cell, and the `exchange` of
+    /// [`Problem::interval_balance`] in all.
+    ///
+    /// Errors (on every process): [`PdeError::Unsupported`] if `exchange` is not an exchange
+    /// with this problem or not the exchange of the terms set before, `kappa` or `release` is not
+    /// one value per cell, or a value is negative or not finite; [`PdeError::Poisoned`] after a
+    /// failed [`Problem::step_to`].
+    pub fn set_element_terms(
+        &mut self,
+        kappa: &[f64],
+        release: &[f64],
+        exchange: &Exchange,
+    ) -> Result<()> {
+        self.ensure_usable()?;
+        let cells = exchange.cells();
+        let before = self.ts.context().terms.clone();
+        let valid = exchange
+            .check(self, kappa.len())
+            .and_then(|()| exchange.check(self, release.len()))
+            .and_then(|()| match &before {
+                Some(terms) if !Rc::ptr_eq(&terms.cells, cells) => Err(PdeError::Unsupported(
+                    "element terms of another exchange than the terms set before".into(),
+                )),
+                _ => Ok(()),
+            })
+            .and_then(|()| {
+                let invalid = |x: &f64| !x.is_finite() || *x < 0.0;
+                match kappa.iter().chain(release).find(|x| invalid(x)) {
+                    Some(x) => Err(PdeError::Unsupported(format!(
+                        "an element term of {x}: the sink rates and the releases are finite and \
+                         not negative"
+                    ))),
+                    None => Ok(()),
+                }
+            });
+        exchange.collective(valid)?;
+        let comm = self.disc.dm().comm();
+        let changed = |old: Option<&Vec<f64>>, new: &[f64]| -> Result<bool> {
+            let here = old.is_none_or(|old| old.as_slice() != new);
+            Ok(comm.max_int(here.into())? > 0)
+        };
+        let new_sink = changed(before.as_ref().map(|t| &t.kappa), kappa)?;
+        let new_release = changed(before.as_ref().map(|t| &t.release), release)?;
+        if before.is_none() {
+            let n = cells.len() + cells.tags.len();
+            self.ts.context_mut().integral.resize_terms(n);
+            self.mark.terms.resize(n, 0.0);
+            self.carried_mark.resize(n, 0.0);
+        }
+        if new_sink {
+            let sink = self.sink(cells, kappa)?;
+            let equation = self.ts.context_mut();
+            apply_sink(&self.level_operators, sink.as_deref())?;
+            equation
+                .jacobian
+                .borrow()
+                .reassemble_steady(&mut equation.steady)?;
+            equation.sink = sink;
+        }
+        if new_release {
+            let release = self.release_load(cells, release)?;
+            let equation = self.ts.context_mut();
+            equation.release = release;
+            equation.forcing_stale = true;
+        }
+        self.ts.context_mut().terms = Some(ElementTerms {
+            cells: Rc::clone(cells),
+            kappa: kappa.to_vec(),
+            release: release.to_vec(),
+        });
+        Ok(())
+    }
+
+    /// The lumped sink of the sink rates `kappa` of the cells `cells` on every level, as a new
+    /// generation; `None` if every rate is zero. Collective.
+    fn sink(&mut self, cells: &Cells, kappa: &[f64]) -> Result<Option<Rc<Sink>>> {
+        let comm = self.disc.dm().comm();
+        if comm.max_int(kappa.iter().any(|&k| k > 0.0).into())? == 0 {
+            return Ok(None);
+        }
+        let finest = self.levels.len() - 1;
+        if self.sink_sources.is_empty() {
+            self.sink_sources = self.levels[..finest]
+                .iter()
+                .map(SourceField::new)
+                .collect::<Result<_>>()?;
+        }
+        // The rate of each local coarse element.
+        let elements = self.levels[0].num_quadrature_points() / self.levels[0].points_per_cell();
+        let mut rates = vec![0.0; elements];
+        for (&element, &k) in cells.coarse.iter().zip(kappa) {
+            // Each element once (Exchange::new refuses an element listed twice); were it listed
+            // twice, the sinks of its cells would add up, as on the finest level.
+            rates[element] += k;
+        }
+        let mut levels = Vec::with_capacity(self.levels.len());
+        for (l, source) in self.sink_sources.iter_mut().enumerate() {
+            let level = &self.levels[l];
+            let q = level.points_per_cell();
+            let operator = self.level_operators[l].0.borrow();
+            let porosity = operator.data().mass();
+            for (k, value) in source.values_mut().iter_mut().enumerate() {
+                *value = porosity[k] * rates[self.coarse_of[l][k / q]];
+            }
+            let mut share = vec![0.0; level.shared().local_size];
+            source.apply_local(&mut share)?;
+            levels.push(share);
+        }
+        // The finest level from the weights of the cells, as the rates of the terms.
+        let mut share = vec![0.0; self.levels[finest].shared().local_size];
+        cells.add_weighted(kappa, &mut share);
+        let mut diagonal = self.disc.global_vector()?;
+        local_sum(&self.disc, &share, &mut diagonal)?;
+        levels.push(share);
+        let equation = self.ts.context_mut();
+        equation.generations += 1;
+        Ok(Some(Rc::new(Sink {
+            generation: equation.generations,
+            levels,
+            diagonal,
+        })))
+    }
+
+    /// The source of the releases `release` of the cells `cells`: `sum_i release_i w_ij / V_i`
+    /// of the free nodes, a global vector; `None` if every release is zero. Collective.
+    fn release_load(&self, cells: &Cells, release: &[f64]) -> Result<Option<Rc<Vector>>> {
+        let comm = self.disc.dm().comm();
+        if comm.max_int(release.iter().any(|&r| r > 0.0).into())? == 0 {
+            return Ok(None);
+        }
+        let per_volume: Vec<f64> = (release.iter().zip(cells.volumes()))
+            .map(|(r, v)| if *v > 0.0 { r / v } else { 0.0 })
+            .collect();
+        let mut share = vec![0.0; self.disc.shared().local_size];
+        cells.add_weighted(&per_volume, &mut share);
+        let mut load = self.disc.global_vector()?;
+        local_sum(&self.disc, &share, &mut load)?;
+        Ok(Some(Rc::new(load)))
+    }
+
+    /// The amount the element terms ([`Problem::set_element_terms`]) carried into the field
+    /// since the last [`Problem::start_carried`] (since t = 0 before the first), per cell of
+    /// `exchange` (the exchange of the terms) into `out` (mM*um^2, positive into the field): the
+    /// integral of `release_i - kappa_i int_(e_i) phi u` by the weights of the BDF steps, over
+    /// every node of the element, the Dirichlet nodes included, whose share the field does not
+    /// lose or gain (the boundary holds them) and the balance books as resupply
+    /// ([`Problem::interval_balance`]). Zeros without terms. Collective.
+    ///
+    /// Errors (on every process): [`PdeError::Unsupported`] if `exchange` is not an exchange
+    /// with this problem or not the exchange of the terms, or `out` is not one value per cell.
+    pub fn carried(&self, exchange: &Exchange, out: &mut [f64]) -> Result<()> {
+        let terms = &self.ts.context().terms;
+        let valid = exchange.check(self, out.len()).and_then(|()| match terms {
+            Some(terms) if !Rc::ptr_eq(&terms.cells, exchange.cells()) => {
+                Err(PdeError::Unsupported(
+                    "the amounts of the element terms of another exchange".into(),
+                ))
+            }
+            _ => Ok(()),
+        });
+        exchange.collective(valid)?;
+        let now = &self.ts.context().integral.current().terms;
+        for (i, out) in out.iter_mut().enumerate() {
+            let start = self.carried_mark.get(i).copied().unwrap_or(0.0);
+            *out = now.get(i).copied().unwrap_or(0.0) - start;
+        }
+        Ok(())
+    }
+
+    /// Starts the amounts of [`Problem::carried`] and the time means of [`Problem::time_means`] at
+    /// the current time. The integrals of the solution and of the element terms start from zero
+    /// here (the start of the interval of [`Problem::interval_balance`] moved with them), so that
+    /// what comes from now on keeps its digits however much came before. Collective.
+    ///
+    /// Errors: those of PETSc.
+    pub fn start_carried(&mut self) -> Result<()> {
+        let equation = self.ts.context_mut();
+        let (c, terms) = equation.integral.rebase()?;
+        self.carried_t = equation.integral.current().t;
+        self.mark.integral.axpy(-1.0, &c)?;
+        self.mark.terms.resize(terms.len(), 0.0);
+        for (m, b) in self.mark.terms.iter_mut().zip(&terms) {
+            *m -= b;
+        }
+        self.carried_mark = vec![0.0; terms.len()];
+        Ok(())
+    }
+
+    /// The mean of the solution over each cell of `exchange` and over the time since the last
+    /// [`Problem::start_carried`] (since t = 0 before the first), as the time integration
+    /// integrated it (the weights of its BDF steps, the integral of the balance), into `out`
+    /// (one value per cell, mM): the time mean of [`Exchange::means`]. Collective.
+    ///
+    /// Errors (on every process): [`PdeError::Unsupported`] if this problem is not the problem
+    /// of the exchange or `out` is not one value per cell; [`PdeError::NotStepped`] before a step
+    /// since the start; [`PdeError::Unsupported`] where the integral does not follow the steps
+    /// (another time integration of the options).
+    pub fn time_means(&self, exchange: &Exchange, out: &mut [f64]) -> Result<()> {
+        exchange.collective(exchange.check(self, out.len()))?;
+        let equation = self.ts.context();
+        equation.integral.check()?;
+        let now = equation.integral.current();
+        let duration = now.t - self.carried_t;
+        if duration <= 0.0 || duration.is_nan() {
+            return Err(PdeError::NotStepped { t: self.t });
+        }
+        let scaled: Vec<(String, f64)> = self
+            .dirichlet
+            .iter()
+            .map(|(tag, value)| (tag.clone(), value * duration))
+            .collect();
+        let mut c = local_with_dirichlet(&self.disc, &scaled)?;
+        self.disc.dm().global_to_local(&now.c, &mut c)?;
+        exchange.means_of(&c, out)?;
+        for m in out.iter_mut() {
+            *m /= duration;
+        }
+        Ok(())
+    }
+
+    /// The number of steps which left a value below zero beyond the tolerance of the solves and
+    /// were taken again with backward Euler (see [`Problem::step_to`]).
+    pub fn fallbacks(&self) -> u64 {
+        self.fallbacks
+    }
+
+    /// The number of steps whose nonlinear solve did not converge, taken again with backward
+    /// Euler and, where that did not converge either, in shorter steps (see
+    /// [`Problem::step_to`]).
+    pub fn recovered_steps(&self) -> u64 {
+        self.recovered
+    }
+
+    /// The number of attempts of [`Problem::recovered_steps`] in shorter steps (2, 4, ...).
+    pub fn shortened_attempts(&self) -> u64 {
+        self.shortened
+    }
+
+    /// The amount which setting the values below zero within the tolerance of the solves to
+    /// zero added after the steps, in all (mM*um^2, see [`Problem::step_to`]); over an interval,
+    /// the `positivity` of [`Problem::interval_balance`].
+    pub fn clamped_amount(&self) -> f64 {
+        self.clamped
+    }
+
+    /// The state of the problem, to go back to ([`Problem::restore`]): the solution and its
+    /// time, the size of the next step, the integrals of the steps and the starts of the
+    /// interval of [`Problem::interval_balance`] and of [`Problem::carried`], the source, the
+    /// element terms, and the state of the multigrid preconditioner. Collective.
+    ///
+    /// The history of the BDF steps is that of a restart only: PETSc's `TSBDF` does not give
+    /// out its history, and [`Problem::restore`] starts the time integration afresh from the
+    /// solution. A checkpoint where the time integration starts afresh (after
+    /// [`Problem::new`], [`Problem::set_initial_condition`], [`Problem::modify`] and so
+    /// [`Exchange::give_back`], or [`Problem::restore`]) is exact: the steps after a restore are
+    /// those after the checkpoint, bit for bit ([`Checkpoint::exact`]); after other steps the
+    /// steps after a restore start with the first step of BDF2.
+    ///
+    /// Errors: [`PdeError::Poisoned`] after a failed [`Problem::step_to`].
+    pub fn checkpoint(&self) -> Result<Checkpoint> {
+        self.ensure_usable()?;
+        let equation = self.ts.context();
+        Ok(Checkpoint {
+            serial: self.serial,
+            u: self.u.duplicate()?,
+            t: self.t,
+            dt: self.dt,
+            exact: equation.integral.restarts(),
+            integral: equation.integral.try_clone()?,
+            mark: self.mark.try_clone()?,
+            carried: self.carried_mark.clone(),
+            carried_t: self.carried_t,
+            f: equation.f.clone(),
+            terms: equation.terms.clone(),
+            sink: equation.sink.clone(),
+            release: equation.release.clone(),
+            built_shift: equation.built_shift,
+            built_sink: equation.built_sink.clone(),
+            stage_before: equation.stage_before,
+        })
+    }
+
+    /// Goes back to the checkpoint `checkpoint` of this problem ([`Problem::checkpoint`]): its
+    /// solution, time, integrals, starts of the intervals, source, element terms and
+    /// multigrid (assembled and set up again if it was rebuilt since), from which the time
+    /// integration starts afresh. The counts of steps, iterations and fallbacks go on.
+    /// Collective.
+    ///
+    /// Errors: [`PdeError::Unsupported`] for a checkpoint of another problem;
+    /// [`PdeError::Poisoned`] after a failed [`Problem::step_to`].
+    pub fn restore(&mut self, checkpoint: &Checkpoint) -> Result<()> {
+        self.ensure_usable()?;
+        if checkpoint.serial != self.serial {
+            return Err(PdeError::Unsupported(
+                "a checkpoint of another problem".to_string(),
+            ));
+        }
+        self.u.copy_from(&checkpoint.u)?;
+        self.t = checkpoint.t;
+        self.dt = checkpoint.dt;
+        self.ts.set_time(checkpoint.t)?;
+        self.ts.set_time_step(checkpoint.dt)?;
+        let equation = self.ts.context_mut();
+        equation.integral = checkpoint.integral.try_clone()?;
+        equation.f.clone_from(&checkpoint.f);
+        equation.forcing_stale = true;
+        let sink_changed = generation(&equation.sink) != generation(&checkpoint.sink);
+        equation.terms = checkpoint.terms.clone();
+        equation.sink = checkpoint.sink.clone();
+        equation.release = checkpoint.release.clone();
+        if sink_changed {
+            apply_sink(&self.level_operators, equation.sink.as_deref())?;
+            equation
+                .jacobian
+                .borrow()
+                .reassemble_steady(&mut equation.steady)?;
+        }
+        let rebuilt = equation.built_shift != checkpoint.built_shift
+            || generation(&equation.built_sink) != generation(&checkpoint.built_sink);
+        if let (true, Some(multigrid)) = (rebuilt, equation.multigrid.as_mut()) {
+            // The matrices of the levels as they were: with the sink they were built with.
+            apply_sink(&self.level_operators, checkpoint.built_sink.as_deref())?;
+            multigrid.set_shift(checkpoint.built_shift)?;
+            apply_sink(&self.level_operators, equation.sink.as_deref())?;
+            equation.setup_pending = true;
+        }
+        equation.built_shift = checkpoint.built_shift;
+        equation.built_sink = checkpoint.built_sink.clone();
+        equation.stage_before = checkpoint.stage_before;
+        equation.new_stage = true;
+        equation.last_clamp = 0.0;
+        self.mark = checkpoint.mark.try_clone()?;
+        self.carried_mark.clone_from(&checkpoint.carried);
+        self.carried_t = checkpoint.carried_t;
+        self.restart()
+    }
+
     /// Steps to the time `t` (in s), the last steps shortened to end there (`TSAdapt` may split
     /// the remainder in two, rather than take a tiny last step). Fixed steps go on with
     /// `TimeSpec::dt` after it; adaptive steps with the adaptor's choice. Collective.
     ///
+    /// No value of the solution is below zero after a step. Each step is checked when it ends,
+    /// against the tolerance `eps`, the relative tolerance of the solves
+    /// ([`Problem::linear_rtol`]) times the largest absolute value of the field, its Dirichlet
+    /// values included: a step which leaves a value below `-eps` (BDF2 is not positivity
+    /// preserving) is taken again from the same start with backward Euler, which is
+    /// ([`Problem::fallbacks`]); values in `[-eps, 0)`, which the solves leave near zero, are set
+    /// to zero, and the amount this adds is booked as `positivity` in the balance over the
+    /// interval ([`Problem::interval_balance`], [`Problem::clamped_amount`]).
+    ///
+    /// Where advection dominates, the limited equations of a step whose Courant number is above
+    /// about 1 lose the monotonicity of the low-order operator and Newton's method can stall
+    /// (see `docs/methods/transport.md`). With the option `-afc_courant_limit c` (under the
+    /// prefix of the field, [`COURANT_LIMIT_OPTION`]) the length of the steps is decided before
+    /// they are solved, from the Courant number of the upwinding of a step, `dt` times
+    /// [`Problem::upwind_rate`], the same on every process count: a fixed step of
+    /// `TimeSpec::dt` beyond `c` is taken in as many equal steps of the time integration as
+    /// bring it to `c` or below ([`Problem::steps_per_step`]), and adaptive steps are kept at
+    /// most at `c`. Not by default: the rate overestimates the need where the limiter is not
+    /// active (on the generated lobule a step of 15 s became 240 steps, which took 9.6 s in all
+    /// before and 70 s after).
+    ///
+    /// As a safety net, a step whose nonlinear solve does not converge (the Newton iterations
+    /// end when their residual fell by less than 10 % in 10 iterations, see
+    /// [`petsc::Snes::set_guarded_convergence_test`]) is taken again from the same start: with
+    /// backward Euler unless it was a step of backward Euler, and where that does not converge
+    /// either in 2, 4, ... up to 256 steps of backward Euler, each checked as above
+    /// ([`Problem::recovered_steps`], [`Problem::shortened_attempts`]); the steps after it go on
+    /// as before (afresh after shorter steps). Whether such a step converges can depend on the
+    /// number of processes; with `-afc_courant_limit 2` none was taken again in the tests.
+    ///
     /// Errors: [`PdeError::InvalidTime`] if `t` is before the current time or not finite;
-    /// [`PdeError::Diverged`] if a solver does not converge or a step fails (then
-    /// [`Problem::time`] is the time of the last step which succeeded), and [`PdeError::Petsc`]
-    /// for other failures of PETSc. Either leaves the solvers in an unknown state: from then on
+    /// [`PdeError::Negative`] if a step leaves a value below `-eps` also with backward Euler (or
+    /// under a time integration of the options other than BDF, which cannot fall back to it; then
+    /// [`Problem::time`] and [`Problem::solution`] are those at the start of the step);
+    /// [`PdeError::Diverged`] if the solve of a step does not converge also in the shortest
+    /// steps, or a solver raises the error the options ask for (naming the field, the time of
+    /// the last step which succeeded, which [`Problem::time`] is then, and the converged reason
+    /// of the solver), and [`PdeError::Petsc`]
+    /// for other failures of PETSc. Each leaves the solvers in an unknown state: from then on
     /// the problem is poisoned, and [`Problem::step_to`] and [`Problem::set_initial_condition`]
     /// return [`PdeError::Poisoned`]; what it reached stays readable ([`Problem::time`],
     /// [`Problem::solution`], [`Problem::l2_error`], [`Problem::total_mass`]).
@@ -579,6 +1215,16 @@ impl Problem {
         }
         if t == self.t {
             return Ok(());
+        }
+        // Negative data are not a failure of the steps: the problem stays usable.
+        if let Some((value, tolerance)) = self.lowest()?
+            && value < -tolerance
+        {
+            return Err(PdeError::NegativeData {
+                field: self.id.clone(),
+                t: self.t,
+                value,
+            });
         }
         let stepped = self.solve_to(t);
         if let Err(e) = &stepped {
@@ -603,45 +1249,358 @@ impl Problem {
         if !self.adaptive {
             // TSAdapt `none` keeps the step it last took, which may have been shortened to end
             // at the time before.
-            self.ts.set_time_step(self.dt)?;
+            self.ts.set_time_step(self.fixed_step())?;
         }
+        let euler = self.bdf_order()? == Some(1);
+        while self.t < t {
+            if self.adaptive {
+                // The adaptor's step, no longer than the upwinding allows.
+                let limit = self.courant_limit / self.upwind_rate;
+                if self.ts.time_step()? > limit {
+                    self.ts.set_time_step(limit)?;
+                }
+            }
+            let start = self.t;
+            // The end of the step: at t if it would end after t or within rounding of it, as
+            // TSSolve shortens it (TS_EXACTFINALTIME_MATCHSTEP).
+            let dt = self.ts.time_step()?;
+            let end = if start + dt >= t || (t - start - dt).abs() <= 10.0 * f64::EPSILON * dt {
+                t
+            } else {
+                start + dt
+            };
+            if let Some(failure) = self.attempt(start, self.fallback_order, euler)? {
+                self.recover(start, end, t, &failure)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The number of steps each step of `TimeSpec::dt` is taken in (with fixed steps): the
+    /// smallest whose Courant number of the upwinding (the step times [`Problem::upwind_rate`])
+    /// is at most the limit of [`COURANT_LIMIT_OPTION`] (1 if it is not set). See
+    /// [`Problem::step_to`].
+    pub fn steps_per_step(&self) -> usize {
+        let courant = self.dt * self.upwind_rate / self.courant_limit;
+        if courant > 1.0 {
+            courant.ceil().min(f64::from(u32::MAX)) as usize
+        } else {
+            1
+        }
+    }
+
+    /// The step of the fixed steps: `TimeSpec::dt` in [`Problem::steps_per_step`] steps.
+    fn fixed_step(&self) -> f64 {
+        self.dt / self.steps_per_step() as f64
+    }
+
+    /// The largest rate of the upwinding of the advection over the free nodes,
+    /// `max_i sum_j min(d_ij, |k_ij - k_ji| / 2) / m_i` (1/s; `m_i` the lumped mass of the
+    /// porosity): times a step, its Courant number of the upwinding, which for an
+    /// advection-dominated field is 1.5 to 1.9 times the Courant number `|w| dt / (phi h)` (`h`
+    /// the nominal size of the cells), and zero where diffusion outweighs advection on every
+    /// edge. The same on every process (up to the rounding of the sums over the processes).
+    pub fn upwind_rate(&self) -> f64 {
+        self.upwind_rate
+    }
+
+    /// Takes a step from the solution at `start`, the time of the problem: checks it for values
+    /// below zero, takes it again with backward Euler where it left one beyond the tolerance
+    /// (with `fallback`, the BDF order to go on with after it; `euler` says the step is one of
+    /// backward Euler already), sets those within the tolerance to zero, and accepts it.
+    /// Returns why its nonlinear solve did not converge, if it did not (also with backward
+    /// Euler), and whether that solve was one of backward Euler: then the solution and time are
+    /// put back to `start`, from which the time integration starts afresh. Collective.
+    ///
+    /// Errors: [`PdeError::Negative`] for a value below zero beyond the tolerance which backward
+    /// Euler leaves too (or which the time integration cannot take again with it).
+    fn attempt(
+        &mut self,
+        start: f64,
+        fallback: Option<usize>,
+        euler: bool,
+    ) -> Result<Option<Failure>> {
+        self.start.copy_from(&self.u)?;
+        if let Some(reason) = self.step()? {
+            self.put_back(start)?;
+            return Ok(Some(Failure { reason, euler }));
+        }
+        let mut lowest = self.lowest()?;
+        if let Some(value) = lowest.filter(|&(min, tolerance)| min < -tolerance) {
+            let refused = match fallback {
+                Some(order) => {
+                    if let Some(reason) = self.fall_back(start, order)? {
+                        self.put_back(start)?;
+                        return Ok(Some(Failure {
+                            reason: format!("{reason} (backward Euler, for a value below zero)"),
+                            euler: true,
+                        }));
+                    }
+                    lowest = self.lowest()?;
+                    lowest.filter(|&(min, tolerance)| min < -tolerance)
+                }
+                None => Some(value),
+            };
+            if let Some((value, _)) = refused {
+                let error = PdeError::Negative {
+                    field: self.id.clone(),
+                    t: self.t,
+                    value,
+                    fallback: fallback.is_some() || euler,
+                };
+                // What stays readable is the solution at the start of the step.
+                self.u.copy_from(&self.start)?;
+                self.t = start;
+                return Err(error);
+            }
+        }
+        let clamp = match lowest {
+            Some(_) => self.clamp()?,
+            None => 0.0,
+        };
+        self.end_step(clamp)?;
+        Ok(None)
+    }
+
+    /// Puts the solution and time back to `start`, the start of a step whose solve failed (its
+    /// solution in `self.start`), from which the time integration starts afresh. Collective.
+    fn put_back(&mut self, start: f64) -> Result<()> {
+        let steps = self.ts.step_number()?;
+        self.u.copy_from(&self.start)?;
+        self.t = start;
+        self.ts.set_time(start)?;
+        self.ts.set_step_number(steps)?;
+        self.restart()
+    }
+
+    /// The order of the time integration if it is `TSBDF`.
+    fn bdf_order(&self) -> Result<Option<usize>> {
+        Ok(match self.ts.type_name()?.as_str() {
+            "bdf" => Some(self.ts.bdf_order()?),
+            _ => None,
+        })
+    }
+
+    /// Takes the step from `start` to `end` whose nonlinear solve did not converge (`failure`)
+    /// again: with backward Euler (if the time integration is `TSBDF` and the failed solve was
+    /// not one already), and where its solve does not converge either, in 2, 4, ... up to
+    /// `2^MAX_HALVINGS` steps of backward Euler (of the time integration of the options if it is
+    /// not `TSBDF`), each checked as a step is ([`Problem::attempt`]); then goes on towards `t`
+    /// with the steps and the order of the time integration, from the solution at `end` (afresh,
+    /// after shorter steps). The solution and time are at `start` when called. Collective.
+    ///
+    /// Errors: [`PdeError::Diverged`] (naming the field, `start` and the reasons) if the solve
+    /// of the shortest steps does not converge either, with the solution and time at `start`.
+    fn recover(&mut self, start: f64, end: f64, t: f64, failure: &Failure) -> Result<()> {
+        self.recovered += 1;
+        let order = self.bdf_order()?;
+        let checkpoint = self.checkpoint()?;
+        let clamped = self.clamped;
+        if order.is_some() {
+            self.ts.set_bdf_order(1)?;
+        }
+        self.ts.set_max_time(end)?;
+        // The step is not repeated as it failed: after backward Euler (or under a time
+        // integration which is not BDF) in 2 steps at once.
+        let mut halvings = u32::from(failure.euler || order.is_none());
+        let last = loop {
+            if halvings > 0 {
+                self.shortened += 1;
+            }
+            let steps = 1_u32 << halvings;
+            self.ts.set_time_step((end - start) / f64::from(steps))?;
+            let mut failed = None;
+            while self.t < end && failed.is_none() {
+                if self.t > start {
+                    // Each of the shorter steps a step of backward Euler from its start, as the
+                    // integral of the balance follows them.
+                    self.restart_history()?;
+                }
+                failed = self.attempt(self.t, None, order.is_some())?;
+            }
+            match failed {
+                None => break None,
+                Some(_) if halvings == MAX_HALVINGS => break failed,
+                Some(_) => {
+                    halvings += 1;
+                    self.restore(&checkpoint)?;
+                    self.clamped = clamped;
+                }
+            }
+        };
+        if let Some(order) = order {
+            self.ts.set_bdf_order(order)?;
+        }
+        self.ts.set_max_time(t)?;
+        if let Some(last) = last {
+            // What stays readable is the solution at the start of the step.
+            self.restore(&checkpoint)?;
+            self.clamped = clamped;
+            let method = if order.is_some() {
+                "backward Euler"
+            } else {
+                "the time integration of the options"
+            };
+            return Err(PdeError::Diverged {
+                field: self.id.clone(),
+                reason: format!(
+                    "{}; with {method} in {} steps: {}",
+                    failure.reason,
+                    1_u32 << MAX_HALVINGS,
+                    last.reason
+                ),
+                t: start,
+            });
+        }
+        if self.adaptive {
+            self.dt = self.ts.time_step()?;
+        } else {
+            self.ts.set_time_step(self.fixed_step())?;
+        }
+        if halvings > 0 {
+            // BDF2 from the shorter steps to steps of dt would be unstable (a ratio of steps
+            // above 1 + sqrt 2): afresh.
+            self.restart_history()?;
+        }
+        Ok(())
+    }
+
+    /// Starts the steps of the time integration afresh after the step which ended at the
+    /// solution, which stays the end of a step: the next step is one of backward Euler with the
+    /// bounds of the limiter from the solution alone, as after [`Problem::restart`] (so that a
+    /// [`Problem::checkpoint`] here is exact); the rate of change and the bounds of the balance
+    /// at the end of the step stay those of the step which ended. Collective.
+    fn restart_history(&mut self) -> Result<()> {
+        self.ts.restart_step()?;
+        let equation = self.ts.context_mut();
+        equation.integral.restart();
+        equation.afc.get_mut().start_afresh(&self.u)
+    }
+
+    /// The smallest value of the solution and the tolerance of the positivity, if it is below
+    /// zero: the relative tolerance of the solves ([`Problem::linear_rtol`]) times the largest
+    /// absolute value of the field, its Dirichlet values included (a solve to that tolerance
+    /// leaves errors of that size, also where the values are near zero). Collective.
+    fn lowest(&self) -> Result<Option<(f64, f64)>> {
+        let [min, max] = self.u.min_max()?;
+        if min >= 0.0 {
+            return Ok(None);
+        }
+        let largest = min.abs().max(max.abs()).max(self.dirichlet_max);
+        Ok(Some((min, self.linear_rtol()? * largest)))
+    }
+
+    /// Takes the step from `start`, which left a value below zero beyond the tolerance, again
+    /// from the same start with backward Euler (BDF1), then goes on with the BDF order `order`.
+    /// The steps after it have the history of the steps of BDF2 (the solutions at the start
+    /// and the end of the step). Returns why its nonlinear solve did not converge, if it did
+    /// not (see [`Problem::step`]). Collective.
+    fn fall_back(&mut self, start: f64, order: usize) -> Result<Option<String>> {
+        let dt = self.t - start;
+        let steps = self.ts.step_number()?;
+        self.u.copy_from(&self.start)?;
+        self.t = start;
+        self.ts.set_time(start)?;
+        self.ts.set_step_number(steps.saturating_sub(1))?;
+        self.ts.set_bdf_order(1)?;
+        // Without the stages of the step left behind, from the solution at the start, as
+        // TSBDF restarts.
+        self.restart()?;
+        self.ts.set_time_step(dt)?;
+        // The error of the step first: after an error the TS is not changed again.
+        let stepped = self.step()?;
+        self.ts.set_bdf_order(order)?;
+        self.fallbacks += 1;
+        Ok(stepped)
+    }
+
+    /// Sets the values of the solution below zero (within the tolerance) to zero, and returns
+    /// the amount this adds, `int phi` of the change (mM*um^2). Collective.
+    fn clamp(&mut self) -> Result<f64> {
+        let equation = self.ts.context();
+        let local = equation.lumped_mass.with_array(|m| {
+            self.u.with_array_mut(|u| {
+                let mut added = 0.0;
+                for (u, m) in u.iter_mut().zip(m) {
+                    if *u < 0.0 {
+                        added -= m * *u;
+                        *u = 0.0;
+                    }
+                }
+                added
+            })
+        })??;
+        Ok(self.disc.dm().comm().sum_real(local)?)
+    }
+
+    /// Accepts the step which ended at the solution: its stages in the integral, the amount
+    /// `clamp` the positivity added after it, and the bounds of the next step. Collective.
+    fn end_step(&mut self, clamp: f64) -> Result<()> {
+        let equation = self.ts.context_mut();
+        equation.integral.step(self.t);
+        equation.integral.add_positivity(clamp);
+        equation.last_clamp = clamp;
+        self.clamped += clamp;
+        equation.afc.get_mut().start_step(&self.u, false)
+    }
+
+    /// One step of the time integration (a solve of one step, see [`Ts::set_run_steps`]).
+    /// Returns why its nonlinear solve did not converge, if it did not: the converged reason of
+    /// the innermost solver which diverged (for example `SNES DIVERGED_MAX_IT`); then the
+    /// solution is that of the failed iterations, and the time that of the start of the step.
+    /// Collective.
+    ///
+    /// Errors: [`PdeError::Diverged`] if the solve raised an error of a solver which did not
+    /// converge (the options asked for that, for example `-ksp_error_if_not_converged`): then
+    /// the `TS` is failed, and the problem cannot step again.
+    fn step(&mut self) -> Result<Option<String>> {
         let solved = self.ts.solve(&mut self.u);
         self.t = self.ts.time()?;
-        if self.adaptive {
-            // Chosen after the last step, which ended at `t`: not shortened.
-            self.dt = self.ts.time_step()?;
-        }
         match solved {
-            Err(e) if e.code == sys::PETSC_ERR_NOT_CONVERGED => Err(self.diverged(&e.message)?),
+            Err(e) if e.code == sys::PETSC_ERR_NOT_CONVERGED => Err(PdeError::Diverged {
+                field: self.id.clone(),
+                reason: self.reason(&e.message)?,
+                t: self.t,
+            }),
             Err(e) => Err(e.into()),
             Ok(()) => {
                 let reason = self.ts.converged_reason()?;
                 if reason.diverged() {
-                    Err(self.diverged(&reason.name)?)
-                } else {
-                    Ok(())
+                    return Ok(Some(self.reason(&reason.name)?));
                 }
+                if self.adaptive {
+                    // Chosen after the step: not shortened.
+                    self.dt = self.ts.time_step()?;
+                }
+                Ok(None)
             }
         }
     }
 
-    /// The error of a failed time integration: the reason of the innermost solver which
-    /// diverged, else `message`.
-    fn diverged(&self, message: &str) -> Result<PdeError> {
+    /// Why the time integration failed: the converged reason of the innermost solver which
+    /// diverged, else the first line of `message`.
+    fn reason(&self, message: &str) -> Result<String> {
         let snes = self.ts.snes()?;
         let reasons = [
             ("KSP", snes.ksp()?.converged_reason()?),
             ("SNES", snes.converged_reason()?),
             ("TS", self.ts.converged_reason()?),
         ];
-        let reason = reasons
+        Ok(reasons
             .iter()
             .find(|(_, reason)| reason.diverged())
             .map_or_else(
-                || message.lines().next().unwrap_or_default().to_string(),
+                || {
+                    // The first line, without the name of the code (PETSc has none for
+                    // PETSC_ERR_NOT_CONVERGED).
+                    let line = message.lines().next().unwrap_or_default();
+                    line.split_once(": ")
+                        .filter(|(code, _)| code.starts_with("unknown error code"))
+                        .map_or(line, |(_, text)| text)
+                        .to_string()
+                },
                 |(solver, reason)| format!("{solver} {reason}"),
-            );
-        Ok(PdeError::Diverged { reason, t: self.t })
+            ))
     }
 
     /// The time of the solution, in s.
@@ -660,10 +1619,37 @@ impl Problem {
         Ok(self.ts.linear_iterations()?)
     }
 
-    /// The relative tolerance of the linear solves: [`SolverOptions::linear_rtol`] of
-    /// [`Problem::new`], unless the PETSc options set another (`-ksp_rtol`).
+    /// The number of nonlinear (Newton) iterations of all steps so far, failed ones included:
+    /// one per stage where the limiter of algebraic flux correction leaves the fluxes as they
+    /// are, more where it limits them. Collective.
+    pub fn nonlinear_iterations(&self) -> Result<usize> {
+        Ok(self.ts.nonlinear_iterations()?)
+    }
+
+    /// The limiter of the antidiffusive fluxes: [`Limiter::Convex`], unless set. For tests.
+    #[doc(hidden)]
+    pub fn limiter(&self) -> Limiter {
+        self.ts.context().afc.borrow().correction.limiter()
+    }
+
+    /// Sets the limiter of the antidiffusive fluxes, for the comparison of the limiters
+    /// (`docs/methods/transport.md`). For tests.
+    #[doc(hidden)]
+    pub fn set_limiter(&mut self, limiter: Limiter) {
+        self.ts
+            .context_mut()
+            .afc
+            .borrow_mut()
+            .correction
+            .set_limiter(limiter);
+    }
+
+    /// The relative tolerance of the solves of a step: [`SolverOptions::linear_rtol`] of
+    /// [`Problem::new`], unless the PETSc options set another (`-ksp_rtol`, or `-snes_rtol` for
+    /// the nonlinear solve). The nonlinear iterations of a step reduce the norm of its residual
+    /// by it (see [`Problem`]).
     pub fn linear_rtol(&self) -> Result<f64> {
-        Ok(self.ts.snes()?.ksp()?.rtol()?)
+        Ok(self.ts.snes()?.tolerances()?[0])
     }
 
     /// The number of Jacobians built on the levels of the problem: one per level of the mesh,
@@ -683,10 +1669,11 @@ impl Problem {
         self.disc.shared().counts.multigrids.get()
     }
 
-    /// The number of assemblies of the Jacobian of the finest level into a matrix: one when the
-    /// multigrid is configured (its finest level, at shift 0), then one per change of the shift
-    /// ([`Problem::jacobian_shifts`]), and one per build of the multigrid preconditioner at a
-    /// new shift ([`Problem::preconditioner_builds`]). For tests.
+    /// The number of assemblies of the low-order Jacobian of the finest level into the matrix of
+    /// the multigrid: one when the multigrid is configured (at shift 0), and one per build of
+    /// the multigrid preconditioner at a new shift ([`Problem::preconditioner_builds`]). (The
+    /// Jacobian of the Newton iterations, with the derivative of the limiter, is assembled at
+    /// each iteration.) For tests.
     #[doc(hidden)]
     pub fn jacobian_assemblies(&self) -> usize {
         self.disc.shared().counts.jacobian_assemblies.get()
@@ -702,7 +1689,8 @@ impl Problem {
         self.ts.context().preconditioner_builds
     }
 
-    /// The shifts the time integration evaluated the Jacobian at, in order. For tests.
+    /// The shifts the time integration evaluated the Jacobian at, one per stage (its first Newton
+    /// iteration), in order. For tests.
     #[doc(hidden)]
     pub fn jacobian_shifts(&self) -> &[f64] {
         &self.ts.context().shifts
@@ -816,14 +1804,54 @@ impl Problem {
         c_t.set(0.0)?;
         self.disc.dm().global_to_local(&rate, &mut c_t)?;
         let c = self.local_solution()?;
-        self.balance()?.compute(&State {
+        let balance = self.balance()?;
+        let mut afc = equation.afc.borrow_mut();
+        // The limiter of the step which ended at the solution.
+        let fluxes = afc.fluxes(&self.u, &rate, true)?;
+        let mut balance = balance.compute(&State {
             f: &equation.f,
             porosity: &equation.porosity,
             c: &c,
             c_t: &c_t,
+            fluxes,
             values: &self.values,
             duration: 1.0,
-        })
+        })?;
+        drop(afc);
+        // The rates of the element terms at the solution, and the change of the solution after
+        // the step by its positivity in the derivative of the BDF formula there.
+        if let Some(terms) = &equation.terms {
+            let mut rates = vec![0.0; terms.cells.len() + terms.cells.tags.len()];
+            c.with_array(|c| {
+                terms
+                    .cells
+                    .rates(&terms.kappa, &terms.release, c, &mut rates)
+            })?;
+            let zero = vec![0.0; rates.len()];
+            let rates = self.terms_exchanged(&rates, &zero, 1.0)?;
+            balance.exchange = rates.exchange;
+            book_resupply(&mut balance, &rates.resupply);
+        }
+        balance.positivity = shift * equation.last_clamp;
+        Ok(balance)
+    }
+
+    /// What the element terms exchanged, from the integrals of their rates `now` and at a start
+    /// `start` (see [`Cells::rates`]), times `scale`: the amount over every node of the
+    /// elements, and per Dirichlet tag minus the share of its nodes, which its values resupply,
+    /// summed over the processes. Nothing without element terms. Collective.
+    fn terms_exchanged(&self, now: &[f64], start: &[f64], scale: f64) -> Result<Exchanged> {
+        let Some(terms) = &self.ts.context().terms else {
+            return Ok(Exchanged::default());
+        };
+        let comm = self.disc.dm().comm();
+        let n = terms.cells.len();
+        let change = |k: usize| scale * (now[k] - start.get(k).copied().unwrap_or(0.0));
+        let exchange = comm.sum_real((0..n).map(change).sum())?;
+        let resupply = (terms.cells.tags.iter().enumerate())
+            .map(|(t, tag)| Ok((tag.clone(), -comm.sum_real(change(n + t))?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Exchanged { exchange, resupply })
     }
 
     /// The time the interval of [`Problem::interval_balance`] starts at (s).
@@ -843,11 +1871,14 @@ impl Problem {
         self.mark = Mark {
             t: now.t,
             integral: now.c.duplicate()?,
+            fluxes: now.g.duplicate()?,
             source: equation.integral.current_source(&equation.f),
             c: self.u.duplicate()?,
             mass,
             jumps,
             exchanged: Exchanged::default(),
+            terms: now.terms.clone(),
+            positivity: now.positivity,
         };
         Ok(())
     }
@@ -907,31 +1938,30 @@ impl Problem {
         let mut c_t = self.disc.local_vector()?;
         c_t.set(0.0)?;
         self.disc.dm().global_to_local(&change, &mut c_t)?;
+        let mut fluxes = now.g.duplicate()?;
+        fluxes.axpy(-1.0, &self.mark.fluxes)?;
         let mut balance = self.balance()?.compute(&State {
             f: &f,
             porosity: &equation.porosity,
             c: &c,
             c_t: &c_t,
+            fluxes: &fluxes,
             values: &self.values,
             duration,
         })?;
         balance.storage_rate = self.total_mass()? - self.mark.mass;
         balance.exchange = self.mark.exchanged.exchange;
-        for (tag, amount) in &self.mark.exchanged.resupply {
-            match balance.boundary.iter_mut().find(|b| &b.tag == tag) {
-                Some(inflow) => inflow.resupply += amount,
-                None => balance.boundary.push(BoundaryInflow {
-                    tag: tag.clone(),
-                    advective: 0.0,
-                    diffusive: 0.0,
-                    resupply: *amount,
-                }),
-            }
-        }
+        book_resupply(&mut balance, &self.mark.exchanged.resupply);
+        // What the element terms carried, and the share of the Dirichlet nodes.
+        let carried = self.terms_exchanged(&now.terms, &self.mark.terms, 1.0)?;
+        balance.exchange += carried.exchange;
+        book_resupply(&mut balance, &carried.resupply);
+        balance.positivity = now.positivity - self.mark.positivity;
         balance.storage_rate /= duration;
         balance.source /= duration;
         balance.advection_defect /= duration;
         balance.exchange /= duration;
+        balance.positivity /= duration;
         for inflow in &mut balance.boundary {
             inflow.advective /= duration;
             inflow.diffusive /= duration;
@@ -957,6 +1987,7 @@ impl Problem {
                 fluxes: &fluxes,
                 edge_tags: &self.edge_tags,
                 edge_velocity: &self.edge_velocity,
+                edges: &Rc::clone(equation.afc.borrow().correction.edges()),
             })?;
             self.balance.get_or_init(|| balance);
         }
@@ -969,6 +2000,67 @@ impl Problem {
         let mut values = vec![0.0; self.disc.num_quadrature_points()];
         self.values.apply(&local, &mut values)?;
         Ok(values)
+    }
+}
+
+/// Sets the sink `sink` (none: zero) on the operators `levels` of the levels of a problem, coarse
+/// first.
+fn apply_sink(levels: &[SharedOperator], sink: Option<&Sink>) -> Result<()> {
+    for (l, level) in levels.iter().enumerate() {
+        let share = sink.map(|s| s.levels[l].as_slice());
+        level.0.borrow_mut().set_sink(share)?;
+    }
+    Ok(())
+}
+
+/// [`Problem::upwind_rate`] of the edges `edges` of `disc` with the lumped mass `mass` (a global
+/// vector without the essential dofs). Collective.
+fn upwind_rate(disc: &Discretization, edges: &Edges, mass: &Vector) -> Result<f64> {
+    let mut local = disc.local_vector()?;
+    local.set(0.0)?;
+    local.with_array_mut(|sums| {
+        for ([i, j], w) in edges.upwinding() {
+            sums[i] += w;
+            sums[j] += w;
+        }
+    })?;
+    let mut sums = disc.global_vector()?;
+    sums.set(0.0)?;
+    disc.dm()
+        .local_to_global(&local, InsertMode::Add, &mut sums)?;
+    let rate = sums.with_array(|sums| {
+        mass.with_array(|mass| {
+            sums.iter()
+                .zip(mass)
+                .filter(|&(_, &m)| m > 0.0)
+                .fold(0.0_f64, |rate, (s, m)| rate.max(s / m))
+        })
+    })??;
+    Ok(disc.dm().comm().max_real(rate)?)
+}
+
+/// The shares `share` of the processes (entries of local vectors of `disc`) summed into the
+/// global vector `global`, without the essential dofs. Collective.
+fn local_sum(disc: &Discretization, share: &[f64], global: &mut Vector) -> Result<()> {
+    let mut local = disc.local_vector()?;
+    local.with_array_mut(|l| l.copy_from_slice(share))?;
+    global.set(0.0)?;
+    disc.dm().local_to_global(&local, InsertMode::Add, global)?;
+    Ok(())
+}
+
+/// Books the amounts `resupply` (per tag) as resupply through the tags of `balance`.
+fn book_resupply(balance: &mut MassBalance, resupply: &[(String, f64)]) {
+    for (tag, amount) in resupply {
+        match balance.boundary.iter_mut().find(|b| &b.tag == tag) {
+            Some(inflow) => inflow.resupply += amount,
+            None => balance.boundary.push(BoundaryInflow {
+                tag: tag.clone(),
+                advective: 0.0,
+                diffusive: 0.0,
+                resupply: *amount,
+            }),
+        }
     }
 }
 
@@ -997,9 +2089,31 @@ fn options_prefix(id: &str) -> Result<String> {
     }
 }
 
+/// Whether the entries of `a` and `b` on this process are equal.
+fn same(a: &impl AsVec, b: &Vector) -> Result<bool> {
+    Ok(b.local_entries_equal(a)?)
+}
+
 /// A global vector of `disc` of zeros.
 fn zeros(disc: &Discretization) -> Result<Vector> {
     let mut zeros = disc.global_vector()?;
+    zeros.set(0.0)?;
+    Ok(zeros)
+}
+
+/// The lumped mass `m_j = int phi v_j` of `disc` with the porosity `porosity` at its quadrature
+/// points: a global vector, with which `int phi u = sum_j m_j u_j` of the free nodes. Collective.
+fn lumped_mass(disc: &Discretization, porosity: &[f64]) -> Result<Vector> {
+    let mut source = SourceField::new(disc)?;
+    source.values_mut().copy_from_slice(porosity);
+    let mut lumped = disc.global_vector()?;
+    source.apply(&mut lumped)?;
+    Ok(lumped)
+}
+
+/// A local vector of `disc` of zeros.
+fn local_zeros(disc: &Discretization) -> Result<Vector> {
+    let mut zeros = disc.local_vector()?;
     zeros.set(0.0)?;
     Ok(zeros)
 }
@@ -1050,7 +2164,7 @@ impl Coefficients {
     }
 
     /// The data of the operator: mass `phi`, reaction `phi k` and diffusion `phi d I`; and,
-    /// with `advection`, its velocity with SUPG and the backflow term on the boundary. Collective.
+    /// with `advection`, its velocity and the backflow term on the boundary. Collective.
     fn point_data(
         &self,
         disc: &Discretization,
@@ -1075,7 +2189,6 @@ impl Coefficients {
                 dirichlet,
             }) => data
                 .with_velocity(velocity.to_vec())
-                .stabilized(disc)
                 .with_backflow(disc, edges, dirichlet)?,
             None => data,
         })
@@ -1100,8 +2213,10 @@ struct Mark {
     /// The time of the start (s).
     t: f64,
     /// The integrals of the steps ([`Integral`]) at the start: of the solution (a global
-    /// vector), and of the source at the quadrature points.
+    /// vector), of the limited fluxes (this process's share, a local vector), and of the source
+    /// at the quadrature points.
     integral: Vector,
+    fluxes: Vector,
     source: Vec<f64>,
     /// The solution at the start: a global vector.
     c: Vector,
@@ -1111,39 +2226,65 @@ struct Mark {
     jumps: Vector,
     /// What they exchanged, the resupply summed by tag.
     exchanged: Exchanged,
+    /// The integrals of the rates of the element terms and of the positivity at the start (see
+    /// [`Integral`]).
+    terms: Vec<f64>,
+    positivity: f64,
 }
 
-/// The equation of a [`Problem`] for its `TS`:
-/// `F(u, u_t) = M_phi u_t + (A_w + K_(phi d) + M_(phi k)) u - int phi f v - int_Gamma q v`
-/// (with SUPG test functions for advection, see [`Problem`]).
+impl Mark {
+    /// A copy. Collective.
+    fn try_clone(&self) -> Result<Mark> {
+        Ok(Mark {
+            t: self.t,
+            integral: self.integral.duplicate()?,
+            fluxes: self.fluxes.duplicate()?,
+            source: self.source.clone(),
+            c: self.c.duplicate()?,
+            mass: self.mass,
+            jumps: self.jumps.duplicate()?,
+            exchanged: self.exchanged.clone(),
+            terms: self.terms.clone(),
+            positivity: self.positivity,
+        })
+    }
+}
+
+/// The equation of a [`Problem`] for its `TS`, by algebraic flux correction:
+/// `F(u, u_t) = M_L u_t + S_L u - g(u, u_t) - int phi f v - int_Gamma q v`, with the low-order
+/// steady terms `S_L = A_w + K_(phi d) + D + R_L` and the limited antidiffusive fluxes `g` (see
+/// [`Problem`]).
 #[derive(Debug)]
 struct Equation {
-    /// `A_w + K_(phi d) + M_(phi k)` assembled, on the dofs without the essential ones.
+    /// `S_L` assembled, on the dofs without the essential ones.
     steady: Matrix,
     /// The steady terms of the Dirichlet values: [`Transport::apply_local`] of the steady
     /// terms to the local vector of the Dirichlet values and zeros.
     lift: Vector,
-    /// `M_phi` assembled.
+    /// `M_L` assembled.
     mass: Matrix,
     /// The coefficients of the finest level.
     data: Rc<PointData>,
-    /// The Jacobian `shift M_phi + A_w + K_(phi d) + M_(phi k)`, shared with its shell matrix.
+    /// The low-order Jacobian `shift M_L + S_L`, the finest level of the multigrid.
     jacobian: Rc<RefCell<Transport>>,
-    /// The shift the preconditioner was built at, and with multigrid the matrices of the levels
-    /// assembled at: with multigrid within the factor [`PRECONDITIONER_RANGE`] of the shift of
-    /// the time integration, else within [`SHIFT_TOLERANCE`].
+    /// The limited fluxes.
+    afc: RefCell<Afc>,
+    /// The shift the multigrid preconditioner was built at, and the matrices of its levels
+    /// assembled at: within the factor [`PRECONDITIONER_RANGE`] of the shift of the time
+    /// integration.
     built_shift: f64,
     /// The number of builds of the preconditioner at a new shift.
     preconditioner_builds: usize,
-    /// The shifts of the Jacobians of the time integration, in order (see
+    /// The shifts of the Jacobians of the stages of the time integration, in order (see
     /// [`Problem::jacobian_shifts`]).
     shifts: Vec<f64>,
+    /// Whether the next Jacobian is the first of a stage.
+    new_stage: bool,
     /// The multigrid preconditioner of the Jacobian, unless the options chose another one.
     multigrid: Option<Multigrid>,
-    /// With multigrid, the Jacobian assembled, which the Krylov method applies, and the shift
-    /// it was assembled at (none before the first): within [`SHIFT_TOLERANCE`] of the shift of
-    /// the time integration.
-    krylov: Option<(Matrix, Option<f64>)>,
+    /// The Jacobian with the derivative of the limiter, which the Krylov method applies (and,
+    /// without multigrid, its preconditioner is built from), assembled at each Newton iteration.
+    krylov: Option<Matrix>,
     /// `phi f` at the points, integrated.
     source: SourceField,
     /// The source `f` at the points (see [`Problem::source_mut`]).
@@ -1158,6 +2299,8 @@ struct Equation {
     /// Whether the source changed since the forcing was integrated.
     forcing_stale: bool,
     work: Vector,
+    /// The time derivative at the solution of a stage, for its fluxes.
+    stage_rate: Vector,
     /// `u_t - shift u` of the last Jacobian: the time derivative of an implicit step of `TS` is
     /// affine in the solution (`u_t = shift u + rate` within a step, for `TSBDF` the
     /// derivative of its interpolating polynomial), so `shift u + rate` is the derivative at
@@ -1166,8 +2309,160 @@ struct Equation {
     /// The shift of the last Jacobian; `None` before the first, and after a new initial
     /// condition.
     rate_shift: Option<f64>,
-    /// The integral of the solution and the source over the steps.
+    /// The integral of the solution, the limited fluxes, the source and the rates of the element
+    /// terms over the steps.
     integral: Integral,
+    /// The element terms ([`Problem::set_element_terms`]), if set.
+    terms: Option<ElementTerms>,
+    /// Their rates at the solution of a stage.
+    stage_terms: Vec<f64>,
+    /// The number of sinks set so far: each has its own generation, 1 and up.
+    generations: u64,
+    /// The sink of the element terms, `None` where it is zero everywhere; and the sink of the
+    /// operators of the multigrid preconditioner, assembled with it at `built_shift`.
+    sink: Option<Rc<Sink>>,
+    built_sink: Option<Rc<Sink>>,
+    /// The shift and the generation of the sink (0 for none) of the stage before (see
+    /// [`Equation::jacobian`]).
+    stage_before: Option<(f64, u64)>,
+    /// Whether the preconditioner is to be set up at the next Jacobian, its matrices assembled
+    /// ([`Problem::restore`]).
+    setup_pending: bool,
+    /// `m_j`, the lumped mass of the porosity: a global vector.
+    lumped_mass: Vector,
+    /// The source of the element terms, `sum_i release_i w_ij / V_i` of the free nodes (a
+    /// global vector), part of the forcing; `None` where it is zero everywhere.
+    release: Option<Rc<Vector>>,
+    /// The amount the positivity of the solution added after the last step (mM*um^2).
+    last_clamp: f64,
+}
+
+/// A step whose nonlinear solve did not converge (see [`Problem::step_to`]).
+#[derive(Debug)]
+struct Failure {
+    /// The converged reason of the innermost solver which diverged.
+    reason: String,
+    /// Whether the solve was one of backward Euler.
+    euler: bool,
+}
+
+/// The per element sink and source of a [`Problem`] ([`Problem::set_element_terms`]).
+#[derive(Debug, Clone)]
+struct ElementTerms {
+    /// The cells of the exchange the terms were set with.
+    cells: Rc<Cells>,
+    /// Per cell: the sink rate (1/s) and the release (mM*um^2/s).
+    kappa: Vec<f64>,
+    release: Vec<f64>,
+}
+
+/// The lumped sink of the element terms on the levels of the multigrid.
+#[derive(Debug)]
+struct Sink {
+    /// The generation ([`Equation::generations`]).
+    generation: u64,
+    /// This process's share of the diagonal on each level, coarse first (see
+    /// [`Transport::set_sink`]).
+    levels: Vec<Vec<f64>>,
+    /// The diagonal on the finest level: a global vector.
+    diagonal: Vector,
+}
+
+/// The limited antidiffusive fluxes of a [`Problem`] at a state, with the vectors they are
+/// computed in.
+#[derive(Debug)]
+struct Afc {
+    correction: Correction,
+    /// The DM of the problem.
+    dm: Dm,
+    /// The local vector of the Dirichlet values and zeros.
+    dirichlet: Vector,
+    /// Local vectors: the state, its time derivative, and this process's share of the fluxes.
+    u: Vector,
+    u_t: Vector,
+    fluxes: Vector,
+    /// The state and time derivative (global vectors) of the fluxes, and whether they are of the
+    /// bounds of the step before; `None` if the fluxes are not of the current bounds: the
+    /// Jacobian of a Newton iteration, and the stage which ends the iterations, are at the state
+    /// of the residual before them, whose fluxes they take.
+    at_u: Vector,
+    at_u_t: Vector,
+    cached: Option<bool>,
+}
+
+impl Afc {
+    /// Takes the bounds of the steps from the solution `u` (a global vector, without the
+    /// essential dofs) at the start of a step. Collective.
+    fn start_step(&mut self, u: &impl AsVec, restart: bool) -> Result<()> {
+        self.cached = None;
+        self.u.set(0.0)?;
+        self.u.axpy(1.0, &self.dirichlet)?;
+        self.dm.global_to_local(u, &mut self.u)?;
+        self.correction.start_step(&self.u, restart)
+    }
+
+    /// Takes the bounds of the next step afresh from the solution `u` (a global vector) at the
+    /// end of a step ([`Correction::start_afresh`]). Collective.
+    fn start_afresh(&mut self, u: &impl AsVec) -> Result<()> {
+        self.cached = None;
+        self.u.set(0.0)?;
+        self.u.axpy(1.0, &self.dirichlet)?;
+        self.dm.global_to_local(u, &mut self.u)?;
+        self.correction.start_afresh(&self.u)
+    }
+
+    /// Whether the fluxes of the last call of [`Afc::fluxes`] are those of the bounds of the step
+    /// at the state `u`; then `self.u` holds `u` with its Dirichlet values.
+    fn cached_at(&self, u: &impl AsVec) -> Result<bool> {
+        let here = self.cached == Some(false) && same(u, &self.at_u)?;
+        self.everywhere(here)
+    }
+
+    /// Whether `here` holds on every process. Collective.
+    fn everywhere(&self, here: bool) -> Result<bool> {
+        Ok(self.dm.comm().max_int((!here).into())? == 0)
+    }
+
+    /// This process's share of the limited fluxes at the solution `u` with the time derivative
+    /// `u_t` (global vectors, without the essential dofs), a local vector (see
+    /// [`Correction::fluxes`]); those of the last call if it was at the same state. Collective.
+    fn fluxes(&mut self, u: &impl AsVec, u_t: &impl AsVec, step_before: bool) -> Result<&Vector> {
+        // Decided on every process alike: the scatters below are collective.
+        let here =
+            self.cached == Some(step_before) && same(u, &self.at_u)? && same(u_t, &self.at_u_t)?;
+        if self.everywhere(here)? {
+            return Ok(&self.fluxes);
+        }
+        self.u.set(0.0)?;
+        self.u.axpy(1.0, &self.dirichlet)?;
+        self.dm.global_to_local(u, &mut self.u)?;
+        self.u_t.set(0.0)?;
+        self.dm.global_to_local(u_t, &mut self.u_t)?;
+        let Afc {
+            correction,
+            u: local,
+            u_t: local_t,
+            fluxes,
+            ..
+        } = self;
+        fluxes.with_array_mut(|out| {
+            out.fill(0.0);
+            correction.fluxes(local, local_t, step_before, out)
+        })??;
+        self.at_u.copy_from(u)?;
+        self.at_u_t.copy_from(u_t)?;
+        self.cached = Some(step_before);
+        Ok(&self.fluxes)
+    }
+
+    /// The limited fluxes at `u` with `u_t` (see [`Afc::fluxes`]), summed over the processes,
+    /// into `y`, a global vector without the essential dofs. Collective.
+    fn assemble(&mut self, u: &impl AsVec, u_t: &impl AsVec, y: &mut Vector) -> Result<()> {
+        self.fluxes(u, u_t, false)?;
+        y.set(0.0)?;
+        self.dm.local_to_global(&self.fluxes, InsertMode::Add, y)?;
+        Ok(())
+    }
 }
 
 impl Equation {
@@ -1179,6 +2474,8 @@ impl Equation {
         // The essential dofs are constant: u_t holds the others.
         self.mass.mult(u_t, &mut self.work)?;
         f.axpy(1.0, &self.work)?;
+        self.afc.get_mut().assemble(u, u_t, &mut self.work)?;
+        f.axpy(-1.0, &self.work)?;
         if self.forcing_stale {
             for ((s, f), phi) in self
                 .source
@@ -1193,10 +2490,129 @@ impl Equation {
             if let Some(load) = &self.load {
                 self.forcing.axpy(1.0, load)?;
             }
+            if let Some(release) = &self.release {
+                self.forcing.axpy(1.0, &**release)?;
+            }
             self.forcing_stale = false;
         }
         f.axpy(-1.0, &self.forcing)?;
         Ok(())
+    }
+
+    /// The Jacobian at `u` with `u_t` and the shift `shift`: the matrix of the Krylov method
+    /// with the derivative of the limiter at `u`, and at the first Newton iteration of a stage, the
+    /// multigrid preconditioner at the shift if it is to be built again. Returns whether the
+    /// preconditioner is to be set up again.
+    fn jacobian(&mut self, u: &VecRef<'_>, u_t: &VecRef<'_>, shift: f64) -> Result<bool> {
+        self.rate.set(0.0)?;
+        self.rate.axpy(1.0, u_t)?;
+        self.rate.axpy(-shift, u)?;
+        self.rate_shift = Some(shift);
+        self.jacobian.borrow_mut().shift = shift;
+        let afc = self.afc.get_mut();
+        afc.fluxes(u, u_t, false)?;
+        let krylov = self.krylov.as_mut().expect("set by Problem::new");
+        self.jacobian
+            .borrow()
+            .reassemble_limited(krylov, afc.correction.linearization())?;
+        if self.multigrid.is_none() {
+            // The preconditioner the options chose, of the Jacobian.
+            return Ok(true);
+        }
+        if !std::mem::take(&mut self.new_stage) {
+            return Ok(false);
+        }
+        self.shifts.push(shift);
+        let now = generation(&self.sink);
+        let built = generation(&self.built_sink);
+        // The changes are compared with the operator the preconditioner was built for, not with
+        // that of the last stage, which would let small changes add up unseen.
+        let changed = |before: f64| (shift - before).abs() > SHIFT_TOLERANCE * shift.abs();
+        let range = PRECONDITIONER_RANGE * (1.0 + PRECONDITIONER_ROUNDING);
+        let [low, high] = if now == 0 && built == 0 {
+            let ratio = shift / self.built_shift;
+            [ratio, ratio]
+        } else {
+            self.diagonal_ratios(shift)?
+        };
+        let near = 1.0 / range <= low && high <= range;
+        let kept = self
+            .stage_before
+            .is_some_and(|(before, g)| !changed(before) && g == now);
+        self.stage_before = Some((shift, now));
+        // A shift two stages in a row have gets its own preconditioner; a sink which changed
+        // (the coupling sets one per split step and pass) only once the diagonal moved beyond
+        // SINK_RANGE.
+        let close = 1.0 / SINK_RANGE <= low && high <= SINK_RANGE;
+        let rebuild = !near || (kept && (changed(self.built_shift) || (now != built && !close)));
+        if rebuild {
+            let multigrid = self.multigrid.as_mut().expect("checked above");
+            multigrid.set_shift(shift)?;
+            self.built_shift = shift;
+            self.built_sink = self.sink.clone();
+            self.preconditioner_builds += 1;
+        }
+        Ok(rebuild || std::mem::take(&mut self.setup_pending))
+    }
+
+    /// The smallest and the largest ratio, over the free nodes of every process, of the diagonal
+    /// terms of the Jacobian at the shift `shift`, `shift m_j + s_j` (the lumped mass `m` and
+    /// the sink `s` of the element terms), to those of the preconditioner,
+    /// `built_shift m_j + s_built_j`: for symmetric operators the eigenvalues of the
+    /// preconditioned Jacobian lie between them and 1, so the preconditioner is kept while they
+    /// are within [`PRECONDITIONER_RANGE`] (the rule of the shift alone, without a sink).
+    /// Collective.
+    fn diagonal_ratios(&self, shift: f64) -> Result<[f64; 2]> {
+        fn diagonal(sink: &Option<Rc<Sink>>) -> Option<&Vector> {
+            sink.as_ref().map(|s| &s.diagonal)
+        }
+        let (now, built) = (diagonal(&self.sink), diagonal(&self.built_sink));
+        let ratios = |m: &[f64], s: Option<&[f64]>, b: Option<&[f64]>| {
+            let mut extremes = [f64::INFINITY, f64::NEG_INFINITY];
+            for (j, m) in m.iter().enumerate() {
+                let (s, b) = (s.map_or(0.0, |s| s[j]), b.map_or(0.0, |b| b[j]));
+                let r = (shift * m + s) / (self.built_shift * m + b);
+                extremes = [extremes[0].min(r), extremes[1].max(r)];
+            }
+            extremes
+        };
+        let [low, high] = self.lumped_mass.with_array(|m| match (now, built) {
+            (Some(s), Some(b)) => {
+                s.with_array(|s| b.with_array(|b| ratios(m, Some(s), Some(b))))?
+            }
+            (Some(s), None) => s.with_array(|s| ratios(m, Some(s), None)),
+            (None, Some(b)) => b.with_array(|b| ratios(m, None, Some(b))),
+            (None, None) => Ok(ratios(m, None, None)),
+        })??;
+        let afc = self.afc.borrow();
+        let comm = afc.dm.comm();
+        Ok([-comm.max_real(-low)?, comm.max_real(high)?])
+    }
+
+    fn post_stage(&mut self, t: f64, y: &VecRef<'_>) -> Result<()> {
+        self.new_stage = true;
+        let shift = self.rate_shift.unwrap_or(f64::NAN);
+        let afc = self.afc.get_mut();
+        let stage_terms = &mut self.stage_terms;
+        // The fluxes of the last residual, if it was at the solution (as when the Newton
+        // iterations end with the evaluation of their last iterate), with the exact time
+        // derivative of the step; else those of the time derivative at the stage, shift y + rate.
+        if !afc.cached_at(y)? {
+            self.stage_rate.copy_from(&self.rate)?;
+            self.stage_rate.axpy(shift, y)?;
+            afc.fluxes(y, &self.stage_rate, false)?;
+        }
+        // The solution with its Dirichlet values is in afc.u now.
+        if let Some(terms) = &self.terms {
+            stage_terms.resize(terms.cells.len() + terms.cells.tags.len(), 0.0);
+            afc.u.with_array(|u| {
+                terms
+                    .cells
+                    .rates(&terms.kappa, &terms.release, u, stage_terms)
+            })?;
+        }
+        let integral = &mut self.integral;
+        y.with_array(|y| integral.stage(t, y, &afc.fluxes, stage_terms, shift))?
     }
 }
 
@@ -1218,59 +2634,17 @@ impl Implicit for Equation {
         u_t: &VecRef<'_>,
         shift: f64,
     ) -> petsc::Result<bool> {
-        self.rate.set(0.0)?;
-        self.rate.axpy(1.0, u_t)?;
-        self.rate.axpy(-shift, u)?;
-        self.rate_shift = Some(shift);
-        self.shifts.push(shift);
-        // The matrix-free operator applies the exact shift.
-        self.jacobian.borrow_mut().shift = shift;
-        // The changes are compared with the shift the matrices were built at, not with the shift
-        // of the last call, which would let small changes add up unseen.
-        let changed = |built: f64| (shift - built).abs() > SHIFT_TOLERANCE * shift.abs();
-        let rebuild = match (&mut self.multigrid, &mut self.krylov) {
-            (Some(multigrid), Some((krylov, assembled))) => {
-                if assembled.is_none_or(changed) {
-                    self.jacobian
-                        .borrow()
-                        .reassemble(krylov)
-                        .map_err(PdeError::into_petsc)?;
-                    *assembled = Some(shift);
-                }
-                let ratio = shift / self.built_shift;
-                let range = PRECONDITIONER_RANGE * (1.0 + PRECONDITIONER_ROUNDING);
-                let near = (1.0 / range..=range).contains(&ratio);
-                // The shift of the Jacobian before this one (pushed above).
-                let kept = (self.shifts.len() >= 2)
-                    .then(|| self.shifts[self.shifts.len() - 2])
-                    .is_some_and(|before| !changed(before));
-                let rebuild = !near || (kept && changed(self.built_shift));
-                if rebuild {
-                    multigrid.set_shift(shift).map_err(PdeError::into_petsc)?;
-                }
-                rebuild
-            }
-            // The preconditioner the options chose, of the matrix-free operator.
-            _ => changed(self.built_shift),
-        };
-        if rebuild {
-            self.built_shift = shift;
-            self.preconditioner_builds += 1;
-        }
-        Ok(rebuild)
+        Equation::jacobian(self, u, u_t, shift).map_err(PdeError::into_petsc)
     }
 
     fn post_stage(&mut self, t: f64, y: &VecRef<'_>) -> petsc::Result<()> {
-        let shift = self.rate_shift.unwrap_or(f64::NAN);
-        self.integral
-            .stage(t, y, shift)
-            .map_err(PdeError::into_petsc)
+        Equation::post_stage(self, t, y).map_err(PdeError::into_petsc)
     }
+}
 
-    fn post_step(&mut self, t: f64, _u: &VecRef<'_>) -> petsc::Result<()> {
-        self.integral.step(t);
-        Ok(())
-    }
+/// The generation of the sink `sink`: 0 for none.
+fn generation(sink: &Option<Rc<Sink>>) -> u64 {
+    sink.as_ref().map_or(0, |s| s.generation)
 }
 
 #[cfg(test)]

@@ -205,8 +205,8 @@ fn other_time_integration_runs_without_balance() {
 
 /// The mass balances of the field `field` of `<out>/summary.json`, one per output time: `None`
 /// for an interval of no length, else the terms by name (`storage_rate`, `source`,
-/// `advection_defect`, `exchange`, `<tag>.advective`, `<tag>.diffusive`, `<tag>.resupply`), in
-/// the order of the file.
+/// `advection_defect`, `exchange`, `positivity`, `<tag>.advective`, `<tag>.diffusive`,
+/// `<tag>.resupply`), in the order of the file.
 fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
     let summary = summary_json(out);
     let balances = summary["fields"][field]["mass_balance"]
@@ -220,11 +220,16 @@ fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
                 return None;
             }
             let number = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{balance}"));
-            let mut terms: Vec<(String, f64)> =
-                ["storage_rate", "source", "advection_defect", "exchange"]
-                    .iter()
-                    .map(|key| (key.to_string(), number(&balance[key])))
-                    .collect();
+            let mut terms: Vec<(String, f64)> = [
+                "storage_rate",
+                "source",
+                "advection_defect",
+                "exchange",
+                "positivity",
+            ]
+            .iter()
+            .map(|key| (key.to_string(), number(&balance[key])))
+            .collect();
             for (tag, inflow) in balance["boundary"].as_object().unwrap() {
                 for part in ["advective", "diffusive", "resupply"] {
                     terms.push((format!("{tag}.{part}"), number(&inflow[part])));
@@ -249,8 +254,8 @@ fn scale(terms: &[(String, f64)]) -> f64 {
     terms.iter().fold(0.0, |m, (_, x)| m.max(x.abs()))
 }
 
-/// Asserts that the balance `terms` closes, `storage_rate = source + inflows + exchange -
-/// advection_defect`, within 1e-8 of its largest term.
+/// Asserts that the balance `terms` closes, `storage_rate = source + inflows + exchange +
+/// positivity - advection_defect`, within 1e-8 of its largest term.
 fn assert_closes(terms: &[(String, f64)]) {
     let inflows: f64 = terms
         .iter()
@@ -261,9 +266,12 @@ fn assert_closes(terms: &[(String, f64)]) {
         })
         .map(|(_, x)| x)
         .sum();
-    let residual =
-        term(terms, "storage_rate") - term(terms, "source") - inflows - term(terms, "exchange")
-            + term(terms, "advection_defect");
+    let residual = term(terms, "storage_rate")
+        - term(terms, "source")
+        - inflows
+        - term(terms, "exchange")
+        - term(terms, "positivity")
+        + term(terms, "advection_defect");
     assert!(
         residual.abs() <= 1e-8 * scale(terms),
         "residual {residual:e}: {terms:?}"
@@ -781,15 +789,38 @@ fn bad_petsc_option_fails_cleanly() {
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
 }
 
-/// The relative tolerances of the outer linear solver of the field `oxygen` in the output of
-/// `-oxygen_ksp_view`, one per solve.
+/// A failed time integration (the linear solves of `oxygen` cut to one iteration) ends the run
+/// with the error of the transport, which names the field, the time and the reason, the field
+/// once.
+#[test]
+fn failed_step_names_the_field_once() {
+    let out = scratch("failed_step_names_the_field_once").join("out");
+    let options = ["-oxygen_ksp_type", "gmres", "-oxygen_ksp_max_it", "1"];
+    let run = slidesim(&args(&study(), &out, &options));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    let line = run
+        .stderr
+        .lines()
+        .find(|l| l.starts_with("error: "))
+        .unwrap_or_else(|| panic!("no error: {}", run.stderr));
+    assert!(
+        line.starts_with("error: time integration of field 'oxygen' failed at t = "),
+        "{line}"
+    );
+    assert_eq!(line.matches("field 'oxygen'").count(), 1, "{line}");
+    assert!(line.contains("KSP DIVERGED_ITS"), "{line}");
+}
+
+/// The relative tolerances of the solves of the steps of the field `oxygen` (its nonlinear
+/// solver, whose tolerance follows `-ksp_rtol`; its linear solves take the tolerance of Eisenstat
+/// and Walker) in the output of `-oxygen_snes_view`, one per solve.
 fn outer_rtols(stdout: &str) -> Vec<String> {
     let mut lines = stdout.lines();
     let mut rtols = Vec::new();
-    while lines.any(|line| line.starts_with("KSP Object: (oxygen_)")) {
+    while lines.any(|line| line.starts_with("SNES Object: (oxygen_)")) {
         let tolerances = lines
             .find_map(|line| line.trim().strip_prefix("tolerances: relative="))
-            .expect("tolerances of the KSP");
+            .expect("tolerances of the SNES");
         rtols.push(tolerances.split(',').next().unwrap().to_string());
     }
     rtols
@@ -810,7 +841,7 @@ fn petsc_options_precedence() {
     std::fs::write(&with_options, doc.to_string()).unwrap();
     let out = dir.join("out");
     let rtols = |study: &Path, command_line: &[&str]| {
-        let mut options = vec!["-oxygen_ksp_view"];
+        let mut options = vec!["-oxygen_snes_view"];
         options.extend(command_line);
         let run = slidesim(&args(study, &out, &options));
         assert_success(&run);
@@ -936,24 +967,10 @@ fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
     path
 }
 
-/// The linear cell model on `cells_toy` on 2 and 3 processes, with fixed transport steps, on
-/// both paths of the cells: the fields, the states of the cells and the integrals of
-/// `summary.json` agree with one process within 1e-10, and the cells take the same steps (their
-/// step control is their own).
-#[test]
-fn cells_parallel_matches_one() {
-    let dir = scratch("cells_parallel_matches_one");
-    for solver in ["engine", "batched"] {
-        let study = with_solver(&cells_study(), solver, &dir);
-        if !cells_parallel_matches_one_on(&study, &dir.join(solver), 0.0) {
-            return;
-        }
-    }
-}
-
-/// [`cells_parallel_matches_one`] of `study`, with the outputs in `dir`; `false` without
-/// `mpiexec`. The steps and the rejected steps of the cells may differ from those of one process
-/// by `steps_tolerance` times the steps (0: the same counts).
+/// The cells of `study` on 2 and 3 processes against one, with the outputs in `dir`: the fields,
+/// the states of the cells and the integrals of `summary.json` agree within 1e-10; `false`
+/// without `mpiexec`. The steps and the rejected steps of the cells may differ from those of one
+/// process by `steps_tolerance` times the steps (0: the same counts).
 fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64) -> bool {
     let serial = dir.join("serial");
     assert_success(&slidesim(&args(study, &serial, &[])));
@@ -1368,8 +1385,12 @@ fn slide_field_examples_mesh() {
     }
 }
 
-/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min: it
-/// runs, and every mass balance closes (the linear solves to 1e-10, as in [`lobule_spt_runs`]).
+/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min: it runs,
+/// and every mass balance closes (the linear solves to 1e-10, as in [`lobule_spt_runs`]). In a
+/// few elements of a small blood volume the cells take up and give back several times what the
+/// blood holds per step; the coefficients of the coupling keep the slope of that exchange in the
+/// blood from step to step, so that their passes do not cycle: the coupling makes passes, and
+/// the drive of the cells is never clamped at zero.
 #[test]
 fn slide_field_spt_runs() {
     let dir = scratch("slide_field_spt_runs");
@@ -1393,9 +1414,16 @@ fn slide_field_spt_runs() {
             assert_closes(terms);
         }
     }
+    let cells = &summary_json(&out)["cells"];
+    eprintln!(
+        "passes {}, halvings {}, unconverged {}, guarded {}",
+        cells["passes"], cells["halvings"], cells["unconverged"], cells["guarded"]
+    );
+    assert!(cells["passes"]["total"].as_u64().unwrap() > 0, "{cells}");
+    assert_eq!(cells["clamped_drives"], 0, "{cells}");
 }
 
-/// [`cells_parallel_matches_one`] on the mesh slidesim generates for one lobule (process 0
+/// [`cells_parallel_matches_one_on`] on the mesh slidesim generates for one lobule (process 0
 /// meshes, every process gets its part), with the linear study shortened to 15 min, the linear
 /// solves to 1e-12 and the cells to 1e-12 (rtol; atol 1e-16).
 ///

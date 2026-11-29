@@ -7,12 +7,16 @@
 # - deps/install/sbmlsim-js/: compiler.wasm and mathlib.wasm of sbmlsim-core at
 #   SBMLSIM_CORE_KERNEL_REV (deps/versions.env), built from a clean checkout of that revision in
 #   deps/src/sbmlsim-core, with its js/compile.mjs and js/kernel.mjs, and in
-#   kernels/<model>/ the batched kernel (kernel.wasm, kernel.json; kernel/1) of each cell model
-#   of KERNEL_MODELS, compiled with that compiler.wasm in Node as a page compiles it;
+#   kernels/<name>/ the batched kernel (kernel.wasm, kernel.json; kernel/2) of each cell model
+#   of KERNELS with its linked species driven, compiled with that compiler.wasm in Node as a
+#   page compiles it;
 # - wasm/js/sbmlsim-core/: compile.mjs and kernel.mjs beside the JavaScript glue
 #   wasm/js/slidesim.mjs, which imports them from there (ignored by git);
 # - the native slidesim (target/release/slidesim, with deps/install/$NATIVE_DEPS, default
-#   native-check), which the agreement tests of wasm/host run beside the wasm build;
+#   native-check), which the agreement tests of wasm/host run beside the wasm build, and the
+#   example cells_probe of crates/slidesim (the cells alone along prescribed paths, natively);
+# - target/wasm/slidesim-probe.wasm: slidesim.wasm with the feature cells-probe (the export
+#   slidesim_cells_probe, the same cells on the kernel), for the agreement test of the kernel path;
 # - target/wasm/host/debug/dump: the wasmtime host as a program (wasm/host/src/bin/dump.rs), whose
 #   arrays the Node tests of wasm/js compare with theirs;
 # - target/wasm/artifacts.env: the paths of all of these, which the tests of wasm/host and
@@ -37,7 +41,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=SCRIPTDIR/../../deps/versions.env
 . "$ROOT/deps/versions.env"
 NATIVE_DEPS="${NATIVE_DEPS:-native-check}"
-KERNEL_MODELS=("$ROOT/testdata/models/spt_liver_cell.xml")
+# <model>:<driven species>, compiled into kernels/<name>.
+KERNELS=("$ROOT/testdata/models/spt_liver_cell.xml:S_ext,P_ext")
 export WASI_SDK_PATH="${WASI_SDK_PATH:-$HOME/opt/wasi-sdk}"
 [[ -x "$WASI_SDK_PATH/bin/clang" ]] ||
   { echo "WASI_SDK_PATH ($WASI_SDK_PATH) has no bin/clang" >&2; exit 2; }
@@ -88,10 +93,11 @@ cp "$JS/compile.mjs" "$JS/kernel.mjs" "$JS/REV" "$ROOT/wasm/js/sbmlsim-core/"
 
 if [[ "$BROWSER" == 0 ]]; then
   # The kernels of the cell models.
-  for model in "${KERNEL_MODELS[@]}"; do
+  for entry in "${KERNELS[@]}"; do
+    model="${entry%%:*}"
     name="$(basename "$model" .xml)"
     node "$ROOT/scripts/wasm/compile_kernel.mjs" "$JS/compile.mjs" "$JS/compiler.wasm" "$model" \
-      "$JS/kernels/$name"
+      "$JS/kernels/$name" "${entry#*:}"
   done
 
   # The native slidesim.
@@ -100,6 +106,7 @@ if [[ "$BROWSER" == 0 ]]; then
     . "$ROOT/deps/install/$NATIVE_DEPS/env.sh"
     cd "$ROOT"
     cargo build --quiet --locked --release -p slidesim
+    cargo build --quiet --locked --release -p slidesim --example cells_probe
   )
 
   # The wasmtime host as a program, in the target directory (and profile) of its tests.
@@ -132,15 +139,25 @@ fi
   export CARGO_TARGET_DIR="$OUT"
   cargo build --quiet --locked --release --target wasm32-wasip1 \
     --manifest-path "$ROOT/crates/slidesim-wasm/Cargo.toml"
+  cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim.wasm"
+  if [[ "$BROWSER" == 0 ]]; then
+    cargo build --quiet --locked --release --target wasm32-wasip1 \
+      --manifest-path "$ROOT/crates/slidesim-wasm/Cargo.toml" --features cells-probe
+    cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim-probe.wasm"
+  fi
 )
-cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim.wasm"
 node "$ROOT/scripts/wasm/memory_section.mjs" "$OUT/slidesim.wasm"
+if [[ "$BROWSER" == 0 ]]; then
+  node "$ROOT/scripts/wasm/memory_section.mjs" "$OUT/slidesim-probe.wasm"
+fi
 
 if [[ "$BROWSER" == 0 ]]; then
   cat > "$OUT/artifacts.env" <<EOF
 # Written by scripts/wasm/build.sh: the artifacts the tests of wasm/host and wasm/js use.
 SLIDESIM_WASM=$OUT/slidesim.wasm
 SLIDESIM_NATIVE=$ROOT/target/release/slidesim
+SLIDESIM_PROBE_WASM=$OUT/slidesim-probe.wasm
+CELLS_PROBE_NATIVE=$ROOT/target/release/examples/cells_probe
 SLIDESIM_HOST=$OUT/host/debug/dump
 SBMLSIM_COMPILER=$JS/compiler.wasm
 SBMLSIM_MATHLIB=$JS/mathlib.wasm

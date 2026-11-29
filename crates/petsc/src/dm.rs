@@ -606,6 +606,34 @@ impl Dm {
         Ok(Dm { raw })
     }
 
+    /// A new DM with the topology and point distribution of this one ([`Dm::clone_mesh`]) whose
+    /// local section has `dofs` dofs on every point of depth `depth` and none elsewhere: for
+    /// values on the edges of a mesh (depth 1), shared by the processes which have an edge as
+    /// the vertex values of a P1 field are, with [`Dm::local_to_global`] and
+    /// [`Dm::global_to_local`]. Collective.
+    pub fn with_point_dofs(&self, depth: usize, dofs: usize) -> Result<Dm> {
+        let dm = self.clone_mesh()?;
+        let points = self.depth_stratum(depth)?;
+        let dofs = to_int(dofs, "dofs")?;
+        let (mut start, mut end) = (0, 0);
+        chk!(unsafe { sys::DMPlexGetChart(self.raw, &mut start, &mut end) });
+        let mut section = null_mut();
+        // SAFETY: `section` receives a new section, which the DM references once set.
+        chk!(unsafe { sys::PetscSectionCreate(self.comm().as_raw(), &mut section) });
+        let set = (|| -> Result<()> {
+            chk!(unsafe { sys::PetscSectionSetChart(section, start, end) });
+            for p in points {
+                chk!(unsafe { sys::PetscSectionSetDof(section, p, dofs) });
+            }
+            chk!(unsafe { sys::PetscSectionSetUp(section) });
+            chk!(unsafe { sys::DMSetLocalSection(dm.raw, section) });
+            Ok(())
+        })();
+        chk!(unsafe { sys::PetscSectionDestroy(&mut section) });
+        set?;
+        Ok(dm)
+    }
+
     /// Whether the cells are simplices (`DMPlexIsSimplex`).
     pub fn is_simplex(&self) -> Result<bool> {
         let mut simplex = false;
@@ -945,6 +973,51 @@ impl Dm {
         chk!(unsafe {
             sys::DMLocalToGlobal(self.raw, local.as_raw(), mode.raw(), global.as_raw())
         });
+        Ok(())
+    }
+
+    /// Sets each entry of the global vector `global` to the largest entry of the local vectors
+    /// of the processes which have its point, `local` on this one (a reduction with `MPI_MAX`
+    /// over the section star forest, `DMGetSectionSF`, as [`Dm::local_to_global`] adds them).
+    /// Constrained entries are dropped. Collective.
+    pub fn local_to_global_max(
+        &self,
+        local: &impl AsVec,
+        global: &mut impl AsVecMut,
+    ) -> Result<()> {
+        let mut sf = null_mut();
+        // SAFETY: the SF is borrowed from the DM.
+        chk!(unsafe { sys::DMGetSectionSF(self.raw, &mut sf) });
+        let (mut roots, mut leaves) = (0, 0);
+        chk!(unsafe { sys::PetscSFGetGraph(sf, &mut roots, &mut leaves, null_mut(), null_mut()) });
+        let (mut n_local, mut n_global) = (0, 0);
+        chk!(unsafe { sys::VecGetLocalSize(local.as_raw(), &mut n_local) });
+        chk!(unsafe { sys::VecGetLocalSize(global.as_raw(), &mut n_global) });
+        if roots > n_global || leaves > n_local {
+            return Err(Error::new(
+                sys::PETSC_ERR_ARG_SIZ,
+                format!(
+                    "vectors of {n_local} local and {n_global} global entries for a star forest \
+                     of {leaves} leaves and {roots} roots"
+                ),
+            ));
+        }
+        chk!(unsafe { sys::VecSet(global.as_raw(), f64::NEG_INFINITY) });
+        let max = unsafe { sys::petsc_sys_mpi_max() };
+        let real = unsafe { sys::petsc_sys_mpiu_real() };
+        let (mut l, mut g): (*const f64, *mut f64) = (null(), null_mut());
+        chk!(unsafe { sys::VecGetArrayRead(local.as_raw(), &mut l) });
+        chk!(unsafe { sys::VecGetArray(global.as_raw(), &mut g) });
+        // SAFETY: the arrays hold the leaves (the entries of the local vector) and the roots (the
+        // entries of the global vector on this process) of the section SF (checked above), and
+        // stay valid until they are restored, after the reduction.
+        let mut ierr = unsafe { sys::PetscSFReduceBegin(sf, real, l.cast(), g.cast(), max) };
+        if ierr == 0 {
+            ierr = unsafe { sys::PetscSFReduceEnd(sf, real, l.cast(), g.cast(), max) };
+        }
+        chk!(unsafe { sys::VecRestoreArray(global.as_raw(), &mut g) });
+        chk!(unsafe { sys::VecRestoreArrayRead(local.as_raw(), &mut l) });
+        crate::error::check(ierr, "PetscSFReduce")?;
         Ok(())
     }
 }

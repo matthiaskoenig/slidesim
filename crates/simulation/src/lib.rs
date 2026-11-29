@@ -17,11 +17,11 @@
 //!
 //! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn
 //! (the last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields
-//! and the cells together by Strang splitting (`Coupled`). At each output time it records the
-//! values of the summary ([`Summary`], `summary.json`). The caller reads or writes the state of
-//! each output time before the next call: [`Simulation::field_values`],
-//! [`Simulation::cell_values`], [`Simulation::write_vtu`]. [`Simulation::write_vtu`] writes every
-//! field as
+//! and the cells together by the driven coupling (`Coupled`). At each
+//! output time it records the values of the summary ([`Summary`], `summary.json`). The caller
+//! reads or writes the state of each output time before the next call:
+//! [`Simulation::field_values`], [`Simulation::cell_values`], [`Simulation::write_vtu`].
+//! [`Simulation::write_vtu`] writes every field as
 //! `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`: point
 //! data `<field id>.mM` on the finest mesh level, Dirichlet values included, one file of the
 //! pieces of every process; with `cells`, the cells as `<out>/cells_<index>.vtu`: cell data of
@@ -74,13 +74,15 @@ use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
 use crate::coupled::Coupled;
+#[doc(hidden)]
+pub use crate::coupled::{Limits as DrivenLimits, set_limits as set_driven_limits};
 pub use crate::inputs::Inputs;
 use crate::phases::Phases;
 pub use crate::result::ResultLayout;
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{RESULT_STORE, ResultData, ResultWriter, read_result};
 pub use crate::summary::{
-    Attempts, BalanceSummary, CellsSummary, FieldSummary, InflowSummary, IslandsSummary,
+    Attempts, BalanceSummary, CellsSummary, FieldSummary, InflowSummary, IslandsSummary, Passes,
     PerfusionSummary, Seconds, SolverSummary, Summary,
 };
 
@@ -112,6 +114,24 @@ pub fn causes(e: &anyhow::Error) -> String {
         text.push_str(&cause);
     }
     text
+}
+
+/// The error `e` of a step of the field `field` ([`Problem::step_to`]): as it is where it names
+/// the field (a failed time integration, a negative value, a problem which failed earlier with
+/// such an error), else with the field as its context.
+pub(crate) fn step_error(e: PdeError, field: &str) -> anyhow::Error {
+    let named = match &e {
+        PdeError::Diverged { .. } | PdeError::Negative { .. } | PdeError::NegativeData { .. } => {
+            true
+        }
+        PdeError::Poisoned { failure, .. } => failure.contains(&format!("field '{field}'")),
+        _ => false,
+    };
+    if named {
+        anyhow::Error::new(e)
+    } else {
+        anyhow::Error::new(e).context(format!("field '{field}'"))
+    }
 }
 
 /// The quality of a mesh in one line.
@@ -323,6 +343,20 @@ impl<'p> Simulation<'p> {
                 let stats = coupled.stats(&self.comm)?;
                 (cells.steps, cells.rejected, cells.seconds, cells.attempts) =
                     (stats.steps, stats.rejected, stats.seconds, stats.attempts);
+                (
+                    cells.split_steps,
+                    cells.passes,
+                    cells.halvings,
+                    cells.unconverged,
+                    cells.guarded,
+                ) = (
+                    stats.split_steps,
+                    stats.passes,
+                    stats.halvings,
+                    stats.unconverged,
+                    stats.guarded,
+                );
+                cells.clamped_drives = stats.clamped_drives;
             }
             self.phases.end("output")?;
             self.summary.phases = self.phases.seconds().clone();
@@ -340,6 +374,9 @@ impl<'p> Simulation<'p> {
             values.times.push(problem.time());
             values.l2_norm.push(problem.l2_norm()?);
             values.total_mass.push(problem.total_mass()?);
+            values.fallbacks.push(problem.fallbacks());
+            values.recovered_steps.push(problem.recovered_steps());
+            values.shortened_attempts.push(problem.shortened_attempts());
             let balance = match problem.interval_balance() {
                 Ok(balance) => Some(balance.into()),
                 // An interval of no length (the output of time 0).
@@ -374,9 +411,7 @@ impl<'p> Simulation<'p> {
             Some(coupled) => coupled.advance(&self.study, &mut self.problems, t, &mut self.phases),
             None => {
                 for (field, problem) in self.study.fields.iter().zip(self.problems.iter_mut()) {
-                    problem
-                        .step_to(t)
-                        .with_context(|| format!("field '{}'", field.id))?;
+                    problem.step_to(t).map_err(|e| step_error(e, &field.id))?;
                 }
                 self.phases.end("transport")
             }
@@ -531,7 +566,7 @@ impl<'p> Simulation<'p> {
 }
 
 /// The cell model of the study of `inputs`, checked against it: its SBML compiled to native code
-/// ([`CellModel::new`]); none without `cells`. Collective.
+/// with the linked species driven ([`CellModel::new`]); none without `cells`. Collective.
 #[cfg(feature = "native")]
 fn cell_model(comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.model_sbml) {
@@ -541,7 +576,7 @@ fn cell_model(comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
 }
 
 /// The cell model of the study of `inputs`, checked against it: the batched kernel of the inputs
-/// ([`CellModel::from_kernel`]); none without `cells`.
+/// ([`CellModel::from_kernel`]), compiled with the linked species driven; none without `cells`.
 #[cfg(not(feature = "native"))]
 fn cell_model(_comm: &Comm, inputs: &Inputs) -> Result<Option<CellModel>> {
     match (&inputs.study.cells, &inputs.kernel) {
@@ -633,7 +668,8 @@ fn zonation_map(spec: &LobuleSpec, bounds: [[f64; 2]; 2]) -> Result<Map> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OnEveryProcess, causes, significant};
+    use super::{OnEveryProcess, causes, significant, step_error};
+    use pde::PdeError;
 
     #[test]
     fn log_values_have_significant_digits() {
@@ -653,5 +689,30 @@ mod tests {
             causes(&e),
             "cannot read the maps: cannot read map.zarr: no such file"
         );
+    }
+
+    /// A step error names its field once: a problem which failed earlier with an error naming
+    /// the field gets no second name, one whose failure does not name it gets the field.
+    #[test]
+    fn step_errors_name_the_field_once() {
+        let diverged = PdeError::Diverged {
+            field: "oxygen".into(),
+            reason: "KSP DIVERGED_ITS".into(),
+            t: 0.0,
+        };
+        let poisoned = PdeError::Poisoned {
+            failure: diverged.to_string(),
+            t: 0.0,
+        };
+        let message = causes(&step_error(poisoned, "oxygen"));
+        assert_eq!(message.matches("field 'oxygen'").count(), 1, "{message}");
+        let poisoned = PdeError::Poisoned {
+            failure: "PETSc error 73".into(),
+            t: 0.0,
+        };
+        let message = causes(&step_error(poisoned, "oxygen"));
+        assert!(message.starts_with("field 'oxygen': "), "{message}");
+        let message = causes(&step_error(diverged, "oxygen"));
+        assert_eq!(message.matches("field 'oxygen'").count(), 1, "{message}");
     }
 }

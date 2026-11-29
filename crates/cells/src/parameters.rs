@@ -158,6 +158,23 @@ impl CellSetup {
         })
     }
 
+    /// Cells of the parameters `parameters` (one list of changes per cell) on `comm`, without a
+    /// mesh: numbered from 0, their element ids their numbers, their centroids the origin (for
+    /// [`crate::probe`]).
+    pub(crate) fn from_parameters(
+        comm: &Comm,
+        parameters: Vec<Vec<(String, f64)>>,
+    ) -> Result<CellSetup> {
+        let n = parameters.len();
+        Ok(CellSetup {
+            cells: (0..n).collect(),
+            parameters,
+            elements: (0..n as u64).collect(),
+            centroids: vec![[0.0, 0.0]; n],
+            comm: comm.duplicate()?,
+        })
+    }
+
     /// The communicator of the cells.
     pub fn comm(&self) -> Comm<'_> {
         self.comm.comm()

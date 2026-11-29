@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { createCompiler } from "../sbmlsim-core/compile.mjs";
 import { createSimulation, lobuleScene } from "../slidesim.mjs";
 import {
   ROOT,
@@ -225,6 +226,36 @@ test("node_matches_wasmtime", async () => {
       `cell values, 3 output times bitwise equal; |S|^2 bits ${bits([S.reduce((s, v) => s + v * v, 0)])}`,
   );
   sim.free();
+});
+
+// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.46.0)
+// with the linked species of the SPT study driven (`compileKernel(sbml, { driven })`, as
+// createSimulation compiles it), whose paths are parameters of each point and whose
+// accumulators are states: the bytes of the kernel of scripts/wasm/build.sh, which the wasmtime
+// host runs.
+test("page_compiles_kernel_2", async () => {
+  const a = artifacts();
+  const { compiler, sbml } = await modules();
+  const sbmlCompiler = await createCompiler({ compiler });
+  const driven = sbmlCompiler.compileKernel(sbml, { driven: ["S_ext", "P_ext"] });
+  const { model, state_ids: states, parameter_ids: parameters } = driven.description;
+  assert.equal(driven.description.version, "kernel/2");
+  assert.deepEqual(
+    model.driven.map((d) => d.id),
+    ["S_ext", "P_ext"],
+  );
+  for (const d of model.driven) {
+    assert.equal(states[d.exchange], `${d.id}__exchange`);
+    assert.equal(parameters[d.value], `${d.id}__value`);
+    assert.equal(parameters[d.slope], `${d.id}__slope`);
+    assert.equal(d.amount, false);
+    assert.ok(!states.includes(d.id));
+  }
+  assert.equal(parameters[model.t_ref], "driven__t_ref");
+  const built = readFileSync(join(a.SBMLSIM_KERNELS, "spt_liver_cell", "kernel.wasm"));
+  assert.ok(Buffer.from(driven.wasm).equals(built), "kernel.wasm");
+  const json = readFileSync(join(a.SBMLSIM_KERNELS, "spt_liver_cell", "kernel.json"), "utf8");
+  assert.deepEqual(driven.description, JSON.parse(json), "kernel.json");
 });
 
 test("engine_solver_is_refused_in_the_browser", async () => {

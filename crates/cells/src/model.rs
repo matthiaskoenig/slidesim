@@ -32,13 +32,145 @@ enum Source {
     State(usize, Volume),
     /// A parameter after the assignment rules.
     Parameter(usize),
+    /// A driven species: its path at the time of the outputs, as a concentration.
+    Drive(Drive, Option<usize>),
 }
 
-/// A species exchanged with the blood: its state, and how its value is a concentration.
+/// The driven species of a model compiled with the linked species driven: per linked species
+/// (in the order of [`contracts::CellsSpec::species`]) its path and accumulator, and the
+/// parameter of the reference time of the paths (`driven__t_ref`; none without linked
+/// species).
+#[derive(Debug, Clone)]
+pub(crate) struct Drives {
+    pub(crate) species: Vec<Drive>,
+    pub(crate) t_ref: Option<usize>,
+}
+
+/// A driven species: the parameters of its path (`X__value`, `X__slope`), its accumulator
+/// state (`X__exchange`, an amount) and, for a species whose path is an amount
+/// (`hasOnlySubstanceUnits`), the parameter of the volume of the blood, by which the
+/// concentration of the blood is multiplied.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Link {
-    pub(crate) state: usize,
-    pub(crate) volume: Volume,
+pub(crate) struct Drive {
+    pub(crate) value: usize,
+    pub(crate) slope: usize,
+    pub(crate) exchange: usize,
+    pub(crate) amount: Option<usize>,
+}
+
+impl Drives {
+    /// The parameters of the paths of a cell of the parameters `p` over an advance which starts
+    /// at the time `m0` of the model, as `(index, value)` into `out` (cleared first): for each
+    /// species `path[s] = [value, slope]`, the concentration of the blood at the start (in the
+    /// model's units) and its slope per s, and the reference time `m0`. A model whose time unit
+    /// is `time_unit_s` s reads a slope per its time unit; a path of an amount is the
+    /// concentration times the volume of the blood.
+    pub(crate) fn values(
+        &self,
+        p: &[f64],
+        path: &[[f64; 2]],
+        m0: f64,
+        time_unit_s: f64,
+        out: &mut Vec<(usize, f64)>,
+    ) {
+        out.clear();
+        for (drive, &[value, slope]) in self.species.iter().zip(path) {
+            let scale = drive.amount.map_or(1.0, |v| p[v]);
+            out.push((drive.value, value * scale));
+            out.push((drive.slope, slope * time_unit_s * scale));
+        }
+        out.extend(self.t_ref.map(|t| (t, m0)));
+    }
+
+    /// The indices of the parameters of the paths, in the order of [`Drives::values`].
+    #[cfg(feature = "native")]
+    pub(crate) fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.species
+            .iter()
+            .flat_map(|d| [d.value, d.slope])
+            .chain(self.t_ref)
+    }
+
+    /// Writes the paths of [`Drives::values`] into the parameters `p` of a cell.
+    pub(crate) fn write(
+        &self,
+        p: &mut [f64],
+        path: &[[f64; 2]],
+        m0: f64,
+        time_unit_s: f64,
+        scratch: &mut Vec<(usize, f64)>,
+    ) {
+        self.values(p, path, m0, time_unit_s, scratch);
+        for &(k, v) in scratch.iter() {
+            p[k] = v;
+        }
+    }
+
+    /// Sets the accumulators of the state `y` of a cell to 0, so that after an advance they hold
+    /// the amounts exchanged over it.
+    pub(crate) fn reset(&self, y: &mut [f64]) {
+        for drive in &self.species {
+            y[drive.exchange] = 0.0;
+        }
+    }
+
+    /// The accumulators of the state `y` of a cell into `exchange`, one per species.
+    pub(crate) fn read(&self, y: &[f64], exchange: &mut [f64]) {
+        for (drive, e) in self.species.iter().zip(exchange) {
+            *e = y[drive.exchange];
+        }
+    }
+}
+
+/// Checks an advance of `n` cells of `nb` linked species from `t0` to `t1` (s) along the
+/// paths `path`, with the amounts exchanged into `exchange`: the number of values, the time and
+/// finite paths.
+pub(crate) fn check_driven_advance(
+    n: usize,
+    nb: usize,
+    t0: f64,
+    t1: f64,
+    path: &[[f64; 2]],
+    exchange: &[f64],
+) -> Result<()> {
+    let values = [
+        ("path values", path.len()),
+        ("exchange values", exchange.len()),
+    ];
+    check_advance(n, nb, t0, t1, &values)?;
+    check_path(path)
+}
+
+/// Checks the arguments of an advance of `n` cells of `nb` linked species from `t0` to `t1`
+/// (s): `values` of each of `what` per cell and species.
+pub(crate) fn check_advance(
+    n: usize,
+    nb: usize,
+    t0: f64,
+    t1: f64,
+    values: &[(&str, usize)],
+) -> Result<()> {
+    if let Some((what, len)) = values.iter().find(|(_, len)| *len != n * nb) {
+        return Err(CellsError::Invalid(format!(
+            "{len} {what} for {n} cells of {nb} species"
+        )));
+    }
+    if !(t0.is_finite() && t1.is_finite() && t0 <= t1) {
+        return Err(CellsError::Invalid(format!(
+            "an advance of the cells from t = {t0} s to t = {t1} s"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the paths of an advance: finite values.
+pub(crate) fn check_path(path: &[[f64; 2]]) -> Result<()> {
+    match path.iter().flatten().find(|v| !v.is_finite()) {
+        Some(v) => Err(CellsError::Invalid(format!(
+            "a path of the blood which is not finite ({v})"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The volume which divides the value of a species into its concentration.
@@ -69,11 +201,16 @@ impl Volume {
 /// with it); for the batched path ([`CellSolverKind::Batched`]) it also holds the QFunction of
 /// the model. Without the feature `native`, the batched kernel of the model instead
 /// ([`CellModel::from_kernel`]), which the host compiled and links.
+///
+/// The model is compiled with the linked species driven on every target (sbmlsim-core's driven
+/// species: their states replaced by the paths `X__value`, `X__slope`, `driven__t_ref` and the
+/// accumulators `X__exchange`), and the cells advance along the paths of the blood with
+/// [`crate::CellSolver::advance_driven`].
 pub struct CellModel {
     #[cfg(feature = "native")]
     pub(crate) model: CModel,
     pub(crate) description: Arc<ModelDescription>,
-    pub(crate) links: Vec<Link>,
+    pub(crate) drives: Drives,
     /// For the batched path.
     #[cfg(feature = "native")]
     pub(crate) qfunction: Option<Arc<QModel>>,
@@ -102,27 +239,98 @@ fn check_tolerances(spec: &CellsSpec) -> Result<()> {
     Ok(())
 }
 
-/// The checks of the model `description` against `spec`, on every path ([`CellModel::new`]):
-/// its links.
-fn check(description: &ModelDescription, spec: &CellsSpec) -> Result<Vec<Link>> {
-    let links = links(description, spec)?;
+/// The checks of the model `description` without driven species against `spec`
+/// ([`CellModel::new`]): its links (the linked species states of the model in the blood
+/// compartment) and [`check_rest`].
+#[cfg(feature = "native")]
+fn check(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
+    check_links(description, spec)?;
+    check_rest(description, spec)
+}
+
+/// The checks of [`check`] but the links: the volumes, the parameters and the outputs.
+fn check_rest(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
     check_volumes(description, spec)?;
     check_parameters(description, spec)?;
-    check_outputs(description, spec)?;
-    Ok(links)
+    check_outputs(description, spec)
+}
+
+/// The checks of the model `description`, compiled with the linked species of `spec` driven,
+/// against `spec`: its driven species are the linked species, and [`check_rest`]. The
+/// compartments of the linked species are those of the model without driven species, which
+/// `check` checks (a driven model has no species state left to read them from).
+fn check_driven(description: &ModelDescription, spec: &CellsSpec) -> Result<Drives> {
+    check_rest(description, spec)?;
+    let driven = &description.driven;
+    let ids: Vec<&str> = driven.iter().map(|d| d.id.as_str()).collect();
+    let linked: Vec<&str> = spec.species.iter().map(|l| l.species.as_str()).collect();
+    if ids != linked {
+        return Err(CellsError::Model {
+            message: format!(
+                "the model {} drives the species [{}], not the linked species of \
+                 cells.species [{}]",
+                description.id,
+                ids.join(", "),
+                linked.join(", ")
+            ),
+        });
+    }
+    let blood = description
+        .parameters
+        .iter()
+        .position(|p| p.id == spec.volumes.blood)
+        .expect("check_volumes found the blood compartment among the parameters");
+    let species = driven
+        .iter()
+        .map(|d| Drive {
+            value: d.value as usize,
+            slope: d.slope as usize,
+            exchange: d.exchange as usize,
+            amount: d.amount.then_some(blood),
+        })
+        .collect();
+    Ok(Drives {
+        species,
+        t_ref: description.t_ref.map(|t| t as usize),
+    })
+}
+
+/// What of the model `description` a stepper of the engine keeps from one advance to the next
+/// besides the state, which a restore of the cells cannot take back: events (the values of their
+/// triggers, pending executions, the parameters they assigned) or algebraic rules (the memories
+/// of the projection on the algebraic equations); none for a model of neither. Discontinuities
+/// alone (roots without events) leave nothing: the stepper keeps the state of the events only,
+/// one entry per event.
+#[cfg(feature = "native")]
+pub(crate) fn stateful(description: &ModelDescription) -> Option<&'static str> {
+    if !description.events.is_empty() {
+        Some("events")
+    } else if description.n_algebraic > 0 {
+        Some("algebraic rules")
+    } else {
+        None
+    }
+}
+
+/// The ids of the species `spec` links, which the model drives.
+#[cfg(feature = "native")]
+fn linked_ids(spec: &CellsSpec) -> Vec<String> {
+    spec.species.iter().map(|l| l.species.clone()).collect()
 }
 
 impl CellModel {
     /// The cell model of the batched kernel `kernel` (`kernel.json` of sbmlsim-core, which the
     /// host compiled from the SBML of the study and links), checked as `spec` uses it, as
     /// [`CellModel::new`] checks a model: on [`KernelLayout::model`]. Without the feature
-    /// `native`.
+    /// `native`. The kernel drives the linked species; the compartments of the linked species
+    /// cannot be checked (its description has no state of them left): the native paths check
+    /// them on the same study.
     ///
     /// Errors: [`CellsError::EngineNeedsNative`] for the engine path; [`CellsError::Model`] for
-    /// a kernel whose states or parameters are not those of its model; [`CellsError::Unsupported`]
-    /// for a model the kernel does not integrate (events, delays, algebraic rules), and for an
-    /// output which is the target of a rule of a kernel which cannot evaluate rules (no
-    /// `assigned_ids`), and the errors of the checks of [`CellModel::new`].
+    /// a kernel of another contract than `kernel/2`, whose states or parameters are not those
+    /// of its model or which drives other species than the linked ones;
+    /// [`CellsError::Unsupported`] for a model the kernel does not integrate (events, delays,
+    /// algebraic rules), and the errors of the checks of [`CellModel::new`].
     #[cfg(not(feature = "native"))]
     pub fn from_kernel(spec: &CellsSpec, kernel: KernelLayout) -> Result<CellModel> {
         if spec.solver == CellSolverKind::Engine {
@@ -131,57 +339,60 @@ impl CellModel {
         check_tolerances(spec)?;
         kernel.check()?;
         let description = Arc::new(kernel.model.clone());
-        let links = check(&description, spec)?;
-        if kernel.assigned_ids.is_none()
-            && let Some(id) = spec
-                .outputs
-                .iter()
-                .find(|id| description.parameters.iter().any(|p| &p.id == *id))
-        {
-            return Err(CellsError::Model {
-                message: format!(
-                    "cells.outputs '{id}' is the target of an assignment rule, and the kernel \
-                     cannot evaluate rules (its kernel.json has no assigned_ids: a kernel of \
-                     sbmlsim-core without sbmlsim_kernel_assign)"
-                ),
-            });
-        }
+        let drives = check_driven(&description, spec)?;
         Ok(CellModel {
             description,
-            links,
+            drives,
             kernel,
         })
     }
 
-    /// The model `model_sbml` (an SBML document), translated to C and compiled once (`sbmlsim_c`,
-    /// cached across processes and runs, see [`sbmlsim_c::Library::build`]: process 0 first,
-    /// then the others, which load it from the cache, see `first_on_root`), and
-    /// checked as `spec` uses it: every linked species is a species state of the model in the
-    /// blood compartment, both volumes are settable compartments, every parameter a settable
+    /// The model `model_sbml` (an SBML document) with the linked species driven
+    /// ([`sbmlsim_c::generate_with`]), translated to C and compiled once (`sbmlsim_c`, cached
+    /// across processes and runs, see [`sbmlsim_c::Library::build`]: process 0 first, then the
+    /// others, which load it from the cache, see `first_on_root`), and checked as `spec` uses it:
+    /// every linked species is a species state of the model in the blood compartment (of the model
+    /// without driven species), both volumes are settable compartments, every parameter a settable
     /// entity, every output a state or the target of an assignment rule, and both tolerances
-    /// positive. For the batched path, also the QFunction of the model, compiled the same way
-    /// (see `QModel`). Collective.
+    /// positive. For the batched path, also the QFunction of the model, compiled the same way (see
+    /// `QModel`). Collective.
     ///
     /// Errors: [`CellsError::Tolerance`], [`CellsError::UnknownId`] (listing what the model
     /// has) and [`CellsError::Invalid`] for the checks; on every process,
     /// [`CellsError::Model`] if the model cannot be translated, compiled or loaded, and
     /// [`CellsError::Unsupported`] for a model the batched path does not integrate (events,
-    /// delays, algebraic rules). With the feature `native`.
+    /// delays, algebraic rules); [`CellsError::Unrestorable`] on the engine path for a model
+    /// with events or algebraic rules (the coupling repeats advances from checkpoints,
+    /// [`crate::CellSolver::restore`], which the engine cannot take back for those). With the
+    /// feature `native`.
     #[cfg(feature = "native")]
     pub fn new(comm: &Comm, spec: &CellsSpec, model_sbml: &str) -> Result<CellModel> {
         check_tolerances(spec)?;
-        let (model, description) = first_on_root(comm, || compile(model_sbml))?;
-        let links = check(&description, spec)?;
+        // The links on the model without driven species: the C code only, not compiled.
+        let undriven = sbmlsim_c::generate(model_sbml).map_err(|e| CellsError::Model {
+            message: e.to_string(),
+        })?;
+        check(&undriven.description, spec)?;
+        if spec.solver == CellSolverKind::Engine
+            && let Some(feature) = stateful(&undriven.description)
+        {
+            return Err(CellsError::Unrestorable {
+                feature: feature.to_string(),
+            });
+        }
+        let driven = linked_ids(spec);
+        let (model, description) = first_on_root(comm, || compile(model_sbml, &driven))?;
+        let drives = check_driven(&description, spec)?;
         let qfunction = match spec.solver {
             CellSolverKind::Batched => Some(Arc::new(first_on_root(comm, || {
-                QModel::new(model_sbml, &description)
+                QModel::new(model_sbml, &driven, &description)
             })?)),
             CellSolverKind::Engine => None,
         };
         Ok(CellModel {
             model,
             description,
-            links,
+            drives,
             qfunction,
         })
     }
@@ -201,9 +412,9 @@ fn first_on_root<T>(comm: &Comm, build: impl Fn() -> Result<T>) -> Result<T> {
     agree(comm, local)
 }
 
-/// The QFunction of a model for the batched path ([`sbmlsim_c::generate_qfunction`]): the model
-/// with the Rosenbrock integrator RODAS4, step attempts per point until it is done or failed, at
-/// most a number per application (`RosenbrockContext::attempts`).
+/// The QFunction of a model for the batched path ([`sbmlsim_c::generate_qfunction_with`]): the
+/// model with the Rosenbrock integrator RODAS4, step attempts per point until it is done or
+/// failed, at most a number per application (`RosenbrockContext::attempts`).
 #[cfg(feature = "native")]
 pub(crate) struct QModel {
     pub(crate) q: QSource,
@@ -217,12 +428,13 @@ pub(crate) struct QModel {
 
 #[cfg(feature = "native")]
 impl QModel {
-    /// The QFunction of `sbml`, whose model of the C target is the one of `description`.
+    /// The QFunction of `sbml` with the species `driven` driven, whose model of the C target is
+    /// the one of `description`.
     ///
     /// Errors: [`CellsError::Unsupported`] for events, delays and algebraic rules, and for what
     /// else the QFunction target refuses; [`CellsError::Model`] if it cannot be generated,
     /// compiled or loaded.
-    fn new(sbml: &str, description: &ModelDescription) -> Result<QModel> {
+    fn new(sbml: &str, driven: &[String], description: &ModelDescription) -> Result<QModel> {
         let refused = [
             (!description.events.is_empty(), "events"),
             (description.n_delays > 0, "delays"),
@@ -236,7 +448,7 @@ impl QModel {
         let model_error = |e: CError| CellsError::Model {
             message: e.to_string(),
         };
-        let q = sbmlsim_c::generate_qfunction(sbml).map_err(|e| match e {
+        let q = sbmlsim_c::generate_qfunction_with(sbml, driven).map_err(|e| match e {
             CError::Unsupported { feature } => CellsError::Unsupported { feature },
             e => model_error(e),
         })?;
@@ -305,7 +517,7 @@ pub(crate) struct Work {
 impl Outputs {
     /// The outputs of `spec` with the model `model`.
     pub(crate) fn new(model: &CellModel, spec: &CellsSpec) -> Outputs {
-        let (values, sources) = outputs(&model.description, spec);
+        let (values, sources) = outputs(&model.description, &model.drives, spec);
         Outputs {
             #[cfg(feature = "native")]
             model: model.model.clone(),
@@ -358,6 +570,11 @@ impl Outputs {
             out.push(match *source {
                 Source::State(i, volume) => state[i] / volume.of(p, state),
                 Source::Parameter(k) => p[k],
+                Source::Drive(drive, t_ref) => {
+                    let t0 = t_ref.map_or(0.0, |k| p[k]);
+                    let value = p[drive.value] + p[drive.slope] * (t - t0);
+                    value / drive.amount.map_or(1.0, |v| p[v])
+                }
             });
         }
     }
@@ -405,9 +622,16 @@ impl Outputs {
 
 /// The outputs of the cells (see [`CellSolver::output_values`]) and how each is computed: the
 /// states, a species of a concentration stored as its amount divided by its compartment, then
-/// the outputs of `spec` which are parameters (targets of assignment rules; the check of the
-/// outputs makes sure every output is a state or one of these).
-fn outputs(description: &ModelDescription, spec: &CellsSpec) -> (Vec<OutputValue>, Vec<Source>) {
+/// the driven species of `drives` (the linked species of the driven coupling, which are no
+/// states: the concentration of their path at the time of the outputs, the blood the cells
+/// see, in the blood compartment), then the outputs of `spec` which are parameters (targets of
+/// assignment rules; the check of the outputs makes sure every output is a state, a driven
+/// species or one of these).
+fn outputs(
+    description: &ModelDescription,
+    drives: &Drives,
+    spec: &CellsSpec,
+) -> (Vec<OutputValue>, Vec<Source>) {
     let mut values = Vec::new();
     let mut sources = Vec::new();
     for (i, state) in description.states.iter().enumerate() {
@@ -445,8 +669,17 @@ fn outputs(description: &ModelDescription, spec: &CellsSpec) -> (Vec<OutputValue
         });
         sources.push(Source::State(i, volume));
     }
+    for (link, drive) in spec.species.iter().zip(&drives.species) {
+        values.push(OutputValue {
+            id: link.species.clone(),
+            compartment: Some(spec.volumes.blood.clone()),
+        });
+        sources.push(Source::Drive(*drive, drives.t_ref));
+    }
     for id in &spec.outputs {
-        if description.states.iter().any(|s| &s.id == id) {
+        if description.states.iter().any(|s| &s.id == id)
+            || description.driven.iter().any(|d| &d.id == id)
+        {
             continue;
         }
         if let Some(k) = description.parameters.iter().position(|p| &p.id == id) {
@@ -468,67 +701,60 @@ fn outputs(description: &ModelDescription, spec: &CellsSpec) -> (Vec<OutputValue
     (values, sources)
 }
 
-/// The model of `sbml` compiled to native code, and its description.
+/// The model of `sbml` with the species `driven` driven, compiled to native code, and its
+/// description.
 #[cfg(feature = "native")]
-fn compile(sbml: &str) -> Result<(CModel, Arc<ModelDescription>)> {
+fn compile(sbml: &str, driven: &[String]) -> Result<(CModel, Arc<ModelDescription>)> {
     let model_error = |e: sbmlsim_c::CError| CellsError::Model {
         message: e.to_string(),
     };
-    let source = sbmlsim_c::generate(sbml).map_err(model_error)?;
+    let source = sbmlsim_c::generate_with(sbml, driven).map_err(model_error)?;
     let library = Library::build(&source.code).map_err(model_error)?;
     let model = CModel::new(library, &source.description).map_err(model_error)?;
     Ok((model, Arc::new(source.description)))
 }
 
-/// The links of the species of `spec` to the states of the model: each a species state in the
-/// blood compartment.
-fn links(description: &ModelDescription, spec: &CellsSpec) -> Result<Vec<Link>> {
+/// The links of the species of `spec` to the states of the model without driven species: each a
+/// species state in the blood compartment, which is a state or a parameter where the species
+/// is stored as an amount.
+#[cfg(feature = "native")]
+fn check_links(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
     let blood = &spec.volumes.blood;
-    spec.species
-        .iter()
-        .map(|link| {
-            let id = &link.species;
-            let found = description
-                .states
-                .iter()
-                .enumerate()
-                .find_map(|(i, s)| match &s.kind {
-                    EntityKind::Species {
-                        compartment,
-                        stores_concentration,
-                        ..
-                    } if &s.id == id => Some((i, compartment, *stores_concentration)),
-                    _ => None,
-                });
-            let Some((state, compartment, stores_concentration)) = found else {
-                return Err(unknown(
-                    "cells.species",
-                    id,
-                    "species which is a state",
-                    description.states.iter().filter(|s| is_species(&s.kind)),
-                ));
-            };
-            if compartment != blood {
-                return Err(CellsError::Invalid(format!(
-                    "cells.species '{id}' is in the compartment '{compartment}', not in the \
+    spec.species.iter().try_for_each(|link| {
+        let id = &link.species;
+        let found = description.states.iter().find_map(|s| match &s.kind {
+            EntityKind::Species {
+                compartment,
+                stores_concentration,
+                ..
+            } if &s.id == id => Some((compartment, *stores_concentration)),
+            _ => None,
+        });
+        let Some((compartment, stores_concentration)) = found else {
+            return Err(unknown(
+                "cells.species",
+                id,
+                "species which is a state",
+                description.states.iter().filter(|s| is_species(&s.kind)),
+            ));
+        };
+        if compartment != blood {
+            return Err(CellsError::Invalid(format!(
+                "cells.species '{id}' is in the compartment '{compartment}', not in the \
                      blood compartment '{blood}' (cells.volumes.blood)"
-                )));
-            }
-            let volume = if stores_concentration {
-                Volume::None
-            } else if let Some(i) = description.parameters.iter().position(|p| &p.id == blood) {
-                Volume::Parameter(i)
-            } else if let Some(i) = description.states.iter().position(|s| &s.id == blood) {
-                Volume::State(i)
-            } else {
-                return Err(CellsError::Invalid(format!(
-                    "the compartment '{blood}' of the species '{id}' is neither a state nor a \
+            )));
+        }
+        let volume = stores_concentration
+            || description.parameters.iter().any(|p| &p.id == blood)
+            || description.states.iter().any(|s| &s.id == blood);
+        if !volume {
+            return Err(CellsError::Invalid(format!(
+                "the compartment '{blood}' of the species '{id}' is neither a state nor a \
                      parameter of the model"
-                )));
-            };
-            Ok(Link { state, volume })
-        })
-        .collect()
+            )));
+        }
+        Ok(())
+    })
 }
 
 /// Both volumes of `spec` are settable compartments of the model.
@@ -578,8 +804,8 @@ fn check_parameters(description: &ModelDescription, spec: &CellsSpec) -> Result<
     Ok(())
 }
 
-/// Every output of `spec` is a state of the model or the target of an assignment rule (a
-/// parameter which no change may set).
+/// Every output of `spec` is a state of the model, a driven species or the target of an
+/// assignment rule (a parameter which no change may set).
 fn check_outputs(description: &ModelDescription, spec: &CellsSpec) -> Result<()> {
     let outputs = || {
         description
@@ -588,7 +814,7 @@ fn check_outputs(description: &ModelDescription, spec: &CellsSpec) -> Result<()>
             .chain(description.parameters.iter().filter(|p| !p.settable))
     };
     for id in &spec.outputs {
-        if !outputs().any(|e| &e.id == id) {
+        if !outputs().any(|e| &e.id == id) && !description.driven.iter().any(|d| &d.id == id) {
             return Err(unknown(
                 "cells.outputs",
                 id,
@@ -600,6 +826,7 @@ fn check_outputs(description: &ModelDescription, spec: &CellsSpec) -> Result<()>
     Ok(())
 }
 
+#[cfg(feature = "native")]
 fn is_species(kind: &EntityKind) -> bool {
     matches!(kind, EntityKind::Species { .. })
 }

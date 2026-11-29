@@ -1,7 +1,8 @@
-//! End to end tests of coupled runs of cell models and fields by Strang splitting
-//! (`slidesim run` with `cells`): the order of the splitting against the solution of a linear
-//! system of ODEs (`testdata/studies/cells_manufactured`), and the conservation of the
-//! substance in the blood and the cells (`testdata/studies/cells_toy/cells.study.json`).
+//! End to end tests of coupled runs of cell models and fields (`slidesim run` with `cells`): the
+//! convergence of the driven coupling in the split step against the solution of a linear system
+//! of ODEs (`testdata/studies/cells_manufactured`), and the conservation of the substance in the
+//! blood and the cells (`testdata/studies/cells_toy/cells.study.json`; the other tests of the
+//! driven coupling are `driven`).
 
 mod common;
 
@@ -97,14 +98,12 @@ fn exp_times(m: [[f64; 2]; 2], t: f64, x: [f64; 2]) -> [f64; 2] {
 /// `u` (porosity 0.5, decay `k_u` = 0.05/s, initial 1 mM) and identical cells of the linear model
 /// (`a` = `A`, uptake `k` = 0.1/s, decay `d` = 0.01/s, `V_c/V_b` = 1) stay uniform, with
 /// `u' = -k_u u - k (u - a) V_c/V_b` and `a' = k (u - a) - d a`: the solution is that of this
-/// linear system. (Without the decay of the field the transport would leave the uniform field
-/// as it is, and the splitting would be exact.) Split steps of 8, 4, 2 and 1 s with transport
-/// steps of 1/16 of the split step, the cells integrated to 1e-12: the error at 32 s falls at
-/// second order. The cell steps of adjacent split steps are merged into one but at the output at
-/// 16 s, where they are apart: that output is of second order too.
+/// linear system. Split steps of 8, 4, 2 and 1 s with transport steps of 1/16 of the split step,
+/// the cells integrated to 1e-12, by the driven coupling: the error at 16 and 32 s falls with
+/// the split step at an observed order of at least 1.7 (measured 1.83 to 2.69: second order).
 #[test]
-fn strang_order_two() {
-    let dir = scratch("strang_order_two");
+fn driven_converges_in_the_split_step() {
+    let dir = scratch("driven_converges_in_the_split_step");
     let study = testdata("studies/cells_manufactured/study.json");
     let (k_u, k, d) = (0.05, 0.1, 0.01);
     let m = [[-k_u - k, k], [k, -k - d]];
@@ -127,7 +126,7 @@ fn strang_order_two() {
                 let spread = values
                     .iter()
                     .fold(0.0_f64, |m, v| m.max((v - values[0]).abs()));
-                assert!(spread <= 1e-12, "{spread:e}");
+                assert!(spread <= 1e-11, "{spread:e}");
             }
             error[index - 1] = (u[0] - exact[0]).abs().max((a[0] - exact[1]).abs());
             eprintln!(
@@ -145,7 +144,7 @@ fn strang_order_two() {
         eprintln!("t = {t} s: errors {errors:?}, orders {orders:?}");
         for order in &orders {
             assert!(
-                *order >= 1.9,
+                *order >= 1.7,
                 "t = {t} s: errors {errors:?}, orders {orders:?}"
             );
         }
@@ -180,25 +179,17 @@ fn coupled_conservation_on_generated_lobule() {
     conservation("coupled_conservation_on_generated_lobule", LOBULE, false);
 }
 
-/// The linear model on the generated lobule for 1 h with split steps of 240, 120 and 60 s and
-/// the same transport steps: the amount in the cells at 1 h converges at second order, the
-/// ratio of the successive differences at least 3.5 (4 for an error of exactly second order).
-///
-/// The transport is 100 times slower than in the study (the portal pressure and the diffusion
-/// coefficient): second order needs split steps short against the time in which the transport
-/// replenishes the blood the cells deplete. At the flow of the study that time is seconds, and
-/// over split steps of minutes the cells deplete their blood without replenishment: an error of
-/// first order (the ratio is 1.9 there, the amounts of split steps of 120 and 60 s 3 % apart).
+/// The linear model on the generated lobule for 1 h by the driven coupling with split steps of
+/// 240, 120 and 60 s and the transport steps of the study: the amounts in the cells at 1 h
+/// converge, those of 120 and 60 s within 1e-5 of each other (measured 2.8e-6, where Strang
+/// splitting left 3 %) and the ratio of the successive differences at least 2 (measured 2.5).
 #[test]
-fn strang_order_two_on_generated_lobule() {
-    let dir = scratch("strang_order_two_on_generated_lobule");
+fn driven_converges_on_generated_lobule() {
+    let dir = scratch("driven_converges_on_generated_lobule");
     let mut amounts = Vec::new();
     for split in [240.0, 120.0, 60.0] {
         let name = format!("split_{split}");
         let study = variant(&testdata(LOBULE), &dir, &name, |doc| {
-            assert_eq!(doc["perfusion"]["boundaries"][0]["tag"], "portal_wall");
-            doc["perfusion"]["boundaries"][0]["pressure"] = Value::from(3.9);
-            doc["fields"][0]["diffusion"] = Value::from(10.0);
             doc["cells"]["split_step"] = Value::from(split);
             doc["time"]["outputs"] = serde_json::json!([0.0, 3600.0]);
         });
@@ -215,7 +206,11 @@ fn strang_order_two_on_generated_lobule() {
     }
     let ratio = (amounts[0] - amounts[1]) / (amounts[1] - amounts[2]);
     eprintln!("amounts {amounts:?}, ratio of the differences {ratio}");
-    assert!(ratio >= 3.5, "{amounts:?}: {ratio}");
+    assert!(ratio >= 2.0, "{amounts:?}: {ratio}");
+    assert!(
+        (amounts[1] - amounts[2]).abs() <= 1e-5 * amounts[2],
+        "{amounts:?}"
+    );
 }
 
 /// The study `study` (of `testdata`), the linear model without decay, conserves the substance
@@ -256,7 +251,8 @@ fn conservation(name: &str, study: &str, adaptive: bool) {
         let duration = times[k] - times[k - 1];
         // The balance of the field closes with the exchange.
         let residual = term("storage_rate")
-            - (term("source") + boundary + term("exchange") - term("advection_defect"));
+            - (term("source") + boundary + term("exchange") + term("positivity")
+                - term("advection_defect"));
         let scale = term("storage_rate")
             .abs()
             .max(boundary.abs())

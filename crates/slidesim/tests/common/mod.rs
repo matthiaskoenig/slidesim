@@ -163,3 +163,22 @@ pub fn relative_difference(a: &[f64], b: &[f64]) -> f64 {
         .fold(0.0, f64::max)
         / scale
 }
+
+/// The names of the cell data arrays of the `.vtu` file `path` (of its first piece).
+pub fn vtu_names(path: &Path) -> Vec<String> {
+    let bytes = std::fs::read(path).unwrap();
+    let marker = find(&bytes, b"<AppendedData", 0).expect("appended data");
+    let text = String::from_utf8_lossy(&bytes[..marker]).into_owned();
+    let start = text.find("<CellData").expect("cell data");
+    let end = start
+        + text[start..]
+            .find("</CellData>")
+            .expect("end of the cell data");
+    text[start..end]
+        .match_indices("Name=\"")
+        .map(|(at, m)| {
+            let rest = &text[start + at + m.len()..];
+            rest[..rest.find('"').unwrap()].to_string()
+        })
+        .collect()
+}

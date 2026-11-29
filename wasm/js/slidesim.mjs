@@ -15,7 +15,8 @@
 //   stdout and stderr is kept for the messages of a trap), and `slidesim_kernel.init`,
 //   `slidesim_kernel.advance` and `slidesim_kernel.assign`, which are bound late, to the kernel
 //   once it is instantiated.
-// - The kernel (`compileKernel` of the SBML text with `compiler.wasm`) is instantiated after
+// - The kernel (`compileKernel` of the SBML text with `compiler.wasm`, of the contract `kernel/2`
+//   of sbmlsim-core, with the linked species of `cells.species` driven) is instantiated after
 //   slidesim, with the same memory and `mathlib.wasm`.
 //
 // Each simulation has its own instance of `slidesim.wasm`: after a trap (a panic, an allocation
@@ -529,7 +530,10 @@ export async function createSimulation(options) {
   let kernel = null;
   if (cells) {
     const sbmlCompiler = await createCompiler({ compiler: await toModule(compiler, "compiler.wasm") });
-    kernel = sbmlCompiler.compileKernel(sbml);
+    // The coupling drives the linked species.
+    kernel = sbmlCompiler.compileKernel(sbml, {
+      driven: study.cells.species.map((link) => link.species),
+    });
   }
 
   const wasi = new Wasi();

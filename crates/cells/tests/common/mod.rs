@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use ceed::{Ceed, DEFAULT_RESOURCE};
+use cells::{CellSolver, CellStats};
 use contracts::{
     CellParameter, CellSolverKind, CellsSpec, Coefficient, LengthUnit, MeshSource, SCENE_VERSION,
     Scene, SpeciesLink, Table, Units, VolumeLink,
@@ -93,6 +94,31 @@ pub fn linear_spec(parameters: Vec<CellParameter>) -> CellsSpec {
         outputs: vec!["uptake_rate".to_string()],
         balance: true,
     }
+}
+
+/// Advances `cells` from `t0` to `t1` (s) with the linked species driven at the constant
+/// concentrations `blood` (per cell and species, `[value, 0]` paths), into `exchange` (as long
+/// as `blood`) the amounts the cells exchanged.
+pub fn advance_held(
+    cells: &mut (impl CellSolver + ?Sized),
+    t0: f64,
+    t1: f64,
+    blood: &[f64],
+    exchange: &mut [f64],
+) -> cells::Result<CellStats> {
+    let path: Vec<[f64; 2]> = blood.iter().map(|&b| [b, 0.0]).collect();
+    cells.advance_driven(t0, t1, &path, exchange)
+}
+
+/// [`advance_held`] without the exchange.
+pub fn advance(
+    cells: &mut (impl CellSolver + ?Sized),
+    t0: f64,
+    t1: f64,
+    blood: &[f64],
+) -> cells::Result<CellStats> {
+    let mut exchange = vec![0.0; blood.len()];
+    advance_held(cells, t0, t1, blood, &mut exchange)
 }
 
 /// The discretization of the finest level of `mesh`, as the fields have it.

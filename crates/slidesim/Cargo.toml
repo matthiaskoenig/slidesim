@@ -17,5 +17,8 @@ serde_json = "1"
 simulation = { path = "../simulation" }
 
 [dev-dependencies]
+# The example cells_probe (the cells alone along prescribed paths, `cells::probe`).
+ceed = { path = "../ceed" }
+cells = { path = "../cells" }
 serde_json = "1"
 test-support = { path = "../test-support" }

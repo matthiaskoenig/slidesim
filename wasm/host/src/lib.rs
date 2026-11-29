@@ -7,16 +7,15 @@
 //!
 //! - `slidesim.wasm`, a WASI preview 1 reactor (its `_initialize` is called first), imports
 //!   `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`, the functions
-//!   of the batched kernel (`kernel/1` of sbmlsim-core: `sbmlsim_kernel_init(n, parameters,
+//!   of the batched kernel (`kernel/2` of sbmlsim-core: `sbmlsim_kernel_init(n, parameters,
 //!   state) -> i32`, `sbmlsim_kernel_advance(n, state, parameters, control, counts, context,
 //!   scratch) -> i32` and `sbmlsim_kernel_assign(n, state, parameters, control) -> i32`, byte
-//!   offsets into the memory of slidesim). A kernel without `sbmlsim_kernel_assign` (before it
-//!   was added to sbmlsim-core) is linked too: `assign` is then an error if called, which slidesim
-//!   never does for such a kernel (it refuses outputs of rule targets without `assigned_ids`).
-//!   slidesim imports its memory (`env.memory`): the host creates it, at the minimum of the
-//!   import and with the cap as its maximum, and gives the same memory to the kernel, which is
-//!   instantiated after slidesim: the imports of slidesim are bound late, to host functions which
-//!   call the kernel once it is there.
+//!   offsets into the memory of slidesim; the paths of driven species are parameters of the
+//!   points, so a driven kernel has the same functions). slidesim imports its memory
+//!   (`env.memory`): the host creates it, at the minimum of the import and with the cap as its
+//!   maximum, and gives the same memory to the kernel, which is instantiated after slidesim: the
+//!   imports of slidesim are bound late, to host functions which call the kernel once it is
+//!   there.
 //! - `mathlib.wasm` of sbmlsim-core (no imports), whose functions the kernel imports as `math.*`.
 //! - `kernel.wasm` with `env.memory` (slidesim's memory) and `math.*`.
 //!
@@ -152,8 +151,7 @@ type AdvanceArgs = (i32, i32, i32, i32, i32, i32, i32);
 struct Kernel {
     init: TypedFunc<(i32, i32, i32), i32>,
     advance: TypedFunc<AdvanceArgs, i32>,
-    /// None for a kernel before `sbmlsim_kernel_assign`.
-    assign: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
+    assign: TypedFunc<(i32, i32, i32, i32), i32>,
 }
 
 struct State {
@@ -175,6 +173,8 @@ struct Slidesim {
     error_ptr: TypedFunc<(), i32>,
     error_len: TypedFunc<(), i32>,
     destroy: TypedFunc<i32, ()>,
+    /// `slidesim_cells_probe`, of `slidesim-probe.wasm` only.
+    cells_probe: Option<TypedFunc<(i32, i32), i32>>,
 }
 
 /// A store with slidesim, mathlib and the kernel instantiated and linked.
@@ -215,6 +215,35 @@ pub fn run(
     )?;
     let result = host.simulate(inputs.as_bytes());
     host.finish(result)
+}
+
+/// Runs the cells of a model alone along prescribed paths in `slidesim-probe.wasm` at `slidesim`
+/// (`slidesim_cells_probe`, the feature `cells-probe` of `crates/slidesim-wasm`): `probe` is
+/// the JSON of a `cells::probe::Probe`, run on the kernel in `kernel_dir` (its model with the
+/// linked species driven) with `mathlib.wasm` at `mathlib`. The JSON of the cells after each
+/// advance.
+///
+/// Errors: a module which cannot be read, compiled or linked, a module without the export, an
+/// error of slidesim (its message) and a trap (with what slidesim wrote to stderr).
+pub fn probe(slidesim: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) -> Result<Value> {
+    let kernel_json = kernel_dir.join("kernel.json");
+    let kernel = std::fs::read_to_string(&kernel_json)
+        .with_context(|| format!("cannot read {}", kernel_json.display()))?;
+    let request = format!(r#"{{"probe": {probe}, "kernel": {kernel}}}"#);
+    let mut host = Host::new(slidesim, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
+    let result = host.cells_probe(request.as_bytes());
+    let text = |pipe: &MemoryOutputPipe| String::from_utf8_lossy(&pipe.contents()).into_owned();
+    let stderr = text(&host.stderr);
+    result.map_err(|e| {
+        if stderr.is_empty() {
+            e
+        } else {
+            e.context(format!(
+                "slidesim.wasm wrote to stderr: {}",
+                stderr.trim_end()
+            ))
+        }
+    })
 }
 
 /// The JSON object `inputs` with the key `kernel` set to the JSON `kernel`. The values pass
@@ -327,9 +356,7 @@ impl Host {
              p: i32,
              control: i32|
              -> wasmtime::Result<i32> {
-                let assign = kernel_of(&caller)?.assign.ok_or_else(|| {
-                    wasmtime::Error::msg("kernel.wasm has no sbmlsim_kernel_assign")
-                })?;
+                let assign = kernel_of(&caller)?.assign;
                 assign.call(&mut caller, (n, y, p, control))
             },
         )?;
@@ -361,9 +388,7 @@ impl Host {
         let kernel = Kernel {
             init: kernel.get_typed_func(&mut store, "sbmlsim_kernel_init")?,
             advance: kernel.get_typed_func(&mut store, "sbmlsim_kernel_advance")?,
-            assign: kernel
-                .get_typed_func(&mut store, "sbmlsim_kernel_assign")
-                .ok(),
+            assign: kernel.get_typed_func(&mut store, "sbmlsim_kernel_assign")?,
         };
         store.data_mut().kernel = Some(kernel);
         Ok(Host {
@@ -539,6 +564,25 @@ impl Host {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// The cells of the probe request `request` (`slidesim_cells_probe`, see [`probe`]).
+    fn cells_probe(&mut self, request: &[u8]) -> Result<Value> {
+        let cells_probe = self
+            .slidesim
+            .cells_probe
+            .clone()
+            .context("the module has no slidesim_cells_probe: use slidesim-probe.wasm")?;
+        let ptr = self.write(request)?;
+        let len = i32::try_from(request.len()).context("a request of more than 2 GiB")?;
+        let result = cells_probe.call(&mut self.store, (ptr, len))?;
+        self.slidesim.free.call(&mut self.store, (ptr, len))?;
+        if result == 0 {
+            bail!("{}", self.error()?);
+        }
+        let len = self.slidesim.array_len.call(&mut self.store, ())?;
+        let bytes = self.read(result, len)?;
+        serde_json::from_slice(&bytes).context("the cells of the probe are not JSON")
+    }
+
     /// The bytes of the array `name` of the simulation `handle` (`slidesim_array`); an error with
     /// slidesim's message if it has none.
     fn array(&mut self, handle: i32, name: &str) -> Result<Vec<u8>> {
@@ -579,6 +623,9 @@ impl Slidesim {
             error_ptr: instance.get_typed_func(&mut *store, "slidesim_error_ptr")?,
             error_len: instance.get_typed_func(&mut *store, "slidesim_error_len")?,
             destroy: instance.get_typed_func(&mut *store, "slidesim_destroy")?,
+            cells_probe: instance
+                .get_typed_func(&mut *store, "slidesim_cells_probe")
+                .ok(),
         })
     }
 }

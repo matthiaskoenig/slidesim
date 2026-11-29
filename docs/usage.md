@@ -14,17 +14,17 @@ mpiexec -n 2 target/debug/slidesim run testdata/studies/tissue_oxygen/study.json
   --out out
 ```
 
-The same command runs on one process or on many under `mpiexec`: the mesh is partitioned over
-the processes (PT-Scotch). With fixed time steps and tight settings, the linear solves to 1e-12
-(`solver.linear_rtol`) and the cells to rtol 1e-12 and atol 1e-16 (rtol 1e-14 for a stiff model
-such as SPT, whose step control otherwise decides differently on inputs which differ in the last
-digits), every result agrees across 1, 2 and 3 processes within 1e-10 relative, as the tests
-check. At the default settings (linear solves to 1e-10, the cell tolerances of the study) runs
-agree within what the tolerances allow: on the generated lobule the fields of 1 and 2 processes
-differ by 5e-11, the cells by up to 1.4e-10, and a cell whose step control decides otherwise by
-its integration error (4e-10 at a cell rtol of 1e-8). The SPT examples solve the linear systems
-and the cells to 1e-6 for speed; how far their runs on different numbers of processes differ is
-not measured, but it is bounded by those errors. `slidesim run --help` describes the outputs.
+The same command runs on one process or on many under `mpiexec`: the mesh is partitioned over the
+processes (PT-Scotch). With fixed time steps and tight settings, the solves of the transport to
+1e-12 (`solver.linear_rtol`) and the cells to rtol 1e-12 and atol 1e-16 (rtol 1e-14 for a stiff
+model such as SPT, whose step control otherwise decides differently on inputs which differ in the
+last digits), every result agrees across 1, 2 and 3 processes within 1e-10 relative, as the tests
+check. At the default settings (solves to 1e-10, the cell tolerances of the study) runs agree within
+what the tolerances allow: on the generated lobule the fields of 1 and 2 processes differ by 5e-11,
+the cells by up to 1.4e-10, and a cell whose step control decides otherwise by its integration error
+(4e-10 at a cell rtol of 1e-8). The SPT examples solve the linear systems and the cells to 1e-6 for
+speed; how far their runs on different numbers of processes differ is not measured, but it is
+bounded by those errors. `slidesim run --help` describes the outputs.
 
 ## What a run does
 
@@ -37,8 +37,8 @@ not measured, but it is bounded by those errors. `slidesim run --help` describes
    in one line; the zonation map of lobules is computed over the cells of each process.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)).
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
-   `time.end`: each field alone, or with `cells` all fields and the cells together by Strang
-   splitting ([Cell models](methods/cells.md)).
+   `time.end`: each field alone, or with `cells` all fields and the cells together by the
+   driven coupling ([Cell models](methods/cells.md)).
 5. At each output time (time 0 before any step) writes every field, and with cells the cells,
    as VTU files and into `result.zarr`; at the end, process 0 writes `summary.json`.
 
@@ -93,17 +93,20 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 
 ```text
 {"fields": {"<field id>": {
-    "times": [...], "l2_norm": [...], "total_mass": [...],
+    "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
+    "recovered_steps": [...], "shortened_attempts": [...],
     "mass_balance": [null | {
         "storage_rate": ..., "source": ..., "advection_defect": ...,
-        "exchange": ...,
+        "exchange": ..., "positivity": ...,
         "boundary": {"<tag>": {
             "advective": ..., "diffusive": ..., "resupply": ...}}}]}},
  "solver": {"linear_rtol": ...},
  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
  "cells": {"count": <n>, "steps": <n>, "rejected": <n>,
-           "seconds": {"mean": <s>, "max": <s>},
+           "seconds": {"mean": <s>, "max": <s>}, "attempts": {"mean": ..., "max": ...},
+           "split_steps": <n>, "passes": {"total": <n>, "max": <n>}, "halvings": <n>,
+           "unconverged": <n>, "guarded": <n>, "clamped_drives": <n>,
            "exchanged": {"<field id>": [...]},
            "amounts": {"<species id>": [...]}},
  "phases": {"setup": ..., "pressure": ..., "transport": ..., "exchange": ...,
@@ -112,30 +115,39 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 
 `fields`
 :   Per output time: the time reached (s), the L2 norm of the field (mM*um) and its amount of
-    substance, the integral of the field weighed by the porosity (`total_mass`, mM*um^2).
-    `mass_balance` is the balance over the interval since the output time before, each term its
-    mean rate there (mM*um^2/s; `null` at time 0, and at every time if PETSc options chose a
-    time integration other than BDF2, such as `-oxygen_ts_type cn`, which the run says in one
-    line):
+    substance, the integral of the field weighed by the porosity (`total_mass`, mM*um^2), and
+    the steps since t = 0 taken again with backward Euler because they left a value below zero
+    (`fallbacks`, see [the transport](methods/transport.md); with the driven coupling those of
+    passes which were not kept count too), the steps whose nonlinear solve did not converge and
+    which were taken again with backward Euler or in shorter steps (`recovered_steps`) and the
+    attempts of those in shorter steps (`shortened_attempts`). `mass_balance` is the balance
+    over the interval since the output time before, each term its mean rate there (mM*um^2/s;
+    `null` at time 0, and at every time if PETSc options chose a time integration other than
+    BDF2, such as `-oxygen_ts_type cn`, which the run says in one line):
 
     \[
     \begin{aligned}
-    \text{storage_rate} = {} & \text{source} + \text{exchange} - \text{advection_defect} \\
+    \text{storage_rate} = {} & \text{source} + \text{exchange} + \text{positivity}
+    - \text{advection_defect} \\
     & + \sum_{\text{tags}} \left(\text{advective} + \text{diffusive} + \text{resupply}\right)
     \end{aligned}
     \]
 
     The inflow through each tag of the boundary is positive into the domain, split into its
-    advective and diffusive part; `exchange` is what the cells gave to the field, `resupply` what
-    the Dirichlet values of a tag resupplied when the cells changed the field next to them, and
+    advective and diffusive part; `exchange` is what the cells gave to the field, `positivity`
+    what setting the values below zero within the tolerance of the solves to zero added after the
+    steps (a step which leaves a value further below zero is taken again with backward Euler, see
+    [the transport](methods/transport.md)), `resupply` what the Dirichlet values of a tag
+    resupplied when the cells changed the field next to them, and
     `advection_defect` the non-conservation of the velocity (zero for the conservative velocity of
     milestone 3). `storage_rate` is the change of `total_mass` over the interval divided by its
-    length, and the terms add up to it exactly, up to the residuals of the linear solves.
+    length, and the terms add up to it exactly, up to the residuals of the solves.
 
 `solver`
-:   The relative tolerance of the linear solves of the transport the run used: `linear_rtol`
+:   The relative tolerance of the solves of the transport the run used: `linear_rtol`
     of the study's `solver`, or `-ksp_rtol` of its PETSc options (the loosest of the fields, if
-    the options set one per field). The residuals of the mass balances scale with it.
+    the options set one per field), or `-snes_rtol`, which sets that of the nonlinear solve of
+    each step alone. The residuals of the mass balances scale with it.
 
 `perfusion`
 :   With perfusion: the flow through each pressure tag (`tag_flows`, um^2/s, positive into the
@@ -147,9 +159,18 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 :   With cells: their number, the steps and rejected steps of their integrators summed over the
     cells and the run, the time of each process in its cells over the run (`seconds`, s, without
     the wait for the other processes: the mean and the largest over the processes, whose ratio is
-    the imbalance of the work of the cells), and per output time the amount each linked field
-    received from the cells since t = 0 (`exchanged`) and the amount of each species of the cell
-    compartment in all cells (`amounts`), both in mM*um^2.
+    the imbalance of the work of the cells), the step attempts of a process (`attempts`, the mean
+    over the processes and the sum of the largest per cell step), and per output time the amount
+    each linked field received from the cells since t = 0 (`exchanged`) and the amount of each
+    species of the cell compartment in all cells (`amounts`), both in mM*um^2. With the driven
+    coupling ([cells](methods/cells.md#driven-coupling)): the split steps of the grid to the outputs
+    (`split_steps`, a halved one counted once), the passes over them (`total`) and the most of one
+    split step (`max`), the split steps halved because giving their remainder
+    back would have taken more than an element holds (`halvings`), those accepted after the budget
+    of passes without the fixed point of their coefficients (`unconverged`, their remainder given
+    back exactly), the tries which needed passes beyond the budget for a remainder the elements
+    can give (`guarded`), and the means of the fields clamped at zero for the drive of the cells
+    (`clamped_drives`, a last guard: the transport keeps the fields non-negative, so it stays 0).
 
 `phases`
 :   The wall time of process 0 in each phase of the run (s), separated by barriers: `setup` (from
@@ -171,10 +192,11 @@ target/debug/slidesim run testdata/studies/lobule_toy/study.json --out out
 ## Cell models
 
 A study with a `cells` section runs an SBML cell model on every coarse element of the mesh (the
-mesh before its refinements), coupled to the fields by Strang splitting: per split step
-`cells.split_step`, the cells over half of it, the fields over all of it, the cells over the
-other half; the linked species of the model exchange with the means of their fields over the
-element. The run also writes `cells_<index>.vtu`, and `summary.json` gets `cells`.
+mesh before its refinements), coupled to the fields by the driven coupling: per split step
+`cells.split_step`, the linked fields step with what the cells exchange as sinks and sources of
+each element, the cells follow the blood of their element over the step, the passes repeat until
+the two agree, and the rest is given back to the fields exactly. The run also writes
+`cells_<index>.vtu`, and `summary.json` gets `cells`.
 
 The model is translated to C and compiled with `$CC` (or `cc`) at the start of the run, and
 cached in `$SBMLSIM_C_CACHE` (default `$XDG_CACHE_HOME/sbmlsim/c` or `~/.cache/sbmlsim/c`), so a
@@ -266,8 +288,9 @@ prefix `<field id>_`:
 | Option | Effect |
 | --- | --- |
 | `-oxygen_ts_monitor` | the time steps of the field `oxygen` |
+| `-oxygen_snes_monitor` | the residuals of the nonlinear solves of its steps |
 | `-oxygen_ksp_monitor` | the residuals of its linear solves |
-| `-oxygen_ksp_rtol 1e-8` | the relative tolerance of its linear solves |
+| `-oxygen_ksp_rtol 1e-8` | the relative tolerance of the solves of its steps (their nonlinear residual; the linear solves inside take the tolerance of Eisenstat and Walker) |
 | `-log_view` | PETSc's profile of the run, at its end |
 
 ```bash

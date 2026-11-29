@@ -93,7 +93,7 @@ export function bits(values) {
 
 /**
  * The terms of a mass balance of `summary.json` and the residual of `storage_rate = source +
- * inflows + exchange - advection_defect`.
+ * inflows + exchange + positivity - advection_defect`.
  */
 export function balanceResidual(balance) {
   const terms = [
@@ -101,6 +101,7 @@ export function balanceResidual(balance) {
     balance.source,
     balance.advection_defect,
     balance.exchange,
+    balance.positivity,
   ];
   let inflows = 0;
   for (const inflow of Object.values(balance.boundary)) {
@@ -110,7 +111,12 @@ export function balanceResidual(balance) {
     }
   }
   const residual =
-    balance.storage_rate - balance.source - inflows - balance.exchange + balance.advection_defect;
+    balance.storage_rate -
+    balance.source -
+    inflows -
+    balance.exchange -
+    balance.positivity +
+    balance.advection_defect;
   const scale = terms.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
   return { residual, scale };
 }

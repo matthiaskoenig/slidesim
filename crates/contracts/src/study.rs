@@ -343,8 +343,8 @@ fn default_atol() -> f64 {
     1e-9
 }
 
-/// Cell models at the elements of the mesh: one model instance per element, coupled to the
-/// fields by operator splitting.
+/// Cell models at the elements of the mesh: one model instance per element, driven by the fields
+/// they are linked to over each split step, the transport carrying what they exchange.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CellsSpec {
@@ -365,7 +365,8 @@ pub struct CellsSpec {
     pub volumes: VolumeLink,
     /// Model parameters set per element.
     pub parameters: Vec<CellParameter>,
-    /// Splitting step in s, must be > 0 and >= `time.dt`.
+    /// Split step of the coupling of the cells and the fields in s (the longest advance of the
+    /// cells along the fields), must be > 0 and >= `time.dt`.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub split_step: f64,
     /// Relative tolerance of the cell solver, default 1e-6.
@@ -588,10 +589,11 @@ fn is_default_linear_rtol(rtol: &f64) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SolverOptions {
-    /// Relative tolerance of the linear solves of the transport (the residual of each solve
-    /// reduced by it), in (0, 1), default 1e-10. With fixed steps the time integration has no
-    /// error estimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options`
-    /// overrides it.
+    /// Relative tolerance of the solves of the transport (the nonlinear solve of each step
+    /// reduces the norm of its residual by it; its linear solves take the tolerance of Eisenstat
+    /// and Walker), in (0, 1), default 1e-10. With fixed steps the time integration has no error
+    /// estimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options` overrides
+    /// it.
     #[serde(
         default = "default_linear_rtol",
         skip_serializing_if = "is_default_linear_rtol"

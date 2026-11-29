@@ -1,0 +1,15 @@
+{
+  "version": "scene/1",
+  "dimension": 2,
+  "units": {"length": "um"},
+  "mesh": {"format": "gmsh", "path": "../../meshes/channel.msh"},
+  "maps": [
+    {
+      "id": "position",
+      "path": "position.zarr",
+      "units": "1",
+      "um_per_px": 10.0,
+      "origin_um": [-20.0, -20.0]
+    }
+  ]
+}

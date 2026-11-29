@@ -6,11 +6,11 @@
 //! (`w det J`, `J^-1`) stored per quadrature point. Essential (Dirichlet) boundaries are
 //! constraints of its section: global vectors leave their dofs out. Its operators work on
 //! PETSc vectors, with libCEED viewing the arrays of local vectors in place:
-//! - [`Transport`]: mass, reaction, advection and tensor diffusion with coefficients given at the
-//!   quadrature points ([`PointData`]), stabilized by SUPG, as a [`petsc::ShellOperator`], with
-//!   its diagonal and its assembled matrix;
-//! - [`SourceField`]: values at the quadrature points, integrated against the test functions
-//!   (or the SUPG test functions of a [`Transport`]).
+//! - [`Transport`]: mass, advection and tensor diffusion with coefficients given at the
+//!   quadrature points ([`PointData`]) and the reaction lumped, in the Galerkin form or the
+//!   low-order form of algebraic flux correction, as a [`petsc::ShellOperator`], with its diagonal
+//!   and its assembled matrix;
+//! - [`SourceField`]: values at the quadrature points, integrated against the test functions.
 //!
 //! Coefficients of a study, numbers or tables over maps, become values at the quadrature points
 //! of a discretization through [`coefficient_values`].
@@ -21,7 +21,8 @@
 //! A [`Problem`] steps one field of a study in time (BDF2, PETSc `TS`) on the finest level,
 //! preconditioned by that multigrid, with the coefficients of the field (and its porosity) at
 //! the quadrature points of every level: diffusion and reaction, and advection by the velocity
-//! of a [`Flow`], stabilized by SUPG. Its [`MassBalance`] comes from its discrete equations: at
+//! of a [`Flow`], by algebraic flux correction (monolithic convex limiting: no new extrema, no
+//! negative values). Its [`MassBalance`] comes from its discrete equations: at
 //! the end of a step, or over an interval of steps with the terms integrated by the weights of
 //! the BDF steps, the changes between steps (the exchange with cells) included.
 //!
@@ -41,6 +42,7 @@
 //! Supported: 2D triangle meshes, degree 1. Every constructor is collective on the
 //! communicator of the mesh.
 
+mod afc;
 mod balance;
 mod coefficients;
 mod components;
@@ -53,6 +55,8 @@ mod multigrid;
 mod operators;
 mod problem;
 
+#[doc(hidden)]
+pub use afc::Limiter;
 pub use balance::{BoundaryInflow, MassBalance, UNTAGGED};
 pub use coefficients::{PointData, coefficient_values};
 pub use discretization::{Discretization, Floating};
@@ -60,7 +64,7 @@ pub use exchange::Exchange;
 pub use flow::Flow;
 pub use multigrid::{Multigrid, configure_multigrid};
 pub use operators::{SharedOperator, SourceField, Terms, Transport};
-pub use problem::{Exchanged, Inputs, Problem};
+pub use problem::{Checkpoint, Exchanged, Inputs, Problem};
 
 /// The absolute path of the directory of the QFunction sources.
 pub const QFUNCTION_DIR: &str = env!("SLIDESIM_PDE_QFUNCTIONS");
@@ -89,16 +93,44 @@ pub enum PdeError {
     /// of its cell, and counts the points which fail. The same error on every process.
     #[error("{message}")]
     Map { message: String },
-    /// The time integration failed: a solver diverged or a step failed. `reason` is the PETSc
-    /// converged reason of the innermost solver which failed (for example `KSP DIVERGED_ITS`),
-    /// `t` the time reached (in s), at the last step which succeeded.
-    #[error("time integration failed at t = {t} s: {reason}")]
-    Diverged { reason: String, t: f64 },
+    /// The time integration of the field `field` failed: a solver diverged or a step failed.
+    /// `reason` is the PETSc converged reason of the innermost solver which failed (for example
+    /// `KSP DIVERGED_ITS`), with the attempts to take the step again; `t` the time reached (in
+    /// s), at the last step which succeeded.
+    #[error("time integration of field '{field}' failed at t = {t} s: {reason}")]
+    Diverged {
+        field: String,
+        reason: String,
+        t: f64,
+    },
     /// A steady solve which did not converge: `solve` names it (for example `perfusion`),
     /// `reason` is the PETSc converged reason of its solver (for example `KSP DIVERGED_ITS`),
     /// with where it failed. The same error on every process.
     #[error("{solve} solve failed: {reason}")]
     SolveFailed { solve: String, reason: String },
+    /// A step of a [`Problem`] left a value below zero beyond the tolerance of the solves, also
+    /// when taken again with backward Euler (with `fallback`; without, the options chose a time
+    /// integration which cannot fall back to it).
+    #[error(
+        "field '{field}' reached the negative concentration {value:e} mM at t = {t} s, beyond the \
+         tolerance of the solves{}",
+        if *.fallback { ", also with backward Euler" } else { " (no fallback to backward Euler \
+         with the time integration of the options)" }
+    )]
+    Negative {
+        field: String,
+        t: f64,
+        value: f64,
+        fallback: bool,
+    },
+    /// The solution of a [`Problem`] has a value below zero beyond the tolerance of the solves
+    /// before a step: data given to it (an initial condition, a change of [`Problem::modify`],
+    /// a cell model which took more than the field held).
+    #[error(
+        "field '{field}' has the negative concentration {value:e} mM at t = {t} s before a step, \
+         beyond the tolerance of the solves: negative data given to it"
+    )]
+    NegativeData { field: String, t: f64, value: f64 },
     /// A time to step to which is before the current time, or not finite.
     #[error("cannot step to t = {t} s from t = {time} s")]
     InvalidTime { t: f64, time: f64 },
@@ -170,7 +202,6 @@ mod qfunctions {
         slidesim_pde_Mass,
         slidesim_pde_Values,
         slidesim_pde_Transport2D,
-        slidesim_pde_TransportSource2D,
         slidesim_pde_Velocity2D
     );
 
@@ -186,7 +217,6 @@ mod qfunctions {
     pub const MASS: &str = source!("mass.h:Mass");
     pub const VALUES: &str = source!("mass.h:Values");
     pub const TRANSPORT_2D: &str = source!("transport.h:Transport2D");
-    pub const TRANSPORT_SOURCE_2D: &str = source!("transport.h:TransportSource2D");
     pub const VELOCITY_2D: &str = source!("velocity.h:Velocity2D");
 
     /// The number of components of the quadrature data (`GEOMETRY_2D_SIZE` of `geometry.h`).
@@ -194,5 +224,5 @@ mod qfunctions {
 
     /// The number of components of the point data of `Transport2D` (`TRANSPORT_DATA_SIZE` of
     /// `transport.h`).
-    pub const TRANSPORT_DATA_SIZE: usize = 8;
+    pub const TRANSPORT_DATA_SIZE: usize = 6;
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use petsc::sys;
-use petsc::{Comm, Dm, Petsc};
+use petsc::{Comm, Dm, InsertMode, Petsc, Vector};
 
 /// A box mesh of 2 x 2 quadrilaterals of [0, 2] x [0, 1], with the boundary label `marker`.
 fn quad_box(comm: &Comm) -> Dm {
@@ -228,6 +228,84 @@ fn ghost_points_of_a_distributed_mesh() {
     assert_eq!(owned(dm.depth_stratum(1).unwrap()), 12);
 }
 
+/// A DM with dofs on the edges holds a value per edge of the mesh, shared by the processes which
+/// have it: 1 from each process for each of its edges sums to the number of processes which have
+/// the edge, 1 for an edge of one process (12 edges in all, owned once).
+#[test]
+fn point_dofs_sum_over_the_processes() {
+    let p = Petsc::init(&[]).unwrap();
+    let comm = p.comm();
+    let mut dm = quad_box(&comm);
+    if let Some(distributed) = dm.distribute(0).unwrap() {
+        dm = distributed;
+    }
+    let edges = dm.with_point_dofs(1, 2).unwrap();
+    let edge_points = dm.depth_stratum(1).unwrap();
+    let mut local = Vector::create_local(&edges).unwrap();
+    assert_eq!(local.local_size().unwrap(), 2 * edge_points.len());
+    local.set(1.0).unwrap();
+    let mut global = Vector::create_global(&edges).unwrap();
+    assert_eq!(global.size().unwrap(), 2 * 12);
+    global.set(0.0).unwrap();
+    edges
+        .local_to_global(&local, InsertMode::Add, &mut global)
+        .unwrap();
+    edges.global_to_local(&global, &mut local).unwrap();
+    // An edge of two processes (between their cells) has 2, the others 1; none more.
+    let ghosts = dm.ghost_points().unwrap();
+    local
+        .with_array(|values| {
+            for edge in edge_points {
+                let range = edges.local_dofs(edge).unwrap();
+                assert_eq!(range.len(), 2);
+                for &v in &values[range] {
+                    assert!(v == 1.0 || v == 2.0, "edge {edge}: {v}");
+                    if ghosts.binary_search(&edge).is_ok() {
+                        assert_eq!(v, 2.0, "ghost edge {edge}");
+                    }
+                }
+            }
+        })
+        .unwrap();
+    // The vertices have no dofs.
+    let vertex = dm.depth_stratum(0).unwrap().start;
+    assert!(edges.local_dofs(vertex).unwrap().is_empty());
+}
+
+/// `local_to_global_max` takes, for each entry of the global vector, the largest of the entries
+/// of the local vectors of the processes which have its point: the rank plus one, on the edges
+/// of a mesh, is the largest rank which has the edge.
+#[test]
+fn local_to_global_max_takes_the_largest() {
+    let p = Petsc::init(&[]).unwrap();
+    let comm = p.comm();
+    let mut dm = quad_box(&comm);
+    if let Some(distributed) = dm.distribute(0).unwrap() {
+        dm = distributed;
+    }
+    let edges = dm.with_point_dofs(1, 1).unwrap();
+    let rank = comm.rank() as f64;
+    let mut local = Vector::create_local(&edges).unwrap();
+    local.set(rank + 1.0).unwrap();
+    let mut global = Vector::create_global(&edges).unwrap();
+    global.set(-5.0).unwrap();
+    edges.local_to_global_max(&local, &mut global).unwrap();
+    // Every edge is on some process: no entry stays at the start value (-infinity).
+    global
+        .with_array(|g| assert!(g.iter().all(|&v| v >= 1.0), "{g:?}"))
+        .unwrap();
+    // The largest is at least this process's own, at each of its edges.
+    edges.global_to_local(&global, &mut local).unwrap();
+    local
+        .with_array(|l| assert!(l.iter().all(|&v| v >= rank + 1.0), "{l:?}"))
+        .unwrap();
+    // On one process, the values themselves; the largest over the processes is the size.
+    let largest = global
+        .with_array(|g| g.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+        .unwrap();
+    assert_eq!(comm.max_real(largest).unwrap(), comm.size() as f64);
+}
+
 #[test]
 fn boundary_faces_and_supports() {
     let p = Petsc::init(&[]).unwrap();
@@ -442,7 +520,7 @@ fn partitioner_random_reset_repeats_the_partition() {
 
 /// The tests `parallel_on_*_processes` run on several processes: points shared between them, and
 /// partitions.
-const PARALLEL_TESTS: [&str; 7] = [
+const PARALLEL_TESTS: [&str; 9] = [
     "mpi_world_has_the_expected_size",
     "barrier_waits_for_every_process",
     "broadcast_bytes_of_the_root",
@@ -450,6 +528,8 @@ const PARALLEL_TESTS: [&str; 7] = [
     "boundary_faces_and_supports",
     "overlap_holds_the_cells_around_the_vertices_of_local_cells",
     "partitioner_random_reset_repeats_the_partition",
+    "point_dofs_sum_over_the_processes",
+    "local_to_global_max_takes_the_largest",
 ];
 
 #[test]

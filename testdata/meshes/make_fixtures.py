@@ -30,6 +30,11 @@ Run from the repository root:
   `tissue` (3, x < 1) and `lumen` (4, x > 1), edges `left` (11), `right` (12) and `rim` (13, top
   and bottom). Mesh size about `TWO_AREAS_SIZE` um.
 
+- `channel.msh`: the straight channel [0, `CHANNEL_LENGTH`] x [0, `CHANNEL_WIDTH`] um as a
+  structured mesh of `CHANNEL_SIZE` um squares, each cut into two triangles along alternating
+  diagonals: area `tissue` (3), edges `inlet` (11, x = 0), `outlet` (12, x = `CHANNEL_LENGTH`)
+  and `rim` (13, top and bottom). The cells of the parallel-tube tests of the driven coupling.
+
 Written by hand, not by this script:
 
 - `inverted_triangle.msh`: the square [0, 1] x [0, 1] um as two triangles, area `domain` (1).
@@ -57,6 +62,9 @@ LOBULE_SIZE = 20.0
 PINCHED_SIZE = 0.25
 ISLAND_SIZE = 0.25
 TWO_AREAS_SIZE = 0.25
+CHANNEL_LENGTH = 1000.0
+CHANNEL_WIDTH = 40.0
+CHANNEL_SIZE = 20.0
 # The outer rectangle, the hole and the island of `island.msh`: corners (x0, y0, x1, y1), um.
 ISLAND_OUTER = (0.0, 0.0, 6.0, 4.0)
 ISLAND_HOLE = (2.0, 1.0, 4.0, 3.0)
@@ -241,6 +249,28 @@ def two_areas() -> None:
     finish("two_areas")
 
 
+def channel() -> None:
+    start("channel", CHANNEL_SIZE)
+    geo = gmsh.model.geo
+    corners = [(0.0, 0.0), (CHANNEL_LENGTH, 0.0), (CHANNEL_LENGTH, CHANNEL_WIDTH), (0.0, CHANNEL_WIDTH)]
+    p = [geo.addPoint(x, y, 0.0) for x, y in corners]
+    bottom, outlet, top, inlet = (geo.addLine(p[i], p[(i + 1) % 4]) for i in range(4))
+    surface = geo.addPlaneSurface([geo.addCurveLoop([bottom, outlet, top, inlet])])
+    along = round(CHANNEL_LENGTH / CHANNEL_SIZE) + 1
+    across = round(CHANNEL_WIDTH / CHANNEL_SIZE) + 1
+    for curve in (bottom, top):
+        geo.mesh.setTransfiniteCurve(curve, along)
+    for curve in (outlet, inlet):
+        geo.mesh.setTransfiniteCurve(curve, across)
+    geo.mesh.setTransfiniteSurface(surface, "Alternate", p)
+    geo.synchronize()
+    gmsh.model.addPhysicalGroup(2, [surface], 3, "tissue")
+    gmsh.model.addPhysicalGroup(1, [inlet], 11, "inlet")
+    gmsh.model.addPhysicalGroup(1, [outlet], 12, "outlet")
+    gmsh.model.addPhysicalGroup(1, [bottom, top], 13, "rim")
+    finish("channel")
+
+
 if __name__ == "__main__":
     unit_square()
     tissue_small()
@@ -248,3 +278,4 @@ if __name__ == "__main__":
     pinched()
     island()
     two_areas()
+    channel()

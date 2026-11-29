@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use petsc::{Point, Vector};
+use petsc::{InsertMode, Point, Vector};
 
+use crate::afc::Edges;
 use crate::discretization::EDGE_GAUSS;
 use crate::operators::PointValues;
 use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
@@ -20,14 +21,16 @@ pub const UNTAGGED: &str = "(untagged)";
 /// mean rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s, from the discrete
 /// equations of [`crate::Problem`]:
 ///
-/// `storage_rate = source + sum(boundary totals) + exchange - advection_defect`,
+/// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`,
 ///
 /// up to the residuals of the linear solves.
 ///
-/// Derivation: the discrete equations, tested with the SUPG test functions `v + tau u . grad v`
-/// of the P1 functions `v`, hold for the `v` of every free dof. Their sum over all dofs, the
-/// constrained (Dirichlet) ones included, is the equation tested with `v = 1`, where
-/// `grad v = 0` takes the stabilization and diffusion out:
+/// Derivation: the discrete equations of algebraic flux correction (the low-order operator, the
+/// lumped mass and reaction, and the limited antidiffusive fluxes, see [`crate::afc`]) hold for
+/// every free dof. Their sum over all dofs, the constrained (Dirichlet) ones included, is that of
+/// the Galerkin equations tested with `v = 1`: the artificial diffusion and the fluxes cancel
+/// edge by edge (each enters its two nodes with opposite signs), the lumped terms have the sums
+/// of the consistent ones, and `grad v = 0` takes diffusion out:
 ///
 /// `int phi c_t + int phi k c + int u . grad c + int_Gamma_N (u . n)^- c - int phi f
 ///   - int_Gamma_q q = sum_D R_i`,
@@ -63,13 +66,20 @@ pub const UNTAGGED: &str = "(untagged)";
 ///   the mesh, then [`UNTAGGED`] if there are edges of the boundary without tag;
 /// - `advection_defect`: `int u . grad c - int_Gamma (u . n) c`;
 /// - `exchange`: what cell models gave to the field (negative where they took it,
-///   [`crate::Exchange`]), between the steps ([`crate::Problem::modify`]); the substance the
-///   Dirichlet values resupplied at the same time counts as inflow through their tags
-///   ([`BoundaryInflow::resupply`]). Zero at the end of a step
-///   ([`crate::Problem::mass_balance`]); over an interval
-///   ([`crate::Problem::interval_balance`]) the amounts the changes booked:
+///   [`crate::Exchange`]): between the steps ([`crate::Problem::modify`]), and over the steps by
+///   the sink and source of the element terms ([`crate::Problem::set_element_terms`]), over every
+///   node of their elements; the substance the Dirichlet values resupplied at the same time (the
+///   share of the terms and of the changes at their nodes, which they hold fixed) counts as
+///   inflow through their tags ([`BoundaryInflow::resupply`]). At the end of a step
+///   ([`crate::Problem::mass_balance`]) the rate of the element terms; over an interval
+///   ([`crate::Problem::interval_balance`]) the amounts the changes booked and the terms carried;
+/// - `positivity`: what setting values below zero within the tolerance of the solves to zero
+///   added after the steps (see [`crate::Problem::step_to`]), integrated through the steps of
+///   BDF2 after a change (whose history it changed, by a third of the step before at each step,
+///   until the time integration starts afresh); zero only where no value was set since the last
+///   restart:
 ///
-/// `storage_rate = source + sum(boundary totals) + exchange - advection_defect`.
+/// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`.
 ///
 /// The velocity on an edge of the boundary is that of the flow at its Gauss points
 /// ([`crate::Flow::edge_velocity`]): the conservative velocity of its cell, whose normal
@@ -81,6 +91,7 @@ pub struct MassBalance {
     pub boundary: Vec<BoundaryInflow>,
     pub advection_defect: f64,
     pub exchange: f64,
+    pub positivity: f64,
 }
 
 /// The inflow through the edges of the boundary one tag counts for (see [`MassBalance`]), in
@@ -93,8 +104,8 @@ pub struct MassBalance {
 ///   several Dirichlet tags counts for the one listed last, as its value does); at a flux tag
 ///   `int q` over its edges; zero elsewhere (free outflow: no diffusive flux);
 /// - `resupply`: at a Dirichlet tag, what its fixed values resupplied when cell models changed
-///   the field next to it (negative where they took substance away, see [`crate::Exchange`]);
-///   zero elsewhere, and at the end of a step.
+///   the field next to it or the element terms took from it or gave to it at its nodes (negative
+///   where they took substance away, see [`crate::Exchange`]); zero elsewhere.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundaryInflow {
     pub tag: String,
@@ -126,6 +137,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) fluxes: &'a [(&'a str, f64)],
     /// The tags of edges of the mesh, in its order.
     pub(crate) edge_tags: &'a [String],
+    /// The edges of the low-order operator of `disc`.
+    pub(crate) edges: &'a Rc<Edges>,
     /// The velocity at the Gauss points of the edges of the boundary of `disc`, sorted by edge;
     /// none without advection.
     pub(crate) edge_velocity: &'a [(Point, [[f64; 2]; 2])],
@@ -141,11 +154,14 @@ pub(crate) struct State<'a> {
     pub(crate) c: &'a Vector,
     /// Its time derivative, zero at the Dirichlet dofs: a local vector of the finest level.
     pub(crate) c_t: &'a Vector,
+    /// The limited antidiffusive fluxes, this process's share: a local vector of the finest
+    /// level.
+    pub(crate) fluxes: &'a Vector,
     /// The values of local vectors of the finest level at its quadrature points.
     pub(crate) values: &'a PointValues,
     /// The factor of the terms which do not depend on the state (the fluxes of the
     /// conditions): 1 for the balance at an instant, the length of the interval (s) for the
-    /// integral over it, with `c`, `c_t` and `f` integrals over it too.
+    /// integral over it, with `c`, `c_t`, `fluxes` and `f` integrals over it too.
     pub(crate) duration: f64,
 }
 
@@ -157,12 +173,12 @@ pub(crate) struct Balance {
     disc: Discretization,
     free: Discretization,
     data: Rc<PointData>,
-    /// The steady terms and the mass term on `free`.
+    /// The steady terms and the mass term of the low-order operator on `free`.
     steady: Transport,
     mass: Transport,
     /// `int u . grad c`: the advection of the Galerkin form, without the other terms.
     advection: Transport,
-    /// `int phi f (v + SUPG)` on `free`.
+    /// `int phi f v` on `free`.
     sources: RefCell<SourceField>,
     /// The load of the flux conditions on `free`, if any.
     load: Option<Vector>,
@@ -211,6 +227,7 @@ impl Balance {
             fluxes,
             edge_tags,
             edge_velocity,
+            edges: low_order,
         } = *setup;
         let comm = disc.dm().comm();
         let mut ones = free.global_vector()?;
@@ -306,10 +323,20 @@ impl Balance {
             disc: disc.clone(),
             free: free.clone(),
             data: Rc::clone(data),
-            steady: Transport::new(free, Rc::clone(data), Terms::Steady)?,
-            mass: Transport::new(free, Rc::clone(data), Terms::Mass)?,
+            steady: Transport::low_order_with(
+                free,
+                Rc::clone(data),
+                Terms::Steady,
+                Rc::clone(low_order),
+            )?,
+            mass: Transport::low_order_with(
+                free,
+                Rc::clone(data),
+                Terms::Mass,
+                Rc::clone(low_order),
+            )?,
             advection: Transport::new(free, velocity, Terms::Steady)?,
-            sources: RefCell::new(SourceField::stabilized(free, Rc::clone(data))?),
+            sources: RefCell::new(SourceField::new(free)?),
             load,
             ones,
             dirichlet: dirichlet.iter().map(|t| t.to_string()).collect(),
@@ -328,6 +355,7 @@ impl Balance {
             porosity,
             c,
             c_t,
+            fluxes,
             values,
             duration,
         } = *state;
@@ -348,7 +376,7 @@ impl Balance {
             .sum();
 
         // The residual of the equations of every dof:
-        // R = S c + M c_t - int phi f (v + SUPG) - load.
+        // R = S_L c + M_L c_t - fluxes - int phi f v - load.
         let mut residual = free.global_vector()?;
         let mut work = free.global_vector()?;
         self.steady.apply_local(c, &mut residual)?;
@@ -361,6 +389,10 @@ impl Balance {
             }
             sources.apply(&mut work)?;
         }
+        residual.axpy(-1.0, &work)?;
+        work.set(0.0)?;
+        free.dm()
+            .local_to_global(fluxes, InsertMode::Add, &mut work)?;
         residual.axpy(-1.0, &work)?;
         if let Some(load) = &self.load {
             residual.axpy(-duration, load)?;
@@ -436,6 +468,7 @@ impl Balance {
             boundary,
             advection_defect: advection - comm.sum_real(through)?,
             exchange: 0.0,
+            positivity: 0.0,
         })
     }
 }
