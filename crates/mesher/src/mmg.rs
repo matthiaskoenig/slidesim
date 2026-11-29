@@ -3,8 +3,11 @@
 //! ([`Mmg3d::cut`]), which splits the mesh into the tetrahedra of the positive side
 //! ([`MG_PLUS`]) and of the negative side ([`MG_MINUS`]).
 //!
-//! Mmg keeps process-wide state: function pointers shared by its 2D and 3D libraries, set by
-//! each remeshing. Every remeshing of the mesher (here and in [`crate::adapt`]) holds [`lock`].
+//! Mmg keeps process-wide state: function pointers shared by its 2D and 3D libraries, which
+//! `MMG3D_Init_mesh` and every remeshing set. Every call of Mmg in the mesher (here: init, the
+//! setters, the getters, the remeshings and the free; in [`crate::adapt`]: PETSc's
+//! `DMAdaptMetric`) holds [`lock`]: each public method of [`Mmg3d`] and its `Drop` take it, and
+//! the private helpers run under it.
 
 #![cfg_attr(
     not(test),
@@ -27,8 +30,9 @@ pub(crate) const MG_MINUS: i32 = sys::MG_MINUS as i32;
 
 static MMG: Mutex<()> = Mutex::new(());
 
-/// The lock of Mmg: one remeshing at a time in the process (see the module docs). A panic while
-/// it was held leaves no state behind which a later remeshing reads, so a poisoned lock is taken.
+/// The lock of Mmg: one call of Mmg at a time in the process (see the module docs). Not
+/// reentrant: a holder must not drop an [`Mmg3d`] or call its public methods. A panic while it
+/// was held leaves no state behind which a later call reads, so a poisoned lock is taken.
 pub(crate) fn lock() -> MutexGuard<'static, ()> {
     MMG.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -69,6 +73,7 @@ pub(crate) struct Mmg3d {
 
 impl Drop for Mmg3d {
     fn drop(&mut self) {
+        let _mmg = lock();
         // SAFETY: the three were allocated by `mmg_sys_init` and are freed once, here.
         unsafe { sys::mmg_sys_free(&mut self.mesh, &mut self.met, &mut self.ls) };
     }
@@ -141,6 +146,7 @@ impl Mmg3d {
         }
         let mut coords: Vec<f64> = vertices.iter().flatten().copied().collect();
 
+        let guard = lock();
         let (mut mesh, mut met, mut ls) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
         // SAFETY: Mmg allocates the three; on success they belong to the `Mmg3d`, which frees
         // them. A failed allocation leaks what Mmg allocated so far (Mmg cannot free a part).
@@ -150,24 +156,30 @@ impl Mmg3d {
         let mmg = Mmg3d { mesh, met, ls };
         // SAFETY: the mesh is initialized; `coords` and `tetra` have the sizes set (3 np, 4 ne),
         // every index of `tetra` is in 1..=np, and Mmg reads the arrays only during the calls.
-        unsafe {
+        let filled = unsafe {
             set(
                 "set mesh size",
                 sys::MMG3D_Set_meshSize(mmg.mesh, np, ne, 0, 0, 0, 0),
-            )?;
-            set(
-                "set vertices",
-                sys::MMG3D_Set_vertices(mmg.mesh, coords.as_mut_ptr(), ptr::null_mut()),
-            )?;
-            set(
-                "set tetrahedra",
-                sys::MMG3D_Set_tetrahedra(mmg.mesh, tetra.as_mut_ptr(), ptr::null_mut()),
-            )?;
-        }
-        Ok(mmg)
+            )
+            .and_then(|()| {
+                set(
+                    "set vertices",
+                    sys::MMG3D_Set_vertices(mmg.mesh, coords.as_mut_ptr(), ptr::null_mut()),
+                )
+            })
+            .and_then(|()| {
+                set(
+                    "set tetrahedra",
+                    sys::MMG3D_Set_tetrahedra(mmg.mesh, tetra.as_mut_ptr(), ptr::null_mut()),
+                )
+            })
+        };
+        // Unlocked before an error drops `mmg`, whose `Drop` takes the lock.
+        drop(guard);
+        filled.map(|()| mmg)
     }
 
-    /// The numbers of vertices and of tetrahedra.
+    /// The numbers of vertices and of tetrahedra; the caller holds [`lock`].
     fn counts(&self) -> (usize, usize) {
         let (mut np, mut ne): (mmg_sys_int, mmg_sys_int) = (0, 0);
         // SAFETY: the mesh is initialized; Mmg skips the counts passed as null.
@@ -187,7 +199,8 @@ impl Mmg3d {
         (count(np), count(ne))
     }
 
-    /// Checks that `values` has one finite value per vertex; `what` names them in the error.
+    /// Checks that `values` has one finite value per vertex; `what` names them in the error. The
+    /// caller holds [`lock`].
     fn per_vertex(&self, values: &[f64], what: &str) -> Result<mmg_sys_int, MesherError> {
         let (np, _) = self.counts();
         if values.len() != np {
@@ -205,7 +218,7 @@ impl Mmg3d {
         mmg_int(np, "vertices")
     }
 
-    /// `values` as the scalar solution `sol` at the vertices.
+    /// `values` as the scalar solution `sol` at the vertices; the caller holds [`lock`].
     fn set_scalars(
         &mut self,
         sol: sys::MMG5_pSol,
@@ -237,6 +250,7 @@ impl Mmg3d {
     /// Errors: [`MesherError::InvalidMesh`] unless there is one size per vertex;
     /// [`MesherError::SizeField`] for a size which is not finite and positive.
     pub(crate) fn set_sizes(&mut self, sizes: &[f64]) -> Result<(), MesherError> {
+        let _mmg = lock();
         let np = self.per_vertex(sizes, "sizes")?;
         if let Some(i) = sizes.iter().position(|&h| h <= 0.0) {
             return Err(MesherError::SizeField(format!(
@@ -248,7 +262,7 @@ impl Mmg3d {
     }
 
     /// Sets the parameters of `options` on the mesh, with angle detection on and the level-set
-    /// mode `iso` (1 or 0); `sol` is the solution of the remeshing.
+    /// mode `iso` (1 or 0); `sol` is the solution of the remeshing. The caller holds [`lock`].
     fn set_options(
         &self,
         sol: sys::MMG5_pSol,
@@ -304,8 +318,8 @@ impl Mmg3d {
         level_set: &[f64],
         options: &Mmg3dOptions,
     ) -> Result<(), MesherError> {
-        let np = self.per_vertex(level_set, "level-set values")?;
         let _mmg = lock();
+        let np = self.per_vertex(level_set, "level-set values")?;
         self.set_scalars(self.ls, level_set, np)?;
         self.set_options(self.ls, options, 1)?;
         // SAFETY: the mesh and the level set are initialized.
@@ -321,6 +335,7 @@ impl Mmg3d {
 
     /// The vertices (um).
     pub(crate) fn vertices(&self) -> Vec<[f64; 3]> {
+        let _mmg = lock();
         let (np, _) = self.counts();
         let mut vertices = vec![[0.0; 3]; np];
         // SAFETY: `vertices` has 3 np contiguous values; Mmg skips the arrays passed as null.
@@ -343,6 +358,7 @@ impl Mmg3d {
         reason = "MMG5_int is 64 bit in a build of Mmg with MMG5_INT=int64_t"
     )]
     pub(crate) fn tetrahedra(&self) -> Vec<([u32; 4], i32)> {
+        let _mmg = lock();
         let (_, ne) = self.counts();
         let mut tetra: Vec<[mmg_sys_int; 4]> = vec![[0; 4]; ne];
         let mut refs: Vec<mmg_sys_int> = vec![0; ne];
@@ -600,6 +616,83 @@ mod tests {
             ((minus - ball) / ball).abs() <= 0.04,
             "negative side {minus}, ball {ball}"
         );
+    }
+
+    /// A square of side 100 um, one area, its border tagged `cut`, and its size field (2 um at the
+    /// border, 10 um from 40 um on).
+    fn square() -> (crate::Domain, crate::Size) {
+        use contracts::{AreaPolygon, EdgeChain, Polygons, SizeField};
+        let ring = vec![
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [100.0, 100.0],
+            [0.0, 100.0],
+            [0.0, 0.0],
+        ];
+        let domain = crate::Domain::from_polygons(&Polygons {
+            areas: vec![AreaPolygon {
+                tag: "tissue".to_string(),
+                value: 1,
+                rings: vec![ring.clone()],
+            }],
+            edges: vec![EdgeChain {
+                tag: "cut".to_string(),
+                value: 1,
+                points: ring,
+            }],
+        })
+        .unwrap();
+        let spec = SizeField {
+            min_um: 2.0,
+            max_um: 10.0,
+            dist_min_um: 4.0,
+            dist_max_um: 40.0,
+            walls: vec!["cut".to_string()],
+        };
+        let size = crate::Size::new(&spec, &domain).unwrap();
+        (domain, size)
+    }
+
+    #[test]
+    fn mmg_calls_from_threads_are_serialized() {
+        // Mmg's 2D and 3D libraries share global function pointers, which MMG3D_Init_mesh and
+        // every remeshing set: 2D adaptations through PETSc on this thread while threads build,
+        // adapt, read and free 3D meshes, in one process (nextest runs each test in a process of
+        // its own; this test makes the threads share one).
+        let petsc = petsc::Petsc::init(&[]).unwrap();
+        let (domain, size) = square();
+        let input = crate::triangulate(&domain, &size).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    for _ in 0..4 {
+                        let (vertices, tetrahedra) = kuhn_cubes(2, 500.0);
+                        let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
+                        mmg.set_sizes(&vec![250.0; vertices.len()]).unwrap();
+                        mmg.adapt(&Mmg3dOptions::new(1.0)).unwrap();
+                        let vertices = mmg.vertices();
+                        let total: f64 = mmg
+                            .tetrahedra()
+                            .iter()
+                            .map(|&(t, _)| volume(&vertices, t))
+                            .sum();
+                        assert!((total - 1e9).abs() <= 1.0, "volume {total}");
+                    }
+                });
+            }
+            for _ in 0..4 {
+                let adapted = crate::adapt(&petsc, &input, &size).unwrap();
+                let area: f64 = adapted
+                    .triangles
+                    .iter()
+                    .map(|t| {
+                        let [a, b, c] = t.map(|v| adapted.vertices[v as usize]);
+                        0.5 * crate::tagged::twice_area(a, b, c)
+                    })
+                    .sum();
+                assert!((area - 1e4).abs() <= 1e-6, "area {area}");
+            }
+        });
     }
 
     #[test]
