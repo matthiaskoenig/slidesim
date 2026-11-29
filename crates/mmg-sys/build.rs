@@ -124,6 +124,12 @@ fn main() {
         "mmg-sys: no {} (PETSc built without Mmg? see scripts/deps/build-native.sh)",
         header.display()
     );
+    // Mmg's headers (libmmg3d.h and those it includes): a rebuilt Mmg regenerates the bindings
+    // (Cargo scans a directory for a change of any file in it).
+    println!(
+        "cargo:rerun-if-changed={}",
+        include_dir.join("mmg").display()
+    );
     compile_shim(&include_dir, wasm.then_some(sdk.as_path()));
     generate_bindings(&target, &sdk, &include_dir, wasm);
 }

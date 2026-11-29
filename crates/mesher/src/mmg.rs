@@ -8,6 +8,16 @@
 //! setters, the getters, the remeshings and the free; in [`crate::adapt`]: PETSc's
 //! `DMAdaptMetric`) holds [`lock`]: each public method of [`Mmg3d`] and its `Drop` take it, and
 //! the private helpers run under it.
+//!
+//! A failed remeshing leaves Mmg's mesh scaled and unpacked, so [`Mmg3d::adapt`] and
+//! [`Mmg3d::cut`] take the mesh and give it back only on success: after an error there is no
+//! mesh to read.
+//!
+//! Known limitation: each remeshing (`MMG3D_mmg3dlib`, `MMG3D_mmg3dls`, and the 2D one of
+//! `DMAdaptMetric`) installs Mmg's handlers of SIGINT, SIGTERM, SIGSEGV, SIGFPE, SIGILL and
+//! SIGABRT, which print a message and exit the process, and does not restore the previous ones:
+//! after a remeshing a Ctrl-C ends the process through Mmg's handler, not through slidesim's
+//! own handling.
 
 #![cfg_attr(
     not(test),
@@ -73,6 +83,9 @@ pub(crate) struct Mmg3d {
 
 impl Drop for Mmg3d {
     fn drop(&mut self) {
+        if self.mesh.is_null() {
+            return;
+        }
         let _mmg = lock();
         // SAFETY: the three were allocated by `mmg_sys_init` and are freed once, here.
         unsafe { sys::mmg_sys_free(&mut self.mesh, &mut self.met, &mut self.ls) };
@@ -146,37 +159,60 @@ impl Mmg3d {
         }
         let mut coords: Vec<f64> = vertices.iter().flatten().copied().collect();
 
-        let guard = lock();
-        let (mut mesh, mut met, mut ls) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-        // SAFETY: Mmg allocates the three; on success they belong to the `Mmg3d`, which frees
-        // them. A failed allocation leaks what Mmg allocated so far (Mmg cannot free a part).
-        set("init", unsafe {
-            sys::mmg_sys_init(&mut mesh, &mut met, &mut ls)
-        })?;
-        let mmg = Mmg3d { mesh, met, ls };
+        // Declared before the guard, so that the guard is dropped first, on an error and in a
+        // panic too: the `Drop` of `mmg` takes the lock (of a null mesh it frees nothing).
+        let mut mmg = Mmg3d {
+            mesh: ptr::null_mut(),
+            met: ptr::null_mut(),
+            ls: ptr::null_mut(),
+        };
+        let _mmg = lock();
+        // SAFETY: Mmg allocates the three; on success they belong to `mmg`, which frees them.
+        let init = unsafe { sys::mmg_sys_init(&mut mmg.mesh, &mut mmg.met, &mut mmg.ls) };
+        if init != 1 {
+            // A failed allocation leaks what Mmg allocated so far (Mmg cannot free a part).
+            mmg.mesh = ptr::null_mut();
+            return Err(MesherError::Mmg {
+                step: "init",
+                code: init,
+            });
+        }
         // SAFETY: the mesh is initialized; `coords` and `tetra` have the sizes set (3 np, 4 ne),
         // every index of `tetra` is in 1..=np, and Mmg reads the arrays only during the calls.
-        let filled = unsafe {
+        // Silent from here on, the setters too (`set_options` sets the verbosity of a
+        // remeshing).
+        unsafe {
+            set(
+                "set verbosity",
+                sys::MMG3D_Set_iparameter(mmg.mesh, mmg.met, sys::MMG3D_IPARAM_verbose as i32, -1),
+            )?;
             set(
                 "set mesh size",
                 sys::MMG3D_Set_meshSize(mmg.mesh, np, ne, 0, 0, 0, 0),
-            )
-            .and_then(|()| {
-                set(
-                    "set vertices",
-                    sys::MMG3D_Set_vertices(mmg.mesh, coords.as_mut_ptr(), ptr::null_mut()),
-                )
-            })
-            .and_then(|()| {
-                set(
-                    "set tetrahedra",
-                    sys::MMG3D_Set_tetrahedra(mmg.mesh, tetra.as_mut_ptr(), ptr::null_mut()),
-                )
-            })
+            )?;
+            set(
+                "set vertices",
+                sys::MMG3D_Set_vertices(mmg.mesh, coords.as_mut_ptr(), ptr::null_mut()),
+            )?;
+            set(
+                "set tetrahedra",
+                sys::MMG3D_Set_tetrahedra(mmg.mesh, tetra.as_mut_ptr(), ptr::null_mut()),
+            )?;
+        }
+        Ok(mmg)
+    }
+
+    /// `step` on the mesh under [`lock`]: the mesh back if it succeeds, else its error, and the
+    /// mesh is freed (after the lock is released, which its `Drop` takes).
+    fn locked(
+        mut self,
+        step: impl FnOnce(&mut Mmg3d) -> Result<(), MesherError>,
+    ) -> Result<Mmg3d, MesherError> {
+        let done = {
+            let _mmg = lock();
+            step(&mut self)
         };
-        // Unlocked before an error drops `mmg`, whose `Drop` takes the lock.
-        drop(guard);
-        filled.map(|()| mmg)
+        done.map(|()| self)
     }
 
     /// The numbers of vertices and of tetrahedra; the caller holds [`lock`].
@@ -267,12 +303,16 @@ impl Mmg3d {
         &self,
         sol: sys::MMG5_pSol,
         options: &Mmg3dOptions,
-        iso: mmg_sys_int,
+        iso: i32,
     ) -> Result<(), MesherError> {
-        let iparam = |step, param: sys::MMG3D_Param, value: mmg_sys_int| {
+        #[allow(
+            clippy::useless_conversion,
+            reason = "MMG5_int is 64 bit in a build of Mmg with MMG5_INT=int64_t"
+        )]
+        let iparam = |step, param: sys::MMG3D_Param, value: i32| {
             // SAFETY: the mesh and `sol` are initialized.
             set(step, unsafe {
-                sys::MMG3D_Set_iparameter(self.mesh, sol, param as i32, value)
+                sys::MMG3D_Set_iparameter(self.mesh, sol, param as i32, mmg_sys_int::from(value))
             })
         };
         let dparam = |step, param: sys::MMG3D_Param, value: f64| {
@@ -295,41 +335,43 @@ impl Mmg3d {
         dparam("set hausdorff", sys::MMG3D_DPARAM_hausd, options.hausdorff)
     }
 
-    /// Remeshes to the size field of [`Mmg3d::set_sizes`] (`MMG3D_mmg3dlib`).
+    /// Remeshes to the size field of [`Mmg3d::set_sizes`] (`MMG3D_mmg3dlib`): the remeshed mesh.
     ///
-    /// Errors: [`MesherError::Mmg`] of step `"adapt"` if Mmg fails (out of memory, ...), or of
-    /// the step of a parameter Mmg refuses.
-    pub(crate) fn adapt(&mut self, options: &Mmg3dOptions) -> Result<(), MesherError> {
-        let _mmg = lock();
-        self.set_options(self.met, options, 0)?;
-        // SAFETY: the mesh and the metric are initialized.
-        remeshed("adapt", unsafe { sys::MMG3D_mmg3dlib(self.mesh, self.met) })
+    /// Errors (the mesh is freed): [`MesherError::Mmg`] of step `"adapt"` if Mmg fails (out of
+    /// memory, ...), or of the step of a parameter Mmg refuses.
+    pub(crate) fn adapt(self, options: &Mmg3dOptions) -> Result<Mmg3d, MesherError> {
+        self.locked(|mmg| {
+            mmg.set_options(mmg.met, options, 0)?;
+            // SAFETY: the mesh and the metric are initialized.
+            remeshed("adapt", unsafe { sys::MMG3D_mmg3dlib(mmg.mesh, mmg.met) })
+        })
     }
 
     /// Discretizes the zero level set of `level_set` (one value per vertex) and remeshes to the
     /// size field of [`Mmg3d::set_sizes`] (`MMG3D_mmg3dls`): the tetrahedra where the level set
-    /// is positive get the reference [`MG_PLUS`], the others [`MG_MINUS`].
+    /// is positive get the reference [`MG_PLUS`], the others [`MG_MINUS`]: the remeshed mesh.
     ///
-    /// Errors: [`MesherError::InvalidMesh`] unless there is one finite value per vertex;
-    /// [`MesherError::Mmg`] of step `"cut"` if Mmg fails, or of the step of a parameter Mmg
-    /// refuses.
+    /// Errors (the mesh is freed): [`MesherError::InvalidMesh`] unless there is one finite value
+    /// per vertex; [`MesherError::Mmg`] of step `"cut"` if Mmg fails, or of the step of a
+    /// parameter Mmg refuses.
     pub(crate) fn cut(
-        &mut self,
+        self,
         level_set: &[f64],
         options: &Mmg3dOptions,
-    ) -> Result<(), MesherError> {
-        let _mmg = lock();
-        let np = self.per_vertex(level_set, "level-set values")?;
-        self.set_scalars(self.ls, level_set, np)?;
-        self.set_options(self.ls, options, 1)?;
-        // SAFETY: the mesh and the level set are initialized.
-        set("set level-set value", unsafe {
-            sys::MMG3D_Set_dparameter(self.mesh, self.ls, sys::MMG3D_DPARAM_ls as i32, 0.0)
-        })?;
-        // SAFETY: the mesh, the level set and the metric are initialized (Mmg ignores a metric
-        // without values).
-        remeshed("cut", unsafe {
-            sys::MMG3D_mmg3dls(self.mesh, self.ls, self.met)
+    ) -> Result<Mmg3d, MesherError> {
+        self.locked(|mmg| {
+            let np = mmg.per_vertex(level_set, "level-set values")?;
+            mmg.set_scalars(mmg.ls, level_set, np)?;
+            mmg.set_options(mmg.ls, options, 1)?;
+            // SAFETY: the mesh and the level set are initialized.
+            set("set level-set value", unsafe {
+                sys::MMG3D_Set_dparameter(mmg.mesh, mmg.ls, sys::MMG3D_DPARAM_ls as i32, 0.0)
+            })?;
+            // SAFETY: the mesh, the level set and the metric are initialized (Mmg ignores a
+            // metric without values).
+            remeshed("cut", unsafe {
+                sys::MMG3D_mmg3dls(mmg.mesh, mmg.ls, mmg.met)
+            })
         })
     }
 
@@ -467,7 +509,7 @@ mod tests {
         let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
         mmg.set_sizes(&vec![250.0; vertices.len()]).unwrap();
         // The flat faces of the cube are insensitive to the Hausdorff distance.
-        mmg.adapt(&Mmg3dOptions::new(1.0)).unwrap();
+        let mmg = mmg.adapt(&Mmg3dOptions::new(1.0)).unwrap();
 
         let (vertices, tetrahedra) = (mmg.vertices(), mmg.tetrahedra());
         assert!(tetrahedra.len() > 6, "{} tetrahedra", tetrahedra.len());
@@ -578,7 +620,7 @@ mod tests {
         let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
         mmg.set_sizes(&vec![50.0; vertices.len()]).unwrap();
         // h^2 / (8 r) = 50^2 / (8 * 300).
-        mmg.cut(&phi, &Mmg3dOptions::new(1.0)).unwrap();
+        let mmg = mmg.cut(&phi, &Mmg3dOptions::new(1.0)).unwrap();
 
         let (vertices, tetrahedra) = (mmg.vertices(), mmg.tetrahedra());
         assert!(
@@ -669,7 +711,7 @@ mod tests {
                         let (vertices, tetrahedra) = kuhn_cubes(2, 500.0);
                         let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
                         mmg.set_sizes(&vec![250.0; vertices.len()]).unwrap();
-                        mmg.adapt(&Mmg3dOptions::new(1.0)).unwrap();
+                        let mmg = mmg.adapt(&Mmg3dOptions::new(1.0)).unwrap();
                         let vertices = mmg.vertices();
                         let total: f64 = mmg
                             .tetrahedra()
@@ -717,7 +759,11 @@ mod tests {
             memory_mb: Some(1),
             ..Mmg3dOptions::new(1.0)
         };
-        let err = mmg.adapt(&options).unwrap_err();
+        // Mmg prints its error of the allocation ("## Error: unable to allocate ... Exit
+        // program.") to stderr even when silent; it is expected, and the process goes on.
+        let Err(err) = mmg.adapt(&options) else {
+            panic!("a remeshing in 1 MB succeeded");
+        };
         let MesherError::Mmg { step, code } = err else {
             panic!("{err:?}");
         };
