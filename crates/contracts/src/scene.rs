@@ -22,6 +22,40 @@ pub struct Scene {
     /// Raster maps over the tissue (e.g. a zonation coordinate); studies refer to them by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maps: Vec<MapSpec>,
+    /// The slide whose um frame the scene uses, if it comes from one (a viewer lays the slide
+    /// image under the mesh with it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<Slide>,
+}
+
+/// The slide whose um frame a scene (and the result of a run on it) uses: um is the pixel index
+/// of level 0 of the slide times `um_per_px`, x along the columns and y along the rows, so the
+/// centre of level-0 pixel (row i, col j) is at `(j, i) * um_per_px`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Slide {
+    /// Name of the slide, as the slide store names it (e.g. `mouse_apap_281mg_m1_he`).
+    #[schemars(length(min = 1))]
+    pub name: String,
+    /// Pixel size of level 0 of the slide in um, must be > 0 and finite.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub um_per_px: f64,
+}
+
+impl Slide {
+    /// Check the rules of the contract; the message names the field.
+    pub fn check(&self) -> Result<(), ContractError> {
+        if self.name.is_empty() {
+            return Err(invalid("slide: name must not be empty".to_string()));
+        }
+        if !(self.um_per_px.is_finite() && self.um_per_px > 0.0) {
+            return Err(invalid(format!(
+                "slide: um_per_px must be > 0 and finite, got {}",
+                self.um_per_px
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// A raster map: one float value per pixel, placed in the scene's um coordinates.
@@ -467,6 +501,9 @@ impl Scene {
                 "dimension must be 2 or 3, got {}",
                 scene.dimension
             )));
+        }
+        if let Some(slide) = &scene.slide {
+            slide.check()?;
         }
         let mut ids = std::collections::HashSet::new();
         for m in &mut scene.maps {

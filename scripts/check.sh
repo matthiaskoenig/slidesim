@@ -11,7 +11,11 @@
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
 #    of wasm/host and, when the packages of wasm/js are installed (npm ci --prefix wasm/js), its
-#    type check and its Node and browser tests.
+#    type check and its Node tests;
+# 6. the viewer when its packages are installed (npm ci --prefix viewer): its lint, its type check
+#    and its unit and end-to-end tests (Playwright's Chromium: cd viewer && npx playwright install
+#    chromium), among them those against a store of the release build of slidesim and those of
+#    the live page on the browser build of 5.
 #
 # Usage: scripts/check.sh [--ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests,
@@ -104,12 +108,25 @@ if [[ "$CI_ONLY" == 0 ]]; then
       --manifest-path wasm/host/Cargo.toml --locked
     if [[ -d wasm/js/node_modules ]]; then
       step "type check of slidesim.d.ts" npm run typecheck --prefix wasm/js
-      step "Node and browser tests" env HWLOC_COMPONENTS=-gl npm test --prefix wasm/js
+      step "Node tests" env HWLOC_COMPONENTS=-gl npm test --prefix wasm/js
     else
       echo "==> tests of wasm/js skipped: no wasm/js/node_modules (npm ci --prefix wasm/js)"
     fi
   else
     echo "==> browser build skipped: no deps/install/wasi or no wasi-sdk at $WASI_SDK_PATH"
+  fi
+
+  if [[ -d viewer/node_modules ]]; then
+    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read a store of
+    # target/release/slidesim, which the job viewer of CI lacks; e2e/live.spec.ts bundles the
+    # browser build of 5 (the job wasm of CI runs it).
+    step "release build of slidesim" cargo build --release --locked -p slidesim
+    step "lint of the viewer" npm run lint --prefix viewer
+    step "type check of the viewer" npm run typecheck --prefix viewer
+    step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer
+    step "viewer end-to-end tests" env HWLOC_COMPONENTS=-gl npm run e2e --prefix viewer
+  else
+    echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
   fi
 fi
 

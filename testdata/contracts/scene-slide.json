@@ -1,0 +1,7 @@
+{
+  "version": "scene/1",
+  "dimension": 2,
+  "units": {"length": "um"},
+  "mesh": {"format": "gmsh", "path": "mesh.msh"},
+  "slide": {"name": "mouse_apap_281mg_m1_he", "um_per_px": 0.2210677572676025}
+}

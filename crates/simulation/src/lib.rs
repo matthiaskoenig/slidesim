@@ -66,7 +66,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
 use cells::CellModel;
-use contracts::{LobuleSpec, MeshSource, Scene, Study};
+use contracts::{LobuleSpec, MeshSource, Scene, Slide, Study};
 use maps::{Map, Maps};
 use mesh::Mesh;
 use mesher::{Lobules, Quality};
@@ -175,6 +175,7 @@ pub struct Simulation<'p> {
     mesh: Mesh,
     _model: Option<CellModel>,
     study: Study,
+    slide: Option<Slide>,
     comm: Comm<'p>,
     phases: Phases<'p>,
     summary: Summary,
@@ -235,6 +236,7 @@ impl<'p> Simulation<'p> {
         }
         let ceed = Ceed::new(ceed::DEFAULT_RESOURCE).context("cannot initialize libCEED")?;
         let mut phases = Phases::new(comm, started);
+        let slide = scene.slide.clone();
         let maps = read_maps(&comm, &study, &scene, &mesh)?;
         phases.end("setup")?;
         let flow = study
@@ -304,6 +306,7 @@ impl<'p> Simulation<'p> {
             mesh,
             _model: model,
             study,
+            slide,
             comm,
             phases,
             summary,
@@ -429,6 +432,11 @@ impl<'p> Simulation<'p> {
     /// The output times of the study, `time.outputs` (s).
     pub fn output_times(&self) -> &[f64] {
         &self.study.time.outputs
+    }
+
+    /// The slide whose um frame the scene uses, if it names one.
+    pub fn slide(&self) -> Option<&Slide> {
+        self.slide.as_ref()
     }
 
     /// The study.

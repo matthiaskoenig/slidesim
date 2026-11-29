@@ -29,6 +29,7 @@ fn scene(file: &str, dimension: u8) -> Scene {
             path: fixture(file),
         },
         maps: Vec::new(),
+        slide: None,
     }
 }
 

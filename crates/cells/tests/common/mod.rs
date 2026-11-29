@@ -49,6 +49,7 @@ pub fn mesh(p: &Petsc, file: &str, refinements: u32) -> Mesh {
             path: testdata(&format!("meshes/{file}")),
         },
         maps: Vec::new(),
+        slide: None,
     };
     Mesh::load(p, &scene, refinements).unwrap()
 }

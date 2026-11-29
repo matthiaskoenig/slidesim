@@ -52,6 +52,7 @@ fn tissue_small(p: &Petsc, refinements: u32) -> Mesh {
             path: fixture("tissue_small.msh"),
         },
         maps: Vec::new(),
+        slide: None,
     };
     Mesh::load(p, &scene, refinements).unwrap()
 }

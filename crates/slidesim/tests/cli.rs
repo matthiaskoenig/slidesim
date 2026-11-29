@@ -1652,3 +1652,30 @@ fn earlier_result_is_replaced() {
     assert_eq!((data.meta.written, data.meta.complete), (2, true));
     assert!(!data.cell_elements.is_empty());
 }
+
+/// `result.zarr` carries the slide of the scene in its root attributes, verbatim; the dosed field
+/// is run for one short step.
+#[test]
+fn result_carries_the_slide() {
+    let dir = scratch("result_carries_the_slide");
+    let study = variant(
+        &slide_field("281mg_m1", "spt.study.json"),
+        &dir,
+        "short",
+        |doc| {
+            doc["time"]["end"] = Value::from(60.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 60.0]);
+        },
+    );
+    let out = dir.join("out");
+    assert_success(&slidesim(&args(&study, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let slide = data.meta.slide.expect("slide attributes");
+    assert_eq!(slide.name, "mouse_apap_281mg_m1_he");
+    assert_eq!(slide.um_per_px, 0.2210677572676025);
+    // A scene without one writes none.
+    let plain = dir.join("plain");
+    assert_success(&slidesim(&args(&lobule_study(), &plain, &[])));
+    let data = simulation::read_result(&plain.join(simulation::RESULT_STORE)).unwrap();
+    assert!(data.meta.slide.is_none());
+}

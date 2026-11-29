@@ -1,0 +1,130 @@
+// The one number format of the shell: 3 significant digits, with units, for the times, the values
+// of the probe and the legend. The digits are grouped in threes by a narrow space which does not
+// break (1 230, 852 000); an exponent only below 0.001 and from 10^9 on (1.23e−4, 4.56e9).
+// Trailing zeros stay (2.00, not 2), so that a number keeps its width while it changes. Labels
+// which 3 digits would not tell apart take more (`distinctDigits`: the legend of a narrow range).
+// The ticks of a plot have a format of their own (`formatTicks`): their step says the digits.
+
+/** The minus sign of the numbers shown (U+2212), not the hyphen. */
+const MINUS = '−'
+
+/** Between a number and its units: a space which does not break. */
+const NBSP = ' '
+
+/** Between groups of three digits: a narrow space which does not break. */
+const GROUP = ' '
+
+/** The digits before the decimal point of `text` grouped in threes. */
+function group(text: string): string {
+  const [whole = '', fraction] = text.split('.')
+  const digits = whole.replace(/\B(?=(\d{3})+(?!\d))/g, GROUP)
+  return fraction === undefined ? digits : `${digits}.${fraction}`
+}
+
+/** `1.23e-4` as shown: `1.23e−4`. */
+function exponential(v: number, digits: number): string {
+  const [mantissa = '', exponent = '0'] = v.toExponential(digits).split('e')
+  return `${mantissa}e${exponent.replace('+', '').replace('-', MINUS)}`
+}
+
+/** `v` to `digits` significant digits (3 unless labels need more to differ). */
+export function formatNumber(v: number, digits = 3): string {
+  if (Number.isNaN(v)) return 'NaN'
+  if (!Number.isFinite(v)) return v > 0 ? '∞' : `${MINUS}∞`
+  // rounded first, so that the choice of notation is that of the number shown (999.6 is 1 000)
+  const r = Number(Math.abs(v).toPrecision(digits))
+  let text: string
+  if (r === 0) {
+    text = (0).toFixed(digits - 1)
+  } else if (r < 1e-3 || r >= 1e9) {
+    text = exponential(r, digits - 1)
+  } else if (r >= 10 ** (digits - 1)) {
+    text = group(r.toFixed(0))
+  } else {
+    text = r.toPrecision(digits)
+  }
+  return v < 0 && r !== 0 ? `${MINUS}${text}` : text
+}
+
+/**
+ * The significant digits, from 3 up to 8, with which the labels of `values` differ where the
+ * values do: the ends and middle of a narrow range far from zero (4.990, 4.995, 5.000).
+ */
+export function distinctDigits(values: readonly number[]): number {
+  const distinct = new Set(values).size
+  for (let digits = 3; digits < 8; digits++) {
+    if (new Set(values.map((v) => formatNumber(v, digits))).size === distinct) return digits
+  }
+  return 8
+}
+
+/**
+ * The labels of the ticks of an axis, `step` apart: as many decimals as the step has (0, 5, 10;
+ * 4.990, 4.992), grouped as `formatNumber`; an exponent (by the step's digits) where the ticks are
+ * below 0.001 or from 10^9 on.
+ */
+export function formatTicks(ticks: readonly number[], step: number): string[] {
+  const largest = Math.max(...ticks.map(Math.abs))
+  const stepPower = Math.floor(Math.log10(Math.abs(step)))
+  if (!Number.isFinite(stepPower)) return ticks.map((v) => formatNumber(v))
+  const sign = (v: number, text: string) => (v < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text)
+  if (largest >= 1e9 || largest < 1e-3) {
+    const power = Math.floor(Math.log10(largest || Math.abs(step)))
+    const digits = Math.max(0, power - stepPower)
+    return ticks.map((v) => (v === 0 ? '0' : sign(v, exponential(Math.abs(v), digits))))
+  }
+  const decimals = Math.max(0, -stepPower)
+  return ticks.map((v) => sign(v, group(Math.abs(v).toFixed(decimals))))
+}
+
+/** The units as shown: `um` is µm. */
+export function displayUnits(units: string): string {
+  return units === 'um' ? 'µm' : units
+}
+
+/** `v` to `digits` significant digits with its units (none for `''`). */
+export function formatQuantity(v: number, units: string, digits = 3): string {
+  const shown = displayUnits(units)
+  return shown ? `${formatNumber(v, digits)}${NBSP}${shown}` : formatNumber(v, digits)
+}
+
+/** The unit of the times of a store: one for all of them, so the text keeps its form in a run. */
+export interface TimeUnit {
+  name: 's' | 'min' | 'h'
+  /** Seconds per unit. */
+  seconds: number
+}
+
+/**
+ * The unit of `times` (s), by the last one, also of a run not computed to its end (so that the
+ * unit never changes during it): s below 10 min, min up to 10 h (a run of 600 min reads 7.00 min
+ * at 7 min), h beyond.
+ */
+export function timeUnit(times: ArrayLike<number>): TimeUnit {
+  const last = times.length > 0 ? Math.abs(times[times.length - 1] ?? 0) : 0
+  if (last < 600) return { name: 's', seconds: 1 }
+  if (last <= 36000) return { name: 'min', seconds: 60 }
+  return { name: 'h', seconds: 3600 }
+}
+
+/** The time `t` (s) in `unit`, as `formatQuantity`. */
+export function formatTime(t: number, unit: TimeUnit): string {
+  return formatQuantity(t / unit.seconds, unit.name)
+}
+
+/** A position in um, to 0.1 um: a coordinate, not a value of the model. */
+export function formatPosition(um: number): string {
+  const text = Math.abs(um).toFixed(1)
+  return um < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text
+}
+
+/** An id as words: `central_wall` is "central wall". */
+export function readable(id: string): string {
+  return id.replace(/_+/g, ' ').trim()
+}
+
+/** The name of a study or scene file without its directory and extensions, as words. */
+export function fileTitle(file: string): string {
+  const base = file.split(/[\\/]/).pop() ?? file
+  return readable(base.replace(/(\.(study|scene))?\.json$/, ''))
+}
