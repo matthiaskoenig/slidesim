@@ -79,20 +79,28 @@ impl Snes {
     /// norm `window` iterations before (they stagnate), instead of going on to the limit of
     /// iterations. Collective.
     pub fn set_guarded_convergence_test(&mut self, window: usize, reduction: f64) -> Result<()> {
+        let call = "SNESSetConvergenceTest";
+        crate::__ensure_alive(call)?;
         let guard = Box::into_raw(Box::new(Guard {
             window,
             reduction,
             norms: Vec::new(),
         }));
-        chk!(unsafe {
+        // SAFETY: `self.raw` is a live SNES; PETSc owns `guard` from here and frees it with
+        // `destroy_guard`, unless the call fails.
+        let ierr = unsafe {
             sys::SNESSetConvergenceTest(
                 self.raw,
                 Some(guarded_convergence),
                 guard.cast(),
                 Some(destroy_guard),
             )
-        });
-        Ok(())
+        };
+        if ierr != 0 {
+            // SAFETY: the call failed, so PETSc did not take `guard`: it is still the box above.
+            drop(unsafe { Box::from_raw(guard) });
+        }
+        crate::__check(ierr, call)
     }
 
     /// Why the last solve stopped (`SNESGetConvergedReason`).
