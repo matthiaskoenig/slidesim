@@ -28,6 +28,7 @@ fn scene_at(path: PathBuf, dimension: u8) -> Scene {
         },
         mesh: MeshSource::Gmsh { path },
         maps: Vec::new(),
+        slide: None,
     }
 }
 

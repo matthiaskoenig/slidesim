@@ -77,6 +77,8 @@ export interface ResultMeta {
   cell_values: string[];
   tags: ResultTag[];
   raster?: RasterMeta;
+  /** The slide whose um frame the scene uses, copied from the scene. */
+  slide?: { name: string; um_per_px: number };
 }
 
 /**

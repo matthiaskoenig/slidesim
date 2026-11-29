@@ -1046,3 +1046,68 @@ fn linear_rtol_default_and_bounds() {
         assert!(e.contains("(0, 1)"), "{rtol}: {e}");
     }
 }
+
+#[test]
+fn slide_field_round_trips() {
+    let with: serde_json::Value = serde_json::json!({
+        "version": "scene/1",
+        "dimension": 2,
+        "units": {"length": "um"},
+        "mesh": {"format": "gmsh", "path": "mesh.msh"},
+        "slide": {"name": "mouse_apap_281mg_m1_he", "um_per_px": 0.2210677572676025}
+    });
+    let scene = Scene::from_value(with.clone(), &data("scene-slide.json")).unwrap();
+    let slide = scene.slide.clone().unwrap();
+    assert_eq!(slide.name, "mouse_apap_281mg_m1_he");
+    assert_eq!(slide.um_per_px, 0.2210677572676025);
+    assert_eq!(
+        serde_json::to_value(&scene).unwrap()["slide"],
+        with["slide"]
+    );
+    assert!(schema_accepts(
+        contracts::schema_scene(),
+        "scene-slide.json"
+    ));
+    // Without it the scene is as before and writes no key.
+    let scene = Scene::load(data("scene-minimal.json")).unwrap();
+    assert!(scene.slide.is_none());
+    assert!(serde_json::to_value(&scene).unwrap().get("slide").is_none());
+}
+
+#[test]
+fn invalid_slide_is_refused() {
+    let err = |slide: serde_json::Value| {
+        let mut value = json("scene-slide.json");
+        value["slide"] = slide;
+        Scene::from_value(value, &data("scene-slide.json"))
+            .unwrap_err()
+            .to_string()
+    };
+    for px in [0.0, -0.2] {
+        assert_eq!(
+            err(serde_json::json!({"name": "s", "um_per_px": px})),
+            format!("slide: um_per_px must be > 0 and finite, got {px}")
+        );
+    }
+    // JSON has no NaN: it arrives as null, which is no number.
+    assert!(err(serde_json::json!({"name": "s", "um_per_px": f64::NAN})).contains("null"));
+    assert_eq!(
+        err(serde_json::json!({"name": "", "um_per_px": 0.2})),
+        "slide: name must not be empty"
+    );
+    let nan = contracts::Slide {
+        name: "s".into(),
+        um_per_px: f64::NAN,
+    };
+    assert!(nan.check().unwrap_err().to_string().contains("NaN"));
+    // The result carries the same rule.
+    let mut meta = json("result-meta-minimal.json");
+    meta["slide"] = serde_json::json!({"name": "s", "um_per_px": 0.0});
+    let meta: ResultMeta = serde_json::from_value(meta).unwrap();
+    assert!(
+        meta.check()
+            .unwrap_err()
+            .to_string()
+            .contains("um_per_px must be > 0")
+    );
+}

@@ -39,6 +39,26 @@ the tissue.
 | `units.length` | `um`, the only unit of the mesh coordinates |
 | `mesh` | where the mesh comes from, by `format`: `gmsh`, `polygons` or `lobules`, see below |
 | `maps` | raster maps over the tissue (optional), see below |
+| `slide` | optional `{name, um_per_px}`: the slide whose um frame the scene uses, see below |
+
+### Slide frame
+
+A scene made from a slide names it in `slide`: `name` (non-empty, the name in the slide store, e.g.
+`mouse_apap_281mg_m1_he`) and `um_per_px` (> 0, finite), the pixel size of level 0 of the slide.
+The um frame of such a scene is the pixel frame of level 0 times `um_per_px`, x along the columns
+and y along the rows, with the centre of level-0 pixel (row i, col j) at `(j, i) * um_per_px`
+(pixel edges at half-integers, as slideviz `mesh/polygons.py` writes the polygons). So a viewer
+places level 0 of the slide image with its pixel (0, 0) centred at the um origin and scales it by
+`um_per_px`; coarser levels by their factor. This is not the `origin_um` of a map, which is the
+centre of the map's own pixel (0, 0). A scene without `slide` has no slide frame, and its result
+none. The slidesim run copies `slide` verbatim into the `result/1` attributes.
+
+The three slide fields of `testdata/studies/slide_fields/` (`000mg_m1`, `281mg_m1`, `500mg_m1`)
+carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025, the
+`PhysicalSizeX` and `PhysicalSizeY` (equal) of the level-0 image in `OME/METADATA.ome.xml` of each
+slide's Zarr store in the slide data (`$SLIDEVIZ_DATA`, see the README of that folder). It
+matches the maps: their pixel (1.7685842 um) is 8 times that of level 0 to 5 digits (level 3 of
+the pyramid; the maps are on the working grid of `zonation_layers.py`).
 
 ### Mesh sources
 
@@ -336,6 +356,7 @@ Attributes (`ResultMeta`):
 | `fields` | `{id, units}` of every `fields/<id>`, ids unique, units `mM` |
 | `cell_values` | the names of the `cells/<value>` arrays |
 | `tags` | `{name, dim}` of every `mesh/tags/<name>`: `dim` 2 area, 1 edge |
+| `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
 | `raster` | optional `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
 
 ### Live API
