@@ -454,7 +454,8 @@ tests clean.
 ## Documentation
 
 These pages are built with [Zensical](https://zensical.org/) from `docs/` and `zensical.toml`
-into the gitignored `site/`:
+into the gitignored `site/`; the strict build, as the job docs of CI runs it, is a step of
+`scripts/check.sh` (a link to a page outside the site, such as `docs/superpowers`, fails it):
 
 ```bash
 uvx --from zensical==0.1.3 zensical build --clean --strict
