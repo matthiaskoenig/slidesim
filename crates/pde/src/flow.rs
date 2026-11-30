@@ -494,15 +494,15 @@ fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<
         },
         e => e,
     };
-    let k_along =
-        coefficient_values(disc, &perfusion.k_along, maps).map_err(|e| named("k_along", e))?;
     let k_across =
         coefficient_values(disc, &perfusion.k_across, maps).map_err(|e| named("k_across", e))?;
     let mu = perfusion.viscosity;
-    let Some(direction) = &perfusion.direction else {
-        // No map to orient K along: K is isotropic k_across, and k_along is not used.
+    let (Some(direction), Some(along)) = (&perfusion.direction, &perfusion.k_along) else {
+        // No map to orient K along: K is the isotropic k_across, and k_along, which the contract
+        // refuses without a direction, is not there to be used.
         return Ok(k_across.iter().map(|&k| [k / mu, 0.0, k / mu]).collect());
     };
+    let k_along = coefficient_values(disc, along, maps).map_err(|e| named("k_along", e))?;
     let gradients = map_gradients(disc, &direction.map, maps).map_err(|e| named("direction", e))?;
     let g0 = direction.g0;
     Ok(gradients

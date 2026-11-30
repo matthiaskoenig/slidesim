@@ -144,6 +144,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
             tag: 1,
             distance: Box::new(|x| radius(x) - 30.0),
             tol: 25.0 / 120.0,
+            crease_tol: 25.0 / 120.0,
             precedence: 0,
 
             near: None,
@@ -163,6 +164,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                     tag: 2,
                     distance: Box::new(|x| 90.0 - radius(x)),
                     tol: 20.0 * 20.0 / 360.0,
+                    crease_tol: 20.0 * 20.0 / 360.0,
                     precedence: 0,
 
                     near: None,
@@ -187,6 +189,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 tag: 2,
                 distance: Box::new(|x| x[2]),
                 tol: 1e-6,
+                crease_tol: 1e-6,
                 precedence: 0,
 
                 near: None,
@@ -195,6 +198,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 tag: 2,
                 distance: Box::new(move |x| x[2] - height),
                 tol: 1e-6,
+                crease_tol: 1e-6,
                 precedence: 0,
 
                 near: None,
@@ -283,6 +287,7 @@ fn domain_of_two_pieces_is_an_error() {
         tag: 1,
         distance: Box::new(move |x| r(x, cx) - 20.0),
         tol,
+        crease_tol: tol,
         precedence: 0,
 
         near: None,
@@ -291,6 +296,7 @@ fn domain_of_two_pieces_is_an_error() {
         tag: 1,
         distance: Box::new(move |x: P3| x[2] - z),
         tol: 1e-6,
+        crease_tol: 1e-6,
         precedence: 0,
 
         near: None,
@@ -887,5 +893,70 @@ fn malformed_generated_mesh_is_a_precise_error() {
         e.to_string()
             .contains("vertices of 3 coordinates in a mesh of triangles"),
         "{e}"
+    );
+}
+
+/// Two overlapping vertical cylinders: one solid with a concave crease down each side where the
+/// two walls meet. The cut of a level set strays at a crease by a fraction of an element size,
+/// which is far outside the chord tolerance a smooth wall needs, so a wall declares how far its
+/// own kinks reach as well.
+#[test]
+fn a_crease_between_two_walls_is_tagged_within_the_crease_tolerance() {
+    const H: f64 = 5.0;
+    const R: f64 = 20.0;
+    let centre = |x: P3, cx: f64| (x[0] - cx).hypot(x[1] - 25.0);
+    let chord = H * H / (4.0 * R);
+    // 25 um apart and 20 um in radius, so each cylinder reaches 15 um past the other's axis.
+    let domain = |crease_tol: f64| {
+        let wall = move |cx: f64| Surface {
+            tag: 1,
+            distance: Box::new(move |x| centre(x, cx) - R),
+            tol: chord,
+            crease_tol,
+            precedence: 0,
+            near: None,
+        };
+        let plane = |z: f64| Surface {
+            tag: 1,
+            distance: Box::new(move |x: P3| x[2] - z),
+            tol: 1e-6,
+            crease_tol: 1e-6,
+            precedence: 0,
+            near: None,
+        };
+        VolumeDomain {
+            tags: vec![tag("inside", 3), tag("wall", 2)],
+            volume_tag: 0,
+            bounds: [[0.0, 0.0, 0.0], [100.0, 50.0, 10.0]],
+            level_sets: vec![LevelSet {
+                hausdorff_um: chord / 2.0,
+                value: Box::new(move |x| (R - centre(x, 37.5)).max(R - centre(x, 62.5))),
+                surfaces: vec![wall(37.5), wall(62.5)],
+            }],
+            size: Box::new(|_| H),
+            surfaces: vec![plane(0.0), plane(10.0)],
+            background_um: 10.0,
+        }
+    };
+
+    // The chord tolerance alone leaves the faces at the crease untagged, and the error names the
+    // wall and how far off it is.
+    let e = generate_volume(&domain(chord), &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace { distance, tol, .. } = &e else {
+        panic!("{e:?}")
+    };
+    assert!(*distance > *tol, "{e}");
+    assert!(
+        *distance < H,
+        "a crease strays by less than an element: {e}"
+    );
+
+    // A whole element of crease tolerance covers it, and every face is still a wall.
+    let (mesh, quality) = generate_volume(&domain(H), &mut |_| {}).unwrap();
+    assert_eq!(quality.components, 1);
+    assert_eq!(mesh.faces.len(), boundary_faces(&mesh).len());
+    assert!(
+        quality.wall_deviation.is_some_and(|d| d <= 1.0),
+        "{quality:?}"
     );
 }

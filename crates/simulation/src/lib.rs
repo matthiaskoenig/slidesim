@@ -632,7 +632,9 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
         }
     }
     if let Some(p) = &study.perfusion {
-        ids.extend(p.k_along.maps());
+        if let Some(k_along) = &p.k_along {
+            ids.extend(k_along.maps());
+        }
         ids.extend(p.k_across.maps());
         if let Some(direction) = &p.direction {
             ids.push(&direction.map);

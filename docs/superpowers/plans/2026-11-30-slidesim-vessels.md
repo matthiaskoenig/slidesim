@@ -440,11 +440,11 @@ The JSON shape, with `path` resolved against the scene's directory as `Polygons`
 
 ```json
 {
-  "kind": "vessels",
-  "path": "../slidesim-vessels/Rectangle_quad_10",
-  "bounds_um": [[-5000, -5000, 0], [110000, 110000, 25000]],
+  "format": "vessels",
+  "path": "Rectangle_quad_10",
+  "bounds_um": [[-15000, -15000, -15000], [120000, 120000, 25000]],
   "radius_cutoff_um": 0,
-  "size": { "wall_um": 300, "interior_um": 5000 }
+  "size": { "wall_um": 200.0, "interior_um": 5000.0 }
 }
 ```
 
@@ -587,10 +587,10 @@ This is the deliverable the user asked for: mesh set 10 and look at it. Run
 
 ```bash
 . deps/install/native-opt/env.sh && cargo build --release -p slidesim
-target/release/slidesim mesh testdata/scenes/vessels_10.scene.json --out mesh
+target/release/slidesim mesh testdata/studies/vessels/vessels_10.scene.json --out mesh
 ```
 
-at `wall_um` 300 and `interior_um` 5000, with `radius_cutoff_um` 0. The spec's estimate is 3.4e5 tetrahedra against a cap of 1e6 and a budget of 3 min serial; record what it actually costs and replace the spec's estimate with the measurement. Report tetrahedra, vertices, dihedral angle range, components, wall deviation, the union volume against the spec's 7083 mm^3, and the four new counts, of which `terminals_clipped` must be 0 and `terminals_swallowed` 11.
+at the scene's own sizes. Task 6 settled them at `wall_um` 200 and `interior_um` 5000 with `radius_cutoff_um` 0: 300 is refused, because the thinnest segment of set 10 has a radius of 264 um and `wall_um` is capped at 0.8 of it. The spec's estimate is 3.4e5 tetrahedra against a cap of 1e6 and a budget of 3 min serial; record what it actually costs and replace the spec's estimate with the measurement. Report tetrahedra, vertices, dihedral angle range, components, wall deviation, the union volume against the spec's 6357 mm^3, and the terminal counts per tree.
 
 Then open `mesh/mesh.vtu` and `mesh/faces.vtu` in ParaView and make the figures: the tagged boundary with `A_terminal`, `P_terminal`, `V_terminal`, `vessel_wall` and `bile_wall` in distinct colours, and a clipped view showing the lumina removed. The spec's visualization decision is ParaView until the browser 3D view lands at milestone 7; `scripts/render_vtu.py` reads triangles only and is of no use.
 

@@ -223,3 +223,103 @@ fn a_terminal_that_is_not_a_node_of_its_tree_is_an_error() {
         "the error should name the terminal: {error}"
     );
 }
+
+#[test]
+fn a_disc_reaching_past_the_bounds_is_clipped() {
+    // The disc of `one_terminal_tree` is at (100, 0, 0) um with radius 10 and its normal along
+    // +x, so it spans y and z from -10 to 10 and nothing at all along x.
+    let vessels = Vessels::new(&one_terminal_tree(), 0.0).unwrap();
+    let bounds = |lo: [f64; 3], hi: [f64; 3]| [lo, hi];
+
+    // Wholly inside.
+    assert_eq!(vessels.clipped(bounds([-50.0; 3], [150.0; 3])), 0);
+
+    // The centre is inside, but the box cuts the disc in half along y. A centre test would miss
+    // this, and half the terminal's exchange area would go missing without a word.
+    assert_eq!(vessels.clipped(bounds([-50.0, 0.0, -50.0], [150.0; 3])), 1);
+
+    // Tangent is not clipped: the disc reaches the face and stops.
+    assert_eq!(
+        vessels.clipped(bounds([-50.0, -10.0, -50.0], [150.0; 3])),
+        0
+    );
+
+    // The disc has no extent along its own normal, so a face at its own x does not cut it.
+    assert_eq!(
+        vessels.clipped(bounds([-50.0; 3], [100.0, 150.0, 150.0])),
+        0
+    );
+}
+
+#[test]
+fn two_terminals_of_one_tree_at_one_node_are_an_error() {
+    let raw = set(
+        [
+            vec![segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 10.0)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        vec![
+            terminal(TreeId::A, [100.0, 0.0, 0.0]),
+            terminal(TreeId::A, [100.0, 0.0, 0.0]),
+        ],
+    );
+
+    let error = Vessels::new(&raw, 0.0).unwrap_err();
+    let text = format!("{error}");
+    assert!(text.contains("0.1") && text.contains("twice"), "{text}");
+}
+
+#[test]
+fn a_terminal_at_a_node_of_several_segments_is_an_error() {
+    // The node at 100 um is where two arterial segments meet, so it is not a leaf and the disc
+    // would take the normal and the radius of whichever segment happened to be read first.
+    let raw = set(
+        [
+            vec![
+                segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 10.0),
+                segment([100.0, 0.0, 0.0], [200.0, 0.0, 0.0], 8.0),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        vec![terminal(TreeId::A, [100.0, 0.0, 0.0])],
+    );
+
+    let error = Vessels::new(&raw, 0.0).unwrap_err();
+    let text = format!("{error}");
+    assert!(
+        text.contains("0.1") && text.contains("2 segments"),
+        "{text}"
+    );
+}
+
+#[test]
+fn discs_of_two_trees_at_one_point_are_reported_as_coincident() {
+    // Two planes through one point: the faces of the tissue between them are within tolerance of
+    // both discs, so which tag a face takes is arbitrary and the pressure on it may be the other
+    // tree's. The geometry is accepted as what the data is, and the count says so.
+    let raw = set(
+        [
+            vec![segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 10.0)],
+            Vec::new(),
+            vec![segment([100.0, -100.0, 0.0], [100.0, 0.0, 0.0], 30.0)],
+            Vec::new(),
+        ],
+        vec![
+            terminal(TreeId::A, [100.0, 0.0, 0.0]),
+            terminal(TreeId::V, [100.0, 0.0, 0.0]),
+        ],
+    );
+    let vessels = Vessels::new(&raw, 0.0).unwrap();
+
+    assert_eq!(vessels.coincident(), 2);
+    assert!(vessels.is_coincident(0) && vessels.is_coincident(1));
+
+    // A set whose terminals are apart has none.
+    let apart = Vessels::new(&one_terminal_tree(), 0.0).unwrap();
+    assert_eq!(apart.coincident(), 0);
+    assert!(!apart.is_coincident(0));
+}

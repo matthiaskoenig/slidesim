@@ -89,14 +89,25 @@ fn mesh_serial_meshes_a_vessels_scene() {
     let report = quality.vessels.expect("the vessel report");
     assert_eq!(report.below_cutoff, 0);
     assert_eq!(report.unmeshed_mm3, 0.0);
-    // One terminal per tree, none of them swallowed or outside the block. The biliary tree is
-    // closed and has no line of its own.
-    let terminals: Vec<(&str, usize, usize, usize)> = report
+    // One terminal per tree, none swallowed, none reaching outside the block and none sharing a
+    // point with another tree's. The biliary tree is closed and has no line of its own.
+    let terminals: Vec<(&str, usize, usize, usize, usize)> = report
         .terminals
         .iter()
-        .map(|t| (t.tree.as_str(), t.total, t.swallowed, t.clipped))
+        .map(|t| {
+            (
+                t.tree.as_str(),
+                t.total,
+                t.swallowed,
+                t.clipped,
+                t.coincident,
+            )
+        })
         .collect();
-    assert_eq!(terminals, [("A", 1, 0, 0), ("P", 1, 0, 0), ("V", 1, 0, 0)]);
+    assert_eq!(
+        terminals,
+        [("A", 1, 0, 0, 0), ("P", 1, 0, 0, 0), ("V", 1, 0, 0, 0)]
+    );
     assert!(
         report.union_mm3 > 0.0 && report.union_mm3.is_finite(),
         "{}",

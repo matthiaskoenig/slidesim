@@ -62,6 +62,16 @@ pub struct Surface<'a> {
     pub tag: u16,
     pub distance: Box<dyn Fn(P3) -> f64 + 'a>,
     pub tol: f64,
+    /// How far the vertices of a face on it may lie from it where it is kinked, at least `tol`.
+    ///
+    /// A level set cuts a smooth surface to within a chord of the element size, which is what
+    /// `tol` states. Where two surfaces of one level set meet, or one surface meets itself, the
+    /// zero set has a crease, and Mmg places the cut there up to a fraction of an element from
+    /// either smooth surface however fine the mesh is: the error does not shrink with `h^2 / r`,
+    /// because the feature is sharp. A face no surface claims within its own `tol` is therefore
+    /// offered again to the surfaces within their `crease_tol`, by the same precedence. Equal to
+    /// `tol` for a surface with no crease on it, which is the only value that changes nothing.
+    pub crease_tol: f64,
     pub precedence: u8,
     /// The lower and upper corners of a box which contains every point within `tol` of the
     /// surface, with a margin for the rounding of `distance` (for a tube of radius `r` around
@@ -162,6 +172,12 @@ impl<'a> VolumeDomain<'a> {
                 return invalid(format!(
                     "the tol of surface {i} must be finite and > 0, got {}",
                     s.tol
+                ));
+            }
+            if !(s.crease_tol.is_finite() && s.crease_tol >= s.tol) {
+                return invalid(format!(
+                    "the crease_tol of surface {i} must be finite and at least its tol {}, got {}",
+                    s.tol, s.crease_tol
                 ));
             }
         }
@@ -495,8 +511,9 @@ fn tag_faces(
             .collect(),
     );
 
-    // At each vertex of the boundary, by its rank among them, the surfaces within their
-    // tolerance in the order of `surfaces`, with |d_s(v)| / tol_s (at most 1).
+    // At each vertex of the boundary, by its rank among them, the surfaces within their crease
+    // tolerance in the order of `surfaces`, with |d_s(v)| / tol_s and |d_s(v)| / crease_tol_s
+    // (the second at most 1, the first at most 1 where the surface is smooth).
     let mut rank = vec![u32::MAX; vertices.len()];
     let mut on: Vec<u32> = boundary.iter().flatten().copied().collect();
     on.sort_unstable();
@@ -505,7 +522,7 @@ fn tag_faces(
         rank[v as usize] = r as u32;
     }
     let mut starts: Vec<usize> = Vec::with_capacity(on.len() + 1);
-    let mut within: Vec<(usize, f64)> = Vec::new();
+    let mut within: Vec<(usize, f64, f64)> = Vec::new();
     let mut candidates: Vec<usize> = Vec::new();
     for &v in &on {
         let x = vertices[v as usize];
@@ -515,9 +532,10 @@ fn tag_faces(
         candidates.sort_unstable();
         starts.push(within.len());
         for &s in &candidates {
-            let scaled = (surfaces[s].distance)(x).abs() / surfaces[s].tol;
-            if scaled <= 1.0 {
-                within.push((s, scaled));
+            let distance = (surfaces[s].distance)(x).abs();
+            let creased = distance / surfaces[s].crease_tol;
+            if creased <= 1.0 {
+                within.push((s, distance / surfaces[s].tol, creased));
             }
         }
     }
@@ -527,18 +545,37 @@ fn tag_faces(
     let mut tagged: Vec<(u16, [u32; 3])> = Vec::with_capacity(boundary.len());
     for f in boundary {
         let r = f.map(|v| rank[v as usize] as usize);
-        // The surfaces within their tolerance at all three vertices, with e_s, in the order of
-        // `surfaces`.
-        let claims: Vec<(usize, f64)> = (at(r[0]).iter())
-            .filter_map(|&(s, e0)| {
+        // The surfaces within their crease tolerance at all three vertices, with e_s against the
+        // tolerance and against the crease tolerance, in the order of `surfaces`.
+        let claims: Vec<(usize, f64, f64)> = (at(r[0]).iter())
+            .filter_map(|&(s, tight0, crease0)| {
                 let other = |r: usize| {
                     let w = at(r);
-                    w.binary_search_by_key(&s, |&(s, _)| s).ok().map(|i| w[i].1)
+                    let i = w.binary_search_by_key(&s, |&(s, _, _)| s).ok()?;
+                    Some((w[i].1, w[i].2))
                 };
-                Some((s, e0.max(other(r[1])?).max(other(r[2])?)))
+                let (tight1, crease1) = other(r[1])?;
+                let (tight2, crease2) = other(r[2])?;
+                Some((
+                    s,
+                    tight0.max(tight1).max(tight2),
+                    crease0.max(crease1).max(crease2),
+                ))
             })
             .collect();
         let c = centroid(f.map(|v| vertices[v as usize]));
+        // The smooth claims first: only a face no surface holds within its own tolerance falls
+        // to the surfaces whose creases reach it.
+        let smooth: Vec<(usize, f64)> = (claims.iter())
+            .filter(|&&(_, tight, _)| tight <= 1.0)
+            .map(|&(s, tight, _)| (s, tight))
+            .collect();
+        let creased = smooth.is_empty();
+        let claims: Vec<(usize, f64)> = if creased {
+            (claims.into_iter()).map(|(s, _, e)| (s, e)).collect()
+        } else {
+            smooth
+        };
         // The claims of the lowest precedence.
         let Some(precedence) = claims.iter().map(|&(s, _)| surfaces[s].precedence).min() else {
             return Err(untagged(domain, &surfaces, f.map(|v| vertices[v as usize])));
@@ -560,7 +597,14 @@ fn tag_faces(
             ties[0]
         } else {
             let at: Vec<f64> = (ties.iter())
-                .map(|&s| (surfaces[s].distance)(c).abs() / surfaces[s].tol)
+                .map(|&s| {
+                    let scale = if creased {
+                        surfaces[s].crease_tol
+                    } else {
+                        surfaces[s].tol
+                    };
+                    (surfaces[s].distance)(c).abs() / scale
+                })
                 .collect();
             ties[(0..ties.len())
                 .min_by(|&a, &b| at[a].total_cmp(&at[b]))
@@ -583,8 +627,8 @@ fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> Mesh
     };
     let (index, distance) = (surfaces.iter().map(|s| off(s)).enumerate())
         .min_by(|&(a, da), &(b, db)| {
-            (da / surfaces[a].tol)
-                .total_cmp(&(db / surfaces[b].tol))
+            (da / surfaces[a].crease_tol)
+                .total_cmp(&(db / surfaces[b].crease_tol))
                 .then(a.cmp(&b))
         })
         .expect("a domain has surfaces");
@@ -594,6 +638,7 @@ fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> Mesh
         surface: index,
         tag: domain.tags[usize::from(surface.tag)].name.clone(),
         distance,
-        tol: surface.tol,
+        // The tolerance which failed is the crease one, which is the tol of a smooth surface.
+        tol: surface.crease_tol,
     }
 }

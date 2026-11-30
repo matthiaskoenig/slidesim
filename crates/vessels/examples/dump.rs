@@ -90,8 +90,9 @@ fn main() {
             continue;
         }
         let swallowed = discs.iter().filter(|&&i| vessels.is_swallowed(i)).count();
+        let coincident = discs.iter().filter(|&&i| vessels.is_coincident(i)).count();
         println!(
-            "{} discs={} swallowed={swallowed}",
+            "{} discs={} swallowed={swallowed} coincident={coincident}",
             tree.letter(),
             discs.len()
         );
@@ -120,4 +121,32 @@ fn main() {
         "box x[{:.3},{:.3}] y[{:.3},{:.3}] z[{:.3},{:.3}]",
         low[0], high[0], low[1], high[1], low[2], high[2]
     );
+
+    // With a point in um, the capsules whose surfaces are nearest to it: what a mesher error
+    // naming a place is actually standing on.
+    let probe: Vec<f64> = std::env::args()
+        .skip(3)
+        .take(3)
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    if let [x, y, z] = probe[..] {
+        let point = [x, y, z];
+        let mut near: Vec<(f64, usize)> = (vessels.capsules().iter().enumerate())
+            .map(|(i, c)| (c.distance(point), i))
+            .collect();
+        near.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+        println!(
+            "at {point:?} um, the signed distance is {:.3}",
+            vessels.distance(point)
+        );
+        for &(d, i) in near.iter().take(6) {
+            let c = vessels.capsules()[i];
+            println!(
+                "  capsule {i} of tree {}: r={:.1} um, surface {:.3} um away",
+                vessels.tree_of(i).letter(),
+                c.r,
+                d
+            );
+        }
+    }
 }

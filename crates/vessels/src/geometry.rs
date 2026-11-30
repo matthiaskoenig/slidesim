@@ -6,7 +6,7 @@
 //! treatment of the branch points. The union is read through its signed distance, which is what
 //! the mesher's level sets take.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 use rstar::AABB;
@@ -125,6 +125,8 @@ pub struct Vessels {
     planes: Vec<Vec<usize>>,
     /// Per disc, whether another lumen covers the tissue side of it.
     swallowed: Vec<bool>,
+    /// Per disc, whether another disc sits at the same point.
+    coincident: Vec<bool>,
 }
 
 /// Its sizes, not its contents: a set of 10000 holds 85252 capsules and its index is not worth
@@ -165,7 +167,7 @@ impl Vessels {
         // terminal can find the segment it ends.
         let mut all = Vec::new();
         let mut all_trees = Vec::new();
-        let mut ends: HashMap<(TreeId, [u64; 3]), usize> = HashMap::new();
+        let mut ends: HashMap<(TreeId, [u64; 3]), Vec<usize>> = HashMap::new();
         for (id, _, segments) in &raw.trees {
             for segment in segments {
                 let length_mm = {
@@ -190,7 +192,7 @@ impl Vessels {
                 }
                 let index = all.len();
                 for node in [segment.a, segment.b] {
-                    ends.entry((*id, key(node))).or_insert(index);
+                    ends.entry((*id, key(node))).or_default().push(index);
                 }
                 all.push(Capsule {
                     a: segment.a.map(|x| x * UM_PER_MM),
@@ -206,11 +208,13 @@ impl Vessels {
         let mut discs: Vec<Disc> = Vec::new();
         let mut discs_of = vec![Vec::new(); all.len()];
         let mut needed = vec![false; all.len()];
+        let mut claimed: HashSet<(TreeId, [u64; 3])> = HashSet::new();
         for terminal in &raw.terminals {
             if terminal.tree == TreeId::B {
                 continue;
             }
-            let Some(&index) = ends.get(&(terminal.tree, key(terminal.at))) else {
+            let node = (terminal.tree, key(terminal.at));
+            let Some(segments) = ends.get(&node) else {
                 return Err(VesselError::Geometry {
                     message: format!(
                         "tree {}: the terminal at {:?} mm is not a node of that tree",
@@ -219,6 +223,31 @@ impl Vessels {
                     ),
                 });
             };
+            // A terminal is a leaf. A node where several segments of its own tree meet has no
+            // single preterminal segment, so the disc would take the normal and the radius of
+            // whichever segment the file happened to list first, silently.
+            if segments.len() != 1 {
+                return Err(VesselError::Geometry {
+                    message: format!(
+                        "tree {}: the terminal at {:?} mm is a node of {} segments of that tree, \
+                         so it is no leaf and its disc has no single preterminal segment",
+                        terminal.tree.letter(),
+                        terminal.at,
+                        segments.len()
+                    ),
+                });
+            }
+            if !claimed.insert(node) {
+                return Err(VesselError::Geometry {
+                    message: format!(
+                        "tree {}: the terminal at {:?} mm is listed twice, so its condition would \
+                         be imposed on one disc twice",
+                        terminal.tree.letter(),
+                        terminal.at
+                    ),
+                });
+            }
+            let index = segments[0];
             let capsule = all[index];
             let at = terminal.at.map(|x| x * UM_PER_MM);
             let other = if capsule.a == at {
@@ -274,6 +303,7 @@ impl Vessels {
             discs,
             planes,
             swallowed: Vec::new(),
+            coincident: Vec::new(),
         };
         // A disc is swallowed when another lumen still covers the tissue side of it: then it is
         // not on the boundary of the tissue and its condition has nowhere to live.
@@ -283,6 +313,13 @@ impl Vessels {
                 let probe = add(disc.at, scale(disc.normal, disc.r * SWALLOW_PROBE));
                 vessels.distance(probe) < 0.0
             })
+            .collect();
+        let mut at_point: HashMap<[u64; 3], usize> = HashMap::new();
+        for disc in &vessels.discs {
+            *at_point.entry(key(disc.at)).or_default() += 1;
+        }
+        vessels.coincident = (vessels.discs.iter())
+            .map(|disc| at_point[&key(disc.at)] > 1)
             .collect();
         Ok(vessels)
     }
@@ -303,11 +340,34 @@ impl Vessels {
         self.swallowed.iter().filter(|&&yes| yes).count()
     }
 
-    /// Whether disc `i` lies outside the box `bounds_um`, in um, so that clipping to the box
-    /// cuts its condition away. Panics if `i` is not a disc.
+    /// Whether any part of disc `i` lies outside the box `bounds_um`, in um, so that clipping to
+    /// the box cuts some of its condition away. Panics if `i` is not a disc.
+    ///
+    /// The whole disc is tested and not only its centre: a disc whose centre is just inside a
+    /// face still loses the part of its area past it, and that part is exchange surface the run
+    /// does not have. The extent of a circle of radius `r` and normal `n` along axis `k` is
+    /// `r sqrt(1 - n_k^2)`, which is exact, so a disc that only touches a face is not clipped.
     pub fn is_clipped(&self, i: usize, [lo, hi]: [P3; 2]) -> bool {
-        let at = self.discs[i].at;
-        !(0..3).all(|k| at[k] >= lo[k] && at[k] <= hi[k])
+        let disc = &self.discs[i];
+        (0..3).any(|k| {
+            let reach = disc.r * (1.0 - disc.normal[k] * disc.normal[k]).max(0.0).sqrt();
+            disc.at[k] - reach < lo[k] || disc.at[k] + reach > hi[k]
+        })
+    }
+
+    /// Whether another disc sits at the same point as disc `i`. Panics if `i` is not a disc.
+    ///
+    /// Two discs through one point make the faces of the tissue between them lie within
+    /// tolerance of both planes, so which of the two tags such a face takes, and with it which
+    /// tree's pressure it carries, is decided by a comparison of two near-zero distances. The
+    /// geometry is accepted as what the data is, as the merged walls are, and counted.
+    pub fn is_coincident(&self, i: usize) -> bool {
+        self.coincident[i]
+    }
+
+    /// How many discs sit at the same point as another disc.
+    pub fn coincident(&self) -> usize {
+        self.coincident.iter().filter(|&&yes| yes).count()
     }
 
     /// How many terminal discs lie outside the box `bounds_um`, in um. Meshing refuses them
@@ -393,12 +453,15 @@ impl Vessels {
     ///
     /// The cutoff leaves these vessels as tissue rather than as lumen, and the spec asks for that
     /// loss to be reported rather than compensated. A dropped capsule carries no disc, so nothing
-    /// truncates it and its own distance is what counts.
+    /// truncates it and its own distance is what counts. The part of a dropped twig that lies
+    /// inside a capsule the mesh keeps is not lost and is left out: dropping it costs the mesh
+    /// nothing.
     pub fn unmeshed_volume_um3(&self) -> f64 {
         sampled_volume_um3(bounds_of(&self.dropped), |x| {
             self.dropped_boxes
                 .locate_in_envelope_intersecting(AABB::from_point(x))
                 .any(|found| self.dropped[found.data].distance(x) <= 0.0)
+                && !self.contains(x)
         })
     }
 

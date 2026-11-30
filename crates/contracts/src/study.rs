@@ -269,9 +269,11 @@ pub struct Perfusion {
     /// Dynamic viscosity in Pa*s, must be > 0.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub viscosity: f64,
-    /// Permeability along the flow direction in um^2, must be > 0.
+    /// Permeability along the flow direction in um^2, must be > 0. Required with `direction`
+    /// and refused without it, because nothing else reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "positive_coefficient_schema")]
-    pub k_along: Coefficient,
+    pub k_along: Option<Coefficient>,
     /// Permeability across the flow direction in um^2, must be > 0.
     #[schemars(schema_with = "positive_coefficient_schema")]
     pub k_across: Coefficient,
@@ -314,7 +316,9 @@ pub fn check_maps(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         }
     }
     if let Some(p) = &study.perfusion {
-        named.extend(p.k_along.maps());
+        if let Some(k_along) = &p.k_along {
+            named.extend(k_along.maps());
+        }
         named.extend(p.k_across.maps());
         if let Some(direction) = &p.direction {
             named.push(&direction.map);
@@ -799,7 +803,25 @@ impl Perfusion {
                 self.viscosity
             )));
         }
-        self.k_along.validate("perfusion.k_along", Rule::Positive)?;
+        match (&self.k_along, &self.direction) {
+            (Some(k_along), Some(_)) => k_along.validate("perfusion.k_along", Rule::Positive)?,
+            (None, None) => {}
+            (Some(_), None) => {
+                return Err(invalid(
+                    "perfusion.k_along is the permeability along perfusion.direction, which this \
+                     perfusion does not have: give a direction, or leave k_along out and the \
+                     permeability is the isotropic k_across"
+                        .into(),
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(invalid(
+                    "perfusion.direction orients the permeability, but perfusion.k_along, the \
+                     permeability along it, is missing"
+                        .into(),
+                ));
+            }
+        }
         self.k_across
             .validate("perfusion.k_across", Rule::Positive)?;
         if let Some(direction) = &self.direction {

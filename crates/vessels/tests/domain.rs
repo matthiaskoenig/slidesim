@@ -239,3 +239,27 @@ fn a_size_field_the_background_cannot_reach_is_refused() {
     let message = format!("{error}");
     assert!(message.contains("64"), "{message}");
 }
+
+#[test]
+fn a_cutoff_that_keeps_no_vessel_is_refused() {
+    // Review Focus 4: a cutoff above every radius leaves nothing to cut the block with. The
+    // domain must say so rather than hand the mesher an empty vessel set.
+    let raw = VesselTrees {
+        trees: vec![(
+            TreeId::A,
+            true,
+            vec![segment([100.0, 100.0, 100.0], [500.0, 100.0, 100.0], 80.0)],
+        )],
+        terminals: Vec::new(),
+    };
+    let vessels = Vessels::new(&raw, 1000.0).unwrap();
+    assert_eq!(vessels.capsules().len(), 0);
+
+    let spec = spec(1200.0, 1000.0, false);
+    let error = vessels
+        .domain(&spec)
+        .err()
+        .expect("a vessel set with no capsule is refused");
+    let text = format!("{error}");
+    assert!(text.contains("cutoff") && text.contains("1000"), "{text}");
+}

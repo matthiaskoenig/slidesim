@@ -42,7 +42,7 @@ fn perfusion(
 ) -> Perfusion {
     Perfusion {
         viscosity,
-        k_along: Coefficient::Constant(k_along),
+        k_along: Some(Coefficient::Constant(k_along)),
         k_across: Coefficient::Constant(k_across),
         direction: Some(Direction {
             map: "direction".to_string(),

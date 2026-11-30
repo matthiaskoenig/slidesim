@@ -36,9 +36,8 @@ bounded by those errors. `slidesim run --help` describes the outputs.
    process 0 first ([Meshing](methods/meshing.md)), and the run prints the quality of the mesh
    in one line; the zonation map of lobules is computed over the cells of each process. A scene
    of dimension 3 (3D lobules, vessel trees or a 3D gmsh mesh) is meshed and loaded as far as
-   this, and then
-   the run stops with exit code 1 and the error `meshes of dimension 3 (only dimension 2 is
-   supported)`: the solvers are 2D only so far.
+   this, and then the run stops with exit code 1 and the error `meshes of dimension 3 (only
+   dimension 2 is supported)`: the solvers are 2D only so far.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)).
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
@@ -264,12 +263,27 @@ target/debug/slidesim mesh testdata/studies/vessels/vessels_10.scene.json --out 
 
 Before the lines of the mesher it prints what the vessels cost: the volume of the lumina, how much
 of it the radius cutoff left unmeshed, and, per tree, how many terminals carry no boundary face of
-their own because another lumen covers them or because they lie outside the block.
+their own because another lumen covers them, because they reach outside the block, or because
+another tree's terminal sits at the same point.
 
 ```text
 vessels: 100 segments meshed, 0 below the cutoff; lumina 6357 mm^3, of which 0 mm^3 (0.00 % of the block) too thin to mesh
-vessels: tree A: 13 terminals, 13 swallowed by another lumen, 0 outside the block
+vessels: tree A: 13 terminals, 13 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
+vessels: tree P: 13 terminals, 12 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
+vessels: tree V: 13 terminals, 13 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
+meshing: background box: 8100 vertices, 40368 tetrahedra (0.0 s)
+meshing: adapted: 59320 vertices, 346065 tetrahedra (4.5 s)
+meshing: cut 1 of 2: 202870 vertices, 1127197 tetrahedra (28.1 s)
+meshing: cut 2 of 2: 1620982 vertices, 8594144 tetrahedra (843.4 s)
+meshing: tagged: 399034 boundary faces on 145 surfaces (846.2 s)
+meshing: quality: 8594144 tetrahedra measured (862.8 s)
+mesh: 8594144 tetrahedra, 1620982 vertices, dihedral angles 0.12 to 178.80 deg, 100.0 % at least 15 deg, wall deviation / tol 0.87, edge length / size 0.00 to 1.48
 ```
+
+This is the smallest of the four sets and it already takes 14 minutes, 1.8 GB and 8.6 million
+tetrahedra, and writes 820 MB into `DIR`. A 135 mm block resolved to 200 um at the thinnest wall
+is simply a large mesh; the sizes in the scene are the ones the refusals below allow, not a
+choice.
 
 `DIR` is created if missing; the four files in it are overwritten.
 

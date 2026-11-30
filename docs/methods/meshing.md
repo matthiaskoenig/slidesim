@@ -312,7 +312,14 @@ closed: it has no terminal, keeps its ball ends, and only takes up room.
 A disc is *swallowed* when another lumen still covers its tissue side, which the trees of these
 sets do often, because they are generated independently and pass through each other. A swallowed
 disc is not on the boundary of the tissue, so it carries no face and its condition has nowhere to
-live. It is counted and reported rather than hidden.
+live. It is *clipped* when any part of it reaches outside the block, tested on the disc's own
+extent along each axis and not on its centre, and *coincident* when another tree's terminal sits
+at the same point, which makes the tag of a face between the two planes a comparison of two
+near-zero distances. All three are counted and reported rather than hidden.
+
+A terminal at a node where several segments of its own tree meet is refused, and so is a terminal
+listed twice: neither has a single preterminal segment, so its disc would silently take the
+normal and the radius of whichever segment came first in the file.
 
 ### The size field and the tolerances
 
@@ -329,6 +336,16 @@ come back untagged. An `interior_um` more than 64 times the smallest size the fi
 refused too, because the background grid cannot be adapted down that far. Raising
 `radius_cutoff_um` raises the first bound with it, which is how the two knobs are tied together:
 \(r^*\) is the smallest vessel the mesh can afford to resolve.
+
+Every surface states two tolerances. `tol` is the chord bound above, which holds where the
+surface is smooth. `crease_tol` is how far a face on it may lie where it is kinked: where two
+lumina cross, and at every joint of a tree, the union has a concave crease, and the level-set cut
+strays there by a fraction of an element however fine the mesh is, because the feature is sharp
+and the error does not fall with `h^2 / r`. A face no surface claims within its own `tol` is
+offered again to the surfaces within their `crease_tol`, by the same precedence. The walls take a
+whole element size, the same allowance the disc rim takes: measured on set 10, the cut strays by
+0.26 and 0.29 of an element at a crossing, against a chord tolerance of 0.125 of one. Every other
+surface here has `crease_tol` equal to its `tol`, which is the value that changes nothing.
 
 A face takes the tag of a surface it lies within tolerance of, the surfaces claiming in this
 order: the planes \(z\) of the block (tolerance \(h_{\min}/100\), which is drift, not
@@ -349,8 +366,9 @@ biliary tree's, and `block` for the six sides of the block.
 sampled on a jittered million-point grid rather than summed over the segments, which would count
 every joint twice and over-report by a third on these sets; `unmeshed_mm3`, the same measure of
 what the cutoff dropped; `below_cutoff`, how many segments those are; and `terminals`, one entry
-per tree with its terminals, how many another lumen swallowed and how many lie outside the block.
-The mesher logs the unmeshed volume as a fraction of the block as well.
+per tree with its terminals, how many another lumen swallowed, how many reach outside the block
+and how many share their point with another tree's. The mesher logs the unmeshed volume as a
+fraction of the block as well.
 
 ## Verification
 

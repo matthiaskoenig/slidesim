@@ -46,7 +46,7 @@ fn direction_maps(scratch: &Scratch, mesh: &Mesh) -> Maps {
 fn flow_along_x(mesh: &Mesh, maps: &Maps) -> Flow {
     let perfusion = Perfusion {
         viscosity: 1.0,
-        k_along: Coefficient::Constant(1.0),
+        k_along: Some(Coefficient::Constant(1.0)),
         k_across: Coefficient::Constant(1.0),
         direction: Some(Direction {
             map: "direction".to_string(),

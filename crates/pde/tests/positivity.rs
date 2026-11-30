@@ -54,7 +54,7 @@ fn speed(peclet: f64, d: f64, refinements: u32) -> f64 {
 fn perfusion(k: f64, boundaries: &[(&str, f64)]) -> Perfusion {
     Perfusion {
         viscosity: 1.0,
-        k_along: Coefficient::Constant(k),
+        k_along: Some(Coefficient::Constant(k)),
         k_across: Coefficient::Constant(k),
         direction: Some(Direction {
             map: "direction".to_string(),

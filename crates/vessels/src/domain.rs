@@ -160,6 +160,7 @@ impl Vessels {
             tag: BLOCK,
             distance: Box::new(move |x: P3| x[2] - z),
             tol: smallest / 100.0,
+            crease_tol: smallest / 100.0,
             precedence: 0,
             near: None,
         };
@@ -190,6 +191,7 @@ impl Vessels {
                 tag: BLOCK,
                 distance: Box::new(move |x: P3| inward * (x[axis] - at)),
                 tol: reach,
+                crease_tol: reach,
                 precedence: 3,
                 near: Some([near_lo, near_hi]),
             }
@@ -214,6 +216,7 @@ impl Vessels {
                         (0..3).map(|k| (x[k] - disc.at[k]) * disc.normal[k]).sum()
                     }),
                     tol,
+                    crease_tol: tol,
                     precedence: 2,
                     near: Some([disc.at.map(|c| c - margin), disc.at.map(|c| c + margin)]),
                 }
@@ -221,8 +224,14 @@ impl Vessels {
         let walls = (0..self.capsules.len()).map(|i| {
             let capsule = self.capsules[i];
             let tol = tolerance(capsule.r);
+            // Where two lumina cross, and at every joint of a tree, the union has a concave
+            // crease, and the cut strays there by a fraction of an element however fine the
+            // mesh is. Measured on set 10 at 0.26 and 0.29 of the element size, against a chord
+            // tolerance of 0.125 of it. A whole element is the same allowance the disc rim
+            // takes, and it costs nothing at a disc, which claims first.
+            let crease_tol = tol.max(wall_size(capsule.r));
             let [blo, bhi] = capsule.bounds();
-            let margin = 2.0 * tol;
+            let margin = 2.0 * crease_tol;
             Surface {
                 tag: if self.trees[i] == TreeId::B {
                     BILE_WALL
@@ -231,6 +240,7 @@ impl Vessels {
                 },
                 distance: Box::new(move |x: P3| capsule.distance(x)),
                 tol,
+                crease_tol,
                 precedence: 1,
                 near: Some([blo.map(|c| c - margin), bhi.map(|c| c + margin)]),
             }

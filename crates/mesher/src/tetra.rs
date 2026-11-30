@@ -77,8 +77,11 @@ pub struct TerminalReport {
     pub total: usize,
     /// How many of them another lumen covers.
     pub swallowed: usize,
-    /// How many of them lie outside the block.
+    /// How many of them reach outside the block.
     pub clipped: usize,
+    /// How many of them share their point with another tree's terminal, so that a face between
+    /// the two discs may take either tag and either tree's pressure.
+    pub coincident: usize,
 }
 
 /// Six times the signed volume of the tetrahedron `p`: `(p1 - p0) . ((p2 - p0) x (p3 - p0))`.
@@ -490,9 +493,10 @@ impl TetMesh {
             .collect()
     }
 
-    /// The largest `max_v |d_s(v)| / tol_s` over the tagged faces, each against the surface of
-    /// its tag for which it is smallest (see [`TetQuality`]); infinite for a face of a tag which
-    /// no surface has.
+    /// The largest `max_v |d_s(v)| / crease_tol_s` over the tagged faces, each against the
+    /// surface of its tag for which it is smallest (see [`TetQuality`]); infinite for a face of a
+    /// tag which no surface has. The crease tolerance is the one a face has to meet, and it is
+    /// the tolerance itself on a surface with no crease.
     fn wall_deviation(&self, domain: &VolumeDomain) -> f64 {
         let mut worst = 0.0f64;
         for (f, &tag) in self.faces.iter().zip(&self.face_tags) {
@@ -501,7 +505,7 @@ impl TetMesh {
                 .filter(|s| s.tag == tag)
                 .map(|s| {
                     (points.iter())
-                        .map(|&p| (s.distance)(p).abs() / s.tol)
+                        .map(|&p| (s.distance)(p).abs() / s.crease_tol)
                         .fold(0.0, f64::max)
                 })
                 .fold(f64::INFINITY, f64::min);

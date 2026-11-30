@@ -626,6 +626,7 @@ pub fn mesh_serial(
                     clipped: (mine.iter())
                         .filter(|&&i| trees.is_clipped(i, spec.bounds_um))
                         .count(),
+                    coincident: mine.iter().filter(|&&i| trees.is_coincident(i)).count(),
                 }
             };
             let report = mesher::VesselReport {
@@ -648,9 +649,9 @@ pub fn mesh_serial(
             ));
             for tree in &report.terminals {
                 log(&format!(
-                    "vessels: tree {}: {} terminals, {} swallowed by another lumen, {} outside \
-                     the block",
-                    tree.tree, tree.total, tree.swallowed, tree.clipped
+                    "vessels: tree {}: {} terminals, {} swallowed by another lumen, {} reaching \
+                     outside the block, {} sharing a point with another tree's",
+                    tree.tree, tree.total, tree.swallowed, tree.clipped, tree.coincident
                 ));
             }
 

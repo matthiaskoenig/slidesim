@@ -1,7 +1,8 @@
 //! SplitMix64, the generator of the jitter of the volume sampler.
 //!
-//! The same generator as `mesher`'s, kept here so this crate does not depend on the mesher for
-//! twenty lines of a published algorithm, and so the two draw unrelated streams.
+//! The same generator as `mesher`'s, kept separate so the two draw unrelated streams: the
+//! mesher's jitter and this crate's volume samples are independent, and neither moves when the
+//! other's seed changes.
 
 /// SplitMix64 from the state it holds.
 pub(crate) struct Random(pub(crate) u64);

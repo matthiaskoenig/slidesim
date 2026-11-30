@@ -1329,3 +1329,39 @@ fn the_vessels_study_validates() {
     let back: Study = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
     assert_eq!(back, study);
 }
+
+#[test]
+fn k_along_and_the_direction_travel_together() {
+    // `k_along` is the permeability along the gradient of the direction map. Without a direction
+    // nothing reads it, and a value nothing reads is a trap for whoever tunes it next.
+    let text = std::fs::read_to_string(data("study-perfusion.json")).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let perfusion = |v: &mut serde_json::Value| v["perfusion"].as_object_mut().unwrap().clone();
+    assert!(perfusion(&mut value).contains_key("k_along"));
+
+    value["perfusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    let e = Study::from_value(value.clone(), &data("x.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("k_along") && e.contains("direction"), "{e}");
+
+    // Neither of the two is the isotropic perfusion a scene with no maps has to use.
+    value["perfusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("k_along");
+    let study = Study::from_value(value.clone(), &data("x.json")).unwrap();
+    let p = study.perfusion.as_ref().unwrap();
+    assert!(p.k_along.is_none() && p.direction.is_none());
+
+    // A direction with nothing to orient along it is refused the same way.
+    let mut back: serde_json::Value = serde_json::from_str(&text).unwrap();
+    back["perfusion"].as_object_mut().unwrap().remove("k_along");
+    let e = Study::from_value(back, &data("x.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("k_along") && e.contains("direction"), "{e}");
+}

@@ -265,3 +265,21 @@ fn the_unmeshed_volume_is_the_union_of_the_dropped_capsules() {
         "{estimate} is not within 2 % of {exact}"
     );
 }
+
+#[test]
+fn the_unmeshed_volume_leaves_out_what_the_kept_vessels_already_cover() {
+    // A thin twig along the axis of its thick parent: dropping it costs the mesh nothing,
+    // because every point of it is inside a capsule the mesh keeps.
+    let raw = arterial(vec![
+        segment([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], 500.0),
+        segment([100.0, 0.0, 0.0], [900.0, 0.0, 0.0], 50.0),
+    ]);
+
+    let some = Vessels::new(&raw, 100.0).unwrap();
+    assert_eq!(some.dropped_below_cutoff(), 1);
+    let estimate = some.unmeshed_volume_um3();
+    assert!(
+        estimate < 0.001 * capsule_volume(800.0, 50.0),
+        "the twig is inside its parent, so nothing is lost: {estimate}"
+    );
+}

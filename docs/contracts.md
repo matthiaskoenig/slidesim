@@ -288,7 +288,7 @@ before the first step otherwise), and outflow tags without a condition are free 
 | Key | Meaning |
 | --- | --- |
 | `viscosity` | dynamic viscosity (Pa*s, > 0) |
-| `k_along`, `k_across` | permeability along and across the direction (um^2, > 0), coefficients |
+| `k_along`, `k_across` | permeability along and across the direction (um^2, > 0), coefficients. `k_along` goes with `direction`: both or neither, and one without the other is refused |
 | `direction` | the gradient of the map `map` gives the direction; below the gradient magnitude `g0` (1/um) the permeability fades to isotropic. Optional: left out, the permeability is isotropic `k_across` everywhere and `k_along` is not read, which is what a scene with no maps has to use |
 | `boundaries` | fixed pressures (Pa) by tag, at least one, unique tags; every other boundary has no flow |
 

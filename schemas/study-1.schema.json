@@ -544,7 +544,7 @@
               "type": "object"
             }
           ],
-          "description": "Permeability along the flow direction in um^2, must be > 0."
+          "description": "Permeability along the flow direction in um^2, must be > 0. Required with `direction`\nand refused without it, because nothing else reads it."
         },
         "viscosity": {
           "description": "Dynamic viscosity in Pa*s, must be > 0.",
@@ -555,7 +555,6 @@
       },
       "required": [
         "viscosity",
-        "k_along",
         "k_across",
         "boundaries"
       ],

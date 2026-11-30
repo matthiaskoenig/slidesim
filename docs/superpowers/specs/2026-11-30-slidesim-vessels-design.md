@@ -488,14 +488,42 @@ preterminal segment pointing outward, and `r` that segment's radius:
 - Its size is the wall size of its own vessel, `k r`, about 29 triangles per disc. An earlier
   draft asked for `r/3` and about 65; that needs a second spatial index over the discs for the
   size field alone, and is deferred until a solve shows the coarser disc is not enough.
-- The disc is kept only if its centre lies inside the block. A disc straddling a box face is kept
-  and clipped by the face; the box face tag has lower precedence, so the part inside stays the
-  disc's.
+- A disc is clipped when any part of it reaches outside the block, not when its centre does. The
+  extent of a circle of radius `r` and normal `n` along axis `k` is `r sqrt(1 - n_k^2)`, which is
+  exact, so a disc that only touches a face is not clipped. An earlier draft of this document
+  tested the centre, which counts a disc sliced in half by a face as whole and loses half a
+  terminal's exchange area without a word.
+- A disc straddling a lateral side of the block is kept and clipped by it: the four sides have the
+  lowest precedence, so the part inside stays the disc's. The bottom and top planes are the
+  exception and claim first. That is not an oversight: a vessel crossing a plane leaves a crease
+  between the plane and its own wall, and the plane has to win there or the wall's tolerance band
+  takes the faces of the plane inside the cut circle. The plane's tolerance is a hundredth of the
+  smallest element, so what a disc can lose to it is a band that thin.
+- A terminal at a node where several segments of its own tree meet is refused, and so is a
+  terminal listed twice. Neither has a single preterminal segment, so its disc would take the
+  normal and the radius of whichever segment the file happened to list first, with no sign that
+  anything was chosen.
+- Two discs through one point, which the regenerated sets have at 12 of 13 `A` and `V` terminals,
+  put the faces of the tissue between them within tolerance of both planes. Which of the two tags
+  such a face takes, and with it which tree's pressure it carries, is then decided by a comparison
+  of two near-zero distances. As with the merged walls, the geometry is accepted as what the data
+  is and the count is reported: `coincident`, beside `swallowed` and `clipped`.
+
+The trees of these sets pass through each other, so the union surface is creased wherever two
+lumina cross, as it is at every joint of one tree. Mmg's cut of a level set strays at a crease by
+a fraction of an element size however fine the mesh is: the feature is sharp, so the error does
+not fall with `h^2 / r` the way a chord does. Meshing set 10 ran into this twice, at 1.15 and 1.04
+times a wall's chord tolerance, which is 0.26 and 0.29 of an element against a tolerance of 0.125
+of one. A surface therefore states a second tolerance, `crease_tol`, used only for a face that no
+surface claims within its own: the walls take a whole element, which is the allowance the disc rim
+already takes, and it costs a disc nothing because a disc claims first. Every other surface, here
+and in the lobules, has `crease_tol` equal to its `tol`.
 
 A terminal whose preterminal segment is below `r*` keeps that one segment as an explicit capsule
 stub, so the disc is always attached to a wall and never a free-floating patch that could trip
 `MesherError::Pieces`. The cutoff therefore never drops a terminal; only clipping at the box and
-being swallowed by another tree's lumen do, and those two counts are reported separately.
+being swallowed by another tree's lumen do, and those two counts are reported separately, with
+the coincident count beside them.
 
 #### The absolute-priority carve is dropped
 
@@ -656,13 +684,19 @@ A fourth `MeshSource` variant beside `gmsh`, `polygons` and `lobules`. The varia
 {
   "format": "vessels",
   "path": "Rectangle_quad_10",
-  "bounds_um": [[-5000, -5000, 0], [110000, 110000, 25000]],
+  "bounds_um": [[-15000, -15000, -15000], [120000, 120000, 25000]],
   "radius_cutoff_um": 0,
   "size": { "wall_um": 200.0, "interior_um": 5000.0 }
 }
 ```
 
-That is `testdata/studies/vessels/vessels_10.scene.json` as it stands. `path` is the directory
+That is `testdata/studies/vessels/vessels_10.scene.json` as it stands. The bounds clear the
+vessels on every side. An earlier draft of this document wrote `[[-5000, -5000, 0], [110000,
+110000, 25000]]`, the box of the tree's *nodes*, which cuts every outermost capsule along its
+radius and lays the hub balls across the plane `z = 0`: meshing it fails at a boundary face
+1.15 times the wall tolerance from its own wall, in the crease where the plane cuts a lumen open.
+The radius of the thickest segment of set 10 is 2.9 mm, so 10 mm of clearance past the node box
+is enough and 5 mm would not be. `path` is the directory
 holding `graphs/`, resolved against the scene file, and set 10 is 64 KB, so the repository carries
 its own copy beside the study rather than reaching out of the tree for the generator's directory.
 `bounds_um` is the block, given explicitly in um because the user's decision is to extend past the
@@ -713,8 +747,10 @@ The substance enters at constant concentration at `A_terminal` and `P_terminal` 
 outflow and needs no condition. `vessel_wall`, `bile_wall` and `block` are left out of
 `fields[].boundaries`, which already means zero flux.
 
-`perfusion.direction` becomes optional, and the vessels study leaves it out. It names a scene map
-whose gradient orients the permeability, and a scene of dimension 3 takes no maps at all: the
+`perfusion.direction` becomes optional, and so does `perfusion.k_along`, which is the
+permeability along that direction: the two travel together, and a perfusion with one and not the
+other is refused rather than left with a number nothing reads. The vessels study leaves out both.
+`direction` names a scene map whose gradient orients the permeability, and a scene of dimension 3 takes no maps at all: the
 lobules get away with it because their `zonation` is a virtual map id the lobule source supplies,
 and the vessels have nothing of the kind. Left out, `K` collapses to `k_across * I`, which is the
 isotropic permeability this model wants anyway, and `k_along` is not read. An earlier draft of the
@@ -761,6 +797,18 @@ assume meshing time grows a little worse than linearly in tetrahedra, so 1.2e7 a
 optimistic by roughly a factor of 2 and may have to be relaxed once measured. Only set 10 is small
 enough for CI; the others are run by hand and recorded in a results document, as the lobule meshes
 were.
+
+**Measured, and the table above is wrong by an order of magnitude.** Set 10 at the scene's own
+`wall_um` 200 and `interior_um` 5000, with no cutoff, is 8,594,144 tetrahedra and 1,620,982
+vertices in 862.8 s serial and 1.8 GB, one piece, wall deviation 0.87 of the tolerance, edge
+length 3.3e-4 to 1.48 of the size field, dihedral angles 0.12 to 178.80 degrees with 99.9995 % of
+them at least 15 degrees, and the union volume 6356.5 mm^3 against the 6357 mm^3 the sampler
+reports before meshing. The smallest set is therefore already at what this document guessed was
+the floor for set 10000, and more than 8 times its own cap. The cost is the vessel walls: a 135 mm
+block resolved to `k r` at every wall, with 100 vessels of radius 0.26 to 2.9 mm in it, and the
+graded shell of about nine elements around each. Nothing in the table survives this, and set 10
+is too slow for CI as well. The caps and the budgets have to be set again from measurements of
+the larger sets, which is work for the runs the user's new trees will make worth doing.
 
 A mesh over its cap is a failure of the chosen `r*`, not of the mesher, and the error names the
 `r*` that would fit.
