@@ -67,8 +67,12 @@ const canvas = ref<HTMLCanvasElement>()
 const lost = ref(false)
 /** The markers of the pinned points, CSS px of the canvas. */
 const markers = ref<{ n: number; at: [number, number] }[]>([])
-/** The marker's radius as a target of the pointer, CSS px: its badge with some room. */
+/**
+ * The marker's radius as a target, CSS px: its badge with some room for a mouse, a fingertip for
+ * a touch.
+ */
 const MARKER_HIT = 10
+const MARKER_TOUCH = 20
 /** The marker of the probe of another panel, CSS px of the canvas. */
 const cursorMarker = ref<[number, number]>()
 let renderer: Renderer | undefined
@@ -192,10 +196,10 @@ function fit(): void {
 /** The mouse over the canvas (CSS px), while it is there: the probe follows a zoom under it. */
 let mouse: [number, number] | undefined
 
-/** The number of the marker at `at` (CSS px), the nearest one, if any. */
-function markerAt(at: [number, number]): number | undefined {
+/** The number of the marker within `radius` of `at` (CSS px), the nearest one, if any. */
+function markerAt(at: [number, number], radius = MARKER_HIT): number | undefined {
   let best: number | undefined
-  let bestDistance = MARKER_HIT
+  let bestDistance = radius
   for (const m of markers.value) {
     const d = Math.hypot(m.at[0] - at[0], m.at[1] - at[1])
     if (d <= bestDistance) {
@@ -293,11 +297,22 @@ function onPointerUp(event: PointerEvent): void {
   if (!pointers.delete(event.pointerId)) return
   if (press?.id === event.pointerId && !press.moved && renderer) {
     const at = point(event)
-    const n = markerAt(at)
-    if (n !== undefined) {
+    const touch = event.pointerType !== 'mouse'
+    const n = markerAt(at, touch ? MARKER_TOUCH : MARKER_HIT)
+    // a click on a marker removes its point: the mouse's marker is highlighted already, a tap
+    // highlights it first and removes it with a second tap
+    if (n !== undefined && (!touch || n === props.highlight)) {
       emit('unpin', n)
       hoverMarker(undefined)
+    } else if (n !== undefined) {
+      overMarker.value = n
+      emit('highlight', n)
     } else {
+      // a tap elsewhere ends the highlight of a tap on a marker, in whichever panel it was
+      if (touch && props.highlight !== undefined) {
+        overMarker.value = undefined
+        emit('highlight', undefined)
+      }
       const um = renderer.view.toUm(at)
       emit('pin', um)
       // a touch has no hover: the probe reads where it pinned

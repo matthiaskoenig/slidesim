@@ -52,15 +52,18 @@ repository.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
   other panels mark the point).
 - **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
-  click says so instead). Each point has a number, which it keeps while it is pinned (a new one
-  takes the lowest free), and a colour of its own, and is marked with its number in every panel.
-  Their time courses over the written times are plotted below the probe, a lane per variable and in
-  it a line per point in the point's colour, the missing times loaded a few at a time (the lines
-  shown stay while a new point's values load, and grow as times arrive). The legend under the plot
-  lists the points by number with where they are; hovering a line or an entry, or focusing its
-  remove button, highlights the point's marker, its lines and its entry (a marker hovered on the
-  mesh too). A point is removed by a click on its marker or by its remove button (the focus then
-  goes to the next one), **Clear** removes all. A click off the mesh pins nothing and says so.
+  click says so instead). Each point has a number, which it keeps while it is pinned, also when
+  another store opens or another live run starts (a new one takes the lowest free; a reload or a
+  link numbers them in their order), and a colour of its own, and is marked with its number in every
+  panel. Their time courses over the written times are plotted below the probe, a lane per variable
+  and in it a line per point in the point's colour with its number at its end; each line grows as
+  its times arrive, whatever the others load, and only the values at the points are kept, not the
+  frames. The legend under the plot lists the points by number with where they are; hovering a line
+  or an entry, or focusing its remove button by the keyboard, highlights the point's marker, its
+  lines and its entry (a marker hovered on the mesh too). A point is removed by a click on its
+  marker (by touch: a tap highlights the marker, a second tap removes it) or by its remove button
+  (the focus then goes to the next one), **Clear** removes all. A click off the mesh pins nothing
+  and says so; to pin a point next to another, zoom in.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
@@ -80,8 +83,8 @@ The viewer's page (`viewer/app/`) takes:
   variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
 - `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
   scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`). Points
-  off the mesh are dropped, with a message, and at most 8 are taken. Pinning and removing points
-  updates it, so that a view with its time courses can be linked.
+  off the mesh are dropped, then the first 8 are taken, each with a message. Pinning and removing
+  points updates it, so that a view with its time courses can be linked.
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
@@ -104,22 +107,21 @@ chunks load beside it). A page embeds it as the viewer's page does:
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
-page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as
-`?pins=` takes them), and `theme`; `live="<url>"`, the
-folder of the lobule demo's bundle, puts it in live mode, with `workers`, the kernel workers at
-first. It fires `open`, with the URL in `detail[0]`, when a store is opened from its own form, and
-`vars`, with the variables in `detail[0]`, when the user changes them (and once at first when
-`vars` names variables the store does not have), and `pins`, with the points in `detail[0]` as
-`pins` takes them (empty: none), when the user pins or removes one (and once at first when points
-of `pins` are off the mesh). The element holds the viewer in an open shadow
-root: the page's styles do not reach it and its styles do not leave it, but for the colours,
-which it reads
-from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the
-others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too. It
-follows the page's `color-scheme`. It fills the height its page gives it; narrower than 720 px
-(its own width) it stacks the toolbar, the mesh, the time bar and the legend with the probe, and
-needs the height they take, so that a page leaves its height free there, as the viewer's page
-does. All panels of a viewer draw with one WebGPU device, which the viewers of a page share.
+page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
+takes them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live
+mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`,
+when a store is opened from its own form, `vars`, with the variables in `detail[0]`, when the user
+changes them (and once at first when `vars` names variables the store does not have), and `pins`,
+with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or removes one
+(and once at first when points of `pins` are dropped); points the page sets are shown without one.
+The element holds the viewer in an open shadow root: the page's styles do not reach it and its
+styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
+(`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
+that a page which themes those themes the viewer too. It follows the page's `color-scheme`. It fills
+the height its page gives it; narrower than 720 px (its own width) it stacks the toolbar, the mesh,
+the time bar and the legend with the probe, and needs the height they take, so that a page leaves
+its height free there, as the viewer's page does. All panels of a viewer draw with one WebGPU
+device, which the viewers of a page share.
 
 ## Slides
 

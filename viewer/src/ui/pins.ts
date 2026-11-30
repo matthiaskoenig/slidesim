@@ -41,7 +41,7 @@ export function formatPins(pins: readonly Pin[]): string {
   return pins.map(({ um: [x, y] }) => `${tenth(x)},${tenth(y)}`).join(';')
 }
 
-/** The points of `text` (`x1,y1;x2,y2`), in its order, at most MAX_PINS; others are dropped. */
+/** The points of `text` (`x1,y1;x2,y2`), in its order; what is not a point is dropped. */
 export function parsePins(text: string | null | undefined): [number, number][] {
   const out: [number, number][] = []
   for (const pair of (text ?? '').split(';')) {
@@ -50,9 +50,40 @@ export function parsePins(text: string | null | undefined): [number, number][] {
     const [x, y] = parts.map(Number)
     if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) continue
     out.push([x, y])
-    if (out.length === MAX_PINS) break
   }
   return out
+}
+
+/** The message of a point off the mesh. */
+export const OFF_MESH = 'The pinned point is off the mesh.'
+
+/** The message of a point beyond the most. */
+export function tooMany(dropped?: number): string {
+  const most = `At most ${String(MAX_PINS)} points`
+  return dropped === undefined
+    ? `${most}: remove one first.`
+    : `${most}: ${String(dropped)} dropped.`
+}
+
+/**
+ * The points of a URL's `text` which lie on the mesh (`onMesh`), the first MAX_PINS of them,
+ * numbered in their order; `note` says what was dropped, or is empty.
+ */
+export function pinsFromUrl(
+  text: string | null | undefined,
+  onMesh: (um: [number, number]) => boolean,
+): { pins: Pin[]; note: string } {
+  const points = parsePins(text)
+  const on = points.filter(onMesh)
+  const off = points.length - on.length
+  const notes = []
+  if (off === 1) notes.push(OFF_MESH)
+  if (off > 1) notes.push(`${String(off)} pinned points are off the mesh.`)
+  if (on.length > MAX_PINS) notes.push(tooMany(on.length - MAX_PINS))
+  return {
+    pins: on.slice(0, MAX_PINS).map((um, k) => ({ n: k + 1, um })),
+    note: notes.join(' '),
+  }
 }
 
 /** A point as the time courses know it: a point elsewhere under the same number is another. */

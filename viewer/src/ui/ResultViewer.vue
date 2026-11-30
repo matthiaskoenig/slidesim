@@ -8,7 +8,7 @@
   result lies in its frame, with its pixel size.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { cellIndexOfTriangles } from '../gpu/geometry'
 import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
 import {
@@ -27,7 +27,16 @@ import { panelGrid } from './layout'
 import { Locator } from './locate'
 import MeshView from './MeshView.vue'
 import { createPanel, frameKey, layerOf, type Panel, type PinnedHit } from './panel'
-import { addPin, formatPins, MAX_PINS, parsePins, pinKey, removePin, type Pin } from './pins'
+import {
+  addPin,
+  formatPins,
+  OFF_MESH,
+  pinKey,
+  pinsFromUrl,
+  removePin,
+  tooMany,
+  type Pin,
+} from './pins'
 import { nextTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { useSession } from './session'
@@ -134,53 +143,79 @@ const pinHits = computed<PinnedHit[]>(() =>
     return hit ? [{ key: pinKey(p), hit }] : []
   }),
 )
-const OFF_MESH = 'The pinned point is off the mesh.'
-/** The points of `text` (the URL's) which lie on the mesh, numbered in their order. */
+const onMesh = (um: [number, number]) => locator.find(...um) !== undefined
+/**
+ * The points of `text` (the URL's or the host's): those the session holds when it holds these,
+ * with their numbers (another store, another run), else numbered anew in their order; those on
+ * the mesh, at most MAX_PINS. What was dropped goes to `pinNote`.
+ */
 function pinsOf(text: string | undefined): Pin[] {
-  const parsed = parsePins(text)
-  const on = parsed.filter((um) => locator.find(...um))
-  const off = parsed.length - on.length
-  pinNote.value =
-    off === 0 ? '' : off === 1 ? OFF_MESH : `${String(off)} pinned points are off the mesh.`
-  return on.map((um, k) => ({ n: k + 1, um }))
+  const kept = session.pins
+  if (kept && formatPins(kept) === (text ?? '')) {
+    const on = kept.filter((p) => onMesh(p.um))
+    const off = kept.length - on.length
+    pinNote.value =
+      off === 0 ? '' : off === 1 ? OFF_MESH : `${String(off)} pinned points are off the mesh.`
+    return on
+  }
+  const { pins, note } = pinsFromUrl(text, onMesh)
+  pinNote.value = note
+  return pins
 }
 points.value = pinsOf(props.pins)
+// the host's points: shown, not reported back (the host knows them)
 watch(
   () => props.pins,
   (text) => {
     if ((text ?? '') !== formatPins(points.value)) points.value = pinsOf(text)
   },
 )
-watch(points, (next) => {
-  if (highlight.value !== undefined && !next.some((p) => p.n === highlight.value)) {
-    highlight.value = undefined
-  }
-  emit('pins', formatPins(next))
-})
+watch(
+  points,
+  (next) => {
+    session.pins = next
+    if (highlight.value !== undefined && !next.some((p) => p.n === highlight.value)) {
+      highlight.value = undefined
+    }
+  },
+  { immediate: true },
+)
 // points the mesh does not have leave the address as they left the view
 if (props.pins !== undefined && formatPins(points.value) !== props.pins) {
   emit('pins', formatPins(points.value))
 }
 
+/** The user's points: shown, and reported. */
+function commit(next: Pin[]): void {
+  say('')
+  points.value = next
+  emit('pins', formatPins(next))
+}
+
+/** `text` in the status of the points: said again when it is said again. */
+function say(text: string): void {
+  pinNote.value = ''
+  if (text) {
+    void nextTick(() => {
+      pinNote.value = text
+    })
+  }
+}
+
 /** A click on the mesh pins its point, unless it is off the mesh or the most are pinned. */
 function pinAt(um: [number, number]): void {
-  if (!locator.find(...um)) {
-    pinNote.value = OFF_MESH
+  if (!onMesh(um)) {
+    say(OFF_MESH)
     return
   }
   const next = addPin(points.value, um)
-  if (!next) {
-    pinNote.value = `At most ${String(MAX_PINS)} points: remove one first.`
-    return
-  }
-  pinNote.value = ''
-  points.value = next
+  if (next) commit(next)
+  else say(tooMany())
 }
 
 /** Removes point `n`; all of them without one. */
 function unpin(n?: number): void {
-  pinNote.value = ''
-  points.value = n === undefined ? [] : removePin(points.value, n)
+  commit(n === undefined ? [] : removePin(points.value, n))
 }
 
 /** The loading of the slide's tiles, by panel. */
@@ -640,6 +675,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
         :highlight="highlight"
         :t="t"
         :time="source.times[t] ?? 0"
+        :span="[source.times[0] ?? 0, source.times[Math.max(written - 1, 0)] ?? 0]"
         :note="courseNote"
         :status="pinNote"
         @unpin="unpin"

@@ -574,6 +574,22 @@ test('live_pinned_points_grow_as_frames_arrive', async ({ browser }) => {
     )
     expect(values.every((v) => Number.isFinite(v))).toBe(true)
   }
+  // a new run keeps the points with their numbers
+  await page.getByRole('button', { name: 'Remove point 1' }).click()
+  await page.locator('#minutes').fill('1')
+  await page.locator('#run').click()
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
+    null,
+    { timeout: 100_000 },
+  )
+  await expect(page.locator('.course .line[data-pin="2"] .point')).toHaveCount(2)
+  expect(
+    await page
+      .locator('.pin-marker')
+      .evaluateAll((all) => all.map((m) => m.getAttribute('data-pin'))),
+  ).toEqual(['2'])
   expect(errors).toEqual([])
 })
 

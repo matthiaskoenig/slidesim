@@ -17,7 +17,7 @@ import {
   type TimeUnit,
 } from './format'
 import { pinStyle, type Pin } from './pins'
-import { domainOf, niceTicks, tickStep } from './ticks'
+import { domainOf, niceTicks, spreadLabels, tickStep } from './ticks'
 import type { CourseSeries } from './types'
 
 const props = defineProps<{
@@ -32,6 +32,8 @@ const props = defineProps<{
   t: number
   /** The time shown, s. */
   time: number
+  /** The written times' first and last, s: the time axis. */
+  span: [number, number]
   /** The loading of the time courses, or empty. */
   note: string
   /** Why a point was not pinned, or empty. */
@@ -76,6 +78,9 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer?.disconnect())
 
+/** The room right of the plot for the numbers of the lines, px, and their least distance. */
+const LABEL_ROOM = 16
+const END_GAP = 10
 /** The font size of the tick labels, px, and the width of a digit in it (tabular figures). */
 const TICK_FONT = 11
 const DIGIT = 0.6 * TICK_FONT
@@ -99,16 +104,15 @@ const plot = computed(() => {
   const left =
     Math.ceil(Math.max(...lanes.flatMap((l) => l.labels.map((label) => label.length))) * DIGIT) + 10
   const seconds = props.unit.seconds
-  const times = known.map((p) => p.time)
-  const tFirst = Math.min(...times)
-  const tLast = Math.max(...times)
+  // the axis of all written times, the lines along it as far as they are loaded
+  const [tFirst, tLast] = props.span
   const [x0, x1] = tLast > tFirst ? [tFirst, tLast] : [tFirst - 1, tFirst + 1]
   // about one time tick per 70 px
   const xCount = Math.max(2, Math.floor((width.value - left - 12) / 70))
   const xValues = niceTicks(x0 / seconds, x1 / seconds, xCount)
   const xLabels = formatTicks(xValues, tickStep(x0 / seconds, x1 / seconds, xCount))
-  // room for half the label of a tick at the axis's end
-  const right = Math.max(12, Math.ceil(((xLabels.at(-1)?.length ?? 0) * DIGIT) / 2) + 2)
+  // room for half the label of a tick at the axis's end, and for the numbers of the lines
+  const right = Math.max(LABEL_ROOM, Math.ceil(((xLabels.at(-1)?.length ?? 0) * DIGIT) / 2) + 2)
   const innerW = Math.max(width.value - left - right, 10)
   const sx = (time: number) => left + ((time - x0) / (x1 - x0)) * innerW
   // 1 px lines on the pixel grid
@@ -125,6 +129,18 @@ const plot = computed(() => {
     now: crisp(sx(props.time)),
     lanes: lanes.map(({ s, y0, y1, values, labels, top, loading }) => {
       const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
+      // each line's number at its end, where the numbers fit apart
+      const ends = s.lines.flatMap((line) => {
+        const end = line.points.filter((p) => Number.isFinite(p.value)).at(-1)
+        return end ? [{ n: line.n, y: sy(end.value) }] : []
+      })
+      const placed = spreadLabels(
+        ends.map((e) => e.y),
+        END_GAP,
+        top,
+        top + innerH,
+      )
+      const endOf = new Map(ends.map((e, i) => [e.n, placed?.[i]]))
       return {
         key: s.key,
         label: s.label,
@@ -138,8 +154,10 @@ const plot = computed(() => {
         yTicks: values.map((v, i) => ({ y: crisp(sy(v)), label: labels[i] ?? '' })),
         lines: s.lines.map((line) => {
           const finite = line.points.filter((p) => Number.isFinite(p.value))
+          const endY = endOf.get(line.n)
           return {
             n: line.n,
+            end: endY === undefined ? undefined : { x: left + innerW + 5, y: endY },
             path: finite
               .map(
                 (p, i) =>
@@ -169,18 +187,36 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
 
 const section = ref<HTMLElement>()
 const legend = ref<HTMLUListElement>()
+/** `element` has the focus (in the shadow root it lives in). */
+function focused(element: EventTarget | null): boolean {
+  if (!(element instanceof HTMLElement)) return false
+  const root = element.getRootNode() as Document | ShadowRoot
+  return root.activeElement === element
+}
+
+/** A remove button got the focus: by the keyboard, its point is highlighted. */
+function onFocus(n: number, event: FocusEvent): void {
+  const button = event.currentTarget
+  if (button instanceof HTMLElement && button.matches(':focus-visible')) emit('highlight', n)
+}
+
+/** Clear: the focus, if it was on the button, goes to the time course. */
+function clear(event: Event): void {
+  const had = focused(event.currentTarget)
+  emit('clear')
+  if (had) void nextTick(() => section.value?.focus())
+}
+
 /**
- * Removes point `n` by the button of its entry; the focus of the keyboard, if it was there, goes
- * to the button of the next point, else of the one before, else to the time course.
+ * Removes point `n` by the button of its entry; the focus, if it was there, goes to the button of
+ * the next point, else of the one before, else to the time course.
  */
 function remove(n: number, event: Event): void {
-  const button = event.currentTarget
-  // by the keyboard: a click of the pointer leaves the focus where it falls
-  const focused = button instanceof HTMLElement && button.matches(':focus-visible')
+  const had = focused(event.currentTarget)
   const k = props.pins.findIndex((p) => p.n === n)
   const to = (props.pins[k + 1] ?? props.pins[k - 1])?.n
   emit('unpin', n)
-  if (!focused) return
+  if (!had) return
   void nextTick(() => {
     const next =
       to === undefined
@@ -205,7 +241,7 @@ function remove(n: number, event: Event): void {
         type="button"
         class="button small"
         title="Remove all pinned points"
-        @click="emit('clear')"
+        @click="clear"
       >
         Clear
       </button>
@@ -278,6 +314,16 @@ function remove(n: number, event: Event): void {
           >
             <path class="curve-hit" :d="line.path" />
             <path class="curve" :d="line.path" />
+            <text
+              v-if="line.end"
+              class="end-label"
+              :x="line.end.x"
+              :y="line.end.y"
+              dominant-baseline="central"
+              aria-hidden="true"
+            >
+              {{ line.n }}
+            </text>
             <circle
               v-for="p in line.circles"
               :key="p.t"
@@ -329,14 +375,16 @@ function remove(n: number, event: Event): void {
         @mouseleave="emit('highlight', undefined)"
       >
         <span class="pin-badge" aria-hidden="true">{{ p.n }}</span>
-        <span class="pin-where">{{ where(p) }}</span>
+        <span class="pin-where"
+          ><span class="visually-hidden">Point {{ p.n }}: </span>{{ where(p) }}</span
+        >
         <button
           type="button"
           class="pin-remove"
           :aria-label="`Remove point ${String(p.n)}`"
           :title="`Remove point ${String(p.n)}`"
           @click="(event) => remove(p.n, event)"
-          @focus="emit('highlight', p.n)"
+          @focus="(event) => onFocus(p.n, event)"
           @blur="emit('highlight', undefined)"
         >
           <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
@@ -465,6 +513,30 @@ svg {
   opacity: 0.25;
 }
 
+/* the number of a line at its end: in the ink of the text, beside the line's colour */
+.end-label {
+  fill: var(--_fg-soft);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.line.highlighted .end-label {
+  fill: var(--_fg);
+}
+
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .plot-note {
   display: flex;
   align-items: center;
@@ -513,6 +585,8 @@ svg {
 }
 
 .pin-entry {
+  /* the containing block of its hidden text: inside the side column, which scrolls */
+  position: relative;
   display: flex;
   gap: 8px;
   align-items: center;
