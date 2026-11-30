@@ -11,10 +11,11 @@ in 10^7 of the angles are below 15 degrees. The walls stay within their toleranc
 2.2 GB. But **the caps of the examples are not met at any `wall_um` and `interior_um`**: the size
 field has a floor at the walls, so one lobule of 600 um has at least 5.1 x 10^5 tetrahedra (cap 5
 x 10^5), seven lobules 3.6 x 10^6 (cap 2 x 10^6), one lobule of 300 um 2.5 x 10^5 (cap 1.5 x 10^5)
-and the slab of 150 um 1.2 x 10^5 (cap 10^5). Meeting them needs a decision for part C (below):
-with the floor lifted in 3D and `wall_um` 20, every cap is met in the measurements. And
-`interior_um` above about 50 um mis-tags faces at the creases of the portal tracts with the
-lateral border (its tolerance grows as `interior_um^2`), so the examples stay at 50.
+and the slab of 150 um 1.2 x 10^5 (cap 10^5). The floor stays (it resolves the vessel walls for
+the wall fluxes), so the caps are not reachable; part C sizes the examples by the spec's time
+goal (1 h on 10 CPUs) instead. These measurements also found faces of the portal walls tagged
+as the lateral border at large `interior_um`; the mesher now gives such faces to the tubes
+(below).
 
 ## Setup
 
@@ -75,14 +76,14 @@ the spec's budget of 1 h on 10 CPUs for their meshing by far.
 
 ## Tags at the creases and `interior_um`
 
-The tolerance of the lateral border is `interior_um^2 / R` (its P1 cut at the interior size):
+The tolerance of the lateral border was `interior_um^2 / R` (its P1 cut at the interior size):
 1.3 um at the default 20 um, 8.3 um at 50, 33 um at 100. A face at the crease of a portal tract
-with the border whose vertices lie a fraction of a um from both surfaces is closer to the border
-relative to that tolerance than to the tube's (1.7 um at `wall_um` 16), so it takes the border's
+with the border whose vertices lie a fraction of a um from both surfaces was closer to the border
+relative to that tolerance than to the tube's (1.7 um at `wall_um` 16), so it took the border's
 tag though it lies on the tube: with large `interior_um` a band of the portal wall along the
-crease becomes `outer_tag` (no flow instead of the portal's boundary condition). Counted as the
+crease became `outer_tag` (no flow instead of the portal's boundary condition). Counted as the
 border faces whose normal turns by more than 25 degrees from their border neighbours (folded
-into the tube), at H 150, `rings` 0:
+into the tube), at H 150, `rings` 0, before the fix:
 
 | `wall_um` | `interior_um` | Border tolerance (um) | Border faces | Folded |
 |---|---|---|---|---|
@@ -95,12 +96,21 @@ into the tube), at H 150, `rings` 0:
 | 17 | 68 | 15 | 2,951 | 36 |
 | 16 | 100 | 33 | 3,141 | 154 |
 
-At `interior_um` 100 the meshes of H 300 and H 600 have 386 and 752 such faces (6 %), and their
-smallest dihedral angles drop to 14.5 and 7.9 degrees. The seven lobules at `interior_um` 50
-have 2 of 35,435. The examples therefore use `interior_um` 50, which costs 3 % more tetrahedra
-than 100. A tolerance of the border which does not grow with `interior_um` (or a tagging which
-takes the surface a face lies nearest to in um among those within their tolerance) would remove
-the limit; it is left to the controller, as it changes the tagging rule of the mesher.
+At `interior_um` 100 the meshes of H 300 and H 600 had 386 and 752 such faces (6 %); the
+smallest dihedral angles of these meshes (14.5 and 7.9 degrees) are the mesh's, not the tags'.
+
+The fix: the surfaces claim a face in the order planes, tubes, border (a face within a tube's
+tolerance is the tube's, whatever the border's), and the border's tolerance is bounded by the
+smaller wall size, `min(interior_um^2 / R, h_w)` (next to the vessels the border is cut by
+elements of the wall size, whose P1 error is less than that size). The mesh itself does not
+change, only the tags at the creases: at H 150 and `interior_um` 100 no border face is folded
+any more (154 before), and the slab of the mesher's test
+`tube_faces_near_the_border_are_the_tubes` (R 100, `interior_um` 100, border tolerance 100 um
+before the bound) has no border face on a tube (547 of 2,475 before, planes included). The
+example meshes at `interior_um` 50 keep every tag of `rings` 0 (the same faces, the same tags at
+H 150, 300 and 600); in the seven lobules one face of 189,360 changes, from `outer_tag` to the
+portal wall (the border faces folded into a tube there: 2 before, none now). The meshes and
+their quality are the same, so the table above stands.
 
 ## The floor of the size field
 
@@ -145,8 +155,12 @@ Without the floor in 3D at `wall_um` 20, scaling by the ratio 0.44 gives about 2
 tetrahedra for one lobule of 600 um, 1.6 x 10^6 for seven, 1.1 x 10^5 for H 300 and 5.4 x 10^4 for
 the slab: every cap met. The price is the walls: `tol = wall_um^2 / (4 r)` is 4 um at the portal
 tracts (16 % of their radius) instead of 1.7 um, and a tube of radius 25 um gets about 8 edges
-around. Raising the Hausdorff distance alone is not enough for any cap but the slab's. The choice
-(lift the floor in 3D, larger vessels, or larger caps) is part C's.
+around. Raising the Hausdorff distance alone is not enough for any cap but the slab's.
+
+Ruling (2026-11-30): the floor stays, as it resolves the vessel walls for the wall fluxes, and
+the caps are not reachable with it (the factors above: 1.05 to 1.9 times at `wall_um` 16). Part
+C sizes the examples by the spec's time goal (each example within 1 h on 10 CPUs) rather than
+by the caps of tetrahedra.
 
 ## Reproduce
 

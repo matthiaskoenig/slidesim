@@ -41,8 +41,8 @@ are not part of CI.
   and of seven at the heights of the 3D examples: every mesh meets the goal of the dihedral
   angles (at least 8.8 degrees), seven lobules of 600 um mesh in 11 min and 2.2 GB, but the
   floor of the size field at the walls keeps every example above its cap of tetrahedra (1.05 to
-  1.9 times), which lifting that floor in 3D would meet; `interior_um` above 50 mis-tags faces
-  at the creases of the portal tracts with the border.
+  1.9 times), so part C sizes them by the time goal; and the tags at the creases of the portal
+  tracts with the border, fixed after these runs found them wrong at large `interior_um`.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

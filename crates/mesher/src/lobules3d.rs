@@ -401,10 +401,19 @@ impl Lobules3d {
     /// order:
     ///
     /// 1. [`Lobules3d::border_distance`], its surface the lateral border (`outer_tag`, `tol =
-    ///    interior_um^2 / R`, its P1 cut at the interior size);
+    ///    min(interior_um^2 / R, h_w)`: its P1 cut at the interior size, but at most the smaller
+    ///    size `h_w` at the two kinds of walls, see below);
     /// 2. the vessel distance of [`Lobules3d::vessel_distance`], its surfaces every tube, central
     ///    veins then portal tracts (its tag, `|x - c(z*)| - r` of its vessel, `tol = h_w^2 / (4
     ///    r)`, twice the P1 interpolation error of a wall of radius `r` at the size `h_w`).
+    ///
+    /// The precedence of the tagging is the planes (0), the tubes (1), the border (2): a face at a
+    /// crease of a portal tract with the border lies within both tolerances and is the tube's.
+    /// The bound of the border's tolerance: the border is cut where the mesh has the size of the
+    /// walls next to a vessel, and a vertex of the cut lies off the bisector by at most the P1
+    /// error of the element it is in, less than its size; so near the vessels, where the faces of
+    /// the two surfaces meet, no face of the border lies farther than `h_w` from it, and a face
+    /// farther than that from the bisector is no border face, whatever `interior_um` is.
     ///
     /// The background spacing is `interior_um`, the Hausdorff distance the smallest `h_w^2 / (8
     /// r)` of the two kinds of tubes. The tissue is where both level sets are positive, so the
@@ -437,12 +446,14 @@ impl Lobules3d {
             tag: outer,
             distance: Box::new(move |x: P3| x[2] - z),
             tol: 1e-6,
+            precedence: 0,
         };
         fn tube(axis: &Curve, tag: u16, r: f64, h: f64) -> Surface<'_> {
             Surface {
                 tag,
                 distance: Box::new(move |x: P3| axis.nearest(x).distance - r),
                 tol: h * h / (4.0 * r),
+                precedence: 1,
             }
         }
         let interior = spec.size.interior_um;
@@ -451,7 +462,10 @@ impl Lobules3d {
             surfaces: vec![Surface {
                 tag: outer,
                 distance: Box::new(|x| self.border_distance(x)),
-                tol: interior * interior / spec.lobule_radius_um,
+                tol: (interior * interior / spec.lobule_radius_um)
+                    .min(hc)
+                    .min(hk),
+                precedence: 2,
             }],
         };
         let vessels = LevelSet {

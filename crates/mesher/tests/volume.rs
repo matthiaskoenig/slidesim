@@ -144,6 +144,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
             tag: 1,
             distance: Box::new(|x| radius(x) - 30.0),
             tol: 25.0 / 120.0,
+            precedence: 0,
         }]
     } else {
         Vec::new()
@@ -159,6 +160,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                     tag: 2,
                     distance: Box::new(|x| 90.0 - radius(x)),
                     tol: 20.0 * 20.0 / 360.0,
+                    precedence: 0,
                 }],
             },
             LevelSet {
@@ -179,11 +181,13 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 tag: 2,
                 distance: Box::new(|x| x[2]),
                 tol: 1e-6,
+                precedence: 0,
             },
             Surface {
                 tag: 2,
                 distance: Box::new(move |x| x[2] - height),
                 tol: 1e-6,
+                precedence: 0,
             },
         ],
         background_um: 20.0,
@@ -270,11 +274,13 @@ fn domain_of_two_pieces_is_an_error() {
         tag: 1,
         distance: Box::new(move |x| r(x, cx) - 20.0),
         tol,
+        precedence: 0,
     };
     let plane = |z: f64| Surface {
         tag: 1,
         distance: Box::new(move |x: P3| x[2] - z),
         tol: 1e-6,
+        precedence: 0,
     };
     let domain = VolumeDomain {
         tags: vec![tag("inside", 3), tag("wall", 2)],
@@ -438,6 +444,63 @@ fn straight_lobule_is_a_prism() {
     // `tests/mesher.rs`): a change of the mesher, of Mmg or of its build shows here.
     let h = hash(&mesh);
     assert_eq!(h, FIXTURE_HASH_3D, "{h:#018x}");
+}
+
+/// A face on a tube is the tube's, whatever the lateral border's tolerance: the jittered slab with
+/// `interior_um` 100, whose border tolerance `interior_um^2 / R` (100 um) far exceeds the tubes'
+/// (about 1 um), so that faces of the portal tracts cut open by the border lie within both. No
+/// face of `outer` off the planes has its three vertices within the tolerance of one tube (by
+/// their distance to it), and the mesh meets the goal of the dihedral angles.
+#[test]
+fn tube_faces_near_the_border_are_the_tubes() {
+    let mut spec = slab_spec(0.1, 0);
+    spec.size.interior_um = 100.0;
+    let lobules = Lobules3d::new(&spec).unwrap();
+    let (mesh, quality) = mesh_of(&spec).unwrap();
+    let height = spec.axial.as_ref().unwrap().height_um;
+    let tol = |hole: &contracts::HoleSpec| {
+        let h = spec.size.wall_um.min(2.0 * PI * hole.radius_um / 12.0);
+        h * h / (4.0 * hole.radius_um)
+    };
+    let (tol_c, tol_k) = (tol(&spec.centre), tol(&spec.corner));
+    let mut border = 0;
+    let mut on_a_tube = Vec::new();
+    for f in faces_of(&mesh, "outer") {
+        let p = face_points(&mesh, f);
+        // The planes, within their tolerance (1e-6 um).
+        if p.iter().all(|x| x[2].abs() <= 1e-6) || p.iter().all(|x| (x[2] - height).abs() <= 1e-6) {
+            continue;
+        }
+        border += 1;
+        let near = p.map(|x| lobules.vessel_distance(x));
+        let within = near.iter().all(|&(d, v)| {
+            v == near[0].1
+                && d.abs()
+                    <= match v {
+                        Vessel::Central(_) => tol_c,
+                        Vessel::Portal(_) => tol_k,
+                    }
+        });
+        if within {
+            on_a_tube.push(centroid3(p));
+        }
+    }
+    assert!(border > 0);
+    assert!(
+        on_a_tube.is_empty(),
+        "{} of {border} border faces lie on a tube, the first at {:?}",
+        on_a_tube.len(),
+        on_a_tube.first()
+    );
+    assert!(faces_of(&mesh, "corner").count() > 0);
+    assert!(
+        quality.min_dihedral_deg >= 5.0 && quality.dihedral_15_share >= 0.999,
+        "{quality:?}"
+    );
+}
+
+fn centroid3(p: [P3; 3]) -> P3 {
+    std::array::from_fn(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0)
 }
 
 /// The hash of the mesh of [`prism_spec`] (x86_64 Linux, the native PETSc builds and their Mmg;

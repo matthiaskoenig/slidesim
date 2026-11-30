@@ -170,12 +170,16 @@ hold. The text above is the design as written on 2026-11-29.
   later cut meets the boundary the earlier one left as a cut meets the planes of the box, and
   every gate improved (the default slab of R 300, H 150: every face tagged, min dihedral angle
   16.6 deg, all angles at least 15 deg, wall deviation 0.81 tol, one piece).
-- **Tagging by the surfaces alone.** A boundary face takes the tag of the surface (the planes,
-  the border, each tube) of the smallest largest `|d_s(v)| / tol_s` over its vertices, if at
-  most 1; there is no crease band, since after two cuts every face lies on its own surface. The
-  planes have `tol` 1e-6 um (exact faces of the box), the border `interior_um^2 / R` (its P1 cut
-  at the interior size), each tube `wall_um^2 / (4 r)` as in step 5. A face no surface claims is
-  an error, and so is a mesh of more than one piece.
+- **Tagging by the surfaces alone.** The surfaces whose largest `|d_s(v)| / tol_s` over the
+  vertices of a boundary face is at most 1 claim it, in the order planes, tubes, border (the
+  brief's order), and of the first kind that claims it the face takes the surface of the
+  smallest; there is no crease band, since after two cuts every face lies on its own surface.
+  The planes have `tol` 1e-6 um (exact faces of the box), the border `min(interior_um^2 / R,
+  h_w)` (its P1 cut at the interior size, bounded by the wall size, at which it is cut next to
+  the vessels), each tube `wall_um^2 / (4 r)` as in step 5. The order and the bound were added
+  after a large `interior_um` (above about 50 um) let the border claim faces of the portal tracts
+  at their crease with it (no flow on a portal wall). A face no surface claims is an error, and
+  so is a mesh of more than one piece.
 - **The bend check.** The generator refuses an axis whose smallest radius of curvature (a proven
   lower bound by branch and bound on its Bezier pieces) is below its tube's radius plus
   `2 wall_um`: a tighter bend folds the tube (wall deviations of 1.2 to 1.5 tol measured).

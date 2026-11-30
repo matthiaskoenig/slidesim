@@ -195,13 +195,19 @@ not evaluate the distance again, so the mesh it cuts must already be as fine as 
 lateral border and of the planes \(z = 0\) and \(z = H\) (the planes cut the vessels open), and
 `area_tag` the volume tag of the tissue. A boundary face takes the tag of the surface it lies on:
 for each surface \(s\) (the two planes, the border, every tube),
-\(e_s = \max_v |d_s(v)| / \mathrm{tol}_s\) over its three vertices, and the face takes the surface of
-the smallest \(e_s\) if that is at most 1. The tolerance of a tube of radius \(r\) is
-\(\mathrm{tol} = h_w^2 / (4 r)\), twice the distance of a chord of length \(h_w\) from its circle
-(the interpolation error of P1 on the wall at the size `wall_um`); that of the border
-\(h_i^2 / R\) (its cut at the interior size), that of the planes 1e-6 um (faces of the box). A face
-which no surface claims is an error naming its place. No band of tolerance at the creases is
-needed: after the two cuts every face lies on its own surface.
+\(e_s = \max_v |d_s(v)| / \mathrm{tol}_s\) over its three vertices; the surfaces with \(e_s \le
+1\) claim the face, the planes first, then the tubes, then the border, and of the claims of the
+first kind the face takes the surface of the smallest \(e_s\). The tolerance of a tube of radius
+\(r\) is \(\mathrm{tol} = h_w^2 / (4 r)\), twice the distance of a chord of length \(h_w\) from its
+circle (the interpolation error of P1 on the wall at the size `wall_um`); that of the border
+\(\min(h_i^2 / R, h_w)\) (its cut at the interior size, but no more than the smaller wall size:
+next to the vessels the border is cut by elements of the wall size, whose P1 error is less than
+that size), that of the planes 1e-6 um (faces of the box). The order settles the faces at a
+crease of a portal tract with the border, whose vertices lie within both tolerances: they are
+the tube's (without it, a large `interior_um` made faces of the portal walls no-flow border, 154
+of 3,141 border faces at `interior_um` 100). A face which no surface claims is an error naming
+its place. No band of tolerance at the creases is needed: after the two cuts every face lies on
+its own surface.
 
 ### Quality and determinism
 

@@ -28,9 +28,14 @@
 //! slivers and pieces cut off there.
 //!
 //! The tagging: for every surface `s` (those of the box, then those of each level set in order),
-//! `e_s = max over the three vertices of |d_s(v)| / tol_s`; the face takes the surface of the
-//! smallest `e_s` if it is at most 1 (of equal ones the one of the smaller `|d_s(centroid)| /
-//! tol_s`, then the first). A face which no surface claims is [`MesherError::UntaggedFace`].
+//! `e_s = max over the three vertices of |d_s(v)| / tol_s`; the surfaces with `e_s` at most 1
+//! claim the face, and of those of the lowest [`Surface::precedence`] it takes the one of the
+//! smallest `e_s` (of equal ones the one of the smaller `|d_s(centroid)| / tol_s`, then the
+//! first). The precedence settles the faces at a crease, whose vertices lie within the tolerance
+//! of both surfaces there: a surface of a large tolerance (the lateral border of the lobules,
+//! cut at the interior size) would otherwise claim faces of one of a small tolerance (a tube) by
+//! their smaller relative distance. A face which no surface claims is
+//! [`MesherError::UntaggedFace`].
 //!
 //! No step iterates a hash map or set, and Mmg runs on one thread: the same domain gives the same
 //! mesh, bit for bit, on one target.
@@ -43,12 +48,14 @@ type P3 = [f64; 3];
 
 /// A surface of a [`VolumeDomain`] which the boundary faces on it get the tag of: `distance` a
 /// signed distance to it (only its magnitude counts), `tol` (um) how far the vertices of a face
-/// on it may lie from it.
+/// on it may lie from it, `precedence` which surface claims a face within the tolerance of
+/// several (the lowest first; see the module).
 pub struct Surface<'a> {
     /// The index of its face tag in [`VolumeDomain::tags`].
     pub tag: u16,
     pub distance: Box<dyn Fn(P3) -> f64 + 'a>,
     pub tol: f64,
+    pub precedence: u8,
 }
 
 /// A level set of a [`VolumeDomain`]: the function `value`, positive on the side the domain
@@ -424,12 +431,23 @@ fn tag_faces(
             .map(|d| d[r[0]].max(d[r[1]]).max(d[r[2]]))
             .collect();
         let c = centroid(f.map(|v| vertices[v as usize]));
-        let best = (0..e.len()).min_by(|&a, &b| e[a].total_cmp(&e[b]));
-        let Some(best) = best.filter(|&b| e[b] <= 1.0) else {
+        // The claims of the lowest precedence.
+        let Some(precedence) = (0..e.len())
+            .filter(|&s| e[s] <= 1.0)
+            .map(|s| surfaces[s].precedence)
+            .min()
+        else {
             return Err(MesherError::UntaggedFace { at: c });
         };
+        let claims: Vec<usize> = (0..e.len())
+            .filter(|&s| e[s] <= 1.0 && surfaces[s].precedence == precedence)
+            .collect();
+        let best = *claims
+            .iter()
+            .min_by(|&&a, &&b| e[a].total_cmp(&e[b]))
+            .expect("a claim of the lowest precedence");
         // Of equal ones the nearer at the centroid, then the first.
-        let ties: Vec<usize> = (0..e.len()).filter(|&s| e[s] == e[best]).collect();
+        let ties: Vec<usize> = claims.into_iter().filter(|&s| e[s] == e[best]).collect();
         let surface = if ties.len() == 1 {
             best
         } else {
