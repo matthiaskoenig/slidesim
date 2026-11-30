@@ -358,12 +358,14 @@ for study in $L/spt_intermediate.study.json $L/ring1_spt_batched.study.json \
 done
 ```
 
-Add `--mpi mpich` for MPICH, and `--cpus <list>` to keep the study to some CPUs (on a machine
-of several sockets, those of one socket first: the cores are taken in the order of their first
-CPU). Each process binds itself by its rank to CPUs of its own (`taskset`, with `mpiexec
---bind-to none`): one hardware thread of each of its cores while ranks x threads fits the cores
-of `--cpus`, so no two threads of the run share a core. The 21 combinations within 32 cores, 3
-runs each, take a few hours per study. `scaling/<study>/scaling.md` is the table for the
+Add `--mpi mpich` for MPICH, and `--cpus <list>` to keep the study to some CPUs. Each process
+binds itself by its rank to cores of its own (`taskset`, with `mpiexec --bind-to none`), within
+one NUMA node where they fit (the nodes filled in turn): one hardware thread of each of its cores
+while ranks x threads fits the cores of `--cpus`, so no two threads of the run share a core, else
+an equal share of the cores with the hyperthreads last. A run which fails (out of memory, over
+`--limit`) is recorded as failed, the study goes on, and the script ends with status 1. The 21
+combinations within 32 cores, 3 runs each, take a few hours per study.
+`scaling/<study>/scaling.md` is the table for the
 [results](results/2026-11-parallel.md#the-large-machine); `scaling.csv` has every run.
 
 ## Contributing

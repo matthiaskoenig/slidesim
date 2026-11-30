@@ -86,10 +86,26 @@ expect "1 x 5 on one hardware thread of each core" 0 '^1 x 5: CPUs 0,2,4,6,8$' "
     --ranks 1 --threads 5
 expect "1 x 10 on both hardware threads of five cores" 0 '^1 x 10: CPUs 0,1,2,3,4,5,6,7,8,9$' \
     "${dry[@]}" --ranks 1 --threads 10
-expect "1 x 7 on four cores, physical first" 0 '^1 x 7: CPUs 0,1,2,3,4,5,6$' "${dry[@]}" \
+expect "1 x 7 on all five cores, physical first" 0 '^1 x 7: CPUs 0,1,2,3,4,6,8$' "${dry[@]}" \
     --ranks 1 --threads 7
 expect "2 x 2 on cores of their own" 0 '^2 x 2: CPUs 0,2 4,6$' "${dry[@]}" --ranks 2 --threads 2
 expect "4 x 1 on cores of their own" 0 '^4 x 1: CPUs 0 2 4 6$' "${dry[@]}" --ranks 4 --threads 1
+# Two NUMA nodes of 4 cores of one hardware thread, numbered alternately (node 0: CPUs 0, 2, 4,
+# 6; node 1: CPUs 1, 3, 5, 7), as on many machines of two sockets.
+printf '# CPU,Core,Socket,Node\n' >"$DIR/numa"
+for cpu in 0 1 2 3 4 5 6 7; do
+    echo "$cpu,$cpu,$((cpu % 2)),$((cpu % 2))" >>"$DIR/numa"
+done
+numa=(env SCALING_TOPOLOGY="$DIR/numa" "$SCALING" --study "$DIR/study.json" --cpus 0-7
+    --max-cores 8 --out "$DIR/dry" --dry-run)
+expect "2 x 4, a NUMA node each" 0 '^2 x 4: CPUs 0,2,4,6 1,3,5,7$' "${numa[@]}" --ranks 2 \
+    --threads 4
+expect "2 x 2, both in the first node" 0 '^2 x 2: CPUs 0,2 4,6$' "${numa[@]}" --ranks 2 \
+    --threads 2
+expect "4 x 2, two per node" 0 '^4 x 2: CPUs 0,2 4,6 1,3 5,7$' "${numa[@]}" --ranks 4 \
+    --threads 2
+expect "1 x 8 over both nodes" 0 '^1 x 8: CPUs 0,1,2,3,4,5,6,7$' "${numa[@]}" --ranks 1 \
+    --threads 8
 expect "the command of Open MPI" 0 \
     'mpiexec -n 2 --bind-to none .*slidesim run .*/study\.json --out .* --threads 2' \
     "${dry[@]}" --ranks 2 --threads 2
@@ -137,6 +153,7 @@ jq -n --argjson t "$threads" --argjson first "$first" '{phases: {setup: 1, press
     >"$out/summary.json"
 mkdir -p "$out/result.zarr"
 echo "${FAKE_DIFFER:+$threads}" >"$out/result.zarr/data"
+[[ $threads != "${FAKE_FAIL:-}" ]] || exit 3
 EOF
     chmod +x "$DIR/mpiexec" "$DIR/slidesim"
     cpu_csv=$(IFS=,; echo "${cpus[*]}")
@@ -176,6 +193,20 @@ EOF
         --out "$DIR/differ"
     grep -qE '^\| 1 x 2 \|.*\| differs \|$' "$DIR/differ/scaling.md" ||
         fail "scaling.md: 1 x 2 not marked as differing from 1 x 1"
+    # A failed run (1 x 2 exits 3): recorded, its repeats skipped, the study goes on, the tables
+    # are written, and the status is 1.
+    expect "a failed run ends nothing but its combination" 1 '1 x 2, run 1 failed' \
+        env FAKE_FAIL=2 "${run[@]}" --threads 1,2 --out "$DIR/failed"
+    [[ $(grep -c ',failed,' "$DIR/failed/scaling.csv") == 2 ]] ||
+        fail "scaling.csv: not one failed row for each of 1 x 2 and 2 x 2"
+    [[ $(grep -c ',kept,' "$DIR/failed/scaling.csv") == 4 ]] ||
+        fail "scaling.csv: not 2 kept runs for each of 1 x 1 and 2 x 1"
+    grep -qE '^\| 1 x 2 \| 2 \| failed \|' "$DIR/failed/scaling.md" ||
+        { fail "scaling.md: 1 x 2 not marked failed"; cat "$DIR/failed/scaling.md" >&2; }
+    grep -qE '^\| 2 x 1 \| 2 \| 12\.25 \|' "$DIR/failed/scaling.md" ||
+        fail "scaling.md: no row 2 x 1 beside the failed ones"
+    awk -F'|' '/^\|/ { if (n == "") n = NF; else if (NF != n) bad = 1 } END { exit bad }' \
+        "$DIR/failed/scaling.md" || fail "scaling.md with failed runs: rows of differing widths"
     left=$(pgrep -f "$DIR/slidesim" || true)
     [[ -z $left ]] || fail "processes left: $left"
 fi
