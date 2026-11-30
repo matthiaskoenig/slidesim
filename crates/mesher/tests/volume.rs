@@ -337,6 +337,41 @@ fn one_tetrahedron() -> TetMesh {
     }
 }
 
+/// A box of Kuhn tetrahedra: valid, of the volume of the box, its six sides tagged in the order
+/// x = lo, x = hi, y = lo, y = hi, z = lo, z = hi, each face on the plane of its side.
+#[test]
+fn kuhn_box_is_valid_and_tagged() {
+    let sides = ["left", "right", "bottom", "top", "front", "back"];
+    let mesh = TetMesh::kuhn_box([0.0; 3], [1.0, 2.0, 3.0], [1, 2, 3], "domain", sides);
+    mesh.validate().unwrap();
+    assert_eq!(mesh.tetrahedra.len(), 36);
+    assert_eq!(mesh.vertices.len(), 24);
+    assert!(
+        (total_volume(&mesh) - 6.0).abs() < 1e-12,
+        "{}",
+        total_volume(&mesh)
+    );
+    assert_eq!(mesh.tags[0].name, "domain");
+    assert_eq!((mesh.tags[0].dim, mesh.tags[0].value), (3, 1));
+    assert!(mesh.tetrahedron_tags.iter().all(|&t| t == 0));
+    assert_eq!(mesh.faces.len(), 44);
+    let hi = [1.0, 2.0, 3.0];
+    for (side, name) in sides.iter().enumerate() {
+        let tag = &mesh.tags[side + 1];
+        assert_eq!((tag.name.as_str(), tag.dim), (*name, 2));
+        assert_eq!(tag.value, 11 + side as i32);
+        let (axis, plane) = (side / 2, if side % 2 == 0 { 0.0 } else { hi[side / 2] });
+        let faces: Vec<[u32; 3]> = faces_of(&mesh, name).collect();
+        assert_eq!(faces.len(), [12, 6, 4][axis], "{name}");
+        for f in faces {
+            assert!(
+                face_points(&mesh, f).iter().all(|x| x[axis] == plane),
+                "{name}: {f:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn validate_checks_what_the_type_states() {
     one_tetrahedron().validate().unwrap();

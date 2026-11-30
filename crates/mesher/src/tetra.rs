@@ -150,6 +150,69 @@ fn root(parent: &mut [u32], mut i: u32) -> u32 {
 }
 
 impl TetMesh {
+    /// The box from `lo` to `hi` (um) of `cells` cells along x, y and z, each split into six
+    /// tetrahedra around its diagonal from its lowest corner to its highest (the Kuhn grid of the
+    /// mesher, as the background of [`crate::generate_volume`]): the tetrahedra tagged
+    /// `volume_tag` (value 1), the faces on the six sides `face_tags` in the order x = lo, x = hi,
+    /// y = lo, y = hi, z = lo, z = hi (values 11 to 16). The grid lines are evenly spaced, the
+    /// last at `hi` exactly. For tests and small examples on tetrahedra.
+    ///
+    /// Panics unless every count of `cells` is positive and `lo < hi` on every axis.
+    pub fn kuhn_box(
+        lo: [f64; 3],
+        hi: [f64; 3],
+        cells: [u32; 3],
+        volume_tag: &str,
+        face_tags: [&str; 6],
+    ) -> TetMesh {
+        assert!(
+            (0..3).all(|a| cells[a] > 0 && lo[a] < hi[a]),
+            "a box from {lo:?} to {hi:?} of {cells:?} cells"
+        );
+        let (vertices, tetrahedra) = crate::volume::kuhn(cells, |axis, i| {
+            if i == cells[axis] {
+                hi[axis]
+            } else {
+                lo[axis] + (hi[axis] - lo[axis]) * f64::from(i) / f64::from(cells[axis])
+            }
+        });
+        let tetrahedra: Vec<[u32; 4]> = tetrahedra.into_iter().map(canonical_tetrahedron).collect();
+        // The grid line of vertex `v` along each axis (x fastest).
+        let line = |v: u32| {
+            let (nx, ny) = (cells[0] + 1, cells[1] + 1);
+            [v % nx, v / nx % ny, v / (nx * ny)]
+        };
+        // A face of a tetrahedron on a side has its three vertices on the side's grid line.
+        let mut faces: Vec<(u16, [u32; 3])> = Vec::new();
+        for t in &tetrahedra {
+            for face in tetrahedron_faces(*t) {
+                let lines = face.map(line);
+                for (side, axis) in (0..6).map(|side| (side, side / 2)) {
+                    let at = if side % 2 == 0 { 0 } else { cells[axis] };
+                    if lines.iter().all(|l| l[axis] == at) {
+                        faces.push((side as u16 + 1, face));
+                    }
+                }
+            }
+        }
+        faces.sort_unstable();
+        let tag = |name: &str, value: i32, dim: u8| MeshTag {
+            name: name.to_string(),
+            value,
+            dim,
+        };
+        let mut tags = vec![tag(volume_tag, 1, 3)];
+        tags.extend((0..6).map(|side| tag(face_tags[side], 11 + side as i32, 2)));
+        TetMesh {
+            tags,
+            vertices,
+            tetrahedron_tags: vec![0; tetrahedra.len()],
+            tetrahedra,
+            face_tags: faces.iter().map(|&(tag, _)| tag).collect(),
+            faces: faces.into_iter().map(|(_, face)| face).collect(),
+        }
+    }
+
     /// Whether the arrays fit together as the type states: tags of valid names (not reserved)
     /// and dimensions 2 or 3, at most 65536; finite vertices; one volume tag per tetrahedron and
     /// one face tag per face; tetrahedra of four distinct vertices, positively oriented and in
