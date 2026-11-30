@@ -168,8 +168,10 @@ so that it moves within the hour), evaluated by the kernel's `sbmlsim_kernel_ass
 `cell_failure_matches_native` makes a cell fail (a pole in the SPT model's import rate): the error
 names the same element, centroid and time as the native one. The others check the lobule meshed in
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
-scene, and a cap of the memory (an error naming it, the host lives on). `mesher_wall_times`
-(ignored) prints the time of the mesher in wasm.
+scene, and a cap of the memory (an error naming it, the host lives on).
+`lobule_3d_meshes_in_wasm_then_stops_at_the_solver` meshes the small 3D lobule scene in wasm
+(Mmg in wasm32) and stops at the solvers, which are 2D only, with their error.
+`mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
 ([Contracts](contracts.md#live-api)) over the exports of `slidesim.wasm`: WASI preview 1 over

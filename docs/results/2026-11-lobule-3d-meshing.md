@@ -2,7 +2,9 @@
 
 Status: 2026-11-30, slidesim branch `feat/lobule-3d` (part A of the
 [3D lobules](../superpowers/specs/2026-11-29-slidesim-lobule-3d-design.md): generator and
-mesher), the code of 817b5d6.
+mesher). The meshes, their quality, time and memory were measured on the code of 817b5d6; the
+tags at the creases (below) were counted again on 81d6c37, which gives the faces at a crease of
+a tube with the lateral border to the tube and changes the tags only.
 
 Verdict: every example-sized mesh **meets the goal of the dihedral angles** (every angle at least
 5 degrees, 99.9 % at least 15 degrees): the smallest angle is 8.8 to 18.7 degrees, and at most 2
@@ -50,6 +52,12 @@ with every face tagged by its own surface:
 | one lobule, `rings` 0, H 300 (CI `viewer_example`) | 1.5 x 10^5 | 256,998 | 49,536 | 18.45 to 153.70 | 1.0000000 | met | 0.65 | 0.11 to 1.62 | 45.0 | 420 |
 | slab, `rings` 0, H 150 (browser) | 10^5 | 125,488 | 24,766 | 15.85 to 155.55 | 1.0000000 | met | 0.52 | 0.15 to 1.64 | 21.7 | 408 |
 | slab, `rings` 0, H 150, default sizes (`wall_um` 5, `interior_um` 20) | | 965,818 | 183,889 | 15.16 to 159.85 | 1.0000000 | met | 0.74 | 0.12 to 1.74 | 203.3 | 630 |
+
+The task's brief asked for the default sizes (`wall_um` 5, `interior_um` 20) at H 150, 300 and
+600 and seven lobules at H 150. They were measured once, on the slab: 7.7 times the tetrahedra of
+the example sizes, so about 4 x 10^6 for one lobule of 600 um and 7 x 10^6 for seven lobules of
+150 um, far beyond every cap and the size part C can use. The other rows are therefore at the
+example sizes, at the heights of the examples, seven lobules at H 600 as the native example.
 
 Every mesh is one piece, every boundary face tagged. Where the smallest dihedral angle sits
 (`min_dihedral_at`, and the distance to the nearest vertex of each kind of surface):

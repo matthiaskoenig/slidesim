@@ -7,14 +7,20 @@ Note (2026-11-30): every driven run of this page was run again on the code of `f
 whose generated lobule takes the zonation as a P1 field (its flow through the portal walls 5931.4
 instead of 5932.2 um^2/s, the inputs of the cells moved by 1e-5 to 1e-4), and sbmlsim-core 0.47.0.
 Every goal keeps its verdict, and the passes, steps and fallbacks of the lobule's runs are the
-same but for single counts. What moved beyond the second digit: on the coarse lobule with
+same but for single counts. What moved beyond the second digit in the headline rows (budget
+3, the references; the tables of [all runs](#all-runs) have every row): on the coarse lobule with
 `f_metabolism` 100 the S uptake and the P given back (at 30 s 9.8e-05 and 4.3e-04 became 2.5e-05
 and 2.5e-04, at 60 s 5.2e-04 and 1.9e-04 became 6.4e-04 and 3.7e-04), its passes per split step
-(1.81 to 1.93 at 60 s) and fallbacks (111 to 118 at 120 s), its halvings (5 at 120 s and 1 in
-the reference became 4 at 120 s and 8 at 60 s) and its reference against 2.5 s (S uptake
-4.6e-05 to 1.3e-04, P given back 6.4e-05 to 2.0e-04); the necrotic share of the intermediate
-regime (0.0028 to 0.0025 on the lobule at 60 s, 0.0025 to 0.0016 on the coarse lobule) and a
-necrotic share of 0.0002 (was 0) on the lobule with `f_metabolism` 100. The wall times are of
+(1.81 to 1.93 at 60 s, 2.02 to 1.95 at 120 s) and fallbacks (111 to 118 at 120 s), its halvings
+(5 at 120 s and 1 in the reference became 4 at 120 s and 8 at 60 s) and its reference against
+2.5 s (S uptake 4.6e-05 to 1.3e-04, P given back 6.4e-05 to 2.0e-04); the necrotic share of the
+intermediate regime (0.0028 to 0.0025 on the lobule at 60 s, 0.0025 to 0.0016 on the coarse
+lobule) and a necrotic share of 0.0002 (was 0) on the lobule with `f_metabolism` 100. In the
+other rows more moved, mostly on the coarse lobule with `f_metabolism` 100 (its S uptake at 30 s
+and budget 2 1.2e-04 to 5.9e-06, its passes per split step at 120 s and budget 1 and 2 1.85 and
+1.89 to 1.78 and 1.82, its unconverged steps at 60 s and budget 1 68 to 76), and with
+`f_metabolism` 10 at 30 s and budget 1 (necrotic share 0 to 0.0008, Dice 1.000 to
+0.999). The wall times are of
 this machine on another day (speed below). The rows of the Strang splitting are those of the
 earlier runs: its binary is gone.
 
@@ -306,8 +312,8 @@ against the driven reference at 5 s and 2 s (the setup `lobules7` of the script)
 | split (s) | S uptake | P given back | S_ext | P_ext | P | goals | passes / step | wall (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 120 | 8.9e-03 | 1.1e-02 | 1.2e-02 | 2.1e-02 | 1.3e-02 | missed (P given back) | 2.30 | 128 |
-| 60 | 2.6e-03 | 7.4e-03 | 4.4e-03 | 1.9e-03 | 3.4e-03 | met | 2.00 | 146 |
-| 30 | 3.1e-04 | 5.4e-03 | 1.4e-03 | 1.5e-03 | 9.0e-04 | met | 1.80 | 95 |
+| 60 | 2.6e-03 | 7.4e-03 | 4.4e-03 | 1.9e-03 | 3.4e-03 | met | 2.00 | 127 |
+| 30 | 3.1e-04 | 5.4e-03 | 1.4e-03 | 1.5e-03 | 9.0e-04 | met | 1.80 | 144 |
 | 5 (reference) | | | | | | | 1.41 | 595 |
 
 No cell is necrotic within the 20 min. The largest errors are those of the first output (4 min): at

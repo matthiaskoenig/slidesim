@@ -162,8 +162,13 @@ two vessel walls closer than `2 wall_um`, and a central vein or an interior port
 wall comes closer than `2 wall_um` to the lateral border (portal tracts on the border are cut
 open by it).
 
-The size field is that of 2D in 3D distances: `wall_um` up to `2 wall_um` from a vessel wall,
-linear to `interior_um` at `10 interior_um`.
+The size field is that of 2D in 3D distances. Per kind of vessel (central veins and portal
+tracts) of radius \(r\), the wall size is \(h_w = \min(\texttt{wall\_um}, 2 \pi r / 12)\) (the 2D
+rule which keeps at least 12 segments around a hole: 15.7 um at central veins of 30 um and 13.1
+um at portal tracts of 25 um, whatever larger `wall_um` is given), and \(h_i\) = `interior_um`
+the interior size: the size is \(h_w\) up to \(2 h_w\) from a wall of the kind, linear to
+\(h_i\) at \(10 h_i\), and the smaller of the two kinds. Below, \(h_w\) is this capped wall
+size, not `wall_um` as in 2D.
 
 ### The steps
 
@@ -174,7 +179,7 @@ not evaluate the distance again, so the mesh it cuts must already be as fine as 
    spacing `interior_um` over the box of the portal tubes in x and y, one cell beyond it, and
    exactly \([0, H]\) in z, so that the planes \(z = 0, H\) are faces of the box.
 2. **Adaptation.** `mmg3d` adapts the box to the size field at its vertices (gradation 1.3,
-   Hausdorff distance the smallest \(h_w^2 / (8 r)\) of the tubes), so that it is `wall_um` fine
+   Hausdorff distance the smallest \(h_w^2 / (8 r)\) of the tubes), so that it is \(h_w\) fine
    at the walls. The mesher checks that the box contains the tissue: the level set is negative at
    a vertex on each side.
 3. **The border.** One `mmg3dls` cuts the distance to the lateral border (negative outside the
@@ -189,25 +194,48 @@ not evaluate the distance again, so the mesh it cuts must already be as fine as 
 6. **Into a run.** Process 0 turns the tetrahedra into a DMPlex with a label per tag, which runs
    distribute and refine as in 2D.
 
+`slidesim mesh` and `slidesim run` print a line as each step ends, with its counts and the
+seconds since the meshing started, before the quality line (the slab of the examples):
+
+```text
+meshing: background box: 960 vertices, 3780 tetrahedra (0.0 s)
+meshing: adapted: 29864 vertices, 161603 tetrahedra (4.2 s)
+meshing: cut 1 of 2: 20411 vertices, 103228 tetrahedra (16.8 s)
+meshing: cut 2 of 2: 24766 vertices, 125488 tetrahedra (25.8 s)
+meshing: tagged: 11308 boundary faces on 10 surfaces (25.9 s)
+meshing: quality: 125488 tetrahedra measured (26.1 s)
+```
+
+The tagging evaluates each tube only at the vertices near its axis (an R-tree of the boxes of the
+axes), so its cost grows with the boundary, not with the boundary times the lobules. A failure of
+Mmg names the mesh it started from (vertices, tetrahedra and the range of the size field) with
+the hint that Mmg stops at half the physical memory: a mesh too fine fails so, and a coarser
+size field gives fewer elements.
+
 ### Tags and `tol`
 
-`centre.tag` and `corner.tag` are the face tags of the vessel walls, `outer_tag` that of the
-lateral border and of the planes \(z = 0\) and \(z = H\) (the planes cut the vessels open), and
-`area_tag` the volume tag of the tissue. A boundary face takes the tag of the surface it lies on:
-for each surface \(s\) (the two planes, the border, every tube),
-\(e_s = \max_v |d_s(v)| / \mathrm{tol}_s\) over its three vertices; the surfaces with \(e_s \le
-1\) claim the face, the planes first, then the tubes, then the border, and of the claims of the
-first kind the face takes the surface of the smallest \(e_s\). The tolerance of a tube of radius
-\(r\) is \(\mathrm{tol} = h_w^2 / (4 r)\), twice the distance of a chord of length \(h_w\) from its
-circle (the interpolation error of P1 on the wall at the size `wall_um`); that of the border
-\(\min(h_i^2 / R, h_w)\) (its cut at the interior size, but no more than the smaller wall size:
-next to the vessels the border is cut by elements of the wall size, whose P1 error is less than
-that size), that of the planes 1e-6 um (faces of the box). The order settles the faces at a
-crease of a portal tract with the border, whose vertices lie within both tolerances: they are
-the tube's (without it, a large `interior_um` made faces of the portal walls no-flow border, 154
-of 3,141 border faces at `interior_um` 100). A face which no surface claims is an error naming
-its place. No band of tolerance at the creases is needed: after the two cuts every face lies on
-its own surface.
+`centre.tag` and `corner.tag` are the face tags of the vessel walls, `outer_tag` that of the lateral
+border and of the planes \(z = 0\) and \(z = H\) (the planes cut the vessels open), and `area_tag`
+the volume tag of the tissue. A boundary face takes the tag of the surface it lies on: for each
+surface \(s\) (the two planes, the border, every tube), \(e_s = \max_v |d_s(v)| / \mathrm{tol}_s\)
+over its three vertices; the surfaces with \(e_s \le 1\) claim the face, the planes first, then the
+tubes, then the border, and of the claims of the first kind the face takes the surface of the
+smallest \(e_s\). The tolerance of a tube of radius \(r\) is \(\mathrm{tol} = h_w^2 / (4 r)\) with
+the \(h_w\) of its kind, twice the distance of a chord of length \(h_w\) from its circle (the
+interpolation error of P1 on the wall at the size \(h_w\)); that of the border
+\(\min(h_i^2 / R, h_w)\) with the smaller \(h_w\) of the two kinds (its cut at the interior size,
+but no more than the smaller wall size: next to the vessels the border is cut by elements of the
+wall size, whose P1 error is less than that size), that of the planes 1e-6 um (faces of the box).
+The bound \(h_w\) of the border is argued only near the vessels: away from them the border is cut at
+\(h_i\), and with a large `interior_um` and a strongly curved bisector (a large jitter) a face of
+the border could lie farther than \(h_w\) from it; such a face is no wrong tag but an error (which
+names the border and its distance against the tolerance), and the sweeps and the meshes at
+`interior_um` 100 have none. The order settles the faces at a crease of a portal tract with the
+border, whose vertices lie within both tolerances: they are the tube's (without it, a large
+`interior_um` made faces of the portal walls no-flow border, 154 of 3,141 border faces at
+`interior_um` 100). A face which no surface claims is an error naming its place and the surface
+nearest to it relative to its tolerance. No band of tolerance at the creases is needed: after the
+two cuts every face lies on its own surface.
 
 ### Quality and determinism
 
@@ -245,6 +273,22 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
 - The lobules: area and wall lengths of one lobule and of a ring of 7 against the analytic
   geometry, the zonation 0 on the corner walls, 1 on the centre walls and monotone between them,
   seeded jitter, and the quality bounds over a sweep of the parameters.
+- The 3D lobules (`crates/mesher/tests/lobules3d.rs`): the control heights, the plane \(z = 0\)
+  as the 2D lobule, straight axes without jitter and the jitter seeded per height, the nearest
+  point against dense sampling, the tube distances, the sign of the tissue, the position on and
+  between the walls and the size field against their formulas (the cap of small vessels
+  included), and the refusals with their places (walls too close, a vessel reaching the border,
+  a fold, invalid input; proven or not).
+- The volume mesher (`crates/mesher/tests/volume.rs`): a straight tube's walls on the cylinder,
+  a straight lobule as the prism with its exact volume and the pinned hash of its mesh
+  (`straight_lobule_is_a_prism`), the faces at a crease of a tube with the border the tube's
+  (`tube_faces_near_the_border_are_the_tubes`), the same mesh twice, every face of a ring of 7
+  tagged and one piece, the specs at the edge of the contract meshed or refused, the errors
+  (bounds which cut the domain, two pieces, an untagged face), the validation of a `TetMesh`,
+  its round trips through a DMPlex and JSON, and the quality sweep of 3D lobules
+  (`lobule_3d_quality_heavy`, in the release step of `scripts/check.sh`).
+- The zonation of 3D lobules is the exact position at the vertices, bit for bit
+  (`zonation_map_3d_is_the_exact_position`, `crates/simulation`).
 - In runs: the mesh of a gmsh file through the mesher's mesh and through the file are the same
   (`from_generated_matches_load_of_the_same_mesh`); the lobule scene loads with its tags and area
   on 1 to 3 processes (`lobule_scene_loads`), and a 3D one with its volume and face tags and its
@@ -254,3 +298,9 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
   process with the error (`mesher_failure_on_process_0_stops_all`); and the coupled tests run on
   the generated lobule: conservation, agreement of 1, 2 and 3 processes, and the convergence of
   the driven coupling in the split step ([Cell models](cells.md#verification)).
+- Through the binary (`crates/slidesim/tests/mesh3d.rs`): `slidesim mesh` of a 3D lobule (the
+  steps of the mesher and the quality line, `mesh.json`, `mesh.vtu` of its tetrahedra and
+  `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `slidesim run` of a 3D study meshes and
+  stops at the solvers with the error and no output, and an error of the generator on process 0
+  stops both processes. In wasm the 3D lobule meshes and stops at the solvers the same way
+  (`lobule_3d_meshes_in_wasm_then_stops_at_the_solver`, `wasm/host`).

@@ -174,12 +174,19 @@ hold. The text above is the design as written on 2026-11-29.
   vertices of a boundary face is at most 1 claim it, in the order planes, tubes, border (the
   brief's order), and of the first kind that claims it the face takes the surface of the
   smallest; there is no crease band, since after two cuts every face lies on its own surface.
-  The planes have `tol` 1e-6 um (exact faces of the box), the border `min(interior_um^2 / R,
-  h_w)` (its P1 cut at the interior size, bounded by the wall size, at which it is cut next to
-  the vessels), each tube `wall_um^2 / (4 r)` as in step 5. The order and the bound were added
-  after a large `interior_um` (above about 50 um) let the border claim faces of the portal tracts
-  at their crease with it (no flow on a portal wall). A face no surface claims is an error, and
-  so is a mesh of more than one piece.
+  Here `h_w = min(wall_um, 2 pi r / 12)` is the wall size of a kind of vessel of radius `r` (the
+  size field's floor of 12 segments around a wall, as in 2D) and `h_i = interior_um`. The planes
+  have `tol` 1e-6 um (exact faces of the box), the border `min(h_i^2 / R, h_w)` with the smaller
+  `h_w` of the two kinds (its P1 cut at the interior size, bounded by the wall size, at which it
+  is cut next to the vessels), each tube `h_w^2 / (4 r)` with the `h_w` of its kind (step 5 with
+  the capped wall size, which is below `wall_um` in every example: 13.1 um at the portal tracts).
+  The order and the bound were added after a large `interior_um` (above about 50 um) let the
+  border claim faces of the portal tracts at their crease with it (no flow on a portal wall). The
+  bound `h_w` of the border holds near the vessels, where it is cut at the wall size; away from
+  them it is cut at `h_i`, and a face of a strongly curved border at a large `interior_um` could
+  lie farther than `h_w` from the bisector: an error naming the border and its distance against
+  the tolerance, not a wrong tag (none in the sweeps and the meshes at `interior_um` 100). A face
+  no surface claims is an error, and so is a mesh of more than one piece.
 - **The bend check.** The generator refuses an axis whose smallest radius of curvature (a proven
   lower bound by branch and bound on its Bezier pieces) is below its tube's radius plus
   `2 wall_um`: a tighter bend folds the tube (wall deviations of 1.2 to 1.5 tol measured).
@@ -194,6 +201,18 @@ hold. The text above is the design as written on 2026-11-29.
   points of the portal axes widened by the corner radius) and exactly `[0, H]` in z, not 0.7 R
   wider; that it contains the tissue is measured, not proven, so the mesher checks it on its
   mesh (a level set negative at a vertex on each side of the box).
+
+- **The caps of the examples are not reachable with the 12-segment floor.** The ruling "the caps
+  win over the sizes" (Rulings, Size of the examples) cannot be met by the sizes of a scene: the
+  wall size is at least `min(wall_um, 2 pi r / 12)`, so above about 16 um a larger `wall_um`
+  changes nothing, and the example-sized meshes are 1.05 to 1.9 times over their caps (one lobule
+  of 600 um 5.3 x 10^5 against 5 x 10^5, seven lobules 3.8 x 10^6 against 2 x 10^6, H 300 2.6 x
+  10^5 against 1.5 x 10^5, the slab 1.25 x 10^5 against 10^5). Dropping the floor in 3D at
+  `wall_um` 20 meets every cap (0.44 times the tetrahedra, smallest dihedral angle 18.9 degrees),
+  at the price of the walls (a portal tract of radius 25 um about 8 edges around, its `tol` 4 um
+  instead of 1.7 um). The floor is kept by a ruling of the controller of part A, pending the
+  user's decision in part C; until then part C sizes the examples by the time goal (each within
+  1 h on 10 CPUs) rather than by the caps.
 
 The examples' mesh sizes for part C are measured in
 [the meshes of 3D lobules](../../results/2026-11-lobule-3d-meshing.md).
