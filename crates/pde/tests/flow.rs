@@ -71,12 +71,17 @@ fn solve(
     Flow::solve(mesh, perfusion, &maps, &ceed(), "")
 }
 
+/// The point `x` of the plane.
+fn xy([x, y, _]: [f64; 3]) -> [f64; 2] {
+    [x, y]
+}
+
 /// The L2 norm of `velocity - exact` at the quadrature points of level `level` of `mesh`, by
 /// the quadrature of a discretization of the level. Collective.
 fn velocity_l2_error(
     mesh: &Mesh,
     level: usize,
-    velocity: &[[f64; 2]],
+    velocity: &[[f64; 3]],
     exact: impl Fn([f64; 2]) -> [f64; 2],
 ) -> f64 {
     let disc = Discretization::new(mesh, level, &ceed(), 1).unwrap();
@@ -86,7 +91,7 @@ fn velocity_l2_error(
         .zip(disc.quadrature_points())
         .zip(disc.quadrature_weights())
         .map(|((u, &x), w)| {
-            let e = exact(x);
+            let e = exact(xy(x));
             w * ((u[0] - e[0]).powi(2) + (u[1] - e[1]).powi(2))
         })
         .sum();
@@ -134,7 +139,7 @@ impl Edges {
 
     fn at(&self, vertex: Point) -> [f64; 2] {
         let dm = self.disc.dm();
-        self.disc.node_coordinates()[dm.local_dofs(vertex).unwrap().start]
+        xy(self.disc.node_coordinates()[dm.local_dofs(vertex).unwrap().start])
     }
 
     /// 1 if the reference normal of `edge` points out of `cell`, else -1.
@@ -275,7 +280,7 @@ fn uniform_flow() {
             }
         })
         .unwrap();
-    assert!(flow.pressure_l2_error(|[x, _]| 1.0 - x).unwrap() < 1e-10);
+    assert!(flow.pressure_l2_error(|[x, _, _]| 1.0 - x).unwrap() < 1e-10);
 
     // The velocities projected to the nodes: 2 components of each of the conservative and the
     // primal velocity per node.
@@ -388,8 +393,9 @@ impl Manufactured {
         let perfusion = perfusion(self.viscosity, self.k, G0, &boundaries);
         let scratch = Scratch::new(test);
         let maps = read_maps(&[scratch.map("direction", PIXELS, self.direction)], mesh);
-        Flow::solve_manufactured(mesh, &perfusion, &maps, &ceed(), "", &self.pressure, &|x| {
-            self.source(x)
+        let pressure = |x| (self.pressure)(xy(x));
+        Flow::solve_manufactured(mesh, &perfusion, &maps, &ceed(), "", &pressure, &|x| {
+            self.source(xy(x))
         })
         .unwrap()
     }
@@ -408,7 +414,7 @@ impl Manufactured {
             let finest = mesh.levels().len() - 1;
             let (primal, velocity) = (flow.primal_velocity(finest), flow.velocity(finest));
             errors.push([
-                flow.pressure_l2_error(self.pressure).unwrap(),
+                flow.pressure_l2_error(|x| (self.pressure)(xy(x))).unwrap(),
                 velocity_l2_error(&mesh, finest, primal, |x| self.velocity(x)),
                 velocity_l2_error(&mesh, finest, velocity, |x| self.velocity(x)),
             ]);
@@ -434,7 +440,7 @@ impl Manufactured {
             .quadrature_points()
             .iter()
             .zip(disc.quadrature_weights())
-            .map(|(&x, w)| w * self.source(x))
+            .map(|(&x, w)| w * self.source(xy(x)))
             .sum();
         let source = disc.dm().comm().sum_real(local).unwrap();
         let inflow: f64 = flows.iter().sum();
@@ -623,13 +629,13 @@ fn tagged_mesh_errors(p: &Petsc, test: &str) -> Vec<[f64; 3]> {
             &maps,
             &ceed(),
             "",
-            &lobule::pressure,
-            &lobule::source,
+            &|x| lobule::pressure(xy(x)),
+            &|x| lobule::source(xy(x)),
         )
         .unwrap();
         let finest = mesh.levels().len() - 1;
         errors.push([
-            flow.pressure_l2_error(lobule::pressure).unwrap(),
+            flow.pressure_l2_error(|x| lobule::pressure(xy(x))).unwrap(),
             velocity_l2_error(
                 &mesh,
                 finest,
@@ -647,7 +653,7 @@ fn tagged_mesh_errors(p: &Petsc, test: &str) -> Vec<[f64; 3]> {
             .quadrature_points()
             .iter()
             .zip(disc.quadrature_weights())
-            .map(|(&x, w)| w * lobule::source(x))
+            .map(|(&x, w)| w * lobule::source(xy(x)))
             .sum();
         let source = disc.dm().comm().sum_real(local).unwrap();
         let inflow: f64 = flows.iter().map(|&(_, q)| q).sum();
@@ -898,7 +904,7 @@ fn island_flow(p: &Petsc, test: &str, file: &str) -> (Mesh, Flow) {
 }
 
 /// The values of `values` at the points `points`, by the bits of the coordinates of the point.
-fn by_point<T: Copy>(points: &[[f64; 2]], values: &[T]) -> HashMap<[u64; 2], T> {
+fn by_point<T: Copy, const N: usize>(points: &[[f64; N]], values: &[T]) -> HashMap<[u64; N], T> {
     assert_eq!(points.len(), values.len());
     points
         .iter()
@@ -945,7 +951,7 @@ fn island_has_zero_flow() {
     let nodes = disc.node_coordinates();
     let pressure = flow.local_pressure().unwrap();
     let pressure = pressure.with_array(<[f64]>::to_vec).unwrap();
-    let island_nodes = nodes.iter().filter(|&&x| on_island(x)).count();
+    let island_nodes = nodes.iter().filter(|&&x| on_island(xy(x))).count();
     let island_nodes = disc
         .dm()
         .comm()
@@ -953,7 +959,7 @@ fn island_has_zero_flow() {
         .unwrap();
     assert!(island_nodes > 0);
     for (x, p) in nodes.iter().zip(&pressure) {
-        if on_island(*x) {
+        if on_island(xy(*x)) {
             assert_eq!(*p, 0.0, "{x:?}");
         }
     }
@@ -962,8 +968,8 @@ fn island_has_zero_flow() {
         let points = points.quadrature_points();
         for velocity in [flow.velocity(level), flow.primal_velocity(level)] {
             for (x, u) in points.iter().zip(velocity) {
-                if on_island(*x) {
-                    assert_eq!(*u, [0.0, 0.0], "level {level}, {x:?}");
+                if on_island(xy(*x)) {
+                    assert_eq!(*u, [0.0; 3], "level {level}, {x:?}");
                 }
             }
         }
@@ -998,7 +1004,7 @@ fn island_has_zero_flow() {
         &rest_pressure.with_array(<[f64]>::to_vec).unwrap(),
     );
     for (x, p) in nodes.iter().zip(&pressure) {
-        if !on_island(*x) {
+        if !on_island(xy(*x)) {
             let other = rest_pressure[&x.map(f64::to_bits)];
             assert!(close(*p, other, 1.0), "{x:?}: {p} against {other}");
         }
@@ -1011,7 +1017,7 @@ fn island_has_zero_flow() {
             .values()
             .fold(0.0_f64, |m, u| m.max(u[0].abs()).max(u[1].abs()));
         for (x, u) in points.quadrature_points().iter().zip(flow.velocity(level)) {
-            if !on_island(*x) {
+            if !on_island(xy(*x)) {
                 let other = rest_velocity[&x.map(f64::to_bits)];
                 for c in 0..2 {
                     assert!(
@@ -1073,7 +1079,7 @@ fn velocity_of_every_level_at_its_points() {
             .zip(species.quadrature_points())
             .zip(species.quadrature_weights())
             .map(|((u, &x), w)| {
-                let e = manufactured.velocity(x);
+                let e = manufactured.velocity(xy(x));
                 w * ((u[0] - e[0]).powi(2) + (u[1] - e[1]).powi(2))
             })
             .sum();

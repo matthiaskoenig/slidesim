@@ -253,23 +253,29 @@ impl Means<'_> {
     }
 
     /// The mean of `g` of the map `id` over each cell's tissue: of a raster its samples at the
-    /// quadrature points, of a vertex map its P1 field there; `what` names it in errors.
+    /// quadrature points (a 2D mesh only: a raster is a 2D image), of a vertex map its P1 field
+    /// there; `what` names it in errors.
     fn map_mean(&self, id: &str, what: &str, g: impl Fn(f64) -> f64) -> Result<Vec<f64>> {
         let map = self
             .maps
             .get(id)
             .map_err(|e| CellsError::Invalid(e.to_string()))?;
+        let dim = self.disc.dimension();
         match map {
+            // The same kind of map on every process: every process refuses it.
+            MapRef::Raster(_) if dim == 3 => Err(CellsError::Invalid(format!(
+                "{what}: the raster map '{id}' is 2D, the mesh is 3D"
+            ))),
             MapRef::Raster(map) => {
                 let points = self.disc.quadrature_points();
-                self.mean(what, |k| map.sample(points[k]).map(&g))
+                self.mean(what, |k| map.sample([points[k][0], points[k][1]]).map(&g))
             }
             MapRef::Vertices(map) => {
                 let nodal: Vec<f64> = self
                     .disc
                     .node_coordinates()
                     .iter()
-                    .map(|x| map.value(x))
+                    .map(|x| map.value(&x[..dim]))
                     .collect();
                 let values = self.disc.p1_values(&nodal);
                 self.mean(what, |k| Ok(g(values[k])))

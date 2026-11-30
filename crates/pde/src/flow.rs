@@ -14,7 +14,6 @@ use petsc::{Fe, Ksp, OptionsScope, Point, Vector, sys};
 use crate::coefficients::{coefficient_values, map_gradients};
 use crate::fluxes::Fluxes;
 use crate::operators::PointValues;
-use crate::qfunctions::{self as qf, GEOMETRY_2D_SIZE, TRANSPORT_DATA_SIZE};
 use crate::{
     Discretization, Floating, PdeError, PointData, Result, SharedOperator, SourceField, Terms,
     Transport, configure_multigrid,
@@ -123,9 +122,9 @@ pub struct Flow {
     /// The pressure on the finest level with its Dirichlet values: a local vector of `disc`.
     pressure_local: Vector,
     /// The conservative velocity at the quadrature points of each level, coarse first.
-    velocity: Vec<Vec<[f64; 2]>>,
+    velocity: Vec<Vec<[f64; 3]>>,
     /// The primal velocity at the quadrature points of each level, coarse first.
-    primal_velocity: Vec<Vec<[f64; 2]>>,
+    primal_velocity: Vec<Vec<[f64; 3]>>,
     /// The flux through each local edge of each level, coarse first.
     edge_fluxes: Vec<Vec<f64>>,
     /// The conservative velocity at the Gauss points of the edges of the boundary of each
@@ -140,8 +139,8 @@ pub struct Flow {
 /// The Dirichlet values and the source of a manufactured solution.
 #[derive(Clone, Copy)]
 struct Manufactured<'a> {
-    exact: &'a dyn Fn([f64; 2]) -> f64,
-    source: &'a dyn Fn([f64; 2]) -> f64,
+    exact: &'a dyn Fn([f64; 3]) -> f64,
+    source: &'a dyn Fn([f64; 3]) -> f64,
 }
 
 impl Flow {
@@ -186,8 +185,8 @@ impl Flow {
         maps: &Maps,
         ceed: &Ceed,
         petsc_options: &str,
-        exact: &dyn Fn([f64; 2]) -> f64,
-        source: &dyn Fn([f64; 2]) -> f64,
+        exact: &dyn Fn([f64; 3]) -> f64,
+        source: &dyn Fn([f64; 3]) -> f64,
     ) -> Result<Flow> {
         let manufactured = Manufactured { exact, source };
         Flow::build(
@@ -312,7 +311,7 @@ impl Flow {
     /// ([`Flow::edge_fluxes`]), from the pressure solved on that level (see [`Flow`]).
     ///
     /// Panics if the mesh has no level `level`.
-    pub fn velocity(&self, level: usize) -> &[[f64; 2]] {
+    pub fn velocity(&self, level: usize) -> &[[f64; 3]] {
         &self.velocity[level]
     }
 
@@ -321,7 +320,7 @@ impl Flow {
     /// [`Flow::velocity`]: not conservative, for output and comparison.
     ///
     /// Panics if the mesh has no level `level`.
-    pub fn primal_velocity(&self, level: usize) -> &[[f64; 2]] {
+    pub fn primal_velocity(&self, level: usize) -> &[[f64; 3]] {
         &self.primal_velocity[level]
     }
 
@@ -398,7 +397,7 @@ impl Flow {
 
     /// The L2 norm of the error of the pressure against `exact` on the finest level, by the
     /// quadrature of the discretization. Collective.
-    pub fn pressure_l2_error(&self, exact: impl Fn([f64; 2]) -> f64) -> Result<f64> {
+    pub fn pressure_l2_error(&self, exact: impl Fn([f64; 3]) -> f64) -> Result<f64> {
         let mut values = vec![0.0; self.disc.num_quadrature_points()];
         self.values.apply(&self.pressure_local, &mut values)?;
         let local: f64 = values
@@ -413,8 +412,9 @@ impl Flow {
     /// The velocities of the finest level at the nodes, for output only: the lumped L2
     /// projection of the conservative velocity ([`Flow::velocity`]) and of the primal velocity
     /// ([`Flow::primal_velocity`]), `u_i = int u v_i / int v_i` for the P1 function `v_i` of
-    /// node `i`. A new local vector of a DM of the finest level with two P1 fields of 2
-    /// components each (x then y), named `velocity` and `primal_velocity`, each component after
+    /// node `i`. A new local vector of a DM of the finest level with two P1 fields of as many
+    /// components as the dimension each (x, y and z), named `velocity` and `primal_velocity`,
+    /// each component after
     /// the unit, `um/s`; at each node the components of the first field, then of the second.
     /// The vector has an empty name, so that a VTK viewer writes the point vectors `velocity`
     /// and `primal_velocity`. Collective.
@@ -433,24 +433,25 @@ impl Flow {
             free.dm().global_to_local(&global, &mut local)?;
             Ok(local.with_array(<[f64]>::to_vec)?)
         };
-        // int v_i, then int u_x v_i and int u_y v_i of each velocity, at the entries of local
+        // int v_i, then int u_c v_i of each component of each velocity, at the entries of local
         // vectors of `free`.
+        let dim = free.dimension();
         let mass = integral(&|_| 1.0)?;
-        let mut moments = Vec::with_capacity(4);
+        let mut moments = Vec::with_capacity(2 * dim);
         for velocity in velocities {
-            for c in [0, 1] {
-                moments.push(integral(&|i| velocity[i][c])?);
+            for component in (0..dim).map(|c| move |i: usize| velocity[i][c]) {
+                moments.push(integral(&component)?);
             }
         }
 
         let mut dm = free.dm().clone_mesh()?;
-        let dim = 2;
         let fe = Fe::lagrange(dim, dim, true, 1, 2)?;
         dm.add_field(&fe)?;
         dm.add_field(&fe)?;
         dm.create_ds()?;
-        dm.set_field_names(0, "velocity", &[VELOCITY_UNIT; 2])?;
-        dm.set_field_names(1, "primal_velocity", &[VELOCITY_UNIT; 2])?;
+        let units = vec![VELOCITY_UNIT; dim];
+        dm.set_field_names(0, "velocity", &units)?;
+        dm.set_field_names(1, "primal_velocity", &units)?;
         let mut nodal = Vector::create_local(&dm)?;
         let mut entries = Vec::new();
         for point in free.dm().depth_stratum(0)? {
@@ -482,11 +483,12 @@ fn permeability(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Re
     Ok(PointData::new(vec![0.0; n], vec![0.0; n], diffusion))
 }
 
-/// `D = K / mu` (see [`Flow`]) as `[D00, D01, D11]` at the quadrature points of the local cells
-/// of `disc`. Collective.
+/// `D = K / mu` (see [`Flow`]) as `[D00, D01, D02, D11, D12, D22]` at the quadrature points of
+/// the local cells of `disc` (the gradient of the direction map has z = 0 in 2D, and so have the
+/// entries with z). Collective.
 ///
 /// Errors (on every process): [`PdeError::Map`], naming the coefficient.
-fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<Vec<[f64; 3]>> {
+fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<Vec<[f64; 6]>> {
     let named = |what: &str, e: PdeError| match e {
         PdeError::Map { message } => PdeError::Map {
             message: format!("perfusion, {what}: {message}"),
@@ -503,14 +505,19 @@ fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<
     Ok(gradients
         .iter()
         .zip(k_along.iter().zip(&k_across))
-        .map(|(&[gx, gy], (&along, &across))| {
+        .map(|(g, (&along, &across))| {
             // w (k_along - k_across) t t^T = (k_along - k_across) g g^T / (|g|^2 + g0^2).
-            let s = (along - across) / (gx * gx + gy * gy + g0 * g0);
-            [
-                (across + s * gx * gx) / mu,
-                s * gx * gy / mu,
-                (across + s * gy * gy) / mu,
-            ]
+            let s = (along - across) / (g.iter().map(|c| c * c).sum::<f64>() + g0 * g0);
+            let mut d = [0.0; 6];
+            let mut k = 0;
+            for i in 0..3 {
+                for j in i..3 {
+                    let along = s * g[i] * g[j];
+                    d[k] = (if i == j { across + along } else { along }) / mu;
+                    k += 1;
+                }
+            }
+            d
         })
         .collect())
 }
@@ -624,19 +631,18 @@ fn point_velocity(
     disc: &Discretization,
     data: &PointData,
     pressure: &Vector,
-) -> Result<Vec<[f64; 2]>> {
+) -> Result<Vec<[f64; 3]>> {
     let shared = disc.shared();
     let ceed = &shared.ceed;
-    let dim = shared.basis.dim();
+    let (dim, kernels) = (shared.dim, shared.kernels);
     let q = disc.points_per_cell();
     let n = disc.num_quadrature_points();
-    // SAFETY: the fields match what Velocity2D reads and writes; no context.
-    let mut qf = unsafe {
-        QFunction::interior(ceed, 1, Some(qf::slidesim_pde_Velocity2D), qf::VELOCITY_2D)
-    }?;
+    // SAFETY: the fields match what Velocity<dim>D reads and writes; no context.
+    let (velocity, source) = kernels.velocity;
+    let mut qf = unsafe { QFunction::interior(ceed, 1, velocity, source) }?;
     qf.add_input("dp", dim, EvalMode::Grad)?;
-    qf.add_input("q_data", GEOMETRY_2D_SIZE, EvalMode::None)?;
-    qf.add_input("p_data", TRANSPORT_DATA_SIZE, EvalMode::None)?;
+    qf.add_input("q_data", kernels.geometry_size, EvalMode::None)?;
+    qf.add_input("p_data", kernels.data_size, EvalMode::None)?;
     qf.add_output("u", dim, EvalMode::None)?;
     let mut op = Operator::new(ceed, &qf)?;
     op.set_field(
@@ -651,7 +657,7 @@ fn point_velocity(
         None,
         FieldVector::Passive(&shared.q_data),
     )?;
-    data.with_packed(ceed, q, |p_data| {
+    data.with_packed(ceed, q, dim, |p_data| {
         op.set_field(
             "p_data",
             Some(&shared.p_data_restriction),
@@ -660,14 +666,22 @@ fn point_velocity(
         )?;
         Ok(())
     })?;
-    // Cell e holds u_x then u_y of its points: [e][c][q].
+    // Cell e holds u_x, u_y (and u_z) of its points: [e][c][q].
     let cells = n / q;
     let restriction = ElemRestriction::strided_with(ceed, cells, q, dim, n * dim, [1, q, q * dim])?;
     op.set_field("u", Some(&restriction), None, FieldVector::Active)?;
     let mut u = vec![0.0; n * dim];
     pressure.with_array(|p| op.apply_slices(p, &mut u))??;
     Ok(u.chunks_exact(dim * q)
-        .flat_map(|cell| (0..q).map(move |i| [cell[i], cell[q + i]]))
+        .flat_map(|cell| {
+            (0..q).map(move |i| {
+                let mut u = [0.0; 3];
+                for (c, u) in u.iter_mut().enumerate().take(dim) {
+                    *u = cell[c * q + i];
+                }
+                u
+            })
+        })
         .collect())
 }
 

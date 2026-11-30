@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{ORIGIN, PIXEL, PIXELS, Scratch, ceed, read_maps, unit_square};
+use common::{ORIGIN, PIXEL, PIXELS, Scratch, ceed, read_maps, unit_cube, unit_square};
 use contracts::{Coefficient, MeshSource, Scene, Table};
 use maps::{MapRef, Maps, VertexMap};
 use mesh::Mesh;
@@ -41,7 +41,7 @@ fn table_over_map_at_points() {
         panic!("position is not a raster");
     };
     for (&v, &x) in values.iter().zip(disc.quadrature_points()) {
-        assert_eq!(v, c.eval(map.sample(x).unwrap()), "at {x:?}");
+        assert_eq!(v, c.eval(map.sample([x[0], x[1]]).unwrap()), "at {x:?}");
         // x + 2 y in [0, 3]: the table is 1 + x + 2 y there.
         assert!(
             (v - (1.0 + x[0] + 2.0 * x[1])).abs() < 1e-12,
@@ -69,7 +69,7 @@ fn values_beyond_table_hold_end_values() {
     let c = table("position", &[[0.5, 1.0], [1.0, 2.0]]);
     let values = coefficient_values(&disc, &c, &maps).unwrap();
     let (mut below, mut above) = (0, 0);
-    for (&v, &[x, y]) in values.iter().zip(disc.quadrature_points()) {
+    for (&v, &[x, y, _]) in values.iter().zip(disc.quadrature_points()) {
         let s = x + 2.0 * y;
         if s < 0.5 - 1e-9 {
             assert_eq!(v, 1.0, "at ({x}, {y})");
@@ -191,7 +191,7 @@ fn points_outside(disc: &Discretization, [rows, cols]: [usize; 2]) -> i32 {
     let end = |n: usize| ORIGIN + (n - 1) as f64 * PIXEL;
     disc.quadrature_points()
         .iter()
-        .filter(|&&[x, y]| x > end(cols) || y > end(rows))
+        .filter(|&&[x, y, _]| x > end(cols) || y > end(rows))
         .count() as i32
 }
 
@@ -245,7 +245,7 @@ fn map_error_on_one_process_is_error_on_all() {
 }
 
 /// The values of `f` at the nodes of `disc` (its vertices).
-fn nodal(disc: &Discretization, f: impl Fn([f64; 2]) -> f64) -> Vec<f64> {
+fn nodal(disc: &Discretization, f: impl Fn([f64; 3]) -> f64) -> Vec<f64> {
     disc.node_coordinates().iter().map(|&x| f(x)).collect()
 }
 
@@ -276,7 +276,7 @@ fn p1_of_an_affine_function_is_exact() {
     let p = Petsc::init(&[]).unwrap();
     let mesh = unit_square(&p, 1);
     let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
-    let f = |[x, y]: [f64; 2]| 0.25 + 0.5 * x - 0.75 * y;
+    let f = |[x, y, _]: [f64; 3]| 0.25 + 0.5 * x - 0.75 * y;
     let nodal = nodal(&disc, f);
     let values = disc.p1_values(&nodal);
     let gradients = disc.p1_gradients(&nodal);
@@ -302,7 +302,7 @@ fn p1_values_are_the_linear_interpolant() {
     let p = Petsc::init(&[]).unwrap();
     let mesh = unit_square(&p, 1);
     let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
-    let f = |[x, y]: [f64; 2]| x * y;
+    let f = |[x, y, _]: [f64; 3]| x * y;
     let nodal = nodal(&disc, f);
     let values = disc.p1_values(&nodal);
     let gradients = disc.p1_gradients(&nodal);
@@ -357,7 +357,7 @@ fn table_of_a_vertex_map_reads_the_p1_field() {
     maps.insert_vertices(VertexMap::new("xy", |x| x[0] * x[1]));
     let c = table("xy", &[[0.0, 0.0], [1.0, 1.0]]);
     let values = coefficient_values(&disc, &c, &maps).unwrap();
-    let expected = disc.p1_values(&nodal(&disc, |[x, y]| x * y));
+    let expected = disc.p1_values(&nodal(&disc, |[x, y, _]| x * y));
     assert_eq!(values.len(), expected.len());
     for (v, e) in values.iter().zip(&expected) {
         assert_eq!(v.to_bits(), e.to_bits());
@@ -381,7 +381,7 @@ fn zonation_is_bounded_on_every_level() {
     let ceed = ceed();
     for level in 0..mesh.levels().len() {
         let disc = Discretization::new(&mesh, level, &ceed, 1).unwrap();
-        let nodal = nodal(&disc, |x| lobules.position(x));
+        let nodal = nodal(&disc, |[x, y, _]| lobules.position([x, y]));
         let values = disc.p1_values(&nodal);
         let gradients = disc.p1_gradients(&nodal);
         assert_eq!(values.len(), disc.num_quadrature_points());
@@ -399,9 +399,50 @@ fn zonation_is_bounded_on_every_level() {
     }
 }
 
+/// A raster is a 2D map: a table over one on tetrahedra is an error naming it, on every process.
+#[test]
+fn raster_map_on_tetrahedra_is_error() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 0);
+    let disc = Discretization::new(&mesh, 0, &ceed(), 1).unwrap();
+    let scratch = Scratch::new("raster_map_on_tetrahedra_is_error");
+    let maps = read_maps(&[scratch.map("m", PIXELS, |[x, y]| x + y)], &mesh);
+    let e = coefficient_values(&disc, &table("m", &[[0.0, 0.0], [1.0, 1.0]]), &maps).unwrap_err();
+    let PdeError::Map { message } = &e else {
+        panic!("not a map error: {e}");
+    };
+    for part in ["'m'", "raster", "3D"] {
+        assert!(message.contains(part), "{message}");
+    }
+}
+
+/// A vertex map on tetrahedra is its P1 field: exact for an affine function, with its gradient.
+#[test]
+fn vertex_map_on_tetrahedra_is_its_p1_field() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
+    let f = |x: &[f64]| 0.5 * x[0] - 0.25 * x[1] + 2.0 * x[2];
+    let mut maps = Maps::default();
+    maps.insert_vertices(VertexMap::new("affine", f));
+    let c = table("affine", &[[-10.0, -10.0], [10.0, 10.0]]);
+    let values = coefficient_values(&disc, &c, &maps).unwrap();
+    assert_eq!(values.len(), disc.num_quadrature_points());
+    for (v, x) in values.iter().zip(disc.quadrature_points()) {
+        assert!((v - f(x)).abs() < 1e-13, "at {x:?}: {v}");
+    }
+    let nodal: Vec<f64> = disc.node_coordinates().iter().map(|x| f(x)).collect();
+    for g in disc.p1_gradients(&nodal) {
+        let error = (0..3)
+            .map(|i| (g[i] - [0.5, -0.25, 2.0][i]).abs())
+            .fold(0.0, f64::max);
+        assert!(error < 1e-13, "{g:?}");
+    }
+}
+
 /// The tests `parallel_on_*_processes` run on several processes: tables at the points of each
 /// process, and map errors found on some processes only.
-const PARALLEL_TESTS: [&str; 8] = [
+const PARALLEL_TESTS: [&str; 9] = [
     "mpi_world_has_the_expected_size",
     "table_over_map_at_points",
     "values_beyond_table_hold_end_values",
@@ -410,6 +451,7 @@ const PARALLEL_TESTS: [&str; 8] = [
     "map_error_on_one_process_is_error_on_all",
     "p1_values_are_the_linear_interpolant",
     "table_of_a_vertex_map_reads_the_p1_field",
+    "raster_map_on_tetrahedra_is_error",
 ];
 
 #[test]

@@ -13,7 +13,7 @@ use rayon::prelude::*;
 
 use crate::afc::{Edge, Edges, Linearization};
 use crate::discretization::{Counts, Shared};
-use crate::qfunctions::{self as qf, GEOMETRY_2D_SIZE, TRANSPORT_DATA_SIZE};
+use crate::qfunctions as qf;
 use crate::{Discretization, PdeError, PointData, Result};
 
 /// The terms of the transport equation `m u_t + r u + vel . grad u - div(D grad u) = f` a
@@ -121,21 +121,15 @@ impl Transport {
         }
         let shared = disc.shared();
         let ceed = &shared.ceed;
-        let dim = shared.basis.dim();
+        let (dim, kernels) = (shared.dim, shared.kernels);
         // SAFETY: the fields and the context (two values, `TransportContext`) match what
-        // Transport2D reads and writes.
-        let mut qf = unsafe {
-            QFunction::interior(
-                ceed,
-                1,
-                Some(qf::slidesim_pde_Transport2D),
-                qf::TRANSPORT_2D,
-            )
-        }?;
+        // Transport<dim>D reads and writes.
+        let (transport, source) = kernels.transport;
+        let mut qf = unsafe { QFunction::interior(ceed, 1, transport, source) }?;
         qf.add_input("u", 1, EvalMode::Interp)?;
         qf.add_input("du", dim, EvalMode::Grad)?;
-        qf.add_input("q_data", GEOMETRY_2D_SIZE, EvalMode::None)?;
-        qf.add_input("p_data", TRANSPORT_DATA_SIZE, EvalMode::None)?;
+        qf.add_input("q_data", kernels.geometry_size, EvalMode::None)?;
+        qf.add_input("p_data", kernels.data_size, EvalMode::None)?;
         qf.add_output("v", 1, EvalMode::Interp)?;
         qf.add_output("dv", dim, EvalMode::Grad)?;
         let shift = 0.0;
@@ -151,7 +145,7 @@ impl Transport {
             None,
             FieldVector::Passive(&shared.q_data),
         )?;
-        data.with_packed(ceed, disc.points_per_cell(), |p_data| {
+        data.with_packed(ceed, disc.points_per_cell(), dim, |p_data| {
             // libCEED keeps a reference to the vector.
             op.set_field(
                 "p_data",
@@ -859,7 +853,7 @@ impl SourceField {
         // SAFETY: the fields match what Mass reads and writes; no context.
         let mut qf =
             unsafe { QFunction::interior(ceed, 1, Some(qf::slidesim_pde_Mass), qf::MASS) }?;
-        qf.add_input("q_data", GEOMETRY_2D_SIZE, EvalMode::None)?;
+        qf.add_input("q_data", shared.kernels.geometry_size, EvalMode::None)?;
         qf.add_input("f", 1, EvalMode::None)?;
         qf.add_output("v", 1, EvalMode::Interp)?;
         let mut op = Operator::new(ceed, &qf)?;
@@ -974,7 +968,7 @@ mod tests {
                 let n = disc.num_quadrature_points();
                 let data = Rc::new(
                     PointData::isotropic(&disc, &vec![1.0; n], &vec![0.1; n], &vec![700.0; n])
-                        .with_velocity(vec![[300.0, -200.0]; n]),
+                        .with_velocity(vec![[300.0, -200.0, 0.0]; n]),
                 );
                 let mut state = 0x9e37_79b9_7f4a_7c15;
                 let mut bytes = Vec::new();

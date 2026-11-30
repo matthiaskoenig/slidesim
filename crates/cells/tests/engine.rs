@@ -91,7 +91,7 @@ fn tissue_cells(mesh: &Mesh, ceed: &Ceed) -> Vec<usize> {
 
 /// The weighted mean of `f` over the quadrature points of the finest cells in each coarse cell
 /// of `mesh` (`weights` and `points` of the finest level).
-fn child_means(mesh: &Mesh, fine: &Discretization, f: impl Fn([f64; 2]) -> f64) -> Vec<f64> {
+fn child_means(mesh: &Mesh, fine: &Discretization, f: impl Fn([f64; 3]) -> f64) -> Vec<f64> {
     let n = mesh.levels()[0].height_stratum(0).unwrap().len();
     let finest = mesh.levels().len() - 1;
     let q = fine.quadrature_points().len() / mesh.finest().height_stratum(0).unwrap().len();
@@ -118,7 +118,7 @@ fn centroids(mesh: &Mesh, ceed: &Ceed) -> Vec<[f64; 2]> {
 }
 
 /// The weighted mean of `f` over the quadrature points of each local cell of `disc`.
-fn child_means_on(disc: &Discretization, f: impl Fn([f64; 2]) -> f64) -> Vec<f64> {
+fn child_means_on(disc: &Discretization, f: impl Fn([f64; 3]) -> f64) -> Vec<f64> {
     let n = disc.dm().height_stratum(0).unwrap().len();
     let q = disc.quadrature_points().len() / n;
     let pairs: Vec<(f64, f64)> = disc
@@ -208,7 +208,7 @@ fn replace_rule_switches_value() {
     let Ok(MapRef::Raster(flag_map)) = maps.get("flag") else {
         panic!("flag is not a raster");
     };
-    let flags = child_means(&mesh, &fine, |x| flag_map.sample(x).unwrap());
+    let flags = child_means(&mesh, &fine, |x| flag_map.sample([x[0], x[1]]).unwrap());
     let centroids = centroids(&mesh, &ceed);
     let mut replaced = 0;
     for (i, &c) in setup.cells.iter().enumerate() {

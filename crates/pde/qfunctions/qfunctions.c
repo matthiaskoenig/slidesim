@@ -12,8 +12,12 @@
   }
 
 EXPORT(SetupGeometry2D)
+EXPORT(SetupGeometry3D)
 EXPORT(QuadraturePoints2D)
+EXPORT(QuadraturePoints3D)
 EXPORT(Mass)
 EXPORT(Values)
 EXPORT(Transport2D)
+EXPORT(Transport3D)
 EXPORT(Velocity2D)
+EXPORT(Velocity3D)

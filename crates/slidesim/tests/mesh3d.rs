@@ -216,8 +216,8 @@ fn mesh_writes_faces_in_2d() {
 
 /// `slidesim run` of a tracer study with perfusion on the small 3D lobule scene: it meshes (the
 /// steps of the mesher and the quality line of the tetrahedra), reads the zonation of the 3D
-/// lobules, and stops at the solvers, which are 2D only, with exit code 1 and the error, not a
-/// panic, before it writes anything.
+/// lobules, solves the pressure, and stops at the conservative flux of the flow, which is 2D
+/// only, with exit code 1 and the error, not a panic, before it writes anything.
 #[test]
 fn run_of_a_3d_lobule_stops_at_the_solver() {
     let out = scratch("run_of_a_3d_lobule_stops_at_the_solver").join("out");
@@ -239,8 +239,7 @@ fn run_of_a_3d_lobule_stops_at_the_solver() {
         run.stdout
     );
     assert!(
-        run.stderr
-            .contains("meshes of dimension 3 (only dimension 2 is supported)"),
+        run.stderr.contains("the conservative flux on tetrahedra"),
         "{}",
         run.stderr
     );

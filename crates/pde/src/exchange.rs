@@ -18,7 +18,7 @@ use crate::{
 ///
 /// Cell `i` is the coarse element `cells[i]` (a local cell of level 0 of the mesh) with the
 /// fine cells of the problem's level in it ([`Mesh::coarse_cell`]). Its blood volume is
-/// `V_i = int_(e_i) phi` (um^2 in 2D), with the porosity `phi` of the field.
+/// `V_i = int_(e_i) phi` (um^2 in 2D, um^3 in 3D), with the porosity `phi` of the field.
 ///
 /// - [`Exchange::means`]: the porosity-weighted mean of the field over each cell,
 ///   `u_i = int_(e_i) phi u / V_i`, the concentration in the cell's blood (the L2 projection to
@@ -317,7 +317,7 @@ impl Exchange {
         self.len() == 0
     }
 
-    /// The blood volume `V_i = int_(e_i) phi` of each cell (um^2 in 2D).
+    /// The blood volume `V_i = int_(e_i) phi` of each cell (um^2 in 2D, um^3 in 3D).
     pub fn volumes(&self) -> &[f64] {
         &self.cells.volumes
     }

@@ -1,5 +1,5 @@
-//! What several test binaries of `pde` share: the unit square mesh, the libCEED context, and
-//! test maps over the unit square. Each binary uses some of it.
+//! What several test binaries of `pde` share: the unit square and the unit cube meshes, the
+//! libCEED context, and test maps over the unit square. Each binary uses some of it.
 //!
 //! The maps are test Zarr arrays over `unit_square.msh` with pixels of [`PIXEL`] um, the centre
 //! of pixel (row 0, col 0) at ([`ORIGIN`], [`ORIGIN`]): [`PIXELS`] pixels cover [-0.05, 1.05] in
@@ -32,6 +32,21 @@ pub fn fixture(file: &str) -> PathBuf {
 /// `top`, `bottom`), refined `refinements` times.
 pub fn unit_square(p: &Petsc, refinements: u32) -> Mesh {
     fixture_mesh(p, "unit_square.msh", refinements)
+}
+
+/// The sides of [`unit_cube`]: x = 0, x = 1, y = 0, y = 1, z = 0, z = 1.
+pub const CUBE_SIDES: [&str; 6] = ["left", "right", "bottom", "top", "front", "back"];
+
+/// The unit cube [0, 1]^3 um of `cells`^3 cubes of six Kuhn tetrahedra each
+/// ([`mesher::TetMesh::kuhn_box`]: volume `domain`, sides [`CUBE_SIDES`]), made on process 0 and
+/// refined `refinements` times.
+pub fn unit_cube(p: &Petsc, cells: u32, refinements: u32) -> Mesh {
+    let generated = (p.comm().rank() == 0).then(|| {
+        mesher::GeneratedMesh::Tetrahedra(mesher::TetMesh::kuhn_box(
+            [0.0; 3], [1.0; 3], [cells; 3], "domain", CUBE_SIDES,
+        ))
+    });
+    Mesh::from_generated(p, generated.as_ref(), refinements).unwrap()
 }
 
 /// The mesh `file` of `testdata/meshes`, refined `refinements` times.

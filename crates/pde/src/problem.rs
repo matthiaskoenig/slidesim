@@ -213,7 +213,8 @@ pub struct Exchanged {
 /// `phi u_t + w . grad u = div(phi d grad u) - phi k u + phi f`, with `phi` the porosity
 /// (dimensionless), `w` the Darcy velocity of the flow (um/s) if the field has advection (else
 /// zero), `d` the diffusion coefficient (um^2/s), `k` the decay rate (1/s) and `f` the source
-/// (mM/s), on the finest level of the mesh, in the weak form of P1 elements:
+/// (mM/s), on the finest level of the mesh (triangles in 2D, tetrahedra in 3D), in the weak form
+/// of P1 elements:
 ///
 /// `M_phi u_t + (A_w + K_(phi d) + M_(phi k)) u = int phi f v + sum_i int_(Gamma_i) q_i v`,
 ///
@@ -321,6 +322,9 @@ pub struct Exchanged {
 /// [`SolverOptions::linear_rtol`] of `1e-10`, runs on different numbers of processes agree to about
 /// the tolerance (integrals of the solution within `1e-11` relative on `tissue_small`), where
 /// PETSc's default (`1e-5`) would not; a looser tolerance loosens this too.
+///
+/// Units: the amounts here are in mM*um^2 in 2D and in mM*um^3 in 3D, the measure of the mesh
+/// ([`crate::measure_unit`]); where the documentation names mM*um^2, it is that of 2D.
 ///
 /// Limit: one problem per field id lives at a time in a process, since it owns the options under
 /// its prefix; [`Problem::new`] fails for a second one until the first is dropped. Field ids
@@ -779,7 +783,7 @@ impl Problem {
     /// there. Collective.
     ///
     /// Errors: [`PdeError::Poisoned`] after a failed [`Problem::step_to`].
-    pub fn set_initial_condition(&mut self, f: impl Fn([f64; 2]) -> f64) -> Result<()> {
+    pub fn set_initial_condition(&mut self, f: impl Fn([f64; 3]) -> f64) -> Result<()> {
         self.ensure_usable()?;
         let set = self.disc.interpolate(f, &mut self.u);
         self.restart()?;
@@ -1786,7 +1790,7 @@ impl Problem {
 
     /// The L2 norm of the error of the solution against `exact(x, t)` at the current time, by
     /// the quadrature of the discretization. Collective.
-    pub fn l2_error(&self, exact: impl Fn([f64; 2], f64) -> f64) -> Result<f64> {
+    pub fn l2_error(&self, exact: impl Fn([f64; 3], f64) -> f64) -> Result<f64> {
         let values = self.point_values()?;
         let local: f64 = values
             .iter()
@@ -2271,7 +2275,7 @@ impl Coefficients {
 #[derive(Clone, Copy)]
 struct Advection<'a> {
     /// At the quadrature points.
-    velocity: &'a [[f64; 2]],
+    velocity: &'a [[f64; 3]],
     /// At the Gauss points of the edges of the boundary ([`Flow::edge_velocity`]).
     edges: &'a [(Point, [[f64; 2]; 2])],
     /// The Dirichlet tags of the field.

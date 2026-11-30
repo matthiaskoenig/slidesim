@@ -56,9 +56,9 @@ fn cell_parameter_of_a_vertex_map_is_the_p1_mean_not_the_pointwise_one() {
     assert_eq!(mesh.levels().len(), 1);
     let ceed = ceed();
     let fine = finest(&mesh, &ceed);
-    let xy = |x: [f64; 2]| x[0] * x[1];
+    let xy = |x: [f64; 3]| x[0] * x[1];
     let mut maps = Maps::default();
-    maps.insert_vertices(VertexMap::new("xy", move |x| xy([x[0], x[1]])));
+    maps.insert_vertices(VertexMap::new("xy", move |x| xy([x[0], x[1], 0.0])));
     let spec = linear_spec(vec![parameter(
         "k",
         table("xy", &[[0.0, 0.0], [1000.0, 1000.0]]),

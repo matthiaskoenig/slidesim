@@ -389,6 +389,11 @@ impl Mesh {
         &self.levels
     }
 
+    /// The topological dimension of the mesh: 2 for triangles, 3 for tetrahedra.
+    pub fn dimension(&self) -> usize {
+        self.dim
+    }
+
     /// The finest level.
     pub fn finest(&self) -> &Dm {
         self.levels.last().expect("levels is never empty")

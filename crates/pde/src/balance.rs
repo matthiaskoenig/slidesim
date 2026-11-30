@@ -11,7 +11,7 @@ use petsc::{InsertMode, Point, Vector};
 use crate::afc::Edges;
 use crate::discretization::EDGE_GAUSS;
 use crate::operators::PointValues;
-use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
+use crate::{Discretization, PdeError, PointData, Result, SourceField, Terms, Transport};
 
 /// The name of the entry of [`MassBalance::boundary`] for the edges of the boundary which no tag
 /// marks.
@@ -281,7 +281,7 @@ impl Balance {
             .collect::<Result<Vec<_>>>()?;
         let mut marks = vec![0; num_others + 1];
         let mut edges = Vec::new();
-        for edge in disc.boundary_edges()? {
+        for edge in disc.boundary_facets()? {
             let entry = match conditions
                 .iter()
                 .zip(&condition_points)
@@ -300,11 +300,17 @@ impl Balance {
             };
             // Without advection, no edge has a velocity.
             if let Ok(k) = edge_velocity.binary_search_by_key(&edge.point, |(p, _)| *p) {
+                let &[a, b] = edge.vertices() else {
+                    return Err(PdeError::Unsupported(
+                        "the advective flux through facets other than edges".to_string(),
+                    ));
+                };
+                let [nx, ny, _] = edge.normal;
                 edges.push(EdgeFlux {
                     entry,
                     dirichlet: fixed.contains(&edge.point),
-                    ends: edge.ends,
-                    normal: edge.normal,
+                    ends: [a, b],
+                    normal: [nx, ny],
                     velocity: edge_velocity[k].1,
                 });
             }
@@ -317,7 +323,7 @@ impl Balance {
         // The velocity alone, for the advection of the Galerkin form.
         let n = disc.num_quadrature_points();
         let velocity = Rc::new(
-            PointData::new(vec![0.0; n], vec![0.0; n], vec![[0.0; 3]; n])
+            PointData::new(vec![0.0; n], vec![0.0; n], vec![[0.0; 6]; n])
                 .with_velocity(data.velocity().to_vec()),
         );
         Ok(Balance {

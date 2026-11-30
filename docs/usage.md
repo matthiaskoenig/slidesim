@@ -34,11 +34,11 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 2. Loads the mesh, distributed over the processes and refined `mesh.refinements` times, and
    reads the maps over the cells of each process. Tagged polygons and lobules are meshed by
    process 0 first ([Meshing](methods/meshing.md)), and the run prints the quality of the mesh
-   in one line; the zonation map of lobules is computed over the cells of each process. A scene
-   of dimension 3 (3D lobules or a 3D gmsh mesh) is meshed and loaded as far as this, and then
-   the run stops with exit code 1 and the error `meshes of dimension 3 (only dimension 2 is
-   supported)`: the solvers are 2D only so far.
-3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)).
+   in one line; the zonation map of lobules is computed over the cells of each process.
+3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)). A
+   scene of dimension 3 (3D lobules or a 3D gmsh mesh) runs as far as the pressure on the
+   tetrahedra, and then the run stops with exit code 1 and the error `unsupported: the
+   conservative flux on tetrahedra`: the conservative velocity of the flow is 2D only so far.
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
    driven coupling ([Cell models](methods/cells.md)).

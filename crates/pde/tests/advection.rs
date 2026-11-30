@@ -92,7 +92,7 @@ fn direction_maps(scratch: &Scratch, mesh: &Mesh) -> Maps {
 /// on all four sides.
 fn diagonal_flow(mesh: &Mesh, maps: &Maps, a: f64) -> Flow {
     let boundaries: Vec<(&str, f64)> = SIDES.iter().map(|&side| (side, 0.0)).collect();
-    let pressure = |[x, y]: [f64; 2]| -(x + 0.5 * y);
+    let pressure = |[x, y, _]: [f64; 3]| -(x + 0.5 * y);
     Flow::solve_manufactured(
         mesh,
         &perfusion([a, a], &boundaries),
@@ -143,14 +143,14 @@ fn fixed(end: f64, dt: f64) -> TimeSpec {
     }
 }
 
-fn phi([x, y]: [f64; 2]) -> f64 {
+fn phi([x, y, _]: [f64; 3]) -> f64 {
     (PI * x).sin() * (PI * y).sin()
 }
 
 /// The source `f` of `phi c_t + u . grad c - div(phi d grad c) + phi k c = phi f` for
 /// `c = sin(pi x) sin(pi y) e^-t` with the velocity `u`, the porosity [`POROSITY`], `d = D` and
 /// `k = K`, at `x` and `t = 0`: it scales with `e^-t`.
-fn manufactured_source(u: [f64; 2], x: [f64; 2]) -> f64 {
+fn manufactured_source(u: [f64; 2], x: [f64; 3]) -> f64 {
     let [px, py] = [PI * x[0], PI * x[1]];
     let grad = [PI * px.cos() * py.sin(), PI * px.sin() * py.cos()];
     let advection = u[0] * grad[0] + u[1] * grad[1];
@@ -451,7 +451,7 @@ fn rounding_flow_is_not_inflow() {
     let scratch = Scratch::new("rounding_flow_is_not_inflow");
     let maps = direction_maps(&scratch, &mesh);
     let boundaries: Vec<(&str, f64)> = SIDES.iter().map(|&side| (side, 0.0)).collect();
-    let pressure = |[x, _]: [f64; 2]| 1.0 - x;
+    let pressure = |[x, _, _]: [f64; 3]| 1.0 - x;
     let flow = Flow::solve_manufactured(
         &mesh,
         &perfusion([1.0, 1.0], &boundaries),
@@ -799,7 +799,7 @@ const BETA: f64 = 2.0;
 /// `cos(pi y) < -1 / beta` (`y > 2/3`), where it comes back in.
 fn backflow_flow(mesh: &Mesh, maps: &Maps) -> Flow {
     let pressure =
-        |[x, y]: [f64; 2]| -x - BETA * (PI * x).sinh() * (PI * y).cos() / (PI * PI.cosh());
+        |[x, y, _]: [f64; 3]| -x - BETA * (PI * x).sinh() * (PI * y).cos() / (PI * PI.cosh());
     Flow::solve_manufactured(
         mesh,
         &perfusion([1.0, 1.0], &[("left", 0.0), ("right", 0.0)]),

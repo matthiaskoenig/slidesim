@@ -9,18 +9,19 @@ use contracts::Coefficient;
 use maps::{Map, MapError, MapRef, Maps};
 use petsc::sys::PetscInt;
 
-use crate::qfunctions::TRANSPORT_DATA_SIZE;
+use crate::qfunctions::kernels;
 use crate::{Discretization, PdeError, Result};
 
 /// The values of the coefficient `c` at the quadrature points of the local cells of `disc`, in
 /// the layout of [`Discretization::quadrature_points`]: the constant itself, or the table
 /// evaluated at the value of its map there ([`Coefficient::eval`]): of a raster its sample
-/// ([`maps::Map::sample`]), of a vertex map its P1 field ([`Discretization::p1_values`] of its
-/// values at the nodes). `maps` holds the map of a table, read for the cells of this process.
-/// Collective.
+/// ([`maps::Map::sample`], in 2D only), of a vertex map its P1 field
+/// ([`Discretization::p1_values`] of its values at the nodes). `maps` holds the map of a table,
+/// read for the cells of this process. Collective.
 ///
-/// Errors (on every process): [`PdeError::Map`] if the map of a table is not in `maps`, or a
-/// point is outside a raster or on a no-value pixel. The message is the error of the first
+/// Errors (on every process): [`PdeError::Map`] if the map of a table is not in `maps`, is a
+/// raster on a mesh of dimension 3 (a raster is a 2D image), or a point is outside a raster or
+/// on a no-value pixel. The message is the error of the first
 /// such point of the lowest process which has one: the map, the point and the area tag of its
 /// cell ([`Discretization::cell_area_tag`]); and the number of points which fail, on all
 /// processes.
@@ -43,31 +44,32 @@ pub fn coefficient_values(disc: &Discretization, c: &Coefficient, maps: &Maps) -
     }
 }
 
-/// The gradient (per um) of the map `id` at the quadrature points of the local cells of `disc`:
-/// of a raster its gradient there ([`maps::Map::gradient`]), of a vertex map the elementwise
-/// gradient of its P1 field ([`Discretization::p1_gradients`]). `maps` holds the map, read for
-/// the cells of this process. Collective.
+/// The gradient (per um) of the map `id` at the quadrature points of the local cells of `disc`
+/// (z = 0 in 2D): of a raster its gradient there ([`maps::Map::gradient`]), of a vertex map the
+/// elementwise gradient of its P1 field ([`Discretization::p1_gradients`]). `maps` holds the map,
+/// read for the cells of this process. Collective.
 ///
 /// Errors (on every process): [`PdeError::Map`] as for [`coefficient_values`].
-pub(crate) fn map_gradients(disc: &Discretization, id: &str, maps: &Maps) -> Result<Vec<[f64; 2]>> {
+pub(crate) fn map_gradients(disc: &Discretization, id: &str, maps: &Maps) -> Result<Vec<[f64; 3]>> {
     map_values(
         disc,
         id,
         maps,
-        [f64::NAN; 2],
-        |map, x| map.gradient(x),
+        [f64::NAN; 3],
+        |map, x| map.gradient(x).map(|[gx, gy]| [gx, gy, 0.0]),
         |nodal| disc.p1_gradients(nodal),
     )
 }
 
 /// Of the map `id` at the quadrature points of the local cells of `disc`: of a raster
-/// `raster(map, x)` at each point `x`, with `failed` at the points where it fails; of a vertex
-/// map `vertices` of its values at the nodes of `disc`. Collective.
+/// `raster(map, [x, y])` at each point, with `failed` at the points where it fails; of a vertex
+/// map `vertices` of its values at the nodes of `disc` (their coordinates of the dimension of the
+/// mesh). Collective.
 ///
-/// Errors (on every process): [`PdeError::Map`] if the map is not in `maps` (on any process), or
-/// `raster` fails at a point of any process: the error of the first such point of the lowest
-/// process which has one, with the area tag of its cell, and the number of points which fail on
-/// all processes.
+/// Errors (on every process): [`PdeError::Map`] if the map is not in `maps` (on any process), is
+/// a raster on a mesh of dimension 3, or `raster` fails at a point of any process: the error of
+/// the first such point of the lowest process which has one, with the area tag of its cell, and
+/// the number of points which fail on all processes.
 fn map_values<T: Copy>(
     disc: &Discretization,
     id: &str,
@@ -94,14 +96,21 @@ fn map_values<T: Copy>(
         }
     };
 
+    let dim = disc.dimension();
+    // The same kind of map on every process.
     let map = match map {
+        MapRef::Raster(_) if dim == 3 => {
+            return Err(PdeError::Map {
+                message: format!("the raster map '{id}' is 2D, the mesh is 3D"),
+            });
+        }
         MapRef::Raster(map) => map,
-        // The same kind of map on every process: no point fails.
+        // No point fails.
         MapRef::Vertices(map) => {
             let nodal: Vec<f64> = disc
                 .node_coordinates()
                 .iter()
-                .map(|x| map.value(x))
+                .map(|x| map.value(&x[..dim]))
                 .collect();
             return Ok(vertices(&nodal));
         }
@@ -112,8 +121,8 @@ fn map_values<T: Copy>(
     // The first point which fails, and the number of them.
     let mut first: Option<(usize, MapError)> = None;
     let mut failing: usize = 0;
-    for (i, &x) in points.iter().enumerate() {
-        match raster(map, x) {
+    for (i, &[x, y, _]) in points.iter().enumerate() {
+        match raster(map, [x, y]) {
             Ok(value) => values.push(value),
             Err(e) => {
                 values.push(failed);
@@ -232,23 +241,26 @@ impl PointFailure {
 /// - `mass`: the factor of `u_t`, for example the porosity `phi`;
 /// - `reaction`: the factor of `u`, for example `phi k` for the decay rate `k` (1/s), which the
 ///   operator lumps (see [`crate::Transport`]);
-/// - `diffusion`: the symmetric diffusion tensor `D` as `[D00, D01, D11]`, for example
-///   `phi d I` (um^2/s);
-/// - `velocity` (um/s): for advection, zero unless set ([`PointData::with_velocity`]).
+/// - `diffusion`: the symmetric diffusion tensor `D` as `[D00, D01, D02, D11, D12, D22]`, for
+///   example `phi d I` (um^2/s); in 2D the entries with z are not read;
+/// - `velocity` (um/s): for advection, zero unless set ([`PointData::with_velocity`]); in 2D its
+///   z component is not read.
 ///
 /// The operators of a discretization may share it (as an `Rc`): they share the copy libCEED
-/// reads too.
+/// reads too, packed for the dimension of the discretization: 2D `[m, D00, D01, D11, u0, u1]`,
+/// 3D `[m, D00, D01, D02, D11, D12, D22, u0, u1, u2]` per point.
 #[derive(Debug)]
 pub struct PointData {
     mass: Vec<f64>,
     reaction: Vec<f64>,
-    diffusion: Vec<[f64; 3]>,
-    velocity: Vec<[f64; 2]>,
+    diffusion: Vec<[f64; 6]>,
+    velocity: Vec<[f64; 3]>,
     /// The backflow term on the boundary, lumped: entries `(i, value)` of the diagonal, `i` an
     /// entry of local vectors.
     backflow: Vec<(usize, f64)>,
-    /// The values as libCEED reads them, and its context: made by the first operator.
-    packed: OnceCell<(Ceed, CVector)>,
+    /// The values as libCEED reads them, its context and the dimension they are packed for:
+    /// made by the first operator.
+    packed: OnceCell<(Ceed, usize, CVector)>,
 }
 
 impl PointData {
@@ -256,7 +268,7 @@ impl PointData {
     /// value per point, without velocity.
     ///
     /// Panics unless the three have the same length.
-    pub fn new(mass: Vec<f64>, reaction: Vec<f64>, diffusion: Vec<[f64; 3]>) -> PointData {
+    pub fn new(mass: Vec<f64>, reaction: Vec<f64>, diffusion: Vec<[f64; 6]>) -> PointData {
         let n = mass.len();
         assert!(
             reaction.len() == n && diffusion.len() == n,
@@ -268,7 +280,7 @@ impl PointData {
             mass,
             reaction,
             diffusion,
-            velocity: vec![[0.0; 2]; n],
+            velocity: vec![[0.0; 3]; n],
             backflow: Vec::new(),
             packed: OnceCell::new(),
         }
@@ -292,7 +304,10 @@ impl PointData {
             reaction.len(),
             diffusion.len()
         );
-        let diffusion = diffusion.iter().map(|&d| [d, 0.0, d]).collect();
+        let diffusion = diffusion
+            .iter()
+            .map(|&d| [d, 0.0, 0.0, d, 0.0, d])
+            .collect();
         PointData::new(mass.to_vec(), reaction.to_vec(), diffusion)
     }
 
@@ -300,15 +315,15 @@ impl PointData {
     /// advection.
     ///
     /// Panics unless it has one value per point.
-    pub fn with_velocity(mut self, velocity: Vec<[f64; 2]>) -> PointData {
+    pub fn with_velocity(mut self, velocity: Vec<[f64; 3]>) -> PointData {
         assert_eq!(velocity.len(), self.len(), "velocities for the points");
         self.velocity = velocity;
         self.packed = OnceCell::new();
         self
     }
 
-    /// The data with the backflow term on the boundary of `disc`: on every edge of the boundary
-    /// of the domain which no tag of `dirichlet` marks, `int (u . n)^- c v` with
+    /// The data with the backflow term on the boundary of `disc` (2D): on every edge of the
+    /// boundary of the domain which no tag of `dirichlet` marks, `int (u . n)^- c v` with
     /// `(u . n)^- = max(0, -u . n)`, by the two Gauss points of the edge, so that no advective
     /// flux enters where the flow comes back in through a boundary without a condition (the
     /// advective form has no boundary term otherwise: free outflow where `u . n > 0`).
@@ -335,13 +350,18 @@ impl PointData {
         }
         let mut entries = Vec::new();
         let mut missing = false;
-        for edge in disc.boundary_edges()? {
+        for edge in disc.boundary_facets()? {
             if fixed.contains(&edge.point) {
                 continue;
             }
             let Ok(k) = edge_velocity.binary_search_by_key(&edge.point, |(p, _)| *p) else {
                 missing = true;
                 continue;
+            };
+            let &[a, b] = edge.vertices() else {
+                return Err(PdeError::Unsupported(
+                    "the backflow term on facets other than edges".to_string(),
+                ));
             };
             let velocity = edge_velocity[k].1;
             for (s, u) in crate::discretization::EDGE_GAUSS.iter().zip(velocity) {
@@ -352,8 +372,8 @@ impl PointData {
                 }
                 // The row sums of `back int N_i N_j` by the Gauss point: `back N_i`.
                 let shape = [1.0 - s, *s];
-                for (i, a) in edge.ends.iter().zip(shape) {
-                    entries.push((*i, back * a));
+                for (i, a) in [a, b].into_iter().zip(shape) {
+                    entries.push((i, back * a));
                 }
             }
         }
@@ -394,54 +414,66 @@ impl PointData {
         &self.reaction
     }
 
-    /// The diffusion tensor at the points, `[D00, D01, D11]`.
-    pub fn diffusion(&self) -> &[[f64; 3]] {
+    /// The diffusion tensor at the points, `[D00, D01, D02, D11, D12, D22]`.
+    pub fn diffusion(&self) -> &[[f64; 6]] {
         &self.diffusion
     }
 
     /// The velocity at the points.
-    pub fn velocity(&self) -> &[[f64; 2]] {
+    pub fn velocity(&self) -> &[[f64; 3]] {
         &self.velocity
     }
 
-    /// Calls `f` with the values as `Transport2D` reads them (`TRANSPORT_DATA_SIZE`
-    /// components per point, in the layout `[cell][component][point]` of the strided
-    /// restrictions of the discretization) for cells of `q` points, on `ceed`. They are made
-    /// once, on the libCEED context of the first call, and shared by the operators (libCEED
-    /// keeps a reference to the vector of an operator field); a call with another context gets
-    /// a copy of its own.
+    /// Calls `f` with the values as `Transport<dim>D` reads them (`TRANSPORT_DATA_<dim>D_SIZE`
+    /// components per point, see [`PointData`], in the layout `[cell][component][point]` of the
+    /// strided restrictions of the discretization) for cells of `q` points of a discretization
+    /// of dimension `dim`, on `ceed`. They are made once, on the libCEED context of the first
+    /// call, and shared by the operators (libCEED keeps a reference to the vector of an operator
+    /// field); a call with another context or dimension gets a copy of its own.
     pub(crate) fn with_packed<R>(
         &self,
         ceed: &Ceed,
         q: usize,
+        dim: usize,
         f: impl FnOnce(&CVector) -> Result<R>,
     ) -> Result<R> {
         match self.packed.get() {
-            Some((on, packed)) if on.as_raw() == ceed.as_raw() => f(packed),
-            Some(_) => f(&self.pack(ceed, q)?),
+            Some((on, d, packed)) if on.as_raw() == ceed.as_raw() && *d == dim => f(packed),
+            Some(_) => f(&self.pack(ceed, q, dim)?),
             None => {
-                let packed = self.pack(ceed, q)?;
-                let (_, packed) = self.packed.get_or_init(|| (ceed.clone(), packed));
+                let packed = self.pack(ceed, q, dim)?;
+                let (_, _, packed) = self.packed.get_or_init(|| (ceed.clone(), dim, packed));
                 f(packed)
             }
         }
     }
 
-    fn pack(&self, ceed: &Ceed, q: usize) -> Result<CVector> {
+    fn pack(&self, ceed: &Ceed, q: usize, dim: usize) -> Result<CVector> {
         let n = self.len();
         if q == 0 || !n.is_multiple_of(q) {
             return Err(PdeError::Unsupported(format!(
                 "point data of {n} points for cells of {q} points"
             )));
         }
-        let mut values = vec![0.0; n * TRANSPORT_DATA_SIZE];
-        for (cell, out) in values.chunks_exact_mut(TRANSPORT_DATA_SIZE * q).enumerate() {
+        // The entries of the upper triangle of D, row by row, as indices of `[D00, D01, D02,
+        // D11, D12, D22]`: of row `i` from column `i` on.
+        let tensor: Vec<usize> = (0..dim)
+            .flat_map(|i| (i..dim).map(move |j| i * (5 - i) / 2 + j))
+            .collect();
+        let size = kernels(dim).data_size;
+        debug_assert_eq!(
+            size,
+            1 + tensor.len() + dim,
+            "the point data of transport.h"
+        );
+        let mut values = vec![0.0; n * size];
+        for (cell, out) in values.chunks_exact_mut(size * q).enumerate() {
             for i in 0..q {
                 let p = cell * q + i;
-                let [d00, d01, d11] = self.diffusion[p];
-                let [u0, u1] = self.velocity[p];
-                let point = [self.mass[p], d00, d01, d11, u0, u1];
-                for (component, value) in point.into_iter().enumerate() {
+                let point = std::iter::once(self.mass[p])
+                    .chain(tensor.iter().map(|&k| self.diffusion[p][k]))
+                    .chain(self.velocity[p][..dim].iter().copied());
+                for (component, value) in point.enumerate() {
                     out[component * q + i] = value;
                 }
             }

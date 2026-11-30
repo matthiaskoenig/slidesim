@@ -66,6 +66,7 @@ use std::collections::BTreeSet;
 use petsc::{Dm, Point, Vector};
 
 use crate::components::Overlap;
+use crate::discretization::EDGE_GAUSS;
 use crate::{Discretization, PdeError, Result};
 
 /// The equilibrated fluxes of a level, and the geometry of its local cells for their
@@ -105,20 +106,27 @@ struct Cell {
 impl Fluxes {
     /// The equilibrated fluxes on the level of `disc` (with the pressure tags `tags`, in the
     /// order listed, essential) of the pressure `pressure` (a local vector of `disc`, with its
-    /// Dirichlet values), for the diffusion tensors `diffusion` (`[D00, D01, D11]`) and the
-    /// source `source` at the quadrature points of `disc`. Collective.
+    /// Dirichlet values), for the diffusion tensors `diffusion` (`[D00, D01, D02, D11, D12,
+    /// D22]`, of which a 2D level reads `D00, D01, D11`) and the source `source` at the
+    /// quadrature points of `disc`. Collective.
     ///
-    /// Errors (on every process): [`PdeError::Unsupported`] for a vertex with a pressure
+    /// Errors (on every process): [`PdeError::Unsupported`] on a level of dimension 3 (the
+    /// conservative flux on tetrahedra is not there yet), for a vertex with a pressure
     /// condition whose flow cannot leave through an edge of the boundary of its tag (a pressure
     /// tag on edges inside the domain, on cells, or on vertices alone), naming the tag, or for a
     /// vertex whose cells are not fans around it (an edge of more than two cells).
     pub(crate) fn equilibrate(
         disc: &Discretization,
-        diffusion: &[[f64; 3]],
+        diffusion: &[[f64; 6]],
         source: &[f64],
         pressure: &Vector,
         tags: &[&str],
     ) -> Result<Fluxes> {
+        if disc.dimension() == 3 {
+            return Err(PdeError::Unsupported(
+                "the conservative flux on tetrahedra".to_string(),
+            ));
+        }
         let dm = disc.dm();
         let cells = dm.height_stratum(0)?;
         let q = disc.points_per_cell();
@@ -153,7 +161,7 @@ impl Fluxes {
             let mut mean = [0.0; 2];
             let mut area = 0.0;
             for k in c * q..(c + 1) * q {
-                let [d00, d01, d11] = diffusion[k];
+                let [d00, d01, _, d11, _, _] = diffusion[k];
                 let flux = [
                     d00 * grad_p[0] + d01 * grad_p[1],
                     d01 * grad_p[0] + d11 * grad_p[1],
@@ -161,8 +169,8 @@ impl Fluxes {
                 let w = weights[k];
                 for (i, r) in residual.iter_mut().enumerate() {
                     let g = grad_v[i];
-                    let value =
-                        1.0 + g[0] * (points[k][0] - x[i][0]) + g[1] * (points[k][1] - x[i][1]);
+                    let [px, py, _] = points[k];
+                    let value = 1.0 + g[0] * (px - x[i][0]) + g[1] * (py - x[i][1]);
                     *r += w * (source[k] * value - (flux[0] * g[0] + flux[1] * g[1]));
                 }
                 mean = [mean[0] - w * flux[0], mean[1] - w * flux[1]];
@@ -228,7 +236,7 @@ impl Fluxes {
         &self.edges
     }
 
-    /// The Raviart-Thomas velocity of local cell `cell` at `x`.
+    /// The Raviart-Thomas velocity of local cell `cell` at `x` (in the plane).
     pub(crate) fn velocity_at(&self, cell: usize, x: [f64; 2]) -> [f64; 2] {
         let (opposite, area2) = &self.geometry[cell];
         let mut u = [0.0; 2];
@@ -240,13 +248,16 @@ impl Fluxes {
     }
 
     /// The Raviart-Thomas velocity at the quadrature points of `disc` (of the level of the
-    /// fluxes), in the layout of [`Discretization::quadrature_points`].
-    pub(crate) fn velocity(&self, disc: &Discretization) -> Vec<[f64; 2]> {
+    /// fluxes), in the layout of [`Discretization::quadrature_points`], z = 0.
+    pub(crate) fn velocity(&self, disc: &Discretization) -> Vec<[f64; 3]> {
         let q = disc.points_per_cell();
         disc.quadrature_points()
             .iter()
             .enumerate()
-            .map(|(k, &x)| self.velocity_at(k / q, x))
+            .map(|(k, &[x, y, _])| {
+                let [u, v] = self.velocity_at(k / q, [x, y]);
+                [u, v, 0.0]
+            })
             .collect()
     }
 
@@ -257,14 +268,18 @@ impl Fluxes {
         &self,
         disc: &Discretization,
     ) -> Result<Vec<(Point, [[f64; 2]; 2])>> {
-        let mut velocity: Vec<(Point, [[f64; 2]; 2])> = disc
-            .boundary_edges()?
-            .iter()
-            .map(|edge| {
-                let at = |x| self.velocity_at(edge.cell, x);
-                (edge.point, edge.points.map(at))
-            })
-            .collect();
+        let nodes = disc.node_coordinates();
+        let mut velocity = Vec::new();
+        for edge in disc.boundary_facets()? {
+            let &[a, b] = edge.vertices() else {
+                return Err(PdeError::Unsupported(
+                    "the velocity on facets other than edges".to_string(),
+                ));
+            };
+            let ([xa, ya, _], [xb, yb, _]) = (nodes[a], nodes[b]);
+            let at = |s: f64| self.velocity_at(edge.cell, [xa + s * (xb - xa), ya + s * (yb - ya)]);
+            velocity.push((edge.point, EDGE_GAUSS.map(at)));
+        }
         velocity.sort_unstable_by_key(|(point, _)| *point);
         Ok(velocity)
     }
@@ -272,7 +287,7 @@ impl Fluxes {
 
 impl Cell {
     /// The cell `cell` of `dm`, with the coordinates `nodes` of the entries of local vectors.
-    fn new(dm: &Dm, cell: Point, nodes: &[[f64; 2]]) -> Result<Cell> {
+    fn new(dm: &Dm, cell: Point, nodes: &[[f64; 3]]) -> Result<Cell> {
         let cone = dm.cone(cell)?;
         let &[e0, e1, e2] = cone.as_slice() else {
             return Err(PdeError::Unsupported(format!(
@@ -288,7 +303,10 @@ impl Cell {
                 PdeError::Unsupported(format!("an edge of {} vertices", cone.len()))
             })?;
         }
-        let at = |v: Point| -> Result<[f64; 2]> { Ok(nodes[dm.local_dofs(v)?.start]) };
+        let at = |v: Point| -> Result<[f64; 2]> {
+            let [x, y, _] = nodes[dm.local_dofs(v)?.start];
+            Ok([x, y])
+        };
         // The vertex of the next edge which is not on this one.
         let mut opposite = [0; 3];
         for (i, o) in opposite.iter_mut().enumerate() {

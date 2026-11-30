@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{ceed, unit_square};
+use common::{ceed, unit_cube, unit_square};
 use contracts::{BoundarySpec, Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::Mesh;
@@ -206,10 +206,22 @@ fn sink_matches_closed_form() {
 #[test]
 fn stiff_sink_stays_non_negative() {
     let p = Petsc::init(&[]).unwrap();
-    let mesh = unit_square(&p, REFINEMENTS);
+    stiff_sink(&unit_square(&p, REFINEMENTS));
+}
+
+/// [`stiff_sink_stays_non_negative`] on tetrahedra.
+#[test]
+fn stiff_sink_stays_non_negative_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    stiff_sink(&unit_cube(&p, 2, 1));
+}
+
+/// The stiff sink next to the Dirichlet value 1 on `left` of `mesh` (see
+/// [`stiff_sink_stays_non_negative`]).
+fn stiff_sink(mesh: &Mesh) {
     let (kappa, dt) = (1500.0, 1.0);
-    let mut problem = problem(&mesh, &field(1.0, Some(1.0)), dt, false);
-    let exchange = exchange(&mesh, &problem);
+    let mut problem = problem(mesh, &field(1.0, Some(1.0)), dt, false);
+    let exchange = exchange(mesh, &problem);
     problem
         .set_element_terms(
             &vec![kappa; exchange.len()],
@@ -220,7 +232,7 @@ fn stiff_sink_stays_non_negative() {
     problem.start_interval().unwrap();
     for n in 1..=8 {
         problem.step_to(f64::from(n) * dt).unwrap();
-        let (min, max) = extrema(&mesh, &problem);
+        let (min, max) = extrema(mesh, &problem);
         assert!(min >= 0.0, "step {n}: minimum {min:e} (maximum {max})");
     }
     println!(
@@ -550,6 +562,7 @@ fn parallel_on_2_processes() {
             "mpi_world_has_the_expected_size",
             "sink_matches_closed_form",
             "stiff_sink_stays_non_negative",
+            "stiff_sink_stays_non_negative_3d",
             "release_adds_its_amount",
             "balance_books_terms_as_exchange",
             "dirichlet_share_is_resupply",
@@ -566,6 +579,7 @@ fn parallel_on_3_processes() {
         &[
             "mpi_world_has_the_expected_size",
             "stiff_sink_stays_non_negative",
+            "stiff_sink_stays_non_negative_3d",
             "balance_books_terms_as_exchange",
         ],
     );

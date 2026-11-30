@@ -81,7 +81,7 @@ fn direction_maps(scratch: &Scratch, mesh: &Mesh) -> Maps {
 /// The uniform flow `a (1, 0.5)` (um/s), the pressure `-(x + 0.5 y)` fixed on all four sides.
 fn diagonal_flow(mesh: &Mesh, maps: &Maps, a: f64) -> Flow {
     let boundaries: Vec<(&str, f64)> = SIDES.iter().map(|&side| (side, 0.0)).collect();
-    let pressure = |[x, y]: [f64; 2]| -(x + 0.5 * y);
+    let pressure = |[x, y, _]: [f64; 3]| -(x + 0.5 * y);
     Flow::solve_manufactured(
         mesh,
         &perfusion(a, &boundaries),
@@ -228,7 +228,7 @@ fn longest_edge(mesh: &Mesh, level: usize) -> f64 {
     let nodes = disc.node_coordinates();
     let mut longest = 0.0_f64;
     for edge in dm.depth_stratum(1).unwrap() {
-        let ends: Vec<[f64; 2]> = dm
+        let ends: Vec<[f64; 3]> = dm
             .cone(edge)
             .unwrap()
             .iter()
@@ -277,7 +277,7 @@ fn discrete_maximum_principle() {
     )
     .unwrap();
     problem
-        .set_initial_condition(|[x, y]| {
+        .set_initial_condition(|[x, y, _]| {
             if (0.15..=0.4).contains(&x) && (0.3..=0.7).contains(&y) {
                 1.0
             } else {
@@ -332,7 +332,7 @@ fn interval_balance_closes_with_the_limiter() {
     .unwrap();
     // Near the outflow `right`, which it reaches in the 16 steps.
     problem
-        .set_initial_condition(|[x, y]| {
+        .set_initial_condition(|[x, y, _]| {
             if (0.6..=0.85).contains(&x) && (0.3..=0.7).contains(&y) {
                 1.0
             } else {
@@ -375,7 +375,7 @@ fn interval_balance_closes_with_the_limiter() {
 }
 
 /// `sin(pi x) sin(pi y)`, zero on the four sides of the unit square.
-fn sines([x, y]: [f64; 2]) -> f64 {
+fn sines([x, y, _]: [f64; 3]) -> f64 {
     (PI * x).sin() * (PI * y).sin()
 }
 
@@ -473,11 +473,11 @@ impl Manufactured {
                 let points = problem.discretization().quadrature_points().to_vec();
                 let source: Vec<f64> = points
                     .iter()
-                    .map(|&[x, y]| {
+                    .map(|&[x, y, _]| {
                         let [px, py] = [PI * x, PI * y];
                         let grad = [PI * px.cos() * py.sin(), PI * px.sin() * py.cos()];
                         let advection = u[0] * grad[0] + u[1] * grad[1];
-                        (K - 1.0 + 2.0 * PI * PI * D) * sines([x, y]) + advection / POROSITY
+                        (K - 1.0 + 2.0 * PI * PI * D) * sines([x, y, 0.0]) + advection / POROSITY
                     })
                     .collect();
                 let steps = (1.0 / DT) as u32;

@@ -9,6 +9,8 @@
 //! `tissue_small.msh` with zero Dirichlet values on all its boundary tags, and with the
 //! coefficients of tissue: `d = 2000` um^2/s, `k = 0.1` 1/s.
 
+mod common;
+
 use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,8 @@ use pde::{
     Terms, Transport, configure_multigrid,
 };
 use petsc::{Dm, Ksp, Matrix, Petsc, Vector};
+
+use common::{CUBE_SIDES, unit_cube};
 
 /// Diffusion dominates on these meshes (`k h^2 / d` at most 5e-3 for `h` at most 10 um), the
 /// regime slidesim runs in, where Jacobi alone needs more iterations on every refinement (137,
@@ -87,7 +91,7 @@ fn ceed() -> Ceed {
     Ceed::new(DEFAULT_RESOURCE).unwrap()
 }
 
-fn phi([x, y]: [f64; 2]) -> f64 {
+fn phi([x, y, _]: [f64; 3]) -> f64 {
     (PI * x).sin() * (PI * y).sin()
 }
 
@@ -111,8 +115,14 @@ impl Steady {
 
     /// The problem on `mesh`, the shift `shift`.
     fn on(mesh: &Mesh, shift: f64) -> Steady {
+        Steady::with_boundary(mesh, &BOUNDARY, shift)
+    }
+
+    /// The problem on `mesh` with zero Dirichlet values on the tags `boundary`, the shift
+    /// `shift`.
+    fn with_boundary(mesh: &Mesh, boundary: &[&str], shift: f64) -> Steady {
         let ceed = ceed();
-        let discs = Discretization::hierarchy(mesh, &ceed, 1, &BOUNDARY).unwrap();
+        let discs = Discretization::hierarchy(mesh, &ceed, 1, boundary).unwrap();
         let levels = operators(&discs, shift);
         let fine = discs.last().unwrap().clone();
         let mut a = fine.shell_matrix(levels.last().unwrap().clone()).unwrap();
@@ -188,6 +198,27 @@ fn assert_bounded(counts: &[usize]) {
 fn iterations_bounded() {
     let p = Petsc::init(&[]).unwrap();
     assert_bounded(&iterations(&p, &[1, 2, 3, 4]));
+}
+
+/// [`iterations_bounded`] on tetrahedra: the unit cube of 2^3 cubes, refined once to three times,
+/// with zero Dirichlet values on its sides.
+#[test]
+fn iterations_bounded_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let counts: Vec<usize> = [1, 2, 3]
+        .into_iter()
+        .map(|r| {
+            Steady::with_boundary(&unit_cube(&p, 2, r), &CUBE_SIDES, 0.0)
+                .solve()
+                .1
+        })
+        .collect();
+    println!(
+        "CG + multigrid on the unit cube on {} processes, refinements [1, 2, 3]: iterations \
+         {counts:?}",
+        test_support::ranks()
+    );
+    assert_bounded(&counts);
 }
 
 /// A copy of the global vector `v` of `disc`.
@@ -741,7 +772,7 @@ fn threaded_mat_mult_equals_petsc() {
                 .map(|disc| {
                     let n = disc.num_quadrature_points();
                     let data = PointData::isotropic(disc, &vec![1.0; n], &vec![K; n], &vec![D; n])
-                        .with_velocity(vec![[300.0, -200.0]; n]);
+                        .with_velocity(vec![[300.0, -200.0, 0.0]; n]);
                     let mut op =
                         Transport::low_order(disc, Rc::new(data), Terms::Jacobian).unwrap();
                     op.shift = 0.37;

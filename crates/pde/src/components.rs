@@ -1,4 +1,4 @@
-//! The connected components of the cells of a level of a mesh (cells joined through their edges,
+//! The connected components of the cells of a level of a mesh (cells joined through their facets,
 //! across processes), and the level with an overlap of one cell, which both they and the patches
 //! of the equilibrated fluxes ([`crate::fluxes`]) see the cells of other processes through.
 
@@ -93,13 +93,13 @@ impl Overlap {
 }
 
 /// For each cell of this process of the level `level` (a DM of a level of a mesh, distributed
-/// without overlap): the connected component of cells joined through edges which it belongs to,
-/// named by the smallest global number of its cells, and whether a cell of the component is
-/// marked (`marked`, one per cell of this process). The same on every process for the cells of a
-/// component, and for any number of processes. Collective.
+/// without overlap): the connected component of cells joined through facets (edges in 2D,
+/// triangles in 3D) which it belongs to, named by the smallest global number of its cells, and
+/// whether a cell of the component is marked (`marked`, one per cell of this process). The same
+/// on every process for the cells of a component, and for any number of processes. Collective.
 ///
 /// Each process joins the cells of the level with an overlap of one cell ([`Overlap`]) which
-/// share an edge, and takes for its cells the smallest name and any mark of the cells joined to
+/// share a facet, and takes for its cells the smallest name and any mark of the cells joined to
 /// them, the cells of other processes with the names and marks their processes have; until no
 /// process changes a name or a mark (one round more than the longest chain of processes a
 /// component passes through).
@@ -139,8 +139,8 @@ pub(crate) fn components(level: &Dm, marked: &[bool]) -> Result<Vec<(i64, bool)>
         .collect())
 }
 
-/// For each cell of `dm`, the group of the cells of `dm` joined to it through edges, numbered from
-/// zero.
+/// For each cell of `dm`, the group of the cells of `dm` joined to it through facets (the points
+/// of height 1), numbered from zero.
 fn joined_cells(dm: &Dm) -> Result<Vec<usize>> {
     let cells = dm.height_stratum(0)?;
     let mut parent: Vec<usize> = (0..cells.len()).collect();
@@ -151,8 +151,8 @@ fn joined_cells(dm: &Dm) -> Result<Vec<usize>> {
         }
         c
     }
-    for edge in dm.depth_stratum(1)? {
-        if let [a, b] = dm.support(edge)?[..] {
+    for facet in dm.height_stratum(1)? {
+        if let [a, b] = dm.support(facet)?[..] {
             let a = find(&mut parent, (a - cells.start) as usize);
             let b = find(&mut parent, (b - cells.start) as usize);
             parent[a.max(b)] = a.min(b);
