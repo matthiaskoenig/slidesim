@@ -93,11 +93,12 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
 }
 
 /// The steps of the 3D mesher which `slidesim mesh` and `slidesim run` print, in order.
-const MESHER_STEPS: [&str; 6] = [
+const MESHER_STEPS: [&str; 7] = [
     "meshing: background box: ",
     "meshing: adapted: ",
     "meshing: cut 1 of 2: ",
     "meshing: cut 2 of 2: ",
+    "meshing: optimized: ",
     "meshing: tagged: ",
     "meshing: quality: ",
 ];

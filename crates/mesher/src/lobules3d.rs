@@ -77,12 +77,12 @@ const MAX_INTERVALS: usize = 1000;
 /// The largest `wall_um` against the smaller vessel radius in 3D. Without the 2D floor of 12
 /// segments around a wall, nothing else bounds the tube tolerance `wall_um^2 / (4 r)` against
 /// the radius, and a tube claims the faces within its tolerance before the lateral border (see
-/// [`Lobules3d::domain`]): at a large `wall_um` it takes border faces at the creases of the portal
-/// tracts on the border as portal wall, with no error. Measured on the slab of one lobule (R 300,
-/// portal tracts of 25 um, H 150, `interior_um` 50), as the portal faces whose normal turns more
-/// than 45 degrees from the radial direction: none at `wall_um` 16 and 20 (0.64 and 0.8 r), 4 at
-/// 22.5 (0.9 r; the wall deviation jumps from 0.58 to 0.99 tol), 4 at 30, 25 at 35 and 41 at 40.
-/// The examples use 0.8 r.
+/// [`Lobules3d::domain`]): at a large `wall_um` it can take border faces at the creases of the
+/// portal tracts on the border as portal wall, with no error. Measured on the slab of one lobule
+/// (R 300, H 150, `interior_um` 50, the final optimisation pass) as the portal faces whose normal
+/// turns more than 45 degrees from the radial direction, for portal tracts of 25 and 20 um: none
+/// in the 5 meshes at 0.6 to 0.8 r, some (4 to 29) in 6 of the 7 at 0.9 to 1.2 r (none at 1.0 r
+/// of the 25 um tracts), 4 already at 0.9 r of both. The examples use 0.8 r.
 pub const MAX_WALL_OVER_RADIUS: f64 = 0.8;
 
 /// The multiplier of the height in the seed of a control height (the odd constant of
