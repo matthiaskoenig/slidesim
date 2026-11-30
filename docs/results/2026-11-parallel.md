@@ -1037,8 +1037,9 @@ Verdict: on one process of ring1 at 5 threads against 1 (5 cores, 2 min), **the 
 times faster (Goal 2: at least 4, met), the transport 1.75 times and the stepping time 2.18 times
 (Goal 2: at least 2.5 each, missed)**: about half of the transport is PETSc's part of the solves,
 on the thread of the process alone, which bounds it near 2 times on one process. The lobule is
-never slower on more threads (met), the threads beat the processes at the same cores on this
-machine, and the results are the same bits on every thread count. The measurements are short and
+never slower on more threads (met); whether threads or processes are faster at the same 2 to 3
+cores is not established here (the order changes with the run and the load), and the results are
+the same bits on every thread count. The measurements are short and
 partly on 3 cores (below); Goal 2's 5-core runs, 2 x 2 against 4 x 1 and Goal 5 are left to the
 larger machine (Goal 6).
 
@@ -1068,10 +1069,14 @@ larger machine (Goal 6).
   (`spt_intermediate`, 1 h), on one process; the pre-thread build (15585d9, phase 1 done, before
   any thread) for comparison, 3 runs each on CPU 0.
 - Then, cut to about an hour by ruling (the 3D work came first): ring1 for **2 min** of simulated
-  time, the least of 2 runs (they agreed within 1 %), only the configurations of the gates. Goal 2
-  ran on CPUs 0-9 (5 cores) in a window in which all of them were idle (load 3.2 to 7.0); after it
-  CPUs 6-9 went to the 3D work, so the rest ran on CPUs 0-5. A 2 x 2 against 4 x 1 on 4 cores
-  was started and stopped there after one run each (below).
+  time, the least of 2 runs, only the configurations of the gates. The 2 runs of Goal 2's 1 and 5
+  threads agreed within 0.5 % (17.17 and 17.25 s, 7.88 and 7.89 s of stepping time); the others
+  spread widely: 10 threads 7.42 and 13.26 s, 1 x 1 of the processes series 17.95 and 20.79 s, 1 x 2
+  11.97 and 27.30 s, 2 x 1 10.58 and 12.44 s, 2 x 2 8.87 and 9.59 s, 3 x 1 with `allatonce` 10.52
+  and 17.56 s, with `nonscalable` 9.40 and 11.29 s. Goal 2 ran on CPUs 0-9 (5 cores) in a window in
+  which all of them were idle (load 3.2 to 7.0); after it CPUs 6-9 went to the 3D work, so the rest
+  ran on CPUs 0-5. A 2 x 2 against 4 x 1 on 4 cores was started and stopped there after one run each
+  (below).
 
 ### Goal 2 on 5 cores
 
@@ -1169,8 +1174,10 @@ and 3 cores depends on the run and the load here; neither gains much over the ot
 
 **2 x 2 against 4 x 1** (Goal 2) needs 4 cores. On CPUs 0-7 it ran once each before those CPUs
 went to the 3D work: 2 x 2 (CPUs 0, 2 and 4, 6) 8.53 s of stepping time, 4 x 1 (CPUs 0, 2, 4, 6)
-9.55 s, at loads of 4.8 to 8.4: 2 x 2 is not slower, on one run each. It is to be repeated with
-3 runs on the larger machine (`--ranks 2,4 --threads 1,2`).
+9.55 s, at loads of 4.8 to 8.4. One run each cannot settle it on a machine where two runs of one
+configuration differed by up to 2.3 times (1 x 2 above): **open, not established here**, the
+numbers an indication only. It is for the larger machine, 3 runs each (`--ranks 2,4 --threads
+1,2`).
 
 ### The bits
 
@@ -1209,7 +1216,7 @@ needs that memory (`scaling.sh` sets no limit of its own).
 | 2, the transport | at least 2.5 times | 1.75 times | **missed** |
 | 2, the stepping time | at least 2.5 times | 2.18 times | **missed** |
 | 2, 10 threads | reported | 2.31 times (cells 7.84, transport 1.74) | reported |
-| 2, 2 x 2 against 4 x 1 | 2 x 2 no slower | 8.53 against 9.55 s, one run each | met on one run; to repeat |
+| 2, 2 x 2 against 4 x 1 | 2 x 2 no slower | 8.53 against 9.55 s, one run each | **open**, not established here (one run each); for the larger machine |
 | 2, the lobule on 1 to 5 threads | never slower than 1 | 1.42 to 2.03 times faster on 2, 3 and 6 threads | met (5 threads not run) |
 | 3, the browser | Tasks 10 to 12 | not part of this task | open |
 | 4, the bits | identical on 1 to N threads | identical on 1 to 4 (and 5, 6, 10) threads, 1 and 2 processes | met |
