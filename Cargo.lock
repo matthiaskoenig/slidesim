@@ -1378,6 +1378,7 @@ dependencies = [
  "petsc",
  "test-support",
  "thiserror",
+ "vessels",
 ]
 
 [[package]]

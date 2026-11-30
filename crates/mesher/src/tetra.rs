@@ -45,6 +45,40 @@ pub struct TetQuality {
     pub components: usize,
     pub wall_deviation: Option<f64>,
     pub edge_ratio: Option<[f64; 2]>,
+    /// The vessel numbers, for a mesh whose domain has vessels in it; `None` for any other, so
+    /// that the report of a mesh without vessels keeps its shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vessels: Option<VesselReport>,
+}
+
+/// What the vessels of a mesh cost and what they left out. The volumes are of the union of the
+/// vessels, not the sum over them, which double counts every joint; `unmeshed_mm3` is the volume
+/// of the vessels too thin to be meshed, which is reported rather than compensated.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VesselReport {
+    /// The volume of the union of the meshed vessels, in mm^3.
+    pub union_mm3: f64,
+    /// The volume of the union of the vessels dropped below the radius cutoff, in mm^3.
+    pub unmeshed_mm3: f64,
+    /// The number of vessel segments dropped below the radius cutoff.
+    pub below_cutoff: usize,
+    /// The terminals of each tree that has them, in the order of the trees.
+    pub terminals: Vec<TerminalReport>,
+}
+
+/// The terminals of one tree: how many there are, and how many of them carry no boundary face of
+/// their own, which is a boundary condition the run does not have. A swallowed terminal is one
+/// another lumen covers, a clipped one is outside the block.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerminalReport {
+    /// The letter of the tree.
+    pub tree: String,
+    /// How many terminals the tree has.
+    pub total: usize,
+    /// How many of them another lumen covers.
+    pub swallowed: usize,
+    /// How many of them lie outside the block.
+    pub clipped: usize,
 }
 
 /// Six times the signed volume of the tetrahedron `p`: `(p1 - p0) . ((p2 - p0) x (p3 - p0))`.
@@ -299,6 +333,7 @@ impl TetMesh {
             components,
             wall_deviation,
             edge_ratio,
+            vessels: None,
         })
     }
 

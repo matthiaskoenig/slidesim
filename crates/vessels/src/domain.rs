@@ -133,7 +133,7 @@ impl Vessels {
 
         // A disc outside the block is a boundary condition that would vanish without a word.
         let inside = move |x: P3| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k]);
-        let outside = (self.discs.iter()).filter(|disc| !inside(disc.at)).count();
+        let outside = self.clipped(spec.bounds_um);
         if outside > 0 && !spec.clip {
             return invalid(format!(
                 "{outside} of the {} terminal discs lie outside the bounds {:?} um, so their \

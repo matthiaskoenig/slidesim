@@ -282,6 +282,76 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
 \(d_p\) and \(d_c\) the distances to the nearest portal and central tube (\(|x - c(t^*)| - r\),
 0 inside), a P1 field on each mesh level as in 2D.
 
+## Vessel trees
+
+With `format: vessels` the mesh is a block of tissue with the lumina of a liver's vascular trees
+cut out of it. The trees come from the generator as Arrow graph files, one per tree (`A` arterial,
+`P` portal, `V` hepatic vein, `B` biliary) and `T.arrow` with the terminals; the files are in mm
+and the geometry is in um.
+
+### Geometry
+
+Each segment is the capsule of radius \(r\) around its axis: the points within \(r\) of the
+segment from \(a\) to \(b\), which is the cylinder with a ball of radius \(r\) at each end.
+The lumen is the union of the capsules, and the balls are what joins two segments at a shared node
+with no gap and no seam, which is what the design asks for. \(r\) is the file's `radius_mm`
+where there is one, otherwise \(r = \sqrt{V / (\pi L)}\) from the segment's volume and length;
+on the sets that state both these agree to 2e-7 relative.
+
+A segment thinner than `radius_cutoff_um` is dropped and left as tissue, unless a terminal sits on
+it: a preterminal segment is kept whatever its radius, so every disc has a wall to sit on and no
+terminal is lost to the cutoff. What the cutoff leaves out is measured and reported, not
+compensated.
+
+Every terminal of `A`, `P` and `V` becomes a disc: the plane through the terminal node, normal to
+its preterminal axis, of that segment's radius. The lumen of a preterminal segment is truncated at
+its own disc, \(\max(d_{\text{capsule}}, (x - c) \cdot n)\), so it stops flat at the terminal
+instead of ending in a ball, and the disc is a face of the tissue boundary. The biliary tree is
+closed: it has no terminal, keeps its ball ends, and only takes up room.
+
+A disc is *swallowed* when another lumen still covers its tissue side, which the trees of these
+sets do often, because they are generated independently and pass through each other. A swallowed
+disc is not on the boundary of the tissue, so it carries no face and its condition has nowhere to
+live. It is counted and reported rather than hidden.
+
+### The size field and the tolerances
+
+\(h(x) = \min(h_i, h_w(r(x)) + g\, d(x))\), with \(d\) the distance to the nearest wall,
+\(r\) the radius of the vessel whose wall is nearest, \(h_w(r) =
+\operatorname{clamp}(r/2, \mathtt{wall\_um}, h_i)\) and \(g = 0.3\): about 13 elements around
+each vessel, falling back to the interior size \(h_i\) over about
+\(\ln(h_i / h_w) / g\) elements. Both the distance and the radius come from one search of the
+same R-tree the level set uses.
+
+`wall_um` above 0.8 times the radius of the thinnest meshed vessel is refused, as it is for 3D
+lobules: above it the cut strays farther from the wall than any workable tolerance and the faces
+come back untagged. An `interior_um` more than 64 times the smallest size the field asks for is
+refused too, because the background grid cannot be adapted down that far. Raising
+`radius_cutoff_um` raises the first bound with it, which is how the two knobs are tied together:
+\(r^*\) is the smallest vessel the mesh can afford to resolve.
+
+A face takes the tag of a surface it lies within tolerance of, the surfaces claiming in this
+order: the planes \(z\) of the block (tolerance \(h_{\min}/100\), which is drift, not
+curvature), the vessel walls (\(\mathrm{tol} = (2 h_w)^2 / (8 r)\), a chord bound as for the
+lobule tubes), the terminal discs, and the four lateral sides (\(2 h_i\)). The discs claim after
+the walls and take a whole element size as their tolerance: a disc meets its wall at a right
+angle, and Mmg places the crease up to an element from either surface, so a generous disc
+tolerance costs nothing but the faces at its own rim, which are the disc's anyway. The other order
+would hand the disc a sleeve of wall one element long and impose a terminal pressure on it.
+
+### Tags and the report
+
+`tissue` is the volume tag. The face tags are `A_terminal`, `P_terminal` and `V_terminal` for the
+discs, `vessel_wall` for the lateral surface of the `A`, `P` and `V` lumina, `bile_wall` for the
+biliary tree's, and `block` for the six sides of the block.
+
+`quality.json` carries a `vessels` object: `union_mm3`, the volume of the lumina the mesh cut out,
+sampled on a jittered million-point grid rather than summed over the segments, which would count
+every joint twice and over-report by a third on these sets; `unmeshed_mm3`, the same measure of
+what the cutoff dropped; `below_cutoff`, how many segments those are; and `terminals`, one entry
+per tree with its terminals, how many another lumen swallowed and how many lie outside the block.
+The mesher logs the unmeshed volume as a fraction of the block as well.
+
 ## Verification
 
 - The mesher: tags preserved (every area and tagged edge of the input in the mesh, chains
@@ -297,6 +367,13 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
   between the walls and the size field against their formulas (`wall_um` at small vessels too),
   and the refusals with their places (walls too close, a vessel reaching the border,
   a fold, a `wall_um` above 0.8 times the smaller radius, invalid input; proven or not).
+- The vessels (`crates/vessels/tests`): the radius from the volume against the generator's own,
+  both column shapes of the files, the signed distance and the union volume against the analytic
+  capsules, the cutoff keeping every preterminal segment, the discs and which of them are
+  swallowed, the domain passing the mesher's own checks with every tag present, and the refusals
+  with their numbers (a `wall_um` too large for the thinnest wall, an `interior_um` the grid
+  cannot reach, terminals outside the block without `clip`). The wiring through a scene is tested
+  in `crates/mesh/tests/vessels.rs`, on a synthetic set written in the shape of the real files.
 - The volume mesher (`crates/mesher/tests/volume.rs`): a straight tube's walls on the cylinder,
   a straight lobule as the prism with its exact volume and the pinned hash of its mesh
   (`straight_lobule_is_a_prism`), the faces at a crease of a tube with the border the tube's

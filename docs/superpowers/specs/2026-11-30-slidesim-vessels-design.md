@@ -404,8 +404,8 @@ The decision taken here is to **leave the unmeshed volume uncompensated in this 
 the number. Compensating it properly means either extending `MapSpec` to three dimensions or
 attaching coefficients to volume tags, and both are contract changes that belong with the 3D solver
 work in part B, where they can be designed against a solver that can actually read them. Until then
-`quality.json` reports the unmeshed vessel volume per tree, absolutely and as a fraction of the
-block, so the error is visible rather than hidden.
+`quality.json` reports the unmeshed vessel volume in mm^3, and the mesher logs it as a fraction of
+the block as well, so the error is visible rather than hidden.
 
 **3. Embedded 1D-3D coupling.** Vessels never meshed; a 1D network on the graph coupled to the 3D
 tissue by line sources. It scales best and is the standard method for this class of problem, but it
@@ -655,19 +655,27 @@ A fourth `MeshSource` variant beside `gmsh`, `polygons` and `lobules`. The varia
 ```json
 {
   "format": "vessels",
-  "path": "../slidesim-vessels/Rectangle_quad_10",
+  "path": "Rectangle_quad_10",
   "bounds_um": [[-5000, -5000, 0], [110000, 110000, 25000]],
   "radius_cutoff_um": 0,
-  "size": { "wall_um": 300, "interior_um": 5000 }
+  "size": { "wall_um": 200.0, "interior_um": 5000.0 }
 }
 ```
 
-`path` is the directory holding `graphs/`. `bounds_um` is the block, given explicitly in um because
-the user's decision is to extend past the ply, so the ply is no longer the domain and reading bounds
-from it would be misleading. `radius_cutoff_um` is `r*`. The scene's `dimension` is 3.
+That is `testdata/studies/vessels/vessels_10.scene.json` as it stands. `path` is the directory
+holding `graphs/`, resolved against the scene file, and set 10 is 64 KB, so the repository carries
+its own copy beside the study rather than reaching out of the tree for the generator's directory.
+`bounds_um` is the block, given explicitly in um because the user's decision is to extend past the
+ply, so the ply is no longer the domain and reading bounds from it would be misleading.
+`radius_cutoff_um` is `r*`. The scene's `dimension` is 3.
+
+`wall_um` is 200 and not the 300 an earlier draft of this example wrote, because the thinnest
+segment of set 10 has a radius of 264 um and the `0.8 r` rule below refuses anything above 211 um.
+The larger sets are thinner still and need either a cutoff or a smaller wall size, as the next
+paragraph works out.
 
 The mesher refuses `bounds_um` that leave any terminal outside, naming the count, unless
-`clip: true` is set. That makes the extension the default and clipping an explicit choice, which is
+`clip: true` is set, which is left out of the scene above because it defaults to false. That makes the extension the default and clipping an explicit choice, which is
 the right way round: a silently clipped terminal is a silently missing boundary condition. The ply is
 not read at all; it stays in the data directory as the record of what the generator was given.
 
@@ -705,6 +713,16 @@ The substance enters at constant concentration at `A_terminal` and `P_terminal` 
 outflow and needs no condition. `vessel_wall`, `bile_wall` and `block` are left out of
 `fields[].boundaries`, which already means zero flux.
 
+`perfusion.direction` becomes optional, and the vessels study leaves it out. It names a scene map
+whose gradient orients the permeability, and a scene of dimension 3 takes no maps at all: the
+lobules get away with it because their `zonation` is a virtual map id the lobule source supplies,
+and the vessels have nothing of the kind. Left out, `K` collapses to `k_across * I`, which is the
+isotropic permeability this model wants anyway, and `k_along` is not read. An earlier draft of the
+plan proposed a constant `uniform` map instead, with a zero gradient blending to the same tensor
+and no contract change; that is impossible, because a 3D scene cannot carry the map. The study is
+written but cannot run, because the solver is 2D: its value is that the schema pins the pressure
+conditions now rather than leaving them to be invented later.
+
 ### Outputs and visualization
 
 `slidesim mesh scene.json --out mesh` writes what it already writes, with no change:
@@ -712,7 +730,12 @@ outflow and needs no condition. `vessel_wall`, `bile_wall` and `block` are left 
 - `mesh.vtu`, the tetrahedra with one cell array per volume tag
 - `faces.vtu`, the boundary triangles with one cell array per face tag
 - `mesh.json`, the `GeneratedMesh` and its tags
-- `quality.json`, extended with the counts of dropped terminals and of segments below `r*`
+- `quality.json`, extended with a `vessels` object: the union volume of the meshed lumina and the
+  volume of what the cutoff dropped, both in mm^3, the number of segments below `r*`, and one line
+  per inflow or draining tree with its terminals, how many of them another lumen swallowed and how
+  many lie outside the block. The object is absent from the quality of a mesh with no vessels, so
+  the gmsh and lobule reports keep their shape. The volumes are totals and not per tree: each one
+  costs a million-sample scan of its own, and no table in this document asks for the split.
 
 ParaView reads both VTU files, and the per-tag face arrays colour the `A`, `P` and `V` terminal
 patches separately with no further work. `scripts/render_vtu.py` is of no use here; it reads

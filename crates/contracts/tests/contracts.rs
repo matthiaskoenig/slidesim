@@ -372,9 +372,14 @@ fn example_studies_are_valid() {
             "{study}"
         );
         let scene = Scene::load(&loaded.scene).unwrap();
-        // The file of the mesh or the polygons; a lobule source has none.
+        // The file of the mesh or the polygons, or the directory of the vessel trees; a
+        // lobule source has none.
         if let Some(path) = scene.mesh.path() {
-            assert!(path.is_file(), "{}", path.display());
+            let there = match &scene.mesh {
+                MeshSource::Vessels(_) => path.join("graphs").is_dir(),
+                _ => path.is_file(),
+            };
+            assert!(there, "{}", path.display());
         }
         check_maps(&loaded, &scene).unwrap();
     }
@@ -442,7 +447,7 @@ fn study_perfusion_round_trip() {
     assert!(study.fields[0].advection);
     let p = study.perfusion.as_ref().unwrap();
     assert_eq!(p.viscosity, 0.0024);
-    assert_eq!(p.direction.g0, 0.00043);
+    assert_eq!(p.direction.as_ref().unwrap().g0, 0.00043);
     assert_eq!(p.boundaries.len(), 2);
     let back: Study = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
     assert_eq!(back, study);
@@ -497,7 +502,14 @@ fn unknown_map_lists_available() {
     let scene = Scene::load(data("scene-maps.json")).unwrap();
     let mut study = Study::load(data("study-perfusion.json")).unwrap();
     check_maps(&study, &scene).unwrap();
-    study.perfusion.as_mut().unwrap().direction.map = "zonation2".into();
+    study
+        .perfusion
+        .as_mut()
+        .unwrap()
+        .direction
+        .as_mut()
+        .unwrap()
+        .map = "zonation2".into();
     let e = check_maps(&study, &scene).unwrap_err().to_string();
     assert!(e.contains("zonation2") && e.contains("zonation"), "{e}");
 }
@@ -1263,4 +1275,57 @@ fn dimension_rules_of_the_sources() {
     ] {
         assert!(!schema_accepts(contracts::schema_scene(), f), "{f}");
     }
+}
+
+#[test]
+fn the_vessels_study_validates() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/vessels");
+    let scene = Scene::load(dir.join("vessels_10.scene.json")).unwrap();
+    assert_eq!(scene.dimension, 3);
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("the vessels scene is a vessels mesh source");
+    };
+    assert!(
+        spec.path.join("graphs/A.arrow").is_file(),
+        "{:?}",
+        spec.path
+    );
+
+    let study = Study::load(dir.join("vessels_10.study.json")).unwrap();
+    let perfusion = study.perfusion.as_ref().unwrap();
+    // A 3D scene takes no maps, so there is no gradient to orient the permeability along: the
+    // perfusion names no direction and K is isotropic.
+    assert!(perfusion.direction.is_none());
+    let pressures: Vec<(&str, f64)> = perfusion
+        .boundaries
+        .iter()
+        .map(|b| (b.tag.as_str(), b.pressure))
+        .collect();
+    assert_eq!(
+        pressures,
+        [
+            ("A_terminal", 780.0),
+            ("P_terminal", 390.0),
+            ("V_terminal", 0.0)
+        ]
+    );
+
+    // The substance arrives at the two inflow trees and leaves with the flow at V, which is left
+    // out and so is free outflow.
+    let inlets: Vec<(&str, Condition)> = study.fields[0]
+        .boundaries
+        .iter()
+        .map(|b| (b.tag.as_str(), b.condition))
+        .collect();
+    assert_eq!(
+        inlets,
+        [
+            ("A_terminal", Condition::Dirichlet { value: 1.0 }),
+            ("P_terminal", Condition::Dirichlet { value: 1.0 })
+        ]
+    );
+
+    check_maps(&study, &scene).unwrap();
+    let back: Study = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
+    assert_eq!(back, study);
 }

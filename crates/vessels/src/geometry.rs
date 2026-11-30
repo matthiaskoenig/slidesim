@@ -116,7 +116,10 @@ pub struct Vessels {
     pub(crate) capsules: Vec<Capsule>,
     pub(crate) trees: Vec<TreeId>,
     boxes: Boxes,
-    dropped: usize,
+    /// The capsules the cutoff dropped, with their own index: they are not part of the mesh, but
+    /// their volume is reported.
+    dropped: Vec<Capsule>,
+    dropped_boxes: Boxes,
     pub(crate) discs: Vec<Disc>,
     /// Per capsule, the discs that truncate it: an index into `discs`.
     planes: Vec<Vec<usize>>,
@@ -130,7 +133,7 @@ impl std::fmt::Debug for Vessels {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vessels")
             .field("capsules", &self.capsules.len())
-            .field("dropped", &self.dropped)
+            .field("dropped", &self.dropped.len())
             .field("discs", &self.discs.len())
             .field("swallowed", &self.swallowed())
             .finish()
@@ -249,10 +252,10 @@ impl Vessels {
         let mut capsules = Vec::with_capacity(all.len());
         let mut trees = Vec::with_capacity(all.len());
         let mut planes = Vec::with_capacity(all.len());
-        let mut dropped = 0;
+        let mut dropped = Vec::new();
         for (i, capsule) in all.into_iter().enumerate() {
             if capsule.r < cutoff_um && !needed[i] {
-                dropped += 1;
+                dropped.push(capsule);
                 continue;
             }
             capsules.push(capsule);
@@ -260,21 +263,14 @@ impl Vessels {
             planes.push(std::mem::take(&mut discs_of[i]));
         }
 
-        let boxes = RTree::bulk_load(
-            capsules
-                .iter()
-                .enumerate()
-                .map(|(i, capsule)| {
-                    let [lo, hi] = capsule.bounds();
-                    GeomWithData::new(Rectangle::from_corners(lo, hi), i)
-                })
-                .collect(),
-        );
+        let boxes = index(&capsules);
+        let dropped_boxes = index(&dropped);
         let mut vessels = Vessels {
             capsules,
             trees,
             boxes,
             dropped,
+            dropped_boxes,
             discs,
             planes,
             swallowed: Vec::new(),
@@ -307,6 +303,21 @@ impl Vessels {
         self.swallowed.iter().filter(|&&yes| yes).count()
     }
 
+    /// Whether disc `i` lies outside the box `bounds_um`, in um, so that clipping to the box
+    /// cuts its condition away. Panics if `i` is not a disc.
+    pub fn is_clipped(&self, i: usize, [lo, hi]: [P3; 2]) -> bool {
+        let at = self.discs[i].at;
+        !(0..3).all(|k| at[k] >= lo[k] && at[k] <= hi[k])
+    }
+
+    /// How many terminal discs lie outside the box `bounds_um`, in um. Meshing refuses them
+    /// unless the scene asks to clip.
+    pub fn clipped(&self, bounds_um: [P3; 2]) -> usize {
+        (0..self.discs.len())
+            .filter(|&i| self.is_clipped(i, bounds_um))
+            .count()
+    }
+
     /// The kept capsules, in the order of [`TreeId::ALL`] and then of the files.
     pub fn capsules(&self) -> &[Capsule] {
         &self.capsules
@@ -319,7 +330,7 @@ impl Vessels {
 
     /// How many segments the cutoff dropped.
     pub fn dropped_below_cutoff(&self) -> usize {
-        self.dropped
+        self.dropped.len()
     }
 
     /// The signed distance from `x` to the union, in um: negative inside any capsule, positive
@@ -364,16 +375,7 @@ impl Vessels {
 
     /// The smallest box holding every capsule, in um, or `None` when there is none.
     pub fn bounds(&self) -> Option<[P3; 2]> {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for capsule in &self.capsules {
-            let [a, b] = capsule.bounds();
-            for k in 0..3 {
-                lo[k] = lo[k].min(a[k]);
-                hi[k] = hi[k].max(b[k]);
-            }
-        }
-        (!self.capsules.is_empty()).then_some([lo, hi])
+        bounds_of(&self.capsules)
     }
 
     /// The volume of the union in um^3, by [`UNION_SAMPLES_PER_AXIS`] cubed jittered samples of
@@ -383,36 +385,21 @@ impl Vessels {
     /// [`Capsule::volume_um3`], which counts every shared joint twice and over-reports by several
     /// per cent on the real sets.
     pub fn union_volume_um3(&self) -> f64 {
-        let Some([lo, hi]) = self.bounds() else {
-            return 0.0;
-        };
-        let n = UNION_SAMPLES_PER_AXIS;
-        let step = [
-            (hi[0] - lo[0]) / n as f64,
-            (hi[1] - lo[1]) / n as f64,
-            (hi[2] - lo[2]) / n as f64,
-        ];
-        let mut random = Random(UNION_SEED);
-        let mut inside = 0u64;
-        for i in 0..n {
-            for j in 0..n {
-                for k in 0..n {
-                    // One sample per cell, offset inside it: the three draws are taken in this
-                    // order, so the result only depends on the seed.
-                    let (u, v, w) = (random.uniform(), random.uniform(), random.uniform());
-                    let probe = [
-                        lo[0] + (i as f64 + u) * step[0],
-                        lo[1] + (j as f64 + v) * step[1],
-                        lo[2] + (k as f64 + w) * step[2],
-                    ];
-                    if self.contains(probe) {
-                        inside += 1;
-                    }
-                }
-            }
-        }
-        let cells = (n * n * n) as f64;
-        inside as f64 / cells * step[0] * step[1] * step[2] * cells
+        sampled_volume_um3(bounds_of(&self.capsules), |x| self.contains(x))
+    }
+
+    /// The volume in um^3 of the union of the capsules the cutoff dropped: the vessel volume the
+    /// mesh does not have, sampled the same way as [`Vessels::union_volume_um3`].
+    ///
+    /// The cutoff leaves these vessels as tissue rather than as lumen, and the spec asks for that
+    /// loss to be reported rather than compensated. A dropped capsule carries no disc, so nothing
+    /// truncates it and its own distance is what counts.
+    pub fn unmeshed_volume_um3(&self) -> f64 {
+        sampled_volume_um3(bounds_of(&self.dropped), |x| {
+            self.dropped_boxes
+                .locate_in_envelope_intersecting(AABB::from_point(x))
+                .any(|found| self.dropped[found.data].distance(x) <= 0.0)
+        })
     }
 
     /// The nearest capsule to `x`: its signed distance and its index, of two equally near the
@@ -464,4 +451,67 @@ fn scale(a: P3, s: f64) -> P3 {
 
 fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The capsules of `capsules` as an R-tree over their boxes, each carrying its own index.
+fn index(capsules: &[Capsule]) -> Boxes {
+    RTree::bulk_load(
+        capsules
+            .iter()
+            .enumerate()
+            .map(|(i, capsule)| {
+                let [lo, hi] = capsule.bounds();
+                GeomWithData::new(Rectangle::from_corners(lo, hi), i)
+            })
+            .collect(),
+    )
+}
+
+/// The smallest box holding every capsule of `capsules`, in um, or `None` when there is none.
+fn bounds_of(capsules: &[Capsule]) -> Option<[P3; 2]> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for capsule in capsules {
+        let [a, b] = capsule.bounds();
+        for k in 0..3 {
+            lo[k] = lo[k].min(a[k]);
+            hi[k] = hi[k].max(b[k]);
+        }
+    }
+    (!capsules.is_empty()).then_some([lo, hi])
+}
+
+/// The volume in um^3 of the solid `inside` describes, by one jittered sample per cell of a
+/// [`UNION_SAMPLES_PER_AXIS`] cubed grid over `bounds`. Zero without bounds, which is a solid
+/// with nothing in it.
+fn sampled_volume_um3(bounds: Option<[P3; 2]>, inside: impl Fn(P3) -> bool) -> f64 {
+    let Some([lo, hi]) = bounds else {
+        return 0.0;
+    };
+    let n = UNION_SAMPLES_PER_AXIS;
+    let step = [
+        (hi[0] - lo[0]) / n as f64,
+        (hi[1] - lo[1]) / n as f64,
+        (hi[2] - lo[2]) / n as f64,
+    ];
+    let mut random = Random(UNION_SEED);
+    let mut found = 0u64;
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..n {
+                // One sample per cell, offset inside it: the three draws are taken in this order,
+                // so the result only depends on the seed.
+                let (u, v, w) = (random.uniform(), random.uniform(), random.uniform());
+                let probe = [
+                    lo[0] + (i as f64 + u) * step[0],
+                    lo[1] + (j as f64 + v) * step[1],
+                    lo[2] + (k as f64 + w) * step[2],
+                ];
+                if inside(probe) {
+                    found += 1;
+                }
+            }
+        }
+    }
+    found as f64 * step[0] * step[1] * step[2]
 }

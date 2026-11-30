@@ -97,6 +97,14 @@ fn main() {
         );
     }
 
+    let (thinnest, thickest) = vessels
+        .capsules()
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+            (lo.min(c.r), hi.max(c.r))
+        });
+    println!("kept radii: thinnest {thinnest:.1} um, thickest {thickest:.1} um");
+
     let naive: f64 = vessels.capsules().iter().map(|c| c.volume_um3()).sum();
     let union = vessels.union_volume_um3();
     println!(

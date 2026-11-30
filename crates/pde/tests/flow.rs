@@ -44,10 +44,10 @@ fn perfusion(
         viscosity,
         k_along: Coefficient::Constant(k_along),
         k_across: Coefficient::Constant(k_across),
-        direction: Direction {
+        direction: Some(Direction {
             map: "direction".to_string(),
             g0,
-        },
+        }),
         boundaries: boundaries
             .iter()
             .map(|&(tag, pressure)| PressureBoundary {
@@ -288,6 +288,20 @@ fn uniform_flow() {
             }
         })
         .unwrap();
+}
+
+/// Without a direction there is no map to orient the permeability along, and `K` is isotropic
+/// `k_across * I`: the same uniform flow as `uniform_flow`, with a `k_along` that would give a
+/// very different one if it were used, and solved with no maps at all.
+#[test]
+fn flow_without_a_direction_is_isotropic() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, 2);
+    let mut perfusion = perfusion(1.0, [50.0, 2.0], 1e-6, &[("left", 1.0), ("right", 0.0)]);
+    perfusion.direction = None;
+    let maps = read_maps(&[], &mesh);
+    let flow = Flow::solve(&mesh, &perfusion, &maps, &ceed(), "").unwrap();
+    assert_uniform_velocity(&mesh, &flow, [2.0, 0.0]);
 }
 
 /// A manufactured pressure on the unit square, Dirichlet values on all four sides.

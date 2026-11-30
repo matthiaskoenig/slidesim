@@ -21,8 +21,8 @@
 //!   the [`mesher::TetQuality`] (the numbers of tetrahedra and vertices, the smallest and
 //!   largest dihedral angle in degrees and where the smallest is, the share of the dihedral
 //!   angles of at least 15 degrees, the number of pieces, and for a generated mesh the wall
-//!   deviation against the tolerance); for a generated mesh the smallest and largest ratio of an
-//!   edge length to the size field.
+//!   deviation against the tolerance, and for a mesh of vessel trees the [`mesher::VesselReport`]);
+//!   for a generated mesh the smallest and largest ratio of an edge length to the size field.
 //!
 //! The quality is printed in one line ([`quality_line`]), as a run prints it for a generated
 //! mesh; before it, for 3D lobules, one line per step of the mesher as it ends (see

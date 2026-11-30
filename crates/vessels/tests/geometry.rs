@@ -232,3 +232,36 @@ fn union_volume_is_below_the_naive_sum() {
         "union {union} against the grid {reference}: {error}"
     );
 }
+
+#[test]
+fn the_unmeshed_volume_is_the_union_of_the_dropped_capsules() {
+    // One thin capsule and one thick one, far enough apart not to meet.
+    let raw = arterial(vec![
+        segment([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], 50.0),
+        segment([0.0, 5000.0, 0.0], [1000.0, 5000.0, 0.0], 500.0),
+    ]);
+
+    // Nothing dropped, nothing unmeshed.
+    let all = Vessels::new(&raw, 0.0).unwrap();
+    assert_eq!(all.unmeshed_volume_um3(), 0.0);
+
+    // The thin one dropped: its own volume, to the accuracy of the sampling.
+    let some = Vessels::new(&raw, 100.0).unwrap();
+    assert_eq!(some.dropped_below_cutoff(), 1);
+    let exact = capsule_volume(1000.0, 50.0);
+    let estimate = some.unmeshed_volume_um3();
+    assert!(
+        (estimate - exact).abs() < 0.02 * exact,
+        "{estimate} is not within 2 % of {exact}"
+    );
+
+    // Both dropped: both volumes, and the kept union is then empty.
+    let none = Vessels::new(&raw, 2000.0).unwrap();
+    assert_eq!(none.union_volume_um3(), 0.0);
+    let exact = exact + capsule_volume(1000.0, 500.0);
+    let estimate = none.unmeshed_volume_um3();
+    assert!(
+        (estimate - exact).abs() < 0.02 * exact,
+        "{estimate} is not within 2 % of {exact}"
+    );
+}

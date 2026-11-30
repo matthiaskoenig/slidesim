@@ -66,10 +66,10 @@ fn perfusion([k_along, k_across]: [f64; 2], boundaries: &[(&str, f64)]) -> Perfu
         viscosity: 1.0,
         k_along: Coefficient::Constant(k_along),
         k_across: Coefficient::Constant(k_across),
-        direction: Direction {
+        direction: Some(Direction {
             map: "direction".to_string(),
             g0: 1e-6,
-        },
+        }),
         boundaries: boundaries
             .iter()
             .map(|&(tag, pressure)| PressureBoundary {

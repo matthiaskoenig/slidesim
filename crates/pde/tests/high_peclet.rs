@@ -48,10 +48,10 @@ fn flow_along_x(mesh: &Mesh, maps: &Maps) -> Flow {
         viscosity: 1.0,
         k_along: Coefficient::Constant(1.0),
         k_across: Coefficient::Constant(1.0),
-        direction: Direction {
+        direction: Some(Direction {
             map: "direction".to_string(),
             g0: 1e-6,
-        },
+        }),
         boundaries: [("left", SPEED), ("right", 0.0)]
             .iter()
             .map(|&(tag, pressure)| PressureBoundary {

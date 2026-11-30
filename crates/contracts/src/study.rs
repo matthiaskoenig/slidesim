@@ -260,7 +260,9 @@ fn any_coefficient_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema
 
 /// Darcy perfusion: the pressure field `p` solves `div(K grad p) = 0` with the pressures of
 /// `boundaries`; the flow is `u = -(K / viscosity) grad p`, with `K` anisotropic: `k_along`
-/// along the direction of the `direction` map, `k_across` across it.
+/// along the direction of the `direction` map, `k_across` across it. Without a `direction`
+/// there is no map to orient `K` along and it is isotropic `k_across * I`, which is what a
+/// scene with no maps (every scene of dimension 3 but the lobules) has to use.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Perfusion {
@@ -273,7 +275,10 @@ pub struct Perfusion {
     /// Permeability across the flow direction in um^2, must be > 0.
     #[schemars(schema_with = "positive_coefficient_schema")]
     pub k_across: Coefficient,
-    pub direction: Direction,
+    /// The map whose gradient orients `K`. Left out, `K` is isotropic `k_across * I` and
+    /// `k_along` is not used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
     /// Pressure boundary conditions by mesh tag, at least one, with unique tags.
     #[schemars(length(min = 1))]
     pub boundaries: Vec<PressureBoundary>,
@@ -311,7 +316,9 @@ pub fn check_maps(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     if let Some(p) = &study.perfusion {
         named.extend(p.k_along.maps());
         named.extend(p.k_across.maps());
-        named.push(&p.direction.map);
+        if let Some(direction) = &p.direction {
+            named.push(&direction.map);
+        }
     }
     let available: Vec<String> = scene.map_ids().into_iter().map(String::from).collect();
     match named.iter().find(|m| !available.iter().any(|a| a == *m)) {
@@ -795,12 +802,14 @@ impl Perfusion {
         self.k_along.validate("perfusion.k_along", Rule::Positive)?;
         self.k_across
             .validate("perfusion.k_across", Rule::Positive)?;
-        finite("perfusion.direction.g0", self.direction.g0)?;
-        if self.direction.g0 <= 0.0 {
-            return Err(invalid(format!(
-                "perfusion.direction.g0 must be > 0, got {}",
-                self.direction.g0
-            )));
+        if let Some(direction) = &self.direction {
+            finite("perfusion.direction.g0", direction.g0)?;
+            if direction.g0 <= 0.0 {
+                return Err(invalid(format!(
+                    "perfusion.direction.g0 must be > 0, got {}",
+                    direction.g0
+                )));
+            }
         }
         if self.boundaries.is_empty() {
             return Err(invalid(

@@ -584,10 +584,84 @@ pub fn mesh_serial(
                 MeshQuality::Triangles(quality),
             ))
         }
+        #[cfg(not(feature = "vessels"))]
         MeshSource::Vessels(spec) => Err(mesher(format!(
             "cannot mesh the vessel trees {}: this build of slidesim has no vessels support",
             spec.path.display()
         ))),
+        #[cfg(feature = "vessels")]
+        MeshSource::Vessels(spec) => {
+            let cannot = |e: &dyn std::fmt::Display| {
+                mesher(format!(
+                    "cannot mesh the vessel trees {}: {e}",
+                    spec.path.display()
+                ))
+            };
+            if scene.dimension != 3 {
+                return Err(mesher(format!(
+                    "the vessel trees {} are 3D, but the scene has dimension {}",
+                    spec.path.display(),
+                    scene.dimension
+                )));
+            }
+            let set = vessels::VesselTrees::load(&spec.path).map_err(|e| cannot(&e))?;
+            let trees =
+                vessels::Vessels::new(&set, spec.radius_cutoff_um).map_err(|e| cannot(&e))?;
+            let domain = trees.domain(spec).map_err(|e| cannot(&e))?;
+
+            // What the vessels cost, reported rather than compensated: the volume of the lumina
+            // the mesh does not hold, and the terminals which carry no condition of their own.
+            // Printed before the mesher's own lines, because it is what the mesher is about to
+            // spend its time on.
+            let [lo, hi] = spec.bounds_um;
+            let block_mm3 = (0..3).map(|k| (hi[k] - lo[k]) / 1e3).product::<f64>();
+            let of_tree = |tree: vessels::TreeId| {
+                let mine: Vec<usize> = (0..trees.discs().len())
+                    .filter(|&i| trees.discs()[i].tree == tree)
+                    .collect();
+                mesher::TerminalReport {
+                    tree: tree.letter().to_string(),
+                    total: mine.len(),
+                    swallowed: mine.iter().filter(|&&i| trees.is_swallowed(i)).count(),
+                    clipped: (mine.iter())
+                        .filter(|&&i| trees.is_clipped(i, spec.bounds_um))
+                        .count(),
+                }
+            };
+            let report = mesher::VesselReport {
+                union_mm3: trees.union_volume_um3() / 1e9,
+                unmeshed_mm3: trees.unmeshed_volume_um3() / 1e9,
+                below_cutoff: trees.dropped_below_cutoff(),
+                // The biliary tree is closed and has no terminal, so it has no line.
+                terminals: [vessels::TreeId::A, vessels::TreeId::P, vessels::TreeId::V]
+                    .map(of_tree)
+                    .to_vec(),
+            };
+            log(&format!(
+                "vessels: {} segments meshed, {} below the cutoff; lumina {:.0} mm^3, of which \
+                 {:.0} mm^3 ({:.2} % of the block) too thin to mesh",
+                trees.capsules().len(),
+                report.below_cutoff,
+                report.union_mm3,
+                report.unmeshed_mm3,
+                100.0 * report.unmeshed_mm3 / block_mm3,
+            ));
+            for tree in &report.terminals {
+                log(&format!(
+                    "vessels: tree {}: {} terminals, {} swallowed by another lumen, {} outside \
+                     the block",
+                    tree.tree, tree.total, tree.swallowed, tree.clipped
+                ));
+            }
+
+            let (mesh, mut quality) =
+                mesher::generate_volume(&domain, log).map_err(|e| cannot(&e))?;
+            quality.vessels = Some(report);
+            Ok((
+                GeneratedMesh::Tetrahedra(mesh),
+                MeshQuality::Tetrahedra(quality),
+            ))
+        }
         MeshSource::Lobules(spec) => {
             let cannot = |e: mesher::MesherError| match e {
                 // Its own message starts with "lobules: ".

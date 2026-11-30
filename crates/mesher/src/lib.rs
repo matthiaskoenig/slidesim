@@ -46,7 +46,7 @@ pub use lobules3d::{Lobules3d, MAX_WALL_OVER_RADIUS, Vessel};
 pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
-pub use tetra::{TetMesh, TetQuality};
+pub use tetra::{TerminalReport, TetMesh, TetQuality, VesselReport};
 pub use triangulate::triangulate;
 pub use volume::{LevelSet, Surface, VolumeDomain, generate_volume};
 
