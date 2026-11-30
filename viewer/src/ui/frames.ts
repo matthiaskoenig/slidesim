@@ -20,6 +20,12 @@ export interface LoadOptions {
   signal?: AbortSignal | undefined
   /** Ahead of the loads which are not. */
   urgent?: boolean | undefined
+  /**
+   * Whether the values go into the cache (default true). A read for the range over all times
+   * only needs the extent: its values are dropped, so that it does not push the frames shown out
+   * of the cache. A frame which another caller keeps is kept.
+   */
+  keep?: boolean | undefined
 }
 
 export interface FrameLoaderOptions {
@@ -48,6 +54,8 @@ interface Entry {
   waiters: number
   started: boolean
   urgent: boolean
+  /** Whether a caller keeps the values. */
+  keep: boolean
   start: () => void
 }
 
@@ -103,18 +111,19 @@ export class FrameLoader {
    * first; the request itself is cancelled once no caller waits for it any more.
    */
   load(layer: Layer, t: number, options: LoadOptions = {}): Promise<Float64Array> {
-    const { signal, urgent = false } = options
+    const { signal, urgent = false, keep = true } = options
     if (signal?.aborted) return Promise.reject(signal.reason as Error)
     const hit = this.peek(layer, t)
     if (hit) return Promise.resolve(hit)
     const key = frameKey(layer, t)
     let entry = this.entries.get(key)
     if (!entry) {
-      entry = this.enqueue(key, layer, t, urgent)
+      entry = this.enqueue(key, layer, t, urgent, keep)
     } else if (urgent && !entry.urgent) {
       entry.urgent = true
       if (!entry.started) this.queue = [entry, ...this.queue.filter((e) => e !== entry)]
     }
+    entry.keep ||= keep
     entry.waiters++
     const own = entry
     return new Promise<Float64Array>((resolve, reject) => {
@@ -136,7 +145,7 @@ export class FrameLoader {
     })
   }
 
-  private enqueue(key: string, layer: Layer, t: number, urgent: boolean): Entry {
+  private enqueue(key: string, layer: Layer, t: number, urgent: boolean, keep: boolean): Entry {
     const controller = new AbortController()
     let start: () => void = () => undefined
     const promise = new Promise<Float64Array>((resolve, reject) => {
@@ -150,7 +159,7 @@ export class FrameLoader {
             : this.source.cells(layer.id, t, signal)
         read
           .then((values) => {
-            this.store(key, values)
+            this.store(key, values, entry.keep)
             resolve(values)
           }, reject)
           .finally(() => {
@@ -165,7 +174,7 @@ export class FrameLoader {
     })
     // no caller left is no unhandled rejection
     promise.catch(() => undefined)
-    const entry: Entry = { promise, controller, waiters: 0, started: false, urgent, start }
+    const entry: Entry = { promise, controller, waiters: 0, started: false, urgent, keep, start }
     this.entries.set(key, entry)
     if (urgent) this.queue.unshift(entry)
     else this.queue.push(entry)
@@ -211,8 +220,9 @@ export class FrameLoader {
     }
   }
 
-  private store(key: string, values: Float64Array): void {
+  private store(key: string, values: Float64Array, keep: boolean): void {
     this.extents.set(key, extent(values) ?? null)
+    if (!keep) return
     // a load given up whose read still arrived, and the new load of the same frame, both store
     // it: the old copy's bytes go before the new one's count
     const old = this.cache.get(key)

@@ -8,10 +8,21 @@ export class LruBytes<V> {
 
   constructor(
     /** The bytes the entries may hold together. */
-    readonly budget: number,
+    private limit: number,
     /** Called with each entry which leaves the cache (evicted, replaced, deleted or cleared). */
     private readonly release: (value: V) => void = () => undefined,
   ) {}
+
+  /** The bytes the entries may hold together. */
+  get budget(): number {
+    return this.limit
+  }
+
+  /** A new budget; a smaller one evicts down to it, but for `keep`. */
+  setBudget(bytes: number, keep: ReadonlySet<string> = new Set()): void {
+    this.limit = bytes
+    this.evict(keep)
+  }
 
   /** The bytes of the entries. */
   get bytes(): number {
@@ -51,7 +62,7 @@ export class LruBytes<V> {
   /** Evicts the least recently used entries but `keep` until the bytes are within the budget. */
   evict(keep: ReadonlySet<string> = new Set()): void {
     for (const [key, entry] of this.entries) {
-      if (this.total <= this.budget) return
+      if (this.total <= this.limit) return
       if (keep.has(key)) continue
       this.entries.delete(key)
       this.total -= entry.bytes

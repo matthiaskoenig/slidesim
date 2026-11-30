@@ -141,9 +141,10 @@ async function openLive(
   page.on('response', (response) => {
     if (response.status() >= 400) errors.push(`${String(response.status())} ${response.url()}`)
   })
+  // documents loaded: not the changes of the URL within one (`?vars=` as the variables change)
   let loads = 0
-  page.on('framenavigated', (frame) => {
-    if (frame === page.mainFrame()) loads += 1
+  page.on('domcontentloaded', () => {
+    loads += 1
   })
   const workers: string[] = []
   const live = new Set<Worker>()
@@ -215,13 +216,24 @@ function timeSlider(page: Page): Locator {
   return page.getByRole('slider', { name: 'Time' })
 }
 
-/** The time bar covers the `n` output times of a run, `last` the text of the last one. */
-async function expectTimeBar(page: Page, n: number, last: string): Promise<void> {
+/**
+ * The time bar covers the `n` output times of a run, `last` the text of the last one, the panels
+ * of `layers` drawn at it.
+ */
+async function expectTimeBar(
+  page: Page,
+  n: number,
+  last: string,
+  layers: string[] = ['field:S'],
+): Promise<void> {
   await expect(timeSlider(page)).toHaveAttribute('max', String(n - 1))
   await expect(timeSlider(page)).toHaveValue(String(n - 1))
   await expect(page.locator('.time-end')).toHaveText(last)
   const viewer = page.locator('.viewer')
-  await expect(viewer).toHaveAttribute('data-drawn', `field:S@${String(n - 1)}`)
+  await expect(viewer).toHaveAttribute(
+    'data-drawn',
+    layers.map((layer) => `${layer}@${String(n - 1)}`).join(' '),
+  )
   await expect(viewer).toHaveAttribute('data-busy', 'false')
 }
 
@@ -426,6 +438,10 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   // the 6 output times of 5 min, the newest drawn
   await expectTimeBar(page, 6, `300${NBSP}s`)
   await expect(page.locator('.status')).toHaveText('6 times')
+  // the defaults: the edges drawn, the range over all times computed, playback looping
+  await expect(page.getByRole('checkbox', { name: 'Edges' })).toBeChecked()
+  await expect(page.getByLabel('Range of S', { exact: true })).toHaveValue('all')
+  await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'true')
   await expectSameAsNode(run, 'live page on 2 kernel workers')
   // the drawing is that of the worker's frame: a field which varies, and the probe at a vertex
   // reads the value of the same run in Node
@@ -441,7 +457,7 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   await expect(probe).toHaveAttribute('data-value', /./)
   relative1e6(Number(await probe.getAttribute('data-value')), node.S[v] ?? NaN)
   // a cell value: flat over the triangles of its element
-  await page.getByRole('combobox', { name: 'Layer' }).selectOption('cells:protein')
+  await page.getByLabel('Variable of panel 1').selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
   await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
   const cellColours = await canvasColours(page)
@@ -498,7 +514,13 @@ test('live_stop_and_restart', async ({ browser }) => {
   const frames = (stopped.frame?.index ?? 0) + 1
   await expect(timeSlider(page)).toHaveAttribute('max', String(frames - 1))
   await expect(page.locator('.status')).toHaveText(`${String(frames)} of 241 times computed`)
-  // a new run covers its own times
+  // a new run covers its own times, with the variables chosen before it
+  await page.getByRole('button', { name: 'Add variable' }).click()
+  await page.locator('[role="menuitem"][data-layer="field:P"]').click()
+  await expect(page.locator('.view-panel')).toHaveCount(2)
+  // and the session's toggles: not looping, no edges
+  await page.getByRole('button', { name: 'Loop' }).click()
+  await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
   await page.locator('#minutes').fill('1')
   await page.locator('#run').click()
   await page.waitForFunction(
@@ -507,7 +529,10 @@ test('live_stop_and_restart', async ({ browser }) => {
     null,
     { timeout: 100_000 },
   )
-  await expectTimeBar(page, 2, `60${NBSP}s`)
+  await expectTimeBar(page, 2, `60${NBSP}s`, ['field:S', 'field:P'])
+  await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByRole('checkbox', { name: 'Edges' })).not.toBeChecked()
+  expect(new URL(page.url()).searchParams.get('vars')).toBe('S,P')
   expect(count(workers)).toEqual({ 'worker.mjs': 2, 'kernel-worker.mjs': 4 })
   expect(errors).toEqual([])
 })

@@ -1,35 +1,55 @@
 <!--
-  The viewer of one source: its state (the layer, the time, the colormap and range, the lines, the
-  probe and the pinned point, playback, the slide under the mesh) and the layout of the toolbar,
-  the canvas, the time bar, the legend, the probe and the time course. Frames load through one
-  loader (at most 4 requests in flight); the canvas always ends on the time the slider shows. The
-  slide of `slide` (a URL) is shown when the result lies in its frame, with its pixel size.
+  The viewer of one source: its state and the layout of the toolbar, the view panels, the time
+  bar, and beside them the legends, the probe and the time course. Each selected variable has a
+  panel of its own (panel.ts: its colormap, range, frame and time course); the panels share the
+  camera, the time, the probe and the pinned point, the slide under the mesh and the lines over
+  it. Frames load through one loader (at most 4 requests in flight), which every panel uses; each
+  canvas always ends on the time the slider shows. The slide of `slide` (a URL) is shown when the
+  result lies in its frame, with its pixel size.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import type { ColormapName } from '../gpu/colormap'
-import { cellIndexOfTriangles, perTriangle } from '../gpu/geometry'
-import type { SlideState } from '../gpu/renderer'
-import { openSlide, shownSlideName, slideMismatch, type SlideSource } from '../source/slide'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
+import { cellIndexOfTriangles } from '../gpu/geometry'
+import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
+import {
+  openSlide,
+  shareTiles,
+  shownSlideName,
+  slideMismatch,
+  type SlideSource,
+} from '../source/slide'
 import type { ResultSource } from '../source/types'
+import { CameraLink } from './camera'
 import ColorLegend from './ColorLegend.vue'
-import { fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
-import { extent, FrameLoader, isAbort, layerKey, type Layer } from './frames'
-import { interpolate, Locator, type Hit } from './locate'
+import { displayUnits, fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
+import { FrameLoader, isAbort } from './frames'
+import { panelGrid } from './layout'
+import { Locator } from './locate'
 import MeshView from './MeshView.vue'
+import { createPanel, frameKey, layerOf, type Panel } from './panel'
+import { nextTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
-import { resolveRange, unionOf, type RangeMode } from './range'
+import { useSession } from './session'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
-import type { CoursePoint, LayerOption, MeshValues, ViewerStatus } from './types'
+import { tagColour } from '../gpu/style'
+import type { CourseSeries, LayerOption, ProbeRow, ViewerStatus } from './types'
+import { formatVars, parseVars, selectionOf } from './vars'
 
 const props = defineProps<{
   source: ResultSource
   /** The URL of the slide pyramid (OME-Zarr) to draw under the mesh. */
   slide?: string | undefined
+  /** The variables to show, as the URL holds them (`S,protein`); else the first. */
+  vars?: string | undefined
 }>()
-const emit = defineEmits<{ status: [status: ViewerStatus]; error: [message: string] }>()
+const emit = defineEmits<{
+  status: [status: ViewerStatus]
+  error: [message: string]
+  /** The user changed the variables shown: as the URL holds them. */
+  vars: [vars: string]
+}>()
 
 const source = props.source
 const mesh = source.mesh
@@ -40,7 +60,7 @@ const loader = new FrameLoader(source)
 const locator = new Locator(mesh)
 const cellIndex = cellIndexOfTriangles(mesh.element, source.cellElement)
 
-// what is drawn
+// the variables: fields and cell values
 const layers = computed<LayerOption[]>(() => [
   ...meta.value.fields.map((f) => ({
     key: `field:${f.id}`,
@@ -55,20 +75,28 @@ const layers = computed<LayerOption[]>(() => [
     units: '',
   })),
 ])
-const layerChoice = ref(layers.value[0]?.key ?? '')
-const layerOption = computed(() => layers.value.find((l) => l.key === layerChoice.value))
-// of the choice alone: the same object while the choice stays (a refresh renews the options)
-const layer = computed<Layer | undefined>(() => {
-  const [kind, ...id] = layerChoice.value.split(':')
-  return kind === 'field' || kind === 'cells' ? { kind, id: id.join(':') } : undefined
+/** The keys of the variables shown, a panel each, in their order. */
+const selected = ref<string[]>(selectionOf(props.vars, layers.value))
+watch(
+  () => props.vars,
+  (text) => {
+    const keys = parseVars(text, layers.value)
+    if (keys.length > 0 && keys.join() !== selected.value.join()) selected.value = keys
+  },
+)
+watch(selected, (keys) => {
+  emit('vars', formatVars(keys, layers.value))
 })
-const units = computed(() => layerOption.value?.units ?? '')
+// names the store does not have leave the address as they left the view
+if (props.vars !== undefined && formatVars(selected.value, layers.value) !== props.vars) {
+  emit('vars', formatVars(selected.value, layers.value))
+}
+
+// what the panels share; looping and the edges are the session's (they stay for the next store)
+const session = useSession()
 const t = ref(0)
-const colormap = ref<ColormapName>('viridis')
-const rangeMode = ref<RangeMode>('time')
-const fixed = ref<[number, number]>([0, 1])
 const opacity = ref(1)
-const edges = ref(false)
+const edges = toRef(session, 'edges')
 // in the store's order (the keys of mesh.tags follow the order their reads finished)
 const tagNames = meta.value.tags.map((tag) => tag.name).filter((name) => name in mesh.tags)
 /** The tags drawn, in that order, whatever order they were switched on in. */
@@ -76,11 +104,78 @@ const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(n
 // the outlines of the walls (edge tags) are on at first, the areas off
 const tags = ref(meta.value.tags.filter((tag) => tag.dim === 1).map((tag) => tag.name))
 const playing = ref(false)
+const loop = toRef(session, 'loop')
 const speed = ref(2)
+const camera = new CameraLink()
 /** A load of the store's values failed (cleared by the next which succeeds). */
 const frameError = ref('')
 /** Looking for new times failed (cleared by the next refresh which succeeds). */
 const refreshError = ref('')
+
+// the probe and the pinned point: one for all panels
+const hover = shallowRef<[number, number]>()
+/** The panel the pointer is over: the others mark the probe's point. */
+const hoverPanel = ref<string>()
+const hoverHit = computed(() => (hover.value ? locator.find(...hover.value) : undefined))
+const pin = shallowRef<[number, number]>()
+const pinHit = computed(() => (pin.value ? locator.find(...pin.value) : undefined))
+
+/** The loading of the slide's tiles, by panel. */
+const slideStates = ref<Record<string, SlideState>>({})
+// the panels, one per selected variable: made when it is selected, freed when it is not
+const panels = shallowRef<Panel[]>([])
+const context = {
+  source,
+  loader,
+  cellIndex,
+  written,
+  t,
+  hoverHit,
+  pinHit,
+  fail: failFrame,
+  loaded: () => {
+    frameError.value = ''
+  },
+  scales: session.scales,
+}
+watch(
+  selected,
+  (keys) => {
+    const before = new Map(panels.value.map((p) => [p.key, p]))
+    const next: Panel[] = []
+    for (const key of keys) {
+      const layer = layerOf(key)
+      if (!layer) continue
+      next.push(before.get(key) ?? createPanel(key, layer, context))
+      before.delete(key)
+    }
+    for (const gone of before.values()) gone.dispose()
+    // the slide states of the panels which went go with them
+    slideStates.value = Object.fromEntries(
+      Object.entries(slideStates.value).filter(([key]) => keys.includes(key)),
+    )
+    panels.value = next
+  },
+  { immediate: true },
+)
+const optionOf = (key: string) => layers.value.find((l) => l.key === key)
+const labelOf = (key: string) => optionOf(key)?.id ?? ''
+const unitsOf = (key: string) => optionOf(key)?.units ?? ''
+
+// the layout of the panels: by their number, and the width of their room
+const stage = ref<HTMLDivElement>()
+const stageWidth = ref(0)
+let stageObserver: ResizeObserver | undefined
+onMounted(() => {
+  // before the first paint (a ResizeObserver reports before it): no jump of the layout
+  stageObserver = new ResizeObserver(([entry]) => {
+    if (entry) stageWidth.value = entry.contentRect.width
+  })
+  if (stage.value) stageObserver.observe(stage.value)
+})
+const grid = computed(() => panelGrid(panels.value.length, stageWidth.value))
+/** The cells of the grid which no panel takes. */
+const spare = computed(() => grid.value.cols * grid.value.rows - panels.value.length)
 
 // the slide under the mesh
 const slideSource = shallowRef<SlideSource>()
@@ -91,12 +186,13 @@ const slideOn = ref(true)
 const brightness = ref(0)
 const contrast = ref(1)
 const slideOpacity = ref(1)
-const slideState = ref<SlideState>({ loading: 0 })
 const slideDisplay = computed(() => ({
   brightness: brightness.value,
   contrast: contrast.value,
   opacity: slideOpacity.value,
 }))
+/** The panels share the bytes of the tiles on the GPU: each shows its part of the room. */
+const slideCache = computed(() => SLIDE_CACHE_BYTES / Math.max(panels.value.length, 1))
 /** The mesh's opacity once a slide is under it: the slide shows through. */
 const OPACITY_OVER_SLIDE = 0.6
 let slideRequest = 0
@@ -116,7 +212,8 @@ watch(
         slideError.value = message(mismatch)
         return
       }
-      slideSource.value = opened
+      // a tile all panels show loads once
+      slideSource.value = shareTiles(opened)
       opacity.value = Math.min(opacity.value, OPACITY_OVER_SLIDE)
     } catch (e) {
       if (mine === slideRequest) slideError.value = message(e)
@@ -126,252 +223,47 @@ watch(
   },
   { immediate: true },
 )
-
-// the frame on the canvas: the one of the slider's time once it is loaded
-interface Frame {
-  layer: Layer
-  t: number
-  values: Float64Array
-  extent: [number, number] | undefined
-}
-const frame = shallowRef<Frame>()
-const frameLoading = ref(false)
-const busyLoads = ref(0)
-const offBusy = loader.onBusy(() => (busyLoads.value = loader.busy))
-const drawn = ref('')
-const drawnRange = ref('')
-
-const frameKey = (l: Layer | undefined, time: number) => (l ? `${layerKey(l)}@${String(time)}` : '')
-
-/** The values for the canvas: nodal for a field, one per triangle for a cell value. */
-const meshValues = computed<MeshValues | undefined>(() => {
-  const f = frame.value
-  if (!f) return undefined
-  const key = frameKey(f.layer, f.t)
-  if (f.layer.kind === 'field') return { key, kind: 'nodal', data: f.values }
-  return { key, kind: 'element', data: perTriangle(cellIndex, f.values) }
-})
-
-let frameController: AbortController | undefined
-/** The frame being loaded for the canvas. */
-let loadingKey = ''
-watch(
-  [layer, t, written],
-  ([l, time, w]) => {
-    // more times written: the load of this frame goes on
-    if (frameController && loadingKey === frameKey(l, time)) return
-    frameController?.abort()
-    frameController = undefined
-    frameLoading.value = false
-    if (!l || time >= w) return
-    if (frame.value && frameKey(frame.value.layer, frame.value.t) === frameKey(l, time)) return
-    const show = (values: Float64Array) => {
-      frame.value = { layer: l, t: time, values, extent: extent(values) }
-    }
-    const hit = loader.peek(l, time)
-    if (hit) {
-      show(hit)
-      return
-    }
-    const controller = new AbortController()
-    frameController = controller
-    loadingKey = frameKey(l, time)
-    frameLoading.value = true
-    loader
-      .load(l, time, { signal: controller.signal, urgent: true })
-      .then((values) => {
-        if (controller.signal.aborted) return
-        frameError.value = ''
-        show(values)
-      })
-      .catch(failFrame)
-      .finally(() => {
-        if (frameController !== controller) return
-        frameController = undefined
-        frameLoading.value = false
-      })
-  },
-  { immediate: true },
-)
-
-// the range over all written times: every frame of the layer, loaded in the background; when
-// more times are written, only those load, and their extents join the known one
-const allExtent = shallowRef<[number, number]>()
-const allProgress = ref<[number, number]>()
-let allController: AbortController | undefined
-/** The extent of the layer's times `0 .. upTo - 1`, once all of them were loaded. */
-let allKnown: { layer: Layer; upTo: number; extent: [number, number] | undefined } | undefined
-watch(
-  [layer, written, rangeMode],
-  ([l, w, mode]) => {
-    allController?.abort()
-    allController = undefined
-    if (allKnown && allKnown.layer !== l) {
-      allKnown = undefined
-      allExtent.value = undefined
-    }
-    if (!l || mode !== 'all') {
-      allProgress.value = undefined
-      return
-    }
-    const known = allKnown ?? { layer: l, upTo: 0, extent: undefined }
-    if (known.upTo >= w) {
-      allExtent.value = known.extent
-      allProgress.value = undefined
-      return
-    }
-    const controller = new AbortController()
-    allController = controller
-    const times = Array.from({ length: w - known.upTo }, (_, k) => known.upTo + k)
-    let done = known.upTo + times.filter((k) => loader.extent(l, k) !== undefined).length
-    allProgress.value = [done, w]
-    Promise.all(
-      times.map(async (k) => {
-        if (loader.extent(l, k) !== undefined) return
-        await loader.load(l, k, { signal: controller.signal })
-        done++
-        if (!controller.signal.aborted) allProgress.value = [done, w]
-      }),
-    )
-      .then(() => {
-        if (controller.signal.aborted) return
-        const extent = unionOf([
-          known.extent ?? null,
-          ...times.map((k) => loader.extent(l, k) ?? null),
-        ])
-        allKnown = { layer: l, upTo: w, extent }
-        allExtent.value = extent
-        allProgress.value = undefined
-      })
-      .catch(failFrame)
-  },
-  { immediate: true },
-)
-
-const range = computed(() =>
-  resolveRange({
-    mode: rangeMode.value,
-    frame: frame.value?.extent,
-    all: allExtent.value,
-    fixed: fixed.value,
+const slideStateList = computed(() =>
+  panels.value.flatMap((p) => {
+    const state = slideStates.value[p.key]
+    return state ? [state] : []
   }),
 )
 
-const rangeNote = computed(() => {
-  if (rangeMode.value === 'fixed') return 'Fixed range'
-  if (rangeMode.value === 'time') return 'Range of this time'
-  const progress = allProgress.value
-  if (progress)
-    return `Range of all times: loading ${String(progress[0])} of ${String(progress[1])}`
-  return `Range of all ${String(written.value)} times`
-})
+/** Every panel shows the frame of the time shown. */
+const allDrawn = computed(() => panels.value.every((p) => p.drawn === frameKey(p.layer, t.value)))
 
-// the probe and the pinned point
-const hover = shallowRef<[number, number]>()
-const hoverHit = computed(() => (hover.value ? locator.find(...hover.value) : undefined))
-const pin = shallowRef<[number, number]>()
-const pinHit = computed(() => (pin.value ? locator.find(...pin.value) : undefined))
-
-/** The value of `values` (of `l`) at `hit`. */
-function sample(l: Layer, values: Float64Array, hit: Hit): number {
-  if (l.kind === 'field') return interpolate(hit, values)
-  const i = cellIndex[hit.triangle] ?? -1
-  return i < 0 ? NaN : (values[i] ?? NaN)
-}
-
-const probeValue = computed(() => {
-  const f = frame.value
-  const hit = hoverHit.value
-  if (!f || !hit) return undefined
-  const v = sample(f.layer, f.values, hit)
-  return Number.isNaN(v) ? undefined : v
-})
-
-const course = shallowRef<CoursePoint[]>([])
-const courseProgress = ref<[number, number]>()
-let courseController: AbortController | undefined
-/** The points of the course shown: a new point or layer starts again, more times add to it. */
-let courseKnown: { hit: Hit; layer: Layer; points: CoursePoint[] } | undefined
-watch(
-  [pinHit, layer, written],
-  ([hit, l, w]) => {
-    courseController?.abort()
-    courseController = undefined
-    courseProgress.value = undefined
-    if (!courseKnown || courseKnown.hit !== hit || courseKnown.layer !== l) {
-      courseKnown = undefined
-      course.value = []
-    }
-    if (!hit || !l) return
-    const have = courseKnown?.points ?? []
-    if (have.length >= w) return
-    const controller = new AbortController()
-    courseController = controller
-    let done = have.length
-    courseProgress.value = [done, w]
-    Promise.all(
-      Array.from({ length: w - have.length }, async (_, i) => {
-        const k = have.length + i
-        const values = await loader.load(l, k, { signal: controller.signal })
-        done++
-        if (!controller.signal.aborted) courseProgress.value = [done, w]
-        return { t: k, time: source.times[k] ?? 0, value: sample(l, values, hit) }
-      }),
-    )
-      .then((points) => {
-        if (controller.signal.aborted) return
-        courseKnown = { hit, layer: l, points: [...have, ...points] }
-        course.value = courseKnown.points
-        courseProgress.value = undefined
-      })
-      .catch(failFrame)
-  },
-  { immediate: true },
-)
-
-const courseNote = computed(() => {
-  if (pin.value && !pinHit.value) return 'The pinned point is off the mesh.'
-  const progress = courseProgress.value
-  if (progress) return `Loading ${String(progress[0])} of ${String(progress[1])} times…`
-  return ''
-})
-
-// playback: one output time after the other, each once it is on the screen
+// playback: one output time after the other, each once every panel shows it; after the last, the
+// first again while looping
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastStep = 0
-let aheadController: AbortController | undefined
 watch(playing, (on) => {
-  aheadController?.abort()
-  aheadController = undefined
+  for (const p of panels.value) p.stopAhead()
   if (!on) return
   if (t.value >= written.value - 1) t.value = 0
   lastStep = performance.now()
-  aheadController = new AbortController()
 })
-watch([playing, drawn, speed, t, written], step)
+watch([playing, allDrawn, speed, t, written, loop], step)
 
 function step(): void {
   clearTimeout(timer)
   timer = undefined
   if (!playing.value) return
-  if (t.value >= written.value - 1) {
+  const next = nextTime(t.value, written.value, loop.value)
+  if (next === undefined) {
     playing.value = false
     return
   }
-  if (drawn.value !== frameKey(layer.value, t.value)) return
+  if (!allDrawn.value) return
   // the next frames ahead, so that they are there in time
-  const l = layer.value
-  if (l) {
-    for (const k of [t.value + 1, t.value + 2]) {
-      if (k < written.value) {
-        loader.load(l, k, { signal: aheadController?.signal }).catch(failFrame)
-      }
-    }
-  }
+  const after = nextTime(next, written.value, loop.value)
+  for (const p of panels.value) p.prefetch(after === undefined ? [next] : [next, after])
   const wait = Math.max(0, lastStep + 1000 / speed.value - performance.now())
   timer = setTimeout(() => {
     lastStep = performance.now()
-    t.value = Math.min(t.value + 1, written.value - 1)
+    const to = nextTime(t.value, written.value, loop.value)
+    if (to === undefined) playing.value = false
+    else t.value = to
   }, wait)
 }
 
@@ -380,6 +272,8 @@ const REFRESH_MS = 5000
 let refreshing: Promise<void> | undefined
 let polling: ReturnType<typeof setTimeout> | undefined
 let alive = true
+const busyLoads = ref(0)
+const offBusy = loader.onBusy(() => (busyLoads.value = loader.busy))
 const offChange = source.on('change', () => {
   const was = written.value
   meta.value = source.meta
@@ -421,7 +315,8 @@ onBeforeUnmount(() => {
   alive = false
   clearTimeout(timer)
   clearTimeout(polling)
-  for (const c of [frameController, allController, courseController, aheadController]) c?.abort()
+  stageObserver?.disconnect()
+  for (const p of panels.value) p.dispose()
   offBusy()
   offChange()
 })
@@ -439,30 +334,28 @@ function message(e: unknown): string {
   return /[.!?]$/.test(capital) ? capital : `${capital}.`
 }
 
-function onDrawn(key: string, r: string): void {
-  drawn.value = key
-  drawnRange.value = r
+function onHover(key: string, um: [number, number] | null): void {
+  hover.value = um ?? undefined
+  hoverPanel.value = um ? key : undefined
 }
 
-/** What the toolbar asks of the canvas. */
-const meshView = ref<{ fit: () => void }>()
-
-function fitView(): void {
-  meshView.value?.fit()
+function onSlide(key: string, state: SlideState): void {
+  slideStates.value = { ...slideStates.value, [key]: state }
 }
 
 const status = computed<ViewerStatus>(() => {
-  const want = frameKey(layer.value, t.value)
-  const r = range.value
-  const behind =
-    written.value > 0 &&
-    layer.value !== undefined &&
-    (drawn.value !== want || drawnRange.value !== `${String(r[0])},${String(r[1])}`)
-  const slideBusy = slideOpening.value || (slideSource.value && slideState.value.loading > 0)
+  const list = panels.value
+  const behind = written.value > 0 && list.some((p) => !p.current)
+  const slideBusy =
+    slideOpening.value || (slideSource.value && slideStateList.value.some((s) => s.loading > 0))
   return {
-    drawn: drawn.value,
-    drawnRange: drawnRange.value,
-    busy: busyLoads.value > 0 || frameLoading.value || behind || !!slideBusy,
+    drawn: list.every((p) => p.drawn) ? list.map((p) => p.drawn).join(' ') : '',
+    drawnRange: list.every((p) => p.drawnRange) ? list.map((p) => p.drawnRange).join(' ') : '',
+    busy:
+      busyLoads.value > 0 ||
+      list.some((p) => p.frameLoading || p.scanning) ||
+      behind ||
+      !!slideBusy,
   }
 })
 watch(
@@ -473,15 +366,18 @@ watch(
   { immediate: true },
 )
 
-/** What went wrong, over the canvas: loading values, looking for new times, the slide. */
-const stageErrors = computed(() =>
-  [
-    frameError.value,
-    refreshError.value,
-    slideError.value,
-    slideSource.value && slideState.value.error ? message(slideState.value.error) : '',
-  ].filter(Boolean),
-)
+/** What went wrong, over the canvases: loading values, looking for new times, the slide. */
+const stageErrors = computed(() => {
+  const tileError = slideSource.value ? slideStateList.value.find((s) => s.error)?.error : undefined
+  return [
+    ...new Set([
+      frameError.value,
+      refreshError.value,
+      slideError.value,
+      tileError ? message(tileError) : '',
+    ]),
+  ].filter(Boolean)
+})
 
 const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
@@ -490,7 +386,10 @@ const progressText = computed(() =>
     ? ' times'
     : ` of ${String(T)} times ${source.kind === 'live' ? 'computed' : 'written'}`,
 )
-const timeShown = computed(() => formatTime(source.times[frame.value?.t ?? 0] ?? 0, unit))
+/** The time of the frames shown (the first panel's: they show the same). */
+const timeShown = computed(() =>
+  formatTime(source.times[panels.value[0]?.frame?.t ?? 0] ?? 0, unit),
+)
 /** The study by name; the scene, and the slide it lies on, beside it. */
 const title = computed(() => fileTitle(meta.value.study))
 const facts = computed(() => {
@@ -508,17 +407,43 @@ const facts = computed(() => {
   return out
 })
 
-/** The canvas in words: the layer, the time, the colormap and its range. */
-const canvasDescription = computed(() => {
-  const name = layerOption.value?.id ?? ''
-  if (!frame.value) return `The mesh of ${title.value}`
-  const [lo, hi] = range.value
-  const u = units.value
+/** A panel's canvas in words: the variable, the time, the colormap and its range. */
+function describe(p: Panel): string {
+  const name = labelOf(p.key)
+  if (!p.frame) return `The mesh of ${title.value}`
+  const [lo, hi] = p.range
+  const u = unitsOf(p.key)
   return (
-    `${readable(name)} on the mesh at ${timeShown.value}, ${colormap.value} from ` +
+    `${readable(name)} on the mesh at ${timeShown.value}, ${p.colormap} from ` +
     `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
   )
+}
+
+const probeRows = computed<ProbeRow[]>(() =>
+  panels.value.map((p) => ({
+    key: p.key,
+    label: labelOf(p.key),
+    units: unitsOf(p.key),
+    value: p.probeValue,
+  })),
+)
+const courseSeries = computed<CourseSeries[]>(() =>
+  panels.value.map((p) => ({
+    key: p.key,
+    label: labelOf(p.key),
+    units: unitsOf(p.key),
+    points: p.course,
+  })),
+)
+const courseNote = computed(() => {
+  if (pin.value && !pinHit.value) return 'The pinned point is off the mesh.'
+  const progress = panels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
+  if (progress.length === 0) return ''
+  const done = progress.reduce((sum, [d]) => sum + d, 0)
+  const of = progress.reduce((sum, [, n]) => sum + n, 0)
+  return `Loading ${String(done)} of ${String(of)} times…`
 })
+const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 </script>
 
 <template>
@@ -549,10 +474,7 @@ const canvasDescription = computed(() => {
       </div>
     </header>
     <ToolBar
-      v-model:layer="layerChoice"
-      v-model:colormap="colormap"
-      v-model:range-mode="rangeMode"
-      v-model:fixed="fixed"
+      v-model:selected="selected"
       v-model:opacity="opacity"
       v-model:edges="edges"
       v-model:tags="tags"
@@ -563,30 +485,51 @@ const canvasDescription = computed(() => {
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
-      :range="range"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
-      @fit="fitView"
+      @fit="camera.fit()"
     />
-    <div class="stage">
-      <MeshView
-        ref="meshView"
-        :mesh="mesh"
-        :values="meshValues"
-        :colormap="colormap"
-        :range="range"
-        :opacity="opacity"
-        :edges="edges"
-        :tags="tags"
-        :pin="pin"
-        :description="canvasDescription"
-        :slide="slideOn ? slideSource : undefined"
-        :slide-display="slideDisplay"
-        @slide="(state) => (slideState = state)"
-        @hover="(um) => (hover = um ?? undefined)"
-        @pin="(um) => (pin = um)"
-        @drawn="onDrawn"
-        @error="(message) => emit('error', message)"
-      />
+    <div
+      ref="stage"
+      class="stage"
+      :style="{ '--cols': String(grid.cols), '--rows': String(grid.rows) }"
+      :class="{ several: panels.length > 1 }"
+    >
+      <div class="view-panels">
+        <div
+          v-for="p in panels"
+          :key="p.key"
+          class="view-panel"
+          :data-layer="p.key"
+          :data-drawn="p.drawn"
+        >
+          <MeshView
+            :mesh="mesh"
+            :values="p.meshValues"
+            :colormap="p.colormap"
+            :range="p.range"
+            :opacity="opacity"
+            :edges="edges"
+            :tags="tags"
+            :pin="pin"
+            :cursor="hoverPanel === p.key ? undefined : hover"
+            :camera="camera"
+            :description="describe(p)"
+            :slide="slideOn ? slideSource : undefined"
+            :slide-display="slideDisplay"
+            :slide-cache="slideCache"
+            @slide="(state) => onSlide(p.key, state)"
+            @hover="(um) => onHover(p.key, um)"
+            @pin="(um) => (pin = um)"
+            @drawn="p.onDrawn"
+            @error="(message) => emit('error', message)"
+          />
+          <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true"
+            >{{ labelOf(p.key)
+            }}<template v-if="unitsOf(p.key)"> ({{ displayUnits(unitsOf(p.key)) }})</template></span
+          >
+        </div>
+        <div v-for="k in spare" :key="`spare${String(k)}`" class="view-panel-spare"></div>
+      </div>
       <p v-if="written === 0" class="stage-note">
         No output time is {{ source.kind === 'live' ? 'computed' : 'written' }} yet.
       </p>
@@ -597,6 +540,7 @@ const canvasDescription = computed(() => {
     <TimeBar
       v-model:t="t"
       v-model:playing="playing"
+      v-model:loop="loop"
       v-model:speed="speed"
       class="times"
       :times="source.times"
@@ -604,27 +548,29 @@ const canvasDescription = computed(() => {
       :unit="unit"
     />
     <aside class="side">
-      <ColorLegend
-        :colormap="colormap"
-        :range="range"
-        :label="layerOption?.id ?? ''"
-        :units="units"
-        :tags="tagsShown"
-        :note="rangeNote"
-      />
-      <ProbeReadout
-        :label="layerOption?.id ?? ''"
-        :units="units"
-        :value="probeValue"
-        :um="hover"
-        :time="timeShown"
-      />
+      <div class="legends">
+        <ColorLegend
+          v-for="p in panels"
+          :key="p.key"
+          v-model:colormap="p.colormap"
+          v-model:range-mode="p.rangeMode"
+          v-model:fixed="p.fixed"
+          :range="p.range"
+          :label="labelOf(p.key)"
+          :units="unitsOf(p.key)"
+          :note="p.rangeNote"
+        />
+        <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
+          <li v-for="name in tagsShown" :key="name">
+            <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
+          </li>
+        </ul>
+      </div>
+      <ProbeReadout :rows="probeRows" :um="hover" :time="timeShown" />
       <TimeCourse
-        :label="layerOption?.id ?? ''"
-        :units="units"
+        :series="courseSeries"
         :unit="unit"
         :pin="pin"
-        :points="course"
         :t="t"
         :time="source.times[t] ?? 0"
         :note="courseNote"
@@ -741,6 +687,49 @@ h1 {
   background: var(--_bg-soft);
 }
 
+/* the panels in their grid, a line between them */
+.view-panels {
+  display: grid;
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  gap: 1px;
+  height: 100%;
+}
+
+.several .view-panels {
+  background: var(--_line);
+}
+
+.view-panel {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: var(--_bg-soft);
+}
+
+.view-panel-spare {
+  background: var(--_bg-soft);
+}
+
+/* the variable of a panel, over its top left corner */
+.view-panel-label {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  max-width: calc(100% - 32px);
+  overflow: hidden;
+  padding: 1px 7px;
+  border: 1px solid var(--_line);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--_bg-card) 88%, transparent);
+  color: var(--_fg);
+  font-size: var(--_font-size-small);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .stage-note {
   position: absolute;
   inset: 0;
@@ -756,6 +745,27 @@ h1 {
   grid-area: times;
   padding: 10px 16px;
   border-top: 1px solid var(--_line);
+}
+
+.legends {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: -6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tags li {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .side {
@@ -787,10 +797,19 @@ h1 {
     gap: 2px 12px;
   }
 
-  /* proportional to the element's width (its container's), also embedded narrow in a wide page */
+  /*
+   * proportional to the element's width (its container's), also embedded narrow in a wide page:
+   * a row of panels as tall as a panel of its width wants, each at least 240 px alone and 160 px
+   * among others
+   */
   .stage {
-    height: min(72cqw, 60vh);
-    min-height: 240px;
+    --row-min: 240px;
+
+    height: calc(var(--rows) * max(var(--row-min), min(72cqw / var(--cols), 60vh)));
+  }
+
+  .stage.several {
+    --row-min: 160px;
   }
 
   .side {

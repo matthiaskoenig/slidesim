@@ -16,8 +16,15 @@ const props = defineProps<{
   base: string
   /** The kernel workers at first (`?workers=N`): a count, else the machine's cores but one. */
   workers?: string | undefined
+  /** The variables shown (`S,P`): the viewer of each run starts with them. */
+  vars?: string | undefined
 }>()
-const emit = defineEmits<{ status: [status: ViewerStatus]; run: [run: LiveRun] }>()
+const emit = defineEmits<{
+  status: [status: ViewerStatus]
+  run: [run: LiveRun]
+  /** The user changed the variables shown. */
+  vars: [vars: string]
+}>()
 
 const base = new URL(props.base || './', document.baseURI)
 const requested = /^\d+$/.test(props.workers ?? '') ? Number(props.workers) : null
@@ -57,6 +64,8 @@ onBeforeUnmount(() => {
         v-if="source && !viewError"
         :key="generation"
         :source="source"
+        :vars="vars"
+        @vars="(v) => emit('vars', v)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

@@ -16,6 +16,7 @@ import {
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity, formatTime, timeUnit } from '../src/ui/format'
+import { round3 } from '../src/ui/range'
 import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 
@@ -26,6 +27,10 @@ const N = MESH.triangles.length / 3
 const CANVAS = '.mesh-view canvas'
 const TIMES = [0, 60, 120, 180, 240]
 const UNIT = timeUnit(TIMES)
+/** A second cell value of the grid's store: four variables in all. */
+const ATP = 'atp'
+/** The times of a store of many: its range over all times takes a while. */
+const LONG_TIMES = Array.from({ length: 40 }, (_, k) => 60 * k)
 
 /** Field S changes its shape over time (so that an auto range per time still changes pixels). */
 function gridField(id: string, t: number): Float64Array {
@@ -57,7 +62,11 @@ let partialUrl: string
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell-'))
   const options = { ...MESH, times: TIMES, field: gridField }
-  await writeFixtureResult(join(dir, 'grid'), { ...options, written: 5 })
+  await writeFixtureResult(join(dir, 'grid'), {
+    ...options,
+    written: 5,
+    cellValues: [FIXTURE_CELL_VALUE, ATP],
+  })
   await writeFixtureResult(join(dir, 'partial'), { ...options, written: 2 })
   await writeFixtureResult(join(dir, 'partial-next'), { ...options, written: 4 })
   server = await serve(dir, {
@@ -65,6 +74,12 @@ test.beforeAll(async () => {
       const ms = delay(path)
       if (ms > 0) await new Promise((done) => setTimeout(done, ms))
     },
+  })
+  await writeFixtureResult(join(dir, 'long'), {
+    ...MESH,
+    times: LONG_TIMES,
+    field: gridField,
+    written: LONG_TIMES.length,
   })
   gridUrl = `${server.url}grid/result.zarr`
   partialUrl = `${server.url}partial/result.zarr`
@@ -74,6 +89,26 @@ test.afterAll(async () => {
   await server.close()
   await rm(dir, { recursive: true, force: true })
 })
+
+/** The copies made so far (by this worker): each test which changes a store changes its own. */
+let copies = 0
+
+/**
+ * A place of the test's own for the store `name`: its directory and its URL; with `copy` (the
+ * default), a copy of the store as beforeAll wrote it (which no test changes) is there.
+ */
+async function ownStore(
+  name: string,
+  copy = true,
+): Promise<{ store: string; url: string; dir: string }> {
+  const rel = `own-${String(++copies)}/${name}`
+  if (copy) await cp(join(dir, name), join(dir, rel), { recursive: true })
+  return {
+    dir: join(dir, rel),
+    store: join(dir, rel, 'result.zarr'),
+    url: `${server.url}${rel}/result.zarr`,
+  }
+}
 
 // No console errors in any test.
 let errors: string[] = []
@@ -98,30 +133,54 @@ test.afterEach(() => {
   expect(errors.filter((error) => !expectedErrors.some((re) => re.test(error)))).toEqual([])
 })
 
-/** Opens the app on `store` and waits for its first frame (field S at time 0). */
-async function open(page: Page, store: string = gridUrl): Promise<Locator> {
-  await page.goto(`/?result=${encodeURIComponent(store)}`)
+/**
+ * Opens the app on `store`, with the variables `vars` (`?vars=`) when given, and waits for its
+ * first frames (those of `layers` at time 0: field S without `vars`).
+ */
+async function open(
+  page: Page,
+  store: string = gridUrl,
+  vars?: string,
+  layers: string[] = ['field:S'],
+): Promise<Locator> {
+  const query = vars === undefined ? '' : `&vars=${vars}`
+  await page.goto(`/?result=${encodeURIComponent(store)}${query}`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
-  await drawn(page, 'field:S', 0)
+  // the first frames take longest: every time of each variable loads (the range over all times),
+  // and SwiftShader draws the edges of a lobule on the CPU, beside the other worker
+  await drawnAll(page, layers, 0, 20_000)
   return viewer
 }
 
 /** Waits until the canvas shows `layer` at time index `t`, and nothing more is loading. */
 async function drawn(page: Page, layer: string, t: number): Promise<void> {
+  await drawnAll(page, [layer], t)
+}
+
+/**
+ * Waits until the panels show `layers` (in order) at time index `t`, and nothing more loads,
+ * within `timeout` ms (default: the default of `expect`).
+ */
+async function drawnAll(page: Page, layers: string[], t: number, timeout?: number): Promise<void> {
   const viewer = page.locator('.viewer')
-  await expect(viewer).toHaveAttribute('data-drawn', `${layer}@${String(t)}`)
-  await expect(viewer).toHaveAttribute('data-busy', 'false')
+  const options = timeout === undefined ? {} : { timeout }
+  await expect(viewer).toHaveAttribute(
+    'data-drawn',
+    layers.map((layer) => `${layer}@${String(t)}`).join(' '),
+    options,
+  )
+  await expect(viewer).toHaveAttribute('data-busy', 'false', options)
 }
 
-/** The canvas as the page shows it. */
-async function shot(page: Page): Promise<PNG> {
-  return PNG.sync.read(await page.locator(CANVAS).screenshot({ animations: 'disabled' }))
+/** The canvas of panel `panel` as the page shows it. */
+async function shot(page: Page, panel = 0): Promise<PNG> {
+  return PNG.sync.read(await page.locator(CANVAS).nth(panel).screenshot({ animations: 'disabled' }))
 }
 
-/** The canvas point of `um`, from the fitted view of the canvas's size (the page's px). */
-async function pagePoint(page: Page, um: [number, number]): Promise<[number, number]> {
-  const box = await page.locator(CANVAS).boundingBox()
+/** The canvas point of `um` in panel `panel`, from the fitted view of its size (the page's px). */
+async function pagePoint(page: Page, um: [number, number], panel = 0): Promise<[number, number]> {
+  const box = await page.locator(CANVAS).nth(panel).boundingBox()
   if (!box) throw new Error('no canvas')
   const view = new View()
   view.setSize({ width: box.width, height: box.height, dpr: 1 })
@@ -145,6 +204,31 @@ function timeSlider(page: Page): Locator {
 
 function timeText(page: Page): Locator {
   return page.locator('.time-now')
+}
+
+/** Shows `layer` in the first panel: its chip's list, one action as a user switches it. */
+async function switchFirst(page: Page, layer: string): Promise<void> {
+  await page.getByLabel('Variable of panel 1').selectOption(layer)
+}
+
+/** Adds a panel of `layer` from the Add menu, by the pointer. */
+async function addVariable(page: Page, layer: string): Promise<void> {
+  await page.getByRole('button', { name: 'Add variable' }).click()
+  await page.locator(`[role="menuitem"][data-layer="${layer}"]`).click()
+}
+
+/** The variables of the chips, in their order. */
+async function chips(page: Page): Promise<string[]> {
+  return page
+    .locator('.chip')
+    .evaluateAll((all) => all.map((c) => c.getAttribute('data-layer') ?? ''))
+}
+
+/** The centre of the box of `locator`, page px. */
+async function centreOf(locator: Locator): Promise<[number, number]> {
+  const box = await locator.boundingBox()
+  if (!box) throw new Error('no box')
+  return [box.x + box.width / 2, box.y + box.height / 2]
 }
 
 function relative1e6(actual: number, expected: number): void {
@@ -178,6 +262,11 @@ test.describe('the shell on a synthetic store', () => {
   test('play_advances_and_stops_at_the_end', async ({ page }) => {
     await open(page)
     await page.getByLabel('Speed').selectOption('10')
+    // looping is on at first: off, playback stops at the last time
+    const loop = page.getByRole('button', { name: 'Loop' })
+    await expect(loop).toHaveAttribute('aria-pressed', 'true')
+    await loop.click()
+    await expect(loop).toHaveAttribute('aria-pressed', 'false')
     // every frame the canvas shows, in order
     await page.evaluate(() => {
       const root = document.querySelector('slidesim-viewer')?.shadowRoot
@@ -213,32 +302,34 @@ test.describe('the shell on a synthetic store', () => {
     await page.keyboard.press('ArrowRight')
     await drawn(page, 'field:S', 2)
 
+    // auto over all written times at first
+    const all = TIMES.map((_, t) => extent(gridField('S', t)))
+    const lo = Math.min(...all.map(([a]) => a))
+    const hi = Math.max(...all.map(([, b]) => b))
+    const mode = page.getByLabel('Range of S', { exact: true })
+    await expect(mode).toHaveValue('all')
+    await expect(legend).toHaveAttribute('data-lo', String(lo))
+    await expect(legend).toHaveAttribute('data-hi', String(hi))
+    await expect(viewer).toHaveAttribute('data-drawn-range', `${String(lo)},${String(hi)}`)
+    const overAll = await shot(page)
+
     // auto per time: the extent of this time's values
+    await mode.selectOption('time')
     const [lo2, hi2] = extent(gridField('S', 2))
     await expect(legend).toHaveAttribute('data-lo', String(lo2))
     await expect(legend).toHaveAttribute('data-hi', String(hi2))
     await expect(viewer).toHaveAttribute('data-drawn-range', `${String(lo2)},${String(hi2)}`)
     await expect(legend.locator('.tick-lo')).toHaveText(formatQuantity(lo2, 'mM'))
     await expect(legend.locator('.tick-hi')).toHaveText(formatQuantity(hi2, 'mM'))
-    const perTime = await shot(page)
-
-    // auto over all written times
-    const all = TIMES.map((_, t) => extent(gridField('S', t)))
-    const lo = Math.min(...all.map(([a]) => a))
-    const hi = Math.max(...all.map(([, b]) => b))
-    await page.getByLabel('Range', { exact: true }).selectOption('all')
-    await expect(legend).toHaveAttribute('data-lo', String(lo))
-    await expect(legend).toHaveAttribute('data-hi', String(hi))
-    await expect(viewer).toHaveAttribute('data-drawn-range', `${String(lo)},${String(hi)}`)
     await expect(viewer).toHaveAttribute('data-busy', 'false')
-    const overAll = await shot(page)
+    const perTime = await shot(page)
     expect(overAll.data.equals(perTime.data)).toBe(false)
 
     // fixed values entered
-    await page.getByLabel('Range', { exact: true }).selectOption('fixed')
-    await page.getByLabel('Range minimum').fill('1.5')
-    await page.getByLabel('Range maximum').fill('2.5')
-    await page.getByLabel('Range maximum').press('Enter')
+    await mode.selectOption('fixed')
+    await page.getByLabel('Range minimum of S').fill('1.5')
+    await page.getByLabel('Range maximum of S').fill('2.5')
+    await page.getByLabel('Range maximum of S').press('Enter')
     await expect(legend).toHaveAttribute('data-lo', '1.5')
     await expect(legend).toHaveAttribute('data-hi', '2.5')
     await expect(viewer).toHaveAttribute('data-drawn-range', '1.5,2.5')
@@ -246,7 +337,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect(legend.locator('.tick-hi')).toHaveText('2.50 mM')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
     const fixed = await shot(page)
-    expect(fixed.data.equals(overAll.data)).toBe(false)
+    expect(fixed.data.equals(perTime.data)).toBe(false)
 
     // a fixed range stays over time
     await timeSlider(page).focus()
@@ -271,7 +362,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect(probe.locator('.probe-value')).toHaveText(formatQuantity(expected, 'mM'))
 
     // cell values: flat per triangle
-    await page.getByLabel('Layer').selectOption(`cells:${FIXTURE_CELL_VALUE}`)
+    await switchFirst(page, `cells:${FIXTURE_CELL_VALUE}`)
     await drawn(page, `cells:${FIXTURE_CELL_VALUE}`, 3)
     const k = 7
     await page.mouse.move(...(await pagePoint(page, centroid(k))))
@@ -315,7 +406,8 @@ test.describe('the shell on a synthetic store', () => {
   })
 
   test('partial_store_slider_ends_at_written', async ({ page }) => {
-    const viewer = await open(page, partialUrl)
+    const { store, url } = await ownStore('partial')
+    const viewer = await open(page, url)
     await expect(timeSlider(page)).toHaveAttribute('max', '1')
     await expect(page.locator('.status')).toHaveText('2 of 5 times written')
     await timeSlider(page).focus()
@@ -326,7 +418,6 @@ test.describe('the shell on a synthetic store', () => {
 
     // the run goes on: the chunks first, the root attributes last (as slidesim run writes them)
     const next = join(dir, 'partial-next/result.zarr')
-    const store = join(dir, 'partial/result.zarr')
     for (const array of ['fields/S', 'fields/P', `cells/${FIXTURE_CELL_VALUE}`]) {
       await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
     }
@@ -343,10 +434,8 @@ test.describe('the shell on a synthetic store', () => {
 
   test('a_failed_refresh_shows_over_the_canvas', async ({ page }) => {
     expectedErrors = [/404/]
-    await rm(join(dir, 'flaky'), { recursive: true, force: true })
-    await cp(join(dir, 'partial'), join(dir, 'flaky'), { recursive: true })
-    const store = join(dir, 'flaky/result.zarr')
-    await open(page, `${server.url}flaky/result.zarr`)
+    const { store, url } = await ownStore('partial')
+    await open(page, url)
     const canvas = await page.locator(CANVAS).boundingBox()
     // the root attributes are gone for a moment: the refresh fails, the layout stays
     await rename(join(store, 'zarr.json'), join(store, 'zarr.json.away'))
@@ -446,8 +535,7 @@ test.describe('the shell on a synthetic store', () => {
 
   test('a_missing_store_says_so', async ({ page }) => {
     expectedErrors = [/404/]
-    const later = `${server.url}later/result.zarr`
-    await rm(join(dir, 'later'), { recursive: true, force: true })
+    const { dir: laterDir, url: later } = await ownStore('grid', false)
     await page.goto(`/?result=${encodeURIComponent(later)}`)
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-state', 'error')
@@ -463,7 +551,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect.poll(() => asked).toBe(1)
     await expect(viewer).toHaveAttribute('data-state', 'error')
     // the store appears: the same URL opens it
-    await cp(join(dir, 'grid'), join(dir, 'later'), { recursive: true })
+    await cp(join(dir, 'grid'), laterDir, { recursive: true })
     await page.getByRole('button', { name: 'Open' }).click()
     await expect(viewer).toHaveAttribute('data-state', 'ready')
     await drawn(page, 'field:S', 0)
@@ -526,6 +614,491 @@ test.describe('the shell on a synthetic store', () => {
   })
 })
 
+test.describe('several variables on a synthetic store', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  const S = 'field:S'
+  const P = 'field:P'
+
+  test('defaults_edges_on_range_all_times_loop_on', async ({ page }) => {
+    await open(page)
+    await expect(page.getByRole('checkbox', { name: 'Edges' })).toBeChecked()
+    await expect(page.getByLabel('Range of S', { exact: true })).toHaveValue('all')
+    await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'true')
+    const all = TIMES.map((_, t) => extent(gridField('S', t)))
+    await expect(page.locator('.legend')).toHaveAttribute(
+      'data-lo',
+      String(Math.min(...all.map(([a]) => a))),
+    )
+    // one variable: one panel, no label over it, and its chip cannot be removed
+    await expect(page.locator('.view-panel')).toHaveCount(1)
+    await expect(page.locator('.view-panel-label')).toHaveCount(0)
+    // the last chip has no remove button
+    await expect(page.getByRole('button', { name: 'Remove S', exact: true })).toHaveCount(0)
+    // the edges drawn: off, the canvas changes
+    const withEdges = await shot(page)
+    await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+    await expect.poll(async () => (await shot(page)).data.equals(withEdges.data)).toBe(false)
+  })
+
+  test('two_variables_two_synchronized_panels', async ({ page }) => {
+    const viewer = await open(page, gridUrl, 'S,P', [S, P])
+    const panels = page.locator('.view-panel')
+    await expect(panels).toHaveCount(2)
+    await expect(panels.nth(0)).toHaveAttribute('data-layer', S)
+    await expect(panels.nth(1)).toHaveAttribute('data-layer', P)
+    await expect(page.locator('.view-panel-label')).toHaveText(['S (mM)', 'P (mM)'])
+    // side by side, of one size
+    const [a, b] = [await panels.nth(0).boundingBox(), await panels.nth(1).boundingBox()]
+    if (!a || !b) throw new Error('no panels')
+    expect(b.y).toBeCloseTo(a.y, 0)
+    expect(b.x).toBeGreaterThan(a.x + a.width - 2)
+    expect(b.width).toBeCloseTo(a.width, 0)
+    expect(b.height).toBeCloseTo(a.height, 0)
+    // each its own legend, range and colormap
+    await expect(page.locator('.legend')).toHaveCount(2)
+    const [sLo] = extent(gridField('S', 0))
+    const pAll = TIMES.map((_, t) => extent(gridField('P', t)))
+    await expect(page.locator('.legend').nth(1)).toHaveAttribute(
+      'data-hi',
+      String(Math.max(...pAll.map(([, hi]) => hi))),
+    )
+    expect(Number(await page.locator('.legend').nth(0).getAttribute('data-lo'))).toBeLessThan(
+      sLo + 1e-9,
+    )
+    const [before0, before1] = [await shot(page, 0), await shot(page, 1)]
+    await page.getByLabel('Colormap of P').selectOption('magma')
+    await expect.poll(async () => (await shot(page, 1)).data.equals(before1.data)).toBe(false)
+    expect((await shot(page, 0)).data.equals(before0.data)).toBe(true)
+
+    // one probe: the values of both at the point, wherever the pointer is
+    const v = 2 * GRID.cols + 4
+    for (const panel of [0, 1]) {
+      await page.mouse.move(...(await pagePoint(page, vertex(v), panel)))
+      for (const [layer, id] of [
+        [S, 'S'],
+        [P, 'P'],
+      ] as const) {
+        const row = page.locator(`.probe-cursor[data-layer="${layer}"]`)
+        await expect(row).toHaveAttribute('data-value', /./)
+        relative1e6(Number(await row.getAttribute('data-value')), gridField(id, 0)[v] ?? NaN)
+      }
+      // the point in the other panel is marked
+      await expect(page.locator('.cursor-marker')).toHaveCount(1)
+      const other = page
+        .locator('.view-panel')
+        .nth(1 - panel)
+        .locator('.cursor-marker')
+      const [x, y] = await centreOf(other)
+      const [ex, ey] = await pagePoint(page, vertex(v), 1 - panel)
+      expect(Math.abs(x - ex)).toBeLessThan(1)
+      expect(Math.abs(y - ey)).toBeLessThan(1)
+    }
+
+    // one pinned point: marked in both, a lane of its time course per variable
+    const w = 3 * GRID.cols + 6
+    await page.mouse.click(...(await pagePoint(page, vertex(w), 1)))
+    await expect(page.locator('.pin-marker')).toHaveCount(2)
+    const lanes = page.locator('.course .lane')
+    await expect(lanes).toHaveCount(2)
+    for (const [k, id] of ['S', 'P'].entries()) {
+      const points = lanes.nth(k).locator('.point')
+      await expect(points).toHaveCount(TIMES.length)
+      for (let t = 0; t < TIMES.length; t++) {
+        relative1e6(
+          Number(await points.nth(t).getAttribute('data-value')),
+          gridField(id, t)[w] ?? NaN,
+        )
+      }
+    }
+
+    // one camera: a drag in the first panel moves the second as much
+    await page.mouse.move(0, 0)
+    const markers = [
+      await centreOf(panels.nth(0).locator('.pin-marker')),
+      await centreOf(panels.nth(1).locator('.pin-marker')),
+    ]
+    const still = await shot(page, 1)
+    const box = await panels.nth(0).boundingBox()
+    if (!box) throw new Error('no panel')
+    await page.mouse.move(box.x + 200, box.y + 200)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 240, box.y + 220, { steps: 4 })
+    await page.mouse.up()
+    for (const k of [0, 1]) {
+      const [x, y] = await centreOf(panels.nth(k).locator('.pin-marker'))
+      expect(x - (markers[k]?.[0] ?? 0)).toBeCloseTo(40, 0)
+      expect(y - (markers[k]?.[1] ?? 0)).toBeCloseTo(20, 0)
+    }
+    await expect.poll(async () => (await shot(page, 1)).data.equals(still.data)).toBe(false)
+    // the wheel in the second zooms both, a double click fits both again
+    const zoomed = await shot(page, 0)
+    await page.mouse.move(...(await centreOf(panels.nth(1))))
+    await page.mouse.wheel(0, -300)
+    await expect.poll(async () => (await shot(page, 0)).data.equals(zoomed.data)).toBe(false)
+    await page.getByRole('button', { name: 'Fit view' }).click()
+    for (const k of [0, 1]) {
+      const [x, y] = await centreOf(panels.nth(k).locator('.pin-marker'))
+      const [ex, ey] = await pagePoint(page, vertex(w), k)
+      expect(Math.abs(x - ex)).toBeLessThan(1)
+      expect(Math.abs(y - ey)).toBeLessThan(1)
+    }
+
+    // one time: a scrub changes both
+    const [zero0, zero1] = [await shot(page, 0), await shot(page, 1)]
+    await timeSlider(page).focus()
+    await page.keyboard.press('ArrowRight')
+    await drawnAll(page, [S, P], 1)
+    expect((await shot(page, 0)).data.equals(zero0.data)).toBe(false)
+    expect((await shot(page, 1)).data.equals(zero1.data)).toBe(false)
+    await expect(page.locator('.course .now')).toHaveAttribute('data-t', '1')
+    await expect(viewer).toHaveAttribute('data-state', 'ready')
+  })
+
+  test('variables_are_added_removed_and_in_the_url', async ({ page }) => {
+    await open(page)
+    await addVariable(page, P)
+    await drawnAll(page, [S, P], 0)
+    expect(await chips(page)).toEqual([S, P])
+    expect(new URL(page.url()).searchParams.get('vars')).toBe('S,P')
+    // the address shows the names as they are
+    expect(new URL(page.url()).search).toContain('vars=S,P')
+    // what is shown is not offered again, neither by Add nor by another chip
+    await page.getByRole('button', { name: 'Add variable' }).click()
+    await expect(page.locator(`[role="menuitem"][data-layer="${P}"]`)).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(
+      page.getByLabel('Variable of panel 1').locator(`option[value="${P}"]`),
+    ).toHaveCount(0)
+    await addVariable(page, `cells:${ATP}`)
+    await drawnAll(page, [S, P, `cells:${ATP}`], 0)
+    // a chip switches its panel in place
+    await page.getByLabel('Variable of panel 2').selectOption(`cells:${FIXTURE_CELL_VALUE}`)
+    await drawnAll(page, [S, `cells:${FIXTURE_CELL_VALUE}`, `cells:${ATP}`], 0)
+    expect(new URL(page.url()).searchParams.get('vars')).toBe(`S,${FIXTURE_CELL_VALUE},${ATP}`)
+    await page.getByRole('button', { name: 'Remove S', exact: true }).click()
+    await drawnAll(page, [`cells:${FIXTURE_CELL_VALUE}`, `cells:${ATP}`], 0)
+    await page.getByRole('button', { name: `Remove ${ATP}` }).click()
+    await drawnAll(page, [`cells:${FIXTURE_CELL_VALUE}`], 0)
+    expect(new URL(page.url()).searchParams.get('vars')).toBe(FIXTURE_CELL_VALUE)
+    await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(0)
+    // a reload shows the same
+    await page.reload()
+    await drawnAll(page, [`cells:${FIXTURE_CELL_VALUE}`], 0)
+    expect(await chips(page)).toEqual([`cells:${FIXTURE_CELL_VALUE}`])
+    // an unknown name is left out, of the view and of the address
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&vars=X,P`)
+    await drawnAll(page, [P], 0)
+    await expect.poll(() => new URL(page.url()).searchParams.get('vars')).toBe('P')
+  })
+
+  test('variables_by_keyboard', async ({ page }) => {
+    await open(page)
+    const panels = page.locator('.view-panel')
+    const add = page.getByRole('button', { name: 'Add variable' })
+    const menu = page.getByRole('menu')
+    const items = page.getByRole('menuitem')
+    await add.focus()
+    await page.keyboard.press('Enter')
+    await expect(menu).toBeVisible()
+    await expect(add).toHaveAttribute('aria-expanded', 'true')
+    await expect(items.first()).toBeFocused()
+    // moving through the list adds nothing
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(items.nth(2)).toBeFocused()
+    await page.keyboard.press('End')
+    await expect(items.last()).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(items.first()).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(items.last()).toBeFocused()
+    await expect(panels).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    await expect(add).toBeFocused()
+    await expect(add).toHaveAttribute('aria-expanded', 'false')
+    await expect(panels).toHaveCount(1)
+    // ArrowDown opens it too; Enter on an item adds that one panel
+    await page.keyboard.press('ArrowDown')
+    await expect(items.first()).toBeFocused()
+    await expect(items.first()).toHaveAttribute('data-layer', P)
+    await page.keyboard.press('ArrowDown')
+    await expect(items.nth(1)).toHaveAttribute('data-layer', `cells:${FIXTURE_CELL_VALUE}`)
+    await page.keyboard.press('Enter')
+    await drawnAll(page, [S, `cells:${FIXTURE_CELL_VALUE}`], 0)
+    await expect(menu).toBeHidden()
+    await expect(add).toBeFocused()
+    // a click elsewhere closes it without adding
+    await add.click()
+    await expect(menu).toBeVisible()
+    await page.locator('.head h1').click()
+    await expect(menu).toBeHidden()
+    await expect(panels).toHaveCount(2)
+    // a chip's list switches its panel, one variable per choice: the arrow keys step through
+    const first = page.getByLabel('Variable of panel 1')
+    await first.focus()
+    await page.keyboard.press('ArrowDown')
+    await drawnAll(page, [P, `cells:${FIXTURE_CELL_VALUE}`], 0)
+    await expect(panels).toHaveCount(2)
+    // the list keeps the focus: the next arrow steps on
+    await expect(first).toBeFocused()
+    await expect(first.locator('option:checked')).toHaveText('P (mM)')
+    // removed by keyboard: the focus goes to the chip which takes its place
+    await page.getByRole('button', { name: 'Remove P', exact: true }).focus()
+    await page.keyboard.press('Enter')
+    await drawnAll(page, [`cells:${FIXTURE_CELL_VALUE}`], 0)
+    await expect(page.getByLabel('Variable of panel 1')).toBeFocused()
+  })
+
+  test('adding_the_last_variable_focuses_its_chip', async ({ page }) => {
+    const layers = [S, P, `cells:${FIXTURE_CELL_VALUE}`]
+    await open(page, gridUrl, `S,P,${FIXTURE_CELL_VALUE}`, layers)
+    const add = page.getByRole('button', { name: 'Add variable' })
+    await add.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menuitem')).toHaveCount(1)
+    await page.keyboard.press('Enter')
+    await drawnAll(page, [...layers, `cells:${ATP}`], 0)
+    // Add has nothing more to offer: the focus is on the new chip's list
+    await expect(add).toBeDisabled()
+    await expect(page.getByLabel('Variable of panel 4')).toBeFocused()
+  })
+
+  test('the_range_over_all_times_widens_as_they_arrive', async ({ page }) => {
+    // every time but the first arrives slowly
+    const chunk = /\/long\/result\.zarr\/fields\/S\/c\/(\d+)\/0$/
+    delay = (path) => {
+      const t = chunk.exec(path)?.[1]
+      return t === undefined || t === '0' ? 0 : 150
+    }
+    await page.goto(`/?result=${encodeURIComponent(`${server.url}long/result.zarr`)}`)
+    const viewer = page.locator('.viewer')
+    const legend = page.locator('.legend')
+    // the legend's range as it changes, with when
+    await page.evaluate(() => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const changes: { at: number; lo: number; hi: number }[] = []
+      ;(window as unknown as { changes: typeof changes }).changes = changes
+      const watch = () => {
+        const element = root?.querySelector('.legend')
+        if (!element) {
+          requestAnimationFrame(watch)
+          return
+        }
+        const note = () => {
+          const lo = Number(element.getAttribute('data-lo'))
+          const hi = Number(element.getAttribute('data-hi'))
+          const last = changes.at(-1)
+          // [0, 1]: before the first frame, no range yet
+          if (lo === 0 && hi === 1) return
+          if (last?.lo !== lo || last.hi !== hi) changes.push({ at: performance.now(), lo, hi })
+        }
+        note()
+        new MutationObserver(note).observe(element, { attributes: true })
+      }
+      watch()
+    })
+    // whenever the viewer says it is not busy, the legend's range then
+    await page.evaluate(() => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const idle: { lo: string | null; hi: string | null }[] = []
+      ;(window as unknown as { idle: typeof idle }).idle = idle
+      const watch = () => {
+        const viewer = root?.querySelector('.viewer')
+        if (!viewer) {
+          requestAnimationFrame(watch)
+          return
+        }
+        new MutationObserver(() => {
+          const legend = root?.querySelector('.legend')
+          if (viewer.getAttribute('data-busy') === 'false' && viewer.getAttribute('data-drawn')) {
+            idle.push({
+              lo: legend?.getAttribute('data-lo') ?? null,
+              hi: legend?.getAttribute('data-hi') ?? null,
+            })
+          }
+        }).observe(viewer, { attributes: true, attributeFilter: ['data-busy'] })
+      }
+      watch()
+    })
+    // the time shown is drawn first, while the other times still load
+    await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0', { timeout: 20_000 })
+    await expect(legend.locator('.note')).toContainText('loading')
+    await expect(viewer).toHaveAttribute('data-busy', 'true')
+    await expect(legend.locator('.note')).toHaveText(
+      `Range of all ${String(LONG_TIMES.length)} times`,
+      {
+        timeout: 30_000,
+      },
+    )
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    const all = LONG_TIMES.map((_, t) => extent(gridField('S', t)))
+    const lo = Math.min(...all.map(([a]) => a))
+    const hi = Math.max(...all.map(([, b]) => b))
+    await expect(legend).toHaveAttribute('data-lo', String(lo))
+    await expect(legend).toHaveAttribute('data-hi', String(hi))
+    const changes = await page.evaluate(
+      () => (window as unknown as { changes: { at: number; lo: number; hi: number }[] }).changes,
+    )
+    // it widened in steps, only ever wider, at most about four times a second
+    expect(changes.length).toBeGreaterThanOrEqual(3)
+    for (let k = 1; k < changes.length; k++) {
+      const [a, b] = [changes[k - 1], changes[k]]
+      if (!a || !b) continue
+      expect(b.lo).toBeLessThanOrEqual(a.lo)
+      expect(b.hi).toBeGreaterThanOrEqual(a.hi)
+    }
+    const elapsed = (changes.at(-1)?.at ?? 0) - (changes[0]?.at ?? 0)
+    expect(changes.length).toBeLessThanOrEqual(elapsed / 250 + 2)
+    // not busy only once the final range is shown
+    const idle = await page.evaluate(
+      () => (window as unknown as { idle: { lo: string; hi: string }[] }).idle,
+    )
+    expect(idle.length).toBeGreaterThanOrEqual(1)
+    for (const state of idle) expect(state).toEqual({ lo: String(lo), hi: String(hi) })
+  })
+
+  test('the_session_keeps_its_choices_for_another_store', async ({ page }) => {
+    await open(page, gridUrl, `S,${ATP}`, [S, `cells:${ATP}`])
+    await page.getByRole('button', { name: 'Loop' }).click()
+    await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+    await page.getByLabel('Colormap of S').selectOption('magma')
+    // S fixed between values of this store; atp over the time shown
+    await page.getByLabel('Range minimum of S').fill('1.5')
+    await page.getByLabel('Range maximum of S').fill('2.5')
+    await page.getByLabel('Range maximum of S').press('Enter')
+    await page.getByLabel(`Range of ${ATP}`, { exact: true }).selectOption('time')
+    await page.locator('slidesim-viewer').evaluate((element, url) => {
+      element.setAttribute('result', url)
+    }, partialUrl)
+    await expect(page.locator('.status')).toHaveText('2 of 5 times written')
+    // the partial store has no atp: it leaves the view and the address
+    await drawn(page, 'field:S', 0)
+    expect(await chips(page)).toEqual([S])
+    await expect.poll(() => new URL(page.url()).searchParams.get('vars')).toBe('S')
+    await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+    await expect(page.getByRole('checkbox', { name: 'Edges' })).not.toBeChecked()
+    await expect(page.getByLabel('Colormap of S')).toHaveValue('magma')
+    // fixed, but from this store's values, not the other's numbers
+    await expect(page.getByLabel('Range of S', { exact: true })).toHaveValue('fixed')
+    const [lo, hi] = extent(gridField('S', 0))
+    await expect(page.locator('.legend')).toHaveAttribute('data-lo', String(round3(lo)))
+    await expect(page.locator('.legend')).toHaveAttribute('data-hi', String(round3(hi)))
+  })
+
+  test('the_time_course_keeps_its_size_and_its_lanes', async ({ page }) => {
+    await open(page)
+    const box = page.locator('.course .plot-box')
+    const alone = (await box.boundingBox())?.height ?? 0
+    await addVariable(page, P)
+    await addVariable(page, `cells:${FIXTURE_CELL_VALUE}`)
+    await addVariable(page, `cells:${ATP}`)
+    await drawnAll(page, [S, P, `cells:${FIXTURE_CELL_VALUE}`, `cells:${ATP}`], 0)
+    // nothing pinned: the hint at the size of one lane
+    expect((await box.boundingBox())?.height).toBeCloseTo(alone, 0)
+    await page.getByRole('button', { name: `Remove ${ATP}` }).click()
+    await page.getByRole('button', { name: `Remove ${FIXTURE_CELL_VALUE}` }).click()
+    await page.getByRole('button', { name: 'Remove P', exact: true }).click()
+    // pinned: the lanes; a variable added then loads its lane while the others stay
+    await page.mouse.click(...(await pagePoint(page, vertex(2 * GRID.cols + 4))))
+    await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
+    delay = (path) => (/\/fields\/P\/c\/[1-9]/.test(path) ? 1_500 : 0)
+    await addVariable(page, P)
+    const lanes = page.locator('.course .lane')
+    await expect(lanes).toHaveCount(2)
+    await expect(lanes.nth(0).locator('.point')).toHaveCount(TIMES.length)
+    await expect(lanes.nth(1).locator('.lane-loading')).toHaveCount(1)
+    await expect(lanes.nth(1).locator('.point')).toHaveCount(TIMES.length, { timeout: 15_000 })
+    await expect(lanes.nth(1).locator('.lane-loading')).toHaveCount(0)
+    expect((await box.boundingBox())?.height).toBeGreaterThan(alone)
+  })
+
+  test('loop_wraps_from_the_last_to_the_first', async ({ page }) => {
+    await open(page, gridUrl, 'S,P', [S, P])
+    await page.getByLabel('Speed').selectOption('10')
+    await timeSlider(page).focus()
+    await page.keyboard.press('End')
+    await page.keyboard.press('ArrowLeft')
+    await drawnAll(page, [S, P], 3)
+    await page.evaluate(() => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const viewer = root?.querySelector('.viewer')
+      if (!viewer) throw new Error('no viewer')
+      const seen: string[] = []
+      ;(window as unknown as { seen: string[] }).seen = seen
+      new MutationObserver(() => {
+        const key = viewer.getAttribute('data-drawn') ?? ''
+        if (seen.at(-1) !== key) seen.push(key)
+      }).observe(viewer, { attributes: true, attributeFilter: ['data-drawn'] })
+    })
+    await page.getByRole('button', { name: 'Play' }).click()
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              (window as unknown as { seen: string[] }).seen.filter((key) =>
+                /^field:S@(\d) field:P@\1$/.test(key),
+              ).length,
+          ),
+        { timeout: 10_000 },
+      )
+      .toBeGreaterThanOrEqual(4)
+    await page.getByRole('button', { name: 'Pause' }).click()
+    // both panels at each time (between them, one panel may be a time ahead of the other), the
+    // last followed by the first
+    const seen = (await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).filter(
+      (key) => /^field:S@(\d) field:P@\1$/.test(key),
+    )
+    expect(seen.slice(0, 4)).toEqual([
+      'field:S@4 field:P@4',
+      'field:S@0 field:P@0',
+      'field:S@1 field:P@1',
+      'field:S@2 field:P@2',
+    ])
+  })
+
+  test('layout_by_the_number_of_variables', async ({ page }) => {
+    const layers = [S, P, `cells:${FIXTURE_CELL_VALUE}`, `cells:${ATP}`]
+    await open(page, gridUrl, `S,P,${FIXTURE_CELL_VALUE},${ATP}`, layers)
+    const boxes = async () => {
+      const out = []
+      for (const panel of await page.locator('.view-panel').all())
+        out.push(await panel.boundingBox())
+      return out.map((box) => {
+        if (!box) throw new Error('no panel')
+        return box
+      })
+    }
+    // 4: two by two, of one size
+    const four = await boxes()
+    expect(four).toHaveLength(4)
+    const [p0, p1, p2, p3] = four
+    if (!p0 || !p1 || !p2 || !p3) throw new Error('no panels')
+    expect(p1.y).toBeCloseTo(p0.y, 0)
+    expect(p2.x).toBeCloseTo(p0.x, 0)
+    expect(p3.x).toBeCloseTo(p1.x, 0)
+    expect(p2.y).toBeGreaterThan(p0.y + p0.height - 2)
+    for (const p of four) {
+      expect(p.width).toBeCloseTo(p0.width, 0)
+      expect(p.height).toBeCloseTo(p0.height, 0)
+    }
+    // 3: the same grid, a cell left empty
+    await page.getByRole('button', { name: `Remove ${ATP}` }).click()
+    await drawnAll(page, layers.slice(0, 3), 0)
+    const three = await boxes()
+    expect(three[2]?.y).toBeCloseTo(p2.y, 0)
+    expect(three[2]?.width).toBeCloseTo(p0.width, 0)
+    // the shell keeps its size: the panels share the stage
+    const height = await page.evaluate(() => document.documentElement.scrollHeight)
+    expect(height).toBeLessThanOrEqual(800)
+  })
+})
+
 /** Every control of the shell is inside the page's width and can be reached. */
 async function checkLayout(page: Page, width: number): Promise<void> {
   const overflow = await page.evaluate(() => ({
@@ -559,7 +1132,8 @@ test.describe('the shell at 390 px', () => {
   test('layout_at_390_px', async ({ page }) => {
     await open(page)
     await checkLayout(page, 390)
-    // the time bar works there
+    // the time bar works there (not looping: playback ends at the last time)
+    await page.getByRole('button', { name: 'Loop' }).click()
     await page.getByRole('button', { name: 'Play' }).click()
     await expect(page.getByRole('button', { name: 'Play' })).toBeVisible({ timeout: 10_000 })
     await expect(timeSlider(page)).toHaveValue('4')
@@ -567,6 +1141,33 @@ test.describe('the shell at 390 px', () => {
     const [x, y] = await pagePoint(page, vertex(2 * GRID.cols + 4))
     await page.mouse.click(x, y)
     await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
+    await checkLayout(page, 390)
+  })
+
+  test('several_variables_at_390_px', async ({ page }) => {
+    await open(page, gridUrl, 'S,P', ['field:S', 'field:P'])
+    // two: stacked, the full width each
+    const panels = page.locator('.view-panel')
+    const [a, b] = [await panels.nth(0).boundingBox(), await panels.nth(1).boundingBox()]
+    if (!a || !b) throw new Error('no panels')
+    expect(b.x).toBeCloseTo(a.x, 0)
+    expect(b.y).toBeGreaterThan(a.y + a.height - 2)
+    expect(a.width).toBeGreaterThan(380)
+    await checkLayout(page, 390)
+    // four: two by two
+    await addVariable(page, `cells:${FIXTURE_CELL_VALUE}`)
+    await addVariable(page, `cells:${ATP}`)
+    await drawnAll(page, ['field:S', 'field:P', `cells:${FIXTURE_CELL_VALUE}`, `cells:${ATP}`], 0)
+    const [c, d] = [await panels.nth(0).boundingBox(), await panels.nth(1).boundingBox()]
+    if (!c || !d) throw new Error('no panels')
+    expect(d.y).toBeCloseTo(c.y, 0)
+    expect(d.x).toBeGreaterThan(c.x + c.width - 2)
+    await checkLayout(page, 390)
+    await panels.nth(3).scrollIntoViewIfNeeded()
+    const [x, y] = await pagePoint(page, vertex(2 * GRID.cols + 4), 3)
+    await page.mouse.click(x, y)
+    await expect(page.locator('.course .lane')).toHaveCount(4)
+    await expect(page.locator('.pin-marker')).toHaveCount(4)
     await checkLayout(page, 390)
   })
 })
@@ -612,6 +1213,9 @@ const SIZES = [
   { width: 390, height: 844, scale: 2 },
 ] as const
 
+/** The variables of the screenshots: one, two and four panels. */
+const REVIEW_VARS = ['S', 'S,P', `S,P,${FIXTURE_CELL_VALUE},${ATP}`]
+
 for (const size of SIZES) {
   for (const scheme of ['light', 'dark'] as const) {
     test.describe(`review ${String(size.width)} ${scheme}`, () => {
@@ -621,19 +1225,26 @@ for (const size of SIZES) {
         colorScheme: scheme,
       })
 
-      test(`review_fixture_${String(size.width)}_${scheme}`, async ({ page }, testInfo) => {
-        await open(page)
-        await timeSlider(page).focus()
-        await page.keyboard.press('ArrowRight')
-        await page.keyboard.press('ArrowRight')
-        await drawn(page, 'field:S', 2)
-        const [x, y] = await pagePoint(page, vertex(2 * GRID.cols + 4))
-        await page.mouse.click(x, y)
-        await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
-        await page.mouse.move(...(await pagePoint(page, vertex(3 * GRID.cols + 6))))
-        await expect(page.locator('.probe-cursor')).toHaveAttribute('data-value', /./)
-        await review(page, testInfo, `shell-fixture-${String(size.width)}-${scheme}.png`)
-      })
+      for (const vars of REVIEW_VARS) {
+        const n = vars.split(',').length
+        const name = `${String(size.width)}_${scheme}_${String(n)}`
+        test(`review_fixture_${name}`, async ({ page }, testInfo) => {
+          const layers = vars
+            .split(',')
+            .map((id) => (id.length === 1 ? `field:${id}` : `cells:${id}`))
+          await open(page, gridUrl, vars, layers)
+          await timeSlider(page).focus()
+          await page.keyboard.press('ArrowRight')
+          await page.keyboard.press('ArrowRight')
+          await drawnAll(page, layers, 2)
+          const [x, y] = await pagePoint(page, vertex(2 * GRID.cols + 4))
+          await page.mouse.click(x, y)
+          await expect(page.locator('.course .point')).toHaveCount(n * TIMES.length)
+          await page.mouse.move(...(await pagePoint(page, vertex(3 * GRID.cols + 6))))
+          await expect(page.locator('.probe-cursor').first()).toHaveAttribute('data-value', /./)
+          await review(page, testInfo, `shell-fixture-${name.replaceAll('_', '-')}.png`)
+        })
+      }
     })
   }
 }
@@ -662,18 +1273,24 @@ test.describe('the shell on a store of slidesim run', () => {
           colorScheme: scheme,
         })
 
-        test(`review_lobule_${String(size.width)}_${scheme}`, async ({ page }, testInfo) => {
-          await open(page, store)
-          await timeSlider(page).focus()
-          await page.keyboard.press('End')
-          await drawn(page, 'field:S', LOBULE_TIMES.length - 1)
-          const box = await page.locator(CANVAS).boundingBox()
-          if (!box) throw new Error('no canvas')
-          await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.4)
-          await expect(page.locator('.course .point')).toHaveCount(LOBULE_TIMES.length)
-          await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.55)
-          await review(page, testInfo, `shell-lobule-${String(size.width)}-${scheme}.png`)
-        })
+        for (const vars of ['S', 'S,P']) {
+          const layers = vars.split(',').map((id) => `field:${id}`)
+          const name = `${String(size.width)}-${scheme}-${String(layers.length)}`
+          test(`review_lobule_${name}`, async ({ page }, testInfo) => {
+            await open(page, store, vars, layers)
+            await timeSlider(page).focus()
+            await page.keyboard.press('End')
+            await drawnAll(page, layers, LOBULE_TIMES.length - 1)
+            const box = await page.locator(CANVAS).first().boundingBox()
+            if (!box) throw new Error('no canvas')
+            await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.4)
+            await expect(page.locator('.course .point')).toHaveCount(
+              layers.length * LOBULE_TIMES.length,
+            )
+            await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.55)
+            await review(page, testInfo, `shell-lobule-${name}.png`)
+          })
+        }
       })
     }
   }

@@ -1,6 +1,6 @@
 <!--
-  The time bar: play and pause, the slider over the written output times, the time shown and the
-  last written one, and the speed of playback.
+  The time bar: play and pause, looping, the slider over the written output times, the time shown
+  and the last written one, and the speed of playback.
 -->
 <script setup lang="ts">
 import { computed } from 'vue'
@@ -15,6 +15,8 @@ const props = defineProps<{
 
 const t = defineModel<number>('t', { required: true })
 const playing = defineModel<boolean>('playing', { required: true })
+/** Playback starts again at the first time after the last. */
+const loop = defineModel<boolean>('loop', { required: true })
 const speed = defineModel<number>('speed', { required: true })
 
 /** Output times per second. */
@@ -63,6 +65,25 @@ function onSlider(event: Event): void {
         <path d="M3 1.5 L10.5 6 L3 10.5 Z" />
       </svg>
     </button>
+    <button
+      type="button"
+      class="button icon loop"
+      aria-label="Loop"
+      :aria-pressed="loop"
+      :title="
+        loop
+          ? 'Looping: after the last time, the first again'
+          : 'Not looping: stops at the last time'
+      "
+      @click="loop = !loop"
+    >
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M2.5 7 V5.5 A2 2 0 0 1 4.5 3.5 H10.5" />
+        <path d="M9 1.75 L10.75 3.5 L9 5.25" />
+        <path d="M11.5 7 V8.5 A2 2 0 0 1 9.5 10.5 H3.5" />
+        <path d="M5 8.75 L3.25 10.5 L5 12.25" />
+      </svg>
+    </button>
     <input
       class="slider"
       type="range"
@@ -101,6 +122,21 @@ function onSlider(event: Event): void {
   gap: 12px;
   align-items: center;
   min-width: 0;
+}
+
+.time-bar .loop svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* on: in the accent, as a pressed toggle */
+.loop[aria-pressed='true'] {
+  border-color: var(--_accent);
+  background: color-mix(in srgb, var(--_accent) 12%, var(--_bg-card));
+  color: var(--_accent);
 }
 
 .slider {
@@ -156,14 +192,18 @@ function onSlider(event: Event): void {
   .time-bar {
     display: grid;
     grid-template-areas:
-      'play slider slider'
-      'times times speed';
-    grid-template-columns: auto minmax(0, 1fr) auto;
+      'play loop slider slider'
+      'times times times speed';
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
     gap: 8px 12px;
   }
 
   .play {
     grid-area: play;
+  }
+
+  .loop {
+    grid-area: loop;
   }
 
   .slider {

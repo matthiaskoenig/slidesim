@@ -1,15 +1,23 @@
 <!--
-  The canvas of the mesh: the renderer, pan and zoom by the pointer (drag, wheel, pinch, a double
-  click fits), the hover of the probe and the click which pins a point, and the marker of the
-  pinned point; the slide under the mesh. It applies what it is given and tells when that is on
-  the screen (`drawn`), and how the slide's tiles load (`slide`).
+  The canvas of a panel: the renderer, pan and zoom by the pointer (drag, wheel, pinch, a double
+  click fits), the hover of the probe and the click which pins a point, the marker of the pinned
+  point and that of the probe of another panel; the slide under the mesh. Its camera is that of
+  `camera`, which the panels share: a move here moves them all. It applies what it is given and
+  tells when that is on the screen (`drawn`), and how the slide's tiles load (`slide`).
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
-import { createRenderer, type Renderer, type SlideDisplay, type SlideState } from '../gpu/renderer'
+import {
+  createRenderer,
+  SLIDE_CACHE_BYTES,
+  type Renderer,
+  type SlideDisplay,
+  type SlideState,
+} from '../gpu/renderer'
 import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
+import type { CameraLink } from './camera'
 import type { MeshValues } from './types'
 
 const props = defineProps<{
@@ -22,11 +30,17 @@ const props = defineProps<{
   tags: string[]
   /** The pinned point, um. */
   pin: [number, number] | undefined
+  /** The probe's point in another panel, um: marked here. */
+  cursor?: [number, number] | undefined
+  /** The camera the panels share. */
+  camera: CameraLink
   /** What the canvas shows, in words (its accessible name). */
   description: string
   /** The slide drawn under the mesh, if one is. */
   slide?: SlideSource | undefined
   slideDisplay?: SlideDisplay
+  /** The bytes of the slide's tiles this canvas keeps on the GPU. */
+  slideCache?: number
 }>()
 
 const emit = defineEmits<{
@@ -45,9 +59,14 @@ const canvas = ref<HTMLCanvasElement>()
 const lost = ref(false)
 /** The pin's marker, CSS px of the canvas. */
 const marker = ref<[number, number]>()
+/** The marker of the probe of another panel, CSS px of the canvas. */
+const cursorMarker = ref<[number, number]>()
 let renderer: Renderer | undefined
 let shownValues: MeshValues | undefined
 let alive = true
+/** This canvas, as the camera link knows it. */
+const self = {}
+let offCamera: (() => void) | undefined
 
 onMounted(async () => {
   const element = canvas.value
@@ -64,18 +83,28 @@ onMounted(async () => {
   }
   renderer.on('lost', () => (lost.value = true))
   renderer.on('restored', () => (lost.value = false))
-  // the view follows the canvas's size (a fitted one fits again): so does the marker
-  renderer.on('resize', placeMarker)
+  // the view follows the canvas's size (a fitted one fits again): so do the markers
+  renderer.on('resize', placeMarkers)
   const r = renderer
   renderer.on('slide', () => {
     emit('slide', r.slideState())
   })
   renderer.setMesh(props.mesh)
+  // a panel added later shows what the others show
+  const now = props.camera.current
+  if (now) renderer.view.setCamera(now)
+  offCamera = props.camera.on((camera, from) => {
+    if (from === self || !renderer) return
+    renderer.view.setCamera(camera)
+    draw()
+    hoverAgain()
+  })
   apply()
 })
 
 onBeforeUnmount(() => {
   alive = false
+  offCamera?.()
   renderer?.destroy()
 })
 
@@ -90,10 +119,11 @@ watch(
     props.tags,
     props.slide,
     props.slideDisplay,
+    props.slideCache,
   ],
   apply,
 )
-watch(() => props.pin, placeMarker)
+watch([() => props.pin, () => props.cursor], placeMarkers)
 
 /** Gives the renderer what the props say and draws. */
 function apply(): void {
@@ -108,6 +138,7 @@ function apply(): void {
   renderer.setTags(props.tags)
   renderer.setSlide(props.slide ?? null)
   if (props.slideDisplay) renderer.setSlideDisplay(props.slideDisplay)
+  renderer.setSlideCache(props.slideCache ?? SLIDE_CACHE_BYTES)
   draw()
 }
 
@@ -115,7 +146,7 @@ function draw(): void {
   if (!renderer) return
   const key = shownValues?.key ?? ''
   const range = `${String(props.range[0])},${String(props.range[1])}`
-  placeMarker()
+  placeMarkers()
   renderer.draw().then(
     () => {
       // only what is still asked for: a later draw reports its own
@@ -128,14 +159,22 @@ function draw(): void {
   )
 }
 
-function placeMarker(): void {
+function placeMarkers(): void {
   marker.value = renderer && props.pin ? renderer.view.toPx(props.pin) : undefined
+  cursorMarker.value = renderer && props.cursor ? renderer.view.toPx(props.cursor) : undefined
 }
 
-/** Fits the whole mesh into the canvas. */
+/** The user moved the view here: drawn, and the other panels follow. */
+function moved(): void {
+  if (!renderer) return
+  draw()
+  props.camera.set(renderer.view.getCamera(), self)
+}
+
+/** Fits the whole mesh into the canvas, and the other panels theirs. */
 function fit(): void {
   renderer?.view.fit()
-  draw()
+  moved()
   hoverAgain()
 }
 
@@ -197,7 +236,7 @@ function onPointerMove(event: PointerEvent): void {
     if (pinch && next && pinch.distance > 0) {
       renderer.view.zoomAt(pinch.centre, next.distance / pinch.distance)
       renderer.view.panBy(next.centre[0] - pinch.centre[0], next.centre[1] - pinch.centre[1])
-      draw()
+      moved()
       hoverAgain()
     }
     pinch = next
@@ -210,7 +249,7 @@ function onPointerMove(event: PointerEvent): void {
   } else {
     renderer.view.panBy(at[0] - before[0], at[1] - before[1])
   }
-  draw()
+  moved()
   if (event.pointerType === 'mouse') emit('hover', renderer.view.toUm(at))
 }
 
@@ -239,7 +278,7 @@ function onWheel(event: WheelEvent): void {
   const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
   mouse = point(event)
   renderer.view.zoomAt(mouse, Math.exp((-event.deltaY * scale) / 500))
-  draw()
+  moved()
   hoverAgain()
 }
 
@@ -277,6 +316,21 @@ function onLeave(event: PointerEvent): void {
       <circle cx="9" cy="9" r="6" class="ring" />
       <circle cx="9" cy="9" r="1.5" class="dot" />
     </svg>
+    <svg
+      v-if="cursorMarker"
+      class="cursor-marker"
+      width="15"
+      height="15"
+      viewBox="0 0 15 15"
+      :style="{
+        left: `${String(cursorMarker[0] - 7.5)}px`,
+        top: `${String(cursorMarker[1] - 7.5)}px`,
+      }"
+      aria-hidden="true"
+    >
+      <path class="halo" d="M7.5 1 V14 M1 7.5 H14" />
+      <path class="ring" d="M7.5 1 V14 M1 7.5 H14" />
+    </svg>
     <p v-if="lost" class="notice">The graphics device was lost. Restoring it…</p>
   </div>
 </template>
@@ -297,9 +351,24 @@ canvas {
   touch-action: none;
 }
 
-.pin-marker {
+.pin-marker,
+.cursor-marker {
   position: absolute;
   pointer-events: none;
+}
+
+.cursor-marker .halo {
+  fill: none;
+  stroke: rgb(15 15 15);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.cursor-marker .ring {
+  fill: none;
+  stroke: rgb(255 255 255);
+  stroke-width: 1.5;
+  stroke-linecap: round;
 }
 
 .pin-marker .halo {
