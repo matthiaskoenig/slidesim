@@ -1,18 +1,21 @@
 # The transport and the cells in parallel
 
-Status: 2026-11-29, slidesim branch `feat/parallel` (from main 92c2ae7). This page grows with the
-phases of the [parallel design](../superpowers/specs/2026-11-29-slidesim-parallel-design.md): the
+Status: 2026-11-30, slidesim branch `feat/parallel` (from main 92c2ae7). This page grows with the
+phases of the parallel design (`docs/superpowers/specs/2026-11-29-slidesim-parallel-design.md`): the
 measurement of the solver waste (phase 1, part 1) and its removal, the first switch of the numbers
 ([below](#the-estimate-removed-phase-1-switch-1)), and the flux correction on the threads, the
-second switch ([below](#the-flux-correction-on-threads-phase-2-switch-2)), which changes no
-number, the limited reassembly and the mat-vec on the threads
-([below](#the-limited-reassembly-and-the-mat-vec-on-threads-phase-2)), which change none either,
-and the vector ops on the threads, the third switch
-([below](#the-vector-ops-on-threads-phase-5-switch-3)), whose reductions in fixed blocks change
-the numbers in their last digits, and the MPI imbalance ([below](#the-mpi-imbalance-phase-4)):
-the partition in `summary.json`, the insertion of the Jacobian on the threads, which change no
-number, and Goal 5, missed on this machine; and runs alike on 3 and more processes, which now give
-the same bits ([below](#runs-alike-on-several-processes)).
+second switch ([below](#the-flux-correction-on-threads-phase-2-switch-2)), which changes no number,
+the limited reassembly and the mat-vec on the threads
+([below](#the-limited-reassembly-and-the-mat-vec-on-threads-phase-2)), which change none either, and
+the vector ops on the threads, the third switch
+([below](#the-vector-ops-on-threads-phase-5-switch-3)), whose reductions in fixed blocks change the
+numbers in their last digits, and the MPI imbalance ([below](#the-mpi-imbalance-phase-4)): the
+partition in `summary.json`, the insertion of the Jacobian on the threads, which change no number,
+and Goal 5, missed on this machine; runs alike on 3 and more processes, which now give the same bits
+([below](#runs-alike-on-several-processes)); and the stand-in acceptance, measured with
+`scripts/bench/scaling.sh` ([below](#the-stand-in-acceptance)): the cells 4.7 times faster on 5
+threads, the transport 1.75 and the stepping time 2.18 times (Goal 2 missed there), bit for bit on
+every thread count; the large machine's study is the user's ([below](#the-large-machine)).
 
 ## Where the transport's 22 % comes from
 
@@ -1027,3 +1030,245 @@ mpiexec -n 3 --bind-to none -x SLIDESIM_THREADS=1 target/release/slidesim run ri
 # The parent's behaviour with the fix in place: PETSc's default algorithm again.
 mpiexec -n 3 ... -- -matptap_via nonscalable
 ```
+
+## The stand-in acceptance
+
+Verdict: on one process of ring1 at 5 threads against 1 (5 cores, 2 min), **the cells are 4.7
+times faster (Goal 2: at least 4, met), the transport 1.75 times and the stepping time 2.18 times
+(Goal 2: at least 2.5 each, missed)**: about half of the transport is PETSc's part of the solves,
+on the thread of the process alone, which bounds it near 2 times on one process. The lobule is
+never slower on more threads (met), the threads beat the processes at the same cores on this
+machine, and the results are the same bits on every thread count. The measurements are short and
+partly on 3 cores (below); Goal 2's 5-core runs, 2 x 2 against 4 x 1 and Goal 5 are left to the
+larger machine (Goal 6).
+
+### Setup
+
+- Machine: Intel Core i7-12700 (8 two-thread P-cores, CPUs 2i and 2i+1 on core i, and 4 E-cores),
+  Open MPI 4.1.6, PETSc 3.26.1 (`deps/install/native-opt`), release build of `feat/parallel` at
+  c9d3107 (the code of this page's commits; the later ones change scripts and pages).
+- `scripts/bench/scaling.sh`, every process bound by its rank to CPUs of its own (`taskset -cp`
+  under `mpiexec --bind-to none`), one hardware thread per physical core while ranks x threads fits
+  the cores, then the second hardware threads; the threads of a process share its CPUs, one per
+  thread. Nice 10, each run in a scope of 8 GB without swap (`systemd-run --user --scope`).
+- The machine was shared: the CPUs 6-9 the plan reserved for the 5-core runs stayed busy with
+  another job (a 3D meshing study, and on 6-9 its test suite) for more than 4 h of waiting, and
+  other jobs drove the load average to 270 at times. So the full study ran on the base CPUs 0-5, 3
+  physical cores (`--cpus 0-5 --max-cores 6`: 1, 2 and 3 threads with a core each, 6 on the
+  hyperthreads), each series started only with CPUs 0-5 idle (at least 80 %, over 2 s) and the
+  machine's load average below 16. The least stepping time of 3 runs per configuration; runs whose
+  1-minute load average at their end (their own processes included) was above 20 discarded and run
+  again (4, all in a first series of the lobule, which was run again whole); the loads of the kept
+  runs 5.3 to 16.0. Single runs differ by up to 30 % on the shared memory bus, so the counters back
+  the times: the steps, linear solves, products with a matrix and flops of `-log_view` and the split
+  steps, passes and cell steps of `summary.json` are the same on every thread count (ring1: 276 time
+  steps, 791 linear solves, 12,425 products, 3.350e10 flops, 23 passes over 10 split steps,
+  12,770,763 cell steps).
+- Studies: **ring1** (`ring1_spt_batched`, the 7 lobules, 10 min) and the **lobule**
+  (`spt_intermediate`, 1 h), on one process; the pre-thread build (15585d9, phase 1 done, before
+  any thread) for comparison, 3 runs each on CPU 0.
+- Then, cut to about an hour by ruling (the 3D work came first): ring1 for **2 min** of simulated
+  time, the least of 2 runs (they agreed within 1 %), only the configurations of the gates. Goal 2
+  ran on CPUs 0-9 (5 cores) in a window in which all of them were idle (load 3.2 to 7.0); after it
+  CPUs 6-9 went to the 3D work, so the rest ran on CPUs 0-5. A 2 x 2 against 4 x 1 on 4 cores
+  was started and stopped there after one run each (below).
+
+### Goal 2 on 5 cores
+
+Ring1, 2 min, 1 process, CPUs 0-9 (1 thread on CPU 0; 5 on CPUs 0, 2, 4, 6, 8; 10 on all), the
+least of 2 runs (s); the counters the same on every thread count (72 time steps, 269 linear
+solves, 4,615 products with a matrix, 1.420e10 flops):
+
+| threads | stepping | speedup | whole run | setup | pressure | transport | speedup | exchange | cells | speedup | output |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 17.17 | 1.00 | 29.20 | 6.30 | 2.73 | 11.27 | 1.00 | 0.24 | 5.66 | 1.00 | 2.68 |
+| 5 | 7.88 | 2.18 | 20.10 | 6.36 | 2.88 | 6.46 | 1.75 | 0.22 | 1.20 | 4.72 | 2.69 |
+| 10 (hyperthreads) | 7.42 | 2.31 | 19.39 | 6.17 | 2.84 | 6.47 | 1.74 | 0.23 | 0.72 | 7.84 | 2.69 |
+
+The serial parts of the solves, measured by `-log_view` and the same on 1, 5 and 10 threads: the
+coarse LU solve (`MatSolve`, 1.11 s: 10 % of the transport on 1 thread, 17 % on 5) and the set-up
+of the multigrid (`PCSetUp`, 0.92 s, larger in a 2 min run, where the first builds weigh more);
+the insertion of the Jacobian (`MatSetValuesCOO`) gains 1.75 times on 5 threads. The fit to the
+10 min runs below predicts 1.73 times for the transport at 5 threads; it gave 1.75.
+
+### Ring1 and the lobule on the threads
+
+Ring1, 1 process (s; stepping = transport + exchange + cells, whole run = wall time):
+
+| threads (CPUs) | stepping | speedup | whole run | setup | pressure | transport | exchange | cells | output |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| pre-thread build, 1 (0) | 46.61 | 0.87 | | 7.28 | 3.21 | 34.12 | 0.87 | 11.62 | 3.29 |
+| 1 (0) | 40.77 | 1.00 | 53.48 | 6.56 | 2.58 | 29.14 | 0.71 | 10.92 | 3.07 |
+| 2 (0, 2) | 27.46 | 1.48 | 45.83 | 8.44 | 6.94 | 21.16 | 0.70 | 5.61 | 2.67 |
+| 3 (0, 2, 4) | 23.85 | 1.71 | 35.64 | 6.27 | 2.67 | 18.87 | 0.69 | 4.30 | 2.61 |
+| 6 (0-5, hyperthreads) | 21.91 | 1.86 | 33.33 | 5.98 | 2.60 | 18.59 | 0.73 | 2.59 | 2.61 |
+
+The lobule, 1 process:
+
+| threads (CPUs) | stepping | speedup | whole run | setup | pressure | transport | exchange | cells | output |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| pre-thread build, 1 (0) | 26.97 | 1.05 | | 1.07 | 0.37 | 19.94 | 0.40 | 6.63 | 0.44 |
+| 1 (0) | 28.41 | 1.00 | 30.39 | 1.06 | 0.37 | 21.15 | 0.44 | 6.83 | 0.44 |
+| 2 (0, 2) | 20.06 | 1.42 | 22.11 | 1.07 | 0.44 | 15.89 | 0.45 | 3.71 | 0.44 |
+| 3 (0, 2, 4) | 16.44 | 1.73 | 18.43 | 1.07 | 0.38 | 13.54 | 0.41 | 2.49 | 0.43 |
+| 6 (0-5, hyperthreads) | 14.03 | 2.03 | 15.99 | 1.05 | 0.37 | 12.04 | 0.41 | 1.58 | 0.43 |
+
+- **The cells** divide by the threads: 2.5 times on 3 cores for ring1 (2.7 for the lobule), 4.2
+  times on the 6 hardware threads.
+- **The transport** gains 1.54 times on 3 cores and little more on the hyperthreads. Fitted to
+  `T(n) = serial + parallel / n` from 1 and 3 threads, 13.7 s of ring1's 29.1 s (47 %) do not
+  divide: PETSc's part of the solves, which runs on the thread of the process alone. Of it,
+  measured by `-log_view` (ring1, 3 threads): the coarse LU solve (`MatSolve`, 2.6 s, the same on
+  any thread count: 9 % of the transport on 1 thread, 14 % on 3), the set-up of the multigrid
+  (`PCSetUp`, 1.0 s), and the steps of Krylov, Chebyshev and Newton between our kernels; the
+  insertion of the Jacobian (`MatSetValuesCOO`, 2.6 s, 14 %) is on the threads but bound by the
+  memory, so it gains 1.6 times. That fit gives 1.73 times at 5 threads and at most 2.1 at any
+  number: **the 2.5 times of Goal 2 are out of reach of this design on one process** (below).
+- **The vector operations Task 7 left to PETSc**: `VecAXPBYPCZ` (Chebyshev's update, logged as
+  `VecAXPBYCZ`) takes 0.20 s on 1 thread and 0.16 to 0.19 s on 3 and 6, 0.7 to 1.0 % of the
+  transport; `VecMax` and `VecMin` 0.025 s each, 0.1 %. Threading them would gain at most 1 %.
+- **One thread against the build before the threads** (Task 5's 8 % of the gather pass): on ring1
+  the stepping time of one thread is 13 % below the pre-thread build's (the direct insertion of
+  Task 8 and the multiply of Task 6 more than make up for the gather), on the lobule 5 % above
+  it (transport +6 %). So the speedups against the pre-thread build are 1.95 times (ring1, 3
+  threads) and 1.64 times (the lobule).
+- **The lobule on 1 to 3 (and 6) threads is never slower than on 1** (Goal 2's last clause: met);
+  the benchmark row, 1 against 3 threads (4 was not possible with a core each): ring1 1.71 times,
+  the lobule 1.73 times in stepping time; no slowdown.
+
+### The serial parts
+
+Setup (with the meshing of the lobules), the pressure solve and the output run on one thread. On
+ring1 (10 min) they take 12.2 s on 1 thread and 11.2 s on 6: 23 % of the whole run on one thread,
+34 % on 6; on the lobule (1 h) 1.9 s, 6 % and 12 %. They grow with the mesh, not with the simulated
+time, so on these short runs they cap the whole run's speedup on 6 threads at 1.60 (ring1) and
+1.90 (the lobule) against the stepping time's 1.86 and 2.03; the stepping time stays the measure
+of the goals, as the spec rules.
+
+### Processes and threads
+
+Ring1 (10 min) on 2 and 3 processes of 1 thread each (CPUs 0, 2 and 0, 2, 4), against 2 and 3
+threads of 1 process on the same cores:
+
+| configuration | stepping (s) | transport | cells | linear solves | products with a matrix | flops |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 x 2 | 27.46 | 21.16 | 5.61 | 791 | 12,425 | 3.35e10 |
+| 2 x 1 | 42.10 | 34.15 | 7.18 | 983 | 28,824 | 3.93e10 |
+| 1 x 3 | 23.85 | 18.87 | 4.30 | 791 | 12,425 | 3.35e10 |
+| 3 x 1 | 30.71 | 25.40 | 4.71 | 972 | 28,149 | 3.83e10 |
+
+Several processes do 24 % more Newton iterations and more than twice the products (PCGAMG in
+place of LU as the coarse solver, phase 4), and on these 10 min runs, at loads of 9.8 to 16, 2
+processes were no faster than 1 (Task 8 measured 19.6 against 27.5 s of transport at loads of 1.3
+to 5.3: the processes share the memory bus with the other jobs).
+
+The short runs (ring1, 2 min, CPUs 0-5, the least of 2, loads 5.3 to 11.9) give the other order
+at 2 cores: 2 x 1 10.58 s of stepping time against 1 x 2 11.97 s and 1 x 1 17.95 s; 2 x 2 (each
+process on both hardware threads of a core of its own) 8.87 s. So which of the two is ahead at 2
+and 3 cores depends on the run and the load here; neither gains much over the other.
+
+**2 x 2 against 4 x 1** (Goal 2) needs 4 cores. On CPUs 0-7 it ran once each before those CPUs
+went to the 3D work: 2 x 2 (CPUs 0, 2 and 4, 6) 8.53 s of stepping time, 4 x 1 (CPUs 0, 2, 4, 6)
+9.55 s, at loads of 4.8 to 8.4: 2 x 2 is not slower, on one run each. It is to be repeated with
+3 runs on the larger machine (`--ranks 2,4 --threads 1,2`).
+
+### The bits
+
+Ring1 (2 min, outputs at 0, 1 and 2 min) once on 1, 2, 3 and 4 threads of 1 process and of 2
+processes (a script run, not in CI; on CPUs 0-5, oversubscribed where the threads are more than
+the CPUs, which changes the times, not the bits): `result.zarr` (91 files) and `summary.json`
+(without the times, the threads and the partition) identical to 1 thread of the same process count,
+all 6 comparisons. The same held in every timed run of this section: `scaling.md`'s comparison
+with the fewest threads of the process count is "same" for ring1 at 2, 3, 5, 6 and 10 threads,
+the lobule at 2, 3 and 6, and 2 x 2 against 2 x 1.
+
+### Goal 5 and the products of `allatonce`
+
+Goal 5 needs 4 processes with a core each; with CPUs 6-9 given to the 3D work, 4 cores were never
+free for the time 3 runs need, so it was not measured again. It stays as Task 8 measured and
+ruled it (missed on this machine, re-measured on the larger one, Goal 6).
+
+**The products of `allatonce`** (Task 8a's switch) on ring1, 3 processes of 1 thread (CPUs 0, 2,
+4), 2 min, the least of 2 runs each at loads of 10.9 to 12.0: `MatPtAPSymbolic` and
+`MatPtAPNumeric` (4 and 12 calls) take 0.099 s with `allatonce` against 0.030 s with PETSc's
+`nonscalable` (`-matptap_via nonscalable`), 3.3 times as long, 0.07 s or 1.0 % of the transport
+(7.75 against 6.95 s, within the noise of these runs); over 10 min (the runs of 3 x 1 above) the
+products take 0.094 s of 25.4 s of transport, 0.4 %. As Task 8a found on the 7 lobules: slower
+products, a negligible share.
+
+A first try at the products on the larger mesh, rings 2 (the 19 lobules, 111,034 triangles), on 3
+processes in a scope of 8 GB was ended by the kernel's out-of-memory killer as it began its
+transport: rings 2 with cells takes more than 8 GB on 3 processes. The study of the large machine
+needs that memory (`scaling.sh` sets no limit of its own).
+
+### The goals
+
+| goal | stand-in | measured here | verdict |
+| --- | --- | --- | --- |
+| 2, the cells | 5 threads against 1, at least 4 times | 4.72 times (ring1, 2 min, 5 cores) | met |
+| 2, the transport | at least 2.5 times | 1.75 times | **missed** |
+| 2, the stepping time | at least 2.5 times | 2.18 times | **missed** |
+| 2, 10 threads | reported | 2.31 times (cells 7.84, transport 1.74) | reported |
+| 2, 2 x 2 against 4 x 1 | 2 x 2 no slower | 8.53 against 9.55 s, one run each | met on one run; to repeat |
+| 2, the lobule on 1 to 5 threads | never slower than 1 | 1.42 to 2.03 times faster on 2, 3 and 6 threads | met (5 threads not run) |
+| 3, the browser | Tasks 10 to 12 | not part of this task | open |
+| 4, the bits | identical on 1 to N threads | identical on 1 to 4 (and 5, 6, 10) threads, 1 and 2 processes | met |
+| 5, the insertion and the Jacobian | 4 processes at most 40 % of 1 | Task 8: 86 %; not run again (4 cores were not free) | **missed**, as Task 8 ruled |
+| 5, the scatter imbalance | below 2 | Task 8: 10.2 to 12.5 on 4 processes on 3 cores, 1.2 to 1.4 bound symmetrically | **missed** on that binding |
+| 6, the large machine | the user's study | the command is ready | open |
+
+**Proposed ruling on Goal 2 (transport and stepping time):** record them as missed with these
+numbers, and do not chase them on one process. About half of the transport (47 % on ring1 at
+1 thread, fitted; the coarse LU solve, the set-up of the multigrid and the Krylov, Chebyshev and
+Newton steps between our kernels) is PETSc's and runs on the thread of the process, so on one
+process the transport cannot pass about 2.1 times, whatever the threads do. What would move it,
+each a design decision of its own: processes x threads on the larger machine, where the serial
+part divides by the processes (Goal 6 measures it); a threaded coarse solve (PETSc's
+`MatSolve` is serial; a coarse level of more processes, or the coarse solve on threads of its
+own); fewer Krylov and Chebyshev steps. The vector operations Task 7 left to PETSc
+(`VecAXPBYPCZ`, `VecMax`, `VecMin`) are about 1 % and are not the bound. The cells meet their
+goal, and the stepping time's 2.18 times on 5 cores is the measure the user sees.
+
+**Proposed ruling on Task 5's 1-thread cost:** keep the gather; on ring1 one thread is now 13 %
+faster than the build before the threads (Tasks 6 and 8 more than repay the gather), on the lobule
+5 % slower in stepping time.
+
+### Reproduce
+
+```bash
+L=testdata/studies/lobules
+# Goal 2: ring1, 2 min, 1 process on 1, 5 and 10 threads of CPUs 0-9 (5 cores).
+scripts/bench/scaling.sh --study $L/ring1_spt_batched.study.json --end 120 --ranks 1 \
+    --threads 1,5,10 --max-cores 10 --cpus 0-9 --repeats 2 --max-load 20 --out scaling/goal2
+# Ring1 (10 min) and the lobule (1 h) on 1, 2, 3 and 6 threads of CPUs 0-5 (3 cores).
+scripts/bench/scaling.sh --study $L/ring1_spt_batched.study.json --end 600 --ranks 1 \
+    --threads 1,2,3,6 --max-cores 6 --cpus 0-5 --max-load 20 --out scaling/ring1
+scripts/bench/scaling.sh --study $L/spt_intermediate.study.json --end 3600 --ranks 1 \
+    --threads 1,2,3,6 --max-cores 6 --cpus 0-5 --max-load 20 --out scaling/lobule
+# Processes against threads; 2 x 2 against 4 x 1 needs 4 cores.
+scripts/bench/scaling.sh --study $L/ring1_spt_batched.study.json --end 120 --ranks 1,2 \
+    --threads 1,2 --max-cores 6 --cpus 0-5 --repeats 2 --out scaling/procs
+scripts/bench/scaling.sh --study $L/ring1_spt_batched.study.json --end 120 --ranks 2,4 \
+    --threads 1,2 --max-cores 4 --cpus 0-7 --repeats 3 --out scaling/2x2
+# The products of PCGAMG: allatonce against PETSc's default, 3 processes.
+scripts/bench/scaling.sh --study $L/ring1_spt_batched.study.json --end 120 --ranks 3 \
+    --threads 1 --max-cores 6 --cpus 0-5 --repeats 2 --out scaling/ptap -- -matptap_via nonscalable
+```
+
+The bits across the threads: `slidesim run` of ring1 (2 min) with `--threads 1` to `4` under
+`mpiexec -n 1` and `-n 2`, each `result.zarr` compared with `diff -r` and each `summary.json`
+without `phases`, `threads`, `partition` and `cells.seconds` (as `bitwise_vs.sh` does).
+
+## The large machine
+
+Goal 6 is a target for a machine of 32 cores or more, which the user runs with the command of
+[development](../development.md#the-scaling-study-on-a-large-machine): the lobule, ring1 and
+rings 2 (the 19 lobules of two rings) for 10 min each, on 1 to 32 processes x 1 to 32 threads
+within 32 cores, 3 runs each, every process bound to cores of its own. The targets: ring1 and
+rings 2 reach a parallel efficiency of at least 50 % in stepping time at 32 cores, and processes x
+threads is no slower than processes alone at the same cores. Their `scaling.md` tables go here,
+with the re-measurement of Goal 5 (the insertion and the Jacobian on 4 and more processes, the
+scatter imbalance with a core per process) and of the products of `allatonce` on the larger
+meshes.
+
+Not yet run.

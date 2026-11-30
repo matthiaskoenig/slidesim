@@ -103,6 +103,8 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
         "boundary": {"<tag>": {
             "advective": ..., "diffusive": ..., "resupply": ...}}}]}},
  "solver": {"linear_rtol": ...},
+ "threads": {"count": <n>, "source": "cli" | "env" | "default"},
+ "partition": {"partitioner": "ptscotch", "imbalance": {"owned_vertices": ..., "halo": ...}},
  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
  "cells": {"count": <n>, "steps": <n>, "rejected": <n>,
@@ -162,6 +164,15 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     (`source`): `cli` (`--threads`), `env` (`SLIDESIM_THREADS`) or `default` (see
     [Threads](#threads)). The results do not depend on it.
 
+`partition`
+:   How the mesh is split over the processes: the type of PETSc's partitioner which distributed
+    it (`partitioner`: `ptscotch` where PETSc has PT-Scotch, else `simple`, unless
+    `-petscpartitioner_type` selects another), and the imbalance of the processes (`imbalance`,
+    the most over the fewest of a process) in the vertices of the finest level each owns
+    (`owned_vertices`) and in its halo (`halo`, the vertices it exchanges with the others in a
+    scatter of a vector); 1 on one process, `null` where a process has none and another some. The
+    results depend on the partition, so on the number of processes, never on the threads.
+
 `perfusion`
 :   With perfusion: the flow through each pressure tag (`tag_flows`, um^2/s, positive into the
     domain), and the pressure islands, the connected parts of the mesh which no pressure tag
@@ -190,7 +201,10 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     the start of the process: PETSc, the study, the cell model, the mesh, the maps, the problems),
     `pressure` (the flow), `transport` (the steps of the fields), `exchange` (the means of the
     fields over the cells and the changes given back), `cells` (the steps of the cells) and
-    `output` (the files and the summary values).
+    `output` (the files and the summary values). The stepping time, which the threads and the
+    processes speed up, is `transport`, `exchange` and `cells`; `setup` (with the meshing) and
+    `pressure` run on one thread of each process
+    ([parallel](results/2026-11-parallel.md#the-serial-parts)).
 
 ## Perfusion
 
@@ -329,6 +343,13 @@ taskset -c 0-9 mpiexec -n 4 --bind-to none target/debug/slidesim run \
   testdata/studies/lobules/spt.study.json --out out
 target/debug/slidesim run testdata/studies/lobules/spt.study.json --out out --threads 4
 ```
+
+Bind each process to CPUs of its own, as many as its threads, ideally one hardware thread per
+physical core: threads which share a core, or a pool on fewer CPUs than threads, run slower.
+Open MPI binds each process to one core by default with up to 2 processes (to a socket with
+more), so give it `--bind-to none` and bind the processes yourself, or `--map-by
+ppr:<processes>:node:PE=<threads> --bind-to core`; `scripts/bench/scaling.sh` binds each process
+by its rank with `taskset` ([development](development.md#the-scaling-study-on-a-large-machine)).
 
 PETSc runs on the thread of the process alone; the other threads run the loops of slidesim
 between its calls. The results are the same, byte for byte, on any number of threads, and

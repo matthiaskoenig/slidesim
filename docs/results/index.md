@@ -47,7 +47,9 @@ are not part of CI.
   more accurate than PETSc's serial sums, move the goals by at most 1.9e-10 of a tenth of their
   margins; on several processes the work is balanced (PT-Scotch, owned rows within 1 %), the
   scatter imbalance of 9.3 that of 4 processes on 3 cores, and the insertion of the Jacobian on
-  3 threads 47 % faster, bit for bit `MatSetValuesCOO`.
+  3 threads 47 % faster, bit for bit `MatSetValuesCOO`; the stand-in acceptance: on 5 threads
+  the cells 4.7 times faster, the transport 1.75 and the stepping time 2.18 times (PETSc's serial
+  half of the transport bounds one process near 2), bit for bit on every thread count.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

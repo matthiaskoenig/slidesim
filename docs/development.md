@@ -246,11 +246,11 @@ CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 \
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `main` (each to its end) and every pull request
-(a newer push to a pull request cancels its running run): the format, the process hygiene of the scripts,
-Clippy, the fast tests (the profile `ci`, [above](#tests)) and the doctests, on Ubuntu 24.04
-with Open MPI and on Ubuntu 22.04 with MPICH, against the `native-check` dependencies, which it
-caches (the key covers `deps/versions.env` but for the revision of sbmlsim-core, the build
+`.github/workflows/ci.yml` runs on every push to `main` (each to its end) and every pull request (a
+newer push to a pull request cancels its running run): the format, the process hygiene of the
+scripts, Clippy, the fast tests (the profile `ci`, [above](#tests)) and the doctests, on Ubuntu
+24.04 with Open MPI and on Ubuntu 22.04 with MPICH, against the `native-check` dependencies, which
+it caches (the key covers `deps/versions.env` but for the revision of sbmlsim-core, the build
 scripts and the patches; saved right after their build), with the Cargo registry and the
 dependencies' build artifacts in the target directory (rust-cache, keyed by the native
 dependencies). The full suite, the heavy quality sweep of the mesher (`quality_sweep_heavy`:
@@ -310,6 +310,16 @@ These need the slides, which are not in the repository, and run on the optimized
   `target/bitwise/`), a lobule and a ring1 run of 2 min on one process and one thread each,
   their `result.zarr` compared byte for byte and their `summary.json` without the wall times and
   the threads; it exits 1 if anything differs. No slide needed.
+- `scripts/bench/scaling.sh`: the scaling study, a study on every combination of processes
+  (`--ranks`) and threads per process (`--threads`) within `--max-cores`, each run repeated
+  (`--repeats`, the least stepping time counts) and each process bound to CPUs of its own; it
+  writes `scaling.csv` (every run: the phases, the stepping time, the whole run, the load, the
+  CPUs of each process and the counters of `summary.json` and `-log_view`) and `scaling.md`
+  (the speedup and parallel efficiency of the stepping time, and whether the results have the
+  bits of the fewest threads), and refuses the combinations over the cores
+  ([parallel](results/2026-11-parallel.md#the-stand-in-acceptance)).
+  `scripts/bench/test_scaling.sh` checks it on stand-ins (`scripts/check.sh` runs it). No slide
+  needed.
 
 All of these scripts source `scripts/lib/proc.sh` and start every `slidesim` and `mpiexec` run
 through its `run_sim <limit> <cmd...>`: a wall-clock limit (`LIMIT`), the CPUs `PROC_CPUS` (default
@@ -320,7 +330,41 @@ it; it needs no exec bit (`bash script.sh` works as well). `scripts/tests/proc_k
 this with a dummy script (no slidesim needed, a few seconds): it stops the script in each of
 these ways, and its wrapper also while the script is still starting, checks that no process of
 it remains within 15 s, and checks the exit status of a normal run, a failing command and a
-time-limit hit, and of a run started by `bash` without the exec bit. CI runs it.
+time-limit hit, and of a run started by `bash` without the exec bit. CI runs it. The scaling study
+takes its CPUs from `--cpus` (default: those it may run on) in place of `PROC_CPUS`, and its
+processes from `--ranks`.
+
+### The scaling study on a large machine
+
+The targets of the design's Goal 6 are for a machine of 32 cores or more: ring1 and rings 2
+reach a parallel efficiency of at least 50 % in stepping time at 32 cores, and processes x
+threads is no slower than processes alone at the same cores. One command per study, from the
+repository root, on the optimized build (`scripts/deps/build-native.sh opt`; the script builds
+`slidesim` itself unless `SLIDESIM` names one):
+
+```bash
+L=testdata/studies/lobules
+mkdir -p scaling
+# rings 2: the 19 lobules of two rings, with the cells and the split step of ring1.
+jq '.mesh.rings = 2' $L/ring1.scene.json >scaling/rings2.scene.json
+jq --arg scene "$PWD/scaling/rings2.scene.json" \
+    --arg model "$PWD/testdata/models/spt_liver_cell.xml" \
+    '.scene = $scene | .cells.model = $model' $L/ring1_spt_batched.study.json \
+    >scaling/rings2_spt_batched.study.json
+for study in $L/spt_intermediate.study.json $L/ring1_spt_batched.study.json \
+    scaling/rings2_spt_batched.study.json; do
+  scripts/bench/scaling.sh --study "$study" --end 600 --ranks 1,2,4,8,16,32 \
+      --threads 1,2,4,8,16,32 --max-cores 32 --out "scaling/$(basename "$study" .study.json)"
+done
+```
+
+Add `--mpi mpich` for MPICH, and `--cpus <list>` to keep the study to some CPUs (on a machine
+of several sockets, those of one socket first: the cores are taken in the order of their first
+CPU). Each process binds itself by its rank to CPUs of its own (`taskset`, with `mpiexec
+--bind-to none`): one hardware thread of each of its cores while ranks x threads fits the cores
+of `--cpus`, so no two threads of the run share a core. The 21 combinations within 32 cores, 3
+runs each, take a few hours per study. `scaling/<study>/scaling.md` is the table for the
+[results](results/2026-11-parallel.md#the-large-machine); `scaling.csv` has every run.
 
 ## Contributing
 
