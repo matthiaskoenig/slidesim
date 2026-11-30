@@ -75,6 +75,13 @@ pub struct Surface<'a> {
 pub struct LevelSet<'a> {
     pub value: Box<dyn Fn(P3) -> f64 + 'a>,
     pub surfaces: Vec<Surface<'a>>,
+    /// Mmg's Hausdorff distance (um) for this level set's own cut, and, as the smallest over the
+    /// level sets, for the adaptation before them (for the lobules the smallest `tol / 2 =
+    /// wall_um^2 / (8 r)` of the tubes, the same on both). It belongs to the level set and not to
+    /// the domain because it follows the surface being cut: a domain whose level sets have radii
+    /// a factor of 100 apart would otherwise have to take the finest everywhere, which costs the
+    /// whole mesh for the benefit of one surface.
+    pub hausdorff_um: f64,
 }
 
 /// A domain to mesh into tetrahedra, in um: the part of the box `bounds` where every level set
@@ -96,9 +103,6 @@ pub struct VolumeDomain<'a> {
     /// The spacing (um) of the background grid in x and y, and its largest spacing in z (for the
     /// lobules `interior_um`).
     pub background_um: f64,
-    /// Mmg's Hausdorff distance (um) for the adaptation and the cuts (for the lobules the
-    /// smallest `tol / 2 = wall_um^2 / (8 r)` of the tubes).
-    pub hausdorff_um: f64,
 }
 
 /// `Err(MesherError::InvalidDomain)` with `message`.
@@ -126,12 +130,18 @@ impl<'a> VolumeDomain<'a> {
         if self.all_surfaces().next().is_none() {
             return invalid("no surface to tag the boundary faces with".to_string());
         }
-        for (key, v) in [
-            ("background_um", self.background_um),
-            ("hausdorff_um", self.hausdorff_um),
-        ] {
+        if !(self.background_um.is_finite() && self.background_um > 0.0) {
+            return invalid(format!(
+                "background_um must be finite and > 0, got {}",
+                self.background_um
+            ));
+        }
+        for (k, level_set) in self.level_sets.iter().enumerate() {
+            let v = level_set.hausdorff_um;
             if !(v.is_finite() && v > 0.0) {
-                return invalid(format!("{key} must be finite and > 0, got {v}"));
+                return invalid(format!(
+                    "the hausdorff_um of the level set {k} must be finite and > 0, got {v}"
+                ));
             }
         }
         let dim = |t: u16| self.tags.get(usize::from(t)).map(|t| t.dim);
@@ -333,7 +343,13 @@ pub fn generate_volume(
         format!("{vertices} vertices, {tetrahedra} tetrahedra")
     };
     domain.check()?;
-    let options = Mmg3dOptions::new(domain.hausdorff_um);
+    // The adaptation runs before any cut, so it takes the finest of the level sets: whatever it
+    // leaves too coarse, no later cut can recover.
+    let adaptation = Mmg3dOptions::new(
+        (domain.level_sets.iter())
+            .map(|level_set| level_set.hausdorff_um)
+            .fold(f64::INFINITY, f64::min),
+    );
     let sizes =
         |vertices: &[P3]| -> Vec<f64> { vertices.iter().map(|&v| (domain.size)(v)).collect() };
     let (vertices, tetrahedra) = background(domain)?;
@@ -343,7 +359,7 @@ pub fn generate_volume(
     );
     let mut mmg = Mmg3d::new(&vertices, &tetrahedra)?;
     mmg.set_sizes(&sizes(&vertices))?;
-    let mut mmg = mmg.adapt(&options)?;
+    let mut mmg = mmg.adapt(&adaptation)?;
     let (np, ne) = mmg.counts_now();
     step("adapted", mesh_counts(np, ne));
     check_sides(domain, &mmg.vertices())?;
@@ -355,7 +371,10 @@ pub fn generate_volume(
             .map(|&v| (domain.level_sets[k].value)(v))
             .collect();
         mmg.set_sizes(&sizes(&vertices))?;
-        let cut = mmg.cut(&level_set, &options)?;
+        let cut = mmg.cut(
+            &level_set,
+            &Mmg3dOptions::new(domain.level_sets[k].hausdorff_um),
+        )?;
         let (vertices, tetrahedra) = positive(&cut.vertices(), cut.tetrahedra());
         drop(cut);
         if tetrahedra.is_empty() {

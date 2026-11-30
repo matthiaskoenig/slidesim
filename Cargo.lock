@@ -2394,6 +2394,8 @@ name = "vessels"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "contracts",
+ "mesher",
  "rstar",
  "thiserror",
  "vessels",

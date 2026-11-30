@@ -157,6 +157,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
         bounds: [[0.0, 0.0, 0.0], [200.0, 200.0, height]],
         level_sets: vec![
             LevelSet {
+                hausdorff_um: 25.0 / 240.0,
                 value: Box::new(|x| 90.0 - radius(x)),
                 surfaces: vec![Surface {
                     tag: 2,
@@ -168,6 +169,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 }],
             },
             LevelSet {
+                hausdorff_um: 25.0 / 240.0,
                 value: Box::new(|x| radius(x) - 30.0),
                 surfaces: tubes,
             },
@@ -199,7 +201,6 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
             },
         ],
         background_um: 20.0,
-        hausdorff_um: 25.0 / 240.0,
     }
 }
 
@@ -299,13 +300,13 @@ fn domain_of_two_pieces_is_an_error() {
         volume_tag: 0,
         bounds: [[0.0, 0.0, 0.0], [100.0, 50.0, 10.0]],
         level_sets: vec![LevelSet {
+            hausdorff_um: tol / 2.0,
             value: Box::new(move |x| (20.0 - r(x, 25.0)).max(20.0 - r(x, 75.0))),
             surfaces: vec![wall(25.0), wall(75.0)],
         }],
         size: Box::new(|_| 5.0),
         surfaces: vec![plane(0.0), plane(10.0)],
         background_um: 10.0,
-        hausdorff_um: tol / 2.0,
     };
     let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
     let MesherError::Pieces { count, at } = e else {

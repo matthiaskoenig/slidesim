@@ -11,6 +11,8 @@ publish = false
 # crate uses. Without the default features, which pull in the compute kernels, CSV, JSON,
 # Parquet and the Flight transport.
 arrow = { version = "60.2.0", default-features = false, features = ["ipc"] }
+contracts = { path = "../contracts" }
+mesher = { path = "../mesher" }
 rstar.workspace = true
 thiserror = "2"
 

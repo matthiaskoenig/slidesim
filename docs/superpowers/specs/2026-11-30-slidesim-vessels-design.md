@@ -480,11 +480,14 @@ preterminal segment pointing outward, and `r` that segment's radius:
 - The lumen is truncated at the disc. The terminal segment's capsule is replaced by a cylinder
   clipped by the half-space `(x - p) . u <= 0`, so the vessel stops flat at `p` instead of bulging
   past it. The vessel level set becomes `max(capsule_sdf, (x - p) . u)` locally for that segment.
-- The disc is its own `Surface`, with `distance(x) = (x - p) . u`, `tol` as for a wall, a `near` box
-  of the disc widened by `r + 2 tol`, and a precedence above the walls so that the crease between
-  disc and wall is the disc's. The boundary condition lives on the disc, so it has to win there.
-- Its size comes from the disc, not the wall: `h = r/3` over the `near` box, about 65 triangles per
-  disc. This is the floor on cost at the large sets and is deliberate.
+- The disc is its own `Surface`, with `distance(x) = (x - p) . u` and a `near` box of the disc
+  widened by `r + 2 tol`. Its `tol` is the whole element size there, not a wall's curvature
+  tolerance: the rim is a sharp edge, where the level set is kinked and Mmg places its cut up to
+  about an element from the true surface. The walls are tagged **before** the discs, which is the
+  opposite of what an earlier draft said; see below.
+- Its size is the wall size of its own vessel, `k r`, about 29 triangles per disc. An earlier
+  draft asked for `r/3` and about 65; that needs a second spatial index over the discs for the
+  size field alone, and is deferred until a solve shows the coarser disc is not enough.
 - The disc is kept only if its centre lies inside the block. A disc straddling a box face is kept
   and clipped by the face; the box face tag has lower precedence, so the part inside stays the
   disc's.
@@ -566,13 +569,38 @@ need 42628 surface predicates.
 `B` gets its own wall tag rather than sharing `vessel_wall`, so that the biliary surface can be
 looked at and, later, given a condition of its own without remeshing. Both are no-flux today.
 
-Tagging precedence follows the lobules, where a face in two tolerances goes to the finer surface:
-the box planes first (0), then the terminal discs (1), then the walls (2), then the lateral block
-(3). A terminal disc meets its own vessel wall at a crease, and the disc must win there, because
-that is where the boundary condition lives.
+Tagging precedence follows the lobules, where a face in two tolerances goes to the surface of the
+lower number: the box planes first (0), then the **walls** (1), then the terminal discs (2), then
+the lateral sides (3).
 
-Each wall surface uses the lobule tolerance `tol = h^2 / (4 r)` with its own `r`, and its `near` box
-is the segment's box widened by `r + 2 tol`.
+An earlier draft put the discs ahead of the walls, so that a face at the crease between a disc and
+its own vessel wall would be the disc's, "because that is where the boundary condition lives".
+Measurement reversed it. The crease is a sharp edge and Mmg's cut strays from it by a fraction of
+an element, so the disc's tolerance has to be the element size itself if the crease faces are to be
+tagged at all. With the disc ahead of the wall, a tolerance that large hands the disc a sleeve of
+wall one element long - on the fixture, 60 % more area than the disc itself - and imposes the
+terminal pressure on it. With the wall ahead, a face that is genuinely on a wall stays the wall's,
+the generous disc tolerance costs nothing but the faces at the rim, and the only loss is a ring of
+the rim as wide as the wall's own tolerance. A terminal patch a little small is better than one a
+lot too large, because the error of the large one is a pressure condition on a vessel wall.
+
+Each wall surface uses `tol = (2 h)^2 / (8 r)` with its own `h` and `r`, and its `near` box is the
+capsule's box widened by `2 tol`. The lobules' `h^2 / (4 r)`, the distance of a chord of `sqrt(2) h`
+from the circle, was measured 1.01 times too small here, and the chord of `1.7 h` - Mmg's longest
+edge at a target size - 1.045 times too small; the chord of `2 h` leaves a margin of about a third.
+An overrun beyond it is a `MesherError::UntaggedFace` naming the wall and its distance, never a
+wrong tag.
+
+The lateral sides are four surfaces, one plane each in a slab of its own, not one surface for the
+minimum of the four. Each plane is cut exactly, but their minimum is kinked along the four vertical
+edges of the block, where the cut strays by about an element - 38 um at an interior size of 200 on
+the fixture - so the tolerance has to be of the order of the interior size. A tolerance that large
+on a surface evaluated everywhere would quietly take a wall face deep inside the block that its own
+wall failed to claim; the slab keeps each side to its own neighbourhood.
+
+The bottom and top planes keep a tolerance of a hundredth of the smallest element size rather than
+the lobules' absolute `1e-6` um. Mmg works on coordinates scaled by the bounding box, so its drift
+is relative: on a block 1200 um wide a vertex of the top plane came out 0.018 um above it.
 
 One thing the builder must not copy from the lobules: `hausdorff_um = h^2 / (8 * r_max)` uses a
 single global `h` and the largest radius. Here radii span 28 um to 2883 um, a factor of 100, so that
@@ -581,33 +609,52 @@ formula gives about 1.7 um over a 115000 um block and will make Mmg very slow fo
 `VolumeDomain.hausdorff_um` is one scalar, so following the `h` and the `r` of the same vessel needs
 an API change, and this change makes it: **`hausdorff_um` moves from `VolumeDomain` onto `LevelSet`**,
 so the lateral block and the vessels can differ, and the vessel value is computed from the thinnest
-*kept* vessel with its own `h = k r`, giving `hausdorff = (k r)^2 / (8 r) = k^2 r / 8`, which scales
-with the vessel instead of against it. The lobule path keeps its current value by passing the same
+*kept* vessel with its own `h`, giving `hausdorff = h^2 / (8 r)` with `h` the size field's own
+smallest value, which scales with the vessel instead of against it. The lateral sides get
+`interior_um^2 / (4 * span)`, and the adaptation before the cuts takes the smallest of the level
+sets, since whatever it leaves too coarse no later cut can recover. The lobule path keeps its current value by passing the same
 number on both of its level sets, so its meshes do not change. If measurement shows per-surface
 Hausdorff is also needed, that is a second step and is called out as such.
 
 ### The size field
 
-Graded: `h(x) = clamp(k * r_nearest(x), h_min, h_interior)` with `k` around 0.5, so roughly 13
-elements around each vessel, falling back to a coarse interior size away from the walls. The
-nearest radius comes from the same hierarchy as the level set. `h_interior` and `h_min` are scene
-options, as `interior_um` and `wall_um` are for the lobules.
+Graded: `h(x) = min(h_interior, clamp(k * r_nearest(x), h_min, h_interior) + g * d(x))` with `k`
+around 0.5, so roughly 13 elements around each vessel, `d` the distance to the nearest wall and `g`
+0.3. The clamp alone, which an earlier draft of this section wrote, has no distance in it and would
+hold the whole block at the wall size of whichever vessel happens to be nearest; the `g d` term is
+what makes it fall back to the interior size, over about `ln(h_interior / h_wall) / g` elements,
+around nine for the sizes the real sets use. The nearest radius and the distance come from one
+search of the same hierarchy as the level set. `h_interior` and `h_min` are scene options, as
+`interior_um` and `wall_um` are for the lobules.
+
+`wall_um` is refused above 0.8 times the radius of the thinnest vessel in the mesh, the lobules'
+`MAX_WALL_OVER_RADIUS`: above it the cut strays farther from a wall than any workable tolerance and
+the faces come back untagged. Raising `radius_cutoff_um` raises that bound with it, and this is
+what ties the two numbers together. The scene below asks for `wall_um` 300 with `radius_cutoff_um`
+0, which the mesher refuses, because the thinnest segment of set 10000 is 28 um: either the cutoff
+goes up to 375 um, or the wall size comes down to 22 um and the mesh of a 115 mm block becomes
+astronomical. The refusal says which, with the number. That is the intended way to choose `r*`: it
+is the smallest vessel the mesh can afford to resolve, not a free parameter.
 
 `background_um` follows `h_interior`, as `interior_um` does for the lobules. The background grid
 does not have to resolve the thinnest vessel directly, because the mmg3d adaptation to the size
 field runs before the mmg3dls cut and is what brings the mesh down to `k r` at the walls. What the
 grid does have to do is be fine enough that the adaptation can reach that size, which is the real
-reason `r*` cannot be set arbitrarily low: the mesher refuses an `r*` whose `k r*` is more than
-`h_interior / 64`, with the bound stated in the error, rather than running for an hour and dying.
+reason the size field cannot be made arbitrarily fine: the mesher refuses an `h_interior` more than
+64 times the smallest size the field asks for anywhere, with the bound stated in the error, rather
+than running for an hour and dying. An earlier draft wrote this rule the other way round, refusing
+an `r*` whose `k r*` is *above* `h_interior / 64`, which contradicts its own reason; and it tied the
+rule to `r*` rather than to the size field, although `h_min` floors the size whatever `r*` is.
 `r*` = 0 at the large sets is an estimate in the table below, not a configuration anyone should run.
 
 ### The scene
 
-A fourth `MeshSource` variant beside `gmsh`, `polygons` and `lobules`:
+A fourth `MeshSource` variant beside `gmsh`, `polygons` and `lobules`. The variant is selected by
+`format`, which is what `MeshSource` is tagged by; an earlier draft of this example wrote `kind`:
 
 ```json
 {
-  "kind": "vessels",
+  "format": "vessels",
   "path": "../slidesim-vessels/Rectangle_quad_10",
   "bounds_um": [[-5000, -5000, 0], [110000, 110000, 25000]],
   "radius_cutoff_um": 0,

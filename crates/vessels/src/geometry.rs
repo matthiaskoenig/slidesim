@@ -113,11 +113,11 @@ pub fn radius_um(volume_l: f64, length_mm: f64) -> f64 {
 
 /// Every vessel of a set as one solid, with the index that makes its distance cheap to ask for.
 pub struct Vessels {
-    capsules: Vec<Capsule>,
-    trees: Vec<TreeId>,
+    pub(crate) capsules: Vec<Capsule>,
+    pub(crate) trees: Vec<TreeId>,
     boxes: Boxes,
     dropped: usize,
-    discs: Vec<Disc>,
+    pub(crate) discs: Vec<Disc>,
     /// Per capsule, the discs that truncate it: an index into `discs`.
     planes: Vec<Vec<usize>>,
     /// Per disc, whether another lumen covers the tissue side of it.
@@ -325,14 +325,23 @@ impl Vessels {
     /// The signed distance from `x` to the union, in um: negative inside any capsule, positive
     /// outside every one of them, and `+inf` when the set holds no capsule at all.
     pub fn distance(&self, x: P3) -> f64 {
-        self.nearest(x).map_or(f64::INFINITY, |(d, _)| d)
+        self.nearest_wall(x).0
     }
 
     /// The radius of the capsule whose surface is nearest to `x`, which is the radius the wall
     /// size at `x` follows. `+inf` when the set holds no capsule.
     pub fn nearest_radius(&self, x: P3) -> f64 {
+        self.nearest_wall(x).1
+    }
+
+    /// The signed distance to the union and the radius of the capsule it comes from, in one
+    /// search. The size field needs both at every vertex and the search is what it costs.
+    /// `(+inf, +inf)` when the set holds no capsule.
+    pub fn nearest_wall(&self, x: P3) -> (f64, f64) {
         self.nearest(x)
-            .map_or(f64::INFINITY, |(_, i)| self.capsules[i].r)
+            .map_or((f64::INFINITY, f64::INFINITY), |(d, i)| {
+                (d, self.capsules[i].r)
+            })
     }
 
     /// Whether `x` is in the union, surface included.

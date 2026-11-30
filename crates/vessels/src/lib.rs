@@ -7,11 +7,13 @@
 //! Lengths are in millimetres throughout, as the vessel sets write them; volumes are in litres,
 //! which [`VOLUME_UNIT_MM3`] converts.
 
+mod domain;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 mod geometry;
 mod random;
 mod read;
 
+pub use domain::{GRADING, MAX_GRADING, TAGS, WALL_OVER_RADIUS};
 pub use geometry::{Capsule, Disc, Vessels, radius_um};
 pub use read::{RawSegment, RawTerminal, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees};

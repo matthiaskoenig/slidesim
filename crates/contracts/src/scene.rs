@@ -129,6 +129,43 @@ impl MeshSource {
     }
 }
 
+/// A liver vessel set: four vascular trees read from their Arrow graphs, meshed as the block
+/// `bounds_um` with the vessel lumina removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VesselSpec {
+    /// Path of the directory holding `graphs/`; relative paths resolve against the directory of
+    /// the scene file (`Scene::load` stores the absolute path).
+    pub path: PathBuf,
+    /// Lower and upper corner of the block in um. Given here rather than read from the data,
+    /// because the block is deliberately larger than the box the trees were generated in.
+    pub bounds_um: [[f64; 3]; 2],
+    /// Segments thinner than this radius in um are left out of the mesh; 0 keeps every segment.
+    /// A segment a terminal disc sits on is kept whatever this says.
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    pub radius_cutoff_um: f64,
+    /// The element sizes.
+    pub size: VesselSize,
+    /// Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such
+    /// bounds instead, because a clipped terminal is a missing boundary condition.
+    #[serde(default)]
+    pub clip: bool,
+}
+
+/// Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from
+/// them, with a graded transition that follows each vessel's own radius.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VesselSize {
+    /// Smallest element size, at the walls of the thinnest vessels, must be > 0.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub wall_um: f64,
+    /// Element size away from every vessel, must be >= `wall_um`.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub interior_um: f64,
+}
+
 /// Element size as a function of the distance to the nearest edge of the `walls` tags: `min_um`
 /// up to `dist_min_um`, linear up to `max_um` at `dist_max_um`, `max_um` beyond. Without walls
 /// the size is `max_um` everywhere.
