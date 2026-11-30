@@ -1,0 +1,434 @@
+//! Reading a vessel set's five Arrow files.
+//!
+//! The four tree files are not row-wise tables: every column carries its own number of valid
+//! entries and is padded to the longest with nulls, so each column is read by dropping its nulls
+//! rather than by walking rows. `T.arrow` is row-wise and has a schema of its own.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use arrow::array::{
+    Array, ArrayRef, BooleanArray, FixedSizeListArray, Float64Array, Int64Array, RecordBatch,
+    StringArray,
+};
+use arrow::ipc::reader::FileReader;
+
+/// One litre in cubic millimetres. The vessel files give segment volumes in litres and
+/// coordinates in millimetres, so a volume becomes a length cubed by multiplying with this.
+pub const VOLUME_UNIT_MM3: f64 = 1e6;
+
+/// How near zero a coordinate has to be, in mm, to be read as exactly zero. The generator writes
+/// values such as `-1.49e-07` for a coordinate meant to sit on the box face at zero, and a
+/// terminal must not fall outside the domain over a rounding error.
+const SNAP_MM: f64 = 1e-6;
+
+/// Which of the four trees a segment or a terminal belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TreeId {
+    /// Arterial, an inflow tree.
+    A,
+    /// Portal, an inflow tree.
+    P,
+    /// Hepatic vein, the draining tree.
+    V,
+    /// Biliary, closed: it only excludes volume.
+    B,
+}
+
+impl TreeId {
+    /// The four trees, in the order [`VesselTrees::load`] reads them.
+    pub const ALL: [TreeId; 4] = [TreeId::A, TreeId::P, TreeId::V, TreeId::B];
+
+    /// The letter that names the tree's file and its `affiliation` entries in `T.arrow`.
+    pub fn letter(self) -> &'static str {
+        match self {
+            TreeId::A => "A",
+            TreeId::P => "P",
+            TreeId::V => "V",
+            TreeId::B => "B",
+        }
+    }
+
+    /// The tree a letter names, or `None` for anything else.
+    pub fn from_letter(letter: &str) -> Option<TreeId> {
+        TreeId::ALL.into_iter().find(|id| id.letter() == letter)
+    }
+}
+
+/// One vessel segment, as the file gives it: the two node positions it runs between, in mm, and
+/// its volume in litres. `radius_mm` is present only in the sets that carry a `radius_mm` column;
+/// for the others the radius is derived from the volume and the length.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RawSegment {
+    /// The position of the segment's first node, in mm.
+    pub a: [f64; 3],
+    /// The position of the segment's second node, in mm.
+    pub b: [f64; 3],
+    /// The segment's lumen volume, in litres.
+    pub volume_l: f64,
+    /// The segment's radius in mm, when the file states one.
+    pub radius_mm: Option<f64>,
+}
+
+/// One terminal of one tree, where that tree exchanges with the tissue.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RawTerminal {
+    /// The tree the terminal belongs to.
+    pub tree: TreeId,
+    /// The terminal's position, in mm.
+    pub at: [f64; 3],
+}
+
+/// A whole vessel set: the four trees with their segments, and every tree's terminals.
+#[derive(Clone, Debug)]
+pub struct VesselTrees {
+    /// The four trees in the order of [`TreeId::ALL`], each with its inflow flag and its segments.
+    pub trees: Vec<(TreeId, bool, Vec<RawSegment>)>,
+    /// Every terminal of every tree, as `T.arrow` lists them.
+    pub terminals: Vec<RawTerminal>,
+}
+
+/// What can go wrong reading a vessel set.
+#[derive(Debug, thiserror::Error)]
+pub enum VesselError {
+    /// A file could not be opened or written.
+    #[error("{path}: {source}")]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+    /// A file is not a well formed Arrow IPC file, or its contents do not fit together.
+    #[error("{path}: {message}")]
+    Arrow {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong.
+        message: String,
+    },
+    /// A file does not have a column the reader needs.
+    #[error("{path}: no column {column}")]
+    Column {
+        /// The file.
+        path: PathBuf,
+        /// The column that is missing, or that has the wrong type.
+        column: String,
+    },
+    /// A file holds no rows at all.
+    #[error("{path}: no rows")]
+    Empty {
+        /// The file.
+        path: PathBuf,
+    },
+}
+
+impl VesselTrees {
+    /// Reads `<dir>/graphs/{A,P,V,B}.arrow` and `<dir>/graphs/T.arrow`.
+    pub fn load(dir: &Path) -> Result<VesselTrees, VesselError> {
+        let graphs = dir.join("graphs");
+        let mut trees = Vec::with_capacity(TreeId::ALL.len());
+        for id in TreeId::ALL {
+            let path = graphs.join(format!("{}.arrow", id.letter()));
+            let batches = read_batches(&path)?;
+            trees.push(read_tree(id, &path, &batches)?);
+        }
+        let path = graphs.join("T.arrow");
+        let batches = read_batches(&path)?;
+        let terminals = read_terminals(&path, &batches)?;
+        Ok(VesselTrees { trees, terminals })
+    }
+}
+
+/// Every record batch of one Arrow IPC file.
+fn read_batches(path: &Path) -> Result<Vec<RecordBatch>, VesselError> {
+    let file = std::fs::File::open(path).map_err(|source| VesselError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let reader = FileReader::try_new(file, None).map_err(|error| arrow_error(path, error))?;
+    let mut batches = Vec::new();
+    for batch in reader {
+        batches.push(batch.map_err(|error| arrow_error(path, error))?);
+    }
+    if batches.iter().all(|batch| batch.num_rows() == 0) {
+        return Err(VesselError::Empty {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(batches)
+}
+
+/// One tree file: its inflow flag and the segments of `all_edges` that are real vessels.
+fn read_tree(
+    id: TreeId,
+    path: &Path,
+    batches: &[RecordBatch],
+) -> Result<(TreeId, bool, Vec<RawSegment>), VesselError> {
+    let is_inflow = first_bool(&require(batches, "is_inflow", path)?, "is_inflow", path)?;
+    let node_ids = ints(&require(batches, "nodes_ids", path)?, "nodes_ids", path)?;
+    let nodes = points(
+        &require(batches, "nodes_coordinates", path)?,
+        "nodes_coordinates",
+        path,
+    )?;
+    let edges = pairs(&require(batches, "all_edges", path)?, "all_edges", path)?;
+
+    // The sets regenerated in 2026 name the units in the column; the older ones do not. Both
+    // shapes are read, and only the volume is required: a radius the file does not state is
+    // derived from the volume later.
+    let volumes = match column(batches, "volumes_L") {
+        Some(arrays) => floats(&arrays, "volumes_L", path)?,
+        None => match column(batches, "volumes") {
+            Some(arrays) => floats(&arrays, "volumes", path)?,
+            None => {
+                return Err(VesselError::Column {
+                    path: path.to_path_buf(),
+                    column: "volumes_L".to_string(),
+                });
+            }
+        },
+    };
+    let radii = match column(batches, "radius_mm") {
+        Some(arrays) => Some(floats(&arrays, "radius_mm", path)?),
+        None => None,
+    };
+
+    if node_ids.len() != nodes.len() {
+        return Err(mismatch(
+            path,
+            "nodes_coordinates",
+            nodes.len(),
+            node_ids.len(),
+        ));
+    }
+    if volumes.len() < edges.len() {
+        return Err(mismatch(path, "volumes", volumes.len(), edges.len()));
+    }
+    if let Some(radii) = &radii
+        && radii.len() < edges.len()
+    {
+        return Err(mismatch(path, "radius_mm", radii.len(), edges.len()));
+    }
+
+    let index: HashMap<i64, usize> = node_ids.iter().copied().zip(0..).collect();
+    let mut segments = Vec::with_capacity(edges.len());
+    for (i, edge) in edges.iter().enumerate() {
+        // `all_edges` carries one self-loop per terminal and one inlet edge whose outer node is
+        // not a node of the tree. Neither is a vessel.
+        if edge[0] == edge[1] {
+            continue;
+        }
+        let (Some(&a), Some(&b)) = (index.get(&edge[0]), index.get(&edge[1])) else {
+            continue;
+        };
+        segments.push(RawSegment {
+            a: nodes[a],
+            b: nodes[b],
+            volume_l: volumes[i],
+            radius_mm: radii.as_ref().map(|radii| radii[i]),
+        });
+    }
+    Ok((id, is_inflow, segments))
+}
+
+/// `T.arrow`: four coordinate columns and four affiliation columns, one terminal unit per row.
+fn read_terminals(path: &Path, batches: &[RecordBatch]) -> Result<Vec<RawTerminal>, VesselError> {
+    let mut columns = Vec::with_capacity(TreeId::ALL.len());
+    for k in 1..=TreeId::ALL.len() {
+        let coordinates = format!("coordinates_{k}");
+        let at = points(&require(batches, &coordinates, path)?, &coordinates, path)?;
+        let affiliation = format!("affiliation_{k}");
+        let trees = strings(&require(batches, &affiliation, path)?, &affiliation, path)?;
+        if trees.len() != at.len() {
+            return Err(mismatch(path, &affiliation, trees.len(), at.len()));
+        }
+        columns.push((at, trees));
+    }
+
+    let rows = columns[0].0.len();
+    let mut terminals = Vec::with_capacity(rows * columns.len());
+    for row in 0..rows {
+        for (k, (at, trees)) in columns.iter().enumerate() {
+            if at.len() != rows {
+                return Err(mismatch(
+                    path,
+                    &format!("coordinates_{}", k + 1),
+                    at.len(),
+                    rows,
+                ));
+            }
+            let tree = TreeId::from_letter(&trees[row]).ok_or_else(|| VesselError::Arrow {
+                path: path.to_path_buf(),
+                message: format!(
+                    "affiliation_{} row {row} is {:?}, not one of A, P, V, B",
+                    k + 1,
+                    trees[row]
+                ),
+            })?;
+            terminals.push(RawTerminal { tree, at: at[row] });
+        }
+    }
+    Ok(terminals)
+}
+
+/// The arrays of one column across every batch, or `None` when the column is not there.
+fn column<'a>(batches: &'a [RecordBatch], name: &str) -> Option<Vec<&'a ArrayRef>> {
+    batches
+        .iter()
+        .map(|batch| batch.column_by_name(name))
+        .collect()
+}
+
+/// The arrays of one column the reader cannot do without.
+fn require<'a>(
+    batches: &'a [RecordBatch],
+    name: &str,
+    path: &Path,
+) -> Result<Vec<&'a ArrayRef>, VesselError> {
+    column(batches, name).ok_or_else(|| VesselError::Column {
+        path: path.to_path_buf(),
+        column: name.to_string(),
+    })
+}
+
+/// Every valid entry of a `double` column.
+fn floats(arrays: &[&ArrayRef], name: &str, path: &Path) -> Result<Vec<f64>, VesselError> {
+    let mut out = Vec::new();
+    for array in arrays {
+        let array = downcast::<Float64Array>(array, name, path)?;
+        out.extend(
+            (0..array.len())
+                .filter(|&i| array.is_valid(i))
+                .map(|i| array.value(i)),
+        );
+    }
+    Ok(out)
+}
+
+/// Every valid entry of an `int64` column.
+fn ints(arrays: &[&ArrayRef], name: &str, path: &Path) -> Result<Vec<i64>, VesselError> {
+    let mut out = Vec::new();
+    for array in arrays {
+        let array = downcast::<Int64Array>(array, name, path)?;
+        out.extend(
+            (0..array.len())
+                .filter(|&i| array.is_valid(i))
+                .map(|i| array.value(i)),
+        );
+    }
+    Ok(out)
+}
+
+/// Every valid entry of a `string` column.
+fn strings(arrays: &[&ArrayRef], name: &str, path: &Path) -> Result<Vec<String>, VesselError> {
+    let mut out = Vec::new();
+    for array in arrays {
+        let array = downcast::<StringArray>(array, name, path)?;
+        out.extend(
+            (0..array.len())
+                .filter(|&i| array.is_valid(i))
+                .map(|i| array.value(i).to_string()),
+        );
+    }
+    Ok(out)
+}
+
+/// The first valid entry of a `bool` column, such as `is_inflow`, which has exactly one.
+fn first_bool(arrays: &[&ArrayRef], name: &str, path: &Path) -> Result<bool, VesselError> {
+    for array in arrays {
+        let array = downcast::<BooleanArray>(array, name, path)?;
+        if let Some(i) = (0..array.len()).find(|&i| array.is_valid(i)) {
+            return Ok(array.value(i));
+        }
+    }
+    Err(VesselError::Arrow {
+        path: path.to_path_buf(),
+        message: format!("{name} has no value"),
+    })
+}
+
+/// Every valid entry of a `fixed_size_list<double>[3]` column, snapped onto zero near zero.
+fn points(arrays: &[&ArrayRef], name: &str, path: &Path) -> Result<Vec<[f64; 3]>, VesselError> {
+    let mut out = Vec::new();
+    for array in arrays {
+        let list = fixed_size_list(array, 3, name, path)?;
+        for i in 0..list.len() {
+            if !list.is_valid(i) {
+                continue;
+            }
+            let row = list.value(i);
+            let row = downcast::<Float64Array>(&row, name, path)?;
+            out.push([snap(row.value(0)), snap(row.value(1)), snap(row.value(2))]);
+        }
+    }
+    Ok(out)
+}
+
+/// Every valid entry of a `fixed_size_list<int64>[2]` column.
+fn pairs(arrays: &[&ArrayRef], name: &str, path: &Path) -> Result<Vec<[i64; 2]>, VesselError> {
+    let mut out = Vec::new();
+    for array in arrays {
+        let list = fixed_size_list(array, 2, name, path)?;
+        for i in 0..list.len() {
+            if !list.is_valid(i) {
+                continue;
+            }
+            let row = list.value(i);
+            let row = downcast::<Int64Array>(&row, name, path)?;
+            out.push([row.value(0), row.value(1)]);
+        }
+    }
+    Ok(out)
+}
+
+/// A column as a fixed size list of the expected width.
+fn fixed_size_list<'a>(
+    array: &'a ArrayRef,
+    width: i32,
+    name: &str,
+    path: &Path,
+) -> Result<&'a FixedSizeListArray, VesselError> {
+    let list = downcast::<FixedSizeListArray>(array, name, path)?;
+    if list.value_length() != width {
+        return Err(VesselError::Column {
+            path: path.to_path_buf(),
+            column: name.to_string(),
+        });
+    }
+    Ok(list)
+}
+
+/// A column as the array type the reader expects, or a [`VesselError::Column`] naming it.
+fn downcast<'a, T: 'static>(
+    array: &'a ArrayRef,
+    name: &str,
+    path: &Path,
+) -> Result<&'a T, VesselError> {
+    array
+        .as_any()
+        .downcast_ref::<T>()
+        .ok_or_else(|| VesselError::Column {
+            path: path.to_path_buf(),
+            column: name.to_string(),
+        })
+}
+
+/// A coordinate, with anything within [`SNAP_MM`] of zero read as exactly zero.
+fn snap(x: f64) -> f64 {
+    if x.abs() <= SNAP_MM { 0.0 } else { x }
+}
+
+fn arrow_error(path: &Path, error: arrow::error::ArrowError) -> VesselError {
+    VesselError::Arrow {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}
+
+fn mismatch(path: &Path, name: &str, got: usize, want: usize) -> VesselError {
+    VesselError::Arrow {
+        path: path.to_path_buf(),
+        message: format!("{name} has {got} values where {want} are needed"),
+    }
+}

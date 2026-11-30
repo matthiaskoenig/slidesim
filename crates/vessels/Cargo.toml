@@ -1,0 +1,24 @@
+[package]
+name = "vessels"
+description = "Vascular tree graphs (Arrow) to a 3D tissue domain with the vessel lumina removed"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The vessel graphs are Arrow IPC files, and the IPC reader is the only part of `arrow` this
+# crate uses. Without the default features, which pull in the compute kernels, CSV, JSON,
+# Parquet and the Flight transport.
+arrow = { version = "60.2.0", default-features = false, features = ["ipc"] }
+thiserror = "2"
+
+[features]
+# The synthetic vessel sets `fixture::write_fixture` writes, for the tests of this crate and of
+# `mesh`. Off by default, so a release build carries no test data.
+fixture = []
+
+[dev-dependencies]
+# The tests build deliberately broken Arrow files, which needs the IPC writer as well.
+arrow = { version = "60.2.0", default-features = false, features = ["ipc"] }
+vessels = { path = ".", features = ["fixture"] }
