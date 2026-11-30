@@ -1,16 +1,16 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
 // the frame of the time shown, the range over all written times (widened as the times arrive),
-// the value at the probe and the time course of the pinned point. The time, the probe and the pinned point are the viewer's,
-// shared by all panels; so is the loader of frames, which loads a frame asked for by two panels
-// once. A panel lives in an effect scope of its own: `dispose()` stops its watchers and cancels
-// its loads.
+// the value at the probe and the time course of the pinned point. The time, the probe and the
+// pinned point are the viewer's, shared by all panels; so is the loader of frames, which loads a
+// frame asked for by two panels once. A panel lives in an effect scope of its own: `dispose()`
+// stops its watchers and cancels its loads.
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { perTriangle } from '../gpu/geometry'
 import type { ResultSource } from '../source/types'
 import { extent, layerKey, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
-import { resolveRange, unionOf } from './range'
+import { resolveRange, round3, unionOf } from './range'
 import type { Scale } from './session'
 import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
@@ -90,9 +90,10 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const kept = ctx.scales[key]
   const colormap = ref<ColormapName>(kept?.colormap ?? 'viridis')
   const rangeMode = ref(kept?.rangeMode ?? 'all')
-  const fixed = ref<[number, number]>(kept ? [kept.fixed[0], kept.fixed[1]] : [0, 1])
-  watch([colormap, rangeMode, fixed], ([c, m, f]) => {
-    ctx.scales[key] = { colormap: c, rangeMode: m, fixed: [f[0], f[1]] }
+  // fixed in the session: from this store's first frame (until then, the frame's own range)
+  const fixed = ref<[number, number]>(kept?.rangeMode === 'fixed' ? [NaN, NaN] : [0, 1])
+  watch([colormap, rangeMode], ([c, m]) => {
+    ctx.scales[key] = { colormap: c, rangeMode: m }
   })
 
   // the frame on the canvas: the one of the slider's time once it is loaded
@@ -178,7 +179,11 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     }
   }
   watch(frame, (f) => {
-    if (f) widen(f.t, f.extent ?? null)
+    if (!f) return
+    widen(f.t, f.extent ?? null)
+    if (f.extent && !Number.isFinite(fixed.value[0])) {
+      fixed.value = [round3(f.extent[0]), round3(f.extent[1])]
+    }
   })
   let allController: AbortController | undefined
   watch(
@@ -344,6 +349,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       drawn,
       drawnRange,
       current,
+      /** The range over all times is still being read. */
+      scanning: computed(() => allProgress.value !== undefined),
       onDrawn,
       prefetch,
       stopAhead,

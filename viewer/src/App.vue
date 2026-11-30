@@ -4,8 +4,8 @@
   `result` and shows it; without one, or when it cannot be opened, it asks for a store's URL.
   With `live="<url>"` it runs the lobule demo of the bundle at that URL instead and shows its
   frames as they are computed (LiveViewer.vue, the live page docs/demo/lobule). The variables
-  shown and the session's choices (looping, edges, each variable's colormap and range) stay as
-  stores open and runs start.
+  shown and the session's choices (looping, edges, each variable's colormap and range mode) stay
+  as stores open and runs start.
 -->
 <script setup lang="ts">
 import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'
@@ -45,7 +45,8 @@ const emit = defineEmits<{
   vars: [vars: string]
 }>()
 
-// looping, the edges and each variable's colormap and range, kept as stores open and runs start
+// looping, the edges and each variable's colormap and range mode, kept as stores open and runs
+// start
 provide(SESSION, createSession())
 
 /** The variables shown now: kept when another store opens, or another run starts. */

@@ -351,7 +351,11 @@ const status = computed<ViewerStatus>(() => {
   return {
     drawn: list.every((p) => p.drawn) ? list.map((p) => p.drawn).join(' ') : '',
     drawnRange: list.every((p) => p.drawnRange) ? list.map((p) => p.drawnRange).join(' ') : '',
-    busy: busyLoads.value > 0 || list.some((p) => p.frameLoading) || behind || !!slideBusy,
+    busy:
+      busyLoads.value > 0 ||
+      list.some((p) => p.frameLoading || p.scanning) ||
+      behind ||
+      !!slideBusy,
   }
 })
 watch(

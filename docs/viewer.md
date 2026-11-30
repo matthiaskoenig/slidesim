@@ -39,8 +39,9 @@ repository.
   The range over all times starts from the time shown and widens as the other times arrive (a
   few times a second, never narrower), each read only for its smallest and largest value; the
   legend says how many have loaded. **Opacity** of the mesh's colours.
-- **The session**: looping, the edges and each variable's colormap and range stay as they were
-  set when another store opens or another live run starts.
+- **The session**: looping, the edges and each variable's colormap and range mode stay as they
+  were set when another store opens or another live run starts (a fixed range starts again from
+  the new store's first frame: its values were those of the other store's).
 - **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
   and central veins of a lobule), each a toggle.
 - **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double

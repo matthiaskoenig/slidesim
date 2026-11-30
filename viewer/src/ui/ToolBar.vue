@@ -60,19 +60,28 @@ const groups = computed(() =>
 
 const root = ref<HTMLElement>()
 
-/** The panel of chip `index` shows `key` instead. */
+/** The list of chip `index`, once the chips are drawn again. */
+async function focusChip(index: number): Promise<void> {
+  await nextTick()
+  const lists = root.value?.querySelectorAll<HTMLSelectElement>('.chip select') ?? []
+  lists[Math.min(index, lists.length - 1)]?.focus()
+}
+
+/**
+ * The panel of chip `index` shows `key` instead. The chip is made anew for its new variable:
+ * its list takes the focus back, so that the next arrow key steps on.
+ */
 function switchTo(index: number, key: string): void {
   if (selected.value.includes(key)) return
   selected.value = selected.value.map((k, i) => (i === index ? key : k))
+  void focusChip(index)
 }
 
 /** Removes the panel of chip `index`; the focus goes to the chip which takes its place. */
 async function remove(index: number): Promise<void> {
   if (selected.value.length <= 1) return
   selected.value = selected.value.filter((_, i) => i !== index)
-  await nextTick()
-  const lists = root.value?.querySelectorAll<HTMLSelectElement>('.chip select') ?? []
-  lists[Math.min(index, lists.length - 1)]?.focus()
+  await focusChip(index)
 }
 
 // the Add menu
@@ -146,10 +155,17 @@ function onAddFocusout(event: FocusEvent): void {
   if (next) closeMenu(false)
 }
 
-/** An item chosen: a panel of it, the menu closed, the focus back on Add. */
+/**
+ * An item chosen: a panel of it, the menu closed, the focus back on Add; on the new chip's list
+ * when that was the last variable to add (Add is then disabled).
+ */
 function add(key: string): void {
-  if (!selected.value.includes(key)) selected.value = [...selected.value, key]
-  closeMenu(true)
+  // the model's value follows the parent's prop on its next render: the new list is this one
+  const next = selected.value.includes(key) ? selected.value : [...selected.value, key]
+  selected.value = next
+  const last = props.layers.every((l) => next.includes(l.key))
+  closeMenu(!last)
+  if (last) void focusChip(next.length - 1)
 }
 
 onBeforeUnmount(() => {
@@ -178,12 +194,12 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
           >
             <optgroup v-if="fieldsOf(choicesOf(l.key)).length" label="Fields">
               <option v-for="o in fieldsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
-                {{ o.id }}
+                {{ optionLabel(o) }}
               </option>
             </optgroup>
             <optgroup v-if="cellsOf(choicesOf(l.key)).length" label="Cell values">
               <option v-for="o in cellsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
-                {{ o.id }}
+                {{ optionLabel(o) }}
               </option>
             </optgroup></select
           ><button

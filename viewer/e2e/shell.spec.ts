@@ -16,6 +16,7 @@ import {
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity, formatTime, timeUnit } from '../src/ui/format'
+import { round3 } from '../src/ui/range'
 import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 
@@ -88,6 +89,26 @@ test.afterAll(async () => {
   await server.close()
   await rm(dir, { recursive: true, force: true })
 })
+
+/** The copies made so far (by this worker): each test which changes a store changes its own. */
+let copies = 0
+
+/**
+ * A place of the test's own for the store `name`: its directory and its URL; with `copy` (the
+ * default), a copy of the store as beforeAll wrote it (which no test changes) is there.
+ */
+async function ownStore(
+  name: string,
+  copy = true,
+): Promise<{ store: string; url: string; dir: string }> {
+  const rel = `own-${String(++copies)}/${name}`
+  if (copy) await cp(join(dir, name), join(dir, rel), { recursive: true })
+  return {
+    dir: join(dir, rel),
+    store: join(dir, rel, 'result.zarr'),
+    url: `${server.url}${rel}/result.zarr`,
+  }
+}
 
 // No console errors in any test.
 let errors: string[] = []
@@ -385,7 +406,8 @@ test.describe('the shell on a synthetic store', () => {
   })
 
   test('partial_store_slider_ends_at_written', async ({ page }) => {
-    const viewer = await open(page, partialUrl)
+    const { store, url } = await ownStore('partial')
+    const viewer = await open(page, url)
     await expect(timeSlider(page)).toHaveAttribute('max', '1')
     await expect(page.locator('.status')).toHaveText('2 of 5 times written')
     await timeSlider(page).focus()
@@ -396,7 +418,6 @@ test.describe('the shell on a synthetic store', () => {
 
     // the run goes on: the chunks first, the root attributes last (as slidesim run writes them)
     const next = join(dir, 'partial-next/result.zarr')
-    const store = join(dir, 'partial/result.zarr')
     for (const array of ['fields/S', 'fields/P', `cells/${FIXTURE_CELL_VALUE}`]) {
       await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
     }
@@ -413,10 +434,8 @@ test.describe('the shell on a synthetic store', () => {
 
   test('a_failed_refresh_shows_over_the_canvas', async ({ page }) => {
     expectedErrors = [/404/]
-    await rm(join(dir, 'flaky'), { recursive: true, force: true })
-    await cp(join(dir, 'partial'), join(dir, 'flaky'), { recursive: true })
-    const store = join(dir, 'flaky/result.zarr')
-    await open(page, `${server.url}flaky/result.zarr`)
+    const { store, url } = await ownStore('partial')
+    await open(page, url)
     const canvas = await page.locator(CANVAS).boundingBox()
     // the root attributes are gone for a moment: the refresh fails, the layout stays
     await rename(join(store, 'zarr.json'), join(store, 'zarr.json.away'))
@@ -516,8 +535,7 @@ test.describe('the shell on a synthetic store', () => {
 
   test('a_missing_store_says_so', async ({ page }) => {
     expectedErrors = [/404/]
-    const later = `${server.url}later/result.zarr`
-    await rm(join(dir, 'later'), { recursive: true, force: true })
+    const { dir: laterDir, url: later } = await ownStore('grid', false)
     await page.goto(`/?result=${encodeURIComponent(later)}`)
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-state', 'error')
@@ -533,7 +551,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect.poll(() => asked).toBe(1)
     await expect(viewer).toHaveAttribute('data-state', 'error')
     // the store appears: the same URL opens it
-    await cp(join(dir, 'grid'), join(dir, 'later'), { recursive: true })
+    await cp(join(dir, 'grid'), laterDir, { recursive: true })
     await page.getByRole('button', { name: 'Open' }).click()
     await expect(viewer).toHaveAttribute('data-state', 'ready')
     await drawn(page, 'field:S', 0)
@@ -823,11 +841,28 @@ test.describe('several variables on a synthetic store', () => {
     await page.keyboard.press('ArrowDown')
     await drawnAll(page, [P, `cells:${FIXTURE_CELL_VALUE}`], 0)
     await expect(panels).toHaveCount(2)
+    // the list keeps the focus: the next arrow steps on
+    await expect(first).toBeFocused()
+    await expect(first.locator('option:checked')).toHaveText('P (mM)')
     // removed by keyboard: the focus goes to the chip which takes its place
     await page.getByRole('button', { name: 'Remove P', exact: true }).focus()
     await page.keyboard.press('Enter')
     await drawnAll(page, [`cells:${FIXTURE_CELL_VALUE}`], 0)
     await expect(page.getByLabel('Variable of panel 1')).toBeFocused()
+  })
+
+  test('adding_the_last_variable_focuses_its_chip', async ({ page }) => {
+    const layers = [S, P, `cells:${FIXTURE_CELL_VALUE}`]
+    await open(page, gridUrl, `S,P,${FIXTURE_CELL_VALUE}`, layers)
+    const add = page.getByRole('button', { name: 'Add variable' })
+    await add.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menuitem')).toHaveCount(1)
+    await page.keyboard.press('Enter')
+    await drawnAll(page, [...layers, `cells:${ATP}`], 0)
+    // Add has nothing more to offer: the focus is on the new chip's list
+    await expect(add).toBeDisabled()
+    await expect(page.getByLabel('Variable of panel 4')).toBeFocused()
   })
 
   test('the_range_over_all_times_widens_as_they_arrive', async ({ page }) => {
@@ -864,6 +899,29 @@ test.describe('several variables on a synthetic store', () => {
       }
       watch()
     })
+    // whenever the viewer says it is not busy, the legend's range then
+    await page.evaluate(() => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const idle: { lo: string | null; hi: string | null }[] = []
+      ;(window as unknown as { idle: typeof idle }).idle = idle
+      const watch = () => {
+        const viewer = root?.querySelector('.viewer')
+        if (!viewer) {
+          requestAnimationFrame(watch)
+          return
+        }
+        new MutationObserver(() => {
+          const legend = root?.querySelector('.legend')
+          if (viewer.getAttribute('data-busy') === 'false' && viewer.getAttribute('data-drawn')) {
+            idle.push({
+              lo: legend?.getAttribute('data-lo') ?? null,
+              hi: legend?.getAttribute('data-hi') ?? null,
+            })
+          }
+        }).observe(viewer, { attributes: true, attributeFilter: ['data-busy'] })
+      }
+      watch()
+    })
     // the time shown is drawn first, while the other times still load
     await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0', { timeout: 20_000 })
     await expect(legend.locator('.note')).toContainText('loading')
@@ -890,30 +948,46 @@ test.describe('several variables on a synthetic store', () => {
       if (!a || !b) continue
       expect(b.lo).toBeLessThanOrEqual(a.lo)
       expect(b.hi).toBeGreaterThanOrEqual(a.hi)
-      // the last may come early: the range is complete
-      if (k < changes.length - 1 && k > 1) expect(b.at - a.at).toBeGreaterThan(200)
     }
+    const elapsed = (changes.at(-1)?.at ?? 0) - (changes[0]?.at ?? 0)
+    expect(changes.length).toBeLessThanOrEqual(elapsed / 250 + 2)
+    // not busy only once the final range is shown
+    const idle = await page.evaluate(
+      () => (window as unknown as { idle: { lo: string; hi: string }[] }).idle,
+    )
+    expect(idle.length).toBeGreaterThanOrEqual(1)
+    for (const state of idle) expect(state).toEqual({ lo: String(lo), hi: String(hi) })
   })
 
   test('the_session_keeps_its_choices_for_another_store', async ({ page }) => {
-    await open(page)
+    await open(page, gridUrl, `S,${ATP}`, [S, `cells:${ATP}`])
     await page.getByRole('button', { name: 'Loop' }).click()
     await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
     await page.getByLabel('Colormap of S').selectOption('magma')
-    await page.getByLabel('Range of S', { exact: true }).selectOption('time')
+    // S fixed between values of this store; atp over the time shown
+    await page.getByLabel('Range minimum of S').fill('1.5')
+    await page.getByLabel('Range maximum of S').fill('2.5')
+    await page.getByLabel('Range maximum of S').press('Enter')
+    await page.getByLabel(`Range of ${ATP}`, { exact: true }).selectOption('time')
     await page.locator('slidesim-viewer').evaluate((element, url) => {
       element.setAttribute('result', url)
     }, partialUrl)
-    // the store still being written (another test may have written more of it)
-    await expect(page.locator('.status')).toHaveText(/^\d of 5 times written$/)
+    await expect(page.locator('.status')).toHaveText('2 of 5 times written')
+    // the partial store has no atp: it leaves the view and the address
     await drawn(page, 'field:S', 0)
+    expect(await chips(page)).toEqual([S])
+    await expect.poll(() => new URL(page.url()).searchParams.get('vars')).toBe('S')
     await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute(
       'aria-pressed',
       'false',
     )
     await expect(page.getByRole('checkbox', { name: 'Edges' })).not.toBeChecked()
     await expect(page.getByLabel('Colormap of S')).toHaveValue('magma')
-    await expect(page.getByLabel('Range of S', { exact: true })).toHaveValue('time')
+    // fixed, but from this store's values, not the other's numbers
+    await expect(page.getByLabel('Range of S', { exact: true })).toHaveValue('fixed')
+    const [lo, hi] = extent(gridField('S', 0))
+    await expect(page.locator('.legend')).toHaveAttribute('data-lo', String(round3(lo)))
+    await expect(page.locator('.legend')).toHaveAttribute('data-hi', String(round3(hi)))
   })
 
   test('the_time_course_keeps_its_size_and_its_lanes', async ({ page }) => {
