@@ -148,7 +148,8 @@ the third row (`Mmg3d::optimize`); the user accepted its 2 tetrahedra below 5 de
 tilted portal tract meets the plane at a crease too flat for its angle detection (an edge spec of
 the heavy sweep, refused as an untagged face); the faces on the planes therefore get their own
 reference, which keeps the planes exact and their edges with the walls. The examples and the
-bound below mesh the same with and without it.
+meshes of the bound below give the same numbers (counts, angles, wall deviations, faces off
+radial) with and without that reference.
 
 ## The bound of `wall_um`
 

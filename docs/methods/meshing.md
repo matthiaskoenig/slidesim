@@ -280,7 +280,7 @@ tetrahedra at a portal wall (smallest angle 4.80 degrees after the optimisation,
 the user accepted (2026-11-30). Specs at the edge of the contract (jitter 0.25 over control heights
 20 um apart, axes tilted by up to 68 degrees) mesh with slivers where a tilted portal tract meets
 the lateral border: with the final optimisation pass 3 of the 8 of the heavy sweep meet the goal
-(smallest angles 1.6 to 15.1 degrees, their walls within 0.93 to 1.00 of the tolerance; without the
+(the 8: smallest angles 1.6 to 15.1 degrees, walls within 0.93 to 1.00 of the tolerance; without the
 pass none, 0.07 to 4.9 degrees; with the floor 5 of 8 missed, down to 0.06), and its `rings` 1 spec,
 with vessels of 15 and 12 um within the bound of `wall_um`, meets it (12.7 degrees); their
 `quality.json` says so. No step iterates a hash map, and Mmg runs on one thread: the same scene

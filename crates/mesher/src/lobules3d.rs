@@ -82,7 +82,8 @@ const MAX_INTERVALS: usize = 1000;
 /// (R 300, H 150, `interior_um` 50, the final optimisation pass) as the portal faces whose normal
 /// turns more than 45 degrees from the radial direction, for portal tracts of 25 and 20 um: none
 /// in the 5 meshes at 0.6 to 0.8 r, some (4 to 29) in 6 of the 7 at 0.9 to 1.2 r (none at 1.0 r
-/// of the 25 um tracts), 4 already at 0.9 r of both. The examples use 0.8 r.
+/// of the 25 um tracts), some already at 0.9 r of both (5 faces for the 25 um tracts, 29 for the
+/// 20 um tracts). The examples use 0.8 r.
 pub const MAX_WALL_OVER_RADIUS: f64 = 0.8;
 
 /// The multiplier of the height in the seed of a control height (the odd constant of
