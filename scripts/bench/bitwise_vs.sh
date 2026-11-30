@@ -130,7 +130,7 @@ for name in lobule ring1; do
     fi
     if diff -q <(results_of "$old/summary.json") <(results_of "$new/summary.json") >/dev/null
     then
-        echo "$name: summary.json identical (without phases, threads and seconds)"
+        echo "$name: summary.json identical (without phases, threads, partition and seconds)"
     else
         echo "$name: summary.json differs:"
         diff <(results_of "$old/summary.json") <(results_of "$new/summary.json") | head -20
