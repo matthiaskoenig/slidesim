@@ -131,6 +131,9 @@ Let `R` be `lobule_radius_um`, `H` the height, `s` the spacing of the control he
 
 ## Meshing
 
+(Steps 3 and 4 and the tagging were changed while part A was built: see
+[Amended during part A](#amended-during-part-a-2026-11-30).)
+
 Mmg's level-set mode cuts the P1 interpolant of the level set on the mesh it is given, and does
 not evaluate the analytic distance again. So the mesh it cuts must already be as fine as the walls
 need (my call, from the builder check):
@@ -152,6 +155,44 @@ need (my call, from the builder check):
    Goal: every dihedral angle at least 5 degrees and 99.9 % at least 15 degrees on the examples; a
    miss is reported, not hidden.
 6. The same spec and seed give the same mesh, bitwise, on the same target (like the 2D fixture).
+
+## Amended during part A (2026-11-30)
+
+Part A was built as above with these changes, each measured or proven where the design did not
+hold. The text above is the design as written on 2026-11-29.
+
+- **Two cuts in sequence (steps 3 and 4).** Not one `MMG3D_mmg3dls` of `min(vessel, border)`:
+  the lateral border is cut first (its level set the 3D bisector distance, negative outside the
+  tissue), and the vessels second, on the part the first cut kept, each with the level set and
+  the size field evaluated at the vertices of the mesh it cuts. Mmg chamfers the P1 interpolant
+  of the minimum by O(h) where a tube meets the border, which left faces off both surfaces,
+  slivers and pieces cut off there (4 of 9 test specs had untagged faces); cut in sequence, the
+  later cut meets the boundary the earlier one left as a cut meets the planes of the box, and
+  every gate improved (the default slab of R 300, H 150: every face tagged, min dihedral angle
+  16.6 deg, all angles at least 15 deg, wall deviation 0.81 tol, one piece).
+- **Tagging by the surfaces alone.** A boundary face takes the tag of the surface (the planes,
+  the border, each tube) of the smallest largest `|d_s(v)| / tol_s` over its vertices, if at
+  most 1; there is no crease band, since after two cuts every face lies on its own surface. The
+  planes have `tol` 1e-6 um (exact faces of the box), the border `interior_um^2 / R` (its P1 cut
+  at the interior size), each tube `wall_um^2 / (4 r)` as in step 5. A face no surface claims is
+  an error, and so is a mesh of more than one piece.
+- **The bend check.** The generator refuses an axis whose smallest radius of curvature (a proven
+  lower bound by branch and bound on its Bezier pieces) is below its tube's radius plus
+  `2 wall_um`: a tighter bend folds the tube (wall deviations of 1.2 to 1.5 tol measured).
+  Control heights close together compared with the jitter are refused this way.
+- **The clearances, proven.** The clearance of two axes is their global minimum distance by branch
+  and bound on the Bezier pieces (to 1e-3 um); the plan's Newton from the closest control points
+  missed interior minima by up to 9.7 um. A central vein or interior portal tract also keeps
+  `2 wall_um` from the lateral border (`VesselReachesBorder`, the 3D form of the 2D
+  `HoleReachesBorder`). The nearest point of an axis is the best zero of the quintic derivative
+  of the squared distance on each segment, isolated and refined by Newton (global, no sampling).
+- **Tighter bounds (step 1).** The box is that of the portal tubes in x and y (the Bezier control
+  points of the portal axes widened by the corner radius) and exactly `[0, H]` in z, not 0.7 R
+  wider; that it contains the tissue is measured, not proven, so the mesher checks it on its
+  mesh (a level set negative at a vertex on each side of the box).
+
+The examples' mesh sizes for part C are measured in
+[the meshes of 3D lobules](../../results/2026-11-lobule-3d-meshing.md).
 
 ## Rulings
 
