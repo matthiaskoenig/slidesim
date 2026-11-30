@@ -192,13 +192,14 @@ million jittered samples of the capsules' own bounding box:
 
 | set | sum of the capsules' own volumes | true union | the sum over-reports by | union as a fraction of the block |
 |---|---|---|---|---|
-| 10 | 8506 mm^3 | 6372 mm^3 | 33 % | 1.93 % |
-| 100 | 14046 | 8767 | 60 % | 2.65 % |
-| 1000 | 24662 | 11274 | 119 % | 3.41 % |
-| 10000 | 36806 | 13582 | 171 % | 4.11 % |
+| 10 | 8506 mm^3 | 6357 mm^3 | 34 % | 1.92 % |
+| 100 | 14046 | 8738 | 61 % | 2.64 % |
+| 1000 | 24662 | 11249 | 119 % | 3.40 % |
+| 10000 | 36806 | 13487 | 173 % | 4.08 % |
 
 These replace the numbers an earlier draft of this document carried (7083, 9306, 11918 and 13138
-mm^3). Three things changed. The sets 10, 100 and 1000 were regenerated on 2026-11-30 and are
+mm^3). Three things changed, and the truncation of each preterminal lumen at its own disc later
+took a further 0.2 to 0.7 % off every figure. The sets 10, 100 and 1000 were regenerated on 2026-11-30 and are
 different geometry. The naive column is now the sum of the capsules' own volumes, hemispherical
 caps included, where it used to be the sum of `pi r^2 L` over the cylinders alone, which is why the
 over-report is so much larger: at set 10000 every segment carries two caps of its own radius and
@@ -343,6 +344,22 @@ point at set 10000:
 At set 10 the affected terminals are `A` 4, `P` 3, `V` 1, `B` 3 of 13 each, and every tree is
 involved as both intruder and victim.
 
+`Vessels::swallowed` later measured this directly, on the built geometry, as the discs whose tissue
+side another lumen still covers. It is the stricter count, because it is taken after every lumen is
+truncated at its own discs, and it is the one that matters:
+
+| set | discs of `A`, `P`, `V` | swallowed | |
+|---|---|---|---|
+| 10 (regenerated) | 39 | 38 | 97 % |
+| 100 (regenerated) | 339 | 339 | 100 % |
+| 1000 (regenerated) | 3675 | 3675 | 100 % |
+| 10000 (original) | 31971 | 6084 | 19 % |
+
+The three regenerated sets put each tree's terminals on top of each other, so essentially no disc
+survives: that is the geometry regression recorded below, not a property of the construction. Set
+10000 is the one set with the original terminal positions, and there 19 % of the discs are
+swallowed.
+
 This matters because a union of capsules removes a swallowed terminal entirely: the disc is inside
 the removed lumen, so it never reaches the boundary and its pressure condition disappears. The
 affected terminals are a fifth of the small set, so this is not a corner case that can be counted and
@@ -476,6 +493,34 @@ A terminal whose preterminal segment is below `r*` keeps that one segment as an 
 stub, so the disc is always attached to a wall and never a free-floating patch that could trip
 `MesherError::Pieces`. The cutoff therefore never drops a terminal; only clipping at the box and
 being swallowed by another tree's lumen do, and those two counts are reported separately.
+
+#### The absolute-priority carve is dropped
+
+An earlier version of this section had every terminal disc, plus a short stub of its own vessel -
+the cylinder of radius `r` from `p` back along `-u` by `2 r` - subtracted from every other lumen,
+"so each disc reaches the boundary whatever surrounds it". That does not work, and the reason is
+structural rather than a matter of tuning the stub.
+
+A disc at `p` is on the boundary of the tissue only if there is tissue immediately on its outward
+side, at `p + eps u`. The stub lies on the other side of the disc's own plane, at `p - t u` for
+`t` in `[0, 2r]`, so `p + eps u` is never in it. Subtracting the stub from a surrounding lumen `C`
+replaces `C`'s contribution by `max(C(x), -stub(x))`, and at `x = p + eps u` the point is outside
+the stub, so `-stub(x) < 0` and `C(x) < 0` and the maximum is still negative. The carve cannot
+change whether any disc is swallowed, whatever length the stub is given.
+
+Carving forward instead, a tunnel of radius `r` from `p` along `+u` until it leaves the
+surrounding lumen, would work geometrically. It is rejected: the tunnel is a channel that is not in
+the data, up to 2.6 mm long and as thin as the vessel it serves, so it would fabricate transport
+between a terminal and tissue the data does not connect, and 6084 such tunnels at set 10000 would
+dominate the mesh with long thin features. Carving a pocket of fixed length instead would leave a
+tissue bubble disconnected from the rest, which `generate_volume`'s single-piece check refuses.
+
+So the construction truncates each preterminal lumen at its disc and reports the swallowed count
+per tree, and does not try to rescue a swallowed disc. Truncation already settles the common case
+in the regenerated data, where two trees end at the same point from different directions: both
+lumina stop at that point and the tissue between their two half-spaces is real, so both discs are
+on the boundary. What it cannot settle is a terminal in the middle of another tree's segment, and
+that is a defect of the input, which the report names rather than hides.
 
 `B` has no terminal tag. Its tree is closed, so its terminals stay part of `bile_wall` and its
 capsules keep their ball ends with no truncation.
@@ -685,7 +730,7 @@ Everything else is settled below.
 - **The block is extended, not clipped**: `[-5,110] x [-5,110] x [0,25]` mm, 330.6 mL. No terminal is
   lost at any set. `rectangle.ply` is no longer the meshed domain.
 - **Overlap removes volume once, not twice**, because the level set is a `min` over capsules. The
-  excluded volume is the union: 6372 mm^3 at set 10 to 13582 mm^3 at set 10000, which is 33 to 171 per
+  excluded volume is the union: 6357 mm^3 at set 10 to 13487 mm^3 at set 10000, which is 34 to 173 per
   cent less than a naive sum over segments. Three quarters of the two-capsule overlap at set 10 is
   adjacent segments sharing a joint, which is correct behaviour, and genuine crossings are about
   2.4 % of the vessel volume.

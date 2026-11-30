@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use vessels::{VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
+use vessels::{TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
 
 fn main() {
     let Some(dir) = std::env::args().nth(1).map(PathBuf::from) else {
@@ -82,6 +82,21 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     });
+    for tree in TreeId::ALL {
+        let discs: Vec<usize> = (0..vessels.discs().len())
+            .filter(|&i| vessels.discs()[i].tree == tree)
+            .collect();
+        if discs.is_empty() {
+            continue;
+        }
+        let swallowed = discs.iter().filter(|&&i| vessels.is_swallowed(i)).count();
+        println!(
+            "{} discs={} swallowed={swallowed}",
+            tree.letter(),
+            discs.len()
+        );
+    }
+
     let naive: f64 = vessels.capsules().iter().map(|c| c.volume_um3()).sum();
     let union = vessels.union_volume_um3();
     println!(

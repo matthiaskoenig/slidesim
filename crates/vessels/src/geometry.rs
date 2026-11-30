@@ -6,6 +6,7 @@
 //! treatment of the branch points. The union is read through its signed distance, which is what
 //! the mesher's level sets take.
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use rstar::AABB;
@@ -31,6 +32,11 @@ const UNION_SAMPLES_PER_AXIS: usize = 100;
 
 /// The seed of that jitter, fixed so the reported volume is the same on every run.
 const UNION_SEED: u64 = 0x5851_f42d_4c95_7f2d;
+
+/// How far past a disc, as a fraction of its own radius, [`Vessels::is_swallowed`] looks for
+/// tissue. Small enough that a disc on the boundary is never called swallowed, large enough to be
+/// clear of the plane itself.
+const SWALLOW_PROBE: f64 = 0.01;
 
 /// One vessel segment as a solid: the capsule of radius `r` around the axis from `a` to `b`, in
 /// micrometres.
@@ -80,6 +86,23 @@ impl Capsule {
     }
 }
 
+/// A terminal disc: the flat face where one tree exchanges with the tissue, in um.
+///
+/// A capsule ends in a ball, not a flat cap, so the disc is not part of the plain capsule union
+/// and has to be made: the preterminal segment's lumen is truncated by the half-space behind the
+/// disc, which turns the ball end into the disc.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Disc {
+    /// The terminal node, in um.
+    pub at: P3,
+    /// The unit normal, pointing out of the tree along the preterminal segment.
+    pub normal: P3,
+    /// The preterminal segment's radius, in um, which is also the disc's.
+    pub r: f64,
+    /// The tree the disc belongs to, never [`TreeId::B`].
+    pub tree: TreeId,
+}
+
 /// The radius in um of a cylinder of `volume_l` litres over `length_mm` millimetres.
 ///
 /// The sets that do not carry a `radius_mm` column state only the volume, and the generator's own
@@ -94,27 +117,52 @@ pub struct Vessels {
     trees: Vec<TreeId>,
     boxes: Boxes,
     dropped: usize,
+    discs: Vec<Disc>,
+    /// Per capsule, the discs that truncate it: an index into `discs`.
+    planes: Vec<Vec<usize>>,
+    /// Per disc, whether another lumen covers the tissue side of it.
+    swallowed: Vec<bool>,
+}
+
+/// Its sizes, not its contents: a set of 10000 holds 85252 capsules and its index is not worth
+/// printing.
+impl std::fmt::Debug for Vessels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vessels")
+            .field("capsules", &self.capsules.len())
+            .field("dropped", &self.dropped)
+            .field("discs", &self.discs.len())
+            .field("swallowed", &self.swallowed())
+            .finish()
+    }
 }
 
 impl Vessels {
-    /// The capsules of `raw`, in um, dropping every segment thinner than `cutoff_um`.
+    /// The capsules of `raw`, in um, with a terminal disc for every terminal of `A`, `P` and `V`,
+    /// dropping every segment thinner than `cutoff_um` that no disc needs.
     ///
     /// The cutoff is what makes the large sets meshable: the thinnest segments of a set of 10000
     /// are far below the size a mesh of the whole block can resolve, and a wall they cannot
-    /// resolve is a wall the mesher would spend its budget on for nothing.
+    /// resolve is a wall the mesher would spend its budget on for nothing. A preterminal segment
+    /// is kept whatever its radius, so a disc is always attached to a wall and never a free
+    /// floating patch.
     ///
-    /// Errors with [`VesselError::Geometry`] for a cutoff that is not finite and non-negative, and
-    /// for a segment whose radius is not finite and positive - a segment of zero length with no
-    /// radius column, for instance, whose radius cannot be derived from its volume.
+    /// Errors with [`VesselError::Geometry`] for a cutoff that is not finite and non-negative, for
+    /// a segment whose radius is not finite and positive - a segment of zero length with no radius
+    /// column, for instance, whose radius cannot be derived from its volume - and for a terminal
+    /// that is not a node of its own tree, or whose preterminal segment has no direction.
     pub fn new(raw: &VesselTrees, cutoff_um: f64) -> Result<Vessels, VesselError> {
         if !(cutoff_um.is_finite() && cutoff_um >= 0.0) {
             return Err(VesselError::Geometry {
                 message: format!("the radius cutoff must be finite and >= 0, got {cutoff_um}"),
             });
         }
-        let mut capsules = Vec::new();
-        let mut trees = Vec::new();
-        let mut dropped = 0;
+
+        // Every segment as a capsule first, before the cutoff, with its nodes indexed so that a
+        // terminal can find the segment it ends.
+        let mut all = Vec::new();
+        let mut all_trees = Vec::new();
+        let mut ends: HashMap<(TreeId, [u64; 3]), usize> = HashMap::new();
         for (id, _, segments) in &raw.trees {
             for segment in segments {
                 let length_mm = {
@@ -137,18 +185,81 @@ impl Vessels {
                         ),
                     });
                 }
-                if r < cutoff_um {
-                    dropped += 1;
-                    continue;
+                let index = all.len();
+                for node in [segment.a, segment.b] {
+                    ends.entry((*id, key(node))).or_insert(index);
                 }
-                capsules.push(Capsule {
+                all.push(Capsule {
                     a: segment.a.map(|x| x * UM_PER_MM),
                     b: segment.b.map(|x| x * UM_PER_MM),
                     r,
                 });
-                trees.push(*id);
+                all_trees.push(*id);
             }
         }
+
+        // One disc per terminal of A, P and V. The biliary tree is closed, so it has none and its
+        // capsules keep their ball ends.
+        let mut discs: Vec<Disc> = Vec::new();
+        let mut discs_of = vec![Vec::new(); all.len()];
+        let mut needed = vec![false; all.len()];
+        for terminal in &raw.terminals {
+            if terminal.tree == TreeId::B {
+                continue;
+            }
+            let Some(&index) = ends.get(&(terminal.tree, key(terminal.at))) else {
+                return Err(VesselError::Geometry {
+                    message: format!(
+                        "tree {}: the terminal at {:?} mm is not a node of that tree",
+                        terminal.tree.letter(),
+                        terminal.at
+                    ),
+                });
+            };
+            let capsule = all[index];
+            let at = terminal.at.map(|x| x * UM_PER_MM);
+            let other = if capsule.a == at {
+                capsule.b
+            } else {
+                capsule.a
+            };
+            let axis = sub(at, other);
+            let length = dot(axis, axis).sqrt();
+            if !(length > 0.0) {
+                return Err(VesselError::Geometry {
+                    message: format!(
+                        "tree {}: the preterminal segment of the terminal at {:?} mm has no \
+                         length, so the disc has no normal",
+                        terminal.tree.letter(),
+                        terminal.at
+                    ),
+                });
+            }
+            discs_of[index].push(discs.len());
+            needed[index] = true;
+            discs.push(Disc {
+                at,
+                normal: scale(axis, 1.0 / length),
+                r: capsule.r,
+                tree: terminal.tree,
+            });
+        }
+
+        // The cutoff, which never drops a segment a disc sits on.
+        let mut capsules = Vec::with_capacity(all.len());
+        let mut trees = Vec::with_capacity(all.len());
+        let mut planes = Vec::with_capacity(all.len());
+        let mut dropped = 0;
+        for (i, capsule) in all.into_iter().enumerate() {
+            if capsule.r < cutoff_um && !needed[i] {
+                dropped += 1;
+                continue;
+            }
+            capsules.push(capsule);
+            trees.push(all_trees[i]);
+            planes.push(std::mem::take(&mut discs_of[i]));
+        }
+
         let boxes = RTree::bulk_load(
             capsules
                 .iter()
@@ -159,12 +270,41 @@ impl Vessels {
                 })
                 .collect(),
         );
-        Ok(Vessels {
+        let mut vessels = Vessels {
             capsules,
             trees,
             boxes,
             dropped,
-        })
+            discs,
+            planes,
+            swallowed: Vec::new(),
+        };
+        // A disc is swallowed when another lumen still covers the tissue side of it: then it is
+        // not on the boundary of the tissue and its condition has nowhere to live.
+        vessels.swallowed = (0..vessels.discs.len())
+            .map(|i| {
+                let disc = vessels.discs[i];
+                let probe = add(disc.at, scale(disc.normal, disc.r * SWALLOW_PROBE));
+                vessels.distance(probe) < 0.0
+            })
+            .collect();
+        Ok(vessels)
+    }
+
+    /// The terminal discs, in the order of the terminal table, without the biliary tree's.
+    pub fn discs(&self) -> &[Disc] {
+        &self.discs
+    }
+
+    /// Whether disc `i` has another lumen on its tissue side, so that it does not reach the
+    /// boundary of the tissue. Panics if `i` is not a disc.
+    pub fn is_swallowed(&self, i: usize) -> bool {
+        self.swallowed[i]
+    }
+
+    /// How many discs are swallowed.
+    pub fn swallowed(&self) -> usize {
+        self.swallowed.iter().filter(|&&yes| yes).count()
     }
 
     /// The kept capsules, in the order of [`TreeId::ALL`] and then of the files.
@@ -199,7 +339,18 @@ impl Vessels {
     pub fn contains(&self, x: P3) -> bool {
         self.boxes
             .locate_in_envelope_intersecting(AABB::from_point(x))
-            .any(|found| self.capsules[found.data].distance(x) <= 0.0)
+            .any(|found| self.contribution(found.data, x) <= 0.0)
+    }
+
+    /// Capsule `i` as it enters the union: its own distance, raised by the half-space behind each
+    /// disc that truncates it, so a preterminal lumen stops flat at its terminal.
+    fn contribution(&self, i: usize, x: P3) -> f64 {
+        let mut distance = self.capsules[i].distance(x);
+        for &disc in &self.planes[i] {
+            let disc = &self.discs[disc];
+            distance = distance.max(dot(sub(x, disc.at), disc.normal));
+        }
+        distance
     }
 
     /// The smallest box holding every capsule, in um, or `None` when there is none.
@@ -269,7 +420,7 @@ impl Vessels {
                     break;
                 }
             }
-            let distance = self.capsules[found.data].distance(x);
+            let distance = self.contribution(found.data, x);
             let better = match best {
                 None => true,
                 Some((best_distance, best_index)) => {
@@ -283,6 +434,15 @@ impl Vessels {
         }
         best
     }
+}
+
+/// The exact bits of a node position, so a terminal can be matched to the node it is.
+fn key(p: P3) -> [u64; 3] {
+    p.map(f64::to_bits)
+}
+
+fn add(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn sub(a: P3, b: P3) -> P3 {
