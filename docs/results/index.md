@@ -42,8 +42,10 @@ are not part of CI.
   `PCMG` gives the finest smoother the Newton Jacobian, not the rebuilds of the multigrid (0.4 to
   3.9 % of the estimates); the estimate replaced by a Gershgorin bound of the Jacobian, the
   transport 17 to 20 % faster at unchanged accuracy, the goal of phase 1 met; the flux
-  correction, the values of the Jacobian and the mat-vecs on the threads of a process, bit for bit
-  the numbers of one thread.
+  correction, the values of the Jacobian, the mat-vecs and the vector ops on the threads of a
+  process, bit for bit the numbers of one thread; the reductions of the vector ops in fixed blocks,
+  more accurate than PETSc's serial sums, move the goals by at most 1.9e-10 of a tenth of their
+  margins.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

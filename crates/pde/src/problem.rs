@@ -25,6 +25,7 @@ use crate::operators::PointValues;
 use crate::{
     BoundaryInflow, Discretization, Exchange, Flow, MassBalance, Multigrid, PdeError, PointData,
     Result, SharedOperator, SourceField, Terms, Transport, coefficient_values, configure_multigrid,
+    install_vec_ops,
 };
 
 /// The options every problem sets before those of the caller, who may override them: the linear
@@ -407,11 +408,11 @@ impl Problem {
     /// initial value `field.initial` and the source `field.source`, with its coefficients from
     /// the maps of `inputs` and, with advection, the velocity of the flow of `inputs` (solved on
     /// `mesh`), stepped as `time` says (its time step and adaptivity), on the backend of `ceed`
-    /// and the threads of `parallel` (the limiter of the fluxes), with the tolerance of the
-    /// linear solves `solver.linear_rtol` and the PETSc options `solver.petsc_options` (for
-    /// example `-ksp_type bcgs`), which override the defaults of the problem (`-ksp_rtol`
-    /// included) and give way to options under the prefix already in the database (see
-    /// [`Problem`]). Collective.
+    /// and the threads of `parallel` (the limiter, the multiply, the operations of the vectors),
+    /// with the tolerance of the linear solves `solver.linear_rtol` and the PETSc options
+    /// `solver.petsc_options` (for example `-ksp_type bcgs`), which override the defaults of the
+    /// problem (`-ksp_rtol` included) and give way to options under the prefix already in the
+    /// database (see [`Problem`]). Collective.
     ///
     /// Errors: [`PdeError::Unsupported`] if the field id cannot be an options prefix (it starts
     /// with an ASCII letter and has ASCII letters, digits and `_` only), a flux is on a tag
@@ -560,8 +561,15 @@ impl Problem {
         // Every matrix of the problem which PETSc multiplies with, on the threads.
         steady.set_mult(parallel)?;
         mass.set_mult(parallel)?;
+        // The global vectors of the transport, whose operations run on the threads (and those
+        // of the vectors PETSc's solvers duplicate from the solution).
+        let threaded = || -> Result<Vector> {
+            let mut v = disc.global_vector()?;
+            install_vec_ops(&mut v, parallel)?;
+            Ok(v)
+        };
         let dirichlet_values = local_with_dirichlet(&disc, &dirichlet)?;
-        let mut lift = disc.global_vector()?;
+        let mut lift = threaded()?;
         jacobian
             .borrow()
             .apply_local(&dirichlet_values, &mut lift)?;
@@ -595,11 +603,11 @@ impl Problem {
             f: fine.source,
             porosity: fine.porosity,
             load,
-            forcing: disc.global_vector()?,
+            forcing: threaded()?,
             forcing_stale: true,
-            work: disc.global_vector()?,
-            stage_rate: disc.global_vector()?,
-            rate: disc.global_vector()?,
+            work: threaded()?,
+            stage_rate: threaded()?,
+            rate: threaded()?,
             rate_shift: None,
             integral: Integral::new(
                 0.0,
@@ -691,7 +699,7 @@ impl Problem {
         }
         ts.context_mut().krylov = Some(krylov);
 
-        let mut u = disc.global_vector()?;
+        let mut u = threaded()?;
         u.set(field.initial)?;
         let integral = &ts.context().integral;
         let mark = Mark {

@@ -1,12 +1,18 @@
 //! `Vec`: PETSc vectors, owned ([`Vector`]) or lent by PETSc to a callback ([`VecRef`],
-//! [`VecMut`]).
+//! [`VecMut`]), whose operations may be Rust's ([`Vector::set_operations`]).
 
-use std::ffi::c_char;
+use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
+#[cfg(feature = "test-counters")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{Comm, Dm, Petsc, Result, Viewer, alive, c_string, chk, string_from, sys, to_int};
+use crate::error::{callback, check};
+use crate::matrix::erase;
+use crate::{
+    Comm, Dm, Error, Petsc, Result, Viewer, alive, c_string, chk, string_from, sys, to_int,
+};
 
 mod sealed {
     pub trait Sealed {}
@@ -96,6 +102,15 @@ impl Vector {
         let n = to_int(n, "vector length")?;
         let mut raw = null_mut();
         chk!(unsafe { sys::VecCreateSeq(Comm::self_().as_raw(), n, &mut raw) });
+        Ok(Vector { raw })
+    }
+
+    /// A parallel vector (`VECMPI`, also on one process) of `local` entries on this process of
+    /// `comm` (`VecCreateMPI`). Collective.
+    pub fn create_mpi(comm: &Comm<'_>, local: usize) -> Result<Vector> {
+        let n = to_int(local, "vector length")?;
+        let mut raw = null_mut();
+        chk!(unsafe { sys::VecCreateMPI(comm.as_raw(), n, sys::PETSC_DETERMINE, &mut raw) });
         Ok(Vector { raw })
     }
 
@@ -344,7 +359,549 @@ impl Array {
 
 impl Drop for Array {
     fn drop(&mut self) {
-        // Only reached when unwinding: the panic is the error to report.
+        // Only reached when unwinding, or after an error which is the one to report.
         self.restore_raw();
     }
+}
+
+/// An input of [`VecKernels::pointwise_mult`]: the output itself (PETSc's `VecPointwiseMult`
+/// allows `w = w .* y`), or the entries of another vector.
+#[derive(Clone, Copy, Debug)]
+pub enum Operand<'a> {
+    Output,
+    Of(&'a [f64]),
+}
+
+/// The operations of vectors on their entries on this process, in Rust: what
+/// [`Vector::set_operations`] makes a vector's operations. PETSc's functions of vectors keep
+/// their checks, their logging and their special cases (`VecAXPY` with `alpha` 0 does nothing,
+/// `VecScale` with 0 sets, ...), and call these for the entries of the vectors; on several
+/// processes the reductions are summed (their maximum taken) over the processes by
+/// `MPI_Allreduce`, as PETSc does. The slices of one call have the same length. An output is
+/// none of the inputs of its call but where [`Operand::Output`] says so; inputs may be one vector
+/// (`dot(x, x)`).
+pub trait VecKernels: 'static {
+    /// `sum_i x_i y_i`.
+    fn dot(&self, x: &[f64], y: &[f64]) -> f64;
+    /// `out_j = sum_i x_i y_j,i` for each vector `y_j` of `y`.
+    fn mdot(&self, x: &[f64], y: &[&[f64]], out: &mut [f64]);
+    /// `sum_i |x_i|`.
+    fn sum_abs(&self, x: &[f64]) -> f64;
+    /// `max_i |x_i|`, 0 for no entries; the first NaN if there is one (as `VecNorm_Seq`).
+    fn max_abs(&self, x: &[f64]) -> f64;
+    /// `y_i = y_i + alpha x_i`.
+    fn axpy(&self, y: &mut [f64], alpha: f64, x: &[f64]);
+    /// `y_i = x_i + beta y_i`.
+    fn aypx(&self, y: &mut [f64], beta: f64, x: &[f64]);
+    /// `w_i = y_i + alpha x_i`.
+    fn waxpy(&self, w: &mut [f64], alpha: f64, x: &[f64], y: &[f64]);
+    /// `y_i = y_i + sum_j alpha_j x_j,i`.
+    fn maxpy(&self, y: &mut [f64], alpha: &[f64], x: &[&[f64]]);
+    /// `w_i = x_i y_i`.
+    fn pointwise_mult(&self, w: &mut [f64], x: Operand<'_>, y: Operand<'_>);
+    /// `x_i = alpha x_i`.
+    fn scale(&self, x: &mut [f64], alpha: f64);
+    /// `x_i = alpha`.
+    fn set(&self, x: &mut [f64], alpha: f64);
+    /// `y_i = x_i`.
+    fn copy(&self, x: &[f64], y: &mut [f64]);
+}
+
+/// The name of the operations ([`VecKernels`]) composed with a vector of
+/// [`Vector::set_operations`].
+const KERNELS: &CStr = c"slidesim_vec_kernels";
+
+/// The calls of the operations of [`Vector::set_operations`] in this process, for the tests (see
+/// [`threaded_vec_ops`]); with the feature `test-counters` only.
+#[cfg(feature = "test-counters")]
+static VEC_OPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The calls of the operations of [`Vector::set_operations`] in this process so far: for the
+/// tests, which check that PETSc calls them, also on the vectors it makes. With the feature
+/// `test-counters` only.
+#[cfg(feature = "test-counters")]
+pub fn threaded_vec_ops() -> usize {
+    VEC_OPS.load(Ordering::Relaxed)
+}
+
+/// The operations of a vector which [`Vector::set_operations`] replaces.
+type Kernels = Box<dyn VecKernels>;
+
+impl Vector {
+    /// Makes the operations dot, mdot, norm (and their local parts, of `VecDotBegin`,
+    /// `VecMDotBegin` and `VecNormBegin`), axpy, aypx, waxpy, maxpy, pointwise mult, scale, set
+    /// and copy of this vector those of `kernels` (`VecSetOperation`), for this vector and for the
+    /// vectors PETSc duplicates from it (`VecDuplicate` copies the operations and the objects
+    /// composed with the vector, the kernels among them): the vectors of the solvers which
+    /// duplicate a vector they are given. PETSc calls an operation of the vector it dispatches
+    /// on, the first of `VecDot`, `VecMDot`, `VecNorm` and `VecCopy` (the source), the output of
+    /// the others. The kernels are called on PETSc's owner, which takes the arrays of the vectors
+    /// and gives them back around them.
+    ///
+    /// Errors: the vector is not of the standard types `VECSEQ` or `VECMPI` (`PETSC_ERR_SUP`).
+    pub fn set_operations(&mut self, kernels: impl VecKernels) -> Result<()> {
+        let mut name = null();
+        chk!(unsafe { sys::VecGetType(self.raw, &mut name) });
+        // SAFETY: PETSc's name of the type, valid while the vector is.
+        let name = unsafe { string_from(name) }.unwrap_or_default();
+        let is = |t: &[u8]| t.strip_suffix(b"\0") == Some(name.as_bytes());
+        let global = if is(sys::VECSEQ) {
+            false
+        } else if is(sys::VECMPI) {
+            true
+        } else {
+            return Err(Error::new(
+                sys::PETSC_ERR_SUP,
+                format!("Rust's operations of a vector of the type {name:?}: of seq or mpi only"),
+            ));
+        };
+        let context: *mut Kernels = Box::into_raw(Box::new(Box::new(kernels)));
+        // SAFETY: a valid vector; PETSc owns the context from here (it replaces one composed
+        // before) and frees it with `drop_kernels` when the last vector which has it is
+        // destroyed.
+        let composed = check(
+            unsafe {
+                sys::PetscObjectContainerCompose(
+                    self.raw.cast(),
+                    KERNELS.as_ptr(),
+                    context.cast(),
+                    Some(drop_kernels),
+                )
+            },
+            "PetscObjectContainerCompose",
+        );
+        if let Err(e) = composed {
+            drop(unsafe { Box::from_raw(context) });
+            return Err(e);
+        }
+        let reductions: [(sys::petsc_sys_vecop, *const ()); 6] = if global {
+            [
+                (sys::PETSC_SYS_VECOP_DOT, vec_dot::<true> as *const ()),
+                (sys::PETSC_SYS_VECOP_MDOT, vec_mdot::<true> as *const ()),
+                (sys::PETSC_SYS_VECOP_NORM, vec_norm::<true> as *const ()),
+                (
+                    sys::PETSC_SYS_VECOP_DOT_LOCAL,
+                    vec_dot::<false> as *const (),
+                ),
+                (
+                    sys::PETSC_SYS_VECOP_MDOT_LOCAL,
+                    vec_mdot::<false> as *const (),
+                ),
+                (
+                    sys::PETSC_SYS_VECOP_NORM_LOCAL,
+                    vec_norm::<false> as *const (),
+                ),
+            ]
+        } else {
+            // One process: the local parts are the whole.
+            [
+                (sys::PETSC_SYS_VECOP_DOT, vec_dot::<false> as *const ()),
+                (sys::PETSC_SYS_VECOP_MDOT, vec_mdot::<false> as *const ()),
+                (sys::PETSC_SYS_VECOP_NORM, vec_norm::<false> as *const ()),
+                (
+                    sys::PETSC_SYS_VECOP_DOT_LOCAL,
+                    vec_dot::<false> as *const (),
+                ),
+                (
+                    sys::PETSC_SYS_VECOP_MDOT_LOCAL,
+                    vec_mdot::<false> as *const (),
+                ),
+                (
+                    sys::PETSC_SYS_VECOP_NORM_LOCAL,
+                    vec_norm::<false> as *const (),
+                ),
+            ]
+        };
+        let element_wise: [(sys::petsc_sys_vecop, *const ()); 8] = [
+            (sys::PETSC_SYS_VECOP_AXPY, vec_axpy as *const ()),
+            (sys::PETSC_SYS_VECOP_AYPX, vec_aypx as *const ()),
+            (sys::PETSC_SYS_VECOP_WAXPY, vec_waxpy as *const ()),
+            (sys::PETSC_SYS_VECOP_MAXPY, vec_maxpy as *const ()),
+            (
+                sys::PETSC_SYS_VECOP_POINTWISEMULT,
+                vec_pointwise_mult as *const (),
+            ),
+            (sys::PETSC_SYS_VECOP_SCALE, vec_scale as *const ()),
+            (sys::PETSC_SYS_VECOP_SET, vec_set as *const ()),
+            (sys::PETSC_SYS_VECOP_COPY, vec_copy as *const ()),
+        ];
+        for (op, f) in reductions.into_iter().chain(element_wise) {
+            // SAFETY: each function has the signature of the operation, which PETSc casts it
+            // back to.
+            chk!(unsafe {
+                sys::VecSetOperation(self.raw, sys::petsc_sys_vec_operation(op), erase(f))
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The kernels of [`Vector::set_operations`] composed with `v`, counted as a call.
+///
+/// # Safety
+/// `v` is a valid vector; the kernels are used only while it is.
+unsafe fn kernels<'a>(v: sys::Vec) -> Result<&'a dyn VecKernels> {
+    let mut context: *mut c_void = null_mut();
+    chk!(unsafe {
+        sys::PetscObjectContainerQuery(v.cast(), KERNELS.as_ptr(), (&raw mut context).cast())
+    });
+    if context.is_null() {
+        return Err(Error::new(
+            sys::PETSC_ERR_PLIB,
+            "an operation of Vector::set_operations on a vector without its kernels",
+        ));
+    }
+    #[cfg(feature = "test-counters")]
+    VEC_OPS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the context `set_operations` composed with the vector, which keeps it while it
+    // lives.
+    Ok(unsafe { &**context.cast::<Kernels>() })
+}
+
+/// Adds `flops` to PETSc's count of the flops of this process, as its own operations do.
+fn log_flops(flops: f64) {
+    // SAFETY: the count of the flops of this process, which its owner (this thread) adds to.
+    unsafe { sys::petsc_TotalFlops += flops.max(0.0) };
+}
+
+/// The sums (`max` false) or the maxima of `values` over the processes of the vector `v`, in
+/// place (`MPI_Allreduce`, as PETSc's reductions of `VECMPI`).
+///
+/// # Safety
+/// `v` is a valid vector.
+unsafe fn all_reduce(v: sys::Vec, values: &mut [f64], max: bool) -> Result<()> {
+    let comm = Comm::new(unsafe { sys::PetscObjectComm(v.cast()) });
+    let op = unsafe {
+        if max {
+            sys::petsc_sys_mpi_max()
+        } else {
+            sys::petsc_sys_mpi_sum()
+        }
+    };
+    let local = values.to_vec();
+    let count = to_int(values.len(), "values of a reduction")?;
+    // SAFETY: `count` values of MPIU_REAL in and out on a valid communicator.
+    let ierr = unsafe {
+        sys::petsc_sys_mpi_allreduce(
+            local.as_ptr().cast(),
+            values.as_mut_ptr().cast(),
+            count,
+            sys::petsc_sys_mpiu_real(),
+            op,
+            comm.as_raw(),
+        )
+    };
+    if ierr != 0 {
+        return Err(Error::new(
+            sys::PETSC_ERR_MPI,
+            format!("MPI_Allreduce failed with MPI error {ierr}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Calls `f` with the entries on this process of each of the vectors `vecs`, for reading.
+///
+/// # Safety
+/// The vectors are valid, and none is written meanwhile.
+unsafe fn with_arrays<R>(vecs: &[sys::Vec], f: impl FnOnce(&[&[f64]]) -> R) -> Result<R> {
+    let mut arrays = Vec::with_capacity(vecs.len());
+    let mut slices = Vec::with_capacity(vecs.len());
+    for &v in vecs {
+        let mut n = 0;
+        chk!(unsafe { sys::VecGetLocalSize(v, &mut n) });
+        let mut ptr = null();
+        chk!(unsafe { sys::VecGetArrayRead(v, &mut ptr) });
+        let array = Array {
+            vec: v,
+            ptr: ptr.cast_mut(),
+            write: false,
+        };
+        // SAFETY: the array holds the `n` local entries until it is restored, after `f`; an
+        // error before restores the arrays taken (`Array`'s drop).
+        slices.push(unsafe { array.slice(n as usize) });
+        arrays.push(array);
+    }
+    let r = f(&slices);
+    drop(slices);
+    for array in arrays {
+        array.restore()?;
+    }
+    Ok(r)
+}
+
+/// The vectors `v[..n]` PETSc passes to an operation (none for `n` 0).
+///
+/// # Safety
+/// `v` points to `n` vectors, or `n` is 0.
+unsafe fn vectors<'a>(v: *const sys::Vec, n: sys::PetscInt) -> &'a [sys::Vec] {
+    if n <= 0 || v.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(v, n as usize) }
+    }
+}
+
+/// The local size of the vector `v`, as a number of flops.
+fn flops_of(v: &VecRef<'_>) -> Result<f64> {
+    Ok(v.local_size()? as f64)
+}
+
+unsafe extern "C" fn vec_dot<const GLOBAL: bool>(
+    x: sys::Vec,
+    y: sys::Vec,
+    z: *mut f64,
+) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecDot)", || unsafe {
+        let kernels = kernels(x)?;
+        let mut dot = [with_arrays(&[x, y], |a| kernels.dot(a[0], a[1]))?];
+        log_flops(2.0 * flops_of(&VecRef::lent(x))? - 1.0);
+        if GLOBAL {
+            all_reduce(x, &mut dot, false)?;
+        }
+        *z = dot[0];
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_mdot<const GLOBAL: bool>(
+    x: sys::Vec,
+    nv: sys::PetscInt,
+    y: *const sys::Vec,
+    z: *mut f64,
+) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecMDot)", || unsafe {
+        let kernels = kernels(x)?;
+        let y = vectors(y, nv);
+        if y.is_empty() {
+            return Ok(());
+        }
+        let z = std::slice::from_raw_parts_mut(z, y.len());
+        let all: Vec<sys::Vec> = std::iter::once(x).chain(y.iter().copied()).collect();
+        with_arrays(&all, |a| kernels.mdot(a[0], &a[1..], z))?;
+        log_flops(y.len() as f64 * (2.0 * flops_of(&VecRef::lent(x))? - 1.0));
+        if GLOBAL {
+            all_reduce(x, z, false)?;
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_norm<const GLOBAL: bool>(
+    x: sys::Vec,
+    kind: sys::NormType,
+    z: *mut f64,
+) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecNorm)", || unsafe {
+        let kernels = kernels(x)?;
+        let n = flops_of(&VecRef::lent(x))?;
+        let flops = |f: f64| log_flops(if n > 0.0 { f } else { 0.0 });
+        match kind {
+            sys::NORM_2 | sys::NORM_FROBENIUS => {
+                let mut squares = [with_arrays(&[x], |a| kernels.dot(a[0], a[0]))?];
+                flops(2.0 * n - 1.0);
+                if GLOBAL {
+                    all_reduce(x, &mut squares, false)?;
+                }
+                *z = squares[0].sqrt();
+            }
+            sys::NORM_1 => {
+                let mut sum = [with_arrays(&[x], |a| kernels.sum_abs(a[0]))?];
+                flops(n - 1.0);
+                if GLOBAL {
+                    all_reduce(x, &mut sum, false)?;
+                }
+                *z = sum[0];
+            }
+            sys::NORM_INFINITY => {
+                let mut max = [with_arrays(&[x], |a| kernels.max_abs(a[0]))?];
+                if GLOBAL {
+                    all_reduce(x, &mut max, true)?;
+                }
+                *z = max[0];
+            }
+            sys::NORM_1_AND_2 => {
+                let mut sums =
+                    with_arrays(&[x], |a| [kernels.sum_abs(a[0]), kernels.dot(a[0], a[0])])?;
+                flops(n - 1.0);
+                flops(2.0 * n - 1.0);
+                if GLOBAL {
+                    all_reduce(x, &mut sums, false)?;
+                }
+                *z = sums[0];
+                *z.add(1) = sums[1].sqrt();
+            }
+            other => {
+                return Err(Error::new(
+                    sys::PETSC_ERR_ARG_OUTOFRANGE,
+                    format!("a norm of the unknown type {other}"),
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Calls `f` with the entries of `out` for writing and those of each of `inputs` for reading.
+///
+/// # Safety
+/// The vectors are valid, and `out` is none of `inputs`.
+unsafe fn with_output<R>(
+    out: sys::Vec,
+    inputs: &[sys::Vec],
+    f: impl FnOnce(&mut [f64], &[&[f64]]) -> R,
+) -> Result<R> {
+    unsafe {
+        let mut out = VecMut::lent(out);
+        with_arrays(inputs, |inputs| out.with_array_mut(|out| f(out, inputs)))?
+    }
+}
+
+unsafe extern "C" fn vec_axpy(y: sys::Vec, alpha: f64, x: sys::Vec) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecAXPY)", || unsafe {
+        let kernels = kernels(y)?;
+        // As VecAXPY_Seq: nothing for alpha 0.
+        if alpha != 0.0 {
+            with_output(y, &[x], |y, x| kernels.axpy(y, alpha, x[0]))?;
+            log_flops(2.0 * flops_of(&VecRef::lent(y))?);
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_aypx(y: sys::Vec, beta: f64, x: sys::Vec) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecAYPX)", || unsafe {
+        let kernels = kernels(y)?;
+        let n = flops_of(&VecRef::lent(y))?;
+        // As VecAYPX_Seq: a copy for beta 0, `y + x` for 1.
+        if beta == 0.0 {
+            with_output(y, &[x], |y, x| kernels.copy(x[0], y))?;
+        } else if beta == 1.0 {
+            with_output(y, &[x], |y, x| kernels.axpy(y, 1.0, x[0]))?;
+            log_flops(2.0 * n);
+        } else {
+            with_output(y, &[x], |y, x| kernels.aypx(y, beta, x[0]))?;
+            log_flops(if beta == -1.0 { n } else { 2.0 * n });
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_waxpy(
+    w: sys::Vec,
+    alpha: f64,
+    x: sys::Vec,
+    y: sys::Vec,
+) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecWAXPY)", || unsafe {
+        let kernels = kernels(w)?;
+        let n = flops_of(&VecRef::lent(w))?;
+        // As VecWAXPY_Seq: a copy of y for alpha 0.
+        if alpha == 0.0 {
+            with_output(w, &[y], |w, y| kernels.copy(y[0], w))?;
+        } else {
+            with_output(w, &[x, y], |w, a| kernels.waxpy(w, alpha, a[0], a[1]))?;
+            log_flops(if alpha == 1.0 || alpha == -1.0 {
+                n
+            } else {
+                2.0 * n
+            });
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_maxpy(
+    y: sys::Vec,
+    nv: sys::PetscInt,
+    alpha: *const f64,
+    x: *mut sys::Vec,
+) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecMAXPY)", || unsafe {
+        let kernels = kernels(y)?;
+        let x = vectors(x, nv);
+        if x.is_empty() {
+            return Ok(());
+        }
+        let alpha = std::slice::from_raw_parts(alpha, x.len());
+        with_output(y, x, |y, x| kernels.maxpy(y, alpha, x))?;
+        log_flops(x.len() as f64 * 2.0 * flops_of(&VecRef::lent(y))?);
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_pointwise_mult(
+    w: sys::Vec,
+    x: sys::Vec,
+    y: sys::Vec,
+) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecPointwiseMult)", || unsafe {
+        let kernels = kernels(w)?;
+        // The output may be either input or both; the other inputs are read.
+        let (x_is_w, y_is_w) = (x == w, y == w);
+        let inputs: Vec<sys::Vec> = [x, y].into_iter().filter(|&v| v != w).collect();
+        with_output(w, &inputs, |w, inputs| {
+            let mut inputs = inputs.iter().copied();
+            let mut operand = |is_w: bool| {
+                if is_w {
+                    Operand::Output
+                } else {
+                    Operand::Of(
+                        inputs
+                            .next()
+                            .expect("an input for each vector other than w"),
+                    )
+                }
+            };
+            let (x, y) = (operand(x_is_w), operand(y_is_w));
+            kernels.pointwise_mult(w, x, y);
+        })?;
+        log_flops(flops_of(&VecRef::lent(w))?);
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_scale(x: sys::Vec, alpha: f64) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecScale)", || unsafe {
+        let kernels = kernels(x)?;
+        // As VecScale_Seq: zeros for alpha 0, nothing for 1.
+        if alpha == 0.0 {
+            with_output(x, &[], |x, _| kernels.set(x, 0.0))?;
+        } else if alpha != 1.0 {
+            with_output(x, &[], |x, _| kernels.scale(x, alpha))?;
+            log_flops(flops_of(&VecRef::lent(x))?);
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_set(x: sys::Vec, alpha: f64) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecSet)", || unsafe {
+        let kernels = kernels(x)?;
+        with_output(x, &[], |x, _| kernels.set(x, alpha))?;
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn vec_copy(x: sys::Vec, y: sys::Vec) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (VecCopy)", || unsafe {
+        let kernels = kernels(x)?;
+        if x != y {
+            with_output(y, &[x], |y, x| kernels.copy(x[0], y))?;
+        }
+        Ok(())
+    })
+}
+
+/// Drops the kernels of [`Vector::set_operations`] when PETSc destroys the last vector they are
+/// composed with (`PetscCtxDestroyFn`: `ctx` is the address of the pointer).
+unsafe extern "C" fn drop_kernels(ctx: *mut c_void) -> sys::PetscErrorCode {
+    callback(c"Vector::set_operations (drop)", || {
+        let ctx = unsafe { &mut *ctx.cast::<*mut Kernels>() };
+        if !ctx.is_null() {
+            drop(unsafe { Box::from_raw(*ctx) });
+            *ctx = null_mut();
+        }
+        Ok(())
+    })
 }

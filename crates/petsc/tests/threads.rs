@@ -1,11 +1,17 @@
 //! PETSc is called from one thread, its owner: the thread which initialized it. In debug builds
 //! a call of a wrapper from another thread panics (`petsc::owner_thread_check`). Rust code may
 //! run on the threads of a pool between two calls of the owner: the multiply of
-//! `Matrix::set_mult`. nextest runs each test in its own process, so every test initializes
-//! PETSc once.
+//! `Matrix::set_mult` and the operations of vectors of `Vector::set_operations`. nextest runs
+//! each test in its own process, so every test initializes PETSc once.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parallel::Parallel;
-use petsc::{Matrix, Petsc, ShellOperator, VecMut, VecRef, Vector, sys, threaded_mults};
+use petsc::{
+    Ksp, Matrix, Operand, Petsc, ShellOperator, VecKernels, VecMut, VecRef, Vector, sys,
+    threaded_mults, threaded_vec_ops,
+};
 
 /// A vector handed to another thread, which safe code cannot do (`Vector` is not `Send`): as a
 /// raw pointer which a caller declares sendable, the way a mistake in unsafe code would.
@@ -136,11 +142,17 @@ fn threaded_mult_equals_petsc_across_threads() {
             let after = threaded_mults();
             assert_eq!(after.calls, before.calls + 3, "the multiply of set_mult");
             if parallel.threads() > 1 {
-                assert!(
-                    after.blocks_off_owner > before.blocks_off_owner,
-                    "{after:?}"
-                );
+                // The owner is a thread of the pool and takes blocks too: it may run all 5 of a
+                // product before another thread wakes (on a busy machine), so products are
+                // repeated until another thread took part.
+                let took_part = (0..1000).any(|_| {
+                    let before = threaded_mults().blocks_off_owner;
+                    products(&a, &x, &y);
+                    threaded_mults().blocks_off_owner > before
+                });
+                assert!(took_part, "{:?}", threaded_mults());
             }
+            let after = threaded_mults();
             for (k, (threaded, petsc)) in threaded.iter().zip(&petsc_products).enumerate() {
                 assert!(threaded == petsc, "product {k}: the threads against PETSc");
             }
@@ -164,4 +176,206 @@ fn threaded_mult_equals_petsc_across_threads() {
         return;
     };
     assert!(runs[1] == runs[0], "3 threads against 1");
+}
+
+/// The operations of vectors as one loop over the entries each: for the tests of the glue of
+/// `Vector::set_operations`. Sets `dropped` when dropped.
+struct Loops {
+    dropped: Arc<AtomicBool>,
+}
+
+impl Drop for Loops {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Relaxed);
+    }
+}
+
+impl VecKernels for Loops {
+    fn dot(&self, x: &[f64], y: &[f64]) -> f64 {
+        x.iter().zip(y).fold(0.0, |s, (x, y)| s + x * y)
+    }
+    fn mdot(&self, x: &[f64], y: &[&[f64]], out: &mut [f64]) {
+        for (out, y) in out.iter_mut().zip(y) {
+            *out = self.dot(x, y);
+        }
+    }
+    fn sum_abs(&self, x: &[f64]) -> f64 {
+        x.iter().fold(0.0, |s, x| s + x.abs())
+    }
+    fn max_abs(&self, x: &[f64]) -> f64 {
+        x.iter().fold(0.0, |m, x| m.max(x.abs()))
+    }
+    fn axpy(&self, y: &mut [f64], alpha: f64, x: &[f64]) {
+        y.iter_mut().zip(x).for_each(|(y, x)| *y += alpha * x);
+    }
+    fn aypx(&self, y: &mut [f64], beta: f64, x: &[f64]) {
+        y.iter_mut().zip(x).for_each(|(y, x)| *y = x + beta * *y);
+    }
+    fn waxpy(&self, w: &mut [f64], alpha: f64, x: &[f64], y: &[f64]) {
+        for ((w, x), y) in w.iter_mut().zip(x).zip(y) {
+            *w = y + alpha * x;
+        }
+    }
+    fn maxpy(&self, y: &mut [f64], alpha: &[f64], x: &[&[f64]]) {
+        for (a, x) in alpha.iter().zip(x) {
+            self.axpy(y, *a, x);
+        }
+    }
+    fn pointwise_mult(&self, w: &mut [f64], x: Operand<'_>, y: Operand<'_>) {
+        for i in 0..w.len() {
+            let entry = |v: Operand<'_>| match v {
+                Operand::Output => w[i],
+                Operand::Of(v) => v[i],
+            };
+            w[i] = entry(x) * entry(y);
+        }
+    }
+    fn scale(&self, x: &mut [f64], alpha: f64) {
+        x.iter_mut().for_each(|x| *x *= alpha);
+    }
+    fn set(&self, x: &mut [f64], alpha: f64) {
+        x.fill(alpha);
+    }
+    fn copy(&self, x: &[f64], y: &mut [f64]) {
+        y.copy_from_slice(x);
+    }
+}
+
+/// The operations of a vector replaced by petsc-sys's index of their slot in PETSc's table: it
+/// agrees with the slot PETSc names (`VECOP_SET`).
+#[test]
+fn vec_operation_slots_match_petsc() {
+    let set = unsafe { sys::petsc_sys_vec_operation(sys::PETSC_SYS_VECOP_SET) };
+    assert_eq!(set, sys::VECOP_SET);
+}
+
+/// A duplicate of a vector with the operations of `Vector::set_operations` (`VecDuplicate`, and
+/// `VecDuplicateVecs`, as the solvers make their vectors) calls them (counted); the kernels are
+/// dropped with the last vector; a vector of another type is refused.
+#[test]
+fn vec_duplicate_keeps_ops() {
+    let petsc = Petsc::init(&[]).unwrap();
+    let mut state = 0x2545_f491_4f6c_dd1d;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let mut v = random_vector(&petsc, 100, &mut state);
+    let norm = v.norm2().unwrap();
+    v.set_operations(Loops {
+        dropped: Arc::clone(&dropped),
+    })
+    .unwrap();
+    let before = threaded_vec_ops();
+    // VecDuplicate, and VecCopy of `v` into it: one call.
+    let mut copy = v.duplicate().unwrap();
+    assert_eq!(threaded_vec_ops() - before, 1);
+    // A dot product with the copy, axpy into it, and its norm (changed, so none is cached): the
+    // copy's operations.
+    let before = threaded_vec_ops();
+    let dot = copy.dot(&v).unwrap();
+    assert!((dot - norm * norm).abs() <= 1e-14 * dot);
+    copy.axpy(-1.0, &v).unwrap();
+    assert_eq!(copy.norm2().unwrap(), 0.0);
+    assert_eq!(threaded_vec_ops() - before, 3);
+    let fresh = copy.duplicate().unwrap();
+    // VecDuplicateVecs (PETSc's GEMV variant allocates them together).
+    let mut vecs = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { sys::VecDuplicateVecs(v.as_raw(), 3, &mut vecs) },
+        0
+    );
+    let before = threaded_vec_ops();
+    for k in 0..3 {
+        assert_eq!(unsafe { sys::VecSet(*vecs.add(k), 1.5) }, 0);
+    }
+    assert_eq!(threaded_vec_ops() - before, 3);
+    assert_eq!(unsafe { sys::VecDestroyVecs(3, &mut vecs) }, 0);
+    drop((v, copy));
+    assert!(
+        !dropped.load(Ordering::Relaxed),
+        "the kernels of the duplicate"
+    );
+    drop(fresh);
+    assert!(
+        dropped.load(Ordering::Relaxed),
+        "the kernels dropped with the last vector"
+    );
+    // A nest of vectors (`VECNEST`) is refused.
+    let part = Vector::create_seq(&petsc, 3).unwrap();
+    let mut nest = std::ptr::null_mut();
+    let comm = petsc.comm_self();
+    let parts = [part.as_raw()];
+    assert_eq!(
+        unsafe {
+            sys::VecCreateNest(
+                comm.as_raw(),
+                1,
+                std::ptr::null_mut(),
+                parts.as_ptr().cast_mut(),
+                &mut nest,
+            )
+        },
+        0
+    );
+    let mut shell = unsafe { Vector::from_raw(nest) };
+    let e = shell
+        .set_operations(Loops {
+            dropped: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap_err();
+    assert_eq!(e.code, sys::PETSC_ERR_SUP, "{e}");
+}
+
+/// The operations of `Vector::set_operations` on the right-hand side and the solution of a
+/// `KSPSolve` (GMRES with Jacobi) are called (counted) also for the vectors the solver makes
+/// (by duplicating the solution), and the solution matches PETSc's own operations to rounding.
+#[test]
+fn vec_ops_tick_in_ksp_solve() {
+    let petsc = Petsc::init(&[]).unwrap();
+    let n = 2000;
+    let (mut rows, mut cols, mut values) = (Vec::new(), Vec::new(), Vec::new());
+    for r in 0..n as i64 {
+        for (c, value) in [(r - 1, -1.0), (r, 2.5), (r + 1, -1.2)] {
+            if (0..n as i64).contains(&c) {
+                rows.push(r);
+                cols.push(c);
+                values.push(value);
+            }
+        }
+    }
+    let mut a = Matrix::aij_coo(&petsc.comm(), n, n, &rows, &cols).unwrap();
+    a.set_values_coo(&values).unwrap();
+    let solve = |installed: bool| -> (Vec<f64>, usize) {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        let mut b = random_vector(&petsc, n, &mut state);
+        let mut x = Vector::create_seq(&petsc, n).unwrap();
+        if installed {
+            for v in [&mut b, &mut x] {
+                v.set_operations(Loops {
+                    dropped: Arc::new(AtomicBool::new(false)),
+                })
+                .unwrap();
+            }
+        }
+        let mut ksp = Ksp::create(&petsc.comm()).unwrap();
+        ksp.set_type("gmres").unwrap();
+        ksp.pc().unwrap().set_type("jacobi").unwrap();
+        ksp.set_operators(&a, &a).unwrap();
+        ksp.set_tolerances(Some(1e-10), None, Some(1000)).unwrap();
+        let before = threaded_vec_ops();
+        ksp.solve(&b, &mut x).unwrap();
+        let iterations = ksp.iterations().unwrap();
+        assert!(iterations > 5, "{iterations} iterations");
+        (
+            x.with_array(<[f64]>::to_vec).unwrap(),
+            threaded_vec_ops() - before,
+        )
+    };
+    let (petsc_x, none) = solve(false);
+    assert_eq!(none, 0, "PETSc's own operations");
+    let (ours, calls) = solve(true);
+    // GMRES: per iteration at least an mdot, a maxpy and a norm.
+    assert!(calls > 50, "{calls} calls");
+    let scale = petsc_x.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for (o, p) in ours.iter().zip(&petsc_x) {
+        assert!((o - p).abs() <= 1e-9 * scale, "{o} against PETSc's {p}");
+    }
 }

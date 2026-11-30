@@ -77,7 +77,9 @@ pub use pc::Pc;
 pub use sf::{Leaf, Sf};
 pub use snes::Snes;
 pub use ts::{ExactFinalTime, Implicit, ProblemType, Ts};
-pub use vector::{AsVec, AsVecMut, VecMut, VecRef, Vector};
+#[cfg(feature = "test-counters")]
+pub use vector::threaded_vec_ops;
+pub use vector::{AsVec, AsVecMut, Operand, VecKernels, VecMut, VecRef, Vector};
 pub use viewer::Viewer;
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -358,7 +360,7 @@ pub struct Comm<'a>(sys::MPI_Comm, PhantomData<(&'a (), *const ())>);
 
 impl<'a> Comm<'a> {
     /// The communicator `raw`, valid for `'a` (the caller's contract).
-    fn new(raw: sys::MPI_Comm) -> Comm<'a> {
+    pub(crate) fn new(raw: sys::MPI_Comm) -> Comm<'a> {
         Comm(raw, PhantomData)
     }
 

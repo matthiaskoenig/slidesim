@@ -1,6 +1,9 @@
 /* Values PETSc defines as macros which bindgen cannot translate, and calls into PETSc's external
    packages. Declared in wrapper.h. */
 #include <petsc.h>
+#include <petsc/private/vecimpl.h>
+#include "wrapper.h"
+#include <stddef.h>
 #include <string.h>
 #if defined(PETSC_HAVE_PTSCOTCH)
   #include <scotch.h>
@@ -94,4 +97,42 @@ void petsc_sys_ptscotch_random_reset(void)
 #if defined(PETSC_HAVE_PTSCOTCH)
   SCOTCH_randomReset();
 #endif
+}
+
+/* The index of the operation `op` in PETSc's table of the operations of a vector. */
+VecOperation petsc_sys_vec_operation(petsc_sys_vecop op)
+{
+#define PETSC_SYS_SLOT(name) ((VecOperation)(offsetof(struct _VecOps, name) / sizeof(PetscErrorCodeFn *)))
+  switch (op) {
+  case PETSC_SYS_VECOP_DOT:
+    return PETSC_SYS_SLOT(dot);
+  case PETSC_SYS_VECOP_MDOT:
+    return PETSC_SYS_SLOT(mdot);
+  case PETSC_SYS_VECOP_NORM:
+    return PETSC_SYS_SLOT(norm);
+  case PETSC_SYS_VECOP_DOT_LOCAL:
+    return PETSC_SYS_SLOT(dot_local);
+  case PETSC_SYS_VECOP_MDOT_LOCAL:
+    return PETSC_SYS_SLOT(mdot_local);
+  case PETSC_SYS_VECOP_NORM_LOCAL:
+    return PETSC_SYS_SLOT(norm_local);
+  case PETSC_SYS_VECOP_AXPY:
+    return PETSC_SYS_SLOT(axpy);
+  case PETSC_SYS_VECOP_AYPX:
+    return PETSC_SYS_SLOT(aypx);
+  case PETSC_SYS_VECOP_WAXPY:
+    return PETSC_SYS_SLOT(waxpy);
+  case PETSC_SYS_VECOP_MAXPY:
+    return PETSC_SYS_SLOT(maxpy);
+  case PETSC_SYS_VECOP_POINTWISEMULT:
+    return PETSC_SYS_SLOT(pointwisemult);
+  case PETSC_SYS_VECOP_SCALE:
+    return PETSC_SYS_SLOT(scale);
+  case PETSC_SYS_VECOP_SET:
+    return PETSC_SYS_SLOT(set);
+  case PETSC_SYS_VECOP_COPY:
+    return PETSC_SYS_SLOT(copy);
+  }
+#undef PETSC_SYS_SLOT
+  return (VecOperation)-1;
 }

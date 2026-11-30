@@ -5,8 +5,11 @@ phases of the [parallel design](../superpowers/specs/2026-11-29-slidesim-paralle
 measurement of the solver waste (phase 1, part 1) and its removal, the first switch of the numbers
 ([below](#the-estimate-removed-phase-1-switch-1)), and the flux correction on the threads, the
 second switch ([below](#the-flux-correction-on-threads-phase-2-switch-2)), which changes no
-number, and the limited reassembly and the mat-vec on the threads
-([below](#the-limited-reassembly-and-the-mat-vec-on-threads-phase-2)), which change none either.
+number, the limited reassembly and the mat-vec on the threads
+([below](#the-limited-reassembly-and-the-mat-vec-on-threads-phase-2)), which change none either,
+and the vector ops on the threads, the third switch
+([below](#the-vector-ops-on-threads-phase-5-switch-3)), whose reductions in fixed blocks change
+the numbers in their last digits.
 
 ## Where the transport's 22 % comes from
 
@@ -622,6 +625,129 @@ LOBULE=testdata/studies/lobules/spt_capacity.study.json \
 PETSC_OPTIONS="-info :mat" target/release/slidesim run study.json --out out | grep Inode
 # The times and the insertion's share: -log_view, its events MatSetValuesCOO and MatMult, and
 # summary.json's transport (mpiexec of Open MPI binds a process to a core unless told not to).
+SLIDESIM_THREADS=4 PETSC_OPTIONS="-log_view :log.txt" \
+    mpiexec -n 1 --bind-to none target/release/slidesim run study.json --out out
+```
+
+## The vector ops on threads (phase 5, switch 3)
+
+Verdict: the operations of the transport's vectors run on the threads of the process, and the
+third switch of the numbers is measured: the reductions are now summed in fixed blocks, more
+accurately than PETSc's serial sums, and every goal of the driven coupling moves by at most
+6.9e-13, 1.9e-10 of a tenth of its margin. The results are bitwise the same on 1 to 4 threads.
+
+- **What runs on the threads** (`pde::install_vec_ops`, `Vector::set_operations` of petsc):
+  dot, mdot, norm (and their local parts of `VecDotBegin`, `VecMDotBegin` and `VecNormBegin`),
+  axpy, aypx, waxpy, maxpy, pointwise mult, scale, set and copy, set with `VecSetOperation` on the
+  solution of the problem and the other global vectors of its equation. `VecDuplicate` and
+  `VecDuplicateVecs` copy the operations and the objects composed with a vector (the kernels
+  among them), so the vectors PETSc's TS, SNES, KSP and the multigrid duplicate from the solution
+  have them too: `vec_duplicate_keeps_ops` counts the calls on duplicates and
+  `vec_ops_tick_in_ksp_solve` during a `KSPSolve`; no own Vec type was needed. Callgrind (the
+  lobule, `f_metabolism` 1, 4 min) finds about 90 % of the instructions of PETSc's own vector
+  kernels moved to ours (`daxpy` 270e6 to 52e6, `VecAYPX_Seq` 113e6 to 22e6,
+  `VecPointwiseMult_Seq` 75e6 to 2e6); what stays PETSc's is on the vectors the coarse levels
+  make from their DMs and matrices. The whole run is 43.49e9 instructions against 43.98e9.
+- **The element-wise operations** compute each entry as PETSc does (`VecMAXPY` in PETSc's groups
+  of up to 4 vectors, the special cases of `VecAYPX`, `VecWAXPY` and `VecScale` as theirs): their
+  results are PETSc's bit for bit (`element_wise_ops_equal_petsc`).
+- **The reductions** sum each block of `REDUCTION_BLOCK` (1024) entries in 8 lanes (entry `i`
+  into lane `i mod 8`, the lanes added in a fixed tree) and add the sums of the blocks in their
+  order; on several processes `MPI_Allreduce` adds the sums of the processes as PETSc's does (the
+  2-norm sums the squares, where PETSc squares the root of each process). The results depend on
+  that constant only, never on the threads. Against sums correct to rounding (compensated) on
+  vectors of 5 to 100,000 entries over 8 decades, ours are within 2e-16 of the sum of the absolute
+  terms, PETSc's within 7.8e-14 at 100,000 entries (2.0e-14 at 20,037, the serial sum's error
+  growing with the length); up to 5,000 entries both agree within 1e-14
+  (`reduction_matches_petsc_to_rounding`).
+- **On the threads only where it pays**: an operation of more than 16 blocks (16,384 entries)
+  hands its blocks to the pool, a smaller one runs on the calling thread (the owner, a thread of
+  the pool), with the same blocks, so the same results. The lobule's vectors (12,000 entries a
+  field) stay on the owner: there the operations took the same time on 1 to 4 threads.
+
+### Accuracy
+
+The goals of the driven coupling as for switch 1 ([above](#accuracy)): the examples' split steps
+at the budget of 3 passes against the references of the driven-coupling page
+(`scripts/bench/split_step.sh` with `REF_RUN=0`), the parent (ad5d9c5) and this commit:
+
+| setup | `f_metabolism` | the largest change of a goal's measure | the narrowest margin, a tenth of it | goals |
+| --- | --- | --- | --- | --- |
+| lobule, 1 h | 1 | 1.6e-16 (`P_ext`) | 7.3e-04 (P given back) | met |
+| lobule, 1 h | 10 | 4.3e-14 (P) | 1.2e-05 (P given back, 9.884e-03 against 1e-2, unchanged) | met |
+| lobule, 1 h | 100 | 1.9e-14 (P given back) | 9.5e-04 (P given back) | met |
+| coarse, 4 h | 1 | 1.9e-14 (`P_ext`) | 9.1e-04 (P given back) | met |
+| coarse, 4 h | 10 | 1.2e-14 (P given back) | 7.4e-04 (Dice) | met |
+| coarse, 4 h | 100 | 6.9e-13 (`P_ext`) | 9.45e-04 (P given back) | met |
+| 7 lobules, 20 min | 1 | 1.1e-15 (`P_ext`) | 2.7e-04 (P given back) | met |
+
+The largest change against a tenth of its margin is 1.9e-10 of it (`P_ext` of the coarse lobule
+with `f_metabolism` 100). The passes, the guarded and unconverged split steps, the fallbacks and
+the minima of the fields and the cells (all 0) are those of the parent in every run; so are the
+Newton iterations and the builds of the multigrid of the lobule (`f_metabolism` 10, 1 h: 4,103
+linear solves in 2,236 nonlinear ones) and of the 7 lobules (791 in 322), whose norms of S and P
+move in the 15th digit. The coarse lobule has one level (no smoother): switch 1 left it bitwise,
+this one changes it too. The tests of the accuracy gates of Task 2 (`driven_non_negative` with
+`f_metabolism` 1, 10 and 100 on 2 processes, the regimes' parallel tube, the manufactured-solution
+orders of `verification.rs`, `high_peclet`) pass with their bounds unchanged (`scripts/check.sh`).
+
+### On the threads
+
+The release `slidesim` of this commit, `SLIDESIM_THREADS` 1 to 4: the lobule (`spt_intermediate`,
+10 min, outputs at 0, 5 and 10 min) on 1, 2, 3 and 4 threads per process and the 7 lobules
+(`ring1_spt_batched`, 10 min) on 1 and 4, on one process and on two: `result.zarr` (95 and 91
+files) and `summary.json` identical to 1 thread of the same process count, every run. The test
+`vec_ops_bitwise_across_threads` runs every operation (and their special cases) on 20,037
+entries per process as bytes, on 1 to 4 threads of 1 process and 1 and 2 threads of each of 2
+processes; `driven_bitwise_across_threads` and `transport_bitwise_across_threads` pass.
+
+### Time
+
+Callgrind (the lobule, `f_metabolism` 1, 4 min, one thread, against ad5d9c5): 43.49e9
+instructions against 43.98e9 (-1.1 %). The vector kernels of Rust take more instructions than
+PETSc's (the workspace builds for the x86-64 baseline, 2 lanes; PETSc's optimized build has
+`-march=native`, 4) and less time: they are bound by the memory.
+
+The lobule, `f_metabolism` 10, 1 h, and the 7 lobules (`ring1_spt_batched`), 10 min, one
+process unless said (`mpiexec --bind-to none`), the parent (ad5d9c5) and this commit
+alternating, the least of 3 runs (lobule) and of 2 to 4 (7 lobules), the vector events the sum
+of `VecDot`, `VecMDot`, `VecNorm`, `VecAXPY`, `VecAYPX`, `VecWAXPY`, `VecMAXPY`,
+`VecPointwiseMult`, `VecScale`, `VecSet` and `VecCopy` of `-log_view`. On CPUs 0-5 (3 cores)
+at nice 10, on a shared machine: the load average was 2.9 to 4.4 for the lobule and 3.5 to 8 for
+the 7 lobules, with bursts to 37 and 68 from other jobs whose runs are discarded; single runs
+differ by up to 10 %:
+
+| run | threads | transport (s), parent | this commit | vector events (s), parent | this commit |
+| --- | --- | --- | --- | --- | --- |
+| lobule | 1 | 16.75 | 16.29 | 1.28 to 1.34 | 1.13 to 1.20 |
+| lobule | 2 | | 12.71 | | 1.17 to 1.23 |
+| lobule | 4 | 10.90 | 10.83 | 1.39 to 1.40 | 1.24 to 1.34 |
+| 7 lobules | 1 | 27.70 | 27.13 | 2.42 to 2.51 | 2.21 to 2.29 |
+| 7 lobules | 4 | 19.92 | 18.86 | 2.48 to 2.75 | 1.51 to 1.76 |
+| 7 lobules, 2 processes | 1 | 23.68 | 21.26 | 2.23 | 1.95 |
+| 7 lobules, 2 processes | 2 | 18.97 | 19.08 | 2.09 | 1.84 |
+
+The vector operations are 7 to 11 % of the transport here, less than the 15 to 20 % of the
+design, which was measured before phases 1 and 2. On the lobule they stay on the owner (12,000
+entries a field), so the threads change nothing there and the switch is one of the numbers only;
+one thread is a little faster than PETSc's kernels. On the 7 lobules on one process 4 threads
+take about 0.9 s off the vector events, 5 % of the transport.
+
+### Reproduce
+
+```bash
+# The accuracy: the driven-coupling goals, once with the parent's driven_run and once with this
+# commit's (DRIVEN_RUN, built with `cargo build --release -p slidesim --example driven_run`),
+# each into an OUT of its own holding copies of the references (REF_RUN=0), as for switch 1.
+export DRIVEN_RUN=path/to/driven_run OUT=target/bench/phase5-rev BUDGETS=3 REF_RUN=0 EXTRACT_END=0
+STUDIES="lobule coarse" REGIMES="capacity intermediate" SPLITS=120 scripts/bench/split_step.sh
+STUDIES="lobule coarse" REGIMES=flow SPLITS=15 scripts/bench/split_step.sh
+STUDIES=lobules7 REGIMES=capacity SPLITS=60 scripts/bench/split_step.sh
+# The tests of the operations: every operation as bytes across threads and processes, against
+# PETSc's element-wise operations and reductions.
+cargo nextest run -p pde -E 'test(/vecops::/)'
+cargo nextest run -p petsc -E 'binary(threads)'
+# The times: -log_view, its Vec events, and summary.json's transport.
 SLIDESIM_THREADS=4 PETSC_OPTIONS="-log_view :log.txt" \
     mpiexec -n 1 --bind-to none target/release/slidesim run study.json --out out
 ```

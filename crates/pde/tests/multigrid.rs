@@ -829,9 +829,10 @@ fn threaded_mat_mult_equals_petsc() {
 }
 
 /// A step of a problem on 3 threads in a debug build: the threads of the pool run blocks of the
-/// multiply (and the limiter's and the reassembly's loops beside it), and none of them calls
-/// PETSc: the wrappers check their thread in debug builds (`petsc::owner_thread_check`) and
-/// would end the step with a panic.
+/// multiply (and the limiter's and the reassembly's loops beside it), PETSc calls the vector
+/// operations of the problem (`pde::install_vec_ops`), and none of them calls PETSc: the
+/// wrappers check their thread in debug builds (`petsc::owner_thread_check`) and would end the
+/// step with a panic.
 #[cfg(debug_assertions)]
 #[test]
 fn threaded_step_keeps_petsc_on_owner() {
@@ -857,8 +858,13 @@ fn threaded_step_keeps_petsc_on_owner() {
         )
         .unwrap();
         let before = petsc::threaded_mults();
+        let vec_ops = petsc::threaded_vec_ops();
         problem.step_to(1.0).unwrap();
         assert_eq!(problem.steps().unwrap(), 2);
+        assert!(
+            petsc::threaded_vec_ops() > vec_ops,
+            "the vector operations of the problem"
+        );
         let after = petsc::threaded_mults();
         assert!(after.calls > before.calls, "{after:?}");
         assert!(

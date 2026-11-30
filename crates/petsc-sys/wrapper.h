@@ -49,3 +49,24 @@ PetscErrorCode petsc_sys_free(void *p);
 
 /* SCOTCH_randomReset if PETSc has PT-Scotch, else nothing. */
 void petsc_sys_ptscotch_random_reset(void);
+
+/* The operations of a vector which petsc's vector operations replace (`Vector::set_operations`),
+   and their VecOperation for VecSetOperation: the index of the operation in PETSc's table of
+   them (`struct _VecOps`), of which VecOperation names only a few. */
+typedef enum {
+  PETSC_SYS_VECOP_DOT,
+  PETSC_SYS_VECOP_MDOT,
+  PETSC_SYS_VECOP_NORM,
+  PETSC_SYS_VECOP_DOT_LOCAL,
+  PETSC_SYS_VECOP_MDOT_LOCAL,
+  PETSC_SYS_VECOP_NORM_LOCAL,
+  PETSC_SYS_VECOP_AXPY,
+  PETSC_SYS_VECOP_AYPX,
+  PETSC_SYS_VECOP_WAXPY,
+  PETSC_SYS_VECOP_MAXPY,
+  PETSC_SYS_VECOP_POINTWISEMULT,
+  PETSC_SYS_VECOP_SCALE,
+  PETSC_SYS_VECOP_SET,
+  PETSC_SYS_VECOP_COPY
+} petsc_sys_vecop;
+VecOperation petsc_sys_vec_operation(petsc_sys_vecop op);

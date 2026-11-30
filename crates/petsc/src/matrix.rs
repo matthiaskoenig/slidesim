@@ -355,7 +355,7 @@ impl Drop for Matrix {
 
 /// PETSc stores operations type-erased (`PetscErrorCodeFn`) and casts them back to their real
 /// type before calling them.
-fn erase(f: *const ()) -> sys::PetscErrorCodeFn {
+pub(crate) fn erase(f: *const ()) -> sys::PetscErrorCodeFn {
     Some(unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>(f) })
 }
 
