@@ -1,30 +1,32 @@
 # The meshes of 3D lobules
 
-Status: 2026-11-30, slidesim branch `feat/lobule-3d` (part A of the
-[3D lobules](../superpowers/specs/2026-11-29-slidesim-lobule-3d-design.md): generator and
-mesher). The meshes, their quality, time and memory were measured on the code of 817b5d6; the
-tags at the creases (below) were counted again on 81d6c37, which gives the faces at a crease of
-a tube with the lateral border to the tube and changes the tags only.
+Status: 2026-11-30, slidesim branch `feat/lobule-3d` (part A of the 3D lobules, spec
+`docs/superpowers/specs/2026-11-29-slidesim-lobule-3d-design.md`: generator and mesher). The
+examples were measured on 818a340, which drops the 12-segment floor of the wall size in 3D; the
+section on the tags at the creases was measured with the floor (817b5d6, its fix on 81d6c37).
 
-Verdict: every example-sized mesh **meets the goal of the dihedral angles** (every angle at least
-5 degrees, 99.9 % at least 15 degrees): the smallest angle is 8.8 to 18.7 degrees, and at most 2
-in 10^7 of the angles are below 15 degrees. The walls stay within their tolerance (0.52 to 0.73
-`tol`), every mesh is one piece, and the largest, seven lobules of 600 um, meshes in 11 min and
-2.2 GB. But **the caps of the examples are not met at any `wall_um` and `interior_um`**: the size
-field has a floor at the walls, so one lobule of 600 um has at least 5.1 x 10^5 tetrahedra (cap 5
-x 10^5), seven lobules 3.6 x 10^6 (cap 2 x 10^6), one lobule of 300 um 2.5 x 10^5 (cap 1.5 x 10^5)
-and the slab of 150 um 1.2 x 10^5 (cap 10^5). The floor stays (it resolves the vessel walls for
-the wall fluxes), so the caps are not reachable; part C sizes the examples by the spec's time
-goal (1 h on 10 CPUs) instead. These measurements also found faces of the portal walls tagged
-as the lateral border at large `interior_um`; the mesher now gives such faces to the tubes
-(below).
+Verdict: by the user's decision of 2026-11-30 the caps of the examples win over the floor of the
+wall size, so in 3D the wall size is `wall_um` at every vessel. At `wall_um` 20 and
+`interior_um` 50 **every example meets its cap of tetrahedra**: one lobule of 600 um 2.4 x 10^5
+(cap 5 x 10^5), seven lobules of 600 um 1.8 x 10^6 (cap 2 x 10^6), one lobule of 300 um 1.3 x
+10^5 (cap 1.5 x 10^5) and the slab of 150 um 6.2 x 10^4 (cap 10^5). The three meshes of one
+lobule **meet the goal of the dihedral angles** (smallest 11.1 to 16.2 degrees, at most 4 in
+10^6 of the angles below 15 degrees) with the walls within 0.58 to 0.66 of their tolerance.
+**The seven lobules miss it**: 63 of 1.8 x 10^6 tetrahedra have an angle below 5 degrees, the
+smallest 0.21 degrees, next to a portal wall, and no size tried meets the cap and the goal at
+once (below); its walls stay within 0.92 of the tolerance and 99.9985 % of its angles are at
+least 15 degrees. As the spec asks, the miss is reported, not hidden; part C decides between a
+final optimisation pass of Mmg and the miss for the seven lobules.
 
 ## Setup
 
-- `slidesim mesh` of a scene of 3D lobules, release build, `/usr/bin/time -v` for the wall time
-  and the peak memory (its whole run: meshing, `mesh.json`, `mesh.vtu`, `faces.vtu`). One run per
-  physical core, `taskset -c 6` or `-c 8` (cores 3 and 4 of an Intel Core i7-12700, P-cores),
-  `nice -n 10`; the other hyperthread of the core idle. Mmg runs on one thread.
+- `slidesim mesh` of a scene of 3D lobules, release build against the `native-opt`
+  dependencies, `/usr/bin/time -v` for the wall time, the CPU time and the peak memory (its whole
+  run: meshing, `mesh.json`, `mesh.vtu`, `faces.vtu`). One run per physical core, `taskset -c 6`
+  or `-c 8` (cores 3 and 4 of an Intel Core i7-12700, P-cores), `nice -n 10`, under
+  `scripts/lib/proc.sh`. Mmg runs on one thread. Other sessions loaded the machine during these
+  runs (a load of up to 200), so the wall times are of a shared core (the share of a CPU the run
+  got is given) and the CPU times the better measure.
 - The scenes: `lobule_radius_um` 300, `centre.radius_um` 30, `corner.radius_um` 25 (the 2D
   examples' values), `jitter` 0.1, `seed` 0, `axial.spacing_um` 300 (the default), `rings` and
   `axial.height_um` as in the tables:
@@ -34,7 +36,7 @@ as the lateral border at large `interior_um`; the mesher now gives such faces to
  "mesh": {"format": "lobules", "lobule_radius_um": 300.0, "rings": 0, "jitter": 0.1,
   "seed": 0, "centre": {"radius_um": 30.0, "tag": "central_wall"},
   "corner": {"radius_um": 25.0, "tag": "portal_wall"}, "outer_tag": "field_cut",
-  "area_tag": "tissue", "size": {"wall_um": 16.0, "interior_um": 50.0},
+  "area_tag": "tissue", "size": {"wall_um": 20.0, "interior_um": 50.0},
   "zonation": {"map": "zonation"}, "axial": {"height_um": 600.0, "spacing_um": 300.0}}}
 ```
 
@@ -42,47 +44,94 @@ as the lateral border at large `interior_um`; the mesher now gives such faces to
 
 ## The examples
 
-At `wall_um` 16 and `interior_um` 50, near the smallest meshes the size field gives (see below)
-with every face tagged by its own surface:
+At `wall_um` 20 and `interior_um` 50 (the walls: 2 pi r / 20, about 9 edges around a central
+vein of 30 um and 8 around a portal tract of 25 um; the tube tolerances `wall_um^2 / (4 r)` 3.3
+and 4.0 um):
 
-| Example | Cap | Tetrahedra | Vertices | Dihedral angles (deg) | Share >= 15 deg | Goal | Wall deviation / tol | Edge length / size | Time (s) | Memory (MB) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| one lobule, `rings` 0, H 600 (native) | 5 x 10^5 | 527,043 | 100,411 | 18.72 to 149.61 | 1.0000000 | met | 0.65 | 0.11 to 1.68 | 102.1 | 461 |
-| seven lobules, `rings` 1, H 600 (native) | 2 x 10^6 | 3,778,698 | 707,863 | 8.79 to 165.67 | 0.9999998 | met | 0.73 | 0.09 to 1.76 | 651.2 | 2238 |
-| one lobule, `rings` 0, H 300 (CI `viewer_example`) | 1.5 x 10^5 | 256,998 | 49,536 | 18.45 to 153.70 | 1.0000000 | met | 0.65 | 0.11 to 1.62 | 45.0 | 420 |
-| slab, `rings` 0, H 150 (browser) | 10^5 | 125,488 | 24,766 | 15.85 to 155.55 | 1.0000000 | met | 0.52 | 0.15 to 1.64 | 21.7 | 408 |
-| slab, `rings` 0, H 150, default sizes (`wall_um` 5, `interior_um` 20) | | 965,818 | 183,889 | 15.16 to 159.85 | 1.0000000 | met | 0.74 | 0.12 to 1.74 | 203.3 | 630 |
-
-The task's brief asked for the default sizes (`wall_um` 5, `interior_um` 20) at H 150, 300 and
-600 and seven lobules at H 150. They were measured once, on the slab: 7.7 times the tetrahedra of
-the example sizes, so about 4 x 10^6 for one lobule of 600 um and 7 x 10^6 for seven lobules of
-150 um, far beyond every cap and the size part C can use. The other rows are therefore at the
-example sizes, at the heights of the examples, seven lobules at H 600 as the native example.
+| Example | Cap | Tetrahedra | Vertices | Dihedral angles (deg) | Share >= 15 deg | Goal | Wall deviation / tol | Edge length / size | Wall time (s) | CPU share | CPU time (s) | Memory (MB) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| one lobule, `rings` 0, H 600 (native) | 5 x 10^5 | 244,911 | 47,123 | 11.84 to 157.81 | 0.9999986 | met | 0.62 | 0.15 to 1.55 | 208.3 | 53 % | 109.8 | 413 |
+| seven lobules, `rings` 1, H 600 (native) | 2 x 10^6 | 1,770,520 | 333,217 | 0.21 to 154.55 | 0.9999852 | missed (63 tetrahedra below 5 deg) | 0.92 | 0.00 to 1.82 | 620.4 | 79 % | 489.5 | 1102 |
+| one lobule, `rings` 0, H 300 (CI `viewer_example`) | 1.5 x 10^5 | 126,413 | 24,651 | 11.11 to 153.12 | 0.9999960 | met | 0.66 | 0.08 to 1.72 | 35.8 | 96 % | 34.1 | 405 |
+| slab, `rings` 0, H 150 (browser) | 10^5 | 61,970 | 12,473 | 16.18 to 157.06 | 1.0000000 | met | 0.58 | 0.10 to 1.55 | 23.2 | 90 % | 20.4 | 400 |
 
 Every mesh is one piece, every boundary face tagged. Where the smallest dihedral angle sits
-(`min_dihedral_at`, and the distance to the nearest vertex of each kind of surface):
+(`min_dihedral_at`, and the distance to the nearest vertex of each kind of surface; the lateral
+border without the planes):
 
 | Example | At (um) | Portal wall | Lateral border | Planes | Central wall |
 |---|---|---|---|---|---|
-| `rings` 0, H 600 | (230.8, -122.8, 278.5) | 4.6 | 19.6 | 278.6 | 253.2 |
-| `rings` 1, H 600 | (83.0, 158.0, 203.1) | 136.0 | 437.8 | 203.2 | 156.7 |
-| `rings` 0, H 300 | (2.9, 23.1, 160.0) | 249.0 | 239.6 | 140.0 | 3.2 |
-| `rings` 0, H 150 | (-13.8, -258.8, 146.5) | 6.7 | 22.4 | 5.3 | 230.4 |
-| default sizes, H 150 | (-242.3, -151.6, 146.3) | 4.4 | 11.7 | 4.1 | 236.9 |
+| `rings` 0, H 600 | (1.4, 20.7, 376.2) | 249.5 | 240.6 | 223.9 | 6.5 |
+| `rings` 1, H 600 | (12.9, 551.5, 357.2) | 4.2 | 43.6 | 242.8 | 243.6 |
+| `rings` 0, H 300 | (-0.8, -5.8, 1.9) | 250.8 | 238.7 | 3.0 | 2.4 |
+| `rings` 0, H 150 | (-223.7, 179.8, 146.7) | 10.4 | 7.9 | 7.9 | 238.3 |
 
-The worst tetrahedra of these sizes sit at either wall or in the tissue, not at the creases of the
-portal tracts with the lateral border, where the specs at the edge of the contract have theirs
-(Task 6: down to 0.06 degrees where a portal tract tilted by 33 to 53 degrees meets the border).
-At the examples' jitter (displacements of up to 0.1 R at control heights 300 um apart, tilts of
-at most about 11 degrees) the smallest angle is 8.8 degrees, so no final optimisation pass of
-Mmg is needed for the goal. The portal tracts on the lateral border of the seven lobules are not
-the worst place either.
+The slivers of the seven lobules sit at a portal wall: of their 63 tetrahedra below 5 degrees,
+12 are below 1 degree, and the smallest edge of the mesh is 0.0016 times the size. The smallest
+angle of `wall_um` 19 at `interior_um` 50 sits at a portal wall too (1.6 um from it). With the
+floor the same scene at `wall_um` 16 had 8.8 degrees (3.8 x 10^6 tetrahedra); at the coarser
+portal walls without it (8 edges around) Mmg's cuts leave slivers its remeshing does not remove.
 
-The time and memory grow about linearly with the tetrahedra: 0.2 ms and 0.5 kB per tetrahedron
-beyond a base of about 400 MB (PETSc's DMPlex of `mesh.vtu` included). The native examples fit
-the spec's budget of 1 h on 10 CPUs for their meshing by far.
+The time and memory grow about linearly with the tetrahedra beyond a base of about 400 MB
+(PETSc's DMPlex of `mesh.vtu` included): 0.28 ms of CPU and 0.4 kB per tetrahedron for the seven
+lobules. Every example meshes within minutes, far inside the spec's budget of 1 h on 10 CPUs.
+
+The task's brief also asked for the default sizes (`wall_um` 5, `interior_um` 20). Measured once,
+on the slab (on 817b5d6; the floor does not bind at `wall_um` 5, below `2 pi r / 12` of both
+vessels, so the mesh is the same without it): 965,818 tetrahedra, 15.16 to 159.85 degrees, wall
+deviation 0.74, 203 s and 630 MB, 16 times the example size, so about 4 x 10^6 for one lobule of
+600 um, far beyond every cap.
+
+## The choice of the sizes
+
+Without the floor the count falls with `wall_um` at every vessel. At H 150, `rings` 0, the
+count, the smallest dihedral angle and the wall deviation:
+
+| `wall_um` | `interior_um` | Tetrahedra | Min dihedral (deg) | Wall deviation / tol |
+|---|---|---|---|---|
+| 16 | 50 | 97,720 | 17.25 | 0.64 |
+| 18 | 50 | 74,223 | 21.36 | 0.85 |
+| 18 | 100 | 69,717 | 18.32 | 0.65 |
+| 20 | 50 | 61,970 | 16.18 | 0.58 |
+| 20 | 100 | 53,613 | 18.92 | 0.66 |
+
+The tightest cap is that of the seven lobules (about 29 times the slab), then the one of H 300
+(about 2 times the slab): `wall_um` 18 gives 153,291 tetrahedra at H 300, over its cap, so the
+examples take `wall_um` 20. `interior_um` 100 saves 2 to 14 % but leaves slivers: 0.24 degrees at
+H 300 (115,657 tetrahedra), 2.41 degrees at H 600 (239,957), and the seven lobules are refused
+there (a central wall at 1.01 of its tolerance, `UntaggedFace`); so the examples take
+`interior_um` 50.
+
+The seven lobules at H 600, for the cap and the goal:
+
+| `wall_um` | `interior_um` | Tetrahedra | Min dihedral (deg) | Wall deviation / tol |
+|---|---|---|---|---|
+| 19 | 50 | 1,970,953 | 0.04 | 0.86 |
+| 20 | 40 | 1,826,768 | 0.60 | 0.99 |
+| 20 | 45 | 1,789,583 | 0.09 | 0.98 |
+| 20 | 50 | 1,770,520 | 0.21 | 0.92 |
+| 20 | 100 | refused (1.01 tol) | | |
+| 22 | 50 | 1,414,397 | 0.02 | 0.96 |
+
+Every size within the cap leaves slivers, so the sizes alone do not reach the goal for the seven
+lobules; the wall deviation also comes near the tolerance (0.86 to 0.99), against 0.73 with the
+floor.
+
+## The decision on the floor
+
+With the floor (`min(wall_um, 2 pi r / 12)` at each kind of vessel, the 2D rule of at least 12
+segments around a hole: 15.7 um at the central veins and 13.1 um at the portal tracts, whatever
+larger `wall_um` is given) the examples were 1.05 to 1.9 times over their caps at `wall_um` 16
+(527,043, 3,778,698, 256,998 and 125,488 tetrahedra, every one meeting the goal of the dihedral
+angles). The user decided on 2026-11-30 to drop the floor in 3D and meet the caps (the 2D lobules
+keep it). The price is the walls: 8 to 9 edges around a vessel instead of 12, a tube tolerance of
+4.0 um at the portal tracts (16 % of their radius) instead of 1.7 um, and the slivers of the
+seven lobules above.
 
 ## Tags at the creases and `interior_um`
+
+Measured with the floor (817b5d6, the fix on 81d6c37); the sizes of the walls there are those of
+the floor, `h_w = min(wall_um, 2 pi r / 12)`.
 
 The tolerance of the lateral border was `interior_um^2 / R` (its P1 cut at the interior size):
 1.3 um at the default 20 um, 8.3 um at 50, 33 um at 100. A face at the crease of a portal tract
@@ -118,66 +167,19 @@ before the bound) has no border face on a tube (547 of 2,475 before, planes incl
 example meshes at `interior_um` 50 keep every tag of `rings` 0 (the same faces, the same tags at
 H 150, 300 and 600); in the seven lobules one face of 189,360 changes, from `outer_tag` to the
 portal wall (the border faces folded into a tube there: 2 before, none now). The meshes and
-their quality are the same, so the table above stands.
-
-## The floor of the size field
-
-The count is set by the walls, not by `interior_um`. The size at a wall is `min(wall_um, 2 pi r /
-12)` (the 2D rule which keeps at least 12 segments around a hole, shared by the 3D field): 15.7
-um at the central veins and 13.1 um at the portal tracts, whatever larger `wall_um` is given. Away
-from the wall the size grows linearly to `interior_um` at `10 interior_um`, at most 0.1 per um
-however large `interior_um` is, so in a lobule of R 300 it stays near 20 to 25 um. At H 150,
-`rings` 0:
-
-| `wall_um` | `interior_um` | Tetrahedra |
-|---|---|---|
-| 8 | 32 | 390,488 |
-| 10 | 40 | 259,262 |
-| 10 | 60 | 246,460 |
-| 12 | 48 | 179,028 |
-| 12 | 60 | 169,152 |
-| 15 | 60 | 126,100 |
-| 16 | 40 | 134,111 |
-| 16 | 50 | 125,488 |
-| 16 | 100 | 121,015 |
-| 17 | 68 | 125,469 |
-| 16 | 300 | 124,090 |
-
-From `wall_um` 16 on (both walls at their floor) the count stays at 1.2 x 10^5 per 150 um of
-height for one lobule, and about 7 times that for seven (3.6 x 10^6 at H 600 and `interior_um`
-100, 646 s). So the examples' caps cannot be met by
-the sizes of the scene alone.
-
-What would meet them, measured at H 150, `rings` 0, `interior_um` 100 (the counts, not the tags)
-with the code changed for the measurement only (not shipped):
-
-| Change | `wall_um` | Tetrahedra | Ratio to the floor | Min dihedral (deg) | Share >= 15 deg | Wall deviation / tol |
-|---|---|---|---|---|---|---|
-| none (the floor) | 16 | 121,015 | 1 | 14.38 | 0.9999972 | 0.61 |
-| Mmg's Hausdorff distance x 2 | 16 | 92,292 | 0.76 | 14.88 | 0.9999982 | 0.58 |
-| no 12-segment floor in 3D | 20 | 53,613 | 0.44 | 18.92 | 1.0000000 | 0.66 |
-| no 12-segment floor in 3D | 25 | 35,286 | 0.29 | 5.36 | 0.9999717 | 0.49 |
-| both | 20 | 39,868 | 0.33 | 18.65 | 1.0000000 | 0.65 |
-
-Without the floor in 3D at `wall_um` 20, scaling by the ratio 0.44 gives about 2.2 x 10^5
-tetrahedra for one lobule of 600 um, 1.6 x 10^6 for seven, 1.1 x 10^5 for H 300 and 5.4 x 10^4 for
-the slab: every cap met. The price is the walls: `tol = wall_um^2 / (4 r)` is 4 um at the portal
-tracts (16 % of their radius) instead of 1.7 um, and a tube of radius 25 um gets about 8 edges
-around. Raising the Hausdorff distance alone is not enough for any cap but the slab's.
-
-Ruling (2026-11-30): the floor stays, as it resolves the vessel walls for the wall fluxes, and
-the caps are not reachable with it (the factors above: 1.05 to 1.9 times at `wall_um` 16). Part
-C sizes the examples by the spec's time goal (each example within 1 h on 10 CPUs) rather than
-by the caps of tetrahedra.
+their quality were the same.
 
 ## Reproduce
 
 ```bash
-cargo build --release -p slidesim
+. deps/install/native-opt/env.sh && cargo build --release -p slidesim
 # a scene as in Setup, with rings, height_um, wall_um and interior_um of the row
 /usr/bin/time -v taskset -c 6 nice -n 10 target/release/slidesim mesh scene.json --out mesh
 ```
 
-The folded faces were counted from `mesh/mesh.json` with a short script (numpy): the faces of
+`slidesim mesh` prints a line per step of the mesher with its seconds. The places of the
+smallest angles and the slivers were read from `mesh/quality.json` and `mesh/mesh.json` with a
+short script (numpy, scipy's `cKDTree` for the nearest vertices of each kind of surface). The
+folded faces were counted from `mesh/mesh.json` with a short script (numpy): the faces of
 `outer_tag` off the planes, their neighbours across an edge among them, and the mean of `|n_i .
 n_j|` over the neighbours below cos 25 degrees.

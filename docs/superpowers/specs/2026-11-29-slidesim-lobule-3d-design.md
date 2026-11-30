@@ -174,12 +174,13 @@ hold. The text above is the design as written on 2026-11-29.
   vertices of a boundary face is at most 1 claim it, in the order planes, tubes, border (the
   brief's order), and of the first kind that claims it the face takes the surface of the
   smallest; there is no crease band, since after two cuts every face lies on its own surface.
-  Here `h_w = min(wall_um, 2 pi r / 12)` is the wall size of a kind of vessel of radius `r` (the
-  size field's floor of 12 segments around a wall, as in 2D) and `h_i = interior_um`. The planes
-  have `tol` 1e-6 um (exact faces of the box), the border `min(h_i^2 / R, h_w)` with the smaller
-  `h_w` of the two kinds (its P1 cut at the interior size, bounded by the wall size, at which it
-  is cut next to the vessels), each tube `h_w^2 / (4 r)` with the `h_w` of its kind (step 5 with
-  the capped wall size, which is below `wall_um` in every example: 13.1 um at the portal tracts).
+  Here `h_w = wall_um` is the wall size (in 3D without the 2D floor of 12 segments around a
+  wall, see the last item) and `h_i = interior_um`. The planes have `tol` 1e-6 um (exact faces of
+  the box), the border `min(h_i^2 / R, h_w)` (its P1 cut at the interior size, bounded by the wall
+  size, at which it is cut next to the vessels), each tube `h_w^2 / (4 r)` as in step 5: a chord
+  of length `h` on a circle of radius `r` lies off it by at most `h^2 / (4 r)` for every chord up
+  to the diameter (twice the first-order `h^2 / (8 r)`), so the tolerance holds for a wall size
+  near the radius too.
   The order and the bound were added after a large `interior_um` (above about 50 um) let the
   border claim faces of the portal tracts at their crease with it (no flow on a portal wall). The
   bound `h_w` of the border holds near the vessels, where it is cut at the wall size; away from
@@ -201,18 +202,18 @@ hold. The text above is the design as written on 2026-11-29.
   points of the portal axes widened by the corner radius) and exactly `[0, H]` in z, not 0.7 R
   wider; that it contains the tissue is measured, not proven, so the mesher checks it on its
   mesh (a level set negative at a vertex on each side of the box).
-
-- **The caps of the examples are not reachable with the 12-segment floor.** The ruling "the caps
-  win over the sizes" (Rulings, Size of the examples) cannot be met by the sizes of a scene: the
-  wall size is at least `min(wall_um, 2 pi r / 12)`, so above about 16 um a larger `wall_um`
-  changes nothing, and the example-sized meshes are 1.05 to 1.9 times over their caps (one lobule
-  of 600 um 5.3 x 10^5 against 5 x 10^5, seven lobules 3.8 x 10^6 against 2 x 10^6, H 300 2.6 x
-  10^5 against 1.5 x 10^5, the slab 1.25 x 10^5 against 10^5). Dropping the floor in 3D at
-  `wall_um` 20 meets every cap (0.44 times the tetrahedra, smallest dihedral angle 18.9 degrees),
-  at the price of the walls (a portal tract of radius 25 um about 8 edges around, its `tol` 4 um
-  instead of 1.7 um). The floor is kept by a ruling of the controller of part A, pending the
-  user's decision in part C; until then part C sizes the examples by the time goal (each within
-  1 h on 10 CPUs) rather than by the caps.
+- **No 12-segment floor in 3D; the caps met (the user's decision, 2026-11-30).** With the 2D
+  floor of the wall size, `min(wall_um, 2 pi r / 12)`, the caps were not reachable (the example
+  meshes at `wall_um` 16 were 1.05 to 1.9 times over). The user decided that the caps win: in 3D
+  the wall size is `wall_um` at every vessel (the 2D lobules keep the floor), and the tolerances
+  follow it (tubes `wall_um^2 / (4 r)`, the border at most `wall_um`, the Hausdorff distance
+  `wall_um^2 / (8 r)` of the larger tube). Measured at `wall_um` 20 and `interior_um` 50: one
+  lobule at `H` 600 244,911 tetrahedra (cap 5 x 10^5), seven lobules at `H` 600 1,770,520 (cap
+  2 x 10^6), one lobule at `H` 300 126,413 (cap 1.5 x 10^5), the slab at `H` 150 61,970 (cap
+  10^5). The three meshes of one lobule meet the goal of the dihedral angles (smallest 11.1 to
+  16.2 degrees); the seven lobules miss it (63 tetrahedra below 5 degrees, the smallest 0.21,
+  at a portal wall) at every size within the cap tried (`wall_um` 19 to 22, `interior_um` 40 to
+  50), which part C settles (a final optimisation pass of Mmg, or the miss reported).
 
 The examples' mesh sizes for part C are measured in
 [the meshes of 3D lobules](../../results/2026-11-lobule-3d-meshing.md).

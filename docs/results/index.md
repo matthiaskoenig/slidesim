@@ -38,11 +38,12 @@ are not part of CI.
   with 4 kernel workers, bitwise as one thread; the run 1.25 to 1.4 times, near the bound of the
   serial transport.
 - **[The meshes of 3D lobules](2026-11-lobule-3d-meshing.md)**: `slidesim mesh` of one lobule
-  and of seven at the heights of the 3D examples: every mesh meets the goal of the dihedral
-  angles (at least 8.8 degrees), seven lobules of 600 um mesh in 11 min and 2.2 GB, but the
-  floor of the size field at the walls keeps every example above its cap of tetrahedra (1.05 to
-  1.9 times), so part C sizes them by the time goal; and the tags at the creases of the portal
-  tracts with the border, fixed after these runs found them wrong at large `interior_um`.
+  and of seven at the heights of the 3D examples, without the 12-segment floor of the wall size
+  in 3D (the user's decision): at `wall_um` 20 and `interior_um` 50 every example meets its cap
+  of tetrahedra, the three of one lobule the goal of the dihedral angles (at least 11.1
+  degrees), but the seven lobules (1.8 x 10^6 tetrahedra, 10 min) keep 63 slivers at a portal
+  wall (0.21 degrees) at every size tried; and the tags at the creases of the portal tracts with
+  the border, fixed after these runs found them wrong at large `interior_um`.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

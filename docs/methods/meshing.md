@@ -162,13 +162,14 @@ two vessel walls closer than `2 wall_um`, and a central vein or an interior port
 wall comes closer than `2 wall_um` to the lateral border (portal tracts on the border are cut
 open by it).
 
-The size field is that of 2D in 3D distances. Per kind of vessel (central veins and portal
-tracts) of radius \(r\), the wall size is \(h_w = \min(\texttt{wall\_um}, 2 \pi r / 12)\) (the 2D
-rule which keeps at least 12 segments around a hole: 15.7 um at central veins of 30 um and 13.1
-um at portal tracts of 25 um, whatever larger `wall_um` is given), and \(h_i\) = `interior_um`
-the interior size: the size is \(h_w\) up to \(2 h_w\) from a wall of the kind, linear to
-\(h_i\) at \(10 h_i\), and the smaller of the two kinds. Below, \(h_w\) is this capped wall
-size, not `wall_um` as in 2D.
+The size field is that of the scene in 3D distances: with the wall size \(h_w\) = `wall_um`
+and the interior size \(h_i\) = `interior_um`, the size is \(h_w\) up to \(2 h_w\) from the
+nearest vessel wall, linear to \(h_i\) at \(10 h_i\). Unlike 2D there is no floor at small
+vessels: the 2D polygons keep at least 12 segments around a hole (a wall size of at most
+\(2 \pi r / 12\)), which in 3D set the meshes of the examples beyond their caps of tetrahedra
+(15.7 um at central veins of 30 um and 13.1 um at portal tracts of 25 um, whatever larger
+`wall_um` was given). Dropped by the user's decision of 2026-11-30, a tube of radius \(r\) gets
+about \(2 \pi r / h_w\) edges around (8 for the portal tracts of the examples at `wall_um` 20).
 
 ### The steps
 
@@ -220,18 +221,23 @@ the volume tag of the tissue. A boundary face takes the tag of the surface it li
 surface \(s\) (the two planes, the border, every tube), \(e_s = \max_v |d_s(v)| / \mathrm{tol}_s\)
 over its three vertices; the surfaces with \(e_s \le 1\) claim the face, the planes first, then the
 tubes, then the border, and of the claims of the first kind the face takes the surface of the
-smallest \(e_s\). The tolerance of a tube of radius \(r\) is \(\mathrm{tol} = h_w^2 / (4 r)\) with
-the \(h_w\) of its kind, twice the distance of a chord of length \(h_w\) from its circle (the
-interpolation error of P1 on the wall at the size \(h_w\)); that of the border
-\(\min(h_i^2 / R, h_w)\) with the smaller \(h_w\) of the two kinds (its cut at the interior size,
-but no more than the smaller wall size: next to the vessels the border is cut by elements of the
-wall size, whose P1 error is less than that size), that of the planes 1e-6 um (faces of the box).
-The bound \(h_w\) of the border is argued only near the vessels: away from them the border is cut at
-\(h_i\), and with a large `interior_um` and a strongly curved bisector (a large jitter) a face of
-the border could lie farther than \(h_w\) from it; such a face is no wrong tag but an error (which
-names the border and its distance against the tolerance), and the sweeps and the meshes at
-`interior_um` 100 have none. The order settles the faces at a crease of a portal tract with the
-border, whose vertices lie within both tolerances: they are the tube's (without it, a large
+smallest \(e_s\). The tolerance of a tube of radius \(r\) is \(\mathrm{tol} = h_w^2 / (4 r)\), a
+bound of the distance of a chord of length \(h_w\) (an edge of the wall size) from its circle: the
+sagitta \(r - \sqrt{r^2 - h_w^2 / 4}\) is at most \(h_w^2 / (4 r)\) for every chord up to the
+diameter, twice its first-order value \(h_w^2 / (8 r)\), so it follows a wall size near the radius
+too. It is no proven bound of the cut, whose edges Mmg makes up to about 1.7 times the size: a wall
+beyond it is an error naming the tube and its distance, not a wrong tag (seven lobules at `wall_um`
+20 and `interior_um` 100 reach 1.01 tol at a central wall, which is why the examples use
+`interior_um` 50), and it is not widened, as a larger tolerance of the portal tracts takes border
+faces at their creases into the tube. The tolerance of the border is \(\min(h_i^2 / R, h_w)\) (its
+cut at the interior size, but no more than the wall size: next to the vessels the border is cut by
+elements of the wall size, whose P1 error is less than that size), that of the planes 1e-6 um (faces
+of the box). The bound \(h_w\) of the border is argued only near the vessels: away from them the
+border is cut at \(h_i\), and with a large `interior_um` and a strongly curved bisector (a large
+jitter) a face of the border could lie farther than \(h_w\) from it; such a face is no wrong tag but
+an error (which names the border and its distance against the tolerance), and the sweeps and the
+meshes at `interior_um` 100 have none. The order settles the faces at a crease of a portal tract
+with the border, whose vertices lie within both tolerances: they are the tube's (without it, a large
 `interior_um` made faces of the portal walls no-flow border, 154 of 3,141 border faces at
 `interior_um` 100). A face which no surface claims is an error naming its place and the surface
 nearest to it relative to its tolerance. No band of tolerance at the creases is needed: after the
@@ -246,13 +252,15 @@ surface against the tolerance (`wall_deviation`, at most 1 by the tagging) and t
 edge lengths against the size field:
 
 ```text
-mesh: 25681 tetrahedra, 5698 vertices, dihedral angles 20.13 to 147.98 deg, 100.0 % at least 15 deg, wall deviation / tol 0.63, edge length / size 0.12 to 1.57
+mesh: 17461 tetrahedra, 3964 vertices, dihedral angles 19.60 to 153.94 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.16 to 1.55
 ```
 
 The goal is every dihedral angle at least 5 degrees and 99.9 % at least 15 degrees on the
 examples; a miss is reported, not hidden. The sizes, quality and time of the meshes of the
-examples are in [the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md). Specs at
-the edge of the contract (jitter 0.25 over control heights 20 um apart, axes tilted by up to 68
+examples are in [the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md): at their
+sizes (`wall_um` 20, `interior_um` 50) the three examples of one lobule meet it, and the seven
+lobules miss it (slivers next to a portal wall, down to 0.21 degrees). Specs at the edge of the
+contract (jitter 0.25 over control heights 20 um apart, axes tilted by up to 68
 degrees) mesh with slivers where a tilted portal tract meets the lateral border, down to 0.06
 degrees; their `quality.json` says so. No step iterates a hash map, and Mmg runs on one thread:
 the same scene gives the same mesh, bit for bit, on one target (the hash of a mesh is pinned by

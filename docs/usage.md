@@ -246,12 +246,12 @@ since it started), then the quality:
 
 ```text
 meshing: background box: 816 vertices, 2880 tetrahedra (0.0 s)
-meshing: adapted: 7867 vertices, 36423 tetrahedra (1.0 s)
-meshing: cut 1 of 2: 4623 vertices, 20650 tetrahedra (3.0 s)
-meshing: cut 2 of 2: 5698 vertices, 25681 tetrahedra (4.6 s)
-meshing: tagged: 4686 boundary faces on 10 surfaces (4.7 s)
-meshing: quality: 25681 tetrahedra measured (5.1 s)
-mesh: 25681 tetrahedra, 5698 vertices, dihedral angles 20.13 to 147.98 deg, 100.0 % at least 15 deg, wall deviation / tol 0.63, edge length / size 0.12 to 1.57
+meshing: adapted: 4881 vertices, 21680 tetrahedra (1.7 s)
+meshing: cut 1 of 2: 3057 vertices, 13184 tetrahedra (5.2 s)
+meshing: cut 2 of 2: 3964 vertices, 17461 tetrahedra (8.0 s)
+meshing: tagged: 3528 boundary faces on 10 surfaces (8.1 s)
+meshing: quality: 17461 tetrahedra measured (8.8 s)
+mesh: 17461 tetrahedra, 3964 vertices, dihedral angles 19.60 to 153.94 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.16 to 1.55
 ```
 
 `DIR` is created if missing; the four files in it are overwritten.
