@@ -527,7 +527,8 @@ impl Transport {
     /// [`Transport::assemble`] of this low-order operator: the low-order Jacobian less the
     /// derivatives of the limited antidiffusive fluxes of its edges, linearized as `linear`
     /// says ([`crate::afc`]): the Galerkin form where no flux is limited. The values on the
-    /// threads of `parallel` ([`Transport::limited_values`]). Collective.
+    /// threads of `parallel` ([`Transport::limited_values`]), and written into the matrix there,
+    /// as `MatSetValuesCOO` writes them ([`Matrix::set_values_coo_on`]). Collective.
     pub(crate) fn reassemble_limited(
         &self,
         matrix: &mut Matrix,
@@ -536,7 +537,7 @@ impl Transport {
     ) -> Result<()> {
         let mut values = self.limited.borrow_mut();
         self.limited_values(linear, parallel, &mut values)?;
-        matrix.set_values_coo(&values)?;
+        matrix.set_values_coo_on(&values, parallel)?;
         Ok(())
     }
 

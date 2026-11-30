@@ -123,9 +123,12 @@ the multiply of every assembled matrix PETSc multiplies with (the Jacobian, the 
 multigrid, the steady and mass terms of the residual; `Matrix::set_mult` on the `MATSEQAIJ`
 matrix or on both blocks of `MATMPIAIJ`): each row is summed by one thread in the order of PETSc's
 own kernel, so the products are PETSc's bit for bit (but for an optimized PETSc on a CPU with
-AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). PETSc's insertion
-of the values (`MatSetValuesCOO`), its scatter of the entries of other processes and the coarse
-solve stay on one thread. So do the operations of PETSc's vectors, but for those of the
+AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). The values of the
+Jacobian go into its matrix on the threads as well (`Matrix::set_values_coo_on`): each nonzero is
+the sum of its entries in the order of PETSc's COO preallocation, by one thread, so the matrix is
+that of `MatSetValuesCOO` bit for bit. The entries of rows of other processes (under 1 % of them on
+the 7 lobules) go to their owners through PETSc's star forest of the preallocation, and the coarse
+solve stays on one thread. So do the operations of PETSc's vectors, but for those of the
 transport's own vectors, of the vectors PETSc's solvers duplicate from them
 (`pde::install_vec_ops`, set with `VecSetOperation`) and of those PETSc makes from the threaded
 matrices (`pde::install_matrix_vec_ops`, `MATOP_CREATE_VECS`: the residual of the finest level of

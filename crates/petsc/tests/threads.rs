@@ -517,3 +517,110 @@ fn matrix_vecs_have_petsc_layouts() {
         };
     }
 }
+
+/// The bits of the values of the nonzeros of the AIJ matrix `a`: of the matrix on one process, of
+/// its diagonal and then its off-diagonal block on several.
+fn nonzero_bits(a: &Matrix, processes: usize) -> Vec<u64> {
+    let mut blocks = vec![a.as_raw()];
+    if processes > 1 {
+        let (mut diagonal, mut off) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let null = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { sys::MatMPIAIJGetSeqAIJ(a.as_raw(), &mut diagonal, &mut off, null) },
+            0
+        );
+        blocks = vec![diagonal, off];
+    }
+    let mut bits = Vec::new();
+    for block in blocks {
+        let mut info: sys::MatInfo = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { sys::MatGetInfo(block, sys::MAT_LOCAL, &mut info) },
+            0
+        );
+        let mut values = std::ptr::null();
+        assert_eq!(unsafe { sys::MatSeqAIJGetArrayRead(block, &mut values) }, 0);
+        let n = info.nz_used as usize;
+        let slice = if n == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(values, n) }
+        };
+        bits.extend(slice.iter().map(|v| v.to_bits()));
+        assert_eq!(
+            unsafe { sys::MatSeqAIJRestoreArrayRead(block, &mut values) },
+            0
+        );
+    }
+    bits
+}
+
+/// `Matrix::set_values_coo_on` writes the matrix of `MatSetValuesCOO` bit for bit (so the same on
+/// any number of threads), on 1, 2 and 4 threads, on 1 and 2 processes: a pattern of 30,000 rows (more than a block of nonzeros per
+/// thread) whose COO entries repeat a nonzero up to 9 times in a random order, with rows of the
+/// other process among them (sent to it), and values of either sign, zeros and -0.0 among them.
+/// Twice in a row: the values are replaced, not added.
+#[test]
+fn direct_rows_bitwise_equal_coo() {
+    const NAME: &str = "direct_rows_bitwise_equal_coo";
+    for ranks in [1, 2] {
+        let Some(runs) = test_support::on_threads(ranks, &[1, 2, 4], NAME, || {
+            let petsc = Petsc::init(&[]).unwrap();
+            let parallel = Parallel::new(test_support::threads()).unwrap();
+            let comm = petsc.comm();
+            let (rank, size) = (comm.rank() as u64, comm.size());
+            let n = 30_000;
+            let first = rank as i64 * n as i64;
+            let all = (n * size) as i64;
+            let mut state = 0x2545_f491_4f6c_dd1d ^ (rank + 1);
+            let (mut rows, mut cols) = (Vec::new(), Vec::new());
+            for r in 0..n as i64 {
+                for c in [-1, 0, 1, 7] {
+                    let repeats = 1 + (random(&mut state) * 9.0) as usize;
+                    for _ in 0..repeats {
+                        // A row of the next process now and then (the last process's own).
+                        let row = if random(&mut state) < 0.02 {
+                            (first + n as i64 + r) % all
+                        } else {
+                            first + r
+                        };
+                        rows.push(row);
+                        cols.push((row + c).rem_euclid(all));
+                    }
+                }
+            }
+            // Shuffled, so that the repeats of a nonzero are apart.
+            for k in (1..rows.len()).rev() {
+                let j = (random(&mut state) * (k + 1) as f64) as usize;
+                rows.swap(k, j);
+                cols.swap(k, j);
+            }
+            let values = |state: &mut u64| -> Vec<f64> {
+                (0..rows.len())
+                    .map(|_| match (random(state) * 20.0) as u32 {
+                        0 => 0.0,
+                        1 => -0.0,
+                        _ => (random(state) - 0.5) * 10f64.powf(6.0 * random(state) - 3.0),
+                    })
+                    .collect()
+            };
+            let mut coo = Matrix::aij_coo(&comm, n, n * size, &rows, &cols).unwrap();
+            let mut direct = coo.duplicate().unwrap();
+            let mut bits = Vec::new();
+            for _ in 0..2 {
+                let v = values(&mut state);
+                coo.set_values_coo(&v).unwrap();
+                direct.set_values_coo_on(&v, &parallel).unwrap();
+                bits = nonzero_bits(&direct, size);
+                assert!(bits == nonzero_bits(&coo, size), "process {rank}");
+            }
+            let bytes: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
+            comm.gather_bytes(0, &bytes)
+                .unwrap()
+                .map(|all| all.concat())
+        }) else {
+            return;
+        };
+        assert!(runs.iter().all(|run| *run == runs[0]), "{ranks} processes");
+    }
+}

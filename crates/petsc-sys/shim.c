@@ -2,6 +2,7 @@
    packages. Declared in wrapper.h. */
 #include <petsc.h>
 #include <petsc/private/vecimpl.h>
+#include <petsc/private/matimpl.h>
 #include "wrapper.h"
 #include <stddef.h>
 #include <string.h>
@@ -140,4 +141,96 @@ VecOperation petsc_sys_vec_operation(petsc_sys_vecop op)
   }
 #undef PETSC_SYS_SLOT
   return (VecOperation)-1;
+}
+
+/* The COO structures of MATSEQAIJ and MATMPIAIJ, MatCOOStruct_SeqAIJ (src/mat/impls/aij/seq/aij.h)
+   and MatCOOStruct_MPIAIJ (src/mat/impls/aij/mpi/mpiaij.h), which PETSc does not install: copied
+   from PETSc 3.26.1. Another version of PETSc does not build until they are checked against its
+   own (and the test `direct_rows_bitwise_equal_coo` passes). */
+#if !PETSC_VERSION_EQ(3, 26, 1)
+  #error "petsc_sys_mat_coo() mirrors the COO structures of PETSc 3.26.1: check them for this version"
+#endif
+typedef struct {
+  PetscInt    nz;
+  PetscCount  n;
+  PetscCount  Atot;
+  PetscCount *jmap;
+  PetscCount *perm;
+} petsc_sys_coo_seqaij;
+typedef struct {
+  PetscCount   n;
+  PetscSF      sf;
+  PetscCount   Annz, Bnnz;
+  PetscCount   Annz2, Bnnz2;
+  PetscCount   Atot1, Atot2, Btot1, Btot2;
+  PetscCount  *Ajmap1, *Aperm1;
+  PetscCount  *Bjmap1, *Bperm1;
+  PetscCount  *Aimap2, *Ajmap2, *Aperm2;
+  PetscCount  *Bimap2, *Bjmap2, *Bperm2;
+  PetscCount  *Cperm1;
+  PetscScalar *sendbuf, *recvbuf;
+  PetscInt     sendlen, recvlen;
+} petsc_sys_coo_mpiaij;
+
+PetscErrorCode petsc_sys_mat_coo(Mat A, petsc_sys_coo *coo)
+{
+  PetscContainer container;
+  PetscBool      seq, mpi;
+  void          *data;
+
+  PetscFunctionBegin;
+  PetscCall(PetscMemzero(coo, sizeof(*coo)));
+  PetscCall(PetscObjectTypeCompare((PetscObject)A, MATSEQAIJ, &seq));
+  PetscCall(PetscObjectTypeCompare((PetscObject)A, MATMPIAIJ, &mpi));
+  PetscCheck(seq || mpi, PetscObjectComm((PetscObject)A), PETSC_ERR_SUP, "the COO arrays of a MATSEQAIJ or MATMPIAIJ matrix only");
+  PetscCall(PetscObjectQuery((PetscObject)A, "__PETSc_MatCOOStruct_Host", (PetscObject *)&container));
+  PetscCheck(container, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONGSTATE, "a matrix without a COO preallocation");
+  PetscCall(PetscContainerGetPointer(container, &data));
+  if (seq) {
+    const petsc_sys_coo_seqaij *s = (const petsc_sys_coo_seqaij *)data;
+
+    coo->n      = s->n;
+    coo->annz   = s->nz;
+    coo->ajmap1 = s->jmap;
+    coo->aperm1 = s->perm;
+  } else {
+    const petsc_sys_coo_mpiaij *m = (const petsc_sys_coo_mpiaij *)data;
+
+    coo->n       = m->n;
+    coo->annz    = m->Annz;
+    coo->bnnz    = m->Bnnz;
+    coo->ajmap1  = m->Ajmap1;
+    coo->aperm1  = m->Aperm1;
+    coo->bjmap1  = m->Bjmap1;
+    coo->bperm1  = m->Bperm1;
+    coo->annz2   = m->Annz2;
+    coo->bnnz2   = m->Bnnz2;
+    coo->aimap2  = m->Aimap2;
+    coo->ajmap2  = m->Ajmap2;
+    coo->aperm2  = m->Aperm2;
+    coo->bimap2  = m->Bimap2;
+    coo->bjmap2  = m->Bjmap2;
+    coo->bperm2  = m->Bperm2;
+    coo->cperm1  = m->Cperm1;
+    coo->sendlen = m->sendlen;
+    coo->recvlen = m->recvlen;
+    coo->sendbuf = m->sendbuf;
+    coo->recvbuf = m->recvbuf;
+    coo->sf      = m->sf;
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode petsc_sys_log_set_values_coo_begin(Mat A)
+{
+  PetscFunctionBegin;
+  PetscCall(PetscLogEventBegin(MAT_SetVCOO, A, 0, 0, 0));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode petsc_sys_log_set_values_coo_end(Mat A)
+{
+  PetscFunctionBegin;
+  PetscCall(PetscLogEventEnd(MAT_SetVCOO, A, 0, 0, 0));
+  PetscFunctionReturn(PETSC_SUCCESS);
 }

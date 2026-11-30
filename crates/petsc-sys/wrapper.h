@@ -73,3 +73,32 @@ typedef enum {
   PETSC_SYS_VECOP_COPY
 } petsc_sys_vecop;
 VecOperation petsc_sys_vec_operation(petsc_sys_vecop op);
+
+/* The arrays by which MatSetValuesCOO() (INSERT_VALUES) of a MATSEQAIJ or MATMPIAIJ matrix after
+   MatSetPreallocationCOO() sets its values v[] (of the n COO entries), in PETSc's order, for
+   `Matrix::set_values_coo_on`: each nonzero i of the matrix (of its diagonal block A on several
+   processes) becomes 0.0 + the sum of v[aperm1[k]] for k from ajmap1[i] to ajmap1[i + 1], added
+   from the left; so does each nonzero of the off-diagonal block B, with bjmap1 and bperm1. On
+   several processes the entries of rows of other processes are sent to them: sendbuf[i] =
+   v[cperm1[i]] for i < sendlen, PetscSFReduceBegin()/End() of sf from sendbuf into recvbuf
+   (MPI_REPLACE), and then each nonzero aimap2[i] of A, i < annz2, adds recvbuf[aperm2[k]] for k
+   from ajmap2[i] to ajmap2[i + 1], one after the other (B likewise with bimap2, bjmap2, bperm2).
+   The arrays belong to the matrix (valid while its COO preallocation is); sf is NULL, and the
+   counts of B and of the remote entries 0, for a MATSEQAIJ matrix. */
+typedef struct {
+  PetscCount        n;
+  PetscCount        annz, bnnz;
+  const PetscCount *ajmap1, *aperm1, *bjmap1, *bperm1;
+  PetscCount        annz2, bnnz2;
+  const PetscCount *aimap2, *ajmap2, *aperm2, *bimap2, *bjmap2, *bperm2;
+  const PetscCount *cperm1;
+  PetscInt          sendlen, recvlen;
+  PetscScalar      *sendbuf, *recvbuf;
+  PetscSF           sf;
+} petsc_sys_coo;
+/* Fills `coo` from the COO preallocation of `A`, a MATSEQAIJ or MATMPIAIJ matrix; an error for
+   another type or without a COO preallocation. */
+PetscErrorCode petsc_sys_mat_coo(Mat A, petsc_sys_coo *coo);
+/* PetscLogEventBegin()/End() of PETSc's event MatSetValuesCOO (MAT_SetVCOO) for A. */
+PetscErrorCode petsc_sys_log_set_values_coo_begin(Mat A);
+PetscErrorCode petsc_sys_log_set_values_coo_end(Mat A);

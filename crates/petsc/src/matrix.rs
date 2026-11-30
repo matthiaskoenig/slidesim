@@ -22,6 +22,12 @@ use crate::{
 /// depend on it: every row is summed by one thread, in its order.
 const MULT_BLOCK: usize = 1024;
 
+/// The nonzeros of a block of [`Matrix::set_values_coo_on`]: each is the sum of its few COO
+/// entries (about 4 a nonzero on the meshes of P1 triangles), so a block is some microseconds of
+/// work, and the finest level of the 7 lobules has about 140 of them on one process. The values do
+/// not depend on it: every nonzero is summed by one thread, in PETSc's order.
+const COO_BLOCK: usize = 4096;
+
 /// The name of the threads ([`Parallel`]) of a block of an AIJ matrix whose multiply is
 /// [`Matrix::set_mult`]'s, composed with the block.
 const PARALLEL: &CStr = c"slidesim_parallel";
@@ -195,6 +201,63 @@ impl Matrix {
                 Ok(())
             }
         }
+    }
+
+    /// [`Matrix::set_values_coo`] with the entries of the rows of this process written into the
+    /// arrays of the matrix on the threads of `parallel`, bit for bit as PETSc's
+    /// `MatSetValuesCOO` writes them: each nonzero of the matrix (or of the diagonal and the
+    /// off-diagonal block of a `MATMPIAIJ` matrix) is the sum of its entries from the left, in
+    /// the order of PETSc's COO preallocation, by one thread; the entries of rows of other
+    /// processes still go to them through PETSc's star forest of the preallocation and are added
+    /// there after, as in PETSc. PETSc's event `MatSetValuesCOO` counts the call. PETSc is called
+    /// on its owner only: the threads write the arrays the owner takes and gives back around
+    /// them.
+    ///
+    /// The order is PETSc's own, read from its COO structures (`petsc_sys_mat_coo`, which PETSc
+    /// does not install: copied from PETSc 3.26.1, and checked against the version PETSc has at
+    /// build time). Collective.
+    ///
+    /// Errors: as [`Matrix::set_values_coo`]; the matrix is not AIJ (`PETSC_ERR_SUP`).
+    pub fn set_values_coo_on(&mut self, values: &[f64], parallel: &Parallel) -> Result<()> {
+        match self.coo_len {
+            None => {
+                return Err(Error::new(
+                    sys::PETSC_ERR_ARG_WRONGSTATE,
+                    "set_values_coo_on needs a matrix from Matrix::aij_coo",
+                ));
+            }
+            Some(n) if n != values.len() => {
+                return Err(Error::new(
+                    sys::PETSC_ERR_ARG_SIZ,
+                    format!("COO values: {} given, {n} expected", values.len()),
+                ));
+            }
+            Some(_) => {}
+        }
+        // SAFETY: all fields of the structure are counts and pointers, for which zero is valid.
+        let mut coo: sys::petsc_sys_coo = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid matrix; the arrays stay the matrix's.
+        chk!(unsafe { sys::petsc_sys_mat_coo(self.raw, &mut coo) });
+        if usize::try_from(coo.n) != Ok(values.len()) {
+            return Err(Error::new(
+                sys::PETSC_ERR_PLIB,
+                format!("COO values: {} given, PETSc has {}", values.len(), coo.n),
+            ));
+        }
+        let blocks = self.seq_blocks()?;
+        chk!(unsafe { sys::petsc_sys_log_set_values_coo_begin(self.raw) });
+        // SAFETY: the arrays of the preallocation with the lengths of their documentation
+        // (wrapper.h), and those of the blocks, which nothing else changes during the call.
+        unsafe { insert_coo(&coo, &blocks, values, parallel) }?;
+        // As MatSetValuesCOO after the values: the assembly, which needs no stash.
+        let mut old = false;
+        chk!(unsafe { sys::MatGetOption(self.raw, sys::MAT_NO_OFF_PROC_ENTRIES, &mut old) });
+        chk!(unsafe { sys::MatSetOption(self.raw, sys::MAT_NO_OFF_PROC_ENTRIES, true) });
+        chk!(unsafe { sys::MatAssemblyBegin(self.raw, sys::MAT_FINAL_ASSEMBLY) });
+        chk!(unsafe { sys::MatAssemblyEnd(self.raw, sys::MAT_FINAL_ASSEMBLY) });
+        chk!(unsafe { sys::MatSetOption(self.raw, sys::MAT_NO_OFF_PROC_ENTRIES, old) });
+        chk!(unsafe { sys::petsc_sys_log_set_values_coo_end(self.raw) });
+        Ok(())
     }
 
     /// Takes ownership of one reference to `raw` (for which [`Matrix::set_values_coo`] is an
@@ -638,6 +701,189 @@ fn on_threads(
             })
             .sum()
     })
+}
+
+/// The `n` entries at `ptr`, which may be null where `n` is 0.
+///
+/// # Safety
+/// `ptr` points to `n` entries, valid for `'a`.
+unsafe fn counted<'a, T>(ptr: *const T, n: sys::PetscCount) -> &'a [T] {
+    let n = usize::try_from(n).expect("a count");
+    if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, n) }
+    }
+}
+
+/// [`counted`], for writing.
+///
+/// # Safety
+/// As [`counted`], and nothing else reads or writes the entries for `'a`.
+unsafe fn counted_mut<'a, T>(ptr: *mut T, n: sys::PetscCount) -> &'a mut [T] {
+    let n = usize::try_from(n).expect("a count");
+    if n == 0 {
+        &mut []
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(ptr, n) }
+    }
+}
+
+/// The values of the nonzeros of a `MATSEQAIJ` matrix, taken for writing (`MatSeqAIJGetArray`)
+/// and given back when dropped, or by [`Taken::give_back`] with its error.
+struct Taken {
+    block: sys::Mat,
+    values: *mut f64,
+    /// The nonzeros: those of the compressed rows of the matrix.
+    entries: usize,
+}
+
+impl Taken {
+    /// Takes the values of `block`.
+    ///
+    /// # Safety
+    /// `block` is a valid `MATSEQAIJ` matrix which nothing else uses while they are taken.
+    unsafe fn of(block: sys::Mat) -> Result<Taken> {
+        let entries = unsafe { seq_aij_arrays(block) }?.values.len();
+        let mut values = null_mut();
+        chk!(unsafe { sys::MatSeqAIJGetArray(block, &mut values) });
+        Ok(Taken {
+            block,
+            values,
+            entries,
+        })
+    }
+
+    /// Gives the values back (`MatSeqAIJRestoreArray`, which marks the matrix changed).
+    fn give_back(mut self) -> Result<()> {
+        let mut values = std::mem::replace(&mut self.values, null_mut());
+        // SAFETY: the array taken from the block.
+        chk!(unsafe { sys::MatSeqAIJRestoreArray(self.block, &mut values) });
+        Ok(())
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if !self.values.is_null() && alive() {
+            // SAFETY: as in `give_back`, on a path of an error, whose error is the one reported.
+            let _ = unsafe { sys::MatSeqAIJRestoreArray(self.block, &mut self.values) };
+        }
+    }
+}
+
+/// The values of `MatSetValuesCOO` (`INSERT_VALUES`) of the COO entries `v` into the blocks
+/// `blocks` (the matrix, or the diagonal and the off-diagonal block) by the arrays `coo` of its
+/// preallocation, the sums of the entries of this process on the threads of `parallel`.
+///
+/// # Safety
+/// `coo` holds the arrays of the preallocation of the matrix of `blocks`, valid for the call, with
+/// the lengths wrapper.h documents; nothing else uses the matrix during the call.
+unsafe fn insert_coo(
+    coo: &sys::petsc_sys_coo,
+    blocks: &[sys::Mat],
+    v: &[f64],
+    parallel: &Parallel,
+) -> Result<()> {
+    let local = [
+        (coo.annz, coo.ajmap1, coo.aperm1),
+        (coo.bnnz, coo.bjmap1, coo.bperm1),
+    ];
+    let remote = [
+        (coo.annz2, coo.aimap2, coo.ajmap2, coo.aperm2),
+        (coo.bnnz2, coo.bimap2, coo.bjmap2, coo.bperm2),
+    ];
+    let mut arrays = Vec::with_capacity(blocks.len());
+    for (&block, &(nnz, ..)) in blocks.iter().zip(&local) {
+        let taken = unsafe { Taken::of(block) }?;
+        if usize::try_from(nnz) != Ok(taken.entries) {
+            return Err(Error::new(
+                sys::PETSC_ERR_PLIB,
+                format!(
+                    "{} nonzeros of a block, its COO preallocation has {nnz}",
+                    taken.entries
+                ),
+            ));
+        }
+        arrays.push(taken);
+    }
+    let send = unsafe { counted(coo.cperm1, coo.sendlen as sys::PetscCount) };
+    let (sendbuf, recvbuf) = (coo.sendbuf, coo.recvbuf);
+    // SAFETY: `sendlen` entries of the send buffer of the preallocation.
+    let packed = unsafe { counted_mut(sendbuf, coo.sendlen as sys::PetscCount) };
+    for (out, &k) in packed.iter_mut().zip(send) {
+        *out = v[k as usize];
+    }
+    let scalar = unsafe { sys::petsc_sys_mpiu_real() };
+    let replace = unsafe { sys::petsc_sys_mpi_replace() };
+    if !coo.sf.is_null() {
+        chk!(unsafe {
+            sys::PetscSFReduceBegin(coo.sf, scalar, sendbuf.cast(), recvbuf.cast(), replace)
+        });
+    }
+    for (taken, &(nnz, jmap, perm)) in arrays.iter().zip(&local) {
+        if nnz == 0 {
+            continue;
+        }
+        let values = taken.values;
+        let jmap = unsafe { counted(jmap, nnz + 1) };
+        let perm = unsafe { counted(perm, jmap.last().copied().unwrap_or(0)) };
+        let out = unsafe { counted_mut(values, nnz) };
+        // The layout the sums rely on, PETSc's invariants of the preallocation: checked in debug
+        // builds.
+        debug_assert!(
+            jmap.first() == Some(&0)
+                && jmap.windows(2).all(|w| w[0] <= w[1])
+                && perm.iter().all(|&k| (k as usize) < v.len()),
+            "the COO arrays of PETSc's preallocation"
+        );
+        let sums = |(b, out): (usize, &mut [f64])| {
+            let first = b * COO_BLOCK;
+            let (start, end) = (first, first + out.len());
+            assert!(end < jmap.len(), "a block of the nonzeros");
+            for (i, out) in (start..end).zip(out) {
+                let mut sum = 0.0;
+                // SAFETY: `i + 1 < jmap.len()` (asserted for the block); the offsets in `jmap`
+                // are monotone up to `perm.len()` and the entries of `perm` are below `v.len()`,
+                // PETSc's invariants (as its own loop relies on them).
+                unsafe {
+                    let range =
+                        *jmap.get_unchecked(i) as usize..*jmap.get_unchecked(i + 1) as usize;
+                    for &k in perm.get_unchecked(range) {
+                        sum += *v.get_unchecked(k as usize);
+                    }
+                }
+                // As PETSc: the value replaced (0.0, which turns a sum of -0.0 into +0.0) plus
+                // the sum.
+                *out = 0.0 + sum;
+            }
+        };
+        parallel.run(|| out.par_chunks_mut(COO_BLOCK).enumerate().for_each(sums));
+    }
+    if !coo.sf.is_null() {
+        chk!(unsafe {
+            sys::PetscSFReduceEnd(coo.sf, scalar, sendbuf.cast(), recvbuf.cast(), replace)
+        });
+        let received = unsafe { counted(recvbuf.cast_const(), coo.recvlen as sys::PetscCount) };
+        for (taken, &(nnz2, imap, jmap, perm)) in arrays.iter().zip(&remote) {
+            if nnz2 == 0 {
+                continue;
+            }
+            let values = unsafe { counted_mut(taken.values, taken.entries as sys::PetscCount) };
+            let imap = unsafe { counted(imap, nnz2) };
+            let jmap = unsafe { counted(jmap, nnz2 + 1) };
+            let perm = unsafe { counted(perm, jmap.last().copied().unwrap_or(0)) };
+            for (i, &at) in imap.iter().enumerate() {
+                for &k in &perm[jmap[i] as usize..jmap[i + 1] as usize] {
+                    values[at as usize] += received[k as usize];
+                }
+            }
+        }
+    }
+    for taken in arrays {
+        taken.give_back()?;
+    }
+    Ok(())
 }
 
 unsafe extern "C" fn threaded_mult(a: sys::Mat, x: sys::Vec, y: sys::Vec) -> sys::PetscErrorCode {
