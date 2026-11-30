@@ -19,8 +19,9 @@
 #   debug builds with line tables only).
 # Every step runs through `run_sim` of scripts/lib/proc.sh: on the CPUs PROC_CPUS (default 0-9)
 # at nice 10, with a wall-clock limit, and no process left behind when the script ends. The tests
-# run on 4 threads (TEST_THREADS); the tests which start mpiexec run alone, on at most 3
-# processes.
+# run on 4 threads (TEST_THREADS); the tests which start mpiexec run alone, on at most 4
+# processes, within PROC_CPUS (no binding by mpiexec: test-support's `Mpiexec::command` passes
+# `--bind-to none`, and run_sim tells Open MPI not to bind).
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/proc.sh"
 set -euo pipefail

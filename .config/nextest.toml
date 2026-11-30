@@ -25,7 +25,7 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
                                | test(=direct_rows_bitwise_equal_coo))) \
 | (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
                     | test(=vecops::tests::reductions_carry_nan_and_infinity))) \
-| binary_id(slidesim::cli) \
+| binary_id(slidesim::cli) | binary_id(test-support::mpiexec) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes) \

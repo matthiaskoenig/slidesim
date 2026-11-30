@@ -233,13 +233,18 @@ impl Mpiexec {
     }
 
     /// `mpiexec -n ranks program`, in its own process group (so that [`run_with_timeout`] can
-    /// kill mpiexec and every process). Arguments of `program` and the environment are for the
-    /// caller to add.
+    /// kill mpiexec and every process), with no binding: the processes keep the CPUs of the
+    /// test (Open MPI binds each to a core, or with 3 or more to a socket, of the whole machine
+    /// by default, whatever `taskset` confines the test to). Arguments of `program` and the
+    /// environment are for the caller to add.
     pub fn command(&self, ranks: usize, program: impl AsRef<OsStr>) -> Command {
         let mut cmd = Command::new("mpiexec");
         if self.open_mpi {
             // More processes than cores is fine for the small meshes of tests.
-            cmd.arg("--oversubscribe");
+            cmd.args(["--oversubscribe", "--bind-to", "none"]);
+        } else {
+            // MPICH's Hydra binds nothing by default; said explicitly.
+            cmd.args(["-bind-to", "none"]);
         }
         cmd.args(["-n", &ranks.to_string()])
             .arg(program)
