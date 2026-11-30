@@ -47,7 +47,8 @@ Five input classes the spec implies that no task's happy path exercises. Each ha
   ```rust
   pub const VOLUME_UNIT_MM3: f64 = 1e6;
   #[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum TreeId { A, P, V, B }
-  pub struct RawSegment { pub a: [f64; 3], pub b: [f64; 3], pub volume: f64 }   // mm, litres
+  pub struct RawSegment { pub a: [f64; 3], pub b: [f64; 3], pub volume_l: f64,
+                         pub radius_mm: Option<f64> }   // mm, litres
   pub struct RawTerminal { pub tree: TreeId, pub at: [f64; 3] }                 // mm
   pub struct VesselTrees { pub trees: Vec<(TreeId, bool, Vec<RawSegment>)>, pub terminals: Vec<RawTerminal> }
   impl VesselTrees { pub fn load(dir: &Path) -> Result<VesselTrees, VesselError>; }
@@ -64,6 +65,23 @@ Every column of `A.arrow` to `B.arrow` carries its own valid length and is padde
 `all_edges` holds, besides the real segments, one self-loop `[n, n]` per terminal and one inlet edge whose outer node is not in `nodes_ids`. Skip both: that leaves 25 real segments at set 10. `volumes[i]` belongs to `all_edges[i]`.
 
 `T.arrow` is genuinely row-wise and has a different schema: `coordinates_1` to `coordinates_4` with `affiliation_1` to `affiliation_4` equal to `A`, `P`, `V`, `B` in that order in every row. Terminal positions come from there, verified exact against the tree nodes. Do not derive them from `preterminal_edges`, whose terminal end differs between the inflow and outflow trees.
+
+**Two column shapes (Ruling 1).** The data regenerated on 2026-11-30 names its units:
+
+| regenerated (sets 10, 100, 1000) | original (set 10000) |
+|---|---|
+| `radius_mm` | absent |
+| `volumes_L` | `volumes` |
+| `flows_L_per_min` | `flows` |
+| `conductances_L_per_mmHg_min` | absent |
+
+and the regenerated `T.arrow` has dropped `synch_idx_1..4`. The reader accepts both: it takes
+`radius_mm` when present and otherwise leaves `radius_mm: None` for Task 2 to derive. Neither shape
+is an error. A file with neither `volumes_L` nor `volumes` is `VesselError::Column`.
+
+**Snapping (Ruling 2).** The regenerated files write `-1.49e-07` for a z meant to be exactly 0.
+`load` snaps any coordinate within `1e-6` mm of 0 onto 0, so a terminal is never clipped over a
+rounding error. The snap is on the value, not on a box, because the reader does not know the box.
 
 - [ ] **Step 1: Create the crate and pin `arrow`**
 
@@ -85,6 +103,11 @@ In `crates/vessels/tests/read.rs`:
 #[test] fn reads_a_four_tree_set() { /* write_fixture(dir, 3); load(dir);
     assert 4 trees, A and P is_inflow true, V and B false,
     3 segments per tree, 4 terminals per unit, coordinates in mm */ }
+#[test] fn reads_the_regenerated_column_names() { /* fixture with radius_mm/volumes_L:
+    radius_mm is Some and equals what was written */ }
+#[test] fn reads_the_original_column_names() { /* fixture with volumes/flows and no radius_mm:
+    radius_mm is None, volume_l is what was written */ }
+#[test] fn a_negative_zero_coordinate_is_snapped() { /* z = -1.49e-07 in, 0.0 out */ }
 #[test] fn skips_self_loops_and_the_inlet_edge() { /* fixture with a [n,n] self-loop and an
     edge whose outer node is absent: both absent from RawSegment list */ }
 #[test] fn reports_a_missing_column_by_name() { /* write a one-column arrow file as A.arrow;
@@ -100,7 +123,7 @@ Expected: FAIL, `write_fixture` and `VesselTrees::load` not found.
 
 - [ ] **Step 4: Implement `fixture::write_fixture` and `VesselTrees::load`**
 
-`write_fixture` builds the five tables in memory with `arrow`'s IPC writer: a star tree of `segments_per_tree` segments per letter, a self-loop per terminal, one inlet edge, and a `T` table whose four coordinate columns are the four trees' terminal nodes. Pad every column to the longest with nulls, so the fixture has the same packed shape as the real files. This keeps the tests self-contained with no binary fixture committed and no dependency on `/home/mkoenig/git/slidesim-vessels`.
+`write_fixture` builds the five tables in memory with `arrow`'s IPC writer: a star tree of `segments_per_tree` segments per letter, a self-loop per terminal, one inlet edge, and a `T` table whose four coordinate columns are the four trees' terminal nodes. Pad every column to the longest with nulls, so the fixture has the same packed shape as the real files. It takes a `Schema` argument so a test can write either column shape, and it gives the four trees distinct, non-coincident terminals, which the regenerated real data does not. This keeps the tests self-contained with no binary fixture committed and no dependency on `/home/mkoenig/git/slidesim-vessels`.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
