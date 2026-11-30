@@ -31,7 +31,9 @@ mod quality;
 mod random;
 mod size;
 mod tagged;
+mod tetra;
 mod triangulate;
+mod volume;
 
 pub use adapt::adapt;
 pub use curve::{Curve, Nearest};
@@ -41,7 +43,9 @@ pub use lobules3d::{Lobules3d, Vessel};
 pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
+pub use tetra::{TetMesh, TetQuality};
 pub use triangulate::triangulate;
+pub use volume::{LevelSet, Surface, VolumeDomain, generate_volume};
 
 use petsc::Petsc;
 
@@ -106,6 +110,22 @@ pub enum MesherError {
         clearance_um: f64,
         required_um: f64,
     },
+    /// The axis of a vessel of [`Lobules3d`] (of tag `vessel`) bends more tightly than its tube
+    /// allows: its radius of curvature `radius_um` at the point `at` (whose z is the height) is
+    /// less than the tube's radius plus `2 wall_um` (`required_um`), so the tube's inner wall
+    /// folds or comes closer than `2 wall_um` to its own centre of curvature. A `radius_um` of at
+    /// least `required_um` is a search which stopped at its limit of splits before it proved the
+    /// radius, which the message says.
+    #[error(
+        "the axis of {vessel:?} at ({}, {}, {}) um bends with a radius of curvature of {}",
+        at[0], at[1], at[2], bend(*radius_um, *required_um)
+    )]
+    VesselBendsTooTightly {
+        vessel: String,
+        at: [f64; 3],
+        radius_um: f64,
+        required_um: f64,
+    },
     /// The wall of a central vein or an interior portal tract of [`Lobules3d`] (of tag
     /// `vessel`) closer than `2 wall_um` (`required_um`) to the lateral border (tag `border`):
     /// `clearance_um` from it at the point `at` of its axis, whose z is the height. A
@@ -123,6 +143,17 @@ pub enum MesherError {
         clearance_um: f64,
         required_um: f64,
     },
+    /// A [`VolumeDomain`] which cannot be meshed: parameters which do not fit (see
+    /// [`generate_volume`]), or bounds which do not contain the domain.
+    #[error("volume domain: {0}")]
+    InvalidDomain(String),
+    /// A boundary face of [`generate_volume`] which no surface of the domain claims: for every
+    /// surface, a vertex of it lies farther than `tol` from it; `at` is its centroid.
+    #[error(
+        "a boundary face at ({}, {}, {}) um lies on no surface within its tolerance",
+        at[0], at[1], at[2]
+    )]
+    UntaggedFace { at: [f64; 3] },
     /// Points which give no [`Curve`]: fewer than 2, not finite, or two consecutive ones equal.
     #[error("curve: {0}")]
     InvalidCurve(String),
@@ -173,6 +204,20 @@ fn shortfall(relation: &str, clearance: f64, required: f64) -> String {
         format!(
             "{clearance:.2} um {relation} at the closest points found, but the search stopped \
              at its limit of 2^20 splits before it proved the clearance of 2 wall_um = \
+             {required:.2} um"
+        )
+    }
+}
+
+/// The end of the message of a radius of curvature `radius` (um) against the `required` one (see
+/// [`shortfall`]).
+fn bend(radius: f64, required: f64) -> String {
+    if radius < required {
+        format!("{radius:.2} um, less than its radius plus 2 wall_um = {required:.2} um")
+    } else {
+        format!(
+            "{radius:.2} um at the tightest point found, but the search stopped at its limit of \
+             2^20 splits before it proved a radius of at least its radius plus 2 wall_um = \
              {required:.2} um"
         )
     }

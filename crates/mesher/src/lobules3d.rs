@@ -21,8 +21,12 @@
 //! bisector between the last ring and the ghost ring.
 //!
 //! The generator refuses lobules whose walls come too close, along the whole axes and to within
-//! `TOLERANCE_UM` (1e-3 um):
+//! `TOLERANCE_UM` (1e-3 um), in the order of the checks:
 //!
+//! - every central vein and portal tract bends no more tightly than its tube allows: the smallest
+//!   radius of curvature of its axis, by branch and bound on its Bezier pieces
+//!   ([`Curve::tightest`]), is at least its radius plus `2 wall_um` (so the inner side of the tube
+//!   does not fold, and its wall keeps `2 wall_um` from the centre of curvature);
 //! - every two vessels (central veins and portal tracts) keep their walls `2 wall_um` apart: the
 //!   smallest distance of their axes is the global minimum by branch and bound on the Bezier
 //!   pieces of the curves;
@@ -32,9 +36,12 @@
 //!   radius: a lower bound of the distance of the wall to the bisector (the one the level set
 //!   sees), found by branch and bound on the 1-Lipschitz border distance.
 //!
-//! Accepted lobules have both clearances at least `2 wall_um - 1e-3 um`. A refusal names a point
-//! closer than `2 wall_um`, unless a search stopped at its limit of splits (2^20) without
-//! deciding, which refuses as well (and says that it did not prove the clearance).
+//! Accepted lobules have the radii of curvature and both clearances at least the required ones
+//! less 1e-3 um (up to rounding: at radii of curvature of thousands of um the cross product of
+//! nearly parallel derivatives is exact to about 1e-5 relative only, far above any required
+//! radius). A refusal names a point below the required value, unless a search stopped at its
+//! limit of splits (2^20) without deciding, which refuses as well (and says that it did not prove
+//! the value).
 //!
 //! The cost of a query ([`Lobules3d::vessel_distance`], [`Lobules3d::border_distance`],
 //! [`Lobules3d::level_set`], [`Lobules3d::size`], [`Lobules3d::position`]): per kind of axis
@@ -52,11 +59,11 @@ use rstar::AABB;
 use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
 
-use crate::MesherError;
 use crate::curve::{Curve, TOLERANCE_UM, bounding_box, closest};
 use crate::lobules::{Cells, cells, check_spec, wall_field};
 use crate::random::Random;
 use crate::size::ramp;
+use crate::{LevelSet, MeshTag, MesherError, Surface, VolumeDomain};
 
 type P3 = [f64; 3];
 type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
@@ -149,7 +156,9 @@ impl Lobules3d {
     /// positive, more than 1000 intervals of the control heights, or cells which change their
     /// neighbours between heights (the triangles of the veins differ, which the jitter bound of
     /// the contract rules out; the message names the height and the veins);
-    /// [`MesherError::VesselsTooClose`] if the walls of two vessels (central veins and portal
+    /// [`MesherError::VesselBendsTooTightly`] if an axis bends with a radius of curvature below
+    /// its tube's radius plus `2 wall_um`, with the vessel and the point of the smallest radius
+    /// found; [`MesherError::VesselsTooClose`] if the walls of two vessels (central veins and portal
     /// tracts) come closer than `2 wall_um` along their axes (see the module for the tolerance),
     /// with the two vessels at the closest points of the pair of the smallest clearance;
     /// [`MesherError::VesselReachesBorder`] if the wall of a central vein or an interior portal
@@ -224,9 +233,13 @@ impl Lobules3d {
             .collect::<Result<Vec<Curve>, MesherError>>()?;
 
         let (rc, rk) = (spec.centre.radius_um, spec.corner.radius_um);
+        check_bends(spec, &centrals, &portals)?;
         check_clearance(spec, &centrals, &portals)?;
 
-        let [lo, hi] = bounding_box(ghosts.iter().flat_map(|g| g.bounds()));
+        // The box of the portal tubes: the lateral extremes of the tissue are where its border
+        // meets the portal tracts on it (see `bounds`).
+        let [lo, hi] = bounding_box(portals.iter().flat_map(|p| p.bounds()));
+        let (lo, hi) = (lo.map(|v| v - rk), hi.map(|v| v + rk));
         let sizes = [&spec.centre, &spec.corner].map(|hole| {
             let f = wall_field(spec, hole);
             WallSize {
@@ -366,10 +379,95 @@ impl Lobules3d {
         }
     }
 
-    /// A box which contains the tissue: in x and y the box of the ghost axes (the tissue lies
-    /// inside the ghost ring), in z exactly `[0, H]`.
+    /// A box which contains the tissue: in x and y the box of the portal tubes (the boxes of the
+    /// Bezier control points of the portal axes, widened by the corner radius), in z exactly `[0,
+    /// H]`. In 2D the tissue is the union of the cells within `rings`, a polygon whose vertices
+    /// are corners, so the box of the corners contains it; in 3D the border is the bisector of
+    /// curved axes, which this does not prove to stay inside (measured: on a 4 um grid of 48
+    /// specs of R 300, rings 0 to 2, jitter 0.25, spacings 300 and 75, the tissue stays at least
+    /// 0.14 um inside the box of the portal axes alone). [`generate_volume`](crate::generate_volume)
+    /// checks it on its mesh (a level set is negative on the sides of its box).
     pub fn bounds(&self) -> [P3; 2] {
         self.bounds
+    }
+
+    /// The volume domain of the tissue for [`generate_volume`](crate::generate_volume), of the
+    /// `spec` these lobules were made from: the tags `area_tag` (dimension 3), `centre.tag`,
+    /// `corner.tag` and `outer_tag` (dimension 2), value 1, sorted by name; the box
+    /// [`Lobules3d::bounds`] with its planes `z = 0` and `z = H` as surfaces (`outer_tag`, `tol`
+    /// 1e-6 um, exact faces of the box); [`Lobules3d::size`]; and two level sets, cut in this
+    /// order:
+    ///
+    /// 1. [`Lobules3d::border_distance`], its surface the lateral border (`outer_tag`, `tol =
+    ///    interior_um^2 / R`, its P1 cut at the interior size);
+    /// 2. the vessel distance of [`Lobules3d::vessel_distance`], its surfaces every tube, central
+    ///    veins then portal tracts (its tag, `|x - c(z*)| - r` of its vessel, `tol = h_w^2 / (4
+    ///    r)`, twice the P1 interpolation error of a wall of radius `r` at the size `h_w`).
+    ///
+    /// The background spacing is `interior_um`, the Hausdorff distance the smallest `h_w^2 / (8
+    /// r)` of the two kinds of tubes. The tissue is where both level sets are positive, so the
+    /// mesh is that of [`Lobules3d::level_set`], their minimum.
+    pub fn domain(&self, spec: &LobuleSpec) -> VolumeDomain<'_> {
+        let mut tags: Vec<MeshTag> = [
+            (&spec.area_tag, 3),
+            (&spec.centre.tag, 2),
+            (&spec.corner.tag, 2),
+            (&spec.outer_tag, 2),
+        ]
+        .map(|(name, dim)| MeshTag {
+            name: name.clone(),
+            value: 1,
+            dim,
+        })
+        .to_vec();
+        tags.sort_by(|a, b| (&a.name, a.value, a.dim).cmp(&(&b.name, b.value, b.dim)));
+        let tag = |name: &str| tags.iter().position(|t| t.name == name).unwrap() as u16;
+        let (area, centre, corner, outer) = (
+            tag(&spec.area_tag),
+            tag(&spec.centre.tag),
+            tag(&spec.corner.tag),
+            tag(&spec.outer_tag),
+        );
+        let height = self.heights[self.heights.len() - 1];
+        let (rc, rk) = (self.centre_radius, self.corner_radius);
+        let (hc, hk) = (self.sizes[0].min, self.sizes[1].min);
+        let plane = |z: f64| Surface {
+            tag: outer,
+            distance: Box::new(move |x: P3| x[2] - z),
+            tol: 1e-6,
+        };
+        fn tube(axis: &Curve, tag: u16, r: f64, h: f64) -> Surface<'_> {
+            Surface {
+                tag,
+                distance: Box::new(move |x: P3| axis.nearest(x).distance - r),
+                tol: h * h / (4.0 * r),
+            }
+        }
+        let interior = spec.size.interior_um;
+        let border = LevelSet {
+            value: Box::new(|x| self.border_distance(x)),
+            surfaces: vec![Surface {
+                tag: outer,
+                distance: Box::new(|x| self.border_distance(x)),
+                tol: interior * interior / spec.lobule_radius_um,
+            }],
+        };
+        let vessels = LevelSet {
+            value: Box::new(|x| self.vessel_distance(x).0),
+            surfaces: (self.centrals.iter().map(|a| tube(a, centre, rc, hc)))
+                .chain(self.portals.iter().map(|a| tube(a, corner, rk, hk)))
+                .collect(),
+        };
+        VolumeDomain {
+            tags,
+            volume_tag: area,
+            bounds: self.bounds,
+            level_sets: vec![border, vessels],
+            size: Box::new(|x| self.size(x)),
+            surfaces: vec![plane(0.0), plane(height)],
+            background_um: interior,
+            hausdorff_um: (hc * hc / (8.0 * rc)).min(hk * hk / (8.0 * rk)),
+        }
     }
 }
 
@@ -401,6 +499,38 @@ fn match_corners(
         return Err(changed(extra, k, 0));
     }
     Ok(matched)
+}
+
+/// [`MesherError::VesselBendsTooTightly`] for the smallest radius of curvature of an axis below
+/// its tube's radius plus `2 wall_um` ([`Curve::tightest`] on every central vein and portal
+/// tract).
+fn check_bends(
+    spec: &LobuleSpec,
+    centrals: &[Curve],
+    portals: &[Curve],
+) -> Result<(), MesherError> {
+    let wall = 2.0 * spec.size.wall_um;
+    let vessels = (centrals.iter())
+        .map(|c| (c, &spec.centre))
+        .chain(portals.iter().map(|c| (c, &spec.corner)));
+    let mut worst: Option<(f64, f64, &String, P3)> = None;
+    for (axis, hole) in vessels {
+        let required = hole.radius_um + wall;
+        let found = axis.tightest(required);
+        let close = found.value < required || found.lower < required - TOLERANCE_UM;
+        if close && worst.is_none_or(|w| found.value < w.0) {
+            worst = Some((found.value, required, &hole.tag, found.at));
+        }
+    }
+    match worst {
+        None => Ok(()),
+        Some((radius, required, tag, at)) => Err(MesherError::VesselBendsTooTightly {
+            vessel: tag.clone(),
+            at,
+            radius_um: radius,
+            required_um: required,
+        }),
+    }
 }
 
 /// [`MesherError::VesselsTooClose`] for the smallest clearance below `2 wall_um` between two

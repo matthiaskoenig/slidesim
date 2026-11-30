@@ -465,6 +465,160 @@ impl Curve {
     }
 }
 
+impl Curve {
+    /// The smallest radius of curvature `|c'|^3 / |c' x c''|` along the curve, as far as it
+    /// decides whether it goes below `below`: branch and bound on the Bezier pieces of the
+    /// segments, the one of the smallest bound first ([`bend_bound`]), halved. It stops at the
+    /// first point whose radius is below `below`, when no open piece can go below `below -
+    /// TOLERANCE_UM`, or when the best radius is within [`TOLERANCE_UM`] of the smallest bound.
+    /// A straight curve has an infinite radius everywhere.
+    pub(crate) fn tightest(&self, below: f64) -> Lowest {
+        let mut best = Lowest {
+            value: f64::INFINITY,
+            at: self.points[0],
+            lower: f64::INFINITY,
+        };
+        let mut dropped = f64::INFINITY;
+        let mut heap = BinaryHeap::new();
+        let mut order = 0;
+        let visit = |piece: Piece, best: &mut Lowest| {
+            let s = &self.segments[piece.segment];
+            let t = piece.middle();
+            let [d1, d2] = s.derivatives(t);
+            let radius = norm(d1).powi(3) / norm(cross(d1, d2));
+            if radius < best.value {
+                (best.value, best.at) = (radius, s.at(t));
+            }
+            (bend_bound(&piece), piece)
+        };
+        let mut open = |piece: Piece, best: &mut Lowest, heap: &mut BinaryHeap<_>| {
+            let (lower, piece) = visit(piece, best);
+            if lower >= below - TOLERANCE_UM || best.value - lower <= TOLERANCE_UM {
+                dropped = dropped.min(lower);
+            } else {
+                heap.push(Open {
+                    lower,
+                    order,
+                    item: piece,
+                });
+                order += 1;
+            }
+        };
+        for (i, s) in self.segments.iter().enumerate() {
+            open(Piece::whole(i, s), &mut best, &mut heap);
+        }
+        let mut splits = 0;
+        while let Some(next) = heap.pop() {
+            let done = best.value < below
+                || next.lower >= below - TOLERANCE_UM
+                || best.value - next.lower <= TOLERANCE_UM
+                || splits >= MAX_SPLITS;
+            if done {
+                heap.push(next);
+                break;
+            }
+            splits += 1;
+            for half in next.item.split() {
+                open(half, &mut best, &mut heap);
+            }
+        }
+        let rest = heap.peek().map_or(f64::INFINITY, |o| o.lower);
+        best.lower = dropped.min(rest).min(best.value);
+        best
+    }
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The distance from the origin to the triangle `t` (Ericson's closest point on a triangle; an
+/// edge or a vertex of a degenerate one).
+fn origin_to_triangle([a, b, c]: [P3; 3]) -> f64 {
+    let p = [0.0; 3];
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return norm(a);
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return norm(b);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return norm(combine([(1.0, a), (v, ab)]));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return norm(c);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return norm(combine([(1.0, a), (w, ac)]));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return norm(combine([(1.0, b), (w, sub(c, b))]));
+    }
+    let denominator = va + vb + vc;
+    if denominator.is_nan() || denominator <= 0.0 {
+        // A degenerate triangle: the nearest of its edges.
+        return [[a, b], [b, c], [c, a]]
+            .map(|[u, v]| {
+                let e = sub(v, u);
+                let ee = dot(e, e);
+                let s = if ee > 0.0 {
+                    (-dot(u, e) / ee).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                norm(combine([(1.0, u), (s, e)]))
+            })
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+    }
+    let (v, w) = (vb / denominator, vc / denominator);
+    norm(combine([(1.0, a), (v, ab), (w, ac)]))
+}
+
+/// A lower bound of the radius of curvature `|c'|^3 / |c' x c''|` on a piece, in the piece's own
+/// parameter `u` (the radius does not depend on the parameter): `|c'|` is at least the distance of
+/// the origin from the triangle of the control points of the derivative (a quadratic Bezier
+/// curve), and `c' x c''` of a cubic `p + a u + b u^2 + c u^3` is the quadratic `2 a x b + 6 u a x
+/// c + 6 u^2 b x c`, at most its largest Bezier control point. Both tend to the values at a point
+/// as the piece shrinks, so the bound does too.
+fn bend_bound(piece: &Piece) -> f64 {
+    let [p0, p1, p2, p3] = piece.control;
+    let derivative = [sub(p1, p0), sub(p2, p1), sub(p3, p2)].map(|d| d.map(|v| 3.0 * v));
+    let a = derivative[0];
+    let b = combine([(3.0, p2), (-6.0, p1), (3.0, p0)]);
+    let c = combine([(1.0, p3), (-3.0, p2), (3.0, p1), (-1.0, p0)]);
+    let (ab, ac, bc) = (cross(a, b), cross(a, c), cross(b, c));
+    let q0 = ab.map(|v| 2.0 * v);
+    let q1 = ac.map(|v| 6.0 * v);
+    let q2 = bc.map(|v| 6.0 * v);
+    let control = [
+        q0,
+        combine([(1.0, q0), (0.5, q1)]),
+        combine([(1.0, q0), (1.0, q1), (1.0, q2)]),
+    ];
+    let bend = control.iter().map(|&q| norm(q)).fold(0.0, f64::max);
+    if bend == 0.0 {
+        return f64::INFINITY;
+    }
+    origin_to_triangle(derivative).powi(3) / bend
+}
+
 /// The lowest value of a function along a curve which [`Curve::lowest`] finds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lowest {
@@ -903,6 +1057,76 @@ mod tests {
                 under.lower
             );
         }
+    }
+
+    /// The radius of curvature, sampled densely (an upper bound of the smallest one).
+    fn sampled_radius(curve: &Curve) -> f64 {
+        let mut smallest = f64::INFINITY;
+        for s in &curve.segments {
+            for i in 0..=2000 {
+                let [d1, d2] = s.derivatives(i as f64 / 2000.0);
+                smallest = smallest.min(norm(d1).powi(3) / norm(cross(d1, d2)));
+            }
+        }
+        smallest
+    }
+
+    #[test]
+    fn tightest_is_the_smallest_radius_of_curvature() {
+        // Three quarters of a circle of radius 50 through 13 points: the spline's smallest radius
+        // is 24 um, in the end segments (the reflected end points pull them straight, so they
+        // bend more near the next point), and the search finds it.
+        let circle: Vec<P3> = (0..13)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 16.0;
+                [50.0 * a.cos(), 50.0 * a.sin(), 0.0]
+            })
+            .collect();
+        let curve = Curve::new(circle).unwrap();
+        let m = sampled_radius(&curve);
+        assert!((20.0..=50.0).contains(&m), "{m}");
+        let wide = curve.tightest(0.999 * m);
+        assert!(
+            wide.value >= 0.999 * m && wide.lower >= 0.999 * m - TOLERANCE_UM,
+            "{wide:?}"
+        );
+        assert!(curve.tightest(m + 0.01).value < m + 0.01);
+        // A straight line never bends.
+        let line = Curve::new(vec![[0.0; 3], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]]).unwrap();
+        let straight = line.tightest(1e9);
+        assert_eq!(
+            (straight.value, straight.lower),
+            (f64::INFINITY, f64::INFINITY)
+        );
+        // Jittered axes: decided against dense sampling on both sides of their smallest radius.
+        let mut random = Random(13);
+        for case in 0..300 {
+            let curve = jittered(&mut random, 0.0, [300.0, 75.0, 30.0][case % 3]);
+            let m = sampled_radius(&curve);
+            // Relative margins: at radii of thousands of um the cross product of nearly parallel
+            // derivatives carries rounding errors of 1e-5 relative.
+            let above = curve.tightest(1.001 * m);
+            assert!(above.value < 1.001 * m, "case {case}: {above:?} vs {m}");
+            assert!(above.lower <= above.value, "case {case}");
+            let target = 0.999 * m;
+            let under = curve.tightest(target);
+            assert!(
+                under.value >= target
+                    && under.lower >= target - TOLERANCE_UM
+                    && under.lower <= m + 1e-9,
+                "case {case}: {under:?} vs {m}"
+            );
+        }
+    }
+
+    #[test]
+    fn origin_to_triangle_is_the_distance() {
+        let t = [[1.0, -1.0, 2.0], [1.0, 1.0, 2.0], [-3.0, 0.0, 2.0]];
+        assert!((origin_to_triangle(t) - 2.0).abs() <= 1e-12);
+        let t = [[1.0, 1.0, 0.0], [2.0, 1.0, 0.0], [1.0, 2.0, 0.0]];
+        assert!((origin_to_triangle(t) - 2f64.sqrt()).abs() <= 1e-12);
+        let t = [[1.0, -1.0, 3.0], [1.0, 1.0, 3.0], [1.0, 1.0, 3.0]];
+        assert!((origin_to_triangle(t) - 10f64.sqrt()).abs() <= 1e-12);
     }
 
     /// The zeros of polynomials with known zeros, double ones among them.

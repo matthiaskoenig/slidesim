@@ -448,6 +448,18 @@ fn clearance_refusals_say_whether_they_are_proven() {
          at the closest points found, but the search stopped at its limit of 2^20 splits before \
          it proved the clearance of 2 wall_um = 10.00 um"
     );
+    let unproven = MesherError::VesselBendsTooTightly {
+        vessel: "corner".into(),
+        at: [0.0; 3],
+        radius_um: 20.5,
+        required_um: 20.0,
+    };
+    assert_eq!(
+        unproven.to_string(),
+        "the axis of \"corner\" at (0, 0, 0) um bends with a radius of curvature of 20.50 um at \
+         the tightest point found, but the search stopped at its limit of 2^20 splits before it \
+         proved a radius of at least its radius plus 2 wall_um = 20.00 um"
+    );
     let unproven = MesherError::VesselsTooClose {
         a: "centre".into(),
         a_at: [0.0; 3],
@@ -462,6 +474,41 @@ fn clearance_refusals_say_whether_they_are_proven() {
          apart at the closest points found, but the search stopped at its limit of 2^20 splits \
          before it proved the clearance of 2 wall_um = 10.00 um"
     );
+}
+
+#[test]
+fn folding_axes_are_refused() {
+    // Control heights closer than the jitter: the axes wander by up to 25 um every 20 or 30 um
+    // of height and bend more tightly than their tubes (8 and 10 um) allow.
+    for (rings, seed, height, spacing, wall) in [(0, 1, 60.0, 30.0, 5.0), (1, 2, 40.0, 20.0, 4.0)] {
+        let mut spec = spec3(100.0, rings, 0.25, seed, height, spacing);
+        spec.size.wall_um = wall;
+        spec.size.interior_um = 12.0;
+        let e = Lobules3d::new(&spec).unwrap_err();
+        let message = e.to_string();
+        let MesherError::VesselBendsTooTightly {
+            vessel,
+            at,
+            radius_um,
+            required_um,
+        } = e
+        else {
+            panic!("{e:?}")
+        };
+        let r = if vessel == "centre" { 10.0 } else { 8.0 };
+        assert_eq!(required_um, r + 2.0 * wall);
+        assert!(radius_um < required_um, "{radius_um}");
+        assert!((0.0..=height).contains(&at[2]), "{at:?}");
+        assert!(
+            message.contains(&format!(
+                "um bends with a radius of curvature of {radius_um:.2} um, less than its radius \
+                 plus 2 wall_um = {required_um:.2} um"
+            )),
+            "{message}"
+        );
+    }
+    // The same jitter over control heights 300 um apart bends gently.
+    Lobules3d::new(&spec3(100.0, 0, 0.25, 1, 600.0, 300.0)).unwrap();
 }
 
 #[test]

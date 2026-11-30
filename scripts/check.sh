@@ -5,8 +5,10 @@
 # 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh) and Clippy;
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
 #    the fast tests) and the doctests;
-# 3. the heavy quality sweep of the mesher (quality_sweep_heavy: rings 2 to 4, about 30 meshes,
-#    ignored in the debug test run) in a release build;
+# 3. the heavy quality sweeps of the mesher, ignored in the debug test run, in a release build:
+#    the 2D one (quality_sweep_heavy: rings 2 to 4, about 30 meshes) and the 3D meshes of more
+#    than 10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, rings 1, the specs at the
+#    edge of the contract);
 # 4. ShellCheck and Ruff on the scripts, when uvx is there;
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
@@ -74,6 +76,9 @@ step doctests cargo test --doc --workspace
 if [[ "$CI_ONLY" == 0 ]]; then
   step "heavy mesher sweep" cargo test --release --locked -p mesher --test lobules -- \
     --ignored --exact quality_sweep_heavy
+  step "heavy 3D mesher sweep" cargo test --release --locked -p mesher --test volume -- \
+    --ignored --exact lobule_3d_quality_heavy ring_1_faces_are_tagged_and_connected \
+    edge_specs_mesh_or_refuse --nocapture --test-threads 1
 
   if command -v uvx >/dev/null; then
     mapfile -t shell_scripts < <(git ls-files '*.sh')

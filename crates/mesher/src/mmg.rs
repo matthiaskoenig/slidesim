@@ -19,11 +19,6 @@
 //! after a remeshing a Ctrl-C ends the process through Mmg's handler, not through slidesim's
 //! own handling.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the 3D mesher of part A uses it")
-)]
-
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -36,6 +31,13 @@ use crate::MesherError;
 /// tissue).
 pub(crate) const MG_PLUS: i32 = sys::MG_PLUS as i32;
 /// The reference of the tetrahedra where the level set of [`Mmg3d::cut`] is negative.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the mesher keeps the positive side; the tests check both"
+    )
+)]
 pub(crate) const MG_MINUS: i32 = sys::MG_MINUS as i32;
 
 static MMG: Mutex<()> = Mutex::new(());
