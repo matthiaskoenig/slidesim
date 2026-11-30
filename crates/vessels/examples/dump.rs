@@ -1,16 +1,19 @@
 //! Prints what the reader makes of a vessel set, to check it against the real files.
 //!
-//! Run as `cargo run -p vessels --example dump -- <vessel set directory>`.
+//! Run as `cargo run -p vessels --example dump -- <vessel set directory> [radius cutoff in um]`.
 
 use std::path::PathBuf;
 
-use vessels::{VOLUME_UNIT_MM3, VesselTrees};
+use vessels::{VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
 
 fn main() {
     let Some(dir) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: dump <vessel set directory>");
+        eprintln!("usage: dump <vessel set directory> [radius cutoff in um]");
         std::process::exit(2);
     };
+    let cutoff_um: f64 = std::env::args()
+        .nth(2)
+        .map_or(0.0, |text| text.parse().expect("a radius cutoff in um"));
     let set = match VesselTrees::load(&dir) {
         Ok(set) => set,
         Err(error) => {
@@ -44,7 +47,52 @@ fn main() {
     for terminal in &set.terminals {
         note(terminal.at);
     }
+    // The sets that state a radius let the derivation be checked against the generator's own.
+    let mut worst: f64 = 0.0;
+    let mut stated_radii = 0usize;
+    for (_, _, segments) in &set.trees {
+        for segment in segments {
+            let Some(stated) = segment.radius_mm else {
+                continue;
+            };
+            let length_mm = {
+                let d = [
+                    segment.b[0] - segment.a[0],
+                    segment.b[1] - segment.a[1],
+                    segment.b[2] - segment.a[2],
+                ];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            };
+            let derived = radius_um(segment.volume_l, length_mm) / 1000.0;
+            worst = worst.max((derived - stated).abs() / stated);
+            stated_radii += 1;
+        }
+    }
     println!("terminals={}", set.terminals.len());
+    if stated_radii > 0 {
+        println!(
+            "radius_mm against the volume, over {stated_radii} segments: \
+             worst relative difference {worst:.3e}"
+        );
+    } else {
+        println!("no radius_mm column: every radius comes from the volume and the length");
+    }
+
+    let vessels = Vessels::new(&set, cutoff_um).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
+    let naive: f64 = vessels.capsules().iter().map(|c| c.volume_um3()).sum();
+    let union = vessels.union_volume_um3();
+    println!(
+        "cutoff={cutoff_um} um: capsules={} dropped={} union={:.0} mm^3 (naive sum {:.0} mm^3, \
+         {:.1} % above)",
+        vessels.capsules().len(),
+        vessels.dropped_below_cutoff(),
+        union / 1e9,
+        naive / 1e9,
+        100.0 * (naive / union - 1.0),
+    );
     println!(
         "box x[{:.3},{:.3}] y[{:.3},{:.3}] z[{:.3},{:.3}]",
         low[0], high[0], low[1], high[1], low[2], high[2]

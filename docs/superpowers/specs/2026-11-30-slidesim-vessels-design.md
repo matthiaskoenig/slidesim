@@ -187,17 +187,31 @@ ball at the joint. They are not an error and need no special case, but a reader 
 ### Overlap does not remove volume twice
 
 The level set is a `min` over capsules, so overlapping capsules merge into one solid and the volume
-removed is the union. Nothing can be excluded twice. Measured by Monte Carlo in the extended box:
+removed is the union. Nothing can be excluded twice. Measured by `Vessels::union_volume_um3`, a
+million jittered samples of the capsules' own bounding box:
 
-| set | naive sum of `pi r^2 L` | true union | naive over-reports by | union as a fraction of the box |
+| set | sum of the capsules' own volumes | true union | the sum over-reports by | union as a fraction of the block |
 |---|---|---|---|---|
-| 10 | 7389 mm^3 | 7083 mm^3 | 4.1 % | 2.14 % |
-| 100 | 9973 | 9306 | 6.7 % | 2.82 % |
-| 1000 | 13019 | 11918 | 8.5 % | 3.61 % |
-| 10000 | 15032 | 13138 | 12.6 % | 3.97 % |
+| 10 | 8506 mm^3 | 6372 mm^3 | 33 % | 1.93 % |
+| 100 | 14046 | 8767 | 60 % | 2.65 % |
+| 1000 | 24662 | 11274 | 119 % | 3.41 % |
+| 10000 | 36806 | 13582 | 171 % | 4.11 % |
 
-So the figures an earlier draft of this document quoted, 7.4 mL and 15.0 mL, were naive sums and
-over-reported the excluded volume by 4 to 13 per cent. The union values above are the right ones and
+These replace the numbers an earlier draft of this document carried (7083, 9306, 11918 and 13138
+mm^3). Three things changed. The sets 10, 100 and 1000 were regenerated on 2026-11-30 and are
+different geometry. The naive column is now the sum of the capsules' own volumes, hemispherical
+caps included, where it used to be the sum of `pi r^2 L` over the cylinders alone, which is why the
+over-report is so much larger: at set 10000 every segment carries two caps of its own radius and
+almost all of that is shared with a neighbour. And the estimator is stratified rather than plain
+Monte Carlo, which moved set 10000, the one set that did not change, from 13138 to 13582 mm^3; two
+runs at a million and at 5.8 million samples with different seeds agree to 0.7 %, so the new figure
+is the converged one.
+
+The union is of the capsules, not of the capsules clipped to the block, so a cap that dips below
+`z = 0` is counted although the mesh never removes it. The figures are an upper bound on the volume
+the tissue mesh actually loses.
+
+So the figures an even earlier draft quoted, 7.4 mL and 15.0 mL, were naive sums and
 `quality.json` reports the union, measured from the mesh, not a sum over segments.
 
 Most of the overlap is not a defect. At set 10, of the volume covered by exactly two capsules,
@@ -671,7 +685,7 @@ Everything else is settled below.
 - **The block is extended, not clipped**: `[-5,110] x [-5,110] x [0,25]` mm, 330.6 mL. No terminal is
   lost at any set. `rectangle.ply` is no longer the meshed domain.
 - **Overlap removes volume once, not twice**, because the level set is a `min` over capsules. The
-  excluded volume is the union: 7083 mm^3 at set 10 to 13138 mm^3 at set 10000, which is 4 to 13 per
+  excluded volume is the union: 6372 mm^3 at set 10 to 13582 mm^3 at set 10000, which is 33 to 171 per
   cent less than a naive sum over segments. Three quarters of the two-capsule overlap at set 10 is
   adjacent segments sharing a joint, which is correct behaviour, and genuine crossings are about
   2.4 % of the vessel volume.

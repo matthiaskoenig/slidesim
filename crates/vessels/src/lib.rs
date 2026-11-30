@@ -9,6 +9,9 @@
 
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
+mod geometry;
+mod random;
 mod read;
 
+pub use geometry::{Capsule, Vessels, radius_um};
 pub use read::{RawSegment, RawTerminal, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees};

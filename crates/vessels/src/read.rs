@@ -115,6 +115,12 @@ pub enum VesselError {
         /// The column that is missing, or that has the wrong type.
         column: String,
     },
+    /// The geometry of a vessel set does not make sense.
+    #[error("{message}")]
+    Geometry {
+        /// What is wrong.
+        message: String,
+    },
     /// A file holds no rows at all.
     #[error("{path}: no rows")]
     Empty {
