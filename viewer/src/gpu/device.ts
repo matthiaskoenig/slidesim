@@ -1,6 +1,7 @@
-// The WebGPU device of a renderer, the canvas it draws into, and the canvas's exact size in
-// device pixels. WebGPU only: without it, `WebGPUUnavailableError` names the browsers which
-// have it.
+// The WebGPU device of the renderers, the canvas each draws into, and the canvas's exact size in
+// device pixels. The renderers of a page (the panels of the viewer) share one device: one
+// adapter and one device serve all canvases, and a lost device is replaced once for all of them.
+// WebGPU only: without it, `WebGPUUnavailableError` names the browsers which have it.
 
 /** The browsers with WebGPU, for the message of `WebGPUUnavailableError`. */
 export const SUPPORTED_BROWSERS =
@@ -23,6 +24,55 @@ export async function acquireDevice(): Promise<GPUDevice> {
     console.error(`WebGPU: ${event.error.message}`)
   })
   return device
+}
+
+/** The device the renderers share, while one is there and not lost. */
+let shared: Promise<GPUDevice> | undefined
+/** The renderers which hold it. */
+let users = 0
+
+/**
+ * The shared device, for one more renderer, which calls `releaseDevice()` once done with it.
+ * Rejects as `acquireDevice` does (the renderer then holds nothing).
+ */
+export async function shareDevice(): Promise<GPUDevice> {
+  users++
+  try {
+    return await currentDevice()
+  } catch (error) {
+    users--
+    throw error
+  }
+}
+
+/**
+ * The shared device as it is now, for a renderer which holds it already: a new one after a loss
+ * (the first renderer to ask makes it, the others get the same).
+ */
+export function currentDevice(): Promise<GPUDevice> {
+  if (shared) return shared
+  const made = acquireDevice()
+  shared = made
+  const forget = () => {
+    if (shared === made) shared = undefined
+  }
+  void made.then((device) => device.lost.then(forget), forget)
+  return made
+}
+
+/** A renderer is done with the shared device: the last one destroys it. */
+export function releaseDevice(): void {
+  users = Math.max(users - 1, 0)
+  if (users > 0) return
+  const last = shared
+  shared = undefined
+  if (!last) return
+  void last.then(
+    (device) => {
+      device.destroy()
+    },
+    () => undefined,
+  )
 }
 
 /** The format of the canvas: the preferred one, which is not an sRGB format. */

@@ -148,4 +148,44 @@ describe('view', () => {
     expect(x).toBeCloseTo(30_000, 6)
     expect(y).toBeCloseTo(20_400, 6)
   })
+
+  test('view_camera_is_shared_between_views', () => {
+    const a = slideView(1)
+    const b = slideView(2)
+    // a fitted camera: each view fits its own canvas
+    b.setSize({ width: 600, height: 600, dpr: 2 })
+    expect(a.getCamera().fitted).toBe(true)
+    b.setCamera(a.getCamera())
+    const fitB = b.scale
+    b.setSize({ width: 300, height: 600, dpr: 2 })
+    expect(b.scale).toBeLessThan(fitB)
+
+    // a moved one: the same point at each canvas's centre, at the same scale
+    a.zoomAt([123.25, 456.5], 3.7)
+    a.panBy(-41.5, 17.25)
+    const camera = a.getCamera()
+    expect(camera.fitted).toBe(false)
+    b.setSize({ width: 800, height: 600, dpr: 2 })
+    b.setCamera(camera)
+    expect(b.getCamera()).toEqual(camera)
+    for (const px of [
+      [0, 0],
+      [400, 300],
+      [700.5, 20.25],
+    ] as const) {
+      const [x, y] = b.toPx(a.toUm(px))
+      expect(x).toBeCloseTo(px[0], 9)
+      expect(y).toBeCloseTo(px[1], 9)
+    }
+    // the camera is a copy: moving a does not move b
+    a.panBy(10, 10)
+    expect(b.getCamera()).toEqual(camera)
+    // a resize keeps a moved camera
+    b.setSize({ width: 400, height: 300, dpr: 2 })
+    expect(b.getCamera()).toEqual(camera)
+    // fitted again
+    a.fit()
+    b.setCamera(a.getCamera())
+    expect(b.getCamera().fitted).toBe(true)
+  })
 })

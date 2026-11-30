@@ -9,7 +9,15 @@
 import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import { colormaps, type ColormapName } from './colormap'
-import { acquireDevice, canvasFormat, configure, watchSize, WebGPUUnavailableError } from './device'
+import {
+  canvasFormat,
+  configure,
+  currentDevice,
+  releaseDevice,
+  shareDevice,
+  watchSize,
+  WebGPUUnavailableError,
+} from './device'
 import { bounds, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
 import { MeshPass, source } from './mesh-pass'
@@ -53,6 +61,11 @@ export interface Renderer {
   setSlide(slide: SlideSource | null): void
   /** The slide's brightness, contrast and opacity. */
   setSlideDisplay(display: SlideDisplay): void
+  /**
+   * The bytes of the slide's tiles kept on the GPU (default `SLIDE_CACHE_BYTES`): the panels of a
+   * view share that, each drawing its part of the room.
+   */
+  setSlideCache(bytes: number): void
   /** The loading of the slide's tiles; `slide` events tell when it changed. */
   slideState(): SlideState
   /** Whether the mesh edges are drawn. */
@@ -81,12 +94,15 @@ const SAMPLES = 4
 /** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
 export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
 
-/** A renderer of `canvas`; rejects with `WebGPUUnavailableError` without WebGPU. */
+/**
+ * A renderer of `canvas`, on the device the renderers of the page share (device.ts); rejects
+ * with `WebGPUUnavailableError` without WebGPU.
+ */
 export async function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer> {
-  const device = await acquireDevice()
+  const device = await shareDevice()
   const context = canvas.getContext('webgpu')
   if (!context) {
-    device.destroy()
+    releaseDevice()
     throw new WebGPUUnavailableError('the canvas has no webgpu context')
   }
   const renderer = new WebGPURenderer(context)
@@ -126,6 +142,7 @@ class WebGPURenderer implements Renderer {
   /** The slide whose tiles the cache holds. */
   private cached: SlideSource | undefined
   private slideDisplay: SlideDisplay = { ...DEFAULT_SLIDE_DISPLAY }
+  private slideCache = SLIDE_CACHE_BYTES
   /** The loads of the slide's tiles: one loader per setting of a slide. */
   private loader: SlideLoader | undefined
   /** The tiles the last frame showed, kept in the cache. */
@@ -222,6 +239,11 @@ class WebGPURenderer implements Renderer {
     }
   }
 
+  setSlideCache(bytes: number): void {
+    this.slideCache = bytes
+    this.gpu?.slide.cache.setBudget(bytes, this.shown)
+  }
+
   slideState(): SlideState {
     return this.loader?.state() ?? { loading: 0 }
   }
@@ -266,8 +288,9 @@ class WebGPURenderer implements Renderer {
     const gpu = this.gpu
     this.gpu = undefined
     this.context.unconfigure()
-    gpu?.slide.destroy()
-    gpu?.device.destroy()
+    if (gpu) destroyGpu(gpu)
+    // the device itself is the page's: the last renderer to go destroys it
+    releaseDevice()
   }
 
   /** Builds what lives on `device` from the state, and watches for its loss. */
@@ -278,7 +301,7 @@ class WebGPURenderer implements Renderer {
       device,
       mesh: new MeshPass(device, format, SAMPLES),
       lines: new LinePass(device, format, SAMPLES),
-      slide: new SlidePass(device, format, SAMPLES, SLIDE_CACHE_BYTES),
+      slide: new SlidePass(device, format, SAMPLES, this.slideCache),
       tags: new Map(),
     }
     // the tiles of the lost device load again
@@ -477,7 +500,7 @@ class WebGPURenderer implements Renderer {
       await new Promise((done) => setTimeout(done, delay))
       if (this.destroyed) return
       try {
-        this.build(await acquireDevice())
+        this.build(await currentDevice())
       } catch (error) {
         console.warn('WebGPU device not restored yet:', error)
         continue
@@ -495,6 +518,17 @@ class WebGPURenderer implements Renderer {
   private emit(event: RendererEvent): void {
     for (const fn of this.listeners[event]) fn()
   }
+}
+
+/** Frees what a renderer put on the device (the device itself is shared). */
+function destroyGpu(gpu: Gpu): void {
+  gpu.slide.destroy()
+  gpu.edges?.destroy()
+  for (const layer of gpu.tags.values()) layer.destroy()
+  gpu.positions?.destroy()
+  gpu.triangles?.destroy()
+  gpu.target?.destroy()
+  gpu.mesh.destroy()
 }
 
 /** A storage buffer holding `data`. */
