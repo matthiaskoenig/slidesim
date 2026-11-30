@@ -322,23 +322,25 @@ impl PointData {
         self
     }
 
-    /// The data with the backflow term on the boundary of `disc` (2D): on every edge of the
-    /// boundary of the domain which no tag of `dirichlet` marks, `int (u . n)^- c v` with
-    /// `(u . n)^- = max(0, -u . n)`, by the two Gauss points of the edge, so that no advective
-    /// flux enters where the flow comes back in through a boundary without a condition (the
-    /// advective form has no boundary term otherwise: free outflow where `u . n > 0`).
-    /// `edge_velocity` holds the velocity at the Gauss points of each edge of the boundary,
-    /// sorted by edge ([`crate::Flow::edge_velocity`] of the level of `disc`). The term is
-    /// lumped, the row sums of its entries on the diagonal (an absorbing term, which keeps the
-    /// operator an M-matrix, see [`crate::Transport`]), and is part of the steady terms of a
-    /// [`crate::Transport`] operator of the data (and of its Jacobian). Collective.
+    /// The data with the backflow term on the boundary of `disc`: on every facet of the boundary
+    /// of the domain (an edge in 2D, a triangle in 3D) which no tag of `dirichlet` marks,
+    /// `int (u . n)^- c v` with `(u . n)^- = max(0, -u . n)`, so that no advective flux enters
+    /// where the flow comes back in through a boundary without a condition (the advective form
+    /// has no boundary term otherwise: free outflow where `u . n > 0`). `boundary_fluxes` holds
+    /// the flux `F` out of the domain through each facet of the boundary, sorted by facet
+    /// ([`crate::Flow::boundary_fluxes`] of the level of `disc`): the normal component of the
+    /// conservative velocity is constant on a facet, `F / |F|`, so the term needs no
+    /// quadrature on the facet. It is lumped, the row sums of its entries on the diagonal,
+    /// `max(0, -F) / dim` at each of the `dim` vertices of the facet (an absorbing term, which
+    /// keeps the operator an M-matrix, see [`crate::Transport`]), and is part of the steady
+    /// terms of a [`crate::Transport`] operator of the data (and of its Jacobian). Collective.
     ///
-    /// Errors (on every process): [`PdeError::Unsupported`] if an edge of the boundary has no
-    /// velocity in `edge_velocity` (the flow of another mesh).
+    /// Errors (on every process): [`PdeError::Unsupported`] if a facet of the boundary has no
+    /// flux in `boundary_fluxes` (the flow of another mesh).
     pub fn with_backflow(
         mut self,
         disc: &Discretization,
-        edge_velocity: &[(petsc::Point, [[f64; 2]; 2])],
+        boundary_fluxes: &[(petsc::Point, f64)],
         dirichlet: &[&str],
     ) -> Result<PointData> {
         let dm = disc.dm();
@@ -348,39 +350,26 @@ impl PointData {
                 fixed.extend(dm.stratum_points(tag, value)?);
             }
         }
+        let dim = disc.dimension() as f64;
         let mut entries = Vec::new();
         let mut missing = false;
-        for edge in disc.boundary_facets()? {
-            if fixed.contains(&edge.point) {
+        for facet in disc.boundary_facets()? {
+            if fixed.contains(&facet.point) {
                 continue;
             }
-            let Ok(k) = edge_velocity.binary_search_by_key(&edge.point, |(p, _)| *p) else {
+            let Ok(k) = boundary_fluxes.binary_search_by_key(&facet.point, |(p, _)| *p) else {
                 missing = true;
                 continue;
             };
-            let &[a, b] = edge.vertices() else {
-                return Err(PdeError::Unsupported(
-                    "the backflow term on facets other than edges".to_string(),
-                ));
-            };
-            let velocity = edge_velocity[k].1;
-            for (s, u) in crate::discretization::EDGE_GAUSS.iter().zip(velocity) {
-                // `normal` has the length of the edge, the Gauss weight is 1/2.
-                let back = (-(u[0] * edge.normal[0] + u[1] * edge.normal[1])).max(0.0) * 0.5;
-                if back == 0.0 {
-                    continue;
-                }
-                // The row sums of `back int N_i N_j` by the Gauss point: `back N_i`.
-                let shape = [1.0 - s, *s];
-                for (i, a) in [a, b].into_iter().zip(shape) {
-                    entries.push((i, back * a));
-                }
+            let back = (-boundary_fluxes[k].1).max(0.0) / dim;
+            if back == 0.0 {
+                continue;
             }
+            entries.extend(facet.vertices().iter().map(|&i| (i, back)));
         }
         if dm.comm().max_int(missing.into())? > 0 {
             return Err(PdeError::Unsupported(
-                "an edge of the boundary without the velocity of the flow (a flow of another \
-                 mesh)"
+                "a facet of the boundary without the flux of the flow (a flow of another mesh)"
                     .to_string(),
             ));
         }

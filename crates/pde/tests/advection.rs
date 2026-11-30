@@ -779,7 +779,7 @@ fn no_advection_defect_at_a_point_contact() {
             .iter()
             .filter(|b| ["rim", "hole_wall"].contains(&b.tag.as_str()))
         {
-            // The normal velocity at its Gauss points is zero up to rounding.
+            // The flux through its edges is zero (the backflow and the balance read the flux).
             assert!(
                 wall.advective.abs() <= 1e-12 * inflow,
                 "step {n}: {balance:?}"
@@ -812,8 +812,8 @@ fn backflow_flow(mesh: &Mesh, maps: &Maps) -> Flow {
     .unwrap()
 }
 
-/// Backflow through a side without condition: at the Gauss points of `right` with
-/// `u . n < 0` the boundary term lets no advective flux in, so the fluid which comes back in
+/// Backflow through a side without condition: on the edges of `right` with `u . n < 0` (a
+/// negative outward flux) the boundary term lets no advective flux in, so the fluid which comes back in
 /// carries no substance. With the concentration 1 at the start and at the inflow, only the
 /// backflow changes it: the discrete energy `int c^2` falls step by step (by the flux of the
 /// backflow, `int (u . n)^- c^2`; without the term it would not fall), the concentration stays
@@ -826,12 +826,12 @@ fn backflow_without_condition() {
     let maps = direction_maps(&scratch, &mesh);
     let flow = backflow_flow(&mesh, &maps);
     let finest = mesh.levels().len() - 1;
-    // The flow comes back in through part of `right`.
+    // The flow comes back in through part of the boundary (`right`): facets of negative
+    // outward flux.
     let back = flow
-        .edge_velocity(finest)
+        .boundary_fluxes(finest)
         .iter()
-        .flat_map(|(_, u)| u.iter())
-        .filter(|u| u[0] < -0.1)
+        .filter(|(_, flux)| *flux < 0.0)
         .count();
     let back = p.comm().sum_int(back as petsc::sys::PetscInt).unwrap();
     assert!(back > 0, "no backflow");
@@ -901,7 +901,7 @@ fn backflow_term_in_mult_diagonal_and_assembly() {
     let n = disc.num_quadrature_points();
     let data = PointData::isotropic(&disc, &vec![1.0; n], &vec![0.1; n], &vec![D; n])
         .with_velocity(flow.velocity(level).to_vec())
-        .with_backflow(&disc, flow.edge_velocity(level), &["left"])
+        .with_backflow(&disc, flow.boundary_fluxes(level), &["left"])
         .unwrap();
     let entries = p
         .comm()

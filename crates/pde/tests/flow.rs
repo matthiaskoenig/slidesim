@@ -17,6 +17,7 @@ use std::f64::consts::PI;
 
 use common::{PIXELS, Scratch, ceed, read_maps, unit_square};
 use contracts::{Coefficient, Direction, Perfusion, PressureBoundary};
+use maps::{Maps, VertexMap};
 use mesh::{Mesh, MeshError};
 use pde::{Discretization, Flow, PdeError};
 use petsc::{Petsc, Point};
@@ -76,13 +77,32 @@ fn xy([x, y, _]: [f64; 3]) -> [f64; 2] {
     [x, y]
 }
 
+/// The maps of a flow on `mesh` with the direction map `direction`: on a 2D mesh a test raster
+/// over the unit square in `scratch` (of `[x, y, 0]`), on a 3D mesh a map at the vertices.
+fn direction_maps(scratch: &Scratch, mesh: &Mesh, direction: fn([f64; 3]) -> f64) -> Maps {
+    if mesh.dimension() == 3 {
+        let mut maps = Maps::default();
+        maps.insert_vertices(VertexMap::new("direction", move |x| {
+            direction([x[0], x[1], x[2]])
+        }));
+        return maps;
+    }
+    let raster = scratch.map("direction", PIXELS, |[x, y]| direction([x, y, 0.0]));
+    read_maps(&[raster], mesh)
+}
+
+/// The vector `[x, y]` of the plane in space, z = 0.
+fn lift([x, y]: [f64; 2]) -> [f64; 3] {
+    [x, y, 0.0]
+}
+
 /// The L2 norm of `velocity - exact` at the quadrature points of level `level` of `mesh`, by
 /// the quadrature of a discretization of the level. Collective.
 fn velocity_l2_error(
     mesh: &Mesh,
     level: usize,
     velocity: &[[f64; 3]],
-    exact: impl Fn([f64; 2]) -> [f64; 2],
+    exact: impl Fn([f64; 3]) -> [f64; 3],
 ) -> f64 {
     let disc = Discretization::new(mesh, level, &ceed(), 1).unwrap();
     assert_eq!(velocity.len(), disc.num_quadrature_points());
@@ -91,8 +111,8 @@ fn velocity_l2_error(
         .zip(disc.quadrature_points())
         .zip(disc.quadrature_weights())
         .map(|((u, &x), w)| {
-            let e = exact(xy(x));
-            w * ((u[0] - e[0]).powi(2) + (u[1] - e[1]).powi(2))
+            let e = exact(x);
+            w * ((u[0] - e[0]).powi(2) + (u[1] - e[1]).powi(2) + (u[2] - e[2]).powi(2))
         })
         .sum();
     disc.dm().comm().sum_real(local).unwrap().sqrt()
@@ -100,7 +120,7 @@ fn velocity_l2_error(
 
 /// Asserts that the velocity of `flow`, conservative and primal, is `expected` at every
 /// quadrature point of every level of `mesh`, within `1e-10`.
-fn assert_uniform_velocity(mesh: &Mesh, flow: &Flow, expected: [f64; 2]) {
+fn assert_uniform_velocity(mesh: &Mesh, flow: &Flow, expected: [f64; 3]) {
     for level in 0..mesh.levels().len() {
         let disc = Discretization::new(mesh, level, &ceed(), 1).unwrap();
         for velocity in [flow.velocity(level), flow.primal_velocity(level)] {
@@ -110,7 +130,7 @@ fn assert_uniform_velocity(mesh: &Mesh, flow: &Flow, expected: [f64; 2]) {
                 "level {level}"
             );
             for (u, x) in velocity.iter().zip(disc.quadrature_points()) {
-                for c in 0..2 {
+                for c in 0..3 {
                     assert!(
                         (u[c] - expected[c]).abs() < 1e-10,
                         "level {level} at {x:?}: {u:?}, expected {expected:?}"
@@ -121,127 +141,153 @@ fn assert_uniform_velocity(mesh: &Mesh, flow: &Flow, expected: [f64; 2]) {
     }
 }
 
-/// The edges of one level of a mesh, to read the edge fluxes of a flow
-/// ([`Flow::edge_fluxes`]): each in the direction of the reference normal of its edge, the
-/// vector from its first vertex to its second (in the order of its cone) turned by -90 degrees.
-struct Edges {
+/// The facets of one level of a mesh (edges in 2D, triangles in 3D), to read the fluxes of a
+/// flow: out of each local cell through the facets of its cone ([`Flow::cell_fluxes`]) and out of
+/// the domain through each facet of the boundary ([`Flow::boundary_fluxes`]).
+struct Facets {
     disc: Discretization,
     level: usize,
 }
 
-impl Edges {
-    fn new(mesh: &Mesh, level: usize) -> Edges {
-        Edges {
+impl Facets {
+    fn new(mesh: &Mesh, level: usize) -> Facets {
+        Facets {
             disc: Discretization::new(mesh, level, &ceed(), 1).unwrap(),
             level,
         }
     }
 
-    fn at(&self, vertex: Point) -> [f64; 2] {
-        let dm = self.disc.dm();
-        xy(self.disc.node_coordinates()[dm.local_dofs(vertex).unwrap().start])
-    }
-
-    /// 1 if the reference normal of `edge` points out of `cell`, else -1.
-    fn outward(&self, cell: Point, edge: Point) -> f64 {
-        let dm = self.disc.dm();
-        let vertices = dm.depth_stratum(0).unwrap();
-        let corners: Vec<[f64; 2]> = dm
-            .closure(cell)
-            .unwrap()
-            .into_iter()
-            .filter(|p| vertices.contains(p))
-            .map(|v| self.at(v))
-            .collect();
-        assert_eq!(corners.len(), 3);
-        let centroid = [0, 1].map(|c| corners.iter().map(|x| x[c]).sum::<f64>() / 3.0);
-        let &[a, b] = dm.cone(edge).unwrap().as_slice() else {
-            panic!("edge {edge}");
-        };
-        let ([xa, ya], [xb, yb]) = (self.at(a), self.at(b));
-        let normal = [yb - ya, xa - xb];
-        let middle = [0.5 * (xa + xb), 0.5 * (ya + yb)];
-        let out = normal[0] * (middle[0] - centroid[0]) + normal[1] * (middle[1] - centroid[1]);
-        if out > 0.0 { 1.0 } else { -1.0 }
-    }
-
-    /// The edge fluxes of `flow` on the level, checked to be one per local edge.
-    fn fluxes<'a>(&self, flow: &'a Flow) -> &'a [f64] {
-        let fluxes = flow.edge_fluxes(self.level);
-        let edges = self.disc.dm().depth_stratum(1).unwrap();
-        assert_eq!(fluxes.len(), edges.len(), "level {}", self.level);
+    /// The fluxes of `flow` out of each local cell through the facets of its cone, checked to be
+    /// one per local cell, with a fourth entry of 0 in 2D.
+    fn cell_fluxes<'a>(&self, flow: &'a Flow) -> &'a [[f64; 4]] {
+        let fluxes = flow.cell_fluxes(self.level);
+        let cells = self.disc.dm().height_stratum(0).unwrap();
+        assert_eq!(fluxes.len(), cells.len(), "level {}", self.level);
+        if self.disc.dimension() == 2 {
+            assert!(fluxes.iter().all(|f| f[3] == 0.0), "level {}", self.level);
+        }
         fluxes
     }
 
-    /// The fluxes of `flow` out of each local cell through its three edges.
-    fn cell_fluxes(&self, flow: &Flow) -> Vec<[f64; 3]> {
-        let fluxes = self.fluxes(flow);
+    /// The fluxes of `flow` out of the domain through the facets of the boundary on this
+    /// process, checked to be sorted by facet, each of one cell.
+    fn boundary<'a>(&self, flow: &'a Flow) -> &'a [(Point, f64)] {
+        let fluxes = flow.boundary_fluxes(self.level);
+        assert!(fluxes.is_sorted_by_key(|(point, _)| *point));
         let dm = self.disc.dm();
-        let edges = dm.depth_stratum(1).unwrap();
-        dm.height_stratum(0)
-            .unwrap()
-            .map(|cell| {
-                let cone = dm.cone(cell).unwrap();
-                assert_eq!(cone.len(), 3);
-                [0, 1, 2]
-                    .map(|i| self.outward(cell, cone[i]) * fluxes[(cone[i] - edges.start) as usize])
-            })
-            .collect()
+        for (facet, _) in fluxes {
+            assert_eq!(dm.support(*facet).unwrap().len(), 1, "facet {facet}");
+        }
+        fluxes
     }
 
-    /// The local edges the tag `tag` marks.
-    fn tagged(&self, tag: &str) -> Vec<Point> {
+    /// The largest absolute sum of the fluxes out of a local cell, and the largest absolute cell
+    /// flux, of `flow`.
+    fn cell_sums(&self, flow: &Flow) -> (f64, f64) {
+        let cells = self.cell_fluxes(flow);
+        let scale = cells.iter().flatten().fold(0.0_f64, |m, f| m.max(f.abs()));
+        let worst = cells
+            .iter()
+            .map(|f| (f[0] + f[1] + f[2] + f[3]).abs())
+            .fold(0.0, f64::max);
+        (worst, scale)
+    }
+
+    /// The facets of the boundary on this process the tag `tag` marks, with the flux of `flow`
+    /// out of the domain through each; some on some process.
+    fn tagged(&self, flow: &Flow, tag: &str) -> Vec<(Point, f64)> {
         let dm = self.disc.dm();
-        let edges = dm.depth_stratum(1).unwrap();
-        let mut points = Vec::new();
+        let mut points = std::collections::BTreeSet::new();
         for value in dm.label_values(tag).unwrap() {
             points.extend(dm.stratum_points(tag, value).unwrap());
         }
-        points.retain(|p| edges.contains(p));
+        let tagged: Vec<(Point, f64)> = self
+            .boundary(flow)
+            .iter()
+            .filter(|(facet, _)| points.contains(facet))
+            .copied()
+            .collect();
         assert!(
             dm.comm()
-                .sum_int(points.len() as petsc::sys::PetscInt)
+                .sum_int(tagged.len() as petsc::sys::PetscInt)
                 .unwrap()
                 > 0,
             "{tag}"
         );
-        points
+        tagged
     }
 
-    /// The flow of `flow` into the domain through the edges of the tag `tag`, each edge counted
-    /// on the process which owns it. Collective.
+    /// The flow of `flow` into the domain through the facets of the tag `tag`. Collective.
     fn inflow(&self, flow: &Flow, tag: &str) -> f64 {
-        let fluxes = self.fluxes(flow);
-        let dm = self.disc.dm();
-        let edges = dm.depth_stratum(1).unwrap();
-        let ghosts = dm.ghost_points().unwrap();
-        let local: f64 = self
-            .tagged(tag)
-            .into_iter()
-            .filter(|edge| ghosts.binary_search(edge).is_err())
-            .map(|edge| {
-                let &[cell] = dm.support(edge).unwrap().as_slice() else {
-                    panic!("edge {edge} of {tag} inside the domain");
-                };
-                -self.outward(cell, edge) * fluxes[(edge - edges.start) as usize]
-            })
-            .sum();
-        dm.comm().sum_real(local).unwrap()
+        let local: f64 = self.tagged(flow, tag).iter().map(|(_, f)| -f).sum();
+        self.disc.dm().comm().sum_real(local).unwrap()
     }
 
-    /// The sum of the absolute edge fluxes of `flow` over the edges, each counted on the process
-    /// which owns it. Collective.
+    /// The sum of the absolute fluxes of `flow` through the facets, each counted once: half the
+    /// sum over the cells and the boundary. Collective.
     fn total(&self, flow: &Flow) -> f64 {
-        let fluxes = self.fluxes(flow);
-        let dm = self.disc.dm();
-        let edges = dm.depth_stratum(1).unwrap();
-        let ghosts = dm.ghost_points().unwrap();
-        let local: f64 = edges
-            .clone()
-            .filter(|edge| ghosts.binary_search(edge).is_err())
-            .map(|edge| fluxes[(edge - edges.start) as usize].abs())
+        let cells: f64 = self
+            .cell_fluxes(flow)
+            .iter()
+            .flatten()
+            .map(|f| f.abs())
             .sum();
-        dm.comm().sum_real(local).unwrap()
+        let boundary: f64 = self.boundary(flow).iter().map(|(_, f)| f.abs()).sum();
+        let local = 0.5 * (cells + boundary);
+        self.disc.dm().comm().sum_real(local).unwrap()
+    }
+
+    /// The coordinates of the vertices of the closure of `point`, in its order.
+    fn corners(&self, point: Point) -> Vec<[f64; 3]> {
+        let dm = self.disc.dm();
+        let vertices = dm.depth_stratum(0).unwrap();
+        let nodes = self.disc.node_coordinates();
+        dm.closure(point)
+            .unwrap()
+            .into_iter()
+            .filter(|p| vertices.contains(p))
+            .map(|v| nodes[dm.local_dofs(v).unwrap().start])
+            .collect()
+    }
+
+    /// For each local cell and each facet of its cone: the facet, its middle (the mean of its
+    /// vertices) and the flux of `flow` through it in the direction of its reference normal,
+    /// the normal whose first nonzero coordinate is positive (the same from both cells of the
+    /// facet, and for the same facet of two meshes).
+    fn by_facet(&self, flow: &Flow) -> Vec<(Point, [f64; 3], f64)> {
+        let dm = self.disc.dm();
+        let fluxes = self.cell_fluxes(flow);
+        let mean = |x: &[[f64; 3]]| {
+            [0, 1, 2].map(|c| x.iter().map(|p| p[c]).sum::<f64>() / x.len() as f64)
+        };
+        let mut facets = Vec::new();
+        for (cell, flux) in dm.height_stratum(0).unwrap().zip(fluxes) {
+            let centroid = mean(&self.corners(cell));
+            for (i, facet) in dm.cone(cell).unwrap().into_iter().enumerate() {
+                let x = self.corners(facet);
+                let d = |k: usize| [0, 1, 2].map(|c| x[k][c] - x[0][c]);
+                let normal = if x.len() == 2 {
+                    let e = d(1);
+                    [e[1], -e[0], 0.0]
+                } else {
+                    let (u, v) = (d(1), d(2));
+                    [
+                        u[1] * v[2] - u[2] * v[1],
+                        u[2] * v[0] - u[0] * v[2],
+                        u[0] * v[1] - u[1] * v[0],
+                    ]
+                };
+                let scale = normal.iter().fold(0.0_f64, |m, n| m.max(n.abs()));
+                let first = normal.iter().find(|n| n.abs() > 1e-9 * scale).unwrap();
+                let reference = normal.map(|n| n * first.signum());
+                let middle = mean(&x);
+                let out: f64 = (0..3)
+                    .map(|c| reference[c] * (middle[c] - centroid[c]))
+                    .sum();
+                facets.push((facet, middle, out.signum() * flux[i]));
+            }
+        }
+        facets
     }
 }
 
@@ -258,7 +304,7 @@ fn uniform(p: &Petsc) -> (Mesh, Flow) {
 fn uniform_flow() {
     let p = Petsc::init(&[]).unwrap();
     let (mesh, flow) = uniform(&p);
-    assert_uniform_velocity(&mesh, &flow, [2.0, 0.0]);
+    assert_uniform_velocity(&mesh, &flow, [2.0, 0.0, 0.0]);
 
     // Through the left side 2 um^2/s flow in, through the right side out.
     let flows = flow.tag_flows();
@@ -295,23 +341,46 @@ fn uniform_flow() {
         .unwrap();
 }
 
-/// A manufactured pressure on the unit square, Dirichlet values on all four sides.
+/// A manufactured pressure on the unit square or the unit cube, Dirichlet values on all sides.
 struct Manufactured {
     viscosity: f64,
     /// `k_along`, `k_across`.
     k: [f64; 2],
-    /// The direction map.
-    direction: fn([f64; 2]) -> f64,
-    /// The constant permeability tensor of `k` and `direction`, `[K00, K01, K11]`.
-    tensor: [f64; 3],
-    pressure: fn([f64; 2]) -> f64,
-    gradient: fn([f64; 2]) -> [f64; 2],
-    /// The second derivatives `[p_xx, p_xy, p_yy]`.
-    hessian: fn([f64; 2]) -> [f64; 3],
+    /// `g0` of the direction.
+    g0: f64,
+    /// The direction map: a raster map on the unit square, a vertex map on the unit cube.
+    direction: fn([f64; 3]) -> f64,
+    /// The constant permeability tensor of `k` and `direction`, `[K00, K01, K02, K11, K12,
+    /// K22]`.
+    tensor: [f64; 6],
+    pressure: fn([f64; 3]) -> f64,
+    gradient: fn([f64; 3]) -> [f64; 3],
+    /// The second derivatives `[p_xx, p_xy, p_xz, p_yy, p_yz, p_zz]`.
+    hessian: fn([f64; 3]) -> [f64; 6],
+    /// The mesh at each refinement of `refinements`, with the sides `sides`.
+    mesh: fn(&Petsc, u32) -> Mesh,
+    sides: &'static [&'static str],
+    refinements: &'static [u32],
 }
 
-/// `g0` of the manufactured solutions: far below the gradient of their direction maps.
+/// `g0` of the manufactured solutions on the unit square: far below the gradient of their
+/// direction maps.
 const G0: f64 = 1e-6;
+
+/// The permeability `K = k_across I + (k_along - k_across) g g^T / (|g|^2 + g0^2)` of the constant
+/// gradient `g` of a direction map, `[K00, K01, K02, K11, K12, K22]`.
+fn tensor([k_along, k_across]: [f64; 2], g0: f64, g: [f64; 3]) -> [f64; 6] {
+    let s = (k_along - k_across) / (g[0] * g[0] + g[1] * g[1] + g[2] * g[2] + g0 * g0);
+    let along = |i: usize, j: usize| s * g[i] * g[j];
+    [
+        k_across + along(0, 0),
+        along(0, 1),
+        along(0, 2),
+        k_across + along(1, 1),
+        along(1, 2),
+        k_across + along(2, 2),
+    ]
+}
 
 impl Manufactured {
     /// The harmonic `p = sin(pi x / 2) cosh(pi y / 2)` with isotropic `k = 2`, `mu = 1`.
@@ -319,22 +388,33 @@ impl Manufactured {
         Manufactured {
             viscosity: 1.0,
             k: [2.0, 2.0],
-            direction: |[x, y]| x + 0.5 * y,
-            tensor: [2.0, 0.0, 2.0],
-            pressure: |[x, y]| (PI * x / 2.0).sin() * (PI * y / 2.0).cosh(),
-            gradient: |[x, y]| {
+            g0: G0,
+            direction: |[x, y, _]| x + 0.5 * y,
+            tensor: [2.0, 0.0, 0.0, 2.0, 0.0, 2.0],
+            pressure: |[x, y, _]| (PI * x / 2.0).sin() * (PI * y / 2.0).cosh(),
+            gradient: |[x, y, _]| {
                 let (a, b) = (PI * x / 2.0, PI * y / 2.0);
-                [PI / 2.0 * a.cos() * b.cosh(), PI / 2.0 * a.sin() * b.sinh()]
+                [
+                    PI / 2.0 * a.cos() * b.cosh(),
+                    PI / 2.0 * a.sin() * b.sinh(),
+                    0.0,
+                ]
             },
-            hessian: |[x, y]| {
+            hessian: |[x, y, _]| {
                 let (a, b) = (PI * x / 2.0, PI * y / 2.0);
                 let c = PI * PI / 4.0;
                 [
                     -c * a.sin() * b.cosh(),
                     c * a.cos() * b.sinh(),
+                    0.0,
                     c * a.sin() * b.cosh(),
+                    0.0,
+                    0.0,
                 ]
             },
+            mesh: unit_square,
+            sides: &SIDES,
+            refinements: &REFINEMENTS,
         }
     }
 
@@ -342,105 +422,107 @@ impl Manufactured {
     /// `g = (1, 0.5)` of the map `x + 0.5 y`, `mu = 0.5`:
     /// `K = I + 2 g g^T / (|g|^2 + g0^2)`.
     fn anisotropic() -> Manufactured {
-        let g = [1.0, 0.5];
-        let s = 2.0 / (g[0] * g[0] + g[1] * g[1] + G0 * G0);
         Manufactured {
             viscosity: 0.5,
             k: [3.0, 1.0],
-            direction: |[x, y]| x + 0.5 * y,
-            tensor: [
-                1.0 + s * g[0] * g[0],
-                s * g[0] * g[1],
-                1.0 + s * g[1] * g[1],
-            ],
-            pressure: |[x, y]| (PI * x).sin() * (PI * y).sin() + x,
-            gradient: |[x, y]| {
+            g0: G0,
+            direction: |[x, y, _]| x + 0.5 * y,
+            tensor: tensor([3.0, 1.0], G0, [1.0, 0.5, 0.0]),
+            pressure: |[x, y, _]| (PI * x).sin() * (PI * y).sin() + x,
+            gradient: |[x, y, _]| {
                 let (a, b) = (PI * x, PI * y);
-                [PI * a.cos() * b.sin() + 1.0, PI * a.sin() * b.cos()]
+                [PI * a.cos() * b.sin() + 1.0, PI * a.sin() * b.cos(), 0.0]
             },
-            hessian: |[x, y]| {
+            hessian: |[x, y, _]| {
                 let (a, b) = (PI * x, PI * y);
                 let c = PI * PI;
                 [
                     -c * a.sin() * b.sin(),
                     c * a.cos() * b.cos(),
+                    0.0,
                     -c * a.sin() * b.sin(),
+                    0.0,
+                    0.0,
                 ]
             },
+            mesh: unit_square,
+            sides: &SIDES,
+            refinements: &REFINEMENTS,
         }
     }
 
     /// The velocity `-K grad p / mu`.
-    fn velocity(&self, x: [f64; 2]) -> [f64; 2] {
-        let [k00, k01, k11] = self.tensor;
-        let [px, py] = (self.gradient)(x);
+    fn velocity(&self, x: [f64; 3]) -> [f64; 3] {
+        let [k00, k01, k02, k11, k12, k22] = self.tensor;
+        let [px, py, pz] = (self.gradient)(x);
         [
-            -(k00 * px + k01 * py) / self.viscosity,
-            -(k01 * px + k11 * py) / self.viscosity,
+            -(k00 * px + k01 * py + k02 * pz) / self.viscosity,
+            -(k01 * px + k11 * py + k12 * pz) / self.viscosity,
+            -(k02 * px + k12 * py + k22 * pz) / self.viscosity,
         ]
     }
 
     /// The source `-div(K grad p) / mu` (K constant).
-    fn source(&self, x: [f64; 2]) -> f64 {
-        let [k00, k01, k11] = self.tensor;
-        let [pxx, pxy, pyy] = (self.hessian)(x);
-        -(k00 * pxx + 2.0 * k01 * pxy + k11 * pyy) / self.viscosity
+    fn source(&self, x: [f64; 3]) -> f64 {
+        let [k00, k01, k02, k11, k12, k22] = self.tensor;
+        let [pxx, pxy, pxz, pyy, pyz, pzz] = (self.hessian)(x);
+        -(k00 * pxx + 2.0 * k01 * pxy + k11 * pyy + 2.0 * (k02 * pxz + k12 * pyz) + k22 * pzz)
+            / self.viscosity
     }
 
-    /// The flow on `mesh`, with Dirichlet values from the pressure on all four sides.
+    /// The flow on `mesh`, with Dirichlet values from the pressure on all sides.
     fn solve(&self, test: &str, mesh: &Mesh) -> Flow {
-        let boundaries: Vec<(&str, f64)> = SIDES.iter().map(|&side| (side, 0.0)).collect();
-        let perfusion = perfusion(self.viscosity, self.k, G0, &boundaries);
+        let boundaries: Vec<(&str, f64)> = self.sides.iter().map(|&side| (side, 0.0)).collect();
+        let perfusion = perfusion(self.viscosity, self.k, self.g0, &boundaries);
         let scratch = Scratch::new(test);
-        let maps = read_maps(&[scratch.map("direction", PIXELS, self.direction)], mesh);
-        let pressure = |x| (self.pressure)(xy(x));
-        Flow::solve_manufactured(mesh, &perfusion, &maps, &ceed(), "", &pressure, &|x| {
-            self.source(xy(x))
+        let maps = direction_maps(&scratch, mesh, self.direction);
+        Flow::solve_manufactured(mesh, &perfusion, &maps, &ceed(), "", &self.pressure, &|x| {
+            self.source(x)
         })
         .unwrap()
     }
 
     /// The L2 errors of the pressure, the primal velocity and the conservative velocity on the
-    /// finest level at each of `REFINEMENTS`, and the results which `parallel_on_*_processes`
+    /// finest level at each of the refinements, and the results which `parallel_on_*_processes`
     /// compares between process counts: the L2 norms of pressure and velocities, the flows
-    /// through the sides, and the sums of the edge fluxes (through each side, and of their
+    /// through the sides, and the sums of the facet fluxes (through each side, and of their
     /// absolute values).
     fn errors(&self, p: &Petsc, test: &str) -> (Vec<[f64; 3]>, Vec<f64>) {
         let mut errors = Vec::new();
         let mut results = Vec::new();
-        for refinements in REFINEMENTS {
-            let mesh = unit_square(p, refinements);
+        for &refinements in self.refinements {
+            let mesh = (self.mesh)(p, refinements);
             let flow = self.solve(test, &mesh);
             let finest = mesh.levels().len() - 1;
             let (primal, velocity) = (flow.primal_velocity(finest), flow.velocity(finest));
             errors.push([
-                flow.pressure_l2_error(|x| (self.pressure)(xy(x))).unwrap(),
+                flow.pressure_l2_error(self.pressure).unwrap(),
                 velocity_l2_error(&mesh, finest, primal, |x| self.velocity(x)),
                 velocity_l2_error(&mesh, finest, velocity, |x| self.velocity(x)),
             ]);
             results.push(flow.pressure_l2_error(|_| 0.0).unwrap());
-            results.push(velocity_l2_error(&mesh, finest, primal, |_| [0.0; 2]));
-            results.push(velocity_l2_error(&mesh, finest, velocity, |_| [0.0; 2]));
+            results.push(velocity_l2_error(&mesh, finest, primal, |_| [0.0; 3]));
+            results.push(velocity_l2_error(&mesh, finest, velocity, |_| [0.0; 3]));
             let flows: Vec<f64> = flow.tag_flows().iter().map(|&(_, q)| q).collect();
             self.assert_conserved(&flow, &flows);
             results.extend(flows);
-            let edges = Edges::new(&mesh, finest);
-            results.extend(SIDES.map(|side| edges.inflow(&flow, side)));
-            results.push(edges.total(&flow));
+            let facets = Facets::new(&mesh, finest);
+            results.extend(self.sides.iter().map(|side| facets.inflow(&flow, side)));
+            results.push(facets.total(&flow));
         }
         (errors, results)
     }
 
-    /// Asserts that the flows `flows` through the four sides balance the source: the inflow
-    /// through the whole boundary is `-int f`, by the quadrature of the load, up to the
-    /// residual of the solve.
+    /// Asserts that the flows `flows` through the sides balance the source: the inflow through
+    /// the whole boundary is `-int f`, by the quadrature of the load, up to the residual of the
+    /// solve.
     fn assert_conserved(&self, flow: &Flow, flows: &[f64]) {
         let disc = flow.discretization();
         let local: f64 = disc
             .quadrature_points()
             .iter()
             .zip(disc.quadrature_weights())
-            .map(|(&x, w)| w * self.source(xy(x)))
+            .map(|(&x, w)| w * self.source(x))
             .sum();
         let source = disc.dm().comm().sum_real(local).unwrap();
         let inflow: f64 = flows.iter().sum();
@@ -470,10 +552,11 @@ fn orders(errors: &[[f64; 3]]) -> Vec<[f64; 3]> {
 }
 
 /// Asserts the orders of the pressure errors and the primal velocity errors between successive
-/// refinements are at least `2 - 0.1` and `1 - 0.1`.
-fn assert_orders(errors: &[[f64; 3]]) {
+/// refinements are at least `pressure_bound` (1.9 in 2D, 1.85 in 3D, where the meshes are
+/// coarser) and `1 - 0.1`.
+fn assert_orders(errors: &[[f64; 3]], pressure_bound: f64) {
     for [pressure, primal, _] in orders(errors) {
-        assert!(pressure >= 1.9, "pressure order {pressure}");
+        assert!(pressure >= pressure_bound, "pressure order {pressure}");
         assert!(primal >= 0.9, "primal velocity order {primal}");
     }
 }
@@ -493,14 +576,14 @@ fn assert_conservative_orders(errors: &[[f64; 3]]) {
 fn pressure_order_isotropic() {
     let p = Petsc::init(&[]).unwrap();
     let (errors, _) = Manufactured::isotropic().errors(&p, "pressure_order_isotropic");
-    assert_orders(&errors);
+    assert_orders(&errors, 1.9);
 }
 
 #[test]
 fn pressure_order_anisotropic() {
     let p = Petsc::init(&[]).unwrap();
     let (errors, _) = Manufactured::anisotropic().errors(&p, "pressure_order_anisotropic");
-    assert_orders(&errors);
+    assert_orders(&errors, 1.9);
 }
 
 /// The edge of the square of `lobule_toy.msh` ([0, `LOBULE`] x [0, `LOBULE`] um, holes of radius
@@ -636,13 +719,12 @@ fn tagged_mesh_errors(p: &Petsc, test: &str) -> Vec<[f64; 3]> {
         let finest = mesh.levels().len() - 1;
         errors.push([
             flow.pressure_l2_error(|x| lobule::pressure(xy(x))).unwrap(),
-            velocity_l2_error(
-                &mesh,
-                finest,
-                flow.primal_velocity(finest),
-                lobule::velocity,
-            ),
-            velocity_l2_error(&mesh, finest, flow.velocity(finest), lobule::velocity),
+            velocity_l2_error(&mesh, finest, flow.primal_velocity(finest), |x| {
+                lift(lobule::velocity(xy(x)))
+            }),
+            velocity_l2_error(&mesh, finest, flow.velocity(finest), |x| {
+                lift(lobule::velocity(xy(x)))
+            }),
         ]);
         // The flows through the three tags balance the source, `-int f`.
         let flows = flow.tag_flows();
@@ -673,7 +755,10 @@ fn tagged_mesh_errors(p: &Petsc, test: &str) -> Vec<[f64; 3]> {
 #[test]
 fn pressure_order_on_tagged_mesh() {
     let p = Petsc::init(&[]).unwrap();
-    assert_orders(&tagged_mesh_errors(&p, "pressure_order_on_tagged_mesh"));
+    assert_orders(
+        &tagged_mesh_errors(&p, "pressure_order_on_tagged_mesh"),
+        1.9,
+    );
 }
 
 /// The conservative velocity converges at order 1 as the primal one, on the manufactured flows
@@ -731,13 +816,8 @@ fn element_fluxes_sum_to_zero() {
     let p = Petsc::init(&[]).unwrap();
     for (mesh, flow, _) in conservation_cases(&p, "element_fluxes_sum_to_zero") {
         for level in 0..mesh.levels().len() {
-            let cells = Edges::new(&mesh, level).cell_fluxes(&flow);
-            let scale = cells.iter().flatten().fold(0.0_f64, |m, f| m.max(f.abs()));
+            let (worst, scale) = Facets::new(&mesh, level).cell_sums(&flow);
             assert!(scale > 0.0);
-            let worst = cells
-                .iter()
-                .map(|f| (f[0] + f[1] + f[2]).abs())
-                .fold(0.0, f64::max);
             println!("level {level}: largest flux {scale:e}, largest cell sum {worst:e}");
             assert!(
                 worst <= 1e-12 * scale,
@@ -753,12 +833,9 @@ fn no_flux_through_walls_without_pressure() {
     let p = Petsc::init(&[]).unwrap();
     for (mesh, flow, walls) in conservation_cases(&p, "no_flux_through_walls_without_pressure") {
         for level in 0..mesh.levels().len() {
-            let edges = Edges::new(&mesh, level);
-            let fluxes = edges.fluxes(&flow);
-            let start = edges.disc.dm().depth_stratum(1).unwrap().start;
+            let facets = Facets::new(&mesh, level);
             for wall in &walls {
-                for edge in edges.tagged(wall) {
-                    let flux = fluxes[(edge - start) as usize];
+                for (edge, flux) in facets.tagged(&flow, wall) {
                     assert_eq!(flux, 0.0, "level {level}, {wall}, edge {edge}");
                 }
             }
@@ -781,9 +858,9 @@ fn tag_flows_equal_edge_flux_sums() {
     let manufactured = Manufactured::anisotropic().solve(test, &square);
     cases.push((square, manufactured));
     for (mesh, flow) in &cases {
-        let edges = Edges::new(mesh, mesh.levels().len() - 1);
+        let facets = Facets::new(mesh, mesh.levels().len() - 1);
         for (tag, q) in flow.tag_flows() {
-            let sum = edges.inflow(flow, tag);
+            let sum = facets.inflow(flow, tag);
             println!("{tag}: tag flow {q:e}, edge flux sum {sum:e}");
             assert!(
                 (sum - q).abs() <= 1e-10 * q.abs(),
@@ -831,33 +908,22 @@ fn pinched_boundary() {
     {
         let (mesh, flow) = pinched_flow(&p, "pinched_boundary", pressures).unwrap();
         for level in 0..mesh.levels().len() {
-            let edges = Edges::new(&mesh, level);
-            let fluxes = edges.fluxes(&flow);
-            let start = edges.disc.dm().depth_stratum(1).unwrap().start;
+            let facets = Facets::new(&mesh, level);
             for wall in walls {
-                for edge in edges.tagged(wall) {
-                    assert_eq!(
-                        fluxes[(edge - start) as usize],
-                        0.0,
-                        "level {level}, {wall}"
-                    );
+                for (_, flux) in facets.tagged(&flow, wall) {
+                    assert_eq!(flux, 0.0, "level {level}, {wall}");
                 }
             }
-            let cells = edges.cell_fluxes(&flow);
-            let scale = cells.iter().flatten().fold(0.0_f64, |m, f| m.max(f.abs()));
-            let worst = cells
-                .iter()
-                .map(|f| (f[0] + f[1] + f[2]).abs())
-                .fold(0.0, f64::max);
+            let (worst, scale) = facets.cell_sums(&flow);
             println!("{pressures:?}, level {level}: largest flux {scale:e}, cell sum {worst:e}");
             assert!(
                 worst <= 1e-12 * scale,
                 "level {level}: {worst:e} of {scale:e}"
             );
         }
-        let edges = Edges::new(&mesh, mesh.levels().len() - 1);
+        let facets = Facets::new(&mesh, mesh.levels().len() - 1);
         for (tag, q) in flow.tag_flows() {
-            let sum = edges.inflow(&flow, tag);
+            let sum = facets.inflow(&flow, tag);
             assert!(
                 (sum - q).abs() <= 1e-10 * q.abs(),
                 "{tag}: {sum} against {q}"
@@ -913,24 +979,13 @@ fn by_point<T: Copy, const N: usize>(points: &[[f64; N]], values: &[T]) -> HashM
         .collect()
 }
 
-/// The flux through each local edge of level `level` of `mesh` with the edges `edges`, by the
-/// middle of the edge, in the direction of the normal of the edge from its lower left vertex to
-/// the other turned by -90 degrees (the same edge of two meshes has the same direction).
-fn edge_fluxes_by_middle(edges: &Edges, flow: &Flow) -> Vec<([f64; 2], f64)> {
-    let fluxes = edges.fluxes(flow);
-    let dm = edges.disc.dm();
-    let stratum = dm.depth_stratum(1).unwrap();
-    stratum
-        .clone()
-        .map(|edge| {
-            let &[a, b] = dm.cone(edge).unwrap().as_slice() else {
-                panic!("edge {edge}");
-            };
-            let (a, b) = (edges.at(a), edges.at(b));
-            let sign = if a <= b { 1.0 } else { -1.0 };
-            let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-            (middle, sign * fluxes[(edge - stratum.start) as usize])
-        })
+/// The flux through each facet of the local cells of a level ([`Facets::by_facet`]), by the
+/// middle of the facet in the plane, in the direction of its reference normal.
+fn fluxes_by_middle(facets: &Facets, flow: &Flow) -> Vec<([f64; 2], f64)> {
+    facets
+        .by_facet(flow)
+        .into_iter()
+        .map(|(_, middle, flux)| (xy(middle), flux))
         .collect()
 }
 
@@ -973,8 +1028,7 @@ fn island_has_zero_flow() {
                 }
             }
         }
-        let edges = Edges::new(&mesh, level);
-        for (middle, flux) in edge_fluxes_by_middle(&edges, &flow) {
+        for (middle, flux) in fluxes_by_middle(&Facets::new(&mesh, level), &flow) {
             if on_island(middle) {
                 assert_eq!(flux, 0.0, "level {level}, {middle:?}");
             }
@@ -1027,13 +1081,12 @@ fn island_has_zero_flow() {
                 }
             }
         }
-        let rest_edges = Edges::new(&removed_mesh, level);
-        let (points, fluxes): (Vec<_>, Vec<_>) = edge_fluxes_by_middle(&rest_edges, &removed)
-            .into_iter()
-            .unzip();
+        let rest_facets = Facets::new(&removed_mesh, level);
+        let (points, fluxes): (Vec<_>, Vec<_>) =
+            fluxes_by_middle(&rest_facets, &removed).into_iter().unzip();
         let rest_fluxes = by_point(&points, &fluxes);
         let scale = fluxes.iter().fold(0.0_f64, |m, f| m.max(f.abs()));
-        for (middle, flux) in edge_fluxes_by_middle(&Edges::new(&mesh, level), &flow) {
+        for (middle, flux) in fluxes_by_middle(&Facets::new(&mesh, level), &flow) {
             if !on_island(middle) {
                 let other = rest_fluxes[&middle.map(f64::to_bits)];
                 assert!(
@@ -1079,12 +1132,12 @@ fn velocity_of_every_level_at_its_points() {
             .zip(species.quadrature_points())
             .zip(species.quadrature_weights())
             .map(|((u, &x), w)| {
-                let e = manufactured.velocity(xy(x));
+                let e = manufactured.velocity(x);
                 w * ((u[0] - e[0]).powi(2) + (u[1] - e[1]).powi(2))
             })
             .sum();
         let error = species.dm().comm().sum_real(local).unwrap().sqrt();
-        let norm = velocity_l2_error(&mesh, level, velocity, |_| [0.0; 2]);
+        let norm = velocity_l2_error(&mesh, level, velocity, |_| [0.0; 3]);
         errors.push(error / norm);
     }
     println!("relative velocity errors by level: {errors:?}");
@@ -1106,15 +1159,19 @@ fn isotropic_where_gradient_vanishes() {
     let along_y = perfusion(1.0, k, G0, &[("bottom", 1.0), ("top", 0.0)]);
     // A constant map: K = k_across I, whichever way the pressure falls.
     let flow = solve(test, &mesh, &along_x, |_| 0.5).unwrap();
-    assert_uniform_velocity(&mesh, &flow, [k_across, 0.0]);
+    assert_uniform_velocity(&mesh, &flow, [k_across, 0.0, 0.0]);
     let flow = solve(test, &mesh, &along_y, |_| 0.5).unwrap();
-    assert_uniform_velocity(&mesh, &flow, [0.0, k_across]);
+    assert_uniform_velocity(&mesh, &flow, [0.0, k_across, 0.0]);
     // A map of x: k_along along x (w = 1 / (1 + g0^2)), k_across along y.
     let w = 1.0 / (1.0 + G0 * G0);
     let flow = solve(test, &mesh, &along_x, |[x, _]| x).unwrap();
-    assert_uniform_velocity(&mesh, &flow, [k_across + w * (k_along - k_across), 0.0]);
+    assert_uniform_velocity(
+        &mesh,
+        &flow,
+        [k_across + w * (k_along - k_across), 0.0, 0.0],
+    );
     let flow = solve(test, &mesh, &along_y, |[x, _]| x).unwrap();
-    assert_uniform_velocity(&mesh, &flow, [0.0, k_across]);
+    assert_uniform_velocity(&mesh, &flow, [0.0, k_across, 0.0]);
 }
 
 #[test]
@@ -1222,14 +1279,14 @@ fn parity_results(p: &Petsc) -> Vec<f64> {
         results.push(flow.pressure_l2_error(|_| 0.0).unwrap());
         for level in 0..mesh.levels().len() {
             for velocity in [flow.velocity(level), flow.primal_velocity(level)] {
-                results.push(velocity_l2_error(&mesh, level, velocity, |_| [0.0; 2]));
+                results.push(velocity_l2_error(&mesh, level, velocity, |_| [0.0; 3]));
             }
-            results.push(Edges::new(&mesh, level).total(&flow));
+            results.push(Facets::new(&mesh, level).total(&flow));
         }
-        let edges = Edges::new(&mesh, mesh.levels().len() - 1);
+        let facets = Facets::new(&mesh, mesh.levels().len() - 1);
         for (tag, q) in flow.tag_flows() {
             results.push(*q);
-            results.push(edges.inflow(&flow, tag));
+            results.push(facets.inflow(&flow, tag));
         }
     }
     let (_, anisotropic) = Manufactured::anisotropic().errors(p, "parity_anisotropic");

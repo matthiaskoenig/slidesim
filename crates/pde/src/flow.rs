@@ -1,5 +1,5 @@
 //! Steady Darcy perfusion: the pressure of `-div(K grad p / mu) = 0` with fixed pressures on
-//! boundary tags, the conservative velocity of its equilibrated edge fluxes and the primal
+//! boundary tags, the conservative velocity of its equilibrated facet fluxes and the primal
 //! velocity `u = -K grad p / mu` at the quadrature points.
 
 use std::cell::RefCell;
@@ -64,11 +64,12 @@ const VELOCITY_UNIT: &str = "um/s";
 /// ([`Flow::primal_velocity`]) is not conservative: its normal component jumps between the
 /// cells, and does not vanish on walls without flow (the condition is natural, so weak). The
 /// velocity a transport is carried by ([`Flow::velocity`]) is conservative: the lowest-order
-/// Raviart-Thomas field of the fluxes through the edges ([`Flow::edge_fluxes`]), equilibrated
-/// from the residual of the discrete equations vertex patch by vertex patch (as Ladeveze, and
-/// Ainsworth and Oden; Larson and Niklasson 2004), so that the fluxes out of every cell add up
-/// to zero, the flux through each edge of a wall without pressure condition is zero, and the
-/// fluxes through the edges of each pressure tag add up to its flow ([`Flow::tag_flows`]). It
+/// Raviart-Thomas field of the fluxes through the facets of the cells, edges in 2D
+/// ([`Flow::cell_fluxes`], [`Flow::boundary_fluxes`]), equilibrated from the residual of the
+/// discrete equations vertex patch by vertex patch (as Ladeveze, and Ainsworth and Oden; Larson
+/// and Niklasson 2004), so that the fluxes out of every cell add up to zero, the flux through
+/// each facet of a wall without pressure condition is zero, and the fluxes through the facets
+/// of each pressure tag add up to its flow ([`Flow::tag_flows`]). It
 /// converges at the order of the primal velocity, 1. (A point where the boundary touches itself
 /// is two vertices of the mesh, one per side, see [`Mesh::load`]: no flow passes there.) Both
 /// are at the quadrature points, not projected onto a finite element space.
@@ -103,11 +104,11 @@ const VELOCITY_UNIT: &str = "um/s";
 /// Islands: a connected component of the mesh (cells joined through their edges) which no
 /// pressure tag reaches, for example a part of the domain bounded by walls alone, has a pressure
 /// determined up to a constant only. Its pressure is 0, every dof of it essential
-/// ([`Discretization::pinned_hierarchy`]): no flow, a velocity and edge fluxes of exactly zero
+/// ([`Discretization::pinned_hierarchy`]): no flow, a velocity and facet fluxes of exactly zero
 /// there, and the flow elsewhere as without it. [`Flow::islands`] tells their number and area.
 ///
 /// Processes: as for [`crate::Problem`], the results depend on the number of processes up to
-/// the tolerance of the linear solves: with the defaults, L2 norms, edge fluxes and flows
+/// the tolerance of the linear solves: with the defaults, L2 norms, facet fluxes and flows
 /// through the tags on 1, 2 and 3 processes agree within about `2e-12` relative on the unit
 /// square. The patch of a vertex at the boundary of the part of a process is solved on the
 /// level distributed with an overlap of one cell. Every error is the same on every process.
@@ -125,11 +126,12 @@ pub struct Flow {
     velocity: Vec<Vec<[f64; 3]>>,
     /// The primal velocity at the quadrature points of each level, coarse first.
     primal_velocity: Vec<Vec<[f64; 3]>>,
-    /// The flux through each local edge of each level, coarse first.
-    edge_fluxes: Vec<Vec<f64>>,
-    /// The conservative velocity at the Gauss points of the edges of the boundary of each
-    /// level, coarse first, sorted by edge.
-    edge_velocity: Vec<Vec<(Point, [[f64; 2]; 2])>>,
+    /// The fluxes out of each local cell through the facets of its cone, of each level, coarse
+    /// first.
+    cell_fluxes: Vec<Vec<[f64; 4]>>,
+    /// The flux out of the domain through each facet of the boundary on this process, of each
+    /// level, coarse first, sorted by facet.
+    boundary_fluxes: Vec<Vec<(Point, f64)>>,
     tag_flows: Vec<(String, f64)>,
     /// The islands of the finest level.
     islands: Floating,
@@ -250,8 +252,8 @@ impl Flow {
 
         let mut velocity = Vec::with_capacity(levels.len());
         let mut primal_velocity = Vec::with_capacity(levels.len());
-        let mut edge_fluxes = Vec::with_capacity(levels.len());
-        let mut edge_velocity = Vec::with_capacity(levels.len());
+        let mut cell_fluxes = Vec::with_capacity(levels.len());
+        let mut boundary_fluxes = Vec::with_capacity(levels.len());
         let mut solution = None;
         for (l, disc) in levels.iter().enumerate() {
             let (pressure, local) =
@@ -268,8 +270,8 @@ impl Flow {
             let fluxes =
                 Fluxes::equilibrate(disc, data[l].diffusion(), &source, &local, &essential)?;
             velocity.push(fluxes.velocity(disc));
-            edge_velocity.push(fluxes.edge_velocity(disc)?);
-            edge_fluxes.push(fluxes.edges().to_vec());
+            cell_fluxes.push(fluxes.cells().to_vec());
+            boundary_fluxes.push(fluxes.boundary().to_vec());
             solution = Some((pressure, local));
         }
         let (pressure, pressure_local) = solution.expect("a mesh has a level");
@@ -298,8 +300,8 @@ impl Flow {
             pressure_local,
             velocity,
             primal_velocity,
-            edge_fluxes,
-            edge_velocity,
+            cell_fluxes,
+            boundary_fluxes,
             tag_flows,
         })
     }
@@ -307,8 +309,8 @@ impl Flow {
     /// The conservative velocity (um/s) at the quadrature points of the local cells of level
     /// `level` of the mesh (coarse first), in the layout of
     /// [`Discretization::quadrature_points`] of any discretization of the level: the
-    /// lowest-order Raviart-Thomas field of the edge fluxes of the level
-    /// ([`Flow::edge_fluxes`]), from the pressure solved on that level (see [`Flow`]).
+    /// lowest-order Raviart-Thomas field of the facet fluxes of the level
+    /// ([`Flow::cell_fluxes`]), from the pressure solved on that level (see [`Flow`]).
     ///
     /// Panics if the mesh has no level `level`.
     pub fn velocity(&self, level: usize) -> &[[f64; 3]] {
@@ -324,19 +326,31 @@ impl Flow {
         &self.primal_velocity[level]
     }
 
-    /// The volume flux (um^2/s in 2D) through each local edge of level `level` of the mesh
-    /// (coarse first), in the order of the edges of the DM of the level (the same in every
-    /// discretization of it; the flux of edge point `e` at `e` minus the first edge point), in the
-    /// direction of the reference normal of the edge: the vector from its first vertex to its
-    /// second (in the order of its cone) turned by -90 degrees. The fluxes out of each cell add
-    /// up to zero, to rounding (with a source, as for [`Flow::solve_manufactured`], to its
-    /// integral over the cell); through an edge of a wall without pressure condition the flux is
-    /// zero; the fluxes through the edges of a pressure tag add up to its flow
-    /// ([`Flow::tag_flows`]). An edge on several processes has the same flux on each.
+    /// The volume flux (um^dim/s: um^2/s in 2D, um^3/s in 3D) out of each local cell of level
+    /// `level` of the mesh (coarse first) through each facet of its cone (edges in 2D, triangles
+    /// in 3D), in the order of the cone; the fourth entry is 0 in 2D. The cells are in the order
+    /// of the local cells (as in every discretization of the level). The fluxes out of each cell
+    /// add up to zero, to rounding (with a source, as for [`Flow::solve_manufactured`], to its
+    /// integral over the cell); the two cells of a facet have opposite fluxes through it, on
+    /// every process which has them.
     ///
     /// Panics if the mesh has no level `level`.
-    pub fn edge_fluxes(&self, level: usize) -> &[f64] {
-        &self.edge_fluxes[level]
+    pub fn cell_fluxes(&self, level: usize) -> &[[f64; 4]] {
+        &self.cell_fluxes[level]
+    }
+
+    /// The volume flux (um^dim/s) out of the domain through each facet of the boundary on this
+    /// process (each facet of the boundary is on one process), on level `level` of the mesh
+    /// (coarse first), by facet (a point of the DM of the level, the same in every discretization
+    /// of it), sorted. Through a facet of a wall without pressure condition it is exactly 0.0;
+    /// the fluxes through the facets of a pressure tag add up to minus its flow
+    /// ([`Flow::tag_flows`]). The normal component of the conservative velocity is constant on a
+    /// facet, the flux over the measure of the facet: for the advective boundary terms of a
+    /// transport problem ([`PointData::with_backflow`], [`crate::MassBalance`]).
+    ///
+    /// Panics if the mesh has no level `level`.
+    pub fn boundary_fluxes(&self, level: usize) -> &[(Point, f64)] {
+        &self.boundary_fluxes[level]
     }
 
     /// The net flow into the domain through each pressure tag (um^2/s in 2D, positive for
@@ -351,20 +365,6 @@ impl Flow {
     /// same on every process.
     pub fn islands(&self) -> Floating {
         self.islands
-    }
-
-    /// The conservative velocity (um/s, see [`Flow::velocity`]) at the two Gauss points of each
-    /// edge of the boundary of the domain on this process, on level `level` of the mesh (coarse
-    /// first), by edge (a point of the DM of the level, the same in every discretization of it),
-    /// sorted: the Raviart-Thomas field of the cell of the edge, whose normal component is the
-    /// flux through the edge over its length (zero on a wall without pressure condition). The
-    /// Gauss points go from the first vertex of the edge to the second, in the order of its
-    /// closure, at `1/2 -+ 1/(2 sqrt 3)` of its length. For the advective boundary term of a
-    /// transport problem ([`PointData::with_backflow`]).
-    ///
-    /// Panics if the mesh has no level `level`.
-    pub fn edge_velocity(&self, level: usize) -> &[(Point, [[f64; 2]; 2])] {
-        &self.edge_velocity[level]
     }
 
     /// The number of levels of the mesh of the flow: [`Flow::velocity`] has one per level.

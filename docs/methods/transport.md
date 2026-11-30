@@ -144,9 +144,13 @@ they changed the numbers once (see `docs/results/2026-11-parallel.md`).
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has
 zero diffusive flux. With advection, a tag through which the flow enters needs a Dirichlet
-condition, and where the flow leaves without a condition the outflow is free. At each Gauss point
-of a boundary edge without a Dirichlet condition where \(\mathbf{w} \cdot \mathbf{n} < 0\), the
-term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective flux from entering.
+condition, and where the flow leaves without a condition the outflow is free. On a boundary facet
+(an edge in 2D, a triangle in 3D) without a Dirichlet condition where
+\(\mathbf{w} \cdot \mathbf{n} < 0\), the term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\),
+lumped, keeps advective flux from entering. The normal component of the conservative velocity is
+constant on a facet, the flux \(F\) through it over its measure, so the term needs no quadrature
+on the facet: \(\max(0, -F) / d\) on the diagonal at each of its \(d\) vertices (\(d\) the
+dimension).
 
 ## Time stepping and solvers
 
@@ -354,7 +358,8 @@ changed per field from the study or the command line ([Running a study](../usage
 
 The diffusive inflow at a Dirichlet tag is the consistent flux, the residual of the discrete
 equations there (the low-order operator and the limited fluxes of its edges); the advective part
-is the flux of the velocity times the concentration at the Gauss points of the edges. Summed over
+is the flux through each boundary facet times the mean of the concentration at its vertices
+(exact for the constant normal velocity and the linear concentration on the facet). Summed over
 all nodes, the artificial diffusion and the limited fluxes cancel edge by edge, and the lumped
 terms have the sums of the consistent ones, so the balance has the terms of the Galerkin form.
 The terms are integrated by the weights of the BDF steps (the limited fluxes, which depend on the

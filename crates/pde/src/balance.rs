@@ -9,9 +9,8 @@ use std::sync::Arc;
 use petsc::{InsertMode, Point, Vector};
 
 use crate::afc::Edges;
-use crate::discretization::EDGE_GAUSS;
 use crate::operators::PointValues;
-use crate::{Discretization, PdeError, PointData, Result, SourceField, Terms, Transport};
+use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
 
 /// The name of the entry of [`MassBalance::boundary`] for the edges of the boundary which no tag
 /// marks.
@@ -82,9 +81,9 @@ pub const UNTAGGED: &str = "(untagged)";
 ///
 /// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`.
 ///
-/// The velocity on an edge of the boundary is that of the flow at its Gauss points
-/// ([`crate::Flow::edge_velocity`]): the conservative velocity of its cell, whose normal
-/// component is zero on a wall without flow, so no substance leaves there.
+/// The flow through a facet of the boundary is that of the flow ([`crate::Flow::boundary_fluxes`]):
+/// the flux of the conservative velocity of its cell, whose normal component is constant on the
+/// facet and zero on a wall without flow, so no substance leaves there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MassBalance {
     pub storage_rate: f64,
@@ -98,9 +97,11 @@ pub struct MassBalance {
 /// The inflow through the edges of the boundary one tag counts for (see [`MassBalance`]), in
 /// mM*um^2/s, positive into the domain, as three parts:
 ///
-/// - `advective`: minus the advective flux by the Gauss points of the edges, `-int (u . n) c`
-///   on an edge a Dirichlet tag marks (in and out), else `-int (u . n)^+ c` (the outflow; the
-///   backflow term lets nothing in); zero without advection;
+/// - `advective`: minus the advective flux through the facets, `-int (u . n) c` on a facet a
+///   Dirichlet tag marks (in and out), else `-int (u . n)^+ c` (the outflow; the backflow term
+///   lets nothing in); zero without advection. With `u . n` constant on a facet and `c` linear,
+///   `int (u . n) c = F mean(c)` for the flux `F` through the facet and the mean of `c` at its
+///   vertices;
 /// - `diffusive`: at a Dirichlet tag the consistent flux `sum R_i` over its dofs (a dof of
 ///   several Dirichlet tags counts for the one listed last, as its value does); at a flux tag
 ///   `int q` over its edges; zero elsewhere (free outflow: no diffusive flux);
@@ -140,9 +141,9 @@ pub(crate) struct Setup<'a> {
     pub(crate) edge_tags: &'a [String],
     /// The edges of the low-order operator of `disc`.
     pub(crate) edges: &'a Arc<Edges>,
-    /// The velocity at the Gauss points of the edges of the boundary of `disc`, sorted by edge;
-    /// none without advection.
-    pub(crate) edge_velocity: &'a [(Point, [[f64; 2]; 2])],
+    /// The flux out of the domain through each facet of the boundary of `disc`, sorted by facet
+    /// ([`crate::Flow::boundary_fluxes`]); none without advection.
+    pub(crate) boundary_fluxes: &'a [(Point, f64)],
 }
 
 /// The state of a problem at the end of a step, of which [`Balance::compute`] computes the mass
@@ -197,23 +198,22 @@ pub(crate) struct Balance {
     marked: Vec<bool>,
     /// The diffusive inflow of each flux condition, by entry.
     flux_inflows: Vec<(usize, f64)>,
-    /// The edges of the boundary with a velocity (none without advection).
-    edges: Vec<EdgeFlux>,
+    /// The facets of the boundary with a flux (none without advection).
+    facets: Vec<FacetFlux>,
 }
 
-/// An edge of the boundary with the flow through it.
+/// A facet of the boundary with the flow through it.
 #[derive(Debug)]
-struct EdgeFlux {
-    /// The entry of [`MassBalance::boundary`] the edge counts for.
+struct FacetFlux {
+    /// The entry of [`MassBalance::boundary`] the facet counts for.
     entry: usize,
     /// Whether a Dirichlet tag marks it: its advective flux counts in and out.
     dirichlet: bool,
-    /// The entries of local vectors of its two vertices.
-    ends: [usize; 2],
-    /// The outward normal, of the length of the edge.
-    normal: [f64; 2],
-    /// The velocity at its two Gauss points.
-    velocity: [[f64; 2]; 2],
+    /// The entries of local vectors of its vertices, the first `count` (the dimension).
+    vertices: [usize; 3],
+    count: usize,
+    /// The flux out of the domain through it.
+    flux: f64,
 }
 
 impl Balance {
@@ -227,7 +227,7 @@ impl Balance {
             dirichlet,
             fluxes,
             edge_tags,
-            edge_velocity,
+            boundary_fluxes,
             edges: low_order,
         } = *setup;
         let comm = disc.dm().comm();
@@ -280,7 +280,7 @@ impl Balance {
             .map(|tag| marked_points(tag))
             .collect::<Result<Vec<_>>>()?;
         let mut marks = vec![0; num_others + 1];
-        let mut edges = Vec::new();
+        let mut facets = Vec::new();
         for edge in disc.boundary_facets()? {
             let entry = match conditions
                 .iter()
@@ -298,20 +298,16 @@ impl Balance {
                     num_conditions + other
                 }
             };
-            // Without advection, no edge has a velocity.
-            if let Ok(k) = edge_velocity.binary_search_by_key(&edge.point, |(p, _)| *p) {
-                let &[a, b] = edge.vertices() else {
-                    return Err(PdeError::Unsupported(
-                        "the advective flux through facets other than edges".to_string(),
-                    ));
-                };
-                let [nx, ny, _] = edge.normal;
-                edges.push(EdgeFlux {
+            // Without advection, no facet has a flux.
+            if let Ok(k) = boundary_fluxes.binary_search_by_key(&edge.point, |(p, _)| *p) {
+                let mut vertices = [0; 3];
+                vertices[..edge.vertices().len()].copy_from_slice(edge.vertices());
+                facets.push(FacetFlux {
                     entry,
                     dirichlet: fixed.contains(&edge.point),
-                    ends: [a, b],
-                    normal: [nx, ny],
-                    velocity: edge_velocity[k].1,
+                    vertices,
+                    count: edge.vertices().len(),
+                    flux: boundary_fluxes[k].1,
                 });
             }
         }
@@ -351,7 +347,7 @@ impl Balance {
             num_conditions,
             marked,
             flux_inflows,
-            edges,
+            facets,
         })
     }
 
@@ -411,23 +407,18 @@ impl Balance {
         self.advection.apply_local(c, &mut work)?;
         let advection = work.dot(&self.ones)?;
 
-        // The advective outflow through each edge of the boundary, by entry, and
-        // int_Gamma (u . n) c, in and out.
+        // The advective outflow through each facet of the boundary, by entry, and
+        // int_Gamma (u . n) c, in and out: the flux of the facet times the mean of c there.
         let mut outflow = vec![0.0; self.entries.len()];
         let mut through = 0.0;
         c.with_array(|c| {
-            for edge in &self.edges {
-                let [a, b] = edge.ends;
-                for (s, u) in EDGE_GAUSS.iter().zip(edge.velocity) {
-                    // `normal` has the length of the edge, the Gauss weight is 1/2.
-                    let u_n = u[0] * edge.normal[0] + u[1] * edge.normal[1];
-                    let flux = 0.5 * u_n * ((1.0 - s) * c[a] + s * c[b]);
-                    through += flux;
-                    outflow[edge.entry] += if edge.dirichlet || u_n > 0.0 {
-                        flux
-                    } else {
-                        0.0
-                    };
+            for facet in &self.facets {
+                let vertices = &facet.vertices[..facet.count];
+                let sum: f64 = vertices.iter().map(|&i| c[i]).sum();
+                let flux = facet.flux * sum / facet.count as f64;
+                through += flux;
+                if facet.dirichlet || facet.flux > 0.0 {
+                    outflow[facet.entry] += flux;
                 }
             }
         })?;

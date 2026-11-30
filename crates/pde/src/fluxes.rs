@@ -1,5 +1,6 @@
 //! Equilibrated edge fluxes of a P1 Darcy pressure, and their lowest-order Raviart-Thomas
-//! velocity.
+//! velocity: the fluxes out of each cell through the edges of its cone, and out of the domain
+//! through each edge of the boundary.
 //!
 //! The P1 Darcy velocity `u_h = -D grad p_h` (`D = K / mu`) is not conservative: its normal
 //! component jumps between the cells. The fluxes here are, as in the equilibration of Ladeveze
@@ -66,21 +67,20 @@ use std::collections::BTreeSet;
 use petsc::{Dm, Point, Vector};
 
 use crate::components::Overlap;
-use crate::discretization::EDGE_GAUSS;
 use crate::{Discretization, PdeError, Result};
 
 /// The equilibrated fluxes of a level, and the geometry of its local cells for their
 /// Raviart-Thomas velocity.
 #[derive(Debug)]
 pub(crate) struct Fluxes {
-    /// Per local cell, the fluxes out of it through the edges of its cone, in order.
-    cells: Vec<[f64; 3]>,
+    /// Per local cell, the fluxes out of it through the facets of its cone, in order (the
+    /// fourth 0 in 2D).
+    cells: Vec<[f64; 4]>,
     /// Per local cell, the vertex opposite each edge of its cone, and twice its area.
     geometry: Vec<([[f64; 2]; 3], f64)>,
-    /// Per local edge (in the order of the edges of the DM), the flux in the direction of its
-    /// reference normal: the vector from its first vertex to its second (in the order of its
-    /// cone) turned by -90 degrees.
-    edges: Vec<f64>,
+    /// The flux out of the domain through each facet of the boundary on this process, sorted by
+    /// facet.
+    boundary: Vec<(Point, f64)>,
 }
 
 /// The number of values of a [`Record`].
@@ -198,46 +198,51 @@ impl Fluxes {
 
         let patches = Patches::new(dm, &records, tags)?;
         let moments = patches.solve()?;
-        let fluxes: Vec<[f64; 3]> = moments
+        let fluxes: Vec<[f64; 4]> = moments
             .iter()
-            .map(|m| [0, 1, 2].map(|i| m[i][0] + m[i][1]))
+            .map(|m| {
+                let mut f = [0.0; 4];
+                for (f, m) in f.iter_mut().zip(m) {
+                    *f = m[0] + m[1];
+                }
+                f
+            })
             .collect();
 
-        // Each local edge from a local cell of it (with both on this process, from the first).
-        let edge_points = dm.depth_stratum(1)?;
-        let mut edges = vec![f64::NAN; edge_points.len()];
-        for (c, shape) in local.iter().enumerate() {
-            for i in 0..3 {
-                let e = (shape.edges[i] - edge_points.start) as usize;
-                if !edges[e].is_nan() {
-                    continue;
-                }
-                let a = nodes[dm.local_dofs(shape.ends[i][0])?.start];
-                let b = nodes[dm.local_dofs(shape.ends[i][1])?.start];
-                let reference = [b[1] - a[1], a[0] - b[0]];
-                let n = shape.normals[i];
-                let sign = if reference[0] * n[0] + reference[1] * n[1] > 0.0 {
-                    1.0
-                } else {
-                    -1.0
-                };
-                edges[e] = sign * fluxes[c][i];
-            }
+        // The facets of the boundary from their cells: the flux out of the cell is the flux out
+        // of the domain.
+        let mut boundary = Vec::new();
+        for facet in disc.boundary_facets()? {
+            let shape = &local[facet.cell];
+            let i = shape
+                .edges
+                .iter()
+                .position(|&e| e == facet.point)
+                .expect("a facet of the boundary is in the cone of its cell");
+            boundary.push((facet.point, fluxes[facet.cell][i]));
         }
+        boundary.sort_unstable_by_key(|(point, _)| *point);
         Ok(Fluxes {
             cells: fluxes,
             geometry,
-            edges,
+            boundary,
         })
     }
 
-    /// The flux through each local edge, in the direction of its reference normal.
-    pub(crate) fn edges(&self) -> &[f64] {
-        &self.edges
+    /// The fluxes out of each local cell through the facets of its cone, in order (see
+    /// [`crate::Flow::cell_fluxes`]).
+    pub(crate) fn cells(&self) -> &[[f64; 4]] {
+        &self.cells
+    }
+
+    /// The flux out of the domain through each facet of the boundary on this process, sorted by
+    /// facet (see [`crate::Flow::boundary_fluxes`]).
+    pub(crate) fn boundary(&self) -> &[(Point, f64)] {
+        &self.boundary
     }
 
     /// The Raviart-Thomas velocity of local cell `cell` at `x` (in the plane).
-    pub(crate) fn velocity_at(&self, cell: usize, x: [f64; 2]) -> [f64; 2] {
+    fn velocity_at(&self, cell: usize, x: [f64; 2]) -> [f64; 2] {
         let (opposite, area2) = &self.geometry[cell];
         let mut u = [0.0; 2];
         for (f, o) in self.cells[cell].iter().zip(opposite) {
@@ -259,29 +264,6 @@ impl Fluxes {
                 [u, v, 0.0]
             })
             .collect()
-    }
-
-    /// The Raviart-Thomas velocity at the Gauss points of each edge of the boundary of the
-    /// domain of `disc` (of the level of the fluxes), sorted by edge (see
-    /// [`crate::Flow::edge_velocity`]). Collective.
-    pub(crate) fn edge_velocity(
-        &self,
-        disc: &Discretization,
-    ) -> Result<Vec<(Point, [[f64; 2]; 2])>> {
-        let nodes = disc.node_coordinates();
-        let mut velocity = Vec::new();
-        for edge in disc.boundary_facets()? {
-            let &[a, b] = edge.vertices() else {
-                return Err(PdeError::Unsupported(
-                    "the velocity on facets other than edges".to_string(),
-                ));
-            };
-            let ([xa, ya, _], [xb, yb, _]) = (nodes[a], nodes[b]);
-            let at = |s: f64| self.velocity_at(edge.cell, [xa + s * (xb - xa), ya + s * (yb - ya)]);
-            velocity.push((edge.point, EDGE_GAUSS.map(at)));
-        }
-        velocity.sort_unstable_by_key(|(point, _)| *point);
-        Ok(velocity)
     }
 }
 

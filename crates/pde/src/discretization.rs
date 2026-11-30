@@ -72,14 +72,6 @@ impl BoundaryFacet {
     }
 }
 
-/// The Gauss points of an edge from its first end (0) to its second (1), exact for cubic
-/// integrands; each of weight 1/2 (times the length of the edge). For the boundary terms of the
-/// flow in 2D.
-pub(crate) const EDGE_GAUSS: [f64; 2] = [
-    0.5 - 0.288_675_134_594_812_9, // 1 / (2 sqrt 3)
-    0.5 + 0.288_675_134_594_812_9,
-];
-
 /// What the operators of a discretization share.
 #[derive(Debug)]
 pub(crate) struct Shared {
