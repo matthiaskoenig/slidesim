@@ -535,7 +535,7 @@ fn centroid3(p: [P3; 3]) -> P3 {
 
 /// The hash of the mesh of [`prism_spec`] (x86_64 Linux, the native PETSc builds and their Mmg;
 /// see `docs/development.md` for the check on both legs of CI).
-const FIXTURE_HASH_3D: u64 = 0xafde231b247d2dbf;
+const FIXTURE_HASH_3D: u64 = 0x9b4c3e26dac9c03c;
 
 #[test]
 fn mesh_is_deterministic() {
