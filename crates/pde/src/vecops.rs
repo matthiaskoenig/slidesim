@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use parallel::Parallel;
-use petsc::{Operand, VecKernels, Vector};
+use petsc::{Matrix, Operand, VecKernels, Vector};
 use rayon::prelude::*;
 
 use crate::Result;
@@ -45,6 +45,17 @@ const INLINE_ENTRIES: usize = 16 * REDUCTION_BLOCK;
 /// Errors: the vector is not a standard one (`VECSEQ`, `VECMPI`).
 pub fn install_vec_ops(v: &mut Vector, parallel: &Parallel) -> Result<()> {
     v.set_operations(Threaded {
+        parallel: parallel.clone(),
+    })?;
+    Ok(())
+}
+
+/// Makes the vectors PETSc creates from the matrix `m` (`MatCreateVecs`) vectors with the
+/// operations of [`install_vec_ops`] ([`Matrix::set_vector_operations`]): those a solver or
+/// preconditioner makes from its operator before it has a solution, the residual of the finest
+/// level of `PCMG` and the work vectors of its smoother among them. Not collective.
+pub fn install_matrix_vec_ops(m: &mut Matrix, parallel: &Parallel) -> Result<()> {
+    m.set_vector_operations(Threaded {
         parallel: parallel.clone(),
     })?;
     Ok(())

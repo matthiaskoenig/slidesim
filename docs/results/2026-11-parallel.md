@@ -643,11 +643,28 @@ accurately than PETSc's serial sums, and every goal of the driven coupling moves
   `VecDuplicateVecs` copy the operations and the objects composed with a vector (the kernels
   among them), so the vectors PETSc's TS, SNES, KSP and the multigrid duplicate from the solution
   have them too: `vec_duplicate_keeps_ops` counts the calls on duplicates and
-  `vec_ops_tick_in_ksp_solve` during a `KSPSolve`; no own Vec type was needed. Callgrind (the
-  lobule, `f_metabolism` 1, 4 min) finds about 90 % of the instructions of PETSc's own vector
-  kernels moved to ours (`daxpy` 270e6 to 52e6, `VecAYPX_Seq` 113e6 to 22e6,
-  `VecPointwiseMult_Seq` 75e6 to 2e6); what stays PETSc's is on the vectors the coarse levels
-  make from their DMs and matrices. The whole run is 43.49e9 instructions against 43.98e9.
+  `vec_ops_tick_in_ksp_solve` during a `KSPSolve`; no own Vec type was needed.
+- **The vectors PETSc makes from the matrices** (`pde::install_matrix_vec_ops`,
+  `Matrix::set_vector_operations`): `MATOP_CREATE_VECS` on every matrix whose multiply runs on
+  the threads (the Jacobian, the assembled levels, the steady and mass terms) makes standard
+  vectors with the same kernels. These are the vectors a solver without a DM makes from its
+  operator before it has a solution: `PCMG`'s residual of the finest level (made once at its
+  first setup, mg.c:1194-1197, through `KSPCreateVecs` of the finest smoother, which has no DM
+  and falls through to `MatCreateVecs`, iterativ.c:1768-1781) and the work vectors of that
+  smoother (Chebyshev's, cheby.c:766, set up from mg.c:1227). The first version left them to
+  PETSc: `MatResidual`'s `VecAYPX(r, -1, b)` at the finest size in every V-cycle ran on PETSc's
+  kernel. `matrix_vecs_keep_ops` counts the calls of `MatCreateVecs`'s vectors and of the work
+  vectors of a Chebyshev solver set up before it has a solution.
+- **Coverage** (callgrind, the lobule, `f_metabolism` 1, 4 min, one thread): of the operations
+  above, PETSc's own kernels keep 66e6 instructions (`VecAXPY_Seq` with `daxpy` 52e6,
+  `VecSet_Seq` 4.9e6, `ddot` 3.4e6, `VecAYPX_Seq` 3.2e6, `VecPointwiseMult_Seq` 2.1e6), against
+  about 680e6 in the parent
+  (`VecAXPY_Seq` 271e6, `VecAYPX_Seq` 113e6, `ddot` 106e6, `VecPointwiseMult_Seq` 75e6,
+  `dscal` 46e6, ...): what stays is on the vectors the coarse levels' smoothers take from their
+  DMs, and `VecAXPY` on the local vectors of the limiter and the integral (`daxpy` 52e6 in 805
+  calls, not installed). Without the matrices' vectors `VecAYPX_Seq` kept 22e6. (`VecAXPBYPCZ`,
+  `VecMax` and `VecMin` are not among the operations.) The whole run is 43.50e9 instructions
+  against 43.98e9.
 - **The element-wise operations** compute each entry as PETSc does (`VecMAXPY` in PETSc's groups
   of up to 4 vectors, the special cases of `VecAYPX`, `VecWAXPY` and `VecScale` as theirs): their
   results are PETSc's bit for bit (`element_wise_ops_equal_petsc`).
@@ -682,7 +699,14 @@ at the budget of 3 passes against the references of the driven-coupling page
 | 7 lobules, 20 min | 1 | 1.1e-15 (`P_ext`) | 2.7e-04 (P given back) | met |
 
 The largest change against a tenth of its margin is 1.9e-10 of it (`P_ext` of the coarse lobule
-with `f_metabolism` 100). The passes, the guarded and unconverged split steps, the fallbacks and
+with `f_metabolism` 100). The vectors of the matrices (above) were measured again the same way:
+every run of the table is bitwise that without them (their operations on one process are
+element-wise only, which equal PETSc's). On two processes they reach one reduction more: the
+coarse solve is PCGAMG there, whose eigenvalue estimate makes its vectors from the coarsest
+assembled level (`MatCreateVecs`, agg.c:2110-2111), so its sums are ours. The lobule and the 7
+lobules on 2 processes, 10 min, move in their last digits: the largest relative change of
+`summary.json` 1.6e-12 (a storage rate of P; the advection defects, rounding residuals of
+3e-11 to 8e-11, by up to 2e-11), the builds unchanged. The passes, the guarded and unconverged split steps, the fallbacks and
 the minima of the fields and the cells (all 0) are those of the parent in every run; so are the
 Newton iterations and the builds of the multigrid of the lobule (`f_metabolism` 10, 1 h: 4,103
 linear solves in 2,236 nonlinear ones) and of the 7 lobules (791 in 322), whose norms of S and P
@@ -703,7 +727,7 @@ processes; `driven_bitwise_across_threads` and `transport_bitwise_across_threads
 
 ### Time
 
-Callgrind (the lobule, `f_metabolism` 1, 4 min, one thread, against ad5d9c5): 43.49e9
+Callgrind (the lobule, `f_metabolism` 1, 4 min, one thread, against ad5d9c5): 43.50e9
 instructions against 43.98e9 (-1.1 %). The vector kernels of Rust take more instructions than
 PETSc's (the workspace builds for the x86-64 baseline, 2 lanes; PETSc's optimized build has
 `-march=native`, 4) and less time: they are bound by the memory.

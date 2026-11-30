@@ -315,6 +315,25 @@ impl Matrix {
         Ok(())
     }
 
+    /// Makes the vectors PETSc creates from this matrix (`MatCreateVecs`) standard vectors
+    /// (`VECSEQ` on one process, `VECMPI` on several, of the layouts of its columns and rows, as
+    /// PETSc's own) whose operations are those of `kernels` ([`Vector::set_operations`]): the
+    /// vectors a solver or preconditioner without a DM makes from its operator before it has
+    /// solved (the residual of the finest level of `PCMG`, the work vectors of its smoother),
+    /// and all vectors duplicated from them. The kernels are shared by every vector made, and
+    /// freed with the last object which has them. A [`Matrix::duplicate`] creates PETSc's
+    /// vectors again.
+    pub fn set_vector_operations(&mut self, kernels: impl crate::VecKernels) -> Result<()> {
+        // SAFETY: a valid matrix.
+        unsafe { crate::vector::compose_kernels(self.raw.cast(), kernels) }?;
+        let create = create_vecs as unsafe extern "C" fn(_, _, _) -> _;
+        // SAFETY: the function has the signature PETSc casts it back to.
+        chk!(unsafe {
+            sys::MatSetOperation(self.raw, sys::MATOP_CREATE_VECS, erase(create as *const ()))
+        });
+        Ok(())
+    }
+
     /// The `MATSEQAIJ` matrices of this AIJ matrix: itself, or the diagonal and the off-diagonal
     /// block of a `MATMPIAIJ` matrix. Errors for any other type.
     fn seq_blocks(&self) -> Result<Vec<sys::Mat>> {
@@ -639,6 +658,37 @@ unsafe extern "C" fn threaded_mult_add(
     callback(c"Matrix::set_mult (MatMultAdd)", || unsafe {
         multiply(a, x, Some(y), z)
     })
+}
+
+/// `MatCreateVecs` of a matrix of [`Matrix::set_vector_operations`]: `right` of the layout of the
+/// columns, `left` of the rows (either may be null), each a standard vector with the kernels of
+/// the matrix.
+unsafe extern "C" fn create_vecs(
+    a: sys::Mat,
+    right: *mut sys::Vec,
+    left: *mut sys::Vec,
+) -> sys::PetscErrorCode {
+    callback(
+        c"Matrix::set_vector_operations (MatCreateVecs)",
+        || unsafe {
+            let (mut rows, mut cols) = (null_mut(), null_mut());
+            chk!(sys::MatGetLayouts(a, &mut rows, &mut cols));
+            for (out, layout) in [(right, cols), (left, rows)] {
+                if out.is_null() {
+                    continue;
+                }
+                let mut v = null_mut();
+                chk!(sys::VecCreate(sys::PetscObjectComm(a.cast()), &mut v));
+                // Owned from here: destroyed if the rest fails.
+                let vector = crate::Vector::from_raw(v);
+                chk!(sys::VecSetLayout(v, layout));
+                chk!(sys::VecSetType(v, sys::VECSTANDARD.as_ptr().cast()));
+                crate::vector::share_kernels(v, a.cast())?;
+                *out = std::mem::ManuallyDrop::new(vector).as_raw();
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Drops the threads of [`Matrix::set_mult`] when PETSc destroys the block they are composed with

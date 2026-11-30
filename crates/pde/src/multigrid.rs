@@ -300,6 +300,15 @@ impl Multigrid {
         Ok(())
     }
 
+    /// Makes the vectors PETSc creates from the assembled levels (`MatCreateVecs`) run their
+    /// operations on the threads of `parallel` ([`crate::install_matrix_vec_ops`]).
+    pub fn install_vec_ops(&mut self, parallel: &Parallel) -> Result<()> {
+        for matrix in &mut self.assembled {
+            crate::install_matrix_vec_ops(matrix, parallel)?;
+        }
+        Ok(())
+    }
+
     /// Sets the interval of the Chebyshev smoother of the finest level from a bound of the
     /// spectrum of its Jacobi preconditioned operator, where it would estimate it: for the
     /// operator `operator` of the solver, which `PCMG` gives that smoother (see

@@ -126,8 +126,10 @@ own kernel, so the products are PETSc's bit for bit (but for an optimized PETSc 
 AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). PETSc's insertion
 of the values (`MatSetValuesCOO`), its scatter of the entries of other processes and the coarse
 solve stay on one thread. So do the operations of PETSc's vectors, but for those of the
-transport's own vectors and of the vectors PETSc's solvers duplicate from them
-(`pde::install_vec_ops`, set with `VecSetOperation`): dot, mdot, norm, axpy, aypx, waxpy, maxpy,
+transport's own vectors, of the vectors PETSc's solvers duplicate from them
+(`pde::install_vec_ops`, set with `VecSetOperation`) and of those PETSc makes from the threaded
+matrices (`pde::install_matrix_vec_ops`, `MATOP_CREATE_VECS`: the residual of the finest level of
+the multigrid and the work vectors of its smoother among them): dot, mdot, norm, axpy, aypx, waxpy, maxpy,
 pointwise mult, scale, set and copy run on the threads where a vector has more than 16 blocks of
 1024 entries on the process. The element-wise ones compute each entry as PETSc does, bit for bit;
 the reductions sum each block of 1024 entries (`REDUCTION_BLOCK`) in 8 lanes and add the sums of

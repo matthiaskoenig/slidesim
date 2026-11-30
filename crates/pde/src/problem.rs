@@ -25,7 +25,7 @@ use crate::operators::PointValues;
 use crate::{
     BoundaryInflow, Discretization, Exchange, Flow, MassBalance, Multigrid, PdeError, PointData,
     Result, SharedOperator, SourceField, Terms, Transport, coefficient_values, configure_multigrid,
-    install_vec_ops,
+    install_matrix_vec_ops, install_vec_ops,
 };
 
 /// The options every problem sets before those of the caller, who may override them: the linear
@@ -558,9 +558,12 @@ impl Problem {
         // The steady terms and the mass term from the Jacobian, whose shift is still 0: there it
         // is the steady terms.
         let [mut steady, mut mass] = jacobian.borrow().assemble_terms()?;
-        // Every matrix of the problem which PETSc multiplies with, on the threads.
-        steady.set_mult(parallel)?;
-        mass.set_mult(parallel)?;
+        // Every matrix of the problem which PETSc multiplies with, on the threads, and the
+        // vectors PETSc makes from them.
+        for matrix in [&mut steady, &mut mass] {
+            matrix.set_mult(parallel)?;
+            install_matrix_vec_ops(matrix, parallel)?;
+        }
         // The global vectors of the transport, whose operations run on the threads (and those
         // of the vectors PETSc's solvers duplicate from the solution).
         let threaded = || -> Result<Vector> {
@@ -581,6 +584,7 @@ impl Problem {
             .borrow()
             .assemble_limited(afc.correction.linearization(), parallel)?;
         krylov.set_mult(parallel)?;
+        install_matrix_vec_ops(&mut krylov, parallel)?;
         let lumped_mass = lumped_mass(&disc, &fine.porosity)?;
         let upwind_rate = upwind_rate(&disc, afc.correction.edges(), &lumped_mass)?;
         let equation = Equation {
@@ -645,6 +649,7 @@ impl Problem {
         ksp.set_operators(&krylov, &krylov)?;
         let mut multigrid = configure_multigrid(&mut ksp, mesh, &level_operators, symmetric)?;
         multigrid.set_mult(parallel)?;
+        multigrid.install_vec_ops(parallel)?;
         ts.set_from_options()?;
         // The nonlinear solve to the tolerance of the linear solves, unless the options set its
         // tolerances (which set_from_options applied).

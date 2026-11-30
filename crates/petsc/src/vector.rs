@@ -440,100 +440,160 @@ impl Vector {
     ///
     /// Errors: the vector is not of the standard types `VECSEQ` or `VECMPI` (`PETSC_ERR_SUP`).
     pub fn set_operations(&mut self, kernels: impl VecKernels) -> Result<()> {
-        let mut name = null();
-        chk!(unsafe { sys::VecGetType(self.raw, &mut name) });
-        // SAFETY: PETSc's name of the type, valid while the vector is.
-        let name = unsafe { string_from(name) }.unwrap_or_default();
-        let is = |t: &[u8]| t.strip_suffix(b"\0") == Some(name.as_bytes());
-        let global = if is(sys::VECSEQ) {
-            false
-        } else if is(sys::VECMPI) {
-            true
-        } else {
-            return Err(Error::new(
-                sys::PETSC_ERR_SUP,
-                format!("Rust's operations of a vector of the type {name:?}: of seq or mpi only"),
-            ));
-        };
-        let context: *mut Kernels = Box::into_raw(Box::new(Box::new(kernels)));
-        // SAFETY: a valid vector; PETSc owns the context from here (it replaces one composed
-        // before) and frees it with `drop_kernels` when the last vector which has it is
-        // destroyed.
-        let composed = check(
-            unsafe {
-                sys::PetscObjectContainerCompose(
-                    self.raw.cast(),
-                    KERNELS.as_ptr(),
-                    context.cast(),
-                    Some(drop_kernels),
-                )
-            },
-            "PetscObjectContainerCompose",
-        );
-        if let Err(e) = composed {
-            drop(unsafe { Box::from_raw(context) });
-            return Err(e);
+        // SAFETY: a valid vector.
+        unsafe {
+            let global = standard(self.raw)?;
+            compose_kernels(self.raw.cast(), kernels)?;
+            set_slots(self.raw, global)
         }
-        let reductions: [(sys::petsc_sys_vecop, *const ()); 6] = if global {
-            [
-                (sys::PETSC_SYS_VECOP_DOT, vec_dot::<true> as *const ()),
-                (sys::PETSC_SYS_VECOP_MDOT, vec_mdot::<true> as *const ()),
-                (sys::PETSC_SYS_VECOP_NORM, vec_norm::<true> as *const ()),
-                (
-                    sys::PETSC_SYS_VECOP_DOT_LOCAL,
-                    vec_dot::<false> as *const (),
-                ),
-                (
-                    sys::PETSC_SYS_VECOP_MDOT_LOCAL,
-                    vec_mdot::<false> as *const (),
-                ),
-                (
-                    sys::PETSC_SYS_VECOP_NORM_LOCAL,
-                    vec_norm::<false> as *const (),
-                ),
-            ]
-        } else {
-            // One process: the local parts are the whole.
-            [
-                (sys::PETSC_SYS_VECOP_DOT, vec_dot::<false> as *const ()),
-                (sys::PETSC_SYS_VECOP_MDOT, vec_mdot::<false> as *const ()),
-                (sys::PETSC_SYS_VECOP_NORM, vec_norm::<false> as *const ()),
-                (
-                    sys::PETSC_SYS_VECOP_DOT_LOCAL,
-                    vec_dot::<false> as *const (),
-                ),
-                (
-                    sys::PETSC_SYS_VECOP_MDOT_LOCAL,
-                    vec_mdot::<false> as *const (),
-                ),
-                (
-                    sys::PETSC_SYS_VECOP_NORM_LOCAL,
-                    vec_norm::<false> as *const (),
-                ),
-            ]
-        };
-        let element_wise: [(sys::petsc_sys_vecop, *const ()); 8] = [
-            (sys::PETSC_SYS_VECOP_AXPY, vec_axpy as *const ()),
-            (sys::PETSC_SYS_VECOP_AYPX, vec_aypx as *const ()),
-            (sys::PETSC_SYS_VECOP_WAXPY, vec_waxpy as *const ()),
-            (sys::PETSC_SYS_VECOP_MAXPY, vec_maxpy as *const ()),
-            (
-                sys::PETSC_SYS_VECOP_POINTWISEMULT,
-                vec_pointwise_mult as *const (),
-            ),
-            (sys::PETSC_SYS_VECOP_SCALE, vec_scale as *const ()),
-            (sys::PETSC_SYS_VECOP_SET, vec_set as *const ()),
-            (sys::PETSC_SYS_VECOP_COPY, vec_copy as *const ()),
-        ];
-        for (op, f) in reductions.into_iter().chain(element_wise) {
-            // SAFETY: each function has the signature of the operation, which PETSc casts it
-            // back to.
-            chk!(unsafe {
-                sys::VecSetOperation(self.raw, sys::petsc_sys_vec_operation(op), erase(f))
-            });
-        }
-        Ok(())
     }
+}
+
+/// Whether the vector `v` is `VECMPI` (else `VECSEQ`); errors for any other type.
+///
+/// # Safety
+/// `v` is a valid vector.
+unsafe fn standard(v: sys::Vec) -> Result<bool> {
+    let mut name = null();
+    chk!(unsafe { sys::VecGetType(v, &mut name) });
+    // SAFETY: PETSc's name of the type, valid while the vector is.
+    let name = unsafe { string_from(name) }.unwrap_or_default();
+    let is = |t: &[u8]| t.strip_suffix(b"\0") == Some(name.as_bytes());
+    if is(sys::VECSEQ) {
+        Ok(false)
+    } else if is(sys::VECMPI) {
+        Ok(true)
+    } else {
+        Err(Error::new(
+            sys::PETSC_ERR_SUP,
+            format!("Rust's operations of a vector of the type {name:?}: of seq or mpi only"),
+        ))
+    }
+}
+
+/// Composes `kernels` with the object `object` under [`KERNELS`], in a container which PETSc
+/// frees with `drop_kernels` when the last object which has it is destroyed (it replaces one
+/// composed before).
+///
+/// # Safety
+/// `object` is a valid PETSc object.
+pub(crate) unsafe fn compose_kernels(
+    object: sys::PetscObject,
+    kernels: impl VecKernels,
+) -> Result<()> {
+    let context: *mut Kernels = Box::into_raw(Box::new(Box::new(kernels)));
+    // SAFETY: a valid object; PETSc owns the context from here.
+    let composed = check(
+        unsafe {
+            sys::PetscObjectContainerCompose(
+                object,
+                KERNELS.as_ptr(),
+                context.cast(),
+                Some(drop_kernels),
+            )
+        },
+        "PetscObjectContainerCompose",
+    );
+    if let Err(e) = composed {
+        drop(unsafe { Box::from_raw(context) });
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Gives the standard vector `v` the kernels composed with `object` ([`compose_kernels`]) and
+/// makes them its operations, as [`Vector::set_operations`]: the container is shared, not
+/// copied.
+///
+/// # Safety
+/// `v` and `object` are valid, and `object` has kernels composed.
+pub(crate) unsafe fn share_kernels(v: sys::Vec, object: sys::PetscObject) -> Result<()> {
+    unsafe {
+        let global = standard(v)?;
+        let mut container: sys::PetscObject = null_mut();
+        chk!(sys::PetscObjectQuery(
+            object,
+            KERNELS.as_ptr(),
+            &mut container
+        ));
+        if container.is_null() {
+            return Err(Error::new(
+                sys::PETSC_ERR_PLIB,
+                "the operations of vectors of an object without its kernels",
+            ));
+        }
+        // The container is referenced by the vector from here.
+        chk!(sys::PetscObjectCompose(
+            v.cast(),
+            KERNELS.as_ptr(),
+            container
+        ));
+        set_slots(v, global)
+    }
+}
+
+/// Sets the operations of [`Vector::set_operations`] on `v` (of `VECMPI` where `global`).
+///
+/// # Safety
+/// `v` is a valid standard vector with kernels composed.
+unsafe fn set_slots(v: sys::Vec, global: bool) -> Result<()> {
+    let reductions: [(sys::petsc_sys_vecop, *const ()); 6] = if global {
+        [
+            (sys::PETSC_SYS_VECOP_DOT, vec_dot::<true> as *const ()),
+            (sys::PETSC_SYS_VECOP_MDOT, vec_mdot::<true> as *const ()),
+            (sys::PETSC_SYS_VECOP_NORM, vec_norm::<true> as *const ()),
+            (
+                sys::PETSC_SYS_VECOP_DOT_LOCAL,
+                vec_dot::<false> as *const (),
+            ),
+            (
+                sys::PETSC_SYS_VECOP_MDOT_LOCAL,
+                vec_mdot::<false> as *const (),
+            ),
+            (
+                sys::PETSC_SYS_VECOP_NORM_LOCAL,
+                vec_norm::<false> as *const (),
+            ),
+        ]
+    } else {
+        // One process: the local parts are the whole.
+        [
+            (sys::PETSC_SYS_VECOP_DOT, vec_dot::<false> as *const ()),
+            (sys::PETSC_SYS_VECOP_MDOT, vec_mdot::<false> as *const ()),
+            (sys::PETSC_SYS_VECOP_NORM, vec_norm::<false> as *const ()),
+            (
+                sys::PETSC_SYS_VECOP_DOT_LOCAL,
+                vec_dot::<false> as *const (),
+            ),
+            (
+                sys::PETSC_SYS_VECOP_MDOT_LOCAL,
+                vec_mdot::<false> as *const (),
+            ),
+            (
+                sys::PETSC_SYS_VECOP_NORM_LOCAL,
+                vec_norm::<false> as *const (),
+            ),
+        ]
+    };
+    let element_wise: [(sys::petsc_sys_vecop, *const ()); 8] = [
+        (sys::PETSC_SYS_VECOP_AXPY, vec_axpy as *const ()),
+        (sys::PETSC_SYS_VECOP_AYPX, vec_aypx as *const ()),
+        (sys::PETSC_SYS_VECOP_WAXPY, vec_waxpy as *const ()),
+        (sys::PETSC_SYS_VECOP_MAXPY, vec_maxpy as *const ()),
+        (
+            sys::PETSC_SYS_VECOP_POINTWISEMULT,
+            vec_pointwise_mult as *const (),
+        ),
+        (sys::PETSC_SYS_VECOP_SCALE, vec_scale as *const ()),
+        (sys::PETSC_SYS_VECOP_SET, vec_set as *const ()),
+        (sys::PETSC_SYS_VECOP_COPY, vec_copy as *const ()),
+    ];
+    for (op, f) in reductions.into_iter().chain(element_wise) {
+        // SAFETY: each function has the signature of the operation, which PETSc casts it back
+        // to.
+        chk!(unsafe { sys::VecSetOperation(v, sys::petsc_sys_vec_operation(op), erase(f)) });
+    }
+    Ok(())
 }
 
 /// The kernels of [`Vector::set_operations`] composed with `v`, counted as a call.

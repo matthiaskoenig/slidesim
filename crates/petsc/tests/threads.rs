@@ -379,3 +379,82 @@ fn vec_ops_tick_in_ksp_solve() {
         assert!((o - p).abs() <= 1e-9 * scale, "{o} against PETSc's {p}");
     }
 }
+
+/// The vectors PETSc creates from a matrix of `Matrix::set_vector_operations` (`MatCreateVecs`)
+/// call the kernels (counted) and have the layouts of PETSc's own; so do the work vectors of a
+/// Chebyshev solver with Jacobi set up before it has a solution, of which only the matrix has
+/// them (b and x are PETSc's own; as PCMG sets up the smoother of its finest level), and its
+/// solution matches PETSc's.
+#[test]
+fn matrix_vecs_keep_ops() {
+    let petsc = Petsc::init(&[]).unwrap();
+    let n = 2000;
+    let (mut rows, mut cols, mut values) = (Vec::new(), Vec::new(), Vec::new());
+    for r in 0..n as i64 {
+        for (c, value) in [(r - 1, -1.0), (r, 2.5), (r + 1, -1.2)] {
+            if (0..n as i64).contains(&c) {
+                rows.push(r);
+                cols.push(c);
+                values.push(value);
+            }
+        }
+    }
+    let matrix = || {
+        let mut a = Matrix::aij_coo(&petsc.comm(), n, n, &rows, &cols).unwrap();
+        a.set_values_coo(&values).unwrap();
+        a
+    };
+    let mut a = matrix();
+    let dropped = Arc::new(AtomicBool::new(false));
+    a.set_vector_operations(Loops {
+        dropped: Arc::clone(&dropped),
+    })
+    .unwrap();
+    let (mut right, mut left) = (std::ptr::null_mut(), std::ptr::null_mut());
+    assert_eq!(
+        unsafe { sys::MatCreateVecs(a.as_raw(), &mut right, &mut left) },
+        0
+    );
+    let (mut right, left) = unsafe { (Vector::from_raw(right), Vector::from_raw(left)) };
+    assert_eq!((right.size().unwrap(), left.local_size().unwrap()), (n, n));
+    let before = threaded_vec_ops();
+    right.set(1.0).unwrap();
+    assert_eq!(right.dot(&left).unwrap(), 0.0);
+    assert_eq!(
+        threaded_vec_ops() - before,
+        2,
+        "the operations of MatCreateVecs's vectors"
+    );
+    let solve = |a: &Matrix| -> (Vec<f64>, usize) {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        let b = random_vector(&petsc, n, &mut state);
+        let mut x = Vector::create_seq(&petsc, n).unwrap();
+        let mut ksp = Ksp::create(&petsc.comm()).unwrap();
+        ksp.set_type("chebyshev").unwrap();
+        ksp.pc().unwrap().set_type("jacobi").unwrap();
+        ksp.set_operators(a, a).unwrap();
+        ksp.set_tolerances(Some(1e-10), None, Some(200)).unwrap();
+        let before = threaded_vec_ops();
+        // Set up before it has a solution, as PCMG sets up its smoothers: the work vectors come
+        // from the operator (`KSPCreateVecs`, `MatCreateVecs`).
+        assert_eq!(unsafe { sys::KSPSetUp(ksp.as_raw()) }, 0);
+        ksp.solve(&b, &mut x).unwrap();
+        (
+            x.with_array(<[f64]>::to_vec).unwrap(),
+            threaded_vec_ops() - before,
+        )
+    };
+    let (petsc_x, none) = solve(&matrix());
+    assert_eq!(none, 0, "PETSc's own vectors");
+    let (ours, calls) = solve(&a);
+    assert!(calls > 100, "{calls} calls of the work vectors' operations");
+    let scale = petsc_x.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for (o, p) in ours.iter().zip(&petsc_x) {
+        assert!((o - p).abs() <= 1e-9 * scale, "{o} against PETSc's {p}");
+    }
+    drop((right, left, a));
+    assert!(
+        dropped.load(Ordering::Relaxed),
+        "the kernels dropped with the last object"
+    );
+}

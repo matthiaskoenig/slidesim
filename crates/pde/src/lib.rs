@@ -66,7 +66,7 @@ pub use flow::Flow;
 pub use multigrid::{Multigrid, configure_multigrid};
 pub use operators::{SharedOperator, SourceField, Terms, Transport};
 pub use problem::{BuildReasons, Checkpoint, Exchanged, Inputs, Problem};
-pub use vecops::{REDUCTION_BLOCK, install_vec_ops};
+pub use vecops::{REDUCTION_BLOCK, install_matrix_vec_ops, install_vec_ops};
 
 /// The absolute path of the directory of the QFunction sources.
 pub const QFUNCTION_DIR: &str = env!("SLIDESIM_PDE_QFUNCTIONS");
