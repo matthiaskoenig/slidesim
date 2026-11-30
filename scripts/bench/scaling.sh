@@ -17,7 +17,7 @@
 #   --cpus      the CPUs of the study, for taskset [the CPUs this script may run on]
 #   --repeats   runs per combination, of which the least stepping time counts [3]
 #   --max-load  discard a run whose 1-minute load average at its end (its own processes
-#               included) is above L, and run it again (at most 3 times as often as R); wait
+#               included) is above L, and run it again (up to 10 tries per run); wait
 #               before each run until the load is at most L minus the run's ranks x threads,
 #               polling every 30 s for at most --max-wait seconds [no limit]
 #   --max-wait  [14400]
@@ -307,8 +307,8 @@ for ((k = 1; k <= repeats; k++)); do
                 | map(tostring) | join(",")' "$dir/summary.json" >>"$csv"
             echo "$r x $t, run $k: wall $wall s, load $load_start to $load_end, $status" >&2
             [[ $status == kept ]] && break
-            if ((attempt >= 3)); then
-                echo "$r x $t, run $k: discarded 3 times (load above $max_load)" >&2
+            if ((attempt >= 10)); then
+                echo "$r x $t, run $k: discarded 10 times (load above $max_load)" >&2
                 exit 1
             fi
         done
