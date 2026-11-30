@@ -15,8 +15,10 @@ lobule **meet the goal of the dihedral angles** (smallest 11.1 to 16.2 degrees, 
 **The seven lobules miss it**: 63 of 1.8 x 10^6 tetrahedra have an angle below 5 degrees, the
 smallest 0.21 degrees, next to a portal wall, and no size tried meets the cap and the goal at
 once (below); its walls stay within 0.92 of the tolerance and 99.9985 % of its angles are at
-least 15 degrees. As the spec asks, the miss is reported, not hidden; part C decides between a
-final optimisation pass of Mmg and the miss for the seven lobules.
+least 15 degrees. As the spec asks, the miss is reported, not hidden. The user accepted it for
+now (2026-11-30): a follow-up adds a final optimisation pass of Mmg after the cuts, whose best
+setting so far (Mmg's optimisation mode with the surface free) left 2 tetrahedra below 5
+degrees, the smallest 4.80, so the follow-up may not close the goal by itself.
 
 ## Setup
 
@@ -114,8 +116,31 @@ The seven lobules at H 600, for the cap and the goal:
 | 22 | 50 | 1,414,397 | 0.02 | 0.96 |
 
 Every size within the cap leaves slivers, so the sizes alone do not reach the goal for the seven
-lobules; the wall deviation also comes near the tolerance (0.86 to 0.99), against 0.73 with the
-floor.
+lobules (`wall_um` 22, 0.88 of the portal tracts' radius, is now refused, see below); the wall
+deviation also comes near the tolerance (0.86 to 0.99), against 0.73 with the floor.
+
+## The bound of `wall_um`
+
+Without the floor nothing bounds the tube tolerance `wall_um^2 / (4 r)` against the radius, and
+a tube claims the faces within its tolerance before the lateral border. The slab (`rings` 0, H
+150, `interior_um` 50, portal tracts of 25 um, all six on the border) at growing `wall_um`, with
+the portal faces whose normal turns more than 45 degrees from the radial direction of their tube
+(a cylinder fitted to the tube's vertices): faces of the border taken as portal wall.
+
+| `wall_um` | / portal radius | Tetrahedra | Min dihedral (deg) | Wall deviation / tol | Portal faces off radial |
+|---|---|---|---|---|---|
+| 16 | 0.64 | 97,720 | 17.25 | 0.64 | 0 of 2,161 |
+| 20 | 0.8 | 61,970 | 16.18 | 0.58 | 0 of 1,333 |
+| 22.5 | 0.9 | 45,069 | 14.47 | 0.99 | 4 of 990 |
+| 25 | 1.0 | 40,221 | 0.51 | 0.52 | 0 of 894 |
+| 27.5 | 1.1 | 27,634 | 2.57 | 0.74 | 1 of 658 |
+| 30 | 1.2 | 22,552 | 0.36 | 1.00 | 4 of 530 |
+| 35 | 1.4 | 14,560 | 0.21 | 1.00 | 25 of 424 |
+| 40 | 1.6 | 9,045 | 2.27 | 1.00 | 41 of 290 |
+
+From 0.9 r on the tubes take border faces (and the wall deviation reaches the full tolerance,
+faces off the tube taken at its edge); the generator therefore refuses a `wall_um` above 0.8
+times the smaller vessel radius, the examples' ratio.
 
 ## The decision on the floor
 
@@ -177,7 +202,9 @@ their quality were the same.
 /usr/bin/time -v taskset -c 6 nice -n 10 target/release/slidesim mesh scene.json --out mesh
 ```
 
-`slidesim mesh` prints a line per step of the mesher with its seconds. The places of the
+`slidesim mesh` prints a line per step of the mesher with its seconds. The portal faces off
+the radial direction were counted from `mesh/mesh.json` with a short script (numpy, scipy: the
+tubes as connected components of the portal faces, a cylinder fitted to each). The places of the
 smallest angles and the slivers were read from `mesh/quality.json` and `mesh/mesh.json` with a
 short script (numpy, scipy's `cKDTree` for the nearest vertices of each kind of surface). The
 folded faces were counted from `mesh/mesh.json` with a short script (numpy): the faces of

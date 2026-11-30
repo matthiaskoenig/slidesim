@@ -179,8 +179,9 @@ hold. The text above is the design as written on 2026-11-29.
   the box), the border `min(h_i^2 / R, h_w)` (its P1 cut at the interior size, bounded by the wall
   size, at which it is cut next to the vessels), each tube `h_w^2 / (4 r)` as in step 5: a chord
   of length `h` on a circle of radius `r` lies off it by at most `h^2 / (4 r)` for every chord up
-  to the diameter (twice the first-order `h^2 / (8 r)`), so the tolerance holds for a wall size
-  near the radius too.
+  to the diameter (twice the first-order `h^2 / (8 r)`, which is to first order the distance of
+  a chord of `sqrt(2) h`, the longest edge of Mmg's nominal interval), so the tolerance follows a
+  wall size near the radius too.
   The order and the bound were added after a large `interior_um` (above about 50 um) let the
   border claim faces of the portal tracts at their crease with it (no flow on a portal wall). The
   bound `h_w` of the border holds near the vessels, where it is cut at the wall size; away from
@@ -213,7 +214,11 @@ hold. The text above is the design as written on 2026-11-29.
   10^5). The three meshes of one lobule meet the goal of the dihedral angles (smallest 11.1 to
   16.2 degrees); the seven lobules miss it (63 tetrahedra below 5 degrees, the smallest 0.21,
   at a portal wall) at every size within the cap tried (`wall_um` 19 to 22, `interior_um` 40 to
-  50), which part C settles (a final optimisation pass of Mmg, or the miss reported).
+  50). The user accepted the miss for part A (2026-11-30); a follow-up adds a final optimisation
+  pass of Mmg after the cuts (its best setting so far: 4.80 degrees, 2 tetrahedra below 5).
+  Without the floor nothing bounds the tube tolerance against the radius, so the generator
+  refuses a `wall_um` above 0.8 times the smaller vessel radius (the examples' ratio; at 0.9 the
+  tube tolerance already took border faces at the creases of the portal tracts, measured).
 
 The examples' mesh sizes for part C are measured in
 [the meshes of 3D lobules](../../results/2026-11-lobule-3d-meshing.md).

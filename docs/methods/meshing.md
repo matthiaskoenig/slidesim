@@ -160,7 +160,12 @@ the point (its z the height): an axis which bends with a radius of curvature bel
 plus `2 wall_um` (the tube would fold; control heights close together compared with the jitter),
 two vessel walls closer than `2 wall_um`, and a central vein or an interior portal tract whose
 wall comes closer than `2 wall_um` to the lateral border (portal tracts on the border are cut
-open by it).
+open by it). It also refuses a `wall_um` above 0.8 times the smaller vessel radius: without the
+2D floor nothing else bounds the tolerance of a tube against its radius, and a tube, which
+claims a face before the border (below), then takes border faces at the creases of the portal
+tracts as portal wall. Measured on the slab of one lobule (portal tracts of 25 um), the portal
+faces turned more than 45 degrees from the radial direction: none at `wall_um` 16 and 20 (0.8
+r, the examples'), 4 at 22.5, 4 at 30, 25 at 35, 41 at 40.
 
 The size field is that of the scene in 3D distances: with the wall size \(h_w\) = `wall_um`
 and the interior size \(h_i\) = `interior_um`, the size is \(h_w\) up to \(2 h_w\) from the
@@ -168,8 +173,9 @@ nearest vessel wall, linear to \(h_i\) at \(10 h_i\). Unlike 2D there is no floo
 vessels: the 2D polygons keep at least 12 segments around a hole (a wall size of at most
 \(2 \pi r / 12\)), which in 3D set the meshes of the examples beyond their caps of tetrahedra
 (15.7 um at central veins of 30 um and 13.1 um at portal tracts of 25 um, whatever larger
-`wall_um` was given). Dropped by the user's decision of 2026-11-30, a tube of radius \(r\) gets
-about \(2 \pi r / h_w\) edges around (8 for the portal tracts of the examples at `wall_um` 20).
+`wall_um` was given). The floor was dropped by the user's decision of 2026-11-30; a tube of
+radius \(r\) now gets about \(2 \pi r / h_w\) edges around (8 for the portal tracts of the examples
+at `wall_um` 20).
 
 ### The steps
 
@@ -224,24 +230,25 @@ tubes, then the border, and of the claims of the first kind the face takes the s
 smallest \(e_s\). The tolerance of a tube of radius \(r\) is \(\mathrm{tol} = h_w^2 / (4 r)\), a
 bound of the distance of a chord of length \(h_w\) (an edge of the wall size) from its circle: the
 sagitta \(r - \sqrt{r^2 - h_w^2 / 4}\) is at most \(h_w^2 / (4 r)\) for every chord up to the
-diameter, twice its first-order value \(h_w^2 / (8 r)\), so it follows a wall size near the radius
-too. It is no proven bound of the cut, whose edges Mmg makes up to about 1.7 times the size: a wall
-beyond it is an error naming the tube and its distance, not a wrong tag (seven lobules at `wall_um`
-20 and `interior_um` 100 reach 1.01 tol at a central wall, which is why the examples use
-`interior_um` 50), and it is not widened, as a larger tolerance of the portal tracts takes border
-faces at their creases into the tube. The tolerance of the border is \(\min(h_i^2 / R, h_w)\) (its
-cut at the interior size, but no more than the wall size: next to the vessels the border is cut by
-elements of the wall size, whose P1 error is less than that size), that of the planes 1e-6 um (faces
-of the box). The bound \(h_w\) of the border is argued only near the vessels: away from them the
-border is cut at \(h_i\), and with a large `interior_um` and a strongly curved bisector (a large
-jitter) a face of the border could lie farther than \(h_w\) from it; such a face is no wrong tag but
-an error (which names the border and its distance against the tolerance), and the sweeps and the
-meshes at `interior_um` 100 have none. The order settles the faces at a crease of a portal tract
-with the border, whose vertices lie within both tolerances: they are the tube's (without it, a large
-`interior_um` made faces of the portal walls no-flow border, 154 of 3,141 border faces at
-`interior_um` 100). A face which no surface claims is an error naming its place and the surface
-nearest to it relative to its tolerance. No band of tolerance at the creases is needed: after the
-two cuts every face lies on its own surface.
+diameter, twice its first-order value \(h_w^2 / (8 r)\) (which is to first order the distance of a
+chord of \(\sqrt{2} h_w\), the longest edge of Mmg's nominal interval), so it follows a wall size
+near the radius too. It is no proven bound of the cut, whose edges Mmg makes up to about 1.7 times
+the size: a wall beyond it is an error naming the tube and its distance, not a wrong tag (seven
+lobules at `wall_um` 20 and `interior_um` 100 reach 1.01 tol at a central wall, which is why the
+examples use `interior_um` 50), and it is not widened, as a larger tolerance of the portal tracts
+takes border faces at their creases into the tube. The tolerance of the border is
+\(\min(h_i^2 / R, h_w)\) (its cut at the interior size, but no more than the wall size: next to the
+vessels the border is cut by elements of the wall size, whose P1 error is less than that size), that
+of the planes 1e-6 um (faces of the box). The bound \(h_w\) of the border is argued only near the
+vessels: away from them the border is cut at \(h_i\), and with a large `interior_um` and a strongly
+curved bisector (a large jitter) a face of the border could lie farther than \(h_w\) from it; such a
+face is no wrong tag but an error (which names the border and its distance against the tolerance),
+and the sweeps and the meshes at `interior_um` 100 have none. The order settles the faces at a
+crease of a portal tract with the border, whose vertices lie within both tolerances: they are the
+tube's (without it, a large `interior_um` made faces of the portal walls no-flow border, 154 of
+3,141 border faces at `interior_um` 100). A face which no surface claims is an error naming its
+place and the surface nearest to it relative to its tolerance. No band of tolerance at the creases
+is needed: after the two cuts every face lies on its own surface.
 
 ### Quality and determinism
 
@@ -259,10 +266,13 @@ The goal is every dihedral angle at least 5 degrees and 99.9 % at least 15 degre
 examples; a miss is reported, not hidden. The sizes, quality and time of the meshes of the
 examples are in [the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md): at their
 sizes (`wall_um` 20, `interior_um` 50) the three examples of one lobule meet it, and the seven
-lobules miss it (slivers next to a portal wall, down to 0.21 degrees). Specs at the edge of the
-contract (jitter 0.25 over control heights 20 um apart, axes tilted by up to 68
-degrees) mesh with slivers where a tilted portal tract meets the lateral border, down to 0.06
-degrees; their `quality.json` says so. No step iterates a hash map, and Mmg runs on one thread:
+lobules miss it (slivers next to a portal wall, down to 0.21 degrees), which the user accepted
+for now; a follow-up adds a final optimisation pass of Mmg after the cuts. Specs at the edge of
+the contract (jitter 0.25 over control heights 20 um apart, axes tilted by up to 68 degrees)
+mesh with slivers where a tilted portal tract meets the lateral border: without the floor all 8
+of the heavy sweep miss the goal (smallest angles 0.07 to 4.9 degrees; with the floor 5 of 8,
+down to 0.06), and so does its `rings` 1 spec (0.12 degrees at a central wall, met with the
+floor); their `quality.json` says so. No step iterates a hash map, and Mmg runs on one thread:
 the same scene gives the same mesh, bit for bit, on one target (the hash of a mesh is pinned by
 `straight_lobule_is_a_prism`, as the 2D fixture's).
 
@@ -284,9 +294,9 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
 - The 3D lobules (`crates/mesher/tests/lobules3d.rs`): the control heights, the plane \(z = 0\)
   as the 2D lobule, straight axes without jitter and the jitter seeded per height, the nearest
   point against dense sampling, the tube distances, the sign of the tissue, the position on and
-  between the walls and the size field against their formulas (the cap of small vessels
-  included), and the refusals with their places (walls too close, a vessel reaching the border,
-  a fold, invalid input; proven or not).
+  between the walls and the size field against their formulas (`wall_um` at small vessels too),
+  and the refusals with their places (walls too close, a vessel reaching the border,
+  a fold, a `wall_um` above 0.8 times the smaller radius, invalid input; proven or not).
 - The volume mesher (`crates/mesher/tests/volume.rs`): a straight tube's walls on the cylinder,
   a straight lobule as the prism with its exact volume and the pinned hash of its mesh
   (`straight_lobule_is_a_prism`), the faces at a crease of a tube with the border the tube's

@@ -138,7 +138,7 @@ vessel walls, `outer_tag` the face tag of the lateral border and of the planes `
 `z = height_um`, and `area_tag` the volume tag of the tissue. An input the mesher cannot mesh is
 an error naming the polygons file and the place in um; for 3D lobules the vessels and the point
 (vessels closer than `2 wall_um`, a vessel closer than `2 wall_um` to the lateral border, an axis
-bending too tightly).
+bending too tightly), and in 3D a `wall_um` above 0.8 times the smaller of the two radii.
 
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled
 bilinearly by slidesim at the quadrature points of every mesh level that needs it. Each process

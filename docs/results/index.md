@@ -41,8 +41,9 @@ are not part of CI.
   and of seven at the heights of the 3D examples, without the 12-segment floor of the wall size
   in 3D (the user's decision): at `wall_um` 20 and `interior_um` 50 every example meets its cap
   of tetrahedra, the three of one lobule the goal of the dihedral angles (at least 11.1
-  degrees), but the seven lobules (1.8 x 10^6 tetrahedra, 10 min) keep 63 slivers at a portal
-  wall (0.21 degrees) at every size tried; and the tags at the creases of the portal tracts with
+  degrees), but the seven lobules (1.8 x 10^6 tetrahedra, 10 min) keep slivers at a portal wall
+  at every size tried (63 at the chosen size, the smallest 0.21 degrees), accepted for now with a
+  final optimisation pass of Mmg to follow; and the tags at the creases of the portal tracts with
   the border, fixed after these runs found them wrong at large `interior_um`.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
