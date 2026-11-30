@@ -31,6 +31,11 @@ int petsc_sys_mpi_allreduce(const void *send, void *receive, int count, MPI_Data
 {
   return MPI_Allreduce(send, receive, count, datatype, op, comm);
 }
+int petsc_sys_mpi_allreduce_in_place(void *values, int count, MPI_Datatype datatype, MPI_Op op,
+                                     MPI_Comm comm)
+{
+  return MPI_Allreduce(MPI_IN_PLACE, values, count, datatype, op, comm);
+}
 int petsc_sys_mpi_bcast(void *buffer, int count, MPI_Datatype datatype, int root, MPI_Comm comm)
 {
   return MPI_Bcast(buffer, count, datatype, root, comm);

@@ -21,7 +21,9 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=failing_cell_block_agrees_on_2_processes) \
 | test(=panicking_cell_block_agrees_on_2_processes) \
 | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
-| (binary_id(pde) & test(=vecops::tests::vec_ops_bitwise_across_threads)) \
+| (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
+| (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
+                    | test(=vecops::tests::reductions_carry_nan_and_infinity))) \
 | binary_id(slidesim::cli) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
@@ -41,6 +43,7 @@ across-threads = { max-threads = 1 }
 filter = """
 test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_the_owner$/)) \
 | test(=threaded_mat_mult_equals_petsc) | test(=threaded_step_keeps_petsc_on_owner) \
+| test(=vecops::tests::reductions_carry_nan_and_infinity) \
 | test(/coo_values_bitwise_unchanged$/) \
 | test(=caught_panic_on_a_pool_thread_does_not_end_the_run) \
 | test(=failing_cell_block_names_the_cell_on_threads) \

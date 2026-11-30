@@ -129,14 +129,14 @@ solve stay on one thread. So do the operations of PETSc's vectors, but for those
 transport's own vectors, of the vectors PETSc's solvers duplicate from them
 (`pde::install_vec_ops`, set with `VecSetOperation`) and of those PETSc makes from the threaded
 matrices (`pde::install_matrix_vec_ops`, `MATOP_CREATE_VECS`: the residual of the finest level of
-the multigrid and the work vectors of its smoother among them): dot, mdot, norm, axpy, aypx, waxpy, maxpy,
-pointwise mult, scale, set and copy run on the threads where a vector has more than 16 blocks of
-1024 entries on the process. The element-wise ones compute each entry as PETSc does, bit for bit;
-the reductions sum each block of 1024 entries (`REDUCTION_BLOCK`) in 8 lanes and add the sums of
-the blocks in their order, so that they depend on that constant and never on the threads; on
-several processes `MPI_Allreduce` adds the sums of the processes, as PETSc's. These sums are
-more accurate than PETSc's serial ones (within 2e-16 of the exact sums of 100,000 terms, against
-8e-14), and they changed the numbers once (see `docs/results/2026-11-parallel.md`).
+the multigrid and the work vectors of its smoother among them): dot, mdot, norm, axpy, aypx, waxpy,
+maxpy, pointwise mult, scale, set and copy run on the threads where a vector has more than 16 blocks
+of 1024 entries on the process. The element-wise ones compute each entry as PETSc does, bit for bit;
+the reductions sum each block of 1024 entries (`REDUCTION_BLOCK`) in 8 lanes and add the sums of the
+blocks in their order, so that they depend on that constant and never on the threads; on several
+processes `MPI_Allreduce` adds the sums of the processes, as PETSc's. These sums are more accurate
+than PETSc's serial ones (within 4.4e-16 of the exact sums of 100,000 terms, against 8e-14), and
+they changed the numbers once (see `docs/results/2026-11-parallel.md`).
 
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has

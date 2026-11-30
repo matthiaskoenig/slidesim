@@ -22,6 +22,9 @@ int petsc_sys_mpi_comm_rank(MPI_Comm comm, int *rank);
 int petsc_sys_mpi_comm_size(MPI_Comm comm, int *size);
 int petsc_sys_mpi_allreduce(const void *send, void *receive, int count, MPI_Datatype datatype,
                             MPI_Op op, MPI_Comm comm);
+/* MPI_Allreduce with MPI_IN_PLACE: `values` are the input and the output. */
+int petsc_sys_mpi_allreduce_in_place(void *values, int count, MPI_Datatype datatype, MPI_Op op,
+                                     MPI_Comm comm);
 int petsc_sys_mpi_bcast(void *buffer, int count, MPI_Datatype datatype, int root, MPI_Comm comm);
 int petsc_sys_mpi_barrier(MPI_Comm comm);
 int petsc_sys_mpi_abort(MPI_Comm comm, int code);

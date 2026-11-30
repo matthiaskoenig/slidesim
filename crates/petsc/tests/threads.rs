@@ -458,3 +458,62 @@ fn matrix_vecs_keep_ops() {
         "the kernels dropped with the last object"
     );
 }
+
+/// The vectors of `MatCreateVecs` of a matrix of `Matrix::set_vector_operations` have the
+/// layouts and the type of PETSc's own, also for a matrix which is not square and on several
+/// processes: `right` that of the columns, `left` that of the rows, `VECSEQ` on one process and
+/// `VECMPI` on two.
+#[test]
+fn matrix_vecs_have_petsc_layouts() {
+    const NAME: &str = "matrix_vecs_have_petsc_layouts";
+    for ranks in [1, 2] {
+        let Some(_) = test_support::on_threads(ranks, &[1], NAME, || {
+            let petsc = Petsc::init(&[]).unwrap();
+            let rank = petsc.comm().rank() as sys::PetscInt;
+            // 3 + rank rows and 5 columns on each process.
+            let matrix = || unsafe {
+                let mut a = std::ptr::null_mut();
+                assert_eq!(sys::MatCreate(petsc.comm().as_raw(), &mut a), 0);
+                let a = Matrix::from_raw(a);
+                let (any, aij) = (sys::PETSC_DETERMINE, sys::MATAIJ.as_ptr().cast());
+                assert_eq!(sys::MatSetSizes(a.as_raw(), 3 + rank, 5, any, any), 0);
+                assert_eq!(sys::MatSetType(a.as_raw(), aij), 0);
+                assert_eq!(sys::MatSetUp(a.as_raw()), 0);
+                assert_eq!(
+                    sys::MatAssemblyBegin(a.as_raw(), sys::MAT_FINAL_ASSEMBLY),
+                    0
+                );
+                assert_eq!(sys::MatAssemblyEnd(a.as_raw(), sys::MAT_FINAL_ASSEMBLY), 0);
+                a
+            };
+            let vecs = |a: &Matrix| unsafe {
+                let (mut right, mut left) = (std::ptr::null_mut(), std::ptr::null_mut());
+                assert_eq!(sys::MatCreateVecs(a.as_raw(), &mut right, &mut left), 0);
+                let (right, left) = (Vector::from_raw(right), Vector::from_raw(left));
+                let mut kinds = [String::new(), String::new()];
+                for (kind, v) in kinds.iter_mut().zip([&right, &left]) {
+                    let mut name = std::ptr::null();
+                    assert_eq!(sys::VecGetType(v.as_raw(), &mut name), 0);
+                    *kind = std::ffi::CStr::from_ptr(name).to_str().unwrap().to_owned();
+                }
+                let sizes = |v: &Vector| (v.local_size().unwrap(), v.size().unwrap());
+                (sizes(&right), sizes(&left), kinds)
+            };
+            let mut ours = matrix();
+            ours.set_vector_operations(Loops {
+                dropped: Arc::new(AtomicBool::new(false)),
+            })
+            .unwrap();
+            let (theirs, mine) = (vecs(&matrix()), vecs(&ours));
+            assert_eq!(mine, theirs);
+            let size = petsc.comm().size();
+            let rows = (3 + rank as usize, 3 * size + size * (size - 1) / 2);
+            assert_eq!((mine.0, mine.1), ((5, 5 * size), rows));
+            let standard = if size == 1 { "seq" } else { "mpi" };
+            assert_eq!(mine.2, [standard, standard]);
+            (rank == 0).then(Vec::new)
+        }) else {
+            return;
+        };
+    }
+}

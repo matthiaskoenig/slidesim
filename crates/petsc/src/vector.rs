@@ -598,6 +598,9 @@ unsafe fn set_slots(v: sys::Vec, global: bool) -> Result<()> {
 
 /// The kernels of [`Vector::set_operations`] composed with `v`, counted as a call.
 ///
+/// The query by name walks the short list of objects composed with `v`: 5.2e6 instructions of
+/// the 43.5e9 of the lobule (`f_metabolism` 1, 240 s, callgrind), 0.01 %, so it is not cached.
+///
 /// # Safety
 /// `v` is a valid vector; the kernels are used only while it is.
 unsafe fn kernels<'a>(v: sys::Vec) -> Result<&'a dyn VecKernels> {
@@ -638,12 +641,10 @@ unsafe fn all_reduce(v: sys::Vec, values: &mut [f64], max: bool) -> Result<()> {
             sys::petsc_sys_mpi_sum()
         }
     };
-    let local = values.to_vec();
     let count = to_int(values.len(), "values of a reduction")?;
-    // SAFETY: `count` values of MPIU_REAL in and out on a valid communicator.
+    // SAFETY: `count` values of MPIU_REAL in and out (`MPI_IN_PLACE`) on a valid communicator.
     let ierr = unsafe {
-        sys::petsc_sys_mpi_allreduce(
-            local.as_ptr().cast(),
+        sys::petsc_sys_mpi_allreduce_in_place(
             values.as_mut_ptr().cast(),
             count,
             sys::petsc_sys_mpiu_real(),
@@ -833,7 +834,9 @@ unsafe extern "C" fn vec_aypx(y: sys::Vec, beta: f64, x: sys::Vec) -> sys::Petsc
     callback(c"Vector::set_operations (VecAYPX)", || unsafe {
         let kernels = kernels(y)?;
         let n = flops_of(&VecRef::lent(y))?;
-        // As VecAYPX_Seq: a copy for beta 0, `y + x` for 1.
+        // As VecAYPX_Seq: a copy for beta 0, `y + x` for 1. PETSc never calls this with beta 0
+        // (`VecAYPXAsync_Private` makes it a `VecCopy` first, rvector.c:682-683); the branch keeps
+        // the kernel whole for a caller of the slot which does not.
         if beta == 0.0 {
             with_output(y, &[x], |y, x| kernels.copy(x[0], y))?;
         } else if beta == 1.0 {

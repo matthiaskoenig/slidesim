@@ -668,15 +668,16 @@ accurately than PETSc's serial sums, and every goal of the driven coupling moves
 - **The element-wise operations** compute each entry as PETSc does (`VecMAXPY` in PETSc's groups
   of up to 4 vectors, the special cases of `VecAYPX`, `VecWAXPY` and `VecScale` as theirs): their
   results are PETSc's bit for bit (`element_wise_ops_equal_petsc`).
-- **The reductions** sum each block of `REDUCTION_BLOCK` (1024) entries in 8 lanes (entry `i`
-  into lane `i mod 8`, the lanes added in a fixed tree) and add the sums of the blocks in their
-  order; on several processes `MPI_Allreduce` adds the sums of the processes as PETSc's does (the
-  2-norm sums the squares, where PETSc squares the root of each process). The results depend on
-  that constant only, never on the threads. Against sums correct to rounding (compensated) on
-  vectors of 5 to 100,000 entries over 8 decades, ours are within 2e-16 of the sum of the absolute
-  terms, PETSc's within 7.8e-14 at 100,000 entries (2.0e-14 at 20,037, the serial sum's error
-  growing with the length); up to 5,000 entries both agree within 1e-14
-  (`reduction_matches_petsc_to_rounding`).
+- **The reductions** sum each block of `REDUCTION_BLOCK` (1024) entries in 8 lanes (entry `i` into
+  lane `i mod 8`, the lanes added in a fixed tree) and add the sums of the blocks in their order; on
+  several processes `MPI_Allreduce` adds the sums of the processes as PETSc's does (in `VecNorm` our
+  2-norm sums the squares of the processes, where PETSc squares the root of each process; in the
+  split `VecNormBegin`/`End` PETSc squares the root ours gives of each process, so two 2-norms of
+  one vector may differ in the last digit by the path). The results depend on that constant only,
+  never on the threads. Against sums correct to rounding (compensated) on vectors of 5 to 100,000
+  entries over 8 decades, ours are within 0.7e-16 to 4.4e-16 of the sum of the absolute terms,
+  PETSc's within 7.8e-14 at 100,000 entries (2.0e-14 at 20,037, the serial sum's error growing with
+  the length); up to 5,000 entries both agree within 1e-14 (`reduction_matches_petsc_to_rounding`).
 - **On the threads only where it pays**: an operation of more than 16 blocks (16,384 entries)
   hands its blocks to the pool, a smaller one runs on the calling thread (the owner, a thread of
   the pool), with the same blocks, so the same results. The lobule's vectors (12,000 entries a
@@ -706,14 +707,15 @@ coarse solve is PCGAMG there, whose eigenvalue estimate makes its vectors from t
 assembled level (`MatCreateVecs`, agg.c:2110-2111), so its sums are ours. The lobule and the 7
 lobules on 2 processes, 10 min, move in their last digits: the largest relative change of
 `summary.json` 1.6e-12 (a storage rate of P; the advection defects, rounding residuals of
-3e-11 to 8e-11, by up to 2e-11), the builds unchanged. The passes, the guarded and unconverged split steps, the fallbacks and
-the minima of the fields and the cells (all 0) are those of the parent in every run; so are the
-Newton iterations and the builds of the multigrid of the lobule (`f_metabolism` 10, 1 h: 4,103
-linear solves in 2,236 nonlinear ones) and of the 7 lobules (791 in 322), whose norms of S and P
-move in the 15th digit. The coarse lobule has one level (no smoother): switch 1 left it bitwise,
-this one changes it too. The tests of the accuracy gates of Task 2 (`driven_non_negative` with
-`f_metabolism` 1, 10 and 100 on 2 processes, the regimes' parallel tube, the manufactured-solution
-orders of `verification.rs`, `high_peclet`) pass with their bounds unchanged (`scripts/check.sh`).
+3e-11 to 8e-11, by up to 2e-11), the builds unchanged. The passes, the guarded and unconverged split
+steps, the fallbacks and the minima of the fields and the cells (all 0) are those of the parent in
+every run; so are the Newton iterations and the builds of the multigrid of the lobule
+(`f_metabolism` 10, 1 h: 4,103 linear solves in 2,236 nonlinear ones) and of the 7 lobules (791 in
+322), whose norms of S and P move in the 15th digit. The coarse lobule has one level (no smoother):
+switch 1 left it bitwise, this one changes it too. The tests of the accuracy gates of Task 2
+(`driven_non_negative` with `f_metabolism` 1, 10 and 100 on 2 processes, the regimes' parallel tube,
+the manufactured-solution orders of `verification.rs`, `high_peclet`) pass with their bounds
+unchanged (`scripts/check.sh`).
 
 ### On the threads
 

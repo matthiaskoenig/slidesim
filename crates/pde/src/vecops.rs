@@ -3,6 +3,7 @@
 //! fixed blocks ([`REDUCTION_BLOCK`]) whose sums are added in block order, so that every result
 //! is the same on any number of threads.
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use parallel::Parallel;
@@ -44,9 +45,7 @@ const INLINE_ENTRIES: usize = 16 * REDUCTION_BLOCK;
 ///
 /// Errors: the vector is not a standard one (`VECSEQ`, `VECMPI`).
 pub fn install_vec_ops(v: &mut Vector, parallel: &Parallel) -> Result<()> {
-    v.set_operations(Threaded {
-        parallel: parallel.clone(),
-    })?;
+    v.set_operations(Threaded::new(parallel))?;
     Ok(())
 }
 
@@ -55,15 +54,16 @@ pub fn install_vec_ops(v: &mut Vector, parallel: &Parallel) -> Result<()> {
 /// preconditioner makes from its operator before it has a solution, the residual of the finest
 /// level of `PCMG` and the work vectors of its smoother among them. Not collective.
 pub fn install_matrix_vec_ops(m: &mut Matrix, parallel: &Parallel) -> Result<()> {
-    m.set_vector_operations(Threaded {
-        parallel: parallel.clone(),
-    })?;
+    m.set_vector_operations(Threaded::new(parallel))?;
     Ok(())
 }
 
 /// The operations of [`install_vec_ops`].
 struct Threaded {
     parallel: Parallel,
+    /// The sums of the blocks of a reduction, kept from one call to the next (PETSc calls the
+    /// operations on its thread only, one at a time).
+    sums: Cell<Vec<f64>>,
 }
 
 /// The block `b` of `n` entries.
@@ -119,6 +119,13 @@ fn max_abs_rule(max: f64, x: f64) -> f64 {
 }
 
 impl Threaded {
+    fn new(parallel: &Parallel) -> Threaded {
+        Threaded {
+            parallel: parallel.clone(),
+            sums: Cell::default(),
+        }
+    }
+
     /// The `width` sums of `n` entries (`width` the length of `out`): `block_sums(range, sums)`
     /// writes the `width` sums of the entries `range` of a block (one thread each), and the sums
     /// of the blocks are combined with `combine` in block order, from `start`, into `out`.
@@ -135,7 +142,9 @@ impl Threaded {
             return;
         }
         let blocks = n.div_ceil(REDUCTION_BLOCK);
-        let mut sums = vec![0.0; blocks * width];
+        let mut sums = self.sums.take();
+        sums.clear();
+        sums.resize(blocks * width, 0.0);
         let each = |(b, sums): (usize, &mut [f64])| block_sums(block(b, n), sums);
         if n <= INLINE_ENTRIES {
             sums.chunks_mut(width).enumerate().for_each(each);
@@ -149,6 +158,7 @@ impl Threaded {
                 *out = combine(*out, s);
             }
         }
+        self.sums.set(sums);
     }
 
     /// Runs `f(first, block)` for each block of `out` (the entries from `first`), on the threads
@@ -280,11 +290,11 @@ impl VecKernels for Threaded {
         self.each_block(y, |start, y| {
             for g in &groups {
                 let a = &alpha[g.clone()];
-                let x: Vec<&[f64]> = x[g.clone()]
-                    .iter()
-                    .map(|x| beside(x, start, y.len()))
-                    .collect();
-                match *x.as_slice() {
+                let mut group: [&[f64]; 4] = [&[]; 4];
+                for (part, x) in group.iter_mut().zip(&x[g.clone()]) {
+                    *part = beside(x, start, y.len());
+                }
+                match group[..g.len()] {
                     [x0] => {
                         for (i, y) in y.iter_mut().enumerate() {
                             *y += a[0] * x0[i];
@@ -491,7 +501,8 @@ mod tests {
     /// Every operation of [`install_vec_ops`] ([`exercise`], on 20,037 entries per process: 20
     /// blocks, the last one short) gives the same bytes on 1, 2, 3 and 4 threads of 1 process,
     /// and on 1 and 2 threads of each of 2 processes (`VECMPI`, the reductions summed over the
-    /// processes); PETSc calls them (counted), also for the vectors it duplicates.
+    /// processes: the same bytes on both, and the entries of both compared); PETSc calls them
+    /// (counted), also for the vectors it duplicates.
     #[test]
     fn vec_ops_bitwise_across_threads() {
         const NAME: &str = "vecops::tests::vec_ops_bitwise_across_threads";
@@ -505,7 +516,16 @@ mod tests {
                 // The operations of the vectors (each of the 30 or so above, and the norms of
                 // their duplicates).
                 assert!(petsc::threaded_vec_ops() - before >= 30);
-                (p.comm().rank() == 0).then(|| [bytes(&reductions), bytes(&after)].concat())
+                let mine = [bytes(&reductions), bytes(&after)].concat();
+                let all = p.comm().gather_bytes(0, &mine).unwrap()?;
+                let reductions = reductions.len() * size_of::<f64>();
+                for (rank, theirs) in all.iter().enumerate() {
+                    assert!(
+                        theirs[..reductions] == all[0][..reductions],
+                        "the reductions of process {rank} against those of process 0"
+                    );
+                }
+                Some(all.concat())
             }) else {
                 return;
             };
@@ -532,6 +552,88 @@ mod tests {
         }
     }
 
+    /// A reduction with no vectors (`VecMDot` of none: a width of zero) returns without a
+    /// block, also on vectors long enough for the threads.
+    #[test]
+    fn mdot_of_no_vectors() {
+        let threaded = Threaded::new(&Parallel::new(2).unwrap());
+        for n in [0, 5, 20 * REDUCTION_BLOCK] {
+            threaded.mdot(&vec![1.0; n], &[], &mut []);
+        }
+    }
+
+    /// NaN and infinity reach the reductions as in PETSc's own, on the calling thread and on
+    /// the threads (5 and 20,037 entries), on 1 and 2 processes: a dot product, the 1- and
+    /// 2-norm with a NaN are NaN, with an infinity (and no NaN) infinite; the maximum norm keeps
+    /// the first NaN (`VecNorm_Seq`), and on 2 processes takes `MPI_MAX`'s, as PETSc's.
+    #[test]
+    fn reductions_carry_nan_and_infinity() {
+        const NAME: &str = "vecops::tests::reductions_carry_nan_and_infinity";
+        for ranks in [1, 2] {
+            let Some(_) = test_support::on_threads(ranks, &[2], NAME, || {
+                let p = Petsc::init(&[]).unwrap();
+                let parallel = Parallel::new(test_support::threads()).unwrap();
+                let rank = p.comm().rank();
+                for n in [5, 20_037] {
+                    // On process 0 (or the only one), entries of the second block if it has
+                    // one: NaN, infinity, both, or neither.
+                    for special in [
+                        &[f64::NAN][..],
+                        &[f64::INFINITY],
+                        &[f64::INFINITY, f64::NAN],
+                        &[f64::NEG_INFINITY, f64::NAN],
+                        &[],
+                    ] {
+                        let norms = |parallel: Option<&Parallel>| {
+                            let mut state = 31 + n as u64;
+                            let mut x = vector(&p, n, &mut state, parallel);
+                            let y = vector(&p, n, &mut state, parallel);
+                            if rank == 0 {
+                                x.with_array_mut(|x| {
+                                    for (k, s) in special.iter().enumerate() {
+                                        x[(REDUCTION_BLOCK + 3 * k).min(n - 1 - k)] = *s;
+                                    }
+                                })
+                                .unwrap();
+                            }
+                            let mut out = Vec::new();
+                            unsafe {
+                                let mut d = 0.0;
+                                ok(sys::VecDot(x.as_raw(), y.as_raw(), &mut d));
+                                out.push(d);
+                                for kind in [sys::NORM_1, sys::NORM_2, sys::NORM_INFINITY] {
+                                    let fresh = x.duplicate().unwrap();
+                                    ok(sys::VecCopy(x.as_raw(), fresh.as_raw()));
+                                    let mut norm = 0.0;
+                                    ok(sys::VecNorm(fresh.as_raw(), kind, &mut norm));
+                                    out.push(norm);
+                                }
+                            }
+                            out
+                        };
+                        let (ours, petsc) = (norms(Some(&parallel)), norms(None));
+                        let what = format!("{n} entries, {special:?}: {ours:?}, PETSc's {petsc:?}");
+                        let nan = special.iter().any(|s| s.is_nan());
+                        let inf = !special.is_empty() && !nan;
+                        for (k, (o, q)) in ours.iter().zip(&petsc).enumerate() {
+                            if k < 3 {
+                                assert_eq!(o.is_nan(), nan, "{what}");
+                                assert_eq!(o.is_infinite(), inf, "{what}");
+                            }
+                            assert!(
+                                o.is_nan() && q.is_nan() || o == q || k < 3 && !nan && !inf,
+                                "{what}"
+                            );
+                        }
+                    }
+                }
+                (rank == 0).then(Vec::new)
+            }) else {
+                return;
+            };
+        }
+    }
+
     /// A sum of `terms` correct to rounding (Neumaier's compensated sum), and the sum of their
     /// absolute values.
     fn accurate(terms: impl Iterator<Item = f64>) -> [f64; 2] {
@@ -553,8 +655,8 @@ mod tests {
     /// match PETSc's own to rounding: within 1e-14 of the sum of the absolute values of their
     /// terms (relative to the norm for the 2-norm), and the maximum norm equal. For long
     /// vectors PETSc's serial sums themselves err by more than that (a serial sum of n terms
-    /// by up to about `n eps`): there both are compared with the sums correct to rounding, ours
-    /// within 1e-14, PETSc's within `n eps`.
+    /// by up to about `n eps`): there ours are compared with the sums correct to rounding only
+    /// (within 1e-14).
     #[test]
     fn reduction_matches_petsc_to_rounding() {
         let p = Petsc::init(&[]).unwrap();
@@ -584,8 +686,6 @@ mod tests {
             expected.extend([sum_abs, norm(&x), norm(&ys[0]), dot(&x, &ys[1])]);
             expected.extend(ys[..3].iter().map(|y| dot(&x, y)));
             assert_eq!(expected.len(), ours.len());
-            let petsc_bound = (n as f64 * f64::EPSILON).max(1e-14);
-            let (mut worst_ours, mut worst_petsc) = (0.0_f64, 0.0_f64);
             for (k, ((ours, petsc), [exact, scale])) in
                 ours.iter().zip(&petsc).zip(&expected).enumerate()
             {
@@ -595,21 +695,11 @@ mod tests {
                     continue;
                 }
                 let (to_exact, to_petsc) = ((ours - exact).abs(), (ours - petsc).abs());
-                worst_ours = worst_ours.max(to_exact / scale);
-                worst_petsc = worst_petsc.max((petsc - exact).abs() / scale);
                 assert!(to_exact <= 1e-14 * scale, "{what}, exact {exact:e}");
-                assert!(
-                    (petsc - exact).abs() <= petsc_bound * scale,
-                    "{what}, exact {exact:e}"
-                );
                 if n <= 5000 {
                     assert!(to_petsc <= 1e-14 * scale, "{what}");
                 }
             }
-            println!(
-                "{n} entries: ours within {worst_ours:.1e}, PETSc's within {worst_petsc:.1e} of \
-                 the sums correct to rounding (relative to the sums of the absolute terms)"
-            );
         }
     }
 }

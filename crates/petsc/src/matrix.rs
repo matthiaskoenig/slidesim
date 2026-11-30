@@ -673,18 +673,28 @@ unsafe extern "C" fn create_vecs(
         || unsafe {
             let (mut rows, mut cols) = (null_mut(), null_mut());
             chk!(sys::MatGetLayouts(a, &mut rows, &mut cols));
-            for (out, layout) in [(right, cols), (left, rows)] {
+            // Both made before either is handed out: if the second fails, the first is
+            // destroyed with it, and PETSc gets neither.
+            let mut made = [None, None];
+            for (vector, (out, layout)) in made.iter_mut().zip([(right, cols), (left, rows)]) {
                 if out.is_null() {
                     continue;
                 }
                 let mut v = null_mut();
                 chk!(sys::VecCreate(sys::PetscObjectComm(a.cast()), &mut v));
                 // Owned from here: destroyed if the rest fails.
-                let vector = crate::Vector::from_raw(v);
-                chk!(sys::VecSetLayout(v, layout));
-                chk!(sys::VecSetType(v, sys::VECSTANDARD.as_ptr().cast()));
-                crate::vector::share_kernels(v, a.cast())?;
-                *out = std::mem::ManuallyDrop::new(vector).as_raw();
+                let owned = vector.insert(crate::Vector::from_raw(v));
+                chk!(sys::VecSetLayout(owned.as_raw(), layout));
+                chk!(sys::VecSetType(
+                    owned.as_raw(),
+                    sys::VECSTANDARD.as_ptr().cast()
+                ));
+                crate::vector::share_kernels(owned.as_raw(), a.cast())?;
+            }
+            for (vector, out) in made.into_iter().zip([right, left]) {
+                if let Some(vector) = vector {
+                    *out = std::mem::ManuallyDrop::new(vector).as_raw();
+                }
             }
             Ok(())
         },
