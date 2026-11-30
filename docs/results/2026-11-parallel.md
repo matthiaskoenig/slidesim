@@ -988,9 +988,9 @@ results the parent gave.
 
 ### The fix and its measure
 
-`Pc::gamg_set_reproducible_products` (petsc) sets `-matptap_via allatonce` for a PC on several
-processes, unless the option is set already; `configure_multigrid` calls it where it makes the
-coarse solver PCGAMG. The option is global (the products of PCGAMG have no options prefix) and
+`petsc::set_global_reproducible_ptap` sets `-matptap_via allatonce` in the global options of a
+process of several, unless the option is set already; `configure_multigrid` calls it where it
+makes the coarse solver PCGAMG. The option is global (the products of PCGAMG have no options prefix) and
 holds for every `MatPtAP` of a `MATMPIAIJ` matrix of the process; `MatPtAP` of a `MATSEQAIJ`
 matrix knows no `allatonce` and would fail with it, so it is not set on one process.
 

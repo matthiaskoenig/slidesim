@@ -59,8 +59,8 @@
 //! field) and of its halo (`halo`: the vertices it exchanges with the other processes in a
 //! scatter of a vector, its ghosts, which it receives, and its owned vertices which other
 //! processes have as ghosts, once per such process, which it sends); 1 on one process (no halo),
-//! `null` where a process has none and another some. The values of a run depend on the partition, so on the
-//! number of processes, never on the threads.
+//! `null` where a process has none and another some. The values of a run depend on the
+//! partition, so on the number of processes, never on the threads.
 //! `cells` is there for a study with cells: their number, the steps and rejected steps of their
 //! integrators summed over the cells and the run, the time of a process in its cells (s, the mean
 //! over the processes and the largest; the phase `cells` is the largest and the wait of the others

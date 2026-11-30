@@ -127,7 +127,7 @@ impl FinestSmoother {
 ///   algebraic multigrid (`PCGAMG`), which runs on any number of processes without external
 ///   packages, coarsened until a level has at most 5000 equations, which it solves directly,
 ///   with the operators of its coarser levels summed in a fixed order, so that runs alike give
-///   the same bits ([`petsc::Pc::gamg_set_reproducible_products`]; a global option of the
+///   the same bits ([`petsc::set_global_reproducible_ptap`]; a global option of the
 ///   process, set by the first such multigrid). A mesh of one level is solved this way alone.
 ///   On the generated lobule (one process, 3,093 coarse vertices, advection, solves to 1e-6) LU
 ///   took 4.6 GMRES iterations a solve where algebraic multigrid took 7.0, 24 % fewer flops in
@@ -268,7 +268,7 @@ pub fn configure_multigrid(
     } else {
         coarse_pc.set_type("gamg")?;
         coarse_pc.gamg_set_coarse_eq_limit(COARSE_EQUATIONS)?;
-        coarse_pc.gamg_set_reproducible_products()?;
+        petsc::set_global_reproducible_ptap(discs[0].dm().comm())?;
     }
     Ok(Multigrid {
         levels: levels.to_vec(),

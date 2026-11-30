@@ -5,9 +5,6 @@ use std::ptr::{null, null_mut};
 
 use crate::{Ksp, Matrix, Result, alive, c_string, chk, string_from, sys, to_int};
 
-/// The option of the algorithm of `MatPtAP` (see [`Pc::gamg_set_reproducible_products`]).
-const PTAP_ALGORITHM: &str = "-matptap_via";
-
 /// An owned reference to a PETSc preconditioner (`PC`), shared with the solver which holds it
 /// ([`Ksp::pc`]); PETSc destroys it with its last reference.
 #[derive(Debug)]
@@ -93,31 +90,6 @@ impl Pc {
         let limit = to_int(limit, "equations of the coarsest level")?;
         // SAFETY: a valid PC; PETSc ignores the call for a PC of another type.
         chk!(unsafe { sys::PCGAMGSetCoarseEqLim(self.raw, limit) });
-        Ok(())
-    }
-
-    /// Makes the triple products `P^T A P` by which algebraic multigrid (`PCGAMG`) makes the
-    /// operator of each coarser level sum in an order fixed by the matrices, so that the
-    /// operators, and with them the solves, are the same bit for bit from run to run: on several
-    /// processes PETSc's default algorithm of `MatPtAP` for `MATMPIAIJ` matrices adds the
-    /// entries of the rows of other processes into their matrix as their messages arrive
-    /// (`MatStashScatterGetMesg_BTS`, `MPI_Waitsome`), so an entry with contributions from two
-    /// or more other processes sums in the order of their arrival. The algorithm `allatonce`
-    /// receives them into places of their own (`PetscSF`, `MPI_REPLACE`) and adds them in a
-    /// fixed order. The option `-matptap_via allatonce` selects it, unless `-matptap_via` is set
-    /// already (the command line wins).
-    ///
-    /// The option is global and stays: the products of `PCGAMG` have no options prefix, so it
-    /// holds for every `MatPtAP` of the process, and `MatPtAP` of a `MATSEQAIJ` matrix, which
-    /// knows no `allatonce`, would fail with it. So it is set only for a PC on several processes
-    /// (on one, the products are `MATSEQAIJ`, summed in a fixed order). Not collective.
-    pub fn gamg_set_reproducible_products(&mut self) -> Result<()> {
-        let mut comm = unsafe { sys::petsc_sys_comm_self() };
-        // SAFETY: a valid PC; the communicator stays the PC's.
-        chk!(unsafe { sys::PetscObjectGetComm(self.raw as sys::PetscObject, &mut comm) });
-        if crate::Comm::new(comm).size() > 1 && crate::options::get(PTAP_ALGORITHM)?.is_none() {
-            crate::options::set(PTAP_ALGORITHM, Some("allatonce"))?;
-        }
         Ok(())
     }
 

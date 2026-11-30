@@ -369,7 +369,7 @@ impl Matrix {
 
     /// Makes the vectors PETSc creates from this matrix (`MatCreateVecs`) standard vectors
     /// (`VECSEQ` on one process, `VECMPI` on several, of the layouts of its columns and rows, as
-    /// PETSc's own) whose operations are those of `kernels` ([`Vector::set_operations`]): the
+    /// PETSc's own) whose operations are those of `kernels` ([`crate::Vector::set_operations`]): the
     /// vectors a solver or preconditioner without a DM makes from its operator before it has
     /// solved (the residual of the finest level of `PCMG`, the work vectors of its smoother),
     /// and all vectors duplicated from them. The kernels are shared by every vector made, and

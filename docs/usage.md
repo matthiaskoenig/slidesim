@@ -324,8 +324,9 @@ its node when their masks overlap, as under an `mpiexec` which does not bind its
 10 CPUs and 4 processes on them, 2 threads each:
 
 ```bash
-taskset -c 0-9 mpiexec -n 4 target/debug/slidesim run testdata/studies/lobules/spt.study.json \
-  --out out   # 2 threads per process (an mpiexec which does not bind, as MPICH's)
+# 2 threads per process: Open MPI told not to bind (MPICH's mpiexec does not bind by default)
+taskset -c 0-9 mpiexec -n 4 --bind-to none target/debug/slidesim run \
+  testdata/studies/lobules/spt.study.json --out out
 target/debug/slidesim run testdata/studies/lobules/spt.study.json --out out --threads 4
 ```
 

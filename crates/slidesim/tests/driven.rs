@@ -209,7 +209,11 @@ fn transport_bitwise_across_threads() {
 /// driven coupling) for 30 s, run 4 times alike on `ranks` processes of 1 thread: `result.zarr`
 /// and `summary.json` the same in every run, as `driven_bitwise_across_threads`. A sum in the
 /// order in which the messages of 2 or more processes arrive shows as a difference of the last
-/// digits in most pairs of runs, so 4 runs leave it a small chance to pass.
+/// digits in most pairs of runs, so 4 runs leave it a small chance to pass. The test samples
+/// that order, it does not force it: it relies on the arrival order varying by itself from run
+/// to run (it did, 4 runs of 4, before the fix, on a shared machine). On idle cores with each
+/// process bound to its own, the order can stay the same, and a sum in arrival order could then
+/// pass; a check which reorders the messages on purpose needs a PETSc of its own.
 fn reproducible_on(ranks: usize) {
     let dir = scratch(&format!("reproducible_on_{ranks}_processes"));
     let study = variant(&testdata(SPT_TOY), &dir, "half_a_minute", |doc| {

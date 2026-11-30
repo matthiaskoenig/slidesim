@@ -72,7 +72,7 @@ pub use matrix::{Matrix, ShellOperator};
 #[cfg(feature = "test-counters")]
 pub use matrix::{ThreadedMults, threaded_mults};
 pub use metric::MetricOptions;
-pub use options::OptionsScope;
+pub use options::{OptionsScope, set_global_reproducible_ptap};
 pub use pc::Pc;
 pub use sf::{Leaf, Sf};
 pub use snes::Snes;
