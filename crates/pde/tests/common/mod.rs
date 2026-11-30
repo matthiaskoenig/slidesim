@@ -48,7 +48,7 @@ pub fn fixture_mesh(p: &Petsc, file: &str, refinements: u32) -> Mesh {
         maps: Vec::new(),
         slide: None,
     };
-    Mesh::load(p, &scene, refinements).unwrap()
+    Mesh::load(p, &scene, refinements, &mut |_| {}).unwrap()
 }
 
 pub fn ceed() -> Ceed {

@@ -81,6 +81,29 @@ pub(crate) struct Mmg3d {
     mesh: sys::MMG5_pMesh,
     met: sys::MMG5_pSol,
     ls: sys::MMG5_pSol,
+    /// The smallest and the largest size of [`Mmg3d::set_sizes`], once set.
+    sizes: Option<[f64; 2]>,
+}
+
+/// The mesh a call of Mmg works on, which its error names (see [`MesherError::Mmg`]).
+#[derive(Clone, Copy, Debug)]
+struct Load {
+    vertices: usize,
+    tetrahedra: usize,
+    sizes: Option<[f64; 2]>,
+}
+
+impl Load {
+    /// [`MesherError::Mmg`] of `step` with the return value `code` on this mesh.
+    fn error(self, step: &'static str, code: i32) -> MesherError {
+        MesherError::Mmg {
+            step,
+            code,
+            vertices: self.vertices,
+            tetrahedra: self.tetrahedra,
+            sizes: self.sizes,
+        }
+    }
 }
 
 impl Drop for Mmg3d {
@@ -94,22 +117,23 @@ impl Drop for Mmg3d {
     }
 }
 
-/// `Err(MesherError::Mmg)` of `step` unless a setter of Mmg returned 1.
-fn set(step: &'static str, ret: i32) -> Result<(), MesherError> {
+/// `Err(MesherError::Mmg)` of `step` on `load` unless a setter of Mmg returned 1.
+fn set(step: &'static str, ret: i32, load: Load) -> Result<(), MesherError> {
     if ret == 1 {
         Ok(())
     } else {
-        Err(MesherError::Mmg { step, code: ret })
+        Err(load.error(step, ret))
     }
 }
 
-/// `Err(MesherError::Mmg)` of `step` unless a remeshing returned `MMG5_SUCCESS`
-/// (`MMG5_LOWFAILURE`, a conform mesh which is not the one asked for, is an error too).
-fn remeshed(step: &'static str, ret: i32) -> Result<(), MesherError> {
+/// `Err(MesherError::Mmg)` of `step` on `load` (the mesh before the remeshing) unless a
+/// remeshing returned `MMG5_SUCCESS` (`MMG5_LOWFAILURE`, a conform mesh which is not the one
+/// asked for, is an error too).
+fn remeshed(step: &'static str, ret: i32, load: Load) -> Result<(), MesherError> {
     if ret == sys::MMG5_SUCCESS as i32 {
         Ok(())
     } else {
-        Err(MesherError::Mmg { step, code: ret })
+        Err(load.error(step, ret))
     }
 }
 
@@ -167,6 +191,12 @@ impl Mmg3d {
             mesh: ptr::null_mut(),
             met: ptr::null_mut(),
             ls: ptr::null_mut(),
+            sizes: None,
+        };
+        let load = Load {
+            vertices: vertices.len(),
+            tetrahedra: tetrahedra.len(),
+            sizes: None,
         };
         let _mmg = lock();
         // SAFETY: Mmg allocates the three; on success they belong to `mmg`, which frees them.
@@ -174,10 +204,7 @@ impl Mmg3d {
         if init != 1 {
             // A failed allocation leaks what Mmg allocated so far (Mmg cannot free a part).
             mmg.mesh = ptr::null_mut();
-            return Err(MesherError::Mmg {
-                step: "init",
-                code: init,
-            });
+            return Err(load.error("init", init));
         }
         // SAFETY: the mesh is initialized; `coords` and `tetra` have the sizes set (3 np, 4 ne),
         // every index of `tetra` is in 1..=np, and Mmg reads the arrays only during the calls.
@@ -187,18 +214,22 @@ impl Mmg3d {
             set(
                 "set verbosity",
                 sys::MMG3D_Set_iparameter(mmg.mesh, mmg.met, sys::MMG3D_IPARAM_verbose as i32, -1),
+                load,
             )?;
             set(
                 "set mesh size",
                 sys::MMG3D_Set_meshSize(mmg.mesh, np, ne, 0, 0, 0, 0),
+                load,
             )?;
             set(
                 "set vertices",
                 sys::MMG3D_Set_vertices(mmg.mesh, coords.as_mut_ptr(), ptr::null_mut()),
+                load,
             )?;
             set(
                 "set tetrahedra",
                 sys::MMG3D_Set_tetrahedra(mmg.mesh, tetra.as_mut_ptr(), ptr::null_mut()),
+                load,
             )?;
         }
         Ok(mmg)
@@ -215,6 +246,16 @@ impl Mmg3d {
             step(&mut self)
         };
         done.map(|()| self)
+    }
+
+    /// The mesh as it is now, for an error; the caller holds [`lock`].
+    fn load(&self) -> Load {
+        let (vertices, tetrahedra) = self.counts();
+        Load {
+            vertices,
+            tetrahedra,
+            sizes: self.sizes,
+        }
     }
 
     /// The numbers of vertices and of tetrahedra; the caller holds [`lock`].
@@ -263,6 +304,7 @@ impl Mmg3d {
         values: &[f64],
         np: mmg_sys_int,
     ) -> Result<(), MesherError> {
+        let load = self.load();
         // SAFETY: the mesh and `sol` are initialized and `values` has np values, which Mmg
         // copies (it only reads the array, whatever its signature says).
         unsafe {
@@ -275,10 +317,12 @@ impl Mmg3d {
                     np,
                     sys::MMG5_Scalar as i32,
                 ),
+                load,
             )?;
             set(
                 "set solution",
                 sys::MMG3D_Set_scalarSols(sol, values.as_ptr().cast_mut()),
+                load,
             )
         }
     }
@@ -296,6 +340,8 @@ impl Mmg3d {
                 sizes[i]
             )));
         }
+        let [min, max] = [f64::min, f64::max].map(|f| sizes.iter().copied().fold(sizes[0], f));
+        self.sizes = Some([min, max]);
         self.set_scalars(self.met, sizes, np)
     }
 
@@ -311,17 +357,18 @@ impl Mmg3d {
             clippy::useless_conversion,
             reason = "MMG5_int is 64 bit in a build of Mmg with MMG5_INT=int64_t"
         )]
+        let load = self.load();
         let iparam = |step, param: sys::MMG3D_Param, value: i32| {
             // SAFETY: the mesh and `sol` are initialized.
-            set(step, unsafe {
+            let ret = unsafe {
                 sys::MMG3D_Set_iparameter(self.mesh, sol, param as i32, mmg_sys_int::from(value))
-            })
+            };
+            set(step, ret, load)
         };
         let dparam = |step, param: sys::MMG3D_Param, value: f64| {
             // SAFETY: the mesh and `sol` are initialized.
-            set(step, unsafe {
-                sys::MMG3D_Set_dparameter(self.mesh, sol, param as i32, value)
-            })
+            let ret = unsafe { sys::MMG3D_Set_dparameter(self.mesh, sol, param as i32, value) };
+            set(step, ret, load)
         };
         iparam(
             "set verbosity",
@@ -344,8 +391,13 @@ impl Mmg3d {
     pub(crate) fn adapt(self, options: &Mmg3dOptions) -> Result<Mmg3d, MesherError> {
         self.locked(|mmg| {
             mmg.set_options(mmg.met, options, 0)?;
+            let load = mmg.load();
             // SAFETY: the mesh and the metric are initialized.
-            remeshed("adapt", unsafe { sys::MMG3D_mmg3dlib(mmg.mesh, mmg.met) })
+            remeshed(
+                "adapt",
+                unsafe { sys::MMG3D_mmg3dlib(mmg.mesh, mmg.met) },
+                load,
+            )
         })
     }
 
@@ -365,16 +417,26 @@ impl Mmg3d {
             let np = mmg.per_vertex(level_set, "level-set values")?;
             mmg.set_scalars(mmg.ls, level_set, np)?;
             mmg.set_options(mmg.ls, options, 1)?;
+            let load = mmg.load();
             // SAFETY: the mesh and the level set are initialized.
-            set("set level-set value", unsafe {
+            let ret = unsafe {
                 sys::MMG3D_Set_dparameter(mmg.mesh, mmg.ls, sys::MMG3D_DPARAM_ls as i32, 0.0)
-            })?;
+            };
+            set("set level-set value", ret, load)?;
             // SAFETY: the mesh, the level set and the metric are initialized (Mmg ignores a
             // metric without values).
-            remeshed("cut", unsafe {
-                sys::MMG3D_mmg3dls(mmg.mesh, mmg.ls, mmg.met)
-            })
+            remeshed(
+                "cut",
+                unsafe { sys::MMG3D_mmg3dls(mmg.mesh, mmg.ls, mmg.met) },
+                load,
+            )
         })
+    }
+
+    /// The numbers of vertices and of tetrahedra.
+    pub(crate) fn counts_now(&self) -> (usize, usize) {
+        let _mmg = lock();
+        self.counts()
     }
 
     /// The vertices (um).
@@ -766,14 +828,29 @@ mod tests {
         let Err(err) = mmg.adapt(&options) else {
             panic!("a remeshing in 1 MB succeeded");
         };
-        let MesherError::Mmg { step, code } = err else {
+        let MesherError::Mmg {
+            step,
+            code,
+            vertices: np,
+            tetrahedra: ne,
+            sizes,
+        } = err
+        else {
             panic!("{err:?}");
         };
         assert_eq!(step, "adapt");
         assert_ne!(code, 0);
+        // The mesh it started from.
+        assert_eq!((np, ne), (vertices.len(), tetrahedra.len()));
+        assert_eq!(sizes, Some([5.0, 5.0]));
         assert_eq!(
             err.to_string(),
-            format!("Mmg failed in adapt (code {code})")
+            format!(
+                "Mmg failed in adapt (code {code}) on {np} vertices and {ne} tetrahedra, sizes \
+                 5.000 to 5.000 um; Mmg stops when it needs more than half the physical memory, \
+                 so a mesh too fine fails this way: a coarser size field (larger wall_um and \
+                 interior_um) gives fewer elements"
+            )
         );
     }
 }

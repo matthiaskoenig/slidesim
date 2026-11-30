@@ -151,12 +151,23 @@ pub enum MesherError {
     #[error("volume domain: {0}")]
     InvalidDomain(String),
     /// A boundary face of [`generate_volume`] which no surface of the domain claims: for every
-    /// surface, a vertex of it lies farther than `tol` from it; `at` is its centroid.
+    /// surface, a vertex of it lies farther than `tol` from it; `at` is its centroid. The
+    /// nearest surface relative to its tolerance is `surface` (its index among the surfaces of
+    /// the box, then those of each level set in order) with the tag named `tag`: its vertices
+    /// lie up to `distance` um from it, against its `tol` (um).
     #[error(
-        "a boundary face at ({}, {}, {}) um lies on no surface within its tolerance",
-        at[0], at[1], at[2]
+        "a boundary face at ({}, {}, {}) um lies on no surface within its tolerance: the nearest \
+         is surface {surface} ({tag}), {distance:.3} um off at a vertex against a tol of \
+         {tol:.3} um ({:.2} tol)",
+        at[0], at[1], at[2], distance / tol
     )]
-    UntaggedFace { at: [f64; 3] },
+    UntaggedFace {
+        at: [f64; 3],
+        surface: usize,
+        tag: String,
+        distance: f64,
+        tol: f64,
+    },
     /// A mesh of [`generate_volume`] in `count` pieces (tetrahedra joined through their faces),
     /// not one: a piece cut off at a crease, or a part of the domain which its walls alone bound;
     /// `at` is the centroid of the first tetrahedron which is not in the piece of the first one.
@@ -201,10 +212,24 @@ pub enum MesherError {
     #[error("triangulation: {0}")]
     Triangulation(String),
     /// Mmg's 3D library failed in `step` (the remeshing, or a setter) with the return value
-    /// `code`; a remeshing which ends in `MMG5_LOWFAILURE` (a conform mesh, but not the one asked
-    /// for) is a failure too.
-    #[error("Mmg failed in {step} (code {code})")]
-    Mmg { step: &'static str, code: i32 },
+    /// `code`, on a mesh of `vertices` and `tetrahedra` (those it started from) with the
+    /// smallest and largest size `sizes` (um) of its size field, if one was set; a remeshing
+    /// which ends in `MMG5_LOWFAILURE` (a conform mesh, but not the one asked for) is a failure
+    /// too. The usual cause is a mesh too fine for the memory: Mmg stops at half the physical
+    /// memory.
+    #[error(
+        "Mmg failed in {step} (code {code}) on {vertices} vertices and {tetrahedra} tetrahedra{}; \
+         Mmg stops when it needs more than half the physical memory, so a mesh too fine fails \
+         this way: a coarser size field (larger wall_um and interior_um) gives fewer elements",
+        sizes.map_or(String::new(), |[min, max]| format!(", sizes {min:.3} to {max:.3} um"))
+    )]
+    Mmg {
+        step: &'static str,
+        code: i32,
+        vertices: usize,
+        tetrahedra: usize,
+        sizes: Option<[f64; 2]>,
+    },
     #[error(transparent)]
     Petsc(#[from] petsc::Error),
 }

@@ -45,8 +45,8 @@
 //!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); and as JSON `meta` (the
 //!   `ResultMeta`: `written` the output times reached, `complete` after the last), `summary`
 //!   (`summary.json` of `slidesim run`) and `quality` (of a generated mesh, `null` for a mesh of
-//!   the inputs); and as UTF-8 text `log`, what the simulation reported (the quality of a
-//!   generated mesh), one line each.
+//!   the inputs); and as UTF-8 text `log`, what the simulation reported (the steps of the mesher
+//!   of 3D lobules and the quality of a generated mesh), one line each.
 //! - `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32`: the message of the last
 //!   error (UTF-8), the error and its causes as `slidesim run` prints them.
 //! - `slidesim_destroy(h)`: frees the simulation.

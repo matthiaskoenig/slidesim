@@ -54,7 +54,7 @@ fn tissue_small(p: &Petsc, refinements: u32) -> Mesh {
         maps: Vec::new(),
         slide: None,
     };
-    Mesh::load(p, &scene, refinements).unwrap()
+    Mesh::load(p, &scene, refinements, &mut |_| {}).unwrap()
 }
 
 /// `tissue_small` refined twice before it is distributed, so that its coarse level is that of

@@ -65,7 +65,7 @@ fn parallel_on_2_processes() {
 fn lobule_3d_scene_loads() {
     let p = Petsc::init(&[]).unwrap();
     let scene = Scene::load(testdata("studies/lobules3d/small.scene.json")).unwrap();
-    let mesh = Mesh::load(&p, &scene, 1).unwrap();
+    let mesh = Mesh::load(&p, &scene, 1, &mut |_| {}).unwrap();
     assert_eq!(
         mesh.tags(),
         [
@@ -164,10 +164,10 @@ fn gmsh_3d_is_kept() {
         maps: Vec::new(),
         slide: None,
     };
-    let mesh = Mesh::load(&p, &scene, 0).unwrap();
+    let mesh = Mesh::load(&p, &scene, 0, &mut |_| {}).unwrap();
     assert_eq!(mesh.tags(), [tag("domain", 3)]);
     assert!(mesh.generated().is_none());
-    let (generated, quality) = mesh::mesh_serial(&p, &scene).unwrap();
+    let (generated, quality) = mesh::mesh_serial(&p, &scene, &mut |_| {}).unwrap();
     let (GeneratedMesh::Tetrahedra(tet), MeshQuality::Tetrahedra(quality)) = (generated, quality)
     else {
         panic!("a 3D gmsh mesh read as 2D");
@@ -181,7 +181,7 @@ fn gmsh_3d_is_kept() {
     // A 2D scene of the 3D file: the dimension is the error.
     let mut flat = scene.clone();
     flat.dimension = 2;
-    let e = mesh::mesh_serial(&p, &flat).unwrap_err();
+    let e = mesh::mesh_serial(&p, &flat, &mut |_| {}).unwrap_err();
     assert!(
         e.to_string()
             .contains("has dimension 3, but the scene has dimension 2"),

@@ -214,8 +214,10 @@ pub struct Simulation<'p> {
 impl<'p> Simulation<'p> {
     /// The simulation of `inputs` on the processes of `petsc`, for a process started at
     /// `started` (the start of the phase `setup` of the summary): every check, the setup and the
-    /// flow (see the crate documentation). Gives `log` the quality of a mesh it generates in one
-    /// line ([`quality_line`], on process 0), as soon as it is made. Collective.
+    /// flow (see the crate documentation). Gives `log` the progress lines of the mesher while it
+    /// generates a mesh of 3D lobules (one per step, see [`mesh::mesh_serial`]) and the quality
+    /// of a mesh it generates in one line ([`quality_line`]), on process 0, as soon as it is
+    /// made. Collective.
     ///
     /// Errors: those of [`Inputs::load`]'s checks; a mesh of the inputs of another dimension
     /// than the scene, a study without fields, or with `cells` and no cell model in the inputs
@@ -239,7 +241,7 @@ impl<'p> Simulation<'p> {
         // The dimension of a mesh of the inputs matches the scene's (checked above).
         let mesh = match &mesh {
             Some(generated) => Mesh::from_generated(petsc, Some(generated), study.mesh.refinements),
-            None => Mesh::load(petsc, &scene, study.mesh.refinements),
+            None => Mesh::load(petsc, &scene, study.mesh.refinements, &mut *log),
         }
         .map_err(|e| {
             let everywhere = e.is_collective();

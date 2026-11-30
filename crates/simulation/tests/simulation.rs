@@ -151,7 +151,7 @@ fn mesh_override_matches_generated() {
         "{log:?}"
     );
     let mut inputs = load();
-    let (tagged, _) = mesh::mesh_serial(&petsc, &inputs.scene).unwrap();
+    let (tagged, _) = mesh::mesh_serial(&petsc, &inputs.scene, &mut |_| {}).unwrap();
     // As `slidesim mesh` writes `mesh.json` and a reader reads it.
     let json = serde_json::to_string(&tagged).unwrap();
     inputs.mesh = Some(serde_json::from_str(&json).unwrap());

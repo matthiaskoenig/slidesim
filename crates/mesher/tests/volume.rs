@@ -145,6 +145,8 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
             distance: Box::new(|x| radius(x) - 30.0),
             tol: 25.0 / 120.0,
             precedence: 0,
+
+            near: None,
         }]
     } else {
         Vec::new()
@@ -161,6 +163,8 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                     distance: Box::new(|x| 90.0 - radius(x)),
                     tol: 20.0 * 20.0 / 360.0,
                     precedence: 0,
+
+                    near: None,
                 }],
             },
             LevelSet {
@@ -182,12 +186,16 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 distance: Box::new(|x| x[2]),
                 tol: 1e-6,
                 precedence: 0,
+
+                near: None,
             },
             Surface {
                 tag: 2,
                 distance: Box::new(move |x| x[2] - height),
                 tol: 1e-6,
                 precedence: 0,
+
+                near: None,
             },
         ],
         background_um: 20.0,
@@ -198,7 +206,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
 /// The mesh of `spec`, and its domain's checks: every boundary face tagged, once.
 fn mesh_of(spec: &LobuleSpec) -> Result<(TetMesh, TetQuality), MesherError> {
     let lobules = Lobules3d::new(spec)?;
-    let (mesh, quality) = generate_volume(&lobules.domain(spec))?;
+    let (mesh, quality) = generate_volume(&lobules.domain(spec), &mut |_| {})?;
     let mut faces = mesh.faces.clone();
     faces.sort_unstable();
     assert_eq!(faces, boundary_faces(&mesh));
@@ -207,7 +215,7 @@ fn mesh_of(spec: &LobuleSpec) -> Result<(TetMesh, TetQuality), MesherError> {
 
 #[test]
 fn straight_tube_walls_are_the_cylinder() {
-    let (mesh, quality) = generate_volume(&cylinder(true)).unwrap();
+    let (mesh, quality) = generate_volume(&cylinder(true), &mut |_| {}).unwrap();
     let tube: Vec<[u32; 3]> = faces_of(&mesh, "tube").collect();
     let mut on_tube: Vec<u32> = tube.iter().flatten().copied().collect();
     on_tube.sort_unstable();
@@ -255,7 +263,7 @@ fn bounds_which_cut_the_domain_are_an_error() {
     // [60, 140] in x and y has its sides at 40 and 160, inside the tissue.
     let mut domain = cylinder(true);
     domain.bounds = [[60.0, 60.0, 0.0], [140.0, 140.0, CYLINDER_HEIGHT]];
-    let e = generate_volume(&domain).unwrap_err();
+    let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
     let MesherError::InvalidDomain(m) = &e else {
         panic!("{e:?}")
     };
@@ -275,12 +283,16 @@ fn domain_of_two_pieces_is_an_error() {
         distance: Box::new(move |x| r(x, cx) - 20.0),
         tol,
         precedence: 0,
+
+        near: None,
     };
     let plane = |z: f64| Surface {
         tag: 1,
         distance: Box::new(move |x: P3| x[2] - z),
         tol: 1e-6,
         precedence: 0,
+
+        near: None,
     };
     let domain = VolumeDomain {
         tags: vec![tag("inside", 3), tag("wall", 2)],
@@ -295,7 +307,7 @@ fn domain_of_two_pieces_is_an_error() {
         background_um: 10.0,
         hausdorff_um: tol / 2.0,
     };
-    let e = generate_volume(&domain).unwrap_err();
+    let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
     let MesherError::Pieces { count, at } = e else {
         panic!("{e:?}")
     };
@@ -364,14 +376,28 @@ fn validate_checks_what_the_type_states() {
 
 #[test]
 fn untagged_face_is_an_error() {
-    let e = generate_volume(&cylinder(false)).unwrap_err();
-    let MesherError::UntaggedFace { at } = e else {
+    let e = generate_volume(&cylinder(false), &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace {
+        at,
+        surface,
+        ref tag,
+        distance,
+        tol,
+    } = e
+    else {
         panic!("{e:?}")
     };
     assert!((radius(at) - 30.0).abs() <= 1.0, "{at:?}");
+    // The nearest relative to its tolerance is the outer cylinder (after the two planes), 60 um
+    // off.
+    assert_eq!((surface, tag.as_str()), (2, "outer"), "{e}");
+    assert!((distance - 60.0).abs() <= 1.0, "{e}");
+    assert_eq!(tol, 20.0 * 20.0 / 360.0);
+    let message = e.to_string();
     assert!(
-        e.to_string()
-            .ends_with("um lies on no surface within its tolerance"),
+        message.contains(
+            "um lies on no surface within its tolerance: the nearest is surface 2 (outer), "
+        ) && message.contains(" um off at a vertex against a tol of 1.111 um ("),
         "{e}"
     );
     // A lobule without the surface of its central vein: its wall faces lie on no other surface.
@@ -379,18 +405,26 @@ fn untagged_face_is_an_error() {
     let lobules = Lobules3d::new(&spec).unwrap();
     let mut domain = lobules.domain(&spec);
     domain.level_sets[1].surfaces.remove(0);
-    let e = generate_volume(&domain).unwrap_err();
-    let MesherError::UntaggedFace { at } = e else {
+    let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace {
+        at,
+        ref tag,
+        distance,
+        tol,
+        ..
+    } = e
+    else {
         panic!("{e:?}")
     };
     assert!((at[0].hypot(at[1]) - 15.0).abs() <= 1.0, "{at:?}");
+    assert!(tag != &spec.centre.tag && distance > tol, "{e}");
 }
 
 #[test]
 fn straight_lobule_is_a_prism() {
     let spec = prism_spec();
     let lobules = Lobules3d::new(&spec).unwrap();
-    let (mesh, quality) = generate_volume(&lobules.domain(&spec)).unwrap();
+    let (mesh, quality) = generate_volume(&lobules.domain(&spec), &mut |_| {}).unwrap();
     let (radius, rc, rk) = (100.0f64, 15.0f64, 12.0f64);
     let height = spec.axial.as_ref().unwrap().height_um;
     let exact =
@@ -651,7 +685,7 @@ fn lobule_3d_quality_heavy() {
     domain.bounds[1][2] = 100.0;
     domain.surfaces[1].distance = Box::new(|x| x[2] - 100.0);
     let start = Instant::now();
-    let (mesh, quality) = generate_volume(&domain).unwrap();
+    let (mesh, quality) = generate_volume(&domain, &mut |_| {}).unwrap();
     report(
         "cylinder H 100",
         &quality,

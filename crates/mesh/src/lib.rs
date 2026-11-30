@@ -152,7 +152,8 @@ pub struct Mesh {
 
 impl Mesh {
     /// Makes the mesh of `scene`, distributes it over the processes of `petsc` and refines it
-    /// uniformly `refinements` times. Collective.
+    /// uniformly `refinements` times; `log` gets the progress lines of the mesher on process 0
+    /// (see [`mesh_serial`]). Collective.
     ///
     /// A gmsh source is read by process 0. For a `polygons` or a `lobules` source, process 0
     /// alone meshes the polygons file (with the size field of the scene) or the lobules (2D or
@@ -175,11 +176,16 @@ impl Mesh {
     /// [`MeshError::Mesher`] if process 0 cannot read the polygons file or the mesher fails
     /// (the message names the file and the place, see [`mesh_serial`]), and
     /// [`MeshError::Petsc`] if distributing or refining fails.
-    pub fn load(petsc: &Petsc, scene: &Scene, refinements: u32) -> Result<Mesh, MeshError> {
+    pub fn load(
+        petsc: &Petsc,
+        scene: &Scene,
+        refinements: u32,
+        log: &mut dyn FnMut(&str),
+    ) -> Result<Mesh, MeshError> {
         let path = match &scene.mesh {
             MeshSource::Gmsh { path } => path,
             MeshSource::Polygons { .. } | MeshSource::Lobules(_) => {
-                return Mesh::generate(petsc, scene, refinements);
+                return Mesh::generate(petsc, scene, refinements, log);
             }
         };
         check_readable(petsc, path)?;
@@ -201,9 +207,14 @@ impl Mesh {
 
     /// [`Mesh::load`] of a `polygons` or a `lobules` source: process 0 meshes, sends the
     /// outcome to the others, then [`Mesh::from_generated`]. Collective.
-    fn generate(petsc: &Petsc, scene: &Scene, refinements: u32) -> Result<Mesh, MeshError> {
+    fn generate(
+        petsc: &Petsc,
+        scene: &Scene,
+        refinements: u32,
+        log: &mut dyn FnMut(&str),
+    ) -> Result<Mesh, MeshError> {
         let comm = petsc.comm();
-        let generated = (comm.rank() == 0).then(|| mesh_serial(petsc, scene));
+        let generated = (comm.rank() == 0).then(|| mesh_serial(petsc, scene, log));
         // The first byte 0 for a mesh, or 1 and the error.
         let mut message = Vec::new();
         if let Some(generated) = &generated {
@@ -495,6 +506,8 @@ fn check_readable(petsc: &Petsc, path: &Path) -> Result<(), MeshError> {
 /// quality without a size field); for a `polygons` source the polygons file meshed with the size
 /// field of the scene, for a `lobules` source the lobules ([`mesher::generate`] in 2D,
 /// [`Lobules3d`] and [`mesher::generate_volume`] in 3D; the quality against the size field).
+/// `log` gets the progress lines of [`mesher::generate_volume`] (one per step; the 2D mesher
+/// and the reading of a gmsh file give none).
 ///
 /// Errors: [`MeshError::NotFound`] and [`MeshError::Read`] for a gmsh file which is not there or
 /// which PETSc cannot read; [`MeshError::Dimension`] for a gmsh mesh of another dimension than
@@ -504,6 +517,7 @@ fn check_readable(petsc: &Petsc, path: &Path) -> Result<(), MeshError> {
 pub fn mesh_serial(
     petsc: &Petsc,
     scene: &Scene,
+    log: &mut dyn FnMut(&str),
 ) -> Result<(GeneratedMesh, MeshQuality), MeshError> {
     let mesher = |message: String| MeshError::Mesher { message };
     match &scene.mesh {
@@ -581,7 +595,7 @@ pub fn mesh_serial(
             if scene.dimension == 3 {
                 let lobules = Lobules3d::new(spec).map_err(cannot)?;
                 let (mesh, quality) =
-                    mesher::generate_volume(&lobules.domain(spec)).map_err(cannot)?;
+                    mesher::generate_volume(&lobules.domain(spec), log).map_err(cannot)?;
                 Ok((
                     GeneratedMesh::Tetrahedra(mesh),
                     MeshQuality::Tetrahedra(quality),

@@ -395,7 +395,8 @@ returns it (the first `step()` returns 1) and `null` when there is none left; th
 `time.end`: `time` is the last of `times`, and `field()` and `cellValues()` return the values of
 the last index. `written` is the number of output times reached so far, as in `result/1` where an
 index `t < written` is complete. `meshQuality()` is the quality report of a generated mesh, `null`
-for a loaded mesh, and `log()` the array `log` (the quality line of a generated mesh).
+for a loaded mesh, and `log()` the array `log` (the lines of the steps of the mesher of 3D
+lobules and the quality line of a generated mesh).
 `lobuleScene(params, tags)` builds a lobule `scene/1`; the tag names are supplied by the caller
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
 and the map `zonation`); slidesim fixes no names.
@@ -457,8 +458,9 @@ drives other species, or none, is refused.
 The arrays are the names of `result/1`, little endian (`fields/<id>`, `cells/<value>` and
 `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written` and `complete` as
 above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs) as JSON, and
-`log`: what the simulation reported, UTF-8, one line each (the quality line of a generated mesh,
-which `slidesim run` prints); slidesim writes nothing to stdout or stderr.
+`log`: what the simulation reported, UTF-8, one line each (the lines of the steps of the mesher
+of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints); slidesim
+writes nothing to stdout or stderr.
 A memory growth past the host's cap fails the call (a trap or an error); Mmg, the remesher of the
 mesher, caps itself at 2 GiB in wasm (a constant of
 `scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`; PETSc's adaptor sets no

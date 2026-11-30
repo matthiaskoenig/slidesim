@@ -241,7 +241,16 @@ A scene of 3D lobules (`dimension: 3`, [Lobules in 3D](methods/meshing.md#lobule
 target/debug/slidesim mesh testdata/studies/lobules3d/small.scene.json --out mesh3d
 ```
 
+The mesher of 3D lobules prints a line as each of its steps ends (the counts, and the seconds
+since it started), then the quality:
+
 ```text
+meshing: background box: 816 vertices, 2880 tetrahedra (0.0 s)
+meshing: adapted: 7867 vertices, 36423 tetrahedra (1.0 s)
+meshing: cut 1 of 2: 4623 vertices, 20650 tetrahedra (3.0 s)
+meshing: cut 2 of 2: 5698 vertices, 25681 tetrahedra (4.6 s)
+meshing: tagged: 4686 boundary faces on 10 surfaces (4.7 s)
+meshing: quality: 25681 tetrahedra measured (5.1 s)
 mesh: 25681 tetrahedra, 5698 vertices, dihedral angles 20.13 to 147.98 deg, 100.0 % at least 15 deg, wall deviation / tol 0.63, edge length / size 0.12 to 1.57
 ```
 

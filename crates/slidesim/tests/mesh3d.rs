@@ -92,19 +92,38 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// `slidesim mesh` of the small 3D lobule scene: one line of the quality of its tetrahedra, the
-/// `TetMesh` with the tags of the scene, its quality (one piece, the walls within the
-/// tolerance), `mesh.vtu` of its tetrahedra (a cell array per volume tag) and `faces.vtu` of its
-/// tagged faces, an array per face tag.
+/// The steps of the 3D mesher which `slidesim mesh` and `slidesim run` print, in order.
+const MESHER_STEPS: [&str; 6] = [
+    "meshing: background box: ",
+    "meshing: adapted: ",
+    "meshing: cut 1 of 2: ",
+    "meshing: cut 2 of 2: ",
+    "meshing: tagged: ",
+    "meshing: quality: ",
+];
+
+/// Whether `lines` start with one line per step of the 3D mesher, each with its seconds.
+fn has_mesher_steps(lines: &[&str]) -> bool {
+    lines.len() >= MESHER_STEPS.len()
+        && (MESHER_STEPS.iter().zip(lines))
+            .all(|(step, line)| line.starts_with(step) && line.ends_with(" s)"))
+}
+
+/// `slidesim mesh` of the small 3D lobule scene: a line per step of the mesher, then one line
+/// of the quality of its tetrahedra; the `TetMesh` with the tags of the scene, its quality (one
+/// piece, the walls within the tolerance), `mesh.vtu` of its tetrahedra (a cell array per volume
+/// tag) and `faces.vtu` of its tagged faces, an array per face tag.
 #[test]
 fn mesh_writes_a_3d_lobule() {
     let out = scratch("mesh_writes_a_3d_lobule").join("out");
     let run = slidesim(&mesh_args(&studies("lobules3d/small.scene.json"), &out));
     assert_success(&run);
     let lines: Vec<&str> = run.stdout.lines().collect();
-    assert_eq!(lines.len(), 1, "{}", run.stdout);
+    assert_eq!(lines.len(), MESHER_STEPS.len() + 1, "{}", run.stdout);
+    assert!(has_mesher_steps(&lines), "{}", run.stdout);
+    let last = lines[MESHER_STEPS.len()];
     assert!(
-        lines[0].starts_with("mesh: ") && lines[0].contains("tetrahedra"),
+        last.starts_with("mesh: ") && last.contains("tetrahedra"),
         "{}",
         run.stdout
     );
@@ -195,8 +214,9 @@ fn mesh_writes_faces_in_2d() {
 }
 
 /// `slidesim run` of a tracer study with perfusion on the small 3D lobule scene: it meshes (the
-/// quality line of the tetrahedra), reads the zonation of the 3D lobules, and stops at the
-/// solvers, which are 2D only, with exit code 1 and the error, not a panic.
+/// steps of the mesher and the quality line of the tetrahedra), reads the zonation of the 3D
+/// lobules, and stops at the solvers, which are 2D only, with exit code 1 and the error, not a
+/// panic.
 #[test]
 fn run_of_a_3d_lobule_stops_at_the_solver() {
     let out = scratch("run_of_a_3d_lobule_stops_at_the_solver").join("out");
@@ -208,9 +228,11 @@ fn run_of_a_3d_lobule_stops_at_the_solver() {
         out.display().to_string(),
     ]);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(has_mesher_steps(&lines), "{}", run.stdout);
     assert!(
-        run.stdout
-            .lines()
+        lines
+            .iter()
             .any(|l| l.starts_with("mesh: ") && l.contains("tetrahedra")),
         "{}",
         run.stdout

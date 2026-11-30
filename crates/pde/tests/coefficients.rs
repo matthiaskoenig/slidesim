@@ -376,7 +376,7 @@ fn zonation_is_bounded_on_every_level() {
         panic!("not lobules: {:?}", scene.mesh)
     };
     let lobules = Lobules::new(spec).unwrap();
-    let mesh = Mesh::load(&p, &scene, 2).unwrap();
+    let mesh = Mesh::load(&p, &scene, 2, &mut |_| {}).unwrap();
     assert_eq!(mesh.levels().len(), 3);
     let ceed = ceed();
     for level in 0..mesh.levels().len() {

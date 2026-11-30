@@ -71,7 +71,8 @@ Output files in DIR, of a 2D scene (triangles) or a 3D scene (tetrahedra):
                 (components) and for generated lobules the largest distance of a wall vertex
                 from its surface against the tolerance (wall_deviation). For a generated mesh
                 the smallest and largest ratio of an edge length to the size field (edge_ratio)
-The quality is also printed in one line.
+The quality is also printed in one line; for 3D lobules after a line per step of the mesher
+(background box, adaptation, each cut, tagging, quality) with its counts and seconds.
 
 A gmsh mesh is read and converted; tagged polygons and lobules are meshed (the mesh a run
 makes of the scene, before the refinements of the study). Runs on one process.";

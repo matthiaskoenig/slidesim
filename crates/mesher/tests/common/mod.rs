@@ -86,5 +86,7 @@ pub fn prism_spec() -> LobuleSpec {
 pub fn prism_mesh() -> mesher::TetMesh {
     let spec = prism_spec();
     let lobules = mesher::Lobules3d::new(&spec).unwrap();
-    mesher::generate_volume(&lobules.domain(&spec)).unwrap().0
+    mesher::generate_volume(&lobules.domain(&spec), &mut |_| {})
+        .unwrap()
+        .0
 }
