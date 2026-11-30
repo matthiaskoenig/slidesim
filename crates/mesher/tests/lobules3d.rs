@@ -280,29 +280,29 @@ fn size_field_values() {
 }
 
 #[test]
-fn size_field_caps_small_vessels() {
-    // A corner of 6 um: h_w = min(5, 2 pi 6 / 12) = pi um, up to 2 pi from the wall, linear to
-    // interior_um 20 at 200 um; the centre wall (30 um, h_w 5) is 264 um away along the line
-    // from the corner axis to the central one.
+fn size_field_is_wall_um_at_small_vessels() {
+    // A corner of 6 um: no floor of 12 segments in 3D (2D's would give min(5, 2 pi 6 / 12) = pi
+    // um), so the size is wall_um 5 up to 10 um from the wall, linear to interior_um 20 at 200
+    // um; the centre wall (30 um) is 264 um away along the line from the corner axis to the
+    // central one.
     let mut spec = spec3(300.0, 0, 0.0, 0, 600.0, 300.0);
     spec.corner.radius_um = 6.0;
     let l = Lobules3d::new(&spec).unwrap();
-    let pi = std::f64::consts::PI;
-    let ramp = |min: f64, d: f64| {
-        let (from, to) = (2.0 * min, 200.0);
+    let ramp = |d: f64| {
+        let (from, to) = (10.0, 200.0);
         if d <= from {
-            min
+            5.0
         } else if d >= to {
             20.0
         } else {
-            min + (20.0 - min) * (d - from) / (to - from)
+            5.0 + 15.0 * (d - from) / (to - from)
         }
     };
     let corner = l.portals()[0].points()[0];
     let length = corner[0].hypot(corner[1]);
-    for d in [0.0, 1.0, 2.0 * pi, 10.0, 100.0, 250.0] {
+    for d in [0.0, 1.0, 2.0 * std::f64::consts::PI, 10.0, 100.0, 250.0] {
         let s = 6.0 + d;
-        let expected = ramp(pi, d).min(ramp(5.0, length - 30.0 - s));
+        let expected = ramp(d).min(ramp(length - 30.0 - s));
         for z in [0.0, 200.0, 600.0] {
             let x = [
                 corner[0] * (1.0 - s / length),
@@ -316,7 +316,7 @@ fn size_field_caps_small_vessels() {
             );
         }
     }
-    assert!((l.size([corner[0], corner[1], 300.0]) - pi).abs() <= 1e-12);
+    assert_eq!(l.size([corner[0], corner[1], 300.0]), spec.size.wall_um);
 }
 
 #[test]

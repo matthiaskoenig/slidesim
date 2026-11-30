@@ -97,7 +97,7 @@ pub struct VolumeDomain<'a> {
     /// lobules `interior_um`).
     pub background_um: f64,
     /// Mmg's Hausdorff distance (um) for the adaptation and the cuts (for the lobules the
-    /// smallest `tol / 2 = h_w^2 / (8 r)` of the tubes).
+    /// smallest `tol / 2 = wall_um^2 / (8 r)` of the tubes).
     pub hausdorff_um: f64,
 }
 

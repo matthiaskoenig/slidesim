@@ -60,7 +60,7 @@ use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
 
 use crate::curve::{Curve, TOLERANCE_UM, bounding_box, closest};
-use crate::lobules::{Cells, cells, check_spec, wall_field};
+use crate::lobules::{Cells, cells, check_spec};
 use crate::random::Random;
 use crate::size::ramp;
 use crate::{LevelSet, MeshTag, MesherError, Surface, VolumeDomain};
@@ -84,8 +84,10 @@ pub enum Vessel {
     Portal(usize),
 }
 
-/// The size of one kind of wall: [`LobuleSpec::size_field`] with the wall's size (see
-/// [`wall_field`]), in 3D distances from the wall.
+/// The size field of the walls: [`LobuleSpec::size_field`] (`wall_um` up to `2 wall_um` from a
+/// wall, linear to `interior_um` at `10 interior_um`), in 3D distances from the wall. Unlike the
+/// 2D lobules (whose wall size is `min(wall_um, 2 pi r / 12)`) it has no floor of 12 segments
+/// around a small vessel: the size at every wall is `wall_um`.
 #[derive(Clone, Copy, Debug)]
 struct WallSize {
     min: f64,
@@ -113,7 +115,7 @@ pub struct Lobules3d {
     ghost_boxes: Boxes,
     centre_radius: f64,
     corner_radius: f64,
-    sizes: [WallSize; 2],
+    size: WallSize,
     bounds: [P3; 2],
 }
 
@@ -241,15 +243,13 @@ impl Lobules3d {
         // meets the portal tracts on it (see `bounds`).
         let [lo, hi] = bounding_box(portals.iter().flat_map(|p| p.bounds()));
         let (lo, hi) = (lo.map(|v| v - rk), hi.map(|v| v + rk));
-        let sizes = [&spec.centre, &spec.corner].map(|hole| {
-            let f = wall_field(spec, hole);
-            WallSize {
-                min: f.min_um,
-                max: f.max_um,
-                dist_min: f.dist_min_um,
-                dist_max: f.dist_max_um,
-            }
-        });
+        let f = spec.size_field();
+        let size = WallSize {
+            min: f.min_um,
+            max: f.max_um,
+            dist_min: f.dist_min_um,
+            dist_max: f.dist_max_um,
+        };
         let lobules = Lobules3d {
             heights,
             central_boxes: boxes(&centrals),
@@ -260,7 +260,7 @@ impl Lobules3d {
             ghosts,
             centre_radius: rc,
             corner_radius: rk,
-            sizes,
+            size,
             bounds: [[lo[0], lo[1], 0.0], [hi[0], hi[1], height]],
         };
         lobules.check_border(spec, &base.interior)?;
@@ -355,14 +355,16 @@ impl Lobules3d {
         self.vessel_distance(x).0.min(self.border_distance(x))
     }
 
-    /// The element size at `x` in um: per kind of wall the 2D size field of the lobules (see
-    /// [`Lobules::size`](crate::Lobules::size)) in 3D distances, `h_w = min(wall_um, 2 pi r /
-    /// 12)` up to `2 h_w` from the nearest wall of the kind, linear to `interior_um` at `10
-    /// interior_um`; the smaller of the two kinds.
+    /// The element size at `x` in um: the size field of the scene
+    /// ([`LobuleSpec::size_field`]) in 3D distances, `wall_um` up to `2 wall_um` from the
+    /// nearest vessel wall, linear to `interior_um` at `10 interior_um`; the smaller of the
+    /// values at the nearest central and portal wall. Unlike 2D, the size at the wall of a small
+    /// vessel is `wall_um` too, not `min(wall_um, 2 pi r / 12)`: no floor of 12 segments
+    /// around a vessel (it set the size of the examples beyond their caps).
     pub fn size(&self, x: P3) -> f64 {
         let [(dc, _), (dp, _)] = self.axes(x);
         let d = [dc - self.centre_radius, dp - self.corner_radius].map(|d| d.max(0.0));
-        self.sizes[0].at(d[0]).min(self.sizes[1].at(d[1]))
+        self.size.at(d[0]).min(self.size.at(d[1]))
     }
 
     /// The relative position of `x` between the walls: `d_p / (d_p + d_c)` with `d_p` the 3D
@@ -401,29 +403,46 @@ impl Lobules3d {
     /// order:
     ///
     /// 1. [`Lobules3d::border_distance`], its surface the lateral border (`outer_tag`, `tol =
-    ///    min(interior_um^2 / R, h_w)`: its P1 cut at the interior size, but at most the smaller
-    ///    size `h_w` at the two kinds of walls, see below);
+    ///    min(interior_um^2 / R, wall_um)`: its P1 cut at the interior size, but at most the
+    ///    size `wall_um` at the walls, see below);
     /// 2. the vessel distance of [`Lobules3d::vessel_distance`], its surfaces every tube, central
-    ///    veins then portal tracts (its tag, `|x - c(z*)| - r` of its vessel, `tol = h_w^2 / (4
-    ///    r)`, twice the P1 interpolation error of a wall of radius `r` at the size `h_w`, and the
-    ///    box of its axis widened by `r + 2 tol` as its [`Surface::near`]).
+    ///    veins then portal tracts (its tag, `|x - c(z*)| - r` of its vessel, `tol = wall_um^2 /
+    ///    (4 r)`, and the box of its axis widened by `r + 2 tol` as its [`Surface::near`]).
+    ///
+    /// The tolerance of a tube, `h^2 / (4 r)` at the wall size `h = wall_um`: twice the
+    /// distance `h^2 / (8 r)` of a chord of length `h` from its circle (to first order; the P1
+    /// interpolation error on a wall of radius `r` at the size `h`), the distance of a chord of
+    /// `sqrt(2) h`, the longest edge of Mmg's nominal interval. It grows with `h^2`, so it follows
+    /// a larger `wall_um` without the 2D floor of 12 segments around a vessel (in 3D the wall
+    /// size may come near the radius: `wall_um` 20 is 0.8 r at portal tracts of 25 um). It is no
+    /// proven bound: the cut lies on the zero of the P1 interpolant on edges which Mmg makes up
+    /// to about 1.7 times the size, so a wall may go beyond it, which is an
+    /// [`MesherError::UntaggedFace`] naming the tube and its distance, not a wrong tag (seven
+    /// lobules of 600 um at `wall_um` 20 and `interior_um` 100: a central wall at 1.01 tol; the
+    /// examples at `interior_um` 50: 0.58 to 0.66 tol for one lobule, 0.92 for seven). It is not
+    /// widened for that: a larger tolerance of the portal tracts takes border faces at their
+    /// creases with the lateral border into the tube (at `h^2 / (2 r)` the wall deviation of the
+    /// slab example rose from 0.29 of it on the same mesh to 1.00, faces off the tube taken at
+    /// the full tolerance).
     ///
     /// The precedence of the tagging is the planes (0), the tubes (1), the border (2): a face at a
     /// crease of a portal tract with the border lies within both tolerances and is the tube's.
     /// The bound of the border's tolerance: the border is cut where the mesh has the size of the
     /// walls next to a vessel, and a vertex of the cut lies off the bisector by at most the P1
     /// error of the element it is in, less than its size; so near the vessels, where the faces of
-    /// the two surfaces meet, no face of the border lies farther than `h_w` from it, and a face
-    /// farther than that from the bisector is no border face, whatever `interior_um` is. Away
-    /// from the vessels the border is cut at `interior_um`, where this argument does not hold: a
-    /// face of a strongly curved border (a large jitter) at a large `interior_um` could lie
-    /// farther than `h_w` from the bisector, which is a [`MesherError::UntaggedFace`] naming the
-    /// border and its distance against the tolerance, never a wrong tag (the sweeps and the meshes
-    /// at `interior_um` 100 have none).
+    /// the two surfaces meet, no face of the border lies farther than `wall_um` from it (a larger
+    /// `wall_um` widens the bound with the elements), and a face farther than that from the
+    /// bisector is no border face, whatever `interior_um` is. Away from the vessels the border
+    /// is cut at `interior_um`, where this argument does not hold: a face of a strongly curved
+    /// border (a large jitter) at a large `interior_um` could lie farther than `wall_um` from the
+    /// bisector, which is a [`MesherError::UntaggedFace`] naming the border and its distance
+    /// against the tolerance, never a wrong tag (the sweeps and the meshes at `interior_um` 100
+    /// have none).
     ///
-    /// The background spacing is `interior_um`, the Hausdorff distance the smallest `h_w^2 / (8
-    /// r)` of the two kinds of tubes. The tissue is where both level sets are positive, so the
-    /// mesh is that of [`Lobules3d::level_set`], their minimum.
+    /// The background spacing is `interior_um`, the Hausdorff distance the smaller `wall_um^2 /
+    /// (8 r)` of the two kinds of tubes (half the tolerance of the larger tube). The tissue is
+    /// where both level sets are positive, so the mesh is that of [`Lobules3d::level_set`], their
+    /// minimum.
     pub fn domain(&self, spec: &LobuleSpec) -> VolumeDomain<'_> {
         let mut tags: Vec<MeshTag> = [
             (&spec.area_tag, 3),
@@ -447,7 +466,7 @@ impl Lobules3d {
         );
         let height = self.heights[self.heights.len() - 1];
         let (rc, rk) = (self.centre_radius, self.corner_radius);
-        let (hc, hk) = (self.sizes[0].min, self.sizes[1].min);
+        let h = self.size.min;
         let plane = |z: f64| Surface {
             tag: outer,
             distance: Box::new(move |x: P3| x[2] - z),
@@ -475,17 +494,15 @@ impl Lobules3d {
             surfaces: vec![Surface {
                 tag: outer,
                 distance: Box::new(|x| self.border_distance(x)),
-                tol: (interior * interior / spec.lobule_radius_um)
-                    .min(hc)
-                    .min(hk),
+                tol: (interior * interior / spec.lobule_radius_um).min(h),
                 precedence: 2,
                 near: None,
             }],
         };
         let vessels = LevelSet {
             value: Box::new(|x| self.vessel_distance(x).0),
-            surfaces: (self.centrals.iter().map(|a| tube(a, centre, rc, hc)))
-                .chain(self.portals.iter().map(|a| tube(a, corner, rk, hk)))
+            surfaces: (self.centrals.iter().map(|a| tube(a, centre, rc, h)))
+                .chain(self.portals.iter().map(|a| tube(a, corner, rk, h)))
                 .collect(),
         };
         VolumeDomain {
@@ -496,7 +513,7 @@ impl Lobules3d {
             size: Box::new(|x| self.size(x)),
             surfaces: vec![plane(0.0), plane(height)],
             background_um: interior,
-            hausdorff_um: (hc * hc / (8.0 * rc)).min(hk * hk / (8.0 * rk)),
+            hausdorff_um: h * h / (8.0 * rc.max(rk)),
         }
     }
 }

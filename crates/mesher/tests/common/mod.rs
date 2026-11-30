@@ -67,7 +67,7 @@ pub fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// A slab of one lobule for the volume tests, of coarse sizes: R 100 um, `jitter` from `seed`,
 /// H 20 um in one interval of the control heights (straight axes, tilted by the jitter), centre
-/// 15 um, corner 12 um, wall 8 um, interior 16 um (h_w 7.85 and 6.28 um by the cap 2 pi r / 12).
+/// 15 um, corner 12 um, wall 8 um, interior 16 um (the wall size 8 um at both kinds of vessel).
 pub fn slab_spec(jitter: f64, seed: u64) -> LobuleSpec {
     let mut spec = spec3(100.0, 0, jitter, seed, 20.0, 300.0);
     spec.centre.radius_um = 15.0;

@@ -445,10 +445,9 @@ fn straight_lobule_is_a_prism() {
         assert!(faces_of(&mesh, name).count() > 0, "{name}");
     }
     assert_eq!(mesh.faces.len(), boundary_faces(&mesh).len());
-    // Every vertex of the central wall within tol = h_w^2 / (4 r) of the straight axis, h_w =
-    // min(wall_um, 2 pi r / 12).
-    let h_w = spec.size.wall_um.min(2.0 * PI * rc / 12.0);
-    let tol = h_w * h_w / (4.0 * rc);
+    // Every vertex of the central wall within tol = wall_um^2 / (4 r) of the straight axis (no
+    // floor of 12 segments in 3D).
+    let tol = spec.size.wall_um.powi(2) / (4.0 * rc);
     for f in faces_of(&mesh, "centre") {
         for x in face_points(&mesh, f) {
             assert!((x[0].hypot(x[1]) - rc).abs() <= tol, "{x:?}");
@@ -492,10 +491,7 @@ fn tube_faces_near_the_border_are_the_tubes() {
     let lobules = Lobules3d::new(&spec).unwrap();
     let (mesh, quality) = mesh_of(&spec).unwrap();
     let height = spec.axial.as_ref().unwrap().height_um;
-    let tol = |hole: &contracts::HoleSpec| {
-        let h = spec.size.wall_um.min(2.0 * PI * hole.radius_um / 12.0);
-        h * h / (4.0 * hole.radius_um)
-    };
+    let tol = |hole: &contracts::HoleSpec| spec.size.wall_um.powi(2) / (4.0 * hole.radius_um);
     let (tol_c, tol_k) = (tol(&spec.centre), tol(&spec.corner));
     let mut border = 0;
     let mut on_a_tube = Vec::new();
@@ -539,7 +535,7 @@ fn centroid3(p: [P3; 3]) -> P3 {
 
 /// The hash of the mesh of [`prism_spec`] (x86_64 Linux, the native PETSc builds and their Mmg;
 /// see `docs/development.md` for the check on both legs of CI).
-const FIXTURE_HASH_3D: u64 = 0x19fa3ef115ebb965;
+const FIXTURE_HASH_3D: u64 = 0xafde231b247d2dbf;
 
 #[test]
 fn mesh_is_deterministic() {
