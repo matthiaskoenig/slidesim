@@ -123,9 +123,9 @@ the multiply of every assembled matrix PETSc multiplies with (the Jacobian, the 
 multigrid, the steady and mass terms of the residual; `Matrix::set_mult` on the `MATSEQAIJ`
 matrix or on both blocks of `MATMPIAIJ`): each row is summed by one thread in the order of PETSc's
 own kernel, so the products are PETSc's bit for bit (but for an optimized PETSc on a CPU with
-AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). PETSc's insertion of the values
-(`MatSetValuesCOO`), its scatter of the entries of other processes and the coarse solve stay on
-one thread.
+AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). PETSc's insertion
+of the values (`MatSetValuesCOO`), its scatter of the entries of other processes and the coarse
+solve stay on one thread.
 
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has

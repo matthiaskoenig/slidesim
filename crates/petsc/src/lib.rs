@@ -68,7 +68,9 @@ pub use error::{Error, Result};
 pub use error::{check as __check, ensure_alive as __ensure_alive};
 pub use fe::{Fe, Quadrature, Tabulation};
 pub use ksp::{ConvergedReason, Ksp};
-pub use matrix::{Matrix, ShellOperator, ThreadedMults, threaded_mults};
+pub use matrix::{Matrix, ShellOperator};
+#[cfg(feature = "test-counters")]
+pub use matrix::{ThreadedMults, threaded_mults};
 pub use metric::MetricOptions;
 pub use options::OptionsScope;
 pub use pc::Pc;
@@ -99,7 +101,9 @@ pub fn owner_thread_check() {
     );
 }
 
-/// Whether this thread is the owner of PETSc, the thread which initialized it.
+/// Whether this thread is the owner of PETSc, the thread which initialized it (for the counters of
+/// the tests).
+#[cfg(feature = "test-counters")]
 pub(crate) fn is_owner() -> bool {
     OWNER.with(Cell::get)
 }

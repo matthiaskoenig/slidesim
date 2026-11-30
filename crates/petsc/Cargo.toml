@@ -11,5 +11,11 @@ parallel = { path = "../parallel" }
 petsc-sys.workspace = true
 rayon.workspace = true
 
+[features]
+# The counters of the threaded operations (`threaded_mults`, `threaded_vec_ops`), which the tests
+# read; always counted where the feature is on, release builds included.
+test-counters = []
+
 [dev-dependencies]
+petsc = { path = ".", features = ["test-counters"] }
 test-support = { path = "../test-support" }

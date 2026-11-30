@@ -3,6 +3,7 @@
 
 use std::ffi::{CStr, c_void};
 use std::ptr::{null, null_mut};
+#[cfg(feature = "test-counters")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use parallel::Parallel;
@@ -11,8 +12,7 @@ use rayon::prelude::*;
 use crate::error::callback;
 use crate::error::{check, ensure_alive};
 use crate::{
-    AsVec, AsVecMut, Comm, Error, Result, VecMut, VecRef, alive, chk, is_owner, string_from, sys,
-    to_int,
+    AsVec, AsVecMut, Comm, Error, Result, VecMut, VecRef, alive, chk, string_from, sys, to_int,
 };
 
 /// The rows of a block of the multiply on threads ([`Matrix::set_mult`]): about 7,000 products
@@ -27,12 +27,15 @@ const MULT_BLOCK: usize = 1024;
 const PARALLEL: &CStr = c"slidesim_parallel";
 
 /// The calls of the multiply of [`Matrix::set_mult`] in this process, and its blocks of rows
-/// which ran on a thread other than PETSc's owner, for the tests (see [`threaded_mults`]).
+/// which ran on a thread other than PETSc's owner, for the tests (see [`threaded_mults`]); with
+/// the feature `test-counters` only.
+#[cfg(feature = "test-counters")]
 static MULTS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "test-counters")]
 static BLOCKS_OFF_OWNER: AtomicUsize = AtomicUsize::new(0);
 
 /// What the multiply of [`Matrix::set_mult`] did in this process so far ([`threaded_mults`]).
-#[doc(hidden)]
+#[cfg(feature = "test-counters")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThreadedMults {
     /// The calls of `MatMult` and `MatMultAdd` of a `MATSEQAIJ` matrix or block it answered.
@@ -42,8 +45,9 @@ pub struct ThreadedMults {
 }
 
 /// What the multiply of [`Matrix::set_mult`] did in this process so far: for the tests, which
-/// check that PETSc's multiply calls it and that the threads of the pool take part.
-#[doc(hidden)]
+/// check that PETSc's multiply calls it and that the threads of the pool take part. With the
+/// feature `test-counters` only.
+#[cfg(feature = "test-counters")]
 pub fn threaded_mults() -> ThreadedMults {
     ThreadedMults {
         calls: MULTS.load(Ordering::Relaxed),
@@ -585,12 +589,14 @@ unsafe fn multiply(a: sys::Mat, x: sys::Vec, y: Option<sys::Vec>, z: sys::Vec) -
     };
     // SAFETY: PETSc's count of the flops of this process, which its owner (this thread) adds to.
     unsafe { sys::petsc_TotalFlops += flops };
+    #[cfg(feature = "test-counters")]
     MULTS.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
 /// The rows of `a` into `out` (one per row) from `start` on the threads of `parallel`, in blocks
-/// of [`MULT_BLOCK`] rows ([`rows`]). Returns the number of rows with entries.
+/// of [`MULT_BLOCK`] rows ([`rows`]); one block or less on the calling thread, without handing
+/// it to the pool. Returns the number of rows with entries.
 fn on_threads(
     parallel: &Parallel,
     a: &SeqAijArrays<'_>,
@@ -598,11 +604,15 @@ fn on_threads(
     start: Start<'_>,
     out: &mut [f64],
 ) -> usize {
+    if out.len() <= MULT_BLOCK {
+        return rows(a, x, start, 0, out);
+    }
     parallel.run(|| {
         out.par_chunks_mut(MULT_BLOCK)
             .enumerate()
             .map(|(b, out)| {
-                if !is_owner() {
+                #[cfg(feature = "test-counters")]
+                if !crate::is_owner() {
                     BLOCKS_OFF_OWNER.fetch_add(1, Ordering::Relaxed);
                 }
                 rows(a, x, start, b * MULT_BLOCK, out)

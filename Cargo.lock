@@ -1308,6 +1308,7 @@ name = "petsc"
 version = "0.1.0"
 dependencies = [
  "parallel",
+ "petsc",
  "petsc-sys",
  "rayon",
  "test-support",

@@ -518,9 +518,16 @@ included. Read in PETSc 3.26.1 and checked on the matrices:
   order. PETSc takes them only where at most 80 % as many nodes as rows remain after merging rows
   of the same pattern. `-info` on the lobule and the 7 lobules, 20 s on 1 and 2 processes: every
   level matrix, the Jacobian and the terms say `Found N nodes out of N rows. Not using Inode
-  routines` (P1 rows next to each other almost never share a pattern); the only matrices with
-  inodes are PCGAMG's own (on 2 processes, `Found 8586 nodes of 41371 ... Using Inode routines`,
-  its prolongators), which stay PETSc's. `MATMPIAIJ` switches inodes off on its off-diagonal block.
+  routines` (P1 rows next to each other almost never share a pattern). On 2 processes the lines
+  `Using Inode routines` are of two kinds. Most are of the off-diagonal blocks of our own
+  `MATMPIAIJ` matrices in global columns (`41371 X 82508`, 544 entries, `Found 8586 nodes of
+  41371` on the finest level of the 7 lobules; `10282 X 20692` on its coarse level, `6017 X
+  11950` on the lobule): `MatSetPreallocationCOO_MPIAIJ` makes that block with
+  `MatCreateSeqAIJWithArrays` (mpiaij.c:6704), and `MatSetUpMultiply_MPIAIJ` compacts its columns
+  to those of the other processes (`41371 X 284`) before any product; `MatAssemblyEnd_MPIAIJ`
+  then switches inodes off on it (mpiaij.c:811), and the test below finds 0 inodes in both blocks.
+  The others are PCGAMG's matrices of the coarse solve (`2020 X 2020` and `2020 X 10153` on the
+  7 lobules, `297 X 297` and `297 X 1470` on the lobule), which multiply through PETSc's kernels.
 - `MatMult_MPIAIJ` and `MatMultAdd_MPIAIJ` call the operations of their blocks
   (`PetscUseTypeMethod(a->A, mult, ...)`, `(a->B, multadd, ...)`), so `MatSetOperation` on the
   blocks is honoured and no own scatter was needed. `MatSetValuesCOO` fills the blocks' arrays and

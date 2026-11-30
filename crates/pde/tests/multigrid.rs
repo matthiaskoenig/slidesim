@@ -633,21 +633,43 @@ fn two_processes_match_one() {
     }
 }
 
-/// The mesh of the 7 lobules of the studies `ring1_*` (`testdata/studies/lobules/ring1.scene.json`)
-/// as the mesher makes it, written once by the test which starts the runs of
-/// [`threaded_mat_mult_equals_petsc`] (meshing takes most of a run in a debug build) and read by
-/// each of them.
+/// The environment variable of the file of [`ring1_file`] in the runs of
+/// [`threaded_mat_mult_equals_petsc`].
+const RING1: &str = "SLIDESIM_TEST_RING1";
+
+/// The file of the mesh of the 7 lobules of the studies `ring1_*`
+/// (`testdata/studies/lobules/ring1.scene.json`) as the mesher makes it: written once by the test
+/// which starts the runs of [`threaded_mat_mult_equals_petsc`] (meshing takes most of a run in a
+/// debug build), under a name of its process (two invocations of the test may share the target
+/// directory), and read by each run, which finds it in [`RING1`].
 fn ring1_file() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("multigrid_ring1.tagged.json")
+    std::env::var_os(RING1).map_or_else(
+        || {
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+                "multigrid_ring1-{}.tagged.json",
+                std::process::id()
+            ))
+        },
+        PathBuf::from,
+    )
 }
 
-/// Meshes the 7 lobules into [`ring1_file`]. Collective (one process).
-fn write_ring1() {
+/// Meshes the 7 lobules into `file`. Collective (one process).
+fn write_ring1(file: &Path) {
     let p = Petsc::init(&[]).unwrap();
     let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies/lobules/ring1.scene.json");
     let (tagged, _) = mesh::mesh_serial(&p, &Scene::load(scene).unwrap()).unwrap();
-    std::fs::write(ring1_file(), serde_json::to_vec(&tagged).unwrap()).unwrap();
+    std::fs::write(file, serde_json::to_vec(&tagged).unwrap()).unwrap();
+}
+
+/// A file removed when it is dropped, also in a panic.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The 7 lobules of [`ring1_file`], refined once as in the studies `ring1_*`: two levels, 21,000
@@ -698,12 +720,17 @@ fn seq_blocks(a: &Matrix, ranks: usize) -> Vec<petsc::sys::Mat> {
 #[test]
 fn threaded_mat_mult_equals_petsc() {
     const NAME: &str = "threaded_mat_mult_equals_petsc";
-    if std::env::var_os(test_support::TEST_THREADS).is_none() {
-        // Not a run of it: the mesh for the runs, PETSc finalized before they start.
-        write_ring1();
-    }
+    // Not a run of it: the mesh for the runs, PETSc finalized before they start.
+    let file = ring1_file();
+    let _mesh = std::env::var_os(test_support::TEST_THREADS)
+        .is_none()
+        .then(|| {
+            write_ring1(&file);
+            Removed(file.clone())
+        });
+    let env = [(RING1, file.to_str().expect("a path in UTF-8"))];
     for (ranks, threads) in [(1, &[1, 3][..]), (2, &[1, 2][..])] {
-        let Some(runs) = test_support::on_threads(ranks, threads, NAME, || {
+        let Some(runs) = test_support::on_threads_with_env(ranks, threads, NAME, &env, || {
             let p = Petsc::init(&[]).unwrap();
             let parallel = parallel::Parallel::new(test_support::threads()).unwrap();
             let ranks = p.comm().size();

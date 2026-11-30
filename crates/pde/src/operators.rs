@@ -554,25 +554,37 @@ impl Transport {
         parallel: &Parallel,
         values: &mut Vec<f64>,
     ) -> Result<()> {
+        let edge_count = self.edges.as_deref().map_or(0, Edges::len);
+        assert_eq!(linear.len(), edge_count, "a linearization per edge");
+        // The entries of the element matrices: of the Jacobian's two assemblies, or of libCEED
+        // (read in place, in the array libCEED lends).
+        match self.terms {
+            Terms::Jacobian => {
+                let affine = self.affine()?;
+                let elements = Elements::Affine(&affine.steady, &affine.mass);
+                self.fill_limited(elements, linear, parallel, values);
+            }
+            Terms::Steady | Terms::Mass => {
+                self.update_context()?;
+                self.op.assemble_coo_values()?.with_array(|assembled| {
+                    self.fill_limited(Elements::Assembled(assembled), linear, parallel, values);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The values of [`Transport::limited_values`] from the entries `elements_of` of the element
+    /// matrices.
+    fn fill_limited(
+        &self,
+        elements_of: Elements<'_>,
+        linear: &[Linearization],
+        parallel: &Parallel,
+        values: &mut Vec<f64>,
+    ) {
         let edges = self.edges.as_deref();
         let edge_count = edges.map_or(0, Edges::len);
-        assert_eq!(linear.len(), edge_count, "a linearization per edge");
-        // The entries of the element matrices: of the Jacobian's two assemblies, or of libCEED.
-        let affine = match self.terms {
-            Terms::Jacobian => Some(self.affine()?),
-            Terms::Steady | Terms::Mass => None,
-        };
-        let assembled = match affine {
-            Some(_) => Vec::new(),
-            None => {
-                self.update_context()?;
-                self.op.assemble_coo_values()?.with_array(<[f64]>::to_vec)?
-            }
-        };
-        let elements_of = match &affine {
-            Some(affine) => Elements::Affine(&affine.steady, &affine.mass),
-            None => Elements::Assembled(&assembled),
-        };
         let element_entries = match elements_of {
             Elements::Affine(steady, _) => steady.len(),
             Elements::Assembled(assembled) => assembled.len(),
@@ -614,7 +626,6 @@ impl Transport {
                     });
             }
         });
-        Ok(())
     }
 
     /// The entries `ii`, `ij`, `ji`, `jj` of each edge of [`Transport::reassemble_limited`] with
@@ -979,11 +990,11 @@ mod tests {
                             }
                         })
                         .collect();
-                    // Into a buffer of other values, which every entry overwrites.
-                    let mut threaded = vec![f64::NAN; 7];
+                    let serial = op.limited_values_serial(&linear).unwrap();
+                    // Into a buffer of NaNs of the full length, which every entry overwrites.
+                    let mut threaded = vec![f64::NAN; serial.len()];
                     op.limited_values(&linear, &parallel, &mut threaded)
                         .unwrap();
-                    let serial = op.limited_values_serial(&linear).unwrap();
                     // Several blocks of edges and of entries of libCEED.
                     assert!(edges > 2 * REASSEMBLY_BLOCK, "{edges} edges");
                     assert!(threaded.len() - 4 * edges > 2 * ELEMENT_BLOCK);

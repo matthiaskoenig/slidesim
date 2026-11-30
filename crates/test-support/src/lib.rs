@@ -111,6 +111,17 @@ pub fn on_threads(
     test: &str,
     run: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Option<Vec<Vec<u8>>> {
+    on_threads_with_env(ranks, threads, test, &[], run)
+}
+
+/// [`on_threads`], with the environment variables `env` set for the runs it starts.
+pub fn on_threads_with_env(
+    ranks: usize,
+    threads: &[usize],
+    test: &str,
+    env: &[(&str, &str)],
+    run: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>> {
     if let Some(out) = std::env::var_os(TEST_OUT) {
         if let Some(results) = run() {
             std::fs::write(&out, results).unwrap();
@@ -133,11 +144,15 @@ pub fn on_threads(
             )));
             let out = &file.0;
             let _ = std::fs::remove_file(out);
-            let env = [
+            let own = [
                 (TEST_THREADS, threads.to_string()),
                 (TEST_OUT, out.display().to_string()),
             ];
-            let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let env: Vec<(&str, &str)> = own
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .chain(env.iter().copied())
+                .collect();
             run_test(mpiexec.filter(|_| ranks > 1), ranks, test, &env);
             std::fs::read(out)
                 .unwrap_or_else(|e| panic!("{test} on {threads} threads wrote no results: {e}"))

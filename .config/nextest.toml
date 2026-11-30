@@ -64,8 +64,9 @@ test-group = "across-threads"
 #   runs of the mesh, the flow and the multigrid (14 to 28 s; their other parallel tests stay).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
-#   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs on the coarse lobule (20 to 40 s each) and the builds of the summary on the
-#   generated lobule (12 s locally; its conservation, front, outputs and errors stay).
+#   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs on the
+#   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
+#   locally; its conservation, front, outputs and errors stay).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
 # local of the others, 1.18), and most of the time of the tests which run alone.
