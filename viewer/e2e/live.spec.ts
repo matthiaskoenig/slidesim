@@ -537,6 +537,46 @@ test('live_stop_and_restart', async ({ browser }) => {
   expect(errors).toEqual([])
 })
 
+test('live_pinned_points_grow_as_frames_arrive', async ({ browser }) => {
+  const { page, errors } = await openLive(browser, 'workers=2')
+  await page.locator('#minutes').fill('240')
+  await page.locator('#run').click()
+  await frameAt(page, 2)
+  // two points pinned while the run goes on: a marker each, a line each
+  const box = await page.locator('.mesh-view canvas').boundingBox()
+  if (!box) throw new Error('no canvas')
+  await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.45)
+  await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.55)
+  await expect(page.locator('.pin-marker')).toHaveCount(2)
+  const lines = [1, 2].map((n) => page.locator(`.course .line[data-pin="${String(n)}"] .point`))
+  for (const line of lines) await expect(line).not.toHaveCount(0)
+  await expect.poll(() => new URL(page.url()).searchParams.get('pins')?.split(';').length).toBe(2)
+  // both grow as the frames arrive
+  const before = await lines[0]?.count()
+  const at = (await liveRun(page)).frame?.index ?? 0
+  await frameAt(page, at + 2)
+  for (const line of lines) {
+    await expect
+      .poll(() => line.count(), { timeout: 20_000 })
+      .toBeGreaterThanOrEqual((before ?? 0) + 2)
+  }
+  // stopped: each holds every frame computed, in order
+  await page.locator('#stop').click()
+  await expect(page.locator('#run')).toBeEnabled()
+  const frames = ((await liveRun(page)).frame?.index ?? 0) + 1
+  for (const line of lines) {
+    await expect(line).toHaveCount(frames, { timeout: 20_000 })
+    expect(await line.evaluateAll((all) => all.map((c) => c.getAttribute('data-t')))).toEqual(
+      Array.from({ length: frames }, (_, k) => String(k)),
+    )
+    const values = await line.evaluateAll((all) =>
+      all.map((c) => Number(c.getAttribute('data-value'))),
+    )
+    expect(values.every((v) => Number.isFinite(v))).toBe(true)
+  }
+  expect(errors).toEqual([])
+})
+
 test('live_page_without_isolation_runs_single_threaded', async ({ browser }) => {
   const { page, errors, loads, workers } = await openLive(browser, 'coi=0')
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(false)
