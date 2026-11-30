@@ -86,6 +86,12 @@
 //! the fields over the cells and the changes given back), `cells` (the steps of the cells) and
 //! `output` (the values of the summary and what the caller does between the output times, the files
 //! of `slidesim run`); together the time of the run but the writing of `summary.json` itself.
+//!
+//! Units: as above for a 2D scene, whose measure is an area (um^2). In a 3D scene the measure is
+//! a volume (um^3), so amounts are in mM*um^3 (`total_mass`, `cells.exchanged`, `cells.amounts`),
+//! flows in um^3/s (`perfusion.tag_flows`), the rates of the mass balances in mM*um^3/s, the L2
+//! norms in mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3
+//! (the keys stay).
 
 use std::collections::BTreeMap;
 
@@ -222,9 +228,10 @@ pub struct CellsSummary {
     /// drive of the cells (a last guard: the transport keeps the fields non-negative).
     pub clamped_drives: u64,
     /// Per linked field and output time, the amount the cells gave to the field since t = 0:
-    /// mM*um^2.
+    /// mM*um^2 (mM*um^3 in 3D).
     pub exchanged: BTreeMap<String, Vec<f64>>,
-    /// Per species of the cell compartment and output time, its amount in all cells: mM*um^2.
+    /// Per species of the cell compartment and output time, its amount in all cells: mM*um^2
+    /// (mM*um^3 in 3D).
     pub amounts: BTreeMap<String, Vec<f64>>,
 }
 
@@ -232,13 +239,13 @@ pub struct CellsSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PerfusionSummary {
-    /// The flow through each pressure tag, positive into the domain: um^2/s.
+    /// The flow through each pressure tag, positive into the domain: um^2/s (um^3/s in 3D).
     pub tag_flows: BTreeMap<String, f64>,
     pub pressure_islands: IslandsSummary,
 }
 
 /// The pressure islands of the flow (`pde::Flow::islands`) in `summary.json`: their number and
-/// area (um^2).
+/// area (um^2; in 3D `area_um2` holds their volume, um^3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IslandsSummary {
@@ -252,9 +259,9 @@ pub struct IslandsSummary {
 pub struct FieldSummary {
     /// s.
     pub times: Vec<f64>,
-    /// mM*um.
+    /// mM*um (mM*um^(3/2) in 3D).
     pub l2_norm: Vec<f64>,
-    /// The amount of substance, `int phi c` (porosity `phi`): mM*um^2.
+    /// The amount of substance, `int phi c` (porosity `phi`): mM*um^2 (mM*um^3 in 3D).
     pub total_mass: Vec<f64>,
     /// The mass balance over the interval since the output time before, `null` for an interval
     /// of no length.
@@ -293,7 +300,7 @@ pub struct BuildsSummary {
 }
 
 /// The mass balance of a field over an interval (`pde::MassBalance`) in `summary.json`:
-/// mM*um^2/s.
+/// mM*um^2/s (mM*um^3/s in 3D).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BalanceSummary {
@@ -307,7 +314,7 @@ pub struct BalanceSummary {
 }
 
 /// The inflow through a tag of the boundary (`pde::BoundaryInflow`) in `summary.json`:
-/// mM*um^2/s.
+/// mM*um^2/s (mM*um^3/s in 3D).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InflowSummary {

@@ -38,12 +38,18 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)). A
    scene of dimension 3 (3D lobules or a 3D gmsh mesh) runs as far as the pressure on the
    tetrahedra, and then the run stops with exit code 1 and the error `unsupported: the
-   conservative flux on tetrahedra`: the conservative velocity of the flow is 2D only so far.
+   conservative flux on tetrahedra`: the conservative velocity of the flow is 2D only so far. A
+   3D study without perfusion runs to the end.
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
    driven coupling ([Cell models](methods/cells.md)).
 5. At each output time (time 0 before any step) writes every field, and with cells the cells,
-   as VTU files and into `result.zarr`; at the end, process 0 writes `summary.json`.
+   as VTU files and, on a 2D mesh, into `result.zarr`; at the end, process 0 writes
+   `summary.json`. A run on a 3D mesh writes no `result.zarr` (`result/1` holds triangles) and
+   says so in a note: `result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU
+   files and summary.json are written`. Its VTU files are of tetrahedra, and its
+   `summary.json` has the units of a volume (mM*um^3 for amounts, um^3/s for flows, see
+   [summary.json](contracts.md#summaryjson)). `result.raster` is refused with a 3D scene.
 
 ## Outputs
 
@@ -58,7 +64,7 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 | `pressure.vtu` | with perfusion: the pressure, point data `pressure.Pa` |
 | `velocity.vtu` | with perfusion: the point vectors `velocity` (the conservative velocity the fields are carried by) and `primal_velocity` (`-K grad p / mu`), um/s |
 | `summary.json` | per field and output time: norms, amounts and the mass balance; flows, cells and the time per phase |
-| `result.zarr` | the store [`result/1`](contracts.md#result1) for viewers (Zarr v3, zstd): the finest mesh, and per output time every field at its vertices and every value of the cells; with `result.raster` in the study also the fields as a raster pyramid |
+| `result.zarr` | 2D only: the store [`result/1`](contracts.md#result1) for viewers (Zarr v3, zstd): the finest mesh, and per output time every field at its vertices and every value of the cells; with `result.raster` in the study also the fields as a raster pyramid |
 
 ## result.zarr
 

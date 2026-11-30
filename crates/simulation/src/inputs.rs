@@ -90,7 +90,8 @@ const NO_CELL_MODEL: &str = "cells: the inputs have no kernel of the cell model"
 
 /// Checks the inputs before anything is made, as [`crate::Simulation::new`] does: a mesh of the
 /// inputs of the dimension of the scene, a study of at least one field, its times (again: a study
-/// may be changed after it was loaded), [`check`], and with cells, in the browser build a path
+/// may be changed after it was loaded), [`check`], no `result.raster` with a 3D scene (raster
+/// output is 2D only), and with cells, in the browser build a path
 /// other than the engine
 /// ([`cells::CellsError::EngineNeedsNative`], before the missing kernel such a study may have)
 /// and a cell model (errors on every process, with [`OnEveryProcess`]: every process has the
@@ -113,6 +114,18 @@ pub(crate) fn check_inputs(inputs: &Inputs) -> Result<()> {
         .validate()
         .context(OnEveryProcess("invalid study"))?;
     check(&inputs.study, &inputs.scene)?;
+    if inputs.scene.dimension == 3
+        && inputs
+            .study
+            .result
+            .as_ref()
+            .is_some_and(|r| r.raster.is_some())
+    {
+        return Err(
+            anyhow!("result.raster: raster output is 2D only, the scene is 3D")
+                .context(OnEveryProcess("invalid study")),
+        );
+    }
     #[cfg(not(feature = "native"))]
     if let Some(spec) = &inputs.study.cells
         && matches!(spec.solver, contracts::CellSolverKind::Engine)

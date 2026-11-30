@@ -578,8 +578,9 @@ impl<'p> Simulation<'p> {
     }
 
     /// Remarks on the run for its log, one line each: the fields without a mass balance over
-    /// the output intervals (another time integration than BDF2, chosen by PETSc options), and
-    /// the pressure islands of the flow, if any.
+    /// the output intervals (another time integration than BDF2, chosen by PETSc options), the
+    /// pressure islands of the flow, if any (their measure, um^2 in 2D, um^3 in 3D), and on a 3D
+    /// mesh that there is no `result.zarr`.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         for (field, problem) in self.study.fields.iter().zip(&self.problems) {
@@ -596,12 +597,20 @@ impl<'p> Simulation<'p> {
             if islands.count > 0 {
                 let plural = if islands.count == 1 { "" } else { "s" };
                 notes.push(format!(
-                    "perfusion: {} pressure island{plural} of {} um^2 in all, which no pressure \
+                    "perfusion: {} pressure island{plural} of {} {} in all, which no pressure \
                      boundary reaches: pressure 0 and no flow there",
                     islands.count,
-                    significant(islands.area, 4)
+                    significant(islands.area, 4),
+                    pde::measure_unit(self.mesh.dimension())
                 ));
             }
+        }
+        if self.mesh.dimension() == 3 {
+            notes.push(
+                "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU files \
+                 and summary.json are written"
+                    .to_string(),
+            );
         }
         notes
     }

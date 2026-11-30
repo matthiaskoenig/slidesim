@@ -8,7 +8,10 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{assert_success, mesh_args, slidesim, slidesim_parallel, vtu_array, vtu_names};
+use common::{
+    assert_success, mesh_args, minima, numbers, residual, slidesim, slidesim_parallel,
+    summary_json, variant, vtu_array, vtu_names,
+};
 use serde_json::Value;
 
 /// The file `path` of `testdata/studies`.
@@ -245,6 +248,95 @@ fn run_of_a_3d_lobule_stops_at_the_solver() {
     );
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
     // It stops before the output directory is made: no partial output.
+    assert!(!out.exists(), "{}", out.display());
+}
+
+/// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
+/// perfusion: exit code 0, the note that a 3D run writes no `result.zarr`, the field at each output
+/// time and `summary.json` (no flow), the tracer not below zero, its amount growing, every interval
+/// balance closed to 1e-10 of its largest term.
+#[test]
+fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
+    let dir = scratch("run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary");
+    let study = variant(
+        &studies("lobules3d/small.study.json"),
+        &dir,
+        "diffusion",
+        |doc| {
+            doc.as_object_mut().unwrap().remove("perfusion");
+            doc["fields"][0]["advection"] = Value::from(false);
+            doc["time"] = serde_json::json!({"end": 2.0, "dt": 0.5, "adaptive": false,
+                                             "outputs": [0.0, 1.0, 2.0]});
+        },
+    );
+    let out = dir.join("out");
+    let run = slidesim(&[
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    assert_success(&run);
+    assert!(run.stdout.contains(NOTE_3D), "{}", run.stdout);
+    for index in 0..3 {
+        assert!(out.join(format!("tracer_{index}.vtu")).exists(), "{index}");
+    }
+    for file in ["result.zarr", "pressure.vtu", "velocity.vtu"] {
+        assert!(!out.join(file).exists(), "{file}");
+    }
+    let summary = summary_json(&out);
+    assert!(summary.get("perfusion").is_none(), "{summary}");
+    assert_tracer(&out, &summary, 3);
+}
+
+/// The note of a 3D run on its output.
+const NOTE_3D: &str = "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU \
+                       files and summary.json are written";
+
+/// Asserts of the tracer of a run of the small 3D lobule in `out` with the summary `summary` and
+/// `outputs` output times: its minimum at every output is at least 0.0, every interval balance
+/// after the first closes to 1e-10 of its largest term, and its amount increases.
+fn assert_tracer(out: &Path, summary: &Value, outputs: usize) {
+    let (minimum, _) = minima(out, &["tracer"], outputs);
+    assert!(minimum >= 0.0, "tracer minimum {minimum:e}");
+    let field = &summary["fields"]["tracer"];
+    let balances = field["mass_balance"].as_array().unwrap();
+    assert_eq!(balances.len(), outputs);
+    assert!(balances[0].is_null());
+    for (k, b) in balances.iter().enumerate().skip(1) {
+        let (residual, scale) = residual(b);
+        assert!(
+            residual.abs() <= 1e-10 * scale,
+            "output {k}: {residual:e} of {scale:e}: {b}"
+        );
+    }
+    let mass = numbers(&field["total_mass"]);
+    assert!(mass.windows(2).all(|m| m[1] > m[0]), "{mass:?}");
+}
+
+/// `slidesim run` of the small 3D lobule study with raster output: refused before anything is
+/// meshed or written (the raster of `result/1` is 2D only), exit code 1 with the error naming
+/// `result.raster`, not a panic.
+#[test]
+fn raster_output_of_a_3d_run_is_refused() {
+    let dir = scratch("raster_output_of_a_3d_run_is_refused");
+    let study = variant(
+        &studies("lobules3d/small.study.json"),
+        &dir,
+        "raster",
+        |doc| doc["result"] = serde_json::json!({"raster": {"um_per_px": 2.0, "levels": 1}}),
+    );
+    let out = dir.join("out");
+    let run = slidesim(&[
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("result.raster"), "{}", run.stderr);
+    assert!(run.stderr.contains("3D"), "{}", run.stderr);
+    assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
     assert!(!out.exists(), "{}", out.display());
 }
 

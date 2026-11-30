@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use common::{
     Files, TIMEOUT, assert_success, c_cache, cells_by_centroid, files_below, finished, mesh_args,
-    points_by_position, relative_difference, slidesim, slidesim_parallel,
-    slidesim_parallel_with_env, slidesim_with_env, variant, vtu_array,
+    numbers, points_by_position, relative_difference, slidesim, slidesim_parallel,
+    slidesim_parallel_with_env, slidesim_with_env, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
@@ -91,11 +91,6 @@ fn lobule_study() -> PathBuf {
 
 /// The centre of the central hole of `lobule_toy.msh`, um.
 const CENTRAL: [f64; 2] = [310.0, 310.0];
-
-/// `<out>/summary.json` as JSON.
-fn summary_json(out: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
-}
 
 /// The names of the point data arrays of the `.vtu` file `path`.
 fn point_data(path: &Path) -> Vec<String> {
@@ -1032,16 +1027,6 @@ fn two_ranks_match_one_with_perfusion() {
 
 fn cells_study() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/cells_toy/cells.study.json")
-}
-
-/// The numbers of the JSON array `value`.
-fn numbers(value: &Value) -> Vec<f64> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("not an array: {value}"))
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect()
 }
 
 /// The study `study` with the cells on the path `solver` (`engine` or `batched`), written into

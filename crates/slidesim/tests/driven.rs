@@ -11,8 +11,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{
-    Files, cells_by_centroid, files_below, points_by_position, relative_difference, variant,
-    vtu_array, vtu_names,
+    Files, cells_by_centroid, files_below, minima, numbers, points_by_position,
+    relative_difference, residual, summary_json, variant, vtu_array,
 };
 use serde_json::{Value, json};
 use test_support::{Mpiexec, Run, run_with_timeout};
@@ -132,7 +132,7 @@ fn bitwise_across_threads(
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let run = run_on(ranks, study, &out, &env)?;
         assert_success(&run);
-        assert_eq!(summary(&out)["threads"]["count"], threads);
+        assert_eq!(summary_json(&out)["threads"]["count"], threads);
         let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
         runs.push((
             threads,
@@ -242,39 +242,6 @@ fn aborted(stderr: &str) -> bool {
     stderr.to_lowercase().contains("mpi_abort")
 }
 
-fn summary(out: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
-}
-
-fn numbers(value: &Value) -> Vec<f64> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("not an array: {value}"))
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect()
-}
-
-/// The terms of a mass balance of `summary.json` and its residual: storage minus the sum of
-/// the others, and the largest term.
-fn residual(balance: &Value) -> (f64, f64) {
-    let term = |name: &str| balance[name].as_f64().unwrap();
-    let mut terms = vec![
-        term("source"),
-        term("exchange"),
-        term("positivity"),
-        -term("advection_defect"),
-    ];
-    for inflow in balance["boundary"].as_object().unwrap().values() {
-        for part in ["advective", "diffusive", "resupply"] {
-            terms.push(inflow[part].as_f64().unwrap());
-        }
-    }
-    let storage = term("storage_rate");
-    let scale = terms.iter().fold(storage.abs(), |m, t| m.max(t.abs()));
-    (storage - terms.iter().sum::<f64>(), scale)
-}
-
 /// The sum of the inflow through the walls of a mass balance (the resupply included).
 fn boundary(balance: &Value) -> f64 {
     balance["boundary"]
@@ -343,7 +310,7 @@ fn driven_conservation() {
     let dir = scratch("driven_conservation");
     let out = dir.join("out");
     run(&testdata(CELLS_TOY), &out);
-    assert_conserved(&summary(&out));
+    assert_conserved(&summary_json(&out));
 }
 
 /// [`driven_conservation`] on the mesh which slidesim generates for one lobule.
@@ -352,32 +319,7 @@ fn driven_conservation_on_generated_lobule() {
     let dir = scratch("driven_conservation_on_generated_lobule");
     let out = dir.join("out");
     run(&testdata(LOBULE), &out);
-    assert_conserved(&summary(&out));
-}
-
-/// The smallest value of the fields of `study` (their ids `fields`) and of the states of the
-/// cells at every output of the run in `out`: the accumulators of the exchange (`__exchange`,
-/// signed by their nature) and the parameters of the cells left out.
-fn minima(out: &Path, fields: &[&str], outputs: usize) -> (f64, f64) {
-    let (mut field_min, mut cell_min) = (f64::INFINITY, f64::INFINITY);
-    for index in 0..outputs {
-        for id in fields {
-            let values = vtu_array(&out.join(format!("{id}_{index}.vtu")), &format!("{id}.mM"));
-            field_min = values.iter().fold(field_min, |m, v| m.min(*v));
-        }
-        let path = out.join(format!("cells_{index}.vtu"));
-        for name in vtu_names(&path) {
-            if name.ends_with("__exchange") {
-                continue;
-            }
-            let values = vtu_array(&path, &name);
-            cell_min = values
-                .iter()
-                .filter(|v| !v.is_nan())
-                .fold(cell_min, |m, v| m.min(*v));
-        }
-    }
-    (field_min, cell_min)
+    assert_conserved(&summary_json(&out));
 }
 
 /// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the
@@ -415,7 +357,7 @@ fn non_negative(test: &str, f: f64, ranks: usize) {
         return;
     };
     assert_success(&run);
-    let summary = summary(&out);
+    let summary = summary_json(&out);
     let (fields, cells) = minima(&out, &["S", "P"], 4);
     let c = &summary["cells"];
     eprintln!(
@@ -469,7 +411,7 @@ fn summary_reports_builds_by_reason() {
     // Every key of the file is one of the contract.
     let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
     let parsed: contracts::Summary = serde_json::from_str(&text).unwrap();
-    let summary = summary(&out);
+    let summary = summary_json(&out);
     assert_eq!(
         parsed.fields.len(),
         summary["fields"].as_object().unwrap().len()
@@ -596,7 +538,7 @@ fn channel_error(
     });
     let out = dir.join(name);
     run(&study, &out);
-    let summary = summary(&out);
+    let summary = summary_json(&out);
     // The Darcy flow: 10 um/s over the width of 40 um.
     let inflow = summary["perfusion"]["tag_flows"]["inlet"].as_f64().unwrap();
     assert!((inflow - 400.0).abs() <= 1e-6 * 400.0, "{inflow}");
@@ -626,7 +568,7 @@ fn channel_error(
 fn parity(study: &Path, dir: &Path) -> bool {
     let serial = dir.join("serial");
     run(study, &serial);
-    let one = summary(&serial);
+    let one = summary_json(&serial);
     let last = one["fields"]["substrate"]["times"]
         .as_array()
         .unwrap()
@@ -649,7 +591,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
             return false;
         };
         assert_success(&run);
-        let many = summary(&parallel);
+        let many = summary_json(&parallel);
         // The same partitioner; every process owns vertices and has a halo.
         assert_eq!(&many["partition"]["partitioner"], partitioner);
         for key in ["owned_vertices", "halo"] {
@@ -737,7 +679,7 @@ fn front_arrival_from_zero_field() {
         });
         let out = dir.join(&name);
         run(&study, &out);
-        let summary = summary(&out);
+        let summary = summary_json(&out);
         assert_conserved(&summary);
         let (fields, cells) = minima(&out, &["substrate"], 4);
         assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
@@ -769,7 +711,7 @@ fn outputs_off_the_split_grid() {
         });
         let out = dir.join(name);
         run(&study, &out);
-        let summary = summary(&out);
+        let summary = summary_json(&out);
         let field = &summary["fields"]["substrate"];
         assert_eq!(numbers(&field["times"]), times, "{name}");
         for b in field["mass_balance"].as_array().unwrap().iter().skip(1) {
@@ -1090,7 +1032,7 @@ fn remainder_never_takes_more_than_the_element_holds() {
     );
     let out = dir.join("out");
     run(&study, &out);
-    let summary = summary(&out);
+    let summary = summary_json(&out);
     let (fields, cells) = minima(&out, &["S", "P"], 3);
     eprintln!("field minimum {fields:e}, cell minimum {cells:e}");
     assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");

@@ -16,8 +16,10 @@
 //! `<out>/<field id>_<index>.vtu`, `<out>/cells_<index>.vtu`). Beside the VTU files it writes the
 //! store `result/1`, `<out>/result.zarr` ([`ResultWriter`]: made before the first output time,
 //! an earlier store removed whole, each output time written as it is reached; `study` names the
-//! study by the file name given on the command line). At the end, process 0 writes the summary
-//! ([`Simulation::summary`], see [`contracts::Summary`]) as `<out>/summary.json`.
+//! study by the file name given on the command line), for a 2D mesh only: `result/1` holds
+//! triangles, so a 3D run writes the VTU files and the summary alone (a note says so). At the
+//! end, process 0 writes the summary ([`Simulation::summary`], see [`contracts::Summary`]) as
+//! `<out>/summary.json`.
 
 use std::path::Path;
 use std::time::Instant;

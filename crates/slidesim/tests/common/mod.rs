@@ -110,6 +110,70 @@ pub fn variant(path: &Path, dir: &Path, name: &str, change: impl FnOnce(&mut Val
     study
 }
 
+/// `<out>/summary.json` as JSON.
+pub fn summary_json(out: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
+}
+
+/// The numbers of the JSON array `value`.
+pub fn numbers(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {value}"))
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect()
+}
+
+/// The terms of a mass balance of `summary.json` and its residual: storage minus the sum of
+/// the others, and the largest term.
+pub fn residual(balance: &Value) -> (f64, f64) {
+    let term = |name: &str| balance[name].as_f64().unwrap();
+    let mut terms = vec![
+        term("source"),
+        term("exchange"),
+        term("positivity"),
+        -term("advection_defect"),
+    ];
+    for inflow in balance["boundary"].as_object().unwrap().values() {
+        for part in ["advective", "diffusive", "resupply"] {
+            terms.push(inflow[part].as_f64().unwrap());
+        }
+    }
+    let storage = term("storage_rate");
+    let scale = terms.iter().fold(storage.abs(), |m, t| m.max(t.abs()));
+    (storage - terms.iter().sum::<f64>(), scale)
+}
+
+/// The smallest value of the fields (their ids `fields`) and of the states of the cells at
+/// every one of the first `outputs` outputs of the run in `out`: the accumulators of the exchange
+/// (`__exchange`, signed by their nature) and the parameters of the cells left out; infinity for
+/// the cells of a run without them (no `cells_<index>.vtu`).
+pub fn minima(out: &Path, fields: &[&str], outputs: usize) -> (f64, f64) {
+    let (mut field_min, mut cell_min) = (f64::INFINITY, f64::INFINITY);
+    for index in 0..outputs {
+        for id in fields {
+            let values = vtu_array(&out.join(format!("{id}_{index}.vtu")), &format!("{id}.mM"));
+            field_min = values.iter().fold(field_min, |m, v| m.min(*v));
+        }
+        let path = out.join(format!("cells_{index}.vtu"));
+        if !path.exists() {
+            continue;
+        }
+        for name in vtu_names(&path) {
+            if name.ends_with("__exchange") {
+                continue;
+            }
+            let values = vtu_array(&path, &name);
+            cell_min = values
+                .iter()
+                .filter(|v| !v.is_nan())
+                .fold(cell_min, |m, v| m.min(*v));
+        }
+    }
+    (field_min, cell_min)
+}
+
 /// The raw bytes of every piece of the data array `name` of the `.vtu` file `path`, piece by
 /// piece.
 fn raw_pieces(path: &Path, name: &str) -> Vec<Vec<u8>> {
