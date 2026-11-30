@@ -14,6 +14,20 @@ export interface Size {
   dpr: number
 }
 
+/**
+ * What the view shows, apart from the canvas: the point at its centre and the scale, or the
+ * fitted view (which each canvas makes for its own size). Views which share it show the scene
+ * alike: the panels of the viewer.
+ */
+export interface Camera {
+  /** The point at the canvas centre, um. */
+  centre: [number, number]
+  /** CSS px per um. */
+  scale: number
+  /** The whole scene fitted: centre and scale follow the canvas's size. */
+  fitted: boolean
+}
+
 export class View {
   /** CSS px between the scene and the canvas border when fitted. */
   static readonly MARGIN = 16
@@ -62,6 +76,22 @@ export class View {
     this.centre = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2]
     this.scale = this.fitScale()
     this.fitted = true
+  }
+
+  /** The camera of the view, a copy. */
+  getCamera(): Camera {
+    return { centre: [...this.centre], scale: this.scale, fitted: this.fitted }
+  }
+
+  /** Shows what `camera` shows: fitted to this canvas, or its centre and scale. */
+  setCamera(camera: Camera): void {
+    if (camera.fitted) {
+      this.fit()
+      return
+    }
+    this.centre = [camera.centre[0], camera.centre[1]]
+    this.scale = camera.scale
+    this.fitted = false
   }
 
   /** Zooms by `factor` (above 1 in) about the canvas point `px` (CSS px), which stays put. */

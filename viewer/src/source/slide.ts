@@ -513,3 +513,101 @@ function absolute(url: string): string {
   const base = typeof location === 'undefined' ? undefined : location.href
   return new URL(url, base).href
 }
+
+/** The tiles a shared slide keeps once loaded, for a panel which asks a moment later. */
+const RECENT_TILES = 24
+
+/**
+ * `source` with its tiles shared by the panels which draw it: a tile asked for while it loads
+ * loads once, and is cancelled once none of them waits for it any more; the last
+ * `RECENT_TILES` loaded are kept for a panel which asks a frame later. The other members are
+ * `source`'s.
+ */
+export function shareTiles(source: SlideSource): SlideSource {
+  interface Load {
+    promise: Promise<SlideTile>
+    controller: AbortController
+    waiters: number
+  }
+  const loads = new Map<string, Load>()
+  const recent = new Map<string, SlideTile>()
+  const keep = (key: string, tile: SlideTile) => {
+    recent.delete(key)
+    recent.set(key, tile)
+    for (const old of recent.keys()) {
+      if (recent.size <= RECENT_TILES) break
+      recent.delete(old)
+    }
+  }
+  return {
+    url: source.url,
+    name: source.name,
+    storeName: source.storeName,
+    version: source.version,
+    levels: source.levels,
+    channels: source.channels,
+    rgb: source.rgb,
+    tile(level, row, col, signal) {
+      if (signal?.aborted) return Promise.reject(signal.reason as Error)
+      const key = `${String(level)}/${String(row)}/${String(col)}`
+      const hit = recent.get(key)
+      if (hit) {
+        keep(key, hit)
+        return Promise.resolve(hit)
+      }
+      let load = loads.get(key)
+      if (!load) {
+        const controller = new AbortController()
+        const started: Load = {
+          controller,
+          waiters: 0,
+          promise: source.tile(level, row, col, controller.signal).then(
+            (tile) => {
+              if (loads.get(key) === started) loads.delete(key)
+              keep(key, tile)
+              return tile
+            },
+            (error: unknown) => {
+              if (loads.get(key) === started) loads.delete(key)
+              throw error
+            },
+          ),
+        }
+        load = started
+        loads.set(key, load)
+      }
+      const own = load
+      own.waiters++
+      return new Promise<SlideTile>((resolve, reject) => {
+        let settled = false
+        const leave = () => {
+          if (settled) return
+          settled = true
+          signal?.removeEventListener('abort', onAbort)
+        }
+        const onAbort = () => {
+          if (settled) return
+          leave()
+          reject(signal?.reason as Error)
+          if (--own.waiters === 0) {
+            if (loads.get(key) === own) loads.delete(key)
+            own.controller.abort()
+          }
+        }
+        signal?.addEventListener('abort', onAbort)
+        own.promise.then(
+          (tile) => {
+            if (settled) return
+            leave()
+            resolve(tile)
+          },
+          (error: unknown) => {
+            if (settled) return
+            leave()
+            reject(error instanceof Error ? error : new Error(String(error)))
+          },
+        )
+      })
+    },
+  }
+}
