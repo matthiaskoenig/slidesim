@@ -106,8 +106,14 @@ export async function createRenderer(canvas: HTMLCanvasElement): Promise<Rendere
     throw new WebGPUUnavailableError('the canvas has no webgpu context')
   }
   const renderer = new WebGPURenderer(context)
-  renderer.build(device)
-  await renderer.watch(canvas)
+  try {
+    renderer.build(device)
+    await renderer.watch(canvas)
+  } catch (error) {
+    // what it holds goes, the shared device's count with it
+    renderer.destroy()
+    throw error
+  }
   return renderer
 }
 

@@ -1,12 +1,14 @@
 <!--
-  The toolbar: the variables shown (a panel each: chips, one removed by its button, another added
-  from the list; the last one stays), the opacity of the mesh's colours and the lines over it
+  The toolbar: the variables shown, a panel each, as chips: a chip's list switches its panel to
+  another variable in place, its button removes it (not the last one), and the Add menu adds a
+  panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
+  opacity of the mesh's colours and the lines over it
   (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
   result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
   a row of its own. The colormap and the range of each panel are in its legend.
 -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { tagColour } from '../gpu/style'
 import { displayUnits, readable } from './format'
 import type { LayerOption } from './types'
@@ -37,26 +39,122 @@ const percent = (v: number, signed = false) => {
 
 const emit = defineEmits<{ fit: [] }>()
 
-/** The variables not shown: those the list offers. */
+/** The variables not shown: those Add offers, and each chip's list besides its own. */
 const others = computed(() => props.layers.filter((l) => !selected.value.includes(l.key)))
-const fields = () => others.value.filter((l) => l.kind === 'field')
-const cells = () => others.value.filter((l) => l.kind === 'cells')
+const fieldsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'field')
+const cellsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'cells')
 const optionLabel = (l: LayerOption) => (l.units ? `${l.id} (${displayUnits(l.units)})` : l.id)
 const chips = computed(() =>
   selected.value.flatMap((key) => props.layers.filter((l) => l.key === key)),
 )
+/** What the list of a chip offers: its own variable and those not shown, in the store's order. */
+const choicesOf = (key: string) =>
+  props.layers.filter((l) => l.key === key || !selected.value.includes(l.key))
+/** The menu's items in groups, as it shows them. */
+const groups = computed(() =>
+  [
+    { label: 'Fields', items: fieldsOf(others.value) },
+    { label: 'Cell values', items: cellsOf(others.value) },
+  ].filter((g) => g.items.length > 0),
+)
 
-/** A variable chosen from the list: a panel more; the list shows its prompt again. */
-function add(event: Event): void {
-  const select = event.target as HTMLSelectElement
-  const key = select.value
-  select.value = ''
-  if (key && !selected.value.includes(key)) selected.value = [...selected.value, key]
+const root = ref<HTMLElement>()
+
+/** The panel of chip `index` shows `key` instead. */
+function switchTo(index: number, key: string): void {
+  if (selected.value.includes(key)) return
+  selected.value = selected.value.map((k, i) => (i === index ? key : k))
 }
 
-function remove(key: string): void {
-  if (selected.value.length > 1) selected.value = selected.value.filter((k) => k !== key)
+/** Removes the panel of chip `index`; the focus goes to the chip which takes its place. */
+async function remove(index: number): Promise<void> {
+  if (selected.value.length <= 1) return
+  selected.value = selected.value.filter((_, i) => i !== index)
+  await nextTick()
+  const lists = root.value?.querySelectorAll<HTMLSelectElement>('.chip select') ?? []
+  lists[Math.min(index, lists.length - 1)]?.focus()
 }
+
+// the Add menu
+const menuOpen = ref(false)
+const addButton = ref<HTMLButtonElement>()
+const addWrap = ref<HTMLElement>()
+const menu = ref<HTMLElement>()
+/** The menu opens leftwards where it would leave the toolbar on the right. */
+const alignRight = ref(false)
+
+function items(): HTMLElement[] {
+  return [...(menu.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+}
+
+async function openMenu(at: 'first' | 'last'): Promise<void> {
+  if (others.value.length === 0) return
+  menuOpen.value = true
+  alignRight.value = false
+  document.addEventListener('pointerdown', onOutside, true)
+  await nextTick()
+  const box = menu.value?.getBoundingClientRect()
+  const bar = root.value?.getBoundingClientRect()
+  if (box && bar && box.right > bar.right) alignRight.value = true
+  const list = items()
+  ;(at === 'first' ? list[0] : list.at(-1))?.focus()
+}
+
+function closeMenu(refocus: boolean): void {
+  if (!menuOpen.value) return
+  menuOpen.value = false
+  document.removeEventListener('pointerdown', onOutside, true)
+  if (refocus) addButton.value?.focus()
+}
+
+function onOutside(event: PointerEvent): void {
+  if (addWrap.value && !event.composedPath().includes(addWrap.value)) closeMenu(false)
+}
+
+function onAddClick(): void {
+  if (menuOpen.value) closeMenu(true)
+  else void openMenu('first')
+}
+
+function onAddKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  void openMenu(event.key === 'ArrowDown' ? 'first' : 'last')
+}
+
+function onMenuKeydown(event: KeyboardEvent): void {
+  const list = items()
+  const at = list.indexOf(event.target as HTMLElement)
+  const go = (k: number) => {
+    event.preventDefault()
+    list[(k + list.length) % list.length]?.focus()
+  }
+  if (event.key === 'ArrowDown') go(at + 1)
+  else if (event.key === 'ArrowUp') go(at - 1)
+  else if (event.key === 'Home') go(0)
+  else if (event.key === 'End') go(list.length - 1)
+  else if (event.key === 'Escape') {
+    event.preventDefault()
+    closeMenu(true)
+  } else if (event.key === 'Tab') closeMenu(false)
+}
+
+/** The focus left the menu and its button (Tab, a click elsewhere): it closes. */
+function onAddFocusout(event: FocusEvent): void {
+  const next = event.relatedTarget as Node | null
+  if (next && addWrap.value?.contains(next)) return
+  if (next) closeMenu(false)
+}
+
+/** An item chosen: a panel of it, the menu closed, the focus back on Add. */
+function add(key: string): void {
+  if (!selected.value.includes(key)) selected.value = [...selected.value, key]
+  closeMenu(true)
+}
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onOutside, true)
+})
 
 function toggleTag(name: string, on: boolean): void {
   tags.value = on ? [...tags.value, name] : tags.value.filter((n) => n !== name)
@@ -66,48 +164,91 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 </script>
 
 <template>
-  <div class="toolbar">
+  <div ref="root" class="toolbar">
     <div class="control control-vars" role="group" aria-labelledby="variables-label">
       <span id="variables-label" class="label">Variables</span>
       <div class="chips">
-        <span
-          v-for="l in chips"
-          :key="l.key"
-          class="chip"
-          :data-layer="l.key"
-          :title="optionLabel(l)"
-          ><span class="chip-name">{{ l.id }}</span
+        <span v-for="(l, index) in chips" :key="l.key" class="chip" :data-layer="l.key"
+          ><select
+            class="chip-select"
+            :value="l.key"
+            :aria-label="`Variable of panel ${String(index + 1)}`"
+            :title="optionLabel(l)"
+            @change="switchTo(index, ($event.target as HTMLSelectElement).value)"
+          >
+            <optgroup v-if="fieldsOf(choicesOf(l.key)).length" label="Fields">
+              <option v-for="o in fieldsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
+                {{ o.id }}
+              </option>
+            </optgroup>
+            <optgroup v-if="cellsOf(choicesOf(l.key)).length" label="Cell values">
+              <option v-for="o in cellsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
+                {{ o.id }}
+              </option>
+            </optgroup></select
           ><button
+            v-if="chips.length > 1"
             type="button"
             class="chip-remove"
             :aria-label="`Remove ${l.id}`"
-            :title="selected.length > 1 ? `Remove ${l.id}` : 'The last variable stays'"
-            :disabled="selected.length <= 1"
-            @click="remove(l.key)"
+            :title="`Remove ${l.id}`"
+            @click="remove(index)"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
               <path d="M1 1 L7 7 M7 1 L1 7" />
             </svg></button
         ></span>
-        <select
-          class="input add"
-          aria-label="Add variable"
-          title="Show another variable in a panel of its own"
-          :disabled="others.length === 0"
-          @change="add"
-        >
-          <option value="" disabled selected>Add…</option>
-          <optgroup v-if="fields().length" label="Fields">
-            <option v-for="l in fields()" :key="l.key" :value="l.key">
-              {{ optionLabel(l) }}
-            </option>
-          </optgroup>
-          <optgroup v-if="cells().length" label="Cell values">
-            <option v-for="l in cells()" :key="l.key" :value="l.key">
-              {{ optionLabel(l) }}
-            </option>
-          </optgroup>
-        </select>
+        <span ref="addWrap" class="add-wrap" @focusout="onAddFocusout">
+          <button
+            ref="addButton"
+            type="button"
+            class="button add"
+            aria-label="Add variable"
+            aria-haspopup="menu"
+            :aria-expanded="menuOpen"
+            :disabled="others.length === 0"
+            title="Show another variable in a panel of its own"
+            @click="onAddClick"
+            @keydown="onAddKeydown"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M5 1 V9 M1 5 H9" />
+            </svg>
+            Add
+          </button>
+          <div
+            v-if="menuOpen"
+            ref="menu"
+            class="menu"
+            :class="{ right: alignRight }"
+            role="menu"
+            aria-label="Variables to add"
+            @keydown="onMenuKeydown"
+          >
+            <div
+              v-for="g in groups"
+              :key="g.label"
+              class="menu-group"
+              role="group"
+              :aria-label="g.label"
+            >
+              <div class="menu-heading" aria-hidden="true">{{ g.label }}</div>
+              <button
+                v-for="o in g.items"
+                :key="o.key"
+                type="button"
+                class="menu-item"
+                role="menuitem"
+                tabindex="-1"
+                :data-layer="o.key"
+                @click="add(o.key)"
+              >
+                {{ o.id
+                }}<span v-if="o.units" class="menu-units"> ({{ displayUnits(o.units) }})</span>
+              </button>
+            </div>
+          </div>
+        </span>
       </div>
     </div>
     <label class="control control-opacity">
@@ -234,32 +375,54 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   min-height: var(--_control-height);
 }
 
-/* a chip: the variable's name and its remove button, as tall as the controls */
+/* a chip: the list of its variable and its remove button, as tall as the controls */
 .chip {
   display: inline-flex;
   box-sizing: border-box;
   align-items: center;
   height: var(--_control-height);
-  padding: 0 2px 0 9px;
+  padding: 0 2px 0 0;
   border: 1px solid var(--_line);
   border-radius: 6px;
   background: var(--_bg-soft);
   white-space: nowrap;
 }
 
-.chip-name {
-  overflow: hidden;
-  max-width: 18ch;
-  text-overflow: ellipsis;
+.chip-select {
+  box-sizing: border-box;
+  max-width: 22ch;
+  height: 100%;
+  margin: 0;
+  padding: 0 2px 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--_fg);
+  font-family: inherit;
+  font-size: var(--_font-size);
+  field-sizing: content;
+  cursor: pointer;
+}
+
+.chip-select:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 1px;
+}
+
+.chip-select option,
+.chip-select optgroup {
+  background: var(--_bg-card);
+  color: var(--_fg);
 }
 
 .chip-remove {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin: 0 0 0 3px;
+  width: 22px;
+  height: 22px;
+  margin: 0 0 0 1px;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -268,14 +431,15 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   cursor: pointer;
 }
 
-.chip-remove svg {
+.chip-remove svg,
+.add svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
   stroke-linecap: round;
 }
 
-.chip-remove:hover:not(:disabled) {
+.chip-remove:hover {
   background: var(--_line);
   color: var(--_fg);
 }
@@ -285,13 +449,73 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   outline-offset: 0;
 }
 
-.chip-remove:disabled {
-  cursor: default;
-  opacity: 0.35;
+.add-wrap {
+  position: relative;
+  display: inline-flex;
 }
 
 .add {
-  width: 92px;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 11px 0 9px;
+}
+
+/* the Add menu: under its button, over what is below */
+.menu {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  left: 0;
+  box-sizing: border-box;
+  min-width: 168px;
+  max-width: min(320px, 90vw);
+  max-height: 300px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--_line);
+  border-radius: 8px;
+  background: var(--_bg-card);
+  box-shadow: var(--_shadow);
+}
+
+.menu.right {
+  right: 0;
+  left: auto;
+}
+
+.menu-heading {
+  padding: 6px 8px 2px;
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+}
+
+.menu-item {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--_fg);
+  font-family: inherit;
+  font-size: var(--_font-size);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: color-mix(in srgb, var(--_accent) 14%, var(--_bg-card));
+  outline: none;
+}
+
+.menu-units {
+  color: var(--_fg-soft);
 }
 
 .slider-body,

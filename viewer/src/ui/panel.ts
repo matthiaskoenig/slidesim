@@ -1,6 +1,6 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
-// the frame of the time shown, the range over all written times, the value at the probe and the
-// time course of the pinned point. The time, the probe and the pinned point are the viewer's,
+// the frame of the time shown, the range over all written times (widened as the times arrive),
+// the value at the probe and the time course of the pinned point. The time, the probe and the pinned point are the viewer's,
 // shared by all panels; so is the loader of frames, which loads a frame asked for by two panels
 // once. A panel lives in an effect scope of its own: `dispose()` stops its watchers and cancels
 // its loads.
@@ -10,7 +10,9 @@ import { perTriangle } from '../gpu/geometry'
 import type { ResultSource } from '../source/types'
 import { extent, layerKey, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
-import { resolveRange, unionOf, type RangeMode } from './range'
+import { resolveRange, unionOf } from './range'
+import type { Scale } from './session'
+import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
 
 /** What the panels share: the source, its loader, the time, the probe and the pinned point. */
@@ -28,7 +30,12 @@ export interface PanelContext {
   fail: (error: unknown) => void
   /** The frame of a panel loaded: a failure shown before is over. */
   loaded: () => void
+  /** The colormap and range of each variable, kept for the session: read and written. */
+  scales: Record<string, Scale>
 }
+
+/** The range over all times widens at most this often, ms: a few times a second. */
+export const WIDEN_MS = 250
 
 /** The frame on a panel's canvas. */
 export interface Frame {
@@ -79,9 +86,14 @@ export type Panel = ReturnType<typeof createPanel>
 
 function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const { source, loader, cellIndex, written, t } = ctx
-  const colormap = ref<ColormapName>('viridis')
-  const rangeMode = ref<RangeMode>('all')
-  const fixed = ref<[number, number]>([0, 1])
+  // as the session left them for this variable, else viridis over all times
+  const kept = ctx.scales[key]
+  const colormap = ref<ColormapName>(kept?.colormap ?? 'viridis')
+  const rangeMode = ref(kept?.rangeMode ?? 'all')
+  const fixed = ref<[number, number]>(kept ? [kept.fixed[0], kept.fixed[1]] : [0, 1])
+  watch([colormap, rangeMode, fixed], ([c, m, f]) => {
+    ctx.scales[key] = { colormap: c, rangeMode: m, fixed: [f[0], f[1]] }
+  })
 
   // the frame on the canvas: the one of the slider's time once it is loaded
   const frame = shallowRef<Frame>()
@@ -143,49 +155,65 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  // the range over all written times: every frame of the layer, loaded in the background; when
-  // more times are written, only those load, and their extents join the known one
+  // the range over all written times: the union of the extents of the times known so far, which
+  // only widens. The frame shown counts first; then every time is read in the background (behind
+  // the frames shown, its values dropped, only its extent kept: the cache of frames stays as it
+  // is), and the union shown widens at most every WIDEN_MS. More times written: only those load.
   const allExtent = shallowRef<[number, number]>()
   const allProgress = ref<[number, number]>()
+  /** The times whose extent is in `union`. */
+  const known = new Set<number>()
+  let union: [number, number] | undefined
+  const publish = throttle(() => {
+    allExtent.value = union
+  }, WIDEN_MS)
+  /** The extent of time `k` joins the union. */
+  function widen(k: number, e: [number, number] | null | undefined): void {
+    known.add(k)
+    if (!e) return
+    const next = unionOf([union ?? null, e])
+    if (next && (next[0] !== union?.[0] || next[1] !== union[1])) {
+      union = next
+      publish()
+    }
+  }
+  watch(frame, (f) => {
+    if (f) widen(f.t, f.extent ?? null)
+  })
   let allController: AbortController | undefined
-  /** The extent of the layer's times `0 .. upTo - 1`, once all of them were loaded. */
-  let allKnown: { upTo: number; extent: [number, number] | undefined } | undefined
   watch(
     [written, rangeMode],
     ([w, mode]) => {
       allController?.abort()
       allController = undefined
-      if (mode !== 'all') {
-        allProgress.value = undefined
-        return
+      allProgress.value = undefined
+      if (mode !== 'all') return
+      const times = Array.from({ length: w }, (_, k) => k).filter((k) => !known.has(k))
+      for (const k of times) {
+        const e = loader.extent(layer, k)
+        if (e !== undefined) widen(k, e)
       }
-      const known = allKnown ?? { upTo: 0, extent: undefined }
-      if (known.upTo >= w) {
-        allExtent.value = known.extent
-        allProgress.value = undefined
+      const missing = times.filter((k) => !known.has(k))
+      if (missing.length === 0) {
+        publish.flush()
         return
       }
       const controller = new AbortController()
       allController = controller
-      const times = Array.from({ length: w - known.upTo }, (_, k) => known.upTo + k)
-      let done = known.upTo + times.filter((k) => loader.extent(layer, k) !== undefined).length
+      let done = w - missing.length
       allProgress.value = [done, w]
       Promise.all(
-        times.map(async (k) => {
-          if (loader.extent(layer, k) !== undefined) return
-          await loader.load(layer, k, { signal: controller.signal })
+        missing.map(async (k) => {
+          await loader.load(layer, k, { signal: controller.signal, keep: false })
+          if (controller.signal.aborted) return
+          widen(k, loader.extent(layer, k))
           done++
-          if (!controller.signal.aborted) allProgress.value = [done, w]
+          allProgress.value = [done, w]
         }),
       )
         .then(() => {
           if (controller.signal.aborted) return
-          const union = unionOf([
-            known.extent ?? null,
-            ...times.map((k) => loader.extent(layer, k) ?? null),
-          ])
-          allKnown = { upTo: w, extent: union }
-          allExtent.value = union
+          publish.flush()
           allProgress.value = undefined
         })
         .catch(ctx.fail)
@@ -277,7 +305,24 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     drawnRange.value = r
   }
 
+  // playback's look-ahead: the next frames of this panel, cancelled when it stops or goes
+  let aheadController: AbortController | undefined
+  /** Loads the frames of `times` ahead of playback. */
+  function prefetch(times: number[]): void {
+    aheadController ??= new AbortController()
+    for (const k of times) {
+      loader.load(layer, k, { signal: aheadController.signal }).catch(ctx.fail)
+    }
+  }
+  /** Playback stopped: its look-ahead is given up. */
+  function stopAhead(): void {
+    aheadController?.abort()
+    aheadController = undefined
+  }
+
   function stop(): void {
+    publish.cancel()
+    stopAhead()
     for (const c of [frameController, allController, courseController]) c?.abort()
   }
 
@@ -300,6 +345,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       drawnRange,
       current,
       onDrawn,
+      prefetch,
+      stopAhead,
     },
     stop,
   }

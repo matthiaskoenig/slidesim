@@ -8,7 +8,7 @@
   result lies in its frame, with its pixel size.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { cellIndexOfTriangles } from '../gpu/geometry'
 import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
 import {
@@ -29,6 +29,7 @@ import MeshView from './MeshView.vue'
 import { createPanel, frameKey, layerOf, type Panel } from './panel'
 import { nextTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
+import { useSession } from './session'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
@@ -86,11 +87,16 @@ watch(
 watch(selected, (keys) => {
   emit('vars', formatVars(keys, layers.value))
 })
+// names the store does not have leave the address as they left the view
+if (props.vars !== undefined && formatVars(selected.value, layers.value) !== props.vars) {
+  emit('vars', formatVars(selected.value, layers.value))
+}
 
-// what the panels share
+// what the panels share; looping and the edges are the session's (they stay for the next store)
+const session = useSession()
 const t = ref(0)
 const opacity = ref(1)
-const edges = ref(true)
+const edges = toRef(session, 'edges')
 // in the store's order (the keys of mesh.tags follow the order their reads finished)
 const tagNames = meta.value.tags.map((tag) => tag.name).filter((name) => name in mesh.tags)
 /** The tags drawn, in that order, whatever order they were switched on in. */
@@ -98,7 +104,7 @@ const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(n
 // the outlines of the walls (edge tags) are on at first, the areas off
 const tags = ref(meta.value.tags.filter((tag) => tag.dim === 1).map((tag) => tag.name))
 const playing = ref(false)
-const loop = ref(true)
+const loop = toRef(session, 'loop')
 const speed = ref(2)
 const camera = new CameraLink()
 /** A load of the store's values failed (cleared by the next which succeeds). */
@@ -114,6 +120,8 @@ const hoverHit = computed(() => (hover.value ? locator.find(...hover.value) : un
 const pin = shallowRef<[number, number]>()
 const pinHit = computed(() => (pin.value ? locator.find(...pin.value) : undefined))
 
+/** The loading of the slide's tiles, by panel. */
+const slideStates = ref<Record<string, SlideState>>({})
 // the panels, one per selected variable: made when it is selected, freed when it is not
 const panels = shallowRef<Panel[]>([])
 const context = {
@@ -128,6 +136,7 @@ const context = {
   loaded: () => {
     frameError.value = ''
   },
+  scales: session.scales,
 }
 watch(
   selected,
@@ -141,6 +150,10 @@ watch(
       before.delete(key)
     }
     for (const gone of before.values()) gone.dispose()
+    // the slide states of the panels which went go with them
+    slideStates.value = Object.fromEntries(
+      Object.entries(slideStates.value).filter(([key]) => keys.includes(key)),
+    )
     panels.value = next
   },
   { immediate: true },
@@ -173,8 +186,6 @@ const slideOn = ref(true)
 const brightness = ref(0)
 const contrast = ref(1)
 const slideOpacity = ref(1)
-/** The loading of the slide's tiles, by panel. */
-const slideStates = ref<Record<string, SlideState>>({})
 const slideDisplay = computed(() => ({
   brightness: brightness.value,
   contrast: contrast.value,
@@ -226,14 +237,11 @@ const allDrawn = computed(() => panels.value.every((p) => p.drawn === frameKey(p
 // first again while looping
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastStep = 0
-let aheadController: AbortController | undefined
 watch(playing, (on) => {
-  aheadController?.abort()
-  aheadController = undefined
+  for (const p of panels.value) p.stopAhead()
   if (!on) return
   if (t.value >= written.value - 1) t.value = 0
   lastStep = performance.now()
-  aheadController = new AbortController()
 })
 watch([playing, allDrawn, speed, t, written, loop], step)
 
@@ -249,13 +257,7 @@ function step(): void {
   if (!allDrawn.value) return
   // the next frames ahead, so that they are there in time
   const after = nextTime(next, written.value, loop.value)
-  for (const p of panels.value) {
-    for (const k of [next, after]) {
-      if (k !== undefined) {
-        loader.load(p.layer, k, { signal: aheadController?.signal }).catch(failFrame)
-      }
-    }
-  }
+  for (const p of panels.value) p.prefetch(after === undefined ? [next] : [next, after])
   const wait = Math.max(0, lastStep + 1000 / speed.value - performance.now())
   timer = setTimeout(() => {
     lastStep = performance.now()
@@ -314,7 +316,6 @@ onBeforeUnmount(() => {
   clearTimeout(timer)
   clearTimeout(polling)
   stageObserver?.disconnect()
-  aheadController?.abort()
   for (const p of panels.value) p.dispose()
   offBusy()
   offChange()
@@ -397,7 +398,8 @@ const facts = computed(() => {
   const slide = meta.value.slide
   if (slide) out.push({ key: 'slide', value: slide.name, title: slide.name })
   const n = meta.value.refinements
-  if (n > 0) out.push({ key: 'refined', value: `${String(n)}×`, title: `${String(n)} refinements` })
+  if (n > 0)
+    out.push({ key: 'refined', value: `${String(n)}\u00d7`, title: `${String(n)} refinements` })
   return out
 })
 

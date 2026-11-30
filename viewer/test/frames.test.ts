@@ -156,6 +156,30 @@ describe('frame loader', () => {
     expect(reads).toHaveLength(2)
   })
 
+  test('a_scan_keeps_the_extent_and_not_the_values', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source)
+    // a frame the canvas shows stays; a frame read for the range only leaves its extent
+    const shown = loader.load(S, 0)
+    const scanned = loader.load(S, 1, { keep: false })
+    reads[0]?.resolve(Float64Array.of(1, 2))
+    reads[1]?.resolve(Float64Array.of(-5, 7))
+    await Promise.all([shown, scanned])
+    expect(loader.peek(S, 0)).toEqual(Float64Array.of(1, 2))
+    expect(loader.peek(S, 1)).toBeUndefined()
+    expect(loader.extent(S, 1)).toEqual([-5, 7])
+    expect(loader.cachedBytes).toBe(16)
+    // asked for by both: kept
+    const scan = loader.load(S, 2, { keep: false })
+    const show = loader.load(S, 2, { urgent: true })
+    reads[2]?.resolve(Float64Array.of(3))
+    await Promise.all([scan, show])
+    expect(loader.peek(S, 2)).toEqual(Float64Array.of(3))
+    // a cached frame is the scan's answer at once
+    expect(await loader.load(S, 0, { keep: false })).toEqual(Float64Array.of(1, 2))
+    expect(reads).toHaveLength(3)
+  })
+
   test('extent_of_finite_values', () => {
     expect(extent(Float64Array.of(NaN, 2, -Infinity, -3))).toEqual([-3, 2])
     expect(extent(Float64Array.of(NaN))).toBeUndefined()

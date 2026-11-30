@@ -457,9 +457,7 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   await expect(probe).toHaveAttribute('data-value', /./)
   relative1e6(Number(await probe.getAttribute('data-value')), node.S[v] ?? NaN)
   // a cell value: flat over the triangles of its element
-  await page.getByLabel('Add variable').selectOption('cells:protein')
-  await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'field:S@5 cells:protein@5')
-  await page.getByRole('button', { name: 'Remove S' }).click()
+  await page.getByLabel('Variable of panel 1').selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
   await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
   const cellColours = await canvasColours(page)
@@ -517,8 +515,12 @@ test('live_stop_and_restart', async ({ browser }) => {
   await expect(timeSlider(page)).toHaveAttribute('max', String(frames - 1))
   await expect(page.locator('.status')).toHaveText(`${String(frames)} of 241 times computed`)
   // a new run covers its own times, with the variables chosen before it
-  await page.getByLabel('Add variable').selectOption('field:P')
+  await page.getByRole('button', { name: 'Add variable' }).click()
+  await page.locator('[role="menuitem"][data-layer="field:P"]').click()
   await expect(page.locator('.view-panel')).toHaveCount(2)
+  // and the session's toggles: not looping, no edges
+  await page.getByRole('button', { name: 'Loop' }).click()
+  await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
   await page.locator('#minutes').fill('1')
   await page.locator('#run').click()
   await page.waitForFunction(
@@ -528,6 +530,8 @@ test('live_stop_and_restart', async ({ browser }) => {
     { timeout: 100_000 },
   )
   await expectTimeBar(page, 2, `60${NBSP}s`, ['field:S', 'field:P'])
+  await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByRole('checkbox', { name: 'Edges' })).not.toBeChecked()
   expect(new URL(page.url()).searchParams.get('vars')).toBe('S,P')
   expect(count(workers)).toEqual({ 'worker.mjs': 2, 'kernel-worker.mjs': 4 })
   expect(errors).toEqual([])

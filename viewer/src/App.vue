@@ -1,17 +1,20 @@
 <!--
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P">` (element.ts), and the
-  app's page (main.ts, with `?result=`, `?slide=` and `?vars=`). It opens the result/1 store at `result` and shows it;
-  without one, or when it cannot be opened, it asks for a store's URL. With `live="<url>"` it runs
-  the lobule demo of the bundle at that URL instead and shows its frames as they are computed
-  (LiveViewer.vue, the live page docs/demo/lobule).
+  app's page (main.ts, with `?result=`, `?slide=` and `?vars=`). It opens the result/1 store at
+  `result` and shows it; without one, or when it cannot be opened, it asks for a store's URL.
+  With `live="<url>"` it runs the lobule demo of the bundle at that URL instead and shows its
+  frames as they are computed (LiveViewer.vue, the live page docs/demo/lobule). The variables
+  shown and the session's choices (looping, edges, each variable's colormap and range) stay as
+  stores open and runs start.
 -->
 <script setup lang="ts">
-import { computed, ref, shallowRef, useHost, watch } from 'vue'
+import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
 import type { ResultSource } from './source/types'
 import { openZarrResult } from './source/zarr'
 import LiveViewer from './ui/LiveViewer.vue'
 import ResultViewer from './ui/ResultViewer.vue'
+import { createSession, SESSION } from './ui/session'
 import type { ViewerStatus } from './ui/types'
 
 const props = defineProps<{
@@ -41,6 +44,9 @@ const emit = defineEmits<{
   /** The user changed the variables shown: as `vars` takes them. */
   vars: [vars: string]
 }>()
+
+// looping, the edges and each variable's colormap and range, kept as stores open and runs start
+provide(SESSION, createSession())
 
 /** The variables shown now: kept when another store opens, or another run starts. */
 const vars = ref(props.vars)

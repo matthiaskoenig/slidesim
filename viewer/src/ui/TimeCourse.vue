@@ -43,9 +43,10 @@ const BOTTOM = 22
 /** One lane, or several, each with its name above it. */
 const several = computed(() => props.series.length > 1)
 const laneHeight = computed(() => (several.value ? LANE : ALONE))
+/** The plot's height: its lanes once a point is pinned, else that of one lane for the hint. */
 const height = computed(() => {
-  const n = Math.max(props.series.length, 1)
-  const lane = several.value ? NAME + LANE : ALONE
+  const n = props.pin ? Math.max(props.series.length, 1) : 1
+  const lane = n > 1 ? NAME + LANE : ALONE
   return TOP + n * lane + (n - 1) * GAP + BOTTOM
 })
 
@@ -66,14 +67,14 @@ const DIGIT = 0.6 * TICK_FONT
 
 const plot = computed(() => {
   const all = props.series
-  if (all.length === 0 || all.some((s) => s.points.length === 0) || width.value <= 0) {
-    return undefined
-  }
+  // the lanes whose points are there are drawn; the others say that they load
+  const ready = all.find((s) => s.points.length > 0)
+  if (!ready || width.value <= 0) return undefined
   const innerH = laneHeight.value
   const count = 4
   const lanes = all.map((s, k) => {
-    const [y0, y1] = domainOf(s.points.map((p) => p.value))
-    const values = niceTicks(y0, y1, count)
+    const [y0, y1] = s.points.length > 0 ? domainOf(s.points.map((p) => p.value)) : [0, 1]
+    const values = s.points.length > 0 ? niceTicks(y0, y1, count) : []
     const labels = formatTicks(values, tickStep(y0, y1, count))
     const top =
       TOP + k * ((several.value ? NAME + innerH : innerH) + GAP) + (several.value ? NAME : 0)
@@ -82,7 +83,7 @@ const plot = computed(() => {
   const left =
     Math.ceil(Math.max(...lanes.flatMap((l) => l.labels.map((label) => label.length))) * DIGIT) + 10
   const seconds = props.unit.seconds
-  const first = all[0]?.points ?? []
+  const first = ready.points
   const tFirst = first[0]?.time ?? 0
   const tLast = first.at(-1)?.time ?? 0
   const [x0, x1] = tLast > tFirst ? [tFirst, tLast] : [tFirst - 1, tFirst + 1]
@@ -117,6 +118,8 @@ const plot = computed(() => {
         bottom: top + innerH,
         crispBottom: crisp(top + innerH),
         nameY: top - 5,
+        loading: s.points.length === 0,
+        middle: top + innerH / 2,
         yTicks: values.map((v, i) => ({ y: crisp(sy(v)), label: labels[i] ?? '' })),
         path: finite
           .map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`)
@@ -204,6 +207,16 @@ const description = computed(
               {{ tick.label }}
             </text>
           </g>
+          <text
+            v-if="lane.loading"
+            class="lane-loading"
+            :x="(plot.left + plot.right) / 2"
+            :y="lane.middle"
+            text-anchor="middle"
+            dominant-baseline="middle"
+          >
+            Loading…
+          </text>
           <path class="curve" :d="lane.path" />
           <circle
             v-for="p in lane.circles"
@@ -300,6 +313,11 @@ svg {
   fill: var(--_fg);
   font-size: 11px;
   font-weight: 600;
+}
+
+.lane-loading {
+  fill: var(--_fg-soft);
+  font-size: 11px;
 }
 
 .lane-units {
