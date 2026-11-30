@@ -1,7 +1,7 @@
 //! End to end tests of 3D lobules through the binary: `slidesim mesh` of a 3D scene (its
-//! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and `slidesim
-//! run` of a 3D study, which meshes and then stops at the solvers (2D only), on one process and,
-//! for an error of the generator, on two.
+//! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and
+//! `slidesim run` of a 3D study, which meshes and then stops at the solvers (2D only), on one
+//! process and, for an error of the generator, on two.
 
 mod common;
 
@@ -216,7 +216,7 @@ fn mesh_writes_faces_in_2d() {
 /// `slidesim run` of a tracer study with perfusion on the small 3D lobule scene: it meshes (the
 /// steps of the mesher and the quality line of the tetrahedra), reads the zonation of the 3D
 /// lobules, and stops at the solvers, which are 2D only, with exit code 1 and the error, not a
-/// panic.
+/// panic, before it writes anything.
 #[test]
 fn run_of_a_3d_lobule_stops_at_the_solver() {
     let out = scratch("run_of_a_3d_lobule_stops_at_the_solver").join("out");
@@ -244,11 +244,14 @@ fn run_of_a_3d_lobule_stops_at_the_solver() {
         run.stderr
     );
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
+    // It stops before the output directory is made: no partial output.
+    assert!(!out.exists(), "{}", out.display());
 }
 
 /// A 3D lobule scene which the generator refuses (vessels of 20 um radius 100 um apart, 60 um
 /// between their walls, less than the 70 um of `2 wall_um`) in a study on two processes: process
-/// 0 meshes alone, and both end with exit code 1 and the error, none waiting for the other.
+/// 0 meshes alone, and both end with exit code 1 and the error, none waiting for the other, and
+/// nothing written.
 #[test]
 fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     let dir = scratch("failure_of_a_3d_lobule_on_process_0_stops_all");
@@ -287,4 +290,5 @@ fn failure_of_a_3d_lobule_on_process_0_stops_all() {
         assert!(line.contains("are 60.00 um apart"), "{line}");
     }
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
+    assert!(!out.exists(), "{}", out.display());
 }
