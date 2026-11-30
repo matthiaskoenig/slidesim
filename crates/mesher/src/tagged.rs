@@ -23,7 +23,7 @@ pub struct TaggedMesh {
 }
 
 /// The name of the DM of a mesh.
-const NAME: &str = "mesh";
+pub(crate) const NAME: &str = "mesh";
 
 /// `t` rotated to start at its smallest vertex, the orientation kept.
 pub(crate) fn canonical_triangle(t: [u32; 3]) -> [u32; 3] {
@@ -38,13 +38,13 @@ pub(crate) fn twice_area(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 
 /// A tag value as a label value (`PetscInt` has 32 or 64 bits, depending on the PETSc build).
 #[allow(clippy::useless_conversion)]
-fn label_value(value: i32) -> Point {
+pub(crate) fn label_value(value: i32) -> Point {
     Point::from(value)
 }
 
 /// A label value as a tag value, if it fits.
 #[allow(clippy::useless_conversion)]
-fn tag_value(value: Point) -> Option<i32> {
+pub(crate) fn tag_value(value: Point) -> Option<i32> {
     i32::try_from(value).ok()
 }
 
@@ -202,6 +202,92 @@ fn decode(bytes: &[u8]) -> Option<Vec<MeshTag>> {
     Some(tags)
 }
 
+/// The tags of the mesh of process 0 on every process of `comm`: process 0 calls `validate`,
+/// which gives its tags or why its mesh is invalid, and sends the outcome to the others, so that
+/// every process gets the same tags, or the same error ([`TaggedMesh::to_dm`],
+/// [`TetMesh::to_dm`](crate::TetMesh::to_dm)). Collective.
+pub(crate) fn agree_on_tags<'m>(
+    comm: &Comm,
+    validate: impl FnOnce() -> Result<&'m [MeshTag], MesherError>,
+) -> petsc::Result<Vec<MeshTag>> {
+    // The first byte 0 and the tags, or 1 and the error.
+    let mut message = Vec::new();
+    if comm.rank() == 0 {
+        match validate() {
+            Ok(tags) => {
+                message.push(0);
+                message.extend(encode(tags));
+            }
+            Err(e) => {
+                message.push(1);
+                message.extend(e.to_string().into_bytes());
+            }
+        }
+    }
+    comm.broadcast_bytes(0, &mut message)?;
+    let error = |m: String| petsc::Error {
+        code: petsc::sys::PETSC_ERR_ARG_WRONG,
+        message: m,
+    };
+    match message.split_first() {
+        Some((0, tags)) => decode(tags).ok_or_else(|| error("undecodable tags".to_string())),
+        Some((_, m)) => Err(error(String::from_utf8_lossy(m).into_owned())),
+        None => Err(error("no message from process 0".to_string())),
+    }
+}
+
+/// The tags of the labels of `dm` but PETSc's own ([`contracts::RESERVED_TAGS`]): per label and
+/// value, the points of its value which `classify` gives a dimension, by that dimension (a tag
+/// per dimension, if the value marks points of both), sorted by name, value and dimension.
+///
+/// Errors: [`MesherError::InvalidTag`] for a value beyond `i32`; [`MesherError::InvalidMesh`]
+/// for more than 65536 tags.
+pub(crate) fn read_tags(
+    dm: &Dm,
+    classify: impl Fn(Point) -> Option<u8>,
+) -> Result<Vec<(MeshTag, Vec<Point>)>, MesherError> {
+    let mut found: Vec<(MeshTag, Vec<Point>)> = Vec::new();
+    for name in dm.label_names()? {
+        if contracts::RESERVED_TAGS.contains(&name.as_str()) {
+            continue;
+        }
+        for value in dm.label_values(&name)? {
+            let points = dm.stratum_points(&name, value)?;
+            let int = tag_value(value).ok_or_else(|| {
+                MesherError::InvalidTag(format!(
+                    "the value {value} of label {name:?} is larger than {}",
+                    i32::MAX
+                ))
+            })?;
+            // The points of the value by their dimension (the sort below orders the tags).
+            let mut by_dim: Vec<(u8, Vec<Point>)> = Vec::new();
+            for p in points {
+                let Some(dim) = classify(p) else { continue };
+                match by_dim.iter_mut().find(|(d, _)| *d == dim) {
+                    Some((_, ps)) => ps.push(p),
+                    None => by_dim.push((dim, vec![p])),
+                }
+            }
+            for (dim, points) in by_dim {
+                let tag = MeshTag {
+                    name: name.clone(),
+                    value: int,
+                    dim,
+                };
+                found.push((tag, points));
+            }
+        }
+    }
+    if found.len() > usize::from(u16::MAX) + 1 {
+        return Err(MesherError::InvalidMesh(format!(
+            "{} tags, at most 65536",
+            found.len()
+        )));
+    }
+    found.sort_by(|a, b| (&a.0.name, a.0.value, a.0.dim).cmp(&(&b.0.name, b.0.value, b.0.dim)));
+    Ok(found)
+}
+
 impl TaggedMesh {
     /// Whether the arrays fit together: tags of valid names (not reserved) and dimensions 1 or
     /// 2, at most 65536; finite vertices; one area tag per triangle and one edge tag per edge;
@@ -288,30 +374,7 @@ impl TaggedMesh {
     /// Collective.
     pub fn to_dm(&self, comm: &Comm) -> petsc::Result<Dm> {
         let root = comm.rank() == 0;
-        // The first byte 0 and the tags, or 1 and the error.
-        let mut message = Vec::new();
-        if root {
-            match self.validate() {
-                Ok(()) => {
-                    message.push(0);
-                    message.extend(encode(&self.tags));
-                }
-                Err(e) => {
-                    message.push(1);
-                    message.extend(e.to_string().into_bytes());
-                }
-            }
-        }
-        comm.broadcast_bytes(0, &mut message)?;
-        let error = |m: String| petsc::Error {
-            code: petsc::sys::PETSC_ERR_ARG_WRONG,
-            message: m,
-        };
-        let tags = match message.split_first() {
-            Some((0, tags)) => decode(tags).ok_or_else(|| error("undecodable tags".to_string()))?,
-            Some((_, m)) => return Err(error(String::from_utf8_lossy(m).into_owned())),
-            None => return Err(error("no message from process 0".to_string())),
-        };
+        let tags = agree_on_tags(comm, || self.validate().map(|()| self.tags.as_slice()))?;
         let (mut dm, edge_points) = plex(comm, self)?;
         for tag in &tags {
             dm.create_label(&tag.name)?;
@@ -338,49 +401,24 @@ impl TaggedMesh {
     /// Errors: [`MesherError::AreaTags`] for a triangle without exactly one area tag.
     pub fn from_dm(dm: &Dm) -> Result<TaggedMesh, MesherError> {
         let plex = Plex::read(dm)?;
-        // Per tag: the triangles, or the edges.
-        let mut found: Vec<(MeshTag, Vec<usize>, Vec<[u32; 2]>)> = Vec::new();
-        for name in dm.label_names()? {
-            if contracts::RESERVED_TAGS.contains(&name.as_str()) {
-                continue;
+        let classify = |p: Point| {
+            if plex.cell(p).is_some() {
+                Some(2)
+            } else {
+                plex.edge(p).map(|_| 1)
             }
-            for value in dm.label_values(&name)? {
-                let points = dm.stratum_points(&name, value)?;
-                let int = tag_value(value).ok_or_else(|| {
-                    MesherError::InvalidTag(format!(
-                        "the value {value} of label {name:?} is larger than {}",
-                        i32::MAX
-                    ))
-                })?;
-                let tag = |dim: u8| MeshTag {
-                    name: name.clone(),
-                    value: int,
-                    dim,
-                };
-                let cells: Vec<usize> = points.iter().filter_map(|&p| plex.cell(p)).collect();
-                if !cells.is_empty() {
-                    found.push((tag(2), cells, Vec::new()));
-                }
-                let ends: Vec<[u32; 2]> = points.iter().filter_map(|&p| plex.edge(p)).collect();
-                if !ends.is_empty() {
-                    found.push((tag(1), Vec::new(), ends));
-                }
-            }
-        }
-        if found.len() > usize::from(u16::MAX) + 1 {
-            return Err(MesherError::InvalidMesh(format!(
-                "{} tags, at most 65536",
-                found.len()
-            )));
-        }
-        found.sort_by(|a, b| (&a.0.name, a.0.value, a.0.dim).cmp(&(&b.0.name, b.0.value, b.0.dim)));
+        };
+        let found = read_tags(dm, classify)?;
         let mut area_tags: Vec<Vec<u16>> = vec![Vec::new(); plex.triangles.len()];
         let mut edges: Vec<(u16, [u32; 2])> = Vec::new();
-        for (i, (_, cells, ends)) in found.iter().enumerate() {
-            for &c in cells {
-                area_tags[c].push(i as u16);
+        for (i, (tag, points)) in found.iter().enumerate() {
+            for &p in points {
+                if tag.dim == 2 {
+                    area_tags[plex.cell(p).expect("classified a cell")].push(i as u16);
+                } else {
+                    edges.push((i as u16, plex.edge(p).expect("classified an edge")));
+                }
             }
-            edges.extend(ends.iter().map(|&e| (i as u16, e)));
         }
         let triangle_tags = area_tags
             .iter()
@@ -395,7 +433,7 @@ impl TaggedMesh {
             .collect::<Result<_, _>>()?;
         edges.sort_unstable();
         Ok(TaggedMesh {
-            tags: found.into_iter().map(|f| f.0).collect(),
+            tags: found.into_iter().map(|(tag, _)| tag).collect(),
             vertices: plex.vertices,
             triangles: plex.triangles,
             triangle_tags,

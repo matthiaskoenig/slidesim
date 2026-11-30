@@ -1,6 +1,6 @@
 //! Tests of the volume mesher: a domain given by a level set in a box to a tagged tetrahedral
 //! mesh (Kuhn box, mmg3d, mmg3dls), its face tags at the walls and at the creases, its quality
-//! and its determinism.
+//! and its determinism; the mesh into a DMPlex and back, and as JSON.
 //!
 //! Mmg runs silent (verbosity -1): what these tests print to stderr is their own quality lines
 //! (`eprintln!`), nothing of Mmg's.
@@ -10,12 +10,13 @@ mod common;
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use common::{dist3, prism_spec, slab_spec, spec3};
+use common::{dist3, prism_mesh, prism_spec, slab_spec, spec3};
 use contracts::LobuleSpec;
 use mesher::{
-    LevelSet, Lobules, Lobules3d, MeshTag, MesherError, Surface, TetMesh, TetQuality, Vessel,
-    VolumeDomain, generate_volume,
+    GeneratedMesh, LevelSet, Lobules, Lobules3d, MeshQuality, MeshTag, MesherError, Surface,
+    TaggedMesh, TetMesh, TetQuality, Vessel, VolumeDomain, generate_volume,
 };
+use petsc::Petsc;
 
 type P3 = [f64; 3];
 
@@ -598,4 +599,109 @@ fn lobule_3d_quality_heavy() {
     let v = total_volume(&mesh);
     assert!(((v - exact) / exact).abs() <= 5e-3, "volume {v} vs {exact}");
     assert_eq!(quality.components, 1);
+}
+
+/// The tetrahedra of `mesh` as sorted vertex sets with the names of their tags, and its faces
+/// with theirs, sorted: the mesh up to the order of its elements.
+#[allow(clippy::type_complexity)]
+fn elements(mesh: &TetMesh) -> (Vec<([u32; 4], &str)>, Vec<([u32; 3], &str)>) {
+    let name = |t: u16| mesh.tags[t as usize].name.as_str();
+    let mut tetrahedra: Vec<([u32; 4], &str)> = (mesh.tetrahedra.iter())
+        .zip(&mesh.tetrahedron_tags)
+        .map(|(t, &tag)| {
+            let mut t = *t;
+            t.sort_unstable();
+            (t, name(tag))
+        })
+        .collect();
+    tetrahedra.sort_unstable();
+    let mut faces: Vec<([u32; 3], &str)> = (mesh.faces.iter())
+        .zip(&mesh.face_tags)
+        .map(|(f, &tag)| (*f, name(tag)))
+        .collect();
+    faces.sort_unstable();
+    (tetrahedra, faces)
+}
+
+#[test]
+fn tet_mesh_round_trips_through_dmplex() {
+    let petsc = Petsc::init(&[]).unwrap();
+    let mesh = prism_mesh();
+    let dm = mesh.to_dm(&petsc.comm_self()).unwrap();
+    dm.check_geometry().unwrap();
+    assert_eq!(dm.height_stratum(0).unwrap().len(), mesh.tetrahedra.len());
+    let back = TetMesh::from_dm(&dm).unwrap();
+    let bits =
+        |m: &TetMesh| -> Vec<u64> { m.vertices.iter().flatten().map(|c| c.to_bits()).collect() };
+    assert_eq!(bits(&back), bits(&mesh));
+    assert_eq!(back.tags, mesh.tags);
+    assert_eq!(elements(&back), elements(&mesh));
+    // In the order of the cells, and canonical: the same arrays.
+    assert_eq!(back, mesh);
+    back.validate().unwrap();
+    // An invalid mesh is the same error on every process, before a DMPlex is made.
+    let mut invalid = mesh.clone();
+    invalid.tetrahedra[0].swap(2, 3);
+    let e = invalid.to_dm(&petsc.comm_self()).unwrap_err();
+    assert!(e.message.contains("is not positively oriented"), "{e}");
+}
+
+#[test]
+fn tetrahedron_without_one_volume_tag_is_an_error() {
+    let petsc = Petsc::init(&[]).unwrap();
+    let mut mesh = one_tetrahedron();
+    mesh.tags.push(tag("other", 3));
+    let mut dm = mesh.to_dm(&petsc.comm_self()).unwrap();
+    // The cell of two volume tags.
+    dm.set_label_value("other", 0, 1).unwrap();
+    let e = TetMesh::from_dm(&dm).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MesherError::VolumeTags {
+                tetrahedron: 0,
+                count: 2
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), "tetrahedron 0 has 2 volume tags, not one");
+}
+
+#[test]
+fn generated_mesh_round_trips_through_json() {
+    let mesh = prism_mesh();
+    let generated = GeneratedMesh::Tetrahedra(mesh.clone());
+    assert_eq!(generated.dimension(), 3);
+    let json = serde_json::to_string(&generated).unwrap();
+    // Untagged: the mesh itself.
+    assert_eq!(json, serde_json::to_string(&mesh).unwrap());
+    assert_eq!(
+        serde_json::from_str::<GeneratedMesh>(&json).unwrap(),
+        generated
+    );
+    // A 2D mesh as `slidesim mesh` writes its `mesh.json` (a `TaggedMesh`) reads as triangles.
+    let tagged = TaggedMesh {
+        tags: vec![tag("area", 2), tag("wall", 1)],
+        vertices: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        triangle_tags: vec![0, 0],
+        edges: vec![[0, 1]],
+        edge_tags: vec![1],
+    };
+    let json = serde_json::to_string(&tagged).unwrap();
+    let read = serde_json::from_str::<GeneratedMesh>(&json).unwrap();
+    assert_eq!(read, GeneratedMesh::Triangles(tagged.clone()));
+    assert_eq!(read.dimension(), 2);
+    // The qualities serialize as their own types.
+    let quality = tagged.quality(None).unwrap();
+    assert_eq!(
+        serde_json::to_string(&MeshQuality::Triangles(quality.clone())).unwrap(),
+        serde_json::to_string(&quality).unwrap()
+    );
+    let quality = mesh.quality(None).unwrap();
+    assert_eq!(
+        serde_json::to_string(&MeshQuality::Tetrahedra(quality.clone())).unwrap(),
+        serde_json::to_string(&quality).unwrap()
+    );
 }

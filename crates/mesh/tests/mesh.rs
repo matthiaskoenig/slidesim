@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use contracts::{LengthUnit, MeshSource, SCENE_VERSION, Scene, Units};
 use mesh::{CanonicalMesh, Mesh, MeshError, Tag};
-use mesher::TaggedMesh;
+use mesher::{GeneratedMesh, MeshQuality, TaggedMesh};
 use petsc::{Dm, Petsc, Point};
 
 /// The radius in um of the two holes of `tissue_small.msh` (`HOLE_RADIUS` of
@@ -494,7 +494,7 @@ const PARALLEL_TESTS: [&str; 21] = [
     "vertex_values_follow_the_canonical_mesh",
     "gathered_element_values_are_sorted_by_id",
     "polygons_scene_loads",
-    "from_tagged_matches_load_of_the_same_mesh",
+    "from_generated_matches_load_of_the_same_mesh",
     "lobule_scene_loads",
     "mesher_error_names_the_polygons_file",
     "coarse_cell_contains_fine_centroids",
@@ -531,10 +531,10 @@ fn parallel_on_3_processes() {
 }
 
 /// The `TaggedMesh` of `lobule_toy.msh` (read on process 0 alone, converted with
-/// `TaggedMesh::from_dm`) through `Mesh::from_tagged` gives the mesh `Mesh::load` gives: the same
-/// cells, tags, area and points per tag, on every level.
+/// `TaggedMesh::from_dm`) through `Mesh::from_generated` gives the mesh `Mesh::load` gives: the
+/// same cells, tags, area and points per tag, on every level.
 #[test]
-fn from_tagged_matches_load_of_the_same_mesh() {
+fn from_generated_matches_load_of_the_same_mesh() {
     let p = Petsc::init(&[]).unwrap();
     let tagged = (p.comm().rank() == 0).then(|| {
         let dm = p
@@ -542,10 +542,10 @@ fn from_tagged_matches_load_of_the_same_mesh() {
                 Dm::plex_from_file(&p.comm_self(), &fixture("lobule_toy.msh"), "mesh", true)
             })
             .unwrap();
-        TaggedMesh::from_dm(&dm).unwrap()
+        GeneratedMesh::Triangles(TaggedMesh::from_dm(&dm).unwrap())
     });
     for refinements in [0, 1] {
-        let generated = Mesh::from_tagged(&p, tagged.as_ref(), refinements).unwrap();
+        let generated = Mesh::from_generated(&p, tagged.as_ref(), refinements).unwrap();
         let loaded = Mesh::load(&p, &scene("lobule_toy.msh"), refinements).unwrap();
         assert_eq!(generated.tags(), loaded.tags());
         assert_eq!(generated.levels().len(), loaded.levels().len());
@@ -588,7 +588,12 @@ fn lobule_scene_loads() {
     assert_eq!(global_cells(mesh.finest()), 4 * coarse);
     // Process 0 meshed, and holds the mesh and its quality.
     assert_eq!(mesh.generated().is_some(), p.comm().rank() == 0);
-    if let Some((tagged, quality)) = mesh.generated() {
+    if let Some((generated, quality)) = mesh.generated() {
+        let (GeneratedMesh::Triangles(tagged), MeshQuality::Triangles(quality)) =
+            (generated, quality)
+        else {
+            panic!("a 2D scene meshed in {}D", generated.dimension());
+        };
         assert_eq!(tagged.triangles.len() as i32, coarse);
         assert_eq!(quality.triangles, tagged.triangles.len());
         assert!(quality.min_angle_deg >= 20.0, "{quality:?}");
@@ -644,7 +649,12 @@ fn polygons_scene_loads() {
     // Some process has edges of the chain (each process only its own part of the mesh).
     let local = divider.iter().filter(|e| edges.contains(e)).count();
     assert!(finest.comm().sum_int(local as Point).unwrap() > 0);
-    if let Some((tagged, quality)) = mesh.generated() {
+    if let Some((generated, quality)) = mesh.generated() {
+        let (GeneratedMesh::Triangles(tagged), MeshQuality::Triangles(quality)) =
+            (generated, quality)
+        else {
+            panic!("a 2D scene meshed in {}D", generated.dimension());
+        };
         assert_eq!(tagged.tags.len(), 6);
         assert!(quality.min_angle_deg >= 20.0, "{quality:?}");
     }

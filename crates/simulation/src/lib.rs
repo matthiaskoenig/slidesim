@@ -69,7 +69,7 @@ use cells::CellModel;
 use contracts::{LobuleSpec, MeshSource, Scene, Slide, Study};
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
-use mesher::{Lobules, Quality};
+use mesher::{Lobules, MeshQuality};
 use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
@@ -134,13 +134,36 @@ pub(crate) fn step_error(e: PdeError, field: &str) -> anyhow::Error {
     }
 }
 
-/// The quality of a mesh in one line.
-pub fn quality_line(q: &Quality) -> String {
-    let mut line = format!(
-        "mesh: {} triangles, {} vertices, min angle {:.2} deg, SICN min {:.3} mean {:.3}",
-        q.triangles, q.vertices, q.min_angle_deg, q.min_sicn, q.mean_sicn
-    );
-    if let Some([lo, hi]) = q.edge_ratio {
+/// The quality of a mesh in one line: of triangles the counts, the smallest angle and the SICN;
+/// of tetrahedra the counts, the range of the dihedral angles and the share of them of at least
+/// 15 degrees, and the wall deviation (against the tolerance) if measured; then the range of the
+/// edge lengths against the size field, if measured.
+pub fn quality_line(q: &MeshQuality) -> String {
+    let (mut line, edge_ratio) = match q {
+        MeshQuality::Triangles(q) => (
+            format!(
+                "mesh: {} triangles, {} vertices, min angle {:.2} deg, SICN min {:.3} mean {:.3}",
+                q.triangles, q.vertices, q.min_angle_deg, q.min_sicn, q.mean_sicn
+            ),
+            q.edge_ratio,
+        ),
+        MeshQuality::Tetrahedra(q) => {
+            let mut line = format!(
+                "mesh: {} tetrahedra, {} vertices, dihedral angles {:.2} to {:.2} deg, {:.1} % at \
+                 least 15 deg",
+                q.tetrahedra,
+                q.vertices,
+                q.min_dihedral_deg,
+                q.max_dihedral_deg,
+                100.0 * q.dihedral_15_share
+            );
+            if let Some(wd) = q.wall_deviation {
+                line.push_str(&format!(", wall deviation / tol {wd:.2}"));
+            }
+            (line, q.edge_ratio)
+        }
+    };
+    if let Some([lo, hi]) = edge_ratio {
         line.push_str(&format!(", edge length / size {lo:.2} to {hi:.2}"));
     }
     line
@@ -194,8 +217,9 @@ impl<'p> Simulation<'p> {
     /// flow (see the crate documentation). Gives `log` the quality of a mesh it generates in one
     /// line ([`quality_line`], on process 0), as soon as it is made. Collective.
     ///
-    /// Errors: those of [`Inputs::load`]'s checks; a study without fields, or with `cells` and
-    /// no cell model in the inputs (these with [`OnEveryProcess`]); the cell model (one which
+    /// Errors: those of [`Inputs::load`]'s checks; a mesh of the inputs of another dimension
+    /// than the scene, a study without fields, or with `cells` and no cell model in the inputs
+    /// (these with [`OnEveryProcess`]); the cell model (one which
     /// does not compile or does not fit the study), the mesh (with the context
     /// [`OnEveryProcess`] if every process has the error, see
     /// [`mesh::MeshError::is_collective`]), the maps (with [`OnEveryProcess`]), the flow, the
@@ -212,14 +236,9 @@ impl<'p> Simulation<'p> {
         let Inputs {
             study, scene, mesh, ..
         } = inputs;
+        // The dimension of a mesh of the inputs matches the scene's (checked above).
         let mesh = match &mesh {
-            Some(tagged) => {
-                ensure!(
-                    scene.dimension == 2,
-                    OnEveryProcess("a mesh of the inputs is 2D, the scene is 3D")
-                );
-                Mesh::from_tagged(petsc, Some(tagged), study.mesh.refinements)
-            }
+            Some(generated) => Mesh::from_generated(petsc, Some(generated), study.mesh.refinements),
             None => Mesh::load(petsc, &scene, study.mesh.refinements),
         }
         .map_err(|e| {

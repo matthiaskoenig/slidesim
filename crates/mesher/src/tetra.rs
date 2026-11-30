@@ -1,7 +1,9 @@
 //! The tagged tetrahedral mesh, its validation and its quality.
 
+use petsc::{Comm, Dm, Point};
 use serde::{Deserialize, Serialize};
 
+use crate::tagged::{NAME, agree_on_tags, label_value, read_tags};
 use crate::vector::{P3, cross, dot, sub};
 use crate::{MeshTag, MesherError, VolumeDomain};
 
@@ -111,6 +113,30 @@ fn dihedral_angles(p: [P3; 4]) -> [f64; 6] {
         let x = cross(u, w);
         dot(x, x).sqrt().atan2(dot(u, w))
     })
+}
+
+/// The faces (the points of height 1) of the 3D DMPlex `dm`, each with its vertices (indices of
+/// the vertex stratum, ascending), in the order of the points.
+fn face_vertices(dm: &Dm) -> Result<Vec<([u32; 3], Point)>, petsc::Error> {
+    let verts = dm.depth_stratum(0)?;
+    let faces = dm.height_stratum(1)?;
+    let mut out = Vec::with_capacity(faces.len());
+    for p in faces {
+        let v: Vec<u32> = (dm.closure(p)?.into_iter())
+            .filter(|q| verts.contains(q))
+            .map(|q| (q - verts.start) as u32)
+            .collect();
+        let &[a, b, c] = v.as_slice() else {
+            return Err(petsc::Error {
+                code: petsc::sys::PETSC_ERR_ARG_WRONG,
+                message: format!("face {p} has {} vertices, not 3", v.len()),
+            });
+        };
+        let mut f = [a, b, c];
+        f.sort_unstable();
+        out.push((f, p));
+    }
+    Ok(out)
 }
 
 /// The root of `i` in the union-find `parent`, the path halved on the way.
@@ -273,6 +299,139 @@ impl TetMesh {
             components,
             wall_deviation,
             edge_ratio,
+        })
+    }
+
+    /// The mesh as a DMPlex on `comm`, held by process 0 (the meshes of the other processes are
+    /// ignored, and may be empty), as [`TaggedMesh::to_dm`](crate::TaggedMesh::to_dm) makes one:
+    /// the cells and vertices in the order of the arrays, one label per tag on every process,
+    /// named after it, with its value on the tetrahedra (volume tags) or the faces (the points of
+    /// height 1; face tags) of the tag. A cell's vertices are in PETSc's order, a tetrahedron of
+    /// positive Jacobian determinant ([`Dm::check_geometry`]): the vertices 1 and 2 of the
+    /// positively oriented tetrahedron swapped. Process 0 validates its mesh
+    /// ([`TetMesh::validate`]) and sends the outcome and its tags to the others, so every process
+    /// gets the same labels, or the same error. Collective.
+    pub fn to_dm(&self, comm: &Comm) -> petsc::Result<Dm> {
+        let root = comm.rank() == 0;
+        let tags = agree_on_tags(comm, || self.validate().map(|()| self.tags.as_slice()))?;
+        let (cells, coordinates): (Vec<Point>, Vec<f64>) = if root {
+            (
+                (self.tetrahedra.iter())
+                    .flat_map(|t| [t[0], t[2], t[1], t[3]].map(|v| v as Point))
+                    .collect(),
+                self.vertices.iter().flatten().copied().collect(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let mut dm = Dm::plex_from_cells(comm, NAME, 3, 4, &cells, 3, &coordinates)?;
+        for tag in &tags {
+            dm.create_label(&tag.name)?;
+        }
+        if root {
+            let cells = dm.height_stratum(0)?;
+            for (i, &t) in self.tetrahedron_tags.iter().enumerate() {
+                let tag = &tags[t as usize];
+                dm.set_label_value(&tag.name, cells.start + i as Point, label_value(tag.value))?;
+            }
+            let mut faces = face_vertices(&dm)?;
+            faces.sort_unstable();
+            for (f, &t) in self.faces.iter().zip(&self.face_tags) {
+                let tag = &tags[t as usize];
+                // Validated: every tagged face is a face of a tetrahedron.
+                let k = (faces.binary_search_by(|(v, _)| v.cmp(f)))
+                    .expect("a tagged face is a face of a tetrahedron");
+                dm.set_label_value(&tag.name, faces[k].1, label_value(tag.value))?;
+            }
+        }
+        Ok(dm)
+    }
+
+    /// The mesh of the local points of a serial 3D DMPlex of tetrahedra (as
+    /// [`TaggedMesh::from_dm`](crate::TaggedMesh::from_dm) reads a 2D one): the vertices in the
+    /// order of the DMPlex, the tetrahedra in the order of its cells, positively oriented and
+    /// canonical; one tag per label (but PETSc's own, [`contracts::RESERVED_TAGS`]), value and
+    /// dimension (3 on cells, 2 on faces, both if the value marks both), sorted by name, value
+    /// and dimension; the faces sorted by tag and vertices.
+    ///
+    /// Errors: [`MesherError::InvalidMesh`] for a DMPlex which is not three dimensional or has a
+    /// cell which is no tetrahedron; [`MesherError::VolumeTags`] for a tetrahedron without
+    /// exactly one volume tag; [`MesherError::InvalidTag`] for a label value beyond `i32`.
+    pub fn from_dm(dm: &Dm) -> Result<TetMesh, MesherError> {
+        let bad = |m: String| MesherError::InvalidMesh(m);
+        if dm.dimension()? != 3 || dm.coordinate_dimension()? != 3 {
+            return Err(bad("the DMPlex is not three dimensional".to_string()));
+        }
+        let (cells, faces, verts) = (
+            dm.height_stratum(0)?,
+            dm.height_stratum(1)?,
+            dm.depth_stratum(0)?,
+        );
+        let xyz = dm.local_coordinates()?;
+        if xyz.len() != 3 * verts.len() {
+            return Err(bad(format!(
+                "{} coordinates for {} vertices",
+                xyz.len(),
+                verts.len()
+            )));
+        }
+        let vertices: Vec<P3> = xyz.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let mut tetrahedra = Vec::with_capacity(cells.len());
+        for c in cells.clone() {
+            let v: Vec<u32> = (dm.closure(c)?.into_iter())
+                .filter(|p| verts.contains(p))
+                .map(|p| (p - verts.start) as u32)
+                .collect();
+            let &[a, b, d, e] = v.as_slice() else {
+                return Err(bad(format!("cell {c} has {} vertices, not 4", v.len())));
+            };
+            let t = if volume6([a, b, d, e].map(|v| vertices[v as usize])) < 0.0 {
+                [a, b, e, d]
+            } else {
+                [a, b, d, e]
+            };
+            tetrahedra.push(canonical_tetrahedron(t));
+        }
+        let mut face_of: Vec<[u32; 3]> = vec![[0; 3]; faces.len()];
+        for (f, p) in face_vertices(dm)? {
+            face_of[(p - faces.start) as usize] = f;
+        }
+        let classify = |p: Point| {
+            if cells.contains(&p) {
+                Some(3)
+            } else {
+                faces.contains(&p).then_some(2)
+            }
+        };
+        let found = read_tags(dm, classify)?;
+        let mut volume_tags: Vec<Vec<u16>> = vec![Vec::new(); tetrahedra.len()];
+        let mut tagged: Vec<(u16, [u32; 3])> = Vec::new();
+        for (i, (tag, points)) in found.iter().enumerate() {
+            for &p in points {
+                if tag.dim == 3 {
+                    volume_tags[(p - cells.start) as usize].push(i as u16);
+                } else {
+                    tagged.push((i as u16, face_of[(p - faces.start) as usize]));
+                }
+            }
+        }
+        let tetrahedron_tags = (volume_tags.iter().enumerate())
+            .map(|(tetrahedron, t)| match t.as_slice() {
+                [tag] => Ok(*tag),
+                _ => Err(MesherError::VolumeTags {
+                    tetrahedron,
+                    count: t.len(),
+                }),
+            })
+            .collect::<Result<_, _>>()?;
+        tagged.sort_unstable();
+        Ok(TetMesh {
+            tags: found.into_iter().map(|(tag, _)| tag).collect(),
+            vertices,
+            tetrahedra,
+            tetrahedron_tags,
+            face_tags: tagged.iter().map(|f| f.0).collect(),
+            faces: tagged.into_iter().map(|f| f.1).collect(),
         })
     }
 

@@ -34,8 +34,9 @@ threads-required = "num-test-threads"
 #   generated lobule and on the slide field (15 to 40 s; the toy lobule and the SPT toy study
 #   stay, end to end through the CLI), the convergence orders of the flow on the tagged mesh and
 #   of the conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders
-#   on the square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid
-#   (14 to 28 s; their other parallel tests stay).
+#   on the square meshes stay), and the 2-process runs of the mesh (2D and 3D), the flow and the
+#   multigrid (13 to 28 s; their other parallel tests stay, and the 3D lobule scene loads on one
+#   process).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube and its runs on the coarse lobule (20 to 40 s each; its
 #   conservation, front, outputs and errors stay).
@@ -57,7 +58,8 @@ not (
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
                              | test(=conservative_velocity_order)))
   | (binary_id(pde::multigrid) & test(=iterations_bounded))
-  | ((binary_id(mesh::mesh) | binary_id(pde::flow) | binary_id(pde::multigrid)) \
+  | ((binary_id(mesh::mesh) | binary_id(mesh::volume) | binary_id(pde::flow) \
+      | binary_id(pde::multigrid)) \
      & test(=parallel_on_2_processes))
 )
 """

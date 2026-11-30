@@ -1244,6 +1244,49 @@ fn mesh_command_writes_mesh_and_quality() {
     }
 }
 
+/// `slidesim mesh` of the small 3D lobule scene: the mesh as JSON (a `TetMesh` with the volume
+/// and face tags of the scene), as VTU (a cell array per volume tag, one value per tetrahedron)
+/// and its quality, the line on stdout that of tetrahedra.
+#[test]
+fn mesh_command_writes_a_3d_mesh() {
+    let out = scratch("mesh_command_writes_a_3d_mesh").join("out");
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/lobules3d/small.scene.json");
+    let run = slidesim(&mesh_args(&scene, &out));
+    assert_success(&run);
+    let mesh: mesher::TetMesh =
+        serde_json::from_str(&std::fs::read_to_string(out.join("mesh.json")).unwrap()).unwrap();
+    let tags: Vec<(&str, u8)> = mesh.tags.iter().map(|t| (t.name.as_str(), t.dim)).collect();
+    assert_eq!(
+        tags,
+        [
+            ("central_wall", 2),
+            ("field_cut", 2),
+            ("portal_wall", 2),
+            ("tissue", 3)
+        ]
+    );
+    let quality: Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("quality.json")).unwrap()).unwrap();
+    assert_eq!(
+        quality["tetrahedra"].as_u64().unwrap() as usize,
+        mesh.tetrahedra.len()
+    );
+    assert_eq!(quality["components"].as_u64(), Some(1));
+    assert!(
+        quality["wall_deviation"].as_f64().unwrap() <= 1.0,
+        "{quality}"
+    );
+    let tissue = vtu_array(&out.join("mesh.vtu"), "tissue");
+    assert_eq!(tissue.len(), mesh.tetrahedra.len());
+    assert!(tissue.iter().all(|&v| v == 1.0));
+    assert!(
+        run.stdout.contains("tetrahedra") && run.stdout.contains("dihedral angles"),
+        "{}",
+        run.stdout
+    );
+}
+
 /// `slidesim mesh` meshes on one process: on two it is a usage error, and no process waits.
 #[test]
 fn mesh_command_on_two_processes_is_a_usage_error() {

@@ -437,7 +437,8 @@ there.
 `scene` and `study` are the documents, `kernel` the `kernel.json` of the batched kernel of the
 cell model (required with `cells`; the host compiles `kernel.wasm` from the SBML with
 sbmlsim-core's `compiler.wasm` and instantiates it with the same memory and `mathlib.wasm`),
-`mesh` a `mesh.json` of `slidesim mesh` in place of the scene's mesh. The build reads no files:
+`mesh` a `mesh.json` of `slidesim mesh` in place of the scene's mesh (of the scene's dimension:
+triangles in 2D, tetrahedra in 3D; another is an error). The build reads no files:
 a scene whose mesh (without `mesh`) or maps are files is an error naming the file.
 `slidesim.wasm` imports `slidesim_kernel.init`, `slidesim_kernel.advance` and
 `slidesim_kernel.assign`, which the host binds to the kernel's `sbmlsim_kernel_init`,

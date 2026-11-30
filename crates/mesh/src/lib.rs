@@ -2,8 +2,9 @@
 //!
 //! [`Mesh::load`] makes the mesh of a [`Scene`]: it reads a gmsh file into a DMPlex whose labels
 //! carry the gmsh physical names (`-dm_plex_gmsh_use_regions`), or, for the `polygons` and
-//! `lobules` sources, process 0 meshes the tagged polygons or the lobules with the [`mesher`]
-//! and turns the [`TaggedMesh`] into a DMPlex with one label per tag ([`Mesh::from_tagged`]).
+//! `lobules` sources, process 0 meshes the tagged polygons or the lobules (2D or 3D) with the
+//! [`mesher`] and turns the [`GeneratedMesh`] (triangles or tetrahedra) into a DMPlex with one
+//! label per tag ([`Mesh::from_generated`]).
 //! The rest is the same for every source ([`Mesh::from_dm`]): it splits each vertex where the
 //! boundary of a 2D mesh touches itself into one vertex per fan of its cells (see
 //! [`Mesh::load`]), distributes the mesh over the processes
@@ -28,7 +29,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use contracts::{ContractError, MeshSource, Polygons, Scene};
-use mesher::{Domain, Lobules, Quality, Size, TaggedMesh};
+use mesher::{
+    Domain, GeneratedMesh, Lobules, Lobules3d, MeshQuality, Size, TaggedMesh, TetMesh,
+    generated_to_dm,
+};
 use petsc::{Comm, Dm, Petsc, Point};
 
 mod canonical;
@@ -59,12 +63,13 @@ pub const PARTITIONER: &str = "ptscotch";
 /// The partitioner without [`PARTITIONER`].
 const FALLBACK_PARTITIONER: &str = "simple";
 
-/// A named part of the mesh: a gmsh physical group.
+/// A named part of the mesh: a gmsh physical group, or a tag of the mesher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag {
     /// The physical name, which is also the name of the DMPlex label.
     pub name: String,
-    /// The topological dimension of the points it marks: 2 for areas and 1 for edges in 2D.
+    /// The topological dimension of the points it marks: 2 for areas and 1 for edges in 2D, 3
+    /// for volumes and 2 for faces in 3D.
     pub dim: u8,
 }
 
@@ -87,7 +92,8 @@ pub enum MeshError {
     },
     /// The source of the scene cannot be meshed: the polygons file cannot be read, or the
     /// mesher rejects the polygons or the lobules (the message names the file, if there is one,
-    /// and where in um), or the scene is not two dimensional.
+    /// and where in um), or a gmsh mesh read on one process cannot be converted, or the scene
+    /// has polygons in 3D.
     #[error("{message}")]
     Mesher { message: String },
     /// A gather onto process 0 ([`Mesh::canonical`], [`Mesh::gather_vertex_values`],
@@ -106,7 +112,7 @@ pub enum MeshError {
 
 impl MeshError {
     /// Whether every process has this error, with the same message, at the same point (of
-    /// [`Mesh::load`], [`Mesh::from_tagged`] or a gather of the mesh): [`MeshError::NotFound`]
+    /// [`Mesh::load`], [`Mesh::from_generated`] or a gather of the mesh): [`MeshError::NotFound`]
     /// and [`MeshError::Mesher`] (process 0 finds them and tells the others),
     /// [`MeshError::Dimension`] (every process reads the dimension of the same mesh),
     /// [`MeshError::Gather`] and [`MeshError::Distribute`] (the processes agree on them). After
@@ -137,7 +143,7 @@ pub struct Mesh {
     /// The topological dimension.
     dim: usize,
     /// See [`Mesh::generated`].
-    generated: Option<(TaggedMesh, Quality)>,
+    generated: Option<(GeneratedMesh, MeshQuality)>,
     /// See [`Mesh::element_ids`].
     element_ids: Vec<u64>,
     /// The order of [`Mesh::gather_vertex_values`], made with the first canonical mesh.
@@ -149,24 +155,26 @@ impl Mesh {
     /// uniformly `refinements` times. Collective.
     ///
     /// A gmsh source is read by process 0. For a `polygons` or a `lobules` source, process 0
-    /// alone meshes the polygons file (with the size field of the scene) or the lobules with the
-    /// [`mesher`] ([`mesh_serial`]), sends the outcome to the others, and the [`TaggedMesh`]
-    /// becomes the coarse mesh ([`Mesh::from_tagged`]); process 0 keeps it and its quality
-    /// ([`Mesh::generated`]). Then [`Mesh::from_dm`].
+    /// alone meshes the polygons file (with the size field of the scene) or the lobules (2D or
+    /// 3D, after the dimension of the scene) with the [`mesher`] ([`mesh_serial`]), sends the
+    /// outcome to the others, and the [`GeneratedMesh`] becomes the coarse mesh
+    /// ([`Mesh::from_generated`]); process 0 keeps it and its quality ([`Mesh::generated`]).
+    /// Then [`Mesh::from_dm`].
     ///
     /// A vertex of a 2D mesh where the boundary touches itself (two holes, or a hole and the
     /// outer boundary, meeting at one point) is split first into one vertex per fan of its
     /// cells (cells joined by the edges at the vertex), at the same coordinates: a point contact
     /// is an aperture of zero width, through which no field passes, so fields are discontinuous
     /// there. Every cell and edge keeps its tags, the copies of a vertex the tags of the vertex.
-    /// A mesh without such a vertex is used as is.
+    /// A mesh without such a vertex is used as is, and so is every 3D mesh: the mesher's
+    /// clearance of `2 wall_um` keeps its tubes apart and off the lateral border.
     ///
     /// Errors (on every process): [`MeshError::NotFound`] if process 0 finds no file at
     /// the gmsh path of the scene, [`MeshError::Read`] if PETSc cannot read it,
     /// [`MeshError::Dimension`] if its dimension is not `scene.dimension`,
     /// [`MeshError::Mesher`] if process 0 cannot read the polygons file or the mesher fails
-    /// (the message names the file and the place, see [`mesh_serial`]) or a generated source
-    /// is in a scene of dimension 3, and [`MeshError::Petsc`] if distributing or refining fails.
+    /// (the message names the file and the place, see [`mesh_serial`]), and
+    /// [`MeshError::Petsc`] if distributing or refining fails.
     pub fn load(petsc: &Petsc, scene: &Scene, refinements: u32) -> Result<Mesh, MeshError> {
         let path = match &scene.mesh {
             MeshSource::Gmsh { path } => path,
@@ -192,10 +200,8 @@ impl Mesh {
     }
 
     /// [`Mesh::load`] of a `polygons` or a `lobules` source: process 0 meshes, sends the
-    /// outcome to the others, then [`Mesh::from_tagged`]. Collective.
+    /// outcome to the others, then [`Mesh::from_generated`]. Collective.
     fn generate(petsc: &Petsc, scene: &Scene, refinements: u32) -> Result<Mesh, MeshError> {
-        // Every process has the scene: no process meshes.
-        two_dimensional(scene)?;
         let comm = petsc.comm();
         let generated = (comm.rank() == 0).then(|| mesh_serial(petsc, scene));
         // The first byte 0 for a mesh, or 1 and the error.
@@ -216,43 +222,31 @@ impl Mesh {
             });
         }
         let generated = generated.transpose()?;
-        let mut mesh = Mesh::from_tagged(petsc, generated.as_ref().map(|g| &g.0), refinements)?;
+        let mut mesh = Mesh::from_generated(petsc, generated.as_ref().map(|g| &g.0), refinements)?;
         mesh.generated = generated;
         Ok(mesh)
     }
 
     /// The mesh `mesh` (on process 0; `None` on the others, whose meshes would be ignored)
-    /// as the coarse mesh ([`TaggedMesh::to_dm`]: one label per tag, on every process), then
-    /// [`Mesh::from_dm`]. Collective.
+    /// as the coarse mesh ([`generated_to_dm`]: the DMPlex of its triangles or tetrahedra, one
+    /// label per tag, on every process), then [`Mesh::from_dm`]. Collective.
     ///
     /// Errors: [`MeshError::Petsc`] if process 0's mesh is invalid ([`TaggedMesh::validate`],
-    /// the same error on every process) or distributing or refining fails.
+    /// [`TetMesh::validate`]; the same error on every process) or distributing or refining
+    /// fails.
     ///
     /// Panics if process 0 has no mesh.
-    pub fn from_tagged(
+    pub fn from_generated(
         petsc: &Petsc,
-        mesh: Option<&TaggedMesh>,
+        mesh: Option<&GeneratedMesh>,
         refinements: u32,
     ) -> Result<Mesh, MeshError> {
-        let comm = petsc.comm();
-        assert!(
-            comm.rank() != 0 || mesh.is_some(),
-            "process 0 holds the mesh of Mesh::from_tagged"
-        );
-        let empty = TaggedMesh {
-            tags: Vec::new(),
-            vertices: Vec::new(),
-            triangles: Vec::new(),
-            triangle_tags: Vec::new(),
-            edges: Vec::new(),
-            edge_tags: Vec::new(),
-        };
-        let coarse = mesh.unwrap_or(&empty).to_dm(&comm)?;
+        let coarse = generated_to_dm(mesh, &petsc.comm())?;
         Mesh::from_dm(petsc, coarse, refinements)
     }
 
     /// The mesh of the DMPlex `coarse` on the processes of `petsc`, held by process 0 (as
-    /// [`Dm::plex_from_file`] reads a file or [`TaggedMesh::to_dm`] makes one), its labels the
+    /// [`Dm::plex_from_file`] reads a file or [`generated_to_dm`] makes one), its labels the
     /// tags: the vertices where the boundary of a 2D mesh touches itself split (see
     /// [`Mesh::load`]), partitioned ([`PARTITIONER`]), distributed and refined uniformly
     /// `refinements` times. Collective.
@@ -307,7 +301,7 @@ impl Mesh {
 
     /// On process 0, the mesh the mesher made for a `polygons` or `lobules` source and its
     /// quality ([`Mesh::load`]); `None` on the other processes and for a gmsh source.
-    pub fn generated(&self) -> Option<&(TaggedMesh, Quality)> {
+    pub fn generated(&self) -> Option<&(GeneratedMesh, MeshQuality)> {
         self.generated.as_ref()
     }
 
@@ -495,19 +489,23 @@ fn check_readable(petsc: &Petsc, path: &Path) -> Result<(), MeshError> {
     }
 }
 
-/// The 2D mesh of the source of `scene` as a [`TaggedMesh`], and its quality, made on this
-/// process alone (no collective call; `PETSC_COMM_SELF`): for a gmsh source the file read and
-/// converted ([`TaggedMesh::from_dm`], the quality without a size field); for a `polygons`
-/// source the polygons file meshed with the size field of the scene, for a `lobules` source the
-/// lobules ([`mesher::generate`], the quality against the size field).
+/// The mesh of the source of `scene` as a [`GeneratedMesh`] of the dimension of the scene, and
+/// its quality, made on this process alone (no collective call; `PETSC_COMM_SELF`): for a gmsh
+/// source the file read and converted ([`TaggedMesh::from_dm`] or [`TetMesh::from_dm`], the
+/// quality without a size field); for a `polygons` source the polygons file meshed with the size
+/// field of the scene, for a `lobules` source the lobules ([`mesher::generate`] in 2D,
+/// [`Lobules3d`] and [`mesher::generate_volume`] in 3D; the quality against the size field).
 ///
 /// Errors: [`MeshError::NotFound`] and [`MeshError::Read`] for a gmsh file which is not there or
-/// which PETSc cannot read; [`MeshError::Mesher`] if the scene is not two dimensional, the
-/// polygons file cannot be read, or the mesh cannot be made (a mesher error, with the path of
-/// the polygons or gmsh file, and the place in um).
-pub fn mesh_serial(petsc: &Petsc, scene: &Scene) -> Result<(TaggedMesh, Quality), MeshError> {
+/// which PETSc cannot read; [`MeshError::Dimension`] for a gmsh mesh of another dimension than
+/// the scene; [`MeshError::Mesher`] if the polygons file cannot be read, or the mesh cannot be
+/// made (a mesher error, with the path of the polygons or gmsh file, and the place in um), or the
+/// source has no mesh of the dimension of the scene (polygons are 2D).
+pub fn mesh_serial(
+    petsc: &Petsc,
+    scene: &Scene,
+) -> Result<(GeneratedMesh, MeshQuality), MeshError> {
     let mesher = |message: String| MeshError::Mesher { message };
-    two_dimensional(scene)?;
     match &scene.mesh {
         MeshSource::Gmsh { path } => {
             if !path.is_file() {
@@ -517,14 +515,43 @@ pub fn mesh_serial(petsc: &Petsc, scene: &Scene) -> Result<(TaggedMesh, Quality)
                 path: path.clone(),
                 source,
             })?;
-            let tagged = TaggedMesh::from_dm(&dm)
-                .map_err(|e| mesher(format!("cannot convert the mesh {}: {e}", path.display())))?;
-            let quality = tagged
-                .quality(None)
-                .map_err(|e| mesher(format!("the mesh {}: {e}", path.display())))?;
-            Ok((tagged, quality))
+            let dim = dm.dimension()?;
+            if dim != usize::from(scene.dimension) {
+                return Err(MeshError::Dimension {
+                    path: path.clone(),
+                    mesh: dim,
+                    scene: scene.dimension,
+                });
+            }
+            let cannot = |e: mesher::MesherError| {
+                mesher(format!("cannot convert the mesh {}: {e}", path.display()))
+            };
+            let invalid =
+                |e: mesher::MesherError| mesher(format!("the mesh {}: {e}", path.display()));
+            if dim == 3 {
+                let mesh = TetMesh::from_dm(&dm).map_err(cannot)?;
+                let quality = mesh.quality(None).map_err(invalid)?;
+                Ok((
+                    GeneratedMesh::Tetrahedra(mesh),
+                    MeshQuality::Tetrahedra(quality),
+                ))
+            } else {
+                let mesh = TaggedMesh::from_dm(&dm).map_err(cannot)?;
+                let quality = mesh.quality(None).map_err(invalid)?;
+                Ok((
+                    GeneratedMesh::Triangles(mesh),
+                    MeshQuality::Triangles(quality),
+                ))
+            }
         }
         MeshSource::Polygons { path, size } => {
+            if scene.dimension != 2 {
+                return Err(mesher(format!(
+                    "the polygons {} are 2D, but the scene has dimension {}",
+                    path.display(),
+                    scene.dimension
+                )));
+            }
             let polygons = Polygons::load(path).map_err(|e| match e {
                 // These name the file.
                 ContractError::Io { .. } | ContractError::Parse { .. } => {
@@ -537,7 +564,11 @@ pub fn mesh_serial(petsc: &Petsc, scene: &Scene) -> Result<(TaggedMesh, Quality)
             };
             let domain = Domain::from_polygons(&polygons).map_err(cannot)?;
             let size = Size::new(size, &domain).map_err(cannot)?;
-            mesher::generate(petsc, &domain, &size).map_err(cannot)
+            let (mesh, quality) = mesher::generate(petsc, &domain, &size).map_err(cannot)?;
+            Ok((
+                GeneratedMesh::Triangles(mesh),
+                MeshQuality::Triangles(quality),
+            ))
         }
         MeshSource::Lobules(spec) => {
             let cannot = |e: mesher::MesherError| match e {
@@ -547,24 +578,24 @@ pub fn mesh_serial(petsc: &Petsc, scene: &Scene) -> Result<(TaggedMesh, Quality)
                 }
                 e => mesher(format!("cannot mesh the lobules: {e}")),
             };
-            let lobules = Lobules::new(spec).map_err(cannot)?;
-            mesher::generate(petsc, lobules.domain(), lobules.size()).map_err(cannot)
+            if scene.dimension == 3 {
+                let lobules = Lobules3d::new(spec).map_err(cannot)?;
+                let (mesh, quality) =
+                    mesher::generate_volume(&lobules.domain(spec)).map_err(cannot)?;
+                Ok((
+                    GeneratedMesh::Tetrahedra(mesh),
+                    MeshQuality::Tetrahedra(quality),
+                ))
+            } else {
+                let lobules = Lobules::new(spec).map_err(cannot)?;
+                let (mesh, quality) =
+                    mesher::generate(petsc, lobules.domain(), lobules.size()).map_err(cannot)?;
+                Ok((
+                    GeneratedMesh::Triangles(mesh),
+                    MeshQuality::Triangles(quality),
+                ))
+            }
         }
-    }
-}
-
-/// An error ([`MeshError::Mesher`]) unless `scene` is two dimensional, as the meshes of the
-/// mesher are.
-fn two_dimensional(scene: &Scene) -> Result<(), MeshError> {
-    if scene.dimension == 2 {
-        Ok(())
-    } else {
-        Err(MeshError::Mesher {
-            message: format!(
-                "the mesher makes 2D meshes, but the scene has dimension {}",
-                scene.dimension
-            ),
-        })
     }
 }
 

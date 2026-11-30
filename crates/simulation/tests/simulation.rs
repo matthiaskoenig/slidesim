@@ -159,6 +159,33 @@ fn mesh_override_matches_generated() {
     assert!(log.is_empty(), "no generated mesh, nothing to log: {log:?}");
 }
 
+/// A mesh of the inputs of another dimension than the scene is an error on every process, before
+/// anything is made: the tetrahedra of the small 3D lobule scene in the linear lobule study (2D),
+/// and the triangles of its 2D scene with the 3D scene.
+#[test]
+fn input_mesh_dimension_must_match_the_scene() {
+    c_cache();
+    let petsc = Petsc::init(&[]).unwrap();
+    let scene3 = contracts::Scene::load(studies("lobules3d/small.scene.json")).unwrap();
+    let (tetrahedra, _) = mesh::mesh_serial(&petsc, &scene3).unwrap();
+    assert_eq!(tetrahedra.dimension(), 3);
+    let fails = |inputs: Inputs, expected: &str| {
+        let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
+            .err()
+            .expect("a mesh of another dimension");
+        assert!(e.downcast_ref::<OnEveryProcess>().is_some(), "{e:#}");
+        assert!(format!("{e:#}").contains(expected), "{e:#}");
+    };
+    let mut inputs = Inputs::load(&studies("lobules/linear.study.json")).unwrap();
+    let (triangles, _) = mesh::mesh_serial(&petsc, &inputs.scene).unwrap();
+    inputs.mesh = Some(tetrahedra);
+    fails(inputs, "the mesh of the inputs is 3D, the scene 2D");
+    let mut inputs = Inputs::load(&studies("lobules/linear.study.json")).unwrap();
+    inputs.scene = scene3;
+    inputs.mesh = Some(triangles);
+    fails(inputs, "the mesh of the inputs is 2D, the scene 3D");
+}
+
 /// Inputs built in memory (as the browser build builds them from JSON) are checked before
 /// anything is made, with errors which every process has: a study with cells but no cell model,
 /// a study without fields (whose time would be no field's), output times changed in code which

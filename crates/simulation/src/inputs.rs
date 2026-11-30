@@ -4,11 +4,11 @@
 #[cfg(feature = "native")]
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 #[cfg(not(feature = "native"))]
 use cells::KernelLayout;
 use contracts::{Scene, Study, check_cells, check_maps};
-use mesher::TaggedMesh;
+use mesher::GeneratedMesh;
 
 use crate::OnEveryProcess;
 use crate::coupled::linked_fields;
@@ -30,10 +30,11 @@ pub struct Inputs {
     #[cfg(not(feature = "native"))]
     pub kernel: Option<KernelLayout>,
     /// The coarse mesh, in place of the mesh of the scene (as `slidesim mesh` writes it as
-    /// `mesh.json`): the tags of the scene's mesh, refined `mesh.refinements` times. The scene
-    /// gives the rest: its maps, and the zonation map of a `lobules` source, which is computed
-    /// from the lobules at the vertices of this mesh. Only process 0's mesh is used.
-    pub mesh: Option<TaggedMesh>,
+    /// `mesh.json`), of the dimension of the scene: the tags of the scene's mesh, refined
+    /// `mesh.refinements` times. The scene gives the rest: its maps, and the zonation map of a
+    /// `lobules` source, which is computed from the lobules at the vertices of this mesh. Only
+    /// process 0's mesh is used.
+    pub mesh: Option<GeneratedMesh>,
 }
 
 impl Inputs {
@@ -87,13 +88,20 @@ const NO_CELL_MODEL: &str = "cells: the inputs have no cell model";
 #[cfg(not(feature = "native"))]
 const NO_CELL_MODEL: &str = "cells: the inputs have no kernel of the cell model";
 
-/// Checks the inputs before anything is made, as [`crate::Simulation::new`] does: a study of at
-/// least one field, its times (again: a study may be changed after it was loaded), [`check`],
+/// Checks the inputs before anything is made, as [`crate::Simulation::new`] does: a mesh of the
+/// inputs of the dimension of the scene, a study of at least one field, its times (again: a study may be changed after it was loaded), [`check`],
 /// and with cells, in the browser build a path other than the engine
 /// ([`cells::CellsError::EngineNeedsNative`], before the missing kernel such a study may have)
 /// and a cell model (errors on every process, with [`OnEveryProcess`]: every process has the
 /// inputs).
 pub(crate) fn check_inputs(inputs: &Inputs) -> Result<()> {
+    if let Some(mesh) = &inputs.mesh {
+        let (m, s) = (mesh.dimension(), inputs.scene.dimension);
+        if m != usize::from(s) {
+            return Err(anyhow!("the mesh of the inputs is {m}D, the scene {s}D")
+                .context(OnEveryProcess("invalid inputs")));
+        }
+    }
     ensure!(
         !inputs.study.fields.is_empty(),
         OnEveryProcess("the study has no fields")

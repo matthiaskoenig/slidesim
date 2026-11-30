@@ -23,6 +23,7 @@
 mod adapt;
 mod curve;
 mod domain;
+mod generated;
 mod improve;
 mod lobules;
 mod lobules3d;
@@ -39,6 +40,7 @@ mod volume;
 pub use adapt::adapt;
 pub use curve::{Curve, Nearest};
 pub use domain::{Domain, MeshTag};
+pub use generated::{GeneratedMesh, MeshQuality, generated_to_dm};
 pub use lobules::Lobules;
 pub use lobules3d::{Lobules3d, Vessel};
 pub use quality::Quality;
@@ -180,6 +182,9 @@ pub enum MesherError {
     /// A triangle of a DMPlex with `count` area tags, not one ([`TaggedMesh::from_dm`]).
     #[error("triangle {triangle} has {count} area tags, not one")]
     AreaTags { triangle: usize, count: usize },
+    /// A tetrahedron of a DMPlex with `count` volume tags, not one ([`TetMesh::from_dm`]).
+    #[error("tetrahedron {tetrahedron} has {count} volume tags, not one")]
+    VolumeTags { tetrahedron: usize, count: usize },
     /// The size field cannot be used: a wall which is no edge tag of the domain, or a size which
     /// is not finite and positive.
     #[error("size field: {0}")]

@@ -84,7 +84,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use cells::KernelLayout;
 use contracts::{MeshSource, Scene, Study};
-use mesher::{Quality, TaggedMesh};
+use mesher::{GeneratedMesh, MeshQuality};
 use petsc::Petsc;
 use serde_json::Value;
 use simulation::{Inputs, ResultLayout, Simulation, causes};
@@ -96,7 +96,7 @@ const STUDY: &str = "study.json";
 struct Run {
     simulation: Simulation<'static>,
     layout: ResultLayout,
-    quality: Option<Quality>,
+    quality: Option<MeshQuality>,
     log: String,
 }
 
@@ -149,7 +149,7 @@ impl State {
             .transpose()
             .context("the kernel is not a kernel.json")?;
         let mesh = take("mesh")
-            .map(serde_json::from_value::<TaggedMesh>)
+            .map(serde_json::from_value::<GeneratedMesh>)
             .transpose()
             .context("the mesh is not a mesh.json")?;
         let study = Study::from_value(study, Path::new(STUDY)).context("cannot load the study")?;

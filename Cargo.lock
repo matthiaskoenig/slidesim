@@ -1051,6 +1051,7 @@ dependencies = [
  "robust",
  "rstar",
  "serde",
+ "serde_json",
  "spade",
  "test-support",
  "thiserror",
