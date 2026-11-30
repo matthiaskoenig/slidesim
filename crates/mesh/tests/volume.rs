@@ -56,10 +56,11 @@ fn parallel_on_2_processes() {
     test_support::parallel(2, &PARALLEL_TESTS);
 }
 
-/// The small 3D lobule scene (one lobule of R 100 um, 20 um high in two intervals of the control
-/// heights, wall 8 um, interior 16 um: about 26k tetrahedra) meshed on process 0 into tetrahedra and distributed: its volume and face tags, 8
-/// times the coarse cells after one refinement, and the volume of the prism of the hexagon
-/// without its tubes.
+/// The small 3D lobule scene meshed on process 0 into tetrahedra and distributed: its volume and
+/// face tags, 8 times the coarse cells after one refinement, the volume of the prism of the
+/// hexagon without its tubes, and the labels on the refined mesh (the 3D twin of
+/// `tags_survive_refinement` of tests/mesh.rs). The scene is one lobule of R 100 um, 20 um high
+/// in two intervals of the control heights, wall 8 um, interior 16 um: about 26k tetrahedra.
 #[test]
 fn lobule_3d_scene_loads() {
     let p = Petsc::init(&[]).unwrap();
@@ -94,8 +95,56 @@ fn lobule_3d_scene_loads() {
         assert_eq!(tet.tetrahedra.len() as i32, coarse);
         assert_eq!(quality.tetrahedra as i32, coarse);
         assert_eq!(quality.components, 1);
-        eprintln!("{quality:?}");
+        assert!(quality.min_dihedral_deg > 5.0, "{quality:?}");
     }
+    assert_labels_survive_refinement(&mesh);
+}
+
+/// The labels of the 3D `mesh` after its refinements: on every level; a face tag on boundary faces
+/// alone, 4 times as many owned ones on each level as on the one before (each triangle into 4);
+/// the volume tag on every cell.
+fn assert_labels_survive_refinement(mesh: &Mesh) {
+    // The owned points of `level` which the label `name` marks, of the height `height`, over all
+    // processes, and whether every one of them is a boundary face.
+    let marked = |level: &Dm, name: &str, height: usize| {
+        let stratum = level.height_stratum(height).unwrap();
+        let ghosts = level.ghost_points().unwrap();
+        let boundary = level.boundary_faces().unwrap();
+        let mut points: Vec<_> = (level.label_values(name).unwrap().iter())
+            .flat_map(|&v| level.stratum_points(name, v).unwrap())
+            .filter(|p| stratum.contains(p))
+            .collect();
+        points.sort_unstable();
+        points.dedup();
+        let on_boundary = points.iter().all(|p| boundary.binary_search(p).is_ok());
+        let owned = points
+            .iter()
+            .filter(|p| ghosts.binary_search(p).is_err())
+            .count();
+        (level.comm().sum_int(owned as i32).unwrap(), on_boundary)
+    };
+    for t in mesh.tags() {
+        for level in mesh.levels() {
+            assert!(level.has_label(&t.name).unwrap(), "{} lost", t.name);
+        }
+        let height = usize::from(3 - t.dim);
+        let counts: Vec<i32> = (mesh.levels().iter())
+            .map(|level| {
+                let (n, on_boundary) = marked(level, &t.name, height);
+                assert!(on_boundary || t.dim == 3, "{} off the boundary", t.name);
+                n
+            })
+            .collect();
+        assert!(counts[0] > 0, "{} marks nothing", t.name);
+        let factor = if t.dim == 2 { 4 } else { 8 };
+        for pair in counts.windows(2) {
+            assert_eq!(pair[1], factor * pair[0], "{}: {counts:?}", t.name);
+        }
+    }
+    // The volume tag marks every cell of the finest level.
+    let finest = mesh.finest();
+    let (tissue, _) = marked(finest, "tissue", 0);
+    assert_eq!(tissue, global_cells(finest));
 }
 
 /// A 3D gmsh mesh is read as it is: its one tag on the cells, and through the mesher's type one

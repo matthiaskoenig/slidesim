@@ -16,7 +16,7 @@ use mesher::{
     GeneratedMesh, LevelSet, Lobules, Lobules3d, MeshQuality, MeshTag, MesherError, Surface,
     TaggedMesh, TetMesh, TetQuality, Vessel, VolumeDomain, generate_volume,
 };
-use petsc::Petsc;
+use petsc::{Dm, Petsc};
 
 type P3 = [f64; 3];
 
@@ -666,11 +666,28 @@ fn tetrahedron_without_one_volume_tag_is_an_error() {
         "{e:?}"
     );
     assert_eq!(e.to_string(), "tetrahedron 0 has 2 volume tags, not one");
+    // A cell which no volume label marks (as a gmsh file without a physical volume gives): a
+    // DMPlex of the tetrahedron with a face label alone.
+    let coordinates: Vec<f64> = one_tetrahedron().vertices.concat();
+    let mut dm = Dm::plex_from_cells(
+        &petsc.comm_self(),
+        "mesh",
+        3,
+        4,
+        &[0, 2, 1, 3],
+        3,
+        &coordinates,
+    )
+    .unwrap();
+    let face = dm.height_stratum(1).unwrap().start;
+    dm.set_label_value("wall", face, 1).unwrap();
+    let e = TetMesh::from_dm(&dm).unwrap_err();
+    assert_eq!(e.to_string(), "tetrahedron 0 has 0 volume tags, not one");
 }
 
 #[test]
 fn generated_mesh_round_trips_through_json() {
-    let mesh = prism_mesh();
+    let mesh = one_tetrahedron();
     let generated = GeneratedMesh::Tetrahedra(mesh.clone());
     assert_eq!(generated.dimension(), 3);
     let json = serde_json::to_string(&generated).unwrap();
@@ -703,5 +720,75 @@ fn generated_mesh_round_trips_through_json() {
     assert_eq!(
         serde_json::to_string(&MeshQuality::Tetrahedra(quality.clone())).unwrap(),
         serde_json::to_string(&quality).unwrap()
+    );
+}
+
+/// A malformed mesh is an error which names what is wrong and, in JSON, where.
+#[test]
+fn malformed_generated_mesh_is_a_precise_error() {
+    let json = serde_json::to_value(one_tetrahedron()).unwrap();
+    type Change = dyn Fn(&mut serde_json::Value);
+    let error = |change: &Change| {
+        let mut doc = json.clone();
+        change(&mut doc);
+        let text = serde_json::to_string(&doc).unwrap();
+        serde_json::from_str::<GeneratedMesh>(&text)
+            .unwrap_err()
+            .to_string()
+    };
+    let cases: [(&Change, &str); 7] = [
+        (
+            &|d| d["tetrahedra"][0] = serde_json::json!([0, 1, 2]),
+            "invalid length 3, expected an array of length 4 at line 1 column",
+        ),
+        (
+            &|d| d["vertices"][2] = serde_json::json!([0.0, 1.0]),
+            "vertex 2 has 2 coordinates, vertex 0 has 3",
+        ),
+        (
+            &|d| {
+                d.as_object_mut().unwrap().remove("faces");
+            },
+            "missing field `faces`",
+        ),
+        (
+            &|d| d["edges"] = serde_json::json!([]),
+            "the field `edges` in a mesh of dimension 3",
+        ),
+        (
+            &|d| d["triangles"] = serde_json::json!([]),
+            "a mesh has triangles or tetrahedra, not both",
+        ),
+        (
+            &|d| {
+                d.as_object_mut().unwrap().remove("tetrahedra");
+            },
+            "a mesh has `triangles` (2D) or `tetrahedra` (3D)",
+        ),
+        (
+            &|d| d["colour"] = serde_json::json!(1),
+            "unknown field `colour`",
+        ),
+    ];
+    for (change, message) in cases {
+        let e = error(change);
+        assert!(e.contains(message), "{e}");
+    }
+    // The vertices of a mesh of triangles have 2 coordinates.
+    let mut flat = json.clone();
+    let flat = flat.as_object_mut().unwrap();
+    flat.remove("tetrahedra");
+    flat.insert("triangles".into(), serde_json::json!([]));
+    for key in ["tetrahedron_tags", "faces", "face_tags"] {
+        flat.remove(key);
+    }
+    for key in ["triangle_tags", "edges", "edge_tags"] {
+        flat.insert(key.into(), serde_json::json!([]));
+    }
+    let e = serde_json::from_value::<GeneratedMesh>(flat.clone().into()).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("vertices of 3 coordinates in a mesh of triangles"),
+        "{e}"
     );
 }

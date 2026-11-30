@@ -684,9 +684,9 @@ fn zonation_map(spec: &LobuleSpec) -> Result<VertexMap> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OnEveryProcess, causes, significant, step_error, zonation_map};
+    use super::{OnEveryProcess, causes, quality_line, significant, step_error, zonation_map};
     use contracts::{MeshSource, Scene};
-    use mesher::Lobules;
+    use mesher::{Lobules, MeshQuality, Quality, TetQuality};
     use pde::PdeError;
 
     /// The zonation map of the lobules is their exact relative position between the walls, at
@@ -715,6 +715,49 @@ mod tests {
                 "at {x:?}"
             );
         }
+    }
+
+    /// The quality line of tetrahedra in full: with the wall deviation and the edge ratio of a
+    /// generated mesh, and without them (a gmsh mesh); the line of triangles likewise.
+    #[test]
+    fn quality_lines_are_complete() {
+        let mut q = TetQuality {
+            tetrahedra: 25681,
+            vertices: 5432,
+            min_dihedral_deg: 16.567,
+            max_dihedral_deg: 151.234,
+            min_dihedral_at: Some([1.0, 2.0, 3.0]),
+            dihedral_15_share: 0.999_91,
+            components: 1,
+            wall_deviation: Some(0.814),
+            edge_ratio: Some([0.456, 1.789]),
+        };
+        assert_eq!(
+            quality_line(&MeshQuality::Tetrahedra(q.clone())),
+            "mesh: 25681 tetrahedra, 5432 vertices, dihedral angles 16.57 to 151.23 deg, 100.0 % \
+             at least 15 deg, wall deviation / tol 0.81, edge length / size 0.46 to 1.79"
+        );
+        q.wall_deviation = None;
+        q.edge_ratio = None;
+        q.dihedral_15_share = 0.9874;
+        assert_eq!(
+            quality_line(&MeshQuality::Tetrahedra(q)),
+            "mesh: 25681 tetrahedra, 5432 vertices, dihedral angles 16.57 to 151.23 deg, 98.7 % \
+             at least 15 deg"
+        );
+        let q = Quality {
+            triangles: 100,
+            vertices: 61,
+            min_angle_deg: 28.123,
+            min_sicn: 0.6543,
+            mean_sicn: 0.9123,
+            edge_ratio: Some([0.5, 1.25]),
+        };
+        assert_eq!(
+            quality_line(&MeshQuality::Triangles(q)),
+            "mesh: 100 triangles, 61 vertices, min angle 28.12 deg, SICN min 0.654 mean 0.912, \
+             edge length / size 0.50 to 1.25"
+        );
     }
 
     #[test]

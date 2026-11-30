@@ -144,8 +144,9 @@ vein changes), which a P1 field resolves at the size of the mesh. No raster is i
 - In runs: the mesh of a gmsh file through the mesher's mesh and through the file are the same
   (`from_generated_matches_load_of_the_same_mesh`); the lobule scene loads with its tags and area
   on 1 to 3 processes (`lobule_scene_loads`), and a 3D one with its volume and face tags and its
-  volume on 1 and 2 processes (`lobule_3d_scene_loads`), its tetrahedra the same after the round
-  trip through a DMPlex (`tet_mesh_round_trips_through_dmplex`); an error of the mesher on process 0 ends every process
-  with the error (`mesher_failure_on_process_0_stops_all`); and the coupled tests run on the
-  generated lobule: conservation, agreement of 1, 2 and 3 processes, and the convergence of the
-  driven coupling in the split step ([Cell models](cells.md#verification)).
+  volume on 1 and 2 processes, its labels on the refined mesh (`lobule_3d_scene_loads`), its
+  tetrahedra the same after the round trip through a DMPlex
+  (`tet_mesh_round_trips_through_dmplex`); an error of the mesher on process 0 ends every
+  process with the error (`mesher_failure_on_process_0_stops_all`); and the coupled tests run on
+  the generated lobule: conservation, agreement of 1, 2 and 3 processes, and the convergence of
+  the driven coupling in the split step ([Cell models](cells.md#verification)).

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use mesher::{GeneratedMesh, TaggedMesh, TetMesh};
 use petsc::Petsc;
 use simulation::{Inputs, OnEveryProcess, Simulation};
 
@@ -160,15 +161,39 @@ fn mesh_override_matches_generated() {
 }
 
 /// A mesh of the inputs of another dimension than the scene is an error on every process, before
-/// anything is made: the tetrahedra of the small 3D lobule scene in the linear lobule study (2D),
-/// and the triangles of its 2D scene with the 3D scene.
+/// anything is made (so before the mesh is used: hand-made meshes do): a tetrahedron in the linear
+/// lobule study (2D), and two triangles with the small 3D lobule scene.
 #[test]
 fn input_mesh_dimension_must_match_the_scene() {
     c_cache();
     let petsc = Petsc::init(&[]).unwrap();
     let scene3 = contracts::Scene::load(studies("lobules3d/small.scene.json")).unwrap();
-    let (tetrahedra, _) = mesh::mesh_serial(&petsc, &scene3).unwrap();
-    assert_eq!(tetrahedra.dimension(), 3);
+    let tag = |name: &str, dim| mesher::MeshTag {
+        name: name.to_string(),
+        value: 1,
+        dim,
+    };
+    let tetrahedra = GeneratedMesh::Tetrahedra(TetMesh {
+        tags: vec![tag("tissue", 3)],
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        tetrahedra: vec![[0, 1, 2, 3]],
+        tetrahedron_tags: vec![0],
+        faces: Vec::new(),
+        face_tags: Vec::new(),
+    });
+    let triangles = GeneratedMesh::Triangles(TaggedMesh {
+        tags: vec![tag("tissue", 2)],
+        vertices: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        triangle_tags: vec![0, 0],
+        edges: Vec::new(),
+        edge_tags: Vec::new(),
+    });
     let fails = |inputs: Inputs, expected: &str| {
         let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
             .err()
@@ -177,7 +202,6 @@ fn input_mesh_dimension_must_match_the_scene() {
         assert!(format!("{e:#}").contains(expected), "{e:#}");
     };
     let mut inputs = Inputs::load(&studies("lobules/linear.study.json")).unwrap();
-    let (triangles, _) = mesh::mesh_serial(&petsc, &inputs.scene).unwrap();
     inputs.mesh = Some(tetrahedra);
     fails(inputs, "the mesh of the inputs is 3D, the scene 2D");
     let mut inputs = Inputs::load(&studies("lobules/linear.study.json")).unwrap();

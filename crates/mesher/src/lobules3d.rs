@@ -158,9 +158,10 @@ impl Lobules3d {
     /// the contract rules out; the message names the height and the veins);
     /// [`MesherError::VesselBendsTooTightly`] if an axis bends with a radius of curvature below
     /// its tube's radius plus `2 wall_um`, with the vessel and the point of the smallest radius
-    /// found; [`MesherError::VesselsTooClose`] if the walls of two vessels (central veins and portal
-    /// tracts) come closer than `2 wall_um` along their axes (see the module for the tolerance),
-    /// with the two vessels at the closest points of the pair of the smallest clearance;
+    /// found; [`MesherError::VesselsTooClose`] if the walls of two vessels (central veins and
+    /// portal tracts) come closer than `2 wall_um` along their axes (see the module for the
+    /// tolerance), with the two vessels at the closest points of the pair of the smallest
+    /// clearance;
     /// [`MesherError::VesselReachesBorder`] if the wall of a central vein or an interior portal
     /// tract comes closer than `2 wall_um` to the lateral border, with the vessel and the point of
     /// its axis (its z the height) of the smallest clearance found.
@@ -385,8 +386,9 @@ impl Lobules3d {
     /// are corners, so the box of the corners contains it; in 3D the border is the bisector of
     /// curved axes, which this does not prove to stay inside (measured: on a 4 um grid of 48
     /// specs of R 300, rings 0 to 2, jitter 0.25, spacings 300 and 75, the tissue stays at least
-    /// 0.14 um inside the box of the portal axes alone). [`generate_volume`](crate::generate_volume)
-    /// checks it on its mesh (a level set is negative on the sides of its box).
+    /// 0.14 um inside the box of the portal axes alone).
+    /// [`generate_volume`](crate::generate_volume) checks it on its mesh (a level set is negative
+    /// on the sides of its box).
     pub fn bounds(&self) -> [P3; 2] {
         self.bounds
     }

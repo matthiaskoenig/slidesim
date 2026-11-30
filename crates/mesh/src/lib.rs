@@ -246,7 +246,7 @@ impl Mesh {
     }
 
     /// The mesh of the DMPlex `coarse` on the processes of `petsc`, held by process 0 (as
-    /// [`Dm::plex_from_file`] reads a file or [`generated_to_dm`] makes one), its labels the
+    /// [`Dm::plex_from_file`] reads a file or [`TaggedMesh::to_dm`] makes one), its labels the
     /// tags: the vertices where the boundary of a 2D mesh touches itself split (see
     /// [`Mesh::load`]), partitioned ([`PARTITIONER`]), distributed and refined uniformly
     /// `refinements` times. Collective.

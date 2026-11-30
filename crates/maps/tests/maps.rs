@@ -248,7 +248,8 @@ fn vertex_map_is_its_function() {
     assert!(matches!(maps.get("r"), Ok(MapRef::Raster(_))));
     let err = maps.get("none").unwrap_err();
     assert!(
-        matches!(&err, MapError::Unknown { map, available } if map == "none" && available == &["r", "z"]),
+        matches!(&err, MapError::Unknown { map, available }
+            if map == "none" && available == &["r", "z"]),
         "{err:?}"
     );
     assert_eq!(err.to_string(), "unknown map 'none', available: [r, z]");
