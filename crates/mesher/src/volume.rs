@@ -283,7 +283,10 @@ fn check_sides(domain: &VolumeDomain, vertices: &[P3]) -> Result<(), MesherError
 
 /// The boundary faces of `tetrahedra` (those of one tetrahedron), sorted; a face of more than
 /// two tetrahedra is [`MesherError::InvalidMesh`].
-fn boundary_faces(vertices: &[P3], tetrahedra: &[[u32; 4]]) -> Result<Vec<[u32; 3]>, MesherError> {
+pub(crate) fn boundary_faces(
+    vertices: &[P3],
+    tetrahedra: &[[u32; 4]],
+) -> Result<Vec<[u32; 3]>, MesherError> {
     let mut all: Vec<[u32; 3]> = tetrahedra
         .iter()
         .flat_map(|&t| tetrahedron_faces(t))
@@ -330,7 +333,10 @@ fn box_faces(
 
 /// The tetrahedra of the positive side ([`MG_PLUS`]) of a cut, and their vertices renumbered in
 /// their order (the others dropped).
-fn positive(vertices: &[P3], tetrahedra: Vec<([u32; 4], i32)>) -> (Vec<P3>, Vec<[u32; 4]>) {
+pub(crate) fn positive(
+    vertices: &[P3],
+    tetrahedra: Vec<([u32; 4], i32)>,
+) -> (Vec<P3>, Vec<[u32; 4]>) {
     let kept: Vec<[u32; 4]> = (tetrahedra.into_iter())
         .filter(|&(_, r)| r == MG_PLUS)
         .map(|(t, _)| t)
@@ -363,7 +369,7 @@ fn positive(vertices: &[P3], tetrahedra: Vec<([u32; 4], i32)>) -> (Vec<P3>, Vec<
 /// [`VolumeDomain`]), a background grid beyond `u32` indices, a level set which is not negative
 /// on the sides of the box, or one which leaves nothing; [`MesherError::SizeField`] or
 /// [`MesherError::InvalidMesh`] for a size or level-set value which is not finite (and
-/// positive); [`MesherError::Mmg`] if Mmg fails (step `adapt` or `cut`);
+/// positive); [`MesherError::Mmg`] if Mmg fails (step `adapt`, `cut` or `optimize`);
 /// [`MesherError::InvalidMesh`] for a tetrahedron of the result which is not positively
 /// oriented, or a face of more than two tetrahedra; [`MesherError::UntaggedFace`] for a boundary
 /// face which no surface claims; [`MesherError::Pieces`] for a mesh of more than one piece;

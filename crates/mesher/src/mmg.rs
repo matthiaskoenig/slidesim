@@ -929,26 +929,27 @@ mod tests {
         let refs: Vec<([u32; 4], i32)> = ball.iter().map(|&t| (t, 0)).collect();
         let before = min_dihedral(&cut_vertices, &refs);
         let volume_before: f64 = ball.iter().map(|&t| volume(&cut_vertices, t).abs()).sum();
+        drop(cut);
         let radius = |x: [f64; 3]| {
             ((x[0] - 500.0).powi(2) + (x[1] - 500.0).powi(2) + (x[2] - 500.0).powi(2)).sqrt()
         };
-        let wall_before = (cut_vertices.iter())
-            .map(|&x| radius(x))
-            .filter(|&r| r > 290.0)
-            .fold(0.0f64, |m, r| m.max((r - 300.0).abs()));
+        // The largest distance of a vertex of the wall (the boundary faces) from the sphere.
+        let wall = |vertices: &[[f64; 3]], tetrahedra: &[[u32; 4]]| {
+            (crate::volume::boundary_faces(vertices, tetrahedra)
+                .unwrap()
+                .iter())
+            .flatten()
+            .map(|&v| (radius(vertices[v as usize]) - 300.0).abs())
+            .fold(0.0f64, f64::max)
+        };
 
         // Only the ball, its vertices renumbered (Mmg needs every vertex used).
-        let mut index = vec![u32::MAX; cut_vertices.len()];
-        let mut used = Vec::new();
-        for t in &ball {
-            for &v in t {
-                if index[v as usize] == u32::MAX {
-                    index[v as usize] = used.len() as u32;
-                    used.push(cut_vertices[v as usize]);
-                }
-            }
-        }
-        let ball: Vec<[u32; 4]> = ball.iter().map(|t| t.map(|v| index[v as usize])).collect();
+        let minus = cut_tetrahedra
+            .iter()
+            .map(|&(t, r)| (t, if r == MG_MINUS { MG_PLUS } else { MG_MINUS }))
+            .collect();
+        let (used, ball) = crate::volume::positive(&cut_vertices, minus);
+        let wall_before = wall(&used, &ball);
         let optimized = Mmg3d::new(&used, &ball)
             .unwrap()
             .optimize(&options)
@@ -962,13 +963,97 @@ mod tests {
             (volume_after - volume_before).abs() <= 0.01 * volume_before,
             "{volume_before} -> {volume_after}"
         );
-        let wall_after = (after_vertices.iter())
-            .map(|&x| radius(x))
-            .filter(|&r| r > 290.0)
-            .fold(0.0f64, |m, r| m.max((r - 300.0).abs()));
+        let after: Vec<[u32; 4]> = after.into_iter().map(|(t, _)| t).collect();
+        let wall_after = wall(&after_vertices, &after);
         assert!(
             wall_after <= wall_before + 1.0,
             "{wall_before} -> {wall_after}"
+        );
+    }
+
+    /// The area of the boundary faces of `tetrahedra` whose three vertices lie on the plane
+    /// `z = level` (to 1e-9 um).
+    fn plane_area(vertices: &[[f64; 3]], tetrahedra: &[[u32; 4]], level: f64) -> f64 {
+        (crate::volume::boundary_faces(vertices, tetrahedra)
+            .unwrap()
+            .iter())
+        .filter(|f| {
+            f.iter()
+                .all(|&v| (vertices[v as usize][2] - level).abs() <= 1e-9)
+        })
+        .map(|f| {
+            let [a, b, c] = f.map(|v| vertices[v as usize]);
+            let (u, w) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+            0.5 * (u[0] * w[1] - u[1] * w[0]).abs()
+        })
+        .sum()
+    }
+
+    #[test]
+    fn optimize_keeps_the_planes_of_their_own_reference() {
+        // A cube of 300 um cut by a tube of radius 60 um tilted by 60 degrees from z: its wall
+        // meets the planes z = 0 and z = 300 at a crease of 30 degrees from flat on one side,
+        // which Mmg's angle detection (45 degrees) misses. With the faces of the two planes as
+        // reference 1 and the others as 2, the optimisation keeps every point of the planes on
+        // them (to 1e-9 um): the area of the faces on each plane stays. (This mesh keeps its
+        // planes without the references too, at tilts of 60 to 80 degrees and sizes of 25 to 40
+        // um; the case which needs them, a tilted portal tract at the crease of the lateral
+        // border with a plane, is `edge_specs_mesh_or_refuse` of tests/volume.rs.)
+        let (vertices, tetrahedra) = kuhn_cubes(6, 50.0);
+        let tilt = 60f64.to_radians();
+        let axis = [tilt.sin(), 0.0, tilt.cos()];
+        let phi: Vec<f64> = (vertices.iter())
+            .map(|x| {
+                let d = [x[0] - 150.0, x[1] - 150.0, x[2] - 150.0];
+                let along = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                let r2 = d.iter().map(|c| c * c).sum::<f64>() - along * along;
+                r2.sqrt() - 60.0
+            })
+            .collect();
+        let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
+        mmg.set_sizes(&vec![25.0; vertices.len()]).unwrap();
+        let options = Mmg3dOptions::new(1.0);
+        let cut = mmg.cut(&phi, &options).unwrap();
+        let (vertices, tetrahedra) = crate::volume::positive(&cut.vertices(), cut.tetrahedra());
+        drop(cut);
+        let on_plane = |v: u32| {
+            let z = vertices[v as usize][2];
+            z.abs() <= 1e-9 || (z - 300.0).abs() <= 1e-9
+        };
+        let triangles: Vec<([u32; 3], i32)> =
+            (crate::volume::boundary_faces(&vertices, &tetrahedra)
+                .unwrap()
+                .into_iter())
+            .map(|f| (f, if f.iter().all(|&v| on_plane(v)) { 1 } else { 2 }))
+            .collect();
+        let areas = [0.0, 300.0].map(|z| plane_area(&vertices, &tetrahedra, z));
+        // The planes less the tube's two ellipses of pi r^2 / cos(60 degrees), more or less.
+        assert!(areas.iter().all(|&a| a > 0.5 * 9e4), "{areas:?}");
+
+        let optimized = Mmg3d::with_triangles(&vertices, &tetrahedra, &triangles)
+            .unwrap()
+            .optimize(&options)
+            .unwrap();
+        let after_vertices = optimized.vertices();
+        let after: Vec<[u32; 4]> = (optimized.tetrahedra().into_iter())
+            .map(|(t, _)| t)
+            .collect();
+        let after_areas = [0.0, 300.0].map(|z| plane_area(&after_vertices, &after, z));
+        for (a, b) in areas.iter().zip(after_areas) {
+            assert!((a - b).abs() <= 1e-6 * a, "{areas:?} -> {after_areas:?}");
+        }
+    }
+
+    #[test]
+    fn triangle_beyond_the_vertices_is_an_error() {
+        let (vertices, tetrahedra) = kuhn_cubes(1, 100.0);
+        let Err(err) = Mmg3d::with_triangles(&vertices, &tetrahedra, &[([0, 1, 8], 1)]) else {
+            panic!("a triangle beyond the vertices was accepted");
+        };
+        assert!(matches!(err, MesherError::InvalidMesh(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "invalid mesh: triangle 0 [0, 1, 8] has a vertex beyond the 8 vertices"
         );
     }
 
