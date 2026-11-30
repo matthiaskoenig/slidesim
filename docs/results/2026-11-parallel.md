@@ -9,7 +9,9 @@ number, the limited reassembly and the mat-vec on the threads
 ([below](#the-limited-reassembly-and-the-mat-vec-on-threads-phase-2)), which change none either,
 and the vector ops on the threads, the third switch
 ([below](#the-vector-ops-on-threads-phase-5-switch-3)), whose reductions in fixed blocks change
-the numbers in their last digits.
+the numbers in their last digits, and the MPI imbalance ([below](#the-mpi-imbalance-phase-4)):
+the partition in `summary.json`, the insertion of the Jacobian on the threads, which change no
+number, and Goal 5, missed on this machine.
 
 ## Where the transport's 22 % comes from
 
@@ -776,4 +778,164 @@ cargo nextest run -p petsc -E 'binary(threads)'
 # The times: -log_view, its Vec events, and summary.json's transport.
 SLIDESIM_THREADS=4 PETSC_OPTIONS="-log_view :log.txt" \
     mpiexec -n 1 --bind-to none target/release/slidesim run study.json --out out
+```
+
+## The MPI imbalance (phase 4)
+
+Phase 4 measures where the 7 lobules lose time on several processes, and fixes what it can
+without changing the numbers. `summary.json` now reports the partition of the mesh (`partition`:
+the partitioner and the imbalance of the owned rows and of the halo, see `docs/contracts.md`),
+and the values of the Jacobian go into its matrix on the threads (`Matrix::set_values_coo_on`),
+bit for bit as `MatSetValuesCOO` writes them. No weighted partition: the work is already balanced,
+and what the time shows comes from the machine. Goal 5 is missed on this machine (below).
+
+### Setup
+
+The 7 lobules (`ring1_spt_batched`, one refinement, 10 min, outputs at 0 and 10 min), one thread per
+process (`SLIDESIM_THREADS=1`), `mpiexec --bind-to none` with each process bound by `taskset` to one
+CPU: 1 process on CPU 0, 2 on CPUs 0 and 2, 4 on CPUs 0, 2, 4 and 1. CPUs 0-5 are 3 physical cores
+(CPUs 2i and 2i+1 share a core), so on 4 processes processes 0 and 3 share core 0 and the others
+have a core each. Nice 10, beside other jobs on the other CPUs. The least of 3 runs per
+configuration, the load average of each run recorded (1.3 to 5.3, the single runs of the other
+bindings at 12 to 15; none above 20, so none discarded); single runs differ by up to 20 % (the
+insertion and the Jacobian are bound by the memory, which the other jobs share), so instruction
+counts (callgrind, 1 min of the same study) and the counters of `-log_view` (`ascii_csv`, per
+process) are the evidence, the times second.
+
+### Where the imbalance of the scatter comes from
+
+The scatter imbalance of the design (9.3) is the ratio of the largest to the smallest time of a
+process in `VecScatterEnd` (`-log_view`). On the parent (bee5fd5):
+
+| processes, CPUs | `VecScatterEnd` max/min | max (s) |
+| --- | --- | --- |
+| 2, CPUs 0 and 2 | 1.0 to 1.3 | 0.16 to 0.21 |
+| 4, CPUs 0, 2, 4, 1 | 9.3 to 12.3 | 2.19 to 2.44 |
+| 4, CPUs 0, 1, 2, 3 (2 cores, 2 processes each) | 1.2 | 0.41 |
+| 3, CPUs 0, 2, 4 (a core each) | 1.4 | 0.39 |
+
+(The last two single runs at a load of 12 to 15.) Per process on CPUs 0, 2, 4, 1: 0.38, 3.09,
+3.25 and 0.28 s in `VecScatterEnd`. The two processes which share core 0 run slower and wait
+least; the two with a core of their own wait for them. Bound symmetrically, the imbalance is 1.2
+and 1.4. So the 9.3 is the machine: 4 processes on 3 cores, not the partition.
+
+The partition is balanced. PT-Scotch distributes the mesh (`partition.partitioner` is `ptscotch`;
+`ptscotch_is_used_when_built` checks it where PETSc has PT-Scotch, as `scripts/deps` builds it):
+
+| processes | owned rows max/min | halo max/min | nonzeros of the Jacobian per process | COO entries per process | of them sent to another process |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 1 (none) | 572,480 | 2,554,126 | 0 |
+| 2 | 1.006 | 1.0 | 285,289 and 287,191 | 1,277,016 and 1,277,393 | 3,961 and 0 (0.3 %) |
+| 4 | 1.005 | 1.29 | 142,679 to 143,601 | 635,876 to 642,104 | 0 to 3,889 (up to 0.6 %) |
+
+The multiply does the same work on every process (the flops of `MatMult` on 4 processes: 4.98,
+5.00, 4.97 and 5.02e7, within 1 %), and so does the insertion (callgrind on 2 processes:
+2.258e9 and 2.274e9 instructions in `MatSetValuesCOO_MPIAIJ`, 0.7 % apart). What is not balanced
+is the coarse solve of PCGAMG, whose coarsest level is on process 0 alone: 0.67 s of `MatSolve`
+(9.9e8 flops) on process 0 and none on the others, on 4 processes. A weighted partition would
+move rows, not that solve, and cannot fix a slower core; it is not made.
+
+### The insertion and the Jacobian on several processes
+
+On the parent, the least of 3 runs (s; `SNESJacobianEval` includes the insertion of its values):
+
+| processes | wall | transport | `MatSetValuesCOO` | `SNESJacobianEval` | Jacobians |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 50.10 | 27.53 | 4.20 | 6.33 | 787 |
+| 2 | 32.66 | 19.56 | 3.01 | 5.38 | 979 |
+| 4 | 26.53 | 16.51 | 3.51 | 4.99 | 972 |
+
+Two things keep them from dividing by the processes:
+- **More Jacobians**: 979 and 972 against 787 on one process (+24 %), more Newton iterations with
+  PCGAMG as the coarse solver in place of LU (the design's 787 to 953).
+- **The memory**: the insertion is a gather of 2.5 million values in the order of the
+  preallocation, 1.8 % of the instructions of the run and 15 % of the transport's time; on 2
+  processes each does 61.5 % of the instructions of one (half the work per call times the 24 %
+  more calls), while the time per call falls from 4.23 to 2.54 ms (2 processes) and 2.98 ms
+  (4): the processes share the memory bandwidth of the machine with each other and with the other
+  jobs. The entries sent to other processes are at most 0.6 % of them; the star forest which
+  sends them takes 0.1 to 0.2 s of the 3 to 4 s (`SFReduceEnd`, per process, on 3 processes).
+
+### The insertion on the threads
+
+The insertion was 10 to 21 % of the transport on threads (phase 2, above the 10 % of the design).
+`Matrix::set_values_coo_on` does what `MatSetValuesCOO` does, with the sums of the nonzeros of the
+process on the threads: each nonzero (of the matrix, or of each block of `MATMPIAIJ`) is `0.0`
+plus the sum of its COO entries from the left in the order of PETSc's preallocation, by one
+thread in blocks of 4096 nonzeros, so the matrix is PETSc's bit for bit on any number of threads;
+the entries of rows of other processes go to them through the preallocation's star forest and are
+added after, as PETSc adds them, and the assembly after it is PETSc's. The order is read from
+PETSc's COO structures, which PETSc does not install: the shim mirrors those of PETSc 3.26.1 and
+refuses another version until they are checked again (`crates/petsc-sys/shim.c`). The limited
+reassembly of the Jacobian, once per Newton iteration, uses it; the other insertions (the steady
+and mass terms, the levels at a build of the multigrid) stay PETSc's.
+
+`direct_rows_bitwise_equal_coo` compares it with `MatSetValuesCOO` as bits: 30,000 rows a
+process with up to 9 entries per nonzero in a random order, rows of the other process among
+them, values of either sign with zeros and -0.0, on 1, 2 and 4 threads of 1 and 2 processes (a
+sum in the reverse order fails it). The 7 lobules and the lobule (`bitwise_vs.sh` against
+e9678e8, 1 process): `result.zarr` and `summary.json` identical; the 7 lobules for 10 min on 1
+process on 1 and 3 threads, and on 2 processes, against the parent: identical.
+
+Callgrind (the 7 lobules, 1 min, 1 process, 1 thread): 2.76e9 instructions in the insertion of
+the limited Jacobians against about 2.99e9 in PETSc's (3.77e9 of all its insertions less the
+0.78e9 of the others), the run 209.39e9 against 209.61e9. A first version, its sums indexed with
+bounds checks, took 4.15e9 and was 10 % slower; the sums now read the arrays unchecked, as
+PETSc's loop does, under PETSc's invariants of the preallocation (checked in debug builds).
+
+The 7 lobules, 10 min, 1 process, the parent and this commit alternating, the least of 3 runs, at
+a load average of 2.4 to 3.2 (s):
+
+| threads (CPUs) | `MatSetValuesCOO`, parent | this commit | `SNESJacobianEval`, parent | this commit | transport, parent | this commit |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 (CPU 0) | 4.09 | 3.75 | 6.24 | 5.91 | 27.19 | 26.93 |
+| 3 (CPUs 0, 2, 4) | 4.39 | 2.32 | 6.08 | 4.00 | 19.46 | 17.08 |
+
+On 3 threads the insertion takes 47 % less time and the transport 12 % less; it is now 14 % of
+the transport there, against 23 % before. It does not divide by the threads: the gather is bound
+by the memory. On 1 thread the insertion is 8 % faster than PETSc's.
+
+### Goal 5
+
+On 4 processes against 1, at 1 thread each, with this commit (the least of 3 runs; 1 process at
+a load of 2.4 to 3.2, 4 processes at 2.4 to 4.1):
+- `MatSetValuesCOO` plus `SNESJacobianEval`: 3.46 + 4.89 = 8.35 s against 3.75 + 5.91 = 9.66 s,
+  **86 %** (the parent: 8.49 against 10.53 s, 81 %), against the goal of at most 40 %. Missed: the
+  24 % more Jacobians alone take the share at a perfect division by 4 to 31 %, on 3 cores whose
+  memory the processes share; and the insertion on 1 process is now faster.
+- The scatter imbalance: **10.2 to 12.5** on CPUs 0, 2, 4, 1 (the parent 9.3 to 12.3), against
+  the goal of below 2. Missed on that binding, met on the symmetric ones (1.2 on 2 cores with 2
+  processes each, 1.4 on 3 processes with a core each): the imbalance is that of the cores, not of
+  the work.
+
+On 2 processes (CPUs 0 and 2): transport 19.44 s, `MatSetValuesCOO` 2.89 s, `SNESJacobianEval`
+5.27 s, `VecScatterEnd` max/min 1.1 to 1.2. Both parts of the goal are stand-ins for the large
+machine (Goal 6), where each process has a core of its own and its share of the memory bandwidth.
+
+### Runs on 3 and 4 processes differ from run to run
+
+Two runs of one binary (the parent) on 3 or 4 processes give different `result.zarr`, in the last
+digits (the norms of S and P in `summary.json` by 1e-16 to 1e-15 relative; the passes the same);
+on 1 and 2 processes they are identical, every time. It is older than this phase, and not the
+coarse solve of PCGAMG: with a redundant LU there (`-S_mg_coarse_pc_type redundant`) two runs on
+3 processes still differ. A sum whose order depends on which process's message arrives first
+fits (one receiver of two or more senders, which 2 processes never have); the source is not yet
+found. The comparisons of this page on several processes are on 2 processes.
+
+### Reproduce
+
+```bash
+# The tests: the partition, PT-Scotch, the schema, the direct write against MatSetValuesCOO.
+cargo nextest run -p mesh -E \
+    'test(partition_reports_partitioner_and_imbalance) | test(ptscotch_is_used_when_built)'
+cargo nextest run -p contracts -E 'test(summary_schema_covers_partition)'
+cargo nextest run -p petsc -E 'test(direct_rows_bitwise_equal_coo)'
+# Bitwise against the parent on one process.
+scripts/bench/bitwise_vs.sh e9678e8
+# The times: each process bound to its CPU (rank r of Open MPI to the r-th CPU of the list),
+# -log_view with its per-process CSV, summary.json's transport and partition.
+mpiexec -n 4 --bind-to none -x SLIDESIM_THREADS=1 bash -c \
+    'exec taskset -c $(cut -d, -f$((OMPI_COMM_WORLD_RANK + 1)) <<<0,2,4,1) "$@"' bind \
+    target/release/examples/driven_run ring1.study.json --out out -- \
+    -log_view :out/log_view.txt,:out/log_view.csv:ascii_csv
 ```

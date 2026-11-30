@@ -45,7 +45,9 @@ are not part of CI.
   correction, the values of the Jacobian, the mat-vecs and the vector ops on the threads of a
   process, bit for bit the numbers of one thread; the reductions of the vector ops in fixed blocks,
   more accurate than PETSc's serial sums, move the goals by at most 1.9e-10 of a tenth of their
-  margins.
+  margins; on several processes the work is balanced (PT-Scotch, owned rows within 1 %), the
+  scatter imbalance of 9.3 that of 4 processes on 3 cores, and the insertion of the Jacobian on
+  3 threads 47 % faster, bit for bit `MatSetValuesCOO`.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.
