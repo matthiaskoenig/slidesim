@@ -26,6 +26,8 @@ export interface FixtureOptions {
   field?: (id: string, t: number) => Float64Array
   /** The slide whose frame the scene lies in (default: none). */
   slide?: SlideMeta
+  /** The cell values (default `[FIXTURE_CELL_VALUE]`), each `fixtureCells` of its name. */
+  cellValues?: readonly string[]
 }
 
 /** The fields of the fixture. */
@@ -91,6 +93,7 @@ const ZSTD: zarr.CodecMetadata[] = [
  */
 export async function writeFixtureResult(dir: string, options: FixtureOptions): Promise<string> {
   const { vertices, triangles, times, written, cells = true, firstId = 0n } = options
+  const cellValues = cells ? (options.cellValues ?? [FIXTURE_CELL_VALUE]) : []
   const V = vertices.length / 2
   const N = triangles.length / 3
   const field = options.field ?? ((id: string, t: number) => fixtureField(id, t, V))
@@ -113,7 +116,7 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
     written,
     complete: written === T,
     fields: FIXTURE_FIELDS.map((id) => ({ id, units: 'mM' })),
-    cell_values: cells ? [FIXTURE_CELL_VALUE] : [],
+    cell_values: [...cellValues],
     tags: [
       { name: 'tissue', dim: 2 },
       { name: 'wall', dim: 1 },
@@ -148,10 +151,8 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
   for (const id of FIXTURE_FIELDS) {
     await rows(root, `fields/${id}`, T, V, written, (t) => field(id, t))
   }
-  if (cells) {
-    await rows(root, `cells/${FIXTURE_CELL_VALUE}`, T, N, written, (t) =>
-      fixtureCells(FIXTURE_CELL_VALUE, t, N),
-    )
+  for (const name of cellValues) {
+    await rows(root, `cells/${name}`, T, N, written, (t) => fixtureCells(name, t, N))
   }
 
   // The root attributes last, as `slidesim run` writes `written` after the chunks it counts.

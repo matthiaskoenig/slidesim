@@ -1,7 +1,8 @@
 <!--
-  The time course of the pinned point: the layer's value there at every written time, one point
-  per time, as an SVG plot drawn at the size it is shown (no scaled text), with the time shown
-  marked.
+  The time course of the pinned point: each panel's variable there at every written time, one
+  point per time, in a lane of its own (its own values and units) over the one time axis, as an
+  SVG plot drawn at the size it is shown (no scaled text), with the time shown marked across the
+  lanes.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -14,16 +15,14 @@ import {
   type TimeUnit,
 } from './format'
 import { domainOf, niceTicks, tickStep } from './ticks'
-import type { CoursePoint } from './types'
+import type { CourseSeries } from './types'
 
 const props = defineProps<{
-  label: string
-  units: string
+  /** A lane per panel, in their order. */
+  series: CourseSeries[]
   unit: TimeUnit
   /** The pinned point, um; undefined: nothing pinned. */
   pin: [number, number] | undefined
-  /** The points, by time; empty while they load or off the mesh. */
-  points: CoursePoint[]
   /** The time index shown. */
   t: number
   /** The time shown, s. */
@@ -34,7 +33,22 @@ const props = defineProps<{
 
 const emit = defineEmits<{ unpin: [] }>()
 
-const HEIGHT = 156
+/** The plot of one lane, px: 126 alone, less beside others, each under its name. */
+const ALONE = 126
+const LANE = 72
+const NAME = 16
+const GAP = 10
+const TOP = 8
+const BOTTOM = 22
+/** One lane, or several, each with its name above it. */
+const several = computed(() => props.series.length > 1)
+const laneHeight = computed(() => (several.value ? LANE : ALONE))
+const height = computed(() => {
+  const n = Math.max(props.series.length, 1)
+  const lane = several.value ? NAME + LANE : ALONE
+  return TOP + n * lane + (n - 1) * GAP + BOTTOM
+})
+
 const box = ref<HTMLDivElement>()
 const width = ref(0)
 let observer: ResizeObserver | undefined
@@ -51,51 +65,76 @@ const TICK_FONT = 11
 const DIGIT = 0.6 * TICK_FONT
 
 const plot = computed(() => {
-  const points = props.points
-  if (points.length === 0 || width.value <= 0) return undefined
-  const [y0, y1] = domainOf(points.map((p) => p.value))
-  const yTicks = niceTicks(y0, y1, 4)
-  const labels = formatTicks(yTicks, tickStep(y0, y1, 4))
-  const left = Math.ceil(Math.max(...labels.map((l) => l.length)) * DIGIT) + 10
-  const top = 8
-  const bottom = 22
-  const innerH = HEIGHT - top - bottom
+  const all = props.series
+  if (all.length === 0 || all.some((s) => s.points.length === 0) || width.value <= 0) {
+    return undefined
+  }
+  const innerH = laneHeight.value
+  const count = 4
+  const lanes = all.map((s, k) => {
+    const [y0, y1] = domainOf(s.points.map((p) => p.value))
+    const values = niceTicks(y0, y1, count)
+    const labels = formatTicks(values, tickStep(y0, y1, count))
+    const top =
+      TOP + k * ((several.value ? NAME + innerH : innerH) + GAP) + (several.value ? NAME : 0)
+    return { s, y0, y1, values, labels, top }
+  })
+  const left =
+    Math.ceil(Math.max(...lanes.flatMap((l) => l.labels.map((label) => label.length))) * DIGIT) + 10
   const seconds = props.unit.seconds
-  const tFirst = points[0]?.time ?? 0
-  const tLast = points.at(-1)?.time ?? 0
+  const first = all[0]?.points ?? []
+  const tFirst = first[0]?.time ?? 0
+  const tLast = first.at(-1)?.time ?? 0
   const [x0, x1] = tLast > tFirst ? [tFirst, tLast] : [tFirst - 1, tFirst + 1]
   // about one time tick per 70 px
-  const count = Math.max(2, Math.floor((width.value - left - 12) / 70))
-  const xValues = niceTicks(x0 / seconds, x1 / seconds, count)
-  const xLabels = formatTicks(xValues, tickStep(x0 / seconds, x1 / seconds, count))
+  const xCount = Math.max(2, Math.floor((width.value - left - 12) / 70))
+  const xValues = niceTicks(x0 / seconds, x1 / seconds, xCount)
+  const xLabels = formatTicks(xValues, tickStep(x0 / seconds, x1 / seconds, xCount))
   // room for half the label of a tick at the axis's end
   const right = Math.max(12, Math.ceil(((xLabels.at(-1)?.length ?? 0) * DIGIT) / 2) + 2)
   const innerW = Math.max(width.value - left - right, 10)
   const sx = (time: number) => left + ((time - x0) / (x1 - x0)) * innerW
-  const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
   // 1 px lines on the pixel grid
   const crisp = (n: number) => Math.round(n) + 0.5
-  const xTicks = xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' }))
-  const finite = points.filter((p) => Number.isFinite(p.value))
+  const last = lanes.at(-1)
+  const bottom = (last?.top ?? TOP) + innerH
   return {
     left,
-    top,
-    bottom: top + innerH,
     right: left + innerW,
     crispLeft: crisp(left),
-    crispBottom: crisp(top + innerH),
-    yTicks: yTicks.map((v, i) => ({ y: crisp(sy(v)), label: labels[i] ?? '' })),
-    xTicks,
-    path: finite
-      .map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`)
-      .join(' '),
-    circles: finite.map((p) => ({ ...p, cx: sx(p.time), cy: sy(p.value) })),
+    firstTop: lanes[0]?.top ?? TOP,
+    bottom,
+    xTicks: xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' })),
     now: crisp(sx(props.time)),
+    lanes: lanes.map(({ s, y0, y1, values, labels, top }) => {
+      const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
+      const finite = s.points.filter((p) => Number.isFinite(p.value))
+      return {
+        key: s.key,
+        label: s.label,
+        units: s.units,
+        top,
+        bottom: top + innerH,
+        crispBottom: crisp(top + innerH),
+        nameY: top - 5,
+        yTicks: values.map((v, i) => ({ y: crisp(sy(v)), label: labels[i] ?? '' })),
+        path: finite
+          .map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`)
+          .join(' '),
+        circles: finite.map((p) => ({ ...p, cx: sx(p.time), cy: sy(p.value) })),
+      }
+    }),
   }
 })
 
 const where = computed(() =>
   props.pin ? `x ${formatPosition(props.pin[0])}, y ${formatPosition(props.pin[1])} µm` : '',
+)
+/** The variable in the heading, when there is one lane. */
+const alone = computed(() => (several.value ? undefined : props.series[0]))
+/** The plot in words. */
+const description = computed(
+  () => `${props.series.map((s) => s.label).join(', ')} at the pinned point over time`,
 )
 </script>
 
@@ -103,8 +142,9 @@ const where = computed(() =>
   <section class="course" aria-label="Time course">
     <div class="course-head">
       <h2 class="heading">
-        Time course<span v-if="pin" class="course-of">
-          {{ label }}<template v-if="units"> ({{ displayUnits(units) }})</template></span
+        Time course<span v-if="pin && alone" class="course-of">
+          {{ alone.label
+          }}<template v-if="alone.units"> ({{ displayUnits(alone.units) }})</template></span
         >
       </h2>
       <button
@@ -118,38 +158,71 @@ const where = computed(() =>
         Unpin
       </button>
     </div>
-    <div ref="box" class="plot-box" :style="{ height: `${String(HEIGHT)}px` }">
+    <div ref="box" class="plot-box" :style="{ height: `${String(height)}px` }">
       <svg
         v-if="plot && pin"
         :width="width"
-        :height="HEIGHT"
-        :viewBox="`0 0 ${String(width)} ${String(HEIGHT)}`"
+        :height="height"
+        :viewBox="`0 0 ${String(width)} ${String(height)}`"
         role="img"
-        :aria-label="`${label} at the pinned point over time`"
+        :aria-label="description"
       >
-        <g class="grid">
-          <line
-            v-for="(tick, i) in plot.yTicks"
-            :key="`y${String(i)}`"
-            :x1="plot.left"
-            :x2="plot.right"
-            :y1="tick.y"
-            :y2="tick.y"
-          />
+        <line
+          class="now"
+          :data-t="String(t)"
+          :x1="plot.now"
+          :x2="plot.now"
+          :y1="plot.firstTop"
+          :y2="plot.bottom"
+        />
+        <g v-for="lane in plot.lanes" :key="lane.key" class="lane" :data-layer="lane.key">
+          <text v-if="several" class="lane-name" :x="plot.left" :y="lane.nameY">
+            {{ lane.label }}
+            <tspan v-if="lane.units" class="lane-units">({{ displayUnits(lane.units) }})</tspan>
+          </text>
+          <g class="grid">
+            <line
+              v-for="(tick, i) in lane.yTicks"
+              :key="`y${String(i)}`"
+              :x1="plot.left"
+              :x2="plot.right"
+              :y1="tick.y"
+              :y2="tick.y"
+            />
+          </g>
+          <g class="axis">
+            <line :x1="plot.crispLeft" :x2="plot.crispLeft" :y1="lane.top" :y2="lane.bottom" />
+            <line :x1="plot.left" :x2="plot.right" :y1="lane.crispBottom" :y2="lane.crispBottom" />
+            <text
+              v-for="(tick, i) in lane.yTicks"
+              :key="`yl${String(i)}`"
+              :x="plot.left - 6"
+              :y="tick.y"
+              text-anchor="end"
+              dominant-baseline="middle"
+            >
+              {{ tick.label }}
+            </text>
+          </g>
+          <path class="curve" :d="lane.path" />
+          <circle
+            v-for="p in lane.circles"
+            :key="p.t"
+            class="point"
+            :class="{ current: p.t === t }"
+            :cx="p.cx"
+            :cy="p.cy"
+            :r="p.t === t ? 3.5 : 2.5"
+            :data-t="String(p.t)"
+            :data-value="String(p.value)"
+          >
+            <title>
+              {{ lane.label }} at {{ formatTime(p.time, unit) }}: {{ formatNumber(p.value) }}
+              {{ lane.units }}
+            </title>
+          </circle>
         </g>
         <g class="axis">
-          <line :x1="plot.crispLeft" :x2="plot.crispLeft" :y1="plot.top" :y2="plot.bottom" />
-          <line :x1="plot.left" :x2="plot.right" :y1="plot.crispBottom" :y2="plot.crispBottom" />
-          <text
-            v-for="(tick, i) in plot.yTicks"
-            :key="`yl${String(i)}`"
-            :x="plot.left - 6"
-            :y="tick.y"
-            text-anchor="end"
-            dominant-baseline="middle"
-          >
-            {{ tick.label }}
-          </text>
           <text
             v-for="(tick, i) in plot.xTicks"
             :key="`xl${String(i)}`"
@@ -160,28 +233,6 @@ const where = computed(() =>
             {{ tick.label }}
           </text>
         </g>
-        <line
-          class="now"
-          :data-t="String(t)"
-          :x1="plot.now"
-          :x2="plot.now"
-          :y1="plot.top"
-          :y2="plot.bottom"
-        />
-        <path class="curve" :d="plot.path" />
-        <circle
-          v-for="p in plot.circles"
-          :key="p.t"
-          class="point"
-          :class="{ current: p.t === t }"
-          :cx="p.cx"
-          :cy="p.cy"
-          :r="p.t === t ? 3.5 : 2.5"
-          :data-t="String(p.t)"
-          :data-value="String(p.value)"
-        >
-          <title>{{ formatTime(p.time, unit) }}: {{ formatNumber(p.value) }} {{ units }}</title>
-        </circle>
       </svg>
       <p v-else class="plot-note">
         {{ pin ? note : 'Click the mesh to pin a point and plot its values over time.' }}
@@ -243,6 +294,17 @@ svg {
   fill: var(--_fg-soft);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+
+.lane-name {
+  fill: var(--_fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.lane-units {
+  fill: var(--_fg-soft);
+  font-weight: 400;
 }
 
 .now {

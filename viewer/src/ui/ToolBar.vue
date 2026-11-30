@@ -1,30 +1,26 @@
 <!--
-  The toolbar: what the mesh is coloured by (layer, colormap, range, opacity) and the lines over it
-  (edges, the outlines of the tags), a fit of the view, and, under a result with a slide, the
-  slide (its name, shown or not, its brightness, contrast and opacity) on a row of its own.
+  The toolbar: the variables shown (a panel each: chips, one removed by its button, another added
+  from the list; the last one stays), the opacity of the mesh's colours and the lines over it
+  (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
+  result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
+  a row of its own. The colormap and the range of each panel are in its legend.
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { COLORMAP_NAMES, type ColormapName } from '../gpu/colormap'
+import { computed } from 'vue'
 import { tagColour } from '../gpu/style'
 import { displayUnits, readable } from './format'
-import { RANGE_MODES, round3, type RangeMode } from './range'
 import type { LayerOption } from './types'
 
 const props = defineProps<{
   layers: LayerOption[]
   tagNames: string[]
-  /** The range drawn now: what the inputs show while the range is not fixed. */
-  range: [number, number]
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
-const layer = defineModel<string>('layer', { required: true })
-const colormap = defineModel<ColormapName>('colormap', { required: true })
-const rangeMode = defineModel<RangeMode>('rangeMode', { required: true })
-const fixed = defineModel<[number, number]>('fixed', { required: true })
+/** The keys of the variables shown, in the order of their panels. */
+const selected = defineModel<string[]>('selected', { required: true })
 const opacity = defineModel<number>('opacity', { required: true })
 const edges = defineModel<boolean>('edges', { required: true })
 const tags = defineModel<string[]>('tags', { required: true })
@@ -41,44 +37,25 @@ const percent = (v: number, signed = false) => {
 
 const emit = defineEmits<{ fit: [] }>()
 
-const fields = () => props.layers.filter((l) => l.kind === 'field')
-const cells = () => props.layers.filter((l) => l.kind === 'cells')
+/** The variables not shown: those the list offers. */
+const others = computed(() => props.layers.filter((l) => !selected.value.includes(l.key)))
+const fields = () => others.value.filter((l) => l.kind === 'field')
+const cells = () => others.value.filter((l) => l.kind === 'cells')
 const optionLabel = (l: LayerOption) => (l.units ? `${l.id} (${displayUnits(l.units)})` : l.id)
-
-/**
- * The texts of the range inputs: the range drawn to 3 significant digits (`5.00`), or the fixed
- * values as entered. A text which already says the value stays as it is (a fixed range started
- * from `5.00` keeps showing `5.00`). `v-model` of a number input gives a number once the text is
- * one.
- */
-const lo = ref<number | string>('')
-const hi = ref<number | string>('')
-const text = (v: number) => (Number.isFinite(v) ? v.toPrecision(3) : '')
-watch(
-  () => [rangeMode.value, fixed.value[0], fixed.value[1], props.range[0], props.range[1]],
-  () => {
-    const fixedMode = rangeMode.value === 'fixed'
-    const [a, b] = fixedMode ? fixed.value : props.range
-    if (Number(lo.value) !== (fixedMode ? a : round3(a)) || lo.value === '') lo.value = text(a)
-    if (Number(hi.value) !== (fixedMode ? b : round3(b)) || hi.value === '') hi.value = text(b)
-  },
-  { immediate: true },
+const chips = computed(() =>
+  selected.value.flatMap((key) => props.layers.filter((l) => l.key === key)),
 )
 
-/** The range mode; fixed starts from the range drawn. */
-function setMode(mode: RangeMode): void {
-  if (mode === 'fixed' && rangeMode.value !== 'fixed') {
-    fixed.value = [round3(props.range[0]), round3(props.range[1])]
-  }
-  rangeMode.value = mode
+/** A variable chosen from the list: a panel more; the list shows its prompt again. */
+function add(event: Event): void {
+  const select = event.target as HTMLSelectElement
+  const key = select.value
+  select.value = ''
+  if (key && !selected.value.includes(key)) selected.value = [...selected.value, key]
 }
 
-/** An entered value fixes the range. */
-function commit(): void {
-  const [a, b] = [lo.value, hi.value].map((v) => (String(v).trim() === '' ? NaN : Number(v)))
-  if (a === undefined || b === undefined || !Number.isFinite(a) || !Number.isFinite(b)) return
-  fixed.value = [a, b]
-  rangeMode.value = 'fixed'
+function remove(key: string): void {
+  if (selected.value.length > 1) selected.value = selected.value.filter((k) => k !== key)
 }
 
 function toggleTag(name: string, on: boolean): void {
@@ -90,56 +67,47 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 
 <template>
   <div class="toolbar">
-    <label class="control control-layer">
-      <span class="label">Layer</span>
-      <select v-model="layer" name="layer" class="input" aria-label="Layer">
-        <optgroup v-if="fields().length" label="Fields">
-          <option v-for="l in fields()" :key="l.key" :value="l.key">{{ optionLabel(l) }}</option>
-        </optgroup>
-        <optgroup v-if="cells().length" label="Cell values">
-          <option v-for="l in cells()" :key="l.key" :value="l.key">{{ optionLabel(l) }}</option>
-        </optgroup>
-      </select>
-    </label>
-    <label class="control">
-      <span class="label">Colormap</span>
-      <select v-model="colormap" name="colormap" class="input" aria-label="Colormap">
-        <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
-      </select>
-    </label>
-    <div class="control control-range">
-      <label class="label" for="range-mode">Range</label>
-      <div class="range-body">
+    <div class="control control-vars" role="group" aria-labelledby="variables-label">
+      <span id="variables-label" class="label">Variables</span>
+      <div class="chips">
+        <span
+          v-for="l in chips"
+          :key="l.key"
+          class="chip"
+          :data-layer="l.key"
+          :title="optionLabel(l)"
+          ><span class="chip-name">{{ l.id }}</span
+          ><button
+            type="button"
+            class="chip-remove"
+            :aria-label="`Remove ${l.id}`"
+            :title="selected.length > 1 ? `Remove ${l.id}` : 'The last variable stays'"
+            :disabled="selected.length <= 1"
+            @click="remove(l.key)"
+          >
+            <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+              <path d="M1 1 L7 7 M7 1 L1 7" />
+            </svg></button
+        ></span>
         <select
-          id="range-mode"
-          class="input"
-          :value="rangeMode"
-          @change="setMode(($event.target as HTMLSelectElement).value as RangeMode)"
+          class="input add"
+          aria-label="Add variable"
+          title="Show another variable in a panel of its own"
+          :disabled="others.length === 0"
+          @change="add"
         >
-          <option v-for="m in RANGE_MODES" :key="m.mode" :value="m.mode">{{ m.label }}</option>
+          <option value="" disabled selected>Add…</option>
+          <optgroup v-if="fields().length" label="Fields">
+            <option v-for="l in fields()" :key="l.key" :value="l.key">
+              {{ optionLabel(l) }}
+            </option>
+          </optgroup>
+          <optgroup v-if="cells().length" label="Cell values">
+            <option v-for="l in cells()" :key="l.key" :value="l.key">
+              {{ optionLabel(l) }}
+            </option>
+          </optgroup>
         </select>
-        <input
-          v-model="lo"
-          name="range-min"
-          class="input number"
-          type="number"
-          step="any"
-          inputmode="decimal"
-          aria-label="Range minimum"
-          :class="{ auto: rangeMode !== 'fixed' }"
-          @change="commit"
-        />
-        <input
-          v-model="hi"
-          name="range-max"
-          class="input number"
-          type="number"
-          step="any"
-          inputmode="decimal"
-          aria-label="Range maximum"
-          :class="{ auto: rangeMode !== 'fixed' }"
-          @change="commit"
-        />
       </div>
     </div>
     <label class="control control-opacity">
@@ -254,28 +222,84 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
   min-width: 0;
 }
 
-.control-layer select {
-  min-width: 128px;
-  max-width: 220px;
+.control-vars {
+  max-width: 100%;
 }
 
-.range-body,
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-height: var(--_control-height);
+}
+
+/* a chip: the variable's name and its remove button, as tall as the controls */
+.chip {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  height: var(--_control-height);
+  padding: 0 2px 0 9px;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-soft);
+  white-space: nowrap;
+}
+
+.chip-name {
+  overflow: hidden;
+  max-width: 18ch;
+  text-overflow: ellipsis;
+}
+
+.chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 0 0 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--_fg-soft);
+  cursor: pointer;
+}
+
+.chip-remove svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.chip-remove:hover:not(:disabled) {
+  background: var(--_line);
+  color: var(--_fg);
+}
+
+.chip-remove:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 0;
+}
+
+.chip-remove:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.add {
+  width: 92px;
+}
+
 .slider-body,
 .checks {
   display: flex;
   gap: 6px;
   align-items: center;
   height: var(--_control-height);
-}
-
-.number {
-  box-sizing: border-box;
-  width: 84px;
-  font-variant-numeric: tabular-nums;
-}
-
-.number.auto {
-  color: var(--_fg-soft);
 }
 
 .slider-body input {
@@ -332,11 +356,7 @@ input[type='range']:disabled + .slider-value {
     gap: 10px 12px;
   }
 
-  .control-layer select {
-    max-width: none;
-  }
-
-  .control-range,
+  .control-vars,
   .control-lines {
     grid-column: 1 / -1;
   }
@@ -353,16 +373,6 @@ input[type='range']:disabled + .slider-value {
 
   .row-break {
     display: none;
-  }
-
-  .range-body select {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  .number {
-    flex: 0 1 84px;
-    min-width: 0;
   }
 
   .slider-body input {

@@ -1,6 +1,6 @@
 <!--
-  The viewer: `<slidesim-viewer result="<url>" slide="<url>">` (element.ts), and the app's page
-  (main.ts, with `?result=` and `?slide=`). It opens the result/1 store at `result` and shows it;
+  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P">` (element.ts), and the
+  app's page (main.ts, with `?result=`, `?slide=` and `?vars=`). It opens the result/1 store at `result` and shows it;
   without one, or when it cannot be opened, it asks for a store's URL. With `live="<url>"` it runs
   the lobule demo of the bundle at that URL instead and shows its frames as they are computed
   (LiveViewer.vue, the live page docs/demo/lobule).
@@ -19,6 +19,8 @@ const props = defineProps<{
   result?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string
+  /** The variables shown, a panel each (`S,protein`); else the first. */
+  vars?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -36,7 +38,20 @@ function exposeRun(run: LiveRun): void {
 const emit = defineEmits<{
   /** A store was opened from the viewer's own form: its URL. */
   open: [url: string]
+  /** The user changed the variables shown: as `vars` takes them. */
+  vars: [vars: string]
 }>()
+
+/** The variables shown now: kept when another store opens, or another run starts. */
+const vars = ref(props.vars)
+watch(
+  () => props.vars,
+  (next) => (vars.value = next),
+)
+function onVars(next: string): void {
+  vars.value = next
+  emit('vars', next)
+}
 
 const url = ref(props.result ?? '')
 /** The text of the form's URL field. */
@@ -122,6 +137,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       v-if="isLive"
       :base="props.live ?? ''"
       :workers="props.workers"
+      :vars="vars"
+      @vars="onVars"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />
@@ -130,6 +147,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :key="generation"
       :source="source"
       :slide="props.slide"
+      :vars="vars"
+      @vars="onVars"
       @status="(s) => (status = s)"
       @error="fail"
     />

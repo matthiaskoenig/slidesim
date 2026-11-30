@@ -15,25 +15,35 @@ The viewer's page opens an example: the SPT study on the default lobule
 an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
 the SPT model in each of the 5,902 elements at 31 output times. The site's build in CI runs it
 with the native slidesim and publishes its store beside the page, `viewer/app/example/result.zarr`
-(about 15 MB, of which the first view loads 140 kB: the mesh and one output time of S); nothing
-of it is in the repository.
+(about 15 MB, of which the first view loads about 1 MB: the mesh and the 31 output times of S, for
+the range over all times); nothing of it is in the repository.
 
 ## What it shows
 
-- **Layer**: a field, its P1 values at the vertices interpolated linearly over each triangle, or a
-  value of the cells, one per element, flat over its triangles (the states of the model, its
-  parameters, and the outputs of the study's `cells.outputs`).
-- **Colormap**: viridis (the default), cividis, magma, a diverging map (for changes)
-  and grey, with the legend beside the mesh. **Range**: auto over the time shown, auto over all
-  written times, or fixed between two values. **Opacity** of the mesh's colours.
-- **Lines**: the edges of the mesh and the outlines of the edge tags (the portal and central
-  veins of a lobule), each a toggle.
+- **Variables**: one or more, each in a view panel of its own. A variable is a field, its P1
+  values at the vertices interpolated linearly over each triangle, or a value of the cells, one
+  per element, flat over its triangles (the states of the model, its parameters, and the outputs
+  of the study's `cells.outputs`). The toolbar shows them as chips: **Add** takes another from the
+  list, the button of a chip removes it (the last one stays). The first variable is shown at
+  first.
+- **Panels**: one fills the view; two sit side by side (stacked where their room is narrower
+  than 700 px); three and four form a 2 x 2 grid; more a grid of ceil(sqrt(n)) columns. The
+  panels are synchronized: one camera, one time, one probe and pinned point, one slide, and the
+  same lines and opacity. With more than one, each names its variable in its corner.
+- **Colormap and range**, per panel, in its legend beside the mesh: viridis (the default),
+  cividis, magma, a diverging map (for changes) and grey; the range auto over all written times
+  (the default), auto over the time shown, or fixed between two values (entering one fixes it).
+  **Opacity** of the mesh's colours.
+- **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
+  and central veins of a lobule), each a toggle.
 - **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double
-  click fits the scene again.
-- **Time**: the slider (its keys too: arrows, Home, End), play and pause, the speed in output
-  times per second, and the time shown with its unit.
-- **Probe**: the value under the cursor; a click pins a point, whose time course over the written
-  times is plotted below, the missing times loaded a few at a time.
+  click fits the scene again. In any panel: the others follow.
+- **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
+  after the last written time, the first again; off, playback stops at the last), the speed in
+  output times per second, and the time shown with its unit.
+- **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
+  other panels mark the point); a click pins a point in all panels, whose time course over the
+  written times is plotted below, a lane per variable, the missing times loaded a few at a time.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
@@ -47,12 +57,18 @@ The viewer's page (`viewer/app/`) takes:
   relative to the page. A store of another origin needs a server which allows it (CORS), as
   `scripts/serve.ts` does (see [A real slide, locally](#a-real-slide-locally)).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
+- `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
+  (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
+  key (`cells:S`). Names the store does not have are left out; without a known one, the first
+  variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field goes into the URL, so that a reload or a link shows it again. The live page
-has parameters of its own, `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)).
+takes `?vars=` as well (each run starts with the variables chosen), and has parameters of its own,
+`?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
+times computed so far.
 
 ## The custom element
 
@@ -66,16 +82,17 @@ chunks load beside it). A page embeds it as the viewer's page does:
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
-page, and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live mode,
-with `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`, when a
-store is opened from its own form. The element holds the viewer in an open shadow root: the
+page, `vars`, the variables shown (as `?vars=` takes them), and `theme`; `live="<url>"`, the
+folder of the lobule demo's bundle, puts it in live mode, with `workers`, the kernel workers at
+first. It fires `open`, with the URL in `detail[0]`, when a store is opened from its own form, and
+`vars`, with the variables in `detail[0]`, when the user changes them. The element holds the viewer in an open shadow root: the
 page's styles do not reach it and its styles do not leave it, but for the colours, which it reads
 from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the
 others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too. It
 follows the page's `color-scheme`. It fills the height its page gives it; narrower than 720 px
 (its own width) it stacks the toolbar, the mesh, the time bar and the legend with the probe, and
 needs the height they take, so that a page leaves its height free there, as the viewer's page
-does.
+does. All panels of a viewer draw with one WebGPU device, which the viewers of a page share.
 
 ## Slides
 
@@ -109,9 +126,9 @@ which names both, and the result is shown without it.
 
 **Loading.** The viewer draws the level whose pixel is the coarsest not coarser than a screen
 pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
-at a time; a load the view no longer needs is cancelled. A tile not loaded yet is stood in for by
-a coarser tile already there. Loaded tiles stay on the GPU within 256 MiB, the least recently
-used leaving first. The source looks for `zarr.json` first, so a slide on Zarr v2 logs one 404 in
+at a time; a load the view no longer needs is cancelled. A tile which several panels show loads
+once. A tile not loaded yet is stood in for by a coarser tile already there. Loaded tiles stay on
+the GPU within 256 MiB, shared by the panels, the least recently used leaving first. The source looks for `zarr.json` first, so a slide on Zarr v2 logs one 404 in
 the browser's console, for that probe: this is expected.
 
 **Display.** Magnified, the slide's pixels are drawn sharp, with an edge of one screen pixel;

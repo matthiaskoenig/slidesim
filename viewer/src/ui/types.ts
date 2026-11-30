@@ -10,7 +10,7 @@ export interface MeshValues {
   data: Float64Array
 }
 
-/** A layer of the toolbar's choice. */
+/** A variable of the toolbar's choice: a layer of the mesh. */
 export interface LayerOption {
   /** `field:S`, `cells:protein`. */
   key: string
@@ -28,11 +28,34 @@ export interface CoursePoint {
   value: number
 }
 
-/** What the viewer reports of its canvas (the `data-*` attributes of the element's root). */
+/** A row of the probe: a panel's variable and its value under the pointer. */
+export interface ProbeRow {
+  /** The variable's key (`field:S`). */
+  key: string
+  label: string
+  units: string
+  /** The value under the pointer; undefined off the mesh or without a pointer. */
+  value: number | undefined
+}
+
+/** A lane of the time course: a panel's variable at the pinned point over time. */
+export interface CourseSeries {
+  /** The variable's key (`field:S`). */
+  key: string
+  label: string
+  units: string
+  /** The points, by time; empty while they load or off the mesh. */
+  points: CoursePoint[]
+}
+
+/** What the viewer reports of its canvases (the `data-*` attributes of the element's root). */
 export interface ViewerStatus {
-  /** The frame on the screen, `field:S@3`; empty before the first. */
+  /**
+   * The frames on the screen, one per panel in their order, `field:S@3 field:P@3`; empty before
+   * the first.
+   */
   drawn: string
-  /** Its range, `lo,hi`. */
+  /** Their ranges, `lo,hi lo,hi`. */
   drawnRange: string
   /** Something is loading, or the screen is behind what is asked for. */
   busy: boolean
