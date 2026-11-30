@@ -16,6 +16,7 @@ import {
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity, formatTime, timeUnit } from '../src/ui/format'
+import { interpolate, Locator as MeshLocator } from '../src/ui/locate'
 import { round3 } from '../src/ui/range'
 import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
@@ -400,7 +401,7 @@ test.describe('the shell on a synthetic store', () => {
     await page.keyboard.press('ArrowRight')
     await expect(page.locator('.course .now')).toHaveAttribute('data-t', '1')
 
-    await page.getByRole('button', { name: 'Unpin' }).click()
+    await page.getByRole('button', { name: 'Remove point 1' }).click()
     await expect(points).toHaveCount(0)
     await expect(page.locator('.pin-marker')).toHaveCount(0)
   })
@@ -1126,6 +1127,300 @@ async function checkLayout(page: Page, width: number): Promise<void> {
   }
 }
 
+/** The points of `?pins=` in the page's URL, um. */
+function urlPins(page: Page): [number, number][] {
+  const text = new URL(page.url()).searchParams.get('pins') ?? ''
+  return text
+    .split(';')
+    .filter(Boolean)
+    .map((pair) => {
+      const [x, y] = pair.split(',').map(Number)
+      return [x ?? NaN, y ?? NaN]
+    })
+}
+
+/** `um` rounded to 0.1 um, as the URL holds it. */
+function tenth(um: [number, number]): [number, number] {
+  return [Math.round(um[0] * 10) / 10, Math.round(um[1] * 10) / 10]
+}
+
+/** `?pins=` of `points`, as the viewer writes it. */
+function pinsQuery(points: [number, number][]): string {
+  return points.map((um) => tenth(um).join(',')).join(';')
+}
+
+/** The value of field `id` at time `t` at the point `um` of the mesh, as the store holds it. */
+function fieldAt(id: string, t: number, um: [number, number]): number {
+  const hit = new MeshLocator(MESH).find(...um)
+  if (!hit) throw new Error('off the mesh')
+  return interpolate(hit, gridField(id, t))
+}
+
+/** Expects the line of point `n` in lane `lane` to be the values of `id` at `um` over time. */
+async function expectLine(
+  page: Page,
+  lane: number,
+  n: number,
+  id: string,
+  um: [number, number],
+): Promise<void> {
+  const points = page
+    .locator('.course .lane')
+    .nth(lane)
+    .locator(`.line[data-pin="${String(n)}"] .point`)
+  await expect(points).toHaveCount(TIMES.length)
+  for (let t = 0; t < TIMES.length; t++) {
+    await expect(points.nth(t)).toHaveAttribute('data-t', String(t))
+    relative1e6(Number(await points.nth(t).getAttribute('data-value')), fieldAt(id, t, um))
+  }
+}
+
+/** The numbers of the markers of panel `panel`, in their order. */
+async function markers(page: Page, panel = 0): Promise<string[]> {
+  return page
+    .locator('.view-panel')
+    .nth(panel)
+    .locator('.pin-marker')
+    .evaluateAll((all) => all.map((m) => m.getAttribute('data-pin') ?? ''))
+}
+
+test.describe('several pinned points on a synthetic store', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+  const S = 'field:S'
+  const P = 'field:P'
+  /** Three vertices of the grid, the first on its border. */
+  const POINTS: [number, number][] = [
+    vertex(GRID.cols + 0),
+    vertex(2 * GRID.cols + 4),
+    vertex(3 * GRID.cols + 6),
+  ]
+
+  test('three_points_their_markers_lines_and_the_url', async ({ page }) => {
+    await open(page, gridUrl, 'S,P', [S, P])
+    // a click pins a point, further clicks further points, in either panel
+    for (const [k, um] of POINTS.entries()) {
+      await page.mouse.click(...(await pagePoint(page, um, k % 2)))
+    }
+    // a marker with its number in every panel, on its point
+    for (const panel of [0, 1]) {
+      await expect.poll(() => markers(page, panel)).toEqual(['1', '2', '3'])
+      for (const [k, um] of POINTS.entries()) {
+        const marker = page
+          .locator('.view-panel')
+          .nth(panel)
+          .locator(`.pin-marker[data-pin="${String(k + 1)}"]`)
+        await expect(marker).toHaveText(String(k + 1))
+        const [x, y] = await centreOf(marker)
+        const [ex, ey] = await pagePoint(page, um, panel)
+        expect(Math.abs(x - ex)).toBeLessThan(1)
+        expect(Math.abs(y - ey)).toBeLessThan(1)
+      }
+    }
+    // a line per point in each variable's lane, the store's values there
+    const lanes = page.locator('.course .lane')
+    await expect(lanes).toHaveCount(2)
+    for (const [lane, id] of ['S', 'P'].entries()) {
+      await expect(lanes.nth(lane).locator('.line')).toHaveCount(3)
+      for (const [k, um] of POINTS.entries()) await expectLine(page, lane, k + 1, id, um)
+    }
+    // and the probe reads the same there
+    await page.mouse.move(...(await pagePoint(page, POINTS[1] ?? [0, 0], 0)))
+    for (const [lane, layer] of [S, P].entries()) {
+      const probe = Number(
+        await page.locator(`.probe-cursor[data-layer="${layer}"]`).getAttribute('data-value'),
+      )
+      const line = lanes.nth(lane).locator('.line[data-pin="2"] .point').nth(0)
+      relative1e6(Number(await line.getAttribute('data-value')), probe)
+    }
+    // the numbers in the legend, the point of each in the URL (to 0.1 um)
+    await expect(page.locator('.pin-entry')).toHaveCount(3)
+    await expect(page.locator('.pin-entry .pin-badge')).toHaveText(['1', '2', '3'])
+    await expect.poll(() => urlPins(page).length).toBe(3)
+    for (const [k, [x, y]] of urlPins(page).entries()) {
+      expect(Math.abs(x - (POINTS[k]?.[0] ?? NaN))).toBeLessThanOrEqual(0.05 + 1e-9)
+      expect(Math.abs(y - (POINTS[k]?.[1] ?? NaN))).toBeLessThanOrEqual(0.05 + 1e-9)
+    }
+
+    // a click on a marker removes its point, in every panel and the URL
+    await page.mouse.click(
+      ...(await centreOf(page.locator('.view-panel').nth(1).locator('.pin-marker[data-pin="2"]'))),
+    )
+    for (const panel of [0, 1]) await expect.poll(() => markers(page, panel)).toEqual(['1', '3'])
+    await expect(lanes.nth(0).locator('.line')).toHaveCount(2)
+    await expect.poll(() => urlPins(page).length).toBe(2)
+    // the remove button of the legend: the others keep their numbers, colours and values
+    const colour = await page
+      .locator('.pin-entry[data-pin="3"] .pin-badge')
+      .evaluate((e) => getComputedStyle(e).backgroundColor)
+    await page.getByRole('button', { name: 'Remove point 1' }).click()
+    for (const panel of [0, 1]) await expect.poll(() => markers(page, panel)).toEqual(['3'])
+    await expect(page.locator('.pin-entry')).toHaveCount(1)
+    expect(
+      await page
+        .locator('.pin-entry[data-pin="3"] .pin-badge')
+        .evaluate((e) => getComputedStyle(e).backgroundColor),
+    ).toBe(colour)
+    await expectLine(page, 1, 3, 'P', POINTS[2] ?? [0, 0])
+    // a new point takes the lowest free number
+    await page.mouse.click(...(await pagePoint(page, POINTS[0] ?? [0, 0], 0)))
+    await expect.poll(() => markers(page, 0)).toEqual(['1', '3'])
+    await expectLine(page, 0, 1, 'S', POINTS[0] ?? [0, 0])
+    // Clear removes all: the hint again, nothing in the URL
+    await page.getByRole('button', { name: 'Clear' }).click()
+    await expect(page.locator('.pin-marker')).toHaveCount(0)
+    await expect(page.locator('.course .line')).toHaveCount(0)
+    await expect(page.locator('.course .plot-note')).toHaveText(/Click the mesh to pin/)
+    await expect.poll(() => new URL(page.url()).searchParams.has('pins')).toBe(false)
+  })
+
+  test('the_ninth_click_is_refused', async ({ page }) => {
+    const eight = Array.from({ length: 8 }, (_, k) => centroid(4 * k + 3))
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&pins=${pinsQuery(eight)}`)
+    await drawn(page, S, 0)
+    await expect.poll(() => markers(page)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+    await expect(page.locator('.course .line')).toHaveCount(8)
+    const status = page.locator('.course-status')
+    await expect(status).toHaveText('')
+    const ninth = vertex(2 * GRID.cols + 1)
+    await page.mouse.click(...(await pagePoint(page, ninth)))
+    await expect(status).toHaveText('At most 8 points: remove one first.')
+    await expect.poll(() => markers(page)).toHaveLength(8)
+    expect(urlPins(page)).toHaveLength(8)
+    // one removed: the click pins again, under the freed number
+    await page.getByRole('button', { name: 'Remove point 5' }).click()
+    await expect(status).toHaveText('')
+    await page.mouse.click(...(await pagePoint(page, ninth)))
+    await expect(page.locator('.pin-marker')).toHaveCount(8)
+    await expectLine(page, 0, 5, 'S', ninth)
+  })
+
+  test('points_of_the_url_are_shown_and_those_off_the_mesh_dropped', async ({ page }) => {
+    // between the vertices: the values interpolated there
+    const inside: [number, number] = [30_123.4, 20_234.5]
+    const outside: [number, number] = [GRID.x0 + 100, GRID.y0 - 60]
+    await page.goto(
+      `/?result=${encodeURIComponent(gridUrl)}&vars=S,P&pins=${pinsQuery([outside, inside])}`,
+    )
+    await drawnAll(page, [S, P], 0)
+    await expect.poll(() => markers(page, 0)).toEqual(['1'])
+    await expectLine(page, 0, 1, 'S', inside)
+    await expectLine(page, 1, 1, 'P', inside)
+    await expect(page.locator('.course-status')).toHaveText('The pinned point is off the mesh.')
+    await expect.poll(() => urlPins(page)).toEqual([inside])
+    // a click off the mesh pins nothing and says so
+    await page.getByRole('button', { name: 'Remove point 1' }).click()
+    await expect(page.locator('.course-status')).toHaveText('')
+    await page.mouse.click(...(await pagePoint(page, outside)))
+    await expect(page.locator('.course-status')).toHaveText('The pinned point is off the mesh.')
+    await expect(page.locator('.pin-marker')).toHaveCount(0)
+    // the URL's points again when it changes (the browser's history): pinned anew
+    await page.goto(
+      `/?result=${encodeURIComponent(gridUrl)}&pins=${pinsQuery([inside, POINTS[2] ?? [0, 0]])}`,
+    )
+    await drawn(page, S, 0)
+    await expect.poll(() => markers(page)).toEqual(['1', '2'])
+  })
+
+  test('the_legend_by_keyboard', async ({ page }) => {
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&pins=${pinsQuery(POINTS)}`)
+    await drawn(page, S, 0)
+    await expect(page.locator('.course .line')).toHaveCount(3)
+    // Clear, then the remove buttons, in the order of the numbers
+    await page.getByRole('button', { name: 'Clear' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('button', { name: 'Remove point 1' })).toBeFocused()
+    // the focused entry's marker is highlighted
+    await expect(page.locator('.pin-marker[data-pin="1"]')).toHaveClass(/highlighted/)
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('button', { name: 'Remove point 2' })).toBeFocused()
+    await expect(page.locator('.pin-marker[data-pin="1"]')).not.toHaveClass(/highlighted/)
+    // Enter removes it, the focus goes to the next
+    await page.keyboard.press('Enter')
+    await expect.poll(() => markers(page)).toEqual(['1', '3'])
+    await expect(page.getByRole('button', { name: 'Remove point 3' })).toBeFocused()
+    await page.keyboard.press('Space')
+    // the last one: to the one before
+    await expect(page.getByRole('button', { name: 'Remove point 1' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.pin-marker')).toHaveCount(0)
+    await expect(page.locator('.course')).toBeFocused()
+  })
+
+  test('hover_a_line_or_an_entry_highlights_its_marker', async ({ page }) => {
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&vars=S,P&pins=${pinsQuery(POINTS)}`)
+    await drawnAll(page, [S, P], 0)
+    await expect(page.locator('.course .line')).toHaveCount(6)
+    const highlighted = page.locator('.pin-marker.highlighted')
+    await expect(highlighted).toHaveCount(0)
+    // the legend's entry: its marker in both panels, its lines, the others dimmed
+    await page.locator('.pin-entry[data-pin="2"]').hover()
+    await expect(highlighted).toHaveCount(2)
+    await expect(page.locator('.pin-marker.highlighted[data-pin="2"]')).toHaveCount(2)
+    await expect(page.locator('.course .line.highlighted[data-pin="2"]')).toHaveCount(2)
+    await expect(page.locator('.course .line.dimmed')).toHaveCount(4)
+    // a line of the plot
+    const point = page.locator('.course .lane').nth(1).locator('.line[data-pin="3"] .point').nth(2)
+    await point.hover()
+    await expect(page.locator('.pin-marker.highlighted[data-pin="3"]')).toHaveCount(2)
+    await expect(page.locator('.pin-entry.highlighted')).toHaveAttribute('data-pin', '3')
+    // a marker on the mesh: its entry and its lines
+    await page.mouse.move(
+      ...(await centreOf(page.locator('.view-panel').nth(0).locator('.pin-marker[data-pin="1"]'))),
+    )
+    await expect(page.locator('.pin-entry.highlighted')).toHaveAttribute('data-pin', '1')
+    await page.mouse.move(0, 0)
+    await expect(highlighted).toHaveCount(0)
+    await expect(page.locator('.course .line.dimmed')).toHaveCount(0)
+  })
+
+  test('adding_points_keeps_the_layout', async ({ page }) => {
+    await open(page, gridUrl, 'S,P', [S, P])
+    await page.mouse.click(...(await pagePoint(page, POINTS[0] ?? [0, 0])))
+    await expect(page.locator('.course .line')).toHaveCount(2)
+    const plot = await page.locator('.course .plot-box').boundingBox()
+    const stage = await page.locator('.stage').boundingBox()
+    await page.mouse.click(...(await pagePoint(page, POINTS[1] ?? [0, 0])))
+    await page.mouse.click(...(await pagePoint(page, POINTS[2] ?? [0, 0])))
+    await expect(page.locator('.course .line')).toHaveCount(6)
+    // the plot stays where it was, at its size: the legend grows below it
+    expect(await page.locator('.course .plot-box').boundingBox()).toEqual(plot)
+    expect(await page.locator('.stage').boundingBox()).toEqual(stage)
+  })
+
+  test('the_lines_grow_as_times_arrive_and_stay_while_they_load', async ({ page }) => {
+    const { store, url } = await ownStore('partial')
+    await page.goto(`/?result=${encodeURIComponent(url)}&pins=${pinsQuery(POINTS.slice(0, 2))}`)
+    await drawn(page, S, 0)
+    const lines = page.locator('.course .line')
+    await expect(lines).toHaveCount(2)
+    for (const k of [0, 1]) await expect(lines.nth(k).locator('.point')).toHaveCount(2)
+    // the run goes on; the new times load slowly: the lines stay as they are meanwhile
+    const next = join(dir, 'partial-next/result.zarr')
+    for (const array of ['fields/S', 'fields/P', `cells/${FIXTURE_CELL_VALUE}`]) {
+      await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
+    }
+    await writeFile(join(store, 'zarr.json.tmp'), await readFile(join(next, 'zarr.json')))
+    await rename(join(store, 'zarr.json.tmp'), join(store, 'zarr.json'))
+    delay = (path) => (/\/fields\/S\/c\/[23]/.test(path) ? 1_500 : 0)
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.locator('.course-loading')).toHaveText(/^Loading \d of 4 times/)
+    for (const k of [0, 1]) await expect(lines.nth(k).locator('.point')).toHaveCount(2)
+    for (const k of [0, 1]) {
+      await expect(lines.nth(k).locator('.point')).toHaveCount(4, { timeout: 15_000 })
+    }
+    for (const [k, um] of POINTS.slice(0, 2).entries()) {
+      const points = lines.nth(k).locator('.point')
+      for (let t = 0; t < 4; t++) {
+        relative1e6(
+          Number(await points.nth(t).getAttribute('data-value')),
+          fieldAt('S', t, tenth(um)),
+        )
+      }
+    }
+    await expect(page.locator('.course-loading')).toHaveCount(0)
+  })
+})
+
 test.describe('the shell at 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
@@ -1168,6 +1463,21 @@ test.describe('the shell at 390 px', () => {
     await page.mouse.click(x, y)
     await expect(page.locator('.course .lane')).toHaveCount(4)
     await expect(page.locator('.pin-marker')).toHaveCount(4)
+    await checkLayout(page, 390)
+  })
+
+  test('several_points_at_390_px', async ({ page }) => {
+    const eight = Array.from({ length: 8 }, (_, k) => centroid(4 * k + 3))
+    await page.goto(
+      `/?result=${encodeURIComponent(gridUrl)}&vars=S,P&pins=${pinsQuery(eight.slice(0, 3))}`,
+    )
+    await drawnAll(page, ['field:S', 'field:P'], 0)
+    await expect(page.locator('.course .line')).toHaveCount(6)
+    await checkLayout(page, 390)
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&vars=S,P&pins=${pinsQuery(eight)}`)
+    await drawnAll(page, ['field:S', 'field:P'], 0)
+    await expect(page.locator('.course .line')).toHaveCount(16)
+    await expect(page.locator('.pin-entry')).toHaveCount(8)
     await checkLayout(page, 390)
   })
 })
@@ -1244,6 +1554,49 @@ for (const size of SIZES) {
           await expect(page.locator('.probe-cursor').first()).toHaveAttribute('data-value', /./)
           await review(page, testInfo, `shell-fixture-${name.replaceAll('_', '-')}.png`)
         })
+      }
+    })
+  }
+}
+
+/**
+ * The screenshots of several pinned points, 3 and 8, with one and two variables, the fourth
+ * highlighted: for the review by eye, with `VIEWER_SHOTS` only.
+ */
+for (const size of SIZES) {
+  for (const scheme of ['light', 'dark'] as const) {
+    test.describe(`review pins ${String(size.width)} ${scheme}`, () => {
+      test.skip(process.env.VIEWER_SHOTS === undefined, 'a review by eye: VIEWER_SHOTS')
+      test.use({
+        viewport: { width: size.width, height: size.height },
+        deviceScaleFactor: size.scale,
+        colorScheme: scheme,
+      })
+
+      for (const vars of ['S', 'S,P']) {
+        for (const count of [3, 8]) {
+          const layers = vars.split(',').map((id) => `field:${id}`)
+          const name = `${String(size.width)}-${scheme}-${String(layers.length)}-${String(count)}`
+          test(`review_pins_${name}`, async ({ page }, testInfo) => {
+            const points = Array.from({ length: count }, (_, k) => centroid(8 * k + 3))
+            await page.goto(
+              `/?result=${encodeURIComponent(gridUrl)}&vars=${vars}&pins=${points
+                .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
+                .join(';')}`,
+            )
+            await drawnAll(page, layers, 0)
+            await timeSlider(page).focus()
+            await page.keyboard.press('ArrowRight')
+            await page.keyboard.press('ArrowRight')
+            await drawnAll(page, layers, 2)
+            await expect(page.locator('.course .point')).toHaveCount(
+              layers.length * count * TIMES.length,
+            )
+            if (count > 3) await page.locator('.pin-entry[data-pin="4"]').hover()
+            else await page.mouse.move(0, 0)
+            await review(page, testInfo, `shell-pins-${name}.png`)
+          })
+        }
       }
     })
   }

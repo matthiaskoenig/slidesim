@@ -1,7 +1,8 @@
 <!--
   The canvas of a panel: the renderer, pan and zoom by the pointer (drag, wheel, pinch, a double
-  click fits), the hover of the probe and the click which pins a point, the marker of the pinned
-  point and that of the probe of another panel; the slide under the mesh. Its camera is that of
+  click fits), the hover of the probe and the click which pins a point (on a point's marker: which
+  removes it), the numbered markers of the pinned points and that of the probe of another panel;
+  the slide under the mesh. Its camera is that of
   `camera`, which the panels share: a move here moves them all. It applies what it is given and
   tells when that is on the screen (`drawn`), and how the slide's tiles load (`slide`).
 -->
@@ -18,6 +19,7 @@ import {
 import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import type { CameraLink } from './camera'
+import { pinStyle, type Pin } from './pins'
 import type { MeshValues } from './types'
 
 const props = defineProps<{
@@ -28,8 +30,10 @@ const props = defineProps<{
   opacity: number
   edges: boolean
   tags: string[]
-  /** The pinned point, um. */
-  pin: [number, number] | undefined
+  /** The pinned points, by number. */
+  pins: Pin[]
+  /** The number of the point highlighted. */
+  highlight?: number | undefined
   /** The probe's point in another panel, um: marked here. */
   cursor?: [number, number] | undefined
   /** The camera the panels share. */
@@ -47,6 +51,10 @@ const emit = defineEmits<{
   /** The point under the pointer, um; null when it left the canvas. */
   hover: [um: [number, number] | null]
   pin: [um: [number, number]]
+  /** A click on the marker of point `n`. */
+  unpin: [n: number]
+  /** The pointer is over the marker of point `n`; undefined: it left it. */
+  highlight: [n: number | undefined]
   /** On the screen: the values of `key` in `range` (`lo,hi`). */
   drawn: [key: string, range: string]
   error: [message: string]
@@ -57,8 +65,10 @@ const emit = defineEmits<{
 const canvas = ref<HTMLCanvasElement>()
 /** The device is lost and not back yet. */
 const lost = ref(false)
-/** The pin's marker, CSS px of the canvas. */
-const marker = ref<[number, number]>()
+/** The markers of the pinned points, CSS px of the canvas. */
+const markers = ref<{ n: number; at: [number, number] }[]>([])
+/** The marker's radius as a target of the pointer, CSS px: its badge with some room. */
+const MARKER_HIT = 10
 /** The marker of the probe of another panel, CSS px of the canvas. */
 const cursorMarker = ref<[number, number]>()
 let renderer: Renderer | undefined
@@ -123,7 +133,7 @@ watch(
   ],
   apply,
 )
-watch([() => props.pin, () => props.cursor], placeMarkers)
+watch([() => props.pins, () => props.cursor], placeMarkers)
 
 /** Gives the renderer what the props say and draws. */
 function apply(): void {
@@ -160,7 +170,8 @@ function draw(): void {
 }
 
 function placeMarkers(): void {
-  marker.value = renderer && props.pin ? renderer.view.toPx(props.pin) : undefined
+  const view = renderer?.view
+  markers.value = view ? props.pins.map((p) => ({ n: p.n, at: view.toPx(p.um) })) : []
   cursorMarker.value = renderer && props.cursor ? renderer.view.toPx(props.cursor) : undefined
 }
 
@@ -180,6 +191,28 @@ function fit(): void {
 
 /** The mouse over the canvas (CSS px), while it is there: the probe follows a zoom under it. */
 let mouse: [number, number] | undefined
+
+/** The number of the marker at `at` (CSS px), the nearest one, if any. */
+function markerAt(at: [number, number]): number | undefined {
+  let best: number | undefined
+  let bestDistance = MARKER_HIT
+  for (const m of markers.value) {
+    const d = Math.hypot(m.at[0] - at[0], m.at[1] - at[1])
+    if (d <= bestDistance) {
+      best = m.n
+      bestDistance = d
+    }
+  }
+  return best
+}
+
+/** The marker under the mouse, which it highlights. */
+const overMarker = ref<number>()
+function hoverMarker(n: number | undefined): void {
+  if (n === overMarker.value) return
+  overMarker.value = n
+  emit('highlight', n)
+}
 
 /** The probe at the mouse again, after the view moved under it. */
 function hoverAgain(): void {
@@ -227,7 +260,10 @@ function onPointerMove(event: PointerEvent): void {
   const before = pointers.get(event.pointerId)
   if (!renderer) return
   if (!before) {
-    if (event.pointerType === 'mouse') emit('hover', renderer.view.toUm(at))
+    if (event.pointerType === 'mouse') {
+      emit('hover', renderer.view.toUm(at))
+      hoverMarker(markerAt(at))
+    }
     return
   }
   pointers.set(event.pointerId, at)
@@ -256,10 +292,17 @@ function onPointerMove(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   if (!pointers.delete(event.pointerId)) return
   if (press?.id === event.pointerId && !press.moved && renderer) {
-    const um = renderer.view.toUm(point(event))
-    emit('pin', um)
-    // a touch has no hover: the probe reads where it pinned
-    if (event.pointerType !== 'mouse') emit('hover', um)
+    const at = point(event)
+    const n = markerAt(at)
+    if (n !== undefined) {
+      emit('unpin', n)
+      hoverMarker(undefined)
+    } else {
+      const um = renderer.view.toUm(at)
+      emit('pin', um)
+      // a touch has no hover: the probe reads where it pinned
+      if (event.pointerType !== 'mouse') emit('hover', um)
+    }
   }
   press = undefined
   pinch = pointers.size >= 2 ? pinchOf() : undefined
@@ -286,6 +329,7 @@ function onLeave(event: PointerEvent): void {
   if (event.pointerType !== 'mouse') return
   mouse = undefined
   emit('hover', null)
+  hoverMarker(undefined)
 }
 </script>
 
@@ -295,6 +339,7 @@ function onLeave(event: PointerEvent): void {
       ref="canvas"
       role="img"
       :aria-label="description"
+      :class="{ 'over-marker': overMarker !== undefined }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -304,17 +349,24 @@ function onLeave(event: PointerEvent): void {
       @dblclick="fit"
     ></canvas>
     <svg
-      v-if="marker"
+      v-for="m in markers"
+      :key="m.n"
       class="pin-marker"
-      width="18"
-      height="18"
-      viewBox="0 0 18 18"
-      :style="{ left: `${String(marker[0] - 9)}px`, top: `${String(marker[1] - 9)}px` }"
+      :class="{ highlighted: m.n === highlight }"
+      :data-pin="String(m.n)"
+      width="22"
+      height="22"
+      viewBox="0 0 22 22"
+      :style="{
+        ...pinStyle(m.n),
+        left: `${String(m.at[0] - 11)}px`,
+        top: `${String(m.at[1] - 11)}px`,
+      }"
       aria-hidden="true"
     >
-      <circle cx="9" cy="9" r="6" class="halo" />
-      <circle cx="9" cy="9" r="6" class="ring" />
-      <circle cx="9" cy="9" r="1.5" class="dot" />
+      <circle cx="11" cy="11" r="8" class="halo" />
+      <circle cx="11" cy="11" r="8" class="ring" />
+      <text x="11" y="11" text-anchor="middle" dominant-baseline="central">{{ m.n }}</text>
     </svg>
     <svg
       v-if="cursorMarker"
@@ -371,20 +423,38 @@ canvas {
   stroke-linecap: round;
 }
 
+canvas.over-marker {
+  cursor: pointer;
+}
+
+/* a badge of the point's colour with its number, ringed light on dark: on any colour of a map */
+.pin-marker {
+  overflow: visible;
+  transition: transform 0.12s;
+}
+
+.pin-marker.highlighted {
+  z-index: 1;
+  transform: scale(1.3);
+}
+
 .pin-marker .halo {
   fill: none;
-  stroke: rgb(15 15 15);
+  stroke: rgb(15 15 15 / 85%);
   stroke-width: 4;
 }
 
 .pin-marker .ring {
-  fill: none;
+  fill: var(--pin);
   stroke: rgb(255 255 255);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
-.pin-marker .dot {
-  fill: rgb(255 255 255);
+.pin-marker text {
+  fill: var(--pin-ink);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice {

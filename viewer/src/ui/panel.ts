@@ -1,7 +1,7 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
 // the frame of the time shown, the range over all written times (widened as the times arrive),
-// the value at the probe and the time course of the pinned point. The time, the probe and the
-// pinned point are the viewer's, shared by all panels; so is the loader of frames, which loads a
+// the value at the probe and the time courses of the pinned points. The time, the probe and the
+// pinned points are the viewer's, shared by all panels; so is the loader of frames, which loads a
 // frame asked for by two panels once. A panel lives in an effect scope of its own: `dispose()`
 // stops its watchers and cancels its loads.
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
@@ -15,7 +15,13 @@ import type { Scale } from './session'
 import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
 
-/** What the panels share: the source, its loader, the time, the probe and the pinned point. */
+/** A pinned point where the mesh has it. */
+export interface PinnedHit {
+  key: string
+  hit: Hit
+}
+
+/** What the panels share: the source, its loader, the time, the probe and the pinned points. */
 export interface PanelContext {
   source: ResultSource
   loader: FrameLoader
@@ -25,7 +31,8 @@ export interface PanelContext {
   /** The time index shown. */
   t: Ref<number>
   hoverHit: Ref<Hit | undefined>
-  pinHit: Ref<Hit | undefined>
+  /** The pinned points, by number: each its key (`pinKey`) and its place in the mesh. */
+  pins: Ref<PinnedHit[]>
   /** A load failed (a cancelled one too: the viewer tells them apart). */
   fail: (error: unknown) => void
   /** The frame of a panel loaded: a failure shown before is over. */
@@ -253,41 +260,56 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     return Number.isNaN(v) ? undefined : v
   })
 
-  // the time course of the pinned point: a new point starts again, more times add to it
-  const course = shallowRef<CoursePoint[]>([])
+  // the time courses of the pinned points, by point: one load of a time serves every point which
+  // needs it; a new point loads its own while the others' stay shown, more times add to each
+  const courses = shallowRef<Record<string, CoursePoint[]>>({})
   const courseProgress = ref<[number, number]>()
   let courseController: AbortController | undefined
-  let courseKnown: { hit: Hit; points: CoursePoint[] } | undefined
   watch(
-    [ctx.pinHit, written],
-    ([hit, w]) => {
+    [ctx.pins, written],
+    ([pins, w]) => {
       courseController?.abort()
       courseController = undefined
       courseProgress.value = undefined
-      if (courseKnown?.hit !== hit) {
-        courseKnown = undefined
-        course.value = []
-      }
-      if (!hit) return
-      const have = courseKnown?.points ?? []
-      if (have.length >= w) return
+      const have = Object.fromEntries(
+        pins.flatMap((p) => {
+          const points = courses.value[p.key]
+          return points ? [[p.key, points]] : []
+        }),
+      )
+      if (Object.keys(have).length !== Object.keys(courses.value).length) courses.value = have
+      const need = pins.filter((p) => (have[p.key]?.length ?? 0) < w)
+      if (need.length === 0) return
+      const from = Math.min(...need.map((p) => have[p.key]?.length ?? 0))
       const controller = new AbortController()
       courseController = controller
-      let done = have.length
+      let done = from
       courseProgress.value = [done, w]
       Promise.all(
-        Array.from({ length: w - have.length }, async (_, i) => {
-          const k = have.length + i
+        Array.from({ length: w - from }, async (_, i) => {
+          const k = from + i
           const values = await loader.load(layer, k, { signal: controller.signal })
           done++
           if (!controller.signal.aborted) courseProgress.value = [done, w]
-          return { t: k, time: source.times[k] ?? 0, value: sample(layer, values, hit, cellIndex) }
+          return values
         }),
       )
-        .then((points) => {
+        .then((frames) => {
           if (controller.signal.aborted) return
-          courseKnown = { hit, points: [...have, ...points] }
-          course.value = courseKnown.points
+          const next = { ...have }
+          for (const p of need) {
+            const known = have[p.key] ?? []
+            const added = frames.slice(known.length - from).map((values, i) => {
+              const k = known.length + i
+              return {
+                t: k,
+                time: source.times[k] ?? 0,
+                value: sample(layer, values, p.hit, cellIndex),
+              }
+            })
+            next[p.key] = [...known, ...added]
+          }
+          courses.value = next
           courseProgress.value = undefined
         })
         .catch(ctx.fail)
@@ -344,7 +366,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       range,
       rangeNote,
       probeValue,
-      course,
+      courses,
       courseProgress,
       drawn,
       drawnRange,

@@ -46,6 +46,28 @@
 
   --_axis-width: var(--sbmlsim-axis-width, 1px);
   --_curve-width: var(--sbmlsim-curve-width, 1.8px);
+
+  /*
+   * The pinned points, by number: a categorical palette of eight hues, each stepped for the light
+   * and for the dark background (validated for colour-vision deficiencies, the neighbours in this
+   * order apart), and the ink of the number written on each, the one of more contrast.
+   */
+  --_pin-1: light-dark(rgb(37 125 224), rgb(51 140 237)); /* blue */
+  --_pin-2: light-dark(rgb(244 114 48), rgb(231 102 36)); /* orange */
+  --_pin-3: light-dark(rgb(0 184 148), rgb(0 168 136)); /* aqua */
+  --_pin-4: light-dark(rgb(242 166 0), rgb(210 142 5)); /* yellow */
+  --_pin-5: light-dark(rgb(238 127 172), rgb(226 77 139)); /* magenta */
+  --_pin-6: light-dark(rgb(0 138 23), rgb(10 172 35)); /* green */
+  --_pin-7: light-dark(rgb(106 76 226), rgb(152 135 239)); /* violet */
+  --_pin-8: light-dark(rgb(236 70 71), rgb(235 98 99)); /* red */
+  --_pin-ink-1: rgb(11 11 11);
+  --_pin-ink-2: rgb(11 11 11);
+  --_pin-ink-3: rgb(11 11 11);
+  --_pin-ink-4: rgb(11 11 11);
+  --_pin-ink-5: rgb(11 11 11);
+  --_pin-ink-6: light-dark(rgb(255 255 255), rgb(11 11 11));
+  --_pin-ink-7: light-dark(rgb(255 255 255), rgb(11 11 11));
+  --_pin-ink-8: rgb(11 11 11);
 }
 
 /*
@@ -63,6 +85,30 @@
     --_accent: var(--sbmlsim-accent, rgb(59 91 219));
     --_error: var(--sbmlsim-error, rgb(196 61 0));
     --_shadow: var(--sbmlsim-shadow, 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 10%));
+    --_pin-1: rgb(37 125 224);
+    --_pin-2: rgb(244 114 48);
+    --_pin-3: rgb(0 184 148);
+    --_pin-4: rgb(242 166 0);
+    --_pin-5: rgb(238 127 172);
+    --_pin-6: rgb(0 138 23);
+    --_pin-7: rgb(106 76 226);
+    --_pin-8: rgb(236 70 71);
+    --_pin-ink-6: rgb(255 255 255);
+    --_pin-ink-7: rgb(255 255 255);
+  }
+
+  /* the dark steps of the points, which have no public token, for a dark scheme by name */
+  :host([theme='dark']) {
+    --_pin-1: rgb(51 140 237);
+    --_pin-2: rgb(231 102 36);
+    --_pin-3: rgb(0 168 136);
+    --_pin-4: rgb(210 142 5);
+    --_pin-5: rgb(226 77 139);
+    --_pin-6: rgb(10 172 35);
+    --_pin-7: rgb(152 135 239);
+    --_pin-8: rgb(235 98 99);
+    --_pin-ink-6: rgb(11 11 11);
+    --_pin-ink-7: rgb(11 11 11);
   }
 }
 
