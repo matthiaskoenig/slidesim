@@ -294,7 +294,7 @@ impl Edges {
     }
 
     /// The edge `e` with its coefficients.
-    fn edge(&self, e: usize) -> Edge {
+    pub(crate) fn edge(&self, e: usize) -> Edge {
         Edge::new(self.ends[e], self.steady[e], self.mass[e])
     }
 

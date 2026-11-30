@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 parallel = { path = "../parallel" }
 petsc-sys.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
-rayon.workspace = true
 test-support = { path = "../test-support" }

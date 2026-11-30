@@ -556,7 +556,10 @@ impl Problem {
             .collect::<Result<Vec<_>>>()?;
         // The steady terms and the mass term from the Jacobian, whose shift is still 0: there it
         // is the steady terms.
-        let [steady, mass] = jacobian.borrow().assemble_terms()?;
+        let [mut steady, mut mass] = jacobian.borrow().assemble_terms()?;
+        // Every matrix of the problem which PETSc multiplies with, on the threads.
+        steady.set_mult(parallel)?;
+        mass.set_mult(parallel)?;
         let dirichlet_values = local_with_dirichlet(&disc, &dirichlet)?;
         let mut lift = disc.global_vector()?;
         jacobian
@@ -566,9 +569,10 @@ impl Problem {
         let edges = Arc::clone(jacobian.borrow().edges().expect("a low-order operator"));
         let afc = Afc::new(&disc, &free, edges, dirichlet_values, parallel)?;
         // The Jacobian of the Newton iterations, in the pattern of the low-order operator.
-        let krylov = jacobian
+        let mut krylov = jacobian
             .borrow()
-            .assemble_limited(afc.correction.linearization())?;
+            .assemble_limited(afc.correction.linearization(), parallel)?;
+        krylov.set_mult(parallel)?;
         let lumped_mass = lumped_mass(&disc, &fine.porosity)?;
         let upwind_rate = upwind_rate(&disc, afc.correction.edges(), &lumped_mass)?;
         let equation = Equation {
@@ -578,6 +582,7 @@ impl Problem {
             data: Rc::clone(&data),
             jacobian,
             afc: RefCell::new(afc),
+            parallel: parallel.clone(),
             built_shift: 0.0,
             preconditioner_builds: 0,
             build_reasons: BuildReasons::default(),
@@ -630,7 +635,8 @@ impl Problem {
         // The SNES sets the same operators when it solves; set here, configure_multigrid checks
         // the levels against them.
         ksp.set_operators(&krylov, &krylov)?;
-        let multigrid = configure_multigrid(&mut ksp, mesh, &level_operators, symmetric)?;
+        let mut multigrid = configure_multigrid(&mut ksp, mesh, &level_operators, symmetric)?;
+        multigrid.set_mult(parallel)?;
         ts.set_from_options()?;
         // The nonlinear solve to the tolerance of the linear solves, unless the options set its
         // tolerances (which set_from_options applied).
@@ -2322,6 +2328,9 @@ struct Equation {
     jacobian: Rc<RefCell<Transport>>,
     /// The limited fluxes.
     afc: RefCell<Afc>,
+    /// The threads of the process: of the limiter, the values of the Jacobian and the multiply
+    /// of the assembled matrices.
+    parallel: Parallel,
     /// The shift the multigrid preconditioner was built at, and the matrices of its levels
     /// assembled at: within the factor [`PRECONDITIONER_RANGE`] of the shift of the time
     /// integration.
@@ -2600,9 +2609,11 @@ impl Equation {
         let afc = self.afc.get_mut();
         afc.fluxes(u, u_t, false)?;
         let krylov = self.krylov.as_mut().expect("set by Problem::new");
-        self.jacobian
-            .borrow()
-            .reassemble_limited(krylov, afc.correction.linearization())?;
+        self.jacobian.borrow().reassemble_limited(
+            krylov,
+            afc.correction.linearization(),
+            &self.parallel,
+        )?;
         if self.multigrid.is_none() {
             // The preconditioner the options chose, of the Jacobian.
             return Ok(true);

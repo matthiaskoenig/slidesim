@@ -20,11 +20,13 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=write_failure_of_process_0_is_on_every_process) \
 | test(=failing_cell_block_agrees_on_2_processes) \
 | test(=panicking_cell_block_agrees_on_2_processes) \
+| (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
 | binary_id(slidesim::cli) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes) \
-                                  | test(=driven_bitwise_across_threads)))\
+                                  | test(=driven_bitwise_across_threads) \
+                                  | test(=transport_bitwise_across_threads)))\
 """
 threads-required = "num-test-threads"
 
@@ -37,6 +39,8 @@ across-threads = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = """
 test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_the_owner$/)) \
+| test(=threaded_mat_mult_equals_petsc) | test(=threaded_step_keeps_petsc_on_owner) \
+| test(/coo_values_bitwise_unchanged$/) \
 | test(=caught_panic_on_a_pool_thread_does_not_end_the_run) \
 | test(=failing_cell_block_names_the_cell_on_threads) \
 | test(=failing_cell_block_agrees_on_2_processes) \
@@ -55,11 +59,12 @@ test-group = "across-threads"
 #   them; the toy lobule and the SPT toy study stay, end to end through the CLI, its outputs on 1
 #   and 3 threads too), the convergence orders of the flow on the tagged mesh and of the
 #   conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders on the
-#   square meshes stay), and the 2-process runs of the mesh, the flow and the multigrid (14 to
-#   28 s; their other parallel tests stay).
+#   square meshes stay), the multiply on threads of the levels of the 7 lobules against PETSc's
+#   (35 s locally; that of a small matrix in petsc's threads tests stays), and the 2-process
+#   runs of the mesh, the flow and the multigrid (14 to 28 s; their other parallel tests stay).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
-#   locally), its runs on the coarse lobule (20 to 40 s each) and the builds of the summary on the
+#   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs on the coarse lobule (20 to 40 s each) and the builds of the summary on the
 #   generated lobule (12 s locally; its conservation, front, outputs and errors stay).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
@@ -78,12 +83,14 @@ not (
                                    | test(=reference_finds_a_safe_pass) \
                                    | test(=remainder_never_takes_more_than_the_element_holds) \
                                    | test(=summary_reports_builds_by_reason) \
-                                   | test(=driven_bitwise_across_threads)))
+                                   | test(=driven_bitwise_across_threads) \
+                                   | test(=transport_bitwise_across_threads)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
                              | test(=conservative_velocity_order)))
-  | (binary_id(pde::multigrid) & test(=iterations_bounded))
+  | (binary_id(pde::multigrid) & (test(=iterations_bounded) \
+                                  | test(=threaded_mat_mult_equals_petsc)))
   | ((binary_id(mesh::mesh) | binary_id(pde::flow) | binary_id(pde::multigrid)) \
      & test(=parallel_on_2_processes))
 )

@@ -1288,9 +1288,11 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "mesher",
  "parallel",
  "petsc",
  "rayon",
+ "serde_json",
  "test-support",
  "thiserror",
 ]

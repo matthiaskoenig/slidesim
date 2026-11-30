@@ -2,6 +2,7 @@
 //! operator discretized again on every level.
 
 use mesh::Mesh;
+use parallel::Parallel;
 use petsc::{Ksp, Matrix, Vector};
 
 use crate::discretization::Counts;
@@ -279,6 +280,24 @@ impl Multigrid {
     /// operator the Krylov method applies.
     pub fn finest(&self) -> &Matrix {
         self.assembled.last().expect("a multigrid has a level")
+    }
+
+    /// The operators of the levels assembled, coarse first: the matrices of the smoothers, of
+    /// the residuals of the levels and of the coarse solve.
+    pub fn assembled(&self) -> &[Matrix] {
+        &self.assembled
+    }
+
+    /// Makes the multiply of the assembled levels run on the threads of `parallel`
+    /// ([`Matrix::set_mult`]): of their smoothers and residuals, and of the coarse solve where
+    /// it multiplies (the algebraic multigrid of several processes, whose own levels stay
+    /// PETSc's). The results stay those of PETSc's multiply, bit for bit. Through
+    /// [`Multigrid::set_shift`] too, which sets their values only.
+    pub fn set_mult(&mut self, parallel: &Parallel) -> Result<()> {
+        for matrix in &mut self.assembled {
+            matrix.set_mult(parallel)?;
+        }
+        Ok(())
     }
 
     /// Sets the interval of the Chebyshev smoother of the finest level from a bound of the

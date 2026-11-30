@@ -1,11 +1,55 @@
-//! `Mat`: shell matrices backed by Rust operators, and AIJ matrices assembled from COO.
+//! `Mat`: shell matrices backed by Rust operators, and AIJ matrices assembled from COO, whose
+//! multiply may run on threads ([`Matrix::set_mult`]).
 
-use std::ffi::c_void;
-use std::ptr::null_mut;
+use std::ffi::{CStr, c_void};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use parallel::Parallel;
+use rayon::prelude::*;
 
 use crate::error::callback;
 use crate::error::{check, ensure_alive};
-use crate::{AsVec, AsVecMut, Comm, Error, Result, VecMut, VecRef, alive, chk, sys, to_int};
+use crate::{
+    AsVec, AsVecMut, Comm, Error, Result, VecMut, VecRef, alive, chk, is_owner, string_from, sys,
+    to_int,
+};
+
+/// The rows of a block of the multiply on threads ([`Matrix::set_mult`]): about 7,000 products
+/// on the meshes of P1 triangles (7 entries a row), 5 to 10 microseconds, enough to make the
+/// cost of handing a block to a thread small, and blocks enough per thread on the finest levels
+/// (12 on the lobule's 12,000 rows, 80 on the 82,000 of the 7 lobules). The results do not
+/// depend on it: every row is summed by one thread, in its order.
+const MULT_BLOCK: usize = 1024;
+
+/// The name of the threads ([`Parallel`]) of a block of an AIJ matrix whose multiply is
+/// [`Matrix::set_mult`]'s, composed with the block.
+const PARALLEL: &CStr = c"slidesim_parallel";
+
+/// The calls of the multiply of [`Matrix::set_mult`] in this process, and its blocks of rows
+/// which ran on a thread other than PETSc's owner, for the tests (see [`threaded_mults`]).
+static MULTS: AtomicUsize = AtomicUsize::new(0);
+static BLOCKS_OFF_OWNER: AtomicUsize = AtomicUsize::new(0);
+
+/// What the multiply of [`Matrix::set_mult`] did in this process so far ([`threaded_mults`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadedMults {
+    /// The calls of `MatMult` and `MatMultAdd` of a `MATSEQAIJ` matrix or block it answered.
+    pub calls: usize,
+    /// The blocks of rows of those calls which a thread of the pool ran, not PETSc's owner.
+    pub blocks_off_owner: usize,
+}
+
+/// What the multiply of [`Matrix::set_mult`] did in this process so far: for the tests, which
+/// check that PETSc's multiply calls it and that the threads of the pool take part.
+#[doc(hidden)]
+pub fn threaded_mults() -> ThreadedMults {
+    ThreadedMults {
+        calls: MULTS.load(Ordering::Relaxed),
+        blocks_off_owner: BLOCKS_OFF_OWNER.load(Ordering::Relaxed),
+    }
+}
 
 /// A linear operator applied by Rust code: the context of a shell matrix.
 ///
@@ -209,6 +253,87 @@ impl Matrix {
         Ok(())
     }
 
+    /// `z = y + A x`.
+    pub fn mult_add(&self, x: &impl AsVec, y: &impl AsVec, z: &mut impl AsVecMut) -> Result<()> {
+        chk!(unsafe { sys::MatMultAdd(self.raw, x.as_raw(), y.as_raw(), z.as_raw()) });
+        Ok(())
+    }
+
+    /// Makes `MatMult` and `MatMultAdd` of this AIJ matrix (from [`Matrix::aij_coo`], or its
+    /// [`Matrix::duplicate`]) run on the threads of `parallel`: of the `MATSEQAIJ` matrix on one
+    /// process, and of both `MATSEQAIJ` blocks of a `MATMPIAIJ` matrix on several (the diagonal
+    /// and the off-diagonal block, whose operations the multiply of `MATMPIAIJ` calls around its
+    /// scatter of the entries of other processes, which stays PETSc's). `MatSetOperation` on
+    /// the blocks: the values may change ([`Matrix::set_values_coo`]), the operations stay. A
+    /// [`Matrix::duplicate`] has PETSc's own multiply again.
+    ///
+    /// Each row is summed by one thread in blocks of [`MULT_BLOCK`] rows, in the order of PETSc's
+    /// own kernel (`MatMult_SeqAIJ`, `MatMultAdd_SeqAIJ`): from zero (from the entry of `y`,
+    /// for `MatMultAdd`) the products of the entries of the row with `x`, one by one in the
+    /// order of the columns of the row. So the results are those of PETSc's kernel bit for bit,
+    /// where PETSc sums in that order: without its inode kernels (which sum the products in
+    /// pairs; PETSc takes them where 20 % of the rows or more share the pattern of the row
+    /// before, which no matrix of P1 elements has) and its AVX-512 kernel (a build with
+    /// `-march=native` on a CPU with AVX-512F; it sums in 8 lanes): there the results are those
+    /// of every other machine. They do not depend on the number of threads. The threads read the
+    /// arrays of the matrix and the vectors, which the owner of PETSc takes and gives back
+    /// around them: PETSc is called on its owner only.
+    ///
+    /// Errors: the matrix is not AIJ (`PETSC_ERR_SUP`).
+    pub fn set_mult(&mut self, parallel: &Parallel) -> Result<()> {
+        let mult = threaded_mult as unsafe extern "C" fn(_, _, _) -> _;
+        let mult_add = threaded_mult_add as unsafe extern "C" fn(_, _, _, _) -> _;
+        for block in self.seq_blocks()? {
+            let context = Box::into_raw(Box::new(parallel.clone()));
+            // SAFETY: a valid matrix; PETSc owns the context from here (it replaces one composed
+            // before) and frees it with `drop_parallel` when the block is destroyed.
+            let composed = check(
+                unsafe {
+                    sys::PetscObjectContainerCompose(
+                        block.cast(),
+                        PARALLEL.as_ptr(),
+                        context.cast(),
+                        Some(drop_parallel),
+                    )
+                },
+                "PetscObjectContainerCompose",
+            );
+            if let Err(e) = composed {
+                drop(unsafe { Box::from_raw(context) });
+                return Err(e);
+            }
+            // SAFETY: the functions have the signatures PETSc casts them back to.
+            chk!(unsafe { sys::MatSetOperation(block, sys::MATOP_MULT, erase(mult as *const ())) });
+            chk!(unsafe {
+                sys::MatSetOperation(block, sys::MATOP_MULT_ADD, erase(mult_add as *const ()))
+            });
+        }
+        Ok(())
+    }
+
+    /// The `MATSEQAIJ` matrices of this AIJ matrix: itself, or the diagonal and the off-diagonal
+    /// block of a `MATMPIAIJ` matrix. Errors for any other type.
+    fn seq_blocks(&self) -> Result<Vec<sys::Mat>> {
+        let mut name = null();
+        chk!(unsafe { sys::MatGetType(self.raw, &mut name) });
+        // SAFETY: PETSc's name of the type, valid while the matrix is.
+        let name = unsafe { string_from(name) }.unwrap_or_default();
+        let is = |t: &[u8]| t.strip_suffix(b"\0") == Some(name.as_bytes());
+        if is(sys::MATSEQAIJ) {
+            Ok(vec![self.raw])
+        } else if is(sys::MATMPIAIJ) {
+            let (mut diagonal, mut off) = (null_mut(), null_mut());
+            // SAFETY: a valid MPIAIJ matrix; its blocks stay valid while it is.
+            chk!(unsafe { sys::MatMPIAIJGetSeqAIJ(self.raw, &mut diagonal, &mut off, null_mut()) });
+            Ok(vec![diagonal, off])
+        } else {
+            Err(Error::new(
+                sys::PETSC_ERR_SUP,
+                format!("a multiply on threads of a matrix of the type {name:?}: of AIJ only"),
+            ))
+        }
+    }
+
     /// `s_i = sum_j |a_ij|`, the sums of the absolute values of the rows (`MatGetRowSumAbs`).
     pub fn row_sums_abs(&self, s: &mut impl AsVecMut) -> Result<()> {
         chk!(unsafe { sys::MatGetRowSumAbs(self.raw, s.as_raw()) });
@@ -254,6 +379,268 @@ unsafe extern "C" fn shell_diagonal(a: sys::Mat, d: sys::Vec) -> sys::PetscError
         // SAFETY: as in `shell_mult`.
         let op = unsafe { operator(a) }?;
         op.diagonal(&mut unsafe { VecMut::lent(d) })
+    })
+}
+
+/// The arrays of a `MATSEQAIJ` matrix in compressed sparse rows: the entries of row `r` are
+/// `values[offsets[r]..offsets[r + 1]]` in the columns `columns[...]` (the same range), with
+/// `cols` columns.
+struct SeqAijArrays<'a> {
+    offsets: &'a [sys::PetscInt],
+    columns: &'a [sys::PetscInt],
+    values: &'a [f64],
+    cols: usize,
+}
+
+/// The arrays of the `MATSEQAIJ` matrix `a`, in PETSc's memory.
+///
+/// # Safety
+/// `a` is a valid `MATSEQAIJ` matrix whose arrays nothing changes for `'a`.
+unsafe fn seq_aij_arrays<'a>(a: sys::Mat) -> Result<SeqAijArrays<'a>> {
+    let (mut rows, mut cols) = (0, 0);
+    chk!(unsafe { sys::MatGetLocalSize(a, &mut rows, &mut cols) });
+    let (mut offsets, mut columns, mut values) = (null(), null(), null_mut());
+    let mut memory = sys::PETSC_MEMTYPE_HOST;
+    chk!(unsafe {
+        sys::MatSeqAIJGetCSRAndMemType(a, &mut offsets, &mut columns, &mut values, &mut memory)
+    });
+    if memory != sys::PETSC_MEMTYPE_HOST {
+        return Err(Error::new(
+            sys::PETSC_ERR_SUP,
+            "a multiply on threads of a matrix in the memory of a device",
+        ));
+    }
+    /// The `n` entries at `ptr`, which may be null where `n` is 0 (an empty block).
+    ///
+    /// # Safety
+    /// `ptr` points to `n` entries, valid for `'a`.
+    unsafe fn slice<'a, T>(ptr: *const T, n: usize) -> &'a [T] {
+        if n == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, n) }
+        }
+    }
+    let rows = rows as usize;
+    // SAFETY: PETSc's arrays of the rows: `rows + 1` offsets, and as many columns and values as
+    // the last offset says.
+    let offsets = unsafe { slice(offsets, rows + 1) };
+    let entries = offsets[rows] as usize;
+    let arrays = SeqAijArrays {
+        offsets,
+        columns: unsafe { slice(columns, entries) },
+        values: unsafe { slice(values.cast_const(), entries) },
+        cols: cols as usize,
+    };
+    // The layout the multiply relies on ([`rows_from`]), as PETSc's own kernels: checked in
+    // debug builds.
+    debug_assert!(
+        offsets[0] == 0
+            && offsets.windows(2).all(|w| w[0] <= w[1])
+            && arrays
+                .columns
+                .iter()
+                .all(|&c| c >= 0 && (c as usize) < arrays.cols),
+        "the arrays of an assembled MATSEQAIJ matrix"
+    );
+    Ok(arrays)
+}
+
+/// Where the sums of the rows of a multiply start: at zero (`y = A x`), at the entries of the
+/// output (`y = y + A x` in place), or at those of another vector (`z = y + A x`).
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    Zero,
+    Output,
+    Of(&'a [f64]),
+}
+
+/// The rows of `a` from `first` on, one per entry of `out`: each from its `start`, the products
+/// of its entries with `x` added one by one in the order of its columns (PETSc's
+/// `PetscSparseDensePlusDot` without unrolling). Returns the number of rows with entries.
+///
+/// Panics unless `out` holds rows of `a` and `x` an entry per column.
+fn rows(a: &SeqAijArrays<'_>, x: &[f64], start: Start<'_>, first: usize, out: &mut [f64]) -> usize {
+    assert!(first + out.len() < a.offsets.len() && x.len() == a.cols);
+    match start {
+        Start::Zero => rows_from(a, x, first, out, |_, _| 0.0),
+        Start::Output => rows_from(a, x, first, out, |_, out| out),
+        Start::Of(y) => {
+            assert!(first + out.len() <= y.len());
+            // SAFETY: `y` has an entry for each row of `out` (checked above).
+            rows_from(a, x, first, out, |r, _| unsafe { *y.get_unchecked(r) })
+        }
+    }
+}
+
+/// [`rows`] with the start `start(row, entry of out)` of the sum of each row.
+#[inline(always)]
+fn rows_from(
+    a: &SeqAijArrays<'_>,
+    x: &[f64],
+    first: usize,
+    out: &mut [f64],
+    start: impl Fn(usize, f64) -> f64,
+) -> usize {
+    let SeqAijArrays {
+        offsets,
+        columns,
+        values,
+        ..
+    } = *a;
+    let mut nonzero = 0;
+    for (k, out) in out.iter_mut().enumerate() {
+        let r = first + k;
+        // SAFETY: `r + 1` is an offset of `a` (checked by `rows`); the offsets of an assembled
+        // matrix increase up to the number of its entries, the length of `columns` and `values`
+        // (`seq_aij_arrays`), and its columns are below `cols`, the length of `x` (checked by
+        // `rows`): PETSc's own kernel relies on the same.
+        let (begin, end) = unsafe {
+            (
+                *offsets.get_unchecked(r) as usize,
+                *offsets.get_unchecked(r + 1) as usize,
+            )
+        };
+        let mut sum = start(r, *out);
+        nonzero += usize::from(end > begin);
+        for e in begin..end {
+            unsafe {
+                sum +=
+                    values.get_unchecked(e) * x.get_unchecked(*columns.get_unchecked(e) as usize);
+            }
+        }
+        *out = sum;
+    }
+    nonzero
+}
+
+/// `z = A x`, or `z = y + A x` with `y` (`y` may be `z`), on the threads of the matrix (see
+/// [`Matrix::set_mult`]), with PETSc's count of its flops.
+///
+/// # Safety
+/// `a` is a `MATSEQAIJ` matrix, and `x`, `y` and `z` are valid vectors for the call, `x` not `z`.
+unsafe fn multiply(a: sys::Mat, x: sys::Vec, y: Option<sys::Vec>, z: sys::Vec) -> Result<()> {
+    let mut context: *mut c_void = null_mut();
+    chk!(unsafe {
+        sys::PetscObjectContainerQuery(a.cast(), PARALLEL.as_ptr(), (&raw mut context).cast())
+    });
+    if context.is_null() {
+        return Err(Error::new(
+            sys::PETSC_ERR_PLIB,
+            "the multiply of Matrix::set_mult on a matrix without its threads",
+        ));
+    }
+    // SAFETY: the context `set_mult` composed with the matrix, which keeps it while it lives.
+    let parallel = unsafe { &*context.cast::<Parallel>() };
+    // SAFETY: PETSc changes no array of the matrix while it multiplies with it.
+    let arrays = unsafe { seq_aij_arrays(a) }?;
+    let rows = arrays.offsets.len() - 1;
+    let size = |what: &str, n: usize, expected: usize| {
+        if n == expected {
+            Ok(())
+        } else {
+            Err(Error::new(
+                sys::PETSC_ERR_ARG_SIZ,
+                format!(
+                    "{what} of {n} entries for a block of {rows} rows and {} columns",
+                    arrays.cols
+                ),
+            ))
+        }
+    };
+    // SAFETY: the vectors are valid for the call, and nothing else uses `z` meanwhile; where `y`
+    // is `z`, it is read through `z` alone.
+    let x = unsafe { VecRef::lent(x) };
+    let mut z = unsafe { VecMut::lent(z) };
+    // `None` for `y = A x`, `Some(None)` for `z = z + A x`, else `Some(Some(y))`.
+    let start = y.map(|y| if y == z.as_raw() { None } else { Some(y) });
+    let nonzero = x.with_array(|x| -> Result<usize> {
+        size("x", x.len(), arrays.cols)?;
+        let mut into_z = |start: Start<'_>| -> Result<usize> {
+            z.with_array_mut(|z| {
+                size("z", z.len(), rows)?;
+                Ok(on_threads(parallel, &arrays, x, start, z))
+            })?
+        };
+        match start {
+            None => into_z(Start::Zero),
+            Some(None) => into_z(Start::Output),
+            Some(Some(y)) => {
+                // SAFETY: as `x`.
+                let y = unsafe { VecRef::lent(y) };
+                y.with_array(|y| {
+                    size("y", y.len(), rows)?;
+                    into_z(Start::Of(y))
+                })?
+            }
+        }
+    })??;
+    // PETSc's count (`PetscLogFlops`), as its kernels: a product and a sum per entry, less the
+    // first sum of each row without `y`.
+    let entries = arrays.values.len() as f64;
+    let flops = if y.is_some() {
+        2.0 * entries
+    } else {
+        2.0 * entries - nonzero as f64
+    };
+    // SAFETY: PETSc's count of the flops of this process, which its owner (this thread) adds to.
+    unsafe { sys::petsc_TotalFlops += flops };
+    MULTS.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The rows of `a` into `out` (one per row) from `start` on the threads of `parallel`, in blocks
+/// of [`MULT_BLOCK`] rows ([`rows`]). Returns the number of rows with entries.
+fn on_threads(
+    parallel: &Parallel,
+    a: &SeqAijArrays<'_>,
+    x: &[f64],
+    start: Start<'_>,
+    out: &mut [f64],
+) -> usize {
+    parallel.run(|| {
+        out.par_chunks_mut(MULT_BLOCK)
+            .enumerate()
+            .map(|(b, out)| {
+                if !is_owner() {
+                    BLOCKS_OFF_OWNER.fetch_add(1, Ordering::Relaxed);
+                }
+                rows(a, x, start, b * MULT_BLOCK, out)
+            })
+            .sum()
+    })
+}
+
+unsafe extern "C" fn threaded_mult(a: sys::Mat, x: sys::Vec, y: sys::Vec) -> sys::PetscErrorCode {
+    // SAFETY: PETSc calls this for the blocks of `Matrix::set_mult`, with valid vectors for the
+    // call (x != y, MatMult checks).
+    callback(c"Matrix::set_mult (MatMult)", || unsafe {
+        multiply(a, x, None, y)
+    })
+}
+
+unsafe extern "C" fn threaded_mult_add(
+    a: sys::Mat,
+    x: sys::Vec,
+    y: sys::Vec,
+    z: sys::Vec,
+) -> sys::PetscErrorCode {
+    // SAFETY: as `threaded_mult` (x != z, MatMultAdd checks; y may be z).
+    callback(c"Matrix::set_mult (MatMultAdd)", || unsafe {
+        multiply(a, x, Some(y), z)
+    })
+}
+
+/// Drops the threads of [`Matrix::set_mult`] when PETSc destroys the block they are composed with
+/// (`PetscCtxDestroyFn`: `ctx` is the address of the pointer).
+unsafe extern "C" fn drop_parallel(ctx: *mut c_void) -> sys::PetscErrorCode {
+    callback(c"Matrix::set_mult (drop)", || {
+        let ctx = unsafe { &mut *ctx.cast::<*mut Parallel>() };
+        if !ctx.is_null() {
+            drop(unsafe { Box::from_raw(*ctx) });
+            *ctx = null_mut();
+        }
+        Ok(())
     })
 }
 

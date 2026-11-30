@@ -114,6 +114,53 @@ fn assert_success(run: &Run) {
     );
 }
 
+/// Runs `study` (its files in `dir`) on `ranks` processes with each of `threads` threads per
+/// process, and asserts that `result.zarr` is the same in each run, byte for byte, and
+/// `summary.json` but for the wall times and the threads. Returns the files of `result.zarr` of
+/// the run on the first of `threads`; `None` where several processes need an `mpiexec` there is
+/// not.
+fn bitwise_across_threads(
+    dir: &Path,
+    study: &Path,
+    ranks: usize,
+    threads: &[usize],
+) -> Option<Files> {
+    let mut runs: Vec<(usize, Files, String)> = Vec::new();
+    for &threads in threads {
+        let out = dir.join(format!("{ranks}_processes_{threads}_threads"));
+        let env = [("SLIDESIM_THREADS", threads.to_string())];
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let run = run_on(ranks, study, &out, &env)?;
+        assert_success(&run);
+        assert_eq!(summary(&out)["threads"]["count"], threads);
+        let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+        runs.push((
+            threads,
+            files_below(&out.join("result.zarr")),
+            test_support::without_run_details(&text),
+        ));
+    }
+    let names =
+        |files: &Files| -> Vec<PathBuf> { files.iter().map(|(path, _)| path.clone()).collect() };
+    let (_, one, one_summary) = &runs[0];
+    for (threads, files, summary) in &runs[1..] {
+        assert_eq!(
+            names(one),
+            names(files),
+            "{ranks} processes, {threads} threads"
+        );
+        for ((path, a), (_, b)) in one.iter().zip(files) {
+            assert!(
+                a == b,
+                "{} differs on {ranks} processes of {threads} threads",
+                path.display()
+            );
+        }
+        assert_eq!(one_summary, summary, "{ranks} processes, {threads} threads");
+    }
+    Some(runs.swap_remove(0).1)
+}
+
 /// The driven coupling on the generated lobule (the SPT model, on the batched path) for 10 min,
 /// on 1 and on 4 threads per process: `result.zarr` the same, byte for byte, every field and the
 /// cells, and `summary.json` but for the wall times and the threads; on 1 process and on 2
@@ -126,46 +173,34 @@ fn driven_bitwise_across_threads() {
         doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
     });
     for ranks in [1, 2] {
-        let mut runs: Vec<(usize, Files, String)> = Vec::new();
-        for threads in [1, 4] {
-            let out = dir.join(format!("{ranks}_processes_{threads}_threads"));
-            let env = [("SLIDESIM_THREADS", threads.to_string())];
-            let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let Some(run) = run_on(ranks, &study, &out, &env) else {
-                return;
-            };
-            assert_success(&run);
-            assert_eq!(summary(&out)["threads"]["count"], threads);
-            let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
-            runs.push((
-                threads,
-                files_below(&out.join("result.zarr")),
-                test_support::without_run_details(&text),
-            ));
-        }
-        let names = |files: &Files| -> Vec<PathBuf> {
-            files.iter().map(|(path, _)| path.clone()).collect()
+        let Some(files) = bitwise_across_threads(&dir, &study, ranks, &[1, 4]) else {
+            return;
         };
-        let (_, one, one_summary) = &runs[0];
         assert!(
-            one.iter().any(|(path, _)| path.starts_with("cells")),
+            files.iter().any(|(path, _)| path.starts_with("cells")),
             "{:?}",
-            names(one)
+            files.iter().map(|(path, _)| path).collect::<Vec<_>>()
         );
-        for (threads, files, summary) in &runs[1..] {
-            assert_eq!(
-                names(one),
-                names(files),
-                "{ranks} processes, {threads} threads"
-            );
-            for ((path, a), (_, b)) in one.iter().zip(files) {
-                assert!(
-                    a == b,
-                    "{} differs on {ranks} processes of {threads} threads",
-                    path.display()
-                );
-            }
-            assert_eq!(one_summary, summary, "{ranks} processes, {threads} threads");
+    }
+}
+
+/// The transport alone (advection, diffusion and the limiter of a field with a Dirichlet inflow,
+/// `lobules/linear.study.json` without its cells) on the generated lobule for 10 min, on 1, 2, 3
+/// and 4 threads of 1 process and on 1 and 2 threads of each of 2 processes: `result.zarr` and
+/// `summary.json` the same within each process count, as `driven_bitwise_across_threads`. The
+/// threads take the limiter, the values of the Jacobian and the multiply of every matrix
+/// PETSc multiplies with. Local only.
+#[test]
+fn transport_bitwise_across_threads() {
+    let dir = scratch("transport_bitwise_across_threads");
+    let study = variant(&testdata(LOBULE), &dir, "transport", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+    });
+    for (ranks, threads) in [(1, &[1, 2, 3, 4][..]), (2, &[1, 2][..])] {
+        if bitwise_across_threads(&dir, &study, ranks, threads).is_none() {
+            return;
         }
     }
 }

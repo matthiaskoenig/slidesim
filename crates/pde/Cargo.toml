@@ -19,6 +19,8 @@ rayon.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
+mesher = { path = "../mesher" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 test-support = { path = "../test-support" }
 
 [build-dependencies]

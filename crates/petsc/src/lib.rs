@@ -68,7 +68,7 @@ pub use error::{Error, Result};
 pub use error::{check as __check, ensure_alive as __ensure_alive};
 pub use fe::{Fe, Quadrature, Tabulation};
 pub use ksp::{ConvergedReason, Ksp};
-pub use matrix::{Matrix, ShellOperator};
+pub use matrix::{Matrix, ShellOperator, ThreadedMults, threaded_mults};
 pub use metric::MetricOptions;
 pub use options::OptionsScope;
 pub use pc::Pc;
@@ -97,6 +97,11 @@ pub fn owner_thread_check() {
             .name()
             .unwrap_or("a thread without a name")
     );
+}
+
+/// Whether this thread is the owner of PETSc, the thread which initialized it.
+pub(crate) fn is_owner() -> bool {
+    OWNER.with(Cell::get)
 }
 
 /// Whether PETSc is initialized and not yet finalized, PETSc objects may be destroyed, on the

@@ -117,7 +117,15 @@ edge, and each node gathers the fluxes of its edges (and the sums of Zalesak's l
 bounds from its neighbours) in the fixed order of its edges, in blocks of 1024 edges or nodes.
 No two threads write one entry and every sum of a node is in that order, the order of the edges,
 so the results are the same, bit for bit, on any number of threads, and those of the loop over
-the edges before the threads.
+the edges before the threads. The values of the Jacobian of each Newton iteration are computed on
+the threads too (each entry by one thread, as the loop over the entries computed it), and so is
+the multiply of every assembled matrix PETSc multiplies with (the Jacobian, the levels of the
+multigrid, the steady and mass terms of the residual; `Matrix::set_mult` on the `MATSEQAIJ`
+matrix or on both blocks of `MATMPIAIJ`): each row is summed by one thread in the order of PETSc's
+own kernel, so the products are PETSc's bit for bit (but for an optimized PETSc on a CPU with
+AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). PETSc's insertion of the values
+(`MatSetValuesCOO`), its scatter of the entries of other processes and the coarse solve stay on
+one thread.
 
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has

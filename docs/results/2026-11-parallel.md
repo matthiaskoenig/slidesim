@@ -5,7 +5,8 @@ phases of the [parallel design](../superpowers/specs/2026-11-29-slidesim-paralle
 measurement of the solver waste (phase 1, part 1) and its removal, the first switch of the numbers
 ([below](#the-estimate-removed-phase-1-switch-1)), and the flux correction on the threads, the
 second switch ([below](#the-flux-correction-on-threads-phase-2-switch-2)), which changes no
-number.
+number, and the limited reassembly and the mat-vec on the threads
+([below](#the-limited-reassembly-and-the-mat-vec-on-threads-phase-2)), which change none either.
 
 ## Where the transport's 22 % comes from
 
@@ -480,4 +481,140 @@ for t in 1 2 3 4; do
     target/release/slidesim run study.json --out out_t$t --threads $t
     mpiexec -n 2 target/release/slidesim run study.json --out out_np2_t$t --threads $t
 done
+```
+
+## The limited reassembly and the mat-vec on threads (phase 2)
+
+Verdict: the values of the Jacobian of each Newton iteration and the multiply of every assembled
+matrix PETSc multiplies with run on the threads of the process, and **change no number**: PETSc's
+kernel sums each row in the order of its entries on these matrices, which is the order of the
+threaded multiply, so no switch was needed.
+
+- **The values of the Jacobian** (`Transport::limited_values`): the entries of the element
+  matrices (`steady + shift mass`) in blocks of 9 x 1024 entries and the four entries of each edge
+  in blocks of 1024 edges, each entry computed by one thread as the loop over the entries computed
+  it, into a buffer the operator keeps (no allocation per Newton iteration). PETSc's insertion
+  (`MatSetValuesCOO`) stays serial.
+- **The multiply** (`Matrix::set_mult`): `MATOP_MULT` and `MATOP_MULT_ADD` of the `MATSEQAIJ`
+  matrix, or of both `MATSEQAIJ` blocks of `MATMPIAIJ`, set with `MatSetOperation`, on the Krylov
+  Jacobian, the assembled levels of the multigrid and the steady and mass terms of the residual.
+  Each row is summed by one thread in blocks of 1024 rows, from zero (from `y` for `MatMultAdd`),
+  the products added one by one in the order of the columns. The halo scatter of `MATMPIAIJ`, the
+  coarse solve (LU, or PCGAMG's own levels), the interpolation and the restriction stay PETSc's.
+
+### PETSc's kernel
+
+The plan made the bitwise claim depend on the order of PETSc's SeqAIJ kernels, inode variant
+included. Read in PETSc 3.26.1 and checked on the matrices:
+
+- `MatMult_SeqAIJ` and `MatMultAdd_SeqAIJ` sum a row with `PetscSparseDensePlusDot`. Its plain
+  form is a loop `sum += a[k] * x[j[k]]` from 0 (from `y[i]` for the add). The variants are the
+  unrolled ones (`PETSC_KERNEL_USE_UNROLL_4`/`_2`, not configured here) and an AVX-512 one
+  (`PETSC_USE_AVX512_KERNELS` is configured, but it is compiled only where the compiler targets
+  AVX-512F: the optimized build's `-march=native` on this i7-12700 does not, the test build has no
+  `-march` and the wasm build turns it off). With `-ffp-contract=off` neither side fuses the
+  products. Compressed rows (the off-diagonal block) give the same order.
+- The inode kernels (`MatMult_SeqAIJ_Inode`) sum a row in pairs, `sum += a0 x0 + a1 x1`: another
+  order. PETSc takes them only where at most 80 % as many nodes as rows remain after merging rows
+  of the same pattern. `-info` on the lobule and the 7 lobules, 20 s on 1 and 2 processes: every
+  level matrix, the Jacobian and the terms say `Found N nodes out of N rows. Not using Inode
+  routines` (P1 rows next to each other almost never share a pattern); the only matrices with
+  inodes are PCGAMG's own (on 2 processes, `Found 8586 nodes of 41371 ... Using Inode routines`,
+  its prolongators), which stay PETSc's. `MATMPIAIJ` switches inodes off on its off-diagonal block.
+- `MatMult_MPIAIJ` and `MatMultAdd_MPIAIJ` call the operations of their blocks
+  (`PetscUseTypeMethod(a->A, mult, ...)`, `(a->B, multadd, ...)`), so `MatSetOperation` on the
+  blocks is honoured and no own scatter was needed. `MatSetValuesCOO` fills the blocks' arrays and
+  keeps the blocks; `MatDuplicate` makes a matrix with PETSc's operations again.
+
+`threaded_mat_mult_equals_petsc` pins it: on the two levels of the 7 lobules (advection,
+diffusion, reaction), on 1 and 3 threads of 1 process and on 1 and 2 threads of each of 2
+processes, `MatMult` and `MatMultAdd` of the threaded matrices equal PETSc's kernel on the same
+matrices assembled again, with inodes as PETSc takes them and with `MAT_USE_INODES` off, bit for
+bit; each block reports 0 inodes, and each product is answered by the threaded multiply once per
+block. On a machine with AVX-512 and the optimized build, PETSc's own kernel sums in 8 lanes: there
+the threaded multiply keeps the order of every other machine instead.
+
+### Accuracy
+
+`scripts/bench/bitwise_vs.sh 38a6854` (the parent of Task 6, before its review minors), one
+process and one thread, `result.zarr` byte for byte and `summary.json` without the wall times:
+
+| study | simulated | `result.zarr` | `summary.json` |
+| --- | --- | --- | --- |
+| lobule, `f_metabolism` 1 (`spt_capacity`) | 1 h | identical (95 files) | identical |
+| lobule, `f_metabolism` 10 (`spt_intermediate`) | 1 h | identical (95 files) | identical |
+| lobule, `f_metabolism` 100 (`spt_flow`) | 20 min and 1 h | identical (95 files each) | identical |
+| 7 lobules, batched cells (`ring1_spt_batched`) | 20 min | identical (91 files) | identical |
+| 7 lobules, engine cells (`ring1_spt`) | 1 h | identical (91 files) | identical |
+
+So every number of the accuracy table of switch 1 is unchanged. The tests:
+`threaded_mat_mult_equals_petsc` (above); `threaded_mult_equals_petsc_across_threads` (a matrix of
+5,000 rows with empty rows and repeated COO entries, `MatMult`, `MatMultAdd` and `MatMultAdd` in
+place, 1 and 3 threads, against PETSc's kernel); `coo_values_bitwise_unchanged` (the values of the
+Jacobian and of the steady terms with a random linearization, 1 and 3 threads, against the serial
+loop, as bytes); `threaded_step_keeps_petsc_on_owner` (debug builds: a step of a problem on 3
+threads, the pool's threads run blocks of the multiply and the wrappers' owner check sees no
+PETSc call off the owner); `transport_bitwise_across_threads` (the transport alone on the
+generated lobule, 10 min, 1 to 4 threads of 1 process and 1 and 2 threads of each of 2 processes,
+`result.zarr` and `summary.json`).
+
+### On the threads
+
+The release `slidesim` of this commit, `SLIDESIM_THREADS` 1 to 4: the lobule (`spt_intermediate`,
+10 min, outputs at 0, 5 and 10 min) on 1, 2, 3 and 4 threads per process and the 7 lobules
+(`ring1_spt_batched`, 10 min) on 1 and 4, on one process and on two: `result.zarr` (95 and 91
+files) and `summary.json` identical to 1 thread of the same process count, every run.
+
+### Time
+
+On one thread the threaded code does what the serial code did (callgrind, the lobule,
+`f_metabolism` 1, 4 min, one process, against 38a6854): 43.98e9 instructions against 43.91e9
+(+0.14 %). The multiply 4.78e9 against PETSc's kernel 4.71e9 (+1.4 %: its rows are read through
+the same arrays, without bounds checks inside a row); the values of the Jacobian with PETSc's
+insertion 2.38e9 against 2.57e9 (the buffer the operator keeps saves the allocation of every
+iteration); the flux correction of switch 2 after its review minors 5.33e9 against 5.24e9 (the
+bounds 0.65e9 against 0.82e9 and the gather of the fluxes 0.63e9 against 0.72e9 with the other end
+of each edge in the CSR, the edge pass 0.34e9 more through the one block loop of all loops). A
+first version zeroed a new array of values per Newton iteration (1.1e9 of `memset`) and checked
+the bounds of every entry of the multiply (2.0e9 more than PETSc): both are gone.
+
+The lobule, `f_metabolism` 10, 1 h, one process (`mpiexec --bind-to none`: Open MPI binds a
+process to one core of 2 hardware threads otherwise, which hid the 4-thread runs at first), the
+parent and this commit alternating, the least of 3 runs, the events of `-log_view` of that run.
+On CPUs 0-4 at nice 10 while another job ran on CPUs 5-9: 2.5 cores of the i7-12700 (CPUs 0 and 1,
+2 and 3 are the hardware threads of one core each, 4 shares a core with 5), at a load average of
+1.4 to 2.3; noisy (single runs differ by up to 8 %; this commit on one thread is within that of
+the parent, as the instructions say):
+
+| binary | threads | transport (s) | change | `MatMult` (s) | `MatSetValuesCOO` (s) | its share | cells (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| parent | 1 | 16.59 | | 2.98 | 1.46 | 8.8 % | 6.25 |
+| this commit | 1 | 15.89 | -4.2 % | 2.97 | 1.60 | 10.1 % | 6.39 |
+| this commit | 2 | 12.30 | -25.9 % | 2.07 | 1.64 | 13.4 % | 3.23 |
+| this commit | 4 | 10.62 | -36.0 % | 1.61 | 1.60 | 15.1 % | 1.87 |
+
+The 7 lobules (`ring1_spt_batched`), 10 min, one run each (the parent twice), load average 3.1 to
+5.2: the transport 28.64 and 34.03 s for the parent, 30.37 s on 1 thread and 20.01 s on 4 (-30 %
+against the faster parent run); `MatMult` 5.57, 6.15 and 2.93 s; `MatSetValuesCOO` 3.73, 4.81 and
+4.21 s, 13 %, 16 % and 21 % of the transport; the cells 10.80, 10.96 and 2.98 s.
+
+`MatMult` counts every matrix, the libCEED shell operators of the flow too, which stay on one
+thread. **The insertion's share**: `MatSetValuesCOO`, serial, stays at 1.5 to 1.8 s on the lobule
+and 3.7 to 4.8 s on the 7 lobules while the rest of the transport divides, 10 to 15 % of the
+transport on the lobule and 16 to 21 % on the 7 lobules on 1 to 4 threads: above the 10 % of the
+design, so phase 4 writes the owned interior rows into the AIJ arrays directly (Task 8).
+
+### Reproduce
+
+```bash
+# The accuracy: this tree against the parent of the task, the same three calls as for switch 2.
+LOBULE=testdata/studies/lobules/spt_capacity.study.json \
+    RING1=testdata/studies/lobules/spt_intermediate.study.json END=3600 \
+    scripts/bench/bitwise_vs.sh 38a6854
+# PETSc's choice of kernel: -info of the matrices of a short run.
+PETSC_OPTIONS="-info :mat" target/release/slidesim run study.json --out out | grep Inode
+# The times and the insertion's share: -log_view, its events MatSetValuesCOO and MatMult, and
+# summary.json's transport (mpiexec of Open MPI binds a process to a core unless told not to).
+SLIDESIM_THREADS=4 PETSC_OPTIONS="-log_view :log.txt" \
+    mpiexec -n 1 --bind-to none target/release/slidesim run study.json --out out
 ```
