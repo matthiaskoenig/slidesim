@@ -1,11 +1,13 @@
 <!--
-  The time course of the pinned point: each panel's variable there at every written time, one
-  point per time, in a lane of its own (its own values and units) over the one time axis, as an
-  SVG plot drawn at the size it is shown (no scaled text), with the time shown marked across the
-  lanes.
+  The time courses of the pinned points: each panel's variable at every written time, in a lane of
+  its own (its own values and units) over the one time axis, a line per point in the point's
+  colour, as an SVG plot drawn at the size it is shown (no scaled text), with the time shown marked
+  across the lanes. Below it the legend of the points: each with its number, where it is and a
+  button which removes it. A line or an entry hovered (an entry's button focused) highlights its
+  point everywhere.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   displayUnits,
   formatNumber,
@@ -14,24 +16,39 @@ import {
   formatTime,
   type TimeUnit,
 } from './format'
-import { domainOf, niceTicks, tickStep } from './ticks'
+import { pinStyle, type Pin } from './pins'
+import { domainOf, niceTicks, spreadLabels, tickStep } from './ticks'
 import type { CourseSeries } from './types'
 
 const props = defineProps<{
-  /** A lane per panel, in their order. */
+  /** A lane per panel, in their order, each with a line per pinned point. */
   series: CourseSeries[]
   unit: TimeUnit
-  /** The pinned point, um; undefined: nothing pinned. */
-  pin: [number, number] | undefined
+  /** The pinned points, by number. */
+  pins: Pin[]
+  /** The number of the point highlighted. */
+  highlight: number | undefined
   /** The time index shown. */
   t: number
   /** The time shown, s. */
   time: number
-  /** A line in place of the plot (loading, off the mesh), or empty. */
+  /** The written times' first and last, s: the time axis. */
+  span: [number, number]
+  /** The loading of the time courses, or empty. */
   note: string
+  /** Why a point was not pinned, or empty. */
+  status: string
 }>()
 
-const emit = defineEmits<{ unpin: [] }>()
+const emit = defineEmits<{
+  /** Remove point `n`. */
+  unpin: [n: number]
+  /** Remove all points. */
+  clear: []
+  /** Highlight point `n`; undefined: none. */
+  highlight: [n: number | undefined]
+}>()
+const pinned = computed(() => props.pins.length > 0)
 
 /** The plot of one lane, px: 126 alone, less beside others, each under its name. */
 const ALONE = 126
@@ -45,7 +62,7 @@ const several = computed(() => props.series.length > 1)
 const laneHeight = computed(() => (several.value ? LANE : ALONE))
 /** The plot's height: its lanes once a point is pinned, else that of one lane for the hint. */
 const height = computed(() => {
-  const n = props.pin ? Math.max(props.series.length, 1) : 1
+  const n = pinned.value ? Math.max(props.series.length, 1) : 1
   const lane = n > 1 ? NAME + LANE : ALONE
   return TOP + n * lane + (n - 1) * GAP + BOTTOM
 })
@@ -61,38 +78,41 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer?.disconnect())
 
+/** The room right of the plot for the numbers of the lines, px, and their least distance. */
+const LABEL_ROOM = 16
+const END_GAP = 10
 /** The font size of the tick labels, px, and the width of a digit in it (tabular figures). */
 const TICK_FONT = 11
 const DIGIT = 0.6 * TICK_FONT
 
 const plot = computed(() => {
   const all = props.series
-  // the lanes whose points are there are drawn; the others say that they load
-  const ready = all.find((s) => s.points.length > 0)
-  if (!ready || width.value <= 0) return undefined
+  // the lines whose points are there are drawn; a lane without any says that it loads
+  const known = all.flatMap((s) => s.lines.flatMap((l) => l.points))
+  if (known.length === 0 || width.value <= 0) return undefined
   const innerH = laneHeight.value
   const count = 4
   const lanes = all.map((s, k) => {
-    const [y0, y1] = s.points.length > 0 ? domainOf(s.points.map((p) => p.value)) : [0, 1]
-    const values = s.points.length > 0 ? niceTicks(y0, y1, count) : []
+    const points = s.lines.flatMap((l) => l.points)
+    const [y0, y1] = points.length > 0 ? domainOf(points.map((p) => p.value)) : [0, 1]
+    const values = points.length > 0 ? niceTicks(y0, y1, count) : []
     const labels = formatTicks(values, tickStep(y0, y1, count))
     const top =
       TOP + k * ((several.value ? NAME + innerH : innerH) + GAP) + (several.value ? NAME : 0)
-    return { s, y0, y1, values, labels, top }
+    return { s, y0, y1, values, labels, top, loading: points.length === 0 }
   })
   const left =
     Math.ceil(Math.max(...lanes.flatMap((l) => l.labels.map((label) => label.length))) * DIGIT) + 10
   const seconds = props.unit.seconds
-  const first = ready.points
-  const tFirst = first[0]?.time ?? 0
-  const tLast = first.at(-1)?.time ?? 0
+  // the axis of all written times, the lines along it as far as they are loaded
+  const [tFirst, tLast] = props.span
   const [x0, x1] = tLast > tFirst ? [tFirst, tLast] : [tFirst - 1, tFirst + 1]
   // about one time tick per 70 px
   const xCount = Math.max(2, Math.floor((width.value - left - 12) / 70))
   const xValues = niceTicks(x0 / seconds, x1 / seconds, xCount)
   const xLabels = formatTicks(xValues, tickStep(x0 / seconds, x1 / seconds, xCount))
-  // room for half the label of a tick at the axis's end
-  const right = Math.max(12, Math.ceil(((xLabels.at(-1)?.length ?? 0) * DIGIT) / 2) + 2)
+  // room for half the label of a tick at the axis's end, and for the numbers of the lines
+  const right = Math.max(LABEL_ROOM, Math.ceil(((xLabels.at(-1)?.length ?? 0) * DIGIT) / 2) + 2)
   const innerW = Math.max(width.value - left - right, 10)
   const sx = (time: number) => left + ((time - x0) / (x1 - x0)) * innerW
   // 1 px lines on the pixel grid
@@ -107,9 +127,20 @@ const plot = computed(() => {
     bottom,
     xTicks: xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' })),
     now: crisp(sx(props.time)),
-    lanes: lanes.map(({ s, y0, y1, values, labels, top }) => {
+    lanes: lanes.map(({ s, y0, y1, values, labels, top, loading }) => {
       const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
-      const finite = s.points.filter((p) => Number.isFinite(p.value))
+      // each line's number at its end, where the numbers fit apart
+      const ends = s.lines.flatMap((line) => {
+        const end = line.points.filter((p) => Number.isFinite(p.value)).at(-1)
+        return end ? [{ n: line.n, y: sy(end.value) }] : []
+      })
+      const placed = spreadLabels(
+        ends.map((e) => e.y),
+        END_GAP,
+        top,
+        top + innerH,
+      )
+      const endOf = new Map(ends.map((e, i) => [e.n, placed?.[i]]))
       return {
         key: s.key,
         label: s.label,
@@ -118,52 +149,106 @@ const plot = computed(() => {
         bottom: top + innerH,
         crispBottom: crisp(top + innerH),
         nameY: top - 5,
-        loading: s.points.length === 0,
+        loading,
         middle: top + innerH / 2,
         yTicks: values.map((v, i) => ({ y: crisp(sy(v)), label: labels[i] ?? '' })),
-        path: finite
-          .map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`)
-          .join(' '),
-        circles: finite.map((p) => ({ ...p, cx: sx(p.time), cy: sy(p.value) })),
+        lines: s.lines.map((line) => {
+          const finite = line.points.filter((p) => Number.isFinite(p.value))
+          const endY = endOf.get(line.n)
+          return {
+            n: line.n,
+            end: endY === undefined ? undefined : { x: left + innerW + 5, y: endY },
+            path: finite
+              .map(
+                (p, i) =>
+                  `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`,
+              )
+              .join(' '),
+            circles: finite.map((p) => ({ ...p, cx: sx(p.time), cy: sy(p.value) })),
+          }
+        }),
       }
     }),
   }
 })
 
-const where = computed(() =>
-  props.pin ? `x ${formatPosition(props.pin[0])}, y ${formatPosition(props.pin[1])} µm` : '',
-)
+/** Where point `pin` is, in words. */
+const where = (pin: Pin) => `x ${formatPosition(pin.um[0])}, y ${formatPosition(pin.um[1])} µm`
 /** The variable in the heading, when there is one lane. */
 const alone = computed(() => (several.value ? undefined : props.series[0]))
 /** The plot in words. */
-const description = computed(
-  () => `${props.series.map((s) => s.label).join(', ')} at the pinned point over time`,
-)
+const description = computed(() => {
+  const n = props.pins.length
+  const points = n === 1 ? 'the pinned point' : `${String(n)} pinned points`
+  return `${props.series.map((s) => s.label).join(', ')} at ${points} over time`
+})
+/** A line of point `n`, while another one is highlighted. */
+const dimmed = (n: number) => props.highlight !== undefined && props.highlight !== n
+
+const section = ref<HTMLElement>()
+const legend = ref<HTMLUListElement>()
+/** `element` has the focus (in the shadow root it lives in). */
+function focused(element: EventTarget | null): boolean {
+  if (!(element instanceof HTMLElement)) return false
+  const root = element.getRootNode() as Document | ShadowRoot
+  return root.activeElement === element
+}
+
+/** A remove button got the focus: by the keyboard, its point is highlighted. */
+function onFocus(n: number, event: FocusEvent): void {
+  const button = event.currentTarget
+  if (button instanceof HTMLElement && button.matches(':focus-visible')) emit('highlight', n)
+}
+
+/** Clear: the focus, if it was on the button, goes to the time course. */
+function clear(event: Event): void {
+  const had = focused(event.currentTarget)
+  emit('clear')
+  if (had) void nextTick(() => section.value?.focus())
+}
+
+/**
+ * Removes point `n` by the button of its entry; the focus, if it was there, goes to the button of
+ * the next point, else of the one before, else to the time course.
+ */
+function remove(n: number, event: Event): void {
+  const had = focused(event.currentTarget)
+  const k = props.pins.findIndex((p) => p.n === n)
+  const to = (props.pins[k + 1] ?? props.pins[k - 1])?.n
+  emit('unpin', n)
+  if (!had) return
+  void nextTick(() => {
+    const next =
+      to === undefined
+        ? undefined
+        : legend.value?.querySelector<HTMLElement>(`[data-pin="${String(to)}"] .pin-remove`)
+    ;(next ?? section.value)?.focus()
+  })
+}
 </script>
 
 <template>
-  <section class="course" aria-label="Time course">
+  <section ref="section" class="course" aria-label="Time course" tabindex="-1">
     <div class="course-head">
       <h2 class="heading">
-        Time course<span v-if="pin && alone" class="course-of">
+        Time course<span v-if="pinned && alone" class="course-of">
           {{ alone.label
           }}<template v-if="alone.units"> ({{ displayUnits(alone.units) }})</template></span
         >
       </h2>
       <button
-        v-if="pin"
+        v-if="pinned"
         type="button"
         class="button small"
-        aria-label="Unpin"
-        title="Unpin the point"
-        @click="emit('unpin')"
+        title="Remove all pinned points"
+        @click="clear"
       >
-        Unpin
+        Clear
       </button>
     </div>
     <div ref="box" class="plot-box" :style="{ height: `${String(height)}px` }">
       <svg
-        v-if="plot && pin"
+        v-if="plot && pinned"
         :width="width"
         :height="height"
         :viewBox="`0 0 ${String(width)} ${String(height)}`"
@@ -217,23 +302,45 @@ const description = computed(
           >
             Loading…
           </text>
-          <path class="curve" :d="lane.path" />
-          <circle
-            v-for="p in lane.circles"
-            :key="p.t"
-            class="point"
-            :class="{ current: p.t === t }"
-            :cx="p.cx"
-            :cy="p.cy"
-            :r="p.t === t ? 3.5 : 2.5"
-            :data-t="String(p.t)"
-            :data-value="String(p.value)"
+          <g
+            v-for="line in lane.lines"
+            :key="line.n"
+            class="line"
+            :class="{ highlighted: line.n === highlight, dimmed: dimmed(line.n) }"
+            :data-pin="String(line.n)"
+            :style="pinStyle(line.n)"
+            @mouseenter="emit('highlight', line.n)"
+            @mouseleave="emit('highlight', undefined)"
           >
-            <title>
-              {{ lane.label }} at {{ formatTime(p.time, unit) }}: {{ formatNumber(p.value) }}
-              {{ lane.units }}
-            </title>
-          </circle>
+            <path class="curve-hit" :d="line.path" />
+            <path class="curve" :d="line.path" />
+            <text
+              v-if="line.end"
+              class="end-label"
+              :x="line.end.x"
+              :y="line.end.y"
+              dominant-baseline="central"
+              aria-hidden="true"
+            >
+              {{ line.n }}
+            </text>
+            <circle
+              v-for="p in line.circles"
+              :key="p.t"
+              class="point"
+              :class="{ current: p.t === t }"
+              :cx="p.cx"
+              :cy="p.cy"
+              :r="p.t === t ? 3.5 : 2.5"
+              :data-t="String(p.t)"
+              :data-value="String(p.value)"
+            >
+              <title>
+                Point {{ line.n }}, {{ lane.label }} at {{ formatTime(p.time, unit) }}:
+                {{ formatNumber(p.value) }} {{ lane.units }}
+              </title>
+            </circle>
+          </g>
         </g>
         <g class="axis">
           <text
@@ -248,13 +355,44 @@ const description = computed(
         </g>
       </svg>
       <p v-else class="plot-note">
-        {{ pin ? note : 'Click the mesh to pin a point and plot its values over time.' }}
+        {{ pinned ? note : 'Click the mesh to pin points and plot their values over time.' }}
       </p>
     </div>
     <div class="course-foot">
-      <span>{{ where }}&#8203;</span>
-      <span v-if="plot && pin" class="axis-unit">time ({{ unit.name }})</span>
+      <span class="course-status" role="status">{{ status }}</span>
+      <span v-if="!status && plot && pinned && note" class="course-loading">{{ note }}</span>
+      <span v-if="plot && pinned" class="axis-unit">time ({{ unit.name }})</span>
     </div>
+    <ul v-if="pinned" ref="legend" class="pins" aria-label="Pinned points">
+      <li
+        v-for="p in pins"
+        :key="p.n"
+        class="pin-entry"
+        :class="{ highlighted: p.n === highlight }"
+        :data-pin="String(p.n)"
+        :style="pinStyle(p.n)"
+        @mouseenter="emit('highlight', p.n)"
+        @mouseleave="emit('highlight', undefined)"
+      >
+        <span class="pin-badge" aria-hidden="true">{{ p.n }}</span>
+        <span class="pin-where"
+          ><span class="visually-hidden">Point {{ p.n }}: </span>{{ where(p) }}</span
+        >
+        <button
+          type="button"
+          class="pin-remove"
+          :aria-label="`Remove point ${String(p.n)}`"
+          :title="`Remove point ${String(p.n)}`"
+          @click="(event) => remove(p.n, event)"
+          @focus="(event) => onFocus(p.n, event)"
+          @blur="emit('highlight', undefined)"
+        >
+          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+            <path d="M1 1 L7 7 M7 1 L1 7" />
+          </svg>
+        </button>
+      </li>
+    </ul>
   </section>
 </template>
 
@@ -264,6 +402,10 @@ const description = computed(
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+}
+
+.course:focus {
+  outline: none;
 }
 
 .course-head {
@@ -334,21 +476,65 @@ svg {
 
 .curve {
   fill: none;
-  stroke: var(--_accent);
+  stroke: var(--pin);
   stroke-width: var(--_curve-width);
   stroke-linejoin: round;
 }
 
+/* the line's target for the pointer: wider than the line */
+.curve-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 10;
+  pointer-events: stroke;
+}
+
 .point {
-  fill: var(--_accent);
+  fill: var(--pin);
   stroke: var(--_bg);
   stroke-width: 1;
 }
 
 .point.current {
   fill: var(--_bg);
-  stroke: var(--_accent);
+  stroke: var(--pin);
   stroke-width: 2;
+}
+
+.line {
+  transition: opacity 0.12s;
+}
+
+.line.highlighted .curve {
+  stroke-width: calc(var(--_curve-width) + 1px);
+}
+
+.line.dimmed {
+  opacity: 0.25;
+}
+
+/* the number of a line at its end: in the ink of the text, beside the line's colour */
+.end-label {
+  fill: var(--_fg-soft);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.line.highlighted .end-label {
+  fill: var(--_fg);
+}
+
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .plot-note {
@@ -367,9 +553,108 @@ svg {
 
 .course-foot {
   display: flex;
+  gap: 8px;
   justify-content: space-between;
+  min-height: calc(var(--_font-size-small) * 1.45);
   color: var(--_fg-soft);
   font-size: var(--_font-size-small);
   font-variant-numeric: tabular-nums;
+}
+
+.course-status,
+.course-loading {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axis-unit {
+  flex: none;
+  margin-left: auto;
+}
+
+/* the legend of the points: a row each, its number in its colour, where it is, its remove */
+.pins {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pin-entry {
+  /* the containing block of its hidden text: inside the side column, which scrolls */
+  position: relative;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  height: 24px;
+  padding: 0 1px 0 3px;
+  border-radius: 5px;
+}
+
+.pin-entry.highlighted {
+  background: var(--_bg-soft);
+}
+
+.pin-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--pin);
+  color: var(--pin-ink);
+  font-size: var(--_font-size-small);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.pin-where {
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pin-remove {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--_fg-soft);
+  cursor: pointer;
+}
+
+.pin-remove svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.pin-remove:hover {
+  background: var(--_line);
+  color: var(--_fg);
+}
+
+.pin-remove:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 0;
 }
 </style>

@@ -1,7 +1,7 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
 // the frame of the time shown, the range over all written times (widened as the times arrive),
-// the value at the probe and the time course of the pinned point. The time, the probe and the
-// pinned point are the viewer's, shared by all panels; so is the loader of frames, which loads a
+// the value at the probe and the time courses of the pinned points. The time, the probe and the
+// pinned points are the viewer's, shared by all panels; so is the loader of frames, which loads a
 // frame asked for by two panels once. A panel lives in an effect scope of its own: `dispose()`
 // stops its watchers and cancels its loads.
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
@@ -15,7 +15,13 @@ import type { Scale } from './session'
 import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
 
-/** What the panels share: the source, its loader, the time, the probe and the pinned point. */
+/** A pinned point where the mesh has it. */
+export interface PinnedHit {
+  key: string
+  hit: Hit
+}
+
+/** What the panels share: the source, its loader, the time, the probe and the pinned points. */
 export interface PanelContext {
   source: ResultSource
   loader: FrameLoader
@@ -25,7 +31,8 @@ export interface PanelContext {
   /** The time index shown. */
   t: Ref<number>
   hoverHit: Ref<Hit | undefined>
-  pinHit: Ref<Hit | undefined>
+  /** The pinned points, by number: each its key (`pinKey`) and its place in the mesh. */
+  pins: Ref<PinnedHit[]>
   /** A load failed (a cancelled one too: the viewer tells them apart). */
   fail: (error: unknown) => void
   /** The frame of a panel loaded: a failure shown before is over. */
@@ -36,6 +43,8 @@ export interface PanelContext {
 
 /** The range over all times widens at most this often, ms: a few times a second. */
 export const WIDEN_MS = 250
+/** The lines of the time courses grow at most this often while their times arrive, ms. */
+export const COURSE_MS = 100
 
 /** The frame on a panel's canvas. */
 export interface Frame {
@@ -253,44 +262,86 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     return Number.isNaN(v) ? undefined : v
   })
 
-  // the time course of the pinned point: a new point starts again, more times add to it
-  const course = shallowRef<CoursePoint[]>([])
+  // the time courses of the pinned points, by point. Each time loads once for all the points
+  // which need it, without a place in the cache (`keep: false`: playback's frames stay there),
+  // and only the values at the points are kept. A line grows as its times arrive (shown at most
+  // every COURSE_MS), whatever the other points load meanwhile; a new point loads its times, a
+  // new written time one load for all lines, and nothing loading is given up but by a stop.
+  const courses = shallowRef<Record<string, CoursePoint[]>>({})
   const courseProgress = ref<[number, number]>()
-  let courseController: AbortController | undefined
-  let courseKnown: { hit: Hit; points: CoursePoint[] } | undefined
+  /** The values at each point by time index, as far as they are known. */
+  const samples = new Map<string, number[]>()
+  /** The times being loaded. */
+  const pending = new Set<number>()
+  let courseController = new AbortController()
+
+  /** The lines as far as each is known from its first time on, and what is still to load. */
+  function publishCourses(): void {
+    const w = written.value
+    const next: Record<string, CoursePoint[]> = {}
+    let complete = w
+    for (const p of ctx.pins.value) {
+      const values = samples.get(p.key) ?? []
+      let n = 0
+      while (n < w && values[n] !== undefined) n++
+      complete = Math.min(complete, n)
+      const shown = courses.value[p.key]
+      next[p.key] =
+        shown?.length === n
+          ? shown
+          : values.slice(0, n).map((value, k) => ({ t: k, time: source.times[k] ?? 0, value }))
+    }
+    courses.value = next
+    const done = ctx.pins.value.length === 0 ? w : complete
+    courseProgress.value = done < w ? [done, w] : undefined
+  }
+  const publishSoon = throttle(publishCourses, COURSE_MS)
+
+  /** Loads time `k` and keeps the values there of every point pinned when it arrives. */
+  function loadTime(k: number): void {
+    pending.add(k)
+    const { signal } = courseController
+    loader
+      .load(layer, k, { signal, keep: false })
+      .then((values) => {
+        if (signal.aborted) return
+        pending.delete(k)
+        for (const p of ctx.pins.value) {
+          let known = samples.get(p.key)
+          if (!known) samples.set(p.key, (known = []))
+          known[k] ??= sample(layer, values, p.hit, cellIndex)
+        }
+        if (pending.size === 0) {
+          publishSoon.cancel()
+          publishCourses()
+        } else publishSoon()
+      })
+      .catch((error: unknown) => {
+        if (!signal.aborted) pending.delete(k)
+        ctx.fail(error)
+      })
+  }
+
   watch(
-    [ctx.pinHit, written],
-    ([hit, w]) => {
-      courseController?.abort()
-      courseController = undefined
-      courseProgress.value = undefined
-      if (courseKnown?.hit !== hit) {
-        courseKnown = undefined
-        course.value = []
+    [ctx.pins, written],
+    ([pins, w]) => {
+      const keys = new Set(pins.map((p) => p.key))
+      for (const key of samples.keys()) if (!keys.has(key)) samples.delete(key)
+      if (pins.length === 0 && pending.size > 0) {
+        // nothing pinned: what still loads for the lines is given up
+        courseController.abort()
+        courseController = new AbortController()
+        pending.clear()
       }
-      if (!hit) return
-      const have = courseKnown?.points ?? []
-      if (have.length >= w) return
-      const controller = new AbortController()
-      courseController = controller
-      let done = have.length
-      courseProgress.value = [done, w]
-      Promise.all(
-        Array.from({ length: w - have.length }, async (_, i) => {
-          const k = have.length + i
-          const values = await loader.load(layer, k, { signal: controller.signal })
-          done++
-          if (!controller.signal.aborted) courseProgress.value = [done, w]
-          return { t: k, time: source.times[k] ?? 0, value: sample(layer, values, hit, cellIndex) }
-        }),
-      )
-        .then((points) => {
-          if (controller.signal.aborted) return
-          courseKnown = { hit, points: [...have, ...points] }
-          course.value = courseKnown.points
-          courseProgress.value = undefined
-        })
-        .catch(ctx.fail)
+      // the times some point lacks, those most points lack first (a new time: all of them)
+      const lacking = Array.from({ length: w }, (_, k) => ({
+        k,
+        count: pins.filter((p) => samples.get(p.key)?.[k] === undefined).length,
+      })).filter(({ k, count }) => count > 0 && !pending.has(k))
+      lacking.sort((a, b) => b.count - a.count || a.k - b.k)
+      for (const { k } of lacking) loadTime(k)
+      publishSoon.cancel()
+      publishCourses()
     },
     { immediate: true },
   )
@@ -327,6 +378,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
 
   function stop(): void {
     publish.cancel()
+    publishSoon.cancel()
     stopAhead()
     for (const c of [frameController, allController, courseController]) c?.abort()
   }
@@ -344,7 +396,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       range,
       rangeNote,
       probeValue,
-      course,
+      courses,
       courseProgress,
       drawn,
       drawnRange,

@@ -18,12 +18,16 @@ const props = defineProps<{
   workers?: string | undefined
   /** The variables shown (`S,P`): the viewer of each run starts with them. */
   vars?: string | undefined
+  /** The pinned points (`x1,y1;x2,y2`): the viewer of each run starts with them. */
+  pins?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
   run: [run: LiveRun]
   /** The user changed the variables shown. */
   vars: [vars: string]
+  /** The user changed the pinned points. */
+  pins: [pins: string]
 }>()
 
 const base = new URL(props.base || './', document.baseURI)
@@ -65,7 +69,9 @@ onBeforeUnmount(() => {
         :key="generation"
         :source="source"
         :vars="vars"
+        :pins="pins"
         @vars="(v) => emit('vars', v)"
+        @pins="(p) => emit('pins', p)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

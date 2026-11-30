@@ -1,8 +1,10 @@
 // What a viewer keeps for its session, while one store after another opens or one live run
-// after another starts: looping, the edges, and the colormap and range mode of each variable. The
+// after another starts: looping, the edges, the colormap and range mode of each variable, and the
+// pinned points with their numbers. The
 // element's root provides it (App.vue); a viewer without one keeps its own.
 import { inject, reactive, type InjectionKey } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
+import type { Pin } from './pins'
 import type { RangeMode } from './range'
 
 /**
@@ -19,6 +21,8 @@ export interface Session {
   edges: boolean
   /** By variable key (`field:S`). */
   scales: Record<string, Scale>
+  /** The pinned points, by number; undefined before the first viewer. */
+  pins?: Pin[] | undefined
 }
 
 export const SESSION: InjectionKey<Session> = Symbol('slidesim viewer session')
