@@ -1,6 +1,22 @@
 # Driven coupling: regimes and split steps
 
-Status: 2026-11-29, slidesim branch `feat/driven-coupling` (Task 11 of the driven-coupling plan).
+Status: 2026-11-29, slidesim branch `feat/driven-coupling` (Task 11 of the driven-coupling plan);
+the driven runs regenerated on 2026-11-30 on `feat/lobule-3d` (65ac2c2).
+
+Note (2026-11-30): every driven run of this page was run again on the code of `feat/lobule-3d`,
+whose generated lobule takes the zonation as a P1 field (its flow through the portal walls 5931.4
+instead of 5932.2 um^2/s, the inputs of the cells moved by 1e-5 to 1e-4), and sbmlsim-core 0.47.0.
+Every goal keeps its verdict, and the passes, steps and fallbacks of the lobule's runs are the
+same but for single counts. What moved beyond the second digit: on the coarse lobule with
+`f_metabolism` 100 the S uptake and the P given back (at 30 s 9.8e-05 and 4.3e-04 became 2.5e-05
+and 2.5e-04, at 60 s 5.2e-04 and 1.9e-04 became 6.4e-04 and 3.7e-04), its passes per split step
+(1.81 to 1.93 at 60 s) and fallbacks (111 to 118 at 120 s), its halvings (5 at 120 s and 1 in
+the reference became 4 at 120 s and 8 at 60 s) and its reference against 2.5 s (S uptake
+4.6e-05 to 1.3e-04, P given back 6.4e-05 to 2.0e-04); the necrotic share of the intermediate
+regime (0.0028 to 0.0025 on the lobule at 60 s, 0.0025 to 0.0016 on the coarse lobule) and a
+necrotic share of 0.0002 (was 0) on the lobule with `f_metabolism` 100. The wall times are of
+this machine on another day (speed below). The rows of the Strang splitting are those of the
+earlier runs: its binary is gone.
 
 Verdict: the driven coupling meets every goal of the spec at a split step of **120 s in the
 capacity-limited and the intermediate regime** (`f_metabolism` 1 and 10), on the lobule over 1 h and
@@ -9,7 +25,7 @@ given back within 1 % (0.99 % in the intermediate regime on the lobule, the narr
 necrotic share within 0.004 and Dice at least 0.991, the output states `S_ext`, `P_ext` and `P`
 within 3.7 % of the reference's largest value. With `f_metabolism` 100 (flow-limited while its cells
 fill, then dying within 10 min) 120 s misses the output states of the product (`P_ext` 41 %, `P` 17
-% on the lobule), 60 s too (15 %, 6.7 %); 30 s meets them at the edge (`P_ext` 4.9 %, and 5.4 % with
+% on the lobule), 60 s too (15 %, 6.6 %); 30 s meets them at the edge (`P_ext` 4.9 %, and 5.4 % with
 the transport step of the reference, 2 s), **15 s with a margin** (`P_ext` 1.5 %, `P` 0.9 %), and
 the regime example uses 15 s. That error is the split step's: with the transport step 2 s instead of
 10 s it is the same at 120 and 60 s, and the passes do not change it. The Strang splitting of
@@ -21,11 +37,11 @@ goals and the coarse lobule's 60 s no longer does. Nothing is negative in any ru
 drives), and the balances close.
 
 The **speed goal, 2.3 times faster than the Strang splitting at 30 s, is met in the
-capacity-limited regime only**: the driven coupling at 120 s takes 3.4 times less wall time there
-(12.8 s against 43.2 s on the lobule for 1 h), 1.6 times less in the intermediate regime (28.7 s
-against 45.9 s) and 1.25 times less with `f_metabolism` 100 (29.1 s against 36.2 s), where 15 s,
-which its goals need, is 2.3 times slower than the Strang splitting at 30 s (83.9 s; 30 s, at the
-edge of the goals, 1.4 times, 52.3 s). The cost of
+capacity-limited regime only**: the driven coupling at 120 s takes 3.1 times less wall time there
+(14.0 s against 43.2 s on the lobule for 1 h), 1.5 times less in the intermediate regime (30.2 s
+against 45.9 s) and 1.27 times less with `f_metabolism` 100 (28.4 s against 36.2 s), where 15 s,
+which its goals need, is 2.3 times slower than the Strang splitting at 30 s (83.0 s; 30 s, at the
+edge of the goals, 1.5 times, 53.8 s). The cost of
 the driven coupling is the transport (two thirds of the wall time): every pass steps the linked
 fields over the whole split step again, and the intermediate and flow regimes take 3 passes per
 split step against 1.5 in the capacity-limited one. The cells cost 1.5 to 9 times less than with the
@@ -45,10 +61,11 @@ scheme.
 ## Setup
 
 - Machine: Intel Core i7-12700 (20 threads), Open MPI 4.1.6, PETSc 3.26.1
-  (`deps/install/native-opt`), release builds. Every run on 1 process, one run at a time,
-  confined to CPUs 0-1 (the accuracy runs) or 0-9 (the speed runs) at nice 10. The machine was
-  shared with other sessions: load average 1.1 to 33 during the accuracy runs, 1.3 to 10 during
-  the speed runs (recorded per run in `wall.txt`).
+  (`deps/install/native-opt`), release builds. Every run on 1 process at nice 10. The
+  regenerated accuracy runs ran one per CPU (CPUs 6 to 9, 14, 16 and 17), several at a time
+  (each setup and regime an invocation of the script of its own), load average 4 to 15; the speed
+  runs on CPU 6 alone, its hyperthread idle (recorded per run in `wall.txt`). The machine was
+  shared with other sessions.
 - Models and setups: the three regime examples
   `testdata/studies/lobules/spt_capacity.study.json`, `spt_intermediate.study.json` and
   `spt_flow.study.json` (the batched SPT study with `f_metabolism` 1, 10 and 100,
@@ -69,12 +86,9 @@ scheme.
 - **Reference**: the driven coupling at split step 5 s, transport step 2 s, converged passes.
   The Strang splitting of milestone 4 at 5 s and 2 s is the sanity check of the reference, and at
   30 s the baseline of the speed (the binary of cb4a3e2, before it was removed).
-- The binaries: the example `driven_run` at d35558c (sbmlsim-core 0.45.0) for the driven runs
-  on the lobule and the coarse lobule, at 32b8513 (sbmlsim-core 0.46.0) for the 7 lobules and the
-  check of the reference below; nothing of the coupling, the transport or the cells changed
-  between them, and the two give the coarse references of `f_metabolism` 1 and 100 alike to the
-  last digit (the exchanged amounts and the passes); the Strang splitting from the build of
-  cb4a3e2, before it was removed.
+- The binaries: the example `driven_run` of 65ac2c2 (`feat/lobule-3d`, sbmlsim-core 0.47.0)
+  for every driven run (the earlier runs: d35558c and 32b8513, sbmlsim-core 0.45.0 and 0.46.0);
+  the Strang splitting from the build of cb4a3e2, before it was removed.
 - Measures (`scripts/bench/split_step.py`), at the output times after 0, the goals of the
   spec (`docs/superpowers/specs/2026-11-28-slidesim-driven-coupling-design.md`):
   - S uptake and P given back: the amount the field received from the cells since t = 0
@@ -102,22 +116,22 @@ cells' absolute tolerance, the largest over the outputs); the goals are 1 %, 1 %
 | lobule, 1 h | 1 | 60 | 1.4e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met |
 | lobule, 1 h | 1 | 30 | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met |
 | lobule, 1 h | 10 | 120 | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 2.7e-04 | 3.7e-02 | 4.6e-03 | met |
-| lobule, 1 h | 10 | 60 | 2.6e-03 | 8.9e-03 | 0.0028 | 0.993 | 1.3e-04 | 1.6e-02 | 2.0e-03 | met |
+| lobule, 1 h | 10 | 60 | 2.7e-03 | 8.9e-03 | 0.0025 | 0.994 | 1.3e-04 | 1.6e-02 | 2.0e-03 | met |
 | lobule, 1 h | 10 | 30 | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 7.8e-05 | 5.3e-03 | 1.3e-03 | met |
-| lobule, 1 h | 100 | 120 | 2.2e-03 | 2.3e-03 | 0.0000 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed |
-| lobule, 1 h | 100 | 60 | 5.9e-04 | 4.2e-04 | 0.0000 | 1.000 | 8.4e-04 | 1.5e-01 | 6.7e-02 | missed |
-| lobule, 1 h | 100 | 30 | 6.2e-05 | 3.8e-04 | 0.0000 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met |
-| lobule, 1 h | 100 | 15 | 2.6e-04 | 5.2e-04 | 0.0000 | 1.000 | 8.8e-05 | 1.5e-02 | 9.3e-03 | met |
-| coarse, 4 h | 1 | 120 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.7e-03 | 2.7e-03 | met |
+| lobule, 1 h | 100 | 120 | 2.2e-03 | 2.3e-03 | 0.0002 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed |
+| lobule, 1 h | 100 | 60 | 6.0e-04 | 4.3e-04 | 0.0002 | 1.000 | 8.4e-04 | 1.5e-01 | 6.6e-02 | missed |
+| lobule, 1 h | 100 | 30 | 5.7e-05 | 3.7e-04 | 0.0002 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met |
+| lobule, 1 h | 100 | 15 | 2.5e-04 | 5.1e-04 | 0.0002 | 1.000 | 8.8e-05 | 1.5e-02 | 9.2e-03 | met |
+| coarse, 4 h | 1 | 120 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.8e-03 | 2.7e-03 | met |
 | coarse, 4 h | 1 | 60 | 8.0e-05 | 7.5e-04 | 0.0000 | 1.000 | 3.0e-06 | 4.8e-03 | 2.4e-03 | met |
-| coarse, 4 h | 1 | 30 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.0e-07 | 3.8e-03 | 2.0e-03 | met |
-| coarse, 4 h | 10 | 120 | 3.3e-04 | 6.0e-04 | 0.0025 | 0.997 | 2.6e-04 | 3.5e-02 | 6.8e-03 | met |
-| coarse, 4 h | 10 | 60 | 3.1e-04 | 5.7e-04 | 0.0025 | 0.997 | 8.3e-05 | 2.0e-02 | 5.2e-03 | met |
-| coarse, 4 h | 10 | 30 | 2.4e-04 | 4.7e-04 | 0.0017 | 0.998 | 7.8e-05 | 1.6e-02 | 4.3e-03 | met |
-| coarse, 4 h | 100 | 120 | 2.0e-03 | 1.5e-03 | 0.0000 | 1.000 | 3.6e-05 | 6.8e-02 | 1.0e-01 | missed |
-| coarse, 4 h | 100 | 60 | 5.2e-04 | 1.9e-04 | 0.0000 | 1.000 | 2.0e-05 | 3.8e-02 | 4.6e-02 | met |
-| coarse, 4 h | 100 | 30 | 9.8e-05 | 4.3e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.2e-02 | 2.3e-02 | met |
-| coarse, 4 h | 100 | 15 | 3.0e-04 | 5.5e-04 | 0.0000 | 1.000 | 6.1e-06 | 1.3e-02 | 1.0e-02 | met |
+| coarse, 4 h | 1 | 30 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.5e-07 | 3.9e-03 | 2.0e-03 | met |
+| coarse, 4 h | 10 | 120 | 3.4e-04 | 6.0e-04 | 0.0016 | 0.998 | 2.6e-04 | 3.6e-02 | 6.7e-03 | met |
+| coarse, 4 h | 10 | 60 | 3.1e-04 | 5.8e-04 | 0.0016 | 0.998 | 8.3e-05 | 2.1e-02 | 5.1e-03 | met |
+| coarse, 4 h | 10 | 30 | 2.5e-04 | 4.8e-04 | 0.0016 | 0.998 | 7.5e-05 | 1.5e-02 | 4.3e-03 | met |
+| coarse, 4 h | 100 | 120 | 2.1e-03 | 1.7e-03 | 0.0000 | 1.000 | 3.6e-05 | 7.1e-02 | 1.0e-01 | missed |
+| coarse, 4 h | 100 | 60 | 6.4e-04 | 3.7e-04 | 0.0000 | 1.000 | 2.0e-05 | 4.0e-02 | 4.6e-02 | met |
+| coarse, 4 h | 100 | 30 | 2.5e-05 | 2.5e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.3e-02 | 2.3e-02 | met |
+| coarse, 4 h | 100 | 15 | 1.7e-04 | 3.7e-04 | 0.0000 | 1.000 | 6.3e-06 | 1.4e-02 | 1.0e-02 | met |
 
 The intermediate regime on the lobule meets the goals at 120 s with thin margins (P given back
 0.99 % at the first output, 10 min, while the cells fill; Dice 0.991 at 20 min, the first output
@@ -131,7 +145,7 @@ the error is that of the split step, of first order there (from 120 to 30 s the 
 falls by 6). At 30 s the goals hold at the edge (`P_ext` 4.9 %; 5.4 % with the transport step
 2 s, so that the transport step of 10 s happens to make up some of the coupling error there); at
 15 s (the split step of the example `spt_flow`) they hold with a margin (the rows of 15 s above:
-2.95 and 1.69 passes per split step on the lobule and the coarse lobule, 83.9 s and 29.7 s).
+2.95 and 1.66 passes per split step on the lobule and the coarse lobule).
 
 ## Budget of passes
 
@@ -160,31 +174,33 @@ the reference at 5 s needs up to 100 in single steps of the filling (a few per r
 
 ## Speed
 
-Wall time of the lobule for 1 h, the least of two runs (on CPUs 0-9, nothing else of this work
-running, load average 1.3 to 10), the phases of `summary.json` (s), the passes, the steps of the
-cells (millions) and the speed-up against the Strang splitting at 30 s:
+Wall time of the lobule for 1 h, the least of three runs of the regeneration (CPU 6, its
+hyperthread idle, load average 2 to 15; the least were at 2 to 5), the phases of `summary.json`
+(s), the passes, the steps of the cells (millions) and the speed-up against the Strang splitting
+at 30 s, whose rows are of the earlier measurement (the least of two runs on CPUs 0-9, load
+average 1.3 to 10; its binary is gone), so the speed-ups compare two sessions of the same machine:
 
 | `f_metabolism` | coupling | wall | transport | cells | exchange | setup, flow, output | passes | cell steps (M) | speed-up |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | driven, 120 s | 12.8 | 8.2 | 1.9 | 0.1 | 2.5 | 44 | 2.2 | 3.37 |
-| 1 | driven, 60 s | 13.9 | 8.9 | 2.2 | 0.2 | 2.5 | 80 | 2.5 | 3.09 |
-| 1 | driven, 30 s | 16.4 | 10.7 | 2.7 | 0.5 | 2.4 | 152 | 2.9 | 2.63 |
+| 1 | driven, 120 s | 14.0 | 9.3 | 1.9 | 0.2 | 2.5 | 44 | 2.2 | 3.09 |
+| 1 | driven, 60 s | 15.1 | 10.0 | 2.2 | 0.3 | 2.5 | 80 | 2.5 | 2.87 |
+| 1 | driven, 30 s | 17.2 | 11.4 | 2.7 | 0.6 | 2.5 | 152 | 2.9 | 2.51 |
 | 1 | Strang, 30 s | 43.2 | 22.5 | 17.8 | 0.2 | 2.6 | - | 22.2 | 1.00 |
-| 10 | driven, 120 s | 28.7 | 19.4 | 6.4 | 0.3 | 2.5 | 86 | 7.1 | 1.60 |
-| 10 | driven, 60 s | 36.4 | 24.3 | 9.1 | 0.4 | 2.5 | 167 | 9.6 | 1.26 |
-| 10 | driven, 30 s | 48.0 | 30.9 | 13.8 | 0.8 | 2.5 | 324 | 13.5 | 0.96 |
+| 10 | driven, 120 s | 30.2 | 20.8 | 6.4 | 0.3 | 2.6 | 86 | 7.1 | 1.52 |
+| 10 | driven, 60 s | 39.0 | 26.6 | 9.1 | 0.5 | 2.7 | 167 | 9.6 | 1.18 |
+| 10 | driven, 30 s | 48.5 | 31.2 | 13.5 | 0.8 | 2.7 | 324 | 13.5 | 0.95 |
 | 10 | Strang, 30 s | 45.9 | 24.5 | 18.6 | 0.2 | 2.5 | - | 22.8 | 1.00 |
-| 100 | driven, 120 s | 29.1 | 20.3 | 5.8 | 0.3 | 2.5 | 90 | 7.0 | 1.25 |
-| 100 | driven, 60 s | 38.3 | 26.5 | 8.7 | 0.5 | 2.5 | 181 | 10.2 | 0.95 |
-| 100 | driven, 30 s | 52.3 | 35.2 | 13.7 | 0.9 | 2.5 | 358 | 15.3 | 0.69 |
-| 100 | driven, 15 s (1 run) | 83.9 | 57.6 | 21.6 | 2.0 | 2.6 | 709 | 23.7 | 0.43 |
+| 100 | driven, 120 s | 28.4 | 19.7 | 5.7 | 0.3 | 2.6 | 90 | 7.0 | 1.27 |
+| 100 | driven, 60 s | 38.5 | 26.9 | 8.5 | 0.5 | 2.5 | 181 | 10.2 | 0.94 |
+| 100 | driven, 30 s | 53.8 | 37.0 | 13.3 | 1.0 | 2.4 | 358 | 15.3 | 0.67 |
+| 100 | driven, 15 s (2 runs) | 83.0 | 57.1 | 21.3 | 1.9 | 2.5 | 708 | 23.7 | 0.44 |
 | 100 | Strang, 30 s | 36.2 | 24.6 | 8.8 | 0.2 | 2.5 | - | 10.9 | 1.00 |
 
 - **The transport is the cost of the driven coupling.** A pass steps the linked fields over the
   whole split step (12 transport steps at 120 s), and every pass after the first again; at 3
   passes per split step (intermediate, `f_metabolism` 100) the transport takes 2.9 times the
   steps of the Strang splitting at 30 s (1,032 against 360 steps of each linked field in 1 h) and
-  20 of its 29 s. Per transport step it is cheaper than the Strang splitting (19.4 s for 1,032
+  21 of its 30 s. Per transport step it is cheaper than the Strang splitting (20.8 s for 1,032
   steps against 24.5 s for 360): no restart of BDF2 every 30 s and no backward Euler retake of the
   product (the Strang splitting took 360 of them, one per split step).
 - **The cells cost 1.5 to 9 times less** (1.9 s against 17.8 s capacity-limited, 6.4 s against
@@ -207,7 +223,7 @@ the definitions), from the reference's settings with outputs every 30 s over the
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 0.47 | 0.0024 (from 20 min) | 0.0024 | 0.0024 | 7,400 um | none |
 | 10 | 0.81 | 0.024 (from 3 min) | 0.024 | 0.024 | 7,400 um | none |
-| 100 | 0.91 | 0.25 (1.5 to 2 min; the cells die after) | 0.24 | 0.21 | 650 um (250 um in the first 30 s) | none |
+| 100 | 0.91 | 0.25 (1.5 to 2 min; the cells die after) | 0.24 | 0.21 | 650 um (230 um in the first 30 s) | none |
 
 The SPT model saturates (its import is reversible, `SIM_Km_S` 0.5 mM against 5 mM in the blood):
 once the cells are filled, the clearance is that of the conversion, and the extraction is low
@@ -223,15 +239,18 @@ fields, 8.4 um for the cells) in every cell and regime.
 
 ## Non-negativity and balances
 
-In every run of this study (72 runs, 6 references, 3 runs of the extraction): the smallest value
-of the fields `S` and `P` and of every cell state at every output is 0 (not below), the drive was
-never clamped (`clamped_drives` 0), and the positivity of the fields added nothing. Steps of the
-transport taken again with backward Euler (a value of BDF2 below zero): none on the lobule at
-budgets of 2 or more passes (1 at a budget of 1), 1 of the product on the coarse lobule at a budget
-of 1, and 111 of the product in 4 h on the coarse lobule with `f_metabolism` 100 at 120 s (none
-at 60 and 30 s); the Strang splitting at 30 s took 360 per hour on the lobule. Halvings: none on
-the lobule; on the coarse lobule with `f_metabolism` 100, 5 at 120 s and 1 in the reference, where
-a remainder would have taken more than its element held.
+In every run of this study (74 runs, 6 references, 3 runs of the extraction): the smallest value
+of the fields `S` and `P` and of every cell state at every output is 0 (not below), and the drive
+was never clamped (`clamped_drives` 0). The positivity of the fields added nothing but 2.4e-19
+mM*um^2 of the product in the four runs at 120 s on the coarse lobule with `f_metabolism` 100
+(rounding, against 1.8e6 mM*um^2 given back). Steps of the transport taken again with backward
+Euler (a value of BDF2 below zero): none on the lobule at budgets of 2 or more passes (1 of the
+product at a budget of 1, at 120 and at 60 s), 1 of the product on the coarse lobule at a budget
+of 1 (at 120 and at 60 s, capacity-limited), and 118 of the product in 4 h on the coarse lobule
+with `f_metabolism` 100 at 120 s (130 at a budget of 1; none at 60 and 30 s); the Strang
+splitting at 30 s took 360 per hour on the lobule. Halvings: none on the lobule; on the coarse
+lobule with `f_metabolism` 100, 4 at 120 s and 8 at 60 s, where a remainder would have taken
+more than its element held, none in the reference.
 
 ## The reference, checked
 
@@ -241,23 +260,25 @@ steps): S uptake within 0.16 % (`f_metabolism` 1), 0.52 % (10) and 0.21 % (100) 
 back and the output states of the product differ by 0.2 to 3.4 % and 50 % to 13 times: the
 pile-up of the Strang splitting's half step without transport, which milestone 4 described
 ([M4 split step](2026-11-m4-split-step.md), item 2 of its recommendation), also at 5 s. The
-necrotic share of the coarse reference with `f_metabolism` 1 is 0.158 at 3 h and 0.338 at 4 h, as
-milestone 4's reference.
+necrotic share of the coarse reference with `f_metabolism` 1 is 0.156 at 3 h and 0.338 at 4 h, as
+milestone 4's reference. These comparisons were made against the reference of the driven
+coupling before its regeneration (the Strang splitting's binary is gone); the regenerated
+reference differs from it by the moves listed in the note at the top.
 
 The reference itself, against the driven coupling at 2.5 s (transport step 2 s, converged
-passes, the binary of 32b8513), on the coarse lobule over 4 h:
+passes), on the coarse lobule over 4 h:
 
 | `f_metabolism` | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 8.2e-06 | 8.3e-05 | 0.0000 | 1.000 | 4.4e-08 | 9.2e-04 | 5.0e-04 |
-| 100 | 4.6e-05 | 6.4e-05 | 0.0000 | 1.000 | 5.6e-06 | 1.6e-02 | 5.2e-03 |
+| 100 | 1.3e-04 | 2.0e-04 | 0.0000 | 1.000 | 5.1e-06 | 1.6e-02 | 5.8e-03 |
 
 With `f_metabolism` 1 the reference is exact to 1e-4 of the goals' measures or better. With
 `f_metabolism` 100 it carries an error of its own in the output state of the product, `P_ext`
 1.6 % (a third of the goal of 5 %), so the margins of that regime against the reference of 5 s
 are wider than against the exact solution: against the reference of 2.5 s the coarse lobule's
-60 s misses (`P_ext` 5.5 %, `P` 5.1 %, where against 5 s it met with 3.8 % and 4.6 %), 30 s meets
-(3.8 %, 2.9 %) and 15 s, the split step of `spt_flow`, meets with a margin (3.0 %, 1.6 %); at
+60 s misses (`P_ext` 5.6 %, `P` 5.2 %, where against 5 s it meets with 4.0 % and 4.6 %), 30 s meets
+(3.9 %, 2.9 %) and 15 s, the split step of `spt_flow`, meets with a margin (3.0 %, 1.6 %); at
 120 s with `f_metabolism` 1 nothing moves (`P_ext` 0.66 %). The lobule (1 h) was not checked
 against a reference of 2.5 s.
 
@@ -284,16 +305,16 @@ against the driven reference at 5 s and 2 s (the setup `lobules7` of the script)
 
 | split (s) | S uptake | P given back | S_ext | P_ext | P | goals | passes / step | wall (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 120 | 8.9e-03 | 1.1e-02 | 1.2e-02 | 2.1e-02 | 1.3e-02 | missed (P given back) | 2.30 | 130 |
+| 120 | 8.9e-03 | 1.1e-02 | 1.2e-02 | 2.1e-02 | 1.3e-02 | missed (P given back) | 2.30 | 128 |
 | 60 | 2.6e-03 | 7.4e-03 | 4.4e-03 | 1.9e-03 | 3.4e-03 | met | 2.00 | 146 |
 | 30 | 3.1e-04 | 5.4e-03 | 1.4e-03 | 1.5e-03 | 9.0e-04 | met | 1.80 | 95 |
-| 5 (reference) | | | | | | | 1.41 | 353 |
+| 5 (reference) | | | | | | | 1.41 | 595 |
 
 No cell is necrotic within the 20 min. The largest errors are those of the first output (4 min): at
 120 s the S uptake is off by 0.89 % and the P given back by 1.1 % there, 0.16 % and 0.35 % at 8 min;
 at 60 s 0.26 % and 0.74 % at 4 min. Milestone 4's Strang splitting at 30 s was off in the S uptake
 by 13 % at 5 min and 1.7 % at 15 min against its 10 s run. So the 7 lobules need 60 s where the
-single lobule takes 120 s; the wall times are of a loaded machine (load average 2 to 24) and not a
+single lobule takes 120 s; the wall times are of a loaded machine (load average 6 to 13) and not a
 speed measure.
 
 ## Recommendation
@@ -315,25 +336,26 @@ speed measure.
 ## All runs
 
 The budget `conv` is up to 100 passes; "Strang" the Strang splitting of milestone 4 (5 s with the
-transport step 2 s). Wall times of these runs are of the accuracy study (CPUs 0-1, a shared
-machine), not the speed measurement.
+transport step 2 s), its rows from the earlier runs, against the reference before the
+regeneration. Wall times of these runs are of the accuracy study (one process per CPU, several
+runs at a time on a shared machine, load average 4 to 15), not the speed measurement.
 
 ### Lobule, 1 h, `f_metabolism` 1
 
 | split (s) | budget | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P | goals | passes / step | unconverged | guarded | wall (s) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 120 | 1 | 5.7e-03 | 2.0e-03 | 0.0000 | - | 8.2e-02 | 3.8e-02 | 4.6e-04 | missed | 1.07 | 9 | 1 | 11 |
-| 120 | 2 | 7.5e-04 | 2.7e-03 | 0.0000 | - | 7.8e-04 | 5.7e-04 | 6.1e-04 | met | 1.40 | 3 | 1 | 12 |
-| 120 | 3 | 7.1e-04 | 2.7e-03 | 0.0000 | - | 7.7e-04 | 5.6e-04 | 6.1e-04 | met | 1.47 | 1 | 0 | 14 |
-| 120 | conv | 7.0e-04 | 2.7e-03 | 0.0000 | - | 7.7e-04 | 5.6e-04 | 6.1e-04 | met | 1.50 | 0 | 0 | 14 |
-| 60 | 1 | 1.0e-03 | 1.8e-03 | 0.0000 | - | 1.4e-02 | 8.0e-03 | 4.6e-04 | met | 1.03 | 16 | 1 | 17 |
-| 60 | 2 | 1.5e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met | 1.30 | 3 | 1 | 22 |
-| 60 | 3 | 1.4e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met | 1.33 | 1 | 0 | 17 |
-| 60 | conv | 1.4e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met | 1.35 | 0 | 0 | 15 |
-| 30 | 1 | 2.2e-04 | 1.5e-03 | 0.0000 | - | 2.6e-03 | 1.6e-03 | 3.2e-04 | met | 1.02 | 26 | 1 | 14 |
-| 30 | 2 | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met | 1.23 | 4 | 1 | 30 |
-| 30 | 3 | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met | 1.27 | 1 | 0 | 17 |
-| 30 | conv | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met | 1.30 | 0 | 0 | 18 |
+| 120 | 1 | 5.7e-03 | 1.9e-03 | 0.0000 | - | 8.2e-02 | 3.8e-02 | 4.6e-04 | missed | 1.07 | 9 | 1 | 17 |
+| 120 | 2 | 7.5e-04 | 2.7e-03 | 0.0000 | - | 7.8e-04 | 5.7e-04 | 6.1e-04 | met | 1.40 | 3 | 1 | 20 |
+| 120 | 3 | 7.1e-04 | 2.7e-03 | 0.0000 | - | 7.7e-04 | 5.6e-04 | 6.1e-04 | met | 1.47 | 1 | 0 | 20 |
+| 120 | conv | 7.0e-04 | 2.7e-03 | 0.0000 | - | 7.7e-04 | 5.6e-04 | 6.1e-04 | met | 1.50 | 0 | 0 | 21 |
+| 60 | 1 | 1.0e-03 | 1.8e-03 | 0.0000 | - | 1.4e-02 | 8.0e-03 | 4.6e-04 | met | 1.03 | 16 | 1 | 19 |
+| 60 | 2 | 1.5e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met | 1.30 | 3 | 1 | 24 |
+| 60 | 3 | 1.4e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met | 1.33 | 1 | 0 | 30 |
+| 60 | conv | 1.4e-04 | 2.3e-03 | 0.0000 | - | 3.2e-04 | 6.3e-04 | 4.0e-04 | met | 1.35 | 0 | 0 | 30 |
+| 30 | 1 | 2.2e-04 | 1.5e-03 | 0.0000 | - | 2.6e-03 | 1.6e-03 | 3.2e-04 | met | 1.02 | 26 | 1 | 29 |
+| 30 | 2 | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met | 1.23 | 4 | 1 | 29 |
+| 30 | 3 | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met | 1.27 | 1 | 0 | 26 |
+| 30 | conv | 6.8e-05 | 1.8e-03 | 0.0000 | - | 1.4e-04 | 4.7e-04 | 2.9e-04 | met | 1.30 | 0 | 0 | 29 |
 | 30 | Strang | 5.1e-02 | 2.8e-01 | 0.0000 | - | 3.4e-02 | 4.3e+00 | 2.9e+00 | missed | 0.00 | 0 | 0 | 45 |
 | 5 | Strang | 1.6e-03 | 2.8e-02 | 0.0000 | - | 9.5e-04 | 5.2e-01 | 3.0e-01 | missed | 0.00 | 0 | 0 | 244 |
 
@@ -341,18 +363,18 @@ machine), not the speed measurement.
 
 | split (s) | budget | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P | goals | passes / step | unconverged | guarded | wall (s) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 120 | 1 | 5.3e-03 | 8.9e-03 | 0.0028 | 0.993 | 6.5e-02 | 4.6e-02 | 4.7e-03 | missed | 1.87 | 29 | 25 | 27 |
-| 120 | 2 | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 7.7e-04 | 4.6e-02 | 4.6e-03 | met | 2.03 | 27 | 1 | 28 |
-| 120 | 3 | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 2.7e-04 | 3.7e-02 | 4.6e-03 | met | 2.87 | 2 | 0 | 33 |
-| 120 | conv | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 2.7e-04 | 3.7e-02 | 4.6e-03 | met | 2.93 | 0 | 0 | 32 |
-| 60 | 1 | 1.9e-03 | 7.5e-03 | 0.0022 | 0.994 | 5.4e-03 | 1.6e-02 | 2.1e-03 | met | 1.83 | 58 | 49 | 43 |
-| 60 | 2 | 2.6e-03 | 8.9e-03 | 0.0028 | 0.993 | 5.2e-04 | 1.6e-02 | 2.0e-03 | met | 1.95 | 50 | 1 | 105 |
-| 60 | 3 | 2.6e-03 | 8.9e-03 | 0.0028 | 0.993 | 1.3e-04 | 1.6e-02 | 2.0e-03 | met | 2.78 | 2 | 0 | 75 |
-| 60 | conv | 2.6e-03 | 8.9e-03 | 0.0028 | 0.993 | 1.3e-04 | 1.6e-02 | 2.0e-03 | met | 2.83 | 0 | 0 | 43 |
-| 30 | 1 | 1.5e-03 | 5.0e-03 | 0.0019 | 0.995 | 6.5e-04 | 5.4e-03 | 1.2e-03 | met | 1.81 | 107 | 96 | 37 |
-| 30 | 2 | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 5.2e-04 | 5.1e-03 | 1.2e-03 | met | 1.90 | 97 | 1 | 37 |
-| 30 | 3 | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 7.8e-05 | 5.3e-03 | 1.3e-03 | met | 2.70 | 3 | 0 | 51 |
-| 30 | conv | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 7.8e-05 | 5.3e-03 | 1.3e-03 | met | 2.77 | 0 | 0 | 53 |
+| 120 | 1 | 5.3e-03 | 9.0e-03 | 0.0025 | 0.994 | 6.5e-02 | 4.6e-02 | 4.7e-03 | missed | 1.87 | 29 | 25 | 35 |
+| 120 | 2 | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 7.7e-04 | 4.6e-02 | 4.6e-03 | met | 2.03 | 27 | 1 | 36 |
+| 120 | 3 | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 2.7e-04 | 3.7e-02 | 4.6e-03 | met | 2.87 | 2 | 0 | 48 |
+| 120 | conv | 2.9e-03 | 9.9e-03 | 0.0033 | 0.991 | 2.7e-04 | 3.7e-02 | 4.6e-03 | met | 2.93 | 0 | 0 | 62 |
+| 60 | 1 | 1.9e-03 | 7.6e-03 | 0.0022 | 0.994 | 5.4e-03 | 1.6e-02 | 2.1e-03 | met | 1.83 | 58 | 49 | 56 |
+| 60 | 2 | 2.7e-03 | 8.9e-03 | 0.0025 | 0.994 | 5.2e-04 | 1.6e-02 | 2.0e-03 | met | 1.95 | 50 | 1 | 47 |
+| 60 | 3 | 2.7e-03 | 8.9e-03 | 0.0025 | 0.994 | 1.3e-04 | 1.6e-02 | 2.0e-03 | met | 2.78 | 2 | 0 | 63 |
+| 60 | conv | 2.7e-03 | 8.9e-03 | 0.0025 | 0.994 | 1.3e-04 | 1.6e-02 | 2.0e-03 | met | 2.83 | 0 | 0 | 65 |
+| 30 | 1 | 1.5e-03 | 5.0e-03 | 0.0019 | 0.995 | 6.5e-04 | 5.4e-03 | 1.2e-03 | met | 1.81 | 107 | 96 | 62 |
+| 30 | 2 | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 5.2e-04 | 5.1e-03 | 1.3e-03 | met | 1.90 | 97 | 1 | 61 |
+| 30 | 3 | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 7.8e-05 | 5.3e-03 | 1.3e-03 | met | 2.70 | 3 | 0 | 81 |
+| 30 | conv | 2.1e-03 | 7.0e-03 | 0.0022 | 0.994 | 7.8e-05 | 5.3e-03 | 1.3e-03 | met | 2.77 | 0 | 0 | 81 |
 | 30 | Strang | 1.1e-01 | 3.0e-01 | 0.0281 | 0.920 | 1.2e-01 | 1.0e+01 | 3.7e+00 | missed | 0.00 | 0 | 0 | 50 |
 | 5 | Strang | 5.2e-03 | 3.4e-02 | 0.0012 | 0.999 | 8.3e-03 | 1.5e+00 | 5.2e-01 | missed | 0.00 | 0 | 0 | 210 |
 
@@ -360,18 +382,18 @@ machine), not the speed measurement.
 
 | split (s) | budget | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P | goals | passes / step | unconverged | guarded | wall (s) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 120 | 1 | 2.1e-03 | 2.3e-03 | 0.0000 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 2.60 | 16 | 30 | 35 |
-| 120 | 2 | 2.1e-03 | 2.3e-03 | 0.0000 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 2.60 | 16 | 18 | 29 |
-| 120 | 3 | 2.2e-03 | 2.3e-03 | 0.0000 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 3.00 | 4 | 0 | 30 |
-| 120 | conv | 2.1e-03 | 2.2e-03 | 0.0000 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 3.17 | 0 | 0 | 33 |
-| 60 | 1 | 6.4e-04 | 1.6e-03 | 0.0000 | 1.000 | 1.0e-03 | 3.1e-01 | 6.5e-02 | missed | 2.03 | 59 | 59 | 32 |
-| 60 | 2 | 6.0e-04 | 4.2e-04 | 0.0000 | 1.000 | 1.0e-03 | 3.1e-01 | 6.9e-02 | missed | 2.05 | 59 | 2 | 35 |
-| 60 | 3 | 5.9e-04 | 4.2e-04 | 0.0000 | 1.000 | 8.4e-04 | 1.5e-01 | 6.7e-02 | missed | 3.02 | 4 | 1 | 45 |
-| 60 | conv | 5.9e-04 | 4.2e-04 | 0.0000 | 1.000 | 8.4e-04 | 1.5e-01 | 6.7e-02 | missed | 3.10 | 0 | 0 | 124 |
-| 30 | 1 | 9.4e-04 | 1.6e-03 | 0.0000 | 1.000 | 2.2e-04 | 3.3e-02 | 2.1e-02 | met | 2.00 | 117 | 118 | 39 |
-| 30 | 2 | 8.1e-05 | 4.0e-04 | 0.0000 | 1.000 | 2.2e-04 | 3.4e-02 | 2.7e-02 | met | 2.02 | 116 | 2 | 46 |
-| 30 | 3 | 6.2e-05 | 3.8e-04 | 0.0000 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met | 2.98 | 16 | 1 | 54 |
-| 30 | conv | 6.2e-05 | 3.8e-04 | 0.0000 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met | 3.23 | 0 | 0 | 63 |
+| 120 | 1 | 2.1e-03 | 2.3e-03 | 0.0002 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 2.60 | 16 | 30 | 31 |
+| 120 | 2 | 2.1e-03 | 2.3e-03 | 0.0002 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 2.60 | 16 | 18 | 31 |
+| 120 | 3 | 2.2e-03 | 2.3e-03 | 0.0002 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 3.00 | 4 | 0 | 34 |
+| 120 | conv | 2.1e-03 | 2.2e-03 | 0.0002 | 1.000 | 2.3e-03 | 4.1e-01 | 1.7e-01 | missed | 3.17 | 0 | 0 | 60 |
+| 60 | 1 | 6.4e-04 | 1.5e-03 | 0.0002 | 1.000 | 1.0e-03 | 3.1e-01 | 6.5e-02 | missed | 2.03 | 59 | 59 | 58 |
+| 60 | 2 | 6.0e-04 | 4.2e-04 | 0.0002 | 1.000 | 1.0e-03 | 3.1e-01 | 6.9e-02 | missed | 2.05 | 59 | 2 | 47 |
+| 60 | 3 | 6.0e-04 | 4.3e-04 | 0.0002 | 1.000 | 8.4e-04 | 1.5e-01 | 6.6e-02 | missed | 3.02 | 4 | 1 | 61 |
+| 60 | conv | 6.0e-04 | 4.3e-04 | 0.0002 | 1.000 | 8.4e-04 | 1.5e-01 | 6.6e-02 | missed | 3.10 | 0 | 0 | 58 |
+| 30 | 1 | 9.4e-04 | 1.6e-03 | 0.0000 | 1.000 | 2.2e-04 | 3.3e-02 | 2.1e-02 | met | 2.00 | 117 | 118 | 48 |
+| 30 | 2 | 7.7e-05 | 3.9e-04 | 0.0002 | 1.000 | 2.2e-04 | 3.4e-02 | 2.7e-02 | met | 2.02 | 116 | 2 | 50 |
+| 30 | 3 | 5.7e-05 | 3.7e-04 | 0.0002 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met | 2.98 | 16 | 1 | 73 |
+| 30 | conv | 5.8e-05 | 3.7e-04 | 0.0002 | 1.000 | 2.9e-04 | 4.9e-02 | 2.7e-02 | met | 3.23 | 0 | 0 | 79 |
 | 30 | Strang | 9.7e-02 | 1.4e-01 | 0.0375 | 0.979 | 2.1e-01 | 8.0e+01 | 1.9e+01 | missed | 0.00 | 0 | 0 | 55 |
 | 5 | Strang | 2.1e-03 | 4.1e-03 | 0.0028 | 0.998 | 1.5e-02 | 1.1e+01 | 1.1e+00 | missed | 0.00 | 0 | 0 | 209 |
 
@@ -379,18 +401,18 @@ machine), not the speed measurement.
 
 | split (s) | budget | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P | goals | passes / step | unconverged | guarded | wall (s) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 120 | 1 | 8.0e-05 | 7.3e-04 | 0.0000 | 1.000 | 1.1e-05 | 5.6e-03 | 2.7e-03 | met | 1.51 | 65 | 60 | 4 |
-| 120 | 2 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.6e-03 | 2.7e-03 | met | 1.59 | 59 | 1 | 4 |
-| 120 | 3 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.7e-03 | 2.7e-03 | met | 2.08 | 1 | 0 | 5 |
-| 120 | conv | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.7e-03 | 2.7e-03 | met | 2.08 | 0 | 0 | 5 |
-| 60 | 1 | 6.6e-05 | 6.2e-04 | 0.0000 | 1.000 | 3.1e-06 | 4.8e-03 | 2.4e-03 | met | 1.50 | 129 | 118 | 4 |
-| 60 | 2 | 8.0e-05 | 7.5e-04 | 0.0000 | 1.000 | 3.6e-06 | 4.8e-03 | 2.4e-03 | met | 1.57 | 115 | 1 | 5 |
+| 120 | 1 | 8.0e-05 | 7.3e-04 | 0.0000 | 1.000 | 1.1e-05 | 5.7e-03 | 2.7e-03 | met | 1.51 | 65 | 60 | 4 |
+| 120 | 2 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.7e-03 | 2.7e-03 | met | 1.59 | 59 | 1 | 4 |
+| 120 | 3 | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.8e-03 | 2.7e-03 | met | 2.08 | 1 | 0 | 5 |
+| 120 | conv | 9.4e-05 | 8.8e-04 | 0.0000 | 1.000 | 2.3e-05 | 5.8e-03 | 2.7e-03 | met | 2.08 | 0 | 0 | 5 |
+| 60 | 1 | 6.6e-05 | 6.3e-04 | 0.0000 | 1.000 | 3.1e-06 | 4.8e-03 | 2.4e-03 | met | 1.50 | 129 | 118 | 5 |
+| 60 | 2 | 8.0e-05 | 7.5e-04 | 0.0000 | 1.000 | 3.5e-06 | 4.8e-03 | 2.4e-03 | met | 1.57 | 115 | 1 | 5 |
 | 60 | 3 | 8.0e-05 | 7.5e-04 | 0.0000 | 1.000 | 3.0e-06 | 4.8e-03 | 2.4e-03 | met | 2.05 | 1 | 0 | 6 |
 | 60 | conv | 8.0e-05 | 7.5e-04 | 0.0000 | 1.000 | 3.0e-06 | 4.8e-03 | 2.4e-03 | met | 2.05 | 0 | 0 | 6 |
-| 30 | 1 | 5.4e-05 | 5.1e-04 | 0.0000 | 1.000 | 1.4e-05 | 1.2e-02 | 1.9e-03 | met | 1.45 | 242 | 214 | 6 |
-| 30 | 2 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 8.5e-07 | 3.8e-03 | 2.0e-03 | met | 1.55 | 214 | 1 | 6 |
-| 30 | 3 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.0e-07 | 3.8e-03 | 2.0e-03 | met | 2.00 | 1 | 0 | 7 |
-| 30 | conv | 6.4e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.0e-07 | 3.8e-03 | 2.0e-03 | met | 2.00 | 0 | 0 | 7 |
+| 30 | 1 | 5.4e-05 | 5.1e-04 | 0.0000 | 1.000 | 1.4e-05 | 1.2e-02 | 1.9e-03 | met | 1.45 | 243 | 214 | 6 |
+| 30 | 2 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 8.4e-07 | 3.9e-03 | 2.0e-03 | met | 1.55 | 213 | 1 | 6 |
+| 30 | 3 | 6.5e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.5e-07 | 3.9e-03 | 2.0e-03 | met | 1.99 | 1 | 0 | 7 |
+| 30 | conv | 6.4e-05 | 6.1e-04 | 0.0000 | 1.000 | 6.5e-07 | 3.9e-03 | 2.0e-03 | met | 2.00 | 0 | 0 | 8 |
 | 30 | Strang | 7.4e-03 | 9.6e-02 | 0.0027 | 0.979 | 6.5e-03 | 4.2e+00 | 2.9e+00 | missed | 0.00 | 0 | 0 | 23 |
 | 5 | Strang | 3.9e-04 | 8.8e-03 | 0.0000 | 1.000 | 3.9e-04 | 5.1e-01 | 2.9e-01 | missed | 0.00 | 0 | 0 | 91 |
 
@@ -398,18 +420,18 @@ machine), not the speed measurement.
 
 | split (s) | budget | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P | goals | passes / step | unconverged | guarded | wall (s) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 120 | 1 | 3.0e-04 | 5.4e-04 | 0.0017 | 0.998 | 2.9e-04 | 3.0e-02 | 6.8e-03 | met | 1.97 | 118 | 115 | 6 |
-| 120 | 2 | 3.3e-04 | 6.0e-04 | 0.0025 | 0.997 | 2.9e-04 | 3.0e-02 | 6.8e-03 | met | 2.01 | 116 | 1 | 6 |
-| 120 | 3 | 3.3e-04 | 6.0e-04 | 0.0025 | 0.997 | 2.6e-04 | 3.5e-02 | 6.8e-03 | met | 2.96 | 2 | 0 | 7 |
-| 120 | conv | 3.3e-04 | 6.0e-04 | 0.0025 | 0.997 | 2.6e-04 | 3.5e-02 | 6.8e-03 | met | 2.98 | 0 | 0 | 8 |
-| 60 | 1 | 2.6e-04 | 4.9e-04 | 0.0017 | 0.998 | 5.9e-04 | 2.0e-02 | 5.2e-03 | met | 1.96 | 224 | 229 | 7 |
-| 60 | 2 | 3.0e-04 | 5.7e-04 | 0.0025 | 0.997 | 5.7e-04 | 2.0e-02 | 5.2e-03 | met | 1.99 | 216 | 1 | 7 |
-| 60 | 3 | 3.1e-04 | 5.7e-04 | 0.0025 | 0.997 | 8.3e-05 | 2.0e-02 | 5.2e-03 | met | 2.89 | 2 | 0 | 10 |
-| 60 | conv | 3.1e-04 | 5.7e-04 | 0.0025 | 0.997 | 8.3e-05 | 2.0e-02 | 5.2e-03 | met | 2.90 | 0 | 0 | 10 |
-| 30 | 1 | 1.8e-04 | 3.5e-04 | 0.0000 | 1.000 | 4.6e-04 | 1.6e-02 | 4.3e-03 | met | 1.95 | 380 | 456 | 10 |
-| 30 | 2 | 2.4e-04 | 4.7e-04 | 0.0017 | 0.998 | 3.9e-04 | 1.6e-02 | 4.3e-03 | met | 1.97 | 372 | 1 | 10 |
-| 30 | 3 | 2.4e-04 | 4.7e-04 | 0.0017 | 0.998 | 7.8e-05 | 1.6e-02 | 4.3e-03 | met | 2.75 | 3 | 0 | 14 |
-| 30 | conv | 2.4e-04 | 4.7e-04 | 0.0017 | 0.998 | 7.8e-05 | 1.6e-02 | 4.3e-03 | met | 2.79 | 0 | 0 | 15 |
+| 120 | 1 | 3.1e-04 | 5.5e-04 | 0.0016 | 0.998 | 2.9e-04 | 3.1e-02 | 6.8e-03 | met | 1.97 | 118 | 115 | 6 |
+| 120 | 2 | 3.3e-04 | 6.0e-04 | 0.0016 | 0.998 | 2.9e-04 | 3.1e-02 | 6.8e-03 | met | 2.01 | 116 | 1 | 8 |
+| 120 | 3 | 3.4e-04 | 6.0e-04 | 0.0016 | 0.998 | 2.6e-04 | 3.6e-02 | 6.7e-03 | met | 2.96 | 2 | 0 | 11 |
+| 120 | conv | 3.4e-04 | 6.0e-04 | 0.0016 | 0.998 | 2.6e-04 | 3.6e-02 | 6.7e-03 | met | 2.98 | 0 | 0 | 11 |
+| 60 | 1 | 2.6e-04 | 5.0e-04 | 0.0016 | 0.998 | 5.9e-04 | 2.1e-02 | 5.2e-03 | met | 1.96 | 224 | 229 | 11 |
+| 60 | 2 | 3.1e-04 | 5.8e-04 | 0.0016 | 0.998 | 5.7e-04 | 2.1e-02 | 5.2e-03 | met | 1.99 | 216 | 1 | 11 |
+| 60 | 3 | 3.1e-04 | 5.8e-04 | 0.0016 | 0.998 | 8.3e-05 | 2.1e-02 | 5.1e-03 | met | 2.89 | 2 | 0 | 15 |
+| 60 | conv | 3.1e-04 | 5.8e-04 | 0.0016 | 0.998 | 8.3e-05 | 2.1e-02 | 5.1e-03 | met | 2.90 | 0 | 0 | 16 |
+| 30 | 1 | 1.8e-04 | 3.6e-04 | 0.0008 | 0.999 | 4.5e-04 | 1.5e-02 | 4.3e-03 | met | 1.95 | 382 | 455 | 17 |
+| 30 | 2 | 2.4e-04 | 4.7e-04 | 0.0016 | 0.998 | 3.8e-04 | 1.5e-02 | 4.3e-03 | met | 1.97 | 373 | 1 | 15 |
+| 30 | 3 | 2.5e-04 | 4.8e-04 | 0.0016 | 0.998 | 7.5e-05 | 1.5e-02 | 4.3e-03 | met | 2.75 | 3 | 0 | 21 |
+| 30 | conv | 2.5e-04 | 4.7e-04 | 0.0016 | 0.998 | 7.5e-05 | 1.5e-02 | 4.3e-03 | met | 2.78 | 0 | 0 | 23 |
 | 30 | Strang | 3.7e-02 | 6.8e-02 | 0.0211 | 0.977 | 4.8e-02 | 2.0e+01 | 2.7e+00 | missed | 0.00 | 0 | 0 | 27 |
 | 5 | Strang | 1.1e-03 | 4.6e-03 | 0.0024 | 0.997 | 4.4e-03 | 3.4e+00 | 3.4e-01 | missed | 0.00 | 0 | 0 | 105 |
 
@@ -417,18 +439,18 @@ machine), not the speed measurement.
 
 | split (s) | budget | S uptake | P given back | necrotic share | Dice | S_ext | P_ext | P | goals | passes / step | unconverged | guarded | wall (s) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 120 | 1 | 1.9e-03 | 1.5e-03 | 0.0000 | 1.000 | 4.5e-05 | 6.7e-02 | 1.0e-01 | missed | 1.85 | 25 | 65 | 6 |
-| 120 | 2 | 1.9e-03 | 1.5e-03 | 0.0000 | 1.000 | 4.5e-05 | 6.7e-02 | 1.0e-01 | missed | 1.89 | 20 | 27 | 5 |
-| 120 | 3 | 2.0e-03 | 1.5e-03 | 0.0000 | 1.000 | 3.6e-05 | 6.8e-02 | 1.0e-01 | missed | 2.02 | 4 | 0 | 6 |
-| 120 | conv | 1.9e-03 | 1.4e-03 | 0.0000 | 1.000 | 3.6e-05 | 6.8e-02 | 1.0e-01 | missed | 2.07 | 0 | 0 | 6 |
-| 60 | 1 | 6.8e-04 | 1.6e-03 | 0.0000 | 1.000 | 3.6e-05 | 3.8e-02 | 4.1e-02 | met | 1.52 | 68 | 115 | 6 |
-| 60 | 2 | 5.2e-04 | 1.7e-04 | 0.0000 | 1.000 | 3.6e-05 | 3.8e-02 | 4.7e-02 | met | 1.53 | 68 | 10 | 6 |
-| 60 | 3 | 5.2e-04 | 1.9e-04 | 0.0000 | 1.000 | 2.0e-05 | 3.8e-02 | 4.6e-02 | met | 1.81 | 4 | 1 | 7 |
-| 60 | conv | 5.2e-04 | 1.9e-04 | 0.0000 | 1.000 | 2.0e-05 | 3.8e-02 | 4.6e-02 | met | 1.83 | 0 | 0 | 7 |
-| 30 | 1 | 9.6e-04 | 1.7e-03 | 0.0000 | 1.000 | 2.1e-05 | 2.1e-02 | 1.7e-02 | met | 1.47 | 134 | 224 | 8 |
-| 30 | 2 | 1.2e-04 | 4.5e-04 | 0.0000 | 1.000 | 2.1e-05 | 2.1e-02 | 2.3e-02 | met | 1.48 | 133 | 2 | 8 |
-| 30 | 3 | 9.8e-05 | 4.3e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.2e-02 | 2.3e-02 | met | 1.75 | 9 | 1 | 9 |
-| 30 | conv | 9.9e-05 | 4.3e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.2e-02 | 2.3e-02 | met | 1.81 | 0 | 0 | 11 |
+| 120 | 1 | 2.0e-03 | 1.7e-03 | 0.0000 | 1.000 | 5.3e-05 | 6.9e-02 | 1.0e-01 | missed | 1.78 | 24 | 60 | 8 |
+| 120 | 2 | 2.0e-03 | 1.7e-03 | 0.0000 | 1.000 | 5.3e-05 | 6.9e-02 | 1.0e-01 | missed | 1.82 | 20 | 26 | 8 |
+| 120 | 3 | 2.1e-03 | 1.7e-03 | 0.0000 | 1.000 | 3.6e-05 | 7.1e-02 | 1.0e-01 | missed | 1.95 | 4 | 0 | 8 |
+| 120 | conv | 2.1e-03 | 1.6e-03 | 0.0000 | 1.000 | 3.6e-05 | 7.1e-02 | 1.0e-01 | missed | 1.99 | 0 | 0 | 9 |
+| 60 | 1 | 5.6e-04 | 1.4e-03 | 0.0000 | 1.000 | 3.6e-05 | 3.9e-02 | 4.1e-02 | met | 1.61 | 76 | 117 | 9 |
+| 60 | 2 | 6.5e-04 | 3.5e-04 | 0.0000 | 1.000 | 3.6e-05 | 3.9e-02 | 4.6e-02 | met | 1.65 | 68 | 12 | 9 |
+| 60 | 3 | 6.4e-04 | 3.7e-04 | 0.0000 | 1.000 | 2.0e-05 | 4.0e-02 | 4.6e-02 | met | 1.93 | 4 | 1 | 11 |
+| 60 | conv | 6.4e-04 | 3.7e-04 | 0.0000 | 1.000 | 2.0e-05 | 4.0e-02 | 4.6e-02 | met | 1.95 | 0 | 0 | 11 |
+| 30 | 1 | 8.3e-04 | 1.5e-03 | 0.0000 | 1.000 | 2.0e-05 | 2.3e-02 | 1.6e-02 | met | 1.45 | 133 | 212 | 12 |
+| 30 | 2 | 5.9e-06 | 2.7e-04 | 0.0000 | 1.000 | 2.0e-05 | 2.3e-02 | 2.2e-02 | met | 1.45 | 132 | 2 | 13 |
+| 30 | 3 | 2.5e-05 | 2.5e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.3e-02 | 2.3e-02 | met | 1.73 | 10 | 1 | 14 |
+| 30 | conv | 2.5e-05 | 2.5e-04 | 0.0000 | 1.000 | 1.1e-05 | 2.3e-02 | 2.3e-02 | met | 1.78 | 0 | 0 | 16 |
 | 30 | Strang | 4.6e-02 | 3.7e-02 | 0.0025 | 0.999 | 1.3e-02 | 7.9e+05 | 7.5e+00 | missed | 0.00 | 0 | 0 | 8 |
 | 5 | Strang | 1.6e-03 | 2.3e-03 | 0.0010 | 1.000 | 1.9e-03 | 1.3e+01 | 2.4e-01 | missed | 0.00 | 0 | 0 | 33 |
 
@@ -444,8 +466,15 @@ STUDIES=lobules7 REGIMES=capacity SPLITS="120 60 30" BUDGETS=3 EXTRACT_END=0 \
     OUT=target/bench/lobules7 scripts/bench/split_step.sh   # the 7 lobules
 STUDIES=coarse REGIMES="flow capacity" SPLITS=" " BUDGETS=" " REF_SPLIT=2.5 EXTRACT_END=0 \
     OUT=target/bench/ref2.5 scripts/bench/split_step.sh     # the reference of 2.5 s
+STUDIES="lobule coarse" REGIMES=flow SPLITS=15 BUDGETS=3 REF_RUN=0 EXTRACT_END=0 \
+    OUT=target/bench/s15 scripts/bench/split_step.sh        # the split step 15 s
 python3 scripts/bench/split_step.py <reference> <runs...>   # the tables of any runs
 ```
+
+The variants with `REF_RUN=0` compare against the references of the first command (linked into
+their `OUT`, or by `split_step.py` with the reference's path). The regeneration ran the first
+command as one invocation per setup and regime (`STUDIES` and `REGIMES` of one each, an `OUT` of
+its own, `PROC_CPUS` one CPU), several at a time, and the speed runs three times.
 
 The runs of the Strang splitting were made with `scripts/bench/split_step.sh` of 3d766f3
 (`STRANG="30 5"`) and the example `driven_run` built at cb4a3e2, before the Strang splitting was

@@ -31,7 +31,7 @@ are not part of CI.
   coupling of the cells to their blood against a reference at 5 s in three regimes of SPT uptake
   (`f_metabolism` 1, 10, 100) on the generated lobule and a coarse lobule: every goal met at
   120 s for `f_metabolism` 1 and 10, 15 s for 100 (30 s at the edge), 60 s on 7 lobules; at 120 s
-  3.4, 1.6 and 1.25 times faster than the Strang splitting at 30 s (2.3 times slower at 15 s);
+  3.1, 1.5 and 1.27 times faster than the Strang splitting at 30 s (2.3 times slower at 15 s);
   nothing negative.
 - **[The browser on all cores](2026-11-browser-multicore.md)**: the kernel pool of the browser
   build on 1, 7 and 19 lobules in Node and the demo in Chromium: the cells about 3 times faster
