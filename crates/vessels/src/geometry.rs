@@ -225,7 +225,7 @@ impl Vessels {
             };
             let axis = sub(at, other);
             let length = dot(axis, axis).sqrt();
-            if !(length > 0.0) {
+            if length <= 0.0 || !length.is_finite() {
                 return Err(VesselError::Geometry {
                     message: format!(
                         "tree {}: the preterminal segment of the terminal at {:?} mm has no \
