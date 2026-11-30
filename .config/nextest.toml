@@ -56,6 +56,13 @@ test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_t
 """
 test-group = "across-threads"
 
+# The parallel tube at high Peclet runs six studies, those of 3 refinements 110 to 190 s each in a
+# debug build: 480 to 525 s alone on this machine, over the ten minutes beside the other tests.
+# Each run has its own timeout (the TIMEOUT of the CLI tests), so a hang still fails it sooner.
+[[profile.default.overrides]]
+filter = "binary_id(slidesim::driven) & test(=channel_parallel_tube_high_peclet)"
+slow-timeout = { period = "60s", terminate-after = 20 }
+
 # CI (`--profile ci`): the fast tests. The default profile, the full suite, runs locally before a
 # push (scripts/check.sh). Local only are, measured on the Open MPI leg of CI (4 CPUs):
 # - the runs on 3 processes: every binary which has one also runs the same test on 2 processes
