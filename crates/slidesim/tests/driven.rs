@@ -1,8 +1,8 @@
 //! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
 //! `cells`): conservation, non-negativity, the parallel
 //! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
-//! field, outputs off the grid of the split steps, and the errors of a failing cell and of a
-//! step which cannot be taken.
+//! field, outputs off the grid of the split steps, the errors of a failing cell and of a step
+//! which cannot be taken, and the same bytes from runs alike.
 
 mod common;
 
@@ -114,11 +114,11 @@ fn assert_success(run: &Run) {
     );
 }
 
-/// Runs `study` (its files in `dir`) on `ranks` processes with each of `threads` threads per
-/// process, and asserts that `result.zarr` is the same in each run, byte for byte, and
-/// `summary.json` but for the wall times and the threads. Returns the files of `result.zarr` of
-/// the run on the first of `threads`; `None` where several processes need an `mpiexec` there is
-/// not.
+/// Runs `study` (its files in `dir`) on `ranks` processes, once with each of `threads` threads
+/// per process (a number may repeat: a run again alike), and asserts that `result.zarr` is the
+/// same in each run, byte for byte, and `summary.json` but for the wall times and the threads.
+/// Returns the files of `result.zarr` of the first run; `None` where several processes need an
+/// `mpiexec` there is not.
 fn bitwise_across_threads(
     dir: &Path,
     study: &Path,
@@ -126,8 +126,8 @@ fn bitwise_across_threads(
     threads: &[usize],
 ) -> Option<Files> {
     let mut runs: Vec<(usize, Files, String)> = Vec::new();
-    for &threads in threads {
-        let out = dir.join(format!("{ranks}_processes_{threads}_threads"));
+    for (i, &threads) in threads.iter().enumerate() {
+        let out = dir.join(format!("{ranks}_processes_run_{i}_{threads}_threads"));
         let env = [("SLIDESIM_THREADS", threads.to_string())];
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let run = run_on(ranks, study, &out, &env)?;
@@ -203,6 +203,34 @@ fn transport_bitwise_across_threads() {
             return;
         }
     }
+}
+
+/// The SPT model on the toy lobule (perfusion, the transport of its fields and the cells by the
+/// driven coupling) for 30 s, run 4 times alike on `ranks` processes of 1 thread: `result.zarr`
+/// and `summary.json` the same in every run, as `driven_bitwise_across_threads`. A sum in the
+/// order in which the messages of 2 or more processes arrive shows as a difference of the last
+/// digits in most pairs of runs, so 4 runs leave it a small chance to pass.
+fn reproducible_on(ranks: usize) {
+    let dir = scratch(&format!("reproducible_on_{ranks}_processes"));
+    let study = variant(&testdata(SPT_TOY), &dir, "half_a_minute", |doc| {
+        doc["time"]["end"] = json!(30.0);
+        doc["time"]["outputs"] = json!([0.0, 15.0, 30.0]);
+    });
+    if let Some(files) = bitwise_across_threads(&dir, &study, ranks, &[1; 4]) {
+        assert!(files.iter().any(|(path, _)| path.starts_with("cells")));
+    }
+}
+
+/// [`reproducible_on`] 3 processes. Local only.
+#[test]
+fn runs_on_three_processes_are_reproducible() {
+    reproducible_on(3);
+}
+
+/// [`reproducible_on`] 4 processes. Local only.
+#[test]
+fn runs_on_four_processes_are_reproducible() {
+    reproducible_on(4);
 }
 
 /// Whether the stderr of an `mpiexec` run tells of `MPI_Abort`.

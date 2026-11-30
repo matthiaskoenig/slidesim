@@ -331,7 +331,11 @@ target/debug/slidesim run testdata/studies/lobules/spt.study.json --out out --th
 
 PETSc runs on the thread of the process alone; the other threads run the loops of slidesim
 between its calls. The results are the same, byte for byte, on any number of threads, and
-`summary.json` records the threads (`threads`).
+`summary.json` records the threads (`threads`). At a fixed number of processes they are the same
+from run to run too: on several processes the algebraic multigrid of the coarse solves makes its
+coarser operators with PETSc's algorithm `allatonce` (`-matptap_via allatonce`), which sums in a
+fixed order where PETSc's default sums in the order the processes' messages arrive. A
+`-matptap_via` of the command line overrides it, and with it this.
 
 ## PETSc options
 

@@ -11,7 +11,8 @@ and the vector ops on the threads, the third switch
 ([below](#the-vector-ops-on-threads-phase-5-switch-3)), whose reductions in fixed blocks change
 the numbers in their last digits, and the MPI imbalance ([below](#the-mpi-imbalance-phase-4)):
 the partition in `summary.json`, the insertion of the Jacobian on the threads, which change no
-number, and Goal 5, missed on this machine.
+number, and Goal 5, missed on this machine; and runs alike on 3 and more processes, which now give
+the same bits ([below](#runs-alike-on-several-processes)).
 
 ## Where the transport's 22 % comes from
 
@@ -919,8 +920,8 @@ digits (the norms of S and P in `summary.json` by 1e-16 to 1e-15 relative; the p
 on 1 and 2 processes they are identical, every time. It is older than this phase, and not the
 coarse solve of PCGAMG: with a redundant LU there (`-S_mg_coarse_pc_type redundant`) two runs on
 3 processes still differ. A sum whose order depends on which process's message arrives first
-fits (one receiver of two or more senders, which 2 processes never have); the source is not yet
-found. The comparisons of this page on several processes are on 2 processes.
+fits (one receiver of two or more senders, which 2 processes never have). The source, PCGAMG's
+triple products, and the fix are [below](#runs-alike-on-several-processes).
 
 ### Reproduce
 
@@ -938,4 +939,91 @@ mpiexec -n 4 --bind-to none -x SLIDESIM_THREADS=1 bash -c \
     'exec taskset -c $(cut -d, -f$((OMPI_COMM_WORLD_RANK + 1)) <<<0,2,4,1) "$@"' bind \
     target/release/examples/driven_run ring1.study.json --out out -- \
     -log_view :out/log_view.txt,:out/log_view.csv:ascii_csv
+```
+
+## Runs alike on several processes
+
+Verdict: on 3 and more processes two runs of the same binary and study now give the same
+`result.zarr` and `summary.json`, byte for byte. The sums which depended on the order in which
+messages arrive were those of PETSc's triple products `P^T A P` in PCGAMG, the coarse solver of the
+multigrid on several processes; PETSc's algorithm `allatonce` of `MatPtAP` sums them in a fixed
+order. The switch changes no number on 1 and 2 processes, and on 3 and more it gives one of the
+results the parent gave.
+
+### The cause
+
+- **Where the runs part**: ring1 (`ring1_spt`, the transport alone too), 1 thread, 3 processes:
+  the solves dumped with `-<prefix>ksp_view_mat`, `_rhs` and `_solution`. The perfusion's
+  operators and right-hand sides are the same in every run, its solutions now and then not; the
+  transport's first right-hand side and Jacobian the same, its first solution not. So it is
+  inside a linear solve, not in what goes into it.
+- **Which part of the solve**: with the coarse solves of the perfusion and of every field on
+  Jacobi (`-perfusion_mg_coarse_pc_type jacobi -S_mg_coarse_pc_type jacobi -P_mg_coarse_pc_type
+  jacobi`) 6 runs of 6 are the same; with any of them left on PCGAMG they are not (Task 8's
+  redundant LU of the S field alone left the perfusion's PCGAMG, hence its runs still differed).
+  The coarsest operator PCGAMG makes from the same assembled level 0
+  (`-perfusion_mg_coarse_mg_coarse_ksp_view_mat`): 4 of its 22,340 entries differ, in the last
+  bit, between runs, all in its last rows.
+- **Why**: PCGAMG makes each coarser operator with `MatPtAP`, whose default for `MATMPIAIJ`
+  (`nonscalable`, or `scalable` for large products; mpiptap.c) adds the rows of `P^T A P` owned
+  by other processes with `MatSetValues(..., ADD_VALUES)`, and their owner adds them up in
+  `MatAssemblyEnd` frame by frame as `MPI_Waitsome` hands them over
+  (`MatStashScatterGetMesg_BTS`, matstash.c). An entry with contributions from two or more
+  other processes is summed in the order of their arrival; on 2 processes each owner has one
+  sender, so the order is fixed. `allatonce` sends the remote parts through a `PetscSF` into
+  places of their own (`MPI_REPLACE`) and adds them in the order of the matrix, then assembles
+  with no remote entries.
+- **Ruled out**: MPI's reductions (the MPI here is Open MPI 4.1.6: with `MPI_Allreduce` forced to
+  its linear algorithm, `--mca coll_tuned_allreduce_algorithm 1`, runs still differ, and with
+  PCGAMG off they agree with the default algorithms); the assembly of our matrices (the COO
+  entries through `PetscSF` with `MPI_REPLACE`, summed in the order of the preallocation: the
+  dumped operators are the same in every run); the assemblies which insert (`INSERT_VALUES`: the
+  interpolation of the levels, the prolongators of PCGAMG), the flow's equilibrated fluxes and
+  the cells (every run alike once the products are, below). The toggle: the fix with
+  `-matptap_via nonscalable` on the command line (PETSc's default again) differs from run to run
+  on 3 processes, 4 runs of 4, and without it 4 of 4 are the same. PETSc's own
+  `-matstash_legacy -matstash_reproduce` is no fix: it waits for the messages in the order of
+  their senders as `PetscGatherMessageLengths` received them, from `MPI_ANY_SOURCE`, so in the
+  order of their arrival again.
+
+### The fix and its measure
+
+`Pc::gamg_set_reproducible_products` (petsc) sets `-matptap_via allatonce` for a PC on several
+processes, unless the option is set already; `configure_multigrid` calls it where it makes the
+coarse solver PCGAMG. The option is global (the products of PCGAMG have no options prefix) and
+holds for every `MatPtAP` of a `MATMPIAIJ` matrix of the process; `MatPtAP` of a `MATSEQAIJ`
+matrix knows no `allatonce` and would fail with it, so it is not set on one process.
+
+- **The numbers**: on 1 process unchanged (the coarse solve is LU there; `bitwise_vs.sh` against
+  the parent: identical). On 2 processes unchanged too: the lobule (`spt_intermediate`) and the 7
+  lobules (`ring1_spt_batched`), 10 min, `result.zarr` and every number of `summary.json` the
+  same as the parent's. On 3 processes the 7 lobules (`ring1_spt`, 1 min) give the bytes of one
+  of the parent's runs (`result.zarr` and `summary.json` identical to it); the parent's runs
+  differed from each other by up to 1.8e-12 relative in `summary.json` (a storage rate of P;
+  advection defects, rounding residuals near 1e-13, by more), with the same passes and steps. So
+  no goal of the driven coupling can move by more than the parent's own spread from run to run.
+- **Runs alike**: the fix, 5 runs each, 1 thread: the 7 lobules (`ring1_spt`, 1 min) and the
+  lobule (`spt_flow`, 2 min) on 3 and on 4 processes, every run identical to the first; the 7
+  lobules on 3 processes of 2 threads identical to those of 1 thread. The tests
+  `runs_on_three_processes_are_reproducible` and `runs_on_four_processes_are_reproducible` (the
+  SPT model on the toy lobule, 30 s, 4 runs) failed before the fix, in `cells/P`, and pass.
+- **Time**: the 7 lobules (`ring1_spt_batched`), 10 min, 4 processes on CPUs 0-5 (3 cores) at
+  nice 10, the parent and the fix alternating, the least of 3 (the load 3.6 to 24.6, other jobs):
+  `MatPtAPSymbolic` and `MatPtAPNumeric` (4 and 13 calls) 0.025 s against 0.068 s,
+  PCSetUp (16 calls) 0.085 s against 0.131 s, the transport 15.0 s against 12.9 s (noise of the
+  load). `allatonce` takes 2.8 times as long in the products, about 0.05 s a run here, 0.3 % of
+  the transport.
+
+### Reproduce
+
+```bash
+# Runs alike: the tests, 4 runs each on 3 and 4 processes.
+cargo nextest run -p slidesim --test driven -E 'test(/^runs_on_[a-z]+_processes_are_reproducible$/)'
+# Where the runs part: the solves and PCGAMG's coarsest operator of each run, to compare.
+mpiexec -n 3 --bind-to none -x SLIDESIM_THREADS=1 target/release/slidesim run ring1.study.json \
+    --out out -- -perfusion_ksp_view_solution binary:out/psol.bin \
+    -perfusion_mg_coarse_mg_coarse_ksp_view_mat binary:out/pac.bin \
+    -S_ksp_view_mat binary:out/smat.bin -S_ksp_view_rhs binary:out/srhs.bin
+# The parent's behaviour with the fix in place: PETSc's default algorithm again.
+mpiexec -n 3 ... -- -matptap_via nonscalable
 ```

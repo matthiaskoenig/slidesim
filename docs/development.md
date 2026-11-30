@@ -65,7 +65,9 @@ The default profile is the full suite. CI runs the profile `ci`
 `.config/nextest.toml`, the tests which only a local run runs:
 
 - the runs on 3 processes (`parallel_on_3_processes`): every test binary with one also runs the
-  same test on 2 processes, the parallel code path with its communication and agreement;
+  same test on 2 processes, the parallel code path with its communication and agreement; and the
+  runs alike of the driven coupling on 3 and 4 processes, the same bytes from run to run
+  (`runs_on_three_processes_are_reproducible`, `runs_on_four_processes_are_reproducible`);
 - the tests which take more than 10 s on a CI runner: the quality sweeps of the mesher
   (`quality_sweep_rings_0`, `_rings_1`, `_radius_limits`), the runs on the generated lobule
   (every test named `*_on_generated_lobule`: `coupled_conservation_on_generated_lobule`,

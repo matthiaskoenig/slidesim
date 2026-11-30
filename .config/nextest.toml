@@ -30,7 +30,8 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes) \
                                   | test(=driven_bitwise_across_threads) \
-                                  | test(=transport_bitwise_across_threads)))\
+                                  | test(=transport_bitwise_across_threads) \
+                                  | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))\
 """
 threads-required = "num-test-threads"
 
@@ -69,7 +70,8 @@ test-group = "across-threads"
 #   runs of the mesh, the flow and the multigrid (14 to 28 s; their other parallel tests stay).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
-#   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs on the
+#   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs alike on
+#   the toy lobule on 3 and on 4 processes (10 s each locally), its runs on the
 #   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
 #   locally; its conservation, front, outputs and errors stay).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
@@ -90,7 +92,8 @@ not (
                                    | test(=remainder_never_takes_more_than_the_element_holds) \
                                    | test(=summary_reports_builds_by_reason) \
                                    | test(=driven_bitwise_across_threads) \
-                                   | test(=transport_bitwise_across_threads)))
+                                   | test(=transport_bitwise_across_threads) \
+                                   | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
