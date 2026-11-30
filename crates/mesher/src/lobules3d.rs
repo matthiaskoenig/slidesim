@@ -34,7 +34,9 @@
 //!   portal tracts on the border are cut open by it) keeps its wall `2 wall_um` from the lateral
 //!   border, measured as the smallest [`Lobules3d::border_distance`] along its axis less its
 //!   radius: a lower bound of the distance of the wall to the bisector (the one the level set
-//!   sees), found by branch and bound on the 1-Lipschitz border distance.
+//!   sees), found by branch and bound on the 1-Lipschitz border distance;
+//! - and last, `wall_um` is at most [`MAX_WALL_OVER_RADIUS`] (0.8) times the smaller vessel
+//!   radius: a larger wall size lets the tube tolerance take border faces at the creases.
 //!
 //! Accepted lobules have the radii of curvature and both clearances at least the required ones
 //! less 1e-3 um (up to rounding: at radii of curvature of thousands of um the cross product of
@@ -71,6 +73,17 @@ type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
 /// The most intervals `m` of the control heights (see the module): `round(H / s)` above it is
 /// refused, so a tiny spacing cannot ask for an unbounded number of heights.
 const MAX_INTERVALS: usize = 1000;
+
+/// The largest `wall_um` against the smaller vessel radius in 3D. Without the 2D floor of 12
+/// segments around a wall, nothing else bounds the tube tolerance `wall_um^2 / (4 r)` against
+/// the radius, and a tube claims the faces within its tolerance before the lateral border (see
+/// [`Lobules3d::domain`]): at a large `wall_um` it takes border faces at the creases of the portal
+/// tracts on the border as portal wall, with no error. Measured on the slab of one lobule (R 300,
+/// portal tracts of 25 um, H 150, `interior_um` 50), as the portal faces whose normal turns more
+/// than 45 degrees from the radial direction: none at `wall_um` 16 and 20 (0.64 and 0.8 r), 4 at
+/// 22.5 (0.9 r; the wall deviation jumps from 0.58 to 0.99 tol), 4 at 30, 25 at 35 and 41 at 40.
+/// The examples use 0.8 r.
+pub const MAX_WALL_OVER_RADIUS: f64 = 0.8;
 
 /// The multiplier of the height in the seed of a control height (the odd constant of
 /// SplitMix64's relatives), so the heights draw unrelated streams.
@@ -166,7 +179,9 @@ impl Lobules3d {
     /// clearance;
     /// [`MesherError::VesselReachesBorder`] if the wall of a central vein or an interior portal
     /// tract comes closer than `2 wall_um` to the lateral border, with the vessel and the point of
-    /// its axis (its z the height) of the smallest clearance found.
+    /// its axis (its z the height) of the smallest clearance found;
+    /// and, after these, [`MesherError::InvalidLobules`] for a `wall_um` above
+    /// [`MAX_WALL_OVER_RADIUS`] times the smaller vessel radius, naming the kind of vessel.
     pub fn new(spec: &LobuleSpec) -> Result<Lobules3d, MesherError> {
         check_spec(spec)?;
         let axial = spec.axial();
@@ -264,6 +279,21 @@ impl Lobules3d {
             bounds: [[lo[0], lo[1], 0.0], [hi[0], hi[1], height]],
         };
         lobules.check_border(spec, &base.interior)?;
+        let wall = spec.size.wall_um;
+        let (kind, radius) = if spec.corner.radius_um <= spec.centre.radius_um {
+            ("portal tracts (corner)", spec.corner.radius_um)
+        } else {
+            ("central veins (centre)", spec.centre.radius_um)
+        };
+        if wall > MAX_WALL_OVER_RADIUS * radius {
+            return Err(MesherError::InvalidLobules(format!(
+                "size.wall_um {wall} is more than {MAX_WALL_OVER_RADIUS} times the radius of the \
+                 {kind}, {radius} um: in 3D a wall size above that lets the tolerance of a tube \
+                 take faces of the lateral border at its creases; use a wall_um of at most {} um \
+                 or larger vessels",
+                MAX_WALL_OVER_RADIUS * radius
+            )));
+        }
         Ok(lobules)
     }
 
@@ -364,7 +394,8 @@ impl Lobules3d {
     pub fn size(&self, x: P3) -> f64 {
         let [(dc, _), (dp, _)] = self.axes(x);
         let d = [dc - self.centre_radius, dp - self.corner_radius].map(|d| d.max(0.0));
-        self.size.at(d[0]).min(self.size.at(d[1]))
+        // The size grows with the distance (wall_um <= interior_um), so the smaller distance.
+        self.size.at(d[0].min(d[1]))
     }
 
     /// The relative position of `x` between the walls: `d_p / (d_p + d_c)` with `d_p` the 3D
@@ -410,9 +441,12 @@ impl Lobules3d {
     ///    (4 r)`, and the box of its axis widened by `r + 2 tol` as its [`Surface::near`]).
     ///
     /// The tolerance of a tube, `h^2 / (4 r)` at the wall size `h = wall_um`: twice the
-    /// distance `h^2 / (8 r)` of a chord of length `h` from its circle (to first order; the P1
-    /// interpolation error on a wall of radius `r` at the size `h`), the distance of a chord of
-    /// `sqrt(2) h`, the longest edge of Mmg's nominal interval. It grows with `h^2`, so it follows
+    /// first-order distance `h^2 / (8 r)` of a chord of length `h` from its circle (the P1
+    /// interpolation error on a wall of radius `r` at the size `h`), which is to first order the
+    /// distance of a chord of `sqrt(2) h`, the longest edge of Mmg's nominal interval; the exact
+    /// distance of a chord of `h`, `r - sqrt(r^2 - h^2 / 4)`, is at most `h^2 / (4 r)` for every
+    /// chord up to the diameter. [`MAX_WALL_OVER_RADIUS`] keeps it at most `0.16 r` (`h <= 0.8
+    /// r`), where the tubes take no border face at the creases. It grows with `h^2`, so it follows
     /// a larger `wall_um` without the 2D floor of 12 segments around a vessel (in 3D the wall
     /// size may come near the radius: `wall_um` 20 is 0.8 r at portal tracts of 25 um). It is no
     /// proven bound: the cut lies on the zero of the P1 interpolant on edges which Mmg makes up

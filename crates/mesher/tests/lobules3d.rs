@@ -5,7 +5,7 @@
 mod common;
 
 use common::{dist3, points_in, spec3};
-use mesher::{Curve, Lobules, Lobules3d, MesherError, Vessel};
+use mesher::{Curve, Lobules, Lobules3d, MAX_WALL_OVER_RADIUS, MesherError, Vessel};
 
 type P3 = [f64; 3];
 
@@ -281,12 +281,12 @@ fn size_field_values() {
 
 #[test]
 fn size_field_is_wall_um_at_small_vessels() {
-    // A corner of 6 um: no floor of 12 segments in 3D (2D's would give min(5, 2 pi 6 / 12) = pi
-    // um), so the size is wall_um 5 up to 10 um from the wall, linear to interior_um 20 at 200
-    // um; the centre wall (30 um) is 264 um away along the line from the corner axis to the
+    // A corner of 7 um: no floor of 12 segments in 3D (2D's would give min(5, 2 pi 7 / 12) =
+    // 3.67 um), so the size is wall_um 5 up to 10 um from the wall, linear to interior_um 20 at
+    // 200 um; the centre wall (30 um) is 263 um away along the line from the corner axis to the
     // central one.
     let mut spec = spec3(300.0, 0, 0.0, 0, 600.0, 300.0);
-    spec.corner.radius_um = 6.0;
+    spec.corner.radius_um = 7.0;
     let l = Lobules3d::new(&spec).unwrap();
     let ramp = |d: f64| {
         let (from, to) = (10.0, 200.0);
@@ -300,8 +300,8 @@ fn size_field_is_wall_um_at_small_vessels() {
     };
     let corner = l.portals()[0].points()[0];
     let length = corner[0].hypot(corner[1]);
-    for d in [0.0, 1.0, 2.0 * std::f64::consts::PI, 10.0, 100.0, 250.0] {
-        let s = 6.0 + d;
+    for d in [0.0, 1.0, 5.0, 10.0, 100.0, 250.0] {
+        let s = 7.0 + d;
         let expected = ramp(d).min(ramp(length - 30.0 - s));
         for z in [0.0, 200.0, 600.0] {
             let x = [
@@ -317,6 +317,39 @@ fn size_field_is_wall_um_at_small_vessels() {
         }
     }
     assert_eq!(l.size([corner[0], corner[1], 300.0]), spec.size.wall_um);
+}
+
+#[test]
+fn wall_size_above_its_bound_is_an_error() {
+    // The examples' vessels (centre 30 um, corner 25 um) at R 300: wall_um 20 (0.8 of the
+    // corner's radius) is accepted, 20.5 refused, naming the portal tracts.
+    let mut spec = spec3(300.0, 0, 0.1, 0, 150.0, 300.0);
+    spec.centre.radius_um = 30.0;
+    spec.corner.radius_um = 25.0;
+    spec.size = contracts::LobuleSize {
+        wall_um: 20.0,
+        interior_um: 50.0,
+    };
+    Lobules3d::new(&spec).unwrap();
+    spec.size.wall_um = 20.5;
+    let e = Lobules3d::new(&spec).unwrap_err();
+    assert!(matches!(e, MesherError::InvalidLobules(_)), "{e:?}");
+    assert_eq!(
+        e.to_string(),
+        "lobules: size.wall_um 20.5 is more than 0.8 times the radius of the portal tracts \
+         (corner), 25 um: in 3D a wall size above that lets the tolerance of a tube take faces of \
+         the lateral border at its creases; use a wall_um of at most 20 um or larger vessels"
+    );
+    // With the central veins the smaller, they are named.
+    spec.centre.radius_um = 24.0;
+    spec.size.wall_um = 19.5;
+    let e = Lobules3d::new(&spec).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("radius of the central veins (centre), 24 um"),
+        "{e}"
+    );
+    assert_eq!(MAX_WALL_OVER_RADIUS, 0.8);
 }
 
 #[test]
@@ -348,9 +381,14 @@ fn clearance_violation_is_an_error() {
         message.contains("um are 60.00 um apart, less than 2 wall_um = 70.00 um"),
         "{message}"
     );
-    // A clearance of 60 um is enough for walls of 29 um.
+    // A clearance of 60 um is enough for walls of 29 um: the clearance passes, and the last
+    // check, of wall_um against the radius (0.8 x 20 um), refuses them.
     spec.size.wall_um = 29.0;
-    Lobules3d::new(&spec).unwrap();
+    let e = Lobules3d::new(&spec).unwrap_err();
+    assert!(
+        e.to_string().contains("is more than 0.8 times the radius"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -420,8 +458,14 @@ fn interior_portal_tract_reaching_the_border_is_an_error() {
     assert_eq!(required_um, 50.0);
     assert!((at[0].hypot(at[1]) - 100.0).abs() <= 1e-9, "{at:?}");
     // 40 um walls pass the corners (42 >= 40); the central veins would need 76.6 >= 2 wall_um.
+    // The border passes, and the last check, of wall_um against the radius (0.8 x 8 um),
+    // refuses them.
     spec.size.wall_um = 20.0;
-    Lobules3d::new(&spec).unwrap();
+    let e = Lobules3d::new(&spec).unwrap_err();
+    assert!(
+        e.to_string().contains("is more than 0.8 times the radius"),
+        "{e}"
+    );
 }
 
 #[test]

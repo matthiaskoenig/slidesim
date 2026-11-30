@@ -42,7 +42,7 @@ pub use curve::{Curve, Nearest};
 pub use domain::{Domain, MeshTag};
 pub use generated::{GeneratedMesh, MeshQuality, generated_to_dm};
 pub use lobules::Lobules;
-pub use lobules3d::{Lobules3d, Vessel};
+pub use lobules3d::{Lobules3d, MAX_WALL_OVER_RADIUS, Vessel};
 pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
