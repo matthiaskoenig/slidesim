@@ -62,7 +62,10 @@ CEED_QFUNCTION(SetupGeometry3D)(void *ctx, CeedInt Q, const CeedScalar *const *i
   const CeedScalar *w                 = in[1];
   CeedScalar(*q_data)[CEED_Q_VLA]     = (CeedScalar(*)[CEED_Q_VLA])out[0];
 
-  CeedPragmaSIMD for (CeedInt i = 0; i < Q; i++) {
+  // Without CeedPragmaSIMD: its 20 arrays need more runtime alias checks than clang's
+  // vectorizer takes (wasm32 warns that the requested vectorization failed); the geometry is set
+  // up once per discretization.
+  for (CeedInt i = 0; i < Q; i++) {
     // a_cj = dx_c/dX_j
     const CeedScalar a00 = J[0][0][i], a01 = J[1][0][i], a02 = J[2][0][i];
     const CeedScalar a10 = J[0][1][i], a11 = J[1][1][i], a12 = J[2][1][i];

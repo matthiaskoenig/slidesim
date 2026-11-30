@@ -131,6 +131,7 @@ fn pairs<'a, T>(
 
 /// The largest deviation of the array `b` from `a` relative to the largest magnitude of both, at
 /// its index in `shape` (row by row); a mismatch for other lengths or a NaN on one side.
+#[cfg(not(target_os = "wasi"))]
 fn compare_arrays(path: &str, a: &[f64], b: &[f64], shape: &[usize], out: &mut Vec<Deviation>) {
     if a.len() != b.len() {
         out.push(mismatch(
@@ -171,6 +172,7 @@ fn compare_arrays(path: &str, a: &[f64], b: &[f64], shape: &[usize], out: &mut V
 
 /// The index `i` of an array of shape `shape`, row by row, as `[t, v]`; plain `[i]` where the
 /// shape does not hold it.
+#[cfg(not(target_os = "wasi"))]
 fn index(i: usize, shape: &[usize]) -> String {
     let total: usize = shape.iter().product();
     if shape.is_empty() || i >= total {

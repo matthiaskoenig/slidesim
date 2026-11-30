@@ -607,7 +607,8 @@ impl Discretization {
                         "facet {point} of tag '{tag}' without a cell of its vertices"
                     )));
                 };
-                let measure = facet.normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+                let [nx, ny, nz] = facet.normal;
+                let measure = nx.hypot(ny).hypot(nz);
                 let share = q * measure / self.shared.dim as f64;
                 contributions.extend(facet.vertices().iter().map(|&i| (i, share)));
             }
@@ -867,26 +868,21 @@ impl Discretization {
 
     /// The gradient (per um) of the P1 field of the values `nodal` (see
     /// [`Discretization::p1_values`]) at the quadrature points: elementwise, constant in each
-    /// cell (from the coordinates of its vertices, the inverse of the Jacobian), in the layout of
-    /// [`Discretization::quadrature_points`]; z = 0 in 2D.
+    /// cell (from the coordinates of its vertices, by the adjugate of the Jacobian), in the
+    /// layout of [`Discretization::quadrature_points`]; z = 0 in 2D.
     ///
     /// Panics unless there is one value per node.
     pub fn p1_gradients(&self, nodal: &[f64]) -> Vec<[f64; 3]> {
         let (q, nodes) = self.p1_layout(nodal);
         let x = &self.shared.nodes;
         let mut gradients = Vec::with_capacity(self.shared.points.len());
-        let mut corners = Vec::with_capacity(nodes);
+        let (mut corners, mut values) = (Vec::with_capacity(nodes), Vec::with_capacity(nodes));
         for dofs in self.shared.cell_dofs.chunks_exact(nodes) {
             corners.clear();
             corners.extend(dofs.iter().map(|&d| x[d]));
-            let simplex = Simplex::new(&corners);
-            let mut g = [0.0; 3];
-            for (i, &d) in dofs.iter().enumerate() {
-                let gradient = simplex.gradient(i);
-                for (g, b) in g.iter_mut().zip(gradient) {
-                    *g += nodal[d] * b;
-                }
-            }
+            values.clear();
+            values.extend(dofs.iter().map(|&d| nodal[d]));
+            let g = Simplex::new(&corners).field_gradient(&values);
             gradients.extend(std::iter::repeat_n(g, q));
         }
         gradients
