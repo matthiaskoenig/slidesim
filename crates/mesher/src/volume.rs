@@ -13,9 +13,12 @@
 //!    of `mmg3dls` on the part the ones before kept (the tetrahedra of their positive side,
 //!    [`MG_PLUS`]), with the level set and the size evaluated at its vertices, remeshing to the
 //!    same size field;
-//! 4. drops the vertices no longer used (the order of the others kept), and rotates each
-//!    tetrahedron to its canonical order (see [`TetMesh`]); one which is not positively oriented
-//!    is an error;
+//! 4. improves the elements of the result with `mmg3d` in its optimisation mode
+//!    (`Mmg3d::optimize`: the edge lengths of the mesh as the size field, the surface kept within
+//!    the same Hausdorff distance and its ridges kept), which removes most of the slivers the
+//!    cuts leave at the walls; drops the vertices no longer used (the order of the others kept),
+//!    and rotates each tetrahedron to its canonical order (see [`TetMesh`]); one which is not
+//!    positively oriented is an error;
 //! 5. tags each boundary face (a face of one tetrahedron) with the surface it lies on, measures
 //!    the [`TetQuality`], and refuses a mesh of more than one piece (one cut off at a crease, or
 //!    a part of the domain bounded by its walls alone, where a problem without a Dirichlet
@@ -278,9 +281,62 @@ fn check_sides(domain: &VolumeDomain, vertices: &[P3]) -> Result<(), MesherError
     Ok(())
 }
 
+/// The boundary faces of `tetrahedra` (those of one tetrahedron), sorted; a face of more than
+/// two tetrahedra is [`MesherError::InvalidMesh`].
+pub(crate) fn boundary_faces(
+    vertices: &[P3],
+    tetrahedra: &[[u32; 4]],
+) -> Result<Vec<[u32; 3]>, MesherError> {
+    let mut all: Vec<[u32; 3]> = tetrahedra
+        .iter()
+        .flat_map(|&t| tetrahedron_faces(t))
+        .collect();
+    all.sort_unstable();
+    let mut boundary: Vec<[u32; 3]> = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let mut j = i + 1;
+        while j < all.len() && all[j] == all[i] {
+            j += 1;
+        }
+        match j - i {
+            1 => boundary.push(all[i]),
+            2 => {}
+            n => {
+                let c = centroid(all[i].map(|v| vertices[v as usize]));
+                return Err(MesherError::InvalidMesh(format!(
+                    "the face {:?} at ({}, {}, {}) um belongs to {n} tetrahedra",
+                    all[i], c[0], c[1], c[2]
+                )));
+            }
+        }
+        i = j;
+    }
+    Ok(boundary)
+}
+
+/// The boundary faces of `tetrahedra` with the reference 1 if they lie on a surface of the box
+/// of `domain` (each vertex within its `tol`), else 2.
+fn box_faces(
+    domain: &VolumeDomain,
+    vertices: &[P3],
+    tetrahedra: &[[u32; 4]],
+) -> Result<Vec<([u32; 3], i32)>, MesherError> {
+    let on_box = |f: &[u32; 3]| {
+        (domain.surfaces.iter())
+            .any(|s| (f.iter()).all(|&v| (s.distance)(vertices[v as usize]).abs() <= s.tol))
+    };
+    Ok((boundary_faces(vertices, tetrahedra)?.into_iter())
+        .map(|f| (f, if on_box(&f) { 1 } else { 2 }))
+        .collect())
+}
+
 /// The tetrahedra of the positive side ([`MG_PLUS`]) of a cut, and their vertices renumbered in
 /// their order (the others dropped).
-fn positive(vertices: &[P3], tetrahedra: Vec<([u32; 4], i32)>) -> (Vec<P3>, Vec<[u32; 4]>) {
+pub(crate) fn positive(
+    vertices: &[P3],
+    tetrahedra: Vec<([u32; 4], i32)>,
+) -> (Vec<P3>, Vec<[u32; 4]>) {
     let kept: Vec<[u32; 4]> = (tetrahedra.into_iter())
         .filter(|&(_, r)| r == MG_PLUS)
         .map(|(t, _)| t)
@@ -305,15 +361,15 @@ fn positive(vertices: &[P3], tetrahedra: Vec<([u32; 4], i32)>) -> (Vec<P3>, Vec<
 }
 
 /// The tetrahedral mesh of `domain` and its quality: see the module for the steps. `log` gets one
-/// line after each step (the background box, the adaptation, each cut, the tagging, the
-/// quality) with its counts and the seconds since the start, `meshing: adapted: 1234 vertices,
-/// 5678 tetrahedra (12.3 s)`.
+/// line after each step (the background box, the adaptation, each cut, the optimisation, the
+/// tagging, the quality) with its counts and the seconds since the start, `meshing: adapted:
+/// 1234 vertices, 5678 tetrahedra (12.3 s)`.
 ///
 /// Errors: [`MesherError::InvalidDomain`] for parameters which do not fit (see
 /// [`VolumeDomain`]), a background grid beyond `u32` indices, a level set which is not negative
 /// on the sides of the box, or one which leaves nothing; [`MesherError::SizeField`] or
 /// [`MesherError::InvalidMesh`] for a size or level-set value which is not finite (and
-/// positive); [`MesherError::Mmg`] if Mmg fails (step `adapt` or `cut`);
+/// positive); [`MesherError::Mmg`] if Mmg fails (step `adapt`, `cut` or `optimize`);
 /// [`MesherError::InvalidMesh`] for a tetrahedron of the result which is not positively
 /// oriented, or a face of more than two tetrahedra; [`MesherError::UntaggedFace`] for a boundary
 /// face which no surface claims; [`MesherError::Pieces`] for a mesh of more than one piece;
@@ -371,6 +427,22 @@ pub fn generate_volume(
         }
         mmg = Mmg3d::new(&vertices, &tetrahedra)?;
     };
+
+    // The cuts leave slivers at the walls, which their remeshing does not remove: improve the
+    // elements, the surface within the same Hausdorff distance (see `Mmg3d::optimize`); the
+    // faces on the planes of the box get their own reference, so that their edge with the walls
+    // stays where it is however flat the angle there (a tilted vessel meets a plane at a crease
+    // Mmg's angle detection misses) and the planes stay exact. The tagging below measures the
+    // faces against the surfaces again.
+    let triangles = box_faces(domain, &vertices, &tetrahedra)?;
+    let optimized =
+        Mmg3d::with_triangles(&vertices, &tetrahedra, &triangles)?.optimize(&options)?;
+    let all = (optimized.tetrahedra().into_iter())
+        .map(|(t, _)| (t, MG_PLUS))
+        .collect();
+    let (vertices, tetrahedra) = positive(&optimized.vertices(), all);
+    drop(optimized);
+    step("optimized", mesh_counts(vertices.len(), tetrahedra.len()));
 
     let mut tets = Vec::with_capacity(tetrahedra.len());
     for (i, t) in tetrahedra.into_iter().enumerate() {
@@ -436,32 +508,7 @@ fn tag_faces(
     vertices: &[P3],
     tetrahedra: &[[u32; 4]],
 ) -> Result<(Vec<[u32; 3]>, Vec<u16>), MesherError> {
-    let mut all: Vec<[u32; 3]> = tetrahedra
-        .iter()
-        .flat_map(|&t| tetrahedron_faces(t))
-        .collect();
-    all.sort_unstable();
-    let mut boundary: Vec<[u32; 3]> = Vec::new();
-    let mut i = 0;
-    while i < all.len() {
-        let mut j = i + 1;
-        while j < all.len() && all[j] == all[i] {
-            j += 1;
-        }
-        match j - i {
-            1 => boundary.push(all[i]),
-            2 => {}
-            n => {
-                let c = centroid(all[i].map(|v| vertices[v as usize]));
-                return Err(MesherError::InvalidMesh(format!(
-                    "the face {:?} at ({}, {}, {}) um belongs to {n} tetrahedra",
-                    all[i], c[0], c[1], c[2]
-                )));
-            }
-        }
-        i = j;
-    }
-    drop(all);
+    let boundary = boundary_faces(vertices, tetrahedra)?;
 
     let surfaces: Vec<&Surface> = domain.all_surfaces().collect();
     let everywhere: Vec<usize> = (0..surfaces.len())

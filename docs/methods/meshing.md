@@ -162,10 +162,10 @@ two vessel walls closer than `2 wall_um`, and a central vein or an interior port
 wall comes closer than `2 wall_um` to the lateral border (portal tracts on the border are cut
 open by it). It also refuses a `wall_um` above 0.8 times the smaller vessel radius: without the
 2D floor nothing else bounds the tolerance of a tube against its radius, and a tube, which
-claims a face before the border (below), then takes border faces at the creases of the portal
-tracts as portal wall. Measured on the slab of one lobule (portal tracts of 25 um), the portal
-faces turned more than 45 degrees from the radial direction: none at `wall_um` 16 and 20 (0.8
-r, the examples'), 4 at 22.5, 4 at 30, 25 at 35, 41 at 40.
+claims a face before the border (below), can then take border faces at the creases of the
+portal tracts as portal wall. Measured on the slab of one lobule for portal tracts of 25 and 20
+um, as the portal faces turned more than 45 degrees from the radial direction: none in the 5
+meshes at 0.6 to 0.8 r (0.8 r the examples'), some (4 to 29) in 6 of the 7 at 0.9 to 1.2 r.
 
 The size field is that of the scene in 3D distances: with the wall size \(h_w\) = `wall_um`
 and the interior size \(h_i\) = `interior_um`, the size is \(h_w\) up to \(2 h_w\) from the
@@ -196,9 +196,18 @@ not evaluate the distance again, so the mesh it cuts must already be as fine as 
    where a tube meets the border: the second cut meets the boundary the first left, as a cut meets
    the planes of the box, where Mmg would chamfer the P1 interpolant of the minimum by O(h) and
    leave faces off both surfaces, slivers and cut-off pieces.
-5. **Tags and checks.** The tetrahedra are oriented positively (an inverted one is an error), the
+5. **Optimisation.** The cuts leave slivers at the walls, where a wall's own triangles are
+   degenerate, which their remeshing does not remove. `mmg3d` in its optimisation mode
+   (`-optim`: the edge lengths of the mesh as its size field) improves the elements, on the
+   surface too, within the same Hausdorff distance and with its ridges (the creases) kept; an
+   optimisation of the volume alone (`-nosurf`) cannot reach slivers on a degenerate wall
+   triangle. The faces on the planes of the box get a reference of their own, so the planes stay
+   exact and their edges with the walls stay, also where a tilted vessel meets a plane at a
+   crease too flat for Mmg's angle detection. The tags are measured after it, against the
+   surfaces.
+6. **Tags and checks.** The tetrahedra are oriented positively (an inverted one is an error), the
    boundary faces tagged (below), the quality measured, and a mesh of more than one piece refused.
-6. **Into a run.** Process 0 turns the tetrahedra into a DMPlex with a label per tag, which runs
+7. **Into a run.** Process 0 turns the tetrahedra into a DMPlex with a label per tag, which runs
    distribute and refine as in 2D.
 
 `slidesim mesh` and `slidesim run` print a line as each step ends, with its counts and the
@@ -206,11 +215,12 @@ seconds since the meshing started, before the quality line (the slab of the exam
 
 ```text
 meshing: background box: 960 vertices, 3780 tetrahedra (0.0 s)
-meshing: adapted: 29864 vertices, 161603 tetrahedra (4.2 s)
-meshing: cut 1 of 2: 20411 vertices, 103228 tetrahedra (16.8 s)
-meshing: cut 2 of 2: 24766 vertices, 125488 tetrahedra (25.8 s)
-meshing: tagged: 11308 boundary faces on 10 surfaces (25.9 s)
-meshing: quality: 125488 tetrahedra measured (26.1 s)
+meshing: adapted: 13866 vertices, 72099 tetrahedra (3.5 s)
+meshing: cut 1 of 2: 9105 vertices, 44883 tetrahedra (11.1 s)
+meshing: cut 2 of 2: 12473 vertices, 61970 tetrahedra (18.0 s)
+meshing: optimized: 12855 vertices, 63974 tetrahedra (20.7 s)
+meshing: tagged: 6878 boundary faces on 10 surfaces (20.7 s)
+meshing: quality: 63974 tetrahedra measured (20.8 s)
 ```
 
 The tagging evaluates each tube only at the vertices near its axis (an R-tree of the boxes of the
@@ -259,22 +269,23 @@ surface against the tolerance (`wall_deviation`, at most 1 by the tagging) and t
 edge lengths against the size field:
 
 ```text
-mesh: 17461 tetrahedra, 3964 vertices, dihedral angles 19.60 to 153.94 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.16 to 1.55
+mesh: 18402 tetrahedra, 4163 vertices, dihedral angles 18.32 to 146.76 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.13 to 1.49
 ```
 
 The goal is every dihedral angle at least 5 degrees and 99.9 % at least 15 degrees on the examples;
 a miss is reported, not hidden. The sizes, quality and time of the meshes of the examples are in
 [the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md): at their sizes (`wall_um` 20,
-`interior_um` 50) the three examples of one lobule meet it, and the seven lobules miss it (slivers
-next to a portal wall, down to 0.21 degrees), which the user accepted for now; a follow-up adds a
-final optimisation pass of Mmg after the cuts. Specs at the edge of the contract (jitter 0.25 over
-control heights 20 um apart, axes tilted by up to 68 degrees) mesh with slivers where a tilted
-portal tract meets the lateral border: without the floor all 8 of the heavy sweep miss the goal
-(smallest angles 0.07 to 4.9 degrees; with the floor 5 of 8, down to 0.06), its `rings` 1 spec
-missed it at corners of 8 um under `wall_um` 8 (0.12 degrees, now refused by the bound of `wall_um`)
-and meets it with the vessels of 15 and 12 um (12.7 degrees); their `quality.json` says so. No step
-iterates a hash map, and Mmg runs on one thread: the same scene gives the same mesh, bit for bit, on
-one target (the hash of a mesh is pinned by `straight_lobule_is_a_prism`, as the 2D fixture's).
+`interior_um` 50) the three examples of one lobule meet it, and the seven lobules miss it by 2
+tetrahedra at a portal wall (smallest angle 4.80 degrees after the optimisation, 0.21 before), which
+the user accepted (2026-11-30). Specs at the edge of the contract (jitter 0.25 over control heights
+20 um apart, axes tilted by up to 68 degrees) mesh with slivers where a tilted portal tract meets
+the lateral border: with the final optimisation pass 3 of the 8 of the heavy sweep meet the goal
+(the 8: smallest angles 1.6 to 15.1 degrees, walls within 0.93 to 1.00 of the tolerance; without the
+pass none, 0.07 to 4.9 degrees; with the floor 5 of 8 missed, down to 0.06), and its `rings` 1 spec,
+with vessels of 15 and 12 um within the bound of `wall_um`, meets it (12.7 degrees); their
+`quality.json` says so. No step iterates a hash map, and Mmg runs on one thread: the same scene
+gives the same mesh, bit for bit, on one target (the hash of a mesh is pinned by
+`straight_lobule_is_a_prism`, as the 2D fixture's).
 
 ### Zonation
 
@@ -304,7 +315,9 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
   tagged and one piece, the specs at the edge of the contract meshed or refused, the errors
   (bounds which cut the domain, two pieces, an untagged face), the validation of a `TetMesh`,
   its round trips through a DMPlex and JSON, and the quality sweep of 3D lobules
-  (`lobule_3d_quality_heavy`, in the release step of `scripts/check.sh`).
+  (`lobule_3d_quality_heavy`, in the release step of `scripts/check.sh`); the final optimisation
+  pass raises the smallest dihedral angle of a cut ball and keeps its volume and wall
+  (`optimize_improves_a_cut_and_keeps_its_wall`, `crates/mesher/src/mmg.rs`).
 - The zonation of 3D lobules is the exact position at the vertices, bit for bit
   (`zonation_map_3d_is_the_exact_position`, `crates/simulation`).
 - In runs: the mesh of a gmsh file through the mesher's mesh and through the file are the same

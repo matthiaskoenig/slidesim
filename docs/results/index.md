@@ -39,12 +39,12 @@ are not part of CI.
   serial transport.
 - **[The meshes of 3D lobules](2026-11-lobule-3d-meshing.md)**: `slidesim mesh` of one lobule
   and of seven at the heights of the 3D examples, without the 12-segment floor of the wall size
-  in 3D (the user's decision): at `wall_um` 20 and `interior_um` 50 every example meets its cap
-  of tetrahedra, the three of one lobule the goal of the dihedral angles (at least 11.1
-  degrees), but the seven lobules (1.8 x 10^6 tetrahedra, 10 min) keep slivers at a portal wall
-  at every size tried (63 at the chosen size, the smallest 0.21 degrees), accepted for now with a
-  final optimisation pass of Mmg to follow; and the tags at the creases of the portal tracts with
-  the border, fixed after these runs found them wrong at large `interior_um`.
+  in 3D (the user's decision) and with a final optimisation pass of Mmg: at `wall_um` 20 and
+  `interior_um` 50 every example meets its cap of tetrahedra, the three of one lobule the goal of
+  the dihedral angles (at least 16.1 degrees), the seven lobules (1.8 x 10^6 tetrahedra, 10 min)
+  all but 2 tetrahedra at a portal wall (4.80 degrees, accepted); the bound of `wall_um` at 0.8
+  times the vessel radius; and the tags at the creases of the portal tracts with the border,
+  fixed after these runs found them wrong at large `interior_um`.
 - **[The transport and the cells in parallel](2026-11-parallel.md)**: where the fifth of the
   transport in `KSPSetUp` comes from: one Chebyshev eigenvalue estimate per Newton iteration, as
   `PCMG` gives the finest smoother the Newton Jacobian, not the rebuilds of the multigrid (0.4 to

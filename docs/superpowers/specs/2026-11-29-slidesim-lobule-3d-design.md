@@ -214,11 +214,14 @@ hold. The text above is the design as written on 2026-11-29.
   10^5). The three meshes of one lobule meet the goal of the dihedral angles (smallest 11.1 to
   16.2 degrees); the seven lobules miss it (63 tetrahedra below 5 degrees, the smallest 0.21,
   at a portal wall) at every size within the cap tried (`wall_um` 19 to 22, `interior_um` 40 to
-  50). The user accepted the miss for part A (2026-11-30); a follow-up adds a final optimisation
-  pass of Mmg after the cuts (its best setting so far: 4.80 degrees, 2 tetrahedra below 5).
+  50). A final optimisation pass of Mmg after the cuts (`-optim`, the surface free within the
+  Hausdorff distance of the cuts) lifts every example of one lobule to 16.1 to 16.9 degrees and
+  the seven lobules to 4.80 degrees, 2 tetrahedra below 5 at a portal wall, which the user
+  accepted (2026-11-30).
   Without the floor nothing bounds the tube tolerance against the radius, so the generator
-  refuses a `wall_um` above 0.8 times the smaller vessel radius (the examples' ratio; at 0.9 the
-  tube tolerance already took border faces at the creases of the portal tracts, measured).
+  refuses a `wall_um` above 0.8 times the smaller vessel radius (the examples' ratio; measured
+  for portal tracts of 25 and 20 um: no border face taken at the creases at 0.6 to 0.8 r, some
+  in 6 of the 7 meshes at 0.9 to 1.2 r).
 
 The examples' mesh sizes for part C are measured in
 [the meshes of 3D lobules](../../results/2026-11-lobule-3d-meshing.md).
