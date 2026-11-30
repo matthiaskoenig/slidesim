@@ -19,7 +19,7 @@ export interface LayerOption {
   units: string
 }
 
-/** A point of the time course of the pinned point. */
+/** A point of the time course of a pinned point. */
 export interface CoursePoint {
   /** The time index. */
   t: number
@@ -38,13 +38,21 @@ export interface ProbeRow {
   value: number | undefined
 }
 
-/** A lane of the time course: a panel's variable at the pinned point over time. */
+/** A lane of the time course: a panel's variable at the pinned points over time. */
 export interface CourseSeries {
   /** The variable's key (`field:S`). */
   key: string
   label: string
   units: string
-  /** The points, by time; empty while they load or off the mesh. */
+  /** A line per pinned point, by its number. */
+  lines: CourseLine[]
+}
+
+/** The time course of a variable at a pinned point. */
+export interface CourseLine {
+  /** The point's number. */
+  n: number
+  /** The points, by time; empty while they load. */
   points: CoursePoint[]
 }
 

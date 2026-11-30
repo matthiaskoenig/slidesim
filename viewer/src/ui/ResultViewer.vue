@@ -2,13 +2,13 @@
   The viewer of one source: its state and the layout of the toolbar, the view panels, the time
   bar, and beside them the legends, the probe and the time course. Each selected variable has a
   panel of its own (panel.ts: its colormap, range, frame and time course); the panels share the
-  camera, the time, the probe and the pinned point, the slide under the mesh and the lines over
+  camera, the time, the probe and the pinned points, the slide under the mesh and the lines over
   it. Frames load through one loader (at most 4 requests in flight), which every panel uses; each
   canvas always ends on the time the slider shows. The slide of `slide` (a URL) is shown when the
   result lies in its frame, with its pixel size.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { cellIndexOfTriangles } from '../gpu/geometry'
 import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
 import {
@@ -26,7 +26,17 @@ import { FrameLoader, isAbort } from './frames'
 import { panelGrid } from './layout'
 import { Locator } from './locate'
 import MeshView from './MeshView.vue'
-import { createPanel, frameKey, layerOf, type Panel } from './panel'
+import { createPanel, frameKey, layerOf, type Panel, type PinnedHit } from './panel'
+import {
+  addPin,
+  formatPins,
+  OFF_MESH,
+  pinKey,
+  pinsFromUrl,
+  removePin,
+  tooMany,
+  type Pin,
+} from './pins'
 import { nextTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { useSession } from './session'
@@ -43,12 +53,16 @@ const props = defineProps<{
   slide?: string | undefined
   /** The variables to show, as the URL holds them (`S,protein`); else the first. */
   vars?: string | undefined
+  /** The points to pin, as the URL holds them (`x1,y1;x2,y2`, um). */
+  pins?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
   error: [message: string]
   /** The user changed the variables shown: as the URL holds them. */
   vars: [vars: string]
+  /** The user changed the pinned points: as the URL holds them. */
+  pins: [pins: string]
 }>()
 
 const source = props.source
@@ -112,13 +126,97 @@ const frameError = ref('')
 /** Looking for new times failed (cleared by the next refresh which succeeds). */
 const refreshError = ref('')
 
-// the probe and the pinned point: one for all panels
+// the probe and the pinned points: one for all panels
 const hover = shallowRef<[number, number]>()
 /** The panel the pointer is over: the others mark the probe's point. */
 const hoverPanel = ref<string>()
 const hoverHit = computed(() => (hover.value ? locator.find(...hover.value) : undefined))
-const pin = shallowRef<[number, number]>()
-const pinHit = computed(() => (pin.value ? locator.find(...pin.value) : undefined))
+/** The pinned points, by number: only points of the mesh. */
+const points = shallowRef<Pin[]>([])
+/** Why a point was not pinned (off the mesh, the most pinned), until the points change. */
+const pinNote = ref('')
+/** The point whose marker, lines and entry are highlighted (hovered or focused). */
+const highlight = ref<number>()
+const pinHits = computed<PinnedHit[]>(() =>
+  points.value.flatMap((p) => {
+    const hit = locator.find(...p.um)
+    return hit ? [{ key: pinKey(p), hit }] : []
+  }),
+)
+const onMesh = (um: [number, number]) => locator.find(...um) !== undefined
+/**
+ * The points of `text` (the URL's or the host's): those the session holds when it holds these,
+ * with their numbers (another store, another run), else numbered anew in their order; those on
+ * the mesh, at most MAX_PINS. What was dropped goes to `pinNote`.
+ */
+function pinsOf(text: string | undefined): Pin[] {
+  const kept = session.pins
+  if (kept && formatPins(kept) === (text ?? '')) {
+    const on = kept.filter((p) => onMesh(p.um))
+    const off = kept.length - on.length
+    pinNote.value =
+      off === 0 ? '' : off === 1 ? OFF_MESH : `${String(off)} pinned points are off the mesh.`
+    return on
+  }
+  const { pins, note } = pinsFromUrl(text, onMesh)
+  pinNote.value = note
+  return pins
+}
+points.value = pinsOf(props.pins)
+// the host's points: shown, not reported back (the host knows them)
+watch(
+  () => props.pins,
+  (text) => {
+    if ((text ?? '') !== formatPins(points.value)) points.value = pinsOf(text)
+  },
+)
+watch(
+  points,
+  (next) => {
+    session.pins = next
+    if (highlight.value !== undefined && !next.some((p) => p.n === highlight.value)) {
+      highlight.value = undefined
+    }
+  },
+  { immediate: true },
+)
+// points the mesh does not have leave the address as they left the view
+if (props.pins !== undefined && formatPins(points.value) !== props.pins) {
+  emit('pins', formatPins(points.value))
+}
+
+/** The user's points: shown, and reported. */
+function commit(next: Pin[]): void {
+  say('')
+  points.value = next
+  emit('pins', formatPins(next))
+}
+
+/** `text` in the status of the points: said again when it is said again. */
+function say(text: string): void {
+  pinNote.value = ''
+  if (text) {
+    void nextTick(() => {
+      pinNote.value = text
+    })
+  }
+}
+
+/** A click on the mesh pins its point, unless it is off the mesh or the most are pinned. */
+function pinAt(um: [number, number]): void {
+  if (!onMesh(um)) {
+    say(OFF_MESH)
+    return
+  }
+  const next = addPin(points.value, um)
+  if (next) commit(next)
+  else say(tooMany())
+}
+
+/** Removes point `n`; all of them without one. */
+function unpin(n?: number): void {
+  commit(n === undefined ? [] : removePin(points.value, n))
+}
 
 /** The loading of the slide's tiles, by panel. */
 const slideStates = ref<Record<string, SlideState>>({})
@@ -131,7 +229,7 @@ const context = {
   written,
   t,
   hoverHit,
-  pinHit,
+  pins: pinHits,
   fail: failFrame,
   loaded: () => {
     frameError.value = ''
@@ -432,11 +530,11 @@ const courseSeries = computed<CourseSeries[]>(() =>
     key: p.key,
     label: labelOf(p.key),
     units: unitsOf(p.key),
-    points: p.course,
+    lines: points.value.map((pin) => ({ n: pin.n, points: p.courses[pinKey(pin)] ?? [] })),
   })),
 )
+/** The loading of the time courses, while it goes on. */
 const courseNote = computed(() => {
-  if (pin.value && !pinHit.value) return 'The pinned point is off the mesh.'
   const progress = panels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
   if (progress.length === 0) return ''
   const done = progress.reduce((sum, [d]) => sum + d, 0)
@@ -510,7 +608,8 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
             :opacity="opacity"
             :edges="edges"
             :tags="tags"
-            :pin="pin"
+            :pins="points"
+            :highlight="highlight"
             :cursor="hoverPanel === p.key ? undefined : hover"
             :camera="camera"
             :description="describe(p)"
@@ -519,7 +618,9 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
             :slide-cache="slideCache"
             @slide="(state) => onSlide(p.key, state)"
             @hover="(um) => onHover(p.key, um)"
-            @pin="(um) => (pin = um)"
+            @pin="pinAt"
+            @unpin="unpin"
+            @highlight="(n) => (highlight = n)"
             @drawn="p.onDrawn"
             @error="(message) => emit('error', message)"
           />
@@ -570,11 +671,16 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       <TimeCourse
         :series="courseSeries"
         :unit="unit"
-        :pin="pin"
+        :pins="points"
+        :highlight="highlight"
         :t="t"
         :time="source.times[t] ?? 0"
+        :span="[source.times[0] ?? 0, source.times[Math.max(written - 1, 0)] ?? 0]"
         :note="courseNote"
-        @unpin="pin = undefined"
+        :status="pinNote"
+        @unpin="unpin"
+        @clear="unpin()"
+        @highlight="(n) => (highlight = n)"
       />
     </aside>
   </div>

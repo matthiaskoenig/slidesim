@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { formatTicks } from '../src/ui/format'
-import { domainOf, niceTicks, tickStep } from '../src/ui/ticks'
+import { domainOf, niceTicks, spreadLabels, tickStep } from '../src/ui/ticks'
 
 describe('ticks', () => {
   test('round_steps_within_the_domain', () => {
@@ -27,5 +27,23 @@ describe('ticks', () => {
     expect(domainOf([2, 2])).toEqual([1.98, 2.02])
     expect(domainOf([0])).toEqual([-1, 1])
     expect(domainOf([NaN])).toEqual([0, 1])
+  })
+})
+
+describe('the labels at the ends of the lines', () => {
+  test('apart_by_the_gap_in_their_order_within_the_room', () => {
+    // apart already: as they are
+    expect(spreadLabels([10, 40, 25], 10, 0, 50)).toEqual([10, 40, 25])
+    // too close: pushed apart about their middle, in their order
+    expect(spreadLabels([20, 22, 21], 10, 0, 50)).toEqual([11, 31, 21])
+    // at the bottom of the room: pushed up
+    expect(spreadLabels([50, 49], 10, 0, 50)).toEqual([50, 40])
+    // at the top: pushed down
+    expect(spreadLabels([0, 1], 10, 0, 50)).toEqual([0, 10])
+  })
+
+  test('none_when_they_do_not_fit', () => {
+    expect(spreadLabels([1, 2, 3], 10, 0, 15)).toBeUndefined()
+    expect(spreadLabels([], 10, 0, 15)).toEqual([])
   })
 })

@@ -34,3 +34,38 @@ export function niceTicks(lo: number, hi: number, count = 4): number[] {
   }
   return ticks
 }
+
+/**
+ * The places of labels wanted at `ys` (the ends of the lines), at least `gap` apart in their
+ * order and within [lo, hi]: labels too close move apart about their middle. Undefined when they
+ * do not fit.
+ */
+export function spreadLabels(
+  ys: readonly number[],
+  gap: number,
+  lo: number,
+  hi: number,
+): number[] | undefined {
+  if ((ys.length - 1) * gap > hi - lo) return undefined
+  const order = ys.map((_, i) => i).sort((a, b) => (ys[a] ?? 0) - (ys[b] ?? 0))
+  /** Runs of labels a gap apart: the first's place. */
+  const groups: { members: number[]; top: number }[] = []
+  const place = (members: number[]) => {
+    const mean = members.reduce((sum, i) => sum + (ys[i] ?? 0), 0) / members.length
+    const top = mean - ((members.length - 1) * gap) / 2
+    return Math.min(Math.max(top, lo), hi - (members.length - 1) * gap)
+  }
+  for (const i of order) {
+    groups.push({ members: [i], top: place([i]) })
+    for (;;) {
+      const [a, b] = groups.slice(-2)
+      if (!a || !b || a.top + a.members.length * gap <= b.top) break
+      groups.splice(-2, 2, { members: [...a.members, ...b.members], top: 0 })
+      const merged = groups.at(-1)
+      if (merged) merged.top = place(merged.members)
+    }
+  }
+  const out = new Array<number>(ys.length)
+  for (const { members, top } of groups) members.forEach((i, j) => (out[i] = top + j * gap))
+  return out
+}
