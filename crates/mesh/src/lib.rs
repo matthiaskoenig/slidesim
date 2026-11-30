@@ -184,7 +184,7 @@ impl Mesh {
     ) -> Result<Mesh, MeshError> {
         let path = match &scene.mesh {
             MeshSource::Gmsh { path } => path,
-            MeshSource::Polygons { .. } | MeshSource::Lobules(_) => {
+            MeshSource::Polygons { .. } | MeshSource::Lobules(_) | MeshSource::Vessels(_) => {
                 return Mesh::generate(petsc, scene, refinements, log);
             }
         };
@@ -584,6 +584,10 @@ pub fn mesh_serial(
                 MeshQuality::Triangles(quality),
             ))
         }
+        MeshSource::Vessels(spec) => Err(mesher(format!(
+            "cannot mesh the vessel trees {}: this build of slidesim has no vessels support",
+            spec.path.display()
+        ))),
         MeshSource::Lobules(spec) => {
             let cannot = |e: mesher::MesherError| match e {
                 // Its own message starts with "lobules: ".

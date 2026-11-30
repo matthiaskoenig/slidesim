@@ -117,6 +117,9 @@ pub enum MeshSource {
     /// Parametric hexagonal lobules, generated and meshed by slidesim.
     #[serde(rename = "lobules")]
     Lobules(LobuleSpec),
+    /// A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.
+    #[serde(rename = "vessels")]
+    Vessels(VesselSpec),
 }
 
 impl MeshSource {
@@ -124,6 +127,8 @@ impl MeshSource {
     pub fn path(&self) -> Option<&Path> {
         match self {
             MeshSource::Gmsh { path } | MeshSource::Polygons { path, .. } => Some(path),
+            // The directory holding `graphs/`, not a file.
+            MeshSource::Vessels(spec) => Some(&spec.path),
             MeshSource::Lobules(_) => None,
         }
     }
@@ -149,8 +154,48 @@ pub struct VesselSpec {
     pub size: VesselSize,
     /// Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such
     /// bounds instead, because a clipped terminal is a missing boundary condition.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub clip: bool,
+}
+
+/// For `skip_serializing_if`: a flag left at its default is left out again.
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+impl VesselSpec {
+    /// Whether the block is a box and the sizes fit together. The mesher checks what it alone can
+    /// know - that the sizes suit the vessels the file holds - when it builds the domain.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        let [lo, hi] = self.bounds_um;
+        for (k, axis) in ["x", "y", "z"].into_iter().enumerate() {
+            if !(lo[k].is_finite() && hi[k].is_finite() && lo[k] < hi[k]) {
+                return Err(ContractError::Invalid(format!(
+                    "mesh.bounds_um is no box: on {axis} it runs from {} to {}",
+                    lo[k], hi[k]
+                )));
+            }
+        }
+        if !(self.radius_cutoff_um.is_finite() && self.radius_cutoff_um >= 0.0) {
+            return Err(ContractError::Invalid(format!(
+                "mesh.radius_cutoff_um must be finite and >= 0, got {}",
+                self.radius_cutoff_um
+            )));
+        }
+        let (wall, interior) = (self.size.wall_um, self.size.interior_um);
+        if !(wall.is_finite() && wall > 0.0) {
+            return Err(ContractError::Invalid(format!(
+                "mesh.size.wall_um must be finite and > 0, got {wall}"
+            )));
+        }
+        if !(interior.is_finite() && interior >= wall) {
+            return Err(ContractError::Invalid(format!(
+                "mesh.size.interior_um must be finite and >= mesh.size.wall_um {wall}, got \
+                 {interior}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from
@@ -631,6 +676,15 @@ impl Scene {
             MeshSource::Polygons { path, size } => {
                 *path = resolve(&base_dir(origin), path);
                 size.validate("size")?;
+            }
+            MeshSource::Vessels(_) if dimension != 3 => {
+                return Err(invalid(format!(
+                    "mesh.format vessels is 3D: this scene has dimension {dimension}"
+                )));
+            }
+            MeshSource::Vessels(spec) => {
+                spec.path = resolve(&base_dir(origin), &spec.path);
+                spec.validate()?;
             }
             MeshSource::Lobules(spec) => {
                 if spec.axial.is_some() && dimension == 2 {

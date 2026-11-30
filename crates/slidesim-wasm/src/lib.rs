@@ -303,6 +303,7 @@ fn no_files(scene: &Scene, has_mesh: bool) -> Result<()> {
         MeshSource::Gmsh { path } => Some(("the gmsh mesh", path)),
         MeshSource::Polygons { path, .. } => Some(("the polygons", path)),
         MeshSource::Lobules(_) => None,
+        MeshSource::Vessels(spec) => Some(("the vessel trees", &spec.path)),
     };
     if let Some((what, path)) = file {
         bail!(

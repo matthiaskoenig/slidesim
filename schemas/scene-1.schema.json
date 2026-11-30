@@ -263,6 +263,57 @@
             "zonation"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.",
+          "properties": {
+            "bounds_um": {
+              "description": "Lower and upper corner of the block in um. Given here rather than read from the data,\nbecause the block is deliberately larger than the box the trees were generated in.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "clip": {
+              "description": "Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such\nbounds instead, because a clipped terminal is a missing boundary condition.",
+              "type": "boolean"
+            },
+            "format": {
+              "const": "vessels",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of the directory holding `graphs/`; relative paths resolve against the directory of\nthe scene file (`Scene::load` stores the absolute path).",
+              "type": "string"
+            },
+            "radius_cutoff_um": {
+              "default": 0.0,
+              "description": "Segments thinner than this radius in um are left out of the mesh; 0 keeps every segment.\nA segment a terminal disc sits on is kept whatever this says.",
+              "format": "double",
+              "minimum": 0,
+              "type": "number"
+            },
+            "size": {
+              "$ref": "#/$defs/VesselSize",
+              "description": "The element sizes."
+            }
+          },
+          "required": [
+            "format",
+            "path",
+            "bounds_um",
+            "size"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -343,6 +394,29 @@
       },
       "required": [
         "length"
+      ],
+      "type": "object"
+    },
+    "VesselSize": {
+      "additionalProperties": false,
+      "description": "Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from\nthem, with a graded transition that follows each vessel's own radius.",
+      "properties": {
+        "interior_um": {
+          "description": "Element size away from every vessel, must be >= `wall_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "wall_um": {
+          "description": "Smallest element size, at the walls of the thinnest vessels, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "wall_um",
+        "interior_um"
       ],
       "type": "object"
     },

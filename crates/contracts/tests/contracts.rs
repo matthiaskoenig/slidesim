@@ -800,6 +800,53 @@ fn polygons_scene_resolves_its_path() {
 }
 
 #[test]
+fn a_vessels_scene_round_trips() {
+    let scene = Scene::load(data("scene-vessels.json")).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("{:?}", scene.mesh)
+    };
+    assert_eq!(
+        spec.bounds_um,
+        [[-5000.0, -5000.0, 0.0], [110000.0, 110000.0, 25000.0]]
+    );
+    assert_eq!(spec.radius_cutoff_um, 0.0);
+    assert_eq!(spec.size.wall_um, 300.0);
+    assert_eq!(spec.size.interior_um, 5000.0);
+    assert!(!spec.clip);
+    // `clip` is left out of the JSON again when it is false, as `no_value` is on a map.
+    let text = serde_json::to_string(&scene.mesh).unwrap();
+    assert!(!text.contains("clip"), "{text}");
+}
+
+#[test]
+fn a_vessels_path_resolves_against_the_scene() {
+    let scene = Scene::load(data("scene-vessels.json")).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!()
+    };
+    assert!(spec.path.is_absolute());
+    assert!(spec.path.ends_with("testdata/contracts/vessels-set"));
+    assert!(spec.path.is_dir());
+    assert_eq!(scene.mesh.path(), Some(spec.path.as_path()));
+}
+
+#[test]
+fn a_vessels_scene_of_dimension_2_is_refused() {
+    let error = Scene::load(data("scene-bad-vessels-2d.json")).unwrap_err();
+    let message = format!("{error}");
+    assert!(message.contains("vessels"), "{message}");
+    assert!(message.contains('2'), "{message}");
+}
+
+#[test]
+fn vessel_bounds_um_must_be_a_box() {
+    let error = Scene::load(data("scene-bad-vessels-bounds.json")).unwrap_err();
+    let message = format!("{error}");
+    assert!(message.contains("bounds_um"), "{message}");
+    assert!(message.contains('y'), "{message}");
+}
+
+#[test]
 fn gmsh_scenes_still_load() {
     let mut n = 0;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
