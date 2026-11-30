@@ -140,8 +140,9 @@ export interface Simulation {
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**
-   * What the simulation reported (the array `log`), one line each: the quality line of a
-   * generated mesh, which `slidesim run` prints; empty for a loaded mesh.
+   * What the simulation reported (the array `log`), one line each: the lines of the steps of
+   * the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run`
+   * prints; empty for a loaded mesh.
    */
   log(): string;
   /** Release the wasm memory and the kernel pool; the simulation is unusable afterwards. */

@@ -34,7 +34,10 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 2. Loads the mesh, distributed over the processes and refined `mesh.refinements` times, and
    reads the maps over the cells of each process. Tagged polygons and lobules are meshed by
    process 0 first ([Meshing](methods/meshing.md)), and the run prints the quality of the mesh
-   in one line; the zonation map of lobules is computed over the cells of each process.
+   in one line; the zonation map of lobules is computed over the cells of each process. A scene
+   of dimension 3 (3D lobules or a 3D gmsh mesh) is meshed and loaded as far as this, and then
+   the run stops with exit code 1 and the error `meshes of dimension 3 (only dimension 2 is
+   supported)`: the solvers are 2D only so far.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)).
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
@@ -216,8 +219,9 @@ handles).
 
 `slidesim mesh` writes the mesh of a `scene/1` and its quality, without a run: the mesh a run
 makes of the scene before the refinements of the study. A gmsh mesh is read and converted,
-tagged polygons and lobules are meshed ([Meshing](methods/meshing.md)). It runs on one process
-(under `mpiexec` with more it is a usage error).
+tagged polygons and lobules are meshed ([Meshing](methods/meshing.md)): triangles for a scene of
+dimension 2, tetrahedra for one of dimension 3. It runs on one process (under `mpiexec` with more
+it is a usage error).
 
 ```text
 slidesim mesh <SCENE> --out <DIR>
@@ -231,13 +235,33 @@ target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh
 mesh: 5902 triangles, 3093 vertices, min angle 25.46 deg, SICN min 0.641 mean 0.960, edge length / size 0.51 to 1.58
 ```
 
-`DIR` is created if missing; the three files in it are overwritten.
+A scene of 3D lobules (`dimension: 3`, [Lobules in 3D](methods/meshing.md#lobules-in-3d)):
+
+```bash
+target/debug/slidesim mesh testdata/studies/lobules3d/small.scene.json --out mesh3d
+```
+
+The mesher of 3D lobules prints a line as each of its steps ends (the counts, and the seconds
+since it started), then the quality:
+
+```text
+meshing: background box: 816 vertices, 2880 tetrahedra (0.0 s)
+meshing: adapted: 4881 vertices, 21680 tetrahedra (1.7 s)
+meshing: cut 1 of 2: 3057 vertices, 13184 tetrahedra (5.2 s)
+meshing: cut 2 of 2: 3964 vertices, 17461 tetrahedra (8.0 s)
+meshing: tagged: 3528 boundary faces on 10 surfaces (8.1 s)
+meshing: quality: 17461 tetrahedra measured (8.8 s)
+mesh: 17461 tetrahedra, 3964 vertices, dihedral angles 19.60 to 153.94 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.16 to 1.55
+```
+
+`DIR` is created if missing; the four files in it are overwritten.
 
 | File | Content |
 | --- | --- |
-| `mesh.json` | the mesh: `vertices` (`[x, y]` in um), `triangles` (three vertex indices, counterclockwise), `triangle_tags` (the index of the area tag of each triangle), `edges` (the tagged edges, `[a, b]` with `a < b`, one entry per edge and tag), `edge_tags` (the index of the tag of each), and `tags` (`name`, `value` and `dim`: 2 for an area tag, 1 for an edge tag) |
-| `mesh.vtu` | for ParaView: one cell array per area tag, named after it, with the value of the tag in its triangles and NaN elsewhere |
-| `quality.json` | `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`, and for a generated mesh `edge_ratio`: the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
+| `mesh.json` | 2D: `vertices` (`[x, y]` in um), `triangles` (three vertex indices, counterclockwise), `triangle_tags` (the index of the area tag of each triangle), `edges` (the tagged edges, `[a, b]` with `a < b`, one entry per edge and tag), `edge_tags` (the index of the tag of each), and `tags` (`name`, `value` and `dim`: 2 for an area tag, 1 for an edge tag). 3D: `vertices` (`[x, y, z]`), `tetrahedra` (four vertex indices, positively oriented), `tetrahedron_tags`, `faces` (the tagged boundary faces, `[a, b, c]` ascending, one entry per face and tag), `face_tags`, and `tags` (`dim` 3 for a volume tag, 2 for a face tag) |
+| `mesh.vtu` | for ParaView: one cell array per tag of the cells (area tags in 2D, volume tags in 3D), named after it, with the value of the tag in its cells and NaN elsewhere |
+| `faces.vtu` | for ParaView: the tagged edges (2D, lines) or faces (3D, triangles) of `mesh.json` on its points (z 0 in 2D), one cell per entry of `edges` or `faces`, and one cell array per edge or face tag, named after it, with the value of the tag in its cells and NaN elsewhere; ASCII. With a threshold on an array ParaView shows the walls of one tag |
+| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh). Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
 
 ## In the browser
 

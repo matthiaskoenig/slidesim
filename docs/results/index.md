@@ -31,12 +31,20 @@ are not part of CI.
   coupling of the cells to their blood against a reference at 5 s in three regimes of SPT uptake
   (`f_metabolism` 1, 10, 100) on the generated lobule and a coarse lobule: every goal met at
   120 s for `f_metabolism` 1 and 10, 15 s for 100 (30 s at the edge), 60 s on 7 lobules; at 120 s
-  3.4, 1.6 and 1.25 times faster than the Strang splitting at 30 s (2.3 times slower at 15 s);
+  3.1, 1.5 and 1.27 times faster than the Strang splitting at 30 s (2.3 times slower at 15 s);
   nothing negative.
 - **[The browser on all cores](2026-11-browser-multicore.md)**: the kernel pool of the browser
   build on 1, 7 and 19 lobules in Node and the demo in Chromium: the cells about 3 times faster
   with 4 kernel workers, bitwise as one thread; the run 1.25 to 1.4 times, near the bound of the
   serial transport.
+- **[The meshes of 3D lobules](2026-11-lobule-3d-meshing.md)**: `slidesim mesh` of one lobule
+  and of seven at the heights of the 3D examples, without the 12-segment floor of the wall size
+  in 3D (the user's decision): at `wall_um` 20 and `interior_um` 50 every example meets its cap
+  of tetrahedra, the three of one lobule the goal of the dihedral angles (at least 11.1
+  degrees), but the seven lobules (1.8 x 10^6 tetrahedra, 10 min) keep slivers at a portal wall
+  at every size tried (63 at the chosen size, the smallest 0.21 degrees), accepted for now with a
+  final optimisation pass of Mmg to follow; and the tags at the creases of the portal tracts with
+  the border, fixed after these runs found them wrong at large `interior_um`.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

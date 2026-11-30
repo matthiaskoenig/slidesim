@@ -67,9 +67,9 @@ use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
 use cells::CellModel;
 use contracts::{LobuleSpec, MeshSource, Scene, Slide, Study};
-use maps::{Map, Maps};
+use maps::{Maps, VertexMap};
 use mesh::Mesh;
-use mesher::{Lobules, Quality};
+use mesher::{Lobules, Lobules3d, MeshQuality};
 use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
@@ -134,13 +134,36 @@ pub(crate) fn step_error(e: PdeError, field: &str) -> anyhow::Error {
     }
 }
 
-/// The quality of a mesh in one line.
-pub fn quality_line(q: &Quality) -> String {
-    let mut line = format!(
-        "mesh: {} triangles, {} vertices, min angle {:.2} deg, SICN min {:.3} mean {:.3}",
-        q.triangles, q.vertices, q.min_angle_deg, q.min_sicn, q.mean_sicn
-    );
-    if let Some([lo, hi]) = q.edge_ratio {
+/// The quality of a mesh in one line: of triangles the counts, the smallest angle and the SICN;
+/// of tetrahedra the counts, the range of the dihedral angles and the share of them of at least
+/// 15 degrees, and the wall deviation (against the tolerance) if measured; then the range of the
+/// edge lengths against the size field, if measured.
+pub fn quality_line(q: &MeshQuality) -> String {
+    let (mut line, edge_ratio) = match q {
+        MeshQuality::Triangles(q) => (
+            format!(
+                "mesh: {} triangles, {} vertices, min angle {:.2} deg, SICN min {:.3} mean {:.3}",
+                q.triangles, q.vertices, q.min_angle_deg, q.min_sicn, q.mean_sicn
+            ),
+            q.edge_ratio,
+        ),
+        MeshQuality::Tetrahedra(q) => {
+            let mut line = format!(
+                "mesh: {} tetrahedra, {} vertices, dihedral angles {:.2} to {:.2} deg, {:.1} % at \
+                 least 15 deg",
+                q.tetrahedra,
+                q.vertices,
+                q.min_dihedral_deg,
+                q.max_dihedral_deg,
+                100.0 * q.dihedral_15_share
+            );
+            if let Some(wd) = q.wall_deviation {
+                line.push_str(&format!(", wall deviation / tol {wd:.2}"));
+            }
+            (line, q.edge_ratio)
+        }
+    };
+    if let Some([lo, hi]) = edge_ratio {
         line.push_str(&format!(", edge length / size {lo:.2} to {hi:.2}"));
     }
     line
@@ -191,11 +214,14 @@ pub struct Simulation<'p> {
 impl<'p> Simulation<'p> {
     /// The simulation of `inputs` on the processes of `petsc`, for a process started at
     /// `started` (the start of the phase `setup` of the summary): every check, the setup and the
-    /// flow (see the crate documentation). Gives `log` the quality of a mesh it generates in one
-    /// line ([`quality_line`], on process 0), as soon as it is made. Collective.
+    /// flow (see the crate documentation). Gives `log` the progress lines of the mesher while it
+    /// generates a mesh of 3D lobules (one per step, see [`mesh::mesh_serial`]) and the quality
+    /// of a mesh it generates in one line ([`quality_line`]), on process 0, as soon as it is
+    /// made. Collective.
     ///
-    /// Errors: those of [`Inputs::load`]'s checks; a study without fields, or with `cells` and
-    /// no cell model in the inputs (these with [`OnEveryProcess`]); the cell model (one which
+    /// Errors: those of [`Inputs::load`]'s checks; a mesh of the inputs of another dimension
+    /// than the scene, a study without fields, or with `cells` and no cell model in the inputs
+    /// (these with [`OnEveryProcess`]); the cell model (one which
     /// does not compile or does not fit the study), the mesh (with the context
     /// [`OnEveryProcess`] if every process has the error, see
     /// [`mesh::MeshError::is_collective`]), the maps (with [`OnEveryProcess`]), the flow, the
@@ -212,15 +238,10 @@ impl<'p> Simulation<'p> {
         let Inputs {
             study, scene, mesh, ..
         } = inputs;
+        // The dimension of a mesh of the inputs matches the scene's (checked above).
         let mesh = match &mesh {
-            Some(tagged) => {
-                ensure!(
-                    scene.dimension == 2,
-                    OnEveryProcess("a mesh of the inputs is 2D, the scene is 3D")
-                );
-                Mesh::from_tagged(petsc, Some(tagged), study.mesh.refinements)
-            }
-            None => Mesh::load(petsc, &scene, study.mesh.refinements),
+            Some(generated) => Mesh::from_generated(petsc, Some(generated), study.mesh.refinements),
+            None => Mesh::load(petsc, &scene, study.mesh.refinements, &mut *log),
         }
         .map_err(|e| {
             let everywhere = e.is_collective();
@@ -633,16 +654,15 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
     };
     ids.retain(|id| zonation.is_none_or(|spec| *id != spec.zonation.map));
     let read = match mesh.local_bounds() {
-        Some(bounds) => Maps::read(&scene.maps, &ids, bounds)
-            .map_err(anyhow::Error::from)
-            .and_then(|mut maps| {
-                if let Some(spec) = zonation {
-                    maps.insert(zonation_map(spec, bounds)?);
-                }
-                Ok(maps)
-            }),
+        Some(bounds) => Maps::read(&scene.maps, &ids, bounds).map_err(anyhow::Error::from),
         None => Ok(Maps::default()),
-    };
+    }
+    .and_then(|mut maps| {
+        if let Some(spec) = zonation {
+            maps.insert_vertices(zonation_map(spec, scene.dimension)?);
+        }
+        Ok(maps)
+    });
     // Agreed: an error of one process is an error of every process.
     let failed = comm.max_int(read.is_err().into())?;
     match read {
@@ -653,31 +673,134 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
     }
 }
 
-/// The zonation map of the lobules of `spec` over the window `bounds` (the local bounds of
-/// the cells of a process): the relative position between the walls ([`Lobules::position`], 0
-/// on the corner walls, 1 on the centre walls) at the pixel centres of a raster of
-/// `zonation.um_per_px` whose first pixel is centred at the lower corner of the bounding box of
-/// the lobules and which covers it.
-fn zonation_map(spec: &LobuleSpec, bounds: [[f64; 2]; 2]) -> Result<Map> {
-    let lobules = Lobules::new(spec).context("lobules")?;
-    let [lo, hi] = lobules.bounds();
-    let h = spec.zonation.um_per_px;
-    let pixels = |axis: usize| (((hi[axis] - lo[axis]) / h).ceil() as usize + 1).max(2);
-    let shape = [pixels(1), pixels(0)];
-    Ok(Map::from_fn(
-        &spec.zonation.map,
-        h,
-        lo,
-        shape,
-        bounds,
-        |x| lobules.position(x),
-    ))
+/// The zonation map of the lobules of `spec` in a scene of dimension `dimension`, a map at the
+/// vertices: the relative position between the walls (0 on the corner walls, 1 on the centre
+/// walls) of a point, in 2D of its two coordinates ([`Lobules::position`]), in 3D of its three
+/// ([`Lobules3d::position`], the distances to the vessel tubes); exact at the vertices of each mesh
+/// level and linear in its elements (the P1 field the consumers take of a [`VertexMap`]).
+fn zonation_map(spec: &LobuleSpec, dimension: u8) -> Result<VertexMap> {
+    let id = &spec.zonation.map;
+    Ok(match dimension {
+        3 => {
+            let lobules = Lobules3d::new(spec).context("lobules")?;
+            VertexMap::new(id, move |x| lobules.position([x[0], x[1], x[2]]))
+        }
+        _ => {
+            let lobules = Lobules::new(spec).context("lobules")?;
+            VertexMap::new(id, move |x| lobules.position([x[0], x[1]]))
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{OnEveryProcess, causes, significant, step_error};
+    use super::{OnEveryProcess, causes, quality_line, significant, step_error, zonation_map};
+    use contracts::{MeshSource, Scene};
+    use mesher::{Lobules, Lobules3d, MeshQuality, Quality, TetQuality};
     use pde::PdeError;
+
+    /// The zonation map of the lobules is their exact relative position between the walls, at
+    /// any point (here 2D).
+    #[test]
+    fn zonation_map_is_the_exact_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/lobules/scene.json");
+        let scene = Scene::load(path).unwrap();
+        let MeshSource::Lobules(spec) = &scene.mesh else {
+            panic!("not lobules: {:?}", scene.mesh)
+        };
+        let map = zonation_map(spec, 2).unwrap();
+        assert_eq!(map.id(), "zonation");
+        let lobules = Lobules::new(spec).unwrap();
+        for x in [
+            [0.0, 0.0],
+            [100.0, 50.0],
+            [-200.0, 130.0],
+            [250.0, -140.0],
+            [17.5, -260.25],
+        ] {
+            assert_eq!(
+                map.value(&x).to_bits(),
+                lobules.position(x).to_bits(),
+                "at {x:?}"
+            );
+        }
+    }
+
+    /// The quality line of tetrahedra in full: with the wall deviation and the edge ratio of a
+    /// generated mesh, and without them (a gmsh mesh); the line of triangles likewise.
+    #[test]
+    fn quality_lines_are_complete() {
+        let mut q = TetQuality {
+            tetrahedra: 25681,
+            vertices: 5432,
+            min_dihedral_deg: 16.567,
+            max_dihedral_deg: 151.234,
+            min_dihedral_at: Some([1.0, 2.0, 3.0]),
+            dihedral_15_share: 0.999_91,
+            components: 1,
+            wall_deviation: Some(0.814),
+            edge_ratio: Some([0.456, 1.789]),
+        };
+        assert_eq!(
+            quality_line(&MeshQuality::Tetrahedra(q.clone())),
+            "mesh: 25681 tetrahedra, 5432 vertices, dihedral angles 16.57 to 151.23 deg, 100.0 % \
+             at least 15 deg, wall deviation / tol 0.81, edge length / size 0.46 to 1.79"
+        );
+        q.wall_deviation = None;
+        q.edge_ratio = None;
+        q.dihedral_15_share = 0.9874;
+        assert_eq!(
+            quality_line(&MeshQuality::Tetrahedra(q)),
+            "mesh: 25681 tetrahedra, 5432 vertices, dihedral angles 16.57 to 151.23 deg, 98.7 % \
+             at least 15 deg"
+        );
+        let q = Quality {
+            triangles: 100,
+            vertices: 61,
+            min_angle_deg: 28.123,
+            min_sicn: 0.6543,
+            mean_sicn: 0.9123,
+            edge_ratio: Some([0.5, 1.25]),
+        };
+        assert_eq!(
+            quality_line(&MeshQuality::Triangles(q)),
+            "mesh: 100 triangles, 61 vertices, min angle 28.12 deg, SICN min 0.654 mean 0.912, \
+             edge length / size 0.50 to 1.25"
+        );
+    }
+
+    /// The zonation map of 3D lobules is their exact relative position between the walls in 3D,
+    /// at any point: of the small 3D scene with jitter and one interval of the control heights,
+    /// whose vessels tilt (without jitter, the position does not depend on z).
+    #[test]
+    fn zonation_map_3d_is_the_exact_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/lobules3d/small.scene.json");
+        let mut scene = Scene::load(path).unwrap();
+        assert_eq!(scene.dimension, 3);
+        let MeshSource::Lobules(spec) = &mut scene.mesh else {
+            panic!("not lobules: {:?}", scene.mesh)
+        };
+        spec.jitter = 0.1;
+        spec.axial.as_mut().unwrap().spacing_um = 20.0;
+        let map = zonation_map(spec, 3).unwrap();
+        assert_eq!(map.id(), "zonation");
+        let lobules = Lobules3d::new(spec).unwrap();
+        for x in [
+            [0.0, 0.0, 0.0],
+            [40.0, 20.0, 5.0],
+            [-60.0, 30.0, 10.0],
+            [55.0, -45.0, 17.5],
+            [-12.25, -70.5, 20.0],
+        ] {
+            assert_eq!(
+                map.value(&x).to_bits(),
+                lobules.position(x).to_bits(),
+                "at {x:?}"
+            );
+        }
+    }
 
     #[test]
     fn log_values_have_significant_digits() {

@@ -1046,10 +1046,12 @@ name = "mesher"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "mmg-sys",
  "petsc",
  "robust",
  "rstar",
  "serde",
+ "serde_json",
  "spade",
  "test-support",
  "thiserror",
@@ -1060,6 +1062,15 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "mmg-sys"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "cc",
+ "petsc-sys",
+]
 
 [[package]]
 name = "moka"
@@ -1278,6 +1289,7 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "mesher",
  "petsc",
  "test-support",
  "thiserror",
@@ -1557,8 +1569,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-abi"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "serde",
  "thiserror",
@@ -1566,8 +1578,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-c"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "libloading",
  "sbmlsim-abi",
@@ -1581,8 +1593,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-codegen"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "sbmlsim-abi",
  "sbmlsim-ir",
@@ -1591,16 +1603,16 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-csolvers"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "sbmlsim-engine"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "rand_pcg",
  "sbmlsim-abi",
@@ -1609,8 +1621,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-ir"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "libm",
  "sbmlsim-abi",
@@ -1622,16 +1634,16 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-mathlib"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "sbmlsim-sbml"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "roxmltree",
  "thiserror",
@@ -1639,8 +1651,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-units"
-version = "0.46.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.46.0#d975a38d340bdbd4ffa1612533a7467fa84c7a76"
+version = "0.47.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.47.0#ac5eb2e2e9ba67ef3be6f40d25d476395bf4afbf"
 dependencies = [
  "libm",
  "thiserror",

@@ -149,7 +149,11 @@ pub fn adapt(petsc: &Petsc, mesh: &TaggedMesh, size: &Size) -> Result<TaggedMesh
     }
     let sizes: Vec<f64> = mesh.vertices.iter().map(|&x| size.at(x)).collect();
     let metric = dm.isotropic_metric(&sizes, &MetricOptions::default())?;
-    let adapted = dm.adapt_metric(&metric, Some(EDGES), Some(REGIONS))?;
+    let adapted = {
+        // Mmg's 2D and 3D libraries share global function pointers (see `crate::mmg`).
+        let _mmg = crate::mmg::lock();
+        dm.adapt_metric(&metric, Some(EDGES), Some(REGIONS))?
+    };
 
     let out = Plex::read(&adapted)?;
     let mut triangle_tags: Vec<Option<u16>> = vec![None; out.triangles.len()];

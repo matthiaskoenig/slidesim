@@ -46,7 +46,7 @@ expected; the measured regimes are below):
 
 Measured on the generated lobule (one refinement, the fields on triangles of about 4 um, the
 cells on those of about 8 um), with the inflow held at 5 mM of `S` at the portal walls and the
-flow \(Q\) = 5932 um^2/s (per um of depth) through the lobule, by the driven coupling at split
+flow \(Q\) = 5931 um^2/s (per um of depth) through the lobule, by the driven coupling at split
 steps of 5 s ([results](../results/2026-11-driven-coupling.md), `scripts/bench/split_step.sh`):
 \(E\) from the advective flows of `S` through the walls, \(CL\) the sum over the cells of their
 uptake of `S` over the blood concentration (the import `SIM` of the model), against the
@@ -79,7 +79,7 @@ What the numbers say:
   filling the extraction of an interval and the clearance at its end differ (the uptake changes
   within the interval), so the organ models are not compared there.
 - The penetration length is far above the mesh size in every regime (no cell where it is below
-  the size of the field's triangles; its 10th percentile is 250 um even in the first 30 s at
+  the size of the field's triangles; its 10th percentile is 230 um even in the first 30 s at
   `f_metabolism` 100): the front zones are resolved. The spec's estimate of 40 um at
   `f_metabolism` 100 assumed a linear uptake at the rate of the filling; the saturation keeps
   \(k\) below 0.1 per s.

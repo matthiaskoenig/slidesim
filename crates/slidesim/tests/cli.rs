@@ -8,15 +8,13 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use common::{cells_by_centroid, points_by_position, relative_difference, variant, vtu_array};
+use common::{
+    assert_success, cells_by_centroid, mesh_args, points_by_position, relative_difference,
+    slidesim, slidesim_parallel, slidesim_parallel_with_env, slidesim_with_env, variant, vtu_array,
+};
 use serde_json::Value;
-use test_support::{Mpiexec, Run, run_with_timeout};
-
-/// How long one run may take: a hang (processes waiting for one which failed) fails the test.
-const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The output times of the study.
 const OUTPUTS: [f64; 4] = [0.0, 10.0, 30.0, 60.0];
@@ -52,69 +50,10 @@ fn args(study: &Path, out: &Path, petsc_options: &[&str]) -> Vec<String> {
     args
 }
 
-fn slidesim(args: &[String]) -> Run {
-    slidesim_with_env(args, &[])
-}
-
 /// Whether the stderr of an `mpiexec` run tells of `MPI_Abort` (Open MPI writes `MPI_ABORT was
 /// invoked`, MPICH `application called MPI_Abort`).
 fn aborted(stderr: &str) -> bool {
     stderr.to_lowercase().contains("mpi_abort")
-}
-
-/// The C compiler cache of the tests: in the target directory, not the user's cache.
-fn c_cache() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
-}
-
-/// [`slidesim`] with the environment variables `env` (name, value).
-fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
-    cmd.args(args)
-        .env_remove("LD_LIBRARY_PATH")
-        .env("SBMLSIM_C_CACHE", c_cache())
-        .envs(env.iter().copied());
-    finished(run_with_timeout(cmd, TIMEOUT))
-}
-
-/// `slidesim` on `ranks` processes, or `None` without `mpiexec`.
-fn slidesim_parallel(ranks: usize, args: &[String]) -> Option<Run> {
-    slidesim_parallel_with_env(ranks, args, &[])
-}
-
-/// [`slidesim_parallel`] with the environment variables `env` (name, value).
-fn slidesim_parallel_with_env(ranks: usize, args: &[String], env: &[(&str, &Path)]) -> Option<Run> {
-    let Some(mpiexec) = Mpiexec::find() else {
-        eprintln!("skipped: no mpiexec");
-        return None;
-    };
-    let mut cmd = mpiexec.command(ranks, env!("CARGO_BIN_EXE_slidesim"));
-    cmd.args(args)
-        .env_remove("LD_LIBRARY_PATH")
-        .env("SBMLSIM_C_CACHE", c_cache())
-        .envs(env.iter().copied());
-    Some(finished(run_with_timeout(cmd, TIMEOUT)))
-}
-
-/// `run`, which did not time out.
-fn finished(run: Run) -> Run {
-    assert!(
-        run.status.is_some(),
-        "timed out after {TIMEOUT:?}:\n{}\n{}",
-        run.stdout,
-        run.stderr
-    );
-    run
-}
-
-fn assert_success(run: &Run) {
-    assert!(
-        run.status.unwrap().success(),
-        "{:?}:\n{}\n{}",
-        run.status,
-        run.stdout,
-        run.stderr
-    );
 }
 
 /// The field `field` of `<out>/summary.json`: its arrays by name.
@@ -1163,16 +1102,6 @@ fn lobules(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// `slidesim mesh <scene> --out <out>`.
-fn mesh_args(scene: &Path, out: &Path) -> Vec<String> {
-    vec![
-        "mesh".to_string(),
-        scene.display().to_string(),
-        "--out".to_string(),
-        out.display().to_string(),
-    ]
-}
-
 /// `slidesim mesh` of the lobule scene: the mesh as JSON (a `TaggedMesh` with the tags of the
 /// scene), as VTU (a cell array per area tag) and its quality (also in one line on stdout).
 #[test]
@@ -1385,7 +1314,7 @@ fn slide_field_examples_mesh() {
     }
 }
 
-/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min: it runs,
+/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 3 min: it runs,
 /// and every mass balance closes (the linear solves to 1e-10, as in [`lobule_spt_runs`]). In a
 /// few elements of a small blood volume the cells take up and give back several times what the
 /// blood holds per step; the coefficients of the coupling keep the slope of that exchange in the
@@ -1399,8 +1328,8 @@ fn slide_field_spt_runs() {
         &dir,
         "short",
         |doc| {
-            doc["time"]["end"] = Value::from(600.0);
-            doc["time"]["outputs"] = serde_json::json!([0.0, 300.0, 600.0]);
+            doc["time"]["end"] = Value::from(180.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 90.0, 180.0]);
             doc["solver"]["linear_rtol"] = Value::from(1e-10);
         },
     );

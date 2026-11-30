@@ -392,6 +392,15 @@ impl Dm {
         Ok(volume)
     }
 
+    /// Checks the geometry of the local cells (`DMPlexCheckGeometry`): an error for a cell whose
+    /// Jacobian determinant (or volume) is not positive, an inverted or degenerate cell in
+    /// PETSc's order of its vertices. Nothing to check for a DM whose coordinates have another
+    /// dimension than its cells. Collective (it sets up the local coordinates).
+    pub fn check_geometry(&self) -> Result<()> {
+        chk!(unsafe { sys::DMPlexCheckGeometry(self.raw) });
+        Ok(())
+    }
+
     /// The global numbers of the local cells, in the order of the local cells; a cell owned by
     /// another process has the number `-(g + 1)` for its global number `g`
     /// (`DMPlexGetCellNumbering`). Collective on its first call.

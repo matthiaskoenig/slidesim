@@ -112,13 +112,19 @@ impl Threshold {
         let d = walls
             .nearest_neighbor(x)
             .map_or(f64::INFINITY, |s| s.distance_2(&x).sqrt());
-        if d <= self.dist_min {
-            self.min
-        } else if d >= self.dist_max {
-            self.max
-        } else {
-            self.min + (self.max - self.min) * (d - self.dist_min) / (self.dist_max - self.dist_min)
-        }
+        ramp(self.min, self.max, self.dist_min, self.dist_max, d)
+    }
+}
+
+/// The threshold of a size field at the distance `d` from its wall: `min` up to `dist_min`,
+/// linear up to `max` at `dist_max`, `max` beyond.
+pub(crate) fn ramp(min: f64, max: f64, dist_min: f64, dist_max: f64, d: f64) -> f64 {
+    if d <= dist_min {
+        min
+    } else if d >= dist_max {
+        max
+    } else {
+        min + (max - min) * (d - dist_min) / (dist_max - dist_min)
     }
 }
 
@@ -130,12 +136,12 @@ impl Threshold {
 /// The field is capped by the local width of the domain: at a point of a ring or chain whose
 /// nearest other segment across (not touching it, at an end or a T-junction; not collinear with
 /// it; not along it; not joined to the point along the boundary within twice the distance, see
-/// [`PATH`]) is at the distance `w`, the size is at most `0.4 w` (but not below `min / 4`),
+/// `PATH`) is at the distance `w`, the size is at most `0.4 w` (but not below `min / 4`),
 /// growing by 0.3 per um away from it. Narrow necks of tissue and chains close to each other so
 /// get elements which fit between their frozen boundaries. It is capped by the boundary
 /// segments too: at both ends of a segment of length `l` the size is at most `1.5 l` (but not
 /// below `min / 4`), growing by 0.3 per um away from them, so that the elements beside a short
-/// frozen segment (a pixel step of a mask) take its length ([`SEGMENT`]).
+/// frozen segment (a pixel step of a mask) take its length (`SEGMENT`).
 #[derive(Clone, Debug)]
 pub struct Size {
     fields: Vec<Threshold>,

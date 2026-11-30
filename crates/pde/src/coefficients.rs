@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 
 use ceed::{CVector, Ceed};
 use contracts::Coefficient;
-use maps::{Map, MapError, Maps};
+use maps::{Map, MapError, MapRef, Maps};
 use petsc::sys::PetscInt;
 
 use crate::qfunctions::TRANSPORT_DATA_SIZE;
@@ -14,70 +14,67 @@ use crate::{Discretization, PdeError, Result};
 
 /// The values of the coefficient `c` at the quadrature points of the local cells of `disc`, in
 /// the layout of [`Discretization::quadrature_points`]: the constant itself, or the table
-/// evaluated at the value of its map there ([`Coefficient::eval`] of [`maps::Map::sample`]).
-/// `maps` holds the map of a table, read for the cells of this process. Collective.
+/// evaluated at the value of its map there ([`Coefficient::eval`]): of a raster its sample
+/// ([`maps::Map::sample`]), of a vertex map its P1 field ([`Discretization::p1_values`] of its
+/// values at the nodes). `maps` holds the map of a table, read for the cells of this process.
+/// Collective.
 ///
 /// Errors (on every process): [`PdeError::Map`] if the map of a table is not in `maps`, or a
-/// point is outside the map or on a no-value pixel. The message is the error of the first
+/// point is outside a raster or on a no-value pixel. The message is the error of the first
 /// such point of the lowest process which has one: the map, the point and the area tag of its
 /// cell ([`Discretization::cell_area_tag`]); and the number of points which fail, on all
 /// processes.
 pub fn coefficient_values(disc: &Discretization, c: &Coefficient, maps: &Maps) -> Result<Vec<f64>> {
-    let q = disc.points_per_cell();
-    coefficient_values_at(disc, disc.quadrature_points(), &|i| i / q, c, maps)
-}
-
-/// As [`coefficient_values`], at the points `points` of local cells of `disc`, point `i` in the
-/// local cell `cell(i)` (for the area tag of an error). Collective.
-pub(crate) fn coefficient_values_at(
-    disc: &Discretization,
-    points: &[[f64; 2]],
-    cell: &dyn Fn(usize) -> usize,
-    c: &Coefficient,
-    maps: &Maps,
-) -> Result<Vec<f64>> {
     match c {
-        Coefficient::Constant(value) => Ok(vec![*value; points.len()]),
-        Coefficient::Table(table) => {
-            map_values_at(disc, points, cell, &table.map, maps, f64::NAN, |map, x| {
-                map.sample(x).map(|value| c.eval(value))
-            })
-        }
+        Coefficient::Constant(value) => Ok(vec![*value; disc.num_quadrature_points()]),
+        Coefficient::Table(table) => map_values(
+            disc,
+            &table.map,
+            maps,
+            f64::NAN,
+            |map, x| map.sample(x).map(|value| c.eval(value)),
+            |nodal| {
+                disc.p1_values(nodal)
+                    .into_iter()
+                    .map(|value| c.eval(value))
+                    .collect()
+            },
+        ),
     }
 }
 
-/// The gradient (per um, [`maps::Map::gradient`]) of the map `id` at the points `points` of
-/// local cells of `disc`, point `i` in the local cell `cell(i)`. `maps` holds the map, read for
+/// The gradient (per um) of the map `id` at the quadrature points of the local cells of `disc`:
+/// of a raster its gradient there ([`maps::Map::gradient`]), of a vertex map the elementwise
+/// gradient of its P1 field ([`Discretization::p1_gradients`]). `maps` holds the map, read for
 /// the cells of this process. Collective.
 ///
 /// Errors (on every process): [`PdeError::Map`] as for [`coefficient_values`].
-pub(crate) fn map_gradients_at(
-    disc: &Discretization,
-    points: &[[f64; 2]],
-    cell: &dyn Fn(usize) -> usize,
-    id: &str,
-    maps: &Maps,
-) -> Result<Vec<[f64; 2]>> {
-    map_values_at(disc, points, cell, id, maps, [f64::NAN; 2], |map, x| {
-        map.gradient(x)
-    })
+pub(crate) fn map_gradients(disc: &Discretization, id: &str, maps: &Maps) -> Result<Vec<[f64; 2]>> {
+    map_values(
+        disc,
+        id,
+        maps,
+        [f64::NAN; 2],
+        |map, x| map.gradient(x),
+        |nodal| disc.p1_gradients(nodal),
+    )
 }
 
-/// `f(map, x)` of the map `id` at the points `x` of `points`, point `i` in the local cell
-/// `cell(i)` of `disc`, with `failed` at the points where `f` fails. Collective.
+/// Of the map `id` at the quadrature points of the local cells of `disc`: of a raster
+/// `raster(map, x)` at each point `x`, with `failed` at the points where it fails; of a vertex
+/// map `vertices` of its values at the nodes of `disc`. Collective.
 ///
 /// Errors (on every process): [`PdeError::Map`] if the map is not in `maps` (on any process), or
-/// `f` fails at a point of any process: the error of the first such point of the lowest process
-/// which has one, with the area tag of its cell, and the number of points which fail on all
-/// processes.
-fn map_values_at<T: Copy>(
+/// `raster` fails at a point of any process: the error of the first such point of the lowest
+/// process which has one, with the area tag of its cell, and the number of points which fail on
+/// all processes.
+fn map_values<T: Copy>(
     disc: &Discretization,
-    points: &[[f64; 2]],
-    cell: &dyn Fn(usize) -> usize,
     id: &str,
     maps: &Maps,
     failed: T,
-    f: impl Fn(&Map, [f64; 2]) -> Result<T, MapError>,
+    raster: impl Fn(&Map, [f64; 2]) -> Result<T, MapError>,
+    vertices: impl FnOnce(&[f64]) -> Vec<T>,
 ) -> Result<Vec<T>> {
     let comm = disc.dm().comm();
     let map = maps.get(id);
@@ -97,12 +94,26 @@ fn map_values_at<T: Copy>(
         }
     };
 
+    let map = match map {
+        MapRef::Raster(map) => map,
+        // The same kind of map on every process: no point fails.
+        MapRef::Vertices(map) => {
+            let nodal: Vec<f64> = disc
+                .node_coordinates()
+                .iter()
+                .map(|x| map.value(x))
+                .collect();
+            return Ok(vertices(&nodal));
+        }
+    };
+    let points = disc.quadrature_points();
+    let q = disc.points_per_cell();
     let mut values = Vec::with_capacity(points.len());
     // The first point which fails, and the number of them.
     let mut first: Option<(usize, MapError)> = None;
     let mut failing: usize = 0;
     for (i, &x) in points.iter().enumerate() {
-        match f(map, x) {
+        match raster(map, x) {
             Ok(value) => values.push(value),
             Err(e) => {
                 values.push(failed);
@@ -112,7 +123,7 @@ fn map_values_at<T: Copy>(
         }
     }
     let failure = first.map(|(i, e)| {
-        let tag = disc.cell_area_tag_index(cell(i));
+        let tag = disc.cell_area_tag_index(i / q);
         PointFailure::new(e, tag)
     });
     match PointFailure::reduce(failure, failing, &comm)? {

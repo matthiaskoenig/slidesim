@@ -51,16 +51,28 @@ enum Command {
 }
 
 const MESH_HELP: &str = "\
-Output files in DIR:
-  mesh.json     the mesh: vertices (um), triangles, the index of the area tag of each
-                triangle, the tagged edges with the index of their tag, and the tags (name,
-                value, dim: 2 for areas, 1 for edges)
-  mesh.vtu      for ParaView: one cell array per area tag, named after it, with the value of
-                the tag in its triangles and NaN elsewhere
-  quality.json  the numbers of triangles and vertices, the smallest angle (min_angle_deg), the
-                smallest and mean SICN, and for a generated mesh the smallest and largest ratio
-                of an edge length to the size field (edge_ratio)
-The quality is also printed in one line.
+Output files in DIR, of a 2D scene (triangles) or a 3D scene (tetrahedra):
+  mesh.json     the mesh and its tags (name, value, dim: the dimension of the tagged entity).
+                2D: vertices (um, x y), triangles, the index of the area tag of each triangle
+                (triangle_tags), the tagged edges (edges) with the index of their tag
+                (edge_tags). 3D: vertices (um, x y z), tetrahedra, tetrahedron_tags, the tagged
+                faces (faces) and face_tags
+  mesh.vtu      for ParaView: the triangles or tetrahedra, one cell array per area tag (2D) or
+                volume tag (3D), named after it, with the value of the tag in its cells and NaN
+                elsewhere
+  faces.vtu     for ParaView: the tagged edges (2D, lines) or faces (3D, triangles) on the points
+                of the mesh, one cell array per edge or face tag, named after it, with the value
+                of the tag in its cells and NaN elsewhere (ASCII)
+  quality.json  2D: the numbers of triangles and vertices, the smallest angle (min_angle_deg),
+                the smallest and mean SICN. 3D: the numbers of tetrahedra and vertices, the
+                smallest and largest dihedral angle (min_dihedral_deg, max_dihedral_deg), the
+                centroid of the tetrahedron of the smallest (min_dihedral_at), the share of the
+                dihedral angles of at least 15 deg (dihedral_15_share), the number of pieces
+                (components) and for generated lobules the largest distance of a wall vertex
+                from its surface against the tolerance (wall_deviation). For a generated mesh
+                the smallest and largest ratio of an edge length to the size field (edge_ratio)
+The quality is also printed in one line; for 3D lobules after a line per step of the mesher
+(background box, adaptation, each cut, tagging, quality) with its counts and seconds.
 
 A gmsh mesh is read and converted; tagged polygons and lobules are meshed (the mesh a run
 makes of the scene, before the refinements of the study). Runs on one process.";
@@ -69,8 +81,8 @@ makes of the scene, before the refinements of the study). Runs on one process.";
 struct MeshArgs {
     /// The scene/1 file.
     scene: PathBuf,
-    /// The output directory, created if missing. mesh.json, mesh.vtu and quality.json in it are
-    /// overwritten.
+    /// The output directory, created if missing. mesh.json, mesh.vtu, faces.vtu and
+    /// quality.json in it are overwritten.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
 }

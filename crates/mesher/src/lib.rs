@@ -16,23 +16,39 @@
 //! [`Lobules`] builds the domain of parametric ideal lobules (a hexagonal lattice of veins, the
 //! Voronoi cells around them, circular holes at their centres and corners) from a
 //! [`contracts::LobuleSpec`], and the relative position of a point between the two kinds of holes.
+//! [`Lobules3d`] is their 3D geometry for the volume mesher: the vessel axes as [`Curve`]s through
+//! points jittered per control height, the signed distances of the tubes and of the lateral
+//! border, the size field and the relative position, all in 3D distances.
 
 mod adapt;
+mod curve;
 mod domain;
+mod generated;
 mod improve;
 mod lobules;
+mod lobules3d;
+mod mmg;
 mod quality;
+mod random;
 mod size;
 mod tagged;
+mod tetra;
 mod triangulate;
+mod vector;
+mod volume;
 
 pub use adapt::adapt;
+pub use curve::{Curve, Nearest};
 pub use domain::{Domain, MeshTag};
+pub use generated::{GeneratedMesh, MeshQuality, generated_to_dm};
 pub use lobules::Lobules;
+pub use lobules3d::{Lobules3d, MAX_WALL_OVER_RADIUS, Vessel};
 pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
+pub use tetra::{TetMesh, TetQuality};
 pub use triangulate::triangulate;
+pub use volume::{LevelSet, Surface, VolumeDomain, generate_volume};
 
 use petsc::Petsc;
 
@@ -80,6 +96,90 @@ pub enum MesherError {
         at: [f64; 2],
         border: String,
     },
+    /// The walls of two vessels of [`Lobules3d`] (of tags `a` and `b`) closer than `2 wall_um`
+    /// (`required_um`): `clearance_um` apart at the nearest points `a_at` and `b_at` of their
+    /// axes, whose z is the height. A `clearance_um` of at least `required_um` is a search which
+    /// stopped at its limit of splits before it proved the clearance, which the message says.
+    #[error(
+        "the walls of {a:?} at ({}, {}, {}) um and {b:?} at ({}, {}, {}) um are {}",
+        a_at[0], a_at[1], a_at[2], b_at[0], b_at[1], b_at[2],
+        shortfall("apart", *clearance_um, *required_um)
+    )]
+    VesselsTooClose {
+        a: String,
+        a_at: [f64; 3],
+        b: String,
+        b_at: [f64; 3],
+        clearance_um: f64,
+        required_um: f64,
+    },
+    /// The axis of a vessel of [`Lobules3d`] (of tag `vessel`) bends more tightly than its tube
+    /// allows: its radius of curvature `radius_um` at the point `at` (whose z is the height) is
+    /// less than the tube's radius plus `2 wall_um` (`required_um`), so the tube's inner wall
+    /// folds or comes closer than `2 wall_um` to its own centre of curvature. A `radius_um` of at
+    /// least `required_um` is a search which stopped at its limit of splits before it proved the
+    /// radius, which the message says.
+    #[error(
+        "the axis of {vessel:?} at ({}, {}, {}) um bends with a radius of curvature of {}",
+        at[0], at[1], at[2], bend(*radius_um, *required_um)
+    )]
+    VesselBendsTooTightly {
+        vessel: String,
+        at: [f64; 3],
+        radius_um: f64,
+        required_um: f64,
+    },
+    /// The wall of a central vein or an interior portal tract of [`Lobules3d`] (of tag
+    /// `vessel`) closer than `2 wall_um` (`required_um`) to the lateral border (tag `border`):
+    /// `clearance_um` from it at the point `at` of its axis, whose z is the height. A
+    /// `clearance_um` of at least `required_um` is a search which stopped at its limit of splits
+    /// before it proved the clearance, which the message says.
+    #[error(
+        "the wall of {vessel:?} at ({}, {}, {}) um is {}",
+        at[0], at[1], at[2],
+        shortfall(&format!("from the lateral border {border:?}"), *clearance_um, *required_um)
+    )]
+    VesselReachesBorder {
+        vessel: String,
+        at: [f64; 3],
+        border: String,
+        clearance_um: f64,
+        required_um: f64,
+    },
+    /// A [`VolumeDomain`] which cannot be meshed: parameters which do not fit (see
+    /// [`generate_volume`]), or bounds which do not contain the domain.
+    #[error("volume domain: {0}")]
+    InvalidDomain(String),
+    /// A boundary face of [`generate_volume`] which no surface of the domain claims: for every
+    /// surface, a vertex of it lies farther than `tol` from it; `at` is its centroid. The
+    /// nearest surface relative to its tolerance is `surface` (its index among the surfaces of
+    /// the box, then those of each level set in order) with the tag named `tag`: its vertices
+    /// lie up to `distance` um from it, against its `tol` (um).
+    #[error(
+        "a boundary face at ({}, {}, {}) um lies on no surface within its tolerance: the nearest \
+         is surface {surface} ({tag}), {distance:.3} um off at a vertex against a tol of \
+         {tol:.3} um ({:.2} tol)",
+        at[0], at[1], at[2], distance / tol
+    )]
+    UntaggedFace {
+        at: [f64; 3],
+        surface: usize,
+        tag: String,
+        distance: f64,
+        tol: f64,
+    },
+    /// A mesh of [`generate_volume`] in `count` pieces (tetrahedra joined through their faces),
+    /// not one: a piece cut off at a crease, or a part of the domain which its walls alone bound;
+    /// `at` is the centroid of the first tetrahedron which is not in the piece of the first one.
+    #[error(
+        "the volume mesh falls into {count} pieces, not one: the tetrahedron at ({}, {}, {}) um \
+         is cut off from the first",
+        at[0], at[1], at[2]
+    )]
+    Pieces { count: usize, at: [f64; 3] },
+    /// Points which give no [`Curve`]: fewer than 2, not finite, or two consecutive ones equal.
+    #[error("curve: {0}")]
+    InvalidCurve(String),
     /// A [`LobuleSpec`](contracts::LobuleSpec) which gives no lobules: a radius which is not
     /// finite and positive, a jitter out of range, tags which are not distinct, ...
     #[error("lobules: {0}")]
@@ -93,6 +193,9 @@ pub enum MesherError {
     /// A triangle of a DMPlex with `count` area tags, not one ([`TaggedMesh::from_dm`]).
     #[error("triangle {triangle} has {count} area tags, not one")]
     AreaTags { triangle: usize, count: usize },
+    /// A tetrahedron of a DMPlex with `count` volume tags, not one ([`TetMesh::from_dm`]).
+    #[error("tetrahedron {tetrahedron} has {count} volume tags, not one")]
+    VolumeTags { tetrahedron: usize, count: usize },
     /// The size field cannot be used: a wall which is no edge tag of the domain, or a size which
     /// is not finite and positive.
     #[error("size field: {0}")]
@@ -108,8 +211,56 @@ pub enum MesherError {
     /// The input cannot be triangulated (degenerate rings, too many tags, ...).
     #[error("triangulation: {0}")]
     Triangulation(String),
+    /// Mmg's 3D library failed in `step` (the remeshing, or a setter) with the return value
+    /// `code`, on a mesh of `vertices` and `tetrahedra` (those it started from) with the
+    /// smallest and largest size `sizes` (um) of its size field, if one was set; a remeshing
+    /// which ends in `MMG5_LOWFAILURE` (a conform mesh, but not the one asked for) is a failure
+    /// too. The usual cause is a mesh too fine for the memory: Mmg stops at half the physical
+    /// memory.
+    #[error(
+        "Mmg failed in {step} (code {code}) on {vertices} vertices and {tetrahedra} tetrahedra{}; \
+         Mmg stops when it needs more than half the physical memory, so a mesh too fine fails \
+         this way: a coarser size field (larger wall_um and interior_um) gives fewer elements",
+        sizes.map_or(String::new(), |[min, max]| format!(", sizes {min:.3} to {max:.3} um"))
+    )]
+    Mmg {
+        step: &'static str,
+        code: i32,
+        vertices: usize,
+        tetrahedra: usize,
+        sizes: Option<[f64; 2]>,
+    },
     #[error(transparent)]
     Petsc(#[from] petsc::Error),
+}
+
+/// The end of the message of a clearance `clearance` (um) `relation` the other wall or border
+/// against the `required` one: less than it, or (a search stopped at its limit of splits, see
+/// [`Lobules3d::new`]) not proven to be at least it.
+fn shortfall(relation: &str, clearance: f64, required: f64) -> String {
+    if clearance < required {
+        format!("{clearance:.2} um {relation}, less than 2 wall_um = {required:.2} um")
+    } else {
+        format!(
+            "{clearance:.2} um {relation} at the closest points found, but the search stopped \
+             at its limit of 2^20 splits before it proved the clearance of 2 wall_um = \
+             {required:.2} um"
+        )
+    }
+}
+
+/// The end of the message of a radius of curvature `radius` (um) against the `required` one (see
+/// [`shortfall`]).
+fn bend(radius: f64, required: f64) -> String {
+    if radius < required {
+        format!("{radius:.2} um, less than its radius plus 2 wall_um = {required:.2} um")
+    } else {
+        format!(
+            "{radius:.2} um at the tightest point found, but the search stopped at its limit of \
+             2^20 splits before it proved a radius of at least its radius plus 2 wall_um = \
+             {required:.2} um"
+        )
+    }
 }
 
 /// [`triangulate`], [`adapt`] (on `PETSC_COMM_SELF`), a local improvement of the elements which

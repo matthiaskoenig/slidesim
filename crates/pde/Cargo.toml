@@ -17,6 +17,8 @@ petsc = { path = "../petsc" }
 thiserror = "2"
 
 [dev-dependencies]
+# The generated zonation of lobules at the vertices (`zonation_is_bounded_on_every_level`).
+mesher = { path = "../mesher" }
 test-support = { path = "../test-support" }
 
 [build-dependencies]

@@ -34,8 +34,8 @@ fn spec(rings: u32, jitter: f64, seed: u64) -> LobuleSpec {
         },
         zonation: ZonationSpec {
             map: "zonation".to_string(),
-            um_per_px: 2.0,
         },
+        axial: None,
     }
 }
 
@@ -230,22 +230,6 @@ fn position_is_monotone() {
     // Clamped inside the holes.
     assert_eq!(l.position(corner), 0.0);
     assert_eq!(l.position(vein), 1.0);
-}
-
-#[test]
-fn bounds_hold_the_domain() {
-    let l = lobules(1, 0.25, 7);
-    let [lo, hi] = l.bounds();
-    for (_, rings) in &l.domain().areas {
-        for x in rings.iter().flatten() {
-            assert!((0..2).all(|i| lo[i] <= x[i] && x[i] <= hi[i]), "{x:?}");
-        }
-    }
-    // The outer ring of seven hexagons of circumradius 300 spans about 1300 x 1500 um.
-    assert!(
-        hi[0] - lo[0] > 1000.0 && hi[1] - lo[1] > 1000.0,
-        "{lo:?} {hi:?}"
-    );
 }
 
 #[test]

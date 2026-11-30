@@ -454,6 +454,39 @@ fn plex_from_cells_and_labels() {
     assert_eq!(e.code, sys::PETSC_ERR_ARG_SIZ);
 }
 
+/// `check_geometry` accepts a tetrahedron in PETSc's order of its vertices (negatively oriented
+/// by the right-hand rule, `(v1 - v0) . ((v2 - v0) x (v3 - v0)) < 0`) and refuses it inverted,
+/// and refuses a degenerate one.
+#[test]
+fn check_geometry_refuses_inverted_cells() {
+    let p = Petsc::init(&[]).unwrap();
+    let coordinates = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let tetrahedron = |cells: &[petsc::Point], coordinates: &[f64]| {
+        let dm = Dm::plex_from_cells(&p.comm_self(), "tet", 3, 4, cells, 3, coordinates).unwrap();
+        dm.check_geometry()
+    };
+    tetrahedron(&[0, 2, 1, 3], &coordinates).unwrap();
+    let e = tetrahedron(&[0, 1, 2, 3], &coordinates).unwrap_err();
+    assert!(e.message.contains("is inverted"), "{e}");
+    let mut flat = coordinates;
+    flat[11] = 0.0;
+    let e = tetrahedron(&[0, 2, 1, 3], &flat).unwrap_err();
+    assert!(e.message.contains("is inverted"), "{e}");
+    // The triangles of the unit square, counterclockwise: PETSc's order in 2D.
+    let square = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+    let dm = Dm::plex_from_cells(
+        &p.comm_self(),
+        "square",
+        2,
+        3,
+        &[0, 1, 2, 0, 2, 3],
+        2,
+        &square,
+    )
+    .unwrap();
+    dm.check_geometry().unwrap();
+}
+
 #[test]
 fn partitioner_type_is_set_and_read_from_options() {
     let p = Petsc::init(&[]).unwrap();

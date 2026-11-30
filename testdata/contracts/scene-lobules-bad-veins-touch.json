@@ -25,8 +25,7 @@
       "interior_um": 20.0
     },
     "zonation": {
-      "map": "zonation",
-      "um_per_px": 2.0
+      "map": "zonation"
     }
   }
 }
