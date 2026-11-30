@@ -100,7 +100,10 @@ impl Simplex {
     /// their order): `J^-T (u_1 - u_0, ..., u_dim - u_0)`, the adjugate applied before the
     /// division by the determinant.
     pub(crate) fn field_gradient(&self, values: &[f64]) -> [f64; 3] {
-        let d: Vec<f64> = values[1..=self.dim].iter().map(|v| v - values[0]).collect();
+        let mut d = [0.0; 3];
+        for (d, v) in d.iter_mut().zip(&values[1..=self.dim]) {
+            *d = v - values[0];
+        }
         let mut g = [0.0; 3];
         for (c, g) in g.iter_mut().enumerate().take(self.dim) {
             // From the first term on, not from 0: no sign of a zero changes.

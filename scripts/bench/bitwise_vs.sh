@@ -16,10 +16,11 @@
 #
 # With RTOL set, a part which differs is compared again by the example `compare_runs` of slidesim
 # (`simulation::compare`, built with this tree's binary) within that relative tolerance: each
-# number of summary.json relative to the largest magnitude of the array or object which holds it,
-# each array of result.zarr to its largest magnitude, the integers, the structure and the mesh
-# exactly (the same keys skipped). It prints `within RTOL (largest <x>)`, or the deviations and
-# fails. Unset, the parts must be identical byte for byte.
+# number of summary.json relative to the largest magnitude in the element of the outermost array
+# on its path (in no array, in the subtree of its top-level key), each array of result.zarr to its
+# largest magnitude, the integers, the structure and the mesh exactly (the same keys skipped). It
+# prints `within RTOL (largest <x>)`, or the deviations and fails; a part compare_runs cannot read
+# is an error. Unset, the parts must be identical byte for byte.
 #
 # Both binaries get SLIDESIM_THREADS=1 (a REV before the threads ignores it). Every run goes
 # through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS (0-9) at nice 10, with
@@ -108,14 +109,20 @@ results_of() {
 # The part `$2` of the old run against `$3` of the new one, which differ, within RTOL: prints
 # `$1 within RTOL (largest <x>)`, or the deviations and fails.
 within() {
-    local report
-    if report=$("$target/release/examples/compare_runs" "$2" "$3" --rtol "$RTOL"); then
-        echo "$1 within RTOL (largest ${report##* })"
-    else
-        echo "$1 differs beyond RTOL $RTOL:"
-        echo "$report" | tail -20
-        return 1
-    fi
+    local report code=0
+    report=$("$target/release/examples/compare_runs" "$2" "$3" --rtol "$RTOL") || code=$?
+    case $code in
+        0) echo "$1 within RTOL (largest ${report##* })" ;;
+        1)
+            echo "$1 differs beyond RTOL $RTOL:"
+            echo "$report" | tail -20
+            return 1
+            ;;
+        *)
+            echo "$1: compare_runs failed (status $code), see its error above" >&2
+            return 1
+            ;;
+    esac
 }
 
 status=0

@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use ceed::{Basis, CVector, Ceed, ElemRestriction, EvalMode, FieldVector, Operator, QFunction};
@@ -569,7 +570,8 @@ impl Discretization {
     /// (vertices, and edges in 3D) are ignored. Collective.
     ///
     /// Errors (on every process): [`PdeError::Unsupported`] if a tag marks cells (a region,
-    /// whose refinements mark interior facets too).
+    /// whose refinements mark interior facets too), or for a facet which is not of a cell and as
+    /// many of its vertices as the dimension.
     pub fn boundary_load(&self, fluxes: &[(&str, f64)]) -> Result<Vector> {
         let dm = &self.shared.dm;
         let cells = dm.height_stratum(0)?;
@@ -590,7 +592,9 @@ impl Discretization {
             tagged.push(points);
         }
         // P1 on a facet F of measure |F|: q |F| / dim to each of its dim vertices.
+        let vertices = dm.depth_stratum(0)?;
         let mut contributions = Vec::new();
+        let mut failure = None;
         for (&(tag, q), points) in fluxes.iter().zip(tagged) {
             for point in points {
                 if !facets.contains(&point) || ghosts.binary_search(&point).is_ok() {
@@ -598,20 +602,27 @@ impl Discretization {
                 }
                 let facet = match dm.support(point)?.first() {
                     Some(&cell) if cells.contains(&cell) => {
-                        self.facet(point, (cell - cells.start) as usize)?
+                        self.facet(point, (cell - cells.start) as usize, &vertices)?
                     }
                     _ => None,
                 };
                 let Some(facet) = facet else {
-                    return Err(PdeError::Unsupported(format!(
+                    failure.get_or_insert(format!(
                         "facet {point} of tag '{tag}' without a cell of its vertices"
-                    )));
+                    ));
+                    continue;
                 };
                 let [nx, ny, nz] = facet.normal;
                 let measure = nx.hypot(ny).hypot(nz);
                 let share = q * measure / self.shared.dim as f64;
                 contributions.extend(facet.vertices().iter().map(|&i| (i, share)));
             }
+        }
+        if dm.comm().max_int(failure.is_some().into())? > 0 {
+            return Err(PdeError::Unsupported(failure.unwrap_or_else(|| {
+                "a facet of a flux tag without a cell of its vertices, on another process"
+                    .to_string()
+            })));
         }
         let mut local = self.local_vector()?;
         local.with_array_mut(|values| {
@@ -635,6 +646,7 @@ impl Discretization {
         let dm = &self.shared.dm;
         let cells = dm.height_stratum(0)?;
         let ghosts = dm.ghost_points()?;
+        let vertices = dm.depth_stratum(0)?;
         let mut facets = Vec::new();
         let mut failure = None;
         for point in dm.boundary_faces()? {
@@ -644,7 +656,7 @@ impl Discretization {
             let support = dm.support(point)?;
             let facet = match support.as_slice() {
                 &[cell] if cells.contains(&cell) => {
-                    self.facet(point, (cell - cells.start) as usize)?
+                    self.facet(point, (cell - cells.start) as usize, &vertices)?
                 }
                 _ => None,
             };
@@ -669,11 +681,15 @@ impl Discretization {
 
     /// The facet `point` of the local cell `cell`, with its outward normal from the cell (the
     /// [`Simplex::facet_normal`] of the vertex of the cell not on it); `None` unless its vertices
-    /// are `dim` vertices of the cell.
-    fn facet(&self, point: petsc::Point, cell: usize) -> Result<Option<BoundaryFacet>> {
+    /// are `dim` vertices of the cell. `vertices` is the vertex stratum of the DM.
+    fn facet(
+        &self,
+        point: petsc::Point,
+        cell: usize,
+        vertices: &Range<petsc::Point>,
+    ) -> Result<Option<BoundaryFacet>> {
         let dm = &self.shared.dm;
         let dim = self.shared.dim;
-        let vertices = dm.depth_stratum(0)?;
         let mut facet = [0; 3];
         let mut count = 0;
         for p in dm.closure(point)? {
@@ -1120,4 +1136,55 @@ fn check_orientation(
         cell: i64::from(cell),
         det: comm.sum_real(det)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ceed::{Ceed, DEFAULT_RESOURCE};
+    use mesher::{GeneratedMesh, TetMesh};
+    use petsc::Petsc;
+
+    use super::*;
+
+    /// The facets of the boundary of the unit cube (2^3 cubes of six tetrahedra): their outward
+    /// normals add up to zero, their measures to the area of the six sides, and each normal is
+    /// that of the side its vertices lie on, outward.
+    #[test]
+    fn boundary_facets_of_the_unit_cube() {
+        let p = Petsc::init(&[]).unwrap();
+        let sides = ["left", "right", "bottom", "top", "front", "back"];
+        let cube = TetMesh::kuhn_box([0.0; 3], [1.0; 3], [2; 3], "domain", sides);
+        let generated = (p.comm().rank() == 0).then_some(GeneratedMesh::Tetrahedra(cube));
+        let mesh = Mesh::from_generated(&p, generated.as_ref(), 0).unwrap();
+        let disc = Discretization::new(&mesh, 0, &Ceed::new(DEFAULT_RESOURCE).unwrap(), 1).unwrap();
+        let facets = disc.boundary_facets().unwrap();
+        let nodes = disc.node_coordinates();
+        let (mut sum, mut area) = ([0.0; 3], 0.0);
+        for facet in &facets {
+            assert_eq!(facet.vertices().len(), 3);
+            let n = facet.normal;
+            let measure = n[0].hypot(n[1]).hypot(n[2]);
+            // 2 x 2 squares of two triangles on each side.
+            assert!((measure - 0.125).abs() < 1e-15, "{n:?}");
+            let corners: Vec<[f64; 3]> = facet.vertices().iter().map(|&v| nodes[v]).collect();
+            let axis = (0..3)
+                .find(|&a| corners.iter().all(|x| x[a] == corners[0][a]))
+                .expect("a facet of the boundary lies on a side");
+            let outward = if corners[0][axis] == 0.0 { -1.0 } else { 1.0 };
+            for (c, &value) in n.iter().enumerate() {
+                let expected = if c == axis { outward * measure } else { 0.0 };
+                assert!((value - expected).abs() < 1e-15, "{n:?} on axis {axis}");
+            }
+            for (s, v) in sum.iter_mut().zip(n) {
+                *s += v;
+            }
+            area += measure;
+        }
+        let comm = disc.dm().comm();
+        let area = comm.sum_real(area).unwrap();
+        assert!((area - 6.0).abs() < 1e-13, "{area}");
+        for s in sum {
+            assert!(comm.sum_real(s).unwrap().abs() < 1e-13, "{sum:?}");
+        }
+    }
 }

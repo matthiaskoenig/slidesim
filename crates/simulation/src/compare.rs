@@ -3,12 +3,16 @@
 //! `compare_runs` of `slidesim`).
 //!
 //! - A summary (`summary.json`, as JSON values, [`compare_summaries`]): every number relative to
-//!   the largest magnitude of the innermost array or object which holds it, over both sides;
-//!   integers, strings, booleans, nulls and the structure (keys, lengths, types) must match.
+//!   the largest magnitude, recursively and over both sides, of the element of the outermost
+//!   array on its path (for example the whole of `fields.S.mass_balance[2]`: a term of a balance
+//!   is measured against the largest term, so the noise of a flux which is zero up to rounding
+//!   is no deviation of order 1), or, in no array, of the subtree of its top-level key (all of
+//!   `perfusion`); integers, strings, booleans, nulls and the structure (keys, lengths, types)
+//!   must match.
 //!   What depends on how the run ran is skipped, as the `jq del` of `bitwise_vs.sh`: `phases`,
 //!   `threads`, `partition` and `cells.seconds`.
 //! - A result (`result.zarr`, [`compare_results`]): the root attributes as a summary (under
-//!   `meta`); the mesh and the element ids of the cells exactly; each array of values (the
+//!   `meta`, its keys as top-level keys); the mesh and the element ids of the cells exactly; each array of values (the
 //!   output times, each field, each cell value, each level of the raster of each field) relative
 //!   to the largest magnitude in it, over both sides, with one deviation per array, the largest,
 //!   at its index. NaN (an output time not written) must be NaN on both sides.
@@ -37,8 +41,7 @@ const SKIPPED: [&str; 4] = ["phases", "threads", "partition", "cells.seconds"];
 #[doc(hidden)]
 pub fn compare_summaries(a: &Value, b: &Value) -> Vec<Deviation> {
     let mut out = Vec::new();
-    let scale = magnitude(a).max(magnitude(b));
-    compare_values(a, b, "", scale, &SKIPPED, &mut out);
+    compare_values(a, b, "", Scope::Root, &SKIPPED, &mut out);
     out
 }
 
@@ -48,7 +51,7 @@ pub fn compare_summaries(a: &Value, b: &Value) -> Vec<Deviation> {
 pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
     let mut out = Vec::new();
     match (serde_json::to_value(&a.meta), serde_json::to_value(&b.meta)) {
-        (Ok(x), Ok(y)) => compare_values(&x, &y, "meta", 0.0, &[], &mut out),
+        (Ok(x), Ok(y)) => compare_values(&x, &y, "meta", Scope::Root, &[], &mut out),
         _ => out.push(mismatch("meta", "the root attributes are not JSON")),
     }
     let times = |r: &ResultData| r.time.len();
@@ -188,26 +191,44 @@ fn index(i: usize, shape: &[usize]) -> String {
     format!("[{}]", indices.join(", "))
 }
 
-/// The JSON values `a` and `b` at `path`, a number relative to `scale` (the largest magnitude
-/// of its container); values under the paths `skipped` are not compared.
+/// Where a number of a summary is: what it is scaled by (see the module).
+#[derive(Clone, Copy)]
+enum Scope {
+    /// The root, above the top-level keys.
+    Root,
+    /// Under a top-level key and no array: the scale of the subtree of the key.
+    Key(f64),
+    /// In an element of the outermost array on its path: the scale of the element.
+    Element(f64),
+}
+
+/// The JSON values `a` and `b` at `path` in `scope`; values under the paths `skipped` are not
+/// compared.
 fn compare_values(
     a: &Value,
     b: &Value,
     path: &str,
-    scale: f64,
+    scope: Scope,
     skipped: &[&str],
     out: &mut Vec<Deviation>,
 ) {
     if skipped.contains(&path) {
         return;
     }
+    // The largest magnitude in `x` and `y`, recursively.
+    let largest = |x: &Value, y: &Value| magnitude(x).max(magnitude(y));
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
-            let scale = magnitude(a).max(magnitude(b));
             for (key, value) in x {
                 let at = child(path, key);
                 match y.get(key) {
-                    Some(other) => compare_values(value, other, &at, scale, skipped, out),
+                    Some(other) => {
+                        let scope = match scope {
+                            Scope::Root => Scope::Key(largest(value, other)),
+                            scope => scope,
+                        };
+                        compare_values(value, other, &at, scope, skipped, out);
+                    }
                     None if skipped.contains(&at.as_str()) => {}
                     None => out.push(mismatch(&at, "only in the first")),
                 }
@@ -227,9 +248,12 @@ fn compare_values(
                 ));
                 return;
             }
-            let scale = magnitude(a).max(magnitude(b));
             for (i, (x, y)) in x.iter().zip(y).enumerate() {
-                compare_values(x, y, &format!("{path}[{i}]"), scale, skipped, out);
+                let scope = match scope {
+                    Scope::Root | Scope::Key(_) => Scope::Element(largest(x, y)),
+                    scope => scope,
+                };
+                compare_values(x, y, &format!("{path}[{i}]"), scope, skipped, out);
             }
         }
         (Value::Number(x), Value::Number(y)) => {
@@ -240,6 +264,10 @@ fn compare_values(
                 }
                 return;
             }
+            let scale = match scope {
+                Scope::Key(scale) | Scope::Element(scale) => scale,
+                Scope::Root => largest(a, b),
+            };
             let (x, y) = (
                 x.as_f64().unwrap_or(f64::NAN),
                 y.as_f64().unwrap_or(f64::NAN),
@@ -265,14 +293,12 @@ fn child(path: &str, key: &str) -> String {
     }
 }
 
-/// The largest magnitude of the numbers of `value` itself or, of an array or an object, of its
-/// members which are numbers (not of nested ones); 0 without any.
+/// The largest magnitude of the numbers in `value`, recursively; 0 without any.
 fn magnitude(value: &Value) -> f64 {
-    let of = |v: &Value| v.as_f64().map_or(0.0, f64::abs);
     match value {
-        Value::Array(values) => values.iter().map(of).fold(0.0, f64::max),
-        Value::Object(values) => values.values().map(of).fold(0.0, f64::max),
-        v => of(v),
+        Value::Array(values) => values.iter().map(magnitude).fold(0.0, f64::max),
+        Value::Object(values) => values.values().map(magnitude).fold(0.0, f64::max),
+        v => v.as_f64().map_or(0.0, f64::abs),
     }
 }
 
@@ -290,19 +316,63 @@ mod tests {
 
     use super::*;
 
-    /// A number is relative to the largest magnitude of the innermost array or object which
-    /// holds it, here 1.0; an equal one gives nothing.
+    /// A number is relative to the largest magnitude of the element of the outermost array on
+    /// its path, here 1.0 (the element `a[0]`), or, in no array, of the subtree of its
+    /// top-level key (`b`, 4.0); an equal one gives nothing. A number which is itself the element
+    /// is relative to itself.
     #[test]
     fn summary_numbers_are_relative_to_their_group() {
-        let a = json!({"a": [1.0, 1e-20], "b": {"x": 2.0}});
-        let b = json!({"a": [1.0, 2e-20], "b": {"x": 2.0}});
+        let a = json!({
+            "a": [{"x": 1.0, "y": {"z": 1e-20}}, {"x": 3.0}],
+            "b": {"x": 4.0, "y": {"z": 1e-20}},
+            "c": [2.0, 4.0],
+        });
+        let b = json!({
+            "a": [{"x": 1.0, "y": {"z": 2e-20}}, {"x": 3.0}],
+            "b": {"x": 4.0, "y": {"z": 2e-20}},
+            "c": [2.0, 5.0],
+        });
         assert_eq!(
             compare_summaries(&a, &b),
-            [Deviation::Relative {
-                path: "a[1]".to_string(),
-                value: 1e-20
-            }]
+            [
+                Deviation::Relative {
+                    path: "a[0].y.z".to_string(),
+                    value: 1e-20
+                },
+                Deviation::Relative {
+                    path: "b.y.z".to_string(),
+                    value: 0.25e-20
+                },
+                Deviation::Relative {
+                    path: "c[1]".to_string(),
+                    value: 0.2
+                },
+            ]
         );
+    }
+
+    /// The noise of a flux which is zero up to rounding (1e-13 against 4e-13) is measured
+    /// against the largest term of its balance (2e4): far below 1e-12.
+    #[test]
+    fn zero_flux_noise_is_relative_to_its_balance() {
+        let balance = |noise: f64| {
+            json!({"fields": {"S": {"mass_balance": [{
+                "storage_rate": 2.0e4,
+                "boundary": {
+                    "central_wall": {"advective": -2.0e4, "diffusive": 0.0},
+                    "field_cut": {"advective": noise, "diffusive": 0.0},
+                },
+            }]}}})
+        };
+        let deviations = compare_summaries(&balance(1e-13), &balance(4e-13));
+        let [Deviation::Relative { path, value }] = deviations.as_slice() else {
+            panic!("{deviations:?}");
+        };
+        assert_eq!(
+            path,
+            "fields.S.mass_balance[0].boundary.field_cut.advective"
+        );
+        assert!(*value < 1e-12, "{value}");
     }
 
     /// Integers must be equal, and so must the keys.

@@ -446,9 +446,12 @@ These need the slides, which are not in the repository, and run on the optimized
   `RTOL=1e-12`), a part which differs is compared again within that relative tolerance by the
   example `compare_runs` of `slidesim` (`cargo run --release -p slidesim --example compare_runs
   -- <run_a> <run_b> --rtol <r>`, also on its own): each number of `summary.json` relative to the
-  largest magnitude of the array or object which holds it, each array of `result.zarr` relative
-  to its largest magnitude, integers, the structure and the mesh exactly; it prints `within RTOL
-  (largest <x>)` or the deviations, and fails above `RTOL`. The yardstick of a change which may
+  largest magnitude in the element of the outermost array on its path (the whole of
+  `fields.S.mass_balance[2]`, so that the noise of a flux which is zero up to rounding counts
+  against the largest term of its balance) or, in no array, in the subtree of its top-level key,
+  each array of `result.zarr` relative to its largest magnitude, integers, the structure and the
+  mesh exactly; it prints `within RTOL (largest <x>)` or the deviations, and fails above `RTOL`
+  (and on a part it cannot read, as an error). The yardstick of a change which may
   move 2D values by rounding only.
 - `scripts/bench/scaling.sh`: the scaling study, a study on every combination of processes
   (`--ranks`) and threads per process (`--threads`) within `--max-cores`, each run repeated
