@@ -441,7 +441,14 @@ These need the slides, which are not in the repository, and run on the optimized
   numbers: this tree against the commit `<rev>` (built in a worktree of its own under
   `target/bitwise/`), a lobule and a ring1 run of 2 min on one process and one thread each,
   their `result.zarr` compared byte for byte and their `summary.json` without the wall times and
-  the threads; it exits 1 if anything differs. No slide needed.
+  the threads; it exits 1 if anything differs. No slide needed. With `RTOL` set (for example
+  `RTOL=1e-12`), a part which differs is compared again within that relative tolerance by the
+  example `compare_runs` of `slidesim` (`cargo run --release -p slidesim --example compare_runs
+  -- <run_a> <run_b> --rtol <r>`, also on its own): each number of `summary.json` relative to the
+  largest magnitude of the array or object which holds it, each array of `result.zarr` relative
+  to its largest magnitude, integers, the structure and the mesh exactly; it prints `within RTOL
+  (largest <x>)` or the deviations, and fails above `RTOL`. The yardstick of a change which may
+  move 2D values by rounding only.
 - `scripts/bench/scaling.sh`: the scaling study, a study on every combination of processes
   (`--ranks`) and threads per process (`--threads`) within `--max-cores`, each run repeated
   (`--repeats`, the least stepping time counts) and each process bound to CPUs of its own; it

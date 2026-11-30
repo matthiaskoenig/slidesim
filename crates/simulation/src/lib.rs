@@ -50,6 +50,8 @@
 //! process meets at the same point carries the context [`OnEveryProcess`]; after any other
 //! error of a collective function, the other processes may wait for the failing one forever.
 
+#[doc(hidden)]
+pub mod compare;
 mod coupled;
 mod inputs;
 mod phases;
