@@ -808,10 +808,24 @@ impl Dm {
     /// The local points in the closure of `point`, starting with `point`
     /// (`DMPlexGetTransitiveClosure`).
     pub fn closure(&self, point: Point) -> Result<Vec<Point>> {
+        self.transitive_closure(point, true)
+    }
+
+    /// The local points in the star of `point`, the points whose closure holds it, starting with
+    /// `point` (`DMPlexGetTransitiveClosure` with `useCone = PETSC_FALSE`): of a vertex its
+    /// edges, faces and cells, of a facet its cells.
+    pub fn star(&self, point: Point) -> Result<Vec<Point>> {
+        self.transitive_closure(point, false)
+    }
+
+    /// The closure (`use_cone`) or the star of `point`, starting with `point`.
+    fn transitive_closure(&self, point: Point, use_cone: bool) -> Result<Vec<Point>> {
         let mut n = 0;
         let mut pairs: *mut sys::PetscInt = null_mut();
         // SAFETY: PETSc lends `2 n` values (point, orientation) until the restore.
-        chk!(unsafe { sys::DMPlexGetTransitiveClosure(self.raw, point, true, &mut n, &mut pairs) });
+        chk!(unsafe {
+            sys::DMPlexGetTransitiveClosure(self.raw, point, use_cone, &mut n, &mut pairs)
+        });
         let points = if n == 0 {
             Vec::new()
         } else {
@@ -822,7 +836,7 @@ impl Dm {
                 .collect()
         };
         chk!(unsafe {
-            sys::DMPlexRestoreTransitiveClosure(self.raw, point, true, &mut n, &mut pairs)
+            sys::DMPlexRestoreTransitiveClosure(self.raw, point, use_cone, &mut n, &mut pairs)
         });
         Ok(points)
     }
