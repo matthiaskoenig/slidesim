@@ -142,7 +142,7 @@ export interface Simulation {
     threads: { count: number; source: "cli" | "env" | "default" };
     partition: {
       partitioner: string;
-      imbalance: { owned_rows: number | null; halo: number | null };
+      imbalance: { owned_vertices: number | null; halo: number | null };
     };
     [key: string]: unknown;
   };

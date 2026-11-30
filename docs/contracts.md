@@ -461,9 +461,9 @@ change with slidesim, contracts, schema, these docs and its readers together.
 - `partition`: how the mesh is split over the processes. `partitioner` is the type of PETSc's
   partitioner (`ptscotch` where PETSc has PT-Scotch, else `simple`, or the type of
   `-petscpartitioner_type`); `imbalance` the most over the fewest of a process of the vertices of
-  the finest level it owns (`owned_rows`, the rows of a field) and of its halo (`halo`, the
-  vertices it exchanges with other processes in a scatter: its ghosts, and its owned vertices once
-  per process which has them as ghosts). 1 on one process; `null` where a process has none and
+  the finest level it owns (`owned_vertices`, essential ones included) and of its halo (`halo`,
+  the vertices it exchanges with other processes in a scatter: its ghosts, and its owned vertices
+  once per process which has them as ghosts). 1 on one process; `null` where a process has none and
   another some. The values of a run depend on the partition, so on the number of processes.
 - `perfusion` (with perfusion): the flow through each pressure tag and the pressure islands.
 - `cells` (with cells): the cells' steps, times and step attempts, and the split steps, passes,

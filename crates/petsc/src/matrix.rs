@@ -184,22 +184,25 @@ impl Matrix {
     /// Sets the values of the COO entries of [`Matrix::aij_coo`], in their order, replacing the
     /// previous values, and assembles the matrix.
     pub fn set_values_coo(&mut self, values: &[f64]) -> Result<()> {
+        self.check_coo_values(values, "set_values_coo")?;
+        // SAFETY: `values` holds one value per COO entry (checked above).
+        chk!(unsafe { sys::MatSetValuesCOO(self.raw, values.as_ptr(), sys::INSERT_VALUES) });
+        Ok(())
+    }
+
+    /// Errors unless the matrix is from [`Matrix::aij_coo`] and `values` holds one value per COO
+    /// entry; `caller` names the function in the error.
+    fn check_coo_values(&self, values: &[f64], caller: &str) -> Result<()> {
         match self.coo_len {
             None => Err(Error::new(
                 sys::PETSC_ERR_ARG_WRONGSTATE,
-                "set_values_coo needs a matrix from Matrix::aij_coo",
+                format!("{caller} needs a matrix from Matrix::aij_coo"),
             )),
             Some(n) if n != values.len() => Err(Error::new(
                 sys::PETSC_ERR_ARG_SIZ,
                 format!("COO values: {} given, {n} expected", values.len()),
             )),
-            Some(_) => {
-                // SAFETY: `values` holds one value per COO entry (checked above).
-                chk!(unsafe {
-                    sys::MatSetValuesCOO(self.raw, values.as_ptr(), sys::INSERT_VALUES)
-                });
-                Ok(())
-            }
+            Some(_) => Ok(()),
         }
     }
 
@@ -214,26 +217,12 @@ impl Matrix {
     /// them.
     ///
     /// The order is PETSc's own, read from its COO structures (`petsc_sys_mat_coo`, which PETSc
-    /// does not install: copied from PETSc 3.26.1, and checked against the version PETSc has at
-    /// build time). Collective.
+    /// does not install: copied from PETSc 3.26.1, and checked against the version of PETSc at
+    /// build time and at run time). Collective.
     ///
     /// Errors: as [`Matrix::set_values_coo`]; the matrix is not AIJ (`PETSC_ERR_SUP`).
     pub fn set_values_coo_on(&mut self, values: &[f64], parallel: &Parallel) -> Result<()> {
-        match self.coo_len {
-            None => {
-                return Err(Error::new(
-                    sys::PETSC_ERR_ARG_WRONGSTATE,
-                    "set_values_coo_on needs a matrix from Matrix::aij_coo",
-                ));
-            }
-            Some(n) if n != values.len() => {
-                return Err(Error::new(
-                    sys::PETSC_ERR_ARG_SIZ,
-                    format!("COO values: {} given, {n} expected", values.len()),
-                ));
-            }
-            Some(_) => {}
-        }
+        self.check_coo_values(values, "set_values_coo_on")?;
         // SAFETY: all fields of the structure are counts and pointers, for which zero is valid.
         let mut coo: sys::petsc_sys_coo = unsafe { std::mem::zeroed() };
         // SAFETY: a valid matrix; the arrays stay the matrix's.
@@ -415,7 +404,7 @@ impl Matrix {
         } else {
             Err(Error::new(
                 sys::PETSC_ERR_SUP,
-                format!("a multiply on threads of a matrix of the type {name:?}: of AIJ only"),
+                format!("the arrays of a matrix of the type {name:?} on threads: of AIJ only"),
             ))
         }
     }
@@ -493,7 +482,7 @@ unsafe fn seq_aij_arrays<'a>(a: sys::Mat) -> Result<SeqAijArrays<'a>> {
     if memory != sys::PETSC_MEMTYPE_HOST {
         return Err(Error::new(
             sys::PETSC_ERR_SUP,
-            "a multiply on threads of a matrix in the memory of a device",
+            "the arrays of a matrix in the memory of a device on threads",
         ));
     }
     /// The `n` entries at `ptr`, which may be null where `n` is 0 (an empty block).
@@ -814,7 +803,7 @@ unsafe fn insert_coo(
     for (out, &k) in packed.iter_mut().zip(send) {
         *out = v[k as usize];
     }
-    let scalar = unsafe { sys::petsc_sys_mpiu_real() };
+    let scalar = unsafe { sys::petsc_sys_mpiu_scalar() };
     let replace = unsafe { sys::petsc_sys_mpi_replace() };
     if !coo.sf.is_null() {
         chk!(unsafe {

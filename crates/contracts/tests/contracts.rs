@@ -261,7 +261,7 @@ fn summary_schema_covers_partition() {
         "{partition}"
     );
     let imbalance = &defs["ImbalanceSummary"];
-    for key in ["owned_rows", "halo"] {
+    for key in ["owned_vertices", "halo"] {
         let ratio = &imbalance["properties"][key];
         assert_eq!(ratio["minimum"], 1.0, "{ratio}");
         assert_eq!(

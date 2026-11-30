@@ -17,6 +17,7 @@ MPI_Comm petsc_sys_comm_world(void) { return MPI_COMM_WORLD; }
    its globals, MPICH as casted integers). */
 MPI_Datatype petsc_sys_mpiu_int(void) { return MPIU_INT; }
 MPI_Datatype petsc_sys_mpiu_real(void) { return MPIU_REAL; }
+MPI_Datatype petsc_sys_mpiu_scalar(void) { return MPIU_SCALAR; }
 /* The data type of MPI_Bcast of bytes. */
 MPI_Datatype petsc_sys_mpi_byte(void) { return MPI_BYTE; }
 MPI_Op petsc_sys_mpi_sum(void) { return MPI_SUM; }
@@ -146,7 +147,8 @@ VecOperation petsc_sys_vec_operation(petsc_sys_vecop op)
 /* The COO structures of MATSEQAIJ and MATMPIAIJ, MatCOOStruct_SeqAIJ (src/mat/impls/aij/seq/aij.h)
    and MatCOOStruct_MPIAIJ (src/mat/impls/aij/mpi/mpiaij.h), which PETSc does not install: copied
    from PETSc 3.26.1. Another version of PETSc does not build until they are checked against its
-   own (and the test `direct_rows_bitwise_equal_coo` passes). */
+   own (and the test `direct_rows_bitwise_equal_coo` passes), and petsc_sys_mat_coo() refuses a
+   library of another version loaded at run time. */
 #if !PETSC_VERSION_EQ(3, 26, 1)
   #error "petsc_sys_mat_coo() mirrors the COO structures of PETSc 3.26.1: check them for this version"
 #endif
@@ -177,9 +179,13 @@ PetscErrorCode petsc_sys_mat_coo(Mat A, petsc_sys_coo *coo)
   PetscContainer container;
   PetscBool      seq, mpi;
   void          *data;
+  PetscInt       major, minor, subminor;
 
   PetscFunctionBegin;
   PetscCall(PetscMemzero(coo, sizeof(*coo)));
+  /* The library loaded at run time, which the headers of the build need not be. */
+  PetscCall(PetscGetVersionNumber(&major, &minor, &subminor, NULL));
+  PetscCheck(major == 3 && minor == 26 && subminor == 1, PETSC_COMM_SELF, PETSC_ERR_SUP, "petsc_sys_mat_coo() mirrors the COO structures of PETSc 3.26.1, not of the loaded PETSc %" PetscInt_FMT ".%" PetscInt_FMT ".%" PetscInt_FMT, major, minor, subminor);
   PetscCall(PetscObjectTypeCompare((PetscObject)A, MATSEQAIJ, &seq));
   PetscCall(PetscObjectTypeCompare((PetscObject)A, MATMPIAIJ, &mpi));
   PetscCheck(seq || mpi, PetscObjectComm((PetscObject)A), PETSC_ERR_SUP, "the COO arrays of a MATSEQAIJ or MATMPIAIJ matrix only");

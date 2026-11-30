@@ -556,10 +556,12 @@ fn nonzero_bits(a: &Matrix, processes: usize) -> Vec<u64> {
 }
 
 /// `Matrix::set_values_coo_on` writes the matrix of `MatSetValuesCOO` bit for bit (so the same on
-/// any number of threads), on 1, 2 and 4 threads, on 1 and 2 processes: a pattern of 30,000 rows (more than a block of nonzeros per
-/// thread) whose COO entries repeat a nonzero up to 9 times in a random order, with rows of the
-/// other process among them (sent to it), and values of either sign, zeros and -0.0 among them.
-/// Twice in a row: the values are replaced, not added.
+/// any number of threads), on 1, 2 and 4 threads, on 1 and 2 processes: a pattern of 30,000 rows
+/// (more than a block of nonzeros per thread) whose COO entries repeat a nonzero up to 9 times in
+/// a random order, with rows of the other process among them (sent to it), and values of either
+/// sign, zeros and -0.0 among them. On 2 processes every path is taken: entries into the
+/// off-diagonal block, and entries sent to the other process into both blocks there. Twice in a
+/// row: the values are replaced, not added.
 #[test]
 fn direct_rows_bitwise_equal_coo() {
     const NAME: &str = "direct_rows_bitwise_equal_coo";
@@ -605,6 +607,19 @@ fn direct_rows_bitwise_equal_coo() {
                     .collect()
             };
             let mut coo = Matrix::aij_coo(&comm, n, n * size, &rows, &cols).unwrap();
+            if size > 1 {
+                // SAFETY: zero is valid for the counts and pointers of the structure.
+                let mut c: sys::petsc_sys_coo = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { sys::petsc_sys_mat_coo(coo.as_raw(), &mut c) }, 0);
+                assert!(
+                    c.bnnz > 0 && c.sendlen > 0 && c.annz2 > 0 && c.bnnz2 > 0,
+                    "process {rank}: B {}, sent {}, remote into A {} and B {}",
+                    c.bnnz,
+                    c.sendlen,
+                    c.annz2,
+                    c.bnnz2
+                );
+            }
             let mut direct = coo.duplicate().unwrap();
             let mut bits = Vec::new();
             for _ in 0..2 {

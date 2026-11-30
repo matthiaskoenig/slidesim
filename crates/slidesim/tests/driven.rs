@@ -609,7 +609,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
     );
     assert_eq!(
         one["partition"]["imbalance"],
-        json!({"owned_rows": 1.0, "halo": 1.0})
+        json!({"owned_vertices": 1.0, "halo": 1.0})
     );
     for ranks in [2, 3] {
         let parallel = dir.join(format!("parallel_{ranks}"));
@@ -620,7 +620,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
         let many = summary(&parallel);
         // The same partitioner; every process owns vertices and has a halo.
         assert_eq!(&many["partition"]["partitioner"], partitioner);
-        for key in ["owned_rows", "halo"] {
+        for key in ["owned_vertices", "halo"] {
             let ratio = many["partition"]["imbalance"][key].as_f64();
             assert!(ratio.is_some_and(|r| r >= 1.0), "{key}: {ratio:?}");
         }

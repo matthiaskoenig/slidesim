@@ -296,8 +296,8 @@
             "null"
           ]
         },
-        "owned_rows": {
-          "description": "Of the owned vertices of the finest level (the rows of a field).",
+        "owned_vertices": {
+          "description": "Of the owned vertices of the finest level (essential ones included).",
           "format": "double",
           "minimum": 1.0,
           "type": [

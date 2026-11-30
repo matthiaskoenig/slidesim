@@ -14,7 +14,7 @@
 //!  "solver": {"linear_rtol": ...},
 //!  "threads": {"count": <n>, "source": "cli" | "env" | "default"},
 //!  "partition": {"partitioner": "<type>",
-//!                "imbalance": {"owned_rows": <ratio> | null, "halo": <ratio> | null}},
+//!                "imbalance": {"owned_vertices": <ratio> | null, "halo": <ratio> | null}},
 //!  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
 //!                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
 //!  "cells": {"count": <n>, "steps": <n>, "rejected": <n>, "seconds": {"mean": ..., "max": ...},
@@ -55,11 +55,11 @@
 //! PETSc's partitioner which distributed it (`ptscotch` where PETSc has PT-Scotch, else `simple`,
 //! unless `-petscpartitioner_type` selects another; on one process the one which would have), and
 //! the imbalance over the processes, the most over the fewest, of the vertices of the finest
-//! level a process owns (`owned_rows`: the rows of each of its fields, but their essential ones)
-//! and of its halo (`halo`: the vertices it exchanges with the other processes in a scatter of a
-//! vector, its ghosts, which it receives, and its owned vertices which other processes have as
-//! ghosts, once per such process, which it sends); 1 on one process (no halo), `null` where a
-//! process has none and another some. The values of a run depend on the partition, so on the
+//! level a process owns (`owned_vertices`, essential ones included, so not quite the rows of a
+//! field) and of its halo (`halo`: the vertices it exchanges with the other processes in a
+//! scatter of a vector, its ghosts, which it receives, and its owned vertices which other
+//! processes have as ghosts, once per such process, which it sends); 1 on one process (no halo),
+//! `null` where a process has none and another some. The values of a run depend on the partition, so on the
 //! number of processes, never on the threads.
 //! `cells` is there for a study with cells: their number, the steps and rejected steps of their
 //! integrators summed over the cells and the run, the time of a process in its cells (s, the mean
@@ -141,9 +141,9 @@ pub struct PartitionSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImbalanceSummary {
-    /// Of the owned vertices of the finest level (the rows of a field).
+    /// Of the owned vertices of the finest level (essential ones included).
     #[schemars(range(min = 1.0))]
-    pub owned_rows: Option<f64>,
+    pub owned_vertices: Option<f64>,
     /// Of the vertices of the halo of the finest level.
     #[schemars(range(min = 1.0))]
     pub halo: Option<f64>,

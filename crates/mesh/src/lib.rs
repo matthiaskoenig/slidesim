@@ -147,8 +147,8 @@ pub struct Mesh {
 }
 
 /// How a mesh is split over the processes ([`Mesh::partition`]): the partitioner, and over the
-/// processes the fewest and the most vertices of the finest level a process owns (the rows of
-/// each of its fields, but their essential ones) and the size of its halo: the vertices it
+/// processes the fewest and the most vertices of the finest level a process owns (essential ones
+/// included, where the rows of a field leave them out) and the size of its halo: the vertices it
 /// exchanges with other processes in a scatter of a vector (to and from its local vector), those
 /// it has as ghosts and receives, and those it owns and sends, once to each process which has
 /// them as ghosts.

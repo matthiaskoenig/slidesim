@@ -23,10 +23,13 @@ pub(crate) fn threads(threads: &Threads) -> ThreadsSummary {
 /// [`Partition`] in `summary.json`: the partitioner and the imbalance of the owned vertices and
 /// of the halo.
 pub(crate) fn partition(partition: &Partition) -> PartitionSummary {
-    let [owned_rows, halo] = partition.imbalance();
+    let [owned_vertices, halo] = partition.imbalance();
     PartitionSummary {
         partitioner: partition.partitioner.clone(),
-        imbalance: ImbalanceSummary { owned_rows, halo },
+        imbalance: ImbalanceSummary {
+            owned_vertices,
+            halo,
+        },
     }
 }
 

@@ -360,10 +360,16 @@ fn partition_reports_partitioner_and_imbalance() {
 }
 
 /// PT-Scotch distributes the mesh where PETSc has it, else PETSc's `simple` partitioner; the
-/// option `-petscpartitioner_type` selects another.
+/// option `-petscpartitioner_type` selects another. The native PETSc has it
+/// (`scripts/deps/build-native.sh`), so a build of the dependencies without it fails here.
 #[test]
 fn ptscotch_is_used_when_built() {
     let p = Petsc::init(&[]).unwrap();
+    #[cfg(not(target_os = "wasi"))]
+    assert!(
+        p.has_external_package("ptscotch").unwrap(),
+        "a native PETSc without PT-Scotch"
+    );
     let scene = scene("tissue_small.msh");
     let expected = if p.has_external_package("ptscotch").unwrap() {
         "ptscotch"
