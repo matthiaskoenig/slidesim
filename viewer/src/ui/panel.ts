@@ -43,6 +43,8 @@ export interface PanelContext {
 
 /** The range over all times widens at most this often, ms: a few times a second. */
 export const WIDEN_MS = 250
+/** The lines of the time courses grow at most this often while their times arrive, ms. */
+export const COURSE_MS = 100
 
 /** The frame on a panel's canvas. */
 export interface Frame {
@@ -260,59 +262,86 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     return Number.isNaN(v) ? undefined : v
   })
 
-  // the time courses of the pinned points, by point: one load of a time serves every point which
-  // needs it; a new point loads its own while the others' stay shown, more times add to each
+  // the time courses of the pinned points, by point. Each time loads once for all the points
+  // which need it, without a place in the cache (`keep: false`: playback's frames stay there),
+  // and only the values at the points are kept. A line grows as its times arrive (shown at most
+  // every COURSE_MS), whatever the other points load meanwhile; a new point loads its times, a
+  // new written time one load for all lines, and nothing loading is given up but by a stop.
   const courses = shallowRef<Record<string, CoursePoint[]>>({})
   const courseProgress = ref<[number, number]>()
-  let courseController: AbortController | undefined
+  /** The values at each point by time index, as far as they are known. */
+  const samples = new Map<string, number[]>()
+  /** The times being loaded. */
+  const pending = new Set<number>()
+  let courseController = new AbortController()
+
+  /** The lines as far as each is known from its first time on, and what is still to load. */
+  function publishCourses(): void {
+    const w = written.value
+    const next: Record<string, CoursePoint[]> = {}
+    let complete = w
+    for (const p of ctx.pins.value) {
+      const values = samples.get(p.key) ?? []
+      let n = 0
+      while (n < w && values[n] !== undefined) n++
+      complete = Math.min(complete, n)
+      const shown = courses.value[p.key]
+      next[p.key] =
+        shown?.length === n
+          ? shown
+          : values.slice(0, n).map((value, k) => ({ t: k, time: source.times[k] ?? 0, value }))
+    }
+    courses.value = next
+    const done = ctx.pins.value.length === 0 ? w : complete
+    courseProgress.value = done < w ? [done, w] : undefined
+  }
+  const publishSoon = throttle(publishCourses, COURSE_MS)
+
+  /** Loads time `k` and keeps the values there of every point pinned when it arrives. */
+  function loadTime(k: number): void {
+    pending.add(k)
+    const { signal } = courseController
+    loader
+      .load(layer, k, { signal, keep: false })
+      .then((values) => {
+        if (signal.aborted) return
+        pending.delete(k)
+        for (const p of ctx.pins.value) {
+          let known = samples.get(p.key)
+          if (!known) samples.set(p.key, (known = []))
+          known[k] ??= sample(layer, values, p.hit, cellIndex)
+        }
+        if (pending.size === 0) {
+          publishSoon.cancel()
+          publishCourses()
+        } else publishSoon()
+      })
+      .catch((error: unknown) => {
+        if (!signal.aborted) pending.delete(k)
+        ctx.fail(error)
+      })
+  }
+
   watch(
     [ctx.pins, written],
     ([pins, w]) => {
-      courseController?.abort()
-      courseController = undefined
-      courseProgress.value = undefined
-      const have = Object.fromEntries(
-        pins.flatMap((p) => {
-          const points = courses.value[p.key]
-          return points ? [[p.key, points]] : []
-        }),
-      )
-      if (Object.keys(have).length !== Object.keys(courses.value).length) courses.value = have
-      const need = pins.filter((p) => (have[p.key]?.length ?? 0) < w)
-      if (need.length === 0) return
-      const from = Math.min(...need.map((p) => have[p.key]?.length ?? 0))
-      const controller = new AbortController()
-      courseController = controller
-      let done = from
-      courseProgress.value = [done, w]
-      Promise.all(
-        Array.from({ length: w - from }, async (_, i) => {
-          const k = from + i
-          const values = await loader.load(layer, k, { signal: controller.signal })
-          done++
-          if (!controller.signal.aborted) courseProgress.value = [done, w]
-          return values
-        }),
-      )
-        .then((frames) => {
-          if (controller.signal.aborted) return
-          const next = { ...have }
-          for (const p of need) {
-            const known = have[p.key] ?? []
-            const added = frames.slice(known.length - from).map((values, i) => {
-              const k = known.length + i
-              return {
-                t: k,
-                time: source.times[k] ?? 0,
-                value: sample(layer, values, p.hit, cellIndex),
-              }
-            })
-            next[p.key] = [...known, ...added]
-          }
-          courses.value = next
-          courseProgress.value = undefined
-        })
-        .catch(ctx.fail)
+      const keys = new Set(pins.map((p) => p.key))
+      for (const key of samples.keys()) if (!keys.has(key)) samples.delete(key)
+      if (pins.length === 0 && pending.size > 0) {
+        // nothing pinned: what still loads for the lines is given up
+        courseController.abort()
+        courseController = new AbortController()
+        pending.clear()
+      }
+      // the times some point lacks, those most points lack first (a new time: all of them)
+      const lacking = Array.from({ length: w }, (_, k) => ({
+        k,
+        count: pins.filter((p) => samples.get(p.key)?.[k] === undefined).length,
+      })).filter(({ k, count }) => count > 0 && !pending.has(k))
+      lacking.sort((a, b) => b.count - a.count || a.k - b.k)
+      for (const { k } of lacking) loadTime(k)
+      publishSoon.cancel()
+      publishCourses()
     },
     { immediate: true },
   )
@@ -349,6 +378,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
 
   function stop(): void {
     publish.cancel()
+    publishSoon.cancel()
     stopAhead()
     for (const c of [frameController, allController, courseController]) c?.abort()
   }
