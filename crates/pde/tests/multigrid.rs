@@ -774,15 +774,30 @@ fn threaded_mat_mult_equals_petsc() {
                 };
                 let before = petsc::threaded_mults();
                 let ours = products(threaded);
-                let after = petsc::threaded_mults();
+                let mut after = petsc::threaded_mults();
                 // MatMult and MatMultAdd, each of every block.
                 let blocks = seq_blocks(threaded, ranks).len();
                 assert_eq!(after.calls - before.calls, 2 * blocks, "level {level}");
                 if parallel.threads() > 1 && level == 1 {
-                    assert!(
-                        after.blocks_off_owner > before.blocks_off_owner,
-                        "{after:?}"
-                    );
+                    // The owner is a thread of the pool and takes blocks too: it may run all of
+                    // a product before another thread wakes (on a busy machine), so the products
+                    // are repeated until another thread took part on every process (the
+                    // products are collective: every process repeats them alike).
+                    let mut took_part = after.blocks_off_owner > before.blocks_off_owner;
+                    for _ in 0..1000 {
+                        if p.comm()
+                            .max_int(petsc::sys::PetscInt::from(!took_part))
+                            .unwrap()
+                            == 0
+                        {
+                            break;
+                        }
+                        let before = petsc::threaded_mults().blocks_off_owner;
+                        products(threaded);
+                        took_part |= petsc::threaded_mults().blocks_off_owner > before;
+                    }
+                    after = petsc::threaded_mults();
+                    assert!(took_part, "{after:?}");
                 }
                 let mut own = op.0.borrow().assemble().unwrap();
                 let petsc_kernel = products(&own);
