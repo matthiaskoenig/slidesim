@@ -13,6 +13,6 @@
     "outer_tag": "section_edge",
     "area_tag": "tissue",
     "size": {"wall_um": 5.0, "interior_um": 20.0},
-    "zonation": {"map": "zonation", "um_per_px": 2.0}
+    "zonation": {"map": "zonation"}
   }
 }

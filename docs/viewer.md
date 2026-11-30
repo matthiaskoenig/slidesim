@@ -1,0 +1,234 @@
+# Viewer
+
+[Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
+
+The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
+a `result/1` store ([Contracts](contracts.md#result1)) on the mesh over time, and, for a scene made
+from a slide, the slide under the mesh. The same viewer shows a run in the browser as it is
+computed: the [lobule demo](demo.md) is the viewer in live mode. It draws with WebGPU, and it
+loads only what it shows: one output time of one field is one chunk of the store.
+
+## The example
+
+The viewer's page opens an example: the SPT study on the default lobule
+(`testdata/studies/lobules/viewer_example.study.json`, that of `spt_1h.study.json` for 30 min with
+an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
+the SPT model in each of the 5,902 elements at 31 output times. The site's build in CI runs it
+with the native slidesim and publishes its store beside the page, `viewer/app/example/result.zarr`
+(about 15 MB, of which the first view loads 140 kB to draw, the mesh and one output time of S,
+and then reads the other 30 times of S for the range over all times); nothing of it is in the
+repository.
+
+## What it shows
+
+- **Variables**: one or more, each in a view panel of its own. A variable is a field, its P1
+  values at the vertices interpolated linearly over each triangle, or a value of the cells, one
+  per element, flat over its triangles (the states of the model, its parameters, and the outputs
+  of the study's `cells.outputs`). The toolbar shows them as chips: a chip's list switches its
+  panel to another variable in place (one variable alone: as a single choice of what is shown),
+  the button of a chip removes it (the last one has none), and the **Add** menu adds a panel.
+  The first variable is shown at first.
+- **Panels**: one fills the view; two sit side by side, stacked where the panels' area (the
+  viewer's width less the legend column beside it, or its whole width when narrow) is narrower
+  than 700 px; three and four form a 2 x 2 grid; more a grid of ceil(sqrt(n)) columns. The
+  panels are synchronized: one camera, one time, one probe and the same pinned points, one slide,
+  and the same lines and opacity. With more than one, each names its variable in its corner.
+- **Colormap and range**, per panel, in its legend beside the mesh: viridis (the default),
+  cividis, magma, a diverging map (for changes) and grey; the range auto over all written times
+  (the default), auto over the time shown, or fixed between two values (entering one fixes it).
+  The range over all times starts from the time shown and widens as the other times arrive (a
+  few times a second, never narrower), each read only for its smallest and largest value; the
+  legend says how many have loaded. **Opacity** of the mesh's colours.
+- **The session**: looping, the edges and each variable's colormap and range mode stay as they
+  were set when another store opens or another live run starts (a fixed range starts again from
+  the new store's first frame: its values were those of the other store's).
+- **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
+  and central veins of a lobule), each a toggle.
+- **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double
+  click fits the scene again. In any panel: the others follow.
+- **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
+  after the last written time, the first again; off, playback stops at the last), the speed in
+  output times per second, and the time shown with its unit.
+- **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
+  other panels mark the point).
+- **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
+  click says so instead). Each point has a number, which it keeps while it is pinned, also when
+  another store opens or another live run starts (a new one takes the lowest free; a reload or a
+  link numbers them in their order), and a colour of its own, and is marked with its number in every
+  panel. Their time courses over the written times are plotted below the probe, a lane per variable
+  and in it a line per point in the point's colour with its number at its end; each line grows as
+  its times arrive, whatever the others load, and only the values at the points are kept, not the
+  frames. The legend under the plot lists the points by number with where they are; hovering a line
+  or an entry, or focusing its remove button by the keyboard, highlights the point's marker, its
+  lines and its entry (a marker hovered on the mesh too). A point is removed by a click on its
+  marker (by touch: a tap highlights the marker, a second tap removes it) or by its remove button
+  (the focus then goes to the next one), **Clear** removes all. A click off the mesh pins nothing
+  and says so; to pin a point next to another, zoom in.
+
+A store which is still being written (`written` below the number of times, see
+[Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
+viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
+
+## URL parameters
+
+The viewer's page (`viewer/app/`) takes:
+
+- `?result=<url>`: the store to open instead of the example, its `result.zarr`, absolute or
+  relative to the page. A store of another origin needs a server which allows it (CORS), as
+  `scripts/serve.ts` does (see [A real slide, locally](#a-real-slide-locally)).
+- `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
+- `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
+  (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
+  key (`cells:S`). Names the store does not have are left out; without a known one, the first
+  variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
+- `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
+  scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`). Points
+  off the mesh are dropped, then the first 8 are taken, each with a message. Pinning and removing
+  points updates it, so that a view with its time courses can be linked.
+- `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
+  chosen with the toggle of this documentation, else the system's.
+
+A store which cannot be opened is reported with the reason, beside a field for another URL; one
+opened from that field goes into the URL, so that a reload or a link shows it again. The live page
+takes `?vars=` and `?pins=` as well (each run starts with the variables chosen and the points
+pinned, whose time courses grow as the frames are computed), and has parameters of its own,
+`?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
+times computed so far.
+
+## The custom element
+
+The viewer is the custom element `<slidesim-viewer>`, defined by the module
+`slidesim-viewer.js` of the viewer's build (`npm run build --prefix viewer`, in `viewer/dist`; its
+chunks load beside it). A page embeds it as the viewer's page does:
+
+```html
+<script type="module" src="viewer/slidesim-viewer.js"></script>
+<slidesim-viewer result="example/result.zarr" style="height: 600px"></slidesim-viewer>
+```
+
+Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
+page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
+takes them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live
+mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`,
+when a store is opened from its own form, `vars`, with the variables in `detail[0]`, when the user
+changes them (and once at first when `vars` names variables the store does not have), and `pins`,
+with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or removes one
+(and once at first when points of `pins` are dropped); points the page sets are shown without one.
+The element holds the viewer in an open shadow root: the page's styles do not reach it and its
+styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
+(`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
+that a page which themes those themes the viewer too. It follows the page's `color-scheme`. It fills
+the height its page gives it; narrower than 720 px (its own width) it stacks the toolbar, the mesh,
+the time bar and the legend with the probe, and needs the height they take, so that a page leaves
+its height free there, as the viewer's page does. All panels of a viewer draw with one WebGPU
+device, which the viewers of a page share.
+
+## Slides
+
+A result whose scene lies in a slide's frame carries the slide in its root attributes, `slide:
+{ name, um_per_px }` ([Slide frame](contracts.md#slide-frame)). The slides themselves are private
+data, so their location is never in a store: the viewer is given one with `?slide=<url>` (the
+attribute `slide` of `<slidesim-viewer>`), beside `?result=<url>`.
+
+**Formats.** The viewer reads an OME-Zarr image in either of two layouts:
+
+- OME-Zarr 0.4 on Zarr v2 in the bioformats2raw layout, as the slide data is written: the root
+  says `bioformats2raw.layout`, series `0` is the image, and the other series (the label and macro
+  images) are not read. Chunks are compressed with blosc (or another numcodecs compressor).
+- OME-Zarr 0.5 on Zarr v3, the image at the root, zstd.
+
+The image is RGB (uint8, three channels on a channel axis or interleaved) or one grey channel
+(uint8 or uint16, in its `omero` window). Axes of size 1 (t, z) are dropped. Each level has a
+`scale`; a `translation` is applied where there is one. Other layouts are refused with a message.
+
+**Alignment.** The micrometres of a slide scene are the level-0 pixels of its slide times
+`um_per_px`, at the pixel centres. The viewer places level 0 so, and a coarser level of factor
+f (its pixels f times as large) by the pyramid's geometry: its pixel j covers the level-0 pixels
+j f to j f + f - 1, so it is centred (f - 1) / 2 level-0 pixels further than its scale alone says.
+The slide's level-0 pixel size must be the scene's `slide.um_per_px` (to 1e-6), and its name the
+scene's `slide.name`. The slide's names are its multiscale's `name` and the last part of its URL
+without `.ome.zarr` or `.zarr`, and either may match: the stores of the slide data are named by
+their slide (`mouse_apap_281mg_m1_he.zarr`), while their series carry the scanner's name (`Scene
+1`). Slides of one scanner share a pixel size, so the name is what tells them apart. A slide of
+another pixel size or name, or a slide under a result without `slide`, is refused with a message
+which names both, and the result is shown without it.
+
+**Loading.** The viewer draws the level whose pixel is the coarsest not coarser than a screen
+pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
+at a time; a load the view no longer needs is cancelled. A tile which several panels show loads
+once. A tile not loaded yet is stood in for by a coarser tile already there. Loaded tiles stay on
+the GPU within 256 MiB, shared by the panels, the least recently used leaving first. Each panel
+keeps its own textures of the tiles it shows, within its share of that; one cache of tile
+textures on the shared device, which every panel binds, is a follow-up. The source looks for
+`zarr.json` first, so a slide on Zarr v2 logs one 404 in the browser's console, for that probe:
+this is expected.
+
+**Display.** Magnified, the slide's pixels are drawn sharp, with an edge of one screen pixel;
+smaller than the screen's pixels, they are filtered linearly. Each tile holds its neighbours'
+edge pixels, so that there are no seams. The toolbar names the slide, shows it or not and sets
+its brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide at first.
+
+## A real slide, locally
+
+The slides are not on the site. To look at one under its result, serve the slide's store and the
+run's directory over HTTP with CORS (`scripts/serve.ts`, on 127.0.0.1, which needs Node 22.18 or
+later to run TypeScript as it is), and open the viewer's dev server on both. For the 281 mg slide,
+first a run of its study cut to 5 min of simulated time, an output every minute, which is enough to
+look at the alignment (a minute or two on two cores; the study itself runs 24 h):
+
+```bash
+cd viewer
+S=$PWD/../testdata/studies/slide_fields/281mg_m1
+mkdir -p /tmp/run281
+jq --arg s "$S" '.scene = "\($s)/scene.json"
+  | .cells.model = "\($s)/../../../models/spt_liver_cell.xml"
+  | .time.end = 300 | .time.outputs = [0, 60, 120, 180, 240, 300]' \
+  "$S/spt_batched.study.json" > /tmp/run281/short.study.json
+taskset -c 0-9 nice -n 10 slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
+```
+
+Then the three servers, in a subshell, so that Ctrl-C stops them all (a subshell has no job
+control: its background jobs get the signal with it, and the trap ends what is left):
+
+```bash
+(
+  trap 'kill 0' EXIT
+  node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &   # the slide data: mouse_apap_281mg_m1_he.zarr
+  node scripts/serve.ts /tmp/run281/out 8002 &    # the run: result.zarr
+  npx vite --port 5173
+)
+```
+
+and open
+`http://localhost:5173/?result=http://127.0.0.1:8002/result.zarr&slide=http://127.0.0.1:8001/mouse_apap_281mg_m1_he.zarr`.
+The toolbar names the slide; another slide of the data (`mouse_apap_000mg_m1_he.zarr`) is refused
+with a message. Check by eye that the portal and central veins of the mesh (the tag outlines) lie
+on the vessels of the slide, at the fitted view and zoomed in on a few vessels near the borders
+of the tissue, and that no tile borders show while zooming through the levels. Screenshots of a
+real slide stay local: the slide data is private.
+
+## Browser support
+
+The viewer needs WebGPU: a recent Chrome or Edge, Safari 26 or later, or Firefox on Windows or
+macOS. A browser without it gets a message which names these, and no fallback: a second renderer
+in WebGL would double the code for a shrinking set of browsers. The layout holds from 390 px wide
+up, in light and dark.
+
+## Building it locally
+
+The site's build in CI puts the viewer's build and the example's store beside the page
+(`scripts/viewer/bundle.sh`). Locally, with a store of your own:
+
+```bash
+cargo build --release -p slidesim
+target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out /tmp/example
+npm ci --prefix viewer
+scripts/viewer/bundle.sh target/viewer/app /tmp/example/result.zarr
+python3 -m http.server --directory target/viewer 8000
+# open http://localhost:8000/app/
+```
+
+For work on the viewer itself, its dev server (`npx vite` in `viewer/`) serves the app's page,
+`viewer/index.html`, which takes the same parameters and asks for a store without `?result=`. A
+copy of the site built without the bundle (`zensical serve`) has the page but not the viewer: it
+says so.

@@ -11,7 +11,7 @@ use maps::Maps;
 use mesh::Mesh;
 use petsc::{Fe, Ksp, OptionsScope, Point, Vector, sys};
 
-use crate::coefficients::{coefficient_values_at, map_gradients_at};
+use crate::coefficients::{coefficient_values, map_gradients};
 use crate::fluxes::Fluxes;
 use crate::operators::PointValues;
 use crate::qfunctions::{self as qf, GEOMETRY_2D_SIZE, TRANSPORT_DATA_SIZE};
@@ -53,7 +53,8 @@ const VELOCITY_UNIT: &str = "um/s";
 ///
 /// `K = k_across I + w (k_along - k_across) t t^T`, `t = g / |g|`, `w = |g|^2 / (|g|^2 + g0^2)`,
 ///
-/// with `g` the gradient (1/um) of the direction map ([`maps::Map::gradient`]) and `g0`
+/// with `g` the gradient (1/um) of the direction map (of a raster [`maps::Map::gradient`], of a
+/// vertex map the elementwise gradient of its P1 field, [`Discretization::p1_gradients`]) and `g0`
 /// (1/um) of `Perfusion::direction`, and `k_along`, `k_across` coefficients (numbers or tables
 /// over maps, [`crate::coefficient_values`]). Where the gradient vanishes `K` blends smoothly to
 /// `k_across I`. As computed, `w t t^T = g g^T / (|g|^2 + g0^2)`, which needs no direction where
@@ -476,35 +477,28 @@ impl Flow {
 ///
 /// Errors (on every process): [`PdeError::Map`], naming the coefficient.
 fn permeability(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<PointData> {
-    let q = disc.points_per_cell();
-    let diffusion = tensors(disc, disc.quadrature_points(), &|i| i / q, perfusion, maps)?;
+    let diffusion = tensors(disc, perfusion, maps)?;
     let n = diffusion.len();
     Ok(PointData::new(vec![0.0; n], vec![0.0; n], diffusion))
 }
 
-/// `D = K / mu` (see [`Flow`]) as `[D00, D01, D11]` at the points `points` of local cells of
-/// `disc`, point `i` in the local cell `cell(i)`. Collective.
+/// `D = K / mu` (see [`Flow`]) as `[D00, D01, D11]` at the quadrature points of the local cells
+/// of `disc`. Collective.
 ///
 /// Errors (on every process): [`PdeError::Map`], naming the coefficient.
-fn tensors(
-    disc: &Discretization,
-    points: &[[f64; 2]],
-    cell: &dyn Fn(usize) -> usize,
-    perfusion: &Perfusion,
-    maps: &Maps,
-) -> Result<Vec<[f64; 3]>> {
+fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<Vec<[f64; 3]>> {
     let named = |what: &str, e: PdeError| match e {
         PdeError::Map { message } => PdeError::Map {
             message: format!("perfusion, {what}: {message}"),
         },
         e => e,
     };
-    let k_along = coefficient_values_at(disc, points, cell, &perfusion.k_along, maps)
-        .map_err(|e| named("k_along", e))?;
-    let k_across = coefficient_values_at(disc, points, cell, &perfusion.k_across, maps)
-        .map_err(|e| named("k_across", e))?;
-    let gradients = map_gradients_at(disc, points, cell, &perfusion.direction.map, maps)
-        .map_err(|e| named("direction", e))?;
+    let k_along =
+        coefficient_values(disc, &perfusion.k_along, maps).map_err(|e| named("k_along", e))?;
+    let k_across =
+        coefficient_values(disc, &perfusion.k_across, maps).map_err(|e| named("k_across", e))?;
+    let gradients =
+        map_gradients(disc, &perfusion.direction.map, maps).map_err(|e| named("direction", e))?;
     let (g0, mu) = (perfusion.direction.g0, perfusion.viscosity);
     Ok(gradients
         .iter()

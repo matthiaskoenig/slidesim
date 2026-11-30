@@ -1,7 +1,7 @@
 //! The cells of a process and their parameters: [`CellSetup`].
 
 use contracts::{CellsSpec, Coefficient};
-use maps::Maps;
+use maps::{MapError, MapRef, Maps};
 use mesh::Mesh;
 use pde::Discretization;
 use petsc::{Comm, OwnedComm};
@@ -243,47 +243,59 @@ impl Means<'_> {
     fn coefficient(&self, c: &Coefficient, what: &str) -> Result<Vec<f64>> {
         match c {
             Coefficient::Constant(value) => Ok(vec![*value; self.tissue.len()]),
-            Coefficient::Table(table) => {
-                let map = self.get(&table.map)?;
-                self.mean(what, |x| map.sample(x).map(|v| c.eval(v)))
-            }
+            Coefficient::Table(table) => self.map_mean(&table.map, what, |v| c.eval(v)),
         }
     }
 
     /// The mean of the map `id` over each cell's tissue; `what` names it in errors.
     fn map(&self, id: &str, what: &str) -> Result<Vec<f64>> {
-        let map = self.get(id)?;
-        self.mean(what, |x| map.sample(x))
+        self.map_mean(id, what, |v| v)
     }
 
-    fn get(&self, id: &str) -> Result<&maps::Map> {
-        self.maps
+    /// The mean of `g` of the map `id` over each cell's tissue: of a raster its samples at the
+    /// quadrature points, of a vertex map its P1 field there; `what` names it in errors.
+    fn map_mean(&self, id: &str, what: &str, g: impl Fn(f64) -> f64) -> Result<Vec<f64>> {
+        let map = self
+            .maps
             .get(id)
-            .map_err(|e| CellsError::Invalid(e.to_string()))
+            .map_err(|e| CellsError::Invalid(e.to_string()))?;
+        match map {
+            MapRef::Raster(map) => {
+                let points = self.disc.quadrature_points();
+                self.mean(what, |k| map.sample(points[k]).map(&g))
+            }
+            MapRef::Vertices(map) => {
+                let nodal: Vec<f64> = self
+                    .disc
+                    .node_coordinates()
+                    .iter()
+                    .map(|x| map.value(x))
+                    .collect();
+                let values = self.disc.p1_values(&nodal);
+                self.mean(what, |k| Ok(g(values[k])))
+            }
+        }
     }
 
-    /// The mean of `f` over each cell's tissue: the first point where it fails is an error of
-    /// its element, naming `what`.
+    /// The mean of `f` of the quadrature point index over each cell's tissue: the first point
+    /// where it fails is an error of its element, naming `what`.
     fn mean(
         &self,
         what: &str,
-        f: impl Fn([f64; 2]) -> std::result::Result<f64, maps::MapError>,
+        f: impl Fn(usize) -> std::result::Result<f64, MapError>,
     ) -> Result<Vec<f64>> {
         let q = self.q;
-        let (points, weights) = (
-            self.disc.quadrature_points(),
-            self.disc.quadrature_weights(),
-        );
+        let weights = self.disc.quadrature_weights();
         let mut means = Vec::with_capacity(self.tissue.len());
         for (i, tissue) in self.tissue.iter().enumerate() {
             let (mut sum, mut total) = (0.0, 0.0);
             for &e in *tissue {
-                for k in e * q..(e + 1) * q {
-                    let value = f(points[k]).map_err(|e| {
+                for (k, &w) in (e * q..).zip(&weights[e * q..(e + 1) * q]) {
+                    let value = f(k).map_err(|e| {
                         self.element(i, format!("{e} in the element's tissue ({what})"))
                     })?;
-                    sum += weights[k] * value;
-                    total += weights[k];
+                    sum += w * value;
+                    total += w;
                 }
             }
             means.push(sum / total);

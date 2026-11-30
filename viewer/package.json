@@ -1,0 +1,49 @@
+{
+  "name": "@slidesim/viewer",
+  "version": "0.1.0",
+  "description": "The viewer of slidesim results: fields and cell values on the mesh over time, from a result/1 store or a live run",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "typecheck": "vue-tsc --noEmit",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write ."
+  },
+  "dependencies": {
+    "zarrita": "0.7.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.0",
+    "@types/node": "26.6.6",
+    "@types/pngjs": "6.0.5",
+    "@vitejs/plugin-vue": "6.0.11",
+    "@webgpu/types": "0.1.74",
+    "@zarrita/storage": "0.2.1",
+    "eslint": "10.15.0",
+    "eslint-config-prettier": "10.1.8",
+    "eslint-plugin-vue": "10.12.1",
+    "globals": "17.14.0",
+    "numcodecs": "0.3.2",
+    "pngjs": "7.0.0",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.0",
+    "vue": "3.5.45",
+    "vue-tsc": "3.3.14"
+  },
+  "overrides": {
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.8"
+    }
+  }
+}

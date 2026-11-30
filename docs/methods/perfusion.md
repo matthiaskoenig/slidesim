@@ -30,8 +30,11 @@ K = k_{\text{across}}\, I + w\, (k_{\text{along}} - k_{\text{across}})\, \mathbf
 \]
 
 \(K\) is symmetric positive definite whenever \(k_{\text{along}}, k_{\text{across}} > 0\), which is
-checked. The gradient of a map is taken by central differences on the raster and then sampled
-bilinearly, continuous across pixel borders. The literature finds the in-plane permeability of the
+checked. The gradient of a map read from a file is taken by central differences on the raster and
+then sampled bilinearly, continuous across pixel borders. The gradient of the generated zonation
+of lobules is the elementwise gradient of its P1 field (exact at the vertices, linear in each
+element, see [meshing](meshing.md#zonation)): constant in each element and discontinuous between
+elements. The literature finds the in-plane permeability of the
 lobule close to isotropic ([perfusion parameters](../parameters/m2-perfusion-mouse.md)); strong
 radial anisotropy is a sensitivity case (`radial10` of the
 [milestone 2 results](../results/2026-11-m2-real-slide.md#studies)).

@@ -1,0 +1,143 @@
+/*
+ * The design tokens of the viewer: those of sbmlsim-web (`src/theme.css` there), copied, not a
+ * dependency, under the same public names (`--sbmlsim-*`), so that the viewer looks like the
+ * panels of sbmlsim-web beside it and a page which themes them themes it too.
+ *
+ * Every colour is a pair, `light-dark(<light>, <dark>)`, resolved against the `color-scheme` the
+ * element inherits from its page: a page which declares no scheme is light, one which declares
+ * `color-scheme: light dark` follows the system (the app's page, index.html). The element
+ * declares no public token on its host: it reads each one into a private token
+ * (`--_fg: var(--sbmlsim-fg, <the value of sbmlsim-web>)`), so that a value set anywhere above the
+ * element wins. `theme="light"` and `theme="dark"` on the element set the scheme by name.
+ */
+
+:host {
+  --_bg: var(--sbmlsim-bg, light-dark(rgb(255 255 255), rgb(20 23 28)));
+  --_bg-soft: var(--sbmlsim-bg-soft, light-dark(rgb(246 247 249), rgb(26 30 36)));
+  --_bg-card: var(--sbmlsim-bg-card, light-dark(rgb(255 255 255), rgb(26 30 36)));
+  --_fg: var(--sbmlsim-fg, light-dark(rgb(27 31 36), rgb(230 233 238)));
+  --_fg-soft: var(--sbmlsim-fg-soft, light-dark(rgb(91 100 114), rgb(154 164 178)));
+  --_line: var(--sbmlsim-line, light-dark(rgb(227 230 234), rgb(42 48 56)));
+  --_accent: var(--sbmlsim-accent, light-dark(rgb(59 91 219), rgb(116 143 252)));
+  --_error: var(--sbmlsim-error, light-dark(rgb(196 61 0), rgb(255 146 43)));
+
+  --_radius: var(--sbmlsim-radius, 10px);
+  --_shadow: var(
+    --sbmlsim-shadow,
+    0 1px 2px light-dark(rgb(16 24 40 / 6%), transparent),
+    0 1px 3px light-dark(rgb(16 24 40 / 10%), transparent)
+  );
+
+  --_font: var(
+    --sbmlsim-font,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif
+  );
+  --_font-mono: var(--sbmlsim-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  --_font-size: var(--sbmlsim-font-size, 12px);
+  --_font-size-small: var(--sbmlsim-font-size-small, 11px);
+  /* the height of a select, a button and the row of a slider, so that they line up */
+  --_control-height: calc(var(--_font-size) + 14px);
+
+  --_axis-width: var(--sbmlsim-axis-width, 1px);
+  --_curve-width: var(--sbmlsim-curve-width, 1.8px);
+
+  /*
+   * The pinned points, by number: a categorical palette of eight hues, each stepped for the light
+   * and for the dark background (at least 3:1 on it, a line of a plot), told apart also with
+   * protanopia and deuteranopia (the neighbours in this order, and all of the first three; the
+   * tests of pins.test.ts), and the ink of the number written on each, the one of more contrast.
+   */
+  --_pin-1: light-dark(rgb(37 125 224), rgb(51 140 237)); /* blue */
+  --_pin-2: light-dark(rgb(208 88 20), rgb(231 102 36)); /* orange */
+  --_pin-3: light-dark(rgb(0 140 112), rgb(0 168 136)); /* aqua */
+  --_pin-4: light-dark(rgb(176 120 0), rgb(210 142 5)); /* yellow */
+  --_pin-5: light-dark(rgb(204 64 132), rgb(226 77 139)); /* magenta */
+  --_pin-6: light-dark(rgb(0 138 23), rgb(10 172 35)); /* green */
+  --_pin-7: light-dark(rgb(106 76 226), rgb(152 135 239)); /* violet */
+  --_pin-8: light-dark(rgb(236 70 71), rgb(235 98 99)); /* red */
+  --_pin-ink-1: rgb(11 11 11);
+  --_pin-ink-2: rgb(11 11 11);
+  --_pin-ink-3: rgb(11 11 11);
+  --_pin-ink-4: rgb(11 11 11);
+  --_pin-ink-5: light-dark(rgb(255 255 255), rgb(11 11 11));
+  --_pin-ink-6: light-dark(rgb(255 255 255), rgb(11 11 11));
+  --_pin-ink-7: light-dark(rgb(255 255 255), rgb(11 11 11));
+  --_pin-ink-8: rgb(11 11 11);
+}
+
+/*
+ * A browser without `light-dark()` would take every colour above for invalid: it gets the light
+ * table, whatever the scheme of the page; `theme="dark"` still gives it the dark one.
+ */
+@supports not (color: light-dark(rgb(0 0 0), rgb(255 255 255))) {
+  :host {
+    --_bg: var(--sbmlsim-bg, rgb(255 255 255));
+    --_bg-soft: var(--sbmlsim-bg-soft, rgb(246 247 249));
+    --_bg-card: var(--sbmlsim-bg-card, rgb(255 255 255));
+    --_fg: var(--sbmlsim-fg, rgb(27 31 36));
+    --_fg-soft: var(--sbmlsim-fg-soft, rgb(91 100 114));
+    --_line: var(--sbmlsim-line, rgb(227 230 234));
+    --_accent: var(--sbmlsim-accent, rgb(59 91 219));
+    --_error: var(--sbmlsim-error, rgb(196 61 0));
+    --_shadow: var(--sbmlsim-shadow, 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 10%));
+    --_pin-1: rgb(37 125 224);
+    --_pin-2: rgb(208 88 20);
+    --_pin-3: rgb(0 140 112);
+    --_pin-4: rgb(176 120 0);
+    --_pin-5: rgb(204 64 132);
+    --_pin-6: rgb(0 138 23);
+    --_pin-7: rgb(106 76 226);
+    --_pin-8: rgb(236 70 71);
+    --_pin-ink-5: rgb(255 255 255);
+    --_pin-ink-6: rgb(255 255 255);
+    --_pin-ink-7: rgb(255 255 255);
+  }
+
+  /* the dark steps of the points, which have no public token, for a dark scheme by name */
+  :host([theme='dark']) {
+    --_pin-1: rgb(51 140 237);
+    --_pin-2: rgb(231 102 36);
+    --_pin-3: rgb(0 168 136);
+    --_pin-4: rgb(210 142 5);
+    --_pin-5: rgb(226 77 139);
+    --_pin-6: rgb(10 172 35);
+    --_pin-7: rgb(152 135 239);
+    --_pin-8: rgb(235 98 99);
+    --_pin-ink-5: rgb(11 11 11);
+    --_pin-ink-6: rgb(11 11 11);
+    --_pin-ink-7: rgb(11 11 11);
+  }
+}
+
+/* The two schemes a host asks for by name, whatever the page says. */
+:host([theme='light']) {
+  color-scheme: light;
+  --sbmlsim-bg: rgb(255 255 255);
+  --sbmlsim-bg-soft: rgb(246 247 249);
+  --sbmlsim-bg-card: rgb(255 255 255);
+  --sbmlsim-fg: rgb(27 31 36);
+  --sbmlsim-fg-soft: rgb(91 100 114);
+  --sbmlsim-line: rgb(227 230 234);
+  --sbmlsim-accent: rgb(59 91 219);
+  --sbmlsim-error: rgb(196 61 0);
+  --sbmlsim-shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 10%);
+}
+
+:host([theme='dark']) {
+  color-scheme: dark;
+  --sbmlsim-bg: rgb(20 23 28);
+  --sbmlsim-bg-soft: rgb(26 30 36);
+  --sbmlsim-bg-card: rgb(26 30 36);
+  --sbmlsim-fg: rgb(230 233 238);
+  --sbmlsim-fg-soft: rgb(154 164 178);
+  --sbmlsim-line: rgb(42 48 56);
+  --sbmlsim-accent: rgb(116 143 252);
+  --sbmlsim-error: rgb(255 146 43);
+  --sbmlsim-shadow: none;
+}

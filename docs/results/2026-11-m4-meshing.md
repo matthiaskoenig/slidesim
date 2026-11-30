@@ -169,7 +169,7 @@ All three meet the bounds, including the necrosis borders of variant `follow` wi
 to 26.6 deg (pixel steps of the necrosis map). The tests of `crates/slidesim` mesh all three
 (`slide_field_examples_mesh`: portal and central walls, the area of the polygons to 1e-9, min
 angle 20 deg, SICN 0.4, edge ratios within [0.4, 2.0]) and run the batched SPT study of
-`281mg_m1` for 10 min (`slide_field_spt_runs`: the flows through the portal and central walls
+`281mg_m1` for 3 min (`slide_field_spt_runs`: the flows through the portal and central walls
 equal and opposite, every mass balance closing).
 
 ## Reproduce

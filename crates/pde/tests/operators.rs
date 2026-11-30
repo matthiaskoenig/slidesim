@@ -29,11 +29,12 @@ fn scene(file: &str, dimension: u8) -> Scene {
             path: fixture(file),
         },
         maps: Vec::new(),
+        slide: None,
     }
 }
 
 fn load(p: &Petsc, file: &str, refinements: u32) -> Mesh {
-    Mesh::load(p, &scene(file, 2), refinements).unwrap()
+    Mesh::load(p, &scene(file, 2), refinements, &mut |_| {}).unwrap()
 }
 
 fn ceed() -> Ceed {
@@ -657,7 +658,7 @@ fn degree_other_than_one_is_unsupported() {
 #[test]
 fn three_dimensions_are_unsupported() {
     let p = Petsc::init(&[]).unwrap();
-    let mesh = Mesh::load(&p, &scene("unit_tetrahedron.msh", 3), 0).unwrap();
+    let mesh = Mesh::load(&p, &scene("unit_tetrahedron.msh", 3), 0, &mut |_| {}).unwrap();
     let e = Discretization::new(&mesh, 0, &ceed(), 1).unwrap_err();
     assert!(matches!(e, PdeError::Unsupported(_)), "{e}");
     assert!(e.to_string().contains("dimension 3"), "{e}");

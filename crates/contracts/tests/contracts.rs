@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use contracts::{
-    Coefficient, Condition, MeshSource, Polygons, ResultMeta, Scene, Study, Table, check_maps,
+    AxialSpec, Coefficient, Condition, ContractError, MeshSource, Polygons, ResultMeta, Scene,
+    Study, Table, check_maps,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -839,10 +840,25 @@ fn lobules_scene_loads_with_defaults() {
     assert_eq!(spec.corner.radius_um, 25.0);
     assert_eq!(spec.size.wall_um, 5.0);
     assert_eq!(spec.size.interior_um, 20.0);
-    assert_eq!(spec.zonation.um_per_px, 2.0);
     assert_eq!(scene.map_ids(), ["zonation"]);
     assert!(scene.mesh.path().is_none());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn zonation_um_per_px_is_refused() {
+    // The zonation is a field on the mesh, without a raster: scene-lobules.json has no
+    // um_per_px, and a zonation with one is a parse error naming it.
+    let mut value = json("scene-lobules.json");
+    assert_eq!(
+        value["mesh"]["zonation"],
+        serde_json::json!({"map": "zonation"})
+    );
+    Scene::from_value(value.clone(), &data("scene-lobules.json")).unwrap();
+    value["mesh"]["zonation"] = serde_json::json!({"map": "z", "um_per_px": 2});
+    let e = Scene::from_value(value, &data("scene-lobules.json")).unwrap_err();
+    assert!(matches!(e, contracts::ContractError::Parse { .. }), "{e:?}");
+    assert!(e.to_string().contains("um_per_px"), "{e}");
 }
 
 #[test]
@@ -1141,5 +1157,160 @@ fn linear_rtol_default_and_bounds() {
             .to_string();
         assert!(e.contains("solver.linear_rtol"), "{rtol}: {e}");
         assert!(e.contains("(0, 1)"), "{rtol}: {e}");
+    }
+}
+
+#[test]
+fn slide_field_round_trips() {
+    let with: serde_json::Value = serde_json::json!({
+        "version": "scene/1",
+        "dimension": 2,
+        "units": {"length": "um"},
+        "mesh": {"format": "gmsh", "path": "mesh.msh"},
+        "slide": {"name": "mouse_apap_281mg_m1_he", "um_per_px": 0.2210677572676025}
+    });
+    let scene = Scene::from_value(with.clone(), &data("scene-slide.json")).unwrap();
+    let slide = scene.slide.clone().unwrap();
+    assert_eq!(slide.name, "mouse_apap_281mg_m1_he");
+    assert_eq!(slide.um_per_px, 0.2210677572676025);
+    assert_eq!(
+        serde_json::to_value(&scene).unwrap()["slide"],
+        with["slide"]
+    );
+    assert!(schema_accepts(
+        contracts::schema_scene(),
+        "scene-slide.json"
+    ));
+    // Without it the scene is as before and writes no key.
+    let scene = Scene::load(data("scene-minimal.json")).unwrap();
+    assert!(scene.slide.is_none());
+    assert!(serde_json::to_value(&scene).unwrap().get("slide").is_none());
+}
+
+#[test]
+fn invalid_slide_is_refused() {
+    let err = |slide: serde_json::Value| {
+        let mut value = json("scene-slide.json");
+        value["slide"] = slide;
+        Scene::from_value(value, &data("scene-slide.json"))
+            .unwrap_err()
+            .to_string()
+    };
+    for px in [0.0, -0.2] {
+        assert_eq!(
+            err(serde_json::json!({"name": "s", "um_per_px": px})),
+            format!("slide: um_per_px must be > 0 and finite, got {px}")
+        );
+    }
+    // JSON has no NaN: it arrives as null, which is no number.
+    assert!(err(serde_json::json!({"name": "s", "um_per_px": f64::NAN})).contains("null"));
+    assert_eq!(
+        err(serde_json::json!({"name": "", "um_per_px": 0.2})),
+        "slide: name must not be empty"
+    );
+    let nan = contracts::Slide {
+        name: "s".into(),
+        um_per_px: f64::NAN,
+    };
+    assert!(nan.check().unwrap_err().to_string().contains("NaN"));
+    // The result carries the same rule.
+    let mut meta = json("result-meta-minimal.json");
+    meta["slide"] = serde_json::json!({"name": "s", "um_per_px": 0.0});
+    let meta: ResultMeta = serde_json::from_value(meta).unwrap();
+    assert!(
+        meta.check()
+            .unwrap_err()
+            .to_string()
+            .contains("um_per_px must be > 0")
+    );
+}
+
+#[test]
+fn lobules_3d_default_axial() {
+    let scene = Scene::load(data("scene-lobules-3d.json")).unwrap();
+    assert_eq!(scene.dimension, 3);
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules: {:?}", scene.mesh)
+    };
+    assert_eq!(spec.axial, None);
+    assert_eq!(
+        spec.axial(),
+        AxialSpec {
+            height_um: 600.0,
+            spacing_um: 300.0
+        }
+    );
+    let scene = Scene::load(data("scene-lobules-3d-axial.json")).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules: {:?}", scene.mesh)
+    };
+    assert_eq!(
+        spec.axial(),
+        AxialSpec {
+            height_um: 150.0,
+            spacing_um: 75.0
+        }
+    );
+    // Written back as read: no axial when there was none.
+    for f in ["scene-lobules-3d.json", "scene-lobules-3d-axial.json"] {
+        let text = std::fs::read_to_string(data(f)).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let scene = Scene::load(data(f)).unwrap();
+        assert_eq!(serde_json::to_value(&scene).unwrap(), original, "{f}");
+        assert!(schema_accepts(contracts::schema_scene(), f), "{f}");
+    }
+    // A key of the axial extent alone takes the default of the other.
+    let mut value = json("scene-lobules-3d.json");
+    value["mesh"]["axial"] = serde_json::json!({"spacing_um": 100});
+    let scene = Scene::from_value(value, &data("scene-lobules-3d.json")).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules")
+    };
+    assert_eq!(spec.axial().height_um, 600.0);
+    assert_eq!(spec.axial().spacing_um, 100.0);
+}
+
+#[test]
+fn dimension_rules_of_the_sources() {
+    for (file, message) in [
+        (
+            "scene-bad-axial-2d.json",
+            "mesh.axial is for scenes of dimension 3, this scene has dimension 2",
+        ),
+        (
+            "scene-bad-axial-height.json",
+            "mesh.axial.height_um must be > 0, got 0",
+        ),
+        (
+            "scene-bad-axial-spacing.json",
+            "mesh.axial.spacing_um must be > 0, got 0",
+        ),
+        (
+            "scene-bad-polygons-3d.json",
+            "mesh.format polygons is 2D: a scene of dimension 3 takes a gmsh or a lobules mesh",
+        ),
+        (
+            "scene-bad-maps-3d.json",
+            "maps are 2D rasters: a scene of dimension 3 takes none (the zonation of a lobules \
+             mesh is generated)",
+        ),
+    ] {
+        match Scene::load(data(file)) {
+            Err(ContractError::Invalid(m)) => assert_eq!(m, message, "{file}"),
+            other => panic!("{file}: {other:?}"),
+        }
+    }
+    let mut value = json("scene-minimal.json");
+    value["dimension"] = serde_json::json!(3);
+    Scene::from_value(value, &data("scene-minimal.json")).unwrap();
+    let mut value = json("scene-lobules-3d-axial.json");
+    value["mesh"]["axial"]["spacing_um"] = serde_json::json!(-1.0);
+    let e = Scene::from_value(value, &data("scene-lobules-3d-axial.json")).unwrap_err();
+    assert_eq!(e.to_string(), "mesh.axial.spacing_um must be > 0, got -1");
+    for f in [
+        "scene-bad-axial-height.json",
+        "scene-bad-axial-spacing.json",
+    ] {
+        assert!(!schema_accepts(contracts::schema_scene(), f), "{f}");
     }
 }

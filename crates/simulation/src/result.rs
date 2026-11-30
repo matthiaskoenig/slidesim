@@ -212,6 +212,7 @@ impl ResultLayout {
                             })
                             .collect(),
                         raster: raster.as_ref().map(Raster::meta),
+                        slide: simulation.slide().cloned(),
                     };
                     ResultLayout {
                         meta,

@@ -7,6 +7,10 @@
 //! aperture of zero width, through which nothing flows. Splitting the vertex into one per fan
 //! (at the same coordinates) makes the fans meet at the point only geometrically: fields are
 //! discontinuous there, and the fans are joined through the rest of the mesh only.
+//!
+//! The split is 2D only: a 3D mesh is used as it is. The mesher's 3D lobules keep their tubes at
+//! least `2 wall_um` apart and off the lateral border (its clearance checks), so their walls
+//! never touch at a point or along an edge.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1,0 +1,187 @@
+import { describe, expect, test } from 'vitest'
+import { extent, FrameLoader, isAbort, type Layer } from '../src/ui/frames'
+import type { ResultSource } from '../src/source/types'
+
+interface Read {
+  id: string
+  t: number
+  signal: AbortSignal | undefined
+  resolve: (values: Float64Array) => void
+  reject: (error: Error) => void
+}
+
+/** A source whose reads wait until the test answers them. */
+function fakeSource(): { source: ResultSource; reads: Read[] } {
+  const reads: Read[] = []
+  const read = (id: string, t: number, signal?: AbortSignal) =>
+    new Promise<Float64Array>((resolve, reject) => {
+      reads.push({ id, t, signal, resolve, reject })
+      signal?.addEventListener('abort', () => {
+        reject(signal.reason as Error)
+      })
+    })
+  const source = {
+    field: read,
+    cells: (name: string, t: number, signal?: AbortSignal) => read(`cells:${name}`, t, signal),
+  } as unknown as ResultSource
+  return { source, reads }
+}
+
+const S: Layer = { kind: 'field', id: 'S' }
+const tick = () => new Promise((done) => setTimeout(done, 0))
+
+describe('frame loader', () => {
+  test('at_most_four_in_flight_the_urgent_first', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source)
+    const loads = [0, 1, 2, 3, 4, 5].map((t) => loader.load(S, t))
+    const urgent = loader.load(S, 9, { urgent: true })
+    expect(reads.map((r) => r.t)).toEqual([0, 1, 2, 3])
+    expect(loader.busy).toBe(7)
+    reads[0]?.resolve(Float64Array.of(1, 2))
+    await tick()
+    expect(reads.map((r) => r.t)).toEqual([0, 1, 2, 3, 9])
+    reads[4]?.resolve(Float64Array.of(9))
+    expect(await urgent).toEqual(Float64Array.of(9))
+    for (const r of reads.slice(1, 4)) r.resolve(new Float64Array(1))
+    await tick()
+    expect(reads.map((r) => r.t)).toEqual([0, 1, 2, 3, 9, 4, 5])
+    for (const r of reads.slice(5)) r.resolve(new Float64Array(1))
+    await Promise.all(loads)
+    expect(loader.busy).toBe(0)
+  })
+
+  test('one_read_per_frame_and_a_cache', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source)
+    const a = loader.load(S, 2)
+    const b = loader.load(S, 2, { urgent: true })
+    expect(reads).toHaveLength(1)
+    reads[0]?.resolve(Float64Array.of(3, NaN, -1))
+    expect(await a).toBe(await b)
+    expect(await loader.load(S, 2)).toBe(await a)
+    expect(reads).toHaveLength(1)
+    expect(loader.extent(S, 2)).toEqual([-1, 3])
+    // the cells of the same name are another layer
+    void loader.load({ kind: 'cells', id: 'S' }, 2)
+    expect(reads[1]?.id).toBe('cells:S')
+  })
+
+  test('cancelled_when_every_caller_gave_up', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source)
+    const one = new AbortController()
+    const two = new AbortController()
+    const a = loader.load(S, 0, { signal: one.signal })
+    const b = loader.load(S, 0, { signal: two.signal })
+    one.abort()
+    await expect(a).rejects.toSatisfy(isAbort)
+    expect(reads[0]?.signal?.aborted).toBe(false)
+    two.abort()
+    await expect(b).rejects.toSatisfy(isAbort)
+    expect(reads[0]?.signal?.aborted).toBe(true)
+    // a new caller gets a read of its own
+    const c = loader.load(S, 0)
+    expect(reads).toHaveLength(2)
+    reads[1]?.resolve(Float64Array.of(5))
+    expect(await c).toEqual(Float64Array.of(5))
+  })
+
+  test('a_queued_load_given_up_never_reads', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source, { concurrency: 1 })
+    const first = loader.load(S, 0)
+    const controller = new AbortController()
+    const queued = loader.load(S, 1, { signal: controller.signal })
+    controller.abort()
+    await expect(queued).rejects.toSatisfy(isAbort)
+    reads[0]?.resolve(Float64Array.of(1))
+    await first
+    await tick()
+    expect(reads.map((r) => r.t)).toEqual([0])
+    expect(loader.busy).toBe(0)
+  })
+
+  test('the_cache_is_bounded_by_bytes', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source, { cacheBytes: 16 })
+    for (const t of [0, 1, 2]) {
+      const load = loader.load(S, t)
+      reads.at(-1)?.resolve(Float64Array.of(t))
+      await load
+    }
+    expect(loader.peek(S, 0)).toBeUndefined()
+    expect(loader.peek(S, 1)).toEqual(Float64Array.of(1))
+    expect(loader.peek(S, 2)).toEqual(Float64Array.of(2))
+    // the extents stay
+    expect(loader.extent(S, 0)).toEqual([0, 0])
+  })
+
+  test('a_frame_stored_twice_is_counted_once', async () => {
+    // a read which ignores its abort once its bytes are there (zarr.ts checks the signal only
+    // before and during the read)
+    const reads: ((values: Float64Array) => void)[] = []
+    const source = {
+      field: () => new Promise<Float64Array>((resolve) => reads.push(resolve)),
+    } as unknown as ResultSource
+    const loader = new FrameLoader(source, { cacheBytes: 64 })
+    const controller = new AbortController()
+    const given = loader.load(S, 0, { signal: controller.signal })
+    controller.abort()
+    await expect(given).rejects.toSatisfy(isAbort)
+    const again = loader.load(S, 0)
+    expect(reads).toHaveLength(2)
+    reads[0]?.(Float64Array.of(1, 2))
+    reads[1]?.(Float64Array.of(1, 2))
+    await again
+    await tick()
+    expect(loader.cachedBytes).toBe(16)
+    // and the cache still holds frames up to its bound
+    for (const t of [1, 2, 3]) {
+      const load = loader.load(S, t)
+      reads.at(-1)?.(Float64Array.of(t, t))
+      await load
+    }
+    expect(loader.cachedBytes).toBe(64)
+    expect(loader.peek(S, 0)).toEqual(Float64Array.of(1, 2))
+  })
+
+  test('a_failed_read_rejects_and_is_not_cached', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source)
+    const load = loader.load(S, 0)
+    reads[0]?.reject(new Error('gone'))
+    await expect(load).rejects.toThrow('gone')
+    void loader.load(S, 0)
+    expect(reads).toHaveLength(2)
+  })
+
+  test('a_scan_keeps_the_extent_and_not_the_values', async () => {
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader(source)
+    // a frame the canvas shows stays; a frame read for the range only leaves its extent
+    const shown = loader.load(S, 0)
+    const scanned = loader.load(S, 1, { keep: false })
+    reads[0]?.resolve(Float64Array.of(1, 2))
+    reads[1]?.resolve(Float64Array.of(-5, 7))
+    await Promise.all([shown, scanned])
+    expect(loader.peek(S, 0)).toEqual(Float64Array.of(1, 2))
+    expect(loader.peek(S, 1)).toBeUndefined()
+    expect(loader.extent(S, 1)).toEqual([-5, 7])
+    expect(loader.cachedBytes).toBe(16)
+    // asked for by both: kept
+    const scan = loader.load(S, 2, { keep: false })
+    const show = loader.load(S, 2, { urgent: true })
+    reads[2]?.resolve(Float64Array.of(3))
+    await Promise.all([scan, show])
+    expect(loader.peek(S, 2)).toEqual(Float64Array.of(3))
+    // a cached frame is the scan's answer at once
+    expect(await loader.load(S, 0, { keep: false })).toEqual(Float64Array.of(1, 2))
+    expect(reads).toHaveLength(3)
+  })
+
+  test('extent_of_finite_values', () => {
+    expect(extent(Float64Array.of(NaN, 2, -Infinity, -3))).toEqual([-3, 2])
+    expect(extent(Float64Array.of(NaN))).toBeUndefined()
+  })
+})

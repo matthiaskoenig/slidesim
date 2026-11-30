@@ -1,11 +1,98 @@
-//! Helpers of the end to end tests: reading the `.vtu` files of a run (raw appended data, 64 bit
-//! headers, one piece per process).
+//! Helpers of the end to end tests: running the binary (`slidesim`, `slidesim_parallel`, their
+//! arguments) and reading the `.vtu` files of a run (raw appended data, 64 bit headers, one piece
+//! per process).
 
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
+use test_support::{Mpiexec, Run, run_with_timeout};
+
+/// How long one run may take: a hang (processes waiting for one which failed) fails the test.
+pub const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// `slidesim` with `args`, on one process, without `LD_LIBRARY_PATH` (it finds PETSc and libCEED
+/// by its rpath) and with the C compiler cache [`c_cache`].
+pub fn slidesim(args: &[String]) -> Run {
+    slidesim_with_env(args, &[])
+}
+
+/// The C compiler cache of the tests: in the target directory, not the user's cache.
+pub fn c_cache() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
+}
+
+/// [`slidesim`] with the environment variables `env` (name, value), on one thread unless `env`
+/// sets `SLIDESIM_THREADS` (the tests run beside each other).
+pub fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+    cmd.args(args)
+        .env_remove("LD_LIBRARY_PATH")
+        .env("SBMLSIM_C_CACHE", c_cache())
+        .env("SLIDESIM_THREADS", "1")
+        .envs(env.iter().copied());
+    finished(run_with_timeout(cmd, TIMEOUT))
+}
+
+/// `slidesim` on `ranks` processes, or `None` without `mpiexec`.
+pub fn slidesim_parallel(ranks: usize, args: &[String]) -> Option<Run> {
+    slidesim_parallel_with_env(ranks, args, &[])
+}
+
+/// [`slidesim_parallel`] with the environment variables `env` (name, value), one thread per
+/// process unless `env` sets `SLIDESIM_THREADS`.
+pub fn slidesim_parallel_with_env(
+    ranks: usize,
+    args: &[String],
+    env: &[(&str, &Path)],
+) -> Option<Run> {
+    let Some(mpiexec) = Mpiexec::find() else {
+        eprintln!("skipped: no mpiexec");
+        return None;
+    };
+    let mut cmd = mpiexec.command(ranks, env!("CARGO_BIN_EXE_slidesim"));
+    cmd.args(args)
+        .env_remove("LD_LIBRARY_PATH")
+        .env("SBMLSIM_C_CACHE", c_cache())
+        .env("SLIDESIM_THREADS", "1")
+        .envs(env.iter().copied());
+    Some(finished(run_with_timeout(cmd, TIMEOUT)))
+}
+
+/// `run`, which did not time out.
+pub fn finished(run: Run) -> Run {
+    assert!(
+        run.status.is_some(),
+        "timed out after {TIMEOUT:?}:\n{}\n{}",
+        run.stdout,
+        run.stderr
+    );
+    run
+}
+
+/// Asserts that `run` exited with 0, else shows its status and output.
+pub fn assert_success(run: &Run) {
+    assert!(
+        run.status.unwrap().success(),
+        "{:?}:\n{}\n{}",
+        run.status,
+        run.stdout,
+        run.stderr
+    );
+}
+
+/// `slidesim mesh <scene> --out <out>`.
+pub fn mesh_args(scene: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "mesh".to_string(),
+        scene.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]
+}
 
 /// The study `path` with its scene and cell model as absolute paths, changed by `change`,
 /// written into `dir` as `<name>.study.json`.
@@ -164,10 +251,11 @@ pub fn relative_difference(a: &[f64], b: &[f64]) -> f64 {
         / scale
 }
 
-/// The names of the cell data arrays of the `.vtu` file `path` (of its first piece).
+/// The names of the cell data arrays of the `.vtu` file `path` (of its first piece; with
+/// appended data or ASCII).
 pub fn vtu_names(path: &Path) -> Vec<String> {
     let bytes = std::fs::read(path).unwrap();
-    let marker = find(&bytes, b"<AppendedData", 0).expect("appended data");
+    let marker = find(&bytes, b"<AppendedData", 0).unwrap_or(bytes.len());
     let text = String::from_utf8_lossy(&bytes[..marker]).into_owned();
     let start = text.find("<CellData").expect("cell data");
     let end = start

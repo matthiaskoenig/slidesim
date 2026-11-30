@@ -21,7 +21,8 @@ jobs:
   bundle:
     # The browser build of the lobule demo (scripts/wasm/build.sh --browser, then bundle.sh):
     # slidesim.wasm against the wasi dependencies, which the job wasm of ci.yml caches under the
-    # same key (built here on a miss), and sbmlsim-core's modules. Nothing of it is committed.
+    # same key (built here on a miss), sbmlsim-core's modules and the viewer's build. Nothing of
+    # it is committed.
     name: bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -72,16 +73,106 @@ jobs:
       - name: Build
         run: scripts/wasm/build.sh --browser
       - name: Bundle the lobule demo
-        run: scripts/wasm/bundle.sh bundle/lobule
+        # the page is the viewer in live mode: bundle.sh builds the viewer beside the modules
+        run: |
+          npm ci --prefix viewer
+          scripts/wasm/bundle.sh bundle/lobule
       - uses: actions/upload-artifact@v6
         with:
           name: lobule-demo
           path: bundle/lobule
           retention-days: 7
 
+  example:
+    # The viewer's page (docs/viewer/app) with its example: the native slidesim, built against the
+    # native dependencies of the Open MPI leg of the job check of ci.yml from the same cache (built
+    # here on a miss), runs testdata/studies/lobules/viewer_example.study.json (the default lobule,
+    # 30 min, an output every minute), and scripts/viewer/bundle.sh puts its store beside the
+    # page with the viewer's build. Nothing of it is committed.
+    name: example
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # as the env of ci.yml: the key of its native dependencies
+      DEPS_MODE: check
+      MPI_PACKAGES: openmpi-bin libopenmpi-dev
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y $MPI_PACKAGES pkg-config python3 cmake m4
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install wasi-sdk
+        # bindgen uses wasi-sdk's libclang for every target (petsc-sys/build.rs).
+        run: |
+          . deps/versions.env
+          WASI_SDK_PATH="$RUNNER_TEMP/wasi-sdk"
+          archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
+          echo "$WASI_SDK_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$WASI_SDK_PATH"
+          tar xzf "$archive" --strip-components=1 -C "$WASI_SDK_PATH"
+          rm "$archive"
+          echo "WASI_SDK_PATH=$WASI_SDK_PATH" >> "$GITHUB_ENV"
+      - name: Native dependencies cache key
+        # As the job check of ci.yml computes it on this image.
+        id: deps-key
+        run: |
+          . /etc/os-release
+          mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show $MPI_PACKAGES)"
+          versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
+          echo "key=deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore native dependencies
+        id: deps-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: deps/install
+          key: ${{ steps.deps-key.outputs.key }}
+      - name: Build native dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: scripts/deps/build-native.sh ${{ env.DEPS_MODE }}
+      - name: Save native dependencies
+        # As the job check of ci.yml does, which may have saved them under the same key meanwhile.
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: deps/install
+          key: ${{ steps.deps-key.outputs.key }}
+      - name: Cache the Cargo registry and target directory
+        # The release build's dependencies, saved by main only, as in ci.yml.
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ steps.deps-key.outputs.key }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build slidesim
+        run: |
+          . deps/install/native-check/env.sh
+          cargo build --release --locked -p slidesim
+      - name: Run the example
+        # Open MPI's hwloc without its GL probe (the X server), as in ci.yml.
+        env:
+          HWLOC_COMPONENTS: -gl
+        run: |
+          . deps/install/native-check/env.sh
+          target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out "$RUNNER_TEMP/example"
+      - name: Bundle the viewer's page
+        run: |
+          npm ci --prefix viewer
+          scripts/viewer/bundle.sh bundle/viewer "$RUNNER_TEMP/example/result.zarr"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: viewer-page
+          path: bundle/viewer
+          retention-days: 7
+
   docs:
     name: docs
-    needs: bundle
+    needs: [bundle, example]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -103,6 +194,12 @@ jobs:
         with:
           name: lobule-demo
           path: site/demo/lobule
+      - name: Add the viewer's page with its example
+        # beside the page of docs/viewer/app, which the build copied to site/viewer/app
+        uses: actions/download-artifact@v7
+        with:
+          name: viewer-page
+          path: site/viewer/app
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

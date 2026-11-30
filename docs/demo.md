@@ -7,7 +7,8 @@ libCEED and Mmg in WebAssembly) meshes a parametric liver lobule, solves the per
 the SPT study on it, the transport of the substrate S and the product P with the SPT cell model
 in every element. Nothing is sent to a server: the page compiles the cell model from its SBML with
 sbmlsim-core's compiler, and the mesh, the flow, the fields and the cells are computed on your
-computer, in a worker beside the page.
+computer, in a worker beside the page. The page is slidesim's [viewer](viewer.md) in live mode:
+every output time appears as it is computed, and the time bar reaches all of them.
 
 ## What it shows
 
@@ -27,19 +28,29 @@ computer, in a worker beside the page.
   solves to `1e-6`, an output every minute. **Cores**: the cores of the run (see
   [On all cores](#on-all-cores)).
 
-Start meshes and runs; Stop ends the run at once. **Show** selects a field (P1 values at the
-vertices, interpolated) or a value of the cells (one per element: the states of the model, its
-parameters such as `position` from the zonation, and `protein`). The colour scale spans the values
-of the current output time; a value which is the same everywhere (a field at the start, a constant
-parameter) is drawn in the middle colour of the scale, and the legend reads "constant" and the
-value. **Totals** are those of the run's `summary.json`
-([Running a study](usage.md#summaryjson)): the amount of each field in the lobule and what it
-received from the cells since the start (negative: taken up), the number of cells and the inflow
-through the portal veins.
+**Run** meshes and runs; **Stop** ends the run at once and keeps the output times computed so far.
+The panel shows the progress, the mode (the cores of the run, see [On all cores](#on-all-cores)),
+the wall time of the run in the cells, in the transport and in all, and where the run is. Its
+**Totals** are those of the run's `summary.json` ([Running a study](usage.md#summaryjson)) at the
+newest output time: the amount of each field in the lobule and what it received from the cells since
+the start (negative: taken up), the number of cells and the inflow through the portal veins (a dash
+until the first output time, so that the panel keeps its size while a run starts). Beside it the
+viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Variables**
+selects one or more fields (P1 values at the vertices, interpolated) or values of the cells (one
+per element: the states of the model, its parameters such as `position` from the zonation, and
+`protein`), each in a synchronized panel with its own colormap and range (by default over all times
+computed), with the lines of the veins and the mesh (on at first), the probe under the cursor and
+the time course of a pinned point. While the run goes on, the time bar ends at the newest output
+time and follows it, until you move the slider back; playback loops over the times computed so
+far (the loop toggle beside Play stops it at the last instead). All output times
+stay in the page's memory, at most 1 GB of them: a run which would keep more (many rings and a long
+duration) is refused once its mesh is made.
 
 On a laptop the default lobule simulates 30 minutes in under ten seconds; each ring of neighbours
 multiplies the mesh about seven times, and the time with it. Errors of slidesim (veins which would
-touch, a mesh the mesher cannot make) appear under the drawing with slidesim's message.
+touch, a mesh the mesher cannot make) appear in the panel with slidesim's message. The viewer
+needs WebGPU: a recent Chrome, Edge or Safari (version 26 or later), or Firefox on Windows or
+macOS.
 
 ## On all cores
 
@@ -47,8 +58,8 @@ The cell models of a split step are independent of each other, so the worker sha
 kernel workers, by default one core each: "4 cores" is the simulation's worker and 3 kernel
 workers. The results are bitwise those of one thread. The transport stays on one thread, so a run
 gains less than its cells do: [the browser on all cores](results/2026-11-browser-multicore.md)
-has the measurements. The line under the status shows the mode and the wall time of the
-run in the cells, in the transport and in total.
+has the measurements. The panel shows the mode and the wall time of the run in the cells, in the
+transport and in total.
 
 The kernel workers need `SharedArrayBuffer`, which a browser gives only to a cross-origin isolated
 page, and GitHub Pages cannot send the headers which isolate it. The demo's own service worker
@@ -68,7 +79,9 @@ The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declare
 `wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and
 [Running a study](usage.md#in-the-browser)): `lobuleScene` builds the scene of the parameters,
 `createSimulation` creates the simulation, and each `step()` advances to the next output time,
-whose `field(id)` and `cellValues(name)` the worker posts to the page. On an isolated page the
+whose `field(id)` and `cellValues(name)` the worker (`worker.mjs`) posts to the page, where the
+viewer keeps them as the output times of a `result/1` store
+([Development](development.md#live-mode)). On an isolated page the
 worker creates a `createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it
 to `createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which
 does not start, or cannot take the simulation (then the run is created again without it), leaves
@@ -77,14 +90,15 @@ until the page is reloaded.
 
 ## Building it locally
 
-The site's build in CI puts the browser build beside the page. Locally:
+The site's build in CI puts the browser build and the viewer's build beside the page. Locally:
 
 ```bash
 scripts/wasm/build.sh --browser              # slidesim.wasm and sbmlsim-core's modules
-scripts/wasm/bundle.sh target/wasm/demo/lobule
+npm ci --prefix viewer
+scripts/wasm/bundle.sh target/wasm/demo/lobule   # builds the viewer too
 python3 -m http.server --directory target/wasm/demo 8000
 # open http://localhost:8000/lobule/
 ```
 
-A copy of the site built without the bundle (`zensical serve`) has the page but not the modules:
-it says so when Start is pressed.
+A copy of the site built without the bundle (`zensical serve`) has the page but neither the
+viewer nor the modules: it says so.

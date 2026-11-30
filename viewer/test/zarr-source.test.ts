@@ -1,0 +1,367 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import FileSystemStore from '@zarrita/storage/fs'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import * as zarr from 'zarrita'
+import {
+  FIXTURE_CELL_VALUE,
+  fixtureCells,
+  fixtureField,
+  writeFixtureResult,
+} from '../scripts/fixture-result'
+import type { ResultMeta } from '../src/source/types'
+import { openZarrResult } from '../src/source/zarr'
+import { serve, type Served } from '../scripts/serve'
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const SLIDESIM = join(REPO, 'target/release/slidesim')
+
+/** A grid of `n` x `n` vertices 10 um apart, two counterclockwise triangles per square. */
+function grid(n: number): { vertices: Float64Array; triangles: Uint32Array } {
+  const vertices: number[] = []
+  const triangles: number[] = []
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      vertices.push(10 * j, 10 * i)
+    }
+  }
+  for (let i = 0; i + 1 < n; i++) {
+    for (let j = 0; j + 1 < n; j++) {
+      const a = i * n + j
+      triangles.push(a, a + 1, a + n + 1, a, a + n + 1, a + n)
+    }
+  }
+  return { vertices: Float64Array.from(vertices), triangles: Uint32Array.from(triangles) }
+}
+
+/** The bytes of a typed array. */
+function bytes(a: ArrayBufferView): Buffer {
+  return Buffer.from(a.buffer, a.byteOffset, a.byteLength)
+}
+
+/** `actual` equals `expected` bit for bit, of the same type. */
+function expectBitwise(name: string, actual: ArrayBufferView, expected: ArrayBufferView): void {
+  expect(actual.constructor.name, name).toBe(expected.constructor.name)
+  expect(actual.byteLength, name).toBe(expected.byteLength)
+  expect(bytes(actual).equals(bytes(expected)), name).toBe(true)
+}
+
+/** Counts the requests of the source: a fetch wrapper, as `openZarrResult` takes one. */
+function counting(): { fetch: (request: Request) => Promise<Response>; urls: string[] } {
+  const urls: string[] = []
+  return {
+    urls,
+    fetch: (request) => {
+      urls.push(request.url)
+      return fetch(request)
+    },
+  }
+}
+
+const TIMES = [0, 60, 120, 180]
+
+describe('the source of a result/1 store', () => {
+  let dir: string
+  let server: Served
+  const { vertices, triangles } = grid(4)
+  const V = vertices.length / 2
+  const N = triangles.length / 3
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-'))
+    await writeFixtureResult(join(dir, 'complete'), {
+      vertices,
+      triangles,
+      times: TIMES,
+      written: 4,
+    })
+    server = await serve(dir)
+  })
+
+  afterAll(async () => {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  test('zarr_source_reads_the_mesh_and_times', async () => {
+    const source = await openZarrResult(`${server.url}complete/result.zarr`)
+    expectBitwise('vertices', source.mesh.vertices, vertices)
+    expectBitwise('triangles', source.mesh.triangles, triangles)
+    const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
+    expectBitwise('element', source.mesh.element, element)
+    expectBitwise('cells/element', source.cellElement, element)
+    expect(Object.keys(source.mesh.tags).sort()).toEqual(['tissue', 'wall'])
+    expect(source.mesh.tags.tissue?.dim).toBe(2)
+    expectBitwise(
+      'tissue',
+      source.mesh.tags.tissue?.data ?? new Uint32Array(),
+      Uint32Array.from({ length: N }, (_, i) => i),
+    )
+    // triangle 0 is (0, 1, 5): its edges [0, 1], [0, 5], [1, 5]
+    expect(source.mesh.tags.wall?.dim).toBe(1)
+    expect(Array.from(source.mesh.tags.wall?.data ?? [])).toEqual([0, 1, 0, 5, 1, 5])
+    expectBitwise('times', source.times, Float64Array.from(TIMES))
+    expect(source.written()).toBe(4)
+    expect(source.meta.complete).toBe(true)
+    expect(source.meta.fields.map((f) => f.id)).toEqual(['S', 'P'])
+    expect(source.meta.cell_values).toEqual([FIXTURE_CELL_VALUE])
+  })
+
+  test('zarr_source_reads_one_time_of_one_field', async () => {
+    const requests = counting()
+    const source = await openZarrResult(`${server.url}complete/result.zarr`, {
+      fetch: requests.fetch,
+    })
+    requests.urls.length = 0
+    expectBitwise('S at 2', await source.field('S', 2), fixtureField('S', 2, V))
+    expect(requests.urls).toEqual([`${server.url}complete/result.zarr/fields/S/c/2/0`])
+
+    requests.urls.length = 0
+    const cells = await source.cells(FIXTURE_CELL_VALUE, 1)
+    expectBitwise('protein at 1', cells, fixtureCells(FIXTURE_CELL_VALUE, 1, N))
+    expect(requests.urls).toEqual([`${server.url}complete/result.zarr/cells/protein/c/1/0`])
+
+    await expect(source.field('T', 0)).rejects.toThrow(/no field T/)
+    await expect(source.cells('S', 0)).rejects.toThrow(/no cell value S/)
+    await expect(source.field('S', 1.5)).rejects.toThrow(/time index 1.5/)
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(source.field('P', 0, aborted.signal)).rejects.toThrow(/abort/i)
+  })
+
+  test('zarr_source_reads_a_partial_store', async () => {
+    const at = join(dir, 'partial')
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 2 })
+    const source = await openZarrResult(`${server.url}partial/result.zarr`)
+    expect(source.written()).toBe(2)
+    expect(source.meta.complete).toBe(false)
+    expect(source.times.length).toBe(4)
+    expectBitwise('S at 1', await source.field('S', 1), fixtureField('S', 1, V))
+    await expect(source.field('S', 2)).rejects.toThrow(/time index 2 is not written \(2 of 4\)/)
+    await expect(source.field('S', 3)).rejects.toThrow(/time index 3 is not written/)
+    await expect(source.cells(FIXTURE_CELL_VALUE, 3)).rejects.toThrow(/not written/)
+
+    // a refresh without news emits nothing
+    let changes = 0
+    const off = source.on('change', () => changes++)
+    await source.refresh()
+    expect(changes).toBe(0)
+
+    // the run goes on: a refresh extends the times, once
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 4 })
+    await source.refresh()
+    expect(changes).toBe(1)
+    expect(source.written()).toBe(4)
+    expect(source.meta.complete).toBe(true)
+    expectBitwise('S at 3', await source.field('S', 3), fixtureField('S', 3, V))
+    off()
+    await source.refresh()
+    expect(changes).toBe(1)
+  })
+
+  test('zarr_source_refreshes_one_at_a_time', async () => {
+    // The first refresh's answer (written 1) is held by the server while the run writes on
+    // (written 3) and a second refresh starts. The second waits for the first and then reads
+    // the news: one change, and the first's older answer is not taken for a rewritten store.
+    const at = join(dir, 'growing')
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 1 })
+    let holdNext = false
+    let arrived: () => void = () => undefined
+    const asked = new Promise<void>((done) => (arrived = done))
+    let release: () => void = () => undefined
+    const held = new Promise<void>((done) => (release = done))
+    const slow = await serve(dir, {
+      before: async (path) => {
+        if (holdNext && path === '/growing/result.zarr/zarr.json') {
+          holdNext = false
+          arrived()
+          await held
+        }
+      },
+    })
+    try {
+      const source = await openZarrResult(`${slow.url}growing/result.zarr`)
+      let changes = 0
+      source.on('change', () => changes++)
+      holdNext = true
+      const first = source.refresh()
+      await asked
+      await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 3 })
+      const second = source.refresh()
+      await new Promise((done) => setTimeout(done, 50))
+      expect(changes).toBe(0)
+      release()
+      await Promise.all([first, second])
+      expect(changes).toBe(1)
+      expect(source.written()).toBe(3)
+
+      await Promise.all([source.refresh(), source.refresh()])
+      expect(changes).toBe(1)
+    } finally {
+      release()
+      await slow.close()
+    }
+  })
+
+  test('zarr_source_reads_ids_above_2_53_exactly', async () => {
+    const firstId = 2n ** 60n
+    await writeFixtureResult(join(dir, 'large-ids'), {
+      vertices,
+      triangles,
+      times: TIMES,
+      written: 1,
+      firstId,
+    })
+    const source = await openZarrResult(`${server.url}large-ids/result.zarr`)
+    const ids = BigUint64Array.from({ length: N }, (_, i) => firstId + BigInt(i))
+    expectBitwise('element', source.mesh.element, ids)
+    expectBitwise('cells/element', source.cellElement, ids)
+    expect(source.cellElement[N - 1]).toBe(2n ** 60n + BigInt(N - 1))
+  })
+
+  test('zarr_source_reads_a_store_without_cells', async () => {
+    const at = join(dir, 'no-cells')
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 4, cells: false })
+    const source = await openZarrResult(`${server.url}no-cells/result.zarr`)
+    expect(source.cellElement).toEqual(new BigUint64Array())
+    expect(source.meta.cell_values).toEqual([])
+    expectBitwise('S at 3', await source.field('S', 3), fixtureField('S', 3, V))
+    await expect(source.cells(FIXTURE_CELL_VALUE, 0)).rejects.toThrow(/no cell value protein/)
+  })
+
+  test('zarr_source_refuses_what_is_not_result_1', async () => {
+    await expect(openZarrResult(`${server.url}missing/result.zarr`)).rejects.toThrow(
+      /no result\/1 store at .*missing\/result\.zarr/,
+    )
+    const at = join(dir, 'other')
+    const path = await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 1 })
+    const root = JSON.parse(await readFile(join(path, 'zarr.json'), 'utf8')) as {
+      attributes: Omit<ResultMeta, 'version'> & { version: string }
+    }
+    root.attributes.version = 'result/2'
+    await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /version result\/2, not result\/1/,
+    )
+  })
+
+  test('zarr_source_read_aborted_in_flight_rejects_and_the_source_lives_on', async () => {
+    // the chunk of S at 2 is held by the server until the read is aborted
+    let arrived: () => void = () => undefined
+    const asked = new Promise<void>((done) => (arrived = done))
+    let release: () => void = () => undefined
+    const held = new Promise<void>((done) => (release = done))
+    const slow = await serve(dir, {
+      before: async (path) => {
+        if (path.endsWith('/fields/S/c/2/0')) {
+          arrived()
+          await held
+        }
+      },
+    })
+    try {
+      const source = await openZarrResult(`${slow.url}complete/result.zarr`)
+      const abort = new AbortController()
+      const read = source.field('S', 2, abort.signal)
+      await asked
+      abort.abort()
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+      release()
+      expectBitwise('S at 2', await source.field('S', 2), fixtureField('S', 2, V))
+      expectBitwise('P at 0', await source.field('P', 0), fixtureField('P', 0, V))
+    } finally {
+      release()
+      await slow.close()
+    }
+  })
+
+  test.skipIf(!existsSync(SLIDESIM))(
+    'zarr_source_matches_slidesim_run',
+    async () => {
+      // The default lobule (testdata/studies/lobules/scene.json) with the SPT model, for 3 outputs
+      // over 10 min.
+      const lobules = join(REPO, 'testdata/studies/lobules')
+      const study = JSON.parse(await readFile(join(lobules, 'spt_quick.study.json'), 'utf8')) as {
+        scene: string
+        cells: { model: string }
+        time: { end: number; outputs: number[] }
+      }
+      study.scene = join(lobules, study.scene)
+      study.cells.model = join(lobules, study.cells.model)
+      study.time.end = 600
+      study.time.outputs = [0, 300, 600]
+      const run = join(dir, 'run')
+      const file = join(dir, 'run.study.json')
+      await writeFile(file, JSON.stringify(study))
+      const done = spawnSync(SLIDESIM, ['run', file, '--out', run], {
+        encoding: 'utf8',
+        timeout: 120_000,
+        env: { ...process.env, HWLOC_COMPONENTS: '-gl' },
+      })
+      expect(done.status, `${done.stdout}\n${done.stderr}`).toBe(0)
+
+      const path = join(run, 'result.zarr')
+      const source = await openZarrResult(`${server.url}${relative(dir, path)}`)
+      const store = zarr.root(new FileSystemStore(path))
+      const group = await zarr.open.v3(store, { kind: 'group' })
+      const meta = group.attrs as unknown as ResultMeta
+      expect(source.meta).toEqual(meta)
+      expect(meta.written).toBe(3)
+      const read = async (name: string) =>
+        (await zarr.get(await zarr.open.v3(store.resolve(name), { kind: 'array' }))).data
+      const chunk = async (name: string, t: number) =>
+        (await zarr.get(await zarr.open.v3(store.resolve(name), { kind: 'array' }), [t, null])).data
+
+      expectBitwise('time', source.times, (await read('time')) as Float64Array)
+      expectBitwise('vertices', source.mesh.vertices, (await read('mesh/vertices')) as Float64Array)
+      expectBitwise(
+        'triangles',
+        source.mesh.triangles,
+        (await read('mesh/triangles')) as Uint32Array,
+      )
+      expectBitwise('element', source.mesh.element, (await read('mesh/element')) as BigUint64Array)
+      expectBitwise(
+        'cells/element',
+        source.cellElement,
+        (await read('cells/element')) as BigUint64Array,
+      )
+      expect(Object.keys(source.mesh.tags).sort()).toEqual(meta.tags.map((t) => t.name).sort())
+      for (const tag of meta.tags) {
+        expect(source.mesh.tags[tag.name]?.dim).toBe(tag.dim)
+        expectBitwise(
+          tag.name,
+          source.mesh.tags[tag.name]?.data ?? new Uint32Array(),
+          (await read(`mesh/tags/${tag.name}`)) as Uint32Array,
+        )
+      }
+      expect(meta.fields.length).toBeGreaterThan(0)
+      expect(meta.cell_values.length).toBeGreaterThan(0)
+      for (let t = 0; t < meta.written; t++) {
+        for (const { id } of meta.fields) {
+          const values = await source.field(id, t)
+          expectBitwise(
+            `${id} at ${String(t)}`,
+            values,
+            (await chunk(`fields/${id}`, t)) as Float64Array,
+          )
+        }
+        for (const name of meta.cell_values) {
+          const values = await source.cells(name, t)
+          expectBitwise(
+            `${name} at ${String(t)}`,
+            values,
+            (await chunk(`cells/${name}`, t)) as Float64Array,
+          )
+        }
+      }
+      // the run moved: S is not uniform at the last time
+      const S = await source.field('S', 2)
+      expect(Math.max(...S)).toBeGreaterThan(Math.min(...S))
+    },
+    180_000,
+  )
+})

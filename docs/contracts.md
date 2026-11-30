@@ -37,10 +37,34 @@ the tissue.
 | Key | Meaning |
 | --- | --- |
 | `version` | exactly `scene/1` |
-| `dimension` | 2 or 3; the solvers take 2D triangle meshes, 3D meshes come in a later milestone |
+| `dimension` | 2 or 3; the solvers take 2D triangle meshes until part B of the 3D work. A scene of dimension 3 takes a `gmsh` or a `lobules` mesh (not `polygons`) and no `maps` |
 | `units.length` | `um`, the only unit of the mesh coordinates |
 | `mesh` | where the mesh comes from, by `format`: `gmsh`, `polygons` or `lobules`, see below |
 | `maps` | raster maps over the tissue (optional), see below |
+| `slide` | optional `{name, um_per_px}`: the slide whose um frame the scene uses, see below |
+
+### Slide frame
+
+A scene made from a slide names it in `slide`: `name` (non-empty, the name in the slide store, e.g.
+`mouse_apap_281mg_m1_he`) and `um_per_px` (> 0, finite), the pixel size of level 0 of the slide.
+The um frame of such a scene is the pixel frame of level 0 times `um_per_px`, x along the columns
+and y along the rows, with the centre of level-0 pixel (row i, col j) at `(j, i) * um_per_px`
+(pixel edges at half-integers, as slideviz `mesh/polygons.py` writes the polygons). So a viewer
+places level 0 of the slide image with its pixel (0, 0) centred at the um origin and scales it by
+`um_per_px`. A coarser level k (pixels 2^k times as large) is not placed by its factor alone: its
+pixel j along an axis covers the level-0 pixels `j 2^k` to `j 2^k + 2^k - 1`, so its centre is at
+`(j 2^k + (2^k - 1) / 2) * um_per_px`, and its pixel (0, 0) is centred `(2^k - 1) / 2` level-0
+pixels from the um origin. This is not the `origin_um` of a map, which is the centre of the map's
+own pixel (0, 0). A scene without `slide` has no slide frame, and neither has its result. The
+slidesim run copies `slide` verbatim into the `result/1` attributes.
+
+The three slide fields of `testdata/studies/slide_fields/` (`000mg_m1`, `281mg_m1`, `500mg_m1`)
+carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025, the
+`PhysicalSizeX` and `PhysicalSizeY` (equal) of the level-0 image in `OME/METADATA.ome.xml` of each
+slide's Zarr store in the slide data (`$SLIDEVIZ_DATA`, see the README of that folder). It
+matches the maps, which are on the working grid of `zonation_layers.py` at about level 3 of the
+pyramid: their pixel is 8 times that of level 0 (1.7685421 um) to 2.4e-5 relative for `281mg_m1`
+(1.7685842 um), 1.7e-4 for `000mg_m1` (1.7688478 um) and 1.4e-4 for `500mg_m1` (1.7687866 um).
 
 ### Mesh sources
 
@@ -79,7 +103,8 @@ lengths in um.
 | `outer_tag` | edge tag of the outer boundary |
 | `area_tag` | area tag of the tissue |
 | `size` | `wall_um` (default 5) and `interior_um` (default 20), `0 < wall_um <= interior_um` |
-| `zonation` | `map`, the id of the generated zonation map (0 periportal to 1 pericentral), and `um_per_px` (default 2) |
+| `zonation` | `map`, the id of the generated zonation map (0 periportal to 1 pericentral) |
+| `axial` | scenes of dimension 3 only: `height_um` (> 0, default 600), the height of the filled volume, and `spacing_um` (> 0, default 300), the spacing of the control heights at which every vein is displaced by its own seeded jitter, the vessel axes being smooth curves through these points ([Meshing](methods/meshing.md#ideal-lobules)): the heights are `z_k = k H / m`, `k = 0..m`, with `m = max(1, round(height_um / spacing_um))` intervals, so they are `height_um / m` apart (not exactly `spacing_um`), a `spacing_um` above `height_um` gives one interval (the heights 0 and `height_um`), and more than 1000 intervals are refused by the generator, as are vessels whose axes bend with a radius of curvature below their radius plus `2 wall_um` (control heights not far apart compared with the jitter make the axes wander so tightly that the tubes fold); refused in 2D |
 
 The tags (`outer_tag`, `area_tag`, `centre.tag`, `corner.tag`) and `zonation.map` have no
 defaults; the four tags must differ and `zonation.map` must not be the id of an entry of `maps`.
@@ -88,8 +113,9 @@ and `2 corner.radius_um` are both below `(1 - 2 jitter) lobule_radius_um / 2`. T
 the mesh is `wall_um` up to `2 wall_um` from the vein walls (the centre and corner tags), linear
 to `interior_um` at `10 interior_um`. Studies refer to the zonation map like to an entry of
 `maps`. It is computed, not read: the relative position `d_p / (d_p + d_c)` between the walls
-(`d_p` the distance to the nearest corner wall, `d_c` to the nearest centre wall), at the pixel
-centres of a raster of `um_per_px` over the bounding box of the lobules.
+(`d_p` the distance to the nearest corner wall, `d_c` to the nearest centre wall; in 3D the
+distances in 3D to the vessel tubes), exact at the vertices of each mesh level and linear in its
+elements (the P1 field of these values); its gradient is the elementwise gradient of that field.
 
 ```json
 "mesh": {
@@ -101,12 +127,20 @@ centres of a raster of `um_per_px` over the bounding box of the lobules.
   "outer_tag": "field_cut",
   "area_tag": "tissue",
   "size": {"wall_um": 5.0, "interior_um": 20.0},
-  "zonation": {"map": "zonation", "um_per_px": 2.0}
+  "zonation": {"map": "zonation"}
 }
 ```
 
-Both generated sources are 2D (`dimension` 2), meshed by process 0 of a run. An input the mesher
-cannot mesh is an error naming the polygons file and the place in um.
+The `polygons` source is 2D (`dimension` 2); the `lobules` source is meshed by process 0 of a run,
+in 2D or, with `dimension` 3, as a filled tetrahedral volume of height `axial.height_um` with
+wandering vessels (no extruded slice; [Lobules in 3D](methods/meshing.md#lobules-in-3d)). The
+zonation of a 3D scene is generated like the 2D one, from the 3D distances, and a scene of
+dimension 3 has no `maps`. In 3D the tags `centre.tag` and `corner.tag` are face tags of the
+vessel walls, `outer_tag` the face tag of the lateral border and of the planes `z = 0` and
+`z = height_um`, and `area_tag` the volume tag of the tissue. An input the mesher cannot mesh is
+an error naming the polygons file and the place in um; for 3D lobules the vessels and the point
+(vessels closer than `2 wall_um`, a vessel closer than `2 wall_um` to the lateral border, an axis
+bending too tightly), and in 3D a `wall_um` above 0.8 times the smaller of the two radii.
 
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled
 bilinearly by slidesim at the quadrature points of every mesh level that needs it. Each process
@@ -302,7 +336,9 @@ on. That order holds against a crash of the process: a store left by a run which
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
 
-The raster pyramid (`result.raster` of the study) frames the results for a slide image. Level 0
+The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
+pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the
+[slide frame](#slide-frame), whose level-0 pixel (0, 0) is centred at the um origin. Level 0
 covers the bounding box of the mesh from `origin_um` (default: the lower corner of the box):
 `cols = ceil((x_max - x0) / um_per_px)` and `rows = ceil((y_max - y0) / um_per_px)`, at least 1
 each. Row 0 is at the smallest y (y grows with the row index). Pixel `(r, c)` has its centre at
@@ -337,7 +373,8 @@ Attributes (`ResultMeta`):
 | `complete` | the run finished; implies `written == times.len()` |
 | `fields` | `{id, units}` of every `fields/<id>`, ids unique, units `mM` |
 | `cell_values` | the names of the `cells/<value>` arrays |
-| `tags` | `{name, dim}` of every `mesh/tags/<name>`: `dim` 2 area, 1 edge |
+| `tags` | `{name, dim}` of every `mesh/tags/<name>`: `dim` 2 area, 1 edge; sorted by name (the same on any number of processes) |
+| `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
 | `raster` | optional `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
 
 ### Live API
@@ -360,7 +397,8 @@ returns it (the first `step()` returns 1) and `null` when there is none left; th
 `time.end`: `time` is the last of `times`, and `field()` and `cellValues()` return the values of
 the last index. `written` is the number of output times reached so far, as in `result/1` where an
 index `t < written` is complete. `meshQuality()` is the quality report of a generated mesh, `null`
-for a loaded mesh, and `log()` the array `log` (the quality line of a generated mesh).
+for a loaded mesh, and `log()` the array `log` (the lines of the steps of the mesher of 3D
+lobules and the quality line of a generated mesh).
 `lobuleScene(params, tags)` builds a lobule `scene/1`; the tag names are supplied by the caller
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
 and the map `zonation`); slidesim fixes no names.
@@ -407,7 +445,10 @@ there.
 `scene` and `study` are the documents, `kernel` the `kernel.json` of the batched kernel of the
 cell model (required with `cells`; the host compiles `kernel.wasm` from the SBML with
 sbmlsim-core's `compiler.wasm` and instantiates it with the same memory and `mathlib.wasm`),
-`mesh` a `mesh.json` of `slidesim mesh` in place of the scene's mesh. The build reads no files:
+`mesh` a `mesh.json` of `slidesim mesh` in place of the scene's mesh (of the scene's dimension:
+triangles in 2D, tetrahedra in 3D; another is an error, and so is a field of the other dimension,
+an unknown or repeated field, or a vertex of the other dimension, each named). The build reads
+no files:
 a scene whose mesh (without `mesh`) or maps are files is an error naming the file.
 `slidesim.wasm` imports `slidesim_kernel.init`, `slidesim_kernel.advance` and
 `slidesim_kernel.assign`, which the host binds to the kernel's `sbmlsim_kernel_init`,
@@ -419,8 +460,9 @@ drives other species, or none, is refused.
 The arrays are the names of `result/1`, little endian (`fields/<id>`, `cells/<value>` and
 `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written` and `complete` as
 above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs) as JSON, and
-`log`: what the simulation reported, UTF-8, one line each (the quality line of a generated mesh,
-which `slidesim run` prints); slidesim writes nothing to stdout or stderr.
+`log`: what the simulation reported, UTF-8, one line each (the lines of the steps of the mesher
+of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints); slidesim
+writes nothing to stdout or stderr.
 A memory growth past the host's cap fails the call (a trap or an error); Mmg, the remesher of the
 mesher, caps itself at 2 GiB in wasm (a constant of
 `scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`; PETSc's adaptor sets no

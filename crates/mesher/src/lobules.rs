@@ -17,6 +17,9 @@
 //! through the tissue with the same vertex spacing. Every point of the outer ring is computed
 //! once and copied into the edge chains, so the rings and the chains share their vertices bit for
 //! bit, and the domain is one area: the outer ring and the holes inside the tissue.
+//!
+//! The veins and the corners of one height come from one function, which
+//! [`Lobules3d`](crate::Lobules3d) calls at each of its control heights.
 
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
@@ -24,8 +27,10 @@ use std::sync::OnceLock;
 use contracts::{AreaPolygon, EdgeChain, HoleSpec, LobuleSpec, Polygons, SizeField};
 use rstar::RTree;
 use rstar::primitives::{GeomWithData, Line};
+use spade::handles::FixedVertexHandle;
 use spade::{DelaunayTriangulation, Point2, Triangulation};
 
+use crate::random::Random;
 use crate::{Domain, MesherError, Size};
 
 type P = [f64; 2];
@@ -33,20 +38,6 @@ type P = [f64; 2];
 /// The largest jitter in units of the circumradius (the contract's): the Delaunay triangulation
 /// of the veins stays the one of the lattice, and adjacent corners stay at least `R / 4` apart.
 const MAX_JITTER: f64 = 0.25;
-
-/// SplitMix64, a seeded generator of uniform numbers in `[0, 1)`, as sbmlsim-c's tests have it.
-struct Random(u64);
-
-impl Random {
-    fn uniform(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^= z >> 31;
-        (z >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
 
 fn distance(a: P, b: P) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
@@ -107,7 +98,7 @@ fn arc(c: P, r: f64, start: f64, sweep: f64, n: usize) -> Vec<P> {
 /// `min(wall_um, 2 pi r / 12)`, which bounds the segments of the hole's polygon (`max(12,
 /// ceil(2 pi r / wall_um))` vertices), up to twice that from the wall: the field and the polygon
 /// agree for any radius, and a small hole gets a fine zone of its own size only.
-fn wall_field(spec: &LobuleSpec, hole: &HoleSpec) -> SizeField {
+pub(crate) fn wall_field(spec: &LobuleSpec, hole: &HoleSpec) -> SizeField {
     let min = spec.size.wall_um.min(TAU * hole.radius_um / 12.0);
     SizeField {
         min_um: min,
@@ -115,6 +106,142 @@ fn wall_field(spec: &LobuleSpec, hole: &HoleSpec) -> SizeField {
         walls: vec![hole.tag.clone()],
         ..spec.size_field()
     }
+}
+
+/// The checks of a spec which both [`Lobules::new`] and [`Lobules3d::new`](crate::Lobules3d::new)
+/// make (see [`Lobules::new`]).
+pub(crate) fn check_spec(spec: &LobuleSpec) -> Result<(), MesherError> {
+    let radius = spec.lobule_radius_um;
+    let (rc, rk) = (spec.centre.radius_um, spec.corner.radius_um);
+    for (key, v) in [
+        ("lobule_radius_um", radius),
+        ("centre.radius_um", rc),
+        ("corner.radius_um", rk),
+    ] {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(invalid(format!("{key} must be finite and > 0, got {v}")));
+        }
+    }
+    if !(spec.jitter.is_finite() && (0.0..=MAX_JITTER).contains(&spec.jitter)) {
+        return Err(invalid(format!(
+            "jitter must be within 0 and {MAX_JITTER}, got {}",
+            spec.jitter
+        )));
+    }
+    let tags = [
+        ("outer_tag", &spec.outer_tag),
+        ("area_tag", &spec.area_tag),
+        ("centre.tag", &spec.centre.tag),
+        ("corner.tag", &spec.corner.tag),
+    ];
+    for (i, (key, tag)) in tags.iter().enumerate() {
+        contracts::check_tag_name(tag)
+            .map_err(|e| MesherError::InvalidTag(format!("{key}: {e}")))?;
+        if let Some((other, _)) = tags[..i].iter().find(|(_, t)| t == tag) {
+            return Err(invalid(format!(
+                "{key} {tag:?} equals {other}: the tags must differ"
+            )));
+        }
+    }
+    let (wall, interior) = (spec.size.wall_um, spec.size.interior_um);
+    // What `Size::new` checks of the size field (`size` cannot fail).
+    if !(wall > 0.0 && wall <= interior && (10.0 * interior).is_finite()) {
+        return Err(MesherError::SizeField(format!(
+            "wall_um {wall} and interior_um {interior}: need 0 < wall_um <= interior_um"
+        )));
+    }
+    Ok(())
+}
+
+/// The veins of one height and the Voronoi corners of the tissue, as [`cells`] draws them.
+pub(crate) struct Cells {
+    /// The veins out to the ghost ring `rings + 1`, in lattice order.
+    pub(crate) positions: Vec<P>,
+    /// Whether a vein (of `positions`) is within `rings`.
+    pub(crate) tissue: Vec<bool>,
+    /// The Delaunay triangulation of `positions`; the index of a vertex is the one of its vein.
+    pub(crate) delaunay: DelaunayTriangulation<Point2<f64>>,
+    pub(crate) handles: Vec<FixedVertexHandle>,
+    /// The corner of each face of `delaunay`, if it has one.
+    pub(crate) corner_of_face: Vec<Option<usize>>,
+    /// The circumcentres of the triangles around the veins of the tissue.
+    pub(crate) corners: Vec<P>,
+    /// Whether all three veins of a corner's triangle are within `rings`.
+    pub(crate) interior: Vec<bool>,
+    /// The veins of a corner's triangle (indices of `positions`), ascending.
+    pub(crate) triples: Vec<[usize; 3]>,
+}
+
+/// The veins of `spec` displaced by the draws of `random` (two per vein in lattice order), their
+/// Delaunay triangulation and the corners of the tissue: the one function of the per-height
+/// geometry of the 2D [`Lobules`] and of each control height of [`Lobules3d`](crate::Lobules3d).
+pub(crate) fn cells(spec: &LobuleSpec, random: &mut Random) -> Result<Cells, MesherError> {
+    let radius = spec.lobule_radius_um;
+    // The veins, displaced in lattice order.
+    let rings = i64::from(spec.rings);
+    let lattice = lattice(rings + 1);
+    let positions: Vec<P> = lattice
+        .iter()
+        .map(|&(q, r, _)| {
+            let rho = spec.jitter * radius * random.uniform().sqrt();
+            let angle = TAU * random.uniform();
+            [
+                radius * (3f64.sqrt() * (q as f64 + 0.5 * r as f64)) + rho * angle.cos(),
+                radius * (1.5 * r as f64) + rho * angle.sin(),
+            ]
+        })
+        .collect();
+    let tissue: Vec<bool> = lattice.iter().map(|&(_, _, k)| k <= rings).collect();
+
+    // The Delaunay triangulation; the index of a vertex handle is the index of its vein.
+    let mut delaunay = DelaunayTriangulation::<Point2<f64>>::new();
+    let mut handles = Vec::with_capacity(positions.len());
+    for (i, p) in positions.iter().enumerate() {
+        let h = delaunay
+            .insert(Point2::new(p[0], p[1]))
+            .map_err(|e| invalid(format!("vein {i} at {p:?}: {e:?}")))?;
+        if h.index() != handles.len() {
+            return Err(invalid(format!("vein {i} at {p:?} coincides with another")));
+        }
+        handles.push(h);
+    }
+
+    // The corners: the circumcentres of the triangles around the veins of the tissue, each
+    // computed once, with whether all veins of its triangle are of the tissue, and its veins.
+    let mut corner_of_face: Vec<Option<usize>> = vec![None; delaunay.num_all_faces()];
+    let mut corners: Vec<P> = Vec::new();
+    let mut interior: Vec<bool> = Vec::new();
+    let mut triples: Vec<[usize; 3]> = Vec::new();
+    for (i, &h) in handles.iter().enumerate().filter(|&(i, _)| tissue[i]) {
+        for e in delaunay.vertex(h).out_edges() {
+            let face = e.face().as_inner().ok_or_else(|| {
+                invalid(format!(
+                    "the cell of vein {i} at {:?} is unbounded",
+                    positions[i]
+                ))
+            })?;
+            let slot = &mut corner_of_face[face.fix().index()];
+            if slot.is_none() {
+                let [a, b, c] = face.positions().map(|p| [p.x, p.y]);
+                *slot = Some(corners.len());
+                corners.push(circumcentre(a, b, c));
+                interior.push(face.vertices().iter().all(|v| tissue[v.fix().index()]));
+                let mut triple = face.vertices().map(|v| v.fix().index());
+                triple.sort_unstable();
+                triples.push(triple);
+            }
+        }
+    }
+    Ok(Cells {
+        positions,
+        tissue,
+        delaunay,
+        handles,
+        corner_of_face,
+        corners,
+        interior,
+        triples,
+    })
 }
 
 /// Ideal lobules: the veins, the corners, the tagged domain and its size field.
@@ -126,7 +253,6 @@ pub struct Lobules {
     /// The size fields of the hole walls, and the size field they make (built when needed).
     size_fields: Vec<SizeField>,
     size: OnceLock<Size>,
-    bounds: [P; 2],
     centre_radius: f64,
     corner_radius: f64,
     vein_tree: RTree<P>,
@@ -144,98 +270,19 @@ impl Lobules {
     /// [`MesherError::HoleReachesBorder`] if a hole reaches the outer border (with the tags and
     /// centres of the holes), which the contract's bounds on the radii rule out.
     pub fn new(spec: &LobuleSpec) -> Result<Lobules, MesherError> {
-        let radius = spec.lobule_radius_um;
+        check_spec(spec)?;
         let (rc, rk) = (spec.centre.radius_um, spec.corner.radius_um);
-        for (key, v) in [
-            ("lobule_radius_um", radius),
-            ("centre.radius_um", rc),
-            ("corner.radius_um", rk),
-        ] {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(invalid(format!("{key} must be finite and > 0, got {v}")));
-            }
-        }
-        if !(spec.jitter.is_finite() && (0.0..=MAX_JITTER).contains(&spec.jitter)) {
-            return Err(invalid(format!(
-                "jitter must be within 0 and {MAX_JITTER}, got {}",
-                spec.jitter
-            )));
-        }
-        let tags = [
-            ("outer_tag", &spec.outer_tag),
-            ("area_tag", &spec.area_tag),
-            ("centre.tag", &spec.centre.tag),
-            ("corner.tag", &spec.corner.tag),
-        ];
-        for (i, (key, tag)) in tags.iter().enumerate() {
-            contracts::check_tag_name(tag)
-                .map_err(|e| MesherError::InvalidTag(format!("{key}: {e}")))?;
-            if let Some((other, _)) = tags[..i].iter().find(|(_, t)| t == tag) {
-                return Err(invalid(format!(
-                    "{key} {tag:?} equals {other}: the tags must differ"
-                )));
-            }
-        }
-        let (wall, interior) = (spec.size.wall_um, spec.size.interior_um);
-        // What `Size::new` checks of the size field (`size` cannot fail).
-        if !(wall > 0.0 && wall <= interior && (10.0 * interior).is_finite()) {
-            return Err(MesherError::SizeField(format!(
-                "wall_um {wall} and interior_um {interior}: need 0 < wall_um <= interior_um"
-            )));
-        }
-
-        // The veins, displaced in lattice order.
-        let rings = i64::from(spec.rings);
-        let mut random = Random(spec.seed);
-        let lattice = lattice(rings + 1);
-        let positions: Vec<P> = lattice
-            .iter()
-            .map(|&(q, r, _)| {
-                let rho = spec.jitter * radius * random.uniform().sqrt();
-                let angle = TAU * random.uniform();
-                [
-                    radius * (3f64.sqrt() * (q as f64 + 0.5 * r as f64)) + rho * angle.cos(),
-                    radius * (1.5 * r as f64) + rho * angle.sin(),
-                ]
-            })
-            .collect();
-        let tissue: Vec<bool> = lattice.iter().map(|&(_, _, k)| k <= rings).collect();
-
-        // The Delaunay triangulation; the index of a vertex handle is the index of its vein.
-        let mut delaunay = DelaunayTriangulation::<Point2<f64>>::new();
-        let mut handles = Vec::with_capacity(positions.len());
-        for (i, p) in positions.iter().enumerate() {
-            let h = delaunay
-                .insert(Point2::new(p[0], p[1]))
-                .map_err(|e| invalid(format!("vein {i} at {p:?}: {e:?}")))?;
-            if h.index() != handles.len() {
-                return Err(invalid(format!("vein {i} at {p:?} coincides with another")));
-            }
-            handles.push(h);
-        }
-
-        // The corners: the circumcentres of the triangles around the veins of the tissue, each
-        // computed once, with the number of veins of the tissue of its triangle.
-        let mut corner_of_face: Vec<Option<usize>> = vec![None; delaunay.num_all_faces()];
-        let mut corners: Vec<P> = Vec::new();
-        let mut interior: Vec<bool> = Vec::new();
-        for (i, &h) in handles.iter().enumerate().filter(|&(i, _)| tissue[i]) {
-            for e in delaunay.vertex(h).out_edges() {
-                let face = e.face().as_inner().ok_or_else(|| {
-                    invalid(format!(
-                        "the cell of vein {i} at {:?} is unbounded",
-                        positions[i]
-                    ))
-                })?;
-                let slot = &mut corner_of_face[face.fix().index()];
-                if slot.is_none() {
-                    let [a, b, c] = face.positions().map(|p| [p.x, p.y]);
-                    *slot = Some(corners.len());
-                    corners.push(circumcentre(a, b, c));
-                    interior.push(face.vertices().iter().all(|v| tissue[v.fix().index()]));
-                }
-            }
-        }
+        let wall = spec.size.wall_um;
+        let Cells {
+            positions,
+            tissue,
+            delaunay,
+            handles,
+            corner_of_face,
+            corners,
+            interior,
+            ..
+        } = cells(spec, &mut Random(spec.seed))?;
 
         // The outer border, counterclockwise: the Voronoi edge of `a -> b` (a in the tissue, b
         // not) runs from the corner of the triangle right of it to the one left of it.
@@ -404,15 +451,6 @@ impl Lobules {
             rings.push(hole);
         }
 
-        let bounds = rings[0].iter().fold(
-            [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-            |[lo, hi], x| {
-                [
-                    [lo[0].min(x[0]), lo[1].min(x[1])],
-                    [hi[0].max(x[0]), hi[1].max(x[1])],
-                ]
-            },
-        );
         let domain = Domain::from_polygons(&Polygons {
             areas: vec![AreaPolygon {
                 tag: spec.area_tag.clone(),
@@ -431,7 +469,6 @@ impl Lobules {
                 .map(|h| wall_field(spec, h))
                 .to_vec(),
             size: OnceLock::new(),
-            bounds,
             centre_radius: rc,
             corner_radius: rk,
         })
@@ -454,19 +491,14 @@ impl Lobules {
     }
 
     /// The size field of the domain: [`LobuleSpec::size_field`], but each hole wall with the
-    /// size of its polygon's segments where that is finer than `wall_um` (see `wall_field`).
-    /// Built on the first call (it measures the gaps of the domain, which only the process which
-    /// meshes needs), then kept.
+    /// size of its polygon's segments where that is finer than `wall_um` (`min(wall_um, 2 pi r /
+    /// 12)`, `r` the radius of the hole). Built on the first call (it measures the gaps of the
+    /// domain, which only the process which meshes needs), then kept.
     pub fn size(&self) -> &Size {
         self.size.get_or_init(|| {
             Size::min_of(&self.size_fields, &self.domain)
                 .expect("Lobules::new checks the sizes, and the domain has both walls")
         })
-    }
-
-    /// The bounding box `[min, max]` of the domain in um.
-    pub fn bounds(&self) -> [P; 2] {
-        self.bounds
     }
 
     /// The relative position of `x` between the walls: `d_p / (d_p + d_c)` with `d_p` the

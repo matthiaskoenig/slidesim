@@ -4,9 +4,10 @@
 //! `SLIDESIM_THREADS`, else the default), loads the inputs of the study ([`Inputs::load`]: the
 //! study, its scene and its cell model) and makes the [`Simulation`] (every check, the cell model
 //! compiled, the mesh, the maps, the flow, the problems of the fields and the cells; its log, the
-//! quality of a generated mesh in one line, printed). Then process 0 removes the outputs
-//! `<out>/<field id>_<index>.vtu` and `<out>/cells_<index>.vtu` of an earlier run
-//! (`pressure.vtu` and `velocity.vtu` included; other files in `<out>` stay) and prints the notes
+//! steps of the mesher of 3D lobules and the quality of a generated mesh in one line, printed).
+//! Then process 0 removes the outputs `<out>/<field id>_<index>.vtu` and `<out>/cells_<index>.vtu`
+//! of an earlier run (`pressure.vtu` and `velocity.vtu` included; other files in `<out>` stay) and
+//! prints the notes
 //! of the simulation ([`Simulation::notes`]: fields without a mass balance over the output
 //! intervals, pressure islands of the flow), and the run writes the flow as `<out>/pressure.vtu`
 //! and `<out>/velocity.vtu` ([`Simulation::write_flow`]). It steps to each output time in turn,
@@ -49,7 +50,8 @@ pub fn run(
     };
     let threads = Threads::from_options(threads, env.as_deref(), &comm)?;
     let inputs = Inputs::load(study_path)?;
-    // The log of the simulation (the quality of a generated mesh, on process 0) to stdout.
+    // The log of the simulation (the steps of the 3D mesher and the quality of a generated mesh,
+    // on process 0) to stdout.
     let mut simulation = Simulation::new(petsc, inputs, threads, started, &mut |line| {
         println!("{line}");
     })?;

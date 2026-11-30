@@ -52,8 +52,9 @@ fn tissue_small(p: &Petsc, refinements: u32) -> Mesh {
             path: fixture("tissue_small.msh"),
         },
         maps: Vec::new(),
+        slide: None,
     };
-    Mesh::load(p, &scene, refinements).unwrap()
+    Mesh::load(p, &scene, refinements, &mut |_| {}).unwrap()
 }
 
 /// `tissue_small` refined twice before it is distributed, so that its coarse level is that of
@@ -645,10 +646,8 @@ const RING1: &str = "SLIDESIM_TEST_RING1";
 fn ring1_file() -> PathBuf {
     std::env::var_os(RING1).map_or_else(
         || {
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-                "multigrid_ring1-{}.tagged.json",
-                std::process::id()
-            ))
+            Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("multigrid_ring1-{}.mesh.json", std::process::id()))
         },
         PathBuf::from,
     )
@@ -659,8 +658,8 @@ fn write_ring1(file: &Path) {
     let p = Petsc::init(&[]).unwrap();
     let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies/lobules/ring1.scene.json");
-    let (tagged, _) = mesh::mesh_serial(&p, &Scene::load(scene).unwrap()).unwrap();
-    std::fs::write(file, serde_json::to_vec(&tagged).unwrap()).unwrap();
+    let (generated, _) = mesh::mesh_serial(&p, &Scene::load(scene).unwrap(), &mut |_| {}).unwrap();
+    std::fs::write(file, serde_json::to_vec(&generated).unwrap()).unwrap();
 }
 
 /// A file removed when it is dropped, also in a panic.
@@ -675,9 +674,9 @@ impl Drop for Removed {
 /// The 7 lobules of [`ring1_file`], refined once as in the studies `ring1_*`: two levels, 21,000
 /// and 82,000 nodes. Collective.
 fn ring1(p: &Petsc) -> Mesh {
-    let tagged: Option<mesher::TaggedMesh> = (p.comm().rank() == 0)
+    let generated: Option<mesher::GeneratedMesh> = (p.comm().rank() == 0)
         .then(|| serde_json::from_slice(&std::fs::read(ring1_file()).unwrap()).unwrap());
-    Mesh::from_tagged(p, tagged.as_ref(), 1).unwrap()
+    Mesh::from_generated(p, generated.as_ref(), 1).unwrap()
 }
 
 /// A random number in `[0, 1)` from the state `x` (xorshift), the same on every platform.

@@ -802,6 +802,64 @@ impl Discretization {
             }),
         }
     }
+
+    /// The P1 field of the values `nodal` (one per entry of a local vector, in the order of
+    /// [`Discretization::node_coordinates`]) at the quadrature points, in the layout of
+    /// [`Discretization::quadrature_points`].
+    ///
+    /// Panics unless there is one value per node.
+    pub fn p1_values(&self, nodal: &[f64]) -> Vec<f64> {
+        let (q, nodes) = self.p1_layout(nodal);
+        let (basis, cell_dofs) = (&self.shared.basis_values, &self.shared.cell_dofs);
+        let mut values = Vec::with_capacity(self.shared.points.len());
+        for dofs in cell_dofs.chunks_exact(nodes) {
+            for k in 0..q {
+                let phi = &basis[k * nodes..(k + 1) * nodes];
+                values.push(phi.iter().zip(dofs).map(|(b, &d)| b * nodal[d]).sum());
+            }
+        }
+        values
+    }
+
+    /// The gradient (per um) of the P1 field of the values `nodal` (see
+    /// [`Discretization::p1_values`]) at the quadrature points: elementwise, constant in each
+    /// cell (from the coordinates of its vertices), in the layout of
+    /// [`Discretization::quadrature_points`].
+    ///
+    /// Panics unless there is one value per node.
+    pub fn p1_gradients(&self, nodal: &[f64]) -> Vec<[f64; 2]> {
+        let (q, nodes) = self.p1_layout(nodal);
+        let x = &self.shared.nodes;
+        let mut gradients = Vec::with_capacity(self.shared.points.len());
+        for dofs in self.shared.cell_dofs.chunks_exact(nodes) {
+            let [a, b, c] = [dofs[0], dofs[1], dofs[2]];
+            // g . (x_b - x_a) = u_b - u_a and g . (x_c - x_a) = u_c - u_a.
+            let e1 = [x[b][0] - x[a][0], x[b][1] - x[a][1]];
+            let e2 = [x[c][0] - x[a][0], x[c][1] - x[a][1]];
+            let (d1, d2) = (nodal[b] - nodal[a], nodal[c] - nodal[a]);
+            let det = e1[0] * e2[1] - e1[1] * e2[0];
+            let g = [
+                (d1 * e2[1] - d2 * e1[1]) / det,
+                (d2 * e1[0] - d1 * e2[0]) / det,
+            ];
+            gradients.extend(std::iter::repeat_n(g, q));
+        }
+        gradients
+    }
+
+    /// The quadrature points and the nodes of a cell, for [`Discretization::p1_values`]: the P1
+    /// triangle's 3 nodes. Panics unless `nodal` has one value per node.
+    fn p1_layout(&self, nodal: &[f64]) -> (usize, usize) {
+        assert_eq!(
+            nodal.len(),
+            self.shared.nodes.len(),
+            "one value per node of the discretization"
+        );
+        let q = self.points_per_cell();
+        let nodes = self.shared.basis_values.len() / q.max(1);
+        assert_eq!(nodes, 3, "a P1 triangle has 3 nodes");
+        (q, nodes)
+    }
 }
 
 /// The area tags of `mesh` (of dimension `dim`, sorted by name), and for each local cell of `dm`

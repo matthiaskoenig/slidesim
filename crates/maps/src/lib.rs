@@ -1,18 +1,21 @@
-//! Raster maps read from Zarr v3 arrays, or computed ([`Map::from_fn`]): windowed reads,
-//! bilinear samples and gradients.
+//! Raster maps read from Zarr v3 arrays: windowed reads,
+//! bilinear samples and gradients. And maps given by a function at the vertices of a mesh
+//! ([`VertexMap`], the generated zonation of lobules), which a discretization takes as the P1
+//! field of its values at its vertices.
 //!
 //! A map is a 2D float array (rows = y, cols = x). Pixel (row `r`, col `c`) is centred at
 //! `origin_um + [c, r] * um_per_px`. Each process reads only the window of the raster that
 //! covers its own cells, so this crate depends neither on PETSc nor on MPI.
 //!
 //! On WASI (the browser build, wasm32-wasip1) no file is read: [`Map::read`] is an error
-//! ([`MapError::NoFiles`]), and the maps of a run are the computed ones.
+//! ([`MapError::NoFiles`]), and the maps of a run are the vertex maps.
 
 use std::collections::BTreeMap;
+use std::fmt;
+#[cfg(not(target_os = "wasi"))]
 use std::ops::Range;
 #[cfg(not(target_os = "wasi"))]
 use std::path::Path;
-#[cfg(not(target_os = "wasi"))]
 use std::sync::Arc;
 
 use contracts::MapSpec;
@@ -44,6 +47,7 @@ pub enum MapError {
 
 /// Pixels needed around a point for a bilinear sample with gradients: one before the cell for
 /// the central difference, the cell's two pixels, one after.
+#[cfg(not(target_os = "wasi"))]
 const MARGIN: i64 = 1;
 
 /// One raster window held in memory.
@@ -65,6 +69,7 @@ pub struct Map {
 /// The rows and columns of a raster of `shape` (rows, cols) pixels of `um_per_px`, pixel (0, 0)
 /// centred at `origin_um`, which cover `bounds` (`[[xmin, ymin], [xmax, ymax]]` in um) plus the
 /// margin needed for samples and gradients, clipped to the raster.
+#[cfg(not(target_os = "wasi"))]
 fn window(
     um_per_px: f64,
     origin_um: [f64; 2],
@@ -191,55 +196,6 @@ impl Map {
         })
     }
 
-    /// The map `id` of a raster of `shape` (rows, cols) pixels of `um_per_px`, pixel (row 0,
-    /// col 0) centred at `origin_um`, whose pixels are the values of `f` at their centres: the
-    /// pixels of the window [`Map::read`] would read over `bounds` from such a raster (`f` is
-    /// called for these only). No value is missing.
-    ///
-    /// Panics unless `um_per_px` is finite and positive and the raster has at least 2 x 2
-    /// pixels, which [`Map::read`] requires of a file.
-    pub fn from_fn(
-        id: &str,
-        um_per_px: f64,
-        origin_um: [f64; 2],
-        shape: [usize; 2],
-        bounds: [[f64; 2]; 2],
-        f: impl Fn([f64; 2]) -> f64,
-    ) -> Map {
-        assert!(
-            um_per_px.is_finite() && um_per_px > 0.0,
-            "map '{id}': um_per_px must be positive and finite, got {um_per_px}"
-        );
-        assert!(
-            shape[0] >= 2 && shape[1] >= 2,
-            "map '{id}': a raster of {} x {} pixels is too small",
-            shape[0],
-            shape[1]
-        );
-        let [rr, cr] = window(um_per_px, origin_um, shape, bounds);
-        let size = [rr.len(), cr.len()];
-        let mut data = Vec::with_capacity(size[0] * size[1]);
-        for r in rr.clone() {
-            for c in cr.clone() {
-                let x = [
-                    origin_um[0] + c as f64 * um_per_px,
-                    origin_um[1] + r as f64 * um_per_px,
-                ];
-                data.push(f(x));
-            }
-        }
-        Map {
-            id: id.to_string(),
-            um_per_px,
-            origin_um,
-            no_value: None,
-            shape,
-            offset: [rr.start, cr.start],
-            size,
-            data,
-        }
-    }
-
     /// The map id.
     pub fn id(&self) -> &str {
         &self.id
@@ -348,10 +304,72 @@ impl Map {
     }
 }
 
+/// The function of a [`VertexMap`], shared by its clones.
+type PointFn = Arc<dyn Fn(&[f64]) -> f64 + Send + Sync>;
+
+/// A map given by its function at points of the mesh: the consumers evaluate it at the vertices
+/// of a mesh level and take the P1 field of these values (linear in each element), not the
+/// function itself at their points.
+#[derive(Clone)]
+pub struct VertexMap {
+    id: String,
+    f: PointFn,
+}
+
+impl VertexMap {
+    /// The map `id` of the function `f` of a point (its coordinates, as many as the mesh has).
+    pub fn new(id: &str, f: impl Fn(&[f64]) -> f64 + Send + Sync + 'static) -> VertexMap {
+        VertexMap {
+            id: id.to_string(),
+            f: Arc::new(f),
+        }
+    }
+
+    /// The map id.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The value at the point `x` (its coordinates, of the mesh's dimension).
+    pub fn value(&self, x: &[f64]) -> f64 {
+        (self.f)(x)
+    }
+}
+
+impl fmt::Debug for VertexMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VertexMap").field("id", &self.id).finish()
+    }
+}
+
+/// A map of [`Maps`]: a raster, or a map at the vertices.
+#[derive(Clone, Copy, Debug)]
+pub enum MapRef<'a> {
+    Raster(&'a Map),
+    Vertices(&'a VertexMap),
+}
+
+impl MapRef<'_> {
+    /// The map id.
+    pub fn id(&self) -> &str {
+        match self {
+            MapRef::Raster(map) => map.id(),
+            MapRef::Vertices(map) => map.id(),
+        }
+    }
+}
+
+/// A map held by [`Maps`].
+#[derive(Debug, Clone)]
+enum Entry {
+    Raster(Map),
+    Vertices(VertexMap),
+}
+
 /// The maps a study uses, by id.
 #[derive(Debug, Clone, Default)]
 pub struct Maps {
-    maps: BTreeMap<String, Map>,
+    maps: BTreeMap<String, Entry>,
 }
 
 impl Maps {
@@ -369,22 +387,31 @@ impl Maps {
                     map: (*id).to_string(),
                     available: specs.iter().map(|s| s.id.clone()).collect(),
                 })?;
-            maps.insert((*id).to_string(), Map::read(spec, bounds)?);
+            maps.insert((*id).to_string(), Entry::Raster(Map::read(spec, bounds)?));
         }
         Ok(Maps { maps })
     }
 
-    /// Adds `map` under its id, in place of a map of the same id.
+    /// Adds the raster `map` under its id, in place of a map of the same id.
     pub fn insert(&mut self, map: Map) {
-        self.maps.insert(map.id.clone(), map);
+        self.maps.insert(map.id.clone(), Entry::Raster(map));
+    }
+
+    /// Adds the vertex map `map` under its id, in place of a map of the same id.
+    pub fn insert_vertices(&mut self, map: VertexMap) {
+        self.maps.insert(map.id.clone(), Entry::Vertices(map));
     }
 
     /// The map `id`.
-    pub fn get(&self, id: &str) -> Result<&Map, MapError> {
-        self.maps.get(id).ok_or_else(|| MapError::Unknown {
-            map: id.to_string(),
-            available: self.maps.keys().cloned().collect(),
-        })
+    pub fn get(&self, id: &str) -> Result<MapRef<'_>, MapError> {
+        match self.maps.get(id) {
+            Some(Entry::Raster(map)) => Ok(MapRef::Raster(map)),
+            Some(Entry::Vertices(map)) => Ok(MapRef::Vertices(map)),
+            None => Err(MapError::Unknown {
+                map: id.to_string(),
+                available: self.maps.keys().cloned().collect(),
+            }),
+        }
     }
 }
 

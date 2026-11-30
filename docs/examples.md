@@ -139,7 +139,7 @@ the geometry (0 at the portal walls, 1 at the central walls):
     "outer_tag": "field_cut",
     "area_tag": "tissue",
     "size": {"wall_um": 5.0, "interior_um": 20.0},
-    "zonation": {"map": "zonation", "um_per_px": 2.0}
+    "zonation": {"map": "zonation"}
   }
 }
 ```
@@ -168,7 +168,8 @@ build's agreement with native, keeps 30 s and 15 s. The regime examples `spt_cap
 which meet the goals of the coupling, with thin margins for `spt_intermediate` at 120 s (P given
 back 0.99 %, Dice 0.991); 30 s for `spt_flow` meets them at their edge. The slide field SPT studies
 keep 30 s (not measured with the driven coupling), `cells_toy/spt.study.json` and
-`m3_real_slide/spt.study.json` 60 s.
+`m3_real_slide/spt.study.json` 60 s. `viewer_example.study.json` is `spt_1h.study.json` for 30 min
+with an output every minute, the example of the [viewer](viewer.md#the-example).
 
 ```bash
 target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh

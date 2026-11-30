@@ -22,6 +22,40 @@ pub struct Scene {
     /// Raster maps over the tissue (e.g. a zonation coordinate); studies refer to them by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maps: Vec<MapSpec>,
+    /// The slide whose um frame the scene uses, if it comes from one (a viewer lays the slide
+    /// image under the mesh with it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<Slide>,
+}
+
+/// The slide whose um frame a scene (and the result of a run on it) uses: um is the pixel index
+/// of level 0 of the slide times `um_per_px`, x along the columns and y along the rows, so the
+/// centre of level-0 pixel (row i, col j) is at `(j, i) * um_per_px`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Slide {
+    /// Name of the slide, as the slide store names it (e.g. `mouse_apap_281mg_m1_he`).
+    #[schemars(length(min = 1))]
+    pub name: String,
+    /// Pixel size of level 0 of the slide in um, must be > 0 and finite.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub um_per_px: f64,
+}
+
+impl Slide {
+    /// Check the rules of the contract; the message names the field.
+    pub fn check(&self) -> Result<(), ContractError> {
+        if self.name.is_empty() {
+            return Err(invalid("slide: name must not be empty".to_string()));
+        }
+        if !(self.um_per_px.is_finite() && self.um_per_px > 0.0) {
+            return Err(invalid(format!(
+                "slide: um_per_px must be > 0 and finite, got {}",
+                self.um_per_px
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// A raster map: one float value per pixel, placed in the scene's um coordinates.
@@ -152,8 +186,46 @@ pub struct LobuleSpec {
     pub area_tag: String,
     #[serde(default)]
     pub size: LobuleSize,
-    /// The zonation raster generated over the domain; no default for the map id.
+    /// The zonation generated on the mesh; no default for the map id.
     pub zonation: ZonationSpec,
+    /// The height and the vessel control heights of 3D lobules, for scenes of dimension 3
+    /// (default: 600 um high, control heights 300 um apart); not allowed in 2D.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial: Option<AxialSpec>,
+}
+
+/// The axial extent of 3D lobules: a filled volume of height `height_um`, whose vessels are
+/// curves through control points displaced by their own jitter at heights `spacing_um` apart
+/// (the mesh has no planes or layers).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AxialSpec {
+    /// Height of the lobules along z in um (default 600), must be > 0.
+    #[serde(default = "default_height")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub height_um: f64,
+    /// Spacing of the control heights along z in um (default 300), must be > 0; a spacing above
+    /// `height_um` gives one interval.
+    #[serde(default = "default_spacing")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub spacing_um: f64,
+}
+
+fn default_height() -> f64 {
+    600.0
+}
+
+fn default_spacing() -> f64 {
+    300.0
+}
+
+impl Default for AxialSpec {
+    fn default() -> Self {
+        AxialSpec {
+            height_um: default_height(),
+            spacing_um: default_spacing(),
+        }
+    }
 }
 
 /// The most rings of neighbouring lobules (61 lobules), which bounds the size of the mesh.
@@ -272,7 +344,9 @@ impl Default for LobuleSize {
     }
 }
 
-/// The zonation map generated for the lobules.
+/// The zonation map generated for the lobules: `d_p / (d_p + d_c)` (`d_p`, `d_c` the distances
+/// to the nearest portal and central wall) at the vertices of each mesh level, linear in its
+/// elements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZonationSpec {
@@ -280,17 +354,14 @@ pub struct ZonationSpec {
     /// be the id of an entry of `maps`.
     #[schemars(extend("pattern" = "^[A-Za-z][A-Za-z0-9_]*$"))]
     pub map: String,
-    /// Pixel size in um (default 2), must be > 0.
-    #[serde(default = "default_um_per_px")]
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub um_per_px: f64,
-}
-
-fn default_um_per_px() -> f64 {
-    2.0
 }
 
 impl LobuleSpec {
+    /// The axial extent of a 3D scene: the given one or the defaults.
+    pub fn axial(&self) -> AxialSpec {
+        self.axial.unwrap_or_default()
+    }
+
     /// The size field of the lobule mesh: `wall_um` up to `2 wall_um` from the walls (centre and
     /// corner veins), linear to `interior_um` at `10 interior_um`.
     pub fn size_field(&self) -> SizeField {
@@ -389,6 +460,16 @@ impl LobuleSpec {
                 2.0 * self.corner.radius_um
             )));
         }
+        if let Some(axial) = &self.axial {
+            for (key, v) in [
+                ("height_um", axial.height_um),
+                ("spacing_um", axial.spacing_um),
+            ] {
+                if !(v.is_finite() && v > 0.0) {
+                    return Err(invalid(format!("mesh.axial.{key} must be > 0, got {v}")));
+                }
+            }
+        }
         let size = &self.size;
         for (key, v) in [("wall_um", size.wall_um), ("interior_um", size.interior_um)] {
             if !(v.is_finite() && v > 0.0) {
@@ -406,12 +487,6 @@ impl LobuleSpec {
             return Err(invalid(format!(
                 "zonation.map '{}' must match ^[A-Za-z][A-Za-z0-9_]*$",
                 z.map
-            )));
-        }
-        if !(z.um_per_px.is_finite() && z.um_per_px > 0.0) {
-            return Err(invalid(format!(
-                "zonation.um_per_px must be > 0, got {}",
-                z.um_per_px
             )));
         }
         if map_ids.contains(&z.map.as_str()) {
@@ -468,6 +543,9 @@ impl Scene {
                 scene.dimension
             )));
         }
+        if let Some(slide) = &scene.slide {
+            slide.check()?;
+        }
         let mut ids = std::collections::HashSet::new();
         for m in &mut scene.maps {
             let id = &m.id;
@@ -496,13 +574,34 @@ impl Scene {
             }
             m.path = resolve(&base_dir(origin), &m.path);
         }
+        let dimension = scene.dimension;
+        if dimension == 3 && !scene.maps.is_empty() {
+            return Err(invalid(
+                "maps are 2D rasters: a scene of dimension 3 takes none (the zonation of a \
+                 lobules mesh is generated)"
+                    .to_string(),
+            ));
+        }
         match &mut scene.mesh {
             MeshSource::Gmsh { path } => *path = resolve(&base_dir(origin), path),
+            MeshSource::Polygons { .. } if dimension == 3 => {
+                return Err(invalid(
+                    "mesh.format polygons is 2D: a scene of dimension 3 takes a gmsh or a \
+                     lobules mesh"
+                        .to_string(),
+                ));
+            }
             MeshSource::Polygons { path, size } => {
                 *path = resolve(&base_dir(origin), path);
                 size.validate("size")?;
             }
             MeshSource::Lobules(spec) => {
+                if spec.axial.is_some() && dimension == 2 {
+                    return Err(invalid(
+                        "mesh.axial is for scenes of dimension 3, this scene has dimension 2"
+                            .to_string(),
+                    ));
+                }
                 let ids: Vec<&str> = scene.maps.iter().map(|m| m.id.as_str()).collect();
                 spec.validate(&ids)?;
             }

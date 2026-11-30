@@ -26,6 +26,7 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
                     | test(=vecops::tests::reductions_carry_nan_and_infinity))) \
 | binary_id(slidesim::cli) | binary_id(test-support::mpiexec) \
+| (binary_id(slidesim::mesh3d) & test(=failure_of_a_3d_lobule_on_process_0_stops_all)) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes) \
@@ -67,7 +68,8 @@ test-group = "across-threads"
 #   conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders on the
 #   square meshes stay), the multiply on threads of the levels of the 7 lobules against PETSc's
 #   (35 s locally; that of a small matrix in petsc's threads tests stays), and the 2-process
-#   runs of the mesh, the flow and the multigrid (14 to 28 s; their other parallel tests stay).
+#   runs of the mesh (2D and 3D), the flow and the multigrid (13 to 28 s; their other parallel
+#   tests stay, and the 3D lobule scene loads on one process).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
 #   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs alike on
@@ -100,7 +102,8 @@ not (
                              | test(=conservative_velocity_order)))
   | (binary_id(pde::multigrid) & (test(=iterations_bounded) \
                                   | test(=threaded_mat_mult_equals_petsc)))
-  | ((binary_id(mesh::mesh) | binary_id(pde::flow) | binary_id(pde::multigrid)) \
+  | ((binary_id(mesh::mesh) | binary_id(mesh::volume) | binary_id(pde::flow) \
+      | binary_id(pde::multigrid)) \
      & test(=parallel_on_2_processes))
 )
 """

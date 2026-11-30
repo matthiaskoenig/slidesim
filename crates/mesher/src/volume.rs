@@ -1,0 +1,580 @@
+//! The volume mesher: a domain given by level sets in a box to a tagged tetrahedral mesh.
+//!
+//! Mmg's level-set mode cuts the P1 interpolant of the level set on the mesh it is given, so that
+//! mesh must already be as fine as the walls need. [`generate_volume`] therefore
+//!
+//! 1. builds a Kuhn grid of the box (each cell into six tetrahedra around its main diagonal, the
+//!    same split in every cell): spacing `background_um` in x and y, one cell beyond `bounds` on
+//!    each side, and in z `nz = max(1, ceil(Z / background_um))` layers of `Z / nz` from the
+//!    bottom to the top of `bounds` (`Z` its height), so that the two planes are faces of the box;
+//! 2. adapts it with `mmg3d` to the size field at its vertices;
+//! 3. checks that a level set is negative at each vertex on the sides of the box (the bounds
+//!    contain the domain), and cuts the level sets one after the other, each with one call
+//!    of `mmg3dls` on the part the ones before kept (the tetrahedra of their positive side,
+//!    [`MG_PLUS`]), with the level set and the size evaluated at its vertices, remeshing to the
+//!    same size field;
+//! 4. drops the vertices no longer used (the order of the others kept), and rotates each
+//!    tetrahedron to its canonical order (see [`TetMesh`]); one which is not positively oriented
+//!    is an error;
+//! 5. tags each boundary face (a face of one tetrahedron) with the surface it lies on, measures
+//!    the [`TetQuality`], and refuses a mesh of more than one piece (one cut off at a crease, or
+//!    a part of the domain bounded by its walls alone, where a problem without a Dirichlet
+//!    boundary has no unique solution).
+//!
+//! Cutting one level set after the other, rather than the smallest of them at once, keeps the
+//! creases where two zero sets meet (a tube and the lateral border of the lobules): the later
+//! cut meets the boundary the earlier one left, as a cut meets the planes of the box, instead of
+//! Mmg chamfering the P1 interpolant of the minimum by O(h), which leaves faces off both surfaces,
+//! slivers and pieces cut off there.
+//!
+//! The tagging: for every surface `s` (those of the box, then those of each level set in order),
+//! `e_s = max over the three vertices of |d_s(v)| / tol_s` (evaluated only at the vertices in its
+//! [`Surface::near`] box, outside which it is above 1); the surfaces with `e_s` at most 1 claim
+//! the face, and of those of the lowest [`Surface::precedence`] it takes the one of the
+//! smallest `e_s` (of equal ones the one of the smaller `|d_s(centroid)| / tol_s`, then the
+//! first). The precedence settles the faces at a crease, whose vertices lie within the tolerance
+//! of both surfaces there: a surface of a large tolerance (the lateral border of the lobules,
+//! cut at the interior size) would otherwise claim faces of one of a small tolerance (a tube) by
+//! their smaller relative distance. A face which no surface claims is
+//! [`MesherError::UntaggedFace`].
+//!
+//! No step iterates a hash map or set, and Mmg runs on one thread: the same domain gives the same
+//! mesh, bit for bit, on one target.
+
+use std::time::Instant;
+
+use rstar::RTree;
+use rstar::primitives::{GeomWithData, Rectangle};
+
+use crate::mmg::{MG_PLUS, Mmg3d, Mmg3dOptions};
+use crate::tetra::{canonical_tetrahedron, centroid, tetrahedron_faces, volume6};
+use crate::{MeshTag, MesherError, TetMesh, TetQuality};
+
+type P3 = [f64; 3];
+
+/// A surface of a [`VolumeDomain`] which the boundary faces on it get the tag of: `distance` a
+/// signed distance to it (only its magnitude counts), `tol` (um) how far the vertices of a face
+/// on it may lie from it, `precedence` which surface claims a face within the tolerance of
+/// several (the lowest first; see the module), `near` a box outside which every point lies
+/// farther than `tol` from it (`None`: no such box).
+pub struct Surface<'a> {
+    /// The index of its face tag in [`VolumeDomain::tags`].
+    pub tag: u16,
+    pub distance: Box<dyn Fn(P3) -> f64 + 'a>,
+    pub tol: f64,
+    pub precedence: u8,
+    /// The lower and upper corners of a box which contains every point within `tol` of the
+    /// surface, with a margin for the rounding of `distance` (for a tube of radius `r` around
+    /// an axis the box of the axis widened by `r + 2 tol`). The tagging evaluates `distance`
+    /// only at the vertices in it, so a box which leaves out such a point changes the tags.
+    pub near: Option<[P3; 2]>,
+}
+
+/// A level set of a [`VolumeDomain`]: the function `value`, positive on the side the domain
+/// keeps, and the surfaces which its zero set is made of, with their tags.
+pub struct LevelSet<'a> {
+    pub value: Box<dyn Fn(P3) -> f64 + 'a>,
+    pub surfaces: Vec<Surface<'a>>,
+}
+
+/// A domain to mesh into tetrahedra, in um: the part of the box `bounds` where every level set
+/// is positive, which lies inside the box in x and y (a level set is negative on its sides)
+/// and is cut by its bottom and top planes; the element size `size`; the surfaces which bound it,
+/// of which each boundary face gets the tag (see the module); and the parameters of the mesher.
+pub struct VolumeDomain<'a> {
+    pub tags: Vec<MeshTag>,
+    /// The index of the volume tag of the tetrahedra in `tags`.
+    pub volume_tag: u16,
+    /// The lower and upper corners of the box.
+    pub bounds: [P3; 2],
+    /// The level sets, cut in this order.
+    pub level_sets: Vec<LevelSet<'a>>,
+    pub size: Box<dyn Fn(P3) -> f64 + 'a>,
+    /// The surfaces of the box which bound the domain (for the lobules the planes `z = 0` and `z
+    /// = H`).
+    pub surfaces: Vec<Surface<'a>>,
+    /// The spacing (um) of the background grid in x and y, and its largest spacing in z (for the
+    /// lobules `interior_um`).
+    pub background_um: f64,
+    /// Mmg's Hausdorff distance (um) for the adaptation and the cuts (for the lobules the
+    /// smallest `tol / 2 = wall_um^2 / (8 r)` of the tubes).
+    pub hausdorff_um: f64,
+}
+
+/// `Err(MesherError::InvalidDomain)` with `message`.
+fn invalid<T>(message: String) -> Result<T, MesherError> {
+    Err(MesherError::InvalidDomain(message))
+}
+
+impl<'a> VolumeDomain<'a> {
+    /// Every surface: those of the box, then those of each level set in order.
+    pub(crate) fn all_surfaces(&self) -> impl Iterator<Item = &Surface<'a>> {
+        (self.surfaces.iter()).chain(self.level_sets.iter().flat_map(|l| &l.surfaces))
+    }
+
+    /// Whether the parameters fit together: finite bounds with the lower corner below the upper
+    /// one, a level set and a surface at least, positive spacing and Hausdorff distance,
+    /// positive tolerances, and the tags of the right dimension.
+    fn check(&self) -> Result<(), MesherError> {
+        let [lo, hi] = self.bounds;
+        if !(0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && lo[i] < hi[i]) {
+            return invalid(format!("the bounds {:?} are no box", self.bounds));
+        }
+        if self.level_sets.is_empty() {
+            return invalid("no level set".to_string());
+        }
+        if self.all_surfaces().next().is_none() {
+            return invalid("no surface to tag the boundary faces with".to_string());
+        }
+        for (key, v) in [
+            ("background_um", self.background_um),
+            ("hausdorff_um", self.hausdorff_um),
+        ] {
+            if !(v.is_finite() && v > 0.0) {
+                return invalid(format!("{key} must be finite and > 0, got {v}"));
+            }
+        }
+        let dim = |t: u16| self.tags.get(usize::from(t)).map(|t| t.dim);
+        if dim(self.volume_tag) != Some(3) {
+            return invalid(format!(
+                "the volume tag {} is no tag of dimension 3",
+                self.volume_tag
+            ));
+        }
+        for (i, s) in self.all_surfaces().enumerate() {
+            if dim(s.tag) != Some(2) {
+                return invalid(format!(
+                    "the tag {} of surface {i} is no tag of dimension 2",
+                    s.tag
+                ));
+            }
+            if !(s.tol.is_finite() && s.tol > 0.0) {
+                return invalid(format!(
+                    "the tol of surface {i} must be finite and > 0, got {}",
+                    s.tol
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The most vertices of the background grid: with its six tetrahedra per vertex about 1.2 GB,
+/// before Mmg's copy of it. Mmg itself stops at half the physical memory (its default) with an
+/// error ([`MesherError::Mmg`]), so a domain too fine for the memory is an error, not the end of
+/// the process.
+const MAX_BACKGROUND_POINTS: f64 = 1e7;
+
+/// The Kuhn grid of the box of `domain` (see the module): its vertices and its positively
+/// oriented tetrahedra.
+fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherError> {
+    let [lo, hi] = domain.bounds;
+    let s = domain.background_um;
+    let cells = |i: usize| ((hi[i] - lo[i]) / s).ceil() + 2.0;
+    let (nx, ny) = (cells(0), cells(1));
+    let nz = ((hi[2] - lo[2]) / s).ceil().max(1.0);
+    let points = (nx + 1.0) * (ny + 1.0) * (nz + 1.0);
+    if points > MAX_BACKGROUND_POINTS {
+        return invalid(format!(
+            "a background grid of {nx} x {ny} x {nz} cells (spacing {s} um) has more than \
+             {MAX_BACKGROUND_POINTS:e} vertices"
+        ));
+    }
+    let (nx, ny, nz) = (nx as u32, ny as u32, nz as u32);
+    let x = |i: u32| lo[0] - s + f64::from(i) * s;
+    let y = |j: u32| lo[1] - s + f64::from(j) * s;
+    let z = |k: u32| {
+        if k == nz {
+            hi[2]
+        } else {
+            lo[2] + f64::from(k) * (hi[2] - lo[2]) / f64::from(nz)
+        }
+    };
+    let mut vertices = Vec::with_capacity(points as usize);
+    for k in 0..=nz {
+        for j in 0..=ny {
+            for i in 0..=nx {
+                vertices.push([x(i), y(j), z(k)]);
+            }
+        }
+    }
+    let id = |i: u32, j: u32, k: u32| i + (nx + 1) * (j + (ny + 1) * k);
+    // The paths from the lowest corner to the highest one along the axes, one per tetrahedron.
+    const AXES: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let mut tetrahedra = Vec::with_capacity(6 * (nx * ny * nz) as usize);
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                for axes in AXES {
+                    let mut corner = [i, j, k];
+                    let mut t = [id(i, j, k); 4];
+                    for (step, &axis) in axes.iter().enumerate() {
+                        corner[axis] += 1;
+                        t[step + 1] = id(corner[0], corner[1], corner[2]);
+                    }
+                    if volume6(t.map(|v| vertices[v as usize])) < 0.0 {
+                        t.swap(2, 3);
+                    }
+                    tetrahedra.push(t);
+                }
+            }
+        }
+    }
+    Ok((vertices, tetrahedra))
+}
+
+/// [`MesherError::InvalidDomain`] unless every one of the four sides `x` and `y` of the
+/// background grid (one cell outside `bounds` below, at least one above) has a vertex on it and a
+/// level set is negative at each vertex on a side, so that the domain, where all are positive,
+/// does not reach the sides. Mmg's planar remeshing keeps the vertices of a side on its plane.
+///
+/// It looks at the vertices only: two level sets which alternate in sign along a side edge can
+/// leave both positive between its vertices, which shows later as a face on no surface
+/// ([`MesherError::UntaggedFace`]).
+fn check_sides(domain: &VolumeDomain, vertices: &[P3]) -> Result<(), MesherError> {
+    let [lo, hi] = domain.bounds;
+    let s = domain.background_um;
+    let sides = |i: usize| {
+        let n = ((hi[i] - lo[i]) / s).ceil() + 2.0;
+        [lo[i] - s, lo[i] - s + n * s]
+    };
+    let (sx, sy) = (sides(0), sides(1));
+    let near = |v: f64, at: f64| (v - at).abs() <= 1e-6 * s.max(1.0);
+    // The sides x = sx[0], x = sx[1], y = sy[0], y = sy[1].
+    let mut found = [false; 4];
+    for v in vertices {
+        let on = [
+            near(v[0], sx[0]),
+            near(v[0], sx[1]),
+            near(v[1], sy[0]),
+            near(v[1], sy[1]),
+        ];
+        if !on.iter().any(|&o| o) {
+            continue;
+        }
+        (found.iter_mut().zip(on)).for_each(|(f, o)| *f |= o);
+        let outside = (domain.level_sets.iter()).any(|l| (l.value)(*v) < 0.0);
+        if !outside {
+            return invalid(format!(
+                "no level set is negative at ({}, {}, {}) um on a side of the background box: \
+                 the bounds {:?} do not contain the domain",
+                v[0], v[1], v[2], domain.bounds
+            ));
+        }
+    }
+    if let Some(side) = found.iter().position(|&f| !f) {
+        let (axis, at) = [("x", sx[0]), ("x", sx[1]), ("y", sy[0]), ("y", sy[1])][side];
+        return invalid(format!(
+            "no vertex of the adapted background box lies on its side {axis} = {at} um"
+        ));
+    }
+    Ok(())
+}
+
+/// The tetrahedra of the positive side ([`MG_PLUS`]) of a cut, and their vertices renumbered in
+/// their order (the others dropped).
+fn positive(vertices: &[P3], tetrahedra: Vec<([u32; 4], i32)>) -> (Vec<P3>, Vec<[u32; 4]>) {
+    let kept: Vec<[u32; 4]> = (tetrahedra.into_iter())
+        .filter(|&(_, r)| r == MG_PLUS)
+        .map(|(t, _)| t)
+        .collect();
+    let mut index = vec![u32::MAX; vertices.len()];
+    for t in &kept {
+        for &v in t {
+            index[v as usize] = 0;
+        }
+    }
+    let mut used = Vec::new();
+    for (v, slot) in index.iter_mut().enumerate() {
+        if *slot == 0 {
+            *slot = used.len() as u32;
+            used.push(vertices[v]);
+        }
+    }
+    let kept = (kept.iter())
+        .map(|t| t.map(|v| index[v as usize]))
+        .collect();
+    (used, kept)
+}
+
+/// The tetrahedral mesh of `domain` and its quality: see the module for the steps. `log` gets one
+/// line after each step (the background box, the adaptation, each cut, the tagging, the
+/// quality) with its counts and the seconds since the start, `meshing: adapted: 1234 vertices,
+/// 5678 tetrahedra (12.3 s)`.
+///
+/// Errors: [`MesherError::InvalidDomain`] for parameters which do not fit (see
+/// [`VolumeDomain`]), a background grid beyond `u32` indices, a level set which is not negative
+/// on the sides of the box, or one which leaves nothing; [`MesherError::SizeField`] or
+/// [`MesherError::InvalidMesh`] for a size or level-set value which is not finite (and
+/// positive); [`MesherError::Mmg`] if Mmg fails (step `adapt` or `cut`);
+/// [`MesherError::InvalidMesh`] for a tetrahedron of the result which is not positively
+/// oriented, or a face of more than two tetrahedra; [`MesherError::UntaggedFace`] for a boundary
+/// face which no surface claims; [`MesherError::Pieces`] for a mesh of more than one piece;
+/// [`MesherError::InvalidTag`] for a tag which cannot become a DMPlex label.
+pub fn generate_volume(
+    domain: &VolumeDomain,
+    log: &mut dyn FnMut(&str),
+) -> Result<(TetMesh, TetQuality), MesherError> {
+    let started = Instant::now();
+    let mut step = |what: &str, counts: String| {
+        log(&format!(
+            "meshing: {what}: {counts} ({:.1} s)",
+            started.elapsed().as_secs_f64()
+        ));
+    };
+    let mesh_counts = |vertices: usize, tetrahedra: usize| {
+        format!("{vertices} vertices, {tetrahedra} tetrahedra")
+    };
+    domain.check()?;
+    let options = Mmg3dOptions::new(domain.hausdorff_um);
+    let sizes =
+        |vertices: &[P3]| -> Vec<f64> { vertices.iter().map(|&v| (domain.size)(v)).collect() };
+    let (vertices, tetrahedra) = background(domain)?;
+    step(
+        "background box",
+        mesh_counts(vertices.len(), tetrahedra.len()),
+    );
+    let mut mmg = Mmg3d::new(&vertices, &tetrahedra)?;
+    mmg.set_sizes(&sizes(&vertices))?;
+    let mut mmg = mmg.adapt(&options)?;
+    let (np, ne) = mmg.counts_now();
+    step("adapted", mesh_counts(np, ne));
+    check_sides(domain, &mmg.vertices())?;
+
+    let mut k = 0;
+    let (vertices, tetrahedra) = loop {
+        let vertices = mmg.vertices();
+        let level_set: Vec<f64> = (vertices.iter())
+            .map(|&v| (domain.level_sets[k].value)(v))
+            .collect();
+        mmg.set_sizes(&sizes(&vertices))?;
+        let cut = mmg.cut(&level_set, &options)?;
+        let (vertices, tetrahedra) = positive(&cut.vertices(), cut.tetrahedra());
+        drop(cut);
+        if tetrahedra.is_empty() {
+            return invalid(format!("the level set {k} leaves nothing of the domain"));
+        }
+        step(
+            &format!("cut {} of {}", k + 1, domain.level_sets.len()),
+            mesh_counts(vertices.len(), tetrahedra.len()),
+        );
+        k += 1;
+        if k == domain.level_sets.len() {
+            break (vertices, tetrahedra);
+        }
+        mmg = Mmg3d::new(&vertices, &tetrahedra)?;
+    };
+
+    let mut tets = Vec::with_capacity(tetrahedra.len());
+    for (i, t) in tetrahedra.into_iter().enumerate() {
+        let t = canonical_tetrahedron(t);
+        let p = t.map(|v| vertices[v as usize]);
+        let volume = volume6(p);
+        if volume.is_nan() || volume <= 0.0 {
+            let c = centroid(p);
+            return Err(MesherError::InvalidMesh(format!(
+                "tetrahedron {i} at ({}, {}, {}) um is inverted",
+                c[0], c[1], c[2]
+            )));
+        }
+        tets.push(t);
+    }
+
+    let (faces, face_tags) = tag_faces(domain, &vertices, &tets)?;
+    step(
+        "tagged",
+        format!(
+            "{} boundary faces on {} surfaces",
+            faces.len(),
+            domain.all_surfaces().count()
+        ),
+    );
+    let mesh = TetMesh {
+        tags: domain.tags.clone(),
+        vertices,
+        tetrahedron_tags: vec![domain.volume_tag; tets.len()],
+        tetrahedra: tets,
+        faces,
+        face_tags,
+    };
+    let quality = mesh.quality(Some(domain))?;
+    step(
+        "quality",
+        format!("{} tetrahedra measured", quality.tetrahedra),
+    );
+    if quality.components > 1 {
+        // The first tetrahedron of the second piece.
+        let pieces = mesh.pieces();
+        let i = pieces.iter().position(|&p| p != 0).unwrap_or(0);
+        let at = centroid(mesh.tetrahedra[i].map(|v| mesh.vertices[v as usize]));
+        return Err(MesherError::Pieces {
+            count: quality.components,
+            at,
+        });
+    }
+    Ok((mesh, quality))
+}
+
+/// The boundary faces of `tetrahedra` (those of one tetrahedron) with the tags of their surfaces
+/// (see the module), sorted by tag and vertices.
+///
+/// A surface is evaluated only at the vertices of the boundary in its [`Surface::near`] box (an
+/// R-tree of the boxes finds them), the surfaces without a box at every one: for the lobules
+/// the planes and the border at each vertex and the few tubes whose axes pass nearby, so the
+/// cost grows with the boundary vertices, not with them times the lobules. A surface outside
+/// whose box a vertex lies is farther than `tol` from it, so it could not claim the faces there,
+/// and the tags are those of evaluating every surface everywhere.
+fn tag_faces(
+    domain: &VolumeDomain,
+    vertices: &[P3],
+    tetrahedra: &[[u32; 4]],
+) -> Result<(Vec<[u32; 3]>, Vec<u16>), MesherError> {
+    let mut all: Vec<[u32; 3]> = tetrahedra
+        .iter()
+        .flat_map(|&t| tetrahedron_faces(t))
+        .collect();
+    all.sort_unstable();
+    let mut boundary: Vec<[u32; 3]> = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let mut j = i + 1;
+        while j < all.len() && all[j] == all[i] {
+            j += 1;
+        }
+        match j - i {
+            1 => boundary.push(all[i]),
+            2 => {}
+            n => {
+                let c = centroid(all[i].map(|v| vertices[v as usize]));
+                return Err(MesherError::InvalidMesh(format!(
+                    "the face {:?} at ({}, {}, {}) um belongs to {n} tetrahedra",
+                    all[i], c[0], c[1], c[2]
+                )));
+            }
+        }
+        i = j;
+    }
+    drop(all);
+
+    let surfaces: Vec<&Surface> = domain.all_surfaces().collect();
+    let everywhere: Vec<usize> = (0..surfaces.len())
+        .filter(|&s| surfaces[s].near.is_none())
+        .collect();
+    let boxes: RTree<GeomWithData<Rectangle<P3>, usize>> = RTree::bulk_load(
+        (surfaces.iter().enumerate())
+            .filter_map(|(s, surface)| {
+                let [lo, hi] = surface.near?;
+                Some(GeomWithData::new(Rectangle::from_corners(lo, hi), s))
+            })
+            .collect(),
+    );
+
+    // At each vertex of the boundary, by its rank among them, the surfaces within their
+    // tolerance in the order of `surfaces`, with |d_s(v)| / tol_s (at most 1).
+    let mut rank = vec![u32::MAX; vertices.len()];
+    let mut on: Vec<u32> = boundary.iter().flatten().copied().collect();
+    on.sort_unstable();
+    on.dedup();
+    for (r, &v) in on.iter().enumerate() {
+        rank[v as usize] = r as u32;
+    }
+    let mut starts: Vec<usize> = Vec::with_capacity(on.len() + 1);
+    let mut within: Vec<(usize, f64)> = Vec::new();
+    let mut candidates: Vec<usize> = Vec::new();
+    for &v in &on {
+        let x = vertices[v as usize];
+        candidates.clear();
+        candidates.extend_from_slice(&everywhere);
+        candidates.extend(boxes.locate_all_at_point(x).map(|g| g.data));
+        candidates.sort_unstable();
+        starts.push(within.len());
+        for &s in &candidates {
+            let scaled = (surfaces[s].distance)(x).abs() / surfaces[s].tol;
+            if scaled <= 1.0 {
+                within.push((s, scaled));
+            }
+        }
+    }
+    starts.push(within.len());
+    let at = |r: usize| &within[starts[r]..starts[r + 1]];
+
+    let mut tagged: Vec<(u16, [u32; 3])> = Vec::with_capacity(boundary.len());
+    for f in boundary {
+        let r = f.map(|v| rank[v as usize] as usize);
+        // The surfaces within their tolerance at all three vertices, with e_s, in the order of
+        // `surfaces`.
+        let claims: Vec<(usize, f64)> = (at(r[0]).iter())
+            .filter_map(|&(s, e0)| {
+                let other = |r: usize| {
+                    let w = at(r);
+                    w.binary_search_by_key(&s, |&(s, _)| s).ok().map(|i| w[i].1)
+                };
+                Some((s, e0.max(other(r[1])?).max(other(r[2])?)))
+            })
+            .collect();
+        let c = centroid(f.map(|v| vertices[v as usize]));
+        // The claims of the lowest precedence.
+        let Some(precedence) = claims.iter().map(|&(s, _)| surfaces[s].precedence).min() else {
+            return Err(untagged(domain, &surfaces, f.map(|v| vertices[v as usize])));
+        };
+        let claims: Vec<(usize, f64)> = (claims.into_iter())
+            .filter(|&(s, _)| surfaces[s].precedence == precedence)
+            .collect();
+        let best = claims
+            .iter()
+            .map(|&(_, e)| e)
+            .min_by(f64::total_cmp)
+            .expect("a claim of the lowest precedence");
+        // Of equal ones the nearer at the centroid, then the first.
+        let ties: Vec<usize> = (claims.into_iter())
+            .filter(|&(_, e)| e == best)
+            .map(|(s, _)| s)
+            .collect();
+        let surface = if ties.len() == 1 {
+            ties[0]
+        } else {
+            let at: Vec<f64> = (ties.iter())
+                .map(|&s| (surfaces[s].distance)(c).abs() / surfaces[s].tol)
+                .collect();
+            ties[(0..ties.len())
+                .min_by(|&a, &b| at[a].total_cmp(&at[b]))
+                .unwrap()]
+        };
+        tagged.push((surfaces[surface].tag, f));
+    }
+    tagged.sort_unstable();
+    Ok(tagged.into_iter().map(|(t, f)| (f, t)).unzip())
+}
+
+/// [`MesherError::UntaggedFace`] of the face with the vertices `face`: its centroid, and the
+/// surface of the smallest `e_s` of all `surfaces` (every one evaluated, its box aside; of equal
+/// ones the first).
+fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> MesherError {
+    let off = |s: &Surface| {
+        face.map(|x| (s.distance)(x).abs())
+            .into_iter()
+            .fold(0.0, f64::max)
+    };
+    let (index, distance) = (surfaces.iter().map(|s| off(s)).enumerate())
+        .min_by(|&(a, da), &(b, db)| {
+            (da / surfaces[a].tol)
+                .total_cmp(&(db / surfaces[b].tol))
+                .then(a.cmp(&b))
+        })
+        .expect("a domain has surfaces");
+    let surface = surfaces[index];
+    MesherError::UntaggedFace {
+        at: centroid(face),
+        surface: index,
+        tag: domain.tags[usize::from(surface.tag)].name.clone(),
+        distance,
+        tol: surface.tol,
+    }
+}

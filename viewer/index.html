@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>slidesim viewer</title>
+    <style>
+      /* The page follows the system's scheme; the viewer fills it on a wide screen and sets the
+         page's height on a narrow one, where the page scrolls. The background is the viewer's
+         surface (theme.css), also where the page overscrolls. */
+      :root {
+        color-scheme: light dark;
+        background: light-dark(rgb(255 255 255), rgb(20 23 28));
+      }
+      body {
+        margin: 0;
+      }
+      slidesim-viewer {
+        height: 100vh;
+        height: 100dvh;
+      }
+      @media (max-width: 719px) {
+        slidesim-viewer {
+          height: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

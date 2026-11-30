@@ -678,7 +678,7 @@ fn no_advection_defect_with_conservative_velocity() {
         .join("../../testdata/studies/lobule_toy/study.json");
     let study = Study::load(&path).unwrap();
     let scene = Scene::load(&study.scene).unwrap();
-    let mesh = Mesh::load(&p, &scene, study.mesh.refinements).unwrap();
+    let mesh = Mesh::load(&p, &scene, study.mesh.refinements, &mut |_| {}).unwrap();
     let maps = Maps::read(&scene.maps, &["zonation"], mesh.local_bounds().unwrap()).unwrap();
     let options = &study.solver.petsc_options;
     let perfusion = study.perfusion.as_ref().unwrap();

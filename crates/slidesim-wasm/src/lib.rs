@@ -45,8 +45,8 @@
 //!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); and as JSON `meta` (the
 //!   `ResultMeta`: `written` the output times reached, `complete` after the last), `summary`
 //!   (`summary.json` of `slidesim run`) and `quality` (of a generated mesh, `null` for a mesh of
-//!   the inputs); and as UTF-8 text `log`, what the simulation reported (the quality of a
-//!   generated mesh), one line each.
+//!   the inputs); and as UTF-8 text `log`, what the simulation reported (the steps of the mesher
+//!   of 3D lobules and the quality of a generated mesh), one line each.
 //! - `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32`: the message of the last
 //!   error (UTF-8), the error and its causes as `slidesim run` prints them.
 //! - `slidesim_destroy(h)`: frees the simulation.
@@ -84,7 +84,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use cells::KernelLayout;
 use contracts::{MeshSource, Scene, Study};
-use mesher::{Quality, TaggedMesh};
+use mesher::{GeneratedMesh, MeshQuality};
 use petsc::Petsc;
 use serde_json::Value;
 use simulation::{Inputs, ResultLayout, Simulation, Threads, causes};
@@ -96,7 +96,7 @@ const STUDY: &str = "study.json";
 struct Run {
     simulation: Simulation<'static>,
     layout: ResultLayout,
-    quality: Option<Quality>,
+    quality: Option<MeshQuality>,
     log: String,
 }
 
@@ -149,7 +149,7 @@ impl State {
             .transpose()
             .context("the kernel is not a kernel.json")?;
         let mesh = take("mesh")
-            .map(serde_json::from_value::<TaggedMesh>)
+            .map(serde_json::from_value::<GeneratedMesh>)
             .transpose()
             .context("the mesh is not a mesh.json")?;
         let study = Study::from_value(study, Path::new(STUDY)).context("cannot load the study")?;

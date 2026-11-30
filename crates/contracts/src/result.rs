@@ -40,7 +40,7 @@ use std::collections::HashSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ContractError;
+use crate::{ContractError, Slide};
 
 pub const RESULT_VERSION: &str = "result/1";
 
@@ -72,6 +72,9 @@ pub struct ResultMeta {
     /// The raster pyramid under `raster/`, when written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster: Option<RasterMeta>,
+    /// The slide whose um frame the scene, and so the result, uses; copied from the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<Slide>,
 }
 
 /// A stored field.
@@ -182,6 +185,9 @@ impl ResultMeta {
             if r.um_per_px.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return bad(format!("raster um_per_px must be > 0, got {}", r.um_per_px));
             }
+        }
+        if let Some(slide) = &self.slide {
+            slide.check()?;
         }
         Ok(())
     }
