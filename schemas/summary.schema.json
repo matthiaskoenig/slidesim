@@ -283,6 +283,31 @@
       ],
       "type": "object"
     },
+    "ImbalanceSummary": {
+      "additionalProperties": false,
+      "description": "The most over the fewest of a process, over the processes: 1 where all have as many, `None`\n(`null`) where a process has none and another some.",
+      "properties": {
+        "halo": {
+          "description": "Of the vertices of the halo of the finest level.",
+          "format": "double",
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "owned_rows": {
+          "description": "Of the owned vertices of the finest level (the rows of a field).",
+          "format": "double",
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "InflowSummary": {
       "additionalProperties": false,
       "description": "The inflow through a tag of the boundary (`pde::BoundaryInflow`) in `summary.json`:\nmM*um^2/s.",
@@ -324,6 +349,24 @@
       "required": [
         "count",
         "area_um2"
+      ],
+      "type": "object"
+    },
+    "PartitionSummary": {
+      "additionalProperties": false,
+      "description": "How the mesh is split over the processes (see the module documentation).",
+      "properties": {
+        "imbalance": {
+          "$ref": "#/$defs/ImbalanceSummary"
+        },
+        "partitioner": {
+          "description": "The type of PETSc's partitioner, for example `ptscotch` or `simple`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "partitioner",
+        "imbalance"
       ],
       "type": "object"
     },
@@ -453,6 +496,9 @@
       },
       "type": "object"
     },
+    "partition": {
+      "$ref": "#/$defs/PartitionSummary"
+    },
     "perfusion": {
       "anyOf": [
         {
@@ -482,6 +528,7 @@
     "fields",
     "solver",
     "threads",
+    "partition",
     "phases"
   ],
   "title": "Summary",

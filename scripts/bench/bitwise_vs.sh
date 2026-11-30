@@ -9,8 +9,9 @@
 # `git worktree add`, or a `cargo clean` which deleted it). Runs both on each study, shortened to
 # END seconds with outputs at 0, END/2 and END, and compares:
 # - result.zarr: every file, chunks and metadata, byte for byte;
-# - summary.json without what depends on how it ran: the phases, the seconds of the cells and the
-#   threads (jq `del`), as JSON values.
+# - summary.json without what depends on how it ran: the phases, the seconds of the cells, the
+#   threads and the partition (one process here; a REV before it has none) (jq `del`), as JSON
+#   values.
 # Prints one line per study and part, `identical` or what differs, and exits 1 if anything does.
 #
 # Both binaries get SLIDESIM_THREADS=1 (a REV before the threads ignores it). Every run goes
@@ -92,7 +93,7 @@ of_study() {
 
 # summary.json `$1` without the wall times and the threads.
 results_of() {
-    jq -S 'del(.phases, .threads, .cells.seconds)' "$1"
+    jq -S 'del(.phases, .threads, .partition, .cells.seconds)' "$1"
 }
 
 status=0

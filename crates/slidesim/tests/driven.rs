@@ -601,6 +601,16 @@ fn parity(study: &Path, dir: &Path) -> bool {
         .len()
         - 1;
     let names = ["A_ext", "A", "uptake_rate"];
+    // One process: no halo, every ratio 1.
+    let partitioner = &one["partition"]["partitioner"];
+    assert!(
+        partitioner == "ptscotch" || partitioner == "simple",
+        "{partitioner}"
+    );
+    assert_eq!(
+        one["partition"]["imbalance"],
+        json!({"owned_rows": 1.0, "halo": 1.0})
+    );
     for ranks in [2, 3] {
         let parallel = dir.join(format!("parallel_{ranks}"));
         let Some(run) = run_on(ranks, study, &parallel, &[]) else {
@@ -608,6 +618,12 @@ fn parity(study: &Path, dir: &Path) -> bool {
         };
         assert_success(&run);
         let many = summary(&parallel);
+        // The same partitioner; every process owns vertices and has a halo.
+        assert_eq!(&many["partition"]["partitioner"], partitioner);
+        for key in ["owned_rows", "halo"] {
+            let ratio = many["partition"]["imbalance"][key].as_f64();
+            assert!(ratio.is_some_and(|r| r >= 1.0), "{key}: {ratio:?}");
+        }
         let field = |s: &Value, key: &str| numbers(&s["fields"]["substrate"][key]);
         let mut largest = 0.0_f64;
         for key in ["l2_norm", "total_mass"] {
@@ -654,7 +670,8 @@ fn parity(study: &Path, dir: &Path) -> bool {
 /// at the solves of the study, 1e-10, the fields of other partitions differ by 1e-9, which the
 /// passes of the coupling carry into the cells, 2.7e-9): the integrals of `summary.json`, the field
 /// at its points and the cells by element agree within 1e-10, and so do the passes, halvings and
-/// steps without the fixed point.
+/// steps without the fixed point. `summary.json` has the partition of each: the same partitioner,
+/// and ratios of the owned rows and the halo of 1 on one process and of at least 1 on several.
 #[test]
 fn driven_parity() {
     let dir = scratch("driven_parity");

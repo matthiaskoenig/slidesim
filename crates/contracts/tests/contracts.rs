@@ -241,6 +241,38 @@ fn schemas_are_current() {
     }
 }
 
+/// The schema of `summary.json` has the partition of the run: the partitioner and the imbalance
+/// of the owned rows and of the halo, each a ratio of at least 1 or `null`.
+#[test]
+fn summary_schema_covers_partition() {
+    let schema = contracts::schema_summary();
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"partition".into()),
+        "{schema}"
+    );
+    let defs = &schema["$defs"];
+    let partition = &defs["PartitionSummary"];
+    assert_eq!(
+        partition["required"],
+        serde_json::json!(["partitioner", "imbalance"]),
+        "{partition}"
+    );
+    let imbalance = &defs["ImbalanceSummary"];
+    for key in ["owned_rows", "halo"] {
+        let ratio = &imbalance["properties"][key];
+        assert_eq!(ratio["minimum"], 1.0, "{ratio}");
+        assert_eq!(
+            ratio["type"],
+            serde_json::json!(["number", "null"]),
+            "{ratio}"
+        );
+    }
+    assert_eq!(imbalance["additionalProperties"], false, "{imbalance}");
+}
+
 /// The schema of `summary.json` has the threads of the run: their count and where it came from,
 /// one of `cli`, `env` and `default`, both required.
 #[test]

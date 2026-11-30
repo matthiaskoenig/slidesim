@@ -300,6 +300,87 @@ fn partition_is_reproducible() {
     }
 }
 
+/// The vertices of the finest level this process owns and those it has as ghosts: `[owned,
+/// ghosts]`.
+fn owned_and_ghosts(dm: &Dm) -> [usize; 2] {
+    let vertices = dm.depth_stratum(0).unwrap();
+    let ghosts = dm.ghost_points().unwrap();
+    let ghosts = ghosts.iter().filter(|p| vertices.contains(p)).count();
+    [vertices.len() - ghosts, ghosts]
+}
+
+/// `Mesh::partition` reports the partitioner of the distribution and, over the processes, the
+/// fewest and the most vertices of the finest level a process owns and has in its halo (the
+/// ghosts it receives and the owned vertices it sends, once per process which has them as ghosts),
+/// and their ratios: on one process all its vertices and no halo, ratios 1; on two the same halo
+/// on both, every ghost vertex of either.
+#[test]
+fn partition_reports_partitioner_and_imbalance() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = Mesh::load(&p, &scene("tissue_small.msh"), 1).unwrap();
+    let partition = mesh.partition().unwrap();
+    let comm = p.comm();
+    let [owned, ghosts] = owned_and_ghosts(mesh.finest());
+    let range = |n: usize| {
+        let n = n as i32;
+        [
+            -comm.max_int(-n).unwrap() as usize,
+            comm.max_int(n).unwrap() as usize,
+        ]
+    };
+    let all_ghosts = comm.sum_int(ghosts as i32).unwrap() as usize;
+    assert_eq!(partition.partitioner, mesh.partitioner());
+    assert_eq!(partition.owned_vertices, range(owned));
+    assert!(
+        partition.owned_vertices[0] > 0,
+        "every process owns vertices"
+    );
+    let ratio = |[min, max]: [usize; 2]| max as f64 / min as f64;
+    let [fewest, most] = partition.halo_vertices;
+    match comm.size() {
+        1 => {
+            assert_eq!(partition.halo_vertices, [0, 0]);
+            assert_eq!(partition.imbalance(), [Some(1.0), Some(1.0)]);
+        }
+        size => {
+            if size == 2 {
+                assert_eq!(partition.halo_vertices, [all_ghosts; 2]);
+            }
+            assert!(fewest > 0, "every process has neighbours");
+            assert!(range(ghosts)[1] <= most && most <= 2 * all_ghosts);
+            assert_eq!(
+                partition.imbalance(),
+                [
+                    Some(ratio(partition.owned_vertices)),
+                    Some(ratio(partition.halo_vertices))
+                ]
+            );
+        }
+    }
+}
+
+/// PT-Scotch distributes the mesh where PETSc has it, else PETSc's `simple` partitioner; the
+/// option `-petscpartitioner_type` selects another.
+#[test]
+fn ptscotch_is_used_when_built() {
+    let p = Petsc::init(&[]).unwrap();
+    let scene = scene("tissue_small.msh");
+    let expected = if p.has_external_package("ptscotch").unwrap() {
+        "ptscotch"
+    } else {
+        "simple"
+    };
+    let mesh = Mesh::load(&p, &scene, 0).unwrap();
+    assert_eq!(mesh.partitioner(), expected);
+    assert_eq!(mesh.partition().unwrap().partitioner, expected);
+    let simple = p
+        .with_option("-petscpartitioner_type", Some("simple"), || {
+            Mesh::load(&p, &scene, 0)
+        })
+        .unwrap();
+    assert_eq!(simple.partitioner(), "simple");
+}
+
 #[test]
 fn local_bounds_cover_the_local_cells() {
     let p = Petsc::init(&[]).unwrap();
@@ -487,7 +568,7 @@ fn coarse_cell_contains_fine_centroids() {
 /// The tests `parallel_on_*_processes` run on several processes: the paths a single process does
 /// not take (the distributed mesh, its partition, reductions over processes, the readability check
 /// of process 0).
-const PARALLEL_TESTS: [&str; 21] = [
+const PARALLEL_TESTS: [&str; 23] = [
     "mpi_world_has_the_expected_size",
     "gathered_vertex_values_follow_canonical_order",
     "vertex_values_follow_the_canonical_mesh",
@@ -509,6 +590,8 @@ const PARALLEL_TESTS: [&str; 21] = [
     "malformed_mesh_file_is_error",
     "partition_is_compact",
     "partition_is_reproducible",
+    "partition_reports_partitioner_and_imbalance",
+    "ptscotch_is_used_when_built",
 ];
 
 #[test]

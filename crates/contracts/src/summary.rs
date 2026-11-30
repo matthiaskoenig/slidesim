@@ -13,6 +13,8 @@
 //!         "boundary": {"<tag>": {"advective": ..., "diffusive": ..., "resupply": ...}}}]}},
 //!  "solver": {"linear_rtol": ...},
 //!  "threads": {"count": <n>, "source": "cli" | "env" | "default"},
+//!  "partition": {"partitioner": "<type>",
+//!                "imbalance": {"owned_rows": <ratio> | null, "halo": <ratio> | null}},
 //!  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
 //!                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
 //!  "cells": {"count": <n>, "steps": <n>, "rejected": <n>, "seconds": {"mean": ..., "max": ...},
@@ -49,6 +51,16 @@
 //! of the fields if they set one per field): the residuals of the balances scale with it.
 //! `threads` holds the threads of the pool of process 0, its own thread included, and where their
 //! number came from ([`ThreadsSource`]); the values of the run do not depend on it.
+//! `partition` is how the mesh is split over the processes ([`PartitionSummary`]): the type of
+//! PETSc's partitioner which distributed it (`ptscotch` where PETSc has PT-Scotch, else `simple`,
+//! unless `-petscpartitioner_type` selects another; on one process the one which would have), and
+//! the imbalance over the processes, the most over the fewest, of the vertices of the finest
+//! level a process owns (`owned_rows`: the rows of each of its fields, but their essential ones)
+//! and of its halo (`halo`: the vertices it exchanges with the other processes in a scatter of a
+//! vector, its ghosts, which it receives, and its owned vertices which other processes have as
+//! ghosts, once per such process, which it sends); 1 on one process (no halo), `null` where a
+//! process has none and another some. The values of a run depend on the partition, so on the
+//! number of processes, never on the threads.
 //! `cells` is there for a study with cells: their number, the steps and rejected steps of their
 //! integrators summed over the cells and the run, the time of a process in its cells (s, the mean
 //! over the processes and the largest; the phase `cells` is the largest and the wait of the others
@@ -87,6 +99,7 @@ pub struct Summary {
     pub fields: BTreeMap<String, FieldSummary>,
     pub solver: SolverSummary,
     pub threads: ThreadsSummary,
+    pub partition: PartitionSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perfusion: Option<PerfusionSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +125,28 @@ pub struct ThreadsSummary {
     #[schemars(range(min = 1))]
     pub count: usize,
     pub source: ThreadsSource,
+}
+
+/// How the mesh is split over the processes (see the module documentation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartitionSummary {
+    /// The type of PETSc's partitioner, for example `ptscotch` or `simple`.
+    pub partitioner: String,
+    pub imbalance: ImbalanceSummary,
+}
+
+/// The most over the fewest of a process, over the processes: 1 where all have as many, `None`
+/// (`null`) where a process has none and another some.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImbalanceSummary {
+    /// Of the owned vertices of the finest level (the rows of a field).
+    #[schemars(range(min = 1.0))]
+    pub owned_rows: Option<f64>,
+    /// Of the vertices of the halo of the finest level.
+    #[schemars(range(min = 1.0))]
+    pub halo: Option<f64>,
 }
 
 /// Where the number of threads came from: `slidesim run --threads` (`cli`), the environment

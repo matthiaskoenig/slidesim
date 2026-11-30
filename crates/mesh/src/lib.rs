@@ -142,6 +142,37 @@ pub struct Mesh {
     element_ids: Vec<u64>,
     /// The order of [`Mesh::gather_vertex_values`], made with the first canonical mesh.
     vertex_order: OnceCell<canonical::VertexOrder>,
+    /// See [`Mesh::partitioner`].
+    partitioner: String,
+}
+
+/// How a mesh is split over the processes ([`Mesh::partition`]): the partitioner, and over the
+/// processes the fewest and the most vertices of the finest level a process owns (the rows of
+/// each of its fields, but their essential ones) and the size of its halo: the vertices it
+/// exchanges with other processes in a scatter of a vector (to and from its local vector), those
+/// it has as ghosts and receives, and those it owns and sends, once to each process which has
+/// them as ghosts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partition {
+    /// See [`Mesh::partitioner`].
+    pub partitioner: String,
+    /// `[fewest, most]` owned vertices of the finest level of a process.
+    pub owned_vertices: [usize; 2],
+    /// `[fewest, most]` vertices of the finest level in the halo of a process.
+    pub halo_vertices: [usize; 2],
+}
+
+impl Partition {
+    /// The imbalance of the owned vertices and of the halo: the most over the fewest, 1 where
+    /// every process has as many (one process, which has no halo), and `None` where a process has
+    /// none and another has some.
+    pub fn imbalance(&self) -> [Option<f64>; 2] {
+        [self.owned_vertices, self.halo_vertices].map(|[fewest, most]| match (fewest, most) {
+            (_, 0) => Some(1.0),
+            (0, _) => None,
+            (fewest, most) => Some(most as f64 / fewest as f64),
+        })
+    }
 }
 
 impl Mesh {
@@ -272,7 +303,7 @@ impl Mesh {
         {
             coarse = split;
         }
-        select_partitioner(petsc, &coarse)?;
+        let partitioner = select_partitioner(petsc, &coarse)?;
         // The numbers of the cells of the undistributed mesh: the element ids.
         let numbers = coarse.cell_numbering()?;
         let element_ids = match coarse.distribute_with_migration(0)? {
@@ -302,6 +333,42 @@ impl Mesh {
             generated: None,
             element_ids,
             vertex_order: OnceCell::new(),
+            partitioner,
+        })
+    }
+
+    /// The type of the partitioner which distributed the mesh ([`PARTITIONER`] where PETSc has
+    /// it, else `simple`, or that of `-petscpartitioner_type`); on one process the one which would
+    /// have.
+    pub fn partitioner(&self) -> &str {
+        &self.partitioner
+    }
+
+    /// How the mesh is split over the processes ([`Partition`]). Collective.
+    pub fn partition(&self) -> Result<Partition, MeshError> {
+        let finest = self.finest();
+        let vertices = finest.depth_stratum(0)?;
+        let ghosts = finest
+            .ghost_points()?
+            .iter()
+            .filter(|p| vertices.contains(p))
+            .count();
+        let degrees = finest.ghost_degrees()?;
+        let sent: petsc::sys::PetscInt = vertices
+            .clone()
+            .filter_map(|v| degrees.get(v as usize))
+            .sum();
+        let sent = usize::try_from(sent).expect("degrees are counts");
+        let comm = finest.comm();
+        let range = |n: usize| -> Result<[usize; 2], MeshError> {
+            let n = petsc::sys::PetscInt::try_from(n).expect("a count of points of a DM");
+            let [fewest, most] = [-comm.max_int(-n)?, comm.max_int(n)?];
+            Ok([fewest, most].map(|n| usize::try_from(n).expect("a count")))
+        };
+        Ok(Partition {
+            partitioner: self.partitioner.clone(),
+            owned_vertices: range(vertices.len() - ghosts)?,
+            halo_vertices: range(ghosts + sent)?,
         })
     }
 
@@ -443,8 +510,9 @@ fn read(petsc: &Petsc, comm: &Comm, path: &Path) -> petsc::Result<Dm> {
 /// Sets the partitioner of `dm`: [`PARTITIONER`] if PETSc has it, else [`FALLBACK_PARTITIONER`],
 /// unless the option `-petscpartitioner_type` selects another. Resets PT-Scotch's random
 /// generator, so that the partition does not depend on earlier partitionings in the process (see
-/// [`PARTITIONER`] for what else a reproducible partition takes). Collective.
-fn select_partitioner(petsc: &Petsc, dm: &Dm) -> petsc::Result<()> {
+/// [`PARTITIONER`] for what else a reproducible partition takes). Returns the type it set.
+/// Collective.
+fn select_partitioner(petsc: &Petsc, dm: &Dm) -> petsc::Result<String> {
     petsc.reset_partitioner_random();
     let partitioner = dm.partitioner()?;
     let default = if petsc.has_external_package(PARTITIONER)? {
@@ -453,7 +521,8 @@ fn select_partitioner(petsc: &Petsc, dm: &Dm) -> petsc::Result<()> {
         FALLBACK_PARTITIONER
     };
     partitioner.set_type(default)?;
-    partitioner.set_from_options()
+    partitioner.set_from_options()?;
+    partitioner.type_name()
 }
 
 /// An error on every process unless process 0 finds the mesh file `path` and can read it.

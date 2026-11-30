@@ -1,8 +1,13 @@
 //! The writer of the summary of a simulation ([`contracts::Summary`], `summary.json` of `slidesim
-//! run`, documented with the contract): the values of the problems of the fields and the threads
-//! of the run ([`Threads`]) in the types of the contract.
+//! run`, documented with the contract): the values of the problems of the fields, the threads of
+//! the run ([`Threads`]) and the partition of its mesh ([`Partition`]) in the types of the
+//! contract.
 
-use contracts::{BalanceSummary, BuildsSummary, InflowSummary, ThreadsSummary};
+use contracts::{
+    BalanceSummary, BuildsSummary, ImbalanceSummary, InflowSummary, PartitionSummary,
+    ThreadsSummary,
+};
+use mesh::Partition;
 use pde::{BuildReasons, MassBalance};
 
 use crate::Threads;
@@ -12,6 +17,16 @@ pub(crate) fn threads(threads: &Threads) -> ThreadsSummary {
     ThreadsSummary {
         count: threads.parallel.threads(),
         source: threads.source,
+    }
+}
+
+/// [`Partition`] in `summary.json`: the partitioner and the imbalance of the owned vertices and
+/// of the halo.
+pub(crate) fn partition(partition: &Partition) -> PartitionSummary {
+    let [owned_rows, halo] = partition.imbalance();
+    PartitionSummary {
+        partitioner: partition.partitioner.clone(),
+        imbalance: ImbalanceSummary { owned_rows, halo },
     }
 }
 

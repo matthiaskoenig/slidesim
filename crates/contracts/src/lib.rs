@@ -28,9 +28,9 @@ pub use study::{
     TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
 };
 pub use summary::{
-    Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, InflowSummary,
-    IslandsSummary, Passes, PerfusionSummary, Seconds, SolverSummary, Summary, ThreadsSource,
-    ThreadsSummary, schema_summary,
+    Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, ImbalanceSummary,
+    InflowSummary, IslandsSummary, PartitionSummary, Passes, PerfusionSummary, Seconds,
+    SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
 };
 
 use std::path::{Path, PathBuf};

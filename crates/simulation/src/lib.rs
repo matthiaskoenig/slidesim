@@ -301,6 +301,7 @@ impl<'p> Simulation<'p> {
         for problem in &problems {
             linear_rtol = linear_rtol.max(problem.linear_rtol()?);
         }
+        let partition = mesh.partition().context("the partition of the mesh")?;
         let summary = Summary {
             fields: study
                 .fields
@@ -309,6 +310,7 @@ impl<'p> Simulation<'p> {
                 .collect(),
             solver: SolverSummary { linear_rtol },
             threads: summary::threads(&threads),
+            partition: summary::partition(&partition),
             perfusion: flow.as_ref().map(|flow| PerfusionSummary {
                 tag_flows: flow.tag_flows().iter().cloned().collect(),
                 pressure_islands: IslandsSummary {
