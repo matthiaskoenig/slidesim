@@ -31,8 +31,8 @@ repository.
 - **Panels**: one fills the view; two sit side by side, stacked where the panels' area (the
   viewer's width less the legend column beside it, or its whole width when narrow) is narrower
   than 700 px; three and four form a 2 x 2 grid; more a grid of ceil(sqrt(n)) columns. The
-  panels are synchronized: one camera, one time, one probe and pinned point, one slide, and the
-  same lines and opacity. With more than one, each names its variable in its corner.
+  panels are synchronized: one camera, one time, one probe and the same pinned points, one slide,
+  and the same lines and opacity. With more than one, each names its variable in its corner.
 - **Colormap and range**, per panel, in its legend beside the mesh: viridis (the default),
   cividis, magma, a diverging map (for changes) and grey; the range auto over all written times
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
@@ -50,8 +50,17 @@ repository.
   after the last written time, the first again; off, playback stops at the last), the speed in
   output times per second, and the time shown with its unit.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
-  other panels mark the point); a click pins a point in all panels, whose time course over the
-  written times is plotted below, a lane per variable, the missing times loaded a few at a time.
+  other panels mark the point).
+- **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
+  click says so instead). Each point has a number, which it keeps while it is pinned (a new one
+  takes the lowest free), and a colour of its own, and is marked with its number in every panel.
+  Their time courses over the written times are plotted below the probe, a lane per variable and in
+  it a line per point in the point's colour, the missing times loaded a few at a time (the lines
+  shown stay while a new point's values load, and grow as times arrive). The legend under the plot
+  lists the points by number with where they are; hovering a line or an entry, or focusing its
+  remove button, highlights the point's marker, its lines and its entry (a marker hovered on the
+  mesh too). A point is removed by a click on its marker or by its remove button (the focus then
+  goes to the next one), **Clear** removes all. A click off the mesh pins nothing and says so.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
@@ -69,12 +78,17 @@ The viewer's page (`viewer/app/`) takes:
   (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
   key (`cells:S`). Names the store does not have are left out; without a known one, the first
   variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
+- `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
+  scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`). Points
+  off the mesh are dropped, with a message, and at most 8 are taken. Pinning and removing points
+  updates it, so that a view with its time courses can be linked.
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field goes into the URL, so that a reload or a link shows it again. The live page
-takes `?vars=` as well (each run starts with the variables chosen), and has parameters of its own,
+takes `?vars=` and `?pins=` as well (each run starts with the variables chosen and the points
+pinned, whose time courses grow as the frames are computed), and has parameters of its own,
 `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
 times computed so far.
 
@@ -90,11 +104,14 @@ chunks load beside it). A page embeds it as the viewer's page does:
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
-page, `vars`, the variables shown (as `?vars=` takes them), and `theme`; `live="<url>"`, the
+page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as
+`?pins=` takes them), and `theme`; `live="<url>"`, the
 folder of the lobule demo's bundle, puts it in live mode, with `workers`, the kernel workers at
 first. It fires `open`, with the URL in `detail[0]`, when a store is opened from its own form, and
 `vars`, with the variables in `detail[0]`, when the user changes them (and once at first when
-`vars` names variables the store does not have). The element holds the viewer in an open shadow
+`vars` names variables the store does not have), and `pins`, with the points in `detail[0]` as
+`pins` takes them (empty: none), when the user pins or removes one (and once at first when points
+of `pins` are off the mesh). The element holds the viewer in an open shadow
 root: the page's styles do not reach it and its styles do not leave it, but for the colours,
 which it reads
 from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the
