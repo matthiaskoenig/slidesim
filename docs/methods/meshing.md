@@ -262,19 +262,19 @@ edge lengths against the size field:
 mesh: 17461 tetrahedra, 3964 vertices, dihedral angles 19.60 to 153.94 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.16 to 1.55
 ```
 
-The goal is every dihedral angle at least 5 degrees and 99.9 % at least 15 degrees on the
-examples; a miss is reported, not hidden. The sizes, quality and time of the meshes of the
-examples are in [the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md): at their
-sizes (`wall_um` 20, `interior_um` 50) the three examples of one lobule meet it, and the seven
-lobules miss it (slivers next to a portal wall, down to 0.21 degrees), which the user accepted
-for now; a follow-up adds a final optimisation pass of Mmg after the cuts. Specs at the edge of
-the contract (jitter 0.25 over control heights 20 um apart, axes tilted by up to 68 degrees)
-mesh with slivers where a tilted portal tract meets the lateral border: without the floor all 8
-of the heavy sweep miss the goal (smallest angles 0.07 to 4.9 degrees; with the floor 5 of 8,
-down to 0.06), and so does its `rings` 1 spec (0.12 degrees at a central wall, met with the
-floor); their `quality.json` says so. No step iterates a hash map, and Mmg runs on one thread:
-the same scene gives the same mesh, bit for bit, on one target (the hash of a mesh is pinned by
-`straight_lobule_is_a_prism`, as the 2D fixture's).
+The goal is every dihedral angle at least 5 degrees and 99.9 % at least 15 degrees on the examples;
+a miss is reported, not hidden. The sizes, quality and time of the meshes of the examples are in
+[the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md): at their sizes (`wall_um` 20,
+`interior_um` 50) the three examples of one lobule meet it, and the seven lobules miss it (slivers
+next to a portal wall, down to 0.21 degrees), which the user accepted for now; a follow-up adds a
+final optimisation pass of Mmg after the cuts. Specs at the edge of the contract (jitter 0.25 over
+control heights 20 um apart, axes tilted by up to 68 degrees) mesh with slivers where a tilted
+portal tract meets the lateral border: without the floor all 8 of the heavy sweep miss the goal
+(smallest angles 0.07 to 4.9 degrees; with the floor 5 of 8, down to 0.06), its `rings` 1 spec
+missed it at corners of 8 um under `wall_um` 8 (0.12 degrees, now refused by the bound of `wall_um`)
+and meets it with the vessels of 15 and 12 um (12.7 degrees); their `quality.json` says so. No step
+iterates a hash map, and Mmg runs on one thread: the same scene gives the same mesh, bit for bit, on
+one target (the hash of a mesh is pinned by `straight_lobule_is_a_prism`, as the 2D fixture's).
 
 ### Zonation
 

@@ -597,8 +597,11 @@ fn worst_place(lobules: &Lobules3d, x: P3) -> String {
 #[test]
 #[ignore = "release only: scripts/check.sh runs it"]
 fn ring_1_faces_are_tagged_and_connected() {
-    // Seven lobules, their axes tilted by the jitter (up to 10 um over the height of 20 um).
+    // Seven lobules, their axes tilted by the jitter (up to 10 um over the height of 20 um), the
+    // vessels of `slab_spec` (wall_um 8 within 0.8 of the corners' 12 um).
     let mut spec = spec3(100.0, 1, 0.05, 2, 20.0, 300.0);
+    spec.centre.radius_um = 15.0;
+    spec.corner.radius_um = 12.0;
     spec.size.wall_um = 8.0;
     spec.size.interior_um = 16.0;
     let start = Instant::now();
