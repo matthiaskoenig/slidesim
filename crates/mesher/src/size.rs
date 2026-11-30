@@ -130,12 +130,12 @@ impl Threshold {
 /// The field is capped by the local width of the domain: at a point of a ring or chain whose
 /// nearest other segment across (not touching it, at an end or a T-junction; not collinear with
 /// it; not along it; not joined to the point along the boundary within twice the distance, see
-/// [`PATH`]) is at the distance `w`, the size is at most `0.4 w` (but not below `min / 4`),
+/// `PATH`) is at the distance `w`, the size is at most `0.4 w` (but not below `min / 4`),
 /// growing by 0.3 per um away from it. Narrow necks of tissue and chains close to each other so
 /// get elements which fit between their frozen boundaries. It is capped by the boundary
 /// segments too: at both ends of a segment of length `l` the size is at most `1.5 l` (but not
 /// below `min / 4`), growing by 0.3 per um away from them, so that the elements beside a short
-/// frozen segment (a pixel step of a mask) take its length ([`SEGMENT`]).
+/// frozen segment (a pixel step of a mask) take its length (`SEGMENT`).
 #[derive(Clone, Debug)]
 pub struct Size {
     fields: Vec<Threshold>,

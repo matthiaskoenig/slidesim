@@ -7,7 +7,8 @@
 #    the fast tests) and the doctests;
 # 3. the heavy quality sweep of the mesher (quality_sweep_heavy: rings 2 to 4, about 30 meshes,
 #    ignored in the debug test run) in a release build;
-# 4. the test of the scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and
+# 4. the API docs without warnings (`cargo doc`, broken or private links fail), the test of the
+#    scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and
 #    ShellCheck and Ruff on the scripts, when uvx is there;
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
@@ -71,6 +72,7 @@ step doctests cargo test --doc --workspace
 
 if [[ "$CI_ONLY" == 0 ]]; then
   step "scaling script" bash scripts/bench/test_scaling.sh
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
   step "heavy mesher sweep" cargo test --release --locked -p mesher --test lobules -- \
     --ignored --exact quality_sweep_heavy
 

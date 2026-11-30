@@ -454,7 +454,7 @@ impl Lobules {
     }
 
     /// The size field of the domain: [`LobuleSpec::size_field`], but each hole wall with the
-    /// size of its polygon's segments where that is finer than `wall_um` (see [`wall_field`]).
+    /// size of its polygon's segments where that is finer than `wall_um` (see `wall_field`).
     /// Built on the first call (it measures the gaps of the domain, which only the process which
     /// meshes needs), then kept.
     pub fn size(&self) -> &Size {

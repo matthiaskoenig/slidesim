@@ -331,7 +331,7 @@ pub struct OutputValue {
     pub compartment: Option<String>,
 }
 
-/// The work of one [`CellSolver::advance`] on this process: of the cells it advanced (with
+/// The work of one [`CellSolver::advance_driven`] on this process: of the cells it advanced (with
 /// [`CellsSpec::balance`], some of other processes and not all of its own).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CellStats {

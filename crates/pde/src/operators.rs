@@ -53,7 +53,7 @@ impl Terms {
 /// Two forms ([`Transport::new`], [`Transport::low_order`]):
 /// - Galerkin: the mass, advection and diffusion of libCEED (`transport.h`), the lumped
 ///   reaction and backflow term added as a diagonal;
-/// - low order, of algebraic flux correction ([`crate::afc`]): the Galerkin form plus the graph
+/// - low order, of algebraic flux correction (`crate::afc`): the Galerkin form plus the graph
 ///   Laplacian of the edges of the mesh with the artificial diffusion `d_ij` (steady terms) and
 ///   the off-diagonal entries `m_ij` of the mass matrix (mass term: the lumped mass), an
 ///   M-matrix at every shift.
@@ -496,7 +496,7 @@ impl Transport {
 
     /// Assembles the operator with its current shift again into `matrix`, from
     /// [`Transport::assemble`] of this operator or of one on the same discretization with the
-    /// same terms, form and edges: the coordinate pattern ([`Transport::pattern`]) keeps the
+    /// same terms, form and edges: the coordinate pattern (`Transport::pattern`) keeps the
     /// places of the entries, and only their values are computed again, with the shift of the
     /// time of the call. The Jacobian ([`Terms::Jacobian`]) assembles its steady and mass terms
     /// once, at its first assembly, and combines them for each shift (equal to its assembly at
@@ -542,7 +542,7 @@ impl Transport {
     }
 
     /// The values of the coordinate entries of [`Transport::reassemble_limited`] (of
-    /// [`Transport::pattern`]): the entries of the element matrices of libCEED (for the Jacobian,
+    /// `Transport::pattern`): the entries of the element matrices of libCEED (for the Jacobian,
     /// `steady + shift mass` of its two assemblies) in blocks of [`ELEMENT_BLOCK`] entries, the
     /// lumped terms, and the four entries of each edge in blocks of [`REASSEMBLY_BLOCK`] edges,
     /// on the threads of `parallel`, into `values` (resized; every entry is written). Each entry
@@ -756,7 +756,7 @@ fn limited_block(w: f64, linear: Linearization) -> [f64; 4] {
     [w - g, -w - h, -w + g, w + h]
 }
 
-/// The values of the coordinate entries of [`Transport::pattern`]: those of libCEED
+/// The values of the coordinate entries of `Transport::pattern`: those of libCEED
 /// `galerkin`, the lumped terms `lumped`, and the entries `ii`, `ij`, `ji`, `jj` of each edge.
 fn coo_values(
     galerkin: &[f64],

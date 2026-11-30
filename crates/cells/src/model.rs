@@ -200,7 +200,7 @@ impl Volume {
 /// engine path integrates it, the batched path initializes its cells and evaluates their rules
 /// with it); for the batched path ([`CellSolverKind::Batched`]) it also holds the QFunction of
 /// the model. Without the feature `native`, the batched kernel of the model instead
-/// ([`CellModel::from_kernel`]), which the host compiled and links.
+/// (`CellModel::from_kernel`), which the host compiled and links.
 ///
 /// The model is compiled with the linked species driven on every target (sbmlsim-core's driven
 /// species: their states replaced by the paths `X__value`, `X__slope`, `driven__t_ref` and the

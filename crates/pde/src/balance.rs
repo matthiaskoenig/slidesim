@@ -27,7 +27,7 @@ pub const UNTAGGED: &str = "(untagged)";
 /// up to the residuals of the linear solves.
 ///
 /// Derivation: the discrete equations of algebraic flux correction (the low-order operator, the
-/// lumped mass and reaction, and the limited antidiffusive fluxes, see [`crate::afc`]) hold for
+/// lumped mass and reaction, and the limited antidiffusive fluxes, see `crate::afc`) hold for
 /// every free dof. Their sum over all dofs, the constrained (Dirichlet) ones included, is that of
 /// the Galerkin equations tested with `v = 1`: the artificial diffusion and the fluxes cancel
 /// edge by edge (each enters its two nodes with opposite signs), the lumped terms have the sums

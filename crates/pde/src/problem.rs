@@ -218,7 +218,7 @@ pub struct Exchanged {
 /// `M_phi u_t + (A_w + K_(phi d) + M_(phi k)) u = int phi f v + sum_i int_(Gamma_i) q_i v`,
 ///
 /// `M_c` the mass matrix weighted with `c`, `A_w` advection (`int (w . grad u) v`) and `K_c` the
-/// stiffness matrix of `c`, discretized by algebraic flux correction ([`crate::afc`]): the
+/// stiffness matrix of `c`, discretized by algebraic flux correction (`crate::afc`): the
 /// low-order operator `M_L u_t + (A_w + K_(phi d) + D + R_L) u` (the lumped mass `M_L` of `phi`,
 /// the lumped reaction `R_L` of `phi k`, the artificial diffusion `D` of discrete upwinding on
 /// the edges of the mesh, an M-matrix), and the antidiffusive fluxes which make it the Galerkin
@@ -1223,7 +1223,7 @@ impl Problem {
     /// Where advection dominates, the limited equations of a step whose Courant number is above
     /// about 1 lose the monotonicity of the low-order operator and Newton's method can stall
     /// (see `docs/methods/transport.md`). With the option `-afc_courant_limit c` (under the
-    /// prefix of the field, [`COURANT_LIMIT_OPTION`]) the length of the steps is decided before
+    /// prefix of the field, `COURANT_LIMIT_OPTION`) the length of the steps is decided before
     /// they are solved, from the Courant number of the upwinding of a step, `dt` times
     /// [`Problem::upwind_rate`], the same on every process count: a fixed step of
     /// `TimeSpec::dt` beyond `c` is taken in as many equal steps of the time integration as
@@ -1323,7 +1323,7 @@ impl Problem {
 
     /// The number of steps each step of `TimeSpec::dt` is taken in (with fixed steps): the
     /// smallest whose Courant number of the upwinding (the step times [`Problem::upwind_rate`])
-    /// is at most the limit of [`COURANT_LIMIT_OPTION`] (1 if it is not set). See
+    /// is at most the limit of `COURANT_LIMIT_OPTION` (1 if it is not set). See
     /// [`Problem::step_to`].
     pub fn steps_per_step(&self) -> usize {
         let courant = self.dt * self.upwind_rate / self.courant_limit;

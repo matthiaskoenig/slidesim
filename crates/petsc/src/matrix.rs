@@ -323,7 +323,7 @@ impl Matrix {
     /// the blocks: the values may change ([`Matrix::set_values_coo`]), the operations stay. A
     /// [`Matrix::duplicate`] has PETSc's own multiply again.
     ///
-    /// Each row is summed by one thread in blocks of [`MULT_BLOCK`] rows, in the order of PETSc's
+    /// Each row is summed by one thread in blocks of `MULT_BLOCK` rows, in the order of PETSc's
     /// own kernel (`MatMult_SeqAIJ`, `MatMultAdd_SeqAIJ`): from zero (from the entry of `y`,
     /// for `MatMultAdd`) the products of the entries of the row with `x`, one by one in the
     /// order of the columns of the row. So the results are those of PETSc's kernel bit for bit,
@@ -666,7 +666,7 @@ unsafe fn multiply(a: sys::Mat, x: sys::Vec, y: Option<sys::Vec>, z: sys::Vec) -
 }
 
 /// The rows of `a` into `out` (one per row) from `start` on the threads of `parallel`, in blocks
-/// of [`MULT_BLOCK`] rows ([`rows`]); one block or less on the calling thread, without handing
+/// of `MULT_BLOCK` rows ([`rows`]); one block or less on the calling thread, without handing
 /// it to the pool. Returns the number of rows with entries.
 fn on_threads(
     parallel: &Parallel,
