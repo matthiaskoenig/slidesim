@@ -265,8 +265,10 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "parallel",
  "pde",
  "petsc",
+ "rayon",
  "sbmlsim-abi",
  "sbmlsim-c",
  "sbmlsim-engine",
@@ -1239,6 +1241,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallel"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1290,7 +1300,10 @@ dependencies = [
  "maps",
  "mesh",
  "mesher",
+ "parallel",
  "petsc",
+ "rayon",
+ "serde_json",
  "test-support",
  "thiserror",
 ]
@@ -1305,7 +1318,10 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "petsc"
 version = "0.1.0"
 dependencies = [
+ "parallel",
+ "petsc",
  "petsc-sys",
+ "rayon",
  "test-support",
 ]
 
@@ -1788,9 +1804,11 @@ dependencies = [
  "cells",
  "contracts",
  "jsonschema",
+ "libc",
  "maps",
  "mesh",
  "mesher",
+ "parallel",
  "pde",
  "petsc",
  "serde",

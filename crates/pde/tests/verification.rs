@@ -109,6 +109,7 @@ fn spatial_errors(p: &Petsc, levels: &[u32]) -> Vec<f64> {
                 &field(D, K),
                 &fixed(200.0, 1.0),
                 &ceed(),
+                &common::parallel(),
                 &SolverOptions::with_petsc_options(ACCURATE),
                 &no_maps(),
             )
@@ -174,6 +175,7 @@ fn temporal_order_bdf2() {
             &field(D, K),
             &fixed(T_END, dt),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options(ACCURATE),
             &no_maps(),
         )
@@ -222,6 +224,7 @@ fn mass_conserved_with_zero_flux() {
         &field,
         &fixed(10.0, 0.5),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &no_maps(),
     )
@@ -255,6 +258,7 @@ fn flux_balances_mass() {
         &field,
         &fixed(10.0, 0.5),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &no_maps(),
     )
@@ -278,6 +282,7 @@ fn divergence_is_error() {
         &field(D, K),
         &fixed(1e9, 1e9),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_max_it 1"),
         &no_maps(),
     )
@@ -319,6 +324,7 @@ fn options_are_scoped_to_the_problem() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_max_it 7"),
         &no_maps(),
     )
@@ -337,6 +343,7 @@ fn options_are_scoped_to_the_problem() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -351,6 +358,7 @@ fn options_are_scoped_to_the_problem() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -370,6 +378,7 @@ fn linear_rtol_sets_ksp_rtol() {
             &field(D, K),
             &fixed(0.1, 0.1),
             &ceed(),
+            &common::parallel(),
             solver,
             &no_maps(),
         )
@@ -407,6 +416,7 @@ fn user_options_override_the_defaults() {
         &field(D, K),
         &fixed(1e9, 1e9),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_max_it 1 -ksp_error_if_not_converged false"),
         &no_maps(),
     )
@@ -433,6 +443,7 @@ fn command_line_options_override_the_defaults_and_the_caller() {
             &field(D, K),
             &fixed(0.1, 0.1),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options("-ksp_rtol 1e-12"),
             &no_maps(),
         )
@@ -464,6 +475,7 @@ fn steps_end_at_the_requested_times() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -492,6 +504,7 @@ fn step_to_a_time_which_is_not_finite_is_error() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -520,6 +533,7 @@ fn fixed_steps_keep_their_size_after_requested_times() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -551,6 +565,7 @@ fn reuse_problem(mesh: &Mesh) -> Problem {
         &field(D, K),
         &fixed(REUSE_END, REUSE_DT),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -669,6 +684,7 @@ fn adaptive_steps_reassemble_once_per_shift() {
         &field(D, K),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -728,6 +744,7 @@ fn adaptive_steps_keep_the_choice_of_the_adaptor() {
         &field(D, K),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -755,6 +772,7 @@ fn adaptive_steps_reach_the_requested_times() {
         &field(D, K),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -787,6 +805,7 @@ fn uniform_initial_and_source_and_dirichlet_values() {
         &field,
         &fixed(1.0, 0.25),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -819,6 +838,7 @@ fn local_solution_has_the_dirichlet_values() {
         &field,
         &fixed(1.0, 0.25),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -861,6 +881,7 @@ fn vertex_values_gather_in_canonical_order() {
         &field,
         &fixed(1.0, 0.25),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -898,6 +919,7 @@ fn unknown_boundary_tag_is_error() {
             &field,
             &fixed(1.0, 0.1),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::default(),
             &no_maps(),
         )
@@ -925,6 +947,7 @@ fn flux_on_a_region_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -947,6 +970,7 @@ fn field_id_must_be_an_options_prefix() {
             &field,
             &fixed(1.0, 0.1),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::default(),
             &no_maps(),
         )
@@ -969,6 +993,7 @@ fn advection_without_flow_is_unsupported() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -990,6 +1015,7 @@ fn table_of_a_missing_map_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -1071,6 +1097,7 @@ fn variable_errors(p: &Petsc, levels: &[u32]) -> Vec<f64> {
                 &field,
                 &fixed(1.0, DT),
                 &ceed(),
+                &common::parallel(),
                 &SolverOptions::with_petsc_options(ACCURATE),
                 &inputs,
             )

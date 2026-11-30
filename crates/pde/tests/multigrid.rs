@@ -78,6 +78,11 @@ fn fixture(file: &str) -> PathBuf {
         .join(file)
 }
 
+/// The threads of the test: one.
+fn parallel() -> parallel::Parallel {
+    parallel::Parallel::new(1).unwrap()
+}
+
 fn ceed() -> Ceed {
     Ceed::new(DEFAULT_RESOURCE).unwrap()
 }
@@ -95,6 +100,8 @@ struct Steady {
     a: Matrix,
     b: Vector,
     fine: Discretization,
+    /// The operators of the levels, coarse first.
+    levels: Vec<SharedOperator>,
 }
 
 impl Steady {
@@ -128,6 +135,7 @@ impl Steady {
             a,
             b,
             fine,
+            levels,
         }
     }
 
@@ -226,6 +234,73 @@ fn refreshed_preconditioner_matches_a_new_one() {
     let (fresh_v, _) = fresh.solve();
     let distance = relative_distance(&steady.fine, &refreshed_v, &fresh_v);
     assert!(distance < 1e-14, "{distance}");
+}
+
+/// Where the matrix of the preconditioner of the solver is the finest assembled level and the
+/// operator of the solver another one (in a [`Problem`]: the Jacobian of the Newton iterations,
+/// assembled again at each), `PCMG` gives the smoother of the finest level the operators of the
+/// solver, and Chebyshev would estimate its interval again at every change of the operator.
+/// [`Multigrid::bound_finest_smoother`] sets the interval from a bound instead: the estimator is
+/// gone, and the solve converges as with the estimate.
+#[test]
+fn bound_replaces_the_estimate_of_the_finest_smoother() {
+    let p = Petsc::init(&[]).unwrap();
+    let solve = |bound: bool| {
+        let mut steady = Steady::new(&p, 2, SHIFT);
+        // The operator of the solver assembled: a matrix of its own, as the Jacobian.
+        steady.a = steady.levels.last().unwrap().0.borrow().assemble().unwrap();
+        steady.ksp.set_type("gmres").unwrap();
+        steady
+            .ksp
+            .set_operators(&steady.a, steady.multigrid.finest())
+            .unwrap();
+        if bound {
+            steady.multigrid.bound_finest_smoother(&steady.a).unwrap();
+        }
+        let (u, iterations) = steady.solve();
+        let pc = steady.ksp.pc().unwrap();
+        let smoother = pc.mg_smoother(pc.mg_levels().unwrap() - 1).unwrap();
+        assert_eq!(
+            smoother.operators_raw().unwrap(),
+            Some([steady.a.as_raw(), steady.multigrid.finest().as_raw()])
+        );
+        let estimator = smoother.chebyshev_est_eig_ksp().unwrap();
+        assert_eq!(estimator.is_some(), !bound);
+        (steady, u, iterations)
+    };
+    let (steady, estimated, estimated_iterations) = solve(false);
+    let (_, bounded, bounded_iterations) = solve(true);
+    println!("iterations: estimated {estimated_iterations}, bounded {bounded_iterations}");
+    assert!(relative_distance(&steady.fine, &bounded, &estimated) < 1e-8);
+    assert!(
+        bounded_iterations <= estimated_iterations + 2,
+        "{bounded_iterations} {estimated_iterations}"
+    );
+}
+
+/// A zero on the diagonal of the finest assembled level leaves the bound without a value: an
+/// error, not an infinite interval (here an operator without diffusion, reaction or shift).
+#[test]
+fn zero_diagonal_is_error() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = tissue_small(&p, 1);
+    let discs = Discretization::hierarchy(&mesh, &ceed(), 1, &BOUNDARY).unwrap();
+    let levels: Vec<SharedOperator> = discs
+        .iter()
+        .map(|disc| {
+            let n = disc.num_quadrature_points();
+            let zero = vec![0.0; n];
+            let data = PointData::isotropic(disc, &vec![1.0; n], &zero, &zero);
+            let op = Transport::new(disc, Rc::new(data), Terms::Jacobian).unwrap();
+            SharedOperator(Rc::new(RefCell::new(op)))
+        })
+        .collect();
+    let a = levels.last().unwrap().0.borrow().assemble().unwrap();
+    let mut ksp = Ksp::create(&discs[1].dm().comm()).unwrap();
+    ksp.set_operators(&a, &a).unwrap();
+    let mut multigrid = configure_multigrid(&mut ksp, &mesh, &levels, true).unwrap();
+    let e = multigrid.bound_finest_smoother(&a).unwrap_err();
+    assert!(matches!(e, PdeError::ZeroDiagonal), "{e}");
 }
 
 #[test]
@@ -390,6 +465,7 @@ fn run(
         &tissue_field(),
         time,
         &ceed(),
+        &parallel(),
         &SolverOptions::with_petsc_options(options),
         &no_maps(),
     )
@@ -476,6 +552,7 @@ fn inner_solve_failure_is_error() {
             &tissue_field(),
             &time,
             &ceed(),
+            &parallel(),
             &SolverOptions::with_petsc_options(format!("{options}{errors}")),
             &no_maps(),
         )
@@ -506,6 +583,7 @@ fn tissue_results(p: &Petsc) -> [f64; 2] {
         &tissue_field(),
         &time,
         &ceed(),
+        &parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -554,6 +632,261 @@ fn two_processes_match_one() {
             }
         }
     }
+}
+
+/// The environment variable of the file of [`ring1_file`] in the runs of
+/// [`threaded_mat_mult_equals_petsc`].
+const RING1: &str = "SLIDESIM_TEST_RING1";
+
+/// The file of the mesh of the 7 lobules of the studies `ring1_*`
+/// (`testdata/studies/lobules/ring1.scene.json`) as the mesher makes it: written once by the test
+/// which starts the runs of [`threaded_mat_mult_equals_petsc`] (meshing takes most of a run in a
+/// debug build), under a name of its process (two invocations of the test may share the target
+/// directory), and read by each run, which finds it in [`RING1`].
+fn ring1_file() -> PathBuf {
+    std::env::var_os(RING1).map_or_else(
+        || {
+            Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("multigrid_ring1-{}.mesh.json", std::process::id()))
+        },
+        PathBuf::from,
+    )
+}
+
+/// Meshes the 7 lobules into `file`. Collective (one process).
+fn write_ring1(file: &Path) {
+    let p = Petsc::init(&[]).unwrap();
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/lobules/ring1.scene.json");
+    let (generated, _) = mesh::mesh_serial(&p, &Scene::load(scene).unwrap(), &mut |_| {}).unwrap();
+    std::fs::write(file, serde_json::to_vec(&generated).unwrap()).unwrap();
+}
+
+/// A file removed when it is dropped, also in a panic.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The 7 lobules of [`ring1_file`], refined once as in the studies `ring1_*`: two levels, 21,000
+/// and 82,000 nodes. Collective.
+fn ring1(p: &Petsc) -> Mesh {
+    let generated: Option<mesher::GeneratedMesh> = (p.comm().rank() == 0)
+        .then(|| serde_json::from_slice(&std::fs::read(ring1_file()).unwrap()).unwrap());
+    Mesh::from_generated(p, generated.as_ref(), 1).unwrap()
+}
+
+/// A random number in `[0, 1)` from the state `x` (xorshift), the same on every platform.
+fn random(x: &mut u64) -> f64 {
+    *x ^= *x << 13;
+    *x ^= *x >> 7;
+    *x ^= *x << 17;
+    (*x >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The bits of the entries of `v` on this process.
+fn bits(v: &Vector) -> Vec<u64> {
+    v.with_array(|v| v.iter().map(|v| v.to_bits()).collect())
+        .unwrap()
+}
+
+/// The `MATSEQAIJ` matrices of the AIJ matrix `a`: itself on one process, its diagonal and
+/// off-diagonal blocks on several.
+fn seq_blocks(a: &Matrix, ranks: usize) -> Vec<petsc::sys::Mat> {
+    if ranks == 1 {
+        return vec![a.as_raw()];
+    }
+    let (mut diagonal, mut off) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: an MPIAIJ matrix; its blocks live as long as it.
+    let ierr = unsafe {
+        petsc::sys::MatMPIAIJGetSeqAIJ(a.as_raw(), &mut diagonal, &mut off, std::ptr::null_mut())
+    };
+    assert_eq!(ierr, 0);
+    vec![diagonal, off]
+}
+
+/// `MatMult` and `MatMultAdd` of the assembled levels of the multigrid of advection, diffusion and
+/// reaction on the 7 lobules (the meshes of `ring1_*`), on the threads (`Multigrid::set_mult`),
+/// against PETSc's own kernel of the same matrices assembled again, with inodes as PETSc takes
+/// them and without (`MAT_USE_INODES` false, `-mat_no_inode`): equal bit for bit, on 1 and 3
+/// threads of 1 process and on 1 and 2 threads of each of 2 processes. PETSc's kernel there is
+/// its plain loop over the entries of a row (`MatMult_SeqAIJ`): it finds no inodes in these
+/// matrices (each block counts 0), and MPIAIJ calls the operations of its blocks (each product
+/// is answered by the multiply of `set_mult`, once per block).
+#[test]
+fn threaded_mat_mult_equals_petsc() {
+    const NAME: &str = "threaded_mat_mult_equals_petsc";
+    // Not a run of it: the mesh for the runs, PETSc finalized before they start.
+    let file = ring1_file();
+    let _mesh = std::env::var_os(test_support::TEST_THREADS)
+        .is_none()
+        .then(|| {
+            write_ring1(&file);
+            Removed(file.clone())
+        });
+    let env = [(RING1, file.to_str().expect("a path in UTF-8"))];
+    for (ranks, threads) in [(1, &[1, 3][..]), (2, &[1, 2][..])] {
+        let Some(runs) = test_support::on_threads_with_env(ranks, threads, NAME, &env, || {
+            let p = Petsc::init(&[]).unwrap();
+            let parallel = parallel::Parallel::new(test_support::threads()).unwrap();
+            let ranks = p.comm().size();
+            let mesh = ring1(&p);
+            let ceed = ceed();
+            let discs = Discretization::hierarchy(&mesh, &ceed, 1, &["portal_wall"]).unwrap();
+            let levels: Vec<SharedOperator> = discs
+                .iter()
+                .map(|disc| {
+                    let n = disc.num_quadrature_points();
+                    let data = PointData::isotropic(disc, &vec![1.0; n], &vec![K; n], &vec![D; n])
+                        .with_velocity(vec![[300.0, -200.0]; n]);
+                    let mut op =
+                        Transport::low_order(disc, Rc::new(data), Terms::Jacobian).unwrap();
+                    op.shift = 0.37;
+                    SharedOperator(Rc::new(RefCell::new(op)))
+                })
+                .collect();
+            let fine = discs.last().unwrap();
+            let a = fine.shell_matrix(levels.last().unwrap().clone()).unwrap();
+            let mut ksp = Ksp::create(&fine.dm().comm()).unwrap();
+            ksp.set_operators(&a, &a).unwrap();
+            let mut multigrid = configure_multigrid(&mut ksp, &mesh, &levels, false).unwrap();
+            multigrid.set_mult(&parallel).unwrap();
+            let mut results = Vec::new();
+            let mut state = 0x9e37_79b9_7f4a_7c15 + p.comm().rank() as u64;
+            for (level, (threaded, op)) in multigrid.assembled().iter().zip(&levels).enumerate() {
+                let disc = &discs[level];
+                let random_vector = |state: &mut u64| {
+                    let mut v = disc.global_vector().unwrap();
+                    v.with_array_mut(|v| v.iter_mut().for_each(|v| *v = random(state) - 0.5))
+                        .unwrap();
+                    v
+                };
+                let (x, y) = (random_vector(&mut state), random_vector(&mut state));
+                let products = |a: &Matrix| {
+                    let mut product = disc.global_vector().unwrap();
+                    a.mult(&x, &mut product).unwrap();
+                    let mut sum = disc.global_vector().unwrap();
+                    a.mult_add(&x, &y, &mut sum).unwrap();
+                    [bits(&product), bits(&sum)]
+                };
+                let before = petsc::threaded_mults();
+                let ours = products(threaded);
+                let mut after = petsc::threaded_mults();
+                // MatMult and MatMultAdd, each of every block.
+                let blocks = seq_blocks(threaded, ranks).len();
+                assert_eq!(after.calls - before.calls, 2 * blocks, "level {level}");
+                if parallel.threads() > 1 && level == 1 {
+                    // The owner is a thread of the pool and takes blocks too: it may run all of
+                    // a product before another thread wakes (on a busy machine), so the products
+                    // are repeated until another thread took part on every process (the
+                    // products are collective: every process repeats them alike).
+                    let mut took_part = after.blocks_off_owner > before.blocks_off_owner;
+                    for _ in 0..1000 {
+                        if p.comm()
+                            .max_int(petsc::sys::PetscInt::from(!took_part))
+                            .unwrap()
+                            == 0
+                        {
+                            break;
+                        }
+                        let before = petsc::threaded_mults().blocks_off_owner;
+                        products(threaded);
+                        took_part |= petsc::threaded_mults().blocks_off_owner > before;
+                    }
+                    after = petsc::threaded_mults();
+                    assert!(took_part, "{after:?}");
+                }
+                let mut own = op.0.borrow().assemble().unwrap();
+                let petsc_kernel = products(&own);
+                for block in seq_blocks(&own, ranks) {
+                    let mut nodes = -1;
+                    // SAFETY: a valid AIJ matrix, assembled and multiplied.
+                    let ierr = unsafe {
+                        petsc::sys::MatInodeGetInodeSizes(
+                            block,
+                            &mut nodes,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    assert_eq!((ierr, nodes), (0, 0), "inodes of level {level}");
+                    // SAFETY: as above.
+                    let ierr = unsafe {
+                        petsc::sys::MatSetOption(block, petsc::sys::MAT_USE_INODES, false)
+                    };
+                    assert_eq!(ierr, 0);
+                }
+                own.mark_changed().unwrap();
+                let no_inodes = products(&own);
+                assert_eq!(petsc::threaded_mults(), after, "PETSc's own multiply");
+                for (k, name) in ["MatMult", "MatMultAdd"].iter().enumerate() {
+                    assert!(ours[k] == petsc_kernel[k], "{name} of level {level}");
+                    assert!(no_inodes[k] == petsc_kernel[k], "{name} without inodes");
+                }
+                results.extend(ours.concat());
+            }
+            // The results of process 0, for the runs on more threads.
+            (p.comm().rank() == 0).then(|| results.iter().flat_map(|b| b.to_le_bytes()).collect())
+        }) else {
+            return;
+        };
+        for (run, threads) in runs.iter().zip(threads).skip(1) {
+            assert!(
+                *run == runs[0],
+                "{ranks} processes, {threads} threads against 1"
+            );
+        }
+    }
+}
+
+/// A step of a problem on 3 threads in a debug build: the threads of the pool run blocks of the
+/// multiply (and the limiter's and the reassembly's loops beside it), PETSc calls the vector
+/// operations of the problem (`pde::install_vec_ops`), and none of them calls PETSc: the
+/// wrappers check their thread in debug builds (`petsc::owner_thread_check`) and would end the
+/// step with a panic.
+#[cfg(debug_assertions)]
+#[test]
+fn threaded_step_keeps_petsc_on_owner() {
+    test_support::on_threads(1, &[3], "threaded_step_keeps_petsc_on_owner", || {
+        let p = Petsc::init(&[]).unwrap();
+        let parallel = parallel::Parallel::new(test_support::threads()).unwrap();
+        assert_eq!(parallel.threads(), 3);
+        let mesh = tissue_small(&p, 3);
+        let time = TimeSpec {
+            end: 1.0,
+            dt: 0.5,
+            adaptive: false,
+            outputs: Vec::new(),
+        };
+        let mut problem = Problem::new(
+            &mesh,
+            &tissue_field(),
+            &time,
+            &ceed(),
+            &parallel,
+            &SolverOptions::default(),
+            &no_maps(),
+        )
+        .unwrap();
+        let before = petsc::threaded_mults();
+        let vec_ops = petsc::threaded_vec_ops();
+        problem.step_to(1.0).unwrap();
+        assert_eq!(problem.steps().unwrap(), 2);
+        assert!(
+            petsc::threaded_vec_ops() > vec_ops,
+            "the vector operations of the problem"
+        );
+        let after = petsc::threaded_mults();
+        assert!(after.calls > before.calls, "{after:?}");
+        assert!(
+            after.blocks_off_owner > before.blocks_off_owner,
+            "{after:?}"
+        );
+        Some(Vec::new())
+    });
 }
 
 /// The tests `parallel_on_*_processes` run on several processes: multigrid on a distributed

@@ -1,10 +1,12 @@
 # Contracts
 
-slidesim reads three versioned contracts. Each has one Rust definition (serde, crate
-`contracts`) and a JSON Schema generated from it: `schemas/scene-1.schema.json`,
-`schemas/polygons-1.schema.json` and `schemas/study-1.schema.json`. slideviz writes `scene/1` and
-`polygons/1` against a copy of the schema, which its tests validate the files against. Unknown
-keys are errors in all of them.
+slidesim reads three versioned contracts and writes two more. Each has one Rust definition
+(serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
+and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
+`schemas/study-1.schema.json`), and writes `result/1` (`schemas/result-1.schema.json`) and
+`summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and `polygons/1`
+against a copy of the schema, which its tests validate the files against. Unknown keys are
+errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
 viscosity Pa*s, velocity um/s; porosity is dimensionless.
@@ -474,3 +476,39 @@ rejects the `createSimulation` or `step()` that trapped with an `Error` and mark
 `Simulation` unusable. An error (-1, -2, a null array) is not a trap: the instance and its other
 simulations stay usable. A pointer with a length of 0 is never read, so it may be anything,
 0 included.
+
+## summary.json
+
+The summary of a run: `<out>/summary.json` of `slidesim run`, `summary()` of the live API and
+`summary.json` of the wasm host's dump. One Rust definition, `contracts::Summary` (its
+documentation has the layout and every key), and the schema `schemas/summary.schema.json`
+generated from it; unknown keys are not part of it. It has no version of its own: its keys
+change with slidesim, contracts, schema, these docs and its readers together.
+
+- `fields.<id>`: per output time the time, the L2 norm, the amount of substance, the mass
+  balance over the interval before, the fallbacks, the recovered steps and their shortened
+  attempts since t = 0; and `preconditioner_builds`, the builds of the field's multigrid
+  preconditioner since t = 0 by their reason (`{initial, out_of_range, repeated_shift, sink}`,
+  at the last output time): the first build; the diagonal of the Jacobian (the shift of the time
+  integration times the lumped mass, plus the sink of the cells) beyond the factor 2 either way
+  of the one it was built for; a shift other than the built one at two stages in a row (BDF2
+  after its first step of backward Euler); a sink of the cells other than the built one at two
+  stages in a row which moved the diagonal beyond the factor 1.25. All zero when the PETSc
+  options of the study choose another preconditioner.
+- `solver.linear_rtol`: the relative tolerance of the linear solves of the transport.
+- `threads`: the threads of process 0, its own included (`count`, at least 1), and where their
+  number came from (`source`): `cli` (`slidesim run --threads`), `env` (`SLIDESIM_THREADS`) or
+  `default` (the CPUs of the process, shared with the processes of its node whose CPUs overlap
+  its own). The values of the run do not depend on it.
+- `partition`: how the mesh is split over the processes. `partitioner` is the type of PETSc's
+  partitioner (`ptscotch` where PETSc has PT-Scotch, else `simple`, or the type of
+  `-petscpartitioner_type`); `imbalance` the most over the fewest of a process of the vertices of
+  the finest level it owns (`owned_vertices`, essential ones included) and of its halo (`halo`,
+  the vertices it exchanges with other processes in a scatter: its ghosts, and its owned vertices
+  once per process which has them as ghosts). 1 on one process; `null` where a process has none and
+  another some. The values of a run depend on the partition, so on the number of processes.
+- `perfusion` (with perfusion): the flow through each pressure tag and the pressure islands.
+- `cells` (with cells): the cells' steps, times and step attempts, and the split steps, passes,
+  halvings, unconverged and guarded steps and clamped drives of the driven coupling, and per
+  output time the amounts exchanged with each linked field and held by the cells.
+- `phases`: the wall time of process 0 in each phase (s).

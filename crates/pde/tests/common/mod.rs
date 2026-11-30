@@ -66,6 +66,11 @@ impl Scratch {
         Scratch(dir)
     }
 
+    /// The file `file` of the directory.
+    pub fn path(&self, file: &str) -> PathBuf {
+        self.0.join(file)
+    }
+
     /// The map `id` of `f` at the pixel centres, `PIXELS` rows (y) and `cols` columns (x) from
     /// the origin.
     pub fn map(&self, id: &str, cols: usize, f: impl Fn([f64; 2]) -> f64) -> MapSpec {
@@ -120,4 +125,9 @@ pub fn read_maps(specs: &[MapSpec], mesh: &Mesh) -> Maps {
         mesh.local_bounds().expect("cells on every process"),
     )
     .unwrap()
+}
+
+/// The threads of the test: 1, unless it runs on more ([`test_support::on_threads`]).
+pub fn parallel() -> parallel::Parallel {
+    parallel::Parallel::new(test_support::threads()).unwrap()
 }

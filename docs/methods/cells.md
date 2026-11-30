@@ -49,9 +49,14 @@ step attempts per point until the point reaches the end of the advance or fails,
 its own, so a process reads and writes its cells once per advance and a finished cell waits for
 no other.
 
+The threads of the process share the advance: its cells go in fixed blocks of 256, and a thread
+which is done with a block takes the next, on an operator of its own (its own libCEED context,
+made at its first block and kept for the run), so the stiff cells even out over the threads.
+
 Each cell takes its own steps with the tolerances of the study (`rtol` 1e-6, `atol` 1e-9 by
 default) and keeps its step size from one advance to the next. So a cell depends on no other
-cell, on the number of processes, on the libCEED backend or on its blocking. The QFunction calls
+cell, on the number of processes or threads, on the libCEED backend or on its blocking, and
+the results are the same, bit for bit, on any number of threads. The QFunction calls
 nothing but the C math functions, which is what libCEED's JIT needs to compile it for CUDA and
 HIP later. Models with events, delays or algebraic rules are refused with an error naming the
 feature. A cell fails, and the run stops naming it on every process,

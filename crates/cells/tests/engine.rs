@@ -676,7 +676,8 @@ fn cells_outlive_the_mesh() {
     .unwrap();
     let sbml = model("linear_uptake.xml");
     let mut engine = EngineCells::new(&setup, &engine_spec, &sbml).unwrap();
-    let mut batched = BatchedCells::new(&setup, &batched_spec, &sbml, &ceed).unwrap();
+    let mut batched =
+        BatchedCells::new(&setup, &batched_spec, &sbml, &ceed, &common::parallel()).unwrap();
     drop(setup);
     drop(fine);
     drop(mesh);

@@ -108,9 +108,9 @@ fn driven_spt(
     let model = CellModel::new(&p.comm(), &spec, &model("spt_liver_cell.xml")).unwrap();
     match solver {
         CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
-        CellSolverKind::Batched => {
-            Box::new(BatchedCells::with_model(&setup, &spec, &model, ceed).unwrap())
-        }
+        CellSolverKind::Batched => Box::new(
+            BatchedCells::with_model(&setup, &spec, &model, ceed, &common::parallel()).unwrap(),
+        ),
     }
 }
 
@@ -282,9 +282,9 @@ fn driven_linear(
     let model = CellModel::new(&p.comm(), &spec, sbml).unwrap();
     match solver {
         CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
-        CellSolverKind::Batched => {
-            Box::new(BatchedCells::with_model(&setup, &spec, &model, ceed).unwrap())
-        }
+        CellSolverKind::Batched => Box::new(
+            BatchedCells::with_model(&setup, &spec, &model, ceed, &common::parallel()).unwrap(),
+        ),
     }
 }
 
@@ -457,9 +457,10 @@ fn advances_are_checked() {
                 CellSolverKind::Engine => {
                     Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap())
                 }
-                CellSolverKind::Batched => {
-                    Box::new(BatchedCells::with_model(&setup, &spec, &model, &ceed).unwrap())
-                }
+                CellSolverKind::Batched => Box::new(
+                    BatchedCells::with_model(&setup, &spec, &model, &ceed, &common::parallel())
+                        .unwrap(),
+                ),
             }
         };
         let path = vec![[1.0, 0.0]; 2 * n];
@@ -550,9 +551,9 @@ fn balanced_run(p: &Petsc, ceed: &Ceed, solver: CellSolverKind, balance: bool) -
     let model = CellModel::new(&comm, &spec, &oscillator_model()).unwrap();
     let mut cells: Box<dyn CellSolver> = match solver {
         CellSolverKind::Engine => Box::new(EngineCells::with_model(&setup, &spec, &model).unwrap()),
-        CellSolverKind::Batched => {
-            Box::new(BatchedCells::with_model(&setup, &spec, &model, ceed).unwrap())
-        }
+        CellSolverKind::Batched => Box::new(
+            BatchedCells::with_model(&setup, &spec, &model, ceed, &common::parallel()).unwrap(),
+        ),
     };
     let mut exchange = vec![0.0; setup.cells.len()];
     let local = (0..3)

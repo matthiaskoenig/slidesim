@@ -14,6 +14,10 @@
 //! }
 //! ```
 //!
+//! A test which compares its results on several numbers of threads runs itself again once per
+//! number ([`on_threads`]), since a process has one pool of threads: each run reads its number
+//! with [`threads`].
+//!
 //! For other programs (a binary of the workspace, or a test expected to fail), [`Mpiexec`] makes
 //! the `mpiexec` command and [`run_with_timeout`] runs it, a hang killed after a timeout.
 //!
@@ -24,11 +28,18 @@
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// Set in the runs [`parallel`] starts under `mpiexec`: the number of processes.
 pub const MPI_RANKS: &str = "SLIDESIM_TEST_MPI_RANKS";
+
+/// Set in the runs [`on_threads`] starts: the number of threads of each process.
+pub const TEST_THREADS: &str = "SLIDESIM_TEST_THREADS";
+
+/// Set in the runs [`on_threads`] starts: the file of the results of the run.
+const TEST_OUT: &str = "SLIDESIM_TEST_OUT";
 
 /// How long one run under `mpiexec` may take: a hang (a process waiting for another which left a
 /// collective call with an error) fails the test.
@@ -39,14 +50,15 @@ pub fn ranks() -> usize {
     std::env::var(MPI_RANKS).map_or(1, |n| n.parse().expect("number of processes"))
 }
 
-/// `text`, a `summary.json`, without its wall times: `phases`, the last key, and the `seconds` of
-/// the cells.
-pub fn without_timings(text: &str) -> String {
+/// `text`, a `summary.json`, without what depends on how it ran rather than on the study: its wall
+/// times (`phases`, the last key, and the `seconds` of the cells) and its `threads`.
+pub fn without_run_details(text: &str) -> String {
     let at = text.find(",\n  \"phases\": {").expect("phases last");
     let mut kept = Vec::new();
     let mut lines = text[..at].lines();
     while let Some(line) = lines.next() {
-        if line.trim_start().starts_with("\"seconds\": {") {
+        let key = line.trim_start();
+        if key.starts_with("\"seconds\": {") || key.starts_with("\"threads\": {") {
             // Up to the end of the object.
             lines.find(|l| l.trim_start().starts_with('}'));
             continue;
@@ -74,33 +86,127 @@ pub fn parallel_with_env(ranks: usize, tests: &[&str], env: &[(&str, &str)]) {
         eprintln!("skipped: no mpiexec");
         return;
     };
-    let exe = std::env::current_exe().unwrap();
     for test in tests {
-        let mut cmd = mpiexec.command(ranks, &exe);
-        cmd.args(["--exact", test, "--test-threads", "1", "--color", "never"])
-            .env(MPI_RANKS, ranks.to_string())
-            .envs(env.iter().copied());
-        let Run {
-            status,
-            stdout,
-            stderr,
-        } = run_with_timeout(cmd, PARALLEL_TIMEOUT);
-        let output = format!("{stdout}\n{stderr}");
-        let status = status.unwrap_or_else(|| {
-            panic!("{test} on {ranks} processes timed out after {PARALLEL_TIMEOUT:?}:\n{output}")
-        });
-        assert!(
-            status.success(),
-            "{test} on {ranks} processes failed ({status}):\n{output}"
-        );
-        // Each process ran the test (and not zero tests): output of the processes may be
-        // interleaved, so count the summaries in the whole text.
-        let ran = stdout.matches("1 passed; 0 failed").count();
-        assert_eq!(
-            ran, ranks,
-            "{test} ran on {ran} of {ranks} processes:\n{output}"
-        );
+        run_test(Some(mpiexec), ranks, test, env);
     }
+}
+
+/// The number of threads of each process of this test: as started by [`on_threads`], else 1.
+pub fn threads() -> usize {
+    std::env::var(TEST_THREADS).map_or(1, |n| n.parse().expect("a number of threads"))
+}
+
+/// For the test `test` which compares its results on each of `threads` threads per process, on
+/// `ranks` processes. Inside a run of it which this function started (on [`threads`] threads):
+/// runs `run`, writes the results it gives (`Some` on one process, for example process 0 after
+/// gathering those of the others) for the test which started it, and returns `None`. Else runs
+/// `test` again, directly for one process and under `mpiexec` for several, once per entry of
+/// `threads`, and returns the results of each, in their order; `None`, with a message, where
+/// several processes need an `mpiexec` there is not. The results pass through files beside the
+/// test binary (in the target directory; unit tests have no `CARGO_TARGET_TMPDIR`), removed also
+/// when a run fails. Panics unless every run passes.
+pub fn on_threads(
+    ranks: usize,
+    threads: &[usize],
+    test: &str,
+    run: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>> {
+    on_threads_with_env(ranks, threads, test, &[], run)
+}
+
+/// [`on_threads`], with the environment variables `env` set for the runs it starts.
+pub fn on_threads_with_env(
+    ranks: usize,
+    threads: &[usize],
+    test: &str,
+    env: &[(&str, &str)],
+    run: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>> {
+    if let Some(out) = std::env::var_os(TEST_OUT) {
+        if let Some(results) = run() {
+            std::fs::write(&out, results).unwrap();
+        }
+        return None;
+    }
+    let mpiexec = Mpiexec::find();
+    if ranks > 1 && mpiexec.is_none() {
+        eprintln!("skipped: no mpiexec");
+        return None;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().expect("the directory of the test binary");
+    let results = threads
+        .iter()
+        .map(|threads| {
+            let file = Removed(dir.join(format!(
+                "slidesim-{test}-{ranks}-{threads}-{}.bin",
+                std::process::id()
+            )));
+            let out = &file.0;
+            let _ = std::fs::remove_file(out);
+            let own = [
+                (TEST_THREADS, threads.to_string()),
+                (TEST_OUT, out.display().to_string()),
+            ];
+            let env: Vec<(&str, &str)> = own
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .chain(env.iter().copied())
+                .collect();
+            run_test(mpiexec.filter(|_| ranks > 1), ranks, test, &env);
+            std::fs::read(out)
+                .unwrap_or_else(|e| panic!("{test} on {threads} threads wrote no results: {e}"))
+        })
+        .collect();
+    Some(results)
+}
+
+/// A file removed when it is dropped, also in a panic.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Runs the test `test` of the current test binary on `ranks` processes, under `mpiexec` if
+/// given, else directly (one process), with the environment variables `env`, and panics unless
+/// every process passes.
+fn run_test(mpiexec: Option<Mpiexec>, ranks: usize, test: &str, env: &[(&str, &str)]) {
+    let exe = std::env::current_exe().unwrap();
+    let mut cmd = match mpiexec {
+        Some(mpiexec) => mpiexec.command(ranks, &exe),
+        None => {
+            assert_eq!(ranks, 1, "several processes need mpiexec");
+            let mut cmd = Command::new(&exe);
+            cmd.process_group(0);
+            cmd
+        }
+    };
+    cmd.args(["--exact", test, "--test-threads", "1", "--color", "never"])
+        .env(MPI_RANKS, ranks.to_string())
+        .envs(env.iter().copied());
+    let Run {
+        status,
+        stdout,
+        stderr,
+    } = run_with_timeout(cmd, PARALLEL_TIMEOUT);
+    let output = format!("{stdout}\n{stderr}");
+    let status = status.unwrap_or_else(|| {
+        panic!("{test} on {ranks} processes timed out after {PARALLEL_TIMEOUT:?}:\n{output}")
+    });
+    assert!(
+        status.success(),
+        "{test} on {ranks} processes failed ({status}):\n{output}"
+    );
+    // Each process ran the test (and not zero tests): output of the processes may be
+    // interleaved, so count the summaries in the whole text.
+    let ran = stdout.matches("1 passed; 0 failed").count();
+    assert_eq!(
+        ran, ranks,
+        "{test} ran on {ran} of {ranks} processes:\n{output}"
+    );
 }
 
 /// The `mpiexec` of the system, for runs of any program on several processes.
@@ -127,13 +233,18 @@ impl Mpiexec {
     }
 
     /// `mpiexec -n ranks program`, in its own process group (so that [`run_with_timeout`] can
-    /// kill mpiexec and every process). Arguments of `program` and the environment are for the
-    /// caller to add.
+    /// kill mpiexec and every process), with no binding: the processes keep the CPUs of the
+    /// test (Open MPI binds each to a core, or with 3 or more to a socket, of the whole machine
+    /// by default, whatever `taskset` confines the test to). Arguments of `program` and the
+    /// environment are for the caller to add.
     pub fn command(&self, ranks: usize, program: impl AsRef<OsStr>) -> Command {
         let mut cmd = Command::new("mpiexec");
         if self.open_mpi {
             // More processes than cores is fine for the small meshes of tests.
-            cmd.arg("--oversubscribe");
+            cmd.args(["--oversubscribe", "--bind-to", "none"]);
+        } else {
+            // MPICH's Hydra binds nothing by default; said explicitly.
+            cmd.args(["-bind-to", "none"]);
         }
         cmd.args(["-n", &ranks.to_string()])
             .arg(program)

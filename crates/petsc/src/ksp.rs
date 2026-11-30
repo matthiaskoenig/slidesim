@@ -149,6 +149,23 @@ impl Ksp {
         Ok(())
     }
 
+    /// The operator and the preconditioner matrix of the solver, if both are set
+    /// (`KSPGetOperatorsSet`, `KSPGetOperators`), as handles to compare with
+    /// [`Matrix::as_raw`]: which matrices a solver applies, for example a smoother of `PCMG`
+    /// after its setup. `None` before [`Ksp::set_operators`].
+    pub fn operators_raw(&self) -> Result<Option<[sys::Mat; 2]>> {
+        let (mut set, mut pmat_set) = (false, false);
+        // SAFETY: a valid KSP; PETSc writes two flags.
+        chk!(unsafe { sys::KSPGetOperatorsSet(self.raw, &mut set, &mut pmat_set) });
+        if !set || !pmat_set {
+            return Ok(None);
+        }
+        let (mut a, mut p) = (null_mut(), null_mut());
+        // SAFETY: both are set, so none is created; borrowed, never dereferenced here.
+        chk!(unsafe { sys::KSPGetOperators(self.raw, &mut a, &mut p) });
+        Ok(Some([a, p]))
+    }
+
     /// The sizes of the operator of the solver, if one is set (`KSPGetOperatorsSet`): its rows
     /// on this process and in all (`MatGetLocalSize`, `MatGetSize`); `None` before
     /// [`Ksp::set_operators`] (a `SNES` sets them when it solves).
@@ -251,6 +268,16 @@ impl Ksp {
         // SAFETY: a valid KSP; PETSc writes one integer.
         chk!(unsafe { sys::KSPGetIterationNumber(self.raw, &mut n) });
         Ok(n as usize)
+    }
+
+    /// Makes a Chebyshev solver (type `chebyshev`) target the interval `[emin, emax]`, with no
+    /// estimate of the eigenvalues (`KSPChebyshevSetEigenvalues`; it ends one set up by
+    /// [`Ksp::chebyshev_est_eig_set`]). A no-op for other types.
+    pub fn chebyshev_set_eigenvalues(&mut self, emin: f64, emax: f64) -> Result<()> {
+        self.usable()?;
+        // SAFETY: a valid KSP; PETSc checks the interval.
+        chk!(unsafe { sys::KSPChebyshevSetEigenvalues(self.raw, emax, emin) });
+        Ok(())
     }
 
     /// Makes a Chebyshev solver (type `chebyshev`) estimate the extreme eigenvalues of its

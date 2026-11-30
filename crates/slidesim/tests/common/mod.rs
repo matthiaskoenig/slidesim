@@ -25,12 +25,14 @@ pub fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// [`slidesim`] with the environment variables `env` (name, value).
+/// [`slidesim`] with the environment variables `env` (name, value), on one thread unless `env`
+/// sets `SLIDESIM_THREADS` (the tests run beside each other).
 pub fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", c_cache())
+        .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
     finished(run_with_timeout(cmd, TIMEOUT))
 }
@@ -40,7 +42,8 @@ pub fn slidesim_parallel(ranks: usize, args: &[String]) -> Option<Run> {
     slidesim_parallel_with_env(ranks, args, &[])
 }
 
-/// [`slidesim_parallel`] with the environment variables `env` (name, value).
+/// [`slidesim_parallel`] with the environment variables `env` (name, value), one thread per
+/// process unless `env` sets `SLIDESIM_THREADS`.
 pub fn slidesim_parallel_with_env(
     ranks: usize,
     args: &[String],
@@ -54,6 +57,7 @@ pub fn slidesim_parallel_with_env(
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", c_cache())
+        .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
     Some(finished(run_with_timeout(cmd, TIMEOUT)))
 }
@@ -265,4 +269,26 @@ pub fn vtu_names(path: &Path) -> Vec<String> {
             rest[..rest.find('"').unwrap()].to_string()
         })
         .collect()
+}
+
+/// Files by their path, with their bytes.
+pub type Files = Vec<(PathBuf, Vec<u8>)>;
+
+/// Every file of the directory `dir` and below, by its path in `dir`, with its bytes.
+pub fn files_below(dir: &Path) -> Files {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes));
+            }
+        }
+    }
+    files.sort();
+    files
 }

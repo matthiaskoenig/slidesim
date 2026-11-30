@@ -79,8 +79,12 @@ What the numbers say:
   filling the extraction of an interval and the clearance at its end differ (the uptake changes
   within the interval), so the organ models are not compared there.
 - The penetration length is far above the mesh size in every regime (no cell where it is below
-  the size of the field's triangles; its 10th percentile is 230 um even in the first 30 s at
-  `f_metabolism` 100): the front zones are resolved. The spec's estimate of 40 um at
+  the size of the field's triangles; its 10th percentile is 229 um even in the first 30 s at
+  `f_metabolism` 100): the front zones are resolved. That percentile follows the solves, as the
+  split steps of the filling end unconverged: 229 um with the P1 zonation of the generated lobule
+  and the solver settings of [the parallel plan](../results/2026-11-parallel.md) together, 230 um
+  with that zonation before those settings; on the zonation before it 221 um with the settings and
+  247 to 252 um without them (the runs of the parallel plan). The spec's estimate of 40 um at
   `f_metabolism` 100 assumed a linear uptake at the rate of the filling; the saturation keeps
   \(k\) below 0.1 per s.
 

@@ -18,13 +18,50 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=balance_evens_the_work) | test(=result_is_partition_independent) \
 | test(=process_without_points_counts_nothing) \
 | test(=write_failure_of_process_0_is_on_every_process) \
-| binary_id(slidesim::cli) \
+| test(=failing_cell_block_agrees_on_2_processes) \
+| test(=panicking_cell_block_agrees_on_2_processes) \
+| (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
+| (binary_id(petsc::threads) & (test(=matrix_vecs_have_petsc_layouts) \
+                               | test(=direct_rows_bitwise_equal_coo))) \
+| (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
+                    | test(=vecops::tests::reductions_carry_nan_and_infinity))) \
+| binary_id(slidesim::cli) | binary_id(test-support::mpiexec) \
 | (binary_id(slidesim::mesh3d) & test(=failure_of_a_3d_lobule_on_process_0_stops_all)) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
-                                  | test(=driven_non_negative_on_2_processes)))\
+                                  | test(=driven_non_negative_on_2_processes) \
+                                  | test(=driven_bitwise_across_threads) \
+                                  | test(=transport_bitwise_across_threads) \
+                                  | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))\
 """
 threads-required = "num-test-threads"
+
+# The tests which run on several threads (`*_across_threads`, the failing cells on threads and the
+# pool of `crates/parallel`) one at a time: each takes as many CPUs as it has threads, and beside
+# another such test the threads of both would wait for CPUs.
+[test-groups]
+across-threads = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = """
+test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_the_owner$/)) \
+| test(=threaded_mat_mult_equals_petsc) | test(=threaded_step_keeps_petsc_on_owner) \
+| test(=vecops::tests::reductions_carry_nan_and_infinity) | test(=direct_rows_bitwise_equal_coo) \
+| test(/coo_values_bitwise_unchanged$/) \
+| test(=caught_panic_on_a_pool_thread_does_not_end_the_run) \
+| test(=failing_cell_block_names_the_cell_on_threads) \
+| test(=failing_cell_block_agrees_on_2_processes) \
+| test(=panicking_cell_block_is_the_error_on_threads) \
+| test(=panicking_cell_block_agrees_on_2_processes)\
+"""
+test-group = "across-threads"
+
+# The parallel tube at high Peclet runs six studies, those of 3 refinements 110 to 190 s each in a
+# debug build: 480 to 525 s alone on this machine, over the ten minutes beside the other tests.
+# Each run has its own timeout (the TIMEOUT of the CLI tests), so a hang still fails it sooner.
+[[profile.default.overrides]]
+filter = "binary_id(slidesim::driven) & test(=channel_parallel_tube_high_peclet)"
+slow-timeout = { period = "60s", terminate-after = 20 }
 
 # CI (`--profile ci`): the fast tests. The default profile, the full suite, runs locally before a
 # push (scripts/check.sh). Local only are, measured on the Open MPI leg of CI (4 CPUs):
@@ -32,33 +69,46 @@ threads-required = "num-test-threads"
 #   (the MPI path of the code, the communication between ranks and their agreement);
 # - the tests which take more than 10 s there: the quality sweeps of the mesher (35 to 60 s
 #   each; the mesher's fixture, its lobule meshes and its small cases stay), the runs on the
-#   generated lobule and on the slide field (15 to 40 s; the toy lobule and the SPT toy study
-#   stay, end to end through the CLI), the convergence orders of the flow on the tagged mesh and
-#   of the conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders
-#   on the square meshes stay), and the 2-process runs of the mesh (2D and 3D), the flow and the
-#   multigrid (13 to 28 s; their other parallel tests stay, and the 3D lobule scene loads on one
-#   process).
+#   generated lobule and on the slide field (15 to 40 s, the outputs on 1, 3 and 4 threads among
+#   them; the toy lobule and the SPT toy study stay, end to end through the CLI, its outputs on 1
+#   and 3 threads too), the convergence orders of the flow on the tagged mesh and of the
+#   conservative velocity and the bound of the multigrid iterations (13 to 15 s; the orders on the
+#   square meshes stay), the multiply on threads of the levels of the 7 lobules against PETSc's
+#   (35 s locally; that of a small matrix in petsc's threads tests stays), and the 2-process
+#   runs of the mesh (2D and 3D), the flow and the multigrid (13 to 28 s; their other parallel
+#   tests stay, and the 3D lobule scene loads on one process).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
-#   regimes, its parallel tube and its runs on the coarse lobule (20 to 40 s each; its
-#   conservation, front, outputs and errors stay).
-# Together 537 s of the 876 s of test time, and most of the time of the tests which run alone.
+#   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
+#   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs alike on
+#   the toy lobule on 3 and on 4 processes (10 s each locally), its runs on the
+#   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
+#   locally; its conservation, front, outputs and errors stay).
+# Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
+# threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
+# local of the others, 1.18), and most of the time of the tests which run alone.
 [profile.ci]
 default-filter = """
 not (
     test(=parallel_on_3_processes)
   | (binary_id(mesher::lobules) & test(/^quality_sweep_/))
   | test(/_on_generated_lobule$/)
-  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/)))
+  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
+                                | test(=output_bytes_equal_across_threads)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \
-                                   | test(=remainder_never_takes_more_than_the_element_holds)))
+                                   | test(=remainder_never_takes_more_than_the_element_holds) \
+                                   | test(=summary_reports_builds_by_reason) \
+                                   | test(=driven_bitwise_across_threads) \
+                                   | test(=transport_bitwise_across_threads) \
+                                   | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & test(=result_is_partition_independent))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
                              | test(=conservative_velocity_order)))
-  | (binary_id(pde::multigrid) & test(=iterations_bounded))
+  | (binary_id(pde::multigrid) & (test(=iterations_bounded) \
+                                  | test(=threaded_mat_mult_equals_petsc)))
   | ((binary_id(mesh::mesh) | binary_id(mesh::volume) | binary_id(pde::flow) \
       | binary_id(pde::multigrid)) \
      & test(=parallel_on_2_processes))

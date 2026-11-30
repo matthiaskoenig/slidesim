@@ -482,6 +482,31 @@ impl Dm {
         Ok(points)
     }
 
+    /// For each local point (indexed by point), the number of other processes which have it as a
+    /// ghost (the degree of its root in the point SF, `PetscSFComputeDegree`): 0 for a ghost and
+    /// for a point no other process has. Empty where the point SF has no graph (one process).
+    /// Collective.
+    pub fn ghost_degrees(&self) -> Result<Vec<sys::PetscInt>> {
+        let mut sf = null_mut();
+        // SAFETY: the SF is borrowed from the DM.
+        chk!(unsafe { sys::DMGetPointSF(self.raw, &mut sf) });
+        let (mut roots, mut leaves) = (0, 0);
+        // SAFETY: only the counts.
+        chk!(unsafe { sys::PetscSFGetGraph(sf, &mut roots, &mut leaves, null_mut(), null_mut()) });
+        if roots < 0 {
+            return Ok(Vec::new());
+        }
+        let mut degree: *const sys::PetscInt = null();
+        // SAFETY: `degree` (one entry per root) is owned by the SF, valid while it is.
+        chk!(unsafe { sys::PetscSFComputeDegreeBegin(sf, &mut degree) });
+        chk!(unsafe { sys::PetscSFComputeDegreeEnd(sf, &mut degree) });
+        if roots == 0 {
+            return Ok(Vec::new());
+        }
+        // SAFETY: `roots` entries, borrowed from the SF while it lives.
+        Ok(unsafe { std::slice::from_raw_parts(degree, roots as usize) }.to_vec())
+    }
+
     /// The local points where the label `name` has the value `value`; none if there is no such
     /// label or value (`DMGetStratumIS`).
     pub fn stratum_points(&self, name: &str, value: sys::PetscInt) -> Result<Vec<Point>> {

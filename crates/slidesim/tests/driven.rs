@@ -1,8 +1,8 @@
 //! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
 //! `cells`): conservation, non-negativity, the parallel
 //! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
-//! field, outputs off the grid of the split steps, and the errors of a failing cell and of a
-//! step which cannot be taken.
+//! field, outputs off the grid of the split steps, the errors of a failing cell and of a step
+//! which cannot be taken, and the same bytes from runs alike.
 
 mod common;
 
@@ -11,7 +11,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{
-    cells_by_centroid, points_by_position, relative_difference, variant, vtu_array, vtu_names,
+    Files, cells_by_centroid, files_below, points_by_position, relative_difference, variant,
+    vtu_array, vtu_names,
 };
 use serde_json::{Value, json};
 use test_support::{Mpiexec, Run, run_with_timeout};
@@ -28,6 +29,9 @@ const SPT_TOY: &str = "studies/cells_toy/spt.study.json";
 
 /// The linear model on the generated lobule.
 const LOBULE: &str = "studies/lobules/linear.study.json";
+
+/// The SPT model on the generated lobule, on the batched path.
+const SPT_LOBULE: &str = "studies/lobules/spt_batched.study.json";
 
 /// The first-order uptake model in the straight channel.
 const CHANNEL: &str = "studies/channel/study.json";
@@ -50,13 +54,19 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The threads of the runs of the tests: one, the tests run beside each other.
+fn one_thread(petsc: &petsc::Petsc) -> simulation::Threads {
+    simulation::Threads::from_options(Some(1), None, &petsc.comm()).unwrap()
+}
+
 /// The C compiler cache of the tests: in the target directory, not the user's cache.
 fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
 /// `slidesim run <study> --out <out>` on `ranks` processes (one without `mpiexec`) with the
-/// environment variables `env`; `None` for several processes without `mpiexec`.
+/// environment variables `env`, on one thread per process unless `env` sets `SLIDESIM_THREADS`
+/// (the tests run beside each other); `None` for several processes without `mpiexec`.
 fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Option<Run> {
     let program = env!("CARGO_BIN_EXE_slidesim");
     let mut cmd = if ranks == 1 {
@@ -76,6 +86,7 @@ fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Optio
     ])
     .env_remove("LD_LIBRARY_PATH")
     .env("SBMLSIM_C_CACHE", c_cache())
+    .env("SLIDESIM_THREADS", "1")
     .envs(env.iter().copied());
     let run = run_with_timeout(cmd, TIMEOUT);
     assert!(
@@ -101,6 +112,129 @@ fn assert_success(run: &Run) {
         run.stdout,
         run.stderr
     );
+}
+
+/// Runs `study` (its files in `dir`) on `ranks` processes, once with each of `threads` threads
+/// per process (a number may repeat: a run again alike), and asserts that `result.zarr` is the
+/// same in each run, byte for byte, and `summary.json` but for the wall times and the threads.
+/// Returns the files of `result.zarr` of the first run; `None` where several processes need an
+/// `mpiexec` there is not.
+fn bitwise_across_threads(
+    dir: &Path,
+    study: &Path,
+    ranks: usize,
+    threads: &[usize],
+) -> Option<Files> {
+    let mut runs: Vec<(usize, Files, String)> = Vec::new();
+    for (i, &threads) in threads.iter().enumerate() {
+        let out = dir.join(format!("{ranks}_processes_run_{i}_{threads}_threads"));
+        let env = [("SLIDESIM_THREADS", threads.to_string())];
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let run = run_on(ranks, study, &out, &env)?;
+        assert_success(&run);
+        assert_eq!(summary(&out)["threads"]["count"], threads);
+        let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+        runs.push((
+            threads,
+            files_below(&out.join("result.zarr")),
+            test_support::without_run_details(&text),
+        ));
+    }
+    let names =
+        |files: &Files| -> Vec<PathBuf> { files.iter().map(|(path, _)| path.clone()).collect() };
+    let (_, one, one_summary) = &runs[0];
+    for (threads, files, summary) in &runs[1..] {
+        assert_eq!(
+            names(one),
+            names(files),
+            "{ranks} processes, {threads} threads"
+        );
+        for ((path, a), (_, b)) in one.iter().zip(files) {
+            assert!(
+                a == b,
+                "{} differs on {ranks} processes of {threads} threads",
+                path.display()
+            );
+        }
+        assert_eq!(one_summary, summary, "{ranks} processes, {threads} threads");
+    }
+    Some(runs.swap_remove(0).1)
+}
+
+/// The driven coupling on the generated lobule (the SPT model, on the batched path) for 10 min,
+/// on 1 and on 4 threads per process: `result.zarr` the same, byte for byte, every field and the
+/// cells, and `summary.json` but for the wall times and the threads; on 1 process and on 2
+/// (where the cells of each process are advanced on its threads). Local only (about 80 s).
+#[test]
+fn driven_bitwise_across_threads() {
+    let dir = scratch("driven_bitwise_across_threads");
+    let study = variant(&testdata(SPT_LOBULE), &dir, "ten_minutes", |doc| {
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+    });
+    for ranks in [1, 2] {
+        let Some(files) = bitwise_across_threads(&dir, &study, ranks, &[1, 4]) else {
+            return;
+        };
+        assert!(
+            files.iter().any(|(path, _)| path.starts_with("cells")),
+            "{:?}",
+            files.iter().map(|(path, _)| path).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The transport alone (advection, diffusion and the limiter of a field with a Dirichlet inflow,
+/// `lobules/linear.study.json` without its cells) on the generated lobule for 10 min, on 1, 2, 3
+/// and 4 threads of 1 process and on 1 and 2 threads of each of 2 processes: `result.zarr` and
+/// `summary.json` the same within each process count, as `driven_bitwise_across_threads`. The
+/// threads take the limiter, the values of the Jacobian and the multiply of every matrix
+/// PETSc multiplies with. Local only.
+#[test]
+fn transport_bitwise_across_threads() {
+    let dir = scratch("transport_bitwise_across_threads");
+    let study = variant(&testdata(LOBULE), &dir, "transport", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+    });
+    for (ranks, threads) in [(1, &[1, 2, 3, 4][..]), (2, &[1, 2][..])] {
+        if bitwise_across_threads(&dir, &study, ranks, threads).is_none() {
+            return;
+        }
+    }
+}
+
+/// The SPT model on the toy lobule (perfusion, the transport of its fields and the cells by the
+/// driven coupling) for 30 s, run 4 times alike on `ranks` processes of 1 thread: `result.zarr`
+/// and `summary.json` the same in every run, as `driven_bitwise_across_threads`. A sum in the
+/// order in which the messages of 2 or more processes arrive shows as a difference of the last
+/// digits in most pairs of runs, so 4 runs leave it a small chance to pass. The test samples
+/// that order, it does not force it: it relies on the arrival order varying by itself from run
+/// to run (it did, 4 runs of 4, before the fix, on a shared machine). On idle cores with each
+/// process bound to its own, the order can stay the same, and a sum in arrival order could then
+/// pass; a check which reorders the messages on purpose needs a PETSc of its own.
+fn reproducible_on(ranks: usize) {
+    let dir = scratch(&format!("reproducible_on_{ranks}_processes"));
+    let study = variant(&testdata(SPT_TOY), &dir, "half_a_minute", |doc| {
+        doc["time"]["end"] = json!(30.0);
+        doc["time"]["outputs"] = json!([0.0, 15.0, 30.0]);
+    });
+    if let Some(files) = bitwise_across_threads(&dir, &study, ranks, &[1; 4]) {
+        assert!(files.iter().any(|(path, _)| path.starts_with("cells")));
+    }
+}
+
+/// [`reproducible_on`] 3 processes. Local only.
+#[test]
+fn runs_on_three_processes_are_reproducible() {
+    reproducible_on(3);
+}
+
+/// [`reproducible_on`] 4 processes. Local only.
+#[test]
+fn runs_on_four_processes_are_reproducible() {
+    reproducible_on(4);
 }
 
 /// Whether the stderr of an `mpiexec` run tells of `MPI_Abort`.
@@ -321,6 +455,45 @@ fn non_negative(test: &str, f: f64, ranks: usize) {
     }
 }
 
+/// The linear model on the generated lobule over 10 min: `summary.json` gives, per field, the
+/// builds of the multigrid preconditioner by their reason, four counts with one `initial` build.
+#[test]
+fn summary_reports_builds_by_reason() {
+    let dir = scratch("summary_reports_builds_by_reason");
+    let study = variant(&testdata(LOBULE), &dir, "lobule", |doc| {
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 600.0]);
+    });
+    let out = dir.join("out");
+    run(&study, &out);
+    // Every key of the file is one of the contract.
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let parsed: contracts::Summary = serde_json::from_str(&text).unwrap();
+    let summary = summary(&out);
+    assert_eq!(
+        parsed.fields.len(),
+        summary["fields"].as_object().unwrap().len()
+    );
+    for (id, field) in summary["fields"].as_object().unwrap() {
+        let builds = field["preconditioner_builds"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no preconditioner_builds in {field}"));
+        let mut keys: Vec<&str> = builds.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["initial", "out_of_range", "repeated_shift", "sink"],
+            "{id}"
+        );
+        eprintln!("{id}: preconditioner builds {builds:?}");
+        assert_eq!(builds["initial"], 1, "{id}: {builds:?}");
+        assert!(
+            builds.values().all(|v| v.as_u64().is_some()),
+            "{id}: {builds:?}"
+        );
+    }
+}
+
 /// The steady concentration at the outlet of the channel relative to the inlet: the solution of
 /// `d u'' - v u' - k u = 0` on `[0, l]` with `u(0) = 1` and `u'(l) = 0` (the free outflow of the
 /// transport), which is `exp(-k l / v)` (the parallel tube) as the dispersion `d` vanishes.
@@ -460,6 +633,16 @@ fn parity(study: &Path, dir: &Path) -> bool {
         .len()
         - 1;
     let names = ["A_ext", "A", "uptake_rate"];
+    // One process: no halo, every ratio 1.
+    let partitioner = &one["partition"]["partitioner"];
+    assert!(
+        partitioner == "ptscotch" || partitioner == "simple",
+        "{partitioner}"
+    );
+    assert_eq!(
+        one["partition"]["imbalance"],
+        json!({"owned_vertices": 1.0, "halo": 1.0})
+    );
     for ranks in [2, 3] {
         let parallel = dir.join(format!("parallel_{ranks}"));
         let Some(run) = run_on(ranks, study, &parallel, &[]) else {
@@ -467,6 +650,12 @@ fn parity(study: &Path, dir: &Path) -> bool {
         };
         assert_success(&run);
         let many = summary(&parallel);
+        // The same partitioner; every process owns vertices and has a halo.
+        assert_eq!(&many["partition"]["partitioner"], partitioner);
+        for key in ["owned_vertices", "halo"] {
+            let ratio = many["partition"]["imbalance"][key].as_f64();
+            assert!(ratio.is_some_and(|r| r >= 1.0), "{key}: {ratio:?}");
+        }
         let field = |s: &Value, key: &str| numbers(&s["fields"]["substrate"][key]);
         let mut largest = 0.0_f64;
         for key in ["l2_norm", "total_mass"] {
@@ -513,7 +702,8 @@ fn parity(study: &Path, dir: &Path) -> bool {
 /// at the solves of the study, 1e-10, the fields of other partitions differ by 1e-9, which the
 /// passes of the coupling carry into the cells, 2.7e-9): the integrals of `summary.json`, the field
 /// at its points and the cells by element agree within 1e-10, and so do the passes, halvings and
-/// steps without the fixed point.
+/// steps without the fixed point. `summary.json` has the partition of each: the same partitioner,
+/// and ratios of the owned rows and the halo of 1 on one process and of at least 1 on several.
 #[test]
 fn driven_parity() {
     let dir = scratch("driven_parity");
@@ -711,9 +901,14 @@ fn unaccepted_step_is_an_error() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let e = loop {
         match sim.next_output() {
             Ok(Some(_)) => {}
@@ -768,9 +963,14 @@ fn best_safe_pass_is_accepted() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while sim
         .next_output()
         .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))
@@ -849,9 +1049,14 @@ fn reference_finds_a_safe_pass() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while sim
         .next_output()
         .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))

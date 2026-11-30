@@ -8,12 +8,17 @@ use std::time::Instant;
 
 use mesher::{GeneratedMesh, TaggedMesh, TetMesh};
 use petsc::Petsc;
-use simulation::{Inputs, OnEveryProcess, Simulation};
+use simulation::{Inputs, OnEveryProcess, Simulation, Threads};
 
 fn studies(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies")
         .join(path)
+}
+
+/// The threads of the runs of the tests: one, the tests run beside each other.
+fn one_thread(petsc: &Petsc) -> Threads {
+    Threads::from_options(Some(1), None, &petsc.comm()).unwrap()
 }
 
 /// Sets the cache of the compiled cell models to the target directory, not the user's cache.
@@ -24,9 +29,9 @@ fn c_cache() {
     unsafe { std::env::set_var("SBMLSIM_C_CACHE", dir) };
 }
 
-/// `summary.json` of `simulation` as `slidesim run` writes it, without its wall times.
-fn summary_without_timings(simulation: &Simulation) -> String {
-    test_support::without_timings(&serde_json::to_string_pretty(simulation.summary()).unwrap())
+/// `summary.json` of `simulation` as `slidesim run` writes it, without its wall times and threads.
+fn summary_without_run_details(simulation: &Simulation) -> String {
+    test_support::without_run_details(&serde_json::to_string_pretty(simulation.summary()).unwrap())
 }
 
 /// The simulation of `cells_toy/spt` shortened to 4 output times, the last at the end:
@@ -41,7 +46,14 @@ fn next_output_visits_every_output() {
     inputs.study.time.outputs = times.to_vec();
     inputs.study.time.end = 240.0;
     let petsc = Petsc::init(&[]).unwrap();
-    let mut simulation = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(simulation.output_times(), times);
     assert_eq!(simulation.time(), 0.0);
     assert_eq!(simulation.field_ids(), ["S", "P"]);
@@ -105,7 +117,14 @@ fn first_output_after_the_start_steps() {
         );
     };
     let petsc = Petsc::init(&[]).unwrap();
-    let mut simulation = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(simulation.time(), 0.0);
     assert!(simulation.cell_values().is_none());
     refused(&simulation, 0);
@@ -136,12 +155,16 @@ fn mesh_override_matches_generated() {
     // The summary and the log.
     let run = |inputs: Inputs| {
         let mut log = Vec::new();
-        let mut simulation = Simulation::new(&petsc, inputs, Instant::now(), &mut |line| {
-            log.push(line.to_string())
-        })
+        let mut simulation = Simulation::new(
+            &petsc,
+            inputs,
+            one_thread(&petsc),
+            Instant::now(),
+            &mut |line| log.push(line.to_string()),
+        )
         .unwrap();
         while simulation.next_output().unwrap().is_some() {}
-        (summary_without_timings(&simulation), log)
+        (summary_without_run_details(&simulation), log)
     };
     let (generated, log) = run(load());
     // The quality of the generated mesh, to the log only.
@@ -195,9 +218,15 @@ fn input_mesh_dimension_must_match_the_scene() {
         edge_tags: Vec::new(),
     });
     let fails = |inputs: Inputs, expected: &str| {
-        let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
-            .err()
-            .expect("a mesh of another dimension");
+        let e = Simulation::new(
+            &petsc,
+            inputs,
+            one_thread(&petsc),
+            Instant::now(),
+            &mut |_| {},
+        )
+        .err()
+        .expect("a mesh of another dimension");
         assert!(e.downcast_ref::<OnEveryProcess>().is_some(), "{e:#}");
         assert!(format!("{e:#}").contains(expected), "{e:#}");
     };
@@ -219,9 +248,15 @@ fn invalid_inputs_fail_on_every_process() {
     let petsc = Petsc::init(&[]).unwrap();
     let mut inputs = Inputs::load(&studies("cells_toy/spt.study.json")).unwrap();
     inputs.model_sbml = None;
-    let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
-        .err()
-        .expect("no cell model");
+    let e = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .err()
+    .expect("no cell model");
     assert!(e.downcast_ref::<OnEveryProcess>().is_some(), "{e:#}");
     assert!(
         format!("{e:#}").contains("the inputs have no cell model"),
@@ -230,9 +265,15 @@ fn invalid_inputs_fail_on_every_process() {
 
     let mut inputs = Inputs::load(&studies("tissue_oxygen/study.json")).unwrap();
     inputs.study.fields.clear();
-    let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
-        .err()
-        .expect("no fields");
+    let e = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .err()
+    .expect("no fields");
     assert!(e.downcast_ref::<OnEveryProcess>().is_some(), "{e:#}");
     assert!(
         format!("{e:#}").contains("the study has no fields"),
@@ -242,9 +283,15 @@ fn invalid_inputs_fail_on_every_process() {
     let mut inputs = Inputs::load(&studies("tissue_oxygen/study.json")).unwrap();
     inputs.study.time.outputs = vec![0.0, 1.0];
     inputs.study.time.end = 2.0;
-    let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
-        .err()
-        .expect("an end after the last output time");
+    let e = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .err()
+    .expect("an end after the last output time");
     assert!(e.downcast_ref::<OnEveryProcess>().is_some(), "{e:#}");
     assert_eq!(
         format!("{e:#}"),
@@ -253,9 +300,15 @@ fn invalid_inputs_fail_on_every_process() {
 
     let mut inputs = Inputs::load(&studies("lobule_toy/study.json")).unwrap();
     inputs.scene.maps.clear();
-    let e = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {})
-        .err()
-        .expect("a map the scene does not have");
+    let e = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .err()
+    .expect("a map the scene does not have");
     assert!(e.downcast_ref::<OnEveryProcess>().is_some(), "{e:#}");
     assert!(format!("{e:#}").starts_with("invalid study: "), "{e:#}");
 }

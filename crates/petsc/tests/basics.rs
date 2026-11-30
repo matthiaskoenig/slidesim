@@ -537,6 +537,42 @@ fn panic_ends_every_process() {
     );
 }
 
+/// With [`Petsc::abort_world_on_panic`], a panic which `parallel::catch_panic` catches on a
+/// thread of the pool (a bug in a block of work) is that block's error: the process goes on, with
+/// the message on stderr.
+#[test]
+fn caught_panic_on_a_pool_thread_does_not_end_the_run() {
+    use rayon::prelude::*;
+    let p = Petsc::init(&[]).unwrap();
+    p.abort_world_on_panic(4);
+    let pool = parallel::Parallel::new(3).unwrap();
+    let results: Vec<Result<usize, parallel::Panicked>> = pool.run(|| {
+        (0..12_usize)
+            .into_par_iter()
+            .map(|k| {
+                parallel::catch_panic(|| {
+                    assert_ne!(k, 7, "a bug in block {k}");
+                    k
+                })
+            })
+            .collect()
+    });
+    for (k, result) in results.iter().enumerate() {
+        match result {
+            Ok(value) => assert_eq!(*value, k),
+            Err(e) => {
+                assert_eq!(k, 7);
+                assert!(e.message.contains("a bug in block 7"), "{e}");
+            }
+        }
+    }
+    assert!(results[7].is_err());
+    assert_eq!(
+        p.comm().sum_real(1.0).unwrap(),
+        test_support::ranks() as f64
+    );
+}
+
 unsafe extern "C" {
     fn printf(format: *const std::ffi::c_char, ...) -> std::ffi::c_int;
 }
@@ -604,10 +640,31 @@ fn exchange_bytes_delivers_to_each_process() {
     );
 }
 
+/// Every process of the node (here every process: the runs are on one machine) gets the bytes of
+/// each, in the order of the ranks; bytes of different lengths are an error on every process.
+#[test]
+fn gather_on_node_gives_every_process_the_bytes_of_each() {
+    let p = Petsc::init(&[]).unwrap();
+    let comm = p.comm();
+    let (rank, size) = (comm.rank(), comm.size());
+    let gathered = comm.gather_on_node(&[rank as u8; 3]).unwrap();
+    let expected: Vec<Vec<u8>> = (0..size).map(|r| vec![r as u8; 3]).collect();
+    assert_eq!(gathered, expected);
+    assert_eq!(
+        comm.gather_on_node(&[]).unwrap(),
+        vec![Vec::<u8>::new(); size]
+    );
+    if size > 1 {
+        let e = comm.gather_on_node(&vec![0u8; rank + 1]).unwrap_err();
+        assert!(e.message.contains("different lengths"), "{e}");
+    }
+}
+
 /// The tests `parallel_on_*_processes` run on several processes.
-const PARALLEL_TESTS: [&str; 2] = [
+const PARALLEL_TESTS: [&str; 3] = [
     "gather_bytes_collects_in_rank_order",
     "exchange_bytes_delivers_to_each_process",
+    "gather_on_node_gives_every_process_the_bytes_of_each",
 ];
 
 #[test]

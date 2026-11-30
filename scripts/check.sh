@@ -9,8 +9,10 @@
 #    the 2D one (quality_sweep_heavy: rings 2 to 4, about 30 meshes) and the 3D meshes of more
 #    than 10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, rings 1, the specs at the
 #    edge of the contract);
-# 4. ShellCheck and Ruff on the scripts and the strict build of the documentation (zensical, as
-#    the job docs of CI), when uvx is there;
+# 4. the API docs without warnings (`cargo doc`, broken or private links fail), the test of the
+#    scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and ShellCheck and
+#    Ruff on the scripts and the strict build of the documentation (zensical, as the job docs of
+#    CI), when uvx is there;
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
 #    of wasm/host and, when the packages of wasm/js are installed (npm ci --prefix wasm/js), its
@@ -25,8 +27,9 @@
 #   debug builds with line tables only).
 # Every step runs through `run_sim` of scripts/lib/proc.sh: on the CPUs PROC_CPUS (default 0-9)
 # at nice 10, with a wall-clock limit, and no process left behind when the script ends. The tests
-# run on 4 threads (TEST_THREADS); the tests which start mpiexec run alone, on at most 3
-# processes.
+# run on 4 threads (TEST_THREADS); the tests which start mpiexec run alone, on at most 4
+# processes, within PROC_CPUS (no binding by mpiexec: test-support's `Mpiexec::command` passes
+# `--bind-to none`, and run_sim tells Open MPI not to bind).
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/proc.sh"
 set -euo pipefail
@@ -75,6 +78,8 @@ fi
 step doctests cargo test --doc --workspace
 
 if [[ "$CI_ONLY" == 0 ]]; then
+  step "scaling script" bash scripts/bench/test_scaling.sh
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
   step "heavy mesher sweep" cargo test --release --locked -p mesher --test lobules -- \
     --ignored --exact quality_sweep_heavy
   step "heavy 3D mesher sweep" cargo test --release --locked -p mesher --test volume -- \

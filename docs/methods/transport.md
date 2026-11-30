@@ -111,7 +111,35 @@ stays.
 The operators are libCEED QFunctions (`crates/pde/qfunctions/transport.h`: mass, advection and
 diffusion), assembled into sparse matrices; the lumped terms, the edges of the low-order operator
 (their coefficients summed over the cells of every process on a section with dofs on the edges)
-and the limiter are in `crates/pde/src/operators.rs` and `crates/pde/src/afc.rs`.
+and the limiter are in `crates/pde/src/operators.rs` and `crates/pde/src/afc.rs`. The limiter
+runs on the threads of the process: each edge computes its flux into an array of one entry per
+edge, and each node gathers the fluxes of its edges (and the sums of Zalesak's limiter and its
+bounds from its neighbours) in the fixed order of its edges, in blocks of 1024 edges or nodes.
+No two threads write one entry and every sum of a node is in that order, the order of the edges,
+so the results are the same, bit for bit, on any number of threads, and those of the loop over
+the edges before the threads. The values of the Jacobian of each Newton iteration are computed on
+the threads too (each entry by one thread, as the loop over the entries computed it), and so is
+the multiply of every assembled matrix PETSc multiplies with (the Jacobian, the levels of the
+multigrid, the steady and mass terms of the residual; `Matrix::set_mult` on the `MATSEQAIJ`
+matrix or on both blocks of `MATMPIAIJ`): each row is summed by one thread in the order of PETSc's
+own kernel, so the products are PETSc's bit for bit (but for an optimized PETSc on a CPU with
+AVX-512, whose kernel sums in 8 lanes, see `docs/results/2026-11-parallel.md`). The values of the
+Jacobian go into its matrix on the threads as well (`Matrix::set_values_coo_on`): each nonzero is
+the sum of its entries in the order of PETSc's COO preallocation, by one thread, so the matrix is
+that of `MatSetValuesCOO` bit for bit. The entries of rows of other processes (under 1 % of them on
+the 7 lobules) go to their owners through PETSc's star forest of the preallocation, and the coarse
+solve stays on one thread. So do the operations of PETSc's vectors, but for those of the
+transport's own vectors, of the vectors PETSc's solvers duplicate from them
+(`pde::install_vec_ops`, set with `VecSetOperation`) and of those PETSc makes from the threaded
+matrices (`pde::install_matrix_vec_ops`, `MATOP_CREATE_VECS`: the residual of the finest level of
+the multigrid and the work vectors of its smoother among them): dot, mdot, norm, axpy, aypx, waxpy,
+maxpy, pointwise mult, scale, set and copy run on the threads where a vector has more than 16 blocks
+of 1024 entries on the process. The element-wise ones compute each entry as PETSc does, bit for bit;
+the reductions sum each block of 1024 entries (`REDUCTION_BLOCK`) in 8 lanes and add the sums of the
+blocks in their order, so that they depend on that constant and never on the threads; on several
+processes `MPI_Allreduce` adds the sums of the processes, as PETSc's. These sums are more accurate
+than PETSc's serial ones (within 4.4e-16 of the exact sums of 100,000 terms, against 8e-14), and
+they changed the numbers once (see `docs/results/2026-11-parallel.md`).
 
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has
@@ -156,7 +184,8 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   per split step and pass) gets a multigrid of its own only once the diagonal moved by more than
   a factor of 1.25: a rebuild costs the assembly of every level and the setup of the smoothers and
   the coarse solver, and a preconditioner of a sink 10 % apart costs no Krylov iterations (133
-  against 134 rebuilt on the unit square at `kappa dt` 5). What the terms carry per element, the
+  against 134 rebuilt on the unit square at `kappa dt` 5). `summary.json` counts the builds by
+  these reasons (`preconditioner_builds`). What the terms carry per element, the
   integral of \(f_i - \kappa_i \int_{e_i} \phi u\) by the weights of the BDF steps over every node
   of the element, is what the coupling compares with the cells' exchange; at Dirichlet nodes the
   field neither loses nor gains it (the boundary holds them), and their share counts as
@@ -290,7 +319,15 @@ term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective f
   cut the GMRES iterations per solve from 19.6 to 15.1 and the transport phase by 20 %,
   [performance](../results/2026-11-m4-performance.md)). Every level, the finest included, works
   on the operator assembled from libCEED, several times cheaper to apply than the matrix-free
-  one for P1 triangles ([performance](../results/2026-11-m3-performance.md)).
+  one for P1 triangles ([performance](../results/2026-11-m3-performance.md)). The smoother of
+  the finest level applies the Jacobian of the Newton iterations, with the derivative of the
+  limiter (the operator of GMRES, which `PCMG` gives it; on the low-order matrix alone a front
+  at high Peclet numbers went below zero). Its interval is the Gershgorin bound \(g\) of that
+  Jacobian, preconditioned by the diagonal of the low-order matrix, at every Newton iteration
+  (\([0.1, 1.1]\, g\) or \([0.5, 1.2]\, g\)): one pass over the matrix, where Chebyshev's
+  estimate of \(\lambda_{max}\), renewed with every new Jacobian, took a fifth of the transport
+  ([parallel](../results/2026-11-parallel.md)). The coarser smoothers keep their estimates,
+  renewed when the multigrid is built.
 - **Reuse**: the operators and the multigrid are built once per field; the multigrid is built
   again only when the shift of the step (or the sink of the element terms) moves the diagonal of
   the Jacobian by more than a factor of 2. The Jacobian is assembled at each Newton iteration

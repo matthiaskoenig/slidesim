@@ -80,6 +80,7 @@ fn problem(mesh: &Mesh, field: &FieldSpec, dt: f64, adaptive: bool) -> Problem {
         field,
         &time(dt, adaptive),
         &ceed(),
+        &common::parallel(),
         &solver(),
         &inputs,
     )
@@ -553,6 +554,7 @@ fn parallel_on_2_processes() {
             "balance_books_terms_as_exchange",
             "dirichlet_share_is_resupply",
             "clamped_amounts_are_booked",
+            "builds_by_reason_sum_to_builds",
         ],
     );
 }
@@ -610,6 +612,61 @@ fn small_sink_changes_keep_the_multigrid() {
     assert!(rebuilt, "a sink twice as large kept the multigrid");
 }
 
+/// The builds of the multigrid by their reason add up to the builds, which are counted on their
+/// own: the first build (`initial`), the shift of BDF2 which two stages in a row have
+/// (`repeated_shift`), a sink 2.2 times as large (`sink`) and one 10 times as large, which moves
+/// the diagonal of the Jacobian beyond the range of the shifts (`out_of_range`), each once.
+#[test]
+fn builds_by_reason_sum_to_builds() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, REFINEMENTS);
+    let mut problem = problem(&mesh, &field(1.0, Some(1.0)), 0.1, false);
+    let exchange = exchange(&mesh, &problem);
+    let kappa = 5.0;
+    sink_steps(&mut problem, &exchange, kappa, 1.0);
+    sink_steps(&mut problem, &exchange, 2.2 * kappa, 2.0);
+    sink_steps(&mut problem, &exchange, 22.0 * kappa, 3.0);
+    let reasons = problem.preconditioner_builds_by_reason();
+    assert_eq!(
+        reasons.total(),
+        problem.preconditioner_builds() as u64,
+        "{reasons:?}"
+    );
+    assert_eq!(
+        reasons,
+        pde::BuildReasons {
+            initial: 1,
+            out_of_range: 1,
+            repeated_shift: 1,
+            sink: 1
+        }
+    );
+}
+
+/// The scenario of [`small_sink_changes_keep_the_multigrid`]: the split step of a sink twice as
+/// large adds one build for the sink, and none for another reason.
+#[test]
+fn sink_change_beyond_range_counts_as_sink() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_square(&p, REFINEMENTS);
+    let mut problem = problem(&mesh, &field(1.0, Some(1.0)), 0.1, false);
+    let exchange = exchange(&mesh, &problem);
+    let kappa = 50.0;
+    sink_steps(&mut problem, &exchange, kappa, 1.0);
+    sink_steps(&mut problem, &exchange, kappa, 2.0);
+    sink_steps(&mut problem, &exchange, 1.1 * kappa, 3.0);
+    let before = problem.preconditioner_builds_by_reason();
+    sink_steps(&mut problem, &exchange, 2.2 * kappa, 4.0);
+    let after = problem.preconditioner_builds_by_reason();
+    assert_eq!(
+        after,
+        pde::BuildReasons {
+            sink: before.sink + 1,
+            ..before
+        }
+    );
+}
+
 /// Values set to zero by a large margin: under `-snes_rtol 1e-3` the tolerance of the positivity
 /// is 1e-3 of the Dirichlet value 1, and the undershoots of BDF2 under the stiff sink, of order
 /// 1e-4, are clamped instead of taken again. The steps are solved all the same: 6 Newton
@@ -632,8 +689,16 @@ fn clamped_amounts_are_booked() {
         flow: None,
     };
     let field = field(1.0, Some(1.0));
-    let mut problem =
-        Problem::new(&mesh, &field, &time(1.0, false), &ceed(), &solver, &inputs).unwrap();
+    let mut problem = Problem::new(
+        &mesh,
+        &field,
+        &time(1.0, false),
+        &ceed(),
+        &common::parallel(),
+        &solver,
+        &inputs,
+    )
+    .unwrap();
     assert_eq!(problem.linear_rtol().unwrap(), 1e-3);
     let exchange = exchange(&mesh, &problem);
     let n = exchange.len();

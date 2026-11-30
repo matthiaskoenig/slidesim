@@ -45,6 +45,19 @@ are not part of CI.
   all but 2 tetrahedra at a portal wall (4.80 degrees, accepted); the bound of `wall_um` at 0.8
   times the vessel radius; and the tags at the creases of the portal tracts with the border,
   fixed after these runs found them wrong at large `interior_um`.
+- **[The transport and the cells in parallel](2026-11-parallel.md)**: where the fifth of the
+  transport in `KSPSetUp` comes from: one Chebyshev eigenvalue estimate per Newton iteration, as
+  `PCMG` gives the finest smoother the Newton Jacobian, not the rebuilds of the multigrid (0.4 to
+  3.9 % of the estimates); the estimate replaced by a Gershgorin bound of the Jacobian, the
+  transport 17 to 20 % faster at unchanged accuracy, the goal of phase 1 met; the flux
+  correction, the values of the Jacobian, the mat-vecs and the vector ops on the threads of a
+  process, bit for bit the numbers of one thread; the reductions of the vector ops in fixed blocks,
+  more accurate than PETSc's serial sums, move the goals by at most 1.9e-10 of a tenth of their
+  margins; on several processes the work is balanced (PT-Scotch, owned rows within 1 %), the
+  scatter imbalance of 9.3 that of 4 processes on 3 cores, and the insertion of the Jacobian on
+  3 threads 47 % faster, bit for bit `MatSetValuesCOO`; the stand-in acceptance: on 5 threads
+  the cells 4.7 times faster, the transport 1.75 and the stepping time 2.18 times (PETSc's serial
+  half of the transport bounds one process near 2), bit for bit on every thread count.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

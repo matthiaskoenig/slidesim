@@ -4,11 +4,14 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ceed::{CVector, EvalMode, FieldVector, Operator, QFunction};
+use parallel::Parallel;
 use petsc::{AsVec, AsVecMut, InsertMode, Matrix, ShellOperator, VecMut, VecRef, Vector};
+use rayon::prelude::*;
 
-use crate::afc::{Edges, Linearization};
+use crate::afc::{Edge, Edges, Linearization};
 use crate::discretization::{Counts, Shared};
 use crate::qfunctions::{self as qf, GEOMETRY_2D_SIZE, TRANSPORT_DATA_SIZE};
 use crate::{Discretization, PdeError, PointData, Result};
@@ -50,7 +53,7 @@ impl Terms {
 /// Two forms ([`Transport::new`], [`Transport::low_order`]):
 /// - Galerkin: the mass, advection and diffusion of libCEED (`transport.h`), the lumped
 ///   reaction and backflow term added as a diagonal;
-/// - low order, of algebraic flux correction ([`crate::afc`]): the Galerkin form plus the graph
+/// - low order, of algebraic flux correction (`crate::afc`): the Galerkin form plus the graph
 ///   Laplacian of the edges of the mesh with the artificial diffusion `d_ij` (steady terms) and
 ///   the off-diagonal entries `m_ij` of the mass matrix (mass term: the lumped mass), an
 ///   M-matrix at every shift.
@@ -81,9 +84,12 @@ pub struct Transport {
     /// The reaction and the backflow term alone.
     reaction: Vec<f64>,
     /// The edges of the low-order form, which this process owns; none for the Galerkin form.
-    edges: Option<Rc<Edges>>,
+    edges: Option<Arc<Edges>>,
     /// Local vectors: the input of [`ShellOperator::mult`], and results.
     work: RefCell<Work>,
+    /// The values of the coordinate entries of the last [`Transport::reassemble_limited`], whose
+    /// memory the next one takes: no allocation and no zeroing at each Newton iteration.
+    limited: RefCell<Vec<f64>>,
 }
 
 /// The values of the coordinate entries of libCEED of an operator, by term.
@@ -194,6 +200,7 @@ impl Transport {
                 x: disc.local_vector()?,
                 y: disc.local_vector()?,
             }),
+            limited: RefCell::new(Vec::new()),
         })
     }
 
@@ -212,7 +219,7 @@ impl Transport {
         let affine = op.affine()?;
         let edges = Edges::new(disc, &rows, &cols, &affine.steady, &affine.mass)?;
         drop(affine);
-        op.edges = Some(Rc::new(edges));
+        op.edges = Some(Arc::new(edges));
         Ok(op)
     }
 
@@ -223,7 +230,7 @@ impl Transport {
         disc: &Discretization,
         data: Rc<PointData>,
         terms: Terms,
-        edges: Rc<Edges>,
+        edges: Arc<Edges>,
     ) -> Result<Transport> {
         let mut op = Transport::new(disc, data, terms)?;
         op.edges = Some(edges);
@@ -269,7 +276,7 @@ impl Transport {
     }
 
     /// The edges of the low-order form; none for the Galerkin form.
-    pub(crate) fn edges(&self) -> Option<&Rc<Edges>> {
+    pub(crate) fn edges(&self) -> Option<&Arc<Edges>> {
         self.edges.as_ref()
     }
 
@@ -282,11 +289,7 @@ impl Transport {
         };
         edges
             .iter()
-            .map(|e| match self.terms {
-                Terms::Steady => e.diffusion,
-                Terms::Mass => e.mass,
-                Terms::Jacobian => e.diffusion + self.shift * e.mass,
-            })
+            .map(|e| edge_weight(self.terms, self.shift, &e))
             .collect()
     }
 
@@ -493,7 +496,7 @@ impl Transport {
 
     /// Assembles the operator with its current shift again into `matrix`, from
     /// [`Transport::assemble`] of this operator or of one on the same discretization with the
-    /// same terms, form and edges: the coordinate pattern ([`Transport::pattern`]) keeps the
+    /// same terms, form and edges: the coordinate pattern (`Transport::pattern`) keeps the
     /// places of the entries, and only their values are computed again, with the shift of the
     /// time of the call. The Jacobian ([`Terms::Jacobian`]) assembles its steady and mass terms
     /// once, at its first assembly, and combines them for each shift (equal to its assembly at
@@ -508,32 +511,144 @@ impl Transport {
     }
 
     /// The Jacobian of algebraic flux correction with the linearization `linear` as a new matrix
-    /// of the pattern of [`Transport::assemble`] (see [`Transport::reassemble_limited`]).
-    /// Collective.
-    pub(crate) fn assemble_limited(&self, linear: &[Linearization]) -> Result<Matrix> {
+    /// of the pattern of [`Transport::assemble`] (see [`Transport::reassemble_limited`]), its
+    /// values on the threads of `parallel`. Collective.
+    pub(crate) fn assemble_limited(
+        &self,
+        linear: &[Linearization],
+        parallel: &Parallel,
+    ) -> Result<Matrix> {
         let mut matrix = self.pattern()?;
-        self.reassemble_limited(&mut matrix, linear)?;
+        self.reassemble_limited(&mut matrix, linear, parallel)?;
         Ok(matrix)
     }
 
     /// Assembles the Jacobian of algebraic flux correction into `matrix`, from
     /// [`Transport::assemble`] of this low-order operator: the low-order Jacobian less the
     /// derivatives of the limited antidiffusive fluxes of its edges, linearized as `linear`
-    /// says ([`crate::afc`]): the Galerkin form where no flux is limited. Collective.
+    /// says ([`crate::afc`]): the Galerkin form where no flux is limited. The values on the
+    /// threads of `parallel` ([`Transport::limited_values`]), and written into the matrix there,
+    /// as `MatSetValuesCOO` writes them ([`Matrix::set_values_coo_on`]). Collective.
     pub(crate) fn reassemble_limited(
         &self,
         matrix: &mut Matrix,
         linear: &[Linearization],
+        parallel: &Parallel,
     ) -> Result<()> {
-        let blocks = self.edge_weights().into_iter().zip(linear).map(|(w, l)| {
-            // The flux enters the residual of i with -1, of j with +1.
-            let [g, h] = match *l {
-                Linearization::Fraction(alpha) => [alpha * w, -alpha * w],
-                Linearization::Room(gh) => gh,
-            };
-            [w - g, -w - h, -w + g, w + h]
+        let mut values = self.limited.borrow_mut();
+        self.limited_values(linear, parallel, &mut values)?;
+        matrix.set_values_coo_on(&values, parallel)?;
+        Ok(())
+    }
+
+    /// The values of the coordinate entries of [`Transport::reassemble_limited`] (of
+    /// `Transport::pattern`): the entries of the element matrices of libCEED (for the Jacobian,
+    /// `steady + shift mass` of its two assemblies) in blocks of [`ELEMENT_BLOCK`] entries, the
+    /// lumped terms, and the four entries of each edge in blocks of [`REASSEMBLY_BLOCK`] edges,
+    /// on the threads of `parallel`, into `values` (resized; every entry is written). Each entry
+    /// is computed by one thread as [`coo_values`] computes it from
+    /// [`Transport::limited_blocks`]: the values are those of that loop, bit for bit, on any
+    /// number of threads.
+    pub(crate) fn limited_values(
+        &self,
+        linear: &[Linearization],
+        parallel: &Parallel,
+        values: &mut Vec<f64>,
+    ) -> Result<()> {
+        let edge_count = self.edges.as_deref().map_or(0, Edges::len);
+        assert_eq!(linear.len(), edge_count, "a linearization per edge");
+        // The entries of the element matrices: of the Jacobian's two assemblies, or of libCEED
+        // (read in place, in the array libCEED lends).
+        match self.terms {
+            Terms::Jacobian => {
+                let affine = self.affine()?;
+                let elements = Elements::Affine(&affine.steady, &affine.mass);
+                self.fill_limited(elements, linear, parallel, values);
+            }
+            Terms::Steady | Terms::Mass => {
+                self.update_context()?;
+                self.op.assemble_coo_values()?.with_array(|assembled| {
+                    self.fill_limited(Elements::Assembled(assembled), linear, parallel, values);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The values of [`Transport::limited_values`] from the entries `elements_of` of the element
+    /// matrices.
+    fn fill_limited(
+        &self,
+        elements_of: Elements<'_>,
+        linear: &[Linearization],
+        parallel: &Parallel,
+        values: &mut Vec<f64>,
+    ) {
+        let edges = self.edges.as_deref();
+        let edge_count = edges.map_or(0, Edges::len);
+        let element_entries = match elements_of {
+            Elements::Affine(steady, _) => steady.len(),
+            Elements::Assembled(assembled) => assembled.len(),
+        };
+        let lumped = &self.lumped;
+        values.resize(element_entries + lumped.len() + 4 * edge_count, 0.0);
+        let (elements, rest) = values.split_at_mut(element_entries);
+        let (lumped_values, edge_values) = rest.split_at_mut(lumped.len());
+        lumped_values.copy_from_slice(lumped);
+        let (terms, shift) = (self.terms, self.shift);
+        parallel.run(|| {
+            let out = elements.par_chunks_mut(ELEMENT_BLOCK);
+            match elements_of {
+                Elements::Assembled(assembled) => out
+                    .zip(assembled.par_chunks(ELEMENT_BLOCK))
+                    .for_each(|(out, assembled)| out.copy_from_slice(assembled)),
+                Elements::Affine(steady, mass) => out
+                    .zip(steady.par_chunks(ELEMENT_BLOCK))
+                    .zip(mass.par_chunks(ELEMENT_BLOCK))
+                    .for_each(|((out, steady), mass)| {
+                        for ((out, s), m) in out.iter_mut().zip(steady).zip(mass) {
+                            *out = s + shift * m;
+                        }
+                    }),
+            }
+            if let Some(edges) = edges {
+                let (by_edge, []) = edge_values.as_chunks_mut::<4>() else {
+                    unreachable!("4 entries per edge");
+                };
+                by_edge
+                    .par_chunks_mut(REASSEMBLY_BLOCK)
+                    .enumerate()
+                    .for_each(|(b, out)| {
+                        for (k, out) in out.iter_mut().enumerate() {
+                            let e = b * REASSEMBLY_BLOCK + k;
+                            let w = edge_weight(terms, shift, &edges.edge(e));
+                            *out = limited_block(w, linear[e]);
+                        }
+                    });
+            }
         });
-        self.reassemble_blocks(matrix, blocks)
+    }
+
+    /// The entries `ii`, `ij`, `ji`, `jj` of each edge of [`Transport::reassemble_limited`] with
+    /// the linearization `linear`, one edge after the other: of the loop of [`coo_values`], which
+    /// [`Transport::limited_values`] computes on threads.
+    #[cfg(test)]
+    pub(crate) fn limited_blocks<'a>(
+        &'a self,
+        linear: &'a [Linearization],
+    ) -> impl Iterator<Item = [f64; 4]> + 'a {
+        let weights = self.edge_weights();
+        weights
+            .into_iter()
+            .zip(linear)
+            .map(|(w, &l)| limited_block(w, l))
+    }
+
+    /// The values of [`Transport::limited_values`] by the loop over the entries on one thread
+    /// ([`Transport::values_of_blocks`]), as before the threads: for the test of their bits.
+    #[cfg(test)]
+    pub(crate) fn limited_values_serial(&self, linear: &[Linearization]) -> Result<Vec<f64>> {
+        self.values_of_blocks(self.limited_blocks(linear))
     }
 
     /// Assembles the operator with the weights `weights` of the graph Laplacian of its edges
@@ -549,6 +664,14 @@ impl Transport {
         matrix: &mut Matrix,
         blocks: impl Iterator<Item = [f64; 4]>,
     ) -> Result<()> {
+        let values = self.values_of_blocks(blocks)?;
+        matrix.set_values_coo(&values)?;
+        Ok(())
+    }
+
+    /// The values of the coordinate entries of the operator with the entries `ii`, `ij`, `ji`,
+    /// `jj` of each of its edges from `blocks`, one after the other ([`coo_values`]).
+    fn values_of_blocks(&self, blocks: impl Iterator<Item = [f64; 4]>) -> Result<Vec<f64>> {
         let galerkin = match self.terms {
             Terms::Jacobian => {
                 let affine = self.affine()?;
@@ -564,9 +687,7 @@ impl Transport {
                 self.op.assemble_coo_values()?.with_array(<[f64]>::to_vec)?
             }
         };
-        let values = coo_values(&galerkin, &self.lumped, blocks);
-        matrix.set_values_coo(&values)?;
-        Ok(())
+        Ok(coo_values(&galerkin, &self.lumped, blocks))
     }
 
     /// The values of the coordinate entries of libCEED of the steady and the mass terms,
@@ -598,7 +719,44 @@ impl Transport {
     }
 }
 
-/// The values of the coordinate entries of [`Transport::pattern`]: those of libCEED
+/// The edges of a block of the values of [`Transport::limited_values`] on threads, and the
+/// entries of the element matrices of a block ([`ELEMENT_BLOCK`], those of as many cells of P1
+/// triangles): a few microseconds of work each, and blocks enough per thread to even them out
+/// (35 of edges and 6 of entries on the lobule's 35,000 edges and 5,900 cells, 230 and 40 on
+/// the 7 lobules). The values do not depend on them: each is computed by one thread.
+const REASSEMBLY_BLOCK: usize = 1024;
+const ELEMENT_BLOCK: usize = 9 * REASSEMBLY_BLOCK;
+
+/// The entries of the element matrices of [`Transport::limited_values`]: assembled by libCEED, or
+/// `steady + shift mass` from the steady and the mass terms.
+#[derive(Clone, Copy)]
+enum Elements<'a> {
+    Assembled(&'a [f64]),
+    Affine(&'a [f64], &'a [f64]),
+}
+
+/// The weight of the graph Laplacian of the edge `e` in the low-order operator of the terms
+/// `terms` at the shift `shift`: `d_ij`, `m_ij`, or `d_ij + shift m_ij`.
+fn edge_weight(terms: Terms, shift: f64, e: &Edge) -> f64 {
+    match terms {
+        Terms::Steady => e.diffusion,
+        Terms::Mass => e.mass,
+        Terms::Jacobian => e.diffusion + shift * e.mass,
+    }
+}
+
+/// The entries `ii`, `ij`, `ji`, `jj` of an edge of the weight `w` in the Jacobian of algebraic
+/// flux correction with the linearization `linear` of its limited flux.
+fn limited_block(w: f64, linear: Linearization) -> [f64; 4] {
+    // The flux enters the residual of i with -1, of j with +1.
+    let [g, h] = match linear {
+        Linearization::Fraction(alpha) => [alpha * w, -alpha * w],
+        Linearization::Room(gh) => gh,
+    };
+    [w - g, -w - h, -w + g, w + h]
+}
+
+/// The values of the coordinate entries of `Transport::pattern`: those of libCEED
 /// `galerkin`, the lumped terms `lumped`, and the entries `ii`, `ij`, `ji`, `jj` of each edge.
 fn coo_values(
     galerkin: &[f64],
@@ -758,5 +916,100 @@ impl SourceField {
     pub(crate) fn apply_local(&self, y: &mut [f64]) -> Result<()> {
         self.op.apply_slices(&self.values, y)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ceed::{Ceed, DEFAULT_RESOURCE};
+    use contracts::{LengthUnit, MeshSource, SCENE_VERSION, Scene, Units};
+    use mesh::Mesh;
+    use petsc::Petsc;
+
+    use super::*;
+
+    /// A random number in `[0, 1)` from the state `x` (xorshift), the same on every platform.
+    fn random(x: &mut u64) -> f64 {
+        *x ^= *x << 13;
+        *x ^= *x >> 7;
+        *x ^= *x << 17;
+        (*x >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// The values of the Jacobian of algebraic flux correction (and of its steady terms alone,
+    /// assembled by libCEED) on `tissue_small` refined 3 times, with advection, at a shift, and
+    /// a linearization of the fluxes at random (fractions and rooms), on the threads
+    /// ([`Transport::limited_values`]) against the loop over the entries on one thread: equal as
+    /// bytes, on 1 and 3 threads.
+    #[test]
+    fn coo_values_bitwise_unchanged() {
+        let Some(runs) = test_support::on_threads(
+            1,
+            &[1, 3],
+            "operators::tests::coo_values_bitwise_unchanged",
+            || {
+                let p = Petsc::init(&[]).unwrap();
+                let parallel = Parallel::new(test_support::threads()).unwrap();
+                let scene = Scene {
+                    version: SCENE_VERSION.to_string(),
+                    dimension: 2,
+                    units: Units {
+                        length: LengthUnit::Um,
+                    },
+                    mesh: MeshSource::Gmsh {
+                        path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("../../testdata/meshes/tissue_small.msh"),
+                    },
+                    maps: Vec::new(),
+                    slide: None,
+                };
+                let mesh = Mesh::load(&p, &scene, 3, &mut |_| {}).unwrap();
+                let ceed = Ceed::new(DEFAULT_RESOURCE).unwrap();
+                let disc = Discretization::hierarchy(&mesh, &ceed, 1, &["vessel_wall"])
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                let n = disc.num_quadrature_points();
+                let data = Rc::new(
+                    PointData::isotropic(&disc, &vec![1.0; n], &vec![0.1; n], &vec![700.0; n])
+                        .with_velocity(vec![[300.0, -200.0]; n]),
+                );
+                let mut state = 0x9e37_79b9_7f4a_7c15;
+                let mut bytes = Vec::new();
+                for terms in [Terms::Jacobian, Terms::Steady] {
+                    let mut op = Transport::low_order(&disc, Rc::clone(&data), terms).unwrap();
+                    op.shift = 0.37;
+                    let edges = op.edges().unwrap().len();
+                    let linear: Vec<Linearization> = (0..edges)
+                        .map(|_| {
+                            let r = random(&mut state);
+                            if r < 0.5 {
+                                Linearization::Fraction(2.0 * r)
+                            } else {
+                                Linearization::Room([random(&mut state), -random(&mut state)])
+                            }
+                        })
+                        .collect();
+                    let serial = op.limited_values_serial(&linear).unwrap();
+                    // Into a buffer of NaNs of the full length, which every entry overwrites.
+                    let mut threaded = vec![f64::NAN; serial.len()];
+                    op.limited_values(&linear, &parallel, &mut threaded)
+                        .unwrap();
+                    // Several blocks of edges and of entries of libCEED.
+                    assert!(edges > 2 * REASSEMBLY_BLOCK, "{edges} edges");
+                    assert!(threaded.len() - 4 * edges > 2 * ELEMENT_BLOCK);
+                    let as_bytes =
+                        |v: &[f64]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+                    assert!(as_bytes(&threaded) == as_bytes(&serial), "{terms:?}");
+                    bytes.extend(as_bytes(&threaded));
+                }
+                Some(bytes)
+            },
+        ) else {
+            return;
+        };
+        assert!(runs[1] == runs[0], "3 threads against 1");
     }
 }

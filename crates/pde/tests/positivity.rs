@@ -197,6 +197,7 @@ fn steep_front_stays_non_negative() {
         &field,
         &fixed(f64::from(steps) * dt, dt),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -270,6 +271,7 @@ fn discrete_maximum_principle() {
         &field,
         &fixed(f64::from(steps) * dt, dt),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ts_bdf_order 1 -ksp_rtol 1e-12"),
         &inputs,
     )
@@ -323,6 +325,7 @@ fn interval_balance_closes_with_the_limiter() {
         &field,
         &fixed(16.0 * dt, dt),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_rtol 1e-12"),
         &inputs,
     )
@@ -427,6 +430,7 @@ impl Manufactured {
                     &field,
                     &fixed(200.0, 1.0),
                     &ceed(),
+                    &common::parallel(),
                     &options,
                     &inputs,
                 )
@@ -453,9 +457,16 @@ impl Manufactured {
                     flow: Some(&flow),
                 };
                 let field = field(D, K, POROSITY, true, boundaries);
-                let mut problem =
-                    Problem::new(&mesh, &field, &fixed(1.0, DT), &ceed(), &options, &inputs)
-                        .unwrap();
+                let mut problem = Problem::new(
+                    &mesh,
+                    &field,
+                    &fixed(1.0, DT),
+                    &ceed(),
+                    &common::parallel(),
+                    &options,
+                    &inputs,
+                )
+                .unwrap();
                 problem.set_limiter(limiter);
                 problem.set_initial_condition(sines).unwrap();
                 // The source of `phi c_t + u . grad c - div(phi d grad c) + phi k c = phi f`.

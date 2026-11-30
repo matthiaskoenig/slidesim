@@ -14,6 +14,8 @@ license = "MIT"
 # as the default features do.
 bindgen = { version = "0.73.2", default-features = false, features = ["logging", "runtime"] }
 cc = "1.2.41"
+# The thread pool of a process (crates/parallel).
+rayon = "1.12.0"
 ceed-sys = { path = "crates/ceed-sys" }
 mmg-sys = { path = "crates/mmg-sys" }
 petsc-sys = { path = "crates/petsc-sys" }
@@ -39,4 +41,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.robust]
+opt-level = 3
+
+# The multiply of the assembled matrices in debug builds (the tests): it replaces PETSc's
+# optimized C kernel (`Matrix::set_mult`), and unoptimized it made the debug runs of the dosed
+# slide field (`slide_field_spt_runs`) take more than twice as long. Debug assertions stay on.
+[profile.dev.package.petsc]
 opt-level = 3

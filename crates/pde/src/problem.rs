@@ -4,12 +4,14 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ceed::Ceed;
 use contracts::{Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::Mesh;
+use parallel::Parallel;
 use petsc::{
     AsVec, Dm, ExactFinalTime, Implicit, InsertMode, Matrix, OptionsScope, Point, ProblemType, Ts,
     VecMut, VecRef, Vector, sys,
@@ -23,6 +25,7 @@ use crate::operators::PointValues;
 use crate::{
     BoundaryInflow, Discretization, Exchange, Flow, MassBalance, Multigrid, PdeError, PointData,
     Result, SharedOperator, SourceField, Terms, Transport, coefficient_values, configure_multigrid,
+    install_matrix_vec_ops, install_vec_ops,
 };
 
 /// The options every problem sets before those of the caller, who may override them: the linear
@@ -117,6 +120,34 @@ const SINK_RANGE: f64 = 1.25;
 /// tag has inflow ([`PdeError::Inflow`]).
 const INFLOW_THRESHOLD: f64 = 1e-10;
 
+/// The builds of the multigrid preconditioner at a new shift of a [`Problem`] by their reason
+/// ([`Problem::preconditioner_builds_by_reason`]), at the first Newton iteration of a stage. Each
+/// build has one reason, the first that applies in this order:
+/// - `initial`: the first build (the multigrid is configured at shift 0);
+/// - `out_of_range`: the diagonal of the Jacobian (the shift times the lumped mass, plus the sink
+///   of the element terms) left the factor 2 (`PRECONDITIONER_RANGE`) either way around the one
+///   the preconditioner was built for;
+/// - `repeated_shift`: two stages in a row have a shift other than the one it was built at (the
+///   shift of BDF2 after the first step of backward Euler);
+/// - `sink`: two stages in a row have a sink of the element terms other than the one it was
+///   built with, which moved the diagonal of the Jacobian beyond the factor 1.25 (`SINK_RANGE`).
+///
+/// A [`Problem::restore`] which puts the multigrid of its checkpoint back is not a build.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BuildReasons {
+    pub initial: u64,
+    pub out_of_range: u64,
+    pub repeated_shift: u64,
+    pub sink: u64,
+}
+
+impl BuildReasons {
+    /// The builds of every reason.
+    pub fn total(&self) -> u64 {
+        self.initial + self.out_of_range + self.repeated_shift + self.sink
+    }
+}
+
 /// The state of a [`Problem`] at a time, to go back to ([`Problem::checkpoint`],
 /// [`Problem::restore`]).
 #[derive(Debug)]
@@ -187,7 +218,7 @@ pub struct Exchanged {
 /// `M_phi u_t + (A_w + K_(phi d) + M_(phi k)) u = int phi f v + sum_i int_(Gamma_i) q_i v`,
 ///
 /// `M_c` the mass matrix weighted with `c`, `A_w` advection (`int (w . grad u) v`) and `K_c` the
-/// stiffness matrix of `c`, discretized by algebraic flux correction ([`crate::afc`]): the
+/// stiffness matrix of `c`, discretized by algebraic flux correction (`crate::afc`): the
 /// low-order operator `M_L u_t + (A_w + K_(phi d) + D + R_L) u` (the lumped mass `M_L` of `phi`,
 /// the lumped reaction `R_L` of `phi k`, the artificial diffusion `D` of discrete upwinding on
 /// the edges of the mesh, an M-matrix), and the antidiffusive fluxes which make it the Galerkin
@@ -250,8 +281,11 @@ pub struct Exchanged {
 /// multigrid preconditioner stays as it was built while the shift is within a factor of 2 of its
 /// shift, and is built again at the new shift beyond, and at a shift two steps in a row have (the
 /// operators of the levels assembled again, the smoothers and the coarse solver set up again). The
-/// operators, their matrices and the multigrid are kept from step to step and from one
-/// [`Problem::step_to`] to the next.
+/// smoother of the finest level applies the Jacobian of the Newton iterations, the operator of the
+/// Krylov method, which `PCMG` gives it; the interval of that Chebyshev smoother is the Gershgorin
+/// bound of the Jacobian at each Newton iteration ([`Multigrid::bound_finest_smoother`]), where
+/// PETSc would estimate it again at every linear solve. The operators, their matrices and the
+/// multigrid are kept from step to step and from one [`Problem::step_to`] to the next.
 ///
 /// PETSc options: the `TS` and its solvers have the options prefix `<field id>_` (`u_` for the
 /// field `u`, so its linear solver reads `-u_ksp_type`). Their options, lowest precedence first:
@@ -347,6 +381,8 @@ pub struct Problem {
     /// [`Problem::step_to`]), and of those taken again in shorter steps (each attempt).
     recovered: u64,
     shortened: u64,
+    /// The number of times the time integration started afresh (see [`Problem::restarts`]).
+    restarts: u64,
     /// [`Problem::upwind_rate`], and the largest Courant number of the upwinding of a step (see
     /// [`COURANT_LIMIT_OPTION`]; infinite if not set).
     upwind_rate: f64,
@@ -371,11 +407,12 @@ impl Problem {
     /// The problem of the field `field` on the finest level of `mesh`, at t = 0 with the uniform
     /// initial value `field.initial` and the source `field.source`, with its coefficients from
     /// the maps of `inputs` and, with advection, the velocity of the flow of `inputs` (solved on
-    /// `mesh`), stepped as `time` says (its time step and adaptivity), with the tolerance of the
-    /// linear solves `solver.linear_rtol` and the PETSc options `solver.petsc_options` (for
-    /// example `-ksp_type bcgs`), which override the defaults of the problem (`-ksp_rtol`
-    /// included) and give way to options under the prefix already in the database (see
-    /// [`Problem`]). Collective.
+    /// `mesh`), stepped as `time` says (its time step and adaptivity), on the backend of `ceed`
+    /// and the threads of `parallel` (the limiter, the multiply, the operations of the vectors),
+    /// with the tolerance of the linear solves `solver.linear_rtol` and the PETSc options
+    /// `solver.petsc_options` (for example `-ksp_type bcgs`), which override the defaults of the
+    /// problem (`-ksp_rtol` included) and give way to options under the prefix already in the
+    /// database (see [`Problem`]). Collective.
     ///
     /// Errors: [`PdeError::Unsupported`] if the field id cannot be an options prefix (it starts
     /// with an ASCII letter and has ASCII letters, digits and `_` only), a flux is on a tag
@@ -390,6 +427,7 @@ impl Problem {
         field: &FieldSpec,
         time: &TimeSpec,
         ceed: &Ceed,
+        parallel: &Parallel,
         solver: &SolverOptions,
         inputs: &Inputs,
     ) -> Result<Problem> {
@@ -519,35 +557,34 @@ impl Problem {
             .collect::<Result<Vec<_>>>()?;
         // The steady terms and the mass term from the Jacobian, whose shift is still 0: there it
         // is the steady terms.
-        let [steady, mass] = jacobian.borrow().assemble_terms()?;
+        let [mut steady, mut mass] = jacobian.borrow().assemble_terms()?;
+        // Every matrix of the problem which PETSc multiplies with, on the threads, and the
+        // vectors PETSc makes from them.
+        for matrix in [&mut steady, &mut mass] {
+            matrix.set_mult(parallel)?;
+            install_matrix_vec_ops(matrix, parallel)?;
+        }
+        // The global vectors of the transport, whose operations run on the threads (and those
+        // of the vectors PETSc's solvers duplicate from the solution).
+        let threaded = || -> Result<Vector> {
+            let mut v = disc.global_vector()?;
+            install_vec_ops(&mut v, parallel)?;
+            Ok(v)
+        };
         let dirichlet_values = local_with_dirichlet(&disc, &dirichlet)?;
-        let mut lift = disc.global_vector()?;
+        let mut lift = threaded()?;
         jacobian
             .borrow()
             .apply_local(&dirichlet_values, &mut lift)?;
         let free = disc.without_essential(mesh, finest)?;
-        let edges = Rc::clone(jacobian.borrow().edges().expect("a low-order operator"));
-        let mut is_essential = vec![false; dirichlet_values.local_size()?];
-        for (_, dofs) in disc.essential() {
-            for &i in dofs {
-                is_essential[i] = true;
-            }
-        }
-        let afc = Afc {
-            correction: Correction::new(edges, &free, is_essential, Limiter::Convex)?,
-            dm: disc.dm().clone(),
-            u: dirichlet_values.duplicate()?,
-            u_t: disc.local_vector()?,
-            fluxes: disc.local_vector()?,
-            dirichlet: dirichlet_values,
-            at_u: disc.global_vector()?,
-            at_u_t: disc.global_vector()?,
-            cached: None,
-        };
+        let edges = Arc::clone(jacobian.borrow().edges().expect("a low-order operator"));
+        let afc = Afc::new(&disc, &free, edges, dirichlet_values, parallel)?;
         // The Jacobian of the Newton iterations, in the pattern of the low-order operator.
-        let krylov = jacobian
+        let mut krylov = jacobian
             .borrow()
-            .assemble_limited(afc.correction.linearization())?;
+            .assemble_limited(afc.correction.linearization(), parallel)?;
+        krylov.set_mult(parallel)?;
+        install_matrix_vec_ops(&mut krylov, parallel)?;
         let lumped_mass = lumped_mass(&disc, &fine.porosity)?;
         let upwind_rate = upwind_rate(&disc, afc.correction.edges(), &lumped_mass)?;
         let equation = Equation {
@@ -557,8 +594,11 @@ impl Problem {
             data: Rc::clone(&data),
             jacobian,
             afc: RefCell::new(afc),
+            parallel: parallel.clone(),
             built_shift: 0.0,
             preconditioner_builds: 0,
+            build_reasons: BuildReasons::default(),
+            preconditioner_restores: 0,
             shifts: Vec::new(),
             new_stage: true,
             multigrid: None,
@@ -567,11 +607,11 @@ impl Problem {
             f: fine.source,
             porosity: fine.porosity,
             load,
-            forcing: disc.global_vector()?,
+            forcing: threaded()?,
             forcing_stale: true,
-            work: disc.global_vector()?,
-            stage_rate: disc.global_vector()?,
-            rate: disc.global_vector()?,
+            work: threaded()?,
+            stage_rate: threaded()?,
+            rate: threaded()?,
             rate_shift: None,
             integral: Integral::new(
                 0.0,
@@ -607,7 +647,9 @@ impl Problem {
         // The SNES sets the same operators when it solves; set here, configure_multigrid checks
         // the levels against them.
         ksp.set_operators(&krylov, &krylov)?;
-        let multigrid = configure_multigrid(&mut ksp, mesh, &level_operators, symmetric)?;
+        let mut multigrid = configure_multigrid(&mut ksp, mesh, &level_operators, symmetric)?;
+        multigrid.set_mult(parallel)?;
+        multigrid.install_vec_ops(parallel)?;
         ts.set_from_options()?;
         // The nonlinear solve to the tolerance of the linear solves, unless the options set its
         // tolerances (which set_from_options applied).
@@ -662,7 +704,7 @@ impl Problem {
         }
         ts.context_mut().krylov = Some(krylov);
 
-        let mut u = disc.global_vector()?;
+        let mut u = threaded()?;
         u.set(field.initial)?;
         let integral = &ts.context().integral;
         let mark = Mark {
@@ -715,6 +757,7 @@ impl Problem {
             fallbacks: 0,
             recovered: 0,
             shortened: 0,
+            restarts: 0,
             upwind_rate,
             courant_limit,
             clamped: 0.0,
@@ -784,6 +827,7 @@ impl Problem {
     /// before, and with the rate of change unknown until the next step.
     fn restart(&mut self) -> Result<()> {
         self.ts.restart_step()?;
+        self.restarts += 1;
         let equation = self.ts.context_mut();
         equation.rate_shift = None;
         equation.integral.restart();
@@ -1150,6 +1194,7 @@ impl Problem {
             multigrid.set_shift(checkpoint.built_shift)?;
             apply_sink(&self.level_operators, equation.sink.as_deref())?;
             equation.setup_pending = true;
+            equation.preconditioner_restores += 1;
         }
         equation.built_shift = checkpoint.built_shift;
         equation.built_sink = checkpoint.built_sink.clone();
@@ -1178,7 +1223,7 @@ impl Problem {
     /// Where advection dominates, the limited equations of a step whose Courant number is above
     /// about 1 lose the monotonicity of the low-order operator and Newton's method can stall
     /// (see `docs/methods/transport.md`). With the option `-afc_courant_limit c` (under the
-    /// prefix of the field, [`COURANT_LIMIT_OPTION`]) the length of the steps is decided before
+    /// prefix of the field, `COURANT_LIMIT_OPTION`) the length of the steps is decided before
     /// they are solved, from the Courant number of the upwinding of a step, `dt` times
     /// [`Problem::upwind_rate`], the same on every process count: a fixed step of
     /// `TimeSpec::dt` beyond `c` is taken in as many equal steps of the time integration as
@@ -1278,7 +1323,7 @@ impl Problem {
 
     /// The number of steps each step of `TimeSpec::dt` is taken in (with fixed steps): the
     /// smallest whose Courant number of the upwinding (the step times [`Problem::upwind_rate`])
-    /// is at most the limit of [`COURANT_LIMIT_OPTION`] (1 if it is not set). See
+    /// is at most the limit of `COURANT_LIMIT_OPTION` (1 if it is not set). See
     /// [`Problem::step_to`].
     pub fn steps_per_step(&self) -> usize {
         let courant = self.dt * self.upwind_rate / self.courant_limit;
@@ -1472,6 +1517,7 @@ impl Problem {
     /// at the end of the step stay those of the step which ended. Collective.
     fn restart_history(&mut self) -> Result<()> {
         self.ts.restart_step()?;
+        self.restarts += 1;
         let equation = self.ts.context_mut();
         equation.integral.restart();
         equation.afc.get_mut().start_afresh(&self.u)
@@ -1679,14 +1725,40 @@ impl Problem {
         self.disc.shared().counts.jacobian_assemblies.get()
     }
 
-    /// The number of times the preconditioner was built at a new shift: with multigrid, when the
-    /// shift left the factor 2 either way around the shift it was built at
-    /// (including the first Jacobian, as the multigrid is configured at shift 0), or two
-    /// Jacobians in a row had a shift other than it; without, at every change of the shift. For
-    /// tests.
+    /// The number of times the multigrid preconditioner was built at a new shift: when the
+    /// shift left the factor 2 either way around the shift it was built at (including the first
+    /// Jacobian, as the multigrid is configured at shift 0), or two Jacobians in a row had a
+    /// shift other than it, or a sink of the element terms which moved the diagonal beyond
+    /// [`SINK_RANGE`]; none without multigrid. Counted apart from
+    /// [`Problem::preconditioner_builds_by_reason`], which adds up to it. For tests.
     #[doc(hidden)]
     pub fn preconditioner_builds(&self) -> usize {
         self.ts.context().preconditioner_builds
+    }
+
+    /// The builds of the multigrid preconditioner at a new shift so far, by their reason
+    /// ([`BuildReasons`]); all zero without multigrid (when the PETSc options chose another
+    /// preconditioner). The same on every process.
+    pub fn preconditioner_builds_by_reason(&self) -> BuildReasons {
+        self.ts.context().build_reasons
+    }
+
+    /// The number of [`Problem::restore`]s which put back the multigrid of their checkpoint (its
+    /// levels assembled again, and set up again at the next Jacobian) because it was built again
+    /// since: not builds of [`Problem::preconditioner_builds_by_reason`]. For the measurements of
+    /// the solver.
+    #[doc(hidden)]
+    pub fn preconditioner_restores(&self) -> u64 {
+        self.ts.context().preconditioner_restores
+    }
+
+    /// The number of times the time integration started afresh, its next step one of backward
+    /// Euler without the history of the steps before: after [`Problem::set_initial_condition`],
+    /// [`Problem::modify`] and [`Problem::restore`], and within the steps after a failed solve
+    /// or a step which fell back to backward Euler. For the measurements of the solver.
+    #[doc(hidden)]
+    pub fn restarts(&self) -> u64 {
+        self.restarts
     }
 
     /// The shifts the time integration evaluated the Jacobian at, one per stage (its first Newton
@@ -1987,7 +2059,7 @@ impl Problem {
                 fluxes: &fluxes,
                 edge_tags: &self.edge_tags,
                 edge_velocity: &self.edge_velocity,
-                edges: &Rc::clone(equation.afc.borrow().correction.edges()),
+                edges: &Arc::clone(equation.afc.borrow().correction.edges()),
             })?;
             self.balance.get_or_init(|| balance);
         }
@@ -2269,12 +2341,20 @@ struct Equation {
     jacobian: Rc<RefCell<Transport>>,
     /// The limited fluxes.
     afc: RefCell<Afc>,
+    /// The threads of the process: of the limiter, the values of the Jacobian and the multiply
+    /// of the assembled matrices.
+    parallel: Parallel,
     /// The shift the multigrid preconditioner was built at, and the matrices of its levels
     /// assembled at: within the factor [`PRECONDITIONER_RANGE`] of the shift of the time
     /// integration.
     built_shift: f64,
-    /// The number of builds of the preconditioner at a new shift.
+    /// The number of builds of the preconditioner at a new shift, and the same builds by their
+    /// reason (counted apart, see [`Problem::preconditioner_builds_by_reason`]).
     preconditioner_builds: usize,
+    build_reasons: BuildReasons,
+    /// The number of restores which put the multigrid of their checkpoint back (see
+    /// [`Problem::preconditioner_restores`]).
+    preconditioner_restores: u64,
     /// The shifts of the Jacobians of the stages of the time integration, in order (see
     /// [`Problem::jacobian_shifts`]).
     shifts: Vec<f64>,
@@ -2391,6 +2471,35 @@ struct Afc {
 }
 
 impl Afc {
+    /// The limited fluxes of the edges `edges` of the problem on `disc`, whose level without
+    /// essential boundaries is `free`, with the Dirichlet values `dirichlet` (a local vector, zero
+    /// elsewhere): limited by the convex limiter, on the threads of `parallel`.
+    fn new(
+        disc: &Discretization,
+        free: &Discretization,
+        edges: Arc<Edges>,
+        dirichlet: Vector,
+        parallel: &Parallel,
+    ) -> Result<Afc> {
+        let mut is_essential = vec![false; dirichlet.local_size()?];
+        for (_, dofs) in disc.essential() {
+            for &i in dofs {
+                is_essential[i] = true;
+            }
+        }
+        Ok(Afc {
+            correction: Correction::new(edges, free, is_essential, Limiter::Convex, parallel)?,
+            dm: disc.dm().clone(),
+            u: dirichlet.duplicate()?,
+            u_t: disc.local_vector()?,
+            fluxes: disc.local_vector()?,
+            dirichlet,
+            at_u: disc.global_vector()?,
+            at_u_t: disc.global_vector()?,
+            cached: None,
+        })
+    }
+
     /// Takes the bounds of the steps from the solution `u` (a global vector, without the
     /// essential dofs) at the start of a step. Collective.
     fn start_step(&mut self, u: &impl AsVec, restart: bool) -> Result<()> {
@@ -2500,8 +2609,9 @@ impl Equation {
     }
 
     /// The Jacobian at `u` with `u_t` and the shift `shift`: the matrix of the Krylov method
-    /// with the derivative of the limiter at `u`, and at the first Newton iteration of a stage, the
-    /// multigrid preconditioner at the shift if it is to be built again. Returns whether the
+    /// with the derivative of the limiter at `u`, at the first Newton iteration of a stage the
+    /// multigrid preconditioner at the shift if it is to be built again, and the interval of the
+    /// smoother of its finest level ([`Multigrid::bound_finest_smoother`]). Returns whether the
     /// preconditioner is to be set up again.
     fn jacobian(&mut self, u: &VecRef<'_>, u_t: &VecRef<'_>, shift: f64) -> Result<bool> {
         self.rate.set(0.0)?;
@@ -2512,16 +2622,27 @@ impl Equation {
         let afc = self.afc.get_mut();
         afc.fluxes(u, u_t, false)?;
         let krylov = self.krylov.as_mut().expect("set by Problem::new");
-        self.jacobian
-            .borrow()
-            .reassemble_limited(krylov, afc.correction.linearization())?;
+        self.jacobian.borrow().reassemble_limited(
+            krylov,
+            afc.correction.linearization(),
+            &self.parallel,
+        )?;
         if self.multigrid.is_none() {
             // The preconditioner the options chose, of the Jacobian.
             return Ok(true);
         }
-        if !std::mem::take(&mut self.new_stage) {
-            return Ok(false);
-        }
+        let setup = std::mem::take(&mut self.new_stage)
+            && (self.build_for_stage(shift)? || std::mem::take(&mut self.setup_pending));
+        // The interval of the smoother of the finest level, for this Jacobian.
+        let krylov = self.krylov.as_ref().expect("set by Problem::new");
+        let multigrid = self.multigrid.as_mut().expect("checked above");
+        multigrid.bound_finest_smoother(krylov)?;
+        Ok(setup)
+    }
+
+    /// At the first Newton iteration of a stage at the shift `shift`: builds the multigrid
+    /// preconditioner again at the shift if the rule says so, and returns whether it did.
+    fn build_for_stage(&mut self, shift: f64) -> Result<bool> {
         self.shifts.push(shift);
         let now = generation(&self.sink);
         let built = generation(&self.built_sink);
@@ -2546,13 +2667,24 @@ impl Equation {
         let close = 1.0 / SINK_RANGE <= low && high <= SINK_RANGE;
         let rebuild = !near || (kept && (changed(self.built_shift) || (now != built && !close)));
         if rebuild {
+            let reasons = &mut self.build_reasons;
+            let reason = if self.preconditioner_builds == 0 {
+                &mut reasons.initial
+            } else if !near {
+                &mut reasons.out_of_range
+            } else if changed(self.built_shift) {
+                &mut reasons.repeated_shift
+            } else {
+                &mut reasons.sink
+            };
+            *reason += 1;
             let multigrid = self.multigrid.as_mut().expect("checked above");
             multigrid.set_shift(shift)?;
             self.built_shift = shift;
             self.built_sink = self.sink.clone();
             self.preconditioner_builds += 1;
         }
-        Ok(rebuild || std::mem::take(&mut self.setup_pending))
+        Ok(rebuild)
     }
 
     /// The smallest and the largest ratio, over the free nodes of every process, of the diagonal

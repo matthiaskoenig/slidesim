@@ -11,15 +11,15 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use ceed::Ceed;
 use cells::{CellModel, CellSetup, CellSolver, Cells};
-use contracts::{CellsSpec, Study};
+use contracts::{Attempts, CellsSpec, Passes, Seconds, Study};
 use maps::Maps;
 use mesh::Mesh;
+use parallel::Parallel;
 use pde::{Exchange, Problem};
 use petsc::Comm;
 
 use crate::OnEveryProcess;
 use crate::phases::Phases;
-use crate::summary::{Attempts, Passes, Seconds};
 use crate::vtu::CellWriter;
 
 /// The steps of the cells of every process ([`Coupled::stats`]).
@@ -114,10 +114,12 @@ impl Coupled {
     /// The cells of `spec`, the `cells` of `study`, with the model `model` (compiled and checked
     /// at the start of the study), on `mesh` with the maps `maps`, coupled to the fields of
     /// `problems` (those of `study.fields`, in order), on the path of `spec` (the batched one
-    /// on `ceed`). Collective.
+    /// on the backend of `ceed` and the threads `parallel`). Collective.
     ///
     /// Errors: those of [`linked_fields`], [`CellSetup::new`], [`Cells::new`] and
     /// [`Exchange::new`].
+    // The inputs of the coupling and where it runs: the libCEED context and the threads.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         study: &Study,
         spec: &CellsSpec,
@@ -126,13 +128,14 @@ impl Coupled {
         maps: &Maps,
         problems: &[Problem],
         ceed: &Ceed,
+        parallel: &Parallel,
     ) -> Result<Coupled> {
         let fields = linked_fields(study, spec)?;
         let first = fields[0];
         let porosity = &study.fields[first].porosity;
         let disc = problems[first].discretization();
         let setup = CellSetup::new(disc, mesh, spec, maps, porosity).context("cells")?;
-        let solver = Cells::new(&setup, spec, model, ceed).context("cells")?;
+        let solver = Cells::new(&setup, spec, model, ceed, parallel).context("cells")?;
         let links = fields
             .iter()
             .map(|&f| {
@@ -285,6 +288,23 @@ impl Coupled {
             guarded,
             clamped_drives,
         })
+    }
+
+    /// The split steps of the driven coupling, its work of the solvers per pass number (see
+    /// `Driven::per_pass`) and the indices of the linked fields, in the order of the counts of a
+    /// pass.
+    pub(crate) fn pass_counts(
+        &self,
+    ) -> (
+        u64,
+        &[(u64, Vec<crate::SolverCounts>)],
+        impl Iterator<Item = usize> + Clone + '_,
+    ) {
+        (
+            self.driven.split_steps,
+            &self.driven.per_pass,
+            self.links.iter().map(|(f, _)| *f),
+        )
     }
 
     /// For each linked species, the index of its field and the amount the cells gave to it

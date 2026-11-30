@@ -178,6 +178,7 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "parallel",
  "pde",
  "petsc",
  "sbmlsim-abi",
@@ -828,6 +829,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallel"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -878,7 +887,9 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "parallel",
  "petsc",
+ "rayon",
  "thiserror",
 ]
 
@@ -886,7 +897,9 @@ dependencies = [
 name = "petsc"
 version = "0.1.0"
 dependencies = [
+ "parallel",
  "petsc-sys",
+ "rayon",
 ]
 
 [[package]]
@@ -1230,9 +1243,11 @@ dependencies = [
  "ceed",
  "cells",
  "contracts",
+ "libc",
  "maps",
  "mesh",
  "mesher",
+ "parallel",
  "pde",
  "petsc",
  "serde",

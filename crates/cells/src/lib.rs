@@ -55,11 +55,12 @@ pub mod probe;
 
 use ceed::Ceed;
 use contracts::{CellSolverKind, CellsSpec};
+use parallel::Parallel;
 use petsc::Comm;
 use petsc::sys::PetscInt;
 
 #[cfg(feature = "native")]
-pub use batched::BatchedCells;
+pub use batched::{BatchedCells, CELL_BLOCK};
 #[cfg(feature = "native")]
 pub use engine::EngineCells;
 #[cfg(not(feature = "native"))]
@@ -158,28 +159,30 @@ pub enum Cells {
 
 impl Cells {
     /// The cells of `setup` with the model `model`, compiled and checked for `spec`
-    /// ([`CellModel::new`]), on the path of `spec`: [`EngineCells::with_model`] or
-    /// [`BatchedCells::with_model`] (on `ceed`). Collective.
+    /// ([`CellModel::new`]), on the path of `spec`: [`EngineCells::with_model`] (on this thread)
+    /// or [`BatchedCells::with_model`] (on the backend of `ceed` and the threads `parallel`).
+    /// Collective.
     #[cfg(feature = "native")]
     pub fn new(
         setup: &CellSetup,
         spec: &CellsSpec,
         model: &CellModel,
         ceed: &Ceed,
+        parallel: &Parallel,
     ) -> Result<Cells> {
         Ok(match spec.solver {
             CellSolverKind::Engine => {
                 Cells::Engine(Box::new(EngineCells::with_model(setup, spec, model)?))
             }
             CellSolverKind::Batched => Cells::Batched(Box::new(BatchedCells::with_model(
-                setup, spec, model, ceed,
+                setup, spec, model, ceed, parallel,
             )?)),
         })
     }
 
     /// The cells of `setup` with the model `model`, the kernel checked for `spec`
     /// ([`CellModel::from_kernel`]), on the batched kernel (`KernelCells::with_model`); `ceed`
-    /// is not used. Collective.
+    /// and `parallel` are not used (the kernel runs on this thread). Collective.
     ///
     /// Errors: [`CellsError::EngineNeedsNative`] for the engine path, and those of
     /// `KernelCells::with_model`.
@@ -189,6 +192,7 @@ impl Cells {
         spec: &CellsSpec,
         model: &CellModel,
         _ceed: &Ceed,
+        _parallel: &Parallel,
     ) -> Result<Cells> {
         match spec.solver {
             CellSolverKind::Engine => Err(CellsError::EngineNeedsNative),
@@ -327,7 +331,7 @@ pub struct OutputValue {
     pub compartment: Option<String>,
 }
 
-/// The work of one [`CellSolver::advance`] on this process: of the cells it advanced (with
+/// The work of one [`CellSolver::advance_driven`] on this process: of the cells it advanced (with
 /// [`CellsSpec::balance`], some of other processes and not all of its own).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CellStats {
@@ -403,15 +407,18 @@ pub enum CellsError {
     Petsc(#[from] petsc::Error),
     #[error(transparent)]
     Ceed(#[from] ceed::Error),
+    /// A panic in a block of the cells on a thread (a bug), caught: the same on every process.
+    #[error(transparent)]
+    Panicked(#[from] parallel::Panicked),
 }
 
 pub type Result<T, E = CellsError> = std::result::Result<T, E>;
 
 /// The first error of the processes of `comm`, on every process: `local` where no process has
 /// one, else the error of the lowest process with one, the same on every process (an
-/// [`CellsError::Element`], a [`CellsError::Unsupported`] and a [`CellsError::Unrestorable`] as
-/// they are, any other error as its message in a [`CellsError::Model`] or
-/// [`CellsError::Invalid`]). Collective.
+/// [`CellsError::Element`], a [`CellsError::Unsupported`], a [`CellsError::Unrestorable`] and a
+/// [`CellsError::Panicked`] as they are, any other error as its message in a
+/// [`CellsError::Model`] or [`CellsError::Invalid`]). Collective.
 pub(crate) fn agree<T>(comm: &Comm, local: Result<T>) -> Result<T> {
     agree_first(comm, local, position(comm.rank(), 0))
 }
@@ -478,6 +485,7 @@ const MODEL: u8 = 2;
 const OTHER: u8 = 3;
 const UNSUPPORTED: u8 = 4;
 const UNRESTORABLE: u8 = 5;
+const PANICKED: u8 = 6;
 
 /// `e` as bytes for [`decode`]: its kind, an element's number and centroid, the message.
 fn encode(e: &CellsError) -> Vec<u8> {
@@ -510,6 +518,10 @@ fn encode(e: &CellsError) -> Vec<u8> {
             bytes.push(OTHER);
             bytes.extend(message.as_bytes());
         }
+        CellsError::Panicked(parallel::Panicked { message }) => {
+            bytes.push(PANICKED);
+            bytes.extend(message.as_bytes());
+        }
         e => {
             bytes.push(OTHER);
             bytes.extend(e.to_string().as_bytes());
@@ -537,6 +549,9 @@ fn decode(bytes: &[u8]) -> CellsError {
         Some(&UNRESTORABLE) => CellsError::Unrestorable {
             feature: text(&bytes[1..]),
         },
+        Some(&PANICKED) => CellsError::Panicked(parallel::Panicked {
+            message: text(&bytes[1..]),
+        }),
         _ => CellsError::Invalid(text(bytes.get(1..).unwrap_or_default())),
     }
 }
@@ -586,6 +601,14 @@ mod tests {
             panic!("not an unrestorable model");
         };
         assert_eq!(feature, "events");
+        let panicked = CellsError::Panicked(parallel::Panicked {
+            message: "a bug".into(),
+        });
+        let CellsError::Panicked(parallel::Panicked { message }) = decode(&encode(&panicked))
+        else {
+            panic!("not a panic");
+        };
+        assert_eq!(message, "a bug");
         let other = CellsError::Invalid("lengths".into());
         assert_eq!(decode(&encode(&other)).to_string(), "cells: lengths");
     }

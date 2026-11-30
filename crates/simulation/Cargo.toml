@@ -14,10 +14,15 @@ contracts = { path = "../contracts" }
 maps = { path = "../maps" }
 mesh = { path = "../mesh" }
 mesher = { path = "../mesher" }
+parallel = { path = "../parallel" }
 pde = { path = "../pde" }
 petsc = { path = "../petsc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The affinity mask of the process (sched_getaffinity), for its default number of threads.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
 
 # The store result.zarr: Zarr's filesystem store needs positioned file I/O, which WASI does not
 # have; the browser build (wasm32-wasip1) serves the arrays from memory.

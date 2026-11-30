@@ -1,14 +1,17 @@
 //! `slidesim`: spatial simulations of diffusing fields on tissue meshes.
 //!
-//! `slidesim run <study.json> --out <dir> [-- <petsc options>]` runs a `study/1` end to end (see
-//! [`run`], over the library `simulation`), on one process or under `mpiexec`. `slidesim mesh
-//! <scene.json> --out <dir>` writes the mesh of a `scene/1` and its quality ([`mesh_command`]),
-//! on one process.
+//! `slidesim run <study.json> --out <dir> [--threads <n>] [-- <petsc options>]` runs a `study/1`
+//! end to end (see [`run`], over the library `simulation`), on one process or under `mpiexec`, on
+//! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
+//! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
 //! for the failing one in a collective call forever; each failing process prints its error
-//! prefixed with its rank. So does a panic (a bug): `[rank <k>] panic: <message> (at <location>)`.
+//! prefixed with its rank. So does a panic (a bug): `[rank <k>] panic: <message> (at <location>)`,
+//! which ends every process; a panic in a block of work of a thread of the pool (the cells)
+//! prints that line too and then ends the run as an error, `a bug: a thread panicked: <message>`
+//! (exit code 1, through `MPI_Abort` on several processes).
 //! An error which every process meets at the same point ([`simulation::OnEveryProcess`], as an
 //! error of the mesher on process 0, which reaches the others) ends each process alone: each
 //! prints it prefixed with its rank and exits with 1, without `MPI_Abort`.
@@ -16,6 +19,7 @@
 mod mesh_command;
 mod run;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -38,7 +42,7 @@ struct Cli {
 enum Command {
     /// Run a study/1 and write its results.
     #[command(
-        override_usage = "slidesim run <STUDY> --out <DIR> [-- <PETSC OPTIONS>...]",
+        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [-- <PETSC OPTIONS>...]",
         after_help = RUN_HELP
     )]
     Run(RunArgs),
@@ -113,8 +117,10 @@ Output files in DIR:
                           each process in its cells: mean and max over the processes), per
                           output time the amount each linked field got from them since t = 0
                           (exchanged) and the amounts of the species of the cell compartment
-                          (amounts, mM*um^2); phases: the wall time (s) of process 0 in setup,
-                          pressure (the flow), transport, exchange, cells and output
+                          (amounts, mM*um^2); threads: the count of the threads of process 0
+                          and its source (cli, env or default); phases: the wall time (s) of
+                          process 0 in setup, pressure (the flow), transport, exchange, cells
+                          and output
   pressure.vtu            with perfusion: the pressure, point data 'pressure.Pa'
   velocity.vtu            with perfusion: the Darcy velocity (um/s), the point vector 'velocity'
   result.zarr             the store result/1 for viewers (Zarr v3, zstd): the finest mesh, and
@@ -141,6 +147,11 @@ struct RunArgs {
     /// overwritten.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
+    /// The threads of each process, its own included. Default: $SLIDESIM_THREADS, else the CPUs
+    /// it may use (its affinity mask, or its cgroup's CPU quota where lower), divided between the
+    /// processes of its node when their masks overlap.
+    #[arg(long, value_name = "N")]
+    threads: Option<NonZeroUsize>,
     /// PETSc options, for example -oxygen_ksp_monitor.
     #[arg(last = true, value_name = "PETSC OPTIONS")]
     petsc_options: Vec<String>,
@@ -208,7 +219,8 @@ fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
         // A panic is a bug, but it must not leave the other processes waiting forever.
         petsc.abort_world_on_panic(1);
     }
-    match run::run(&petsc, &args.study, &args.out, started) {
+    let threads = args.threads.map(NonZeroUsize::get);
+    match run::run(&petsc, &args.study, &args.out, threads, started, None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let comm = petsc.comm();

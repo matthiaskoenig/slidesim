@@ -5,7 +5,7 @@ compiles the cell model if the study has one, solves the flow, steps the fields 
 to every output time and writes the results.
 
 ```text
-slidesim run <STUDY> --out <DIR> [-- <PETSC OPTIONS>...]
+slidesim run <STUDY> --out <DIR> [--threads <N>] [-- <PETSC OPTIONS>...]
 ```
 
 ```bash
@@ -98,12 +98,16 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
 {"fields": {"<field id>": {
     "times": [...], "l2_norm": [...], "total_mass": [...], "fallbacks": [...],
     "recovered_steps": [...], "shortened_attempts": [...],
+    "preconditioner_builds": {"initial": <n>, "out_of_range": <n>,
+                              "repeated_shift": <n>, "sink": <n>},
     "mass_balance": [null | {
         "storage_rate": ..., "source": ..., "advection_defect": ...,
         "exchange": ..., "positivity": ...,
         "boundary": {"<tag>": {
             "advective": ..., "diffusive": ..., "resupply": ...}}}]}},
  "solver": {"linear_rtol": ...},
+ "threads": {"count": <n>, "source": "cli" | "env" | "default"},
+ "partition": {"partitioner": "ptscotch", "imbalance": {"owned_vertices": ..., "halo": ...}},
  "perfusion": {"tag_flows": {"<tag>": <um^2/s>},
                "pressure_islands": {"count": <n>, "area_um2": <um^2>}},
  "cells": {"count": <n>, "steps": <n>, "rejected": <n>,
@@ -123,7 +127,13 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     (`fallbacks`, see [the transport](methods/transport.md); with the driven coupling those of
     passes which were not kept count too), the steps whose nonlinear solve did not converge and
     which were taken again with backward Euler or in shorter steps (`recovered_steps`) and the
-    attempts of those in shorter steps (`shortened_attempts`). `mass_balance` is the balance
+    attempts of those in shorter steps (`shortened_attempts`). `preconditioner_builds` counts the
+    builds of the field's multigrid preconditioner since t = 0 by their reason, at the last
+    output time: the first (`initial`), the diagonal of the Jacobian beyond the factor 2 of the
+    one it was built for (`out_of_range`), a new shift at two stages in a row (`repeated_shift`)
+    and a new sink of the cells at two stages in a row, beyond the factor 1.25 (`sink`; see
+    [the transport](methods/transport.md)); all zero when PETSc options choose another
+    preconditioner. `mass_balance` is the balance
     over the interval since the output time before, each term its mean rate there (mM*um^2/s;
     `null` at time 0, and at every time if PETSc options chose a time integration other than
     BDF2, such as `-oxygen_ts_type cn`, which the run says in one line):
@@ -151,6 +161,20 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     of the study's `solver`, or `-ksp_rtol` of its PETSc options (the loosest of the fields, if
     the options set one per field), or `-snes_rtol`, which sets that of the nonlinear solve of
     each step alone. The residuals of the mass balances scale with it.
+
+`threads`
+:   The threads of process 0, its own included (`count`), and where their number came from
+    (`source`): `cli` (`--threads`), `env` (`SLIDESIM_THREADS`) or `default` (see
+    [Threads](#threads)). The results do not depend on it.
+
+`partition`
+:   How the mesh is split over the processes: the type of PETSc's partitioner which distributed
+    it (`partitioner`: `ptscotch` where PETSc has PT-Scotch, else `simple`, unless
+    `-petscpartitioner_type` selects another), and the imbalance of the processes (`imbalance`,
+    the most over the fewest of a process) in the vertices of the finest level each owns
+    (`owned_vertices`) and in its halo (`halo`, the vertices it exchanges with the others in a
+    scatter of a vector); 1 on one process, `null` where a process has none and another some. The
+    results depend on the partition, so on the number of processes, never on the threads.
 
 `perfusion`
 :   With perfusion: the flow through each pressure tag (`tag_flows`, um^2/s, positive into the
@@ -180,7 +204,10 @@ level0 = root["raster/S/0"][meta["written"] - 1]  # [rows, cols], mM
     the start of the process: PETSc, the study, the cell model, the mesh, the maps, the problems),
     `pressure` (the flow), `transport` (the steps of the fields), `exchange` (the means of the
     fields over the cells and the changes given back), `cells` (the steps of the cells) and
-    `output` (the files and the summary values).
+    `output` (the files and the summary values). The stepping time, which the threads and the
+    processes speed up, is `transport`, `exchange` and `cells`; `setup` (with the meshing) and
+    `pressure` run on one thread of each process
+    ([parallel](results/2026-11-parallel.md#the-serial-parts)).
 
 ## Perfusion
 
@@ -324,6 +351,38 @@ const sim = await createSimulation({ ...inputs, pool }); // null: on this thread
 The results are bitwise those without a pool. A page served without the headers of isolation
 (COOP `same-origin`, COEP `require-corp`) can add them with a service worker of its own, as the
 demo does ([On all cores](demo.md#on-all-cores)).
+
+## Threads
+
+Each process runs on a pool of threads, its own thread among them, started once at the start of
+the run. Their number per process is `--threads N`, else the environment variable
+`SLIDESIM_THREADS`, else the default: the CPUs the process may run on (its affinity mask, or the
+CPU quota of its cgroup where that is lower, as in a container), divided between the processes of
+its node when their masks overlap, as under an `mpiexec` which does not bind its processes or a
+`taskset` around all of them, and all of them when each process is bound to CPUs of its own. With
+10 CPUs and 4 processes on them, 2 threads each:
+
+```bash
+# 2 threads per process: Open MPI told not to bind (MPICH's mpiexec does not bind by default)
+taskset -c 0-9 mpiexec -n 4 --bind-to none target/debug/slidesim run \
+  testdata/studies/lobules/spt.study.json --out out
+target/debug/slidesim run testdata/studies/lobules/spt.study.json --out out --threads 4
+```
+
+Bind each process to CPUs of its own, as many as its threads, ideally one hardware thread per
+physical core: threads which share a core, or a pool on fewer CPUs than threads, run slower.
+Open MPI binds each process to one core by default with up to 2 processes (to a socket with
+more), so give it `--bind-to none` and bind the processes yourself, or `--map-by
+ppr:<processes>:node:PE=<threads> --bind-to core`; `scripts/bench/scaling.sh` binds each process
+by its rank with `taskset` ([development](development.md#the-scaling-study-on-a-large-machine)).
+
+PETSc runs on the thread of the process alone; the other threads run the loops of slidesim
+between its calls. The results are the same, byte for byte, on any number of threads, and
+`summary.json` records the threads (`threads`). At a fixed number of processes they are the same
+from run to run too: on several processes the algebraic multigrid of the coarse solves makes its
+coarser operators with PETSc's algorithm `allatonce` (`-matptap_via allatonce`), which sums in a
+fixed order where PETSc's default sums in the order the processes' messages arrive. A
+`-matptap_via` of the command line overrides it, and with it this.
 
 ## PETSc options
 

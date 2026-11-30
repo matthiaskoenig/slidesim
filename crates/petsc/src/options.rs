@@ -6,7 +6,34 @@ use std::ffi::{CStr, c_char};
 use std::marker::PhantomData;
 use std::ptr::{null, null_mut};
 
-use crate::{Error, Result, alive, c_string, chk, sys};
+use crate::{Comm, Error, Result, alive, c_string, chk, sys};
+
+/// The option of the algorithm of `MatPtAP` (see [`set_global_reproducible_ptap`]).
+const PTAP_ALGORITHM: &str = "-matptap_via";
+
+/// Makes every triple product `P^T A P` of a `MATMPIAIJ` matrix in this process sum in an order
+/// fixed by the matrices, among them those by which algebraic multigrid (`PCGAMG`) makes the
+/// operator of each coarser level, so that the operators, and with them the solves, are the
+/// same bit for bit from run to run: on several processes PETSc's default algorithm of
+/// `MatPtAP` for `MATMPIAIJ` matrices adds the entries of the rows of other processes into their
+/// matrix as their messages arrive (`MatStashScatterGetMesg_BTS`, `MPI_Waitsome`), so an entry
+/// with contributions from two or more other processes sums in the order of their arrival. The
+/// algorithm `allatonce` receives them into places of their own (`PetscSF`, `MPI_REPLACE`) and
+/// adds them in a fixed order. This sets `-matptap_via allatonce` in the global options
+/// database, unless `-matptap_via` is set already (the command line wins), and only if `comm`
+/// has several processes.
+///
+/// Process-global, and it stays: the products of `PCGAMG` are made inside its set-up with no
+/// options prefix (`MatPtAP` reads the unprefixed option), so no scoped way exists in PETSc
+/// 3.26.1, and the option holds for every `MatPtAP` of the process from then on. `MatPtAP` of a
+/// `MATSEQAIJ` matrix knows no `allatonce` and would fail with it, which is why it is not set on
+/// one process (there the products are `MATSEQAIJ`, summed in a fixed order). Not collective.
+pub fn set_global_reproducible_ptap(comm: Comm<'_>) -> Result<()> {
+    if comm.size() > 1 && get(PTAP_ALGORITHM)?.is_none() {
+        set(PTAP_ALGORITHM, Some("allatonce"))?;
+    }
+    Ok(())
+}
 
 /// The value of the option `name` in the global options database (see [`crate::Petsc::option`]).
 pub(crate) fn get(name: &str) -> Result<Option<String>> {

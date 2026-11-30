@@ -420,6 +420,8 @@ fn kernel_driven_matches_native() {
         .arg(&path)
         .arg(root().join("testdata/models/spt_liver_cell.xml"))
         .env("HWLOC_COMPONENTS", "-gl")
+        // One thread, as the other runs of the tests: not every CPU of the mask.
+        .env("SLIDESIM_THREADS", "1")
         .output()
         .expect("cells_probe runs");
     assert!(

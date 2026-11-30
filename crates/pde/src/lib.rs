@@ -54,6 +54,7 @@ mod integral;
 mod multigrid;
 mod operators;
 mod problem;
+mod vecops;
 
 #[doc(hidden)]
 pub use afc::Limiter;
@@ -64,7 +65,8 @@ pub use exchange::Exchange;
 pub use flow::Flow;
 pub use multigrid::{Multigrid, configure_multigrid};
 pub use operators::{SharedOperator, SourceField, Terms, Transport};
-pub use problem::{Checkpoint, Exchanged, Inputs, Problem};
+pub use problem::{BuildReasons, Checkpoint, Exchanged, Inputs, Problem};
+pub use vecops::{REDUCTION_BLOCK, install_matrix_vec_ops, install_vec_ops};
 
 /// The absolute path of the directory of the QFunction sources.
 pub const QFUNCTION_DIR: &str = env!("SLIDESIM_PDE_QFUNCTIONS");
@@ -88,6 +90,12 @@ pub enum PdeError {
     /// [`Discretization::hierarchy`], for [`configure_multigrid`].
     #[error("not a multigrid hierarchy: {0}")]
     NotHierarchy(String),
+    /// A zero on the diagonal of the finest assembled level of a multigrid, which
+    /// [`Multigrid::bound_finest_smoother`] divides by. The same error on every process.
+    #[error(
+        "a zero on the diagonal of the finest level of the multigrid: no bound of its smoother"
+    )]
+    ZeroDiagonal,
     /// A coefficient which cannot be evaluated from its map at a quadrature point: outside the
     /// raster, or on a no-value pixel. The message names the map, the point and the area tag
     /// of its cell, and counts the points which fail. The same error on every process.

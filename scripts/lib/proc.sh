@@ -21,7 +21,12 @@
 #    Each layer gets TERM when its parent dies, so a script killed with SIGKILL (no trap runs)
 #    still takes its simulations down: timeout gets TERM, passes it to the command, and the
 #    command gets TERM when timeout ends. The command runs in the background of the script,
-#    which waits for it, so that the traps of 2 run at once on a signal.
+#    which waits for it, so that the traps of 2 run at once on a signal. The command gets
+#    OMPI_MCA_hwloc_base_binding_policy=none (Open MPI 4) and
+#    PRTE_MCA_hwloc_default_binding_policy=none (Open MPI 5): Open MPI binds each process to a
+#    core (2 processes) or a socket (more) of the whole machine by default, ignoring the taskset
+#    around it, so without them every mpiexec under it would leave PROC_CPUS. MPICH's mpiexec
+#    does not bind by default. A --bind-to of the command line still wins.
 #
 # A parent which dies before its child has set the signal of its parent's death (before the
 # prctl of setpriv) would leave the child without it: the relay of 1, the script and timeout of
@@ -105,7 +110,8 @@ run_sim() {
     # are expanded in its child).
     local limit=$1 parent=$BASHPID
     shift
-    setpriv --pdeathsig TERM "$BASH" -c "$PROC_GUARD" proc-guard "$parent" \
+    OMPI_MCA_hwloc_base_binding_policy=none PRTE_MCA_hwloc_default_binding_policy=none \
+        setpriv --pdeathsig TERM "$BASH" -c "$PROC_GUARD" proc-guard "$parent" \
         timeout --kill-after=10s "$limit" \
         setpriv --pdeathsig TERM taskset -c "$PROC_CPUS" nice -n 10 "$@" &
     wait "$!"

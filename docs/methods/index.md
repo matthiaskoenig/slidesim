@@ -13,7 +13,7 @@ backends now and are what libCEED's JIT compiles for GPUs later.
 | Operators | libCEED QFunctions in C (`crates/pde/qfunctions/`): mass, tensor diffusion, advection, Darcy, with the reaction lumped and algebraic flux correction (monolithic convex limiting) for the transport; element restrictions and bases from the PETSc discretization, as Ratel and HONEE do |
 | Time stepping | BDF2 of PETSc `TS`, fixed or adaptive steps |
 | Solvers | CG for the Darcy pressure; Newton's method for the transport (the limiter makes it nonlinear) with GMRES, relative tolerance `solver.linear_rtol` (1e-10 by default) |
-| Preconditioner | geometric multigrid (`PCMG`) over the refinement levels, the operator discretized again on every level, Chebyshev-Jacobi smoothers; on the coarse level LU on one process, algebraic multigrid (`PCGAMG`) on several |
+| Preconditioner | geometric multigrid (`PCMG`) over the refinement levels, the operator discretized again on every level, Chebyshev-Jacobi smoothers (the finest on the Newton Jacobian, its interval from a Gershgorin bound); on the coarse level LU on one process, algebraic multigrid (`PCGAMG`) on several |
 | Cells | sbmlsim-core: the engine (CVODE) per element on native C model code, or the model with a Rosenbrock integrator as a libCEED QFunction over all elements of a process |
 | Coupling | the driven coupling: the cells driven by the blood of the fields over each split step, the transport carrying their exchange as element sinks and sources, passes to the fixed point of the coefficients, the remainder given back exactly |
 
