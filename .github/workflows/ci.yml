@@ -118,6 +118,13 @@ jobs:
         run: |
           . deps/install/native-check/env.sh
           cargo test --doc --workspace
+      - name: API docs
+        # Without warnings: a broken or private intra-doc link fails.
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          . deps/install/native-check/env.sh
+          cargo doc --no-deps --workspace
 
   viewer:
     # The viewer (viewer/): eslint and prettier, the type check (vue-tsc), the unit tests in Node
