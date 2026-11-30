@@ -19,6 +19,7 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=process_without_points_counts_nothing) \
 | test(=write_failure_of_process_0_is_on_every_process) \
 | binary_id(slidesim::cli) \
+| (binary_id(slidesim::mesh3d) & test(=failure_of_a_3d_lobule_on_process_0_stops_all)) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes)))\

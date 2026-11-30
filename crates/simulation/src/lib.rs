@@ -69,7 +69,7 @@ use cells::CellModel;
 use contracts::{LobuleSpec, MeshSource, Scene, Slide, Study};
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
-use mesher::{Lobules, MeshQuality};
+use mesher::{Lobules, Lobules3d, MeshQuality};
 use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
@@ -657,7 +657,7 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
     }
     .and_then(|mut maps| {
         if let Some(spec) = zonation {
-            maps.insert_vertices(zonation_map(spec)?);
+            maps.insert_vertices(zonation_map(spec, scene.dimension)?);
         }
         Ok(maps)
     });
@@ -671,22 +671,30 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
     }
 }
 
-/// The zonation map of the lobules of `spec`, a map at the vertices: the relative position
-/// between the walls ([`Lobules::position`], 0 on the corner walls, 1 on the centre walls) of the
-/// first two coordinates of a point, exact at the vertices of each mesh level and linear in its
-/// elements (the P1 field the consumers take of a [`VertexMap`]).
-fn zonation_map(spec: &LobuleSpec) -> Result<VertexMap> {
-    let lobules = Lobules::new(spec).context("lobules")?;
-    Ok(VertexMap::new(&spec.zonation.map, move |x| {
-        lobules.position([x[0], x[1]])
-    }))
+/// The zonation map of the lobules of `spec` in a scene of dimension `dimension`, a map at the
+/// vertices: the relative position between the walls (0 on the corner walls, 1 on the centre
+/// walls) of a point, in 2D of its two coordinates ([`Lobules::position`]), in 3D of its three
+/// ([`Lobules3d::position`], the distances to the vessel tubes); exact at the vertices of each mesh
+/// level and linear in its elements (the P1 field the consumers take of a [`VertexMap`]).
+fn zonation_map(spec: &LobuleSpec, dimension: u8) -> Result<VertexMap> {
+    let id = &spec.zonation.map;
+    Ok(match dimension {
+        3 => {
+            let lobules = Lobules3d::new(spec).context("lobules")?;
+            VertexMap::new(id, move |x| lobules.position([x[0], x[1], x[2]]))
+        }
+        _ => {
+            let lobules = Lobules::new(spec).context("lobules")?;
+            VertexMap::new(id, move |x| lobules.position([x[0], x[1]]))
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{OnEveryProcess, causes, quality_line, significant, step_error, zonation_map};
     use contracts::{MeshSource, Scene};
-    use mesher::{Lobules, MeshQuality, Quality, TetQuality};
+    use mesher::{Lobules, Lobules3d, MeshQuality, Quality, TetQuality};
     use pde::PdeError;
 
     /// The zonation map of the lobules is their exact relative position between the walls, at
@@ -699,7 +707,7 @@ mod tests {
         let MeshSource::Lobules(spec) = &scene.mesh else {
             panic!("not lobules: {:?}", scene.mesh)
         };
-        let map = zonation_map(spec).unwrap();
+        let map = zonation_map(spec, 2).unwrap();
         assert_eq!(map.id(), "zonation");
         let lobules = Lobules::new(spec).unwrap();
         for x in [
@@ -758,6 +766,38 @@ mod tests {
             "mesh: 100 triangles, 61 vertices, min angle 28.12 deg, SICN min 0.654 mean 0.912, \
              edge length / size 0.50 to 1.25"
         );
+    }
+
+    /// The zonation map of 3D lobules is their exact relative position between the walls in 3D,
+    /// at any point: of the small 3D scene with jitter and one interval of the control heights,
+    /// whose vessels tilt (without jitter, the position does not depend on z).
+    #[test]
+    fn zonation_map_3d_is_the_exact_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/lobules3d/small.scene.json");
+        let mut scene = Scene::load(path).unwrap();
+        assert_eq!(scene.dimension, 3);
+        let MeshSource::Lobules(spec) = &mut scene.mesh else {
+            panic!("not lobules: {:?}", scene.mesh)
+        };
+        spec.jitter = 0.1;
+        spec.axial.as_mut().unwrap().spacing_um = 20.0;
+        let map = zonation_map(spec, 3).unwrap();
+        assert_eq!(map.id(), "zonation");
+        let lobules = Lobules3d::new(spec).unwrap();
+        for x in [
+            [0.0, 0.0, 0.0],
+            [40.0, 20.0, 5.0],
+            [-60.0, 30.0, 10.0],
+            [55.0, -45.0, 17.5],
+            [-12.25, -70.5, 20.0],
+        ] {
+            assert_eq!(
+                map.value(&x).to_bits(),
+                lobules.position(x).to_bits(),
+                "at {x:?}"
+            );
+        }
     }
 
     #[test]

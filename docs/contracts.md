@@ -111,9 +111,9 @@ and `2 corner.radius_um` are both below `(1 - 2 jitter) lobule_radius_um / 2`. T
 the mesh is `wall_um` up to `2 wall_um` from the vein walls (the centre and corner tags), linear
 to `interior_um` at `10 interior_um`. Studies refer to the zonation map like to an entry of
 `maps`. It is computed, not read: the relative position `d_p / (d_p + d_c)` between the walls
-(`d_p` the distance to the nearest corner wall, `d_c` to the nearest centre wall), exact at the
-vertices of each mesh level and linear in its elements (the P1 field of these values); its
-gradient is the elementwise gradient of that field.
+(`d_p` the distance to the nearest corner wall, `d_c` to the nearest centre wall; in 3D the
+distances in 3D to the vessel tubes), exact at the vertices of each mesh level and linear in its
+elements (the P1 field of these values); its gradient is the elementwise gradient of that field.
 
 ```json
 "mesh": {
@@ -131,9 +131,14 @@ gradient is the elementwise gradient of that field.
 
 The `polygons` source is 2D (`dimension` 2); the `lobules` source is meshed by process 0 of a run,
 in 2D or, with `dimension` 3, as a filled tetrahedral volume of height `axial.height_um` with
-wandering vessels (no extruded slice). The zonation of a 3D scene is generated like the 2D one, and
-a scene of dimension 3 has no `maps`. An input the mesher cannot mesh is an error naming the
-polygons file and the place in um.
+wandering vessels (no extruded slice; [Lobules in 3D](methods/meshing.md#lobules-in-3d)). The
+zonation of a 3D scene is generated like the 2D one, from the 3D distances, and a scene of
+dimension 3 has no `maps`. In 3D the tags `centre.tag` and `corner.tag` are face tags of the
+vessel walls, `outer_tag` the face tag of the lateral border and of the planes `z = 0` and
+`z = height_um`, and `area_tag` the volume tag of the tissue. An input the mesher cannot mesh is
+an error naming the polygons file and the place in um; for 3D lobules the vessels and the point
+(vessels closer than `2 wall_um`, a vessel closer than `2 wall_um` to the lateral border, an axis
+bending too tightly).
 
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled
 bilinearly by slidesim at the quadrature points of every mesh level that needs it. Each process
@@ -438,7 +443,9 @@ there.
 cell model (required with `cells`; the host compiles `kernel.wasm` from the SBML with
 sbmlsim-core's `compiler.wasm` and instantiates it with the same memory and `mathlib.wasm`),
 `mesh` a `mesh.json` of `slidesim mesh` in place of the scene's mesh (of the scene's dimension:
-triangles in 2D, tetrahedra in 3D; another is an error). The build reads no files:
+triangles in 2D, tetrahedra in 3D; another is an error, and so is a field of the other dimension,
+an unknown or repeated field, or a vertex of the other dimension, each named). The build reads
+no files:
 a scene whose mesh (without `mesh`) or maps are files is an error naming the file.
 `slidesim.wasm` imports `slidesim_kernel.init`, `slidesim_kernel.advance` and
 `slidesim_kernel.assign`, which the host binds to the kernel's `sbmlsim_kernel_init`,

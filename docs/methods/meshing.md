@@ -6,7 +6,8 @@ parametric lobules, which slidesim meshes itself when a run loads the scene. The
 `mesher`) turns tagged polygons into a graded triangle mesh with the tags: a constrained Delaunay
 triangulation (`spade`), adapted to a size field by Mmg through PETSc's `DMAdaptMetric`, then
 improved locally. It is plain Rust but for Mmg, knows no tag names, and gives the same mesh, bit for
-bit, for the same input on one target.
+bit, for the same input on one target. Lobules in 3D (`dimension: 3`) become a tetrahedral volume
+mesh, cut out of a box by Mmg's level-set mode ([Lobules in 3D](#lobules-in-3d)).
 
 ## In a run
 
@@ -16,7 +17,9 @@ after the tag and with its value on the triangles of an area tag or the edges of
 what PETSc makes of the physical groups of a gmsh file. From there every source takes the same
 way: vertices where the boundary touches itself are split, PT-Scotch partitions the mesh, PETSc
 distributes it and refines it `mesh.refinements` times. The coarse mesh, where the cells live,
-is the mesh of the mesher.
+is the mesh of the mesher. A 3D mesh takes the same way with tetrahedra: its labels on the
+tetrahedra of a volume tag and the faces of a face tag (the vertices where the boundary touches
+itself are split in 2D only).
 
 A run prints the quality of a generated mesh in one line:
 
@@ -131,6 +134,101 @@ values, in \([0, 1]\) like them. Its gradient, which gives the direction of the 
 perfusion study, is the elementwise gradient of that field, constant in each element: the
 gradient of \(p\) itself jumps on the lines halfway between two veins of a kind (where the nearest
 vein changes), which a P1 field resolves at the size of the mesh. No raster is involved.
+
+## Lobules in 3D
+
+With `dimension: 3` the `lobules` source is a filled volume of height \(H\) (`axial.height_um`)
+whose vessels wander and tilt along z: no extruded slice.
+
+### Geometry
+
+The lobules are drawn at the control heights \(z_k = k H / m\), \(k = 0..m\), \(m = \max(1,
+\operatorname{round}(H / s))\) (\(s\) = `axial.spacing_um`). At each height the veins are those of
+the 2D generator, each displaced by its own seeded point of the disc of radius `jitter` \(R\) (the
+plane \(z = 0\) is the 2D lobule of the same scene, bit for bit), and the corners of their cells
+carry the portal tracts; a corner is matched across the heights by the three veins which meet
+there. The axis of each vessel is the centripetal Catmull-Rom curve through its points of the
+control heights, and the vessel is the tube of its radius around its axis: its signed distance is
+\(|x - c(t^*)| - r\) with \(c(t^*)\) the nearest point of the axis, the best zero of the quintic
+derivative of the squared distance on each segment (global, no sampling). The tissue is the part
+of \(0 \le z \le H\) outside every tube whose nearest central axis is one within `rings`; its
+lateral border is the 3D bisector between the last ring of veins and the ghost ring beyond it.
+
+The generator refuses lobules which a mesh could not follow, each check proven by branch and
+bound on the Bezier pieces of the axes to within 1e-3 um, and the error names the vessels and
+the point (its z the height): an axis which bends with a radius of curvature below its radius
+plus `2 wall_um` (the tube would fold; control heights close together compared with the jitter),
+two vessel walls closer than `2 wall_um`, and a central vein or an interior portal tract whose
+wall comes closer than `2 wall_um` to the lateral border (portal tracts on the border are cut
+open by it).
+
+The size field is that of 2D in 3D distances: `wall_um` up to `2 wall_um` from a vessel wall,
+linear to `interior_um` at `10 interior_um`.
+
+### The steps
+
+Mmg's level-set mode cuts the P1 interpolant of the level set on the mesh it is given and does
+not evaluate the distance again, so the mesh it cuts must already be as fine as the walls need:
+
+1. **Background.** A Kuhn grid (each cube into six tetrahedra around its main diagonal) of
+   spacing `interior_um` over the box of the portal tubes in x and y, one cell beyond it, and
+   exactly \([0, H]\) in z, so that the planes \(z = 0, H\) are faces of the box.
+2. **Adaptation.** `mmg3d` adapts the box to the size field at its vertices (gradation 1.3,
+   Hausdorff distance the smallest \(h_w^2 / (8 r)\) of the tubes), so that it is `wall_um` fine
+   at the walls. The mesher checks that the box contains the tissue: the level set is negative at
+   a vertex on each side.
+3. **The border.** One `mmg3dls` cuts the distance to the lateral border (negative outside the
+   tissue) at its zero, remeshing to the size field; the part inside is kept.
+4. **The vessels.** A second `mmg3dls` cuts the distance to the tubes (negative inside a tube) on
+   that part. Cutting one after the other, not the smallest of the two at once, keeps the creases
+   where a tube meets the border: the second cut meets the boundary the first left, as a cut meets
+   the planes of the box, where Mmg would chamfer the P1 interpolant of the minimum by O(h) and
+   leave faces off both surfaces, slivers and cut-off pieces.
+5. **Tags and checks.** The tetrahedra are oriented positively (an inverted one is an error), the
+   boundary faces tagged (below), the quality measured, and a mesh of more than one piece refused.
+6. **Into a run.** Process 0 turns the tetrahedra into a DMPlex with a label per tag, which runs
+   distribute and refine as in 2D.
+
+### Tags and `tol`
+
+`centre.tag` and `corner.tag` are the face tags of the vessel walls, `outer_tag` that of the
+lateral border and of the planes \(z = 0\) and \(z = H\) (the planes cut the vessels open), and
+`area_tag` the volume tag of the tissue. A boundary face takes the tag of the surface it lies on:
+for each surface \(s\) (the two planes, the border, every tube),
+\(e_s = \max_v |d_s(v)| / \mathrm{tol}_s\) over its three vertices, and the face takes the surface of
+the smallest \(e_s\) if that is at most 1. The tolerance of a tube of radius \(r\) is
+\(\mathrm{tol} = h_w^2 / (4 r)\), twice the distance of a chord of length \(h_w\) from its circle
+(the interpolation error of P1 on the wall at the size `wall_um`); that of the border
+\(h_i^2 / R\) (its cut at the interior size), that of the planes 1e-6 um (faces of the box). A face
+which no surface claims is an error naming its place. No band of tolerance at the creases is
+needed: after the two cuts every face lies on its own surface.
+
+### Quality and determinism
+
+The quality of a 3D mesh (`quality.json` of `slidesim mesh`, and the line a run prints) is the
+range of its dihedral angles with the place of the smallest, the share of the dihedral angles of
+at least 15 degrees, its pieces, the largest distance of a vertex of a tagged face from its
+surface against the tolerance (`wall_deviation`, at most 1 by the tagging) and the range of the
+edge lengths against the size field:
+
+```text
+mesh: 25681 tetrahedra, 5698 vertices, dihedral angles 20.13 to 147.98 deg, 100.0 % at least 15 deg, wall deviation / tol 0.63, edge length / size 0.12 to 1.57
+```
+
+The goal is every dihedral angle at least 5 degrees and 99.9 % at least 15 degrees on the
+examples; a miss is reported, not hidden. The sizes, quality and time of the meshes of the
+examples are in [the meshes of 3D lobules](../results/2026-11-lobule-3d-meshing.md). Specs at
+the edge of the contract (jitter 0.25 over control heights 20 um apart, axes tilted by up to 68
+degrees) mesh with slivers where a tilted portal tract meets the lateral border, down to 0.06
+degrees; their `quality.json` says so. No step iterates a hash map, and Mmg runs on one thread:
+the same scene gives the same mesh, bit for bit, on one target (the hash of a mesh is pinned by
+`straight_lobule_is_a_prism`, as the 2D fixture's).
+
+### Zonation
+
+The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p + d_c)\) with
+\(d_p\) and \(d_c\) the distances to the nearest portal and central tube (\(|x - c(t^*)| - r\),
+0 inside), a P1 field on each mesh level as in 2D.
 
 ## Verification
 
