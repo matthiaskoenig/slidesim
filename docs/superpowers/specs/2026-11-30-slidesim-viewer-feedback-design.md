@@ -1,6 +1,6 @@
 # slidesim: viewer feedback (defaults, several variables, looping)
 
-Status: design, 2026-11-30. A small change to viewer v1 (`viewer/`), from the user's feedback on
+Status: design, approved by the user 2026-11-30 (with looping on by default). A small change to viewer v1 (`viewer/`), from the user's feedback on
 the demo app. The 3D view the same feedback asks for belongs to part C of the 3D lobules
 (`2026-11-29-slidesim-lobule-3d-design.md`) and is not part of this change.
 
@@ -24,7 +24,8 @@ looping of simulation results."
    panel fills the view; two sit side by side (stacked below 700 px wide); three and four form a
    2 x 2 grid; more go into a grid of `ceil(sqrt(n))` columns.
 3. **Looping.** A loop toggle in the time bar: playback that reaches the last written time starts
-   again at the first. Off by default. In a live run it loops over the times computed so far.
+   again at the first. On by default (the user's answer, 2026-11-30); switching it off stops
+   playback at the last time. In a live run it loops over the times computed so far.
 4. **Shareable state.** The selected variables are in the URL (`?vars=a,b`), like `?result=` and
    `?slide=`, so a view with several panels can be linked.
 
@@ -54,7 +55,7 @@ look that differs between light and dark mode.
 - Unit: the layout rule (1, 2, 3, 4, 5, 9 panels; narrow widths), the URL state round trip, the
   loop wrap of the playback step.
 - End to end (Playwright on SwiftShader, as today): the defaults (edges on, range mode all times) on
-  the remote and the live page; two variables: two panels, a pan in one moves the other (pixel or
+  the remote and the live page (loop on); two variables: two panels, a pan in one moves the other (pixel or
   camera-state check), a scrub changes both, the probe readout shows both values; looping wraps from
   the last to the first time; 390 px wide without horizontal scroll; no console errors.
 - Pixel review by eye at 1280 and 390 px, light and dark, recorded in the report.
