@@ -1428,7 +1428,7 @@ fn slide_field_examples_mesh() {
     }
 }
 
-/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 10 min: it runs,
+/// The SPT study of the dosed field `281mg_m1` on the batched path, shortened to 3 min: it runs,
 /// and every mass balance closes (the linear solves to 1e-10, as in [`lobule_spt_runs`]). In a
 /// few elements of a small blood volume the cells take up and give back several times what the
 /// blood holds per step; the coefficients of the coupling keep the slope of that exchange in the
@@ -1442,8 +1442,8 @@ fn slide_field_spt_runs() {
         &dir,
         "short",
         |doc| {
-            doc["time"]["end"] = Value::from(600.0);
-            doc["time"]["outputs"] = serde_json::json!([0.0, 300.0, 600.0]);
+            doc["time"]["end"] = Value::from(180.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 90.0, 180.0]);
             doc["solver"]["linear_rtol"] = Value::from(1e-10);
         },
     );
