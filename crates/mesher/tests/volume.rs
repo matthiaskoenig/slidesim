@@ -1,17 +1,20 @@
 //! Tests of the volume mesher: a domain given by a level set in a box to a tagged tetrahedral
 //! mesh (Kuhn box, mmg3d, mmg3dls), its face tags at the walls and at the creases, its quality
 //! and its determinism.
+//!
+//! Mmg runs silent (verbosity -1): what these tests print to stderr is their own quality lines
+//! (`eprintln!`), nothing of Mmg's.
 
 mod common;
 
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use common::{dist3, prism_mesh, prism_spec, slab_spec, spec3};
+use common::{dist3, prism_spec, slab_spec, spec3};
 use contracts::LobuleSpec;
 use mesher::{
-    LevelSet, Lobules, Lobules3d, MeshTag, MesherError, Surface, TetMesh, TetQuality, VolumeDomain,
-    generate_volume,
+    LevelSet, Lobules, Lobules3d, MeshTag, MesherError, Surface, TetMesh, TetQuality, Vessel,
+    VolumeDomain, generate_volume,
 };
 
 type P3 = [f64; 3];
@@ -242,6 +245,117 @@ fn straight_tube_walls_are_the_cylinder() {
 }
 
 #[test]
+fn bounds_which_cut_the_domain_are_an_error() {
+    // The cylinder's outer radius 90 reaches x = 10 and 190; the background grid of the bounds
+    // [60, 140] in x and y has its sides at 40 and 160, inside the tissue.
+    let mut domain = cylinder(true);
+    domain.bounds = [[60.0, 60.0, 0.0], [140.0, 140.0, CYLINDER_HEIGHT]];
+    let e = generate_volume(&domain).unwrap_err();
+    let MesherError::InvalidDomain(m) = &e else {
+        panic!("{e:?}")
+    };
+    assert!(
+        m.contains("on a side of the background box") && m.contains("do not contain the domain"),
+        "{e}"
+    );
+}
+
+#[test]
+fn domain_of_two_pieces_is_an_error() {
+    // Two vertical cylinders of radius 20 um, 50 um apart, the level set positive inside either.
+    let r = |x: P3, cx: f64| (x[0] - cx).hypot(x[1] - 25.0);
+    let tol = 5.0 * 5.0 / (4.0 * 20.0);
+    let wall = |cx: f64| Surface {
+        tag: 1,
+        distance: Box::new(move |x| r(x, cx) - 20.0),
+        tol,
+    };
+    let plane = |z: f64| Surface {
+        tag: 1,
+        distance: Box::new(move |x: P3| x[2] - z),
+        tol: 1e-6,
+    };
+    let domain = VolumeDomain {
+        tags: vec![tag("inside", 3), tag("wall", 2)],
+        volume_tag: 0,
+        bounds: [[0.0, 0.0, 0.0], [100.0, 50.0, 10.0]],
+        level_sets: vec![LevelSet {
+            value: Box::new(move |x| (20.0 - r(x, 25.0)).max(20.0 - r(x, 75.0))),
+            surfaces: vec![wall(25.0), wall(75.0)],
+        }],
+        size: Box::new(|_| 5.0),
+        surfaces: vec![plane(0.0), plane(10.0)],
+        background_um: 10.0,
+        hausdorff_um: tol / 2.0,
+    };
+    let e = generate_volume(&domain).unwrap_err();
+    let MesherError::Pieces { count, at } = e else {
+        panic!("{e:?}")
+    };
+    assert_eq!(count, 2);
+    // The first tetrahedron of the second piece lies in the other cylinder.
+    assert!(r(at, 25.0).min(r(at, 75.0)) <= 20.0, "{at:?}");
+    assert!(
+        e.to_string().contains("falls into 2 pieces, not one"),
+        "{e}"
+    );
+}
+
+/// One tetrahedron, positively oriented and canonical, with its four faces tagged.
+fn one_tetrahedron() -> TetMesh {
+    TetMesh {
+        tags: vec![tag("inside", 3), tag("wall", 2)],
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        tetrahedra: vec![[0, 1, 2, 3]],
+        tetrahedron_tags: vec![0],
+        faces: vec![[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]],
+        face_tags: vec![1; 4],
+    }
+}
+
+#[test]
+fn validate_checks_what_the_type_states() {
+    one_tetrahedron().validate().unwrap();
+    let fails = |change: fn(&mut TetMesh), expected: &str| {
+        let mut mesh = one_tetrahedron();
+        change(&mut mesh);
+        let e = mesh.validate().unwrap_err();
+        assert!(
+            matches!(e, MesherError::InvalidMesh(_)) && e.to_string().contains(expected),
+            "{e}"
+        );
+    };
+    // Inverted, with the canonical rotation kept.
+    fails(
+        |m| m.tetrahedra[0] = [0, 1, 3, 2],
+        "is not positively oriented",
+    );
+    fails(
+        |m| m.vertices[3] = [0.0, 0.0, 0.0],
+        "is not positively oriented",
+    );
+    // An even permutation: the orientation kept, not the rotation.
+    fails(
+        |m| m.tetrahedra[0] = [1, 0, 3, 2],
+        "is not in its canonical rotation",
+    );
+    fails(|m| m.faces.swap(0, 1), "is out of order or repeated");
+    fails(|m| m.faces[1] = [0, 1, 2], "is out of order or repeated");
+    fails(
+        |m| {
+            m.tags.push(tag("other", 2));
+            m.face_tags[0] = 2;
+        },
+        "is out of order or repeated",
+    );
+}
+
+#[test]
 fn untagged_face_is_an_error() {
     let e = generate_volume(&cylinder(false)).unwrap_err();
     let MesherError::UntaggedFace { at } = e else {
@@ -268,7 +382,8 @@ fn untagged_face_is_an_error() {
 #[test]
 fn straight_lobule_is_a_prism() {
     let spec = prism_spec();
-    let mesh = prism_mesh();
+    let lobules = Lobules3d::new(&spec).unwrap();
+    let (mesh, quality) = generate_volume(&lobules.domain(&spec)).unwrap();
     let (radius, rc, rk) = (100.0f64, 15.0f64, 12.0f64);
     let height = spec.axial.as_ref().unwrap().height_um;
     let exact =
@@ -289,8 +404,6 @@ fn straight_lobule_is_a_prism() {
         assert!(faces_of(&mesh, name).count() > 0, "{name}");
     }
     assert_eq!(mesh.faces.len(), boundary_faces(&mesh).len());
-    let quality = mesh.quality(None).unwrap();
-    assert_eq!(quality.components, 1);
     // Every vertex of the central wall within tol = h_w^2 / (4 r) of the straight axis, h_w =
     // min(wall_um, 2 pi r / 12).
     let h_w = spec.size.wall_um.min(2.0 * PI * rc / 12.0);
@@ -300,7 +413,35 @@ fn straight_lobule_is_a_prism() {
             assert!((x[0].hypot(x[1]) - rc).abs() <= tol, "{x:?}");
         }
     }
+
+    // The quality fits the mesh; without the domain, the measures against it are left out.
+    assert_eq!(quality.tetrahedra, mesh.tetrahedra.len());
+    assert_eq!(quality.vertices, mesh.vertices.len());
+    assert_eq!(quality.components, 1);
+    assert!(
+        0.0 < quality.min_dihedral_deg
+            && quality.min_dihedral_deg <= quality.max_dihedral_deg
+            && quality.max_dihedral_deg < 180.0,
+        "{quality:?}"
+    );
+    assert!((0.0..=1.0).contains(&quality.dihedral_15_share));
+    let at = quality.min_dihedral_at.unwrap();
+    assert!((0.0..=height).contains(&at[2]), "{at:?}");
+    assert!(quality.edge_ratio.is_some() && quality.wall_deviation.is_some());
+    let without = mesh.quality(None).unwrap();
+    assert_eq!((without.edge_ratio, without.wall_deviation), (None, None));
+    assert_eq!(without.min_dihedral_deg, quality.min_dihedral_deg);
+    eprintln!("{quality:?}");
+
+    // The mesh, bit for bit, on this target (the 3D twin of `fixture_mesh_is_stable` of
+    // `tests/mesher.rs`): a change of the mesher, of Mmg or of its build shows here.
+    let h = hash(&mesh);
+    assert_eq!(h, FIXTURE_HASH_3D, "{h:#018x}");
 }
+
+/// The hash of the mesh of [`prism_spec`] (x86_64 Linux, the native PETSc builds and their Mmg;
+/// see `docs/development.md` for the check on both legs of CI).
+const FIXTURE_HASH_3D: u64 = 0x19fa3ef115ebb965;
 
 #[test]
 fn mesh_is_deterministic() {
@@ -316,48 +457,47 @@ fn mesh_is_deterministic() {
     assert_eq!(quality.components, 1);
     assert!(quality.wall_deviation.unwrap() <= 1.0, "{quality:?}");
     eprintln!("{quality:?}");
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let h = hash(&prism_mesh());
-        assert_eq!(h, FIXTURE_HASH_3D, "{h:#018x}");
-    }
-}
-
-/// The hash of [`prism_mesh`] (x86_64 Linux, the native PETSc builds and their Mmg).
-#[cfg(not(target_arch = "wasm32"))]
-const FIXTURE_HASH_3D: u64 = 0x19fa3ef115ebb965;
-
-#[test]
-fn quality_counts_fit_the_mesh() {
-    let spec = prism_spec();
-    let lobules = Lobules3d::new(&spec).unwrap();
-    let domain = lobules.domain(&spec);
-    let (mesh, quality) = generate_volume(&domain).unwrap();
-    assert_eq!(quality.tetrahedra, mesh.tetrahedra.len());
-    assert_eq!(quality.vertices, mesh.vertices.len());
-    assert!(
-        0.0 < quality.min_dihedral_deg
-            && quality.min_dihedral_deg <= quality.max_dihedral_deg
-            && quality.max_dihedral_deg < 180.0,
-        "{quality:?}"
-    );
-    assert!((0.0..=1.0).contains(&quality.dihedral_15_share));
-    assert!(quality.edge_ratio.is_some() && quality.wall_deviation.is_some());
-    let without = mesh.quality(None).unwrap();
-    assert_eq!((without.edge_ratio, without.wall_deviation), (None, None));
-    assert_eq!(without.min_dihedral_deg, quality.min_dihedral_deg);
-    eprintln!("{quality:?}");
 }
 
 /// Prints the quality of a heavy mesh, its time, and whether it meets the goal of the dihedral
 /// angles (every one at least 5 degrees, 99.9 % at least 15): a miss is reported, not asserted.
-fn report(name: &str, quality: &TetQuality, seconds: f64) {
+/// With the lobules, also where the tetrahedron of the smallest angle sits ([`worst_place`]).
+fn report(name: &str, quality: &TetQuality, seconds: f64, lobules: Option<&Lobules3d>) {
     let goal = quality.min_dihedral_deg >= 5.0 && quality.dihedral_15_share >= 0.999;
     eprintln!("{name}: {quality:?}");
     eprintln!(
         "{name}: {seconds:.1} s; goal (min 5 deg, 99.9 % at 15 deg): {}",
         if goal { "met" } else { "MISSED" }
     );
+    if let (Some(lobules), Some(at)) = (lobules, quality.min_dihedral_at) {
+        eprintln!("{name}: smallest angle {}", worst_place(lobules, at));
+    }
+}
+
+/// Where `x` sits in `lobules`: its distances from the nearest vessel wall (and the tilt of that
+/// vessel's axis from z there), from the lateral border and from the nearer plane.
+fn worst_place(lobules: &Lobules3d, x: P3) -> String {
+    let (d, vessel) = lobules.vessel_distance(x);
+    let (kind, axis) = match vessel {
+        Vessel::Central(i) => (format!("central {i}"), &lobules.centrals()[i]),
+        Vessel::Portal(i) => (format!("portal {i}"), &lobules.portals()[i]),
+    };
+    let n = axis.nearest(x);
+    let (a, b) = ((n.t - 1e-6).max(0.0), (n.t + 1e-6).min(1.0));
+    let tangent = sub(axis.at(n.segment, b), axis.at(n.segment, a));
+    let tilt = tangent[0].hypot(tangent[1]).atan2(tangent[2].abs());
+    let heights = lobules.heights();
+    let height = heights[heights.len() - 1];
+    format!(
+        "at ({:.1}, {:.1}, {:.1}) um: {d:.2} um from the wall of {kind} (axis tilt {:.1} deg), \
+         {:.2} um from the border, {:.2} um from the nearer plane",
+        x[0],
+        x[1],
+        x[2],
+        tilt.to_degrees(),
+        lobules.border_distance(x),
+        x[2].min(height - x[2]),
+    )
 }
 
 #[test]
@@ -369,7 +509,13 @@ fn ring_1_faces_are_tagged_and_connected() {
     spec.size.interior_um = 16.0;
     let start = Instant::now();
     let (mesh, quality) = mesh_of(&spec).unwrap();
-    report("rings 1", &quality, start.elapsed().as_secs_f64());
+    let lobules = Lobules3d::new(&spec).unwrap();
+    report(
+        "rings 1",
+        &quality,
+        start.elapsed().as_secs_f64(),
+        Some(&lobules),
+    );
     assert_eq!(quality.components, 1);
     assert!(quality.wall_deviation.unwrap() <= 1.0, "{quality:?}");
     let on_plane = |f: [u32; 3]| {
@@ -385,31 +531,34 @@ fn ring_1_faces_are_tagged_and_connected() {
 #[ignore = "release only: scripts/check.sh runs it"]
 fn edge_specs_mesh_or_refuse() {
     // The largest radii the 2D check allows at the largest jitter: the 3D generator meshes them
-    // or refuses them by its checks, never another error.
-    for seed in 0..4 {
-        let mut spec = spec3(100.0, 1, 0.25, seed, 20.0, 300.0);
-        spec.centre.radius_um = 13.0;
-        spec.corner.radius_um = 11.0;
-        spec.size.wall_um = 8.0;
-        spec.size.interior_um = 16.0;
-        Lobules::new(&spec).unwrap();
-        let start = Instant::now();
-        match mesh_of(&spec) {
-            Ok((_, quality)) => {
-                report(
-                    &format!("edge seed {seed}"),
-                    &quality,
-                    start.elapsed().as_secs_f64(),
-                );
-                assert_eq!(quality.components, 1, "seed {seed}");
-                assert!(quality.wall_deviation.unwrap() <= 1.0, "seed {seed}");
+    // or refuses them by its checks, never another error. In one interval of the control
+    // heights the axes are straight, tilted by up to atan(50 / H) (jitter 0.25 of R 100 at both
+    // ends): 51 deg at the briefed H 40, 68 deg at H 20.
+    for height in [40.0, 20.0] {
+        for seed in 0..4 {
+            let name = format!("edge H {height} seed {seed}");
+            let mut spec = spec3(100.0, 1, 0.25, seed, height, 300.0);
+            spec.centre.radius_um = 13.0;
+            spec.corner.radius_um = 11.0;
+            spec.size.wall_um = 8.0;
+            spec.size.interior_um = 16.0;
+            Lobules::new(&spec).unwrap();
+            let start = Instant::now();
+            match mesh_of(&spec) {
+                Ok((_, quality)) => {
+                    let lobules = Lobules3d::new(&spec).unwrap();
+                    let seconds = start.elapsed().as_secs_f64();
+                    report(&name, &quality, seconds, Some(&lobules));
+                    assert_eq!(quality.components, 1, "{name}");
+                    assert!(quality.wall_deviation.unwrap() <= 1.0, "{name}");
+                }
+                Err(
+                    e @ (MesherError::VesselsTooClose { .. }
+                    | MesherError::VesselReachesBorder { .. }
+                    | MesherError::VesselBendsTooTightly { .. }),
+                ) => eprintln!("{name}: refused: {e}"),
+                Err(e) => panic!("{name}: {e}"),
             }
-            Err(
-                e @ (MesherError::VesselsTooClose { .. }
-                | MesherError::VesselReachesBorder { .. }
-                | MesherError::VesselBendsTooTightly { .. }),
-            ) => eprintln!("edge seed {seed}: refused: {e}"),
-            Err(e) => panic!("seed {seed}: {e}"),
         }
     }
 }
@@ -423,7 +572,13 @@ fn lobule_3d_quality_heavy() {
     spec.corner.radius_um = 25.0;
     let start = Instant::now();
     let (_, quality) = mesh_of(&spec).unwrap();
-    report("default slab", &quality, start.elapsed().as_secs_f64());
+    let lobules = Lobules3d::new(&spec).unwrap();
+    report(
+        "default slab",
+        &quality,
+        start.elapsed().as_secs_f64(),
+        Some(&lobules),
+    );
     assert_eq!(quality.components, 1);
     assert!(quality.min_dihedral_deg > 0.0, "{quality:?}");
     assert!(quality.wall_deviation.unwrap() <= 1.0, "{quality:?}");
@@ -433,7 +588,12 @@ fn lobule_3d_quality_heavy() {
     domain.surfaces[1].distance = Box::new(|x| x[2] - 100.0);
     let start = Instant::now();
     let (mesh, quality) = generate_volume(&domain).unwrap();
-    report("cylinder H 100", &quality, start.elapsed().as_secs_f64());
+    report(
+        "cylinder H 100",
+        &quality,
+        start.elapsed().as_secs_f64(),
+        None,
+    );
     let exact = PI * (90f64.powi(2) - 30f64.powi(2)) * 100.0;
     let v = total_volume(&mesh);
     assert!(((v - exact) / exact).abs() <= 5e-3, "volume {v} vs {exact}");

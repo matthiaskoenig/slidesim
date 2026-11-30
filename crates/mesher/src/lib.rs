@@ -33,6 +33,7 @@ mod size;
 mod tagged;
 mod tetra;
 mod triangulate;
+mod vector;
 mod volume;
 
 pub use adapt::adapt;
@@ -154,6 +155,15 @@ pub enum MesherError {
         at[0], at[1], at[2]
     )]
     UntaggedFace { at: [f64; 3] },
+    /// A mesh of [`generate_volume`] in `count` pieces (tetrahedra joined through their faces),
+    /// not one: a piece cut off at a crease, or a part of the domain which its walls alone bound;
+    /// `at` is the centroid of the first tetrahedron which is not in the piece of the first one.
+    #[error(
+        "the volume mesh falls into {count} pieces, not one: the tetrahedron at ({}, {}, {}) um \
+         is cut off from the first",
+        at[0], at[1], at[2]
+    )]
+    Pieces { count: usize, at: [f64; 3] },
     /// Points which give no [`Curve`]: fewer than 2, not finite, or two consecutive ones equal.
     #[error("curve: {0}")]
     InvalidCurve(String),

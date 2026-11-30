@@ -2,9 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::vector::{P3, cross, dot, sub};
 use crate::{MeshTag, MesherError, VolumeDomain};
-
-type P3 = [f64; 3];
 
 /// A tetrahedral mesh with tags: `tetrahedra` positively oriented
 /// (`(v1 - v0) . ((v2 - v0) x (v3 - v0)) > 0`; rotated to start at their smallest vertex, then at
@@ -25,12 +24,13 @@ pub struct TetMesh {
 }
 
 /// The quality of a tetrahedral mesh: the counts; the smallest and largest dihedral angle in
-/// degrees and the fraction of the dihedral angles (six per tetrahedron) of at least 15 degrees;
-/// the number of pieces of the mesh (tetrahedra connected through their faces); and, against a
-/// [`VolumeDomain`], the largest `|d_s(v)| / tol_s` over the vertices of the tagged faces
-/// (`wall_deviation`, each face against the surface of its tag it lies nearest to: at most 1 for
-/// a mesh of [`generate_volume`](crate::generate_volume), which tags a face only within the
-/// tolerance) and the smallest and largest ratio `l / size(midpoint)` over the edges
+/// degrees, the centroid of the (first) tetrahedron of the smallest one (`None` without
+/// tetrahedra), and the fraction of the dihedral angles (six per tetrahedron) of at least 15
+/// degrees; the number of pieces of the mesh (tetrahedra connected through their faces); and,
+/// against a [`VolumeDomain`], the largest `|d_s(v)| / tol_s` over the vertices of the tagged
+/// faces (`wall_deviation`, each face against the surface of its tag it lies nearest to: at most
+/// 1 for a mesh of [`generate_volume`](crate::generate_volume), which tags a face only within
+/// the tolerance) and the smallest and largest ratio `l / size(midpoint)` over the edges
 /// (`edge_ratio`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TetQuality {
@@ -38,26 +38,11 @@ pub struct TetQuality {
     pub vertices: usize,
     pub min_dihedral_deg: f64,
     pub max_dihedral_deg: f64,
+    pub min_dihedral_at: Option<[f64; 3]>,
     pub dihedral_15_share: f64,
     pub components: usize,
     pub wall_deviation: Option<f64>,
     pub edge_ratio: Option<[f64; 2]>,
-}
-
-pub(crate) fn sub(a: P3, b: P3) -> P3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-pub(crate) fn dot(a: P3, b: P3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn cross(a: P3, b: P3) -> P3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// Six times the signed volume of the tetrahedron `p`: `(p1 - p0) . ((p2 - p0) x (p3 - p0))`.
@@ -139,11 +124,12 @@ fn root(parent: &mut [u32], mut i: u32) -> u32 {
 }
 
 impl TetMesh {
-    /// Whether the arrays fit together: tags of valid names (not reserved) and dimensions 2 or
-    /// 3, at most 65536; finite vertices; one volume tag per tetrahedron and one face tag per
-    /// face; tetrahedra of four distinct vertices; faces `[a, b, c]` with `a < b < c`, each a
-    /// face of a tetrahedron. Errors: [`MesherError::InvalidTag`] or
-    /// [`MesherError::InvalidMesh`].
+    /// Whether the arrays fit together as the type states: tags of valid names (not reserved)
+    /// and dimensions 2 or 3, at most 65536; finite vertices; one volume tag per tetrahedron and
+    /// one face tag per face; tetrahedra of four distinct vertices, positively oriented and in
+    /// their canonical rotation; faces `[a, b, c]` with `a < b < c`, each a face of a
+    /// tetrahedron, sorted by tag and vertices without repeats. Errors:
+    /// [`MesherError::InvalidTag`] or [`MesherError::InvalidMesh`].
     pub fn validate(&self) -> Result<(), MesherError> {
         let bad = |m: String| Err(MesherError::InvalidMesh(m));
         if self.tags.len() > usize::from(u16::MAX) + 1 {
@@ -189,10 +175,29 @@ impl TetMesh {
                     "tetrahedron {i} has the tag {tag}, which is no volume tag"
                 ));
             }
+            let volume = volume6(t.map(|v| self.vertices[v as usize]));
+            if volume.is_nan() || volume <= 0.0 {
+                return bad(format!(
+                    "tetrahedron {i} {t:?} is not positively oriented (6 V = {volume})"
+                ));
+            }
+            if canonical_tetrahedron(*t) != *t {
+                return bad(format!(
+                    "tetrahedron {i} {t:?} is not in its canonical rotation"
+                ));
+            }
             sides.extend(tetrahedron_faces(*t));
         }
         sides.sort_unstable();
+        let mut previous: Option<(u16, [u32; 3])> = None;
         for (f, &tag) in self.faces.iter().zip(&self.face_tags) {
+            if previous.is_some_and(|p| p >= (tag, *f)) {
+                return bad(format!(
+                    "the face {f:?} of the tag {tag} is out of order or repeated (the faces are \
+                     sorted by tag and vertices)"
+                ));
+            }
+            previous = Some((tag, *f));
             if f[0] >= f[1] || f[1] >= f[2] || u64::from(f[2]) >= n {
                 return bad(format!(
                     "the face {f:?} names a vertex which is not there, or is not ordered"
@@ -217,30 +222,23 @@ impl TetMesh {
         self.validate()?;
         let x = |v: u32| self.vertices[v as usize];
         let (mut min, mut max, mut at_least_15) = (f64::INFINITY, 0.0f64, 0usize);
+        let mut min_at = None;
         let limit = 15f64.to_radians();
         for t in &self.tetrahedra {
-            for angle in dihedral_angles(t.map(x)) {
-                min = min.min(angle);
+            let p = t.map(x);
+            for angle in dihedral_angles(p) {
+                if angle < min {
+                    min = angle;
+                    min_at = Some(centroid(p));
+                }
                 max = max.max(angle);
                 at_least_15 += usize::from(angle >= limit);
             }
         }
 
-        // The pieces: the tetrahedra joined through the faces they share.
-        let mut faces: Vec<([u32; 3], u32)> = Vec::with_capacity(4 * self.tetrahedra.len());
-        for (i, &t) in self.tetrahedra.iter().enumerate() {
-            faces.extend(tetrahedron_faces(t).map(|f| (f, i as u32)));
-        }
-        faces.sort_unstable();
-        let mut parent: Vec<u32> = (0..self.tetrahedra.len() as u32).collect();
-        for w in faces.windows(2) {
-            if w[0].0 == w[1].0 {
-                let (a, b) = (root(&mut parent, w[0].1), root(&mut parent, w[1].1));
-                parent[a.max(b) as usize] = a.min(b);
-            }
-        }
-        let components = (0..parent.len() as u32)
-            .filter(|&i| root(&mut parent, i) == i)
+        let pieces = self.pieces();
+        let components = (pieces.iter().enumerate())
+            .filter(|&(i, &p)| p as usize == i)
             .count();
 
         let wall_deviation = domain.map(|domain| self.wall_deviation(domain));
@@ -270,11 +268,32 @@ impl TetMesh {
             vertices: self.vertices.len(),
             min_dihedral_deg: min.to_degrees(),
             max_dihedral_deg: max.to_degrees(),
+            min_dihedral_at: min_at,
             dihedral_15_share: at_least_15 as f64 / angles as f64,
             components,
             wall_deviation,
             edge_ratio,
         })
+    }
+
+    /// The piece of each tetrahedron (tetrahedra joined through the faces they share): the index
+    /// of the first tetrahedron of its piece.
+    pub(crate) fn pieces(&self) -> Vec<u32> {
+        let mut faces: Vec<([u32; 3], u32)> = Vec::with_capacity(4 * self.tetrahedra.len());
+        for (i, &t) in self.tetrahedra.iter().enumerate() {
+            faces.extend(tetrahedron_faces(t).map(|f| (f, i as u32)));
+        }
+        faces.sort_unstable();
+        let mut parent: Vec<u32> = (0..self.tetrahedra.len() as u32).collect();
+        for w in faces.windows(2) {
+            if w[0].0 == w[1].0 {
+                let (a, b) = (root(&mut parent, w[0].1), root(&mut parent, w[1].1));
+                parent[a.max(b) as usize] = a.min(b);
+            }
+        }
+        (0..parent.len() as u32)
+            .map(|i| root(&mut parent, i))
+            .collect()
     }
 
     /// The largest `max_v |d_s(v)| / tol_s` over the tagged faces, each against the surface of

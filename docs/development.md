@@ -390,11 +390,13 @@ viewer's example (`testdata/studies/lobules/viewer_example.study.json`, about 10
 its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site.
 
 Before a pull request is merged, check on its CI run that `fixture_mesh_is_stable`
-(`crates/mesher/tests/mesher.rs`) passed on both legs of the job `check`: it compares the hash of
-the mesher's mesh of a fixture with the stored `FIXTURE_HASH`, so a green leg means the mesh of
-that image (its compiler, MPI and PETSc build) is bit for bit the stored one. Both legs run it in
-the test step; whether the images agree with each other and with a local build is known only
-from that run.
+(`crates/mesher/tests/mesher.rs`) and its 3D twin `straight_lobule_is_a_prism`
+(`crates/mesher/tests/volume.rs`) passed on both legs of the job `check`: they compare the hash
+of the mesher's mesh of a fixture with the stored `FIXTURE_HASH` (triangles, Mmg through PETSc's
+`DMAdaptMetric`) and `FIXTURE_HASH_3D` (tetrahedra, Mmg's own mmg3d and mmg3dls), so a green leg
+means the meshes of that image (its compiler, its libm, MPI and the PETSc and Mmg builds) are bit
+for bit the stored ones. Both legs run them in the test step; whether the images agree with each
+other and with a local build is known only from that run.
 
 ## Benchmarks and end-to-end runs
 

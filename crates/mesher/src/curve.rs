@@ -24,6 +24,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::MesherError;
+use crate::vector::{P3, cross, dot, norm, sub};
 
 /// The absolute tolerance in um of [`closest`] and [`Curve::lowest`]: the smallest distance or
 /// value they find is at most this above the true one.
@@ -31,20 +32,6 @@ pub(crate) const TOLERANCE_UM: f64 = 1e-3;
 
 /// The most pieces a branch and bound splits before it stops with the bounds it has.
 const MAX_SPLITS: usize = 1 << 20;
-
-type P3 = [f64; 3];
-
-fn sub(a: P3, b: P3) -> P3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: P3, b: P3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn norm(a: P3) -> f64 {
-    dot(a, a).sqrt()
-}
 
 /// `sum_k w_k v_k`.
 fn combine<const N: usize>(terms: [(f64, P3); N]) -> P3 {
@@ -526,14 +513,6 @@ impl Curve {
         best.lower = dropped.min(rest).min(best.value);
         best
     }
-}
-
-fn cross(a: P3, b: P3) -> P3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// The distance from the origin to the triangle `t` (Ericson's closest point on a triangle; an

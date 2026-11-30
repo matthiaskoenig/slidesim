@@ -16,8 +16,10 @@
 //! 4. drops the vertices no longer used (the order of the others kept), and rotates each
 //!    tetrahedron to its canonical order (see [`TetMesh`]); one which is not positively oriented
 //!    is an error;
-//! 5. tags each boundary face (a face of one tetrahedron) with the surface it lies on, and
-//!    measures the [`TetQuality`].
+//! 5. tags each boundary face (a face of one tetrahedron) with the surface it lies on, measures
+//!    the [`TetQuality`], and refuses a mesh of more than one piece (one cut off at a crease, or
+//!    a part of the domain bounded by its walls alone, where a problem without a Dirichlet
+//!    boundary has no unique solution).
 //!
 //! Cutting one level set after the other, rather than the smallest of them at once, keeps the
 //! creases where two zero sets meet (a tube and the lateral border of the lobules): the later
@@ -135,6 +137,14 @@ impl<'a> VolumeDomain<'a> {
     }
 }
 
+/// The most vertices of the background grid: with its six tetrahedra per vertex about 1.2 GB,
+/// before Mmg's copy of it. Mmg itself stops at half the physical memory (its default) with an
+/// error ([`MesherError::Mmg`]), so a domain too fine for the memory is an error, not the end of
+/// the process.
+const MAX_BACKGROUND_POINTS: f64 = 1e7;
+
+/// The Kuhn grid of the box of `domain` (see the module): its vertices and its positively
+/// oriented tetrahedra.
 fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherError> {
     let [lo, hi] = domain.bounds;
     let s = domain.background_um;
@@ -142,10 +152,10 @@ fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherE
     let (nx, ny) = (cells(0), cells(1));
     let nz = ((hi[2] - lo[2]) / s).ceil().max(1.0);
     let points = (nx + 1.0) * (ny + 1.0) * (nz + 1.0);
-    // Every index of a vertex fits u32, and the tetrahedra fit memory.
-    if points > f64::from(u32::MAX) / 8.0 {
+    if points > MAX_BACKGROUND_POINTS {
         return invalid(format!(
-            "a background grid of {nx} x {ny} x {nz} cells (spacing {s} um) is too large"
+            "a background grid of {nx} x {ny} x {nz} cells (spacing {s} um) has more than \
+             {MAX_BACKGROUND_POINTS:e} vertices"
         ));
     }
     let (nx, ny, nz) = (nx as u32, ny as u32, nz as u32);
@@ -198,20 +208,36 @@ fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherE
     Ok((vertices, tetrahedra))
 }
 
-/// [`MesherError::InvalidDomain`] unless a level set is negative at every vertex on a side of the
-/// box (so the domain, where all are positive, does not reach it) (the planes `x` and `y` of the Kuhn grid's outer cells, which Mmg's planar remeshing
-/// keeps them on).
+/// [`MesherError::InvalidDomain`] unless every one of the four sides `x` and `y` of the
+/// background grid (one cell outside `bounds` below, at least one above) has a vertex on it and a
+/// level set is negative at each vertex on a side, so that the domain, where all are positive,
+/// does not reach the sides. Mmg's planar remeshing keeps the vertices of a side on its plane.
+///
+/// It looks at the vertices only: two level sets which alternate in sign along a side edge can
+/// leave both positive between its vertices, which shows later as a face on no surface
+/// ([`MesherError::UntaggedFace`]).
 fn check_sides(domain: &VolumeDomain, vertices: &[P3]) -> Result<(), MesherError> {
     let [lo, hi] = domain.bounds;
     let s = domain.background_um;
-    // The sides of the grid: exactly one cell outside the bounds below, at least one above.
     let sides = |i: usize| {
         let n = ((hi[i] - lo[i]) / s).ceil() + 2.0;
         [lo[i] - s, lo[i] - s + n * s]
     };
     let (sx, sy) = (sides(0), sides(1));
-    let near = |v: f64, at: [f64; 2]| at.iter().any(|&a| (v - a).abs() <= 1e-6 * s.max(1.0));
-    for v in vertices.iter().filter(|v| near(v[0], sx) || near(v[1], sy)) {
+    let near = |v: f64, at: f64| (v - at).abs() <= 1e-6 * s.max(1.0);
+    // The sides x = sx[0], x = sx[1], y = sy[0], y = sy[1].
+    let mut found = [false; 4];
+    for v in vertices {
+        let on = [
+            near(v[0], sx[0]),
+            near(v[0], sx[1]),
+            near(v[1], sy[0]),
+            near(v[1], sy[1]),
+        ];
+        if !on.iter().any(|&o| o) {
+            continue;
+        }
+        (found.iter_mut().zip(on)).for_each(|(f, o)| *f |= o);
         let outside = (domain.level_sets.iter()).any(|l| (l.value)(*v) < 0.0);
         if !outside {
             return invalid(format!(
@@ -220,6 +246,12 @@ fn check_sides(domain: &VolumeDomain, vertices: &[P3]) -> Result<(), MesherError
                 v[0], v[1], v[2], domain.bounds
             ));
         }
+    }
+    if let Some(side) = found.iter().position(|&f| !f) {
+        let (axis, at) = [("x", sx[0]), ("x", sx[1]), ("y", sy[0]), ("y", sy[1])][side];
+        return invalid(format!(
+            "no vertex of the adapted background box lies on its side {axis} = {at} um"
+        ));
     }
     Ok(())
 }
@@ -259,8 +291,8 @@ fn positive(vertices: &[P3], tetrahedra: Vec<([u32; 4], i32)>) -> (Vec<P3>, Vec<
 /// positive); [`MesherError::Mmg`] if Mmg fails (step `adapt` or `cut`);
 /// [`MesherError::InvalidMesh`] for a tetrahedron of the result which is not positively
 /// oriented, or a face of more than two tetrahedra; [`MesherError::UntaggedFace`] for a boundary
-/// face which no surface claims; [`MesherError::InvalidTag`] for a tag which cannot become a
-/// DMPlex label.
+/// face which no surface claims; [`MesherError::Pieces`] for a mesh of more than one piece;
+/// [`MesherError::InvalidTag`] for a tag which cannot become a DMPlex label.
 pub fn generate_volume(domain: &VolumeDomain) -> Result<(TetMesh, TetQuality), MesherError> {
     domain.check()?;
     let options = Mmg3dOptions::new(domain.hausdorff_um);
@@ -317,11 +349,25 @@ pub fn generate_volume(domain: &VolumeDomain) -> Result<(TetMesh, TetQuality), M
         face_tags,
     };
     let quality = mesh.quality(Some(domain))?;
+    if quality.components > 1 {
+        // The first tetrahedron of the second piece.
+        let pieces = mesh.pieces();
+        let i = pieces.iter().position(|&p| p != 0).unwrap_or(0);
+        let at = centroid(mesh.tetrahedra[i].map(|v| mesh.vertices[v as usize]));
+        return Err(MesherError::Pieces {
+            count: quality.components,
+            at,
+        });
+    }
     Ok((mesh, quality))
 }
 
 /// The boundary faces of `tetrahedra` (those of one tetrahedron) with the tags of their surfaces
 /// (see the module), sorted by tag and vertices.
+///
+/// It evaluates every surface at every vertex of the boundary: for the lobules (a nearest-point
+/// query on an axis per tube) a cost of the tubes times the boundary vertices, small for rings 0
+/// and 1 (about 34 surfaces), and growing with more rings.
 fn tag_faces(
     domain: &VolumeDomain,
     vertices: &[P3],
