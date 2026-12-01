@@ -80,8 +80,9 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use petsc::{Comm, Dm, Point, Vector};
+use petsc::{Dm, Point, Vector};
 
+use crate::agree::agree;
 use crate::components::Overlap;
 use crate::simplex::Simplex;
 use crate::{Discretization, PdeError, Result};
@@ -194,17 +195,18 @@ impl Fluxes {
     ) -> Result<Fluxes> {
         let dm = disc.dm();
         let dim = disc.dimension();
-        let cells = dm.height_stratum(0)?;
-        let vertices = dm.depth_stratum(0)?;
         let q = disc.points_per_cell();
         let nodes = disc.node_coordinates();
         let points = disc.quadrature_points();
         let weights = disc.quadrature_weights();
+        // Collective on its first call: before the work of this process alone.
         let numbering = dm.cell_numbering()?;
 
         // The cells of this process alone: an error of one process is that of all before the
         // collectives of the patches.
         let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let vertices = dm.depth_stratum(0)?;
             let p = pressure.with_array(<[f64]>::to_vec)?;
             let mut local = Vec::with_capacity(cells.len());
             let mut geometry = Vec::with_capacity(cells.len());
@@ -328,46 +330,6 @@ impl Fluxes {
     }
 }
 
-/// The first error of the processes of `comm`, on every process: `local` where no process has
-/// one, else the error of the lowest process with one, the same variant and text on every process
-/// (a [`PdeError::Unsupported`] and a [`PdeError::Petsc`] as they are, any other error as its
-/// message in a [`PdeError::Unsupported`]). Collective.
-fn agree<T>(comm: &Comm, local: Result<T>) -> Result<T> {
-    let (size, rank) = (comm.size(), comm.rank());
-    // The lowest failing process has the largest `size - rank`.
-    let first = comm.max_int(if local.is_err() {
-        (size - rank) as petsc::sys::PetscInt
-    } else {
-        0
-    })?;
-    if first == 0 {
-        return local;
-    }
-    let root = size - first as usize;
-    // The error of the root as bytes: the PETSc error code (`i32::MIN` for an unsupported
-    // one), then the message. Every process takes the error from them, the root too.
-    let mut bytes = match &local {
-        Err(e) if rank == root => {
-            let (code, message) = match e {
-                PdeError::Petsc(e) => (e.code, e.message.clone()),
-                PdeError::Unsupported(message) => (i32::MIN, message.clone()),
-                e => (i32::MIN, e.to_string()),
-            };
-            [&code.to_le_bytes()[..], message.as_bytes()].concat()
-        }
-        _ => Vec::new(),
-    };
-    comm.broadcast_bytes(root, &mut bytes)?;
-    let (code, message) = bytes.split_at(size_of::<i32>());
-    let code = i32::from_le_bytes(code.try_into().expect("4 bytes"));
-    let message = String::from_utf8_lossy(message).into_owned();
-    Err(if code == i32::MIN {
-        PdeError::Unsupported(message)
-    } else {
-        PdeError::Petsc(petsc::Error { code, message })
-    })
-}
-
 /// `D g` for the symmetric tensor `D` as `[D00, D01, D02, D11, D12, D22]`.
 fn tensor_times(d: &[f64; 6], g: [f64; 3]) -> [f64; 3] {
     let [d00, d01, d02, d11, d12, d22] = *d;
@@ -423,7 +385,6 @@ impl Patches {
     /// The patches of the level `level` (a DM of a level of dimension `dim`, with its labels)
     /// with the records `records` of its local cells and the pressure tags `tags`. Collective.
     fn new(level: &Dm, dim: usize, records: &[Record], tags: &[&str]) -> Result<Patches> {
-        let num_local = level.height_stratum(0)?.len();
         let overlap = Overlap::new(level)?;
         // The records of the cells of the overlap, from the processes of the cells.
         let mut migrated = vec![[0.0; RECORD]; overlap.local().len()];
@@ -437,6 +398,7 @@ impl Patches {
         // The points of this process alone: an error of one process is that of all before the
         // collectives of the solve.
         let mine = || -> Result<_> {
+            let num_local = level.height_stratum(0)?.len();
             let mut marked = Vec::with_capacity(tags.len());
             for &tag in tags {
                 let mut points = BTreeSet::new();
@@ -451,9 +413,9 @@ impl Patches {
                 .clone()
                 .map(|cell| Topology::new(&dm, cell, &vertices, dim))
                 .collect::<Result<Vec<_>>>()?;
-            Ok((marked, cells, topology))
+            Ok((num_local, marked, cells, topology))
         };
-        let (marked, cells, topology) = agree(&dm.comm(), mine())?;
+        let (num_local, marked, cells, topology) = agree(&dm.comm(), mine())?;
         Ok(Patches {
             dm,
             dim,
@@ -470,32 +432,38 @@ impl Patches {
     ///
     /// Errors (on every process): see [`Fluxes::equilibrate`].
     fn solve(&self) -> Result<Vec<Moments>> {
-        let vertices = self.dm.depth_stratum(0)?;
-        let mut moments = vec![[[f64::NAN; 3]; 4]; self.num_local];
-        let mut done = vec![false; vertices.len()];
-        let mut failure = None;
-        // The first pressure tag found inside the domain, the same error on every process.
-        let mut inside: Option<usize> = None;
-        for (oc, local) in self.local.iter().enumerate() {
-            if local.is_none() {
-                continue;
-            }
-            for &z in &self.topology[oc].vertices[..=self.dim] {
-                let seen = &mut done[(z - vertices.start) as usize];
-                if *seen {
+        // The patches of this process alone, the first failure of a patch kept for after the
+        // pressure tags inside the domain.
+        let mine = || -> Result<_> {
+            let vertices = self.dm.depth_stratum(0)?;
+            let mut moments = vec![[[f64::NAN; 3]; 4]; self.num_local];
+            let mut done = vec![false; vertices.len()];
+            let mut failure = None;
+            // The first pressure tag found inside the domain, the same error on every process.
+            let mut inside: Option<usize> = None;
+            for (oc, local) in self.local.iter().enumerate() {
+                if local.is_none() {
                     continue;
                 }
-                *seen = true;
-                match self.solve_patch(z, &mut moments) {
-                    Ok(None) => {}
-                    Ok(Some(tag)) => inside = Some(inside.map_or(tag, |t| t.min(tag))),
-                    Err(e) => {
-                        failure.get_or_insert(e);
+                for &z in &self.topology[oc].vertices[..=self.dim] {
+                    let seen = &mut done[(z - vertices.start) as usize];
+                    if *seen {
+                        continue;
+                    }
+                    *seen = true;
+                    match self.solve_patch(z, &mut moments) {
+                        Ok(None) => {}
+                        Ok(Some(tag)) => inside = Some(inside.map_or(tag, |t| t.min(tag))),
+                        Err(e) => {
+                            failure.get_or_insert(e);
+                        }
                     }
                 }
             }
-        }
+            Ok((moments, failure, inside))
+        };
         let comm = self.dm.comm();
+        let (moments, failure, inside) = agree(&comm, mine())?;
         // The smallest index of such a tag on any process, as the largest of its complement.
         let count = self.tags.len() as petsc::sys::PetscInt;
         let first =
@@ -748,49 +716,7 @@ fn cholesky_solve(a: &mut [f64], m: usize, b: &mut [f64]) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use petsc::Petsc;
-
-    use super::{PdeError, agree, cholesky_solve};
-
-    /// The error of [`agree`] on 2 processes, the same variant and text on both: none where no
-    /// process has one; that of the only process with one, a PETSc error on process 1 and on
-    /// process 0; that of process 0 where both have one.
-    #[test]
-    fn error_agrees_on_2_processes() {
-        const NAME: &str = "fluxes::tests::error_agrees_on_2_processes";
-        if test_support::ranks() == 1 {
-            test_support::parallel(2, &[NAME]);
-            return;
-        }
-        let p = Petsc::init(&[]).unwrap();
-        let comm = p.comm();
-        let rank = comm.rank();
-        const MESSAGE: &str = "a failure of PETSc";
-        let petsc = || {
-            PdeError::Petsc(petsc::Error {
-                code: 63,
-                message: MESSAGE.to_string(),
-            })
-        };
-        let is_petsc =
-            |e: &PdeError| matches!(e, PdeError::Petsc(e) if e.code == 63 && e.message == MESSAGE);
-        assert_eq!(agree(&comm, Ok(rank)).unwrap(), rank);
-        for root in [1, 0] {
-            let local = if rank == root { Err(petsc()) } else { Ok(()) };
-            let e = agree(&comm, local).unwrap_err();
-            assert!(is_petsc(&e), "process {rank}, failure on {root}: {e}");
-        }
-        let local: Result<(), _> = Err(if rank == 0 {
-            PdeError::Unsupported("a patch".to_string())
-        } else {
-            petsc()
-        });
-        let e = agree(&comm, local).unwrap_err();
-        assert!(
-            matches!(&e, PdeError::Unsupported(m) if m == "a patch"),
-            "process {rank}: {e}"
-        );
-    }
+    use super::cholesky_solve;
 
     /// The Laplacian of a path of three cells with a free facet at the first: solved exactly.
     #[test]

@@ -6,7 +6,8 @@ use std::ops::Range;
 
 use petsc::{Dm, Point, Sf};
 
-use crate::Result;
+use crate::agree::agree;
+use crate::{PdeError, Result};
 
 /// A level of a mesh (distributed without overlap) distributed again with an overlap of one cell
 /// ([`Dm::distribute_overlap`]): every cell which shares a point with a cell of this process is
@@ -24,9 +25,13 @@ pub(crate) struct Overlap {
 
 impl Overlap {
     /// The level `level` (a DM of a level of a mesh) with an overlap of one cell. Collective.
+    ///
+    /// Errors (on every process) where one process fails: the callers' next calls are
+    /// collective.
     pub(crate) fn new(level: &Dm) -> Result<Overlap> {
-        let cells = level.height_stratum(0)?;
-        let base = level.clone_mesh()?;
+        let comm = level.comm();
+        let mine = || -> Result<_> { Ok((level.height_stratum(0)?, level.clone_mesh()?)) };
+        let (cells, base) = agree(&comm, mine())?;
         let Some((dm, sf)) = base.distribute_overlap(1)? else {
             return Ok(Overlap {
                 dm: base,
@@ -35,16 +40,20 @@ impl Overlap {
                 cells,
             });
         };
-        let overlap_cells = dm.height_stratum(0)?;
-        let (_, graph) = sf.graph()?;
-        let rank = dm.comm().rank();
-        let mut local = vec![None; overlap_cells.len()];
-        for l in &graph {
-            if l.rank == rank && overlap_cells.contains(&l.leaf) && cells.contains(&l.root) {
-                local[(l.leaf - overlap_cells.start) as usize] =
-                    Some((l.root - cells.start) as usize);
+        let mine = || -> Result<_> {
+            let overlap_cells = dm.height_stratum(0)?;
+            let (_, graph) = sf.graph()?;
+            let rank = comm.rank();
+            let mut local = vec![None; overlap_cells.len()];
+            for l in &graph {
+                if l.rank == rank && overlap_cells.contains(&l.leaf) && cells.contains(&l.root) {
+                    local[(l.leaf - overlap_cells.start) as usize] =
+                        Some((l.root - cells.start) as usize);
+                }
             }
-        }
+            Ok(local)
+        };
+        let local = agree(&comm, mine())?;
         Ok(Overlap {
             dm,
             sf: Some(sf),
@@ -72,20 +81,36 @@ impl Overlap {
 
     /// The values `values` of the cells of the level (one per cell, on every process) at the
     /// cells of [`Overlap::dm`], each from the process of the cell. Collective.
+    ///
+    /// Errors (on every process) [`PdeError::Unsupported`] where a process has not one value per
+    /// cell.
     pub(crate) fn values(&self, values: &[f64]) -> Result<Vec<f64>> {
-        let Some(sf) = &self.sf else {
+        let mine = || -> Result<_> {
+            if values.len() != self.cells.len() {
+                return Err(PdeError::Unsupported(format!(
+                    "{} values for the {} cells of the level",
+                    values.len(),
+                    self.cells.len()
+                )));
+            }
+            let Some(sf) = &self.sf else {
+                return Ok(None);
+            };
+            let overlap_cells = self.dm.height_stratum(0)?;
+            let (roots, graph) = sf.graph()?;
+            let chart = graph
+                .iter()
+                .map(|l| l.leaf as usize + 1)
+                .chain([overlap_cells.end as usize])
+                .max()
+                .unwrap_or(0);
+            let mut root = vec![0.0; roots];
+            root[self.cells.start as usize..self.cells.end as usize].copy_from_slice(values);
+            Ok(Some((sf, root, chart, overlap_cells)))
+        };
+        let Some((sf, root, chart, overlap_cells)) = agree(&self.dm.comm(), mine())? else {
             return Ok(values.to_vec());
         };
-        let overlap_cells = self.dm.height_stratum(0)?;
-        let (roots, graph) = sf.graph()?;
-        let chart = graph
-            .iter()
-            .map(|l| l.leaf as usize + 1)
-            .chain([overlap_cells.end as usize])
-            .max()
-            .unwrap_or(0);
-        let mut root = vec![0.0; roots];
-        root[self.cells.start as usize..self.cells.end as usize].copy_from_slice(values);
         let mut leaf = vec![0.0; chart];
         sf.bcast(&root, &mut leaf)?;
         Ok(leaf[overlap_cells.start as usize..overlap_cells.end as usize].to_vec())
@@ -183,4 +208,60 @@ fn joined_cells(dm: &Dm) -> Result<Vec<usize>> {
         joined.push(group[root]);
     }
     Ok(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use ceed::{Ceed, DEFAULT_RESOURCE};
+    use mesh::Mesh;
+    use mesher::{GeneratedMesh, TetMesh};
+    use petsc::Petsc;
+
+    use super::*;
+    use crate::{Discretization, PdeError};
+
+    /// A failure of one process before the broadcast of [`Overlap::values`] (process 1 gives one
+    /// value too many) is the error of both processes, the same, and neither waits for the other:
+    /// the other process does not enter the broadcast alone.
+    #[test]
+    fn overlap_error_agrees_on_2_processes() {
+        const NAME: &str = "components::tests::overlap_error_agrees_on_2_processes";
+        if test_support::ranks() == 1 {
+            test_support::parallel(2, &[NAME]);
+            return;
+        }
+        let p = Petsc::init(&[]).unwrap();
+        let sides = ["left", "right", "bottom", "top", "front", "back"];
+        let cube = TetMesh::kuhn_box([0.0; 3], [1.0; 3], [2; 3], "domain", sides);
+        let generated = (p.comm().rank() == 0).then_some(GeneratedMesh::Tetrahedra(cube));
+        let mesh = Mesh::from_generated(&p, generated.as_ref(), 0).unwrap();
+        let disc = Discretization::new(&mesh, 0, &Ceed::new(DEFAULT_RESOURCE).unwrap(), 1).unwrap();
+        let overlap = Overlap::new(disc.dm()).unwrap();
+        let rank = p.comm().rank();
+        let cells = disc.dm().height_stratum(0).unwrap().len();
+        // Every process has cells of the 48 tetrahedra.
+        let all = p.comm().sum_int(cells as petsc::sys::PetscInt).unwrap();
+        assert!(cells > 0 && all == 48, "{cells} of {all}");
+        let fine = overlap.values(&vec![1.0; cells]).unwrap();
+        assert_eq!(fine.len(), overlap.local().len());
+        assert!(fine.iter().all(|&v| v == 1.0));
+
+        let e = overlap.values(&vec![1.0; cells + rank]).unwrap_err();
+        let expected = p
+            .comm()
+            .max_int(if rank == 1 {
+                cells as petsc::sys::PetscInt
+            } else {
+                0
+            })
+            .unwrap();
+        let message = format!(
+            "{} values for the {expected} cells of the level",
+            expected + 1
+        );
+        assert!(
+            matches!(&e, PdeError::Unsupported(m) if *m == message),
+            "process {rank}: {e}"
+        );
+    }
 }

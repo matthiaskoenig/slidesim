@@ -49,6 +49,7 @@
 //! mesh.
 
 mod afc;
+mod agree;
 mod balance;
 mod coefficients;
 mod components;

@@ -10,6 +10,7 @@ use ceed::{Basis, CVector, Ceed, ElemRestriction, EvalMode, FieldVector, Operato
 use mesh::Mesh;
 use petsc::{AsVecMut, Dm, Fe, InsertMode, LocalOffsets, Matrix, ShellOperator, Vector, sys};
 
+use crate::agree::agree;
 use crate::components::components;
 use crate::qfunctions::{Kernels, kernels};
 use crate::simplex::Simplex;
@@ -566,56 +567,66 @@ impl Discretization {
     /// many of its vertices as the dimension.
     pub fn boundary_load(&self, fluxes: &[(&str, f64)]) -> Result<Vector> {
         let dm = &self.shared.dm;
-        let cells = dm.height_stratum(0)?;
-        let facets = dm.height_stratum(1)?;
-        let ghosts = dm.ghost_points()?;
-        let mut tagged = Vec::with_capacity(fluxes.len());
-        for &(tag, _) in fluxes {
-            let mut points = BTreeSet::new();
-            for value in dm.label_values(tag)? {
-                points.extend(dm.stratum_points(tag, value)?);
+        let comm = dm.comm();
+        // The points of the tags on this process, and the first tag which marks cells here.
+        let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let mut tagged = Vec::with_capacity(fluxes.len());
+            let mut marking = None;
+            for (k, &(tag, _)) in fluxes.iter().enumerate() {
+                let mut points = BTreeSet::new();
+                for value in dm.label_values(tag)? {
+                    points.extend(dm.stratum_points(tag, value)?);
+                }
+                if marking.is_none() && points.iter().any(|p| cells.contains(p)) {
+                    marking = Some(k);
+                }
+                tagged.push(points);
             }
-            let marks_cells = points.iter().any(|p| cells.contains(p));
-            if dm.comm().max_int(marks_cells.into())? > 0 {
-                return Err(PdeError::Unsupported(format!(
-                    "a boundary flux on tag '{tag}', which marks cells"
-                )));
-            }
-            tagged.push(points);
+            Ok((tagged, marking))
+        };
+        let (tagged, marking) = agree(&comm, mine())?;
+        // The first tag which marks cells on any process, as the largest of its complement.
+        let count = fluxes.len() as sys::PetscInt;
+        let first = count - comm.max_int(marking.map_or(0, |k| count - k as sys::PetscInt))?;
+        if first < count {
+            return Err(PdeError::Unsupported(format!(
+                "a boundary flux on tag '{}', which marks cells",
+                fluxes[first as usize].0
+            )));
         }
         // P1 on a facet F of measure |F|: q |F| / dim to each of its dim vertices.
-        let vertices = dm.depth_stratum(0)?;
-        let mut contributions = Vec::new();
-        let mut failure = None;
-        for (&(tag, q), points) in fluxes.iter().zip(tagged) {
-            for point in points {
-                if !facets.contains(&point) || ghosts.binary_search(&point).is_ok() {
-                    continue;
-                }
-                let facet = match dm.support(point)?.first() {
-                    Some(&cell) if cells.contains(&cell) => {
-                        self.facet(point, (cell - cells.start) as usize, &vertices)?
+        let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let facets = dm.height_stratum(1)?;
+            let ghosts = dm.ghost_points()?;
+            let vertices = dm.depth_stratum(0)?;
+            let mut contributions = Vec::new();
+            for (&(tag, q), points) in fluxes.iter().zip(tagged) {
+                for point in points {
+                    if !facets.contains(&point) || ghosts.binary_search(&point).is_ok() {
+                        continue;
                     }
-                    _ => None,
-                };
-                let Some(facet) = facet else {
-                    failure.get_or_insert(format!(
-                        "facet {point} of tag '{tag}' without a cell of its vertices"
-                    ));
-                    continue;
-                };
-                let [nx, ny, nz] = facet.normal;
-                let measure = nx.hypot(ny).hypot(nz);
-                let share = q * measure / self.shared.dim as f64;
-                contributions.extend(facet.vertices().iter().map(|&i| (i, share)));
+                    let facet = match dm.support(point)?.first() {
+                        Some(&cell) if cells.contains(&cell) => {
+                            self.facet(point, (cell - cells.start) as usize, &vertices)?
+                        }
+                        _ => None,
+                    };
+                    let Some(facet) = facet else {
+                        return Err(PdeError::Unsupported(format!(
+                            "facet {point} of tag '{tag}' without a cell of its vertices"
+                        )));
+                    };
+                    let [nx, ny, nz] = facet.normal;
+                    let measure = nx.hypot(ny).hypot(nz);
+                    let share = q * measure / self.shared.dim as f64;
+                    contributions.extend(facet.vertices().iter().map(|&i| (i, share)));
+                }
             }
-        }
-        if dm.comm().max_int(failure.is_some().into())? > 0 {
-            return Err(PdeError::Unsupported(failure.unwrap_or_else(|| {
-                "a facet of a flux tag without a cell of its vertices, on another process"
-                    .to_string()
-            })));
-        }
+            Ok(contributions)
+        };
+        let contributions = agree(&comm, mine())?;
         let mut local = self.local_vector()?;
         local.with_array_mut(|values| {
             values.fill(0.0);
@@ -636,39 +647,34 @@ impl Discretization {
     /// local cell and as many vertices as the dimension.
     pub(crate) fn boundary_facets(&self) -> Result<Vec<BoundaryFacet>> {
         let dm = &self.shared.dm;
-        let cells = dm.height_stratum(0)?;
-        let ghosts = dm.ghost_points()?;
-        let vertices = dm.depth_stratum(0)?;
-        let mut facets = Vec::new();
-        let mut failure = None;
-        for point in dm.boundary_faces()? {
-            if ghosts.binary_search(&point).is_ok() {
-                continue;
-            }
-            let support = dm.support(point)?;
-            let facet = match support.as_slice() {
-                &[cell] if cells.contains(&cell) => {
-                    self.facet(point, (cell - cells.start) as usize, &vertices)?
+        let faces = dm.boundary_faces()?;
+        let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let ghosts = dm.ghost_points()?;
+            let vertices = dm.depth_stratum(0)?;
+            let mut facets = Vec::new();
+            for point in faces {
+                if ghosts.binary_search(&point).is_ok() {
+                    continue;
                 }
-                _ => None,
-            };
-            match facet {
-                Some(facet) => facets.push(facet),
-                None => {
-                    failure.get_or_insert(format!(
+                let support = dm.support(point)?;
+                let facet = match support.as_slice() {
+                    &[cell] if cells.contains(&cell) => {
+                        self.facet(point, (cell - cells.start) as usize, &vertices)?
+                    }
+                    _ => None,
+                };
+                let Some(facet) = facet else {
+                    return Err(PdeError::Unsupported(format!(
                         "boundary facet {point} with {} cells, or not of the vertices of its cell",
                         support.len()
-                    ));
-                }
+                    )));
+                };
+                facets.push(facet);
             }
-        }
-        if dm.comm().max_int(failure.is_some().into())? > 0 {
-            return Err(PdeError::Unsupported(failure.unwrap_or_else(|| {
-                "a boundary facet which is not of one cell and its vertices, on another process"
-                    .to_string()
-            })));
-        }
-        Ok(facets)
+            Ok(facets)
+        };
+        agree(&dm.comm(), mine())
     }
 
     /// The facet `point` of the local cell `cell`, with its outward normal from the cell (the
