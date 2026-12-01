@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use contracts::{VesselSize, VesselSpec};
 use mesher::generate_volume;
-use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels};
+use vessels::{CREASE_OVER_SIZE, RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels};
 
 /// Micrometres per millimetre. The files are in mm, the geometry is in um.
 const MM: f64 = 1000.0;
@@ -151,6 +151,28 @@ fn every_tag_is_present_and_its_dimension_is_right() {
             .iter()
             .all(|&t| { mesh.tags[usize::from(t)].name == "tissue" })
     );
+}
+
+#[test]
+fn a_wall_takes_a_crease_allowance_of_more_than_one_element() {
+    // A crease displaces Mmg's cut by more than one element: measured at 1.04, 1.08 and 1.15 of
+    // the element size on set 10 against an allowance of exactly one, each of them a boundary
+    // face the tagging then had to refuse. The allowance is CREASE_OVER_SIZE elements.
+    let vessels = Vessels::new(&four_trees(), 0.0).unwrap();
+    let spec = spec(1200.0, 0.0, false);
+    let domain = vessels.domain(&spec).unwrap();
+
+    // The walls of the fixture, of radius 80 and 50 um: wall sizes 40 and 30 um at wall_um 30,
+    // so crease allowances of 60 and 45 um, both above their chord tolerances of 10 and 9.
+    let wall_tags = [4u16, 5];
+    let mut creases: Vec<f64> = (domain.level_sets[1].surfaces.iter())
+        .filter(|s| wall_tags.contains(&s.tag))
+        .map(|s| s.crease_tol)
+        .collect();
+    creases.sort_by(f64::total_cmp);
+    creases.dedup();
+    assert_eq!(creases, [45.0, 60.0]);
+    assert_eq!(CREASE_OVER_SIZE, 1.5);
 }
 
 #[test]

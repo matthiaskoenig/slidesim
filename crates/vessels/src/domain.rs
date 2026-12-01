@@ -22,6 +22,21 @@ pub const WALL_OVER_RADIUS: f64 = 0.5;
 /// Mmg does not have to flatten it.
 pub const GRADING: f64 = 0.3;
 
+/// How far a crease displaces Mmg's cut, as a multiple of the element size there, and so the
+/// allowance a surface with a crease on it takes for a face no surface claims within its own
+/// tolerance (see [`mesher::Surface::crease_tol`]).
+///
+/// A crease is a sharp feature: the cut strays there by a fraction of an element however fine the
+/// mesh is, and the error does not fall with `h^2 / r` the way a chord does. One element is not
+/// enough. Measured on set 10 at 1.04, 1.08 and 1.15 times the element size, each of them a
+/// boundary face the tagging then had to refuse, and once at 1.40 times the element the face was
+/// actually cut in (a wall 594.483 um off with a longest edge of 424.125 um). This value covers
+/// all four with a margin of about a third. An overrun beyond it is a
+/// `MesherError::UntaggedFace` naming the wall and its distance, never a wrong tag: the crease
+/// allowance is offered only to a face no surface claims within its own tolerance, so a disc,
+/// whose faces lie within its own, keeps them.
+pub const CREASE_OVER_SIZE: f64 = 1.5;
+
 /// The chord, as a multiple of the target element size, whose distance from a wall's own circle
 /// bounds how far Mmg's cut strays from it: a wall's tolerance is `(LONGEST_EDGE h)^2 / (8 r)`.
 ///
@@ -227,9 +242,11 @@ impl Vessels {
             // Where two lumina cross, and at every joint of a tree, the union has a concave
             // crease, and the cut strays there by a fraction of an element however fine the
             // mesh is. Measured on set 10 at 0.26 and 0.29 of the element size, against a chord
-            // tolerance of 0.125 of it. A whole element is the same allowance the disc rim
-            // takes, and it costs nothing at a disc, which claims first.
-            let crease_tol = tol.max(wall_size(capsule.r));
+            // tolerance of 0.125 of it, and at more than a whole element three times over; see
+            // CREASE_OVER_SIZE. It costs a disc nothing, because a disc claims its own faces
+            // within its own tolerance and the crease allowance is offered only to a face no
+            // surface claims that way.
+            let crease_tol = tol.max(CREASE_OVER_SIZE * wall_size(capsule.r));
             let [blo, bhi] = capsule.bounds();
             let margin = 2.0 * crease_tol;
             Surface {

@@ -515,9 +515,17 @@ a fraction of an element size however fine the mesh is: the feature is sharp, so
 not fall with `h^2 / r` the way a chord does. Meshing set 10 ran into this twice, at 1.15 and 1.04
 times a wall's chord tolerance, which is 0.26 and 0.29 of an element against a tolerance of 0.125
 of one. A surface therefore states a second tolerance, `crease_tol`, used only for a face that no
-surface claims within its own: the walls take a whole element, which is the allowance the disc rim
-already takes, and it costs a disc nothing because a disc claims first. Every other surface, here
-and in the lobules, has `crease_tol` equal to its `tol`.
+surface claims within its own, and it costs a disc nothing because a disc claims its own faces
+within its own tolerance. Every other surface, here and in the lobules, has `crease_tol` equal to
+its `tol`.
+
+A first version gave the walls exactly one element, which is the allowance the disc rim takes.
+Measurement since then says one element is not enough: a wall face came out 1.04 times its
+allowance off at `GRADING` 0.6 and 1.08 times at 1.0, and the first of those was cut in an element
+whose longest edge was 424.125 um against a requested size of 573.000 um, so the displacement was
+1.40 of the element the face was actually in and the mesh had met the size field with room to
+spare. The allowance is therefore `CREASE_OVER_SIZE = 1.5` elements, which covers all four
+measurements with a margin of about a third.
 
 #### The cutoff prunes, and the terminals move with it
 
