@@ -132,8 +132,11 @@ What this changes against the disc:
 
 - **A bead exists whether or not its vessel is meshed.** A terminal on a branch below the cutoff
   is a sphere standing alone in the tissue. A terminal on a meshed branch is a sphere merged into
-  the end of its capsule, and the preterminal capsule is truncated at the bead's centre plane
-  exactly as it is truncated at a disc today, so the lumen does not bulge past the terminal.
+  the end of its capsule. Nothing is truncated: a capsule already ends in a ball of its own
+  radius at the terminal node, and the bead is a sphere of at least that radius at the same
+  point, so the bead covers the end ball and the union does not reach past the terminal. (The
+  disc needed a cutting plane because it was flat and the end ball bulged past it; the bead
+  removes that whole mechanism, and with it the `planes` of the domain.)
 - **The bead has no rim.** The disc's sharp rim is the reason a disc takes a whole element size
   as its tolerance. A sphere is smooth, so a bead takes a chord tolerance, `(LONGEST_EDGE h)^2 /
   (8 R)`, like a wall. It still meets the capsule in a crease where its vessel is meshed, which
@@ -157,11 +160,35 @@ radius 264 um has 147 times the area. The mesher therefore reports, per terminal
 | `disc_area_mm2` | the true terminal area, `pi r^2` |
 | `bead_radius_um` | `R` as meshed |
 | `bead_area_mm2` | the meshed area of the bead, its cap inside any meshed lumen removed |
+| `unmeshed_branch` | whether the radius cutoff dropped the segment this terminal ends |
 
 A solver prescribing a pressure at a terminal uses `disc_area_mm2 / bead_area_mm2` as the
 transfer correction, in the way a well index corrects a reservoir cell for a wellbore it cannot
 resolve. This design does not choose the solver's form; it guarantees the numbers are there and
 that they are the real geometry, not the meshed one.
+
+#### Measured: a larger bead rescues swallowed terminals
+
+Not anticipated when this was designed, and worth recording. A terminal is *swallowed* when
+another lumen covers its bead, so the bead reaches no tissue and carries no face: that terminal
+is a boundary condition the run does not have. Measured on set 10 in the block
+`[[-15000, -15000, -15000], [120000, 120000, 25000]]`, by bead radius:
+
+| cutoff | `bead_um` | swallowed of 39 |
+|---|---|---|
+| 1300 | 0 (bead = vessel radius) | 33 |
+| 1300 | 1302 | 23 |
+| 1600 | 1641 | 11 |
+| 1600 | 2500 | 8 |
+| 1600 | 4000 | 5 |
+| 1600 | 6000 | 2 |
+
+Swallowing is a property of the data: the terminals of this set sit close to vessels of other
+trees, and a disc at the terminal node is inside a neighbouring lumen whatever the mesh does.
+A larger bead reaches past the swallowing lumen and out into the tissue, so raising `bead_um`
+buys boundary conditions as well as elements. It also widens the gap between `disc_area_mm2`
+and `bead_area_mm2`, which is exactly what the transfer correction is for. `bead_um` is
+therefore a real tuning knob for a study, not only a mesh-cost knob.
 
 ### The porosity field
 
