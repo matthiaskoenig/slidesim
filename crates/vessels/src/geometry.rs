@@ -36,7 +36,7 @@ const UM_PER_MM: f64 = 1000.0;
 /// estimate off the axis-aligned structure of the trees; at a million samples the standard error
 /// is below 0.7 % of a union that fills at least 2 % of its own bounding box, which every real
 /// set does.
-const UNION_SAMPLES_PER_AXIS: usize = 100;
+pub const UNION_SAMPLES_PER_AXIS: usize = 100;
 
 /// The seed of that jitter, fixed so the reported volume is the same on every run.
 const UNION_SEED: u64 = 0x5851_f42d_4c95_7f2d;

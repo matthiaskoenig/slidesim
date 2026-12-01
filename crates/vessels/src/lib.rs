@@ -16,7 +16,8 @@ mod random;
 mod read;
 
 pub use domain::{CREASE_OVER_SIZE, GRADING, MAX_GRADING, TAGS, WALL_OVER_RADIUS, bead_radius};
-pub use geometry::{Capsule, Segment, Terminal, Vessels, radius_um};
+pub use geometry::{Capsule, Segment, Terminal, UNION_SAMPLES_PER_AXIS, Vessels, radius_um};
+pub use porosity::SAMPLES_PER_AXIS;
 pub use read::{
     RawSegment, RawTerminal, RawTree, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees,
 };

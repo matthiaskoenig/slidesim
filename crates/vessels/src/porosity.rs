@@ -23,7 +23,7 @@ type P3 = [f64; 3];
 /// deterministic stratified sample all the same, the same on every run, with no random number
 /// generator and so nothing to seed, and measured against exact plane cuts it is as accurate as
 /// 64 random samples would be.
-const SAMPLES_PER_AXIS: usize = 4;
+pub const SAMPLES_PER_AXIS: usize = 4;
 
 /// The barycentric coordinates of the point of the unit tetrahedron that `(u, v, w)` of the unit
 /// cube folds onto (Rocchini and Cignoni), which maps the cube onto it six to one and so takes a
