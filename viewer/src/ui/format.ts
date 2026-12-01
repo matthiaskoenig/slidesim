@@ -125,6 +125,12 @@ export function formatPosition(um: number): string {
   return um < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text
 }
 
+/** Where a point is, in words: `x 1.0, y 2.0 µm` (and `z` in 3D). */
+export function formatWhere(um: readonly number[]): string {
+  const names = ['x', 'y', 'z']
+  return `${um.map((v, k) => `${names[k] ?? ''} ${formatPosition(v)}`).join(', ')} µm`
+}
+
 /** An id as words: `central_wall` is "central wall". */
 export function readable(id: string): string {
   return id.replace(/_+/g, ' ').trim()

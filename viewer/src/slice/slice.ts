@@ -3,14 +3,22 @@
 // interpolated on the plane exactly (`sliceValues`) without slicing again, and the tetrahedron of
 // each triangle for the cell values.
 //
-// A vertex is below the plane when its coordinate is less than the position, else above (on it
-// counts as above). A tetrahedron with vertices on both sides is cut: each edge from a vertex
-// below to one above gives a point, at the vertex above when that one lies on the plane. Points
-// are shared between the tetrahedra (one per edge, or per vertex on the plane), and a
-// tetrahedron whose cut has fewer than three distinct points (an edge or a vertex in the plane)
-// gives nothing. A face in the plane is cut once: by its tetrahedron below (three vertices on the
-// plane, one below), while the one above has no vertex below. So a plane through vertices, edges
-// or whole faces gives no zero-area and no duplicate triangle.
+// A vertex lies on the plane when it is within `tol` of it (`planeRule`: a millionth of the
+// mesh's extent on the axis, far above the rounding of f32 on the GPU and of a mesher's
+// coordinates, far below a cell), else below or above. On it counts as above. A tetrahedron with
+// vertices on both sides is cut: each edge from a vertex below to one above gives a point, at the
+// vertex above when that one lies on the plane. Points are shared between the tetrahedra (one per
+// edge, or per vertex on the plane), and a tetrahedron whose cut has fewer than three distinct
+// points (an edge or a vertex in the plane) or no area gives nothing; a quad is split along the
+// diagonal which leaves the larger smallest triangle. A face in the plane is cut once: by its
+// tetrahedron below (three vertices on the plane, one below), while the one above has no vertex
+// below. So a plane through vertices, edges or whole faces gives no zero-area and no duplicate
+// triangle.
+//
+// At the mesh's lowest coordinate (within `tol`) a vertex on the plane counts as below instead,
+// and the point of an edge lies at its vertex below when that one is on the plane: the mirror of
+// the rule. So the slice at the lowest bound shows the boundary face there, as the slice at the
+// highest bound does (where every vertex on the plane has its tetrahedron below).
 
 /** The cut of a tetrahedral mesh by the plane `x[axis] = position`. */
 export interface Slice {
@@ -24,6 +32,23 @@ export interface Slice {
   t: Float64Array
   /** `[q]` the tetrahedron of each triangle. */
   tet: Uint32Array
+}
+
+/** How the vertices are classified on a plane (see above). */
+export interface PlaneRule {
+  /** Within this of the plane, um, a vertex lies on it. */
+  tol: number
+  /** On the plane counts as below (at the mesh's lowest coordinate). */
+  mirror: boolean
+}
+
+/** A vertex within this share of the mesh's extent on the axis lies on the plane. */
+export const PLANE_TOL = 1e-6
+
+/** The rule of the plane at `position` on an axis where the mesh spans `lo` to `hi`, um. */
+export function planeRule(lo: number, hi: number, position: number): PlaneRule {
+  const tol = PLANE_TOL * Math.max(hi - lo, 0)
+  return { tol, mirror: position - lo <= tol }
 }
 
 /** The two axes of the plane of `axis`, in increasing order. */
@@ -148,7 +173,21 @@ export function sliceTets(
   // the signed distance of each vertex to the plane, contiguous: most tetrahedra are not cut,
   // and are passed over after reading four of these
   const dist = new Float64Array(V)
-  for (let v = 0; v < V; v++) dist[v] = (vertices[3 * v + axis] ?? 0) - position
+  let lo = Infinity
+  let hi = -Infinity
+  for (let v = 0; v < V; v++) {
+    const x = vertices[3 * v + axis] ?? 0
+    if (x < lo) lo = x
+    if (x > hi) hi = x
+  }
+  const { tol, mirror } = planeRule(lo, hi, position)
+  for (let v = 0; v < V; v++) {
+    const d = (vertices[3 * v + axis] ?? 0) - position
+    dist[v] = Math.abs(d) <= tol ? 0 : d
+  }
+  // at the lowest bound: on the plane counts as below (the mirror rule)
+  const below = mirror ? (x: number) => x <= 0 : (x: number) => x < 0
+  const xy = [0, 0, 0, 0, 0, 0, 0, 0]
   for (let c = 0; c < N; c++) {
     const i0 = cells[4 * c] ?? 0
     const i1 = cells[4 * c + 1] ?? 0
@@ -158,7 +197,8 @@ export function sliceTets(
     const d1 = dist[i1] ?? 0
     const d2 = dist[i2] ?? 0
     const d3 = dist[i3] ?? 0
-    const mask = (d0 < 0 ? 1 : 0) | (d1 < 0 ? 2 : 0) | (d2 < 0 ? 4 : 0) | (d3 < 0 ? 8 : 0)
+    const mask =
+      (below(d0) ? 1 : 0) | (below(d1) ? 2 : 0) | (below(d2) ? 4 : 0) | (below(d3) ? 8 : 0)
     if (mask === 0 || mask === 15) continue
     index[0] = i0
     index[1] = i1
@@ -173,21 +213,23 @@ export function sliceTets(
     for (const [la, lb] of pattern) {
       const a = index[la] ?? 0
       const b = index[lb] ?? 0
+      const da = d[la] ?? 0
       const db = d[lb] ?? 0
-      const onPlane = db === 0
-      const p = ids.find(onPlane ? b : a, b, t.length)
+      // the vertex on the plane, if one is: above by the rule, below by the mirror rule
+      const on = db === 0 ? b : da === 0 ? a : -1
+      const p = on >= 0 ? ids.find(on, on, t.length) : ids.find(a, b, t.length)
       if (p === t.length) {
-        const pd = points.reserve(1)
-        const ed = edge.reserve(1)
+        // two entries per point of `points` and `edge`, one of `t`
+        const pd = points.reserve(2)
+        const ed = edge.reserve(2)
         const td = t.reserve(1)
-        if (onPlane) {
-          ed[2 * p] = b
-          ed[2 * p + 1] = b
+        if (on >= 0) {
+          ed[2 * p] = on
+          ed[2 * p + 1] = on
           td[p] = 0
-          pd[2 * p] = vertices[3 * b + u] ?? 0
-          pd[2 * p + 1] = vertices[3 * b + w] ?? 0
+          pd[2 * p] = vertices[3 * on + u] ?? 0
+          pd[2 * p + 1] = vertices[3 * on + w] ?? 0
         } else {
-          const da = d[la] ?? 0
           const s = da / (da - db)
           ed[2 * p] = a
           ed[2 * p + 1] = b
@@ -208,29 +250,32 @@ export function sliceTets(
     }
     if (distinct < 3) continue
     const P = points.data
-    const p0 = id[0] ?? 0
-    const p1 = id[1] ?? 0
-    const p2 = id[2] ?? 0
-    const p3 = id[3] ?? 0
-    const x0 = P[2 * p0] ?? 0
-    const y0 = P[2 * p0 + 1] ?? 0
-    const a0 =
-      ((P[2 * p1] ?? 0) - x0) * ((P[2 * p2 + 1] ?? 0) - y0) -
-      ((P[2 * p2] ?? 0) - x0) * ((P[2 * p1 + 1] ?? 0) - y0)
-    if (a0 === 0) continue
-    const flip = a0 < 0
+    for (let k = 0; k < distinct; k++) {
+      const p = id[k] ?? 0
+      xy[2 * k] = P[2 * p] ?? 0
+      xy[2 * k + 1] = P[2 * p + 1] ?? 0
+    }
+    // the polygon's area (twice, signed) decides: none, or which way round
+    let area = 0
+    for (let k = 0; k < distinct; k++) {
+      const j = (k + 1) % distinct
+      area += (xy[2 * k] ?? 0) * (xy[2 * j + 1] ?? 0) - (xy[2 * j] ?? 0) * (xy[2 * k + 1] ?? 0)
+    }
+    if (area === 0) continue
+    const flip = area < 0
+    // a quad from its point `s`: (s, s+1, s+2) and (s, s+2, s+3), along the diagonal whose
+    // triangles' smaller one is the larger
+    const s0 = distinct === 4 && quadStart(xy) === 1 ? 1 : 0
+    const corner = (k: number) => id[(s0 + k) % distinct] ?? 0
     const count = distinct === 4 ? 2 : 1
     const tri = triangles.reserve(3 * count)
     const te = tet.reserve(count)
     let q = triangles.length
-    tri[q] = p0
-    tri[q + 1] = flip ? p2 : p1
-    tri[q + 2] = flip ? p1 : p2
-    q += 3
-    if (count === 2) {
-      tri[q] = p0
-      tri[q + 1] = flip ? p3 : p2
-      tri[q + 2] = flip ? p2 : p3
+    for (let n = 0; n < count; n++) {
+      tri[q] = corner(0)
+      tri[q + 1] = corner(flip ? n + 2 : n + 1)
+      tri[q + 2] = corner(flip ? n + 1 : n + 2)
+      q += 3
     }
     triangles.length += 3 * count
     te[tet.length] = c
@@ -246,6 +291,24 @@ export function sliceTets(
   }
 }
 
+/**
+ * The point a convex quad of `xy` (`[4, 2]`, in order) is split from: 0 along the diagonal 0-2, 1
+ * along 1-3, whichever leaves the larger smallest triangle (0 when alike).
+ */
+export function quadStart(xy: readonly number[]): 0 | 1 {
+  const cross = (a: number, b: number, c: number) => {
+    const ax = xy[2 * a] ?? 0
+    const ay = xy[2 * a + 1] ?? 0
+    return Math.abs(
+      ((xy[2 * b] ?? 0) - ax) * ((xy[2 * c + 1] ?? 0) - ay) -
+        ((xy[2 * c] ?? 0) - ax) * ((xy[2 * b + 1] ?? 0) - ay),
+    )
+  }
+  const along02 = Math.min(cross(0, 1, 2), cross(0, 2, 3))
+  const along13 = Math.min(cross(1, 2, 3), cross(1, 3, 0))
+  return along13 > along02 ? 1 : 0
+}
+
 /** The P1 values `nodal` (`[V]`) at the points of `slice`. */
 export function sliceValues(slice: Slice, nodal: Float64Array): Float64Array {
   const { edge, t } = slice
@@ -256,4 +319,26 @@ export function sliceValues(slice: Slice, nodal: Float64Array): Float64Array {
     out[p] = s === 0 ? a : a + s * ((nodal[edge[2 * p + 1] ?? 0] ?? NaN) - a)
   }
   return out
+}
+
+/**
+ * Whether the plane `x[axis] = position` cuts tetrahedron `c`: it has a vertex below and one
+ * above, by `rule` (`planeRule` of the mesh's extent on `axis`). A point of the plane on a face
+ * between two tetrahedra lies in the cut of the one this is true of.
+ */
+export function cutsTet(
+  vertices: Float64Array,
+  cells: Uint32Array,
+  c: number,
+  axis: 0 | 1 | 2,
+  position: number,
+  rule: PlaneRule,
+): boolean {
+  let below = 0
+  for (let k = 0; k < 4; k++) {
+    const raw = (vertices[3 * (cells[4 * c + k] ?? 0) + axis] ?? 0) - position
+    const d = Math.abs(raw) <= rule.tol ? 0 : raw
+    if (rule.mirror ? d <= 0 : d < 0) below++
+  }
+  return below > 0 && below < 4
 }

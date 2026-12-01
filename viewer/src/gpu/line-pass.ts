@@ -2,7 +2,7 @@
 // antialiased quads of a width in CSS px (shaders/line.wgsl). A `LineLayer` is one set of
 // segments with its styles, each drawn in turn (a dark halo under a coloured core). The segments
 // of a slice computed on the GPU (slice/gpu-slice.ts) are drawn indirectly, their count on the
-// GPU.
+// GPU, from the slicer's buffer of segments (shared by every layer of its cuts).
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/line.wgsl?raw'
 
@@ -40,12 +40,13 @@ export class LinePass {
   }
 
   /**
-   * A layer of `segments` (vertex pairs into `positions`), drawn in `styles` in turn; with
-   * `indirect`, as many of them as its arguments (`[6, segments, 0, 0]` u32) say.
+   * A layer of `segments` (vertex pairs into `positions`, or a buffer of them which the caller
+   * owns), drawn in `styles` in turn; with `indirect`, as many of them as its arguments
+   * (`[6, segments, 0, 0]` u32) say.
    */
   layer(
     positions: GPUBuffer,
-    segments: Uint32Array,
+    segments: Uint32Array | GPUBuffer,
     styles: readonly LineStyle[],
     indirect?: GPUBuffer,
   ): LineLayer {
@@ -55,6 +56,8 @@ export class LinePass {
 
 export class LineLayer {
   private readonly segments: GPUBuffer
+  /** Whether the layer made `segments` (and frees it). */
+  private readonly owned: boolean
   private readonly count: number
   private readonly draws: { style: LineStyle; uniforms: GPUBuffer; bindGroup: GPUBindGroup }[]
 
@@ -66,18 +69,26 @@ export class LineLayer {
   constructor(
     private readonly pass: LinePass,
     positions: GPUBuffer,
-    segments: Uint32Array,
+    segments: Uint32Array | GPUBuffer,
     styles: readonly LineStyle[],
     private readonly indirect?: GPUBuffer,
   ) {
     const { device, pipeline } = pass
-    this.count = segments.length / 2
-    this.segments = device.createBuffer({
-      label: 'line segments',
-      size: Math.max(segments.byteLength, 8),
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    })
-    device.queue.writeBuffer(this.segments, 0, source(segments))
+    if (segments instanceof Uint32Array) {
+      this.count = segments.length / 2
+      this.segments = device.createBuffer({
+        label: 'line segments',
+        size: Math.max(segments.byteLength, 8),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      device.queue.writeBuffer(this.segments, 0, source(segments))
+      this.owned = true
+    } else {
+      // drawn indirectly: the count is the GPU's
+      this.count = segments.size / 8
+      this.segments = segments
+      this.owned = false
+    }
     this.draws = styles.map((style) => {
       const uniforms = device.createBuffer({
         label: 'line uniforms',
@@ -142,7 +153,7 @@ export class LineLayer {
   }
 
   destroy(): void {
-    this.segments.destroy()
+    if (this.owned) this.segments.destroy()
     for (const { uniforms } of this.draws) uniforms.destroy()
   }
 }

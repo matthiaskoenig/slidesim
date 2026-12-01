@@ -9,7 +9,7 @@ import { LinePass, type LineLayer } from '../src/gpu/line-pass'
 import { MeshPass } from '../src/gpu/mesh-pass'
 import { tagStyles } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
-import type { GpuSlicer } from '../src/slice/gpu-slice'
+import type { GpuSliceColours, GpuSlicer } from '../src/slice/gpu-slice'
 
 const SAMPLES = 4
 
@@ -150,27 +150,20 @@ export class SliceFrame {
   }
 
   /** B: draws the slicer's buffers (again after it grew). */
-  setGpuSlice(slicer: GpuSlicer, tags: readonly string[]): void {
+  setGpuSlice(slicer: GpuSlicer, colours: GpuSliceColours, tags: readonly string[]): void {
     this.mesh.setGeometry(slicer.positions, slicer.triangles, slicer.args)
-    this.mesh.setValueBuffer(slicer.values, slicer.mode === 'cells')
+    this.mesh.setValueBuffer(colours.values, colours.mode === 'cells')
     for (const layer of this.gpuOutlines) layer.destroy()
     this.gpuOutlines = tags.flatMap((name) => {
       const outline = slicer.outline(name)
       if (!outline) return []
-      return [
-        this.lines.layer(
-          outline.positions,
-          identity(outline.capacity),
-          tagStyles(name),
-          outline.args,
-        ),
-      ]
+      return [this.lines.layer(outline.positions, slicer.identity, tagStyles(name), outline.args)]
     })
   }
 
-  /** B: the slicer's values changed between nodal and cells. */
-  setGpuMode(slicer: GpuSlicer): void {
-    this.mesh.setValueBuffer(slicer.values, slicer.mode === 'cells')
+  /** B: the values changed between nodal and cells. */
+  setGpuMode(colours: GpuSliceColours): void {
+    this.mesh.setValueBuffer(colours.values, colours.mode === 'cells')
   }
 
   /** Draws a frame; resolves once the GPU has done it. */

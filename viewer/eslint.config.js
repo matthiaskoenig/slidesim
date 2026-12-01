@@ -38,6 +38,8 @@ export default tseslint.config(
       'scripts/**/*.ts',
       'test/**/*.ts',
       'e2e/**/*.spec.ts',
+      'e2e/**/*.perf.ts',
+      'e2e/global-setup.ts',
       'bench/run.ts',
       '**/*.js',
     ],

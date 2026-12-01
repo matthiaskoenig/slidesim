@@ -21,8 +21,9 @@
 #    type check and its Node tests;
 # 6. the viewer when its packages are installed (npm ci --prefix viewer): its lint, its type check
 #    and its unit and end-to-end tests (Playwright's Chromium: cd viewer && npx playwright install
-#    chromium), among them those against a store of the release build of slidesim and those of
-#    the live page on the browser build of 5.
+#    chromium), among them those against stores of the release build of slidesim and those of
+#    the live page on the browser build of 5, and its timing gates (the Playwright project perf,
+#    on the machine's GPU where it has one; not in CI).
 #
 # Usage: scripts/check.sh [--ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests
@@ -162,14 +163,15 @@ if [[ "$CI_ONLY" == 0 ]]; then
   fi
 
   if [[ -d viewer/node_modules ]]; then
-    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read a store of
+    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read stores of
     # target/release/slidesim, which the job viewer of CI lacks; e2e/live.spec.ts bundles the
-    # browser build of 5 (the job wasm of CI runs it).
+    # browser build of 5 (the job wasm of CI runs it); the timing gates are local only.
     step "release build of slidesim" cargo build --release --locked -p slidesim
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
     step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer
     step "viewer end-to-end tests" env HWLOC_COMPONENTS=-gl npm run e2e --prefix viewer
+    step "viewer timing gates" env HWLOC_COMPONENTS=-gl npm run e2e:perf --prefix viewer
   else
     echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
   fi

@@ -1,11 +1,11 @@
 <!--
-  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y">`
-  (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`, `?vars=` and `?pins=`). It
-  opens the result/2 store at `result` and shows it (a 3D store only with a note, until the viewer
-  slices tetrahedra); without one, or when it cannot be opened, it asks for a store's URL. With
+  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
+  slice="z:150">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`, `?vars=`,
+  `?pins=` and `?slice=`). It opens the result/2 store at `result` and shows it, a 3D store on its
+  slice; without one, or when it cannot be opened, it asks for a store's URL. With
   `live="<url>"` it runs the lobule demo of the bundle at that URL instead and shows its frames as
   they are computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the
-  pinned points and the session's choices (looping, edges, each variable's colormap and range mode)
+  pinned points, the slice and the session's choices (looping, edges, each variable's colormap and range mode)
   stay as stores open and runs start.
 -->
 <script setup lang="ts">
@@ -25,8 +25,10 @@ const props = defineProps<{
   slide?: string
   /** The variables shown, a panel each (`S,protein`); else the first. */
   vars?: string
-  /** The pinned points, um (`x1,y1;x2,y2`). */
+  /** The pinned points, um (`x1,y1;x2,y2`; `x1,y1,z1;...` in 3D). */
   pins?: string
+  /** The slice of a 3D result (`z:150`, um); else z at mid-height. */
+  slice?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -48,6 +50,8 @@ const emit = defineEmits<{
   vars: [vars: string]
   /** The user changed the pinned points: as `pins` takes them. */
   pins: [pins: string]
+  /** The user moved the slice: as `slice` takes it. */
+  slice: [slice: string]
 }>()
 
 // looping, the edges and each variable's colormap and range mode, kept as stores open and runs
@@ -76,6 +80,17 @@ function onPins(next: string): void {
   emit('pins', next)
 }
 
+/** The slice now: kept when another store opens (clamped to its mesh). */
+const slice = ref(props.slice)
+watch(
+  () => props.slice,
+  (next) => (slice.value = next),
+)
+function onSlice(next: string): void {
+  slice.value = next
+  emit('slice', next)
+}
+
 const url = ref(props.result ?? '')
 /** The text of the form's URL field. */
 const typed = ref(props.result ?? '')
@@ -90,11 +105,11 @@ watch(
   },
 )
 
-type Phase = 'empty' | 'opening' | 'ready' | 'error' | 'note'
+type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
 const error = ref('')
-const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', busy: false })
+const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 
 watch(
   generation,
@@ -102,7 +117,7 @@ watch(
     const next = url.value
     source.value = undefined
     error.value = ''
-    status.value = { drawn: '', drawnRange: '', busy: false }
+    status.value = { drawn: '', drawnRange: '', drawnSlice: '', busy: false }
     if (!next) {
       phase.value = 'empty'
       return
@@ -111,12 +126,6 @@ watch(
     try {
       const opened = await openZarrResult(next)
       if (mine !== generation.value) return
-      if (opened.mesh.dimension === 3) {
-        // until the viewer slices tetrahedra
-        error.value = THREE_D_NOTE
-        phase.value = 'note'
-        return
-      }
       source.value = opened
       phase.value = 'ready'
     } catch (e) {
@@ -126,9 +135,6 @@ watch(
   },
   { immediate: true },
 )
-
-/** What the viewer says of a 3D result, which it does not show yet. */
-const THREE_D_NOTE = '3D results are shown from Task 5 on'
 
 /** A message as a sentence: the sources write theirs to be quoted after a colon. */
 function sentence(message: string): string {
@@ -163,6 +169,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
     :data-state="state"
     :data-drawn="status.drawn"
     :data-drawn-range="status.drawnRange"
+    :data-drawn-slice="status.drawnSlice"
     :data-busy="busy"
   >
     <LiveViewer
@@ -183,8 +190,10 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :slide="props.slide"
       :vars="vars"
       :pins="pins"
+      :slice="slice"
       @vars="onVars"
       @pins="onPins"
+      @slice="onSlice"
       @status="(s) => (status = s)"
       @error="fail"
     />
@@ -192,7 +201,6 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       <h1>slidesim viewer</h1>
       <p v-if="phase === 'opening'" class="soft">Opening {{ url }}…</p>
       <p v-else-if="phase === 'error'" class="message" role="alert">{{ error }}</p>
-      <p v-else-if="phase === 'note'" class="message" role="status">{{ error }}</p>
       <p v-else class="soft">Open a result of slidesim run: the URL of its result.zarr.</p>
       <form v-if="phase !== 'opening'" class="open" @submit.prevent="submit">
         <input

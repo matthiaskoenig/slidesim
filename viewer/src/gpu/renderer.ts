@@ -6,6 +6,19 @@
 //
 // The slide's tiles load as the view needs them (slide-loader.ts): those of the level of the view
 // which it shows. Loaded tiles stay on the GPU within `SLIDE_CACHE_BYTES`, least recently used out.
+//
+// A 3D mesh is drawn as its slice by an axis-aligned plane (`setSlice`), computed on the GPU
+// (slice/gpu-slice.ts): the renderers of the page share the mesh and its slice on the device, each
+// gathers its own values at the slice's points. The slice is made again on a new plane, not on new
+// values; a frame is drawn once the slice of its plane has settled (fitted into its buffers), so
+// a picture is never a truncated slice.
+import { box3, defaultSlice, planeBounds, type Box3, type SlicePlane } from '../slice/plane'
+import {
+  releaseSlicer,
+  shareSlicer,
+  type GpuSliceColours,
+  type GpuSlicer,
+} from '../slice/gpu-slice'
 import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import { colormaps, type ColormapName } from './colormap'
@@ -34,19 +47,29 @@ import { View } from './view'
 
 export type ValueKind = 'nodal' | 'element'
 
-export type RendererEvent = 'lost' | 'restored' | 'slide' | 'resize'
+export type RendererEvent = 'lost' | 'restored' | 'slide' | 'resize' | 'sliced'
 
 export type { SlideDisplay, SlideState }
 
 export interface Renderer {
   /** Pan and zoom; call `draw()` after changing it. */
   readonly view: View
-  /** The mesh to draw; drops the values, keeps the colormap, edges and tags, fits the view. */
+  /**
+   * The mesh to draw; drops the values, keeps the colormap, edges and tags, fits the view. A 3D
+   * mesh is drawn as its slice: z at mid-height until `setSlice`.
+   */
   setMesh(mesh: Mesh): void
   /**
-   * The values to colour the mesh by: `nodal` one per vertex (P1, linear within triangles),
-   * `element` one per fine triangle (flat; `geometry.ts` `perTriangle` maps cell values to
-   * them). NaN or infinite values are not drawn: a triangle with one is left out.
+   * The plane of the slice of a 3D mesh (within its bounds: the caller clamps it); a new axis
+   * fits the view to the mesh's extent on the other two. Call `draw()` after changing it.
+   */
+  setSlice(plane: SlicePlane): void
+  /** The plane of the slice settled last and its cut tetrahedra; undefined in 2D or before. */
+  sliced(): { plane: SlicePlane; slots: number } | undefined
+  /**
+   * The values to colour the mesh by: `nodal` one per vertex (P1, linear within triangles or
+   * tetrahedra), `element` one per fine cell (flat; `geometry.ts` `perTriangle` maps cell values
+   * to them). NaN or infinite values are not drawn: a triangle with one is left out.
    */
   setValues(kind: ValueKind, values: Float64Array): void
   /** The colormap, and the range of values its ends stand for (values outside are clamped). */
@@ -83,7 +106,8 @@ export interface Renderer {
   draw(): Promise<void>
   /**
    * `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again;
-   * `slide`: `slideState()` changed; `resize`: the canvas's size changed, and the view with it.
+   * `slide`: `slideState()` changed; `resize`: the canvas's size changed, and the view with it;
+   * `sliced`: the slice of a 3D mesh settled (`sliced()`).
    */
   on(event: RendererEvent, fn: () => void): () => void
   /** Frees the device; the renderer draws no more. */
@@ -131,6 +155,8 @@ interface Gpu {
   edges?: LineLayer | undefined
   tags: Map<string, LineLayer>
   target?: GPUTexture | undefined
+  /** A 3D mesh: its slicer (shared), this renderer's colours, the slicer's version bound. */
+  slice?: { mesh: Mesh; slicer: GpuSlicer; colours: GpuSliceColours; version: number } | undefined
 }
 
 class WebGPURenderer implements Renderer {
@@ -139,6 +165,11 @@ class WebGPURenderer implements Renderer {
   private mesh: Mesh | undefined
   /** The vertices relative to the view's origin, f32. */
   private positions = new Float32Array()
+  /** A 3D mesh: its box and the plane of its slice. */
+  private box: Box3 | undefined
+  private plane: SlicePlane | undefined
+  /** The plane the slice settled on last, and its slots. */
+  private settled: { plane: SlicePlane; slots: number } | undefined
   private edgePairs: Uint32Array | undefined
   private readonly outlines = new Map<string, Uint32Array>()
   private values: { kind: ValueKind; data: Float64Array } | undefined
@@ -161,6 +192,7 @@ class WebGPURenderer implements Renderer {
     restored: new Set(),
     slide: new Set(),
     resize: new Set(),
+    sliced: new Set(),
   }
   private waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
   /** Set when a lost device could not be restored: draws reject with it. */
@@ -173,9 +205,18 @@ class WebGPURenderer implements Renderer {
 
   setMesh(mesh: Mesh): void {
     this.mesh = mesh
-    const box = bounds(mesh.vertices)
-    this.view.setBounds(box)
-    this.positions = this.relative(mesh)
+    this.settled = undefined
+    if (mesh.dimension === 3) {
+      this.box = box3(mesh.vertices)
+      this.plane = defaultSlice(this.box)
+      this.view.setBounds(planeBounds(this.box, this.plane.axis))
+      this.positions = new Float32Array()
+    } else {
+      this.box = undefined
+      this.plane = undefined
+      this.view.setBounds(bounds(mesh.vertices))
+      this.positions = this.relative(mesh)
+    }
     this.edgePairs = undefined
     this.outlines.clear()
     this.values = undefined
@@ -183,12 +224,28 @@ class WebGPURenderer implements Renderer {
     if (this.gpu) this.uploadMesh(this.gpu)
   }
 
+  setSlice(plane: SlicePlane): void {
+    const box = this.box
+    if (!box) throw new Error('a slice is of a 3D mesh')
+    const axis = this.plane?.axis
+    this.plane = { axis: plane.axis, position: plane.position }
+    if (plane.axis !== axis) this.view.setBounds(planeBounds(box, plane.axis))
+  }
+
+  sliced(): { plane: SlicePlane; slots: number } | undefined {
+    return this.settled
+      ? { plane: { ...this.settled.plane }, slots: this.settled.slots }
+      : undefined
+  }
+
   setValues(kind: ValueKind, values: Float64Array): void {
     const mesh = this.requireMesh()
-    const expected = kind === 'nodal' ? mesh.vertices.length / 2 : mesh.cells.length / 3
+    const d = mesh.dimension
+    const expected = kind === 'nodal' ? mesh.vertices.length / d : mesh.cells.length / (d + 1)
     if (values.length !== expected) {
+      const cell = d === 3 ? 'tetrahedron' : 'triangle'
       throw new Error(
-        `${kind} values are one per ${kind === 'nodal' ? 'vertex' : 'triangle'}: ` +
+        `${kind} values are one per ${kind === 'nodal' ? 'vertex' : cell}: ` +
           `${String(expected)}, not ${String(values.length)}`,
       )
     }
@@ -206,7 +263,10 @@ class WebGPURenderer implements Renderer {
     this.range = [range[0], range[1]]
     if (!this.gpu) return
     if (newMap) this.gpu.mesh.setColormap(colormaps[name])
-    if (newRange) this.uploadValues(this.gpu)
+    if (!newRange) return
+    // a slice gathers its values in the new range; a 2D mesh uploads them normalised again
+    if (this.gpu.slice) this.gpu.slice.colours.setRange(this.range)
+    else this.uploadValues(this.gpu)
   }
 
   setOpacity(opacity: number): void {
@@ -275,11 +335,16 @@ class WebGPURenderer implements Renderer {
     if (this.destroyed) return Promise.resolve()
     if (this.failed) return Promise.reject(this.failed)
     const done = new Promise<void>((resolve, reject) => this.waiting.push({ resolve, reject }))
+    this.schedule()
+    return done
+  }
+
+  /** A frame on the next animation frame (calls coalesce), for the draws waiting. */
+  private schedule(): void {
     this.frame ??= requestAnimationFrame(() => {
       this.frame = undefined
       this.render()
     })
-    return done
   }
 
   on(event: RendererEvent, fn: () => void): () => void {
@@ -379,13 +444,34 @@ class WebGPURenderer implements Renderer {
     gpu.triangles?.destroy()
     gpu.positions = undefined
     gpu.triangles = undefined
+    releaseSlice(gpu)
     const mesh = this.mesh
-    if (mesh) {
+    if (mesh?.dimension === 3) {
+      const slicer = shareSlicer(gpu.device, mesh)
+      gpu.slice = { mesh, slicer, colours: slicer.colours(), version: -1 }
+      this.bindSlice(gpu)
+    } else if (mesh) {
       gpu.positions = storage(gpu.device, 'positions', this.positions)
       gpu.triangles = storage(gpu.device, 'triangles', mesh.cells)
       gpu.mesh.setGeometry(gpu.positions, gpu.triangles, mesh.cells.length / 3)
     }
     this.uploadValues(gpu)
+    this.uploadLines(gpu)
+  }
+
+  /** The mesh pass and the lines on the slicer's buffers (again after they grew). */
+  private bindSlice(gpu: Gpu): void {
+    const slice = gpu.slice
+    if (!slice) return
+    const { slicer, colours } = slice
+    gpu.mesh.setGeometry(slicer.positions, slicer.triangles, slicer.args)
+    if (this.values) gpu.mesh.setValueBuffer(colours.values, this.values.kind === 'element')
+    // the line layers on the old buffers go
+    gpu.edges?.destroy()
+    gpu.edges = undefined
+    for (const layer of gpu.tags.values()) layer.destroy()
+    gpu.tags.clear()
+    slice.version = slicer.version
     this.uploadLines(gpu)
   }
 
@@ -395,11 +481,21 @@ class WebGPURenderer implements Renderer {
       return
     }
     const { kind, data } = this.values
+    const slice = gpu.slice
+    if (slice) {
+      slice.colours.set(kind === 'nodal' ? 'nodal' : 'cells', data, this.range)
+      gpu.mesh.setValueBuffer(slice.colours.values, kind === 'element')
+      return
+    }
     gpu.mesh.setValues(normalise(data, this.range[0], this.range[1]), kind === 'element')
   }
 
   /** The line layers of the edges and tags drawn now; the others are freed. */
   private uploadLines(gpu: Gpu): void {
+    if (gpu.slice) {
+      this.uploadSliceLines(gpu, gpu.slice.slicer)
+      return
+    }
     const { mesh } = this
     const positions = gpu.positions
     if (!mesh || !positions) {
@@ -433,13 +529,63 @@ class WebGPURenderer implements Renderer {
     }
   }
 
+  /**
+   * The lines of a slice: its edges and the cut of the facet tags, on the slicer's buffers (the
+   * tags of the cells have no outline in 3D).
+   */
+  private uploadSliceLines(gpu: Gpu, slicer: GpuSlicer): void {
+    if (this.edges && !gpu.edges) {
+      const { positions, args } = slicer.edges
+      gpu.edges = gpu.lines.layer(positions, slicer.identity, [EDGE_STYLE], args)
+    } else if (!this.edges && gpu.edges) {
+      gpu.edges.destroy()
+      gpu.edges = undefined
+    }
+    for (const [name, layer] of gpu.tags) {
+      if (!this.tags.includes(name)) {
+        layer.destroy()
+        gpu.tags.delete(name)
+      }
+    }
+    for (const name of this.tags) {
+      const outline = slicer.outline(name)
+      if (gpu.tags.has(name) || !outline) continue
+      const layer = gpu.lines.layer(
+        outline.positions,
+        slicer.identity,
+        tagStyles(name),
+        outline.args,
+      )
+      gpu.tags.set(name, layer)
+    }
+  }
+
   private render(): void {
     const gpu = this.gpu
     // lost: the waiting draws resolve once the device is back and drawn again
     if (!gpu || this.destroyed) return
+    const slice = gpu.slice
+    const plane = this.plane
+    if (slice && plane && !slice.slicer.isAt(plane)) {
+      // the frame waits for the slice of its plane to settle
+      slice.slicer.sliceTo(plane).then(
+        () => {
+          if (!this.destroyed && this.gpu === gpu) this.schedule()
+        },
+        // the device went: the restore draws again
+        () => undefined,
+      )
+      return
+    }
+    if (slice && plane && this.settled?.plane !== plane) {
+      // settled (by this renderer or another of the mesh): told before it is drawn
+      this.settled = { plane, slots: slice.slicer.slots }
+      this.emit('sliced')
+    }
     const done = this.waiting.splice(0)
-    // far from the origin, the vertices are uploaded again relative to the view (view.ts)
-    if (this.view.recentre() && this.mesh) {
+    // far from the origin, the vertices are uploaded again relative to the view (view.ts); a
+    // slice's points are relative to the plane's centre, the origin, and stay
+    if (!slice && this.view.recentre() && this.mesh) {
       this.positions = this.relative(this.mesh)
       if (gpu.positions) gpu.device.queue.writeBuffer(gpu.positions, 0, this.positions)
     }
@@ -455,6 +601,11 @@ class WebGPURenderer implements Renderer {
       })
     }
     const encoder = gpu.device.createCommandEncoder({ label: 'frame' })
+    if (slice) {
+      // the values at the slice's points, before the pass which draws them
+      slice.colours.encode(encoder)
+      if (slice.version !== slice.slicer.version) this.bindSlice(gpu)
+    }
     const pass = encoder.beginRenderPass({
       label: 'layers',
       colorAttachments: [
@@ -529,8 +680,18 @@ class WebGPURenderer implements Renderer {
   }
 }
 
+/** Frees the renderer's colours of a slice and its share of the slicer. */
+function releaseSlice(gpu: Gpu): void {
+  const slice = gpu.slice
+  if (!slice) return
+  gpu.slice = undefined
+  slice.colours.destroy()
+  releaseSlicer(gpu.device, slice.mesh)
+}
+
 /** Frees what a renderer put on the device (the device itself is shared). */
 function destroyGpu(gpu: Gpu): void {
+  releaseSlice(gpu)
   gpu.slide.destroy()
   gpu.edges?.destroy()
   for (const layer of gpu.tags.values()) layer.destroy()

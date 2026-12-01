@@ -5,7 +5,9 @@
   camera, the time, the probe and the pinned points, the slide under the mesh and the lines over
   it. Frames load through one loader (at most 4 requests in flight), which every panel uses; each
   canvas always ends on the time the slider shows. The slide of `slide` (a URL) is shown when the
-  result lies in its frame, with its pixel size.
+  result lies in its frame, with its pixel size. A 3D result is shown on a slice (`slice`, as the
+  URL holds it: `z:150`), which the slice bar moves: every panel shows the same plane, the probe
+  and new pins are points of it, and the pinned points are 3D points (`x,y,z`).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -19,12 +21,30 @@ import {
   type SlideSource,
 } from '../source/slide'
 import type { ResultSource } from '../source/types'
+import {
+  box3,
+  formatSlice,
+  onPlane,
+  sliceFromUrl,
+  AXIS_NAMES,
+  type SlicePlane,
+} from '../slice/plane'
+import { tetLocator } from '../slice/locate3d'
+import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
 import ColorLegend from './ColorLegend.vue'
-import { displayUnits, fileTitle, formatQuantity, formatTime, readable, timeUnit } from './format'
+import {
+  displayUnits,
+  fileTitle,
+  formatPosition,
+  formatQuantity,
+  formatTime,
+  readable,
+  timeUnit,
+} from './format'
 import { FrameLoader, isAbort } from './frames'
 import { panelGrid } from './layout'
-import { Locator } from './locate'
+import { Locator, type Hit } from './locate'
 import MeshView from './MeshView.vue'
 import { createPanel, frameKey, layerOf, type Panel, type PinnedHit } from './panel'
 import {
@@ -33,13 +53,16 @@ import {
   OFF_MESH,
   pinKey,
   pinsFromUrl,
+  otherDimension,
   removePin,
   tooMany,
   type Pin,
+  type Point,
 } from './pins'
 import { nextTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { useSession } from './session'
+import SliceBar from './SliceBar.vue'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
@@ -53,8 +76,10 @@ const props = defineProps<{
   slide?: string | undefined
   /** The variables to show, as the URL holds them (`S,protein`); else the first. */
   vars?: string | undefined
-  /** The points to pin, as the URL holds them (`x1,y1;x2,y2`, um). */
+  /** The points to pin, as the URL holds them (`x1,y1;x2,y2`, um; `x1,y1,z1;...` in 3D). */
   pins?: string | undefined
+  /** The slice of a 3D result, as the URL holds it (`z:150`, um); else z at mid-height. */
+  slice?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -63,6 +88,8 @@ const emit = defineEmits<{
   vars: [vars: string]
   /** The user changed the pinned points: as the URL holds them. */
   pins: [pins: string]
+  /** The user moved the slice: as the URL holds it. */
+  slice: [slice: string]
 }>()
 
 const source = props.source
@@ -71,8 +98,56 @@ const meta = shallowRef(source.meta)
 const written = ref(source.written())
 const unit = timeUnit(source.times)
 const loader = new FrameLoader(source)
-const locator = new Locator(mesh)
+const dimension = mesh.dimension
 const cellIndex = cellIndexOfTriangles(mesh.element, source.cellElement)
+
+// the slice of a 3D result: from the URL, clamped to the mesh; moved by the slice bar
+const box = dimension === 3 ? box3(mesh.vertices) : undefined
+const plane = shallowRef<SlicePlane | undefined>(box ? sliceFromUrl(props.slice, box) : undefined)
+/** The slice as the URL holds it; empty in 2D. */
+const sliceText = computed(() => (plane.value ? formatSlice(plane.value) : ''))
+watch(
+  () => props.slice,
+  (text) => {
+    if (!box || (text ?? '') === sliceText.value) return
+    plane.value = sliceFromUrl(text, box)
+  },
+)
+/** The slice bar moved the plane: reported; a new axis fits every panel to its extent. */
+function moveSlice(next: SlicePlane): void {
+  const axis = plane.value?.axis
+  plane.value = next
+  if (next.axis !== axis) camera.fit()
+  emit('slice', sliceText.value)
+}
+// a slice clamped, or given as none, leaves the address as the view shows it
+if (box && props.slice !== undefined && sliceText.value !== props.slice) {
+  emit('slice', sliceText.value)
+}
+/** The slice's axis: what the cells of the pinned points depend on (not its position). */
+const sliceAxis = computed(() => plane.value?.axis ?? 2)
+/** The tetrahedra a slice cut, once settled: none says so over the canvas. */
+const sliceSlots = ref<number>()
+
+// the cell at a point: the triangle under it, or the tetrahedron at a 3D point
+const locator = dimension === 2 ? new Locator(mesh) : undefined
+/**
+ * The cell at `um`: in 3D the tetrahedron the slice through the point along the slice's axis
+ * draws, where the point lies on a face between two.
+ */
+function locate(um: readonly number[]): Hit | undefined {
+  if (um.length !== dimension) return undefined
+  if (locator) return locator.find(um[0] ?? NaN, um[1] ?? NaN)
+  const axis = sliceAxis.value
+  const p = [um[0] ?? NaN, um[1] ?? NaN, um[2] ?? NaN] as [number, number, number]
+  const rule = planeRule(box?.min[axis] ?? 0, box?.max[axis] ?? 0, p[axis])
+  const hit = tetLocator(mesh).find(p, (tet) =>
+    cutsTet(mesh.vertices, mesh.cells, tet, axis, p[axis], rule),
+  )
+  if (!hit) return undefined
+  const corners = [0, 1, 2, 3].map((k) => mesh.cells[4 * hit.tet + k] ?? 0)
+  return { cell: hit.tet, corners, weights: hit.weights }
+}
 
 // the variables: fields and cell values
 const layers = computed<LayerOption[]>(() => [
@@ -111,8 +186,12 @@ const session = useSession()
 const t = ref(0)
 const opacity = ref(1)
 const edges = toRef(session, 'edges')
-// in the store's order
-const tagNames = meta.value.tags.map((tag) => tag.name).filter((name) => hasTag(mesh, name))
+// in the store's order; a 3D result's slice outlines the tags of the facets (the walls)
+const tagNames = meta.value.tags
+  .map((tag) => tag.name)
+  .filter((name) =>
+    dimension === 3 ? mesh.facets.some((tag) => tag.name === name) : hasTag(mesh, name),
+  )
 /** The tags drawn, in that order, whatever order they were switched on in. */
 const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(name)))
 // the outlines of the walls (the tags of the edges) are on at first, the areas off
@@ -126,11 +205,17 @@ const frameError = ref('')
 /** Looking for new times failed (cleared by the next refresh which succeeds). */
 const refreshError = ref('')
 
-// the probe and the pinned points: one for all panels
+// the probe and the pinned points: one for all panels. The probe is a point of the canvas (of
+// the slice's plane in 3D), its 3D point that on the plane.
 const hover = shallowRef<[number, number]>()
 /** The panel the pointer is over: the others mark the probe's point. */
 const hoverPanel = ref<string>()
-const hoverHit = computed(() => (hover.value ? locator.find(...hover.value) : undefined))
+const hoverPoint = computed<Point | undefined>(() => {
+  const uw = hover.value
+  if (!uw) return undefined
+  return plane.value ? onPlane(uw, plane.value) : uw
+})
+const hoverHit = computed(() => (hoverPoint.value ? locate(hoverPoint.value) : undefined))
 /** The pinned points, by number: only points of the mesh. */
 const points = shallowRef<Pin[]>([])
 /** Why a point was not pinned (off the mesh, the most pinned), until the points change. */
@@ -139,11 +224,11 @@ const pinNote = ref('')
 const highlight = ref<number>()
 const pinHits = computed<PinnedHit[]>(() =>
   points.value.flatMap((p) => {
-    const hit = locator.find(...p.um)
+    const hit = locate(p.um)
     return hit ? [{ key: pinKey(p), hit }] : []
   }),
 )
-const onMesh = (um: [number, number]) => locator.find(...um) !== undefined
+const onMesh = (um: readonly number[]) => locate(um) !== undefined
 /**
  * The points of `text` (the URL's or the host's): those the session holds when it holds these,
  * with their numbers (another store, another run), else numbered anew in their order; those on
@@ -152,13 +237,21 @@ const onMesh = (um: [number, number]) => locator.find(...um) !== undefined
 function pinsOf(text: string | undefined): Pin[] {
   const kept = session.pins
   if (kept && formatPins(kept) === (text ?? '')) {
-    const on = kept.filter((p) => onMesh(p.um))
-    const off = kept.length - on.length
-    pinNote.value =
-      off === 0 ? '' : off === 1 ? OFF_MESH : `${String(off)} pinned points are off the mesh.`
+    const mine = kept.filter((p) => p.um.length === dimension)
+    const on = mine.filter((p) => onMesh(p.um))
+    const off = mine.length - on.length
+    const notes = [
+      otherDimension(
+        kept.filter((p) => p.um.length !== dimension).map((p) => p.um),
+        dimension,
+      ),
+    ]
+    if (off === 1) notes.push(OFF_MESH)
+    if (off > 1) notes.push(`${String(off)} pinned points are off the mesh.`)
+    pinNote.value = notes.filter(Boolean).join(' ')
     return on
   }
-  const { pins, note } = pinsFromUrl(text, onMesh)
+  const { pins, note } = pinsFromUrl(text, dimension, onMesh)
   pinNote.value = note
   return pins
 }
@@ -202,8 +295,12 @@ function say(text: string): void {
   }
 }
 
-/** A click on the mesh pins its point, unless it is off the mesh or the most are pinned. */
-function pinAt(um: [number, number]): void {
+/**
+ * A click on the mesh pins its point (on the slice's plane in 3D), unless it is off the mesh or
+ * the most are pinned.
+ */
+function pinAt(uw: [number, number]): void {
+  const um: Point = plane.value ? onPlane(uw, plane.value) : uw
   if (!onMesh(um)) {
     say(OFF_MESH)
     return
@@ -228,6 +325,7 @@ const context = {
   cellIndex,
   written,
   t,
+  slice: sliceText,
   hoverHit,
   pins: pinHits,
   fail: failFrame,
@@ -449,6 +547,7 @@ const status = computed<ViewerStatus>(() => {
   return {
     drawn: list.every((p) => p.drawn) ? list.map((p) => p.drawn).join(' ') : '',
     drawnRange: list.every((p) => p.drawnRange) ? list.map((p) => p.drawnRange).join(' ') : '',
+    drawnSlice: list.every((p) => p.drawnSlice) ? list.map((p) => p.drawnSlice).join(' ') : '',
     busy:
       busyLoads.value > 0 ||
       list.some((p) => p.frameLoading || p.scanning) ||
@@ -505,14 +604,22 @@ const facts = computed(() => {
   return out
 })
 
+/** The slice in words: `the slice z = 300.0 µm`; empty in 2D. */
+const sliceWords = computed(() =>
+  plane.value
+    ? `the slice ${AXIS_NAMES[plane.value.axis]} = ${formatPosition(plane.value.position)} µm`
+    : '',
+)
+
 /** A panel's canvas in words: the variable, the time, the colormap and its range. */
 function describe(p: Panel): string {
   const name = labelOf(p.key)
-  if (!p.frame) return `The mesh of ${title.value}`
+  const where = plane.value ? sliceWords.value : 'the mesh'
+  if (!p.frame) return `${plane.value ? 'The slice' : 'The mesh'} of ${title.value}`
   const [lo, hi] = p.range
   const u = unitsOf(p.key)
   return (
-    `${readable(name)} on the mesh at ${timeShown.value}, ${p.colormap} from ` +
+    `${readable(name)} on ${where} at ${timeShown.value}, ${p.colormap} from ` +
     `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
   )
 }
@@ -616,6 +723,8 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
             :slide="slideOn ? slideSource : undefined"
             :slide-display="slideDisplay"
             :slide-cache="slideCache"
+            :slice="plane"
+            @sliced="(slots) => (sliceSlots = slots)"
             @slide="(state) => onSlide(p.key, state)"
             @hover="(um) => onHover(p.key, um)"
             @pin="pinAt"
@@ -634,10 +743,21 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       <p v-if="written === 0" class="stage-note">
         No output time is {{ source.kind === 'live' ? 'computed' : 'written' }} yet.
       </p>
+      <p v-else-if="plane && sliceSlots === 0" class="stage-note" role="status">
+        The plane {{ AXIS_NAMES[plane.axis] }} = {{ formatPosition(plane.position) }} µm cuts
+        nothing of the mesh.
+      </p>
       <div v-if="stageErrors.length" class="stage-errors" role="alert">
         <p v-for="text in stageErrors" :key="text">{{ text }}</p>
       </div>
     </div>
+    <SliceBar
+      v-if="plane && box"
+      class="slices"
+      :plane="plane"
+      :box="box"
+      @update:plane="moveSlice"
+    />
     <TimeBar
       v-model:t="t"
       v-model:playing="playing"
@@ -667,7 +787,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
           </li>
         </ul>
       </div>
-      <ProbeReadout :rows="probeRows" :um="hover" :time="timeShown" />
+      <ProbeReadout :rows="probeRows" :um="hoverPoint" :time="timeShown" />
       <TimeCourse
         :series="courseSeries"
         :unit="unit"
@@ -693,8 +813,9 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
     'head head'
     'tools tools'
     'stage side'
+    'slices side'
     'times side';
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   grid-template-columns: minmax(0, 1fr) 300px;
   box-sizing: border-box;
   height: 100%;
@@ -853,6 +974,12 @@ h1 {
   border-top: 1px solid var(--_line);
 }
 
+.slices {
+  grid-area: slices;
+  padding: 10px 16px;
+  border-top: 1px solid var(--_line);
+}
+
 .legends {
   display: flex;
   flex-direction: column;
@@ -891,6 +1018,7 @@ h1 {
       'head'
       'tools'
       'stage'
+      'slices'
       'times'
       'side';
     grid-template-rows: auto;

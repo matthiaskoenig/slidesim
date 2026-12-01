@@ -36,6 +36,7 @@ function setup(written: number) {
     cellIndex: Int32Array.of(0),
     written: ref(written),
     t: ref(0),
+    slice: ref(''),
     hoverHit: ref<Hit>(),
     pins: ref([]),
     fail: (error) => failures.push(error),

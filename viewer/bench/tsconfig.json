@@ -1,0 +1,9 @@
+{
+  // The benchmark (README.md): its runner runs under Node's type stripping, which takes the
+  // imports with their `.ts` extensions; the rest of the viewer is bundled and imports without.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true
+  },
+  "include": ["**/*.ts"]
+}

@@ -4,7 +4,10 @@
   removes it), the numbered markers of the pinned points and that of the probe of another panel;
   the slide under the mesh. Its camera is that of
   `camera`, which the panels share: a move here moves them all. It applies what it is given and
-  tells when that is on the screen (`drawn`), and how the slide's tiles load (`slide`).
+  tells when that is on the screen (`drawn`), and how the slide's tiles load (`slide`). A 3D mesh
+  shows its slice by `slice`: the points of the canvas (hover, pin) are those of the plane's two
+  axes, the pinned 3D points are marked where they lie along the slice's axis, faded when off
+  the plane; `sliced` tells how many tetrahedra a slice cut once it is settled.
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -16,6 +19,7 @@ import {
   type SlideDisplay,
   type SlideState,
 } from '../gpu/renderer'
+import { formatSlice, inPlane, type SlicePlane } from '../slice/plane'
 import type { SlideSource } from '../source/slide'
 import type { Mesh } from '../source/types'
 import type { CameraLink } from './camera'
@@ -45,6 +49,8 @@ const props = defineProps<{
   slideDisplay?: SlideDisplay
   /** The bytes of the slide's tiles this canvas keeps on the GPU. */
   slideCache?: number
+  /** The slice of a 3D mesh (within its bounds). */
+  slice?: SlicePlane | undefined
 }>()
 
 const emit = defineEmits<{
@@ -55,18 +61,24 @@ const emit = defineEmits<{
   unpin: [n: number]
   /** The pointer is over the marker of point `n`; undefined: it left it. */
   highlight: [n: number | undefined]
-  /** On the screen: the values of `key` in `range` (`lo,hi`). */
-  drawn: [key: string, range: string]
+  /** On the screen: the values of `key` in `range` (`lo,hi`) on the slice `slice` (`z:150`). */
+  drawn: [key: string, range: string, slice: string]
   error: [message: string]
   /** The loading of the slide's tiles changed. */
   slide: [state: SlideState]
+  /** The slice of a 3D mesh settled: the tetrahedra it cuts (0: none). */
+  sliced: [slots: number]
 }>()
 
 const canvas = ref<HTMLCanvasElement>()
 /** The device is lost and not back yet. */
 const lost = ref(false)
-/** The markers of the pinned points, CSS px of the canvas. */
-const markers = ref<{ n: number; at: [number, number] }[]>([])
+/**
+ * The markers of the pinned points, CSS px of the canvas; on a slice, `off` those off its plane.
+ */
+const markers = ref<{ n: number; at: [number, number]; off: boolean }[]>([])
+/** A 3D point within this of the plane (um) lies on it: half the URL's 0.1 um. */
+const ON_PLANE = 0.05
 /**
  * The marker's radius as a target, CSS px: its badge with some room for a mouse, a fingertip for
  * a touch.
@@ -103,7 +115,12 @@ onMounted(async () => {
   renderer.on('slide', () => {
     emit('slide', r.slideState())
   })
+  renderer.on('sliced', () => {
+    const s = r.sliced()
+    if (s) emit('sliced', s.slots)
+  })
   renderer.setMesh(props.mesh)
+  if (props.slice) renderer.setSlice(props.slice)
   // a panel added later shows what the others show
   const now = props.camera.current
   if (now) renderer.view.setCamera(now)
@@ -134,6 +151,8 @@ watch(
     props.slide,
     props.slideDisplay,
     props.slideCache,
+    props.slice?.axis,
+    props.slice?.position,
   ],
   apply,
 )
@@ -147,6 +166,7 @@ function apply(): void {
     shownValues = props.values
     if (shownValues) renderer.setValues(shownValues.kind, shownValues.data)
   }
+  if (props.slice) renderer.setSlice(props.slice)
   renderer.setOpacity(props.opacity)
   renderer.setEdges(props.edges)
   renderer.setTags(props.tags)
@@ -160,12 +180,16 @@ function draw(): void {
   if (!renderer) return
   const key = shownValues?.key ?? ''
   const range = `${String(props.range[0])},${String(props.range[1])}`
+  const sliceNow = () => (props.slice ? formatSlice(props.slice) : '')
+  const slice = sliceNow()
   placeMarkers()
   renderer.draw().then(
     () => {
       // only what is still asked for: a later draw reports its own
       const now = `${String(props.range[0])},${String(props.range[1])}`
-      if (alive && key === (shownValues?.key ?? '') && range === now) emit('drawn', key, range)
+      if (alive && key === (shownValues?.key ?? '') && range === now && slice === sliceNow()) {
+        emit('drawn', key, range, slice)
+      }
     },
     (error: unknown) => {
       emit('error', error instanceof Error ? error.message : String(error))
@@ -175,7 +199,15 @@ function draw(): void {
 
 function placeMarkers(): void {
   const view = renderer?.view
-  markers.value = view ? props.pins.map((p) => ({ n: p.n, at: view.toPx(p.um) })) : []
+  const slice = props.slice
+  markers.value = view
+    ? props.pins.map((p) => {
+        if (!slice) return { n: p.n, at: view.toPx([p.um[0], p.um[1]]), off: false }
+        // a 2D point (none on a 3D result) has no coordinate there: off
+        const on = Math.abs((p.um[slice.axis] ?? NaN) - slice.position) <= ON_PLANE
+        return { n: p.n, at: view.toPx(inPlane(p.um, slice.axis)), off: !on }
+      })
+    : []
   cursorMarker.value = renderer && props.cursor ? renderer.view.toPx(props.cursor) : undefined
 }
 
@@ -367,7 +399,7 @@ function onLeave(event: PointerEvent): void {
       v-for="m in markers"
       :key="m.n"
       class="pin-marker"
-      :class="{ highlighted: m.n === highlight }"
+      :class="{ highlighted: m.n === highlight, off: m.off }"
       :data-pin="String(m.n)"
       width="22"
       height="22"
@@ -451,6 +483,15 @@ canvas.over-marker {
 .pin-marker.highlighted {
   z-index: 1;
   transform: scale(1.3);
+}
+
+/* a 3D point off the plane of the slice: where it lies along the slice's axis, faded */
+.pin-marker.off {
+  opacity: 0.45;
+}
+
+.pin-marker.off.highlighted {
+  opacity: 1;
 }
 
 .pin-marker .halo {

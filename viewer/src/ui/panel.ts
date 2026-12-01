@@ -31,6 +31,8 @@ export interface PanelContext {
   written: Ref<number>
   /** The time index shown. */
   t: Ref<number>
+  /** The slice shown of a 3D result (`z:150`, plane.ts `formatSlice`); empty in 2D. */
+  slice: Ref<string>
   hoverHit: Ref<Hit | undefined>
   /** The pinned points, by number: each its key (`pinKey`) and its place in the mesh. */
   pins: Ref<PinnedHit[]>
@@ -72,7 +74,7 @@ export function sample(
   cellIndex: Int32Array,
 ): number {
   if (layer.kind === 'field') return interpolate(hit, values)
-  const i = cellIndex[hit.triangle] ?? -1
+  const i = cellIndex[hit.cell] ?? -1
   return i < 0 ? NaN : (values[i] ?? NaN)
 }
 
@@ -107,9 +109,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   // the frame on the canvas: the one of the slider's time once it is loaded
   const frame = shallowRef<Frame>()
   const frameLoading = ref(false)
-  /** What the canvas shows: the frame's key and its range (`lo,hi`), once on the screen. */
+  /**
+   * What the canvas shows: the frame's key, its range (`lo,hi`) and its slice (`z:150`), once on
+   * the screen.
+   */
   const drawn = ref('')
   const drawnRange = ref('')
+  const drawnSlice = ref('')
 
   /** The values for the canvas: nodal for a field, one per triangle for a cell value. */
   const meshValues = computed<MeshValues | undefined>(() => {
@@ -239,6 +245,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const courseProgress = ref<[number, number]>()
   /** The values at each point by time index, as far as they are known. */
   const samples = new Map<string, number[]>()
+  /** The cell each point's values were sampled in: another (a 3D point on a face) samples anew. */
+  const sampledIn = new Map<string, number>()
   /** The times being loaded. */
   const pending = new Set<number>()
   let courseController = new AbortController()
@@ -277,6 +285,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
         for (const p of ctx.pins.value) {
           let known = samples.get(p.key)
           if (!known) samples.set(p.key, (known = []))
+          sampledIn.set(p.key, p.hit.cell)
           known[k] ??= sample(layer, values, p.hit, cellIndex)
         }
         if (pending.size === 0) {
@@ -293,8 +302,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   watch(
     [ctx.pins, written],
     ([pins, w]) => {
-      const keys = new Set(pins.map((p) => p.key))
-      for (const key of samples.keys()) if (!keys.has(key)) samples.delete(key)
+      const cells = new Map(pins.map((p) => [p.key, p.hit.cell]))
+      for (const key of samples.keys()) {
+        if (cells.get(key) !== sampledIn.get(key)) {
+          samples.delete(key)
+          sampledIn.delete(key)
+        }
+      }
       if (pins.length === 0 && pending.size > 0) {
         // nothing pinned: what still loads for the lines is given up
         courseController.abort()
@@ -314,19 +328,21 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  /** The canvas shows the frame of the time shown, in the range asked for. */
+  /** The canvas shows the frame of the time shown, in the range and on the slice asked for. */
   const current = computed(() => {
     const r = range.value
     return (
       drawn.value === frameKey(layer, t.value) &&
-      drawnRange.value === `${String(r[0])},${String(r[1])}`
+      drawnRange.value === `${String(r[0])},${String(r[1])}` &&
+      drawnSlice.value === ctx.slice.value
     )
   })
 
-  /** On the screen: the values of `k` in the range `r` (`lo,hi`). */
-  function onDrawn(k: string, r: string): void {
+  /** On the screen: the values of `k` in the range `r` (`lo,hi`) on the slice `s` (`z:150`). */
+  function onDrawn(k: string, r: string, s: string): void {
     drawn.value = k
     drawnRange.value = r
+    drawnSlice.value = s
   }
 
   // playback's look-ahead: the next frames of this panel, cancelled when it stops or goes
@@ -369,6 +385,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       scanning,
       drawn,
       drawnRange,
+      drawnSlice,
       current,
       onDrawn,
       prefetch,

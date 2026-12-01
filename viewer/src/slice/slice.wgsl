@@ -1,20 +1,29 @@
 // The slice of a tetrahedral mesh by an axis-aligned plane on the GPU (gpu-slice.ts), drawn by
 // the mesh and line passes from these buffers without a read-back.
 //
-// `slice_tets`: one invocation per tetrahedron, as the CPU slice (slice.ts): a vertex is below
-// when its coordinate is less than the position, else above; each edge from below to above gives
-// a point, at the vertex above when that one lies on the plane; a cut of fewer than three
-// distinct points, or of no area, gives nothing. A cut tetrahedron appends one slot (an atomic
-// add to the vertex count of the draw's indirect arguments): 4 points, their edges and weights,
-// and the tetrahedron. The triangles of slot s are fixed, (4s, 4s+1, 4s+2) and (4s, 4s+2, 4s+3);
-// a cut of three points repeats its last, which makes the second triangle empty.
+// `slice_tets`: one invocation per tetrahedron, as the CPU slice (slice.ts): a vertex within
+// `tol` of the plane lies on it, else below or above; on it counts as above (at the mesh's lowest
+// coordinate, `mirror`: as below); each edge from below to above gives a point, at its vertex on
+// the plane when one is; a cut of fewer than three distinct points, or of no area, gives
+// nothing. A cut tetrahedron appends one slot (an atomic add to the vertex count of the draw's
+// indirect arguments): 4 points, their edges and weights, and the tetrahedron. The triangles of
+// slot s are fixed, (4s, 4s+1, 4s+2) and (4s, 4s+2, 4s+3); a quad starts at the point whose
+// diagonal leaves the larger smallest triangle. A cut of three points repeats its third as the
+// fourth: the second triangle is empty, or, for a clockwise cut (whose points are reversed to 0,
+// 3, 2, 1), the first. The empty triangles stay: drawn as nothing.
 // `finish_slice` clamps the count to the capacity and keeps the slots asked for (args[4]): the
 // caller grows the buffers when they did not fit.
+// `slice_edges`: one invocation per slot, the edges of its cut (where the plane crosses the
+// faces of its tetrahedron), each once: an edge between two cut tetrahedra is in both slots,
+// and the slot which claims its key in a hash table first draws it.
 // `gather_nodal`, `gather_cells`: the values of the points (P1, interpolated on their edges) or
 // of the triangles (their tetrahedron's cell value), normalised to the range as geometry.ts
-// `normalise` does.
-// `cut_facets`: one invocation per facet of a tag, a segment where it crosses the plane, appended
-// to the instances of the line pass's indirect draw.
+// `normalise` does. Each panel has its own inputs and values.
+// `facet_keys`, `facet_emit`: the cut of the facets of a tag (as facets.ts): a facet crossing
+// the plane gives a segment; a facet in the plane gives its edges, of which those no other facet
+// in the plane has are drawn (a wall in the plane is outlined). The first pass counts the
+// segments by key in a hash table, the second draws each once, appended to the instances of the
+// line pass's indirect draw.
 
 struct SliceParams {
   axis: u32,
@@ -24,6 +33,13 @@ struct SliceParams {
   count: u32,
   // slots
   capacity: u32,
+  // 1: on the plane counts as below (the mesh's lowest coordinate)
+  mirror: u32,
+  // the entries of the hash table, a power of two
+  table: u32,
+  // within this of the plane a vertex lies on it
+  tol: f32,
+  _pad: u32,
 }
 
 struct GatherParams {
@@ -65,6 +81,9 @@ const WORKGROUP: u32 = 256u;
 @group(0) @binding(14) var<storage, read_write> line_args: array<atomic<u32>, 4>;
 // 2 per segment
 @group(0) @binding(15) var<storage, read_write> line_points: array<vec2f>;
+// the hash table of the segments, per entry: the candidate which claimed it + 1 (0: free); of
+// the facets also the facets in the plane with its edge, and whether a crossing has it
+@group(0) @binding(16) var<storage, read_write> table: array<atomic<u32>>;
 
 fn index_of(gid: vec3u, groups: vec3u) -> u32 {
   return gid.x + gid.y * groups.x * WORKGROUP;
@@ -85,10 +104,26 @@ fn coord(v: u32, axis: u32) -> f32 {
   return coords[3u * v + axis];
 }
 
-/** The point of the edge from `a` (below, at `da`) to `b` (above, at `db`): (a, b, t). */
+/** The distance of `v` above the plane of `p`: 0 within its `tol`. */
+fn distance(v: u32, p: SliceParams) -> f32 {
+  let d = coord(v, p.axis) - p.position;
+  return select(d, 0.0, abs(d) <= p.tol);
+}
+
+fn is_below(d: f32, mirror: u32) -> bool {
+  return d < 0.0 || (mirror != 0u && d == 0.0);
+}
+
+/**
+ * The point of the edge from `a` (below, at `da`) to `b` (above, at `db`): (a, b, t), or
+ * (v, v, 0) for its vertex v on the plane (above by the rule, below by the mirror rule).
+ */
 fn edge_point(a: u32, b: u32, da: f32, db: f32) -> vec3u {
   if (db == 0.0) {
     return vec3u(b, b, bitcast<u32>(0.0));
+  }
+  if (da == 0.0) {
+    return vec3u(a, a, bitcast<u32>(0.0));
   }
   return vec3u(a, b, bitcast<u32>(da / (da - db)));
 }
@@ -104,6 +139,25 @@ fn cross2(a: vec2f, b: vec2f) -> f32 {
   return a.x * b.y - a.y * b.x;
 }
 
+/** The key of the segment between the points of keys `p` and `q`, whichever way round. */
+fn segment_key(p: vec2u, q: vec2u) -> vec4u {
+  if (p.x < q.x || (p.x == q.x && p.y < q.y)) {
+    return vec4u(p, q);
+  }
+  return vec4u(q, p);
+}
+
+fn hash4(k: vec4u) -> u32 {
+  var h = k.x * 0x9e3779b1u;
+  h = (h ^ (h >> 15u)) + k.y * 0x85ebca6bu;
+  h = (h ^ (h >> 13u)) + k.z * 0xc2b2ae35u;
+  h = (h ^ (h >> 16u)) + k.w * 0x27d4eb2fu;
+  h ^= h >> 15u;
+  h *= 0x2c1b3c6du;
+  h ^= h >> 12u;
+  return h;
+}
+
 @compute @workgroup_size(256)
 fn slice_tets(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
   let c = index_of(gid, groups);
@@ -115,8 +169,8 @@ fn slice_tets(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
   var d: array<f32, 4>;
   var mask = 0u;
   for (var k = 0u; k < 4u; k++) {
-    d[k] = coord(index[k], params.axis) - params.position;
-    if (d[k] < 0.0) {
+    d[k] = distance(index[k], params);
+    if (is_below(d[k], params.mirror)) {
       mask |= 1u << k;
     }
   }
@@ -176,31 +230,66 @@ fn slice_tets(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
   if (m < 3u) {
     return;
   }
+  // in the plane; points of other edges which f32 puts at the same place count once
   let uv = plane_axes(params.axis);
   var xy: array<vec2f, 4>;
+  var kept: array<vec3u, 4>;
+  var q = 0u;
   for (var k = 0u; k < m; k++) {
-    xy[k] = in_plane(pts[k], uv);
+    let p = in_plane(pts[k], uv);
+    var same = false;
+    for (var j = 0u; j < q; j++) {
+      if (all(xy[j] == p)) {
+        same = true;
+      }
+    }
+    if (!same) {
+      xy[q] = p;
+      kept[q] = pts[k];
+      q++;
+    }
   }
-  let area = cross2(xy[1] - xy[0], xy[2] - xy[0]);
+  if (q < 3u) {
+    return;
+  }
+  // the polygon's area (twice, signed) decides: none, or which way round
+  var area = 0.0;
+  for (var k = 1u; k + 1u < q; k++) {
+    area += cross2(xy[k] - xy[0], xy[k + 1u] - xy[0]);
+  }
   if (area == 0.0) {
     return;
   }
-  if (m == 3u) {
-    pts[3] = pts[2];
+  var start = 0u;
+  if (q == 4u) {
+    let along02 = min(
+      abs(cross2(xy[1] - xy[0], xy[2] - xy[0])),
+      abs(cross2(xy[2] - xy[0], xy[3] - xy[0])),
+    );
+    let along13 = min(
+      abs(cross2(xy[2] - xy[1], xy[3] - xy[1])),
+      abs(cross2(xy[3] - xy[1], xy[0] - xy[1])),
+    );
+    if (along13 > along02) {
+      start = 1u;
+    }
+  } else {
+    kept[3] = kept[2];
     xy[3] = xy[2];
   }
   let slot = atomicAdd(&args[0], 6u) / 6u;
   if (slot >= params.capacity) {
     return;
   }
-  // counterclockwise: reversed (0, 3, 2, 1) when clockwise
+  // counterclockwise from `start`: reversed (0, 3, 2, 1) when clockwise
   for (var k = 0u; k < 4u; k++) {
     var source = k;
     if (area < 0.0 && k > 0u) {
       source = 4u - k;
     }
-    points[4u * slot + k] = xy[source];
-    samples[4u * slot + k] = vec4u(pts[source], 0u);
+    let j = (start + source) % 4u;
+    points[4u * slot + k] = xy[j];
+    samples[4u * slot + k] = vec4u(kept[j], 0u);
   }
   tets[slot] = c;
 }
@@ -210,6 +299,51 @@ fn finish_slice() {
   let vertices = atomicLoad(&args[0]);
   atomicStore(&args[4], vertices / 6u);
   atomicStore(&args[0], min(vertices, 6u * params.capacity));
+}
+
+/** The key of the edge `id % 4` of slot `id / 4`: between its points k and k + 1. */
+fn slot_edge_key(id: u32) -> vec4u {
+  let s = id / 4u;
+  let k = id % 4u;
+  return segment_key(samples[4u * s + k].xy, samples[4u * s + (k + 1u) % 4u].xy);
+}
+
+@compute @workgroup_size(256)
+fn slice_edges(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  let s = index_of(gid, groups);
+  if (s >= min(atomicLoad(&args[0]) / 6u, params.capacity)) {
+    return;
+  }
+  let mask = params.table - 1u;
+  for (var k = 0u; k < 4u; k++) {
+    let p = samples[4u * s + k].xy;
+    let q = samples[4u * s + (k + 1u) % 4u].xy;
+    // the repeated point of a cut of three
+    if (all(p == q)) {
+      continue;
+    }
+    let id = 4u * s + k;
+    let key = segment_key(p, q);
+    var h = hash4(key) & mask;
+    loop {
+      let r = atomicCompareExchangeWeak(&table[h], 0u, id + 1u);
+      if (r.exchanged) {
+        let i = atomicAdd(&line_args[1], 1u);
+        line_points[2u * i] = points[4u * s + k];
+        line_points[2u * i + 1u] = points[4u * s + (k + 1u) % 4u];
+        break;
+      }
+      // a weak exchange may fail spuriously: the same entry again
+      if (r.old_value == 0u) {
+        continue;
+      }
+      // drawn by the slot which claimed it
+      if (all(slot_edge_key(r.old_value - 1u) == key)) {
+        break;
+      }
+      h = (h + 1u) & mask;
+    }
+  }
 }
 
 fn normalised(v: f32) -> f32 {
@@ -253,24 +387,46 @@ fn gather_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgrou
   values[2u * s + 1u] = v;
 }
 
-@compute @workgroup_size(256)
-fn cut_facets(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let f = index_of(gid, groups);
-  if (f >= facet_params.count) {
-    return;
-  }
+/** A segment a facet may give: its points, or none (`ok` false). */
+struct Candidate {
+  p: vec3u,
+  q: vec3u,
+  ok: bool,
+}
+
+/**
+ * Candidate `which` of facet `f`: 0 the segment where it crosses the plane; 1 to 3 its edge
+ * `which - 1` when it lies in the plane.
+ */
+fn facet_candidate(f: u32, which: u32) -> Candidate {
   let axis = facet_params.axis;
   var index = array<u32, 3>(facets[3u * f], facets[3u * f + 1u], facets[3u * f + 2u]);
   var d: array<f32, 3>;
   var mask = 0u;
+  var on = 0u;
   for (var k = 0u; k < 3u; k++) {
-    d[k] = coord(index[k], axis) - facet_params.position;
-    if (d[k] < 0.0) {
+    d[k] = distance(index[k], facet_params);
+    if (is_below(d[k], facet_params.mirror)) {
       mask |= 1u << k;
     }
+    if (d[k] == 0.0) {
+      on++;
+    }
   }
-  if (mask == 0u || mask == 7u) {
-    return;
+  var out: Candidate;
+  out.ok = false;
+  if (on == 3u) {
+    if (which > 0u) {
+      let a = index[which - 1u];
+      let b = index[which % 3u];
+      out.p = vec3u(a, a, bitcast<u32>(0.0));
+      out.q = vec3u(b, b, bitcast<u32>(0.0));
+      out.ok = true;
+    }
+    return out;
+  }
+  if (which > 0u || mask == 0u || mask == 7u) {
+    return out;
   }
   // the lone vertex (alone on its side) and the other two
   let below = countOneBits(mask) == 1u;
@@ -282,20 +438,83 @@ fn cut_facets(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
   }
   let o1 = (lone + 1u) % 3u;
   let o2 = (lone + 2u) % 3u;
-  var p1: vec3u;
-  var p2: vec3u;
   if (below) {
-    p1 = edge_point(index[lone], index[o1], d[lone], d[o1]);
-    p2 = edge_point(index[lone], index[o2], d[lone], d[o2]);
+    out.p = edge_point(index[lone], index[o1], d[lone], d[o1]);
+    out.q = edge_point(index[lone], index[o2], d[lone], d[o2]);
   } else {
-    p1 = edge_point(index[o1], index[lone], d[o1], d[lone]);
-    p2 = edge_point(index[o2], index[lone], d[o2], d[lone]);
+    out.p = edge_point(index[o1], index[lone], d[o1], d[lone]);
+    out.q = edge_point(index[o2], index[lone], d[o2], d[lone]);
   }
-  if (all(p1.xy == p2.xy)) {
+  out.ok = !all(out.p.xy == out.q.xy);
+  return out;
+}
+
+fn facet_key(id: u32) -> vec4u {
+  let c = facet_candidate(id / 4u, id % 4u);
+  return segment_key(c.p.xy, c.q.xy);
+}
+
+/** The entry of `key` (of candidate `id`), claimed for it when the key has none yet. */
+fn facet_entry(key: vec4u, id: u32) -> u32 {
+  let mask = facet_params.table - 1u;
+  var h = hash4(key) & mask;
+  loop {
+    let r = atomicCompareExchangeWeak(&table[3u * h], 0u, id + 1u);
+    if (r.exchanged) {
+      return h;
+    }
+    if (r.old_value == 0u) {
+      continue;
+    }
+    if (all(facet_key(r.old_value - 1u) == key)) {
+      return h;
+    }
+    h = (h + 1u) & mask;
+  }
+}
+
+@compute @workgroup_size(256)
+fn facet_keys(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  let f = index_of(gid, groups);
+  if (f >= facet_params.count) {
     return;
   }
-  let uv = plane_axes(axis);
-  let slot = atomicAdd(&line_args[1], 1u);
-  line_points[2u * slot] = in_plane(p1, uv);
-  line_points[2u * slot + 1u] = in_plane(p2, uv);
+  for (var which = 0u; which < 4u; which++) {
+    let c = facet_candidate(f, which);
+    if (!c.ok) {
+      continue;
+    }
+    let h = facet_entry(segment_key(c.p.xy, c.q.xy), 4u * f + which);
+    if (which == 0u) {
+      atomicOr(&table[3u * h + 2u], 1u);
+    } else {
+      atomicAdd(&table[3u * h + 1u], 1u);
+    }
+  }
+}
+
+@compute @workgroup_size(256)
+fn facet_emit(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  let f = index_of(gid, groups);
+  if (f >= facet_params.count) {
+    return;
+  }
+  let uv = plane_axes(facet_params.axis);
+  for (var which = 0u; which < 4u; which++) {
+    let c = facet_candidate(f, which);
+    if (!c.ok) {
+      continue;
+    }
+    let id = 4u * f + which;
+    // the entry is there (facet_keys): found, not claimed
+    let h = facet_entry(segment_key(c.p.xy, c.q.xy), id);
+    let crossing = atomicLoad(&table[3u * h + 2u]) != 0u;
+    let edges = atomicLoad(&table[3u * h + 1u]);
+    if (atomicLoad(&table[3u * h]) != id + 1u || !(crossing || edges == 1u)) {
+      continue;
+    }
+    let i = atomicAdd(&line_args[1], 1u);
+    line_points[2u * i] = in_plane(c.p, uv);
+    line_points[2u * i + 1u] = in_plane(c.q, uv);
+  }
 }

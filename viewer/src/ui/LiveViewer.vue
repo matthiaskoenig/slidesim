@@ -45,7 +45,7 @@ const viewError = ref('')
 watch(source, () => {
   generation.value++
   viewError.value = ''
-  emit('status', { drawn: '', drawnRange: '', busy: false })
+  emit('status', { drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 })
 
 onBeforeUnmount(() => {

@@ -11,8 +11,9 @@
   "scripts": {
     "build": "vite build",
     "test": "vitest run",
-    "e2e": "playwright test",
-    "typecheck": "vue-tsc --noEmit",
+    "e2e": "playwright test --project=e2e",
+    "e2e:perf": "playwright test --project=perf",
+    "typecheck": "vue-tsc --noEmit && vue-tsc --noEmit -p bench",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write ."
   },

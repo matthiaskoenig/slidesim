@@ -8,7 +8,6 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 import { PNG } from 'pngjs'
 import {
   FIXTURE_CELL_VALUE,
-  fixtureBox3d,
   fixtureCells,
   fixtureGrid,
   GRID,
@@ -542,17 +541,6 @@ test.describe('the shell on a synthetic store', () => {
     await page.mouse.move(...a)
     await page.mouse.move(...b)
     await expect(probe).toHaveAttribute('data-value', afterFit ?? '')
-  })
-
-  test('a_3d_store_opens_with_a_note', async ({ page }) => {
-    // until the viewer slices tetrahedra: the note, no canvas, the form to open another
-    await fixtureBox3d(join(dir, 'box'), { n: 2, times: TIMES, written: 2 })
-    await page.goto(`/?result=${encodeURIComponent(`${server.url}box/result.zarr`)}`)
-    const viewer = page.locator('.viewer')
-    await expect(viewer).toHaveAttribute('data-state', 'note')
-    await expect(page.getByRole('status')).toHaveText('3D results are shown from Task 5 on')
-    await expect(page.locator(CANVAS)).toHaveCount(0)
-    await expect(page.getByLabel('Result URL')).toBeVisible()
   })
 
   test('a_missing_store_says_so', async ({ page }) => {

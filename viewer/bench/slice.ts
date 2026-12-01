@@ -9,7 +9,7 @@
 // Every time is from the call to the frame done on the GPU, ms.
 import { acquireDevice } from '../src/gpu/device'
 import { normalise } from '../src/gpu/geometry'
-import { GpuSlicer, planeCentre } from '../src/slice/gpu-slice'
+import { GpuSlicer, planeCentre, type GpuSliceColours } from '../src/slice/gpu-slice'
 import { planeAxes, sliceValues, type Slice } from '../src/slice/slice'
 import type { Mesh } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
@@ -355,6 +355,7 @@ class CandidateA implements Candidate {
 class CandidateB implements Candidate {
   private frame: SliceFrame | undefined
   private slicer: GpuSlicer | undefined
+  private colours: GpuSliceColours | undefined
   private axis: 0 | 1 | 2 | undefined
   private mesh: Mesh | undefined
   private shown = false
@@ -369,21 +370,24 @@ class CandidateB implements Candidate {
     if (!context) throw new Error('no webgpu canvas')
     this.frame = new SliceFrame(this.device, context, SIZE)
     this.slicer = new GpuSlicer(this.device, mesh.vertices, mesh.cells, mesh.facets)
+    this.colours = this.slicer.colours()
     await this.device.queue.onSubmittedWorkDone()
   }
 
   async slice(axis: 0 | 1 | 2, position: number, values: Values): Promise<void> {
-    const { frame, slicer, mesh } = this
-    if (!frame || !slicer || !mesh) throw new Error('not set up')
+    const { frame, slicer, colours, mesh } = this
+    if (!frame || !slicer || !colours || !mesh) throw new Error('not set up')
     if (axis !== this.axis) {
       frame.setBounds(...planeBox(mesh.vertices, axis))
       this.axis = axis
     }
-    if (!this.shown || slicer.mode !== values.kind) this.gather(values)
+    if (!this.shown || colours.mode !== values.kind) this.set(values)
     slicer.slice(axis, position)
+    colours.gather()
     if (!this.shown) {
       frame.setGpuSlice(
         slicer,
+        colours,
         mesh.facets.map((f) => f.name),
       )
       this.shown = true
@@ -391,19 +395,17 @@ class CandidateB implements Candidate {
     await frame.draw()
   }
 
-  private gather(values: Values): void {
-    const slicer = this.slicer
-    if (!slicer) return
-    if (values.kind === 'nodal') slicer.setNodal(values.data, values.range)
-    else slicer.setCells(values.data, values.range)
+  private set(values: Values): void {
+    this.colours?.set(values.kind, values.data, values.range)
   }
 
   async values(values: Values): Promise<void> {
-    const { frame, slicer } = this
-    if (!frame || !slicer) throw new Error('not set up')
-    const mode = slicer.mode
-    this.gather(values)
-    if (mode !== slicer.mode) frame.setGpuMode(slicer)
+    const { frame, colours } = this
+    if (!frame || !colours) throw new Error('not set up')
+    const mode = colours.mode
+    this.set(values)
+    colours.gather()
+    if (mode !== colours.mode) frame.setGpuMode(colours)
     await frame.draw()
   }
 
@@ -430,9 +432,11 @@ class CandidateB implements Candidate {
     const { slicer, frame, mesh } = this
     if (!slicer || !frame || !mesh) return false
     const fits = await slicer.fit()
-    if (!fits) {
+    if (!fits && this.colours) {
+      this.colours.gather()
       frame.setGpuSlice(
         slicer,
+        this.colours,
         mesh.facets.map((f) => f.name),
       )
       this.allFitted = false
@@ -443,7 +447,7 @@ class CandidateB implements Candidate {
   async read(): ReturnType<Candidate['read']> {
     const { slicer, axis } = this
     if (!slicer || axis === undefined) throw new Error('no slice')
-    const { slots, points: relative, values } = await slicer.read()
+    const { slots, points: relative, values } = await slicer.read(this.colours)
     const [cu, cw] = planeCentre(slicer.centre, axis)
     const points = new Float64Array(relative.length)
     for (let k = 0; k < points.length; k += 2) {
@@ -458,6 +462,7 @@ class CandidateB implements Candidate {
   }
 
   destroy(): void {
+    this.colours?.destroy()
     this.slicer?.destroy()
     this.frame?.destroy()
   }

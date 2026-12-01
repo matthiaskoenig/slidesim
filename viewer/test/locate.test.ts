@@ -17,7 +17,7 @@ describe('locator', () => {
       const x = corners.reduce((sum, [cx]) => sum + cx, 0) / 3
       const y = corners.reduce((sum, [, cy]) => sum + cy, 0) / 3
       const hit = locator.find(x, y)
-      expect(hit?.triangle).toBe(k)
+      expect(hit?.cell).toBe(k)
       for (const w of hit?.weights ?? []) expect(w).toBeCloseTo(1 / 3, 12)
     }
   })
@@ -56,7 +56,7 @@ describe('locator', () => {
       cells: Uint32Array.of(0, 1, 2, 3, 4, 5),
     })
     expect(holed.find(2, 0.1)).toBeUndefined()
-    expect(holed.find(0.2, 0.2)?.triangle).toBe(0)
-    expect(holed.find(3.9, 0.5)?.triangle).toBe(1)
+    expect(holed.find(0.2, 0.2)?.cell).toBe(0)
+    expect(holed.find(3.9, 0.5)?.cell).toBe(1)
   })
 })

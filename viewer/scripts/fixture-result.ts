@@ -244,20 +244,6 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
   const m = n + 1
   const V = m * m * m
   const N = 6 * n * n * n
-  // The faces in x = 0 and x = side: the two triangles of each square, split along the diagonal
-  // from its lowest corner to its highest as the tetrahedra split it.
-  const wall = (i: number): Uint32Array => {
-    const out = new Uint32Array(6 * n * n)
-    let f = 0
-    for (let k = 0; k < n; k++) {
-      for (let j = 0; j < n; j++) {
-        const a = i + m * (j + m * k)
-        out.set([a, a + m, a + m + m * m], 3 * f++)
-        out.set([a, a + m * m, a + m + m * m], 3 * f++)
-      }
-    }
-    return sortTriples(out)
-  }
   const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
   return writeStore(dir, {
     dimension: 3,
@@ -265,8 +251,8 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
     cells,
     element,
     tags: [
-      { name: 'central_wall', facets: wall(n) },
-      { name: 'portal_wall', facets: wall(0) },
+      { name: 'central_wall', facets: box3dWall(n, n) },
+      { name: 'portal_wall', facets: box3dWall(n, 0) },
       { name: 'tissue', cells: Uint32Array.from({ length: N }, (_, i) => i) },
     ],
     times,
@@ -290,6 +276,25 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       return out
     },
   })
+}
+
+/**
+ * The faces of `box3dMesh(n)` in the plane x = i L / n: the two triangles of each square, split
+ * along the diagonal from its lowest corner to its highest as the tetrahedra split it; `[2 n^2, 3]`
+ * vertex indices, each row ascending, the rows ascending.
+ */
+export function box3dWall(n: number, i: number): Uint32Array {
+  const m = n + 1
+  const out = new Uint32Array(6 * n * n)
+  let f = 0
+  for (let k = 0; k < n; k++) {
+    for (let j = 0; j < n; j++) {
+      const a = i + m * (j + m * k)
+      out.set([a, a + m, a + m + m * m], 3 * f++)
+      out.set([a, a + m * m, a + m + m * m], 3 * f++)
+    }
+  }
+  return sortTriples(out)
 }
 
 /** `[k, 3]` rows each ascending, the rows ascending. */
