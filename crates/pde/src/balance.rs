@@ -16,11 +16,10 @@ use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
 /// tag marks.
 pub const UNTAGGED: &str = "(untagged)";
 
-/// The balance of the amount of substance `int phi c` of a field `c` (porosity `phi`) at the end
-/// of a time step ([`crate::Problem::mass_balance`]) or over an interval of steps, each term its
-/// mean rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s (mM*um^3/s in 3D), from
-/// the discrete
-/// equations of [`crate::Problem`]:
+/// The balance of the amount of substance `int phi c` of a field `c` (porosity `phi`) at the end of
+/// a time step ([`crate::Problem::mass_balance`]) or over an interval of steps, each term its mean
+/// rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s (mM*um^3/s in 3D), from the
+/// discrete equations of [`crate::Problem`]:
 ///
 /// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`,
 ///
@@ -139,8 +138,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) dirichlet: &'a [&'a str],
     /// The flux tags and their fluxes, in the order listed.
     pub(crate) fluxes: &'a [(&'a str, f64)],
-    /// The tags of edges of the mesh, in its order.
-    pub(crate) edge_tags: &'a [String],
+    /// The tags of facets of the mesh, in its order.
+    pub(crate) facet_tags: &'a [String],
     /// The edges of the low-order operator of `disc`.
     pub(crate) edges: &'a Arc<Edges>,
     /// The flux out of the domain through each facet of the boundary of `disc`, sorted by facet
@@ -171,7 +170,7 @@ pub(crate) struct State<'a> {
 
 /// The mass balance of a problem (see [`MassBalance`]) with what stays from step to step built
 /// once: the operators on the finest level without essential boundaries, the loads of the flux
-/// conditions, and the edges of the boundary by entry of [`MassBalance::boundary`].
+/// conditions, and the facets of the boundary by entry of [`MassBalance::boundary`].
 #[derive(Debug)]
 pub(crate) struct Balance {
     disc: Discretization,
@@ -191,11 +190,11 @@ pub(crate) struct Balance {
     /// The Dirichlet tags, in the order listed.
     dirichlet: Vec<String>,
     /// The entries of [`MassBalance::boundary`]: the tags of the conditions, then the other
-    /// tags of edges of the mesh, then [`UNTAGGED`].
+    /// tags of facets of the mesh, then [`UNTAGGED`].
     entries: Vec<String>,
     /// The number of entries of the conditions.
     num_conditions: usize,
-    /// Whether an entry after those of the conditions marks an edge of the boundary (on any
+    /// Whether an entry after those of the conditions marks a facet of the boundary (on any
     /// process).
     marked: Vec<bool>,
     /// The diffusive inflow of each flux condition, by entry.
@@ -228,7 +227,7 @@ impl Balance {
             conditions,
             dirichlet,
             fluxes,
-            edge_tags,
+            facet_tags,
             boundary_fluxes,
             edges: low_order,
         } = *setup;
@@ -256,7 +255,7 @@ impl Balance {
                 .expect("a condition");
             flux_inflows.push((entry, free.boundary_load(&[flux])?.dot(&ones)?));
         }
-        let others: Vec<&String> = edge_tags.iter().filter(|t| !entries.contains(t)).collect();
+        let others: Vec<&String> = facet_tags.iter().filter(|t| !entries.contains(t)).collect();
         let num_others = others.len();
         entries.extend(others.iter().map(|t| t.to_string()));
         entries.push(UNTAGGED.to_string());
@@ -283,32 +282,32 @@ impl Balance {
             .collect::<Result<Vec<_>>>()?;
         let mut marks = vec![0; num_others + 1];
         let mut facets = Vec::new();
-        for edge in disc.boundary_facets()? {
+        for facet in disc.boundary_facets()? {
             let entry = match conditions
                 .iter()
                 .zip(&condition_points)
                 .rev()
-                .find(|(_, points)| points.contains(&edge.point))
+                .find(|(_, points)| points.contains(&facet.point))
             {
                 Some((tag, _)) => entries.iter().position(|n| n == tag).expect("a condition"),
                 None => {
                     let other = other_points
                         .iter()
-                        .position(|points| points.contains(&edge.point))
+                        .position(|points| points.contains(&facet.point))
                         .unwrap_or(num_others);
                     marks[other] = 1;
                     num_conditions + other
                 }
             };
             // Without advection, no facet has a flux.
-            if let Ok(k) = boundary_fluxes.binary_search_by_key(&edge.point, |(p, _)| *p) {
+            if let Ok(k) = boundary_fluxes.binary_search_by_key(&facet.point, |(p, _)| *p) {
                 let mut vertices = [0; 3];
-                vertices[..edge.vertices().len()].copy_from_slice(edge.vertices());
+                vertices[..facet.vertices().len()].copy_from_slice(facet.vertices());
                 facets.push(FacetFlux {
                     entry,
-                    dirichlet: fixed.contains(&edge.point),
+                    dirichlet: fixed.contains(&facet.point),
                     vertices,
-                    count: edge.vertices().len(),
+                    count: facet.vertices().len(),
                     flux: boundary_fluxes[k].1,
                 });
             }

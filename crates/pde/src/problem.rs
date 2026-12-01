@@ -347,8 +347,8 @@ pub struct Problem {
     fluxes: Vec<(String, f64)>,
     /// The tags of the conditions of the field, in the order listed.
     conditions: Vec<String>,
-    /// The tags of edges of the mesh, in its order.
-    edge_tags: Vec<String>,
+    /// The tags of facets of the mesh, in its order.
+    facet_tags: Vec<String>,
     /// The flux out of the domain through each facet of the boundary of the finest level, sorted
     /// by facet (none without advection).
     boundary_fluxes: Vec<(Point, f64)>,
@@ -494,7 +494,7 @@ impl Problem {
             .iter()
             .map(|b| Ok(mesh.tag(&b.tag)?.name))
             .collect::<Result<Vec<_>>>()?;
-        let edge_tags = mesh
+        let facet_tags = mesh
             .tags()
             .iter()
             .filter(|tag| usize::from(tag.dim) + 1 == dim)
@@ -745,7 +745,7 @@ impl Problem {
             dirichlet,
             fluxes,
             conditions,
-            edge_tags,
+            facet_tags,
             boundary_fluxes: flow
                 .map_or_else(Vec::new, |flow| flow.boundary_fluxes(finest).to_vec()),
             balance: OnceCell::new(),
@@ -2061,7 +2061,7 @@ impl Problem {
                 conditions: &self.conditions,
                 dirichlet: &dirichlet,
                 fluxes: &fluxes,
-                edge_tags: &self.edge_tags,
+                facet_tags: &self.facet_tags,
                 boundary_fluxes: &self.boundary_fluxes,
                 edges: &Arc::clone(equation.afc.borrow().correction.edges()),
             })?;
