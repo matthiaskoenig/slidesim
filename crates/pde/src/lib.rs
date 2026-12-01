@@ -33,13 +33,13 @@
 //!
 //! A [`Flow`] solves the steady Darcy perfusion of a study once: the pressure with an
 //! anisotropic permeability along the gradient of a map, the equilibrated fluxes through the
-//! edges and their conservative (Raviart-Thomas) velocity at the quadrature points of every
-//! level, and the flows through the pressure boundaries.
+//! facets (edges in 2D, triangles in 3D) and their conservative (Raviart-Thomas) velocity at the
+//! quadrature points of every level, and the flows through the pressure boundaries.
 //!
 //! The QFunctions are C headers in `qfunctions/` ([`QFUNCTION_DIR`]), compiled by `build.rs`
 //! for the CPU backends; backends which compile them at run time read them from there.
 //!
-//! Supported: degree 1 on triangles in 2D and on tetrahedra in 3D, one code path for both: the
+//! Supported: triangles in 2D and tetrahedra in 3D, degree 1, one code path for both: the
 //! dimension of the mesh selects the QFunctions (`qfunctions/`, the only code of one dimension)
 //! and the sizes of the data per quadrature point; points and gradients are `[f64; 3]` (z = 0 in
 //! 2D), diffusion tensors `[D00, D01, D02, D11, D12, D22]` (the entries with z not read in 2D).

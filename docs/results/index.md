@@ -58,6 +58,15 @@ are not part of CI.
   3 threads 47 % faster, bit for bit `MatSetValuesCOO`; the stand-in acceptance: on 5 threads
   the cells 4.7 times faster, the transport 1.75 and the stepping time 2.18 times (PETSc's serial
   half of the transport bounds one process near 2), bit for bit on every thread count.
+- **[The solvers in 3D](2026-12-lobule-3d-solvers.md)**: Darcy, the transport and the driven
+  coupling on tetrahedra by the code path of 2D: the first 3D runs and their costs (the small
+  lobule, the prism and part A's slab of 6.4 x 10^4 tetrahedra: the Krylov iterations per Newton
+  step do not grow, on one process the direct coarse solve is most of the time); the prism, a
+  straight 3D lobule against the 2D lobule: pressure, flows, the outlet of a tracer and the S uptake
+  of SPT within 1 % (0.06 to 0.72 of the bounds), the velocity within 1 % as a norm and missed
+  pointwise (0.29 of the largest speed, the O(h) of the lowest-order velocity on two unrelated
+  meshes); BDF2 above the inflow value by 9.6 % on a steep 3D front; 2D within rounding of `main`
+  (up to 6.0e-9 after 120 s of SPT, every transport count unchanged).
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.
