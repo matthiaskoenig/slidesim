@@ -52,11 +52,11 @@ opt-level = 3
 
 # The tests (`cargo test`, nextest and the doctests build with the profile test): the workspace
 # at opt-level 2 and its dependencies at 3, with the debug assertions and the overflow checks of
-# dev. Measured on nine of the slowest tests, their CPU time 427 s at opt-level 0, 316 s with the
-# dependencies at 3, 166 s with the workspace at 1 and 152 s at 2; a cold build of the tests
-# takes 130 s instead of 30 s on 10 CPUs, a rebuild after an edit of a crate a few seconds as
-# before. `cargo build` (the profile dev, for a debugger) stays unoptimized but for the overrides
-# above.
+# dev. Measured on nine of the slowest tests, each alone, their CPU time 428 s at opt-level 0,
+# 315 s with the dependencies at 3, 166 s with the workspace at 1 and 152 s at 2; a cold build of
+# the tests takes 131 s instead of 29 s on 10 CPUs, a rebuild after an edit of a crate about 3 s
+# as before. `cargo build` (the profile dev) stays unoptimized but for the overrides above. To
+# step through a test in a debugger: `CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo nextest run ...`.
 [profile.test]
 opt-level = 2
 

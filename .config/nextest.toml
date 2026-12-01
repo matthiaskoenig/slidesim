@@ -65,7 +65,7 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
                                | test(=failing_cell_block_names_the_cell_on_threads) \
                                | test(=panicking_cell_block_is_the_error_on_threads))) \
 | (binary_id(simulation::result) & test(=result_is_partition_independent)) \
-| binary_id(test-support::mpiexec) \
+| (binary_id(test-support::mpiexec) & test(=ranks_keep_the_cpus_of_their_launcher)) \
 | (binary_id(pde::multigrid) & test(=threaded_step_keeps_petsc_on_owner)) \
 | (binary_id(pde) & test(=operators::tests::coo_values_bitwise_unchanged)) \
 | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
@@ -78,7 +78,7 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
 """
 threads-required = 3
 
-# 2: 2 processes.
+# 2: 2 processes, or 2 threads.
 [[profile.default.overrides]]
 filter = """
 test(=parallel_on_2_processes) \
@@ -88,7 +88,8 @@ test(=parallel_on_2_processes) \
 | (binary_id(simulation::result) & test(=write_failure_of_process_0_is_on_every_process)) \
 | (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
 | (binary_id(pde) & (test(=agree::tests::error_agrees_on_2_processes) \
-                    | test(=components::tests::overlap_error_agrees_on_2_processes))) \
+                    | test(=components::tests::overlap_error_agrees_on_2_processes) \
+                    | test(=vecops::tests::mdot_of_no_vectors))) \
 | (binary_id(slidesim::cli) & (test(=abort_keeps_the_monitor_output) \
                               | test(=errors_on_every_process_end_without_abort) \
                               | test(=mesh_command_on_two_processes_is_a_usage_error) \
@@ -237,7 +238,7 @@ filter = """
                                   | test(=failing_cell_block_names_the_cell_on_threads) \
                                   | test(=panicking_cell_block_is_the_error_on_threads))) \
    | (binary_id(simulation::result) & test(=result_is_partition_independent)) \
-   | binary_id(test-support::mpiexec) \
+   | (binary_id(test-support::mpiexec) & test(=ranks_keep_the_cpus_of_their_launcher)) \
    | (binary_id(pde::multigrid) & test(=threaded_step_keeps_petsc_on_owner)) \
    | (binary_id(pde) & test(=operators::tests::coo_values_bitwise_unchanged)) \
    | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
@@ -254,7 +255,8 @@ filter = """
    | (binary_id(simulation::result) & test(=write_failure_of_process_0_is_on_every_process)) \
    | (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
    | (binary_id(pde) & (test(=agree::tests::error_agrees_on_2_processes) \
-                       | test(=components::tests::overlap_error_agrees_on_2_processes))) \
+                       | test(=components::tests::overlap_error_agrees_on_2_processes) \
+                       | test(=vecops::tests::mdot_of_no_vectors))) \
    | (binary_id(slidesim::cli) & (test(=abort_keeps_the_monitor_output) \
                                  | test(=errors_on_every_process_end_without_abort) \
                                  | test(=mesh_command_on_two_processes_is_a_usage_error) \

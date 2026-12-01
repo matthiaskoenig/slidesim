@@ -42,19 +42,18 @@ scripts/check.sh --fast  # each development task: 2 to 4 min with a warm build
 scripts/check.sh         # before a pull request: 15 to 20 min on 10 CPUs; --ci: as CI
 ```
 
-`--fast` runs the format, the process hygiene of the scripts, Clippy, the fast tests (the
-profile `fast` of `.config/nextest.toml`, the tests CI runs, below), the doctests and
-the API docs, and the lint, the type check and the unit tests of the [viewer](#the-viewer) when
-its packages are installed. Run it after each change. The full check, before a pull request
-(and before a push to `main`), runs what CI runs and what CI leaves out: the format, the process
-hygiene of the scripts, Clippy, the full test suite, the doctests, the heavy quality sweeps of the
-mesher in a release build (in the background, beside the steps after them), ShellCheck and Ruff
-(with `uvx`), the browser build with its Clippy and its tests when its prerequisites are there
-(below), and the checks of the viewer, among them its end-to-end tests, when its packages are
-installed. Every step runs through `run_sim` of
-`scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left behind); nextest runs
-on as many test threads as `PROC_CPUS` has CPUs (`TEST_THREADS` overrides it). The single
-commands:
+`--fast` runs the format, the process hygiene of the scripts, Clippy, the fast tests (the profile
+`fast` of `.config/nextest.toml`, the tests CI runs, below), the doctests and the API docs,
+ShellCheck and Ruff (with `uvx`), and the lint, the type check and the unit tests of the
+[viewer](#the-viewer) when its packages are installed. Run it after each change. The full check,
+before a pull request (and before a push to `main`), runs what CI runs and what CI leaves out: the
+format, the process hygiene of the scripts, Clippy, the full test suite, the doctests, the heavy
+quality sweeps of the mesher in a release build (in the background, beside the steps after them),
+ShellCheck and Ruff (with `uvx`), the browser build with its Clippy and its tests when its
+prerequisites are there (below), and the checks of the viewer, among them its end-to-end tests, when
+its packages are installed. Every step runs through `run_sim` of `scripts/lib/proc.sh` (CPUs 0-9 at
+nice 10, a time limit, no process left behind); nextest runs on as many test threads as `PROC_CPUS`
+has CPUs (`TEST_THREADS` overrides it). The single commands:
 
 ```bash
 . deps/install/native-check/env.sh
@@ -66,8 +65,12 @@ cargo test --doc --workspace    # doctests, among them compile_fail tests
 starts `mpiexec` or runs on several threads the most processes times threads it runs at once, so
 that on as many test threads as CPUs the tests never take more CPUs than there are (MPI processes
 stall when other tests take their CPUs). On the runners of CI (the profile `ci`) these tests run
-alone; `scripts/tests/nextest_config.py` checks that its list is theirs. A new test which starts
-`mpiexec` or threads joins the list of its count and that of the profile `ci`. nextest starts the
+alone. A new test which starts `mpiexec` or threads joins the list of its count and that of the
+profile `ci`: `scripts/tests/nextest_config.py` (in both tiers, and in CI) checks that the lists
+agree and that every test which calls the helpers that start processes or threads (test_support's
+`parallel*` and `on_threads*`, `Mpiexec`, `slidesim_parallel*`, `Parallel::new` with more than
+one thread, the CLI on several threads, and the fns of its file which call them) is in them;
+before the full suite it also checks that every name in them is a test. nextest starts the
 longest tests first (`priority`), so that none of them is left to run alone at the end, and ends
 a test which hangs after ten minutes. A test which runs
 a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
@@ -86,8 +89,9 @@ on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the lib
 `SLIDESIM_THREADS=1` in those which run the CLI, unless a test is about the threads; the browser
 build takes the default. The tests build with the profile `test` of `Cargo.toml`, the workspace at
 opt-level 2 and its dependencies at 3, with the debug assertions and the overflow checks of a
-debug build (`cargo build`, for a debugger, stays unoptimized), and run against the
-`native-check` build (`-O2` with PETSc's debugging checks).
+debug build (`cargo build` stays unoptimized; `CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo nextest run
+...` builds the tests unoptimized, for a debugger), and run against the `native-check` build
+(`-O2` with PETSc's debugging checks).
 
 The default profile is the full suite. `scripts/check.sh --fast` runs the profile `fast`
 (`cargo nextest run --workspace --profile fast`) and CI the profile `ci`, which inherits its

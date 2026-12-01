@@ -2,8 +2,9 @@
 # The checks of slidesim, in two tiers (docs/development.md, Tests):
 #
 # - `--fast`, the checks of each development task, a few minutes with a warm build: 1 and 2
-#   below with the fast tests (the profile fast of .config/nextest.toml, what CI runs), and the
-#   lint, the type check and the unit tests of the viewer when its packages are installed;
+#   below with the fast tests (the profile fast of .config/nextest.toml, what CI runs), ShellCheck
+#   and Ruff when uvx is there, and the lint, the type check and the unit tests of the viewer
+#   when its packages are installed;
 # - without an option, the checks before a pull request: what CI runs (.github/workflows/ci.yml)
 #   and what it leaves to a local run, against the native-check dependencies:
 #
@@ -31,14 +32,14 @@
 #
 # Usage: scripts/check.sh [--fast | --ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests
-#   and the API docs, debug builds with line tables only).
+#   and the API docs, debug builds with line tables only, 4 test threads).
 #   --fast: see above.
 # Every step runs through `run_sim` of scripts/lib/proc.sh: on the CPUs PROC_CPUS (default 0-9)
 # at nice 10, with a wall-clock limit, and no process left behind when the script ends. nextest
-# runs on as many test threads as PROC_CPUS has CPUs (TEST_THREADS overrides it), each test taking
-# as many as it has processes and threads (`threads-required` of .config/nextest.toml), within
-# PROC_CPUS (no binding by mpiexec: test-support's `Mpiexec::command` passes `--bind-to none`, and
-# run_sim tells Open MPI not to bind).
+# runs on as many test threads as PROC_CPUS has CPUs (4 with --ci; TEST_THREADS overrides it), each
+# test taking as many as it has processes and threads (`threads-required` of .config/nextest.toml),
+# within PROC_CPUS (no binding by mpiexec: test-support's `Mpiexec::command` passes
+# `--bind-to none`, and run_sim tells Open MPI not to bind).
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/proc.sh"
 set -euo pipefail
@@ -66,7 +67,12 @@ IFS=, read -ra ranges <<<"$PROC_CPUS"
 for range in "${ranges[@]}"; do
   cpus=$((cpus + ${range#*-} - ${range%-*} + 1))
 done
-TEST_THREADS="${TEST_THREADS:-$cpus}"
+# As many test threads as CPUs; with --ci the 4 of a CI runner, as CI runs it.
+if [[ "$CI_ONLY" == 1 ]]; then
+  TEST_THREADS="${TEST_THREADS:-4}"
+else
+  TEST_THREADS="${TEST_THREADS:-$cpus}"
+fi
 read -r load _ </proc/loadavg
 CHECK_TIMEOUT_SCALE="${CHECK_TIMEOUT_SCALE:-$(awk -v l="$load" -v n="$cpus" \
   'BEGIN { s = int(l / n); if (s < l / n) s++; if (s < 3) s = 3; print s }')}"
@@ -103,7 +109,13 @@ fi
 
 step format cargo fmt --all --check
 step "process hygiene" bash scripts/tests/proc_kill.sh
-step "nextest config" python3 scripts/tests/nextest_config.py
+# The lists of the tests on several CPUs (scripts/tests/nextest_config.py); before the full
+# suite also every name in them a test of the built binaries.
+if [[ "$CI_ONLY" == 0 && "$FAST" == 0 ]]; then
+  step "nextest config" python3 scripts/tests/nextest_config.py --list
+else
+  step "nextest config" python3 scripts/tests/nextest_config.py
+fi
 step clippy cargo clippy --workspace --all-targets -- -D warnings
 if [[ "$CI_ONLY" == 1 ]]; then
   step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
@@ -119,6 +131,14 @@ step doctests cargo test --doc --workspace
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
 
 if [[ "$FAST" == 1 ]]; then
+  if command -v uvx >/dev/null; then
+    mapfile -t shell_scripts < <(git ls-files '*.sh')
+    mapfile -t python_scripts < <(git ls-files '*.py')
+    step shellcheck uvx --from shellcheck-py shellcheck -x "${shell_scripts[@]}"
+    step ruff uvx ruff check "${python_scripts[@]}"
+  else
+    echo "==> shellcheck and ruff skipped: no uvx"
+  fi
   if [[ -d viewer/node_modules ]]; then
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
@@ -130,9 +150,9 @@ elif [[ "$CI_ONLY" == 0 ]]; then
   step "scaling script" bash scripts/bench/test_scaling.sh
   # The ignored tests of the 2D and the 3D sweep, in release, with what they print of each mesh:
   # on 4 test threads, the longest first (their priority in .config/nextest.toml), they take as
-  # long as the slab of one lobule alone, about 4 min. They run in the background, beside the
-  # steps below, which mostly wait for one process (Node, the browser), on the other CPUs; their
-  # output goes to a file, shown at the end.
+  # long as the slab of one lobule alone, about 4 min. They run in the background on 4 of the
+  # CPUs of PROC_CPUS, beside the steps below, which mostly wait for one process (Node, the
+  # browser); their output goes to a file, shown at the end.
   SWEEPS_LOG=target/check/heavy-mesher-sweeps.log
   step "heavy mesher sweeps" cargo nextest run --cargo-profile release --locked -p mesher \
     --config-file "$NEXTEST_CONFIG" --test-threads "$((TEST_THREADS < 4 ? TEST_THREADS : 4))" \
