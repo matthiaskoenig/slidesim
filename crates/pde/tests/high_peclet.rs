@@ -1,14 +1,14 @@
 //! Tests of the transport of [`Problem`] where advection dominates (algebraic flux correction,
 //! see `docs/methods/transport.md`): a front entering a field of zero at the cell Peclet numbers
 //! 1e4 and 1e5 and the Courant numbers 5 and 20 on refinements 0 to 2 of the unit square, steps
-//! whose nonlinear solve does not converge taken again (and a checkpoint after them exact), the
-//! same results on 1, 2 and 3 processes, and the error of a solve which fails naming its field,
-//! time and cause. nextest runs
+//! whose nonlinear solve does not converge taken again (on the unit square and on the tetrahedra
+//! of the unit cube; and a checkpoint after them exact), the same results on 1, 2 and 3
+//! processes, and the error of a solve which fails naming its field, time and cause. nextest runs
 //! each test in its own process, so every test initializes PETSc once.
 
 mod common;
 
-use common::{PIXELS, Scratch, ceed, read_maps, unit_square};
+use common::{Scratch, ceed, map_of, unit_cube, unit_cube_size, unit_square};
 use contracts::{
     BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary,
     SolverOptions, TimeSpec,
@@ -33,16 +33,16 @@ fn mesh_size(refinements: u32) -> f64 {
     0.25 / f64::from(1 << refinements)
 }
 
-/// The direction map of the flow, `x + 0.5 y`, read for the cells of this process.
+/// The direction map of the flow, `x + 0.5 y + 0.25 z` (in 2D `x + 0.5 y`), for the cells of
+/// this process.
 fn direction_maps(scratch: &Scratch, mesh: &Mesh) -> Maps {
-    read_maps(
-        &[scratch.map("direction", PIXELS, |[x, y]| x + 0.5 * y)],
-        mesh,
-    )
+    map_of(scratch, mesh, "direction", |[x, y, z]| {
+        x + 0.5 * y + 0.25 * z
+    })
 }
 
-/// The uniform flow `(SPEED, 0)` (um/s) from `left` to `right`: no flow through `top` and
-/// `bottom`.
+/// The uniform flow `(SPEED, 0)` (um/s), in 3D `(SPEED, 0, 0)`, from `left` to `right`: no flow
+/// through the other sides.
 fn flow_along_x(mesh: &Mesh, maps: &Maps) -> Flow {
     let perfusion = Perfusion {
         viscosity: 1.0,
@@ -65,8 +65,8 @@ fn flow_along_x(mesh: &Mesh, maps: &Maps) -> Flow {
 
 /// The front of the tests: a field `c` of zero (porosity 1, no decay, no source) which the
 /// concentration 1 on `left` enters, carried by the uniform flow along `x` with the cell Peclet
-/// number `peclet` (`|w| h / (2 d)`) and the Courant number `courant` (`|w| dt / h`) on
-/// `unit_square.msh` refined `refinements` times, for `steps` steps.
+/// number `peclet` (`|w| h / (2 d)`) and the Courant number `courant` (`|w| dt / h`) on a mesh of
+/// the nominal size `h`, for `steps` steps.
 struct Front {
     mesh: Mesh,
     maps: Maps,
@@ -77,12 +77,23 @@ struct Front {
 }
 
 impl Front {
+    /// The front on `unit_square.msh` refined `refinements` times.
     fn new(p: &Petsc, refinements: u32, peclet: f64, courant: f64, steps: u32) -> Front {
         let mesh = unit_square(p, refinements);
+        Front::on(mesh, mesh_size(refinements), peclet, courant, steps)
+    }
+
+    /// The front on the unit cube of 2 cubes per side refined `refinements` times.
+    fn cube(p: &Petsc, refinements: u32, peclet: f64, courant: f64, steps: u32) -> Front {
+        let mesh = unit_cube(p, 2, refinements);
+        Front::on(mesh, unit_cube_size(2, refinements), peclet, courant, steps)
+    }
+
+    /// The front on `mesh` of the nominal size `h`.
+    fn on(mesh: Mesh, h: f64, peclet: f64, courant: f64, steps: u32) -> Front {
         let scratch = Scratch::new("high_peclet");
         let maps = direction_maps(&scratch, &mesh);
         let flow = flow_along_x(&mesh, &maps);
-        let h = mesh_size(refinements);
         let dt = courant * h / SPEED;
         let field = FieldSpec {
             id: "c".to_string(),
@@ -123,6 +134,7 @@ impl Front {
             &self.field,
             &self.time,
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options(options),
             &inputs,
         )
@@ -212,14 +224,14 @@ fn front_at_high_peclet_converges() {
     }
 }
 
-/// The front of refinement 2 at the Courant number 20 with steps of `dt` of BDF2 (the default,
-/// without `-afc_courant_limit`): 5 of its 8 steps do not converge and are taken
-/// again, 4 with backward Euler at the full step and 1 also in 2 steps of it (after the full
-/// step failed), each non-negative with its balance closed.
+/// The front of refinement 3 at the Courant number 20 with steps of `dt` of BDF2 (the default,
+/// without `-afc_courant_limit`): 6 of its 8 steps do not converge and are taken again, 5 with
+/// backward Euler at the full step and 1 also in 2 steps of it (after the full step failed),
+/// each non-negative with its balance closed.
 #[test]
 fn failed_steps_are_taken_again() {
     let p = Petsc::init(&[]).unwrap();
-    let front = Front::new(&p, 2, 1e4, 20.0, 8);
+    let front = Front::new(&p, 3, 1e4, 20.0, 8);
     let mut problem = front.problem("");
     assert_eq!(problem.steps_per_step(), 1);
     run(&p, &mut problem, &front.time, "steps of dt");
@@ -229,8 +241,29 @@ fn failed_steps_are_taken_again() {
         problem.shortened_attempts(),
         problem.nonlinear_iterations().unwrap()
     );
-    assert_eq!(problem.recovered_steps(), 5);
+    assert_eq!(problem.recovered_steps(), 6);
     assert_eq!(problem.shortened_attempts(), 1);
+    assert!((problem.time() - front.time.end).abs() < 1e-12);
+}
+
+/// [`failed_steps_are_taken_again`] on the unit cube of 2 cubes per side refined once: the
+/// fallback of BDF2 on tetrahedra. 2 of the 8 steps do not converge and are taken again with
+/// backward Euler at the full step, each non-negative with its balance closed.
+#[test]
+fn failed_steps_are_taken_again_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let front = Front::cube(&p, 1, 1e4, 20.0, 8);
+    let mut problem = front.problem("");
+    assert_eq!(problem.steps_per_step(), 1);
+    run(&p, &mut problem, &front.time, "steps of dt");
+    println!(
+        "{} steps taken again, {} attempts in shorter steps; {} Newton iterations",
+        problem.recovered_steps(),
+        problem.shortened_attempts(),
+        problem.nonlinear_iterations().unwrap()
+    );
+    assert_eq!(problem.recovered_steps(), 2);
+    assert_eq!(problem.shortened_attempts(), 0);
     assert!((problem.time() - front.time.end).abs() < 1e-12);
 }
 
@@ -263,12 +296,13 @@ fn adaptive_steps_keep_the_courant_limit() {
 #[test]
 fn checkpoint_after_shorter_steps_is_exact() {
     let p = Petsc::init(&[]).unwrap();
-    let front = Front::new(&p, 2, 1e4, 20.0, 8);
+    let front = Front::new(&p, 3, 1e4, 20.0, 8);
     let dt = front.time.dt;
     let mut problem = front.problem("");
     let mut n = 0;
     while problem.shortened_attempts() == 0 {
         n += 1;
+        assert!(n <= 8, "no step in shorter steps within 8 steps of dt");
         problem.step_to(f64::from(n) * dt).unwrap();
     }
     let checkpoint = problem.checkpoint().unwrap();
@@ -387,6 +421,7 @@ fn parity(ranks: usize, test: &str) {
                 &[
                     "mpi_world_has_the_expected_size",
                     "failed_solve_names_field_time_and_reason",
+                    "failed_steps_are_taken_again_3d",
                 ],
             );
         }

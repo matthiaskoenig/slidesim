@@ -33,16 +33,23 @@
 //!
 //! A [`Flow`] solves the steady Darcy perfusion of a study once: the pressure with an
 //! anisotropic permeability along the gradient of a map, the equilibrated fluxes through the
-//! edges and their conservative (Raviart-Thomas) velocity at the quadrature points of every
-//! level, and the flows through the pressure boundaries.
+//! facets (edges in 2D, triangles in 3D) and their conservative (Raviart-Thomas) velocity at the
+//! quadrature points of every level, and the flows through the pressure boundaries.
 //!
 //! The QFunctions are C headers in `qfunctions/` ([`QFUNCTION_DIR`]), compiled by `build.rs`
 //! for the CPU backends; backends which compile them at run time read them from there.
 //!
-//! Supported: 2D triangle meshes, degree 1. Every constructor is collective on the
-//! communicator of the mesh.
+//! Supported: triangles in 2D and tetrahedra in 3D, degree 1, one code path for both: the
+//! dimension of the mesh selects the QFunctions (`qfunctions/`, the only code of one dimension)
+//! and the sizes of the data per quadrature point; points and gradients are `[f64; 3]` (z = 0 in
+//! 2D), diffusion tensors `[D00, D01, D02, D11, D12, D22]` (the entries with z not read in 2D).
+//! The measure of a mesh is an area in 2D (um^2) and a volume in 3D (um^3), [`measure_unit`].
+//! The conservative flux of a [`Flow`] is equilibrated on the graph of each vertex patch in both
+//! dimensions ([`Flow::cell_fluxes`]). Every constructor is collective on the communicator of the
+//! mesh.
 
 mod afc;
+mod agree;
 mod balance;
 mod coefficients;
 mod components;
@@ -54,6 +61,8 @@ mod integral;
 mod multigrid;
 mod operators;
 mod problem;
+mod simplex;
+mod vecops;
 
 #[doc(hidden)]
 pub use afc::Limiter;
@@ -64,10 +73,17 @@ pub use exchange::Exchange;
 pub use flow::Flow;
 pub use multigrid::{Multigrid, configure_multigrid};
 pub use operators::{SharedOperator, SourceField, Terms, Transport};
-pub use problem::{Checkpoint, Exchanged, Inputs, Problem};
+pub use problem::{BuildReasons, Checkpoint, Exchanged, Inputs, Problem};
+pub use vecops::{REDUCTION_BLOCK, install_matrix_vec_ops, install_vec_ops};
 
 /// The absolute path of the directory of the QFunction sources.
 pub const QFUNCTION_DIR: &str = env!("SLIDESIM_PDE_QFUNCTIONS");
+
+/// The unit of the measure of a mesh of dimension `dim` (of its cells, its components, the
+/// amounts per measure): `um^2` in 2D, `um^3` in 3D.
+pub fn measure_unit(dim: usize) -> &'static str {
+    if dim == 3 { "um^3" } else { "um^2" }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PdeError {
@@ -88,6 +104,12 @@ pub enum PdeError {
     /// [`Discretization::hierarchy`], for [`configure_multigrid`].
     #[error("not a multigrid hierarchy: {0}")]
     NotHierarchy(String),
+    /// A zero on the diagonal of the finest assembled level of a multigrid, which
+    /// [`Multigrid::bound_finest_smoother`] divides by. The same error on every process.
+    #[error(
+        "a zero on the diagonal of the finest level of the multigrid: no bound of its smoother"
+    )]
+    ZeroDiagonal,
     /// A coefficient which cannot be evaluated from its map at a quadrature point: outside the
     /// raster, or on a no-value pixel. The message names the map, the point and the area tag
     /// of its cell, and counts the points which fail. The same error on every process.
@@ -177,7 +199,7 @@ impl PdeError {
 mod qfunctions {
     use std::ffi::{c_int, c_void};
 
-    use ceed::sys::{CeedInt, CeedScalar};
+    use ceed::sys::{CeedInt, CeedQFunctionUser as QFunctionUser, CeedScalar};
 
     /// Declares the exported QFunctions (`int name(void *ctx, CeedInt Q, const CeedScalar *const
     /// *in, CeedScalar *const *out)`).
@@ -198,11 +220,15 @@ mod qfunctions {
 
     qfunctions!(
         slidesim_pde_SetupGeometry2D,
+        slidesim_pde_SetupGeometry3D,
         slidesim_pde_QuadraturePoints2D,
+        slidesim_pde_QuadraturePoints3D,
         slidesim_pde_Mass,
         slidesim_pde_Values,
         slidesim_pde_Transport2D,
-        slidesim_pde_Velocity2D
+        slidesim_pde_Transport3D,
+        slidesim_pde_Velocity2D,
+        slidesim_pde_Velocity3D
     );
 
     /// The source of a QFunction, `/abs/dir/file.h:name`.
@@ -212,17 +238,77 @@ mod qfunctions {
         };
     }
 
-    pub const SETUP_GEOMETRY_2D: &str = source!("geometry.h:SetupGeometry2D");
-    pub const QUADRATURE_POINTS_2D: &str = source!("geometry.h:QuadraturePoints2D");
     pub const MASS: &str = source!("mass.h:Mass");
     pub const VALUES: &str = source!("mass.h:Values");
-    pub const TRANSPORT_2D: &str = source!("transport.h:Transport2D");
-    pub const VELOCITY_2D: &str = source!("velocity.h:Velocity2D");
 
-    /// The number of components of the quadrature data (`GEOMETRY_2D_SIZE` of `geometry.h`).
-    pub const GEOMETRY_2D_SIZE: usize = 5;
+    /// A QFunction and its source.
+    pub(crate) type Kernel = (QFunctionUser, &'static str);
 
-    /// The number of components of the point data of `Transport2D` (`TRANSPORT_DATA_SIZE` of
-    /// `transport.h`).
-    pub const TRANSPORT_DATA_SIZE: usize = 6;
+    /// The QFunctions of the operators of one dimension, and the sizes of their data per
+    /// quadrature point: `geometry` sets up the quadrature data (`geometry_size` components,
+    /// `w det J` and `J^-1`, `GEOMETRY_<dim>D_SIZE` of `geometry.h`), `points` the coordinates
+    /// of the points, `transport` and `velocity` read the point data (`data_size` components,
+    /// `TRANSPORT_DATA_<dim>D_SIZE` of `transport.h`).
+    #[derive(Debug)]
+    pub(crate) struct Kernels {
+        pub(crate) geometry: Kernel,
+        pub(crate) points: Kernel,
+        pub(crate) transport: Kernel,
+        pub(crate) velocity: Kernel,
+        pub(crate) geometry_size: usize,
+        pub(crate) data_size: usize,
+    }
+
+    static KERNELS_2D: Kernels = Kernels {
+        geometry: (
+            Some(slidesim_pde_SetupGeometry2D),
+            source!("geometry.h:SetupGeometry2D"),
+        ),
+        points: (
+            Some(slidesim_pde_QuadraturePoints2D),
+            source!("geometry.h:QuadraturePoints2D"),
+        ),
+        transport: (
+            Some(slidesim_pde_Transport2D),
+            source!("transport.h:Transport2D"),
+        ),
+        velocity: (
+            Some(slidesim_pde_Velocity2D),
+            source!("velocity.h:Velocity2D"),
+        ),
+        geometry_size: 5,
+        data_size: 6,
+    };
+
+    static KERNELS_3D: Kernels = Kernels {
+        geometry: (
+            Some(slidesim_pde_SetupGeometry3D),
+            source!("geometry.h:SetupGeometry3D"),
+        ),
+        points: (
+            Some(slidesim_pde_QuadraturePoints3D),
+            source!("geometry.h:QuadraturePoints3D"),
+        ),
+        transport: (
+            Some(slidesim_pde_Transport3D),
+            source!("transport.h:Transport3D"),
+        ),
+        velocity: (
+            Some(slidesim_pde_Velocity3D),
+            source!("velocity.h:Velocity3D"),
+        ),
+        geometry_size: 10,
+        data_size: 10,
+    };
+
+    /// The kernels of dimension `dim`.
+    ///
+    /// Panics unless `dim` is 2 or 3 (the discretization supports no other).
+    pub(crate) fn kernels(dim: usize) -> &'static Kernels {
+        match dim {
+            2 => &KERNELS_2D,
+            3 => &KERNELS_3D,
+            _ => panic!("no QFunctions of dimension {dim}"),
+        }
+    }
 }

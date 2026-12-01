@@ -39,12 +39,34 @@ are not part of CI.
   serial transport.
 - **[The meshes of 3D lobules](2026-11-lobule-3d-meshing.md)**: `slidesim mesh` of one lobule
   and of seven at the heights of the 3D examples, without the 12-segment floor of the wall size
-  in 3D (the user's decision): at `wall_um` 20 and `interior_um` 50 every example meets its cap
-  of tetrahedra, the three of one lobule the goal of the dihedral angles (at least 11.1
-  degrees), but the seven lobules (1.8 x 10^6 tetrahedra, 10 min) keep slivers at a portal wall
-  at every size tried (63 at the chosen size, the smallest 0.21 degrees), accepted for now with a
-  final optimisation pass of Mmg to follow; and the tags at the creases of the portal tracts with
-  the border, fixed after these runs found them wrong at large `interior_um`.
+  in 3D (the user's decision) and with a final optimisation pass of Mmg: at `wall_um` 20 and
+  `interior_um` 50 every example meets its cap of tetrahedra, the three of one lobule the goal of
+  the dihedral angles (at least 16.1 degrees), the seven lobules (1.8 x 10^6 tetrahedra, 10 min)
+  all but 2 tetrahedra at a portal wall (4.80 degrees, accepted); the bound of `wall_um` at 0.8
+  times the vessel radius; and the tags at the creases of the portal tracts with the border,
+  fixed after these runs found them wrong at large `interior_um`.
+- **[The transport and the cells in parallel](2026-11-parallel.md)**: where the fifth of the
+  transport in `KSPSetUp` comes from: one Chebyshev eigenvalue estimate per Newton iteration, as
+  `PCMG` gives the finest smoother the Newton Jacobian, not the rebuilds of the multigrid (0.4 to
+  3.9 % of the estimates); the estimate replaced by a Gershgorin bound of the Jacobian, the
+  transport 17 to 20 % faster at unchanged accuracy, the goal of phase 1 met; the flux
+  correction, the values of the Jacobian, the mat-vecs and the vector ops on the threads of a
+  process, bit for bit the numbers of one thread; the reductions of the vector ops in fixed blocks,
+  more accurate than PETSc's serial sums, move the goals by at most 1.9e-10 of a tenth of their
+  margins; on several processes the work is balanced (PT-Scotch, owned rows within 1 %), the
+  scatter imbalance of 9.3 that of 4 processes on 3 cores, and the insertion of the Jacobian on
+  3 threads 47 % faster, bit for bit `MatSetValuesCOO`; the stand-in acceptance: on 5 threads
+  the cells 4.7 times faster, the transport 1.75 and the stepping time 2.18 times (PETSc's serial
+  half of the transport bounds one process near 2), bit for bit on every thread count.
+- **[The solvers in 3D](2026-12-lobule-3d-solvers.md)**: Darcy, the transport and the driven
+  coupling on tetrahedra by the code path of 2D: the first 3D runs and their costs (the small
+  lobule, the prism and part A's slab of 6.4 x 10^4 tetrahedra: the Krylov iterations per Newton
+  step do not grow, on one process the direct coarse solve is most of the time); the prism, a
+  straight 3D lobule against the 2D lobule: pressure, flows, the outlet of a tracer and the S uptake
+  of SPT within 1 % (0.06 to 0.72 of the bounds), the velocity within 1 % as a norm and missed
+  pointwise (0.29 of the largest speed, the O(h) of the lowest-order velocity on two unrelated
+  meshes); BDF2 above the inflow value by 9.6 % on a steep 3D front; 2D within rounding of `main`
+  (up to 6.0e-9 after 120 s of SPT, every transport count unchanged).
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

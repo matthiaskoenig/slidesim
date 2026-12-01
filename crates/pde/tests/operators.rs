@@ -2,6 +2,8 @@
 //! test in its own process, so every test initializes PETSc once. `parallel_on_2_processes` runs
 //! some of them again under `mpiexec`, as does `parallel_on_3_processes`.
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -11,6 +13,8 @@ use contracts::{LengthUnit, MeshSource, SCENE_VERSION, Scene, Units};
 use mesh::{Mesh, MeshError};
 use pde::{Discretization, PdeError, PointData, SharedOperator, SourceField, Terms, Transport};
 use petsc::{Petsc, Vector};
+
+use common::{CUBE_SIDES, unit_cube};
 
 fn fixture(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -435,16 +439,20 @@ fn anisotropic_tensor_integrates_exactly() {
     let mesh = load(&p, "unit_square.msh", 1);
     let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
     let n = disc.num_quadrature_points();
-    // D = [[2, 1], [1, 3]] as (D00, D01, D11).
-    let data = PointData::new(vec![0.0; n], vec![0.0; n], vec![[2.0, 1.0, 3.0]; n]);
+    // D = [[2, 1], [1, 3]] as (D00, D01, D02, D11, D12, D22), the entries with z not read.
+    let data = PointData::new(
+        vec![0.0; n],
+        vec![0.0; n],
+        vec![[2.0, 1.0, 0.0, 3.0, 0.0, 0.0]; n],
+    );
     let op = Rc::new(RefCell::new(
         Transport::new(&disc, Rc::new(data), Terms::Steady).unwrap(),
     ));
     let a = disc.shell_matrix(SharedOperator(Rc::clone(&op))).unwrap();
     let mut u = disc.global_vector().unwrap();
-    disc.interpolate(|[x, _]| x, &mut u).unwrap();
+    disc.interpolate(|[x, _, _]| x, &mut u).unwrap();
     let mut v = disc.global_vector().unwrap();
-    disc.interpolate(|[_, y]| y, &mut v).unwrap();
+    disc.interpolate(|[_, y, _]| y, &mut v).unwrap();
     let mut au = disc.global_vector().unwrap();
     a.mult(&u, &mut au).unwrap();
     let mut av = disc.global_vector().unwrap();
@@ -467,7 +475,11 @@ fn point_data_must_match_the_discretization() {
     let mesh = load(&p, "unit_square.msh", 0);
     let disc = Discretization::new(&mesh, 0, &ceed(), 1).unwrap();
     let n = disc.num_quadrature_points() + 1;
-    let data = PointData::new(vec![1.0; n], vec![0.0; n], vec![[1.0, 0.0, 1.0]; n]);
+    let data = PointData::new(
+        vec![1.0; n],
+        vec![0.0; n],
+        vec![[1.0, 0.0, 0.0, 1.0, 0.0, 1.0]; n],
+    );
     let e = Transport::new(&disc, Rc::new(data), Terms::Steady).unwrap_err();
     assert!(e.to_string().contains(&n.to_string()), "{e}");
 }
@@ -500,13 +512,13 @@ fn source_integrates_over_the_domain() {
     let points = disc.quadrature_points();
     assert_eq!(points.len(), disc.num_quadrature_points());
     assert!(!points.is_empty() || p.comm().size() > 1);
-    let inside = |&[x, y]: &[f64; 2]| 0.0 < x && x < 1.0 && 0.0 < y && y < 1.0;
+    let inside = |&[x, y, _]: &[f64; 3]| 0.0 < x && x < 1.0 && 0.0 < y && y < 1.0;
     assert!(points.iter().all(inside));
     let one = constant(&disc, 1.0);
     let mut source = SourceField::new(&disc).unwrap();
     assert_eq!(source.values().len(), points.len());
     // f = 1 + x: its integral is 1.5, exact for a linear f.
-    for (f, [x, _]) in source.values_mut().iter_mut().zip(points) {
+    for (f, [x, _, _]) in source.values_mut().iter_mut().zip(points) {
         *f = 1.0 + x;
     }
     let mut b = disc.global_vector().unwrap();
@@ -532,7 +544,7 @@ fn quadrature_points_cover_every_cell() {
     // quadrature is exact for quadratics).
     let one = constant(&disc, 1.0);
     let mut source = SourceField::new(&disc).unwrap();
-    for (f, [x, y]) in source.values_mut().iter_mut().zip(disc.quadrature_points()) {
+    for (f, [x, y, _]) in source.values_mut().iter_mut().zip(disc.quadrature_points()) {
         *f = x * y;
     }
     let mut b = disc.global_vector().unwrap();
@@ -558,7 +570,7 @@ fn interpolation_takes_the_values_at_the_nodes() {
     let p = Petsc::init(&[]).unwrap();
     let mesh = load(&p, "unit_square.msh", 1);
     let disc = Discretization::with_essential(&mesh, 1, &ceed(), 1, &["left"]).unwrap();
-    let f = |[x, y]: [f64; 2]| 1.0 + 2.0 * x + 3.0 * y;
+    let f = |[x, y, _]: [f64; 3]| 1.0 + 2.0 * x + 3.0 * y;
     let mut u = disc.global_vector().unwrap();
     disc.interpolate(f, &mut u).unwrap();
     let mut local = disc.local_vector().unwrap();
@@ -591,12 +603,12 @@ fn boundary_load_integrates_the_fluxes() {
     assert!((total - 2.5).abs() < 1e-13, "{total}");
     // int_left x v = 0 for P1, which is exact for linear x.
     let mut x = disc.global_vector().unwrap();
-    disc.interpolate(|[x, _]| x, &mut x).unwrap();
+    disc.interpolate(|[x, _, _]| x, &mut x).unwrap();
     let left = disc.boundary_load(&[("left", 1.0)]).unwrap();
     assert!(x.dot(&left).unwrap().abs() < 1e-14);
     // int_bottom y v = 0, int_top y v = 1.
     let mut y = disc.global_vector().unwrap();
-    disc.interpolate(|[_, y]| y, &mut y).unwrap();
+    disc.interpolate(|[_, y, _]| y, &mut y).unwrap();
     let top_bottom = disc
         .boundary_load(&[("top", 1.0), ("bottom", 1.0)])
         .unwrap();
@@ -655,13 +667,229 @@ fn degree_other_than_one_is_unsupported() {
     }
 }
 
+/// The unit tetrahedron of gmsh: P1 on tetrahedra, its four corners as nodes, the quadrature
+/// of its volume, and the P1 field of a linear function exact with its gradient.
 #[test]
-fn three_dimensions_are_unsupported() {
+fn unit_tetrahedron_discretizes() {
     let p = Petsc::init(&[]).unwrap();
     let mesh = Mesh::load(&p, &scene("unit_tetrahedron.msh", 3), 0, &mut |_| {}).unwrap();
-    let e = Discretization::new(&mesh, 0, &ceed(), 1).unwrap_err();
+    let disc = Discretization::new(&mesh, 0, &ceed(), 1).unwrap();
+    assert_eq!(disc.dimension(), 3);
+    let volume = p
+        .comm()
+        .sum_real(disc.quadrature_weights().iter().sum())
+        .unwrap();
+    assert!((volume - 1.0 / 6.0).abs() < 1e-15, "{volume}");
+    let mut nodes = disc.node_coordinates().to_vec();
+    nodes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ];
+    assert_eq!(nodes, corners);
+    let f = |[x, y, z]: [f64; 3]| 1.0 + 2.0 * x + 3.0 * y + 4.0 * z;
+    let nodal: Vec<f64> = disc.node_coordinates().iter().map(|&x| f(x)).collect();
+    let values = disc.p1_values(&nodal);
+    assert_eq!(values.len(), disc.num_quadrature_points());
+    for (v, &x) in values.iter().zip(disc.quadrature_points()) {
+        assert!((v - f(x)).abs() < 1e-14, "{x:?}: {v}");
+    }
+    for g in disc.p1_gradients(&nodal) {
+        let error = (0..3)
+            .map(|i| (g[i] - [2.0, 3.0, 4.0][i]).abs())
+            .fold(0.0, f64::max);
+        assert!(error < 1e-14, "{g:?}");
+    }
+}
+
+/// The volume of the unit cube by the mass matrix, on both levels, and positive weights.
+#[test]
+fn mass_integrates_volume_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let ceed = ceed();
+    for level in 0..2 {
+        let disc = Discretization::new(&mesh, level, &ceed, 1).unwrap();
+        assert!(disc.quadrature_weights().iter().all(|&w| w > 0.0));
+        let one = constant(&disc, 1.0);
+        let mass = diffusion_reaction(&disc, 0.0, 1.0, 0.0);
+        let volume = one.dot(&apply(&disc, mass, &one)).unwrap();
+        assert!((volume - 1.0).abs() < 1e-12, "level {level}: {volume}");
+    }
+}
+
+#[test]
+fn diffusion_kills_constants_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
+    let one = constant(&disc, 1.0);
+    let stiffness = diffusion_reaction(&disc, 1.0, 0.0, 0.0);
+    let k1 = apply(&disc, stiffness, &one).norm2().unwrap();
+    assert!(k1 < 1e-12, "|K 1| = {k1}");
+}
+
+#[test]
+fn assembled_matches_shell_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let disc = Discretization::with_essential(&mesh, 1, &ceed(), 1, &["left"]).unwrap();
+    let op = diffusion_reaction(&disc, 0.3, 0.7, 2.0);
+    let assembled = op.assemble().unwrap();
+    // A vector with distinct entries on each process.
+    let mut x = disc.global_vector().unwrap();
+    let rank = p.comm().rank();
+    x.with_array_mut(|a| {
+        for (i, v) in a.iter_mut().enumerate() {
+            *v = (i as f64 + 1000.0 * rank as f64).sin();
+        }
+    })
+    .unwrap();
+    let mut expected = disc.global_vector().unwrap();
+    assembled.mult(&x, &mut expected).unwrap();
+    let y = apply(&disc, op, &x);
+    let error = distance(&disc, &y, &expected) / expected.norm2().unwrap();
+    assert!(error < 1e-14, "relative |A x - A_coo x| = {error}");
+}
+
+#[test]
+fn cells_have_their_area_tag_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let ceed = ceed();
+    for level in 0..2 {
+        let disc = Discretization::new(&mesh, level, &ceed, 1).unwrap();
+        let cells = disc.dm().height_stratum(0).unwrap().len();
+        for cell in 0..cells {
+            assert_eq!(disc.cell_area_tag(cell).as_deref(), Some("domain"));
+        }
+        assert_eq!(disc.cell_area_tag(cells), None);
+    }
+}
+
+/// `a(u, v) = int D grad u . grad v` of the coordinate functions over the unit cube: the entries
+/// of the constant tensor `D`.
+#[test]
+fn anisotropic_tensor_integrates_exactly_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let disc = Discretization::new(&mesh, 1, &ceed(), 1).unwrap();
+    let n = disc.num_quadrature_points();
+    // D = [[2, 1, 0.5], [1, 3, 0.25], [0.5, 0.25, 4]].
+    let tensor = [2.0, 1.0, 0.5, 3.0, 0.25, 4.0];
+    let data = PointData::new(vec![0.0; n], vec![0.0; n], vec![tensor; n]);
+    let op = Transport::new(&disc, Rc::new(data), Terms::Steady).unwrap();
+    let a = disc.shell_matrix(op).unwrap();
+    let coordinates: Vec<Vector> = (0..3)
+        .map(|i| {
+            let mut u = disc.global_vector().unwrap();
+            disc.interpolate(|x| x[i], &mut u).unwrap();
+            u
+        })
+        .collect();
+    for (i, j, expected) in [
+        (0, 0, 2.0),
+        (0, 1, 1.0),
+        (0, 2, 0.5),
+        (1, 1, 3.0),
+        (1, 2, 0.25),
+        (2, 2, 4.0),
+    ] {
+        for (u, v) in [(i, j), (j, i)] {
+            let mut au = disc.global_vector().unwrap();
+            a.mult(&coordinates[u], &mut au).unwrap();
+            let value = coordinates[v].dot(&au).unwrap();
+            assert!((value - expected).abs() < 1e-12, "a({u}, {v}) = {value}");
+        }
+    }
+}
+
+#[test]
+fn quadrature_points_cover_every_cell_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 0);
+    let disc = Discretization::new(&mesh, 0, &ceed(), 1).unwrap();
+    let total = p
+        .comm()
+        .sum_int(disc.num_quadrature_points() as i32)
+        .unwrap();
+    // 48 tetrahedra with the same number of points each.
+    assert_eq!(total % 48, 0);
+    assert!(total >= 4 * 48, "{total}");
+    let inside = |x: &[f64; 3]| x.iter().all(|&c| 0.0 < c && c < 1.0);
+    assert!(disc.quadrature_points().iter().all(inside));
+    // f = x y integrated exactly (the quadrature is exact for quadratics).
+    let one = constant(&disc, 1.0);
+    let mut source = SourceField::new(&disc).unwrap();
+    for (f, [x, y, _]) in source.values_mut().iter_mut().zip(disc.quadrature_points()) {
+        *f = x * y;
+    }
+    let mut b = disc.global_vector().unwrap();
+    source.apply(&mut b).unwrap();
+    let integral = one.dot(&b).unwrap();
+    assert!((integral - 0.25).abs() < 1e-14, "{integral}");
+}
+
+#[test]
+fn interpolation_takes_the_values_at_the_nodes_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 1);
+    let disc = Discretization::with_essential(&mesh, 1, &ceed(), 1, &["left"]).unwrap();
+    let f = |[x, y, z]: [f64; 3]| 1.0 + 2.0 * x + 3.0 * y + 4.0 * z;
+    let mut u = disc.global_vector().unwrap();
+    disc.interpolate(f, &mut u).unwrap();
+    let mut local = disc.local_vector().unwrap();
+    local.set(f64::NAN).unwrap();
+    disc.dm().global_to_local(&u, &mut local).unwrap();
+    let nodes = disc.node_coordinates();
+    let values = local.with_array(<[f64]>::to_vec).unwrap();
+    assert_eq!(values.len(), nodes.len());
+    // Every entry but the essential ones (on x = 0, left NaN) is f at its node.
+    for (&v, &x) in values.iter().zip(nodes) {
+        if x[0] == 0.0 {
+            assert!(v.is_nan(), "{x:?}: {v}");
+        } else {
+            assert!((v - f(x)).abs() < 1e-14, "{x:?}: {v}");
+        }
+    }
+}
+
+#[test]
+fn boundary_load_integrates_the_fluxes_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 0);
+    let disc = Discretization::new(&mesh, 0, &ceed(), 1).unwrap();
+    assert_eq!(CUBE_SIDES[0], "left");
+    let one = constant(&disc, 1.0);
+    // Sides of area 1.
+    let load = disc.boundary_load(&[("left", 2.0), ("top", 0.5)]).unwrap();
+    let total = one.dot(&load).unwrap();
+    assert!((total - 2.5).abs() < 1e-13, "{total}");
+    // int_left x v = 0 for P1, which is exact for linear x.
+    let mut x = disc.global_vector().unwrap();
+    disc.interpolate(|[x, _, _]| x, &mut x).unwrap();
+    let left = disc.boundary_load(&[("left", 1.0)]).unwrap();
+    assert!(x.dot(&left).unwrap().abs() < 1e-14);
+    // int_bottom y v = 0, int_top y v = 1.
+    let mut y = disc.global_vector().unwrap();
+    disc.interpolate(|[_, y, _]| y, &mut y).unwrap();
+    let top_bottom = disc
+        .boundary_load(&[("top", 1.0), ("bottom", 1.0)])
+        .unwrap();
+    assert!((y.dot(&top_bottom).unwrap() - 1.0).abs() < 1e-14);
+    // A region is not a boundary.
+    let e = disc.boundary_load(&[("domain", 1.0)]).unwrap_err();
     assert!(matches!(e, PdeError::Unsupported(_)), "{e}");
-    assert!(e.to_string().contains("dimension 3"), "{e}");
+    assert!(e.to_string().contains("domain"), "{e}");
+    // Essential dofs are not in the load: the top side is 2 x 2 squares of two triangles each,
+    // and each of the two squares at x = 0 loses 1/8 to the dofs of "left".
+    let essential = Discretization::with_essential(&mesh, 0, &ceed(), 1, &["left"]).unwrap();
+    let one = constant(&essential, 1.0);
+    let top = essential.boundary_load(&[("top", 1.0)]).unwrap();
+    let total = one.dot(&top).unwrap();
+    assert!((total - 0.75).abs() < 1e-14, "{total}");
 }
 
 #[test]
@@ -685,7 +913,7 @@ fn level_out_of_range_is_error() {
 /// distributed mesh (ghost dofs shared between processes, global numbering by owner), and errors
 /// found on some processes only. On 3 processes, `inverted_triangle.msh` (2 cells) leaves one
 /// without cells.
-const PARALLEL_TESTS: [&str; 17] = [
+const PARALLEL_TESTS: [&str; 20] = [
     "mpi_world_has_the_expected_size",
     "mass_integrates_area",
     "diffusion_kills_constants",
@@ -703,6 +931,9 @@ const PARALLEL_TESTS: [&str; 17] = [
     "interpolation_takes_the_values_at_the_nodes",
     "boundary_load_integrates_the_fluxes",
     "inverted_element_is_error",
+    "mass_integrates_volume_3d",
+    "assembled_matches_shell_3d",
+    "boundary_load_integrates_the_fluxes_3d",
 ];
 
 #[test]

@@ -14,7 +14,7 @@ mod common;
 use std::f64::consts::PI;
 use std::rc::Rc;
 
-use common::{PIXELS, Scratch, ceed, unit_square};
+use common::{CUBE_SIDES, PIXELS, Scratch, ceed, unit_cube, unit_square};
 use contracts::{BoundarySpec, Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::{Mesh, MeshError};
@@ -42,15 +42,28 @@ fn no_maps() -> Inputs<'static> {
     }
 }
 
-fn phi([x, y]: [f64; 2]) -> f64 {
+fn phi([x, y, _]: [f64; 3]) -> f64 {
     (PI * x).sin() * (PI * y).sin()
 }
 
 /// The eigenvalue of `phi`: `-d lap phi + k phi = LAMBDA phi`.
 const LAMBDA: f64 = 2.0 * PI * PI * D + K;
 
+/// `phi` of the unit cube.
+fn phi3([x, y, z]: [f64; 3]) -> f64 {
+    (PI * x).sin() * (PI * y).sin() * (PI * z).sin()
+}
+
+/// The eigenvalue of `phi3`: `-d lap phi3 + k phi3 = LAMBDA3 phi3`.
+const LAMBDA3: f64 = 3.0 * PI * PI * D + K;
+
 /// The field of the convergence tests: zero Dirichlet values on all four sides.
 fn field(diffusion: f64, decay: f64) -> FieldSpec {
+    field_on(&SIDES, diffusion, decay)
+}
+
+/// The field of the convergence tests with zero Dirichlet values on the tags `sides`.
+fn field_on(sides: &[&str], diffusion: f64, decay: f64) -> FieldSpec {
     FieldSpec {
         id: "u".to_string(),
         diffusion: Coefficient::Constant(diffusion),
@@ -59,7 +72,7 @@ fn field(diffusion: f64, decay: f64) -> FieldSpec {
         porosity: Coefficient::Constant(1.0),
         advection: false,
         initial: 0.0,
-        boundaries: SIDES
+        boundaries: sides
             .iter()
             .map(|tag| BoundarySpec {
                 tag: tag.to_string(),
@@ -100,26 +113,39 @@ fn orders(e: &[f64]) -> Vec<f64> {
 /// The L2 errors of the steady manufactured solution `phi` (source `LAMBDA phi`) at t = 200 on
 /// the refinements `levels` of the unit square.
 fn spatial_errors(p: &Petsc, levels: &[u32]) -> Vec<f64> {
-    levels
+    let meshes = levels
         .iter()
-        .map(|&refinements| {
-            let mesh = unit_square(p, refinements);
+        .map(|&refinements| unit_square(p, refinements));
+    steady_errors(meshes, &SIDES, phi, LAMBDA)
+}
+
+/// The L2 errors of the steady manufactured solution `exact` (zero on the tags `sides`, source
+/// `lambda exact`) at t = 200 on each of `meshes`.
+fn steady_errors(
+    meshes: impl Iterator<Item = Mesh>,
+    sides: &[&str],
+    exact: fn([f64; 3]) -> f64,
+    lambda: f64,
+) -> Vec<f64> {
+    meshes
+        .map(|mesh| {
             let mut problem = Problem::new(
                 &mesh,
-                &field(D, K),
+                &field_on(sides, D, K),
                 &fixed(200.0, 1.0),
                 &ceed(),
+                &common::parallel(),
                 &SolverOptions::with_petsc_options(ACCURATE),
                 &no_maps(),
             )
             .unwrap();
             let points = problem.discretization().quadrature_points().to_vec();
             for (f, &x) in problem.source_mut().iter_mut().zip(&points) {
-                *f = LAMBDA * phi(x);
+                *f = lambda * exact(x);
             }
             problem.step_to(200.0).unwrap();
             assert_eq!(problem.time(), 200.0);
-            problem.l2_error(|x, _| phi(x)).unwrap()
+            problem.l2_error(|x, _| exact(x)).unwrap()
         })
         .collect()
 }
@@ -139,6 +165,20 @@ fn assert_orders(errors: &[f64], range: std::ops::RangeInclusive<f64>) {
 fn spatial_order_p1() {
     let p = Petsc::init(&[]).unwrap();
     assert_orders(&spatial_errors(&p, &[2, 3, 4]), 1.9..=2.1);
+}
+
+/// [`spatial_order_p1`] on tetrahedra: `phi3` on the unit cube of 4^3 cubes refined once and
+/// twice (8 and 16 cubes per side). The order approaches 2 more slowly than on the finer meshes
+/// of the 2D test: measured 1.73 from 4 to 8 cubes per side (pre-asymptotic, left out), 1.957
+/// from 8 to 16 and 1.996 from 16 to 32 (too slow for the suite, about 40 s).
+#[test]
+fn spatial_order_p1_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let meshes = [1, 2].into_iter().map(|r| unit_cube(&p, 4, r));
+    assert_orders(
+        &steady_errors(meshes, &CUBE_SIDES, phi3, LAMBDA3),
+        1.85..=2.15,
+    );
 }
 
 /// [`spatial_order_p1`] on the two coarser meshes only, cheap enough to run on several
@@ -174,6 +214,7 @@ fn temporal_order_bdf2() {
             &field(D, K),
             &fixed(T_END, dt),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options(ACCURATE),
             &no_maps(),
         )
@@ -207,34 +248,55 @@ fn temporal_order_bdf2() {
 }
 
 /// A bump of mass about 0.1 in the middle of the unit square.
-fn bump([x, y]: [f64; 2]) -> f64 {
+fn bump([x, y, _]: [f64; 3]) -> f64 {
     let r2 = (x - 0.5).powi(2) + (y - 0.5).powi(2);
+    (-r2 / 0.02).exp()
+}
+
+/// The bump of the middle of the unit cube.
+fn bump3([x, y, z]: [f64; 3]) -> f64 {
+    let r2 = (x - 0.5).powi(2) + (y - 0.5).powi(2) + (z - 0.5).powi(2);
     (-r2 / 0.02).exp()
 }
 
 #[test]
 fn mass_conserved_with_zero_flux() {
     let p = Petsc::init(&[]).unwrap();
-    let mesh = unit_square(&p, 2);
+    let initial = mass_conserved(&unit_square(&p, 2), bump);
+    assert!((initial - 0.02 * PI).abs() < 1e-3, "{initial}");
+}
+
+/// [`mass_conserved_with_zero_flux`] on tetrahedra, with the bump in the middle of the cube.
+#[test]
+fn mass_conserved_with_zero_flux_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let initial = mass_conserved(&unit_cube(&p, 2, 1), bump3);
+    assert!(initial > 0.0, "{initial}");
+}
+
+/// The bump `bump` on `mesh` diffused to t = 10 without flux through the boundary: its mass
+/// kept, its peak flattened. The mass.
+fn mass_conserved(mesh: &Mesh, bump: fn([f64; 3]) -> f64) -> f64 {
     let field = natural_field(0.0, Vec::new());
     let mut problem = Problem::new(
-        &mesh,
+        mesh,
         &field,
         &fixed(10.0, 0.5),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &no_maps(),
     )
     .unwrap();
     problem.set_initial_condition(bump).unwrap();
     let initial = problem.total_mass().unwrap();
-    assert!((initial - 0.02 * PI).abs() < 1e-3, "{initial}");
     problem.step_to(10.0).unwrap();
     let error = (problem.total_mass().unwrap() - initial).abs() / initial;
     assert!(error < 1e-10, "relative mass error {error}");
     // It did diffuse: the bump flattened.
     let peak_error = problem.l2_error(|x, _| bump(x)).unwrap();
     assert!(peak_error > 1e-2, "{peak_error}");
+    initial
 }
 
 #[test]
@@ -255,6 +317,7 @@ fn flux_balances_mass() {
         &field,
         &fixed(10.0, 0.5),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(CONSERVATIVE),
         &no_maps(),
     )
@@ -278,6 +341,7 @@ fn divergence_is_error() {
         &field(D, K),
         &fixed(1e9, 1e9),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_max_it 1"),
         &no_maps(),
     )
@@ -319,6 +383,7 @@ fn options_are_scoped_to_the_problem() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_max_it 7"),
         &no_maps(),
     )
@@ -337,6 +402,7 @@ fn options_are_scoped_to_the_problem() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -351,6 +417,7 @@ fn options_are_scoped_to_the_problem() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -370,6 +437,7 @@ fn linear_rtol_sets_ksp_rtol() {
             &field(D, K),
             &fixed(0.1, 0.1),
             &ceed(),
+            &common::parallel(),
             solver,
             &no_maps(),
         )
@@ -407,6 +475,7 @@ fn user_options_override_the_defaults() {
         &field(D, K),
         &fixed(1e9, 1e9),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ksp_max_it 1 -ksp_error_if_not_converged false"),
         &no_maps(),
     )
@@ -433,6 +502,7 @@ fn command_line_options_override_the_defaults_and_the_caller() {
             &field(D, K),
             &fixed(0.1, 0.1),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::with_petsc_options("-ksp_rtol 1e-12"),
             &no_maps(),
         )
@@ -464,6 +534,7 @@ fn steps_end_at_the_requested_times() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -492,6 +563,7 @@ fn step_to_a_time_which_is_not_finite_is_error() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -520,6 +592,7 @@ fn fixed_steps_keep_their_size_after_requested_times() {
         &field(D, K),
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -551,6 +624,7 @@ fn reuse_problem(mesh: &Mesh) -> Problem {
         &field(D, K),
         &fixed(REUSE_END, REUSE_DT),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -669,6 +743,7 @@ fn adaptive_steps_reassemble_once_per_shift() {
         &field(D, K),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -728,6 +803,7 @@ fn adaptive_steps_keep_the_choice_of_the_adaptor() {
         &field(D, K),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -755,6 +831,7 @@ fn adaptive_steps_reach_the_requested_times() {
         &field(D, K),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -787,6 +864,7 @@ fn uniform_initial_and_source_and_dirichlet_values() {
         &field,
         &fixed(1.0, 0.25),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -819,6 +897,7 @@ fn local_solution_has_the_dirichlet_values() {
         &field,
         &fixed(1.0, 0.25),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -833,7 +912,7 @@ fn local_solution_has_the_dirichlet_values() {
     let disc = problem.discretization();
     let values = local.with_array(<[f64]>::to_vec).unwrap();
     assert_eq!(values.len(), disc.node_coordinates().len());
-    for (u, [x, _]) in values.iter().zip(disc.node_coordinates()) {
+    for (u, [x, _, _]) in values.iter().zip(disc.node_coordinates()) {
         let expected = if *x == 0.0 { 3.0 } else { 1.0 };
         assert_eq!(*u, expected, "at x = {x}");
     }
@@ -861,6 +940,7 @@ fn vertex_values_gather_in_canonical_order() {
         &field,
         &fixed(1.0, 0.25),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options(ACCURATE),
         &no_maps(),
     )
@@ -898,6 +978,7 @@ fn unknown_boundary_tag_is_error() {
             &field,
             &fixed(1.0, 0.1),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::default(),
             &no_maps(),
         )
@@ -925,6 +1006,7 @@ fn flux_on_a_region_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -947,6 +1029,7 @@ fn field_id_must_be_an_options_prefix() {
             &field,
             &fixed(1.0, 0.1),
             &ceed(),
+            &common::parallel(),
             &SolverOptions::default(),
             &no_maps(),
         )
@@ -969,6 +1052,7 @@ fn advection_without_flow_is_unsupported() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -990,6 +1074,7 @@ fn table_of_a_missing_map_is_error() {
         &field,
         &fixed(1.0, 0.1),
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &no_maps(),
     )
@@ -1012,12 +1097,12 @@ fn table(map: &str, [v0, c0]: [f64; 2], [v1, c1]: [f64; 2]) -> Coefficient {
 }
 
 /// The diffusion coefficient of [`spatial_order_variable_coefficients`]: `0.01 (1 + x)`.
-fn variable_d([x, _]: [f64; 2]) -> f64 {
+fn variable_d([x, _, _]: [f64; 3]) -> f64 {
     0.01 * (1.0 + x)
 }
 
 /// The porosity of [`spatial_order_variable_coefficients`]: `0.5 + 0.25 y`.
-fn variable_phi([_, y]: [f64; 2]) -> f64 {
+fn variable_phi([_, y, _]: [f64; 3]) -> f64 {
     0.5 + 0.25 * y
 }
 
@@ -1028,7 +1113,7 @@ fn variable_phi([_, y]: [f64; 2]) -> f64 {
 /// `div(phi d grad u) = phi d lap u + grad(phi d) . grad u`, `lap u = -2 pi^2 u`, and
 /// `grad(phi d) = (0.01 phi, 0.25 d)`, so
 /// `f = (K - 1 + 2 pi^2 d) u - 0.01 du/dx - (0.25 d / phi) du/dy`.
-fn variable_source(x: [f64; 2]) -> f64 {
+fn variable_source(x: [f64; 3]) -> f64 {
     let (d, porosity) = (variable_d(x), variable_phi(x));
     let [px, py] = [PI * x[0], PI * x[1]];
     let du_dx = PI * px.cos() * py.sin();
@@ -1071,6 +1156,7 @@ fn variable_errors(p: &Petsc, levels: &[u32]) -> Vec<f64> {
                 &field,
                 &fixed(1.0, DT),
                 &ceed(),
+                &common::parallel(),
                 &SolverOptions::with_petsc_options(ACCURATE),
                 &inputs,
             )
@@ -1109,10 +1195,11 @@ fn spatial_order_variable_coefficients_on_refinements_1_and_2() {
 
 /// The tests `parallel_on_*_processes` run on several processes: the integrals over cells and
 /// boundary edges of each process, the Dirichlet values and the solvers on a distributed mesh.
-const PARALLEL_TESTS: [&str; 15] = [
+const PARALLEL_TESTS: [&str; 16] = [
     "mpi_world_has_the_expected_size",
     "vertex_values_gather_in_canonical_order",
     "mass_conserved_with_zero_flux",
+    "mass_conserved_with_zero_flux_3d",
     "flux_balances_mass",
     "divergence_is_error",
     "fixed_steps_keep_their_size_after_requested_times",

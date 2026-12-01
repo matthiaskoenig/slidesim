@@ -8,14 +8,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use common::{variant, vtu_array};
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
-
-/// How long one run may take.
-const TIMEOUT: Duration = Duration::from_secs(300);
 
 fn testdata(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -40,7 +36,8 @@ fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// `slidesim run <study> --out <out>`, which succeeds.
+/// `slidesim run <study> --out <out>` on one thread (the tests run beside each other), which
+/// succeeds.
 fn run(study: &Path, out: &Path) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
     cmd.args([
@@ -50,12 +47,14 @@ fn run(study: &Path, out: &Path) {
         out.as_os_str(),
     ])
     .env_remove("LD_LIBRARY_PATH")
-    .env("SBMLSIM_C_CACHE", c_cache());
+    .env("SBMLSIM_C_CACHE", c_cache())
+    .env("SLIDESIM_THREADS", "1");
     let Run {
         status,
         stdout,
         stderr,
-    } = run_with_timeout(cmd, TIMEOUT);
+        ..
+    } = run_with_timeout(cmd);
     assert!(
         status.is_some_and(|s| s.success()),
         "{status:?}:\n{stdout}\n{stderr}"

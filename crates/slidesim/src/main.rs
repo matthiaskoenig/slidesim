@@ -1,14 +1,17 @@
 //! `slidesim`: spatial simulations of diffusing fields on tissue meshes.
 //!
-//! `slidesim run <study.json> --out <dir> [-- <petsc options>]` runs a `study/1` end to end (see
-//! [`run`], over the library `simulation`), on one process or under `mpiexec`. `slidesim mesh
-//! <scene.json> --out <dir>` writes the mesh of a `scene/1` and its quality ([`mesh_command`]),
-//! on one process.
+//! `slidesim run <study.json> --out <dir> [--threads <n>] [-- <petsc options>]` runs a `study/1`
+//! end to end (see [`run`], over the library `simulation`), on one process or under `mpiexec`, on
+//! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
+//! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
 //! for the failing one in a collective call forever; each failing process prints its error
-//! prefixed with its rank. So does a panic (a bug): `[rank <k>] panic: <message> (at <location>)`.
+//! prefixed with its rank. So does a panic (a bug): `[rank <k>] panic: <message> (at <location>)`,
+//! which ends every process; a panic in a block of work of a thread of the pool (the cells)
+//! prints that line too and then ends the run as an error, `a bug: a thread panicked: <message>`
+//! (exit code 1, through `MPI_Abort` on several processes).
 //! An error which every process meets at the same point ([`simulation::OnEveryProcess`], as an
 //! error of the mesher on process 0, which reaches the others) ends each process alone: each
 //! prints it prefixed with its rank and exits with 1, without `MPI_Abort`.
@@ -16,6 +19,7 @@
 mod mesh_command;
 mod run;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -38,7 +42,7 @@ struct Cli {
 enum Command {
     /// Run a study/1 and write its results.
     #[command(
-        override_usage = "slidesim run <STUDY> --out <DIR> [-- <PETSC OPTIONS>...]",
+        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [-- <PETSC OPTIONS>...]",
         after_help = RUN_HELP
     )]
     Run(RunArgs),
@@ -94,10 +98,11 @@ Output files in DIR:
   cells_<index>.vtu       with cells: the cells at the output time, cell data of the coarse
                           elements named after the values: the states of the model (species
                           as concentrations), cells.outputs and the parameters of the element
-  summary.json            per field and output time: times (s), l2_norm (mM*um), total_mass
-                          (mM*um^2, the integral of the field weighed by the porosity) and
-                          mass_balance (mM*um^2/s, over the interval since the output time
-                          before, each term its mean rate there; null at time 0, and
+  summary.json            per field and output time: times (s), l2_norm (mM*um in 2D,
+                          mM*um^(3/2) in 3D), total_mass (mM*um^2 in 2D, mM*um^3 in 3D, the
+                          integral of the field weighed by the porosity) and mass_balance
+                          (mM*um^2/s in 2D, mM*um^3/s in 3D, over the interval since the output
+                          time before, each term its mean rate there; null at time 0, and
                           throughout if PETSc options chose another time integration than
                           BDF2):
                           storage_rate, source, advection_defect, exchange (given by the cells),
@@ -106,21 +111,25 @@ Output files in DIR:
                           inflow and the resupply of Dirichlet values next to the cells
                           (storage_rate = source + inflows + exchange + positivity -
                           advection_defect); with perfusion also
-                          perfusion.tag_flows (um^2/s per pressure tag, positive into the
-                          domain) and perfusion.pressure_islands (the count and area_um2 of the
-                          parts no pressure tag reaches: pressure 0, no flow); with cells also
+                          perfusion.tag_flows (um^2/s in 2D, um^3/s in 3D, per pressure tag,
+                          positive into the domain) and perfusion.pressure_islands (the count
+                          and area_um2 of the parts no pressure tag reaches, their volume in um^3
+                          in 3D: pressure 0, no flow); with cells also
                           cells: their count, steps and rejected steps, seconds (the time of
                           each process in its cells: mean and max over the processes), per
                           output time the amount each linked field got from them since t = 0
                           (exchanged) and the amounts of the species of the cell compartment
-                          (amounts, mM*um^2); phases: the wall time (s) of process 0 in setup,
-                          pressure (the flow), transport, exchange, cells and output
+                          (amounts, mM*um^2 in 2D, mM*um^3 in 3D); threads: the count of the
+                          threads of process 0 and its source (cli, env or default); phases:
+                          the wall time (s) of process 0 in setup, pressure (the flow),
+                          transport, exchange, cells and output
   pressure.vtu            with perfusion: the pressure, point data 'pressure.Pa'
   velocity.vtu            with perfusion: the Darcy velocity (um/s), the point vector 'velocity'
   result.zarr             the store result/1 for viewers (Zarr v3, zstd): the finest mesh, and
                           per output time every field at its vertices and the values of the
                           cells; written by process 0 as the output times are reached (its
-                          attributes 'written' and 'complete' tell how far)
+                          attributes 'written' and 'complete' tell how far); 2D only (a 3D run
+                          writes the VTU files and summary.json)
 Files <field id>_<index>.vtu, cells_<index>.vtu, pressure.vtu and velocity.vtu of an earlier run
 in DIR are removed first, result.zarr whole; other files stay.
 
@@ -141,6 +150,11 @@ struct RunArgs {
     /// overwritten.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
+    /// The threads of each process, its own included. Default: $SLIDESIM_THREADS, else the CPUs
+    /// it may use (its affinity mask, or its cgroup's CPU quota where lower), divided between the
+    /// processes of its node when their masks overlap.
+    #[arg(long, value_name = "N")]
+    threads: Option<NonZeroUsize>,
     /// PETSc options, for example -oxygen_ksp_monitor.
     #[arg(last = true, value_name = "PETSC OPTIONS")]
     petsc_options: Vec<String>,
@@ -208,7 +222,8 @@ fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
         // A panic is a bug, but it must not leave the other processes waiting forever.
         petsc.abort_world_on_panic(1);
     }
-    match run::run(&petsc, &args.study, &args.out, started) {
+    let threads = args.threads.map(NonZeroUsize::get);
+    match run::run(&petsc, &args.study, &args.out, threads, started, None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let comm = petsc.comm();

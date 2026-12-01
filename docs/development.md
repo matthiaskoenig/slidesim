@@ -56,27 +56,49 @@ cargo test --doc --workspace    # doctests, among them compile_fail tests
 ```
 
 `.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
-when other tests take their CPUs, and ends a test which hangs after ten minutes. The tests run
-against the `native-check` build (`-O2` with PETSc's debugging checks).
+when other tests take their CPUs, and ends a test which hangs after ten minutes. A test which runs
+a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
+1-minute load of the machine per CPU of the test when the run starts, rounded up, at most 9 min
+(`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor, and
+`SLIDESIM_TEST_TIMEOUT_MAX`, in seconds, sets the most), so that a hang ends with all its
+processes before nextest ends the test, and a loaded machine slows the runs without failing
+them; the program also gets a signal when its test ends (`PR_SET_PDEATHSIG`: TERM for `mpiexec`,
+which ends its processes, KILL for others), so none outlives a test nextest ended.
+`scripts/check.sh` runs nextest with a copy of its configuration whose `slow-timeout` periods,
+and the time limit of each step, it scales by the load per CPU of `PROC_CPUS` when it starts, at
+least by 3 (`CHECK_TIMEOUT_SCALE` overrides it): these are backstops for a hang in a test's own
+process, and the load may rise while the suite runs. It gives the runs the same least factor and
+at most a minute less than nextest's limit of a test, and prints the factor first. The tests which
+compare runs on several threads (`*_across_threads`, and the pool of `crates/parallel`) are its
+test group `across-threads`, one at a time: each takes as many CPUs as it has threads. The other
+tests run on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,
+`SLIDESIM_THREADS=1` in those which run the CLI, unless a test is about the threads; the browser
+build takes the default. The tests run against the `native-check` build (`-O2` with PETSc's
+debugging checks).
 
 The default profile is the full suite. CI runs the profile `ci`
 (`cargo nextest run --workspace --profile ci`), which leaves out, by the filter of the profile in
 `.config/nextest.toml`, the tests which only a local run runs:
 
 - the runs on 3 processes (`parallel_on_3_processes`): every test binary with one also runs the
-  same test on 2 processes, the parallel code path with its communication and agreement;
+  same test on 2 processes, the parallel code path with its communication and agreement; and the
+  runs alike of the driven coupling on 3 and 4 processes, the same bytes from run to run
+  (`runs_on_three_processes_are_reproducible`, `runs_on_four_processes_are_reproducible`), which
+  sample the order in which messages arrive and rely on it varying by itself from run to run
+  (on idle cores, each process bound to its own, it can stay the same);
 - the tests which take more than 10 s on a CI runner: the quality sweeps of the mesher
   (`quality_sweep_rings_0`, `_rings_1`, `_radius_limits`), the runs on the generated lobule
   (every test named `*_on_generated_lobule`: `coupled_conservation_on_generated_lobule`,
   `driven_converges_on_generated_lobule`, `cells_parallel_matches_one_on_generated_lobule`;
   `mesh_override_matches_generated`, `simulation_matches_cli` (the library against the CLI),
-  `lobule_spt_runs`) and on the slide field (`slide_field_*`),
-  `result_is_partition_independent`, the convergence orders of the flow on the tagged mesh and
-  of its conservative velocity and the bound of the multigrid iterations, and the 2-process
-  runs of the mesh, the flow and the multigrid.
+  `lobule_spt_runs`, `output_bytes_equal_across_threads`, `driven_bitwise_across_threads`) and on
+  the slide field (`slide_field_*`), `result_is_partition_independent`, the convergence orders
+  of the flow on the tagged mesh and of its conservative velocity and the bound of the multigrid
+  iterations, and the 2-process runs of the mesh, the flow and the multigrid.
 
-They are 30 of the 508 tests and 537 s of the 876 s of test time on a CI runner, most of it in
-tests which run alone. CI keeps the contracts and schemas, the mesher's fixture and small
+They were about 567 s of the 915 s of test time on a CI runner when last measured, before the
+bytes of the driven coupling on 1 and 4 threads (about 80 s locally) joined, most of it in tests
+which run alone. CI keeps the contracts and schemas, the mesher's fixture and small
 meshes, the toy lobule and the SPT toy study end to end through the CLI, and the 2-process runs
 of the other crates on both MPI implementations. A test which grows beyond 10 s on a CI runner
 joins the filter.
@@ -169,8 +191,9 @@ so that it moves within the hour), evaluated by the kernel's `sbmlsim_kernel_ass
 names the same element, centroid and time as the native one. The others check the lobule meshed in
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
 scene, and a cap of the memory (an error naming it, the host lives on).
-`lobule_3d_meshes_in_wasm_then_stops_at_the_solver` meshes the small 3D lobule scene in wasm
-(Mmg in wasm32) and stops at the solvers, which are 2D only, with their error.
+`lobule_3d_is_refused_before_meshing` gives the small 3D lobule scene to the browser build, which
+refuses it in the checks of its inputs, before meshing: its result arrays hold triangles
+(`result/1`).
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
@@ -408,9 +431,12 @@ These need the slides, which are not in the repository, and run on the optimized
 - `scripts/e2e/m2_real_slide.sh`: the chain from a slide pair through slideviz to the four
   perfusion studies of milestone 2 and their analysis and figures
   ([results](results/2026-11-m2-real-slide.md#reproduce)).
-- `scripts/bench/transport.sh`: the transport of the milestone 2 baseline on 1, 4 and 8
-  processes with `-log_view`, seconds per step and the phases of `summary.json`
-  ([performance](results/2026-11-m3-performance.md)).
+- `scripts/bench/transport.sh`: the transport of the milestone 2 baseline (or of any study,
+  `STUDY`) on each process count of `NPS` (1 and 4 by default, at most 4) with `-log_view`,
+  seconds per step and the phases of `summary.json`, the KSPSetUp events, per field the builds of
+  the multigrid by reason, the eigenvalue estimates of the smoothers and the iterations, and with
+  cells the work of the solver per pass of the driven coupling
+  ([performance](results/2026-11-m3-performance.md), [parallel](results/2026-11-parallel.md)).
 - `scripts/bench/coupled.sh`: the batched SPT studies of cells and fields, shortened, with
   `-log_view`, the Krylov iterations per solve, the phases and the load of the machine; its
   default case, one coarse lobule for 1 h, runs in seconds and needs no slide
@@ -424,6 +450,31 @@ These need the slides, which are not in the repository, and run on the optimized
   and Dice, output states, passes, fallbacks, minima, cost, the extraction of the lobule and the
   penetration length); about 2 h, no slide needed
   ([driven coupling](results/2026-11-driven-coupling.md)).
+- `scripts/bench/bitwise_vs.sh <rev>`: the check of a change which is not to change the
+  numbers: this tree against the commit `<rev>` (built in a worktree of its own under
+  `target/bitwise/`), a lobule and a ring1 run of 2 min on one process and one thread each,
+  their `result.zarr` compared byte for byte and their `summary.json` without the wall times and
+  the threads; it exits 1 if anything differs. No slide needed. With `RTOL` set (for example
+  `RTOL=1e-12`), a part which differs is compared again within that relative tolerance by the
+  example `compare_runs` of `slidesim` (`cargo run --release -p slidesim --example compare_runs
+  -- <run_a> <run_b> --rtol <r>`, also on its own): each number of `summary.json` relative to the
+  largest magnitude in the element of the outermost array on its path (the whole of
+  `fields.S.mass_balance[2]`, so that the noise of a flux which is zero up to rounding counts
+  against the largest term of its balance) or, in no array, in the subtree of its top-level key,
+  each array of `result.zarr` relative to its largest magnitude, integers, the structure and the
+  mesh exactly; it prints `within RTOL (largest <x>)` or the deviations, and fails above `RTOL`
+  (and on a part it cannot read, as an error). The yardstick of a change which may
+  move 2D values by rounding only.
+- `scripts/bench/scaling.sh`: the scaling study, a study on every combination of processes
+  (`--ranks`) and threads per process (`--threads`) within `--max-cores`, each run repeated
+  (`--repeats`, the least stepping time counts) and each process bound to CPUs of its own; it
+  writes `scaling.csv` (every run: the phases, the stepping time, the whole run, the load, the
+  CPUs of each process and the counters of `summary.json` and `-log_view`) and `scaling.md`
+  (the speedup and parallel efficiency of the stepping time, and whether the results have the
+  bits of the fewest threads), and refuses the combinations over the cores
+  ([parallel](results/2026-11-parallel.md#the-stand-in-acceptance)).
+  `scripts/bench/test_scaling.sh` checks it on stand-ins (`scripts/check.sh` runs it). No slide
+  needed.
 
 All of these scripts source `scripts/lib/proc.sh` and start every `slidesim` and `mpiexec` run
 through its `run_sim <limit> <cmd...>`: a wall-clock limit (`LIMIT`), the CPUs `PROC_CPUS` (default
@@ -434,7 +485,43 @@ it; it needs no exec bit (`bash script.sh` works as well). `scripts/tests/proc_k
 this with a dummy script (no slidesim needed, a few seconds): it stops the script in each of
 these ways, and its wrapper also while the script is still starting, checks that no process of
 it remains within 15 s, and checks the exit status of a normal run, a failing command and a
-time-limit hit, and of a run started by `bash` without the exec bit. CI runs it.
+time-limit hit, and of a run started by `bash` without the exec bit. CI runs it. The scaling study
+takes its CPUs from `--cpus` (default: those it may run on) in place of `PROC_CPUS`, and its
+processes from `--ranks`.
+
+### The scaling study on a large machine
+
+The targets of the design's Goal 6 are for a machine of 32 cores or more: ring1 and rings 2
+reach a parallel efficiency of at least 50 % in stepping time at 32 cores, and processes x
+threads is no slower than processes alone at the same cores. One command per study, from the
+repository root, on the optimized build (`scripts/deps/build-native.sh opt`; the script builds
+`slidesim` itself unless `SLIDESIM` names one):
+
+```bash
+L=testdata/studies/lobules
+mkdir -p scaling
+# rings 2: the 19 lobules of two rings, with the cells and the split step of ring1.
+jq '.mesh.rings = 2' $L/ring1.scene.json >scaling/rings2.scene.json
+jq --arg scene "$PWD/scaling/rings2.scene.json" \
+    --arg model "$PWD/testdata/models/spt_liver_cell.xml" \
+    '.scene = $scene | .cells.model = $model' $L/ring1_spt_batched.study.json \
+    >scaling/rings2_spt_batched.study.json
+for study in $L/spt_intermediate.study.json $L/ring1_spt_batched.study.json \
+    scaling/rings2_spt_batched.study.json; do
+  scripts/bench/scaling.sh --study "$study" --end 600 --ranks 1,2,4,8,16,32 \
+      --threads 1,2,4,8,16,32 --max-cores 32 --out "scaling/$(basename "$study" .study.json)"
+done
+```
+
+Add `--mpi mpich` for MPICH, and `--cpus <list>` to keep the study to some CPUs. Each process
+binds itself by its rank to cores of its own (`taskset`, with `mpiexec --bind-to none`), within
+one NUMA node where they fit (the nodes filled in turn): one hardware thread of each of its cores
+while ranks x threads fits the cores of `--cpus`, so no two threads of the run share a core, else
+an equal share of the cores with the hyperthreads last. A run which fails (out of memory, over
+`--limit`) is recorded as failed, the study goes on, and the script ends with status 1. The 21
+combinations within 32 cores, 3 runs each, take a few hours per study.
+`scaling/<study>/scaling.md` is the table for the
+[results](results/2026-11-parallel.md#the-large-machine); `scaling.csv` has every run.
 
 ## Contributing
 

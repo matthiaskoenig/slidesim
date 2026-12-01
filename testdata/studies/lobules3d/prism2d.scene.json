@@ -1,0 +1,18 @@
+{
+  "version": "scene/1",
+  "dimension": 2,
+  "units": {"length": "um"},
+  "mesh": {
+    "format": "lobules",
+    "lobule_radius_um": 100.0,
+    "rings": 0,
+    "jitter": 0.0,
+    "seed": 0,
+    "centre": {"radius_um": 15.0, "tag": "central_wall"},
+    "corner": {"radius_um": 12.0, "tag": "portal_wall"},
+    "outer_tag": "field_cut",
+    "area_tag": "tissue",
+    "size": {"wall_um": 6.0, "interior_um": 16.0},
+    "zonation": {"map": "zonation"}
+  }
+}

@@ -1,13 +1,18 @@
 # Contracts
 
-slidesim reads three versioned contracts. Each has one Rust definition (serde, crate
-`contracts`) and a JSON Schema generated from it: `schemas/scene-1.schema.json`,
-`schemas/polygons-1.schema.json` and `schemas/study-1.schema.json`. slideviz writes `scene/1` and
-`polygons/1` against a copy of the schema, which its tests validate the files against. Unknown
-keys are errors in all of them.
+slidesim reads three versioned contracts and writes two more. Each has one Rust definition
+(serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
+and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
+`schemas/study-1.schema.json`), and writes `result/1` (`schemas/result-1.schema.json`) and
+`summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and `polygons/1`
+against a copy of the schema, which its tests validate the files against. Unknown keys are
+errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
-viscosity Pa*s, velocity um/s; porosity is dimensionless.
+viscosity Pa*s, velocity um/s; porosity is dimensionless. What is integrated over the mesh takes
+the unit of its measure, um^2 in a 2D scene and um^3 in a 3D one: amounts of substance mM*um^2 or
+mM*um^3, flows um^2/s or um^3/s, the rates of the mass balances mM*um^2/s or mM*um^3/s (see
+[summary.json](#summaryjson)).
 
 ## scene/1
 
@@ -241,7 +246,7 @@ solvers.
 | `cells` | optional: a cell model on the elements, coupled to the fields |
 | `time` | `end` (s), `dt` (s, the first step if adaptive), `adaptive` (default false), `outputs` (s, required: at least one time, strictly increasing, the first >= 0 and the last equal to `end`; output index 0 is the state at the first time, the initial state when it is 0) |
 | `mesh` | `refinements`: the number of uniform refinements of the scene's mesh (default 0) |
-| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/1`](#result1): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1 |
+| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/1`](#result1): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
 | `solver` | `linear_rtol`: the relative tolerance of the linear solves of the transport, in (0, 1), default 1e-10 (the residual of each solve reduced by it; with fixed steps the time integration has no error estimate to derive it from, so the study sets it; `-ksp_rtol` in `petsc_options` overrides it); `petsc_options`: a PETSc options string, for example `-ksp_type cg -pc_type jacobi` |
 
 ### Coefficients
@@ -338,7 +343,8 @@ The linked fields and the maps named by `parameters` must exist (checked with th
 
 What a viewer reads from a finished run: the Zarr v3 store `result.zarr` (zstd compression). Its
 root attributes are the `ResultMeta` JSON (schema `schemas/result-1.schema.json`, checked by
-`ResultMeta::check`). Units: length um, time s, concentration mM.
+`ResultMeta::check`). Units: length um, time s, concentration mM. It holds triangles: a run on a 3D
+mesh writes no `result.zarr`, only its VTU files and `summary.json`.
 
 | Array | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
@@ -510,3 +516,45 @@ rejects the `createSimulation` or `step()` that trapped with an `Error` and mark
 `Simulation` unusable. An error (-1, -2, a null array) is not a trap: the instance and its other
 simulations stay usable. A pointer with a length of 0 is never read, so it may be anything,
 0 included.
+
+## summary.json
+
+The summary of a run: `<out>/summary.json` of `slidesim run`, `summary()` of the live API and
+`summary.json` of the wasm host's dump. One Rust definition, `contracts::Summary` (its
+documentation has the layout and every key), and the schema `schemas/summary.schema.json`
+generated from it; unknown keys are not part of it. It has no version of its own: its keys
+change with slidesim, contracts, schema, these docs and its readers together.
+
+- `fields.<id>`: per output time the time, the L2 norm, the amount of substance, the mass
+  balance over the interval before, the fallbacks, the recovered steps and their shortened
+  attempts since t = 0; and `preconditioner_builds`, the builds of the field's multigrid
+  preconditioner since t = 0 by their reason (`{initial, out_of_range, repeated_shift, sink}`,
+  at the last output time): the first build; the diagonal of the Jacobian (the shift of the time
+  integration times the lumped mass, plus the sink of the cells) beyond the factor 2 either way
+  of the one it was built for; a shift other than the built one at two stages in a row (BDF2
+  after its first step of backward Euler); a sink of the cells other than the built one at two
+  stages in a row which moved the diagonal beyond the factor 1.25. All zero when the PETSc
+  options of the study choose another preconditioner.
+- `solver.linear_rtol`: the relative tolerance of the linear solves of the transport.
+- `threads`: the threads of process 0, its own included (`count`, at least 1), and where their
+  number came from (`source`): `cli` (`slidesim run --threads`), `env` (`SLIDESIM_THREADS`) or
+  `default` (the CPUs of the process, shared with the processes of its node whose CPUs overlap
+  its own). The values of the run do not depend on it.
+- `partition`: how the mesh is split over the processes. `partitioner` is the type of PETSc's
+  partitioner (`ptscotch` where PETSc has PT-Scotch, else `simple`, or the type of
+  `-petscpartitioner_type`); `imbalance` the most over the fewest of a process of the vertices of
+  the finest level it owns (`owned_vertices`, essential ones included) and of its halo (`halo`,
+  the vertices it exchanges with other processes in a scatter: its ghosts, and its owned vertices
+  once per process which has them as ghosts). 1 on one process; `null` where a process has none and
+  another some. The values of a run depend on the partition, so on the number of processes.
+- `perfusion` (with perfusion): the flow through each pressure tag and the pressure islands.
+- `cells` (with cells): the cells' steps, times and step attempts, and the split steps, passes,
+  halvings, unconverged and guarded steps and clamped drives of the driven coupling, and per
+  output time the amounts exchanged with each linked field and held by the cells.
+- `phases`: the wall time of process 0 in each phase (s).
+
+Units: the amounts (`total_mass`, `cells.exchanged`, `cells.amounts`) are in mM*um^2, the flows
+(`perfusion.tag_flows`) in um^2/s, the terms of the mass balances in mM*um^2/s and the L2 norms
+in mM*um in a 2D scene; in a 3D scene, whose measure is a volume, in mM*um^3, um^3/s, mM*um^3/s
+and mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3 (the
+keys stay).

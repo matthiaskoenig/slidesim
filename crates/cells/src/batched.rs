@@ -3,13 +3,15 @@
 
 use std::ffi::c_void;
 use std::os::raw::c_int;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use ceed::sys::{CeedInt, CeedScalar};
 use ceed::{CVector, Ceed, ElemRestriction, EvalMode, FieldVector, Operator, QFunction};
 use contracts::CellsSpec;
+use parallel::{Parallel, catch_panic};
 use petsc::OwnedComm;
+use rayon::prelude::*;
 use sbmlsim_abi::{IntegratorSettings, Tolerance};
 use sbmlsim_c::{
     CONTROL, CONTROL_DONE, CONTROL_FAILED, CONTROL_T, COUNTS, INPUTS, Library, OUTPUTS,
@@ -34,6 +36,15 @@ type Function = unsafe extern "C" fn(
 
 // The context of the QFunction is its five values, in the order of `RosenbrockContext`.
 const _: () = assert!(size_of::<RosenbrockContext>() == 5 * size_of::<f64>());
+
+/// The points of a block of [`BatchedCells`]: the threads of the process advance the points of
+/// an advance in blocks of this many (the last one the rest), each block on the operator of the
+/// thread which takes it. A point costs the steps of a cell over an advance, microseconds to
+/// milliseconds, so a block is a millisecond or more of work: enough to make the cost of handing
+/// it to a thread small, and blocks enough per thread (24 on the lobule of 5902 cells) to even
+/// out the stiff cells over the threads. The results do not depend on it (each point is its own
+/// cell); a test sets another ([`BatchedCells::set_block`]).
+pub const CELL_BLOCK: usize = 256;
 
 /// The cells of a process as one libCEED operator: one point per cell (one element of one node
 /// per cell, strided restrictions, no basis), the QFunction of the model
@@ -63,8 +74,17 @@ const _: () = assert!(size_of::<RosenbrockContext>() == 5 * size_of::<f64>());
 /// With the balance of the work ([`CellsSpec::balance`], `Balance`), the points of the operator
 /// are the cells this process keeps and those other processes send it (their states with the
 /// blood, parameters and controls), whose states, controls and counts go back after the
-/// application. Where the points do not fit, the operator is made again with room for an eighth
-/// more; the points beyond those of an advance are done, so the QFunction copies them.
+/// application.
+///
+/// The points are advanced in blocks of [`CELL_BLOCK`] on the threads of the process
+/// ([`Parallel`]), a thread taking the next block when it is done with one. Each thread has an
+/// operator of its own (its `Batch`, on a `Ceed` of its own, of the resource of the `Ceed` of
+/// the cells): made at its first block and kept for the run, and made again with room for an
+/// eighth more where a block does not fit. The points beyond those of a block are done, so the
+/// QFunction copies them. As each point is its own cell, the results are the same, bit for bit,
+/// on any number of threads and for any size of the blocks. The error of a block (libCEED's, or
+/// a panic, a bug, caught as [`CellsError::Panicked`]) is that of the first block which failed,
+/// so it does not depend on the threads either.
 pub struct BatchedCells {
     species: Vec<String>,
     state_ids: Vec<String>,
@@ -92,18 +112,27 @@ pub struct BatchedCells {
     rtol: f64,
     atol: f64,
     elements: Vec<u64>,
-    centroids: Vec<[f64; 2]>,
+    centroids: Vec<[f64; 3]>,
+    /// The dimension of the mesh ([`CellSetup::dim`]).
+    dim: usize,
     comm: OwnedComm,
     /// The error of a failed advance, after which the cells are not advanced again.
     poison: Poison,
-    /// The operator of the points, of room for at least as many; none before an advance with
-    /// points on a process without cells.
-    batch: Option<Batch>,
+    /// The operator of each thread of `parallel`, by its index: none before its first block.
+    batches: Vec<Mutex<Option<Batch>>>,
+    /// The threads of the process.
+    parallel: Parallel,
+    /// The points of a block ([`CELL_BLOCK`]).
+    block: usize,
+    /// The blocks (by their order in an advance) which panic, for the tests of the errors of
+    /// the blocks ([`BatchedCells::panic_in_blocks`]): none in a run.
+    panics: Vec<usize>,
     /// The work of the cells spread over the processes.
     balance: Balance,
-    /// The QFunction of the model, for a larger operator.
+    /// The QFunction of the model, for the operators of the threads.
     qmodel: Arc<QModel>,
-    ceed: Ceed,
+    /// The libCEED resource of the operators.
+    resource: String,
     /// The time the cells reached (s).
     t: f64,
     /// The cells as [`CellSolver::checkpoint`] kept them.
@@ -131,8 +160,8 @@ struct Points {
     counts: Vec<f64>,
 }
 
-/// The operator of the points of a process and its vectors, of room for `capacity` points: the
-/// points beyond those of an advance are done, so the QFunction copies them.
+/// The operator of a thread and its vectors, on a `Ceed` of its own, of room for `capacity`
+/// points: the points beyond those of a block are done, so the QFunction copies them.
 struct Batch {
     capacity: usize,
     qfunction: QFunction,
@@ -148,9 +177,42 @@ struct Batch {
     _library: Arc<Library>,
 }
 
+// SAFETY: a `Batch` owns its `Ceed` and every object made on it, so every clone of the `Rc` of
+// that `Ceed` (each wrapper keeps one) is inside the `Batch` and moves with it: none is left on
+// the thread it came from. libCEED's objects are plain memory of the process, which its CPU
+// backends keep no thread-local state about, so another thread may use them, one at a time:
+// `BatchedCells` keeps each `Batch` behind a `Mutex` and only the thread of its index uses it.
+// The library of the QFunction is shared (`Arc`), and its function only reads its inputs and
+// context and writes its outputs, with no state of its own, so the threads may call it at once.
+// The argument covers every field of `Batch` (the `Ceed` objects, the library and `capacity`):
+// a new field joins it, which `send_fields` asks for.
+unsafe impl Send for Batch {}
+
+/// Fails to compile when `Batch` gains a field: the SAFETY argument of its `Send` is to cover it.
+#[allow(dead_code)]
+fn send_fields(batch: Batch) {
+    let Batch {
+        capacity: _,
+        qfunction: _,
+        operator: _,
+        state: _,
+        parameters: _,
+        control: _,
+        counts: _,
+        _library: _,
+    } = batch;
+}
+
 impl Batch {
-    /// The operator of the QFunction of `qmodel` on `ceed` for `n` points, with `context`.
-    fn new(ceed: &Ceed, qmodel: &QModel, n: usize, context: &RosenbrockContext) -> Result<Batch> {
+    /// The operator of the QFunction of `qmodel` for `n` points, with `context`, on a `Ceed` of
+    /// its own on the backend `resource`.
+    fn new(
+        resource: &str,
+        qmodel: &QModel,
+        n: usize,
+        context: &RosenbrockContext,
+    ) -> Result<Batch> {
+        let ceed = &Ceed::new(resource)?;
         let q = &qmodel.q;
         let (ns, np) = (q.state_ids.len(), q.parameter_ids.len());
         let model_error = |e: sbmlsim_c::CError| CellsError::Model {
@@ -212,12 +274,12 @@ impl Batch {
     }
 
     /// Applies the operator once, with `context` (whose attempts are [`MAX_ATTEMPTS`]), to the
-    /// points of `points` (at most `capacity`): every point steps until it is done or failed, or
+    /// points of `block` (at most `capacity`): every point steps until it is done or failed, or
     /// has made `MAX_ATTEMPTS` step attempts, from its state, parameters and control. Afterwards
-    /// `points.control` holds the controls, `points.counts` the steps of this run and
-    /// `points.next` the states.
-    fn run(&mut self, context: &RosenbrockContext, points: &mut Points) -> Result<()> {
-        let n = points.control.len() / CONTROL;
+    /// `block.control` holds the controls, `block.counts` the steps of this run and `block.next`
+    /// the states.
+    fn run(&mut self, context: &RosenbrockContext, block: &mut Block<'_>) -> Result<()> {
+        let n = block.control.len() / CONTROL;
         debug_assert!(n <= self.capacity);
         // The points beyond `n`: done at the end of the advance (no step to try, not failed),
         // copied.
@@ -233,26 +295,66 @@ impl Batch {
                 }
             }
         }
-        self.state[0].with_array_mut(fill(&points.states, &[0.0]))?;
+        self.state[0].with_array_mut(fill(block.states, &[0.0]))?;
         self.parameters
-            .with_array_mut(fill(&points.parameters, &[0.0]))?;
-        self.control[0].with_array_mut(fill(&points.control, &unused))?;
+            .with_array_mut(fill(block.parameters, &[0.0]))?;
+        self.control[0].with_array_mut(fill(block.control, &unused))?;
         self.counts[0].set_value(0.0)?;
         self.qfunction.set_context(&words(context))?;
         self.operator.apply_passive()?;
-        /// Takes the first `count` values into `out`.
-        fn take(out: &mut Vec<f64>, count: usize) -> impl FnOnce(&[f64]) + '_ {
-            move |a: &[f64]| {
-                out.clear();
-                out.extend_from_slice(&a[..count]);
-            }
+        /// Takes the first values of the vector into `out`, as many as it has.
+        fn take(out: &mut [f64]) -> impl FnOnce(&[f64]) + '_ {
+            move |a: &[f64]| out.copy_from_slice(&a[..out.len()])
         }
-        let ns = points.states.len() / n.max(1);
-        self.control[1].with_array(take(&mut points.control, n * CONTROL))?;
-        self.counts[1].with_array(take(&mut points.counts, n * COUNTS))?;
-        self.state[1].with_array(take(&mut points.next, n * ns))?;
+        self.control[1].with_array(take(block.control))?;
+        self.counts[1].with_array(take(block.counts))?;
+        self.state[1].with_array(take(block.next))?;
         Ok(())
     }
+}
+
+/// The points of a block, of the points of an advance ([`Points`]): their states, parameters
+/// and controls, and where their controls, steps and states go.
+struct Block<'a> {
+    states: &'a [f64],
+    parameters: &'a [f64],
+    control: &'a mut [f64],
+    next: &'a mut [f64],
+    counts: &'a mut [f64],
+}
+
+/// The `m` points of `points` in blocks of `block` points (the last one the rest).
+fn blocks(points: &mut Points, m: usize, block: usize) -> Vec<Block<'_>> {
+    let ns = points.states.len() / m.max(1);
+    let np = points.parameters.len() / m.max(1);
+    let (mut states, mut parameters) = (&points.states[..], &points.parameters[..]);
+    let mut control = &mut points.control[..];
+    let mut next = &mut points.next[..];
+    let mut counts = &mut points.counts[..];
+    let mut blocks = Vec::with_capacity(m.div_ceil(block));
+    let mut start = 0;
+    while start < m {
+        let n = block.min(m - start);
+        let (s, rest) = states.split_at(n * ns);
+        states = rest;
+        let (p, rest) = parameters.split_at(n * np);
+        parameters = rest;
+        let (c, rest) = std::mem::take(&mut control).split_at_mut(n * CONTROL);
+        control = rest;
+        let (y, rest) = std::mem::take(&mut next).split_at_mut(n * ns);
+        next = rest;
+        let (k, rest) = std::mem::take(&mut counts).split_at_mut(n * COUNTS);
+        counts = rest;
+        blocks.push(Block {
+            states: s,
+            parameters: p,
+            control: c,
+            next: y,
+            counts: k,
+        });
+        start += n;
+    }
+    blocks
 }
 
 /// The context as the values of the QFunction's context.
@@ -275,24 +377,28 @@ fn finished(control: &[f64]) -> bool {
 
 impl BatchedCells {
     /// The cells of `setup` with the model `model_sbml` (an SBML document) as `spec` describes
-    /// it, on `ceed`: [`CellModel::new`] (for the batched path, whatever `spec.solver` says),
-    /// then [`BatchedCells::with_model`]. Collective.
+    /// it, on the backend of `ceed` and the threads `parallel`: [`CellModel::new`] (for the
+    /// batched path, whatever `spec.solver` says), then [`BatchedCells::with_model`].
+    /// Collective.
     pub fn new(
         setup: &CellSetup,
         spec: &CellsSpec,
         model_sbml: &str,
         ceed: &Ceed,
+        parallel: &Parallel,
     ) -> Result<BatchedCells> {
         let spec = CellsSpec {
             solver: contracts::CellSolverKind::Batched,
             ..spec.clone()
         };
         let model = CellModel::new(&setup.comm(), &spec, model_sbml)?;
-        BatchedCells::with_model(setup, &spec, &model, ceed)
+        BatchedCells::with_model(setup, &spec, &model, ceed, parallel)
     }
 
     /// The cells of `setup` with the model `model`, compiled and checked for `spec` on the
-    /// batched path, on `ceed`. Collective.
+    /// batched path, on the backend of `ceed` (each thread of `parallel` on a `Ceed` of its own
+    /// of that resource) and the threads `parallel`. The operator of the calling thread is made
+    /// here, those of the other threads at their first block. Collective.
     ///
     /// Errors: [`CellsError::Invalid`] for a setup whose lists are not one entry per cell and
     /// for a model compiled for the engine path; on every process, [`CellsError::Element`] for
@@ -302,6 +408,7 @@ impl BatchedCells {
         spec: &CellsSpec,
         model: &CellModel,
         ceed: &Ceed,
+        parallel: &Parallel,
     ) -> Result<BatchedCells> {
         let comm = setup.owned_comm();
         agree(&comm.comm(), setup.check())?;
@@ -331,6 +438,7 @@ impl BatchedCells {
                 .map_err(|e| CellsError::Element {
                     element: setup.elements[i],
                     centroid: setup.centroids[i],
+                    dim: setup.dim,
                     message: format!("the cell model does not initialize: {e}"),
                 })?;
                 Ok((stepper.state().to_vec(), stepper.parameters().to_vec()))
@@ -347,13 +455,33 @@ impl BatchedCells {
             h_min: H_MIN,
             attempts: f64::from(MAX_ATTEMPTS),
         };
-        let batch = (n > 0).then(|| Batch::new(ceed, qmodel, n, &context));
-        let batch = agree(&comm.comm(), batch.transpose())?;
+        let resource = ceed.resource();
+        let batches: Vec<Mutex<Option<Batch>>> =
+            (0..parallel.threads()).map(|_| Mutex::new(None)).collect();
+        // The operator of this thread, for the points of this process.
+        let made = resource.map_err(CellsError::from).and_then(|resource| {
+            if n > 0 {
+                let capacity = capacity(n, CELL_BLOCK);
+                parallel.run(|| {
+                    catch_panic(|| {
+                        let batch = Batch::new(&resource, qmodel, capacity, &context)?;
+                        *lock(&batches[thread_index()?]) = Some(batch);
+                        Ok::<_, CellsError>(())
+                    })?
+                })?;
+            }
+            Ok(resource)
+        });
+        let resource = agree(&comm.comm(), made)?;
         Ok(BatchedCells {
             points: Points::default(),
             balance: Balance::new(comm.clone(), n, spec.balance),
             qmodel: Arc::clone(qmodel),
-            ceed: ceed.clone(),
+            resource,
+            batches,
+            parallel: parallel.clone(),
+            block: CELL_BLOCK,
+            panics: Vec::new(),
             n_parameters: qmodel.q.parameter_ids.len(),
             species: spec.species.iter().map(|l| l.species.clone()).collect(),
             state_ids: qmodel.q.state_ids.clone(),
@@ -370,18 +498,34 @@ impl BatchedCells {
             atol: spec.atol,
             elements: setup.elements.clone(),
             centroids: setup.centroids.clone(),
+            dim: setup.dim,
             comm,
             poison: Poison::default(),
-            batch,
             t: 0.0,
             checkpoint: None,
         })
     }
 
+    /// Advances the points in blocks of `block` from now on, in place of [`CELL_BLOCK`]: for the
+    /// tests of the blocks, whose size the results do not depend on.
+    #[doc(hidden)]
+    pub fn set_block(&mut self, block: usize) {
+        assert!(block > 0, "a block of no points");
+        self.block = block;
+    }
+
+    /// Makes the blocks `blocks` (by their order in an advance) of the next advances of this
+    /// process panic, with the message `a test panic in block <k>`: for the tests of the errors
+    /// of the blocks, which take the error of the first block in order, on every process.
+    #[doc(hidden)]
+    pub fn panic_in_blocks(&mut self, blocks: &[usize]) {
+        self.panics = blocks.to_vec();
+    }
+
     /// An estimate of the memory of the cells of this process in bytes: the vectors of the
-    /// operators (two sets of the states, controls and counts, and the parameters) and their
-    /// copies on the host. The QFunction and its library, which the cells share, are not
-    /// counted.
+    /// operators of its threads (two sets of the states, controls and counts, and the
+    /// parameters) and their copies on the host. The QFunction and its library, which the cells
+    /// share, are not counted.
     pub fn memory_bytes(&self) -> usize {
         let (ns, np) = (self.state_ids.len(), self.n_parameters);
         let points = &self.points;
@@ -395,7 +539,11 @@ impl BatchedCells {
             + points.control.capacity()
             + points.next.capacity()
             + points.counts.capacity();
-        let capacity = self.batch.as_ref().map_or(0, |b| b.capacity);
+        let capacity: usize = self
+            .batches
+            .iter()
+            .map(|b| lock(b).as_ref().map_or(0, |b| b.capacity))
+            .sum();
         let operators = capacity * (2 * (ns + CONTROL + COUNTS) + np);
         (host + operators) * size_of::<f64>()
     }
@@ -476,22 +624,16 @@ impl BatchedCells {
             attempts: f64::from(MAX_ATTEMPTS),
         };
         let start = Instant::now();
+        // The results of this advance only: those of a block which fails are not finite.
+        let points = &mut self.points;
+        points.next.clear();
+        points.next.resize(m * ns, f64::NAN);
+        points.counts.clear();
+        points.counts.resize(m * COUNTS, 0.0);
         // An error here is reported after the results went back, so that no process waits.
-        let ran = if m == 0 {
-            // No results: not even those of an advance before, when this process had points.
-            self.points.next.clear();
-            self.points.counts.clear();
-            Ok(())
-        } else {
-            self.run_points(&context, m)
-        };
+        let ran = self.run_points(&context, m);
         stats.seconds = start.elapsed().as_secs_f64();
         let points = &mut self.points;
-        if ran.is_err() {
-            points.next.resize(m * ns, f64::NAN);
-            points.control.resize(m * CONTROL, 0.0);
-            points.counts.resize(m * COUNTS, 0.0);
-        }
         for c in points.counts.chunks(COUNTS) {
             stats.steps += c[0] as u64;
             stats.rejected += c[1] as u64;
@@ -531,6 +673,7 @@ impl BatchedCells {
         let element = |i: usize, message: String| CellsError::Element {
             element: self.elements[i],
             centroid: self.centroids[i],
+            dim: self.dim,
             message,
         };
         let reached = |i: usize| self.control[i * CONTROL + CONTROL_T] * self.time_unit_s;
@@ -570,19 +713,60 @@ impl BatchedCells {
         self.poison.keep(agreed)
     }
 
-    /// Applies the operator to the `m` points of [`BatchedCells::points`], for an operator of
-    /// room for them first if there is none (an eighth more than `m`, so that a few more points
-    /// in later advances fit).
+    /// Advances the `m` points of [`BatchedCells::points`] in blocks of `block` on the threads,
+    /// each block on the operator of the thread which takes it, made first if the thread has
+    /// none or one without room for the block ([`capacity`]): the error of the first block which
+    /// failed, if any.
     fn run_points(&mut self, context: &RosenbrockContext, m: usize) -> Result<()> {
-        if self.batch.as_ref().is_none_or(|b| b.capacity < m) {
-            self.batch = None;
-            self.batch = Some(Batch::new(&self.ceed, &self.qmodel, m + m / 8, context)?);
-        }
-        self.batch
-            .as_mut()
-            .expect("an operator")
-            .run(context, &mut self.points)
+        let capacity = capacity(m, self.block);
+        let (batches, qmodel, resource) = (&self.batches, &*self.qmodel, &*self.resource);
+        let panics = &self.panics;
+        let mut blocks = blocks(&mut self.points, m, self.block);
+        let ran: Vec<Result<()>> = self.parallel.run(|| {
+            blocks
+                .par_iter_mut()
+                // One block per task: a thread which is done takes the next.
+                .with_max_len(1)
+                .enumerate()
+                .map(|(k, block)| {
+                    catch_panic(|| {
+                        assert!(!panics.contains(&k), "a test panic in block {k}");
+                        let mut batch = lock(&batches[thread_index()?]);
+                        let n = block.control.len() / CONTROL;
+                        if batch.as_ref().is_none_or(|b| b.capacity < n) {
+                            *batch = None;
+                            *batch = Some(Batch::new(resource, qmodel, capacity, context)?);
+                        }
+                        batch.as_mut().expect("an operator").run(context, block)
+                    })?
+                })
+                .collect()
+        });
+        ran.into_iter().collect()
     }
+}
+
+/// The room of the operators for `m` points in blocks of `block`: an eighth more than `m`, so
+/// that a few more points in later advances fit, but no more than a block.
+fn capacity(m: usize, block: usize) -> usize {
+    (m + m / 8).clamp(1, block)
+}
+
+/// The index of this thread in the pool it runs in.
+fn thread_index() -> Result<usize> {
+    rayon::current_thread_index()
+        .ok_or_else(|| CellsError::Invalid("the cells run outside their threads".to_string()))
+}
+
+/// The operator in `batch`, whose lock a panic of a thread which held it does not keep: that
+/// operator, of an unfinished application, is dropped.
+fn lock(batch: &Mutex<Option<Batch>>) -> MutexGuard<'_, Option<Batch>> {
+    batch.lock().unwrap_or_else(|poisoned| {
+        batch.clear_poison();
+        let mut guard = poisoned.into_inner();
+        *guard = None;
+        guard
+    })
 }
 
 impl CellSolver for BatchedCells {

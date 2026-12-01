@@ -199,7 +199,9 @@ mod solver {
         rtol: f64,
         atol: f64,
         elements: Vec<u64>,
-        centroids: Vec<[f64; 2]>,
+        centroids: Vec<[f64; 3]>,
+        /// The dimension of the mesh ([`crate::CellSetup::dim`]).
+        dim: usize,
         comm: OwnedComm,
         poison: Poison,
         /// The time the cells reached (s).
@@ -298,6 +300,7 @@ mod solver {
                     Some(id) => Err(CellsError::Element {
                         element: setup.elements[i],
                         centroid: setup.centroids[i],
+                        dim: setup.dim,
                         message: format!(
                             "the cell model does not initialize: '{id}' is not finite"
                         ),
@@ -324,6 +327,7 @@ mod solver {
                 atol: spec.atol,
                 elements: setup.elements.clone(),
                 centroids: setup.centroids.clone(),
+                dim: setup.dim,
                 comm,
                 poison: Poison::default(),
                 t: 0.0,
@@ -403,6 +407,7 @@ mod solver {
             let element = |i: usize, message: String| CellsError::Element {
                 element: self.elements[i],
                 centroid: self.centroids[i],
+                dim: self.dim,
                 message,
             };
             let reached = |i: usize| self.control[i * CONTROL + CONTROL_T] * self.time_unit_s;

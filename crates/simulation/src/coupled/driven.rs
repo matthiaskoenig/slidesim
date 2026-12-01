@@ -57,7 +57,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use cells::CellSolver;
-use contracts::{CellsSpec, Study};
+use contracts::{CellsSpec, Passes, Study};
 use pde::{Checkpoint, Exchange, Problem};
 use petsc::Comm;
 use petsc::sys::PetscInt;
@@ -65,7 +65,7 @@ use petsc::sys::PetscInt;
 use super::{CELLS, Coupled, step_to};
 use crate::OnEveryProcess;
 use crate::phases::Phases;
-use crate::summary::Passes;
+use crate::solver_counts::SolverCounts;
 
 /// The relative change of the exchange of a cell between the coefficients of a pass and the
 /// ones it finds, relative to the larger of the exchange and the amount the element holds,
@@ -150,11 +150,11 @@ pub(super) struct Driven {
     /// The linked species of the model, in the order of the links.
     species: Vec<String>,
     /// Per linked species and cell: the clearance coefficients (1/s) and the releases
-    /// (mM*um^2/s) of the next pass.
+    /// (mM*um^2/s; mM*um^3/s in 3D) of the next pass.
     kappa: Vec<Vec<f64>>,
     release: Vec<Vec<f64>>,
     /// Per linked species and cell: the means of the field at the start and at the end of the
-    /// step (mM), and the amount the transport carried (mM*um^2).
+    /// step (mM), and the amount the transport carried (mM*um^2; mM*um^3 in 3D).
     means0: Vec<Vec<f64>>,
     means1: Vec<Vec<f64>>,
     carried: Vec<Vec<f64>>,
@@ -184,13 +184,17 @@ pub(super) struct Driven {
     /// The means and the time means of this process clamped at zero for the drive.
     pub(super) clamped: u64,
     /// Per cell and linked species: how much less the cells take up (or more they give) per
-    /// mM more blood, per s (mM*um^2/(mM*s)), from the secant of their exchange over two passes;
-    /// 0 where none is known yet. Kept from pass to pass and from step to step
-    /// ([`coefficients`]).
+    /// mM more blood, per s (mM*um^2/(mM*s); mM*um^3/(mM*s) in 3D), from the secant of their
+    /// exchange over two passes; 0 where none is known yet. Kept from pass to pass and from step
+    /// to step ([`coefficients`]).
     slope: Vec<f64>,
     /// Per cell and linked species: the mean of the field over the element after the step
     /// accepted last (its remainder given back), the blood of the cells at an output (mM).
     pub(super) blood: Vec<f64>,
+    /// Per pass number (the first pass of a try first): the passes of that number, and per linked
+    /// species the work of the solver of its field in them, its restore included (the same on
+    /// every process). For the measurements of the solver ([`crate::PassCounters`]).
+    pub(super) per_pass: Vec<(u64, Vec<SolverCounts>)>,
 }
 
 /// The cell and linked species whose remainder takes the most from its element, against the
@@ -256,6 +260,7 @@ impl Driven {
             clamped: 0,
             slope: vec![0.0; n * ns],
             blood: vec![0.0; n * ns],
+            per_pass: Vec::new(),
         }
     }
 }
@@ -439,13 +444,19 @@ impl Coupled {
             let element = self.setup.elements.get(worst.cell).copied().unwrap_or(0);
             // Element ids are far below 2^53: exact as floats.
             let element = of_root(element as f64)? as u64;
-            let [x, y] = self
+            let centroid = self
                 .setup
                 .centroids
                 .get(worst.cell)
                 .copied()
-                .unwrap_or([0.0; 2]);
-            let (x, y) = (of_root(x)?, of_root(y)?);
+                .unwrap_or([0.0; 3]);
+            let dim = self.setup.dim;
+            let mut agreed = [0.0; 3];
+            for (a, x) in agreed.iter_mut().zip(&centroid[..dim]) {
+                *a = of_root(*x)?;
+            }
+            let at = cells::coordinates(&agreed, dim);
+            let amount = format!("mM*{}", pde::measure_unit(dim));
             let species = of_root(worst.species as f64)? as usize;
             let (exchanged, carried, held) = (
                 of_root(worst.exchanged)?,
@@ -454,11 +465,11 @@ impl Coupled {
             );
             let field = &study.fields[self.links[species].0].id;
             Ok(anyhow!(
-                "element {element} at ({x}, {y}) um, species '{}' (field '{field}'), from t = \
-                 {t0} s to t = {t1} s at the smallest split step (time.dt = {} s): the cells \
-                 exchanged {exchanged} mM*um^2 and the transport carried {carried} mM*um^2, so \
-                 that giving the remainder back would take more than the {held} mM*um^2 the \
-                 element holds",
+                "element {element} at ({at}) um, species '{}' (field '{field}'), from t = {t0} s \
+                 to t = {t1} s at the smallest split step (time.dt = {} s): the cells exchanged \
+                 {exchanged} {amount} and the transport carried {carried} {amount}, so that \
+                 giving the remainder back would take more than the {held} {amount} the element \
+                 holds",
                 d.species[species],
                 d.dt
             ))
@@ -511,6 +522,11 @@ impl Coupled {
         let (fixed, safe, worst) = loop {
             pass += 1;
             let used = (!redo).then(|| (d.kappa.clone(), d.release.clone()));
+            let before = self
+                .links
+                .iter()
+                .map(|(field, _)| SolverCounts::of(&problems[*field]))
+                .collect::<Result<Vec<_>>>()?;
             if pass > 1 {
                 for ((field, _), checkpoint) in self.links.iter().zip(&checkpoints) {
                     problems[*field].restore(checkpoint)?;
@@ -524,6 +540,14 @@ impl Coupled {
                 step_to(&study.fields[*field], problem, t1)?;
                 problem.carried(exchange, &mut d.carried[s])?;
                 problem.time_means(exchange, &mut d.mbar[s])?;
+            }
+            if d.per_pass.len() < pass {
+                d.per_pass.push((0, vec![SolverCounts::default(); ns]));
+            }
+            let (count, fields) = &mut d.per_pass[pass - 1];
+            *count += 1;
+            for (((field, _), before), sum) in self.links.iter().zip(&before).zip(fields) {
+                sum.add(&SolverCounts::of(&problems[*field])?.since(before));
             }
             phases.end("transport")?;
             for (s, (field, exchange)) in self.links.iter().enumerate() {

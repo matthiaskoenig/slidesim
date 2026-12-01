@@ -16,6 +16,9 @@ species, parameters and compartments only by the ids the study maps.
   error naming the element.
 - The compartment `volumes.blood` of the model is the porosity of the element, `volumes.cells`
   one minus the porosity; the model keeps its own volume units, only their ratio matters.
+- The element is a triangle in 2D and a tetrahedron in 3D: its volume is an area in um^2 or a
+  volume in um^3, and the amounts the cells exchange with the fields are in mM*um^2 or mM*um^3.
+  An error at an element names its id and its centroid, with two or three coordinates (um).
 - Time: the model's time unit is `cells.time_unit_s` seconds.
 
 ## Two paths behind one interface
@@ -49,9 +52,14 @@ step attempts per point until the point reaches the end of the advance or fails,
 its own, so a process reads and writes its cells once per advance and a finished cell waits for
 no other.
 
+The threads of the process share the advance: its cells go in fixed blocks of 256, and a thread
+which is done with a block takes the next, on an operator of its own (its own libCEED context,
+made at its first block and kept for the run), so the stiff cells even out over the threads.
+
 Each cell takes its own steps with the tolerances of the study (`rtol` 1e-6, `atol` 1e-9 by
 default) and keeps its step size from one advance to the next. So a cell depends on no other
-cell, on the number of processes, on the libCEED backend or on its blocking. The QFunction calls
+cell, on the number of processes or threads, on the libCEED backend or on its blocking, and
+the results are the same, bit for bit, on any number of threads. The QFunction calls
 nothing but the C math functions, which is what libCEED's JIT needs to compile it for CUDA and
 HIP later. Models with events, delays or algebraic rules are refused with an error naming the
 feature. A cell fails, and the run stops naming it on every process,
@@ -216,8 +224,8 @@ libCEED operators on the quadrature points of the fine level, so that the whole 
 move to a GPU.
 
 **Means.** Cell \(i\) is the coarse element \(e_i\) with its blood volume
-\(V_i = \int_{e_i} \phi\). The concentration in its blood is the porosity-weighted mean of the
-field, the L2 projection to the coarse elements:
+\(V_i = \int_{e_i} \phi\) (um^2 in 2D, um^3 in 3D). The concentration in its blood is the
+porosity-weighted mean of the field, the L2 projection to the coarse elements:
 
 \[
 u_i = \frac{1}{V_i} \int_{e_i} \phi\, u

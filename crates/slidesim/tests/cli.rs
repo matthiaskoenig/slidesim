@@ -8,13 +8,17 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::SystemTime;
 
 use common::{
-    assert_success, cells_by_centroid, mesh_args, points_by_position, relative_difference,
-    slidesim, slidesim_parallel, slidesim_parallel_with_env, slidesim_with_env, variant, vtu_array,
+    Files, assert_success, balances, c_cache, cells_by_centroid, files_below, finished,
+    max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
+    relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
+    slidesim_with_env, summary, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
+use test_support::{Run, run_with_timeout};
 
 /// The output times of the study.
 const OUTPUTS: [f64; 4] = [0.0, 10.0, 30.0, 60.0];
@@ -56,21 +60,6 @@ fn aborted(stderr: &str) -> bool {
     stderr.to_lowercase().contains("mpi_abort")
 }
 
-/// The field `field` of `<out>/summary.json`: its arrays by name.
-fn summary(out: &Path, field: &str) -> [Vec<f64>; 3] {
-    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
-    let summary: Value = serde_json::from_str(&text).unwrap();
-    let field = &summary["fields"][field];
-    ["times", "l2_norm", "total_mass"].map(|key| {
-        field[key]
-            .as_array()
-            .unwrap_or_else(|| panic!("no {key} in {text}"))
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect()
-    })
-}
-
 /// A copy of the tissue_oxygen study in `dir` with `refinements` mesh refinements and the other
 /// settings of the original (the full study is too slow for the debug build of PETSc).
 fn coarse_study(dir: &Path, refinements: u32) -> PathBuf {
@@ -88,11 +77,6 @@ fn lobule_study() -> PathBuf {
 
 /// The centre of the central hole of `lobule_toy.msh`, um.
 const CENTRAL: [f64; 2] = [310.0, 310.0];
-
-/// `<out>/summary.json` as JSON.
-fn summary_json(out: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
-}
 
 /// The names of the point data arrays of the `.vtu` file `path`.
 fn point_data(path: &Path) -> Vec<String> {
@@ -142,43 +126,6 @@ fn other_time_integration_runs_without_balance() {
     }
 }
 
-/// The mass balances of the field `field` of `<out>/summary.json`, one per output time: `None`
-/// for an interval of no length, else the terms by name (`storage_rate`, `source`,
-/// `advection_defect`, `exchange`, `positivity`, `<tag>.advective`, `<tag>.diffusive`,
-/// `<tag>.resupply`), in the order of the file.
-fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
-    let summary = summary_json(out);
-    let balances = summary["fields"][field]["mass_balance"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no mass_balance in {summary}"))
-        .clone();
-    balances
-        .iter()
-        .map(|balance| {
-            if balance.is_null() {
-                return None;
-            }
-            let number = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{balance}"));
-            let mut terms: Vec<(String, f64)> = [
-                "storage_rate",
-                "source",
-                "advection_defect",
-                "exchange",
-                "positivity",
-            ]
-            .iter()
-            .map(|key| (key.to_string(), number(&balance[key])))
-            .collect();
-            for (tag, inflow) in balance["boundary"].as_object().unwrap() {
-                for part in ["advective", "diffusive", "resupply"] {
-                    terms.push((format!("{tag}.{part}"), number(&inflow[part])));
-                }
-            }
-            Some(terms)
-        })
-        .collect()
-}
-
 /// The term `name` of the balance `terms` (see [`balances`]).
 fn term(terms: &[(String, f64)], name: &str) -> f64 {
     terms
@@ -186,11 +133,6 @@ fn term(terms: &[(String, f64)], name: &str) -> f64 {
         .find(|(n, _)| n == name)
         .unwrap_or_else(|| panic!("no {name} in {terms:?}"))
         .1
-}
-
-/// The largest absolute term of the balance `terms`.
-fn scale(terms: &[(String, f64)]) -> f64 {
-    terms.iter().fold(0.0, |m, (_, x)| m.max(x.abs()))
 }
 
 /// Asserts that the balance `terms` closes, `storage_rate = source + inflows + exchange +
@@ -215,39 +157,6 @@ fn assert_closes(terms: &[(String, f64)]) {
         residual.abs() <= 1e-8 * scale(terms),
         "residual {residual:e}: {terms:?}"
     );
-}
-
-/// The largest difference of the balances `a` and `b` (of the same output times), term by term,
-/// relative to the largest term of the balance: terms which are rounding (zero flow, no source)
-/// have no relative difference of their own.
-fn max_balance_difference(
-    a: &[Option<Vec<(String, f64)>>],
-    b: &[Option<Vec<(String, f64)>>],
-) -> f64 {
-    assert_eq!(a.len(), b.len());
-    let mut largest = 0.0_f64;
-    for (a, b) in a.iter().zip(b) {
-        let (Some(a), Some(b)) = (a, b) else {
-            assert!(a.is_none() && b.is_none(), "{a:?}\n{b:?}");
-            continue;
-        };
-        let names = |t: &[(String, f64)]| t.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(names(a), names(b));
-        let scale = scale(a).max(scale(b));
-        for ((_, x), (_, y)) in a.iter().zip(b) {
-            largest = largest.max((x - y).abs() / scale);
-        }
-    }
-    largest
-}
-
-/// The largest relative difference of `a` and `b`, entry by entry.
-fn max_relative_difference(a: &[f64], b: &[f64]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()))
-        .fold(0.0, f64::max)
 }
 
 #[test]
@@ -411,6 +320,127 @@ fn summary_reports_linear_rtol() {
     }
 }
 
+/// `slidesim run` of the arguments `args` with `SLIDESIM_THREADS` set to `env`, or not set.
+fn slidesim_with_threads_env(args: &[String], env: Option<&str>) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+    cmd.args(args)
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("SLIDESIM_THREADS")
+        .env("SBMLSIM_C_CACHE", c_cache());
+    if let Some(env) = env {
+        cmd.env("SLIDESIM_THREADS", env);
+    }
+    finished(run_with_timeout(cmd))
+}
+
+/// The threads of a run in `summary.json`, their count and its source: `--threads` before
+/// `SLIDESIM_THREADS` before the default, the CPUs of the process (here alone on its node). A
+/// count of 0 is an error before anything is solved, of either.
+#[test]
+fn summary_records_threads() {
+    let dir = scratch("summary_records_threads");
+    let cpus = std::thread::available_parallelism().unwrap().get();
+    for (name, cli, env, count, source) in [
+        ("cli", Some("2"), Some("3"), 2, "cli"),
+        ("env", None, Some("3"), 3, "env"),
+        ("default", None, None, cpus, "default"),
+    ] {
+        let out = dir.join(name);
+        let mut args = args(&lobule_study(), &out, &[]);
+        if let Some(threads) = cli {
+            args.extend(["--threads".to_string(), threads.to_string()]);
+        }
+        assert_success(&slidesim_with_threads_env(&args, env));
+        assert_summary_contract(&out);
+        let summary = summary_json(&out);
+        assert_eq!(
+            summary["threads"],
+            serde_json::json!({"count": count, "source": source}),
+            "{name}"
+        );
+    }
+    let out = dir.join("zero");
+    let mut zero = args(&lobule_study(), &out, &[]);
+    zero.extend(["--threads".to_string(), "0".to_string()]);
+    let run = slidesim_with_threads_env(&zero, None);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("--threads"), "{}", run.stderr);
+    let run = slidesim_with_threads_env(&args(&lobule_study(), &out, &[]), Some("0"));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("SLIDESIM_THREADS=\"0\" is not a number of threads"),
+        "{}",
+        run.stderr
+    );
+    assert!(!out.join("summary.json").exists());
+}
+
+/// The store `result.zarr` of a run of 5 min of the SPT model on the generated lobule is the
+/// same, byte for byte, on 1, 3 and 4 threads, every chunk and every metadata file: neither the
+/// numbers nor the bytes of a chunk depend on the threads. So is `summary.json`, but for the wall
+/// times and the threads. Local only; [`toy_output_bytes_equal_across_threads`] is its run in CI.
+#[test]
+fn output_bytes_equal_across_threads() {
+    outputs_equal_across_threads(
+        &lobules("spt_quick.study.json"),
+        "output_bytes_equal_across_threads",
+        &[1, 3, 4],
+    );
+}
+
+/// As [`output_bytes_equal_across_threads`], on the SPT toy study on 1 and 3 threads: short
+/// enough for CI.
+#[test]
+fn toy_output_bytes_equal_across_threads() {
+    outputs_equal_across_threads(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/cells_toy/spt.study.json"),
+        "toy_output_bytes_equal_across_threads",
+        &[1, 3],
+    );
+}
+
+/// Runs `study`, shortened to 5 min, on each of `threads`: `result.zarr` the same, byte for byte,
+/// with cells, and `summary.json` but for the wall times and the threads.
+fn outputs_equal_across_threads(study: &Path, name: &str, threads: &[usize]) {
+    let dir = scratch(name);
+    let study = variant(study, &dir, "five_minutes", |doc| {
+        doc["time"]["end"] = Value::from(300.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
+    });
+    let runs: Vec<(Files, String)> = threads
+        .iter()
+        .map(|&threads| {
+            let out = dir.join(format!("threads_{threads}"));
+            let mut args = args(&study, &out, &[]);
+            args.extend(["--threads".to_string(), threads.to_string()]);
+            assert_success(&slidesim_with_threads_env(&args, None));
+            assert_eq!(summary_json(&out)["threads"]["count"], threads);
+            let summary = std::fs::read_to_string(out.join("summary.json")).unwrap();
+            (
+                files_below(&out.join("result.zarr")),
+                test_support::without_run_details(&summary),
+            )
+        })
+        .collect();
+    let names =
+        |files: &Files| -> Vec<PathBuf> { files.iter().map(|(path, _)| path.clone()).collect() };
+    let one = &runs[0];
+    assert!(
+        one.0.iter().any(|(path, _)| path.starts_with("cells")),
+        "{:?}",
+        names(&one.0)
+    );
+    for (other, &count) in runs.iter().zip(threads).skip(1) {
+        assert_eq!(names(&one.0), names(&other.0), "{count} threads");
+        for ((path, a), (_, b)) in one.0.iter().zip(&other.0) {
+            assert!(a == b, "{} differs on {count} threads", path.display());
+        }
+        assert_eq!(one.1, other.1, "{count} threads");
+    }
+}
+
 /// The phases of a run in `summary.json`, the wall time of process 0 in each: together the time
 /// of the run until it writes the summary. (Not until the process ends: it then still destroys
 /// its objects and finalizes PETSc and MPI, about 0.1 s, which no phase can hold, and which would
@@ -424,6 +454,33 @@ fn summary_has_phases() {
 #[test]
 fn summary_has_phases_with_cells() {
     phases_sum_to_the_run(&cells_study(), "summary_has_phases_with_cells");
+}
+
+/// `<out>/summary.json` parses as the contract ([`contracts::Summary`], unknown keys are errors),
+/// and every field has the builds of its multigrid by their reason, one of them the first.
+fn assert_summary_contract(out: &Path) {
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let parsed: contracts::Summary = serde_json::from_str(&text).unwrap();
+    let summary = summary_json(out);
+    let fields = summary["fields"].as_object().unwrap();
+    assert_eq!(parsed.fields.len(), fields.len());
+    for (id, field) in fields {
+        let builds = field["preconditioner_builds"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no preconditioner_builds in {field}"));
+        let mut keys: Vec<&str> = builds.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["initial", "out_of_range", "repeated_shift", "sink"],
+            "{id}"
+        );
+        assert!(
+            builds.values().all(|v| v.as_u64().is_some()),
+            "{id}: {builds:?}"
+        );
+        assert_eq!(builds["initial"], 1, "{id}: {builds:?}");
+    }
 }
 
 fn phases_sum_to_the_run(study: &Path, name: &str) {
@@ -458,6 +515,7 @@ fn phases_sum_to_the_run(study: &Path, name: &str) {
         sum += seconds;
     }
     println!("phases {phases:?} sum to {sum} s, the summary written after {wall} s");
+    assert_summary_contract(&out);
     // Plus half a second for what a loaded machine adds outside the phases (the start of the
     // process before its clock, the summary written after it).
     assert!(
@@ -882,16 +940,6 @@ fn cells_study() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/cells_toy/cells.study.json")
 }
 
-/// The numbers of the JSON array `value`.
-fn numbers(value: &Value) -> Vec<f64> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("not an array: {value}"))
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect()
-}
-
 /// The study `study` with the cells on the path `solver` (`engine` or `batched`), written into
 /// `dir` with the paths of its scene and its model made absolute.
 fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
@@ -956,7 +1004,7 @@ fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64)
         );
         assert_eq!(a.len(), b.len());
         assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-        let values = |p: &[([i64; 2], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
+        let values = |p: &[([i64; 3], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
         let fields = relative_difference(&values(&a), &values(&b));
         // The cells, element by element.
         let path = |out: &Path| out.join(format!("cells_{last}.vtu"));
@@ -969,7 +1017,7 @@ fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64)
         let mut columns = Vec::new();
         for k in 0..cell_values.len() {
             assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-            let column = |c: &[([i64; 2], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
+            let column = |c: &[([i64; 3], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
             let difference = relative_difference(&column(&a), &column(&b));
             columns.push(format!("{} {difference:e}", cell_values[k]));
             cells = cells.max(difference);

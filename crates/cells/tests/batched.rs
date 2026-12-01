@@ -191,7 +191,7 @@ fn batched_matches_engine() {
         cell.push(("T_threshold".to_string(), 20.0));
     }
     let mut engine = EngineCells::new(&off, &reference, &sbml).unwrap();
-    let mut batched = BatchedCells::new(&off, &spec, &sbml, &ceed).unwrap();
+    let mut batched = BatchedCells::new(&off, &spec, &sbml, &ceed, &common::parallel()).unwrap();
     assert_eq!(batched.n_cells(), n);
     assert_eq!(batched.species(), ["S_ext", "P_ext"]);
     assert_eq!(batched.state_ids(), engine.state_ids());
@@ -260,7 +260,7 @@ fn batched_matches_engine() {
         ..spec.clone()
     };
     let mut engine_loose = EngineCells::new(&setup, &loose, &sbml).unwrap();
-    let mut batched = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
+    let mut batched = BatchedCells::new(&setup, &spec, &sbml, &ceed, &common::parallel()).unwrap();
     let worst = day(&mut [&mut engine, &mut batched, &mut engine_loose], &fixed).worst;
     for (s, id) in ids.iter().enumerate() {
         let (w_batched, w_engine) = (worst[1][s], worst[2][s]);
@@ -284,7 +284,8 @@ fn same_on_backends() {
     let sbml = model("spt_liver_cell.xml");
     let run = |resource: &str| {
         let ceed = Ceed::new(resource).unwrap();
-        let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
+        let mut cells =
+            BatchedCells::new(&setup, &spec, &sbml, &ceed, &common::parallel()).unwrap();
         let mut steps = Vec::new();
         for k in 0..6 {
             let (t0, t1) = (3600.0 * k as f64, 3600.0 * (k + 1) as f64);
@@ -305,12 +306,82 @@ fn same_on_backends() {
     }
 }
 
+/// The SPT model on every coarse element of `lobule_toy` ([`spt_setup`]), the blood of each a
+/// function of its centroid, 6 h in steps of 1 h, in blocks of `block` points (else
+/// `CELL_BLOCK`), on the threads of the test: after each advance, the states of every cell, the
+/// steps and rejected steps and the amounts exchanged, as bytes.
+fn every_cell_bytes(p: &Petsc, block: Option<usize>) -> Vec<u8> {
+    let ceed = ceed();
+    let (_mesh, setup, spec) = spt_setup(p, &ceed, CellSolverKind::Batched);
+    let sbml = model("spt_liver_cell.xml");
+    let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed, &common::parallel()).unwrap();
+    if let Some(block) = block {
+        cells.set_block(block);
+    }
+    assert!(
+        cells.n_cells() > 2 * cells::CELL_BLOCK,
+        "{}",
+        cells.n_cells()
+    );
+    let fixed: Vec<f64> = setup
+        .centroids
+        .iter()
+        .flat_map(|[x, y, _]| {
+            [
+                2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(),
+                0.1 + 0.05 * (0.015 * x).cos(),
+            ]
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    for k in 0..6 {
+        let (t0, t1) = (3600.0 * k as f64, 3600.0 * (k + 1) as f64);
+        let mut exchange = vec![0.0; fixed.len()];
+        let stats = advance_held(&mut cells, t0, t1, &fixed, &mut exchange).unwrap();
+        bytes.extend(stats.steps.to_le_bytes());
+        bytes.extend(stats.rejected.to_le_bytes());
+        for v in cells.states().iter().chain(&exchange) {
+            bytes.extend(v.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// [`every_cell_bytes`] on 1, 2, 3 and 4 threads: the same bytes, every state, count and
+/// exchange (the cells of `lobule_toy` in 5 blocks, which 3 threads share unevenly).
+#[test]
+fn batched_cells_bitwise_across_threads() {
+    let Some(runs) = test_support::on_threads(
+        1,
+        &[1, 2, 3, 4],
+        "batched_cells_bitwise_across_threads",
+        || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            Some(every_cell_bytes(&p, None))
+        },
+    ) else {
+        return;
+    };
+    for (threads, run) in [1, 2, 3, 4].iter().zip(&runs) {
+        assert!(run == &runs[0], "{threads} threads differ from 1");
+    }
+}
+
+/// [`every_cell_bytes`] in blocks of 7 points and of `CELL_BLOCK`: the same bytes.
+#[test]
+fn batched_cells_independent_of_block_size() {
+    c_cache();
+    let p = Petsc::init(&[]).unwrap();
+    assert!(every_cell_bytes(&p, Some(7)) == every_cell_bytes(&p, None));
+}
+
 /// The states of cells by the keys of their centroids.
 type ByCentroid = Vec<([i64; 2], Vec<f64>)>;
 
-/// The key of a centroid (um), the same on any number of processes: in nm.
-fn key(centroid: [f64; 2]) -> [i64; 2] {
-    centroid.map(|x| (x * 1e3).round() as i64)
+/// The key of a centroid (um) of the plane, the same on any number of processes: in nm.
+fn key([x, y, _]: [f64; 3]) -> [i64; 2] {
+    [x, y].map(|x| (x * 1e3).round() as i64)
 }
 
 /// The SPT model on every coarse element of `lobule_toy` (the parameters from the map), the
@@ -320,11 +391,11 @@ fn every_cell(p: &Petsc) -> (ByCentroid, u64) {
     let ceed = ceed();
     let (_mesh, setup, spec) = spt_setup(p, &ceed, CellSolverKind::Batched);
     let sbml = model("spt_liver_cell.xml");
-    let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
+    let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed, &common::parallel()).unwrap();
     let fixed: Vec<f64> = setup
         .centroids
         .iter()
-        .flat_map(|[x, y]| {
+        .flat_map(|[x, y, _]| {
             [
                 2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(),
                 0.1 + 0.05 * (0.015 * x).cos(),
@@ -413,8 +484,14 @@ fn parity(ranks: usize, test: &str) {
 fn failure_on_one_process_stops_all() {
     c_cache();
     let p = Petsc::init(&[]).unwrap();
+    failing_cells(&p);
+}
+
+/// The scenario of [`failure_on_one_process_stops_all`] on the processes of `p`: the error of
+/// the first advance, as text.
+fn failing_cells(p: &Petsc) -> String {
     let comm = p.comm();
-    let mesh = mesh(&p, "lobule_toy.msh", 0);
+    let mesh = mesh(p, "lobule_toy.msh", 0);
     let ceed = ceed();
     let fine = finest(&mesh, &ceed);
     let spec = CellsSpec {
@@ -454,9 +531,16 @@ fn failure_on_one_process_stops_all() {
         })
         .unwrap();
     let element = u64::try_from(element).unwrap();
-    let mut cells = BatchedCells::new(&setup, &spec, &model("linear_uptake.xml"), &ceed).unwrap();
+    let mut cells = BatchedCells::new(
+        &setup,
+        &spec,
+        &model("linear_uptake.xml"),
+        &ceed,
+        &common::parallel(),
+    )
+    .unwrap();
     let blood = vec![1.0; cells.n_cells()];
-    match advance(&mut cells, 0.0, 600.0, &blood) {
+    let text = match advance(&mut cells, 0.0, 600.0, &blood) {
         Err(e @ CellsError::Element { .. }) => {
             let text = e.to_string();
             println!("{text}");
@@ -474,16 +558,158 @@ fn failure_on_one_process_stops_all() {
             };
             assert_eq!(id, element, "{message}");
             assert!(message.contains("600"), "{message}");
+            text
         }
         other => panic!("expected an error naming the element, got {other:?}"),
-    }
+    };
     // The cells are not advanced again: the same error, the states as they were.
     let states = cells.states().to_vec();
     match advance(&mut cells, 600.0, 1200.0, &blood) {
-        Err(CellsError::Element { element: id, .. }) => assert_eq!(id, element),
+        Err(e @ CellsError::Element { .. }) => assert_eq!(e.to_string(), text),
         other => panic!("expected the error again, got {other:?}"),
     }
     assert_eq!(cells.states(), states.as_slice());
+    text
+}
+
+/// The scenario of [`failure_on_one_process_stops_all`] on 1 and on 3 threads, the two failing
+/// cells in the first and the last of the blocks of `CELL_BLOCK` points: the same error, to the
+/// byte, naming the first.
+#[test]
+fn failing_cell_block_names_the_cell_on_threads() {
+    let Some(runs) = test_support::on_threads(
+        1,
+        &[1, 3],
+        "failing_cell_block_names_the_cell_on_threads",
+        || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            Some(failing_cells(&p).into_bytes())
+        },
+    ) else {
+        return;
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&runs[0]),
+        String::from_utf8_lossy(&runs[1])
+    );
+}
+
+/// The scenario of [`failure_on_one_process_stops_all`] on 2 processes of 2 threads each, the
+/// failing cells on the second process only: both processes return the same error, naming the
+/// cell, and neither waits for the other.
+#[test]
+fn failing_cell_block_agrees_on_2_processes() {
+    let Some(runs) =
+        test_support::on_threads(2, &[2], "failing_cell_block_agrees_on_2_processes", || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            let comm = p.comm();
+            let text = failing_cells(&p);
+            let texts = comm.gather_bytes(0, text.as_bytes()).unwrap()?;
+            Some(texts.concat())
+        })
+    else {
+        return;
+    };
+    let both = String::from_utf8(runs[0].clone()).unwrap();
+    let (first, second) = both.split_at(both.len() / 2);
+    assert_eq!(first, second);
+    assert!(first.starts_with("element "), "{first}");
+}
+
+/// The cells of the toy lobule on the processes of `p` in blocks of 7 points, the blocks 2 and
+/// 5 of the last process panicking (a bug in a block): the error of the first advance, as text,
+/// which is that of block 2, the first in order, and is kept (the next advance returns it and
+/// leaves the states as they were).
+fn panicking_cells(p: &Petsc) -> String {
+    let comm = p.comm();
+    let mesh = mesh(p, "lobule_toy.msh", 0);
+    let ceed = ceed();
+    let fine = finest(&mesh, &ceed);
+    let spec = CellsSpec {
+        areas: None,
+        solver: CellSolverKind::Batched,
+        ..linear_spec(vec![
+            parameter("k", Coefficient::Constant(0.1)),
+            parameter("d", Coefficient::Constant(0.01)),
+        ])
+    };
+    let setup = CellSetup::new(
+        &fine,
+        &mesh,
+        &spec,
+        &Maps::default(),
+        &Coefficient::Constant(0.2),
+    )
+    .unwrap();
+    let mut cells = BatchedCells::new(
+        &setup,
+        &spec,
+        &model("linear_uptake.xml"),
+        &ceed,
+        &common::parallel(),
+    )
+    .unwrap();
+    cells.set_block(7);
+    if comm.rank() == comm.size() - 1 {
+        cells.panic_in_blocks(&[5, 2]);
+    }
+    let blood = vec![1.0; cells.n_cells()];
+    let text = match advance(&mut cells, 0.0, 600.0, &blood) {
+        Err(e @ CellsError::Panicked(_)) => e.to_string(),
+        other => panic!("expected the panic of a block, got {other:?}"),
+    };
+    assert_eq!(text, "a bug: a thread panicked: a test panic in block 2");
+    let states = cells.states().to_vec();
+    match advance(&mut cells, 600.0, 1200.0, &blood) {
+        Err(e @ CellsError::Panicked(_)) => assert_eq!(e.to_string(), text),
+        other => panic!("expected the error again, got {other:?}"),
+    }
+    assert_eq!(cells.states(), states.as_slice());
+    text
+}
+
+/// A panic in two blocks of the cells on 1 and on 3 threads: the error of the first block in
+/// order on both, the same to the byte ([`panicking_cells`]).
+#[test]
+fn panicking_cell_block_is_the_error_on_threads() {
+    let Some(runs) = test_support::on_threads(
+        1,
+        &[1, 3],
+        "panicking_cell_block_is_the_error_on_threads",
+        || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            Some(panicking_cells(&p).into_bytes())
+        },
+    ) else {
+        return;
+    };
+    assert_eq!(runs[0], runs[1]);
+}
+
+/// A panic in two blocks of the cells of the second of 2 processes of 2 threads each: both
+/// processes return its error ([`panicking_cells`]), and neither waits for the other.
+#[test]
+fn panicking_cell_block_agrees_on_2_processes() {
+    let Some(runs) = test_support::on_threads(
+        2,
+        &[2],
+        "panicking_cell_block_agrees_on_2_processes",
+        || {
+            c_cache();
+            let p = Petsc::init(&[]).unwrap();
+            let text = panicking_cells(&p);
+            let texts = p.comm().gather_bytes(0, text.as_bytes()).unwrap()?;
+            Some(texts.concat())
+        },
+    ) else {
+        return;
+    };
+    let both = String::from_utf8(runs[0].clone()).unwrap();
+    let (first, second) = both.split_at(both.len() / 2);
+    assert_eq!(first, second);
 }
 
 /// An event of `linear_uptake.xml`: `A` is set to 0 at t = 1.
@@ -521,12 +747,12 @@ fn batched_refuses_events() {
         assert!(message.contains("events"), "{message}");
         assert!(message.contains("\"engine\""), "{message}");
     };
-    refused(BatchedCells::new(&setup, &batched, &sbml, &ceed).unwrap_err());
+    refused(BatchedCells::new(&setup, &batched, &sbml, &ceed, &common::parallel()).unwrap_err());
     refused(CellModel::new(&comm, &batched, &sbml).unwrap_err());
 
     let linear = model("linear_uptake.xml");
     let model = CellModel::new(&comm, &batched, &linear).unwrap();
-    let cells = Cells::new(&setup, &batched, &model, &ceed).unwrap();
+    let cells = Cells::new(&setup, &batched, &model, &ceed, &common::parallel()).unwrap();
     assert!(matches!(cells, Cells::Batched(_)));
     assert_eq!(cells.n_cells(), setup.cells.len());
     let engine = CellsSpec {
@@ -534,7 +760,7 @@ fn batched_refuses_events() {
         ..batched.clone()
     };
     let model = CellModel::new(&comm, &engine, &linear).unwrap();
-    let mut cells = Cells::new(&setup, &engine, &model, &ceed).unwrap();
+    let mut cells = Cells::new(&setup, &engine, &model, &ceed, &common::parallel()).unwrap();
     assert!(matches!(cells, Cells::Engine(_)));
     let blood = vec![1.0; cells.n_cells()];
     advance(&mut cells, 0.0, 2.0, &blood).unwrap();
@@ -581,7 +807,7 @@ fn rule_outputs_read_constants() {
         )
         .unwrap();
         let model = CellModel::new(&p.comm(), &spec, &sbml).unwrap();
-        let mut cells = Cells::new(&setup, &spec, &model, &ceed).unwrap();
+        let mut cells = Cells::new(&setup, &spec, &model, &ceed, &common::parallel()).unwrap();
         let blood = vec![1.0; cells.n_cells()];
         advance(&mut cells, 0.0, 10.0, &blood).unwrap();
         let names: Vec<&str> = cells
@@ -624,11 +850,18 @@ struct BalancedRun {
 fn balanced_run(p: &Petsc, ceed: &Ceed, balance: bool) -> BalancedRun {
     let (_mesh, setup, spec) = spt_setup(p, ceed, CellSolverKind::Batched);
     let spec = CellsSpec { balance, ..spec };
-    let mut cells = BatchedCells::new(&setup, &spec, &model("spt_liver_cell.xml"), ceed).unwrap();
+    let mut cells = BatchedCells::new(
+        &setup,
+        &spec,
+        &model("spt_liver_cell.xml"),
+        ceed,
+        &common::parallel(),
+    )
+    .unwrap();
     let blood: Vec<f64> = setup
         .centroids
         .iter()
-        .flat_map(|[x, y]| [2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(), 0.0])
+        .flat_map(|[x, y, _]| [2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(), 0.0])
         .collect();
     let mut exchange = vec![0.0; blood.len()];
     let local = (0..4)
@@ -723,7 +956,8 @@ fn balance_evens_the_work() {
                 cell.iter_mut().find(|(id, _)| id == "w").unwrap().1 = 10.0;
             }
         }
-        let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
+        let mut cells =
+            BatchedCells::new(&setup, &spec, &sbml, &ceed, &common::parallel()).unwrap();
         let blood = vec![1.0; cells.n_cells()];
         advance(&mut cells, 0.0, 6.0, &blood).unwrap();
         let stats = advance(&mut cells, 6.0, 12.0, &blood).unwrap();
@@ -791,7 +1025,8 @@ fn process_without_points_counts_nothing() {
                 .unwrap();
             w.1 = 100.0;
         }
-        let mut cells = BatchedCells::new(&setup, &spec, &sbml, &ceed).unwrap();
+        let mut cells =
+            BatchedCells::new(&setup, &spec, &sbml, &ceed, &common::parallel()).unwrap();
         let blood = vec![1.0; cells.n_cells()];
         let steps: Vec<u64> = [(0.0, 6.0), (6.0, 12.0), (12.0, 18.0)]
             .into_iter()
@@ -825,13 +1060,50 @@ fn mpi_world_has_the_expected_size() {
     assert_eq!(p.comm().size(), test_support::ranks());
 }
 
+/// The cells of the unit cube of 2 x 2 x 2 cubes in Kuhn tetrahedra (48), refined once: one per
+/// coarse tetrahedron over all processes, every centroid of 3 coordinates inside the cube, their
+/// mean its centre.
+#[test]
+fn setup_on_tetrahedra() {
+    let p = Petsc::init(&[]).unwrap();
+    let ceed = ceed();
+    let sides = ["x0", "x1", "y0", "y1", "z0", "z1"];
+    let generated = (p.comm().rank() == 0).then(|| {
+        mesher::GeneratedMesh::Tetrahedra(mesher::TetMesh::kuhn_box(
+            [0.0; 3], [1.0; 3], [2; 3], "domain", sides,
+        ))
+    });
+    let mesh = Mesh::from_generated(&p, generated.as_ref(), 1).unwrap();
+    let fine = finest(&mesh, &ceed);
+    let mut spec = linear_spec(vec![parameter("k", Coefficient::Constant(0.1))]);
+    spec.areas = Some(vec!["domain".to_string()]);
+    let porosity = Coefficient::Constant(0.15);
+    let setup = CellSetup::new(&fine, &mesh, &spec, &Maps::default(), &porosity).unwrap();
+    assert_eq!(setup.dim, 3);
+    let comm = p.comm();
+    let n = comm.sum_int(setup.cells.len().try_into().unwrap()).unwrap();
+    assert_eq!(n, 48);
+    let mut sum = [0.0; 3];
+    for c in &setup.centroids {
+        for a in 0..3 {
+            assert!(c[a] > 0.0 && c[a] < 1.0, "centroid {c:?} outside the cube");
+            sum[a] += c[a];
+        }
+    }
+    for (a, s) in sum.iter().enumerate() {
+        let mean = comm.sum_real(*s).unwrap() / n as f64;
+        assert!((mean - 0.5).abs() <= 1e-12, "coordinate {a}: mean {mean}");
+    }
+}
+
 /// The tests [`parity`] runs again on several processes: errors one process finds, the choice
-/// of the path, the outputs.
-const PARALLEL_TESTS: [&str; 4] = [
+/// of the path, the outputs, the cells on tetrahedra.
+const PARALLEL_TESTS: [&str; 5] = [
     "mpi_world_has_the_expected_size",
     "failure_on_one_process_stops_all",
     "batched_refuses_events",
     "rule_outputs_read_constants",
+    "setup_on_tetrahedra",
 ];
 
 #[test]

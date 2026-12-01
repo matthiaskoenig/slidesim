@@ -14,7 +14,8 @@ use mesh::CanonicalMesh;
 use petsc::Petsc;
 use simulation::raster::Raster;
 use simulation::{
-    Inputs, OnEveryProcess, RESULT_STORE, ResultData, ResultWriter, Simulation, read_result,
+    Inputs, OnEveryProcess, RESULT_STORE, ResultData, ResultWriter, Simulation, Threads,
+    read_result,
 };
 use zarrs::array::{Array, ArrayBuilder, data_type};
 use zarrs::filesystem::FilesystemStore;
@@ -35,6 +36,11 @@ fn studies(path: &str) -> PathBuf {
 /// The study file of the tests.
 fn spt() -> PathBuf {
     studies("cells_toy/spt.study.json")
+}
+
+/// The threads of the runs of the tests: one, the tests run beside each other.
+fn one_thread(petsc: &Petsc) -> Threads {
+    Threads::from_options(Some(1), None, &petsc.comm()).unwrap()
 }
 
 /// Sets the cache of the compiled cell models to the target directory, not the user's cache.
@@ -112,7 +118,14 @@ fn run(
     out: &Path,
     outputs: usize,
 ) -> (Option<CanonicalMesh>, Vec<Option<Gathered>>) {
-    let mut simulation = Simulation::new(petsc, inputs, Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        petsc,
+        inputs,
+        one_thread(petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let mut writer = ResultWriter::create(out, &simulation, &spt()).unwrap();
     let canonical = simulation.mesh().canonical().unwrap();
     let mut values = Vec::new();
@@ -214,8 +227,14 @@ fn result_metadata_is_schema_valid() {
         assert_eq!(root["zarr_format"], 3);
         root["attributes"].clone()
     };
-    let mut simulation =
-        Simulation::new(&petsc, inputs(false), Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs(false),
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let mut writer = ResultWriter::create(&out, &simulation, &spt()).unwrap();
     let mut written = 0;
     loop {
@@ -242,8 +261,14 @@ fn one_output_time_reads_alone() {
     let petsc = Petsc::init(&[]).unwrap();
     let out = scratch("one_output_time_reads_alone", None);
     let store = out.join(RESULT_STORE);
-    let mut simulation =
-        Simulation::new(&petsc, inputs(false), Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs(false),
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let mut writer = ResultWriter::create(&out, &simulation, &spt()).unwrap();
     let open = |path: &str| {
         let storage = Arc::new(FilesystemStore::new(&store).unwrap());
@@ -345,8 +370,14 @@ fn write_failure_of_process_0_is_on_every_process() {
         &format!("write_failure_of_process_0_is_on_every_process-{ranks}"),
         Some(&petsc),
     );
-    let mut simulation =
-        Simulation::new(&petsc, inputs(false), Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs(false),
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let mut writer = ResultWriter::create(&out, &simulation, &spt()).unwrap();
     // The attributes are written to this file and renamed: a directory there fails the write.
     if petsc.comm().rank() == 0 {
@@ -369,8 +400,14 @@ fn writer_follows_the_simulation() {
     c_cache();
     let petsc = Petsc::init(&[]).unwrap();
     let out = scratch("writer_follows_the_simulation", None);
-    let mut simulation =
-        Simulation::new(&petsc, inputs(false), Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs(false),
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let mut writer = ResultWriter::create(&out, &simulation, &spt()).unwrap();
     assert_eq!(simulation.next_output().unwrap(), Some(0));
     let e = writer.write(&simulation, 1).unwrap_err();
@@ -390,13 +427,26 @@ fn writing_does_not_change_the_run() {
     c_cache();
     let petsc = Petsc::init(&[]).unwrap();
     let out = scratch("writing_does_not_change_the_run", None);
-    let mut plain = Simulation::new(&petsc, inputs(false), Instant::now(), &mut |_| {}).unwrap();
+    let mut plain = Simulation::new(
+        &petsc,
+        inputs(false),
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while plain.next_output().unwrap().is_some() {}
     let without: Vec<Vec<f64>> = (0..2).map(|f| plain.field_values(f).unwrap()).collect();
     let mut summary = serde_json::to_value(plain.summary()).unwrap();
     drop(plain);
-    let mut simulation =
-        Simulation::new(&petsc, inputs(false), Instant::now(), &mut |_| {}).unwrap();
+    let mut simulation = Simulation::new(
+        &petsc,
+        inputs(false),
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let mut writer = ResultWriter::create(&out, &simulation, &spt()).unwrap();
     while let Some(index) = simulation.next_output().unwrap() {
         writer.write(&simulation, index).unwrap();
@@ -777,7 +827,14 @@ fn huge_raster_is_refused() {
     let out = scratch("huge_raster_is_refused", None);
     let mut inputs = inputs(false);
     inputs.study.result = raster_options(1e-3, 1);
-    let simulation = Simulation::new(&petsc, inputs, Instant::now(), &mut |_| {}).unwrap();
+    let simulation = Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let e = ResultWriter::create(&out, &simulation, &spt())
         .err()
         .expect("refused");

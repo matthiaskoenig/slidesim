@@ -133,10 +133,21 @@ export interface Simulation {
   /** Per-element values `[C]` of a cell value at the current time, a copy the caller owns. */
   cellValues(name: string): Float64Array;
   /**
-   * `summary.json` of `slidesim run`. `phases` is the wall time of the run in each phase (s):
-   * `setup`, `pressure`, `transport`, `exchange`, `cells` and `output`.
+   * `summary.json` of `slidesim run` (`schemas/summary.schema.json`). `phases` is the wall time
+   * of the run in each phase (s): `setup`, `pressure`, `transport`, `exchange`, `cells` and
+   * `output`. `threads` is the count of the threads of the run and where it came from (`default`
+   * in the browser: one). `partition` is the partitioner of the mesh and the imbalance of its
+   * processes (in the browser one process: `simple`, imbalances 1).
    */
-  summary(): { phases: Record<SimulationPhase, number>; [key: string]: unknown };
+  summary(): {
+    phases: Record<SimulationPhase, number>;
+    threads: { count: number; source: "cli" | "env" | "default" };
+    partition: {
+      partitioner: string;
+      imbalance: { owned_vertices: number | null; halo: number | null };
+    };
+    [key: string]: unknown;
+  };
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**

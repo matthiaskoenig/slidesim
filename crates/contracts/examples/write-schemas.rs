@@ -9,6 +9,7 @@ fn main() {
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
         ("result-1.schema.json", contracts::schema_result()),
+        ("summary.schema.json", contracts::schema_summary()),
     ] {
         let text = serde_json::to_string_pretty(&schema).expect("serialize") + "\n";
         std::fs::write(dir.join(name), text).expect("write schema");

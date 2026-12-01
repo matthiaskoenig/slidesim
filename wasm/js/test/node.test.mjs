@@ -245,7 +245,7 @@ test("node_matches_wasmtime", async () => {
   sim.free();
 });
 
-// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.47.0)
+// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.51.1)
 // with the linked species of the SPT study driven (`compileKernel(sbml, { driven })`, as
 // createSimulation compiles it), whose paths are parameters of each point and whose
 // accumulators are states: the bytes of the kernel of scripts/wasm/build.sh, which the wasmtime
@@ -322,17 +322,20 @@ test("trap_is_an_error", async () => {
       return true;
     },
   );
-  // One lobule with its cells does not fit either: an allocation of Rust or libCEED fails, a trap.
+  // One lobule with its cells does not fit in 50 MiB either: an allocation of Rust or libCEED
+  // fails, a trap. Which allocation fails first depends on their order: PETSc's (an error, not a
+  // trap) at some limits, such as 1024 pages once part A of the 3D lobules and the parallel plan
+  // met; from 704 to 896 pages each of 13 limits 16 pages apart trapped, the limit is their middle.
   await assert.rejects(
     createSimulation({
       ...m,
       scene: lobuleScene({}, TAGS),
       study: await sptStudy(60, [0, 60]),
-      memory: { maximumPages },
+      memory: { maximumPages: 800 },
     }),
     (error) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /needs more memory than its maximum of 1024 wasm pages/);
+      assert.match(error.message, /needs more memory than its maximum of 800 wasm pages \(50 MiB/);
       assert.match(error.message, /trapped in slidesim_create/);
       return true;
     },

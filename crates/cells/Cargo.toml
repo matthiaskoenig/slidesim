@@ -11,8 +11,10 @@ ceed = { path = "../ceed" }
 contracts = { path = "../contracts" }
 maps = { path = "../maps" }
 mesh = { path = "../mesh" }
+parallel = { path = "../parallel" }
 pde = { path = "../pde" }
 petsc = { path = "../petsc" }
+rayon = { workspace = true, optional = true }
 sbmlsim-abi.workspace = true
 sbmlsim-c = { workspace = true, optional = true }
 sbmlsim-engine = { workspace = true, optional = true }
@@ -22,10 +24,12 @@ thiserror = "2"
 [features]
 default = ["native"]
 # The engine and the batched paths, on the cell model compiled to native code (sbmlsim-core's C
-# target and engine). Without it (the browser build) the cells run on sbmlsim-core's batched
-# kernel, a WebAssembly module the host links (`KernelCells`).
-native = ["dep:sbmlsim-c", "dep:sbmlsim-engine"]
+# target and engine), the batched one on the threads of the process (rayon). Without it (the
+# browser build) the cells run on sbmlsim-core's batched kernel, a WebAssembly module the host
+# links (`KernelCells`).
+native = ["dep:rayon", "dep:sbmlsim-c", "dep:sbmlsim-engine"]
 
 [dev-dependencies]
+mesher = { path = "../mesher" }
 serde_json = "1"
 test-support = { path = "../test-support" }

@@ -4,29 +4,29 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use petsc::{InsertMode, Point, Vector};
 
 use crate::afc::Edges;
-use crate::discretization::EDGE_GAUSS;
 use crate::operators::PointValues;
 use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
 
-/// The name of the entry of [`MassBalance::boundary`] for the edges of the boundary which no tag
-/// marks.
+/// The name of the entry of [`MassBalance::boundary`] for the facets of the boundary which no
+/// tag marks.
 pub const UNTAGGED: &str = "(untagged)";
 
-/// The balance of the amount of substance `int phi c` of a field `c` (porosity `phi`) at the end
-/// of a time step ([`crate::Problem::mass_balance`]) or over an interval of steps, each term its
-/// mean rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s, from the discrete
-/// equations of [`crate::Problem`]:
+/// The balance of the amount of substance `int phi c` of a field `c` (porosity `phi`) at the end of
+/// a time step ([`crate::Problem::mass_balance`]) or over an interval of steps, each term its mean
+/// rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s (mM*um^3/s in 3D), from the
+/// discrete equations of [`crate::Problem`]:
 ///
 /// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`,
 ///
 /// up to the residuals of the linear solves.
 ///
 /// Derivation: the discrete equations of algebraic flux correction (the low-order operator, the
-/// lumped mass and reaction, and the limited antidiffusive fluxes, see [`crate::afc`]) hold for
+/// lumped mass and reaction, and the limited antidiffusive fluxes, see `crate::afc`) hold for
 /// every free dof. Their sum over all dofs, the constrained (Dirichlet) ones included, is that of
 /// the Galerkin equations tested with `v = 1`: the artificial diffusion and the fluxes cancel
 /// edge by edge (each enters its two nodes with opposite signs), the lumped terms have the sums
@@ -38,7 +38,8 @@ pub const UNTAGGED: &str = "(untagged)";
 /// with `R_i` the residual of the equation of dof `i`, zero at the free dofs and the consistent
 /// flux (the diffusive inflow, as tested with `v_i`) at the Dirichlet dofs `D`,
 /// `int_Gamma_q q` the fluxes of the conditions, and `int_Gamma_N (u . n)^- c` the backflow
-/// term over the edges of the boundary `Gamma_N` without Dirichlet condition
+/// term over the facets of the boundary `Gamma_N` without Dirichlet condition (edges in 2D,
+/// triangles in 3D)
 /// ([`PointData::with_backflow`], `(u . n)^- = max(0, -u . n)`). Advection is in the
 /// non-conservative form, so its boundary term is apart: with `int_Gamma (u . n) c` over the
 /// boundary of the domain,
@@ -47,11 +48,11 @@ pub const UNTAGGED: &str = "(untagged)";
 ///
 /// which defines `advection_defect`. On `Gamma_N` the backflow term cancels the inflowing part
 /// of `int (u . n) c`, which leaves the outflow `int_Gamma_N (u . n)^+ c`; on the Dirichlet
-/// edges `Gamma_D` the advective flux `int (u . n) c` is whole, in and out. For a velocity
+/// facets `Gamma_D` the advective flux `int (u . n) c` is whole, in and out. For a velocity
 /// which conserves mass (`div u = 0` with a continuous normal component), as the conservative
 /// velocity of a [`crate::Flow`] ([`crate::Flow::velocity`]), it is zero up to rounding; for
 /// another velocity, as the primal Darcy velocity of P1 pressures with its jumps of `u . n`
-/// between the cells, `advection_defect` is their effect, `sum_edges int [u . n] c`, reported,
+/// between the cells, `advection_defect` is their effect, `sum_facets int [u . n] c`, reported,
 /// not corrected. Hence the terms:
 ///
 /// - `storage_rate`: `int phi c_t`, with `c_t` the time derivative of the BDF formula at the end
@@ -59,11 +60,11 @@ pub const UNTAGGED: &str = "(untagged)";
 /// - `source`: `int phi (f - k c)`, the sources less the decay;
 /// - `boundary`: the inflow through each tag, positive into the domain, as a
 ///   [`BoundaryInflow`] of an advective and a diffusive part, whose sum is the term of the
-///   balance. An edge of the boundary counts for one tag: of the tags of the conditions of the
-///   field the one listed last which marks it, else the first tag of edges of the mesh which
+///   balance. A facet of the boundary counts for one tag: of the tags of the conditions of the
+///   field the one listed last which marks it, else the first tag of facets of the mesh which
 ///   marks it, else [`UNTAGGED`]. The entries: the tags of the conditions in the order listed,
-///   then the other tags of edges of the mesh which mark edges of the boundary, in the order of
-///   the mesh, then [`UNTAGGED`] if there are edges of the boundary without tag;
+///   then the other tags of facets of the mesh which mark facets of the boundary, in the order of
+///   the mesh, then [`UNTAGGED`] if there are facets of the boundary without tag;
 /// - `advection_defect`: `int u . grad c - int_Gamma (u . n) c`;
 /// - `exchange`: what cell models gave to the field (negative where they took it,
 ///   [`crate::Exchange`]): between the steps ([`crate::Problem::modify`]), and over the steps by
@@ -81,9 +82,9 @@ pub const UNTAGGED: &str = "(untagged)";
 ///
 /// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`.
 ///
-/// The velocity on an edge of the boundary is that of the flow at its Gauss points
-/// ([`crate::Flow::edge_velocity`]): the conservative velocity of its cell, whose normal
-/// component is zero on a wall without flow, so no substance leaves there.
+/// The flow through a facet of the boundary is that of the flow ([`crate::Flow::boundary_fluxes`]):
+/// the flux of the conservative velocity of its cell, whose normal component is constant on the
+/// facet and zero on a wall without flow, so no substance leaves there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MassBalance {
     pub storage_rate: f64,
@@ -94,15 +95,17 @@ pub struct MassBalance {
     pub positivity: f64,
 }
 
-/// The inflow through the edges of the boundary one tag counts for (see [`MassBalance`]), in
-/// mM*um^2/s, positive into the domain, as three parts:
+/// The inflow through the facets of the boundary one tag counts for (see [`MassBalance`]), in
+/// mM*um^2/s (mM*um^3/s in 3D), positive into the domain, as three parts:
 ///
-/// - `advective`: minus the advective flux by the Gauss points of the edges, `-int (u . n) c`
-///   on an edge a Dirichlet tag marks (in and out), else `-int (u . n)^+ c` (the outflow; the
-///   backflow term lets nothing in); zero without advection;
+/// - `advective`: minus the advective flux through the facets, `-int (u . n) c` on a facet a
+///   Dirichlet tag marks (in and out), else `-int (u . n)^+ c` (the outflow; the backflow term
+///   lets nothing in); zero without advection. With `u . n` constant on a facet and `c` linear,
+///   `int (u . n) c = F mean(c)` for the flux `F` through the facet and the mean of `c` at its
+///   vertices;
 /// - `diffusive`: at a Dirichlet tag the consistent flux `sum R_i` over its dofs (a dof of
 ///   several Dirichlet tags counts for the one listed last, as its value does); at a flux tag
-///   `int q` over its edges; zero elsewhere (free outflow: no diffusive flux);
+///   `int q` over its facets; zero elsewhere (free outflow: no diffusive flux);
 /// - `resupply`: at a Dirichlet tag, what its fixed values resupplied when cell models changed
 ///   the field next to it or the element terms took from it or gave to it at its nodes (negative
 ///   where they took substance away, see [`crate::Exchange`]); zero elsewhere.
@@ -135,13 +138,13 @@ pub(crate) struct Setup<'a> {
     pub(crate) dirichlet: &'a [&'a str],
     /// The flux tags and their fluxes, in the order listed.
     pub(crate) fluxes: &'a [(&'a str, f64)],
-    /// The tags of edges of the mesh, in its order.
-    pub(crate) edge_tags: &'a [String],
+    /// The tags of facets of the mesh, in its order.
+    pub(crate) facet_tags: &'a [String],
     /// The edges of the low-order operator of `disc`.
-    pub(crate) edges: &'a Rc<Edges>,
-    /// The velocity at the Gauss points of the edges of the boundary of `disc`, sorted by edge;
-    /// none without advection.
-    pub(crate) edge_velocity: &'a [(Point, [[f64; 2]; 2])],
+    pub(crate) edges: &'a Arc<Edges>,
+    /// The flux out of the domain through each facet of the boundary of `disc`, sorted by facet
+    /// ([`crate::Flow::boundary_fluxes`]); none without advection.
+    pub(crate) boundary_fluxes: &'a [(Point, f64)],
 }
 
 /// The state of a problem at the end of a step, of which [`Balance::compute`] computes the mass
@@ -167,7 +170,7 @@ pub(crate) struct State<'a> {
 
 /// The mass balance of a problem (see [`MassBalance`]) with what stays from step to step built
 /// once: the operators on the finest level without essential boundaries, the loads of the flux
-/// conditions, and the edges of the boundary by entry of [`MassBalance::boundary`].
+/// conditions, and the facets of the boundary by entry of [`MassBalance::boundary`].
 #[derive(Debug)]
 pub(crate) struct Balance {
     disc: Discretization,
@@ -187,32 +190,31 @@ pub(crate) struct Balance {
     /// The Dirichlet tags, in the order listed.
     dirichlet: Vec<String>,
     /// The entries of [`MassBalance::boundary`]: the tags of the conditions, then the other
-    /// tags of edges of the mesh, then [`UNTAGGED`].
+    /// tags of facets of the mesh, then [`UNTAGGED`].
     entries: Vec<String>,
     /// The number of entries of the conditions.
     num_conditions: usize,
-    /// Whether an entry after those of the conditions marks an edge of the boundary (on any
+    /// Whether an entry after those of the conditions marks a facet of the boundary (on any
     /// process).
     marked: Vec<bool>,
     /// The diffusive inflow of each flux condition, by entry.
     flux_inflows: Vec<(usize, f64)>,
-    /// The edges of the boundary with a velocity (none without advection).
-    edges: Vec<EdgeFlux>,
+    /// The facets of the boundary with a flux (none without advection).
+    facets: Vec<FacetFlux>,
 }
 
-/// An edge of the boundary with the flow through it.
+/// A facet of the boundary with the flow through it.
 #[derive(Debug)]
-struct EdgeFlux {
-    /// The entry of [`MassBalance::boundary`] the edge counts for.
+struct FacetFlux {
+    /// The entry of [`MassBalance::boundary`] the facet counts for.
     entry: usize,
     /// Whether a Dirichlet tag marks it: its advective flux counts in and out.
     dirichlet: bool,
-    /// The entries of local vectors of its two vertices.
-    ends: [usize; 2],
-    /// The outward normal, of the length of the edge.
-    normal: [f64; 2],
-    /// The velocity at its two Gauss points.
-    velocity: [[f64; 2]; 2],
+    /// The entries of local vectors of its vertices, the first `count` (the dimension).
+    vertices: [usize; 3],
+    count: usize,
+    /// The flux out of the domain through it.
+    flux: f64,
 }
 
 impl Balance {
@@ -225,8 +227,8 @@ impl Balance {
             conditions,
             dirichlet,
             fluxes,
-            edge_tags,
-            edge_velocity,
+            facet_tags,
+            boundary_fluxes,
             edges: low_order,
         } = *setup;
         let comm = disc.dm().comm();
@@ -253,7 +255,7 @@ impl Balance {
                 .expect("a condition");
             flux_inflows.push((entry, free.boundary_load(&[flux])?.dot(&ones)?));
         }
-        let others: Vec<&String> = edge_tags.iter().filter(|t| !entries.contains(t)).collect();
+        let others: Vec<&String> = facet_tags.iter().filter(|t| !entries.contains(t)).collect();
         let num_others = others.len();
         entries.extend(others.iter().map(|t| t.to_string()));
         entries.push(UNTAGGED.to_string());
@@ -279,32 +281,34 @@ impl Balance {
             .map(|tag| marked_points(tag))
             .collect::<Result<Vec<_>>>()?;
         let mut marks = vec![0; num_others + 1];
-        let mut edges = Vec::new();
-        for edge in disc.boundary_edges()? {
+        let mut facets = Vec::new();
+        for facet in disc.boundary_facets()? {
             let entry = match conditions
                 .iter()
                 .zip(&condition_points)
                 .rev()
-                .find(|(_, points)| points.contains(&edge.point))
+                .find(|(_, points)| points.contains(&facet.point))
             {
                 Some((tag, _)) => entries.iter().position(|n| n == tag).expect("a condition"),
                 None => {
                     let other = other_points
                         .iter()
-                        .position(|points| points.contains(&edge.point))
+                        .position(|points| points.contains(&facet.point))
                         .unwrap_or(num_others);
                     marks[other] = 1;
                     num_conditions + other
                 }
             };
-            // Without advection, no edge has a velocity.
-            if let Ok(k) = edge_velocity.binary_search_by_key(&edge.point, |(p, _)| *p) {
-                edges.push(EdgeFlux {
+            // Without advection, no facet has a flux.
+            if let Ok(k) = boundary_fluxes.binary_search_by_key(&facet.point, |(p, _)| *p) {
+                let mut vertices = [0; 3];
+                vertices[..facet.vertices().len()].copy_from_slice(facet.vertices());
+                facets.push(FacetFlux {
                     entry,
-                    dirichlet: fixed.contains(&edge.point),
-                    ends: edge.ends,
-                    normal: edge.normal,
-                    velocity: edge_velocity[k].1,
+                    dirichlet: fixed.contains(&facet.point),
+                    vertices,
+                    count: facet.vertices().len(),
+                    flux: boundary_fluxes[k].1,
                 });
             }
         }
@@ -316,7 +320,7 @@ impl Balance {
         // The velocity alone, for the advection of the Galerkin form.
         let n = disc.num_quadrature_points();
         let velocity = Rc::new(
-            PointData::new(vec![0.0; n], vec![0.0; n], vec![[0.0; 3]; n])
+            PointData::new(vec![0.0; n], vec![0.0; n], vec![[0.0; 6]; n])
                 .with_velocity(data.velocity().to_vec()),
         );
         Ok(Balance {
@@ -327,13 +331,13 @@ impl Balance {
                 free,
                 Rc::clone(data),
                 Terms::Steady,
-                Rc::clone(low_order),
+                Arc::clone(low_order),
             )?,
             mass: Transport::low_order_with(
                 free,
                 Rc::clone(data),
                 Terms::Mass,
-                Rc::clone(low_order),
+                Arc::clone(low_order),
             )?,
             advection: Transport::new(free, velocity, Terms::Steady)?,
             sources: RefCell::new(SourceField::new(free)?),
@@ -344,7 +348,7 @@ impl Balance {
             num_conditions,
             marked,
             flux_inflows,
-            edges,
+            facets,
         })
     }
 
@@ -404,23 +408,18 @@ impl Balance {
         self.advection.apply_local(c, &mut work)?;
         let advection = work.dot(&self.ones)?;
 
-        // The advective outflow through each edge of the boundary, by entry, and
-        // int_Gamma (u . n) c, in and out.
+        // The advective outflow through each facet of the boundary, by entry, and
+        // int_Gamma (u . n) c, in and out: the flux of the facet times the mean of c there.
         let mut outflow = vec![0.0; self.entries.len()];
         let mut through = 0.0;
         c.with_array(|c| {
-            for edge in &self.edges {
-                let [a, b] = edge.ends;
-                for (s, u) in EDGE_GAUSS.iter().zip(edge.velocity) {
-                    // `normal` has the length of the edge, the Gauss weight is 1/2.
-                    let u_n = u[0] * edge.normal[0] + u[1] * edge.normal[1];
-                    let flux = 0.5 * u_n * ((1.0 - s) * c[a] + s * c[b]);
-                    through += flux;
-                    outflow[edge.entry] += if edge.dirichlet || u_n > 0.0 {
-                        flux
-                    } else {
-                        0.0
-                    };
+            for facet in &self.facets {
+                let vertices = &facet.vertices[..facet.count];
+                let sum: f64 = vertices.iter().map(|&i| c[i]).sum();
+                let flux = facet.flux * sum / facet.count as f64;
+                through += flux;
+                if facet.dirichlet || facet.flux > 0.0 {
+                    outflow[facet.entry] += flux;
                 }
             }
         })?;

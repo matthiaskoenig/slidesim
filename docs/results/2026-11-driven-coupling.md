@@ -229,7 +229,13 @@ the definitions), from the reference's settings with outputs every 30 s over the
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 0.47 | 0.0024 (from 20 min) | 0.0024 | 0.0024 | 7,400 um | none |
 | 10 | 0.81 | 0.024 (from 3 min) | 0.024 | 0.024 | 7,400 um | none |
-| 100 | 0.91 | 0.25 (1.5 to 2 min; the cells die after) | 0.24 | 0.21 | 650 um (230 um in the first 30 s) | none |
+| 100 | 0.91 | 0.25 (1.5 to 2 min; the cells die after) | 0.24 | 0.21 | 650 um (229 um in the first 30 s) | none |
+
+The 10th percentile of the first 30 s with `f_metabolism` 100 follows any change of the solves
+(the split steps of the filling end unconverged at the cap of passes): 230 um on `feat/lobule-3d`
+(the P1 zonation), 221 um with the solver settings of [the parallel plan](2026-11-parallel.md) on
+the zonation before it, 229 um with both (the merge of the two, 2026-11-30; `E` 0.913, `CL` 4,220
+um^2/s at 30 s).
 
 The SPT model saturates (its import is reversible, `SIM_Km_S` 0.5 mM against 5 mM in the blood):
 once the cells are filled, the clearance is that of the conversion, and the extraction is low

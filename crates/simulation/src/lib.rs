@@ -15,23 +15,22 @@
 //! builds one [`Problem`] per field and, with `cells`, the cells and their exchange with the
 //! fields (`Coupled`).
 //!
-//! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn
-//! (the last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields
-//! and the cells together by the driven coupling (`Coupled`). At each
-//! output time it records the values of the summary ([`Summary`], `summary.json`). The caller
-//! reads or writes the state of each output time before the next call:
-//! [`Simulation::field_values`], [`Simulation::cell_values`], [`Simulation::write_vtu`].
-//! [`Simulation::write_vtu`] writes every field as
-//! `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`: point
-//! data `<field id>.mM` on the finest mesh level, Dirichlet values included, one file of the
-//! pieces of every process; with `cells`, the cells as `<out>/cells_<index>.vtu`: cell data of
-//! the coarse elements, one array per value named after it (NaN in elements without a cell):
-//! every state of the model (a species of a concentration as its concentration, in the model's
-//! units), the outputs of `cells.outputs` (targets of assignment rules) and the parameters of
-//! the element (`cells.parameters` and the two volumes). [`Simulation::write_flow`] writes the
-//! flow as `<out>/pressure.vtu` (point data `pressure.Pa`) and `<out>/velocity.vtu` (the point
-//! vectors `velocity`, the conservative velocity the fields are carried by, and
-//! `primal_velocity`, `-K grad p / mu`, um/s).
+//! [`Simulation::next_output`] steps the fields to each output time of `time.outputs` in turn (the
+//! last is `time.end`, as `study/1` requires): each field alone, or with `cells` all fields and the
+//! cells together by the driven coupling (`Coupled`). At each output time it records the values of
+//! the summary ([`contracts::Summary`], `summary.json`). The caller reads or writes the state of
+//! each output time before the next call: [`Simulation::field_values`],
+//! [`Simulation::cell_values`], [`Simulation::write_vtu`]. [`Simulation::write_vtu`] writes every
+//! field as `<out>/<field id>_<index>.vtu`, `<index>` the position of the time in `time.outputs`:
+//! point data `<field id>.mM` on the finest mesh level, Dirichlet values included, one file of the
+//! pieces of every process; with `cells`, the cells as `<out>/cells_<index>.vtu`: cell data of the
+//! coarse elements, one array per value named after it (NaN in elements without a cell): every
+//! state of the model (a species of a concentration as its concentration, in the model's units),
+//! the outputs of `cells.outputs` (targets of assignment rules) and the parameters of the element
+//! (`cells.parameters` and the two volumes). [`Simulation::write_flow`] writes the flow as
+//! `<out>/pressure.vtu` (point data `pressure.Pa`) and `<out>/velocity.vtu` (the point vectors
+//! `velocity`, the conservative velocity the fields are carried by, and `primal_velocity`, `-K grad
+//! p / mu`, um/s).
 //!
 //! [`ResultWriter`] writes the state of each output time into the store `result/1`,
 //! `<out>/result.zarr`, for viewers: the canonical finest mesh, the fields at its vertices and
@@ -51,12 +50,16 @@
 //! process meets at the same point carries the context [`OnEveryProcess`]; after any other
 //! error of a collective function, the other processes may wait for the failing one forever.
 
+#[doc(hidden)]
+pub mod compare;
 mod coupled;
 mod inputs;
 mod phases;
 pub mod raster;
 mod result;
+mod solver_counts;
 mod summary;
+mod threads;
 pub mod vtu;
 
 use std::fmt;
@@ -66,10 +69,14 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use ceed::Ceed;
 use cells::CellModel;
-use contracts::{LobuleSpec, MeshSource, Scene, Slide, Study};
+use contracts::{
+    CellsSummary, FieldSummary, IslandsSummary, LobuleSpec, MeshSource, PerfusionSummary, Scene,
+    Slide, SolverSummary, Study, Summary,
+};
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
 use mesher::{Lobules, Lobules3d, MeshQuality};
+use parallel::Parallel;
 use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
 
@@ -81,10 +88,18 @@ use crate::phases::Phases;
 pub use crate::result::ResultLayout;
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{RESULT_STORE, ResultData, ResultWriter, read_result};
-pub use crate::summary::{
-    Attempts, BalanceSummary, CellsSummary, FieldSummary, InflowSummary, IslandsSummary, Passes,
-    PerfusionSummary, Seconds, SolverSummary, Summary,
-};
+#[doc(hidden)]
+pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
+pub use crate::threads::{THREADS_ENV, Threads};
+
+/// The wall time of process 0 in each phase so far (s), for the summary.
+fn phase_seconds(phases: &Phases<'_>) -> std::collections::BTreeMap<String, f64> {
+    phases
+        .seconds()
+        .iter()
+        .map(|(phase, seconds)| ((*phase).to_string(), *seconds))
+        .collect()
+}
 
 /// The context of an error which every process meets at the same point of a simulation, with
 /// the same message: a collective error, after which no process waits for another (`slidesim
@@ -200,6 +215,7 @@ pub struct Simulation<'p> {
     study: Study,
     slide: Option<Slide>,
     comm: Comm<'p>,
+    threads: Threads,
     phases: Phases<'p>,
     summary: Summary,
     /// The index in `time.outputs` of the next output time.
@@ -212,23 +228,23 @@ pub struct Simulation<'p> {
 }
 
 impl<'p> Simulation<'p> {
-    /// The simulation of `inputs` on the processes of `petsc`, for a process started at
-    /// `started` (the start of the phase `setup` of the summary): every check, the setup and the
-    /// flow (see the crate documentation). Gives `log` the progress lines of the mesher while it
-    /// generates a mesh of 3D lobules (one per step, see [`mesh::mesh_serial`]) and the quality
-    /// of a mesh it generates in one line ([`quality_line`]), on process 0, as soon as it is
-    /// made. Collective.
+    /// The simulation of `inputs` on the processes of `petsc` with the threads `threads` (of
+    /// [`Threads::from_options`], on this thread), for a process started at `started` (the start
+    /// of the phase `setup` of the summary): every check, the setup and the flow (see the crate
+    /// documentation). Gives `log` the progress lines of the mesher while it generates a mesh of
+    /// 3D lobules (one per step, see [`mesh::mesh_serial`]) and the quality of a mesh it
+    /// generates in one line ([`quality_line`]), on process 0, as soon as it is made. Collective.
     ///
-    /// Errors: those of [`Inputs::load`]'s checks; a mesh of the inputs of another dimension
-    /// than the scene, a study without fields, or with `cells` and no cell model in the inputs
-    /// (these with [`OnEveryProcess`]); the cell model (one which
-    /// does not compile or does not fit the study), the mesh (with the context
-    /// [`OnEveryProcess`] if every process has the error, see
-    /// [`mesh::MeshError::is_collective`]), the maps (with [`OnEveryProcess`]), the flow, the
-    /// problems and the cells.
+    /// Errors: those of [`Inputs::load`]'s checks; in the browser build a 3D scene, a mesh of the
+    /// inputs of another dimension than the scene, a study without fields, or with `cells` and no
+    /// cell model in the inputs (these with [`OnEveryProcess`]); the cell model (one which does not
+    /// compile or does not fit the study), the mesh (with the context [`OnEveryProcess`] if every
+    /// process has the error, see [`mesh::MeshError::is_collective`]), the maps (with
+    /// [`OnEveryProcess`]), the flow, the problems and the cells.
     pub fn new(
         petsc: &'p Petsc,
         inputs: Inputs,
+        threads: Threads,
         started: Instant,
         log: &mut dyn FnMut(&str),
     ) -> Result<Simulation<'p>> {
@@ -282,6 +298,7 @@ impl<'p> Simulation<'p> {
                     field,
                     &study.time,
                     &ceed,
+                    &threads.parallel,
                     &study.solver,
                     &problem_inputs,
                 )
@@ -290,7 +307,14 @@ impl<'p> Simulation<'p> {
             .collect::<Result<Vec<_>>>()?;
         let coupled = match (&study.cells, &model) {
             (Some(spec), Some(model)) => Some(Coupled::new(
-                &study, spec, model, &mesh, &maps, &problems, &ceed,
+                &study,
+                spec,
+                model,
+                &mesh,
+                &maps,
+                &problems,
+                &ceed,
+                &threads.parallel,
             )?),
             _ => None,
         };
@@ -300,6 +324,7 @@ impl<'p> Simulation<'p> {
         for problem in &problems {
             linear_rtol = linear_rtol.max(problem.linear_rtol()?);
         }
+        let partition = mesh.partition().context("the partition of the mesh")?;
         let summary = Summary {
             fields: study
                 .fields
@@ -307,6 +332,8 @@ impl<'p> Simulation<'p> {
                 .map(|field| (field.id.clone(), FieldSummary::default()))
                 .collect(),
             solver: SolverSummary { linear_rtol },
+            threads: summary::threads(&threads),
+            partition: summary::partition(&partition),
             perfusion: flow.as_ref().map(|flow| PerfusionSummary {
                 tag_flows: flow.tag_flows().iter().cloned().collect(),
                 pressure_islands: IslandsSummary {
@@ -318,7 +345,7 @@ impl<'p> Simulation<'p> {
                 count: coupled.count(),
                 ..CellsSummary::default()
             }),
-            phases: phases.seconds().clone(),
+            phases: phase_seconds(&phases),
         };
         Ok(Simulation {
             coupled,
@@ -329,6 +356,7 @@ impl<'p> Simulation<'p> {
             study,
             slide,
             comm,
+            threads,
             phases,
             summary,
             next: 0,
@@ -383,7 +411,7 @@ impl<'p> Simulation<'p> {
                 cells.clamped_drives = stats.clamped_drives;
             }
             self.phases.end("output")?;
-            self.summary.phases = self.phases.seconds().clone();
+            self.summary.phases = phase_seconds(&self.phases);
             self.finished = true;
             return Ok(None);
         };
@@ -401,8 +429,10 @@ impl<'p> Simulation<'p> {
             values.fallbacks.push(problem.fallbacks());
             values.recovered_steps.push(problem.recovered_steps());
             values.shortened_attempts.push(problem.shortened_attempts());
+            values.preconditioner_builds =
+                summary::builds(problem.preconditioner_builds_by_reason());
             let balance = match problem.interval_balance() {
-                Ok(balance) => Some(balance.into()),
+                Ok(balance) => Some(summary::balance(balance)),
                 // An interval of no length (the output of time 0).
                 Err(PdeError::NotStepped { .. }) => None,
                 // Another time integration, as the notes say.
@@ -421,7 +451,7 @@ impl<'p> Simulation<'p> {
                 cells.exchanged.entry(id).or_default().push(amount);
             }
         }
-        self.summary.phases = self.phases.seconds().clone();
+        self.summary.phases = phase_seconds(&self.phases);
         let index = self.next;
         self.next += 1;
         self.current = Some(index);
@@ -501,15 +531,55 @@ impl<'p> Simulation<'p> {
         self.coupled.as_ref().map(|c| (c.elements(), c.table()))
     }
 
+    /// The work of the solvers of the fields per pass of the driven coupling so far
+    /// ([`PassCounters`]); `None` without cells. For the measurements of the solver
+    /// (`scripts/bench/transport.sh`), not a contract. Collective.
+    #[doc(hidden)]
+    pub fn pass_counters(&self) -> Result<Option<PassCounters>> {
+        let Some(coupled) = &self.coupled else {
+            return Ok(None);
+        };
+        let ids = |f: usize| self.study.fields[f].id.clone();
+        let total = self
+            .problems
+            .iter()
+            .enumerate()
+            .map(|(f, problem)| Ok((ids(f), SolverCounts::of(problem)?)))
+            .collect::<Result<_>>()?;
+        let (split_steps, per_pass, linked) = coupled.pass_counts();
+        let passes = per_pass
+            .iter()
+            .map(|(count, fields)| PassCount {
+                count: *count,
+                fields: linked
+                    .clone()
+                    .zip(fields)
+                    .map(|(f, c)| (ids(f), *c))
+                    .collect(),
+            })
+            .collect();
+        Ok(Some(PassCounters {
+            split_steps,
+            total,
+            passes,
+        }))
+    }
+
     /// The summary: the values of the output times so far and, after the end, the statistics of
     /// the cells and the phases of the whole run; `summary.json` of `slidesim run`.
     pub fn summary(&self) -> &Summary {
         &self.summary
     }
 
+    /// The thread pool of the run (of the process).
+    pub fn parallel(&self) -> &Parallel {
+        &self.threads.parallel
+    }
+
     /// Remarks on the run for its log, one line each: the fields without a mass balance over
-    /// the output intervals (another time integration than BDF2, chosen by PETSc options), and
-    /// the pressure islands of the flow, if any.
+    /// the output intervals (another time integration than BDF2, chosen by PETSc options), the
+    /// pressure islands of the flow, if any (their measure, um^2 in 2D, um^3 in 3D), and on a 3D
+    /// mesh that there is no `result.zarr`.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         for (field, problem) in self.study.fields.iter().zip(&self.problems) {
@@ -526,12 +596,20 @@ impl<'p> Simulation<'p> {
             if islands.count > 0 {
                 let plural = if islands.count == 1 { "" } else { "s" };
                 notes.push(format!(
-                    "perfusion: {} pressure island{plural} of {} um^2 in all, which no pressure \
+                    "perfusion: {} pressure island{plural} of {} {} in all, which no pressure \
                      boundary reaches: pressure 0 and no flow there",
                     islands.count,
-                    significant(islands.area, 4)
+                    significant(islands.area, 4),
+                    pde::measure_unit(self.mesh.dimension())
                 ));
             }
+        }
+        if self.mesh.dimension() == 3 {
+            notes.push(
+                "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU files \
+                 and summary.json are written"
+                    .to_string(),
+            );
         }
         notes
     }

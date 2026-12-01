@@ -1,5 +1,5 @@
-//! Equilibrated edge fluxes of a P1 Darcy pressure, and their lowest-order Raviart-Thomas
-//! velocity.
+//! Equilibrated facet fluxes of a P1 Darcy pressure, and their lowest-order Raviart-Thomas
+//! velocity, in 2D (facets are edges) and in 3D (facets are triangles).
 //!
 //! The P1 Darcy velocity `u_h = -D grad p_h` (`D = K / mu`) is not conservative: its normal
 //! component jumps between the cells. The fluxes here are, as in the equilibration of Ladeveze
@@ -12,43 +12,59 @@
 //! `r_K(z) = int_K f v_z - int_K D grad p_h . grad v_z`
 //!
 //! (by the quadrature of the discretization, as the operator of the pressure takes it). The flux
-//! through an edge `E` is the sum of two moments, one per end: `F_E = mu_(E,a) + mu_(E,b)`, and
-//! the moments of each vertex `z` satisfy, for every cell `K` around `z`,
+//! through a facet `F` is the sum of its moments, one per vertex of the facet:
+//! `F_F = sum over the vertices z of F of mu_(F,z)`, and the moments of each vertex `z` satisfy,
+//! for every cell `K` around `z`,
 //!
-//! `sum over the two edges E of K at z of mu_(E,z) (out of K) = r_K(z)`.
+//! `sum over the dim facets F of K at z of mu_(F,z) (out of K) = r_K(z)`.
 //!
-//! Summed over the three vertices of `K` (`sum v_z = 1`, `sum grad v_z = 0`), the fluxes out of
-//! `K` add up to `int_K f`: zero for the Darcy problem, which has no sources. The equations of a
-//! vertex involve only the edges at it, a chain of cells from one edge of the boundary to another
-//! (a vertex of the boundary) or a cycle (an inner vertex), which a sweep around the vertex
-//! solves: the moment through each edge is that of the edge before plus the residual of the cell
-//! between them. What is left free is chosen closest to the target moments
-//! `(u_K . n) |E| / 2` of the cell mean `u_K` of the primal velocity (the mean of the two cells
-//! of an inner edge), in the least squares sense:
+//! Summed over the vertices of `K` (`sum v_z = 1`, `sum grad v_z = 0`), the fluxes out of `K`
+//! add up to `int_K f`: zero for the Darcy problem, which has no sources.
 //!
-//! - an inner vertex which no pressure condition fixes (a free dof): the equations of the cycle
-//!   hold when the residual of the vertex `sum_K r_K(z)` is zero, which the discrete equation
-//!   says; the moments are determined up to a constant around the cycle, chosen closest to the
-//!   targets;
-//! - a free vertex of the boundary, both of whose edges of the boundary are walls (no pressure
-//!   condition): zero moments there, and the chain determines the rest;
-//! - a vertex with a pressure condition, of the tag `T` (the last listed which marks it, the
-//!   edges at it or the cells at it, as its Dirichlet value): its residual is the flow through
-//!   the tag at it ([`crate::Flow::tag_flows`]), which leaves through the edges of the boundary at
-//!   it that count for `T` (the last listed tag which marks them); moments through the other
-//!   edges of the boundary at it are zero. With one such edge the chain determines the moments,
-//!   with two they are determined up to a constant, chosen closest to the targets.
+//! The equations of a vertex `z` involve only the facets at it: they live on the graph of its
+//! patch, whose nodes are the cells `K_1..K_n` around `z` (sorted by their global numbers) and
+//! whose links are the facets at `z`. The unknowns are one moment per inner facet at `z` (two
+//! cells, oriented from the cell of the smaller global number to the other), and one per facet
+//! of the boundary at `z` through which the flow of the pressure tag of `z` leaves ("free", see
+//! below); every other facet of the boundary at `z` carries no flow (a moment of exactly zero).
+//! With `B` the incidence of the graph (`+1` where a moment leaves a cell, `-1` where it enters;
+//! a free facet `+1` at its cell), the equations are `B mu = r`. Of their solutions the one
+//! closest to the targets `t` is taken, in the least squares sense: the target of a facet of a
+//! cell is `(u_K . N_F) / dim` with `u_K` the cell mean of the primal velocity and `N_F` the
+//! outward normal of the measure of the facet; of an inner facet the mean of the targets of its
+//! two cells, in its orientation. So
 //!
-//! Where the boundary touches itself at a vertex (two holes, or a hole and the outer boundary,
-//! meeting at a point), the cells around the vertex would be several fans which share no edge;
-//! [`mesh::Mesh::load`] splits such a vertex into one per fan, so every vertex here has one
-//! chain or cycle of cells.
+//! `mu = t + B^T lambda`, `B B^T lambda = r - B t`,
 //!
-//! Hence the flux through an edge of a wall is zero, exactly, and the fluxes through the edges of
-//! a pressure tag add up to its flow from the residual. The equations of a free vertex hold up to
-//! its residual, which the iterative refinement of the pressure solve takes to rounding
-//! ([`crate::Flow`]); a sweep starts at the cell of the smallest global number, so that every
-//! process which solves a patch gets the same moments, bit for bit.
+//! with the graph Laplacian `L = B B^T` (plus one on the diagonal per free facet of a cell),
+//! factored by Cholesky. The pressure tag of `z`, `T`, is the last listed which marks a point of
+//! the star of `z` (`z`, the edges and facets at it, or its cells), as its Dirichlet value; its
+//! residual is the flow through the tag at it ([`crate::Flow::tag_flows`]), which leaves through
+//! the facets of the boundary at `z` that count for `T` (the last listed tag which marks them:
+//! a facet also marked by a later tag is not free). Without a free facet (an inner vertex, or a
+//! vertex of walls without pressure condition), `L` is singular (the constants): the equations
+//! hold when the residual of the vertex `sum_K r_K(z)` is zero, which the discrete equation says
+//! up to the residual of the solve; `lambda` of `K_1` is fixed to zero, its row and column
+//! dropped, so that `K_1` takes the residual of the vertex (rounding, after the iterative
+//! refinement of the pressure solve, [`crate::Flow`]).
+//!
+//! In 2D, where the patch is a chain or a cycle of cells around `z`, this is the projection of
+//! the targets onto the same affine set as the sweep around the vertex before it (one solution
+//! with one free end of a chain, one constant to choose with two free ends or around a cycle):
+//! the moments are the same up to rounding, except that where no facet is free the residual of
+//! the vertex is now taken by `K_1`, the cell of the smallest global number, where the sweep left
+//! it in the last cell it walked.
+//!
+//! Errors: a vertex with a pressure tag and no free facet (the tag marks a point inside the
+//! domain), and a vertex whose cells are not connected through their facets at it (where the
+//! boundary touches itself: [`mesh::Mesh::load`] splits such vertices of 2D meshes, one per fan
+//! of cells, but not those of 3D meshes).
+//!
+//! Hence the flux through a facet of a wall is zero, exactly, and the fluxes through the facets
+//! of a pressure tag add up to its flow from the residual. The sums which make `B t` and `L` are
+//! taken in a fixed order (per cell in the order of its cone, the cells and the unknowns ordered
+//! by the global numbers of their cells, never by local point numbers), so that every process
+//! which solves a patch gets the same moments, bit for bit.
 //!
 //! Processes: the patch of a vertex at the boundary of the part of a process has cells of other
 //! processes. Each process solves the patches of the vertices of its cells on the level
@@ -57,191 +73,254 @@
 //! global numbers) broadcast from their processes. A process keeps the moments of its own cells.
 //!
 //! The velocity of the fluxes is the lowest-order Raviart-Thomas field of each cell,
-//! `u(x) = sum_E F_E (x - x_E) / (2 |K|)`, with `F_E` the flux out of `K` through its edge `E` and
-//! `x_E` the vertex opposite `E`: its normal component is `F_E / |E|` on `E`, the same from both
-//! cells, and its divergence the sum of the fluxes over `|K|`.
+//! `u(x) = sum_F F_F (x - x_F) / (dim |K|)`, with `F_F` the flux out of `K` through its facet `F`
+//! and `x_F` the vertex opposite `F`: its normal component is `F_F / |F|` on `F`, the same from
+//! both cells, and its divergence the sum of the fluxes over `|K|`.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use petsc::{Dm, Point, Vector};
 
+use crate::agree::agree;
 use crate::components::Overlap;
+use crate::simplex::Simplex;
 use crate::{Discretization, PdeError, Result};
 
 /// The equilibrated fluxes of a level, and the geometry of its local cells for their
 /// Raviart-Thomas velocity.
 #[derive(Debug)]
 pub(crate) struct Fluxes {
-    /// Per local cell, the fluxes out of it through the edges of its cone, in order.
-    cells: Vec<[f64; 3]>,
-    /// Per local cell, the vertex opposite each edge of its cone, and twice its area.
-    geometry: Vec<([[f64; 2]; 3], f64)>,
-    /// Per local edge (in the order of the edges of the DM), the flux in the direction of its
-    /// reference normal: the vector from its first vertex to its second (in the order of its
-    /// cone) turned by -90 degrees.
-    edges: Vec<f64>,
+    /// Per local cell, the fluxes out of it through the facets of its cone, in order (the
+    /// fourth 0 in 2D).
+    cells: Vec<[f64; 4]>,
+    /// Per local cell, the vertex opposite each facet of its cone, and `dim` times its measure.
+    geometry: Vec<([[f64; 3]; 4], f64)>,
+    /// The flux out of the domain through each facet of the boundary on this process, sorted by
+    /// facet.
+    boundary: Vec<(Point, f64)>,
 }
 
 /// The number of values of a [`Record`].
-const RECORD: usize = 10;
+const RECORD: usize = 9;
 
-/// What a patch needs of a cell, as broadcast to other processes: its global number; for each
-/// edge `i` of its cone and end `j` of the edge (in the order of the cone of the edge), the
-/// residual `r_K(z)` of that vertex at `1 + 2 i + j`; for each edge `i`, the target of the flux
-/// moments out of the cell through it at `7 + i`.
+/// What a patch needs of a cell, as broadcast to other processes: its global number at 0; the
+/// residual `r_K(z)` of each of its vertices (in the order of its closure) at `1 + i`; the target
+/// of the moments out of it through each facet of its cone at `5 + f`.
 type Record = [f64; RECORD];
 
-/// A local cell of a level: its edges (its cone), the vertices of each edge (its cone), the
-/// vertex opposite each edge and its coordinates, and the outward normal of each edge (of the
-/// length of the edge).
-struct Cell {
-    edges: [Point; 3],
-    ends: [[Point; 2]; 3],
-    opposite: [Point; 3],
-    corners: [[f64; 2]; 3],
-    normals: [[f64; 2]; 3],
+/// A cell of a DM by its points: the facets of its cone, its vertices in the order of its
+/// closure, and the vertices of each facet among them, in the order of the closure of the facet.
+struct Topology {
+    facets: [Point; 4],
+    vertices: [Point; 4],
+    /// Of facet `f`, the indices in `vertices` of its `dim` vertices.
+    facet_vertices: [[usize; 3]; 4],
+    /// Of facet `f`, the index in `vertices` of the vertex opposite it.
+    opposite: [usize; 4],
+}
+
+impl Topology {
+    /// The cell `cell` of `dm` (of dimension `dim`, whose vertices are `vertices`).
+    ///
+    /// Errors: [`PdeError::Unsupported`] unless it is a simplex: `dim + 1` facets of `dim`
+    /// vertices each, of `dim + 1` vertices in all.
+    fn new(dm: &Dm, cell: Point, vertices: &Range<Point>, dim: usize) -> Result<Topology> {
+        let not_simplex = || {
+            PdeError::Unsupported(format!(
+                "cell {cell}, which is not a simplex of dimension {dim}, for the conservative flux"
+            ))
+        };
+        let closure_vertices = |point: Point| -> Result<Vec<Point>> {
+            Ok(dm
+                .closure(point)?
+                .into_iter()
+                .filter(|p| vertices.contains(p))
+                .collect())
+        };
+        let cone = dm.cone(cell)?;
+        let corners = closure_vertices(cell)?;
+        if cone.len() != dim + 1 || corners.len() != dim + 1 {
+            return Err(not_simplex());
+        }
+        let mut topology = Topology {
+            facets: [0; 4],
+            vertices: [0; 4],
+            facet_vertices: [[0; 3]; 4],
+            opposite: [0; 4],
+        };
+        topology.facets[..=dim].copy_from_slice(&cone);
+        topology.vertices[..=dim].copy_from_slice(&corners);
+        for (f, &facet) in cone.iter().enumerate() {
+            let on = closure_vertices(facet)?;
+            if on.len() != dim {
+                return Err(not_simplex());
+            }
+            for (j, v) in on.iter().enumerate() {
+                topology.facet_vertices[f][j] = corners
+                    .iter()
+                    .position(|c| c == v)
+                    .ok_or_else(not_simplex)?;
+            }
+            let on = &topology.facet_vertices[f][..dim];
+            let mut off = (0..=dim).filter(|i| !on.contains(i));
+            let (Some(opposite), None) = (off.next(), off.next()) else {
+                return Err(not_simplex());
+            };
+            topology.opposite[f] = opposite;
+        }
+        Ok(topology)
+    }
 }
 
 impl Fluxes {
     /// The equilibrated fluxes on the level of `disc` (with the pressure tags `tags`, in the
     /// order listed, essential) of the pressure `pressure` (a local vector of `disc`, with its
-    /// Dirichlet values), for the diffusion tensors `diffusion` (`[D00, D01, D11]`) and the
-    /// source `source` at the quadrature points of `disc`. Collective.
+    /// Dirichlet values), for the diffusion tensors `diffusion` (`[D00, D01, D02, D11, D12,
+    /// D22]`, whose entries with z are zero in 2D) and the source `source` at the quadrature
+    /// points of `disc`. Collective.
     ///
     /// Errors (on every process): [`PdeError::Unsupported`] for a vertex with a pressure
-    /// condition whose flow cannot leave through an edge of the boundary of its tag (a pressure
-    /// tag on edges inside the domain, on cells, or on vertices alone), naming the tag, or for a
-    /// vertex whose cells are not fans around it (an edge of more than two cells).
+    /// condition whose flow cannot leave through a facet of the boundary of its tag (a pressure
+    /// tag on facets inside the domain, on cells, or on vertices or edges alone), naming the tag,
+    /// for a vertex whose cells are not connected through their facets at it (where the boundary
+    /// touches itself), for a facet of more than two cells, or for a cell which is not a simplex;
+    /// a [`PdeError::Petsc`] of one process on every process, the same.
     pub(crate) fn equilibrate(
         disc: &Discretization,
-        diffusion: &[[f64; 3]],
+        diffusion: &[[f64; 6]],
         source: &[f64],
         pressure: &Vector,
         tags: &[&str],
     ) -> Result<Fluxes> {
         let dm = disc.dm();
-        let cells = dm.height_stratum(0)?;
+        let dim = disc.dimension();
         let q = disc.points_per_cell();
         let nodes = disc.node_coordinates();
         let points = disc.quadrature_points();
         let weights = disc.quadrature_weights();
-        let p = pressure.with_array(<[f64]>::to_vec)?;
+        // Collective on its first call: before the work of this process alone.
         let numbering = dm.cell_numbering()?;
 
-        let mut local = Vec::with_capacity(cells.len());
-        let mut geometry = Vec::with_capacity(cells.len());
-        let mut records = Vec::with_capacity(cells.len());
-        for (c, cell) in cells.clone().enumerate() {
-            let shape = Cell::new(dm, cell, nodes)?;
-            let x = shape.corners;
-            let mut pz = [0.0; 3];
-            for (value, &v) in pz.iter_mut().zip(&shape.opposite) {
-                *value = p[dm.local_dofs(v)?.start];
-            }
-            // The gradient of the P1 function of the vertex opposite each edge: `-N / (2 |K|)`
-            // for the outward normal `N` of the edge.
-            let area2 = ((x[1][0] - x[0][0]) * (x[2][1] - x[0][1])
-                - (x[1][1] - x[0][1]) * (x[2][0] - x[0][0]))
-                .abs();
-            let grad_v = shape.normals.map(|n| [-n[0] / area2, -n[1] / area2]);
-            let grad_p = (0..3).fold([0.0; 2], |g, i| {
-                [g[0] + pz[i] * grad_v[i][0], g[1] + pz[i] * grad_v[i][1]]
-            });
-            // The residuals of the vertices (opposite edge i: vertex i) and the cell mean of the
-            // primal velocity.
-            let mut residual = [0.0; 3];
-            let mut mean = [0.0; 2];
-            let mut area = 0.0;
-            for k in c * q..(c + 1) * q {
-                let [d00, d01, d11] = diffusion[k];
-                let flux = [
-                    d00 * grad_p[0] + d01 * grad_p[1],
-                    d01 * grad_p[0] + d11 * grad_p[1],
-                ];
-                let w = weights[k];
-                for (i, r) in residual.iter_mut().enumerate() {
-                    let g = grad_v[i];
-                    let value =
-                        1.0 + g[0] * (points[k][0] - x[i][0]) + g[1] * (points[k][1] - x[i][1]);
-                    *r += w * (source[k] * value - (flux[0] * g[0] + flux[1] * g[1]));
+        // The cells of this process alone: an error of one process is that of all before the
+        // collectives of the patches.
+        let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let vertices = dm.depth_stratum(0)?;
+            let p = pressure.with_array(<[f64]>::to_vec)?;
+            let mut local = Vec::with_capacity(cells.len());
+            let mut geometry = Vec::with_capacity(cells.len());
+            let mut records = Vec::with_capacity(cells.len());
+            for (c, cell) in cells.clone().enumerate() {
+                let topology = Topology::new(dm, cell, &vertices, dim)?;
+                let mut x = [[0.0; 3]; 4];
+                let mut pz = [0.0; 4];
+                for i in 0..=dim {
+                    let dof = dm.local_dofs(topology.vertices[i])?.start;
+                    x[i] = nodes[dof];
+                    pz[i] = p[dof];
                 }
-                mean = [mean[0] - w * flux[0], mean[1] - w * flux[1]];
-                area += w;
-            }
-            let mean = mean.map(|m| m / area);
-            let mut record = [0.0; RECORD];
-            record[0] = numbering[c] as f64;
-            for i in 0..3 {
-                for j in 0..2 {
-                    let vertex = shape
-                        .opposite
-                        .iter()
-                        .position(|&v| v == shape.ends[i][j])
-                        .expect("the ends of an edge are vertices of its cell");
-                    record[1 + 2 * i + j] = residual[vertex];
+                let simplex = Simplex::new(&x[..=dim]);
+                let grad_p = simplex.field_gradient(&pz[..=dim]);
+                let mut grad_v = [[0.0; 3]; 4];
+                for (i, g) in grad_v.iter_mut().enumerate().take(dim + 1) {
+                    *g = simplex.gradient(i);
                 }
-                let n = shape.normals[i];
-                record[7 + i] = 0.5 * (mean[0] * n[0] + mean[1] * n[1]);
+                // The residuals of the vertices and the cell mean of the primal velocity.
+                let mut residual = [0.0; 4];
+                let mut mean = [0.0; 3];
+                let mut volume = 0.0;
+                for k in c * q..(c + 1) * q {
+                    let flux = tensor_times(&diffusion[k], grad_p);
+                    let w = weights[k];
+                    for (i, r) in residual.iter_mut().enumerate().take(dim + 1) {
+                        let g = grad_v[i];
+                        let value = 1.0 + dot(g, [0, 1, 2].map(|a| points[k][a] - x[i][a]));
+                        *r += w * (source[k] * value - dot(flux, g));
+                    }
+                    for (m, f) in mean.iter_mut().zip(flux) {
+                        *m -= w * f;
+                    }
+                    volume += w;
+                }
+                let mean = mean.map(|m| m / volume);
+                let mut record = [0.0; RECORD];
+                record[0] = numbering[c] as f64;
+                record[1..=dim + 1].copy_from_slice(&residual[..=dim]);
+                let mut opposite = [[0.0; 3]; 4];
+                for f in 0..=dim {
+                    let normal = simplex.facet_normal(topology.opposite[f]);
+                    record[5 + f] = dot(mean, normal) / dim as f64;
+                    opposite[f] = x[topology.opposite[f]];
+                }
+                records.push(record);
+                geometry.push((opposite, dim as f64 * simplex.measure()));
+                local.push(topology);
             }
-            records.push(record);
-            geometry.push((x, area2));
-            local.push(shape);
-        }
+            Ok((local, geometry, records))
+        };
+        let (local, geometry, records) = agree(&dm.comm(), mine())?;
 
-        let patches = Patches::new(dm, &records, tags)?;
+        let patches = Patches::new(dm, dim, &records, tags)?;
         let moments = patches.solve()?;
-        let fluxes: Vec<[f64; 3]> = moments
+        // The flux through a facet: the sum of its moments, in the order of its vertices.
+        let fluxes: Vec<[f64; 4]> = moments
             .iter()
-            .map(|m| [0, 1, 2].map(|i| m[i][0] + m[i][1]))
+            .map(|m| {
+                let mut f = [0.0; 4];
+                for (f, m) in f.iter_mut().zip(m).take(dim + 1) {
+                    *f = m[1..dim].iter().fold(m[0], |s, v| s + v);
+                }
+                f
+            })
             .collect();
 
-        // Each local edge from a local cell of it (with both on this process, from the first).
-        let edge_points = dm.depth_stratum(1)?;
-        let mut edges = vec![f64::NAN; edge_points.len()];
-        for (c, shape) in local.iter().enumerate() {
-            for i in 0..3 {
-                let e = (shape.edges[i] - edge_points.start) as usize;
-                if !edges[e].is_nan() {
-                    continue;
-                }
-                let a = nodes[dm.local_dofs(shape.ends[i][0])?.start];
-                let b = nodes[dm.local_dofs(shape.ends[i][1])?.start];
-                let reference = [b[1] - a[1], a[0] - b[0]];
-                let n = shape.normals[i];
-                let sign = if reference[0] * n[0] + reference[1] * n[1] > 0.0 {
-                    1.0
-                } else {
-                    -1.0
-                };
-                edges[e] = sign * fluxes[c][i];
-            }
+        // The facets of the boundary from their cells: the flux out of the cell is the flux out
+        // of the domain.
+        let mut boundary = Vec::new();
+        for facet in disc.boundary_facets()? {
+            let f = local[facet.cell]
+                .facets
+                .iter()
+                .position(|&p| p == facet.point)
+                .expect("a facet of the boundary is in the cone of its cell");
+            boundary.push((facet.point, fluxes[facet.cell][f]));
         }
+        boundary.sort_unstable_by_key(|(point, _)| *point);
         Ok(Fluxes {
             cells: fluxes,
             geometry,
-            edges,
+            boundary,
         })
     }
 
-    /// The flux through each local edge, in the direction of its reference normal.
-    pub(crate) fn edges(&self) -> &[f64] {
-        &self.edges
+    /// The fluxes out of each local cell through the facets of its cone, in order (see
+    /// [`crate::Flow::cell_fluxes`]).
+    pub(crate) fn cells(&self) -> &[[f64; 4]] {
+        &self.cells
+    }
+
+    /// The flux out of the domain through each facet of the boundary on this process, sorted by
+    /// facet (see [`crate::Flow::boundary_fluxes`]).
+    pub(crate) fn boundary(&self) -> &[(Point, f64)] {
+        &self.boundary
     }
 
     /// The Raviart-Thomas velocity of local cell `cell` at `x`.
-    pub(crate) fn velocity_at(&self, cell: usize, x: [f64; 2]) -> [f64; 2] {
-        let (opposite, area2) = &self.geometry[cell];
-        let mut u = [0.0; 2];
+    fn velocity_at(&self, cell: usize, x: [f64; 3]) -> [f64; 3] {
+        let (opposite, scale) = &self.geometry[cell];
+        let mut u = [0.0; 3];
         for (f, o) in self.cells[cell].iter().zip(opposite) {
-            u[0] += f * (x[0] - o[0]) / area2;
-            u[1] += f * (x[1] - o[1]) / area2;
+            for c in 0..3 {
+                u[c] += f * (x[c] - o[c]) / scale;
+            }
         }
         u
     }
 
     /// The Raviart-Thomas velocity at the quadrature points of `disc` (of the level of the
-    /// fluxes), in the layout of [`Discretization::quadrature_points`].
-    pub(crate) fn velocity(&self, disc: &Discretization) -> Vec<[f64; 2]> {
+    /// fluxes), in the layout of [`Discretization::quadrature_points`] (z = 0 in 2D).
+    pub(crate) fn velocity(&self, disc: &Discretization) -> Vec<[f64; 3]> {
         let q = disc.points_per_cell();
         disc.quadrature_points()
             .iter()
@@ -249,117 +328,63 @@ impl Fluxes {
             .map(|(k, &x)| self.velocity_at(k / q, x))
             .collect()
     }
-
-    /// The Raviart-Thomas velocity at the Gauss points of each edge of the boundary of the
-    /// domain of `disc` (of the level of the fluxes), sorted by edge (see
-    /// [`crate::Flow::edge_velocity`]). Collective.
-    pub(crate) fn edge_velocity(
-        &self,
-        disc: &Discretization,
-    ) -> Result<Vec<(Point, [[f64; 2]; 2])>> {
-        let mut velocity: Vec<(Point, [[f64; 2]; 2])> = disc
-            .boundary_edges()?
-            .iter()
-            .map(|edge| {
-                let at = |x| self.velocity_at(edge.cell, x);
-                (edge.point, edge.points.map(at))
-            })
-            .collect();
-        velocity.sort_unstable_by_key(|(point, _)| *point);
-        Ok(velocity)
-    }
 }
 
-impl Cell {
-    /// The cell `cell` of `dm`, with the coordinates `nodes` of the entries of local vectors.
-    fn new(dm: &Dm, cell: Point, nodes: &[[f64; 2]]) -> Result<Cell> {
-        let cone = dm.cone(cell)?;
-        let &[e0, e1, e2] = cone.as_slice() else {
-            return Err(PdeError::Unsupported(format!(
-                "a cell of {} edges",
-                cone.len()
-            )));
-        };
-        let edges = [e0, e1, e2];
-        let mut ends = [[0; 2]; 3];
-        for (end, &edge) in ends.iter_mut().zip(&edges) {
-            let cone = dm.cone(edge)?;
-            *end = cone.as_slice().try_into().map_err(|_| {
-                PdeError::Unsupported(format!("an edge of {} vertices", cone.len()))
-            })?;
-        }
-        let at = |v: Point| -> Result<[f64; 2]> { Ok(nodes[dm.local_dofs(v)?.start]) };
-        // The vertex of the next edge which is not on this one.
-        let mut opposite = [0; 3];
-        for (i, o) in opposite.iter_mut().enumerate() {
-            let next = ends[(i + 1) % 3];
-            *o = if ends[i].contains(&next[0]) {
-                next[1]
-            } else {
-                next[0]
-            };
-        }
-        let mut corners = [[0.0; 2]; 3];
-        let mut normals = [[0.0; 2]; 3];
-        for i in 0..3 {
-            let [a, b] = [at(ends[i][0])?, at(ends[i][1])?];
-            corners[i] = at(opposite[i])?;
-            let mut n = [b[1] - a[1], a[0] - b[0]];
-            if n[0] * (a[0] - corners[i][0]) + n[1] * (a[1] - corners[i][1]) < 0.0 {
-                n = [-n[0], -n[1]];
-            }
-            normals[i] = n;
-        }
-        Ok(Cell {
-            edges,
-            ends,
-            opposite,
-            corners,
-            normals,
-        })
-    }
+/// `D g` for the symmetric tensor `D` as `[D00, D01, D02, D11, D12, D22]`.
+fn tensor_times(d: &[f64; 6], g: [f64; 3]) -> [f64; 3] {
+    let [d00, d01, d02, d11, d12, d22] = *d;
+    [
+        d00 * g[0] + d01 * g[1] + d02 * g[2],
+        d01 * g[0] + d11 * g[1] + d12 * g[2],
+        d02 * g[0] + d12 * g[1] + d22 * g[2],
+    ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The patches of the vertices of the local cells of a level: the level with the cells around
-/// them (with an overlap of one cell on several processes), the records of its cells, and the
-/// pressure tags.
+/// them (with an overlap of one cell on several processes), the records and the points of its
+/// cells, and the pressure tags.
 struct Patches {
     /// The level, or its distribution with an overlap of one cell.
     dm: Dm,
+    dim: usize,
     /// For each cell of `dm`, the local cell of the level it is, if it is one of this process.
     local: Vec<Option<usize>>,
     /// For each cell of `dm`, its record.
     records: Vec<Record>,
+    /// For each cell of `dm`, its points.
+    topology: Vec<Topology>,
     /// The points of `dm` each pressure tag marks, in the order listed.
     tags: Vec<(String, BTreeSet<Point>)>,
     /// The number of local cells of the level.
     num_local: usize,
-    /// The first cell of `dm`.
-    first_cell: Point,
+    /// The cells of `dm`.
+    cells: Range<Point>,
 }
 
-/// A fan of cells around a vertex: the cells `K_1..K_n` of the walk, each with the indices
-/// among its two edges at the vertex of the one it is entered through and the one it is left
-/// by, and the edges `E_0..E_n` (`E_n = E_0` for a cycle).
-struct Fan {
-    walk: Vec<(Corner, usize, usize)>,
-    edges: Vec<Point>,
-    cycle: bool,
-}
+/// The moments of a local cell: for each facet of its cone and each vertex of the facet (in the
+/// order of its closure), the moment out of the cell.
+type Moments = [[f64; 3]; 4];
 
-/// A cell of a patch and the two edges of it at the vertex of the patch: their indices in its
-/// cone, and the end of each edge which is the vertex.
-#[derive(Clone, Copy)]
-struct Corner {
-    cell: Point,
-    edges: [(usize, usize); 2],
+/// A moment of the patch of a vertex: through an inner facet from the cell `from` (an index of
+/// the cells of the patch) into the cell `to`, or out of the domain through a free facet of
+/// `from` (`to` none).
+struct Unknown {
+    /// The global numbers of `from` and `to` (`i64::MAX` for none), then the index of the facet
+    /// in the cone of `from`: the order of the unknowns, the same on every process.
+    key: (i64, i64, usize),
+    from: usize,
+    to: Option<usize>,
+    target: f64,
 }
 
 impl Patches {
-    /// The patches of the level `level` (a DM of a level, with its labels) with the records
-    /// `records` of its local cells and the pressure tags `tags`. Collective.
-    fn new(level: &Dm, records: &[Record], tags: &[&str]) -> Result<Patches> {
-        let num_local = level.height_stratum(0)?.len();
+    /// The patches of the level `level` (a DM of a level of dimension `dim`, with its labels)
+    /// with the records `records` of its local cells and the pressure tags `tags`. Collective.
+    fn new(level: &Dm, dim: usize, records: &[Record], tags: &[&str]) -> Result<Patches> {
         let overlap = Overlap::new(level)?;
         // The records of the cells of the overlap, from the processes of the cells.
         let mut migrated = vec![[0.0; RECORD]; overlap.local().len()];
@@ -370,44 +395,57 @@ impl Patches {
             }
         }
         let (dm, local) = overlap.into_parts();
-        let mut marked = Vec::with_capacity(tags.len());
-        for &tag in tags {
-            let mut points = BTreeSet::new();
-            for value in dm.label_values(tag)? {
-                points.extend(dm.stratum_points(tag, value)?);
+        // The points of this process alone: an error of one process is that of all before the
+        // collectives of the solve.
+        let mine = || -> Result<_> {
+            let num_local = level.height_stratum(0)?.len();
+            let mut marked = Vec::with_capacity(tags.len());
+            for &tag in tags {
+                let mut points = BTreeSet::new();
+                for value in dm.label_values(tag)? {
+                    points.extend(dm.stratum_points(tag, value)?);
+                }
+                marked.push((tag.to_string(), points));
             }
-            marked.push((tag.to_string(), points));
-        }
+            let cells = dm.height_stratum(0)?;
+            let vertices = dm.depth_stratum(0)?;
+            let topology = cells
+                .clone()
+                .map(|cell| Topology::new(&dm, cell, &vertices, dim))
+                .collect::<Result<Vec<_>>>()?;
+            Ok((num_local, marked, cells, topology))
+        };
+        let (num_local, marked, cells, topology) = agree(&dm.comm(), mine())?;
         Ok(Patches {
-            first_cell: dm.height_stratum(0)?.start,
             dm,
+            dim,
             local,
             records: migrated,
+            topology,
             tags: marked,
             num_local,
+            cells,
         })
     }
 
-    /// The moments of the local cells of the level: for each, for each edge of its cone and each
-    /// end of it, the flux moment out of the cell. Collective.
+    /// The moments of the local cells of the level. Collective.
     ///
     /// Errors (on every process): see [`Fluxes::equilibrate`].
-    fn solve(&self) -> Result<Vec<[[f64; 2]; 3]>> {
-        let dm = &self.dm;
-        let cells = dm.height_stratum(0)?;
-        let vertices = dm.depth_stratum(0)?;
-        let mut moments = vec![[[f64::NAN; 2]; 3]; self.num_local];
-        let mut done = vec![false; vertices.len()];
-        let mut failure = None;
-        // The first pressure tag found inside the domain, the same error on every process.
-        let mut inside: Option<usize> = None;
-        for (oc, local) in self.local.iter().enumerate() {
-            if local.is_none() {
-                continue;
-            }
-            let cell = cells.start + oc as Point;
-            for edge in dm.cone(cell)? {
-                for z in dm.cone(edge)? {
+    fn solve(&self) -> Result<Vec<Moments>> {
+        // The patches of this process alone, the first failure of a patch kept for after the
+        // pressure tags inside the domain.
+        let mine = || -> Result<_> {
+            let vertices = self.dm.depth_stratum(0)?;
+            let mut moments = vec![[[f64::NAN; 3]; 4]; self.num_local];
+            let mut done = vec![false; vertices.len()];
+            let mut failure = None;
+            // The first pressure tag found inside the domain, the same error on every process.
+            let mut inside: Option<usize> = None;
+            for (oc, local) in self.local.iter().enumerate() {
+                if local.is_none() {
+                    continue;
+                }
+                for &z in &self.topology[oc].vertices[..=self.dim] {
                     let seen = &mut done[(z - vertices.start) as usize];
                     if *seen {
                         continue;
@@ -422,284 +460,277 @@ impl Patches {
                     }
                 }
             }
-        }
+            Ok((moments, failure, inside))
+        };
+        let comm = self.dm.comm();
+        let (moments, failure, inside) = agree(&comm, mine())?;
         // The smallest index of such a tag on any process, as the largest of its complement.
         let count = self.tags.len() as petsc::sys::PetscInt;
-        let first = count
-            - dm.comm()
-                .max_int(inside.map_or(0, |t| count - t as petsc::sys::PetscInt))?;
+        let first =
+            count - comm.max_int(inside.map_or(0, |t| count - t as petsc::sys::PetscInt))?;
         if first < count {
             return Err(PdeError::Unsupported(format!(
-                "pressure tag '{}' marks a point inside the domain (an edge, a cell or a vertex \
-                 not on an edge of the boundary marked by it): the equilibrated fluxes of the \
-                 conservative velocity need the pressure tags on edges of the boundary",
+                "pressure tag '{}' marks a point inside the domain (a facet, a cell or a vertex \
+                 not on a facet of the boundary marked by it): the equilibrated fluxes of the \
+                 conservative velocity need the pressure tags on facets of the boundary (edges of \
+                 the boundary in 2D, faces in 3D)",
                 self.tags[first as usize].0
             )));
         }
-        if dm.comm().max_int(failure.is_some().into())? > 0 {
-            return Err(failure.unwrap_or_else(|| {
-                PdeError::Unsupported(
-                    "the patch of a vertex of another process for the conservative flux".into(),
-                )
-            }));
-        }
-        Ok(moments)
+        // A failure of a patch: that of the first process which has one, on all.
+        agree(&comm, failure.map_or(Ok(moments), Err))
     }
 
-    /// The index of `cell` among the cells of `dm`.
-    fn index(&self, cell: Point) -> usize {
-        (cell - self.first_cell) as usize
-    }
-
-    /// The pressure tag an edge of the boundary counts for, or of the closure of which a vertex
-    /// is (by the points `star` around it): the last listed which marks one of the points.
-    fn tag_of(&self, star: &[Point]) -> Option<usize> {
+    /// The pressure tag of the points `points` (the star of a vertex, or a facet): the last
+    /// listed which marks one of them.
+    fn tag_of(&self, points: &[Point]) -> Option<usize> {
         self.tags
             .iter()
-            .rposition(|(_, points)| star.iter().any(|p| points.contains(p)))
+            .rposition(|(_, marked)| points.iter().any(|p| marked.contains(p)))
+    }
+
+    /// The global number of the cell `cell` of `dm`.
+    fn number(&self, cell: Point) -> i64 {
+        self.records[(cell - self.cells.start) as usize][0] as i64
     }
 
     /// Solves the patch of the vertex `z` (see the module documentation) and writes the moments
     /// of its local cells into `moments`.
     ///
-    /// `Some` with the index of the pressure tag of `z` if its flow cannot leave through an edge
+    /// `Some` with the index of the pressure tag of `z` if its flow cannot leave through a facet
     /// of the boundary of the tag (the tag marks a point inside the domain); then nothing is
     /// written.
-    fn solve_patch(&self, z: Point, moments: &mut [[[f64; 2]; 3]]) -> Result<Option<usize>> {
+    fn solve_patch(&self, z: Point, moments: &mut [Moments]) -> Result<Option<usize>> {
         let dm = &self.dm;
-        let edges_at = dm.support(z)?;
-        // The cells around z, each with its two edges at z, and the edges of the boundary at z.
-        let mut corners: Vec<Corner> = Vec::new();
-        let mut boundary = Vec::new();
-        for &edge in &edges_at {
-            let support = dm.support(edge)?;
-            match support.len() {
-                1 => boundary.push(edge),
-                2 => {}
-                n => {
-                    return Err(PdeError::Unsupported(format!(
-                        "an edge of {n} cells for the conservative flux"
-                    )));
-                }
-            }
-            for cell in support {
-                if corners.iter().any(|c| c.cell == cell) {
-                    continue;
-                }
-                let mut at_z = Vec::with_capacity(2);
-                for (i, e) in dm.cone(cell)?.into_iter().enumerate() {
-                    if let Some(j) = dm.cone(e)?.iter().position(|&v| v == z) {
-                        at_z.push((i, j));
+        let dim = self.dim;
+        let star = dm.star(z)?;
+        let tag = self.tag_of(&star);
+        // The cells K_1..K_n, by global number.
+        let mut patch: Vec<Point> = star
+            .iter()
+            .copied()
+            .filter(|p| self.cells.contains(p))
+            .collect();
+        patch.sort_unstable_by_key(|&cell| self.number(cell));
+        let n = patch.len();
+        let index = |cell: Point| patch.iter().position(|&c| c == cell);
+        let topology = |k: usize| &self.topology[(patch[k] - self.cells.start) as usize];
+        let record = |k: usize| &self.records[(patch[k] - self.cells.start) as usize];
+        // The index of z among the vertices of each cell.
+        let at_z: Vec<usize> = (0..n)
+            .map(|k| {
+                topology(k).vertices[..=dim]
+                    .iter()
+                    .position(|&v| v == z)
+                    .expect("a cell of the star of a vertex has it")
+            })
+            .collect();
+
+        // The unknowns, and for each cell and facet of its cone at z, its unknown with the sign
+        // of the moment out of the cell (none: a facet of the boundary without flow).
+        let mut unknowns: Vec<(Unknown, usize, Option<usize>)> = Vec::new();
+        let mut free = false;
+        for k in 0..n {
+            let cell = topology(k);
+            for f in (0..=dim).filter(|&f| cell.opposite[f] != at_z[k]) {
+                let facet = cell.facets[f];
+                let support = dm.support(facet)?;
+                match support.as_slice() {
+                    &[_] => {
+                        if tag.is_some() && self.tag_of(&[facet]) == tag {
+                            free = true;
+                            unknowns.push((
+                                Unknown {
+                                    key: (self.number(patch[k]), i64::MAX, f),
+                                    from: k,
+                                    to: None,
+                                    target: record(k)[5 + f],
+                                },
+                                f,
+                                None,
+                            ));
+                        }
+                    }
+                    &[a, b] => {
+                        let other = if a == patch[k] { b } else { a };
+                        let l = index(other).expect("the cells of a facet at z are around z");
+                        if l < k {
+                            continue;
+                        }
+                        let g = topology(l)
+                            .facets
+                            .iter()
+                            .position(|&p| p == facet)
+                            .expect("a facet is in the cone of its cells");
+                        unknowns.push((
+                            Unknown {
+                                key: (self.number(patch[k]), self.number(other), f),
+                                from: k,
+                                to: Some(l),
+                                target: 0.5 * (record(k)[5 + f] - record(l)[5 + g]),
+                            },
+                            f,
+                            Some(g),
+                        ));
+                    }
+                    other => {
+                        return Err(PdeError::Unsupported(format!(
+                            "a facet of {} cells for the conservative flux",
+                            other.len()
+                        )));
                     }
                 }
-                let &[first, second] = at_z.as_slice() else {
-                    return Err(PdeError::Unsupported(format!(
-                        "a cell with {} edges at a vertex",
-                        at_z.len()
-                    )));
-                };
-                corners.push(Corner {
-                    cell,
-                    edges: [first, second],
-                });
             }
         }
-        let mut star: Vec<Point> = vec![z];
-        star.extend(&edges_at);
-        star.extend(corners.iter().map(|c| c.cell));
-        let tag = self.tag_of(&star);
+        unknowns.sort_unstable_by_key(|(u, _, _)| u.key);
 
-        // One chain from an edge of the boundary to another, or one cycle.
-        let fan = self.fan(z, &corners, boundary.first().copied())?;
-        if boundary.len() > 2 || fan.walk.len() != corners.len() {
+        // One component through the facets at z.
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn root(parent: &mut [usize], mut k: usize) -> usize {
+            while parent[k] != k {
+                parent[k] = parent[parent[k]];
+                k = parent[k];
+            }
+            k
+        }
+        for (u, _, _) in &unknowns {
+            if let Some(to) = u.to {
+                let (a, b) = (root(&mut parent, u.from), root(&mut parent, to));
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+        if (0..n).any(|k| root(&mut parent, k) != 0) {
             return Err(PdeError::Unsupported(
-                "a vertex whose cells are not one chain or cycle around it (where the boundary \
-                 touches itself, which Mesh::load splits) for the conservative flux"
+                "a vertex whose cells are not connected through their faces at it (where the \
+                 boundary touches itself), for the conservative flux"
                     .into(),
             ));
         }
-
-        // Which ends are free: edges of the boundary of the tag of z.
-        let free = |edge: Point| tag.is_some() && self.tag_of(&[edge]) == tag;
-        let (free_0, free_n) = if fan.cycle {
-            (false, false)
-        } else {
-            (free(fan.edges[0]), free(fan.edges[fan.walk.len()]))
-        };
         if let Some(t) = tag
-            && !free_0
-            && !free_n
+            && !free
         {
             return Ok(Some(t));
         }
-        self.solve_fan(&fan, free_0, free_n, moments);
-        Ok(None)
-    }
 
-    /// The fan of the cells `corners` around `z` from the edge of the boundary `start`, or the
-    /// cycle of all of them without one; the walk starts at the end of the fan whose cell (then
-    /// edge in its cone) comes first, or for a cycle at the cell of the smallest global number
-    /// towards its neighbour of the smaller one.
-    fn fan(&self, z: Point, corners: &[Corner], start: Option<Point>) -> Result<Fan> {
-        let dm = &self.dm;
-        let number = |cell: Point| self.records[self.index(cell)][0];
-        let corner_of = |cell: Point| *corners.iter().find(|c| c.cell == cell).expect("a corner");
-        let edge_of = |corner: &Corner, k: usize| -> Result<Point> {
-            Ok(dm.cone(corner.cell)?[corner.edges[k].0])
-        };
-        let other_cell = |edge: Point, cell: Point| -> Result<Option<Point>> {
-            Ok(dm.support(edge)?.into_iter().find(|&c| c != cell))
-        };
-        // The walk from `first`, entered through `entry`.
-        let walk_from = |first: Corner, entry: Point| -> Result<Fan> {
-            let mut walk: Vec<(Corner, usize, usize)> = Vec::new();
-            let mut edges = vec![entry];
-            let (mut corner, mut entered) = (first, entry);
-            loop {
-                let k_in = (0..2)
-                    .find(|&k| edge_of(&corner, k).ok() == Some(entered))
-                    .expect("entered through an edge at z");
-                let k_out = 1 - k_in;
-                let leave = edge_of(&corner, k_out)?;
-                walk.push((corner, k_in, k_out));
-                edges.push(leave);
-                match other_cell(leave, corner.cell)? {
-                    Some(next) if next == first.cell => {
-                        return Ok(Fan {
-                            walk,
-                            edges,
-                            cycle: true,
-                        });
-                    }
-                    Some(next) => {
-                        corner = corner_of(next);
-                        entered = leave;
-                    }
-                    None => {
-                        return Ok(Fan {
-                            walk,
-                            edges,
-                            cycle: false,
-                        });
-                    }
-                }
-                if walk.len() > corners.len() {
-                    return Err(PdeError::Unsupported(format!(
-                        "vertex {z}: cells which are not chains or one cycle around it"
-                    )));
-                }
-            }
-        };
-        match start {
-            None => {
-                let first = *corners
-                    .iter()
-                    .min_by(|a, b| number(a.cell).total_cmp(&number(b.cell)))
-                    .expect("a vertex has a cell");
-                let neighbours =
-                    [0, 1].map(|k| edge_of(&first, k).and_then(|e| other_cell(e, first.cell)));
-                let [Ok(Some(n0)), Ok(Some(n1))] = neighbours else {
-                    return Err(PdeError::Unsupported(
-                        "an inner vertex with an edge of one cell".into(),
-                    ));
-                };
-                let toward = if number(n0) <= number(n1) { 0 } else { 1 };
-                walk_from(first, edge_of(&first, 1 - toward)?)
-            }
-            Some(edge) => {
-                let corner = corner_of(dm.support(edge)?[0]);
-                let fan = walk_from(corner, edge)?;
-                if fan.cycle {
-                    return Err(PdeError::Unsupported(format!(
-                        "vertex {z}: an edge of the boundary in a cycle of cells"
-                    )));
-                }
-                // The key of an end: the number of its cell, then the index of its edge in the
-                // cone of the cell.
-                let n = fan.walk.len();
-                let key = |(corner, k): (&Corner, usize)| (number(corner.cell), corner.edges[k].0);
-                let first = key((&fan.walk[0].0, fan.walk[0].1));
-                let last = key((&fan.walk[n - 1].0, fan.walk[n - 1].2));
-                if first <= last {
-                    Ok(fan)
-                } else {
-                    walk_from(fan.walk[n - 1].0, fan.edges[n])
-                }
+        // For each cell and facet of its cone, its unknown and the sign of its moment out of the
+        // cell.
+        let mut incidence = vec![[None; 4]; n];
+        for (i, (u, f, g)) in unknowns.iter().enumerate() {
+            incidence[u.from][*f] = Some((i, 1.0));
+            if let (Some(to), Some(g)) = (u.to, g) {
+                incidence[to][*g] = Some((i, -1.0));
             }
         }
-    }
+        // L = B B^T and r - B t, per cell in the order of its cone.
+        let mut laplacian = vec![0.0; n * n];
+        let mut rhs = vec![0.0; n];
+        for k in 0..n {
+            let mut bt = 0.0;
+            for &(i, sign) in incidence[k].iter().flatten() {
+                let u = &unknowns[i].0;
+                bt += sign * u.target;
+                laplacian[k * n + k] += 1.0;
+                if let Some(to) = u.to {
+                    let other = if to == k { u.from } else { to };
+                    laplacian[k * n + other] -= 1.0;
+                }
+            }
+            rhs[k] = record(k)[1 + at_z[k]] - bt;
+        }
+        // Without a free facet, lambda of K_1 is zero: its row and column are dropped.
+        let first = usize::from(!free);
+        let m = n - first;
+        let mut reduced: Vec<f64> = (first..n)
+            .flat_map(|i| (first..n).map(move |j| (i, j)))
+            .map(|(i, j)| laplacian[i * n + j])
+            .collect();
+        let mut lambda = vec![0.0; n];
+        lambda[first..].copy_from_slice(&rhs[first..]);
+        cholesky_solve(&mut reduced, m, &mut lambda[first..]).ok_or_else(|| {
+            PdeError::Unsupported(format!(
+                "a vertex patch of {n} cells whose graph Laplacian is not positive definite, for \
+                 the conservative flux"
+            ))
+        })?;
 
-    /// Solves the fan `fan` (see the module documentation), with its first and last edges free
-    /// (`free_0`, `free_n`; neither for a cycle), and writes the moments of its local cells into
-    /// `moments`. Without a free edge, the last cell takes the residual of the vertex, which the
-    /// refined pressure solve leaves at rounding.
-    fn solve_fan(&self, fan: &Fan, free_0: bool, free_n: bool, moments: &mut [[[f64; 2]; 3]]) {
-        let walk = &fan.walk;
-        let n = walk.len();
-        // The residuals and the targets of the moments mu_i from K_i into K_(i+1) through E_i.
-        let record = |corner: &Corner| &self.records[self.index(corner.cell)];
-        let residual = |(corner, k_in, _): &(Corner, usize, usize)| {
-            let (i, j) = corner.edges[*k_in];
-            record(corner)[1 + 2 * i + j]
-        };
-        let target_out = |corner: &Corner, k: usize| record(corner)[7 + corner.edges[k].0];
-        let mut targets = vec![0.0; n + 1];
-        targets[0] = -target_out(&walk[0].0, walk[0].1);
-        for i in 1..n {
-            let (before, after) = (&walk[i - 1], &walk[i]);
-            targets[i] = 0.5 * (target_out(&before.0, before.2) - target_out(&after.0, after.1));
-        }
-        targets[n] = target_out(&walk[n - 1].0, walk[n - 1].2);
-        if fan.cycle {
-            // E_n is E_0: one target, from both cells.
-            let t = 0.5 * (targets[n] + targets[0]);
-            targets[0] = t;
-            targets[n] = t;
-        }
-        let mut prefix = vec![0.0; n + 1];
-        for i in 1..=n {
-            prefix[i] = prefix[i - 1] + residual(&walk[i - 1]);
-        }
-
-        let mut mu = vec![0.0; n + 1];
-        match (fan.cycle, free_0, free_n) {
-            (true, _, _) => {
-                // mu_i = c + P_i, c closest to the targets; the last cell takes the residual of
-                // the vertex (rounding).
-                let c = (0..n).map(|i| targets[i] - prefix[i]).sum::<f64>() / n as f64;
-                for i in 0..n {
-                    mu[i] = c + prefix[i];
-                }
-                mu[n] = mu[0];
-            }
-            (false, false, false) => {
-                mu[..n].copy_from_slice(&prefix[..n]);
-                mu[n] = 0.0;
-            }
-            (false, true, false) => {
-                for i in 0..n {
-                    mu[i] = prefix[i] - prefix[n];
-                }
-                mu[n] = 0.0;
-            }
-            (false, false, true) => mu.copy_from_slice(&prefix),
-            (false, true, true) => {
-                let c = (0..=n).map(|i| targets[i] - prefix[i]).sum::<f64>() / (n + 1) as f64;
-                for i in 0..=n {
-                    mu[i] = c + prefix[i];
-                }
-            }
-        }
-
-        // K_i: in through E_(i-1) (index i-1), out through E_i.
-        for (i, (corner, k_in, k_out)) in walk.iter().enumerate() {
-            let Some(c) = self.local[self.index(corner.cell)] else {
+        // mu = t + B^T lambda; the moments of the local cells.
+        let mu: Vec<f64> = unknowns
+            .iter()
+            .map(|(u, _, _)| u.target + lambda[u.from] - u.to.map_or(0.0, |to| lambda[to]))
+            .collect();
+        for k in 0..n {
+            let Some(c) = self.local[(patch[k] - self.cells.start) as usize] else {
                 continue;
             };
-            let (e_in, j_in) = corner.edges[*k_in];
-            let (e_out, j_out) = corner.edges[*k_out];
-            moments[c][e_in][j_in] = -mu[i];
-            moments[c][e_out][j_out] = mu[i + 1];
+            let cell = topology(k);
+            for f in (0..=dim).filter(|&f| cell.opposite[f] != at_z[k]) {
+                let j = cell.facet_vertices[f][..dim]
+                    .iter()
+                    .position(|&v| v == at_z[k])
+                    .expect("a facet at z has z");
+                moments[c][f][j] = incidence[k][f].map_or(0.0, |(i, sign)| sign * mu[i]);
+            }
         }
+        Ok(None)
+    }
+}
+
+/// Solves `a x = b` for the symmetric positive definite `m x m` matrix `a` (row major, factored
+/// in place by Cholesky), `b` overwritten by `x`. `None` if a pivot is not positive.
+fn cholesky_solve(a: &mut [f64], m: usize, b: &mut [f64]) -> Option<()> {
+    for j in 0..m {
+        let mut d = a[j * m + j];
+        for k in 0..j {
+            d -= a[j * m + k] * a[j * m + k];
+        }
+        if d.is_nan() || d <= 0.0 {
+            return None;
+        }
+        let d = d.sqrt();
+        a[j * m + j] = d;
+        for i in j + 1..m {
+            let mut s = a[i * m + j];
+            for k in 0..j {
+                s -= a[i * m + k] * a[j * m + k];
+            }
+            a[i * m + j] = s / d;
+        }
+    }
+    // L y = b, then L^T x = y.
+    for i in 0..m {
+        let mut s = b[i];
+        for k in 0..i {
+            s -= a[i * m + k] * b[k];
+        }
+        b[i] = s / a[i * m + i];
+    }
+    for i in (0..m).rev() {
+        let mut s = b[i];
+        for k in i + 1..m {
+            s -= a[k * m + i] * b[k];
+        }
+        b[i] = s / a[i * m + i];
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cholesky_solve;
+
+    /// The Laplacian of a path of three cells with a free facet at the first: solved exactly.
+    #[test]
+    fn cholesky_solves_a_small_laplacian() {
+        let mut a = vec![2.0, -1.0, 0.0, -1.0, 2.0, -1.0, 0.0, -1.0, 1.0];
+        let x = [1.0, 2.0, 3.0];
+        let mut b: Vec<f64> = (0..3)
+            .map(|i| (0..3).map(|j| a[i * 3 + j] * x[j]).sum())
+            .collect();
+        cholesky_solve(&mut a, 3, &mut b).unwrap();
+        for (b, x) in b.iter().zip(x) {
+            assert!((b - x).abs() < 1e-14, "{b} against {x}");
+        }
+        let mut singular = vec![1.0, -1.0, -1.0, 1.0];
+        assert!(cholesky_solve(&mut singular, 2, &mut [0.0, 0.0]).is_none());
     }
 }

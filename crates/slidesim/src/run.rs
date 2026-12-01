@@ -1,21 +1,25 @@
 //! `slidesim run`: a study end to end, a loop over the library `simulation`.
 //!
-//! Loads the inputs of the study ([`Inputs::load`]: the study, its scene and its cell model) and
-//! makes the [`Simulation`] (every check, the cell model compiled, the mesh, the maps, the flow,
-//! the problems of the fields and the cells; its log, the steps of the mesher of 3D lobules and
-//! the quality of a generated mesh in one line, printed). Then process 0 removes the outputs
-//! `<out>/<field id>_<index>.vtu` and `<out>/cells_<index>.vtu` of an earlier run
-//! (`pressure.vtu` and `velocity.vtu` included; other files in `<out>` stay) and prints the notes
+//! Starts the threads of the process ([`Threads::from_options`]: `--threads`, else
+//! `SLIDESIM_THREADS`, else the default), loads the inputs of the study ([`Inputs::load`]: the
+//! study, its scene and its cell model) and makes the [`Simulation`] (every check, the cell model
+//! compiled, the mesh, the maps, the flow, the problems of the fields and the cells; its log, the
+//! steps of the mesher of 3D lobules and the quality of a generated mesh in one line, printed).
+//! Then process 0 removes the outputs `<out>/<field id>_<index>.vtu` and `<out>/cells_<index>.vtu`
+//! of an earlier run (`pressure.vtu` and `velocity.vtu` included; other files in `<out>` stay) and
+//! prints the notes
 //! of the simulation ([`Simulation::notes`]: fields without a mass balance over the output
 //! intervals, pressure islands of the flow), and the run writes the flow as `<out>/pressure.vtu`
-//! and `<out>/velocity.vtu` ([`Simulation::write_flow`]). It steps to each output time in turn, the
-//! last at `time.end` ([`Simulation::next_output`], output 0 at time 0 before any step), and
+//! and `<out>/velocity.vtu` ([`Simulation::write_flow`]). It steps to each output time in turn,
+//! the last at `time.end` ([`Simulation::next_output`], output 0 at time 0 before any step), and
 //! writes the fields and the cells there ([`Simulation::write_vtu`]:
 //! `<out>/<field id>_<index>.vtu`, `<out>/cells_<index>.vtu`). Beside the VTU files it writes the
 //! store `result/1`, `<out>/result.zarr` ([`ResultWriter`]: made before the first output time,
 //! an earlier store removed whole, each output time written as it is reached; `study` names the
-//! study by the file name given on the command line). At the end, process 0 writes the summary
-//! ([`Simulation::summary`], see [`simulation::Summary`]) as `<out>/summary.json`.
+//! study by the file name given on the command line), for a 2D mesh only: `result/1` holds
+//! triangles, so a 3D run writes the VTU files and the summary alone (a note says so). At the
+//! end, process 0 writes the summary ([`Simulation::summary`], see [`contracts::Summary`]) as
+//! `<out>/summary.json`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -23,16 +27,36 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use contracts::Study;
 use petsc::Petsc;
-use simulation::{Inputs, ResultWriter, Simulation};
+use simulation::{Inputs, ResultWriter, Simulation, THREADS_ENV, Threads};
 
 /// Runs the study of the file `study_path` and writes its results into the directory `out` (see
-/// the module documentation), for a process started at `started`. Collective.
-pub fn run(petsc: &Petsc, study_path: &Path, out: &Path, started: Instant) -> Result<()> {
+/// the module documentation) on `threads` threads (`--threads`, if given), for a process started
+/// at `started`. With `pass_counters`, process 0 also writes the work of the solvers per pass of
+/// the driven coupling ([`Simulation::pass_counters`], not a contract) as JSON to that file at
+/// the end: for `driven_run --pass-counters`, never `slidesim run`. Collective.
+pub fn run(
+    petsc: &Petsc,
+    study_path: &Path,
+    out: &Path,
+    threads: Option<usize>,
+    started: Instant,
+    pass_counters: Option<&Path>,
+) -> Result<()> {
+    let comm = petsc.comm();
+    let env = match std::env::var(THREADS_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(value)) => {
+            anyhow::bail!("{THREADS_ENV}={value:?} is not a number of threads")
+        }
+    };
+    let threads = Threads::from_options(threads, env.as_deref(), &comm)?;
     let inputs = Inputs::load(study_path)?;
     // The log of the simulation (the steps of the 3D mesher and the quality of a generated mesh,
     // on process 0) to stdout.
-    let mut simulation = Simulation::new(petsc, inputs, started, &mut |line| println!("{line}"))?;
-    let comm = petsc.comm();
+    let mut simulation = Simulation::new(petsc, inputs, threads, started, &mut |line| {
+        println!("{line}");
+    })?;
     // Refuse what the result store cannot hold before anything is written or removed.
     simulation.check_result_options()?;
     // Process 0 writes every file, after it removed the outputs of an earlier run.
@@ -57,6 +81,14 @@ pub fn run(petsc: &Petsc, study_path: &Path, out: &Path, started: Instant) -> Re
         let path = out.join("summary.json");
         let text = serde_json::to_string_pretty(simulation.summary())? + "\n";
         std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    if let Some(path) = pass_counters {
+        let counters = simulation.pass_counters()?;
+        if comm.rank() == 0 {
+            let text = serde_json::to_string_pretty(&counters)? + "\n";
+            std::fs::write(path, text)
+                .with_context(|| format!("cannot write {}", path.display()))?;
+        }
     }
     Ok(())
 }

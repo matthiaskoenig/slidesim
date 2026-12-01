@@ -11,15 +11,15 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use ceed::Ceed;
 use cells::{CellModel, CellSetup, CellSolver, Cells};
-use contracts::{CellsSpec, Study};
+use contracts::{Attempts, CellsSpec, Passes, Seconds, Study};
 use maps::Maps;
 use mesh::Mesh;
+use parallel::Parallel;
 use pde::{Exchange, Problem};
 use petsc::Comm;
 
 use crate::OnEveryProcess;
 use crate::phases::Phases;
-use crate::summary::{Attempts, Passes, Seconds};
 use crate::vtu::CellWriter;
 
 /// The steps of the cells of every process ([`Coupled::stats`]).
@@ -29,8 +29,8 @@ pub(crate) struct CellStats {
     pub(crate) seconds: Seconds,
     pub(crate) attempts: Attempts,
     /// The split steps of the driven coupling, its passes, the split steps it halved, those it
-    /// accepted without the fixed point, the tries which needed passes for a safe remainder and the drives it clamped at
-    /// zero, of every process.
+    /// accepted without the fixed point, the tries which needed passes for a safe remainder and
+    /// the drives it clamped at zero, of every process.
     pub(crate) split_steps: u64,
     pub(crate) passes: Passes,
     pub(crate) halvings: u64,
@@ -91,14 +91,14 @@ pub(crate) struct Coupled {
     t: f64,
     driven: driven::Driven,
     work: Work,
-    /// For each linked species, the amount the cells gave to its field since t = 0 (mM*um^2),
-    /// over every process.
+    /// For each linked species, the amount the cells gave to its field since t = 0 (mM*um^2;
+    /// mM*um^3 in 3D), over every process.
     exchanged: Vec<f64>,
     /// The cells (local coarse cells) and their parameters, for the outputs.
     setup: CellSetup,
-    /// Per cell: `V_i / Vb_i`, the blood volume of its element (um^2) over the blood volume of
-    /// its model (in the model's units): the factor from amounts of the model to amounts of
-    /// the fields.
+    /// Per cell: `V_i / Vb_i`, the blood volume of its element (um^2; um^3 in 3D) over the blood
+    /// volume of its model (in the model's units): the factor from amounts of the model to
+    /// amounts of the fields.
     scale: Vec<f64>,
     /// Per cell: the volume of the cell compartment of the model.
     cell_volume: Vec<f64>,
@@ -114,10 +114,12 @@ impl Coupled {
     /// The cells of `spec`, the `cells` of `study`, with the model `model` (compiled and checked
     /// at the start of the study), on `mesh` with the maps `maps`, coupled to the fields of
     /// `problems` (those of `study.fields`, in order), on the path of `spec` (the batched one
-    /// on `ceed`). Collective.
+    /// on the backend of `ceed` and the threads `parallel`). Collective.
     ///
     /// Errors: those of [`linked_fields`], [`CellSetup::new`], [`Cells::new`] and
     /// [`Exchange::new`].
+    // The inputs of the coupling and where it runs: the libCEED context and the threads.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         study: &Study,
         spec: &CellsSpec,
@@ -126,13 +128,14 @@ impl Coupled {
         maps: &Maps,
         problems: &[Problem],
         ceed: &Ceed,
+        parallel: &Parallel,
     ) -> Result<Coupled> {
         let fields = linked_fields(study, spec)?;
         let first = fields[0];
         let porosity = &study.fields[first].porosity;
         let disc = problems[first].discretization();
         let setup = CellSetup::new(disc, mesh, spec, maps, porosity).context("cells")?;
-        let solver = Cells::new(&setup, spec, model, ceed).context("cells")?;
+        let solver = Cells::new(&setup, spec, model, ceed, parallel).context("cells")?;
         let links = fields
             .iter()
             .map(|&f| {
@@ -287,8 +290,25 @@ impl Coupled {
         })
     }
 
+    /// The split steps of the driven coupling, its work of the solvers per pass number (see
+    /// `Driven::per_pass`) and the indices of the linked fields, in the order of the counts of a
+    /// pass.
+    pub(crate) fn pass_counts(
+        &self,
+    ) -> (
+        u64,
+        &[(u64, Vec<crate::SolverCounts>)],
+        impl Iterator<Item = usize> + Clone + '_,
+    ) {
+        (
+            self.driven.split_steps,
+            &self.driven.per_pass,
+            self.links.iter().map(|(f, _)| *f),
+        )
+    }
+
     /// For each linked species, the index of its field and the amount the cells gave to it
-    /// since t = 0 (mM*um^2).
+    /// since t = 0 (mM*um^2; mM*um^3 in 3D).
     pub(crate) fn exchanged(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.links
             .iter()
@@ -297,8 +317,8 @@ impl Coupled {
     }
 
     /// The amount of every species of the cell compartment in every cell, in the units of the
-    /// fields (mM*um^2): its concentration times the cell volume of the model, times the factor
-    /// of the cell from the model's volumes to um^2. Collective.
+    /// fields (mM*um^2; mM*um^3 in 3D): its concentration times the cell volume of the model,
+    /// times the factor of the cell from the model's volumes to um^2 (um^3 in 3D). Collective.
     pub(crate) fn amounts(&self, comm: &Comm) -> Result<Vec<(String, f64)>> {
         let mut outputs = Vec::new();
         self.solver.outputs(&mut outputs);

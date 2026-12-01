@@ -80,6 +80,7 @@ fn stepped(mesh: &Mesh, maps: &Maps, field: &FieldSpec, adaptive: bool) -> Probl
         field,
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -173,7 +174,7 @@ fn give_back_conserves_total() {
     let maps = lobule_maps(&mesh);
     let mut problem = problem(&mesh, &maps, &field(0.0, 2.0));
     problem
-        .set_initial_condition(|[x, y]| 1.0 + (x / 100.0).sin() * (y / 70.0).cos())
+        .set_initial_condition(|[x, y, _]| 1.0 + (x / 100.0).sin() * (y / 70.0).cos())
         .unwrap();
     problem.step_to(DT).unwrap();
     let exchange = exchange(&mesh, &maps, &problem);
@@ -211,7 +212,7 @@ fn steep_uptake_stays_nonnegative() {
     let maps = lobule_maps(&mesh);
     let mut problem = problem(&mesh, &maps, &field(0.0, 2.0));
     problem
-        .set_initial_condition(|[x, y]| if x + y > 400.0 { 3.0 + x / 400.0 } else { 0.0 })
+        .set_initial_condition(|[x, y, _]| if x + y > 400.0 { 3.0 + x / 400.0 } else { 0.0 })
         .unwrap();
     let exchange = exchange(&mesh, &maps, &problem);
     let mut means = vec![0.0; exchange.len()];
@@ -329,6 +330,7 @@ fn restarts_at_inexact_times_build_no_preconditioner() {
         &field(1.0, 1.0),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::default(),
         &inputs,
     )
@@ -556,6 +558,7 @@ fn interval_balance_of_other_steps_is_an_error() {
         &field(0.0, 2.0),
         &time,
         &ceed(),
+        &common::parallel(),
         &SolverOptions::with_petsc_options("-ts_type beuler"),
         &inputs,
     )

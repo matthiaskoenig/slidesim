@@ -87,7 +87,7 @@ use contracts::{MeshSource, Scene, Study};
 use mesher::{GeneratedMesh, MeshQuality};
 use petsc::Petsc;
 use serde_json::Value;
-use simulation::{Inputs, ResultLayout, Simulation, causes};
+use simulation::{Inputs, ResultLayout, Simulation, Threads, causes};
 
 /// The name of the study in `meta.study`: the inputs carry its JSON, not a file.
 const STUDY: &str = "study.json";
@@ -162,7 +162,9 @@ impl State {
             mesh,
         };
         let mut log = String::new();
-        let simulation = Simulation::new(petsc, inputs, Instant::now(), &mut |line| {
+        // The default: one thread, wasm32-wasip1 has no others.
+        let threads = Threads::from_options(None, None, &petsc.comm())?;
+        let simulation = Simulation::new(petsc, inputs, threads, Instant::now(), &mut |line| {
             log.push_str(line);
             log.push('\n');
         })?;
@@ -461,7 +463,9 @@ fn cells_probe(state: &mut State, bytes: &[u8]) -> Result<Vec<u8>> {
         .context("the kernel is not a kernel.json")?;
     let model = cells::CellModel::from_kernel(&probe.cells, kernel)?;
     let ceed = ceed::Ceed::new(ceed::DEFAULT_RESOURCE)?;
-    let advances = probe::run(&petsc.comm(), &ceed, &probe, &model)?;
+    // One thread, as the simulations.
+    let threads = Threads::from_options(None, None, &petsc.comm())?;
+    let advances = probe::run(&petsc.comm(), &ceed, &threads.parallel, &probe, &model)?;
     Ok(serde_json::to_vec(&advances)?)
 }
 

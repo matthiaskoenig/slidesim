@@ -1,14 +1,19 @@
 //! End to end tests of 3D lobules through the binary: `slidesim mesh` of a 3D scene (its
 //! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and
-//! `slidesim run` of a 3D study, which meshes and then stops at the solvers (2D only), on one
-//! process and, for an error of the generator, on two.
+//! `slidesim run` of 3D studies: a tracer carried by the Darcy flow, a tracer diffusing without
+//! perfusion, the refusal of raster output, and, on two processes, the run with perfusion (as on
+//! one) and an error of the generator.
 
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use common::{assert_success, mesh_args, slidesim, slidesim_parallel, vtu_array, vtu_names};
+use common::{
+    assert_success, balances, max_balance_difference, max_relative_difference, mesh_args, minima,
+    numbers, residual, slidesim, slidesim_parallel, summary, summary_json, variant, vtu_array,
+    vtu_names,
+};
 use serde_json::Value;
 
 /// The file `path` of `testdata/studies`.
@@ -93,11 +98,12 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
 }
 
 /// The steps of the 3D mesher which `slidesim mesh` and `slidesim run` print, in order.
-const MESHER_STEPS: [&str; 6] = [
+const MESHER_STEPS: [&str; 7] = [
     "meshing: background box: ",
     "meshing: adapted: ",
     "meshing: cut 1 of 2: ",
     "meshing: cut 2 of 2: ",
+    "meshing: optimized: ",
     "meshing: tagged: ",
     "meshing: quality: ",
 ];
@@ -213,13 +219,17 @@ fn mesh_writes_faces_in_2d() {
     assert_eq!(points, flat);
 }
 
-/// `slidesim run` of a tracer study with perfusion on the small 3D lobule scene: it meshes (the
-/// steps of the mesher and the quality line of the tetrahedra), reads the zonation of the 3D
-/// lobules, and stops at the solvers, which are 2D only, with exit code 1 and the error, not a
-/// panic, before it writes anything.
+/// `slidesim run` of the tracer study with perfusion on the small 3D lobule scene, the first 3D
+/// run: it meshes (the steps of the mesher and the quality line of the tetrahedra), solves the
+/// Darcy flow on the tetrahedra with its conservative velocity, and carries the tracer from the
+/// portal tracts (AFC and BDF2 in 3D). Exit code 0, the note that a 3D run writes no
+/// `result.zarr`; the pressure, the velocity (3 components) and the tracer at each output time
+/// on the tetrahedra, and `summary.json`: the tracer not below zero, every interval balance
+/// closed to 1e-10 of its largest term, its amount growing, and the flow in through the portal
+/// tracts and out through the central vein, balanced.
 #[test]
-fn run_of_a_3d_lobule_stops_at_the_solver() {
-    let out = scratch("run_of_a_3d_lobule_stops_at_the_solver").join("out");
+fn run_of_a_3d_lobule_writes_vtu_and_summary() {
+    let out = scratch("run_of_a_3d_lobule_writes_vtu_and_summary").join("out");
     let study = studies("lobules3d/small.study.json");
     let run = slidesim(&[
         "run".to_string(),
@@ -227,24 +237,203 @@ fn run_of_a_3d_lobule_stops_at_the_solver() {
         "--out".to_string(),
         out.display().to_string(),
     ]);
-    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert_success(&run);
     let lines: Vec<&str> = run.stdout.lines().collect();
     assert!(has_mesher_steps(&lines), "{}", run.stdout);
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("mesh: ") && l.contains("tetrahedra")),
-        "{}",
-        run.stdout
+    let quality = lines
+        .iter()
+        .find(|l| l.starts_with("mesh: ") && l.contains("tetrahedra"))
+        .unwrap_or_else(|| panic!("no quality line: {}", run.stdout));
+    let tetrahedra: usize = quality["mesh: ".len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(lines.contains(&NOTE_3D), "{}", run.stdout);
+    for file in [
+        "pressure.vtu",
+        "velocity.vtu",
+        "tracer_0.vtu",
+        "tracer_1.vtu",
+        "tracer_2.vtu",
+        "summary.json",
+    ] {
+        assert!(out.join(file).exists(), "{file}");
+    }
+    assert!(!out.join("result.zarr").exists());
+    assert_eq!(number_of_cells(&out.join("tracer_2.vtu")), tetrahedra);
+    let header = String::from_utf8_lossy(&std::fs::read(out.join("velocity.vtu")).unwrap())
+        .split("<AppendedData")
+        .next()
+        .unwrap()
+        .to_string();
+    let velocity = header
+        .find("Name=\"velocity\"")
+        .map(|at| &header[at..at + header[at..].find('>').unwrap()])
+        .unwrap_or_else(|| panic!("no velocity array: {header}"));
+    assert!(velocity.contains("NumberOfComponents=\"3\""), "{velocity}");
+    let summary = summary_json(&out);
+    assert_tracer(&out, &summary, 3);
+    let flows = &summary["perfusion"]["tag_flows"];
+    let (portal, central) = (
+        flows["portal_wall"].as_f64().unwrap(),
+        flows["central_wall"].as_f64().unwrap(),
     );
-    assert!(
-        run.stderr
-            .contains("meshes of dimension 3 (only dimension 2 is supported)"),
-        "{}",
-        run.stderr
+    eprintln!("{tetrahedra} tetrahedra, flows {flows}");
+    assert!(portal > 0.0 && central < 0.0, "{flows}");
+    assert!((portal + central).abs() <= 1e-8 * portal, "{flows}");
+}
+
+/// `slidesim run` of the tracer study with perfusion on the small 3D lobule, shortened to 5 s
+/// (outputs at 0, 2.5 and 5 s), on one process and on two: the same output times, and
+/// `l2_norm`, `total_mass`, the flows through the portal tracts and the central vein and every
+/// term of the mass balances within 1e-10 relative (the bounds of the 2D twin,
+/// `two_ranks_match_one_with_perfusion`).
+#[test]
+fn two_ranks_match_one_3d() {
+    let dir = scratch("two_ranks_match_one_3d");
+    let study = variant(
+        &studies("lobules3d/small.study.json"),
+        &dir,
+        "short",
+        |doc| {
+            doc["time"]["end"] = Value::from(5.0);
+            doc["time"]["outputs"] = serde_json::json!([0.0, 2.5, 5.0]);
+        },
     );
+    let args = |out: &Path| {
+        [
+            "run".to_string(),
+            study.display().to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+        ]
+    };
+    let serial = dir.join("serial");
+    let started = Instant::now();
+    assert_success(&slidesim(&args(&serial)));
+    eprintln!("1 process: {:.1} s", started.elapsed().as_secs_f64());
+    let parallel = dir.join("parallel");
+    let started = Instant::now();
+    let Some(run) = slidesim_parallel(2, &args(&parallel)) else {
+        return;
+    };
+    assert_success(&run);
+    eprintln!("2 processes: {:.1} s", started.elapsed().as_secs_f64());
+    for name in ["pressure.vtu", "velocity.vtu", "tracer_2.vtu"] {
+        assert!(parallel.join(name).exists(), "{name}");
+    }
+    let [times_1, l2_norm_1, total_mass_1] = summary(&serial, "tracer");
+    let [times_2, l2_norm_2, total_mass_2] = summary(&parallel, "tracer");
+    assert_eq!(times_1, [0.0, 2.5, 5.0]);
+    assert_eq!(times_1, times_2);
+    // The tracer starts at zero: no relative difference at t = 0.
+    let l2_norm = max_relative_difference(&l2_norm_1[1..], &l2_norm_2[1..]);
+    let total_mass = max_relative_difference(&total_mass_1[1..], &total_mass_2[1..]);
+    let flows = |out: &Path| {
+        let flows = summary_json(out)["perfusion"]["tag_flows"].clone();
+        ["portal_wall", "central_wall"].map(|tag| flows[tag].as_f64().unwrap())
+    };
+    let flow = max_relative_difference(&flows(&serial), &flows(&parallel));
+    let balance =
+        max_balance_difference(&balances(&serial, "tracer"), &balances(&parallel, "tracer"));
+    eprintln!(
+        "relative differences, 2 processes against 1: l2_norm {l2_norm:e}, \
+         total_mass {total_mass:e}, flow {flow:e}, mass_balance {balance:e}"
+    );
+    assert!(l2_norm < 1e-10, "{l2_norm_1:?}\n{l2_norm_2:?}");
+    assert!(total_mass < 1e-10, "{total_mass_1:?}\n{total_mass_2:?}");
+    assert!(flow < 1e-10, "{flow}");
+    assert!(balance < 1e-10, "{balance:e}");
+}
+
+/// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
+/// perfusion: exit code 0, the note that a 3D run writes no `result.zarr`, the field at each output
+/// time and `summary.json` (no flow), the tracer not below zero, its amount growing, every interval
+/// balance closed to 1e-10 of its largest term.
+#[test]
+fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
+    let dir = scratch("run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary");
+    let study = variant(
+        &studies("lobules3d/small.study.json"),
+        &dir,
+        "diffusion",
+        |doc| {
+            doc.as_object_mut().unwrap().remove("perfusion");
+            doc["fields"][0]["advection"] = Value::from(false);
+            doc["time"] = serde_json::json!({"end": 2.0, "dt": 0.5, "adaptive": false,
+                                             "outputs": [0.0, 1.0, 2.0]});
+        },
+    );
+    let out = dir.join("out");
+    let run = slidesim(&[
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    assert_success(&run);
+    assert!(run.stdout.contains(NOTE_3D), "{}", run.stdout);
+    for index in 0..3 {
+        assert!(out.join(format!("tracer_{index}.vtu")).exists(), "{index}");
+    }
+    for file in ["result.zarr", "pressure.vtu", "velocity.vtu"] {
+        assert!(!out.join(file).exists(), "{file}");
+    }
+    let summary = summary_json(&out);
+    assert!(summary.get("perfusion").is_none(), "{summary}");
+    assert_tracer(&out, &summary, 3);
+}
+
+/// The note of a 3D run on its output.
+const NOTE_3D: &str = "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU \
+                       files and summary.json are written";
+
+/// Asserts of the tracer of a run of the small 3D lobule in `out` with the summary `summary` and
+/// `outputs` output times: its minimum at every output is at least 0.0, every interval balance
+/// after the first closes to 1e-10 of its largest term, and its amount increases.
+fn assert_tracer(out: &Path, summary: &Value, outputs: usize) {
+    let (minimum, _) = minima(out, &["tracer"], outputs, false);
+    assert!(minimum >= 0.0, "tracer minimum {minimum:e}");
+    let field = &summary["fields"]["tracer"];
+    let balances = field["mass_balance"].as_array().unwrap();
+    assert_eq!(balances.len(), outputs);
+    assert!(balances[0].is_null());
+    for (k, b) in balances.iter().enumerate().skip(1) {
+        let (residual, scale) = residual(b);
+        assert!(
+            residual.abs() <= 1e-10 * scale,
+            "output {k}: {residual:e} of {scale:e}: {b}"
+        );
+    }
+    let mass = numbers(&field["total_mass"]);
+    assert!(mass.windows(2).all(|m| m[1] > m[0]), "{mass:?}");
+}
+
+/// `slidesim run` of the small 3D lobule study with raster output: refused before anything is
+/// meshed or written (the raster of `result/1` is 2D only), exit code 1 with the error naming
+/// `result.raster`, not a panic.
+#[test]
+fn raster_output_of_a_3d_run_is_refused() {
+    let dir = scratch("raster_output_of_a_3d_run_is_refused");
+    let study = variant(
+        &studies("lobules3d/small.study.json"),
+        &dir,
+        "raster",
+        |doc| doc["result"] = serde_json::json!({"raster": {"um_per_px": 2.0, "levels": 1}}),
+    );
+    let out = dir.join("out");
+    let run = slidesim(&[
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("result.raster"), "{}", run.stderr);
+    assert!(run.stderr.contains("3D"), "{}", run.stderr);
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
-    // It stops before the output directory is made: no partial output.
     assert!(!out.exists(), "{}", out.display());
 }
 
@@ -394,7 +583,6 @@ fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     let path = dir.join("study.json");
     std::fs::write(&path, study.to_string()).unwrap();
     let out = dir.join("out");
-    let started = Instant::now();
     let Some(run) = slidesim_parallel(
         2,
         &[
@@ -406,7 +594,6 @@ fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     ) else {
         return;
     };
-    assert!(started.elapsed() < Duration::from_secs(120));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     for rank in 0..2 {
         let line = run

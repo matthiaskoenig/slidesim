@@ -25,11 +25,12 @@
 //!   rename), so a reader of a store being written sees every index below `written` complete.
 //!   The last output time sets `complete`. A run which ends early leaves `complete` false.
 //!
-//! Process 0 writes the store; the others take part in the gathers ([`mesh::Mesh::canonical`],
-//! [`mesh::Mesh::gather_vertex_values`], [`mesh::Mesh::gather_element_values`]). Every error of
-//! the writer is met by every process and carries the context [`OnEveryProcess`] (process 0
-//! tells the others when it cannot write). The writer only reads the simulation: a run with a
-//! store has the same results as one without.
+//! Process 0 writes the store, its chunks on the threads of the run ([`Simulation::parallel`]; the
+//! bytes of a chunk do not depend on their number); the others take part in the gathers
+//! ([`mesh::Mesh::canonical`], [`mesh::Mesh::gather_vertex_values`],
+//! [`mesh::Mesh::gather_element_values`]). Every error of the writer is met by every process and
+//! carries the context [`OnEveryProcess`] (process 0 tells the others when it cannot write). The
+//! writer only reads the simulation: a run with a store has the same results as one without.
 
 use std::path::Path;
 #[cfg(not(target_os = "wasi"))]
@@ -40,6 +41,8 @@ use contracts::{RESULT_VERSION, ResultField, ResultMeta, ResultTag};
 #[cfg(not(target_os = "wasi"))]
 use mesh::CanonicalTag;
 use mesh::{CanonicalMesh, MeshError};
+#[cfg(not(target_os = "wasi"))]
+use parallel::Parallel;
 use petsc::Comm;
 #[cfg(not(target_os = "wasi"))]
 use serde_json::Value;
@@ -77,9 +80,12 @@ pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot write res
 #[cfg(target_os = "wasi")]
 pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot set up the result arrays");
 
-/// Writes the store of a run, output time by output time (see the module).
+/// Writes the store of a run, output time by output time (see the module); nothing for a 3D
+/// mesh.
 #[cfg(not(target_os = "wasi"))]
 pub struct ResultWriter {
+    /// Whether the run has a store: a 2D mesh.
+    stored: bool,
     /// The store, on process 0.
     store: Option<Store>,
     /// The output times, `time.outputs` of the study.
@@ -103,6 +109,9 @@ struct Store {
     /// The raster pyramid, with its arrays `raster/<field>/<level>` of each field (in the order
     /// of the fields) and level.
     raster: Option<(Raster, Vec<Vec<Array<FilesystemStore>>>)>,
+    /// The threads the chunks are written on, and the codec options of as many.
+    parallel: Parallel,
+    options: CodecOptions,
 }
 
 /// Everything in a store ([`read_result`]).
@@ -145,10 +154,16 @@ impl ResultLayout {
     /// see the module): `Some` on process 0, `None` on the others. Makes the canonical mesh,
     /// which the gathers of the vertex values need first. Collective.
     ///
-    /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
-    /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, a
-    /// raster which cannot be made.
+    /// Errors (on every process): a 3D mesh (`result/1` holds triangles), a tag or a cell value
+    /// whose name cannot name an array (empty, with a `/`, `.` or `..`, starting with `__`, or a
+    /// cell value `element`), the gathers, a raster which cannot be made.
     pub fn new(simulation: &Simulation, study: &Path) -> Result<Option<ResultLayout>> {
+        if simulation.mesh().dimension() != 2 {
+            return Err(
+                anyhow!("no result layout for a 3D mesh (result/1 holds triangles)")
+                    .context(CANNOT_WRITE),
+            );
+        }
         let comm = simulation.mesh().finest().comm();
         let names = simulation.cell_value_names();
         check_names(simulation.mesh().tags(), &names).map_err(|e| e.context(CANNOT_WRITE))?;
@@ -228,25 +243,39 @@ impl ResultWriter {
     /// (only its file name is kept): an earlier store there is removed whole, then the mesh, the
     /// output times and the arrays of the fields and the cells are written, no output time yet
     /// (`written` 0). Makes the canonical mesh, which the gathers of the vertex values need
-    /// first. `out` is created if missing. Collective.
+    /// first. `out` is created if missing. On a 3D mesh it makes no store (`result/1` holds
+    /// triangles), and [`ResultWriter::write`] writes nothing. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, the
     /// store cannot be written.
     pub fn create(out: &Path, simulation: &Simulation, study: &Path) -> Result<ResultWriter> {
-        let comm = simulation.mesh().finest().comm();
         let times = simulation.study().time.outputs.clone();
+        if simulation.mesh().dimension() != 2 {
+            return Ok(ResultWriter {
+                stored: false,
+                store: None,
+                times,
+                next: 0,
+            });
+        }
+        let comm = simulation.mesh().finest().comm();
+        let parallel = simulation.parallel();
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
-            Store::create(
-                &out.join(RESULT_STORE),
-                layout.meta,
-                &layout.canonical,
-                layout.cell_elements,
-                layout.raster,
-            )
+            parallel.run(|| {
+                Store::create(
+                    &out.join(RESULT_STORE),
+                    layout.meta,
+                    &layout.canonical,
+                    layout.cell_elements,
+                    layout.raster,
+                    parallel.clone(),
+                )
+            })
         });
         let store = on_every_process(&comm, store.transpose())?;
         Ok(ResultWriter {
+            stored: true,
             store,
             times,
             next: 0,
@@ -255,8 +284,8 @@ impl ResultWriter {
 
     /// Writes the output time `index` of `simulation`, which is there (the index
     /// [`Simulation::next_output`] returned last): each field at the canonical vertices and each
-    /// cell value, then `written = index + 1`, and `complete` with the last output time. The
-    /// output times are written in turn, from 0. Collective.
+    /// cell value, then `written = index + 1`, and `complete` with the last output time; nothing
+    /// without a store (a 3D mesh). The output times are written in turn, from 0. Collective.
     ///
     /// Errors (on every process): `index` is not the output time to write next or the
     /// simulation is not at it, the gathers, the store cannot be written.
@@ -273,6 +302,10 @@ impl ResultWriter {
                 simulation.time()
             )));
         }
+        if !self.stored {
+            self.next += 1;
+            return Ok(());
+        }
         let comm = simulation.mesh().finest().comm();
         let mesh = simulation.mesh();
         // Process 0 writes what it gets until it fails; every process takes part in every
@@ -283,7 +316,8 @@ impl ResultWriter {
             let values = simulation.field_values(field)?;
             let gathered = mesh.gather_vertex_values(&values).map_err(mesh_error)?;
             if let (Some(values), Some(store), Ok(())) = (gathered, &self.store, &written) {
-                written = store_row(&store.fields[field], t, &values)
+                written = store
+                    .write_row(&store.fields[field], t, &values)
                     .and_then(|()| store.write_raster(field, t, &values));
             }
         }
@@ -317,13 +351,15 @@ fn cannot_write(message: String) -> anyhow::Error {
 impl Store {
     /// Makes the store in the directory `dir` (removed first, if there): the root attributes
     /// `meta`, the mesh `canonical`, the output times and the arrays of the fields and of the
-    /// cells of the elements `cell_elements`.
+    /// cells of the elements `cell_elements`, its chunks written on the threads of `parallel`
+    /// (in the pool: in [`Parallel::run`]).
     fn create(
         dir: &Path,
         meta: ResultMeta,
         canonical: &CanonicalMesh,
         cell_elements: Vec<u64>,
         raster: Option<Raster>,
+        parallel: Parallel,
     ) -> Result<Store> {
         if dir.is_dir() {
             std::fs::remove_dir_all(dir)
@@ -335,6 +371,7 @@ impl Store {
         .with_context(|| format!("cannot remove the earlier {}", dir.display()))?;
         std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
         let storage = Arc::new(FilesystemStore::new(dir)?);
+        let options = codec_options(&parallel);
         let store = Store {
             dir: dir.to_path_buf(),
             meta,
@@ -342,7 +379,10 @@ impl Store {
             cells: Vec::new(),
             cell_elements,
             raster: None,
+            parallel,
+            options,
         };
+        let options = &store.options;
         store.write_meta()?;
         let groups = ["/mesh", "/mesh/tags", "/fields", "/cells"];
         for group in groups
@@ -357,18 +397,30 @@ impl Store {
             new_array(storage, path, shape.clone(), shape, data_type)
         };
         let t = store.meta.times.len() as u64;
-        whole(&storage, "/time", vec![t], data_type::float64())?
-            .store_chunk(&[0], store.meta.times.as_slice())?;
+        whole(&storage, "/time", vec![t], data_type::float64())?.store_chunk_opt(
+            &[0],
+            store.meta.times.as_slice(),
+            options,
+        )?;
         let v = canonical.vertices.len() as u64;
         let vertices: Vec<f64> = canonical.vertices.iter().flatten().copied().collect();
-        whole(&storage, "/mesh/vertices", vec![v, 2], data_type::float64())?
-            .store_chunk(&[0, 0], vertices)?;
+        whole(&storage, "/mesh/vertices", vec![v, 2], data_type::float64())?.store_chunk_opt(
+            &[0, 0],
+            vertices,
+            options,
+        )?;
         let n = canonical.triangles.len() as u64;
         let triangles: Vec<u32> = canonical.triangles.iter().flatten().copied().collect();
-        whole(&storage, "/mesh/triangles", vec![n, 3], data_type::uint32())?
-            .store_chunk(&[0, 0], triangles)?;
-        whole(&storage, "/mesh/element", vec![n], data_type::uint64())?
-            .store_chunk(&[0], canonical.element.as_slice())?;
+        whole(&storage, "/mesh/triangles", vec![n, 3], data_type::uint32())?.store_chunk_opt(
+            &[0, 0],
+            triangles,
+            options,
+        )?;
+        whole(&storage, "/mesh/element", vec![n], data_type::uint64())?.store_chunk_opt(
+            &[0],
+            canonical.element.as_slice(),
+            options,
+        )?;
         for tag in &canonical.tags {
             let path = format!("/mesh/tags/{}", tag.name);
             match tag.dim {
@@ -376,7 +428,7 @@ impl Store {
                     let k = tag.triangles.len() as u64;
                     let array = whole(&storage, &path, vec![k], data_type::uint32())?;
                     if k > 0 {
-                        array.store_chunk(&[0], tag.triangles.as_slice())?;
+                        array.store_chunk_opt(&[0], tag.triangles.as_slice(), options)?;
                     }
                 }
                 1 => {
@@ -384,7 +436,7 @@ impl Store {
                     let edges: Vec<u32> = tag.edges.iter().flatten().copied().collect();
                     let array = whole(&storage, &path, vec![k, 2], data_type::uint32())?;
                     if k > 0 {
-                        array.store_chunk(&[0, 0], edges)?;
+                        array.store_chunk_opt(&[0, 0], edges, options)?;
                     }
                 }
                 _ => {}
@@ -393,7 +445,7 @@ impl Store {
         let c = store.cell_elements.len() as u64;
         let elements = whole(&storage, "/cells/element", vec![c], data_type::uint64())?;
         if c > 0 {
-            elements.store_chunk(&[0], store.cell_elements.as_slice())?;
+            elements.store_chunk_opt(&[0], store.cell_elements.as_slice(), options)?;
         }
         let per_time = |path: String, n: u64| {
             new_array(
@@ -456,8 +508,9 @@ impl Store {
         for (array, level) in arrays[field].iter().zip(raster.pyramid(values)) {
             let shape = array.shape();
             let subset = ArraySubset::new_with_ranges(&[t..t + 1, 0..shape[1], 0..shape[2]]);
-            array
-                .store_array_subset_opt(&subset, level, &one_thread())
+            let options = &self.options;
+            self.parallel
+                .run(|| array.store_array_subset_opt(&subset, level, options))
                 .with_context(|| format!("cannot write {} at {t}", array.path()))?;
         }
         Ok(())
@@ -473,9 +526,20 @@ impl Store {
         let width = self.cells.len();
         for (k, array) in self.cells.iter().enumerate() {
             let column: Vec<f64> = table.iter().skip(k).step_by(width).copied().collect();
-            store_row(array, t, &column)?;
+            self.write_row(array, t, &column)?;
         }
         Ok(())
+    }
+
+    /// Writes `values` as the row `t` of the `[T, n]` array `array` (its chunk `[t, 0]`).
+    fn write_row(&self, array: &Array<FilesystemStore>, t: u64, values: &[f64]) -> Result<()> {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let options = &self.options;
+        self.parallel
+            .run(|| array.store_chunk_opt(&[t, 0], values, options))
+            .with_context(|| format!("cannot write {} at {t}", array.path()))
     }
 
     /// Writes the root attributes, the [`ResultMeta`], atomically: into a file beside
@@ -499,21 +563,11 @@ impl Store {
     }
 }
 
-/// `values`, the row `t` of the `[T, n]` array `array` (its chunk `[t, 0]`), on this thread.
+/// The codec options of the writer: as many threads as `parallel` has, beside the threads of the
+/// other processes of the run.
 #[cfg(not(target_os = "wasi"))]
-fn store_row(array: &Array<FilesystemStore>, t: u64, values: &[f64]) -> Result<()> {
-    if values.is_empty() {
-        return Ok(());
-    }
-    array
-        .store_chunk_opt(&[t, 0], values, &one_thread())
-        .with_context(|| format!("cannot write {} at {t}", array.path()))
-}
-
-/// The codec options of the writer: one thread, beside the processes of the run on their cores.
-#[cfg(not(target_os = "wasi"))]
-fn one_thread() -> CodecOptions {
-    CodecOptions::default().with_concurrent_target(1)
+fn codec_options(parallel: &Parallel) -> CodecOptions {
+    CodecOptions::default().with_concurrent_target(parallel.threads())
 }
 
 /// The array `path` of `storage` of shape `shape`, chunks `chunks` (each at least 1) and data

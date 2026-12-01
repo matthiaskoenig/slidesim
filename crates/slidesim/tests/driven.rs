@@ -1,23 +1,20 @@
 //! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
-//! `cells`): conservation, non-negativity, the parallel
+//! `cells`): conservation and non-negativity (also on tetrahedra), the parallel
 //! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
-//! field, outputs off the grid of the split steps, and the errors of a failing cell and of a
-//! step which cannot be taken.
+//! field, outputs off the grid of the split steps, the errors of a failing cell and of a step
+//! which cannot be taken, and the same bytes from runs alike.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use common::{
-    cells_by_centroid, points_by_position, relative_difference, variant, vtu_array, vtu_names,
+    Files, cells_by_centroid, files_below, minima, numbers, points_by_position,
+    relative_difference, residual, summary_json, variant, vtu_array,
 };
 use serde_json::{Value, json};
 use test_support::{Mpiexec, Run, run_with_timeout};
-
-/// How long one run may take.
-const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The linear model (`A_ext` taken up into `A`, `uptake_rate = k (A_ext - A)`) on the toy
 /// lobule.
@@ -28,6 +25,15 @@ const SPT_TOY: &str = "studies/cells_toy/spt.study.json";
 
 /// The linear model on the generated lobule.
 const LOBULE: &str = "studies/lobules/linear.study.json";
+
+/// The SPT model on the generated lobule, on the batched path.
+const SPT_LOBULE: &str = "studies/lobules/spt_batched.study.json";
+
+/// The linear model on the tiny 3D lobule (tetrahedra, `tiny.scene.json`), on the batched path.
+const LINEAR_3D: &str = "studies/lobules3d/linear.study.json";
+
+/// The SPT model on the tiny 3D lobule (tetrahedra, `tiny.scene.json`), on the batched path.
+const SPT_3D: &str = "studies/lobules3d/spt.study.json";
 
 /// The first-order uptake model in the straight channel.
 const CHANNEL: &str = "studies/channel/study.json";
@@ -50,13 +56,19 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The threads of the runs of the tests: one, the tests run beside each other.
+fn one_thread(petsc: &petsc::Petsc) -> simulation::Threads {
+    simulation::Threads::from_options(Some(1), None, &petsc.comm()).unwrap()
+}
+
 /// The C compiler cache of the tests: in the target directory, not the user's cache.
 fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
 /// `slidesim run <study> --out <out>` on `ranks` processes (one without `mpiexec`) with the
-/// environment variables `env`; `None` for several processes without `mpiexec`.
+/// environment variables `env`, on one thread per process unless `env` sets `SLIDESIM_THREADS`
+/// (the tests run beside each other); `None` for several processes without `mpiexec`.
 fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Option<Run> {
     let program = env!("CARGO_BIN_EXE_slidesim");
     let mut cmd = if ranks == 1 {
@@ -76,8 +88,9 @@ fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Optio
     ])
     .env_remove("LD_LIBRARY_PATH")
     .env("SBMLSIM_C_CACHE", c_cache())
+    .env("SLIDESIM_THREADS", "1")
     .envs(env.iter().copied());
-    let run = run_with_timeout(cmd, TIMEOUT);
+    let run = run_with_timeout(cmd);
     assert!(
         run.status.is_some(),
         "timed out:\n{}\n{}",
@@ -103,42 +116,132 @@ fn assert_success(run: &Run) {
     );
 }
 
+/// Runs `study` (its files in `dir`) on `ranks` processes, once with each of `threads` threads
+/// per process (a number may repeat: a run again alike), and asserts that `result.zarr` is the
+/// same in each run, byte for byte, and `summary.json` but for the wall times and the threads.
+/// Returns the files of `result.zarr` of the first run; `None` where several processes need an
+/// `mpiexec` there is not.
+fn bitwise_across_threads(
+    dir: &Path,
+    study: &Path,
+    ranks: usize,
+    threads: &[usize],
+) -> Option<Files> {
+    let mut runs: Vec<(usize, Files, String)> = Vec::new();
+    for (i, &threads) in threads.iter().enumerate() {
+        let out = dir.join(format!("{ranks}_processes_run_{i}_{threads}_threads"));
+        let env = [("SLIDESIM_THREADS", threads.to_string())];
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let run = run_on(ranks, study, &out, &env)?;
+        assert_success(&run);
+        assert_eq!(summary_json(&out)["threads"]["count"], threads);
+        let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+        runs.push((
+            threads,
+            files_below(&out.join("result.zarr")),
+            test_support::without_run_details(&text),
+        ));
+    }
+    let names =
+        |files: &Files| -> Vec<PathBuf> { files.iter().map(|(path, _)| path.clone()).collect() };
+    let (_, one, one_summary) = &runs[0];
+    for (threads, files, summary) in &runs[1..] {
+        assert_eq!(
+            names(one),
+            names(files),
+            "{ranks} processes, {threads} threads"
+        );
+        for ((path, a), (_, b)) in one.iter().zip(files) {
+            assert!(
+                a == b,
+                "{} differs on {ranks} processes of {threads} threads",
+                path.display()
+            );
+        }
+        assert_eq!(one_summary, summary, "{ranks} processes, {threads} threads");
+    }
+    Some(runs.swap_remove(0).1)
+}
+
+/// The driven coupling on the generated lobule (the SPT model, on the batched path) for 10 min,
+/// on 1 and on 4 threads per process: `result.zarr` the same, byte for byte, every field and the
+/// cells, and `summary.json` but for the wall times and the threads; on 1 process and on 2
+/// (where the cells of each process are advanced on its threads). Local only (about 80 s).
+#[test]
+fn driven_bitwise_across_threads() {
+    let dir = scratch("driven_bitwise_across_threads");
+    let study = variant(&testdata(SPT_LOBULE), &dir, "ten_minutes", |doc| {
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+    });
+    for ranks in [1, 2] {
+        let Some(files) = bitwise_across_threads(&dir, &study, ranks, &[1, 4]) else {
+            return;
+        };
+        assert!(
+            files.iter().any(|(path, _)| path.starts_with("cells")),
+            "{:?}",
+            files.iter().map(|(path, _)| path).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The transport alone (advection, diffusion and the limiter of a field with a Dirichlet inflow,
+/// `lobules/linear.study.json` without its cells) on the generated lobule for 10 min, on 1, 2, 3
+/// and 4 threads of 1 process and on 1 and 2 threads of each of 2 processes: `result.zarr` and
+/// `summary.json` the same within each process count, as `driven_bitwise_across_threads`. The
+/// threads take the limiter, the values of the Jacobian and the multiply of every matrix
+/// PETSc multiplies with. Local only.
+#[test]
+fn transport_bitwise_across_threads() {
+    let dir = scratch("transport_bitwise_across_threads");
+    let study = variant(&testdata(LOBULE), &dir, "transport", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+    });
+    for (ranks, threads) in [(1, &[1, 2, 3, 4][..]), (2, &[1, 2][..])] {
+        if bitwise_across_threads(&dir, &study, ranks, threads).is_none() {
+            return;
+        }
+    }
+}
+
+/// The SPT model on the toy lobule (perfusion, the transport of its fields and the cells by the
+/// driven coupling) for 30 s, run 4 times alike on `ranks` processes of 1 thread: `result.zarr`
+/// and `summary.json` the same in every run, as `driven_bitwise_across_threads`. A sum in the
+/// order in which the messages of 2 or more processes arrive shows as a difference of the last
+/// digits in most pairs of runs, so 4 runs leave it a small chance to pass. The test samples
+/// that order, it does not force it: it relies on the arrival order varying by itself from run
+/// to run (it did, 4 runs of 4, before the fix, on a shared machine). On idle cores with each
+/// process bound to its own, the order can stay the same, and a sum in arrival order could then
+/// pass; a check which reorders the messages on purpose needs a PETSc of its own.
+fn reproducible_on(ranks: usize) {
+    let dir = scratch(&format!("reproducible_on_{ranks}_processes"));
+    let study = variant(&testdata(SPT_TOY), &dir, "half_a_minute", |doc| {
+        doc["time"]["end"] = json!(30.0);
+        doc["time"]["outputs"] = json!([0.0, 15.0, 30.0]);
+    });
+    if let Some(files) = bitwise_across_threads(&dir, &study, ranks, &[1; 4]) {
+        assert!(files.iter().any(|(path, _)| path.starts_with("cells")));
+    }
+}
+
+/// [`reproducible_on`] 3 processes. Local only.
+#[test]
+fn runs_on_three_processes_are_reproducible() {
+    reproducible_on(3);
+}
+
+/// [`reproducible_on`] 4 processes. Local only.
+#[test]
+fn runs_on_four_processes_are_reproducible() {
+    reproducible_on(4);
+}
+
 /// Whether the stderr of an `mpiexec` run tells of `MPI_Abort`.
 fn aborted(stderr: &str) -> bool {
     stderr.to_lowercase().contains("mpi_abort")
-}
-
-fn summary(out: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
-}
-
-fn numbers(value: &Value) -> Vec<f64> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("not an array: {value}"))
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect()
-}
-
-/// The terms of a mass balance of `summary.json` and its residual: storage minus the sum of
-/// the others, and the largest term.
-fn residual(balance: &Value) -> (f64, f64) {
-    let term = |name: &str| balance[name].as_f64().unwrap();
-    let mut terms = vec![
-        term("source"),
-        term("exchange"),
-        term("positivity"),
-        -term("advection_defect"),
-    ];
-    for inflow in balance["boundary"].as_object().unwrap().values() {
-        for part in ["advective", "diffusive", "resupply"] {
-            terms.push(inflow[part].as_f64().unwrap());
-        }
-    }
-    let storage = term("storage_rate");
-    let scale = terms.iter().fold(storage.abs(), |m, t| m.max(t.abs()));
-    (storage - terms.iter().sum::<f64>(), scale)
 }
 
 /// The sum of the inflow through the walls of a mass balance (the resupply included).
@@ -209,7 +312,7 @@ fn driven_conservation() {
     let dir = scratch("driven_conservation");
     let out = dir.join("out");
     run(&testdata(CELLS_TOY), &out);
-    assert_conserved(&summary(&out));
+    assert_conserved(&summary_json(&out));
 }
 
 /// [`driven_conservation`] on the mesh which slidesim generates for one lobule.
@@ -218,76 +321,93 @@ fn driven_conservation_on_generated_lobule() {
     let dir = scratch("driven_conservation_on_generated_lobule");
     let out = dir.join("out");
     run(&testdata(LOBULE), &out);
-    assert_conserved(&summary(&out));
+    assert_conserved(&summary_json(&out));
 }
 
-/// The smallest value of the fields of `study` (their ids `fields`) and of the states of the
-/// cells at every output of the run in `out`: the accumulators of the exchange (`__exchange`,
-/// signed by their nature) and the parameters of the cells left out.
-fn minima(out: &Path, fields: &[&str], outputs: usize) -> (f64, f64) {
-    let (mut field_min, mut cell_min) = (f64::INFINITY, f64::INFINITY);
-    for index in 0..outputs {
-        for id in fields {
-            let values = vtu_array(&out.join(format!("{id}_{index}.vtu")), &format!("{id}.mM"));
-            field_min = values.iter().fold(field_min, |m, v| m.min(*v));
-        }
-        let path = out.join(format!("cells_{index}.vtu"));
-        for name in vtu_names(&path) {
-            if name.ends_with("__exchange") {
-                continue;
-            }
-            let values = vtu_array(&path, &name);
-            cell_min = values
-                .iter()
-                .filter(|v| !v.is_nan())
-                .fold(cell_min, |m, v| m.min(*v));
-        }
-    }
-    (field_min, cell_min)
-}
-
-/// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the
-/// model as published), 10 and 100 (filling, then dying within minutes): the minimum of every
-/// field and of every state of the cells is not below zero at any output, the drive of the cells
-/// was never clamped at zero (the guard that never fires), and every interval balance closes to
-/// 1e-10 of its largest term; the summary counts the 15 split steps of the run and the passes
-/// over them, and the safety-net retakes of the fields next to their fallbacks.
+/// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the model
+/// as published), 10 and 100 (filling, then dying within minutes): the minimum of every field and
+/// of every state of the cells is not below zero at any output, no step of a field was taken again
+/// with backward Euler, the amount the steps added by setting values below zero within the
+/// tolerance of the solves to zero is within that tolerance of the amount of the field, the drive
+/// of the cells was never clamped at zero (the guard that never fires), and every interval balance
+/// closes to 1e-10 of its largest term; the summary counts the 15 split steps of the run and the
+/// passes over them, and the safety-net retakes of the fields next to their fallbacks.
 #[test]
 fn driven_non_negative() {
     for f in [1.0, 10.0, 100.0] {
-        non_negative("driven_non_negative", f, 1);
+        non_negative(SPT_TOY, "driven_non_negative", f, 1);
     }
 }
 
 /// [`driven_non_negative`] with `f_metabolism` 100 on 2 processes.
 #[test]
 fn driven_non_negative_on_2_processes() {
-    non_negative("driven_non_negative_on_2_processes", 100.0, 2);
+    non_negative(SPT_TOY, "driven_non_negative_on_2_processes", 100.0, 2);
 }
 
-/// The run of [`driven_non_negative`] with `f_metabolism` `f` on `ranks` processes (skipped
-/// without `mpiexec`), in the directory of the test `test`.
-fn non_negative(test: &str, f: f64, ranks: usize) {
+/// [`driven_conservation`] on the tiny 3D lobule (tetrahedra, `tiny.scene.json`).
+#[test]
+fn driven_conservation_3d() {
+    let dir = scratch("driven_conservation_3d");
+    let out = dir.join("out");
+    run(&testdata(LINEAR_3D), &out);
+    assert_conserved(&summary_json(&out));
+}
+
+/// [`driven_conservation_3d`] with the cells on the engine (`"solver": "engine"`, one model per
+/// cell, the records of the engine of the 3D geometry) in place of the batched kernel.
+#[test]
+fn driven_conservation_3d_engine() {
+    let dir = scratch("driven_conservation_3d_engine");
+    let study = variant(&testdata(LINEAR_3D), &dir, "engine", |doc| {
+        assert_eq!(doc["cells"]["solver"], "batched");
+        doc["cells"]["solver"] = json!("engine");
+    });
+    let out = dir.join("out");
+    run(&study, &out);
+    assert_conserved(&summary_json(&out));
+}
+
+/// [`driven_non_negative`] on the tiny 3D lobule (tetrahedra, `tiny.scene.json`), with
+/// `f_metabolism` 1 and 100.
+#[test]
+fn driven_non_negative_3d() {
+    for f in [1.0, 100.0] {
+        non_negative(SPT_3D, "driven_non_negative_3d", f, 1);
+    }
+}
+
+/// [`driven_non_negative_3d`] with `f_metabolism` 100 on 2 processes.
+#[test]
+fn driven_non_negative_3d_on_2_processes() {
+    non_negative(SPT_3D, "driven_non_negative_3d_on_2_processes", 100.0, 2);
+}
+
+/// The run of [`driven_non_negative`] of the SPT study `study` with `f_metabolism` `f` on `ranks`
+/// processes (skipped without `mpiexec`), in the directory of the test `test`.
+fn non_negative(study: &str, test: &str, f: f64, ranks: usize) {
     let dir = scratch(&format!("{test}_{f}"));
     let name = format!("f_metabolism_{f}");
-    let study = variant(&testdata(SPT_TOY), &dir, &name, |doc| {
+    let study = variant(&testdata(study), &dir, &name, |doc| {
         let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
         parameters.push(json!({"id": "f_metabolism", "value": f}));
         doc["time"] = json!({"end": 900.0, "dt": 15.0, "adaptive": false,
                               "outputs": [0.0, 300.0, 600.0, 900.0]});
     });
     let out = dir.join(&name);
+    let start = std::time::Instant::now();
     let Some(run) = run_on(ranks, &study, &out, &[]) else {
         return;
     };
+    let wall = start.elapsed().as_secs_f64();
     assert_success(&run);
-    let summary = summary(&out);
-    let (fields, cells) = minima(&out, &["S", "P"], 4);
+    let summary = summary_json(&out);
+    let (fields, cells) = minima(&out, &["S", "P"], 4, true);
     let c = &summary["cells"];
     eprintln!(
-        "f_metabolism {f} on {ranks} processes: field minimum {fields:e}, cell minimum {cells:e}, \
-         split steps {}, passes {}, halvings {}, unconverged {}, fallbacks S {} P {}, recovered \
-         S {} P {}",
+        "{test}, f_metabolism {f} on {ranks} processes in {wall:.1} s: field minimum {fields:e}, \
+         cell minimum {cells:e}, split steps {}, passes {}, halvings {}, unconverged {}, \
+         fallbacks S {} P {}, recovered S {} P {}",
         c["split_steps"],
         c["passes"],
         c["halvings"],
@@ -306,11 +426,15 @@ fn non_negative(test: &str, f: f64, ranks: usize) {
         c["passes"]["total"].as_u64().unwrap() >= 15,
         "f_metabolism {f}"
     );
+    let rtol = summary["solver"]["linear_rtol"].as_f64().unwrap();
     for id in ["S", "P"] {
         let field = &summary["fields"][id];
         for key in ["fallbacks", "recovered_steps", "shortened_attempts"] {
             assert_eq!(field[key].as_array().unwrap().len(), 4, "{id} {key}");
         }
+        // No step went below the tolerance of the solves, to be taken again with backward
+        // Euler (the count since t = 0, at the last output).
+        assert_eq!(field["fallbacks"][3], 0, "f_metabolism {f}, {id}");
         for b in field["mass_balance"].as_array().unwrap().iter().skip(1) {
             let (residual, scale) = residual(b);
             assert!(
@@ -318,6 +442,63 @@ fn non_negative(test: &str, f: f64, ranks: usize) {
                 "f_metabolism {f}, {id}: {residual:e} of {scale:e}"
             );
         }
+        // The minima above are those of the steps, which set the values below zero within the
+        // tolerance of the solves to zero: the amount this added over the run (its `positivity`
+        // over each interval) is within that tolerance of the largest amount of the field, so
+        // no step undershot.
+        let times = numbers(&field["times"]);
+        let clamped: f64 = field["mass_balance"].as_array().unwrap()[1..]
+            .iter()
+            .zip(times.windows(2))
+            .map(|(b, t)| b["positivity"].as_f64().unwrap() * (t[1] - t[0]))
+            .sum();
+        let mass = numbers(&field["total_mass"])
+            .iter()
+            .fold(0.0_f64, |m, x| m.max(*x));
+        eprintln!("f_metabolism {f}, {id}: set to zero {clamped:e} of the amount {mass:e}");
+        assert!(
+            clamped <= rtol * mass,
+            "f_metabolism {f}, {id}: set to zero {clamped:e} of {mass:e}"
+        );
+    }
+}
+
+/// The linear model on the generated lobule over 10 min: `summary.json` gives, per field, the
+/// builds of the multigrid preconditioner by their reason, four counts with one `initial` build.
+#[test]
+fn summary_reports_builds_by_reason() {
+    let dir = scratch("summary_reports_builds_by_reason");
+    let study = variant(&testdata(LOBULE), &dir, "lobule", |doc| {
+        doc["time"]["end"] = json!(600.0);
+        doc["time"]["outputs"] = json!([0.0, 600.0]);
+    });
+    let out = dir.join("out");
+    run(&study, &out);
+    // Every key of the file is one of the contract.
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let parsed: contracts::Summary = serde_json::from_str(&text).unwrap();
+    let summary = summary_json(&out);
+    assert_eq!(
+        parsed.fields.len(),
+        summary["fields"].as_object().unwrap().len()
+    );
+    for (id, field) in summary["fields"].as_object().unwrap() {
+        let builds = field["preconditioner_builds"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no preconditioner_builds in {field}"));
+        let mut keys: Vec<&str> = builds.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["initial", "out_of_range", "repeated_shift", "sink"],
+            "{id}"
+        );
+        eprintln!("{id}: preconditioner builds {builds:?}");
+        assert_eq!(builds["initial"], 1, "{id}: {builds:?}");
+        assert!(
+            builds.values().all(|v| v.as_u64().is_some()),
+            "{id}: {builds:?}"
+        );
     }
 }
 
@@ -370,7 +551,9 @@ fn channel_parallel_tube() {
 /// `k L / v` = 10), against `exp(-k L / v)` within 1 %, at split steps of 120 s. The transport
 /// takes steps of the upwinding Courant number 2 at most (`-substrate_afc_courant_limit 2`: at a
 /// larger Courant number its Newton iterations need more care, and the steps agree across the
-/// processes only within about 2e-4).
+/// processes only within about 2e-4). The run at 3 refinements, 8 times that at 2 (4 times the
+/// elements at half the step), only where the error at 2 is above 1e-4 (`k L / v` = 10; 5e-7
+/// and 2e-5 at 0.1 and 1), to show it falls with the mesh.
 #[test]
 fn channel_parallel_tube_high_peclet() {
     let dir = scratch("channel_parallel_tube_high_peclet");
@@ -380,6 +563,9 @@ fn channel_parallel_tube_high_peclet() {
         let expected = (-da).exp();
         let mut errors = Vec::new();
         for refinements in [2, 3] {
+            if errors.first().is_some_and(|&e| e <= 1e-4) {
+                break;
+            }
             let name = format!("da_{da}_refinements_{refinements}");
             let options = Some("-substrate_afc_courant_limit 2");
             let error = channel_error(&dir, &name, k, d, refinements, expected, options);
@@ -423,7 +609,7 @@ fn channel_error(
     });
     let out = dir.join(name);
     run(&study, &out);
-    let summary = summary(&out);
+    let summary = summary_json(&out);
     // The Darcy flow: 10 um/s over the width of 40 um.
     let inflow = summary["perfusion"]["tag_flows"]["inlet"].as_f64().unwrap();
     assert!((inflow - 400.0).abs() <= 1e-6 * 400.0, "{inflow}");
@@ -453,20 +639,36 @@ fn channel_error(
 fn parity(study: &Path, dir: &Path) -> bool {
     let serial = dir.join("serial");
     run(study, &serial);
-    let one = summary(&serial);
+    let one = summary_json(&serial);
     let last = one["fields"]["substrate"]["times"]
         .as_array()
         .unwrap()
         .len()
         - 1;
     let names = ["A_ext", "A", "uptake_rate"];
+    // One process: no halo, every ratio 1.
+    let partitioner = &one["partition"]["partitioner"];
+    assert!(
+        partitioner == "ptscotch" || partitioner == "simple",
+        "{partitioner}"
+    );
+    assert_eq!(
+        one["partition"]["imbalance"],
+        json!({"owned_vertices": 1.0, "halo": 1.0})
+    );
     for ranks in [2, 3] {
         let parallel = dir.join(format!("parallel_{ranks}"));
         let Some(run) = run_on(ranks, study, &parallel, &[]) else {
             return false;
         };
         assert_success(&run);
-        let many = summary(&parallel);
+        let many = summary_json(&parallel);
+        // The same partitioner; every process owns vertices and has a halo.
+        assert_eq!(&many["partition"]["partitioner"], partitioner);
+        for key in ["owned_vertices", "halo"] {
+            let ratio = many["partition"]["imbalance"][key].as_f64();
+            assert!(ratio.is_some_and(|r| r >= 1.0), "{key}: {ratio:?}");
+        }
         let field = |s: &Value, key: &str| numbers(&s["fields"]["substrate"][key]);
         let mut largest = 0.0_f64;
         for key in ["l2_norm", "total_mass"] {
@@ -485,7 +687,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
             points_by_position(&path(&parallel), "substrate.mM"),
         );
         assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-        let values = |p: &[([i64; 2], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
+        let values = |p: &[([i64; 3], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
         let fields = relative_difference(&values(&a), &values(&b));
         let path = |out: &Path| out.join(format!("cells_{last}.vtu"));
         let (a, b) = (
@@ -495,7 +697,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
         let mut cells = 0.0_f64;
         for k in 0..names.len() {
             assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-            let column = |c: &[([i64; 2], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
+            let column = |c: &[([i64; 3], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
             cells = cells.max(relative_difference(&column(&a), &column(&b)));
         }
         eprintln!(
@@ -513,7 +715,8 @@ fn parity(study: &Path, dir: &Path) -> bool {
 /// at the solves of the study, 1e-10, the fields of other partitions differ by 1e-9, which the
 /// passes of the coupling carry into the cells, 2.7e-9): the integrals of `summary.json`, the field
 /// at its points and the cells by element agree within 1e-10, and so do the passes, halvings and
-/// steps without the fixed point.
+/// steps without the fixed point. `summary.json` has the partition of each: the same partitioner,
+/// and ratios of the owned rows and the halo of 1 on one process and of at least 1 on several.
 #[test]
 fn driven_parity() {
     let dir = scratch("driven_parity");
@@ -547,9 +750,9 @@ fn front_arrival_from_zero_field() {
         });
         let out = dir.join(&name);
         run(&study, &out);
-        let summary = summary(&out);
+        let summary = summary_json(&out);
         assert_conserved(&summary);
-        let (fields, cells) = minima(&out, &["substrate"], 4);
+        let (fields, cells) = minima(&out, &["substrate"], 4, true);
         assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
         let blood = vtu_array(&out.join("cells_1.vtu"), "A_ext");
         let largest = blood.iter().fold(0.0_f64, |m, v| m.max(*v));
@@ -579,7 +782,7 @@ fn outputs_off_the_split_grid() {
         });
         let out = dir.join(name);
         run(&study, &out);
-        let summary = summary(&out);
+        let summary = summary_json(&out);
         let field = &summary["fields"]["substrate"];
         assert_eq!(numbers(&field["times"]), times, "{name}");
         for b in field["mass_balance"].as_array().unwrap().iter().skip(1) {
@@ -711,9 +914,14 @@ fn unaccepted_step_is_an_error() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     let e = loop {
         match sim.next_output() {
             Ok(Some(_)) => {}
@@ -743,6 +951,55 @@ fn unaccepted_step_is_an_error() {
     assert_eq!(String::from_utf8(first).unwrap(), message);
 }
 
+/// [`unaccepted_step_is_an_error`] on the tiny 3D lobule, on one process: the error names the
+/// element at its three coordinates and the amounts in mM*um^3.
+#[test]
+fn unaccepted_step_is_an_error_3d() {
+    let dir = scratch("unaccepted_step_is_an_error_3d");
+    let study = variant(&testdata(SPT_3D), &dir, "flow_limited", |doc| {
+        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+        parameters.push(json!({"id": "f_metabolism", "value": 100.0}));
+        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
+                              "outputs": [0.0, 120.0]});
+    });
+    // SAFETY: the test runs alone in this process; this is the first thing it does.
+    unsafe { std::env::set_var("SBMLSIM_C_CACHE", c_cache()) };
+    let petsc = petsc::Petsc::init(&[]).unwrap();
+    simulation::set_driven_limits(Some(simulation::DrivenLimits {
+        max_passes: 1,
+        safe_passes: 1,
+        ..simulation::DrivenLimits::default()
+    }));
+    let inputs = simulation::Inputs::load(&study).unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let e = loop {
+        match sim.next_output() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the run ended without the error"),
+            Err(e) => break e,
+        }
+    };
+    let message = simulation::causes(&e);
+    eprintln!("{message}");
+    let at = message
+        .strip_prefix("the driven coupling cannot take a step: element ")
+        .and_then(|rest| rest.split_once(" at ("))
+        .and_then(|(_, rest)| rest.split_once(") um, species "))
+        .map(|(at, _)| at)
+        .unwrap_or_else(|| panic!("{message}"));
+    let coordinates: Vec<f64> = at.split(", ").map(|x| x.parse().unwrap()).collect();
+    assert_eq!(coordinates.len(), 3, "{message}");
+    assert!(message.contains(" mM*um^3 "), "{message}");
+    assert!(!message.contains("um^2"), "{message}");
+}
+
 /// The flow-limited case of [`unaccepted_step_is_an_error`] (SPT with `f_metabolism` 100 on the
 /// toy lobule) with a budget of passes as large as the passes for a safe remainder (4 and 4, the
 /// limits of the driven coupling set for the test, [`simulation::set_driven_limits`]): where the
@@ -768,9 +1025,14 @@ fn best_safe_pass_is_accepted() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while sim
         .next_output()
         .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))
@@ -849,9 +1111,14 @@ fn reference_finds_a_safe_pass() {
         ..simulation::DrivenLimits::default()
     }));
     let inputs = simulation::Inputs::load(&study).unwrap();
-    let mut sim =
-        simulation::Simulation::new(&petsc, inputs, std::time::Instant::now(), &mut |_| {})
-            .unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
     while sim
         .next_output()
         .unwrap_or_else(|e| panic!("{}", simulation::causes(&e)))
@@ -885,8 +1152,8 @@ fn remainder_never_takes_more_than_the_element_holds() {
     );
     let out = dir.join("out");
     run(&study, &out);
-    let summary = summary(&out);
-    let (fields, cells) = minima(&out, &["S", "P"], 3);
+    let summary = summary_json(&out);
+    let (fields, cells) = minima(&out, &["S", "P"], 3, true);
     eprintln!("field minimum {fields:e}, cell minimum {cells:e}");
     assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
     assert_eq!(summary["cells"]["clamped_drives"], 0);
