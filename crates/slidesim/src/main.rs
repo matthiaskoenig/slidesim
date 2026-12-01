@@ -98,10 +98,11 @@ Output files in DIR:
   cells_<index>.vtu       with cells: the cells at the output time, cell data of the coarse
                           elements named after the values: the states of the model (species
                           as concentrations), cells.outputs and the parameters of the element
-  summary.json            per field and output time: times (s), l2_norm (mM*um), total_mass
-                          (mM*um^2, the integral of the field weighed by the porosity) and
-                          mass_balance (mM*um^2/s, over the interval since the output time
-                          before, each term its mean rate there; null at time 0, and
+  summary.json            per field and output time: times (s), l2_norm (mM*um in 2D,
+                          mM*um^(3/2) in 3D), total_mass (mM*um^2 in 2D, mM*um^3 in 3D, the
+                          integral of the field weighed by the porosity) and mass_balance
+                          (mM*um^2/s in 2D, mM*um^3/s in 3D, over the interval since the output
+                          time before, each term its mean rate there; null at time 0, and
                           throughout if PETSc options chose another time integration than
                           BDF2):
                           storage_rate, source, advection_defect, exchange (given by the cells),
@@ -110,23 +111,25 @@ Output files in DIR:
                           inflow and the resupply of Dirichlet values next to the cells
                           (storage_rate = source + inflows + exchange + positivity -
                           advection_defect); with perfusion also
-                          perfusion.tag_flows (um^2/s per pressure tag, positive into the
-                          domain) and perfusion.pressure_islands (the count and area_um2 of the
-                          parts no pressure tag reaches: pressure 0, no flow); with cells also
+                          perfusion.tag_flows (um^2/s in 2D, um^3/s in 3D, per pressure tag,
+                          positive into the domain) and perfusion.pressure_islands (the count
+                          and area_um2 of the parts no pressure tag reaches, their volume in um^3
+                          in 3D: pressure 0, no flow); with cells also
                           cells: their count, steps and rejected steps, seconds (the time of
                           each process in its cells: mean and max over the processes), per
                           output time the amount each linked field got from them since t = 0
                           (exchanged) and the amounts of the species of the cell compartment
-                          (amounts, mM*um^2); threads: the count of the threads of process 0
-                          and its source (cli, env or default); phases: the wall time (s) of
-                          process 0 in setup, pressure (the flow), transport, exchange, cells
-                          and output
+                          (amounts, mM*um^2 in 2D, mM*um^3 in 3D); threads: the count of the
+                          threads of process 0 and its source (cli, env or default); phases:
+                          the wall time (s) of process 0 in setup, pressure (the flow),
+                          transport, exchange, cells and output
   pressure.vtu            with perfusion: the pressure, point data 'pressure.Pa'
   velocity.vtu            with perfusion: the Darcy velocity (um/s), the point vector 'velocity'
   result.zarr             the store result/1 for viewers (Zarr v3, zstd): the finest mesh, and
                           per output time every field at its vertices and the values of the
                           cells; written by process 0 as the output times are reached (its
-                          attributes 'written' and 'complete' tell how far)
+                          attributes 'written' and 'complete' tell how far); 2D only (a 3D run
+                          writes the VTU files and summary.json)
 Files <field id>_<index>.vtu, cells_<index>.vtu, pressure.vtu and velocity.vtu of an earlier run
 in DIR are removed first, result.zarr whole; other files stay.
 

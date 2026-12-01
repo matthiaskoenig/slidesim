@@ -89,9 +89,9 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 #   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
 #   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs alike on
 #   the toy lobule on 3 and on 4 processes (10 s each locally), its runs on the
-#   coarse lobule (20 to 40 s each), the builds of the summary on the generated lobule (12 s
-#   locally) and its conservation and non-negativity on the small 3D lobule (30 to 100 s each
-#   locally; its conservation, front, outputs and errors on the toy lobule stay).
+#   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
+#   locally; its conservation, front, outputs and errors stay, on the toy lobule and on the tiny
+#   3D lobule, 6 to 8 s each locally; its non-negativity there, 13 to 25 s, does not).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
 # local of the others, 1.18), and most of the time of the tests which run alone.
@@ -109,7 +109,6 @@ not (
                                  | test(=no_advection_defect_with_conservative_velocity_3d)))
   | (binary_id(pde::positivity) & test(=steep_front_stays_non_negative_3d))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
-                                   | test(=driven_conservation_3d) \
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \
                                    | test(=remainder_never_takes_more_than_the_element_holds) \

@@ -1,6 +1,6 @@
 {
   "version": "study/1",
-  "scene": "small.scene.json",
+  "scene": "tiny.scene.json",
   "fields": [
     {
       "id": "substrate",

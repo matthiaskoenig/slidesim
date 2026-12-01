@@ -451,11 +451,11 @@ impl Coupled {
                 .copied()
                 .unwrap_or([0.0; 3]);
             let dim = self.setup.dim;
-            let mut at = Vec::with_capacity(dim);
-            for x in &centroid[..dim] {
-                at.push(of_root(*x)?.to_string());
+            let mut agreed = [0.0; 3];
+            for (a, x) in agreed.iter_mut().zip(&centroid[..dim]) {
+                *a = of_root(*x)?;
             }
-            let at = at.join(", ");
+            let at = cells::coordinates(&agreed, dim);
             let amount = format!("mM*{}", pde::measure_unit(dim));
             let species = of_root(worst.species as f64)? as usize;
             let (exchanged, carried, held) = (

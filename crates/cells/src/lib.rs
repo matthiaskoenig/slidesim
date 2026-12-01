@@ -416,8 +416,9 @@ pub enum CellsError {
 
 pub type Result<T, E = CellsError> = std::result::Result<T, E>;
 
-/// The first `dim` coordinates of `point`, separated by commas: `1.5, -2.25` in 2D.
-fn coordinates(point: &[f64; 3], dim: usize) -> String {
+/// The first `dim` coordinates of `point` (um), separated by commas, as the messages name a
+/// point: `1.5, -2.25` in 2D, `1.5, -2.25, 3` in 3D.
+pub fn coordinates(point: &[f64; 3], dim: usize) -> String {
     let shown: Vec<String> = point[..dim.min(3)].iter().map(f64::to_string).collect();
     shown.join(", ")
 }

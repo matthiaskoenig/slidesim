@@ -33,10 +33,10 @@ const LOBULE: &str = "studies/lobules/linear.study.json";
 /// The SPT model on the generated lobule, on the batched path.
 const SPT_LOBULE: &str = "studies/lobules/spt_batched.study.json";
 
-/// The linear model on the small 3D lobule (tetrahedra), on the batched path.
+/// The linear model on the tiny 3D lobule (tetrahedra, `tiny.scene.json`), on the batched path.
 const LINEAR_3D: &str = "studies/lobules3d/linear.study.json";
 
-/// The SPT model on the small 3D lobule (tetrahedra), on the batched path.
+/// The SPT model on the tiny 3D lobule (tetrahedra, `tiny.scene.json`), on the batched path.
 const SPT_3D: &str = "studies/lobules3d/spt.study.json";
 
 /// The first-order uptake model in the straight channel.
@@ -347,7 +347,7 @@ fn driven_non_negative_on_2_processes() {
     non_negative(SPT_TOY, "driven_non_negative_on_2_processes", 100.0, 2);
 }
 
-/// [`driven_conservation`] on the small 3D lobule (tetrahedra).
+/// [`driven_conservation`] on the tiny 3D lobule (tetrahedra, `tiny.scene.json`).
 #[test]
 fn driven_conservation_3d() {
     let dir = scratch("driven_conservation_3d");
@@ -356,7 +356,8 @@ fn driven_conservation_3d() {
     assert_conserved(&summary_json(&out));
 }
 
-/// [`driven_non_negative`] on the small 3D lobule (tetrahedra), with `f_metabolism` 1 and 100.
+/// [`driven_non_negative`] on the tiny 3D lobule (tetrahedra, `tiny.scene.json`), with
+/// `f_metabolism` 1 and 100.
 #[test]
 fn driven_non_negative_3d() {
     for f in [1.0, 100.0] {
@@ -909,6 +910,55 @@ fn unaccepted_step_is_an_error() {
     let mut first = message.clone().into_bytes();
     petsc.comm().broadcast_bytes(0, &mut first).unwrap();
     assert_eq!(String::from_utf8(first).unwrap(), message);
+}
+
+/// [`unaccepted_step_is_an_error`] on the tiny 3D lobule, on one process: the error names the
+/// element at its three coordinates and the amounts in mM*um^3.
+#[test]
+fn unaccepted_step_is_an_error_3d() {
+    let dir = scratch("unaccepted_step_is_an_error_3d");
+    let study = variant(&testdata(SPT_3D), &dir, "flow_limited", |doc| {
+        let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
+        parameters.push(json!({"id": "f_metabolism", "value": 100.0}));
+        doc["time"] = json!({"end": 120.0, "dt": 15.0, "adaptive": false,
+                              "outputs": [0.0, 120.0]});
+    });
+    // SAFETY: the test runs alone in this process; this is the first thing it does.
+    unsafe { std::env::set_var("SBMLSIM_C_CACHE", c_cache()) };
+    let petsc = petsc::Petsc::init(&[]).unwrap();
+    simulation::set_driven_limits(Some(simulation::DrivenLimits {
+        max_passes: 1,
+        safe_passes: 1,
+        ..simulation::DrivenLimits::default()
+    }));
+    let inputs = simulation::Inputs::load(&study).unwrap();
+    let mut sim = simulation::Simulation::new(
+        &petsc,
+        inputs,
+        one_thread(&petsc),
+        std::time::Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let e = loop {
+        match sim.next_output() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the run ended without the error"),
+            Err(e) => break e,
+        }
+    };
+    let message = simulation::causes(&e);
+    eprintln!("{message}");
+    let at = message
+        .strip_prefix("the driven coupling cannot take a step: element ")
+        .and_then(|rest| rest.split_once(" at ("))
+        .and_then(|(_, rest)| rest.split_once(") um, species "))
+        .map(|(at, _)| at)
+        .unwrap_or_else(|| panic!("{message}"));
+    let coordinates: Vec<f64> = at.split(", ").map(|x| x.parse().unwrap()).collect();
+    assert_eq!(coordinates.len(), 3, "{message}");
+    assert!(message.contains(" mM*um^3 "), "{message}");
+    assert!(!message.contains("um^2"), "{message}");
 }
 
 /// The flow-limited case of [`unaccepted_step_is_an_error`] (SPT with `f_metabolism` 100 on the

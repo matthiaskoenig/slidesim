@@ -17,6 +17,9 @@ use crate::{
     Result, agree, agree_first, no_checkpoint, position,
 };
 
+/// The coordinates of the centroid of a cell in the records the balance of the work sends.
+const CENTROID: usize = 3;
+
 /// The cells of a process on sbmlsim-core's engine: the model translated to C, compiled once
 /// and loaded by every process ([`CellModel::new`]; `sbmlsim_c`, cached across processes and
 /// runs, see [`sbmlsim_c::Library::build`]), and one [`Stepper`] per cell, initialized with the
@@ -261,13 +264,14 @@ impl EngineCells {
                 refused.push(i);
             }
         }
-        // A cell sent: its element id (its bits), its index, its centroid (3 coordinates), its
-        // parameters, its state and its paths; back: its state, its steps and its rejected steps.
+        // A cell sent: its element id (its bits), its index, its centroid (CENTROID coordinates),
+        // its parameters (from `first`), its state and its paths; back: its state, its steps and
+        // its rejected steps.
         let nc = self.change_ids.len();
-        // The parameters of a cell sent start at `first`.
-        let first = 5;
+        let first = 2 + CENTROID;
         let (sent, back) = (first + nc + ns + 2 * nb, ns + 2);
-        let (inputs, elements, centroids) = (&self.inputs, &self.elements, &self.centroids);
+        let (inputs, elements) = (&self.inputs, &self.elements);
+        let centroids: &[[f64; CENTROID]] = &self.centroids;
         let changes = &self.changes;
         let guests = self
             .balance
@@ -315,7 +319,7 @@ impl EngineCells {
             left -= 1;
             let element = record[0].to_bits();
             let index = record[1] as usize;
-            let centroid = [record[2], record[3], record[4]];
+            let centroid: [f64; CENTROID] = record[2..first].try_into().expect("a centroid");
             let y = &record[first + nc..first + nc + ns];
             guest_path.clear();
             guest_path.extend(record[first + nc + ns..].as_chunks::<2>().0);
