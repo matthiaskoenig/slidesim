@@ -166,19 +166,15 @@ export interface Box3dOptions {
 }
 
 /**
- * Writes the store `<dir>/result.zarr` of a 3D result (replacing one there) and returns its
- * path: the cube `[0, BOX3D_SIDE]^3` um in `n^3` cubes, each 6 Kuhn tetrahedra (the paths from
- * its lowest corner to its highest along the axes in each order, of positive volume), the
- * vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P`
- * (`box3dField` at the vertices), the cell value `protein` per tetrahedron (`box3dCells` at its
- * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
- * (x = 0) and `central_wall` (x = BOX3D_SIDE). `n = 70` gives 2,058,000 tetrahedra.
+ * The tetrahedra of `fixtureBox3d`: the cube `[0, BOX3D_SIDE]^3` um in `n^3` cubes of 6 Kuhn
+ * tetrahedra each, the vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; `[V, 3]`
+ * vertices, `[N, 4]` cells and the `[N, 3]` centroids of the cells.
  */
-export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
-  const { n, times, written } = options
-  if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
-    throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
-  }
+export function box3dMesh(n: number): {
+  vertices: Float64Array
+  cells: Uint32Array
+  centroids: Float64Array
+} {
   const m = n + 1
   const h = BOX3D_SIDE / n
   const V = m * m * m
@@ -227,6 +223,27 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       }
     }
   }
+  return { vertices, cells, centroids }
+}
+
+/**
+ * Writes the store `<dir>/result.zarr` of a 3D result (replacing one there) and returns its
+ * path: the cube `[0, BOX3D_SIDE]^3` um in `n^3` cubes, each 6 Kuhn tetrahedra (the paths from
+ * its lowest corner to its highest along the axes in each order, of positive volume), the
+ * vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P`
+ * (`box3dField` at the vertices), the cell value `protein` per tetrahedron (`box3dCells` at its
+ * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
+ * (x = 0) and `central_wall` (x = BOX3D_SIDE). `n = 70` gives 2,058,000 tetrahedra.
+ */
+export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
+  const { n, times, written } = options
+  if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
+    throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
+  }
+  const { vertices, cells, centroids } = box3dMesh(n)
+  const m = n + 1
+  const V = m * m * m
+  const N = 6 * n * n * n
   // The faces in x = 0 and x = side: the two triangles of each square, split along the diagonal
   // from its lowest corner to its highest as the tetrahedra split it.
   const wall = (i: number): Uint32Array => {

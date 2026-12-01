@@ -1,6 +1,7 @@
 // The mesh pass: the fine triangles coloured by nodal (P1) or per-triangle values through the
 // colormap texture (shaders/mesh.wgsl). The positions and triangles are the renderer's buffers;
-// the pass owns the values, the colormap texture and its uniforms.
+// the pass owns the values, the colormap texture and its uniforms. A slice computed on the GPU
+// (slice/gpu-slice.ts) brings its own values and an indirect draw: its count stays on the GPU.
 import { COLORMAP_SIZE } from './colormap'
 import code from './shaders/mesh.wgsl?raw'
 
@@ -12,8 +13,11 @@ export class MeshPass {
   private readonly uniforms: GPUBuffer
   private readonly sampler: GPUSampler
   private readonly colormap: GPUTexture
-  private geometry: { positions: GPUBuffer; triangles: GPUBuffer; count: number } | undefined
+  private geometry:
+    { positions: GPUBuffer; triangles: GPUBuffer; count: number | GPUBuffer } | undefined
   private values: GPUBuffer | undefined
+  /** Values on a buffer the caller owns (`setValueBuffer`), drawn instead of `values`. */
+  private external: GPUBuffer | undefined
   private perTriangle = false
   private bindGroup: GPUBindGroup | undefined
 
@@ -52,16 +56,33 @@ export class MeshPass {
     })
   }
 
-  /** The renderer's buffers of the mesh: `count` triangles. */
-  setGeometry(positions: GPUBuffer, triangles: GPUBuffer, count: number): void {
+  /**
+   * The renderer's buffers of the mesh: `count` triangles, or the indirect arguments of the draw
+   * (`[vertices, 1, 0, 0]` u32) on the GPU.
+   */
+  setGeometry(positions: GPUBuffer, triangles: GPUBuffer, count: number | GPUBuffer): void {
     this.geometry = { positions, triangles, count }
     this.values?.destroy()
     this.values = undefined
+    this.external = undefined
     this.bindGroup = undefined
+  }
+
+  /** Normalised values on a buffer of the caller's (computed on the GPU), as `setValues`. */
+  setValueBuffer(values: GPUBuffer, perTriangle: boolean): void {
+    this.values?.destroy()
+    this.values = undefined
+    if (this.external !== values) this.bindGroup = undefined
+    this.external = values
+    this.perTriangle = perTriangle
   }
 
   /** Normalised values (geometry.ts `normalise`), per vertex or per triangle. */
   setValues(values: Float32Array, perTriangle: boolean): void {
+    if (this.external) {
+      this.external = undefined
+      this.bindGroup = undefined
+    }
     const bytes = Math.max(values.byteLength, 4)
     if (this.values?.size !== bytes) {
       this.values?.destroy()
@@ -80,6 +101,7 @@ export class MeshPass {
   clearValues(): void {
     this.values?.destroy()
     this.values = undefined
+    this.external = undefined
     this.bindGroup = undefined
   }
 
@@ -95,7 +117,8 @@ export class MeshPass {
 
   /** Draws the mesh into `pass`, with the view's transform `[kx, ky, ox, oy]` (view.ts). */
   encode(pass: GPURenderPassEncoder, view: Float32Array, opacity: number): void {
-    const { geometry, values } = this
+    const { geometry } = this
+    const values = this.external ?? this.values
     if (!geometry || !values || geometry.count === 0 || opacity <= 0) return
     const data = new ArrayBuffer(UNIFORM_BYTES)
     new Float32Array(data, 0, 5).set([...view, opacity])
@@ -115,7 +138,8 @@ export class MeshPass {
     })
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.bindGroup)
-    pass.draw(3 * geometry.count)
+    if (typeof geometry.count === 'number') pass.draw(3 * geometry.count)
+    else pass.drawIndirect(geometry.count, 0)
   }
 
   destroy(): void {

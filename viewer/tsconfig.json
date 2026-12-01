@@ -19,7 +19,8 @@
     "noUnusedParameters": true,
     "exactOptionalPropertyTypes": true,
     "useDefineForClassFields": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
   "include": [
     "src/**/*.ts",
@@ -27,6 +28,7 @@
     "scripts/**/*.ts",
     "test/**/*.ts",
     "e2e/**/*.ts",
+    "bench/**/*.ts",
     "vite.config.ts",
     "playwright.config.ts"
   ]

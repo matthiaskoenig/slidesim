@@ -67,6 +67,11 @@ are not part of CI.
   pointwise (0.29 of the largest speed, the O(h) of the lowest-order velocity on two unrelated
   meshes); BDF2 above the inflow value by 9.6 % on a steep 3D front; 2D within rounding of `main`
   (up to 6.0e-9 after 120 s of SPT, every transport count unchanged).
+- **[The 3D renderer benchmark](2026-12-viewer-3d-benchmark.md)**: the slice of 2 x 10^6
+  tetrahedra computed and drawn by the viewer's own WebGPU passes (on the CPU in a worker, or in a
+  compute shader) against vtk.js: a slider move in 4.9 ms with the compute shader on an integrated
+  GPU, 18.3 ms with the CPU slicer, 31.8 ms with vtk.js, which cannot slice tetrahedra itself;
+  the compute shader is taken, every candidate under 100 ms at 10^6 tetrahedra.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

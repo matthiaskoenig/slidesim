@@ -1,6 +1,8 @@
 // The line passes: segments between mesh vertices (the mesh edges, the tag outlines) drawn as
 // antialiased quads of a width in CSS px (shaders/line.wgsl). A `LineLayer` is one set of
-// segments with its styles, each drawn in turn (a dark halo under a coloured core).
+// segments with its styles, each drawn in turn (a dark halo under a coloured core). The segments
+// of a slice computed on the GPU (slice/gpu-slice.ts) are drawn indirectly, their count on the
+// GPU.
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/line.wgsl?raw'
 
@@ -37,9 +39,17 @@ export class LinePass {
     })
   }
 
-  /** A layer of `segments` (vertex pairs into `positions`), drawn in `styles` in turn. */
-  layer(positions: GPUBuffer, segments: Uint32Array, styles: readonly LineStyle[]): LineLayer {
-    return new LineLayer(this, positions, segments, styles)
+  /**
+   * A layer of `segments` (vertex pairs into `positions`), drawn in `styles` in turn; with
+   * `indirect`, as many of them as its arguments (`[6, segments, 0, 0]` u32) say.
+   */
+  layer(
+    positions: GPUBuffer,
+    segments: Uint32Array,
+    styles: readonly LineStyle[],
+    indirect?: GPUBuffer,
+  ): LineLayer {
+    return new LineLayer(this, positions, segments, styles, indirect)
   }
 }
 
@@ -58,6 +68,7 @@ export class LineLayer {
     positions: GPUBuffer,
     segments: Uint32Array,
     styles: readonly LineStyle[],
+    private readonly indirect?: GPUBuffer,
   ) {
     const { device, pipeline } = pass
     this.count = segments.length / 2
@@ -126,7 +137,8 @@ export class LineLayer {
       ]),
     )
     render.setBindGroup(0, bindGroup)
-    render.draw(6, this.count)
+    if (this.indirect) render.drawIndirect(this.indirect, 0)
+    else render.draw(6, this.count)
   }
 
   destroy(): void {
