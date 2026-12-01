@@ -1,6 +1,7 @@
 //! The terminal beads: the spheres where a tree exchanges with the tissue.
 
 use contracts::VesselSize;
+use std::collections::HashMap;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels, bead_radius};
 
 /// Micrometres per millimetre. The files are in mm, the geometry is in um.
@@ -47,6 +48,7 @@ fn set(trees: [Vec<RawSegment>; 4], terminals: Vec<RawTerminal>) -> VesselTrees 
             tree(TreeId::B, false, b),
         ],
         terminals,
+        node_pressures_pa: HashMap::new(),
     }
 }
 

@@ -78,7 +78,7 @@ pub struct VesselReport {
     /// The terminals of each tree that has them, in the order of the trees.
     pub terminals: Vec<TerminalReport>,
     /// One row per segment of every tree, for the vessel file a mesh writes beside itself. Left
-    /// out of the serialized quality, which would otherwise carry 120,012 rows for a set of
+    /// out of the serialized quality, which would otherwise carry 80,004 rows for a set of
     /// 10000.
     #[serde(skip)]
     pub segments: Vec<SegmentRow>,
@@ -103,6 +103,9 @@ pub struct SegmentRow {
     /// Whether the mesh carved this segment out, or the radius cutoff left it in place for the
     /// porosity field to account for.
     pub meshed: bool,
+    /// The pressure in Pa at `a_um` and at `b_um`, where the tree's graph states one. The
+    /// draining and the biliary tree state none.
+    pub pressure_pa: [Option<f64>; 2],
 }
 
 /// One terminal of a vessel mesh, as the file has it and as the mesh has it.
@@ -133,6 +136,10 @@ pub struct TerminalRow {
     pub bead_area_mm2: Option<f64>,
     /// Whether the radius cutoff dropped the segment this terminal ends.
     pub unmeshed_branch: bool,
+    /// Whether the terminal lies inside the block. A terminal outside it is kept in the table
+    /// and counted, but there is no tissue there: a study has no cell to put its condition in,
+    /// and only `mesh.clip` lets a mesh be made at all with one.
+    pub inside_block: bool,
     /// The pressure in Pa the tree's graph states at this terminal. The draining tree states
     /// none, so a study has to supply its own.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,7 +151,9 @@ pub struct TerminalRow {
 
 /// The terminals of one tree: how many there are, and how many of them carry no boundary face of
 /// their own, which is a boundary condition the run does not have. A swallowed terminal is one
-/// another lumen covers, a clipped one is one whose bead reaches outside the block.
+/// with no tissue where its condition belongs - with beads, one another lumen covers; with
+/// points, one whose own point is inside a lumen the mesh carved - and a clipped one is one
+/// which reaches outside the block.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TerminalReport {
     /// The letter of the tree.
@@ -160,7 +169,9 @@ pub struct TerminalReport {
     /// swallows it, when the block clips it away, or when a terminal at the same point that the
     /// terminal table lists earlier took every face of the sphere they share.
     pub with_face: usize,
-    /// How many of them another lumen covers.
+    /// How many of them have no tissue where their condition belongs: with beads, how many a
+    /// lumen other than their own covers; with points, how many sit inside a lumen the mesh
+    /// carved out, where there is no cell to be a source in.
     pub swallowed: usize,
     /// How many of them reach outside the block.
     pub clipped: usize,

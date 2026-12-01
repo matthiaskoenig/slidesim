@@ -337,3 +337,109 @@ fn a_point_terminal_outside_the_block_is_refused_without_clip() {
         .to_string();
     assert!(error.contains("reach outside the bounds"), "{error}");
 }
+
+#[test]
+fn a_points_scene_says_which_terminals_sit_in_a_carved_lumen() {
+    // The probe that asks whether a bead is swallowed asks something else of a point: the point
+    // is an end of the vessel it terminates, so a terminal whose branch the mesh carved sits in
+    // the void and has no tissue cell to be a source in. That is worth reporting, but not as a
+    // bead swallowed by another lumen: with points it would read as a fault on every terminal.
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("points-in-lumen");
+    let mut lines: Vec<String> = Vec::new();
+    let (_, quality) = mesh_serial(&p, &points_scene(&set.0), &mut |line| {
+        lines.push(line.to_string())
+    })
+    .unwrap();
+    let MeshQuality::Tetrahedra(quality) = quality else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    let report = quality.vessels.expect("the vessel report");
+    // The scene carves the walls, so every terminal of the fixture is in one.
+    assert!(
+        report.terminals.iter().all(|tree| tree.swallowed > 0),
+        "{:?}",
+        report.terminals
+    );
+    // The line before the mesher, which counts what each tree's terminals are up against. The
+    // line after it says what the mesh holds and is checked elsewhere.
+    let listed: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("of them on a branch the cutoff dropped"))
+        .collect();
+    assert_eq!(listed.len(), 3, "{lines:?}");
+    assert!(
+        !listed.iter().any(|line| line.contains("swallowed")),
+        "{listed:?}"
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|line| line.contains("inside a carved lumen")),
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn a_terminal_the_block_cuts_away_is_marked_in_the_table() {
+    // With `clip` the mesh is made all the same, and a terminal outside the block is then a row
+    // of the table like any other. A study placing a source at every row would put one outside
+    // the domain, so the row must say which side of the block it is on.
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("points-clipped");
+    let mut scene = points_scene(&set.0);
+    let MeshSource::Vessels(spec) = &mut scene.mesh else {
+        panic!("a vessels scene");
+    };
+    // The terminals of A, P and V sit at x = 10, 110 and 210 mm; this block loses the last.
+    spec.bounds_um = [[-5000.0, -5000.0, -5000.0], [205000.0, 25000.0, 8000.0]];
+    spec.clip = true;
+    let (_, quality) = mesh_serial(&p, &scene, &mut |_| {}).unwrap();
+    let MeshQuality::Tetrahedra(quality) = quality else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    let report = quality.vessels.expect("the vessel report");
+    let outside: Vec<&mesher::TerminalRow> =
+        report.rows.iter().filter(|row| !row.inside_block).collect();
+    assert_eq!(outside.len(), 1, "{:?}", report.rows);
+    assert_eq!(outside[0].tree, "V");
+    let clipped: usize = report.terminals.iter().map(|tree| tree.clipped).sum();
+    assert_eq!(clipped, outside.len());
+}
+
+#[test]
+fn a_carved_wall_carries_the_pressure_of_the_nodes_it_runs_between() {
+    // The mesh no longer holds the trees, so the file beside it is where the pressure gradient
+    // down a tree can be seen at all. The fixture states a pressure for its inflow trees only.
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("points-segments");
+    let (_, quality) = mesh_serial(&p, &points_scene(&set.0), &mut |_| {}).unwrap();
+    let MeshQuality::Tetrahedra(quality) = quality else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    let report = quality.vessels.expect("the vessel report");
+    assert!(
+        report.segments.iter().any(|segment| segment.meshed),
+        "no segment of a scene that carves its walls is reported as meshed"
+    );
+    for tree in ["A", "P"] {
+        let of_tree: Vec<&mesher::SegmentRow> = (report.segments.iter())
+            .filter(|segment| segment.tree == tree)
+            .collect();
+        assert!(!of_tree.is_empty(), "no segment of tree {tree}");
+        assert!(
+            (of_tree.iter()).all(|segment| segment
+                .pressure_pa
+                .iter()
+                .all(|p| p.is_some_and(f64::is_finite))),
+            "tree {tree}: {of_tree:?}"
+        );
+    }
+    let venous: Vec<&mesher::SegmentRow> = (report.segments.iter())
+        .filter(|segment| segment.tree == "V")
+        .collect();
+    assert!(!venous.is_empty());
+    assert!(
+        (venous.iter()).all(|segment| segment.pressure_pa.iter().all(Option::is_none)),
+        "{venous:?}"
+    );
+}

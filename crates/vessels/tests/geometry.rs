@@ -1,5 +1,6 @@
 //! The capsule union of the vessel trees: radii, signed distance, the cutoff and the volume.
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use vessels::{RawSegment, RawTree, TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
@@ -47,6 +48,7 @@ fn arterial(segments: Vec<RawSegment>) -> VesselTrees {
             },
         ],
         terminals: Vec::new(),
+        node_pressures_pa: HashMap::new(),
     }
 }
 
@@ -205,6 +207,7 @@ fn every_capsule_keeps_its_tree() {
             },
         ],
         terminals: Vec::new(),
+        node_pressures_pa: HashMap::new(),
     };
     let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 

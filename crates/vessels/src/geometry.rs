@@ -14,7 +14,10 @@ use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
 
 use crate::random::Random;
-use crate::read::{RawTree, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees};
+// `node_key` is the exact bits of a node position, so a terminal can be matched to the node it
+// is. It is the reader's own, so the key here and the key its pressure table is built with
+// cannot drift apart.
+use crate::read::{RawTree, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees, node_key as key};
 
 type P3 = [f64; 3];
 type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
@@ -42,6 +45,21 @@ const UNION_SEED: u64 = 0x5851_f42d_4c95_7f2d;
 /// tissue. Small enough that a bead on the boundary is never called swallowed, large enough to be
 /// clear of the sphere itself.
 const SWALLOW_PROBE: f64 = 0.01;
+
+/// One segment of one tree as the mesh leaves it: its solid, whether the mesh carved it out or
+/// the radius cutoff left it to the porosity field, and the pressure its graph states at each
+/// end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Segment {
+    /// The tree the segment belongs to.
+    pub tree: TreeId,
+    /// The segment as a solid, in um.
+    pub capsule: Capsule,
+    /// Whether the mesh carved the segment out.
+    pub meshed: bool,
+    /// The pressure in Pa at `capsule.a` and at `capsule.b`, where the tree's graph states one.
+    pub pressure_pa: [Option<f64>; 2],
+}
 
 /// One vessel segment as a solid: the capsule of radius `r` around the axis from `a` to `b`, in
 /// micrometres.
@@ -150,9 +168,15 @@ pub struct Vessels {
     pub(crate) dropped: Vec<Capsule>,
     /// The tree of each entry of `dropped`.
     dropped_trees: Vec<TreeId>,
+    /// The pressure in Pa at the two ends of each entry of `capsules` up to `wall_count`, and of
+    /// each entry of `dropped`, where the tree's graph states one.
+    wall_pressures: Vec<[Option<f64>; 2]>,
+    dropped_pressures: Vec<[Option<f64>; 2]>,
     pub(crate) dropped_boxes: Boxes,
     terminals: Vec<Terminal>,
-    /// Per terminal, whether another lumen covers the outward side of its bead.
+    /// Per terminal, whether it has no tissue where its condition belongs: with a bead, whether
+    /// another lumen covers the outward side of it; with a point, whether the point itself is
+    /// inside a carved lumen.
     swallowed: Vec<bool>,
     /// Per terminal, whether another terminal sits at the same point.
     coincident: Vec<bool>,
@@ -401,20 +425,28 @@ impl Vessels {
 
         let mut capsules = Vec::with_capacity(all.len() + terminals.len());
         let mut trees = Vec::with_capacity(all.len() + terminals.len());
+        let mut wall_pressures = Vec::with_capacity(all.len());
         let mut dropped = Vec::new();
         let mut dropped_trees = Vec::new();
+        let mut dropped_pressures = Vec::new();
         let mut unreachable = 0usize;
         for (i, capsule) in all.into_iter().enumerate() {
+            // The pressure the tree's graph states at each end of the segment, carried along so
+            // that the vessel file beside the mesh can show the gradient down the tree.
+            let pressure =
+                nodes_of[i].map(|node| raw.node_pressures_pa.get(&(all_trees[i], node)).copied());
             if !kept[i] {
                 if capsule.r >= cutoff_um {
                     unreachable += 1;
                 }
                 dropped.push(capsule);
                 dropped_trees.push(all_trees[i]);
+                dropped_pressures.push(pressure);
                 continue;
             }
             capsules.push(capsule);
             trees.push(all_trees[i]);
+            wall_pressures.push(pressure);
         }
         // The beads join the lumen behind the walls: a sphere is a capsule whose ends coincide,
         // so the union, its distance and its volume take them without a second index.
@@ -439,16 +471,20 @@ impl Vessels {
             boxes,
             dropped,
             dropped_trees,
+            wall_pressures,
+            dropped_pressures,
             dropped_boxes,
             terminals,
             swallowed: Vec::new(),
             coincident: Vec::new(),
             unreachable,
         };
-        // A bead is swallowed when another lumen still covers it just outside its own sphere:
-        // then it is not on the boundary of the tissue and its condition has nowhere to live.
-        // The probe goes outward along the terminal's normal, which is the direction furthest
-        // from the vessel the terminal ends and so the last place a bead loses its boundary.
+        // A terminal whose condition has nowhere to live: with a bead, one another lumen still
+        // covers just outside its own sphere, so that the bead is not on the boundary of the
+        // tissue; with a point, whose reach is zero, the point itself inside a carved lumen - its
+        // own among them - where the mesh has no cell to hold a source. The probe goes outward
+        // along the terminal's normal, which is the direction furthest from the vessel the
+        // terminal ends and so the last place a bead loses its boundary.
         vessels.swallowed = (0..vessels.terminals.len())
             .map(|i| {
                 let terminal = vessels.terminals[i];
@@ -466,18 +502,28 @@ impl Vessels {
         Ok(vessels)
     }
 
-    /// Every segment of every tree with the tree it belongs to and whether the mesh carved it
-    /// out: the kept walls first, then the ones the cutoff dropped. The terminal beads are not
-    /// segments and are not among them.
-    pub fn segments(&self) -> impl Iterator<Item = (TreeId, Capsule, bool)> + '_ {
-        (self.walls().iter())
+    /// Every segment of every tree: the kept walls first, then the ones the cutoff dropped. The
+    /// terminal beads are not segments and are not among them.
+    pub fn segments(&self) -> impl Iterator<Item = Segment> + '_ {
+        let walls = (self.walls().iter())
             .zip(&self.trees)
-            .map(|(&capsule, &tree)| (tree, capsule, true))
-            .chain(
-                (self.dropped.iter())
-                    .zip(&self.dropped_trees)
-                    .map(|(&capsule, &tree)| (tree, capsule, false)),
-            )
+            .zip(&self.wall_pressures)
+            .map(|((&capsule, &tree), &pressure_pa)| Segment {
+                tree,
+                capsule,
+                meshed: true,
+                pressure_pa,
+            });
+        let dropped = (self.dropped.iter())
+            .zip(&self.dropped_trees)
+            .zip(&self.dropped_pressures)
+            .map(|((&capsule, &tree), &pressure_pa)| Segment {
+                tree,
+                capsule,
+                meshed: false,
+                pressure_pa,
+            });
+        walls.chain(dropped)
     }
 
     /// The bead of each terminal as a capsule, empty when the terminals are points.
@@ -547,13 +593,14 @@ impl Vessels {
         areas
     }
 
-    /// Whether terminal `i` has another lumen just outside its bead, so that the bead does not
-    /// reach the boundary of the tissue. Panics if `i` is not a terminal.
+    /// Whether terminal `i` has no tissue where its condition belongs: with a bead, another
+    /// lumen just outside it, so that the bead does not reach the boundary of the tissue; with a
+    /// point, a carved lumen around the point itself. Panics if `i` is not a terminal.
     pub fn is_swallowed(&self, i: usize) -> bool {
         self.swallowed[i]
     }
 
-    /// How many beads are swallowed.
+    /// How many terminals have no tissue where their condition belongs.
     pub fn swallowed(&self) -> usize {
         self.swallowed.iter().filter(|&&yes| yes).count()
     }
@@ -739,11 +786,6 @@ impl Vessels {
         }
         best
     }
-}
-
-/// The exact bits of a node position, so a terminal can be matched to the node it is.
-fn key(p: P3) -> [u64; 3] {
-    p.map(f64::to_bits)
 }
 
 fn add(a: P3, b: P3) -> P3 {

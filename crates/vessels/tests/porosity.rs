@@ -1,6 +1,7 @@
 //! The porosity field: the share of each tetrahedron that the lumina the mesh does not carve
 //! take up, so that a solver has the right tissue volume where the geometry is not.
 
+use std::collections::HashMap;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels};
 
 /// Micrometres per millimetre. The files are in mm, the geometry is in um.
@@ -36,6 +37,7 @@ fn thick_then_thin() -> VesselTrees {
             pressure_pa: None,
             flow_um3_per_s: None,
         }],
+        node_pressures_pa: HashMap::new(),
     }
 }
 

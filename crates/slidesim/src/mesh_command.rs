@@ -126,7 +126,10 @@ fn cells_vtu(generated: &GeneratedMesh) -> Option<String> {
             &m.tetrahedra,
             &m.tetrahedron_tags,
             10,
-            &m.cell_fields,
+            Arrays {
+                cell: &m.cell_fields,
+                point: &[],
+            },
         )),
     }
 }
@@ -145,11 +148,23 @@ fn faces_vtu(generated: &GeneratedMesh) -> String {
             &m.edges,
             &m.edge_tags,
             3,
-            &[],
+            Arrays {
+                cell: &[],
+                point: &[],
+            },
         ),
-        GeneratedMesh::Tetrahedra(m) => {
-            unstructured_grid(&m.tags, 2, &m.vertices, &m.faces, &m.face_tags, 5, &[])
-        }
+        GeneratedMesh::Tetrahedra(m) => unstructured_grid(
+            &m.tags,
+            2,
+            &m.vertices,
+            &m.faces,
+            &m.face_tags,
+            5,
+            Arrays {
+                cell: &[],
+                point: &[],
+            },
+        ),
     }
 }
 
@@ -166,9 +181,13 @@ fn tree_number(letter: &str) -> f64 {
 }
 
 /// The terminals of a vessel mesh as an ASCII VTU file: one vertex cell per row of the terminal
-/// table, carrying the tree it belongs to, its radius, and the pressure and the flow its files
-/// state. A value the files do not state is NaN, which is what the tag arrays of
-/// [`unstructured_grid`] already use for "not this one".
+/// table, carrying the tree it belongs to, its radius, the pressure and the flow its files
+/// state, and whether the block holds it. A value the files do not state is NaN, which is what
+/// the tag arrays of [`unstructured_grid`] already use for "not this one".
+///
+/// The arrays go on the points rather than the cells: ParaView's `Glyph` filter carries point
+/// data onto the glyph it draws, so a terminal drawn as a sphere can be coloured and scaled by
+/// them.
 fn terminals_vtu(rows: &[mesher::TerminalRow]) -> String {
     let points: Vec<[f64; 3]> = rows.iter().map(|row| row.at_um).collect();
     let cells: Vec<[u32; 1]> = (0..rows.len() as u32).map(|i| [i]).collect();
@@ -197,14 +216,30 @@ fn terminals_vtu(rows: &[mesher::TerminalRow]) -> String {
                 .map(|row| f64::from(u8::from(row.unmeshed_branch))))
             .collect(),
         ),
+        field(
+            "inside_block",
+            (rows.iter().map(|row| f64::from(u8::from(row.inside_block)))).collect(),
+        ),
     ];
     // No tags, so the dimension and the cell tags are never read.
-    unstructured_grid(&[], 0, &points, &cells, &[], 1, &fields)
+    unstructured_grid(
+        &[],
+        0,
+        &points,
+        &cells,
+        &[],
+        1,
+        Arrays {
+            cell: &[],
+            point: &fields,
+        },
+    )
 }
 
 /// The vessel trees of a mesh as an ASCII VTP file: one two-point line per segment, with its
-/// radius on the points, so that ParaView's `Tube` filter draws the tree at its true width, and
-/// the tree and whether the mesh carved it on the lines.
+/// radius and the pressure its graph states on the points, so that ParaView's `Tube` filter
+/// draws the tree at its true width and the pressure falls along it, and the tree and whether
+/// the mesh carved it on the lines. A tree whose graph states no pressure has NaN there.
 ///
 /// Two points per segment rather than one shared set: the trees are read as segments, and a
 /// tube does not care that the ends of neighbouring segments are written twice.
@@ -252,6 +287,14 @@ fn vessels_vtp(segments: &[mesher::SegmentRow]) -> String {
             segment.radius_um, segment.radius_um
         ));
     }
+    w(format_args!(
+        "</DataArray>\n<DataArray type=\"Float64\" Name=\"pressure_Pa\" format=\"ascii\">\n"
+    ));
+    for segment in segments {
+        for end in segment.pressure_pa {
+            w(format_args!("{}\n", end.unwrap_or(f64::NAN)));
+        }
+    }
     w(format_args!("</DataArray>\n</PointData>\n<CellData>\n"));
     w(format_args!(
         "<DataArray type=\"Float64\" Name=\"tree\" format=\"ascii\">\n"
@@ -271,10 +314,18 @@ fn vessels_vtp(segments: &[mesher::SegmentRow]) -> String {
     s
 }
 
+/// The data arrays of a VTU file: one value per cell in `cell`, one per point in `point`.
+#[derive(Clone, Copy)]
+struct Arrays<'a> {
+    cell: &'a [(String, Vec<f64>)],
+    point: &'a [(String, Vec<f64>)],
+}
+
 /// An ASCII VTU file of the cells `cells` (of the VTK type `vtk_type`) on the points `points`,
 /// with one Float64 cell array per tag of `tags` of the dimension `dim`, named after it (the
 /// value of the tag in the cells whose index in `cell_tags` is its own, NaN in the others), and
-/// one more per entry of `fields`, which holds one value per cell.
+/// one more per entry of `arrays.cell`, which holds one value per cell, and one point array per
+/// entry of `arrays.point`, which holds one value per point.
 fn unstructured_grid<const N: usize>(
     tags: &[MeshTag],
     dim: u8,
@@ -282,8 +333,12 @@ fn unstructured_grid<const N: usize>(
     cells: &[[u32; N]],
     cell_tags: &[u16],
     vtk_type: u8,
-    fields: &[(String, Vec<f64>)],
+    arrays: Arrays<'_>,
 ) -> String {
+    let Arrays {
+        cell: fields,
+        point: point_fields,
+    } = arrays;
     let mut s = String::new();
     // Writing into a String does not fail.
     let mut w = |text: std::fmt::Arguments| s.write_fmt(text).unwrap();
@@ -321,7 +376,18 @@ fn unstructured_grid<const N: usize>(
     for _ in cells {
         w(format_args!("{vtk_type}\n"));
     }
-    w(format_args!("</DataArray>\n</Cells>\n<CellData>\n"));
+    w(format_args!("</DataArray>\n</Cells>\n<PointData>\n"));
+    for (name, values) in point_fields {
+        w(format_args!(
+            "<DataArray type=\"Float64\" Name=\"{}\" format=\"ascii\">\n",
+            xml_attribute(name)
+        ));
+        for value in values {
+            w(format_args!("{value}\n"));
+        }
+        w(format_args!("</DataArray>\n"));
+    }
+    w(format_args!("</PointData>\n<CellData>\n"));
     for (k, tag) in tags.iter().enumerate().filter(|(_, t)| t.dim == dim) {
         w(format_args!(
             "<DataArray type=\"Float64\" Name=\"{}\" format=\"ascii\">\n",

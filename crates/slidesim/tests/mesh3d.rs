@@ -331,7 +331,7 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
     // One line per segment of all four trees, the biliary one among them.
     let vtp = std::fs::read_to_string(out.join("vessels.vtp")).unwrap();
     assert!(vtp.contains("NumberOfLines=\"4\""), "{}", &vtp[..400]);
-    for name in ["tree", "radius_um", "meshed"] {
+    for name in ["tree", "radius_um", "meshed", "pressure_Pa"] {
         assert!(
             vtp.contains(&format!("Name=\"{name}\"")),
             "{name} missing from vessels.vtp"
@@ -344,10 +344,19 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
     assert_eq!(rows.len(), 3);
     let vtu = std::fs::read_to_string(out.join("terminals.vtu")).unwrap();
     assert!(vtu.contains("NumberOfCells=\"3\""), "{}", &vtu[..400]);
-    for name in ["tree", "radius_um", "pressure_Pa", "flow_um3_per_s"] {
+    // On the points, not the cells: ParaView's Glyph carries point data onto the glyph it draws.
+    let (_, after) = vtu.split_once("<PointData>").expect("point data");
+    let (point_data, _) = after.split_once("</PointData>").expect("point data");
+    for name in [
+        "tree",
+        "radius_um",
+        "pressure_Pa",
+        "flow_um3_per_s",
+        "inside_block",
+    ] {
         assert!(
-            vtu.contains(&format!("Name=\"{name}\"")),
-            "{name} missing from terminals.vtu"
+            point_data.contains(&format!("Name=\"{name}\"")),
+            "{name} is no point array of terminals.vtu"
         );
     }
 
@@ -356,6 +365,8 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
         assert!(row.get("bead_radius_um").is_none(), "{row}");
         assert!(row.get("bead_area_mm2").is_none(), "{row}");
         assert!(row["flow_um3_per_s"].as_f64().unwrap() > 0.0, "{row}");
+        // The block of this scene holds every terminal of the fixture.
+        assert_eq!(row["inside_block"], serde_json::json!(true), "{row}");
     }
     assert!(
         rows[0]["pressure_pa"].as_f64().unwrap() > 0.0,

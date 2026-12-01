@@ -654,12 +654,13 @@ pub fn mesh_serial(
                 // The anatomy the mesh does not hold: every segment of every tree, for the
                 // vessel file a viewer draws beside it.
                 segments: (trees.segments())
-                    .map(|(tree, capsule, meshed)| mesher::SegmentRow {
-                        tree: tree.letter().to_string(),
-                        a_um: capsule.a,
-                        b_um: capsule.b,
-                        radius_um: capsule.r,
-                        meshed,
+                    .map(|segment| mesher::SegmentRow {
+                        tree: segment.tree.letter().to_string(),
+                        a_um: segment.capsule.a,
+                        b_um: segment.capsule.b,
+                        radius_um: segment.capsule.r,
+                        meshed: segment.meshed,
+                        pressure_pa: segment.pressure_pa,
                     })
                     .collect(),
                 // Filled once the mesh is there: a bead's area is the area of the faces it
@@ -687,11 +688,18 @@ pub fn mesh_serial(
                 report.unmeshed_mm3,
                 100.0 * report.unmeshed_mm3 / block_mm3,
             ));
+            // A bead with no tissue outside it is swallowed by another lumen; a point with no
+            // tissue around it is inside one, its own included, and that is a different thing to
+            // say. Both are the same count: a terminal whose condition has nowhere to live.
+            let no_tissue = match bead_um {
+                Some(_) => "swallowed by another lumen",
+                None => "inside a carved lumen",
+            };
             for tree in &report.terminals {
                 log(&format!(
                     "vessels: tree {}: {} terminals, {} of them on a branch the cutoff dropped, \
-                     {} swallowed by another lumen, {} reaching outside the block, {} sharing a \
-                     point with another tree's",
+                     {} {no_tissue}, {} reaching outside the block, {} sharing a point with \
+                     another tree's",
                     tree.tree,
                     tree.listed,
                     tree.unmeshed_branch,
@@ -738,6 +746,7 @@ pub fn mesh_serial(
                     bead_radius_um: bead_um.map(|_| terminal.bead_r),
                     bead_area_mm2: bead_areas.as_ref().map(|areas| areas[i] / 1e6),
                     unmeshed_branch: terminal.unmeshed_branch,
+                    inside_block: !trees.is_clipped(i, spec.bounds_um),
                     pressure_pa: terminal.pressure_pa,
                     flow_um3_per_s: terminal.flow_um3_per_s,
                 })
