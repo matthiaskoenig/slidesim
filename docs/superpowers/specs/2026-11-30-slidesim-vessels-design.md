@@ -473,6 +473,15 @@ The radius and axis direction of a terminal disc come from its preterminal segme
 
 ### Terminal discs
 
+> **Superseded on 2026-12-01.** The terminal discs of this section, and with them the truncation
+> of each preterminal lumen and the rule that the terminals move to the leaves of what the cutoff
+> leaves, were replaced by terminal **beads**: a sphere at every terminal the table lists, which
+> survives the cutoff and keeps its place. The volume of the lumina the cutoff drops is carried
+> by a `porosity` cell field. See
+> [the terminal beads design](2026-12-01-vessel-terminal-beads-design.md); the rest of this
+> document still describes the implementation. This section is kept as the record of why the
+> discs were built the way they were, which is what the beads had to replace.
+
 A capsule ends in a ball, not a flat cap, so a terminal disc is not part of the capsule union's zero
 set and has to be made. For each terminal, with `p` its position, `u` the unit direction of its
 preterminal segment pointing outward, and `r` that segment's radius:

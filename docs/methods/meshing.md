@@ -306,21 +306,34 @@ is gone, and leaving it would put a floating lumen in the tissue. The root is th
 tissue; a set which states no root is pruned by radius alone. What the cutoff leaves out is
 measured and reported, not compensated.
 
-The terminals move with the pruning. A terminal is a reference point where flow enters or leaves
-the tissue, not a fixed point of the anatomy, so the discs sit at the leaves of **what survives**:
-every node of the pruned tree with one segment left, except the root and except a leaf of the
-whole tree which the terminal table does not list. At a cutoff of zero those are exactly the
-terminals the table lists; above it, a terminal whose own vessel is gone has moved up to the end
-of the vessel which carried it, and the terminals behind one pruned vessel have become one. Each
-disc is the plane through its node, normal to the axis of the segment it ends, of that segment's
-radius, and that segment's lumen is truncated at it, \(\max(d_{\text{capsule}}, (x - c) \cdot
-n)\), so it stops flat at the terminal instead of ending in a ball and the disc is a face of the
-tissue boundary. The biliary tree is closed: it has no terminal, keeps its ball ends, and only
-takes up room.
+The terminals do not move with the pruning. A terminal is the whole boundary condition of the
+transport problem and the cutoff is a mesh decision, so every terminal the table lists keeps its
+own place whatever the cutoff does to the branch it sits on. Each is meshed as a **bead**: a
+sphere centred on the terminal node, of radius \(R = \max(\mathtt{bead\_um}, r)\) with \(r\)
+the radius of the segment it ends, carved out of the tissue with the lumina and tagged
+`A_terminal`, `P_terminal` or `V_terminal`. A bead on a meshed branch merges into the end of its
+capsule; a bead whose branch the cutoff dropped stands alone in the tissue, and the report counts
+it as `unmeshed_branch`. Nothing is truncated: a capsule already ends in a ball of its own radius
+at the terminal node and the bead is a sphere of at least that radius at the same point, so the
+bead covers the end ball and the union cannot reach past the terminal. The biliary tree is
+closed: it has no terminal, keeps its ball ends, and only takes up room.
 
-Because the cutoff decides the thinnest wall the mesh must resolve, it is also what decides how
-coarse the mesh may be: `wall_um` is capped at `MAX_WALL_OVER_RADIUS` times the thinnest kept
-radius, and pruning raises that radius. Measured on set 10 in the block
+`bead_um` is what sets the element size floor of the whole mesh, in place of the thinnest vessel
+in the file. That is the point of the bead: the cutoff can drop a 264 um vessel without the mesh
+having to resolve a 264 um boundary condition at its end. Left out, `bead_um` is `wall_um / 0.8`,
+the thinnest vessel that wall size can mesh.
+
+A bead is not the terminal it stands for, and its area is not the terminal's area. The mesher
+therefore writes `terminals.json`, one row per terminal, with the terminal's own radius and disc
+area \(\pi r^2\) beside the bead's radius and the area of the faces the bead actually carries.
+A solver scales the transfer at a terminal by `disc_area_mm2 / bead_area_mm2`, the way a well
+index corrects a reservoir cell for a wellbore it cannot resolve. On the example scene below that
+ratio runs from 0.057 to 0.185.
+
+`wall_um` is capped at `MAX_WALL_OVER_RADIUS` times the radius of the thinnest wall **or bead**
+in the mesh, so whichever of the two is thinner decides how coarse the mesh may be. Before the
+beads that was always the thinnest kept vessel, and the cutoff was the only knob. Measured that
+way on set 10 in the block
 `[[-15000, -15000, -15000], [120000, 120000, 25000]]`:
 
 | `radius_cutoff_um` | segments kept | terminals A/P/V | thinnest kept | `wall_um` | tetrahedra | serial |
@@ -330,17 +343,46 @@ radius, and pruning raises that radius. Measured on set 10 in the block
 | 1300 | 30 | 1/5/4 | 1303.1 um | 1042 | 1,000,095 | 198 s |
 | 1600 | 17 | 1/3/2 | 1641.8 um | 1313 | 524,778 | 115 s |
 
-A cutoff which leaves a tree that exchanges with no vessel at all is refused: it would have no
-lumen and nowhere to put its pressure. The biliary tree is exempt, because losing it whole costs
-volume, not a boundary condition.
+That table was measured with the terminal discs, before the beads: the terminal columns fall with
+the cutoff because the discs moved up the tree with it. They no longer do. With beads every tree
+keeps its 13 terminals at every cutoff, and the thinnest wall in the mesh is the bead rather than
+the thinnest kept vessel, which is what frees `wall_um` from the file. Measured on the same set
+and block at a cutoff of 1600 um, with `wall_um` 1313 and `interior_um` 25000:
 
-A disc is *swallowed* when another lumen still covers its tissue side, which the trees of these
-sets do often, because they are generated independently and pass through each other. A swallowed
-disc is not on the boundary of the tissue, so it carries no face and its condition has nowhere to
-live. It is *clipped* when any part of it reaches outside the block, tested on the disc's own
-extent along each axis and not on its centre, and *coincident* when another tree's terminal sits
-at the same point, which makes the tag of a face between the two planes a comparison of two
-near-zero distances. All three are counted and reported rather than hidden.
+| `bead_um` | terminals | swallowed | carrying a face, A/P/V | tetrahedra | serial |
+|---|---|---|---|---|---|
+| 1641.8 | 39 | 11 | 6/6/0 | 649,771 | 49-65 s |
+| 2500 | 39 | 8 | 8/6/1 | 687,835 | 57 s |
+| 4000 | 39 | 5 | 8/6/1 | 734,810 | 67 s |
+
+The times are single serial runs on one workstation and vary by a third between repeats; the
+element counts do not vary at all. A larger bead costs elements and buys boundary conditions: it
+reaches past the lumen that would otherwise swallow it, and the swallowed count falls from 11 to
+5 across the sweep. The element count rises slowly because the bead is the size floor and the
+mesh is nearly uniform at it, not because the beads themselves are large. What a larger bead does **not** buy is a terminal lost to
+coincidence, which is why the faces stop moving past 2500 um: 24 of the 39 terminals share their
+sphere with a tree earlier in the tag precedence, and no radius changes that.
+
+`wall_um` above 0.8 times the bead radius is refused, so the two must be chosen together: at
+`bead_um` 1641.0 the bound is 1312.8 um and a `wall_um` of 1313 is refused by 0.2 um. The example
+scene uses 1641.8, the thinnest radius a cutoff of 1600 um keeps.
+
+A bead is *swallowed* when another lumen covers it, which the trees of these sets do often,
+because they are generated independently and pass through each other. A swallowed bead is not on
+the boundary of the tissue, so it carries no face and its condition has nowhere to live. It is
+*clipped* when any part of the sphere reaches outside the block, tested on the bead's own extent
+along each axis and not on its centre, and *coincident* when another tree's terminal sits at the
+same point. All three are counted and reported rather than hidden.
+
+Coincident terminals are the sharp edge of this, and on the regenerated sets they are the rule
+rather than the exception. On set 10, 12 of the 15 distinct terminal points carry an `A`, a `P`
+**and** a `V` terminal at exactly the same coordinates: 36 of the 39 terminals share their point.
+Three beads at one point are one sphere, each face of it is within tolerance of all three, and a
+face takes one tag, so the first tag in the precedence wins the whole sphere. In the example scene
+that leaves `A_terminal` with 1244 faces, `P_terminal` with 1205 and **`V_terminal` with none at
+all**: the draining tree has no outflow boundary in the mesh. The geometry is reported, not
+repaired - the mesher will not invent a partition of a sphere three trees claim - but a transport
+study on these sets needs terminal points that differ between the trees.
 
 A terminal at a node where several segments of its own tree meet is refused, and so is a terminal
 listed twice: the first is no leaf, so the tree does not end there, and the second would impose
@@ -368,35 +410,63 @@ surface is smooth. `crease_tol` is how far a face on it may lie where it is kink
 lumina cross, and at every joint of a tree, the union has a concave crease, and the level-set cut
 strays there by a fraction of an element however fine the mesh is, because the feature is sharp
 and the error does not fall with `h^2 / r`. A face no surface claims within its own `tol` is
-offered again to the surfaces within their `crease_tol`, by the same precedence. The walls take a
-whole element size, the same allowance the disc rim takes: measured on set 10, the cut strays by
-0.26 and 0.29 of an element at a crossing, against a chord tolerance of 0.125 of one. Every other
-surface here has `crease_tol` equal to its `tol`, which is the value that changes nothing.
+offered again to the surfaces within their `crease_tol`, by the same precedence. The walls and
+the beads take `CREASE_OVER_SIZE` = 1.5 element sizes, and every other surface here has
+`crease_tol` equal to its `tol`, which is the value that changes nothing. One element size was
+tried first and is not enough: measured on set 10 the cut strays by 0.26, 0.29, 1.04, 1.08, 1.15
+and 1.40 of an element at a crossing or a bead-wall crease, against a chord tolerance of 0.125 of
+one, and the faces beyond 1.0 came back untagged and failed the mesh. 1.5 covers every
+measurement with room; the cost of a loose crease allowance is only that a face at a crease may
+take the neighbouring surface's tag, and at a crease the two surfaces meet.
 
 A face takes the tag of a surface it lies within tolerance of, the surfaces claiming in this
 order: the planes \(z\) of the block (tolerance \(h_{\min}/100\), which is drift, not
-curvature), the vessel walls (\(\mathrm{tol} = (2 h_w)^2 / (8 r)\), a chord bound as for the
-lobule tubes), the terminal discs, and the four lateral sides (\(2 h_i\)). The discs claim after
-the walls and take a whole element size as their tolerance: a disc meets its wall at a right
-angle, and Mmg places the crease up to an element from either surface, so a generous disc
-tolerance costs nothing but the faces at its own rim, which are the disc's anyway. The other order
-would hand the disc a sleeve of wall one element long and impose a terminal pressure on it.
+curvature), the **terminal beads**, the vessel walls (\(\mathrm{tol} = (2 h_w)^2 / (8 r)\), a
+chord bound as for the lobule tubes), and the four lateral sides (\(2 h_i\)). A bead is a sphere
+and takes a chord bound of its own, \((2 h_w)^2 / (8 R)\), widened to the crease allowance where
+it meets its vessel. The beads claim **before** the walls, and that order is load-bearing: a bead
+of exactly its vessel's radius is the capsule's own end ball, every face of it is within the
+wall's tolerance too, and with the walls claiming first such a terminal would carry no face at
+all. Claiming first costs the beads nothing they should not have, because a bead reaches only one
+vessel's radius past the terminal node.
 
 ### Tags and the report
 
 `tissue` is the volume tag. The face tags are `A_terminal`, `P_terminal` and `V_terminal` for the
-discs, `vessel_wall` for the lateral surface of the `A`, `P` and `V` lumina, `bile_wall` for the
-biliary tree's, and `block` for the six sides of the block.
+terminal beads, `vessel_wall` for the lateral surface of the `A`, `P` and `V` lumina, `bile_wall`
+for the biliary tree's, and `block` for the six sides of the block.
 
 `quality.json` carries a `vessels` object: `union_mm3`, the volume of the lumina the mesh cut out,
 sampled on a jittered million-point grid rather than summed over the segments, which would count
 every joint twice and over-report by a third on these sets; `unmeshed_mm3`, the same measure of
 what the cutoff dropped; `below_cutoff`, how many segments those are; `unreachable`, how many of
 those were thick enough themselves and went only because the root no longer reaches them; and
-`terminals`, one entry per tree with how many terminals its table `listed`, how many it has after
-the cutoff, how many another lumen swallowed, how many reach outside the block and how many share
-their point with another tree's. The mesher logs the unmeshed volume as a
-fraction of the block as well.
+`terminals`, one entry per tree with how many terminals its table `listed`, how many of them sit
+on a branch the cutoff dropped (`unmeshed_branch`), how many carry a face of the mesh
+(`with_face`), how many another lumen swallowed, how many reach outside the block and how many
+share their point with another tree's. `with_face` is the number a study stands or falls on, and
+it is not `listed`: the mesher prints it per tree after the mesh, and says so plainly when a tree
+has no boundary condition at all. The mesher logs the
+unmeshed volume as a fraction of the block as well.
+
+`terminals.json` holds one row per terminal: `tree`, `at_um`, `radius_um` and `disc_area_mm2` for
+the terminal itself, `bead_radius_um` and `bead_area_mm2` for the bead that stands in for it, and
+`unmeshed_branch`. A `bead_area_mm2` of 0 is a terminal with no boundary face at all, swallowed,
+clipped away, or beaten to its faces by a coincident terminal of a tree earlier in the precedence.
+
+### The porosity field
+
+The mesh carves the kept lumina and the beads; the vessels below the cutoff are not carved, so the
+tissue mesh stands in their space. That volume is carried rather than lost. `mesh.json` gains a
+cell field `porosity`, the share of each tetrahedron that is tissue: 1.0 where no dropped capsule
+reaches, and otherwise \(1 - n/64\) from 64 sample points of a cube folded into the tetrahedron,
+counting a point only when it is inside a dropped capsule **and** outside every meshed one, so a
+lumen the mesh already carves is not counted twice. `slidesim mesh` writes it to `cells.vtu` for
+ParaView.
+
+The field is checked against the independent Monte Carlo estimate of the same volume, and the
+mesher logs both: on the example scene it accounts for 2518 mm^3 of the 2517 mm^3 the cutoff
+dropped, and 34,163 of the 649,771 tetrahedra hold some unmeshed lumen.
 
 ## Verification
 
@@ -415,10 +485,11 @@ fraction of the block as well.
   a fold, a `wall_um` above 0.8 times the smaller radius, invalid input; proven or not).
 - The vessels (`crates/vessels/tests`): the radius from the volume against the generator's own,
   both column shapes of the files, the root the start edge names, the signed distance and the
-  union volume against the analytic capsules, the cutoff pruning a tree back to its root and the
-  terminals moving to the leaves it leaves, the discs and which of them are swallowed, the domain passing the mesher's own checks with every tag present, and the refusals
-  with their numbers (a `wall_um` too large for the thinnest wall, an `interior_um` the grid
-  cannot reach, terminals outside the block without `clip`). The wiring through a scene is tested
+  union volume against the analytic capsules, the cutoff pruning a tree back to its root while
+  every listed terminal keeps its bead, which beads are swallowed, the porosity of a tetrahedron
+  against the capsules it holds, the domain passing the mesher's own checks with every tag
+  present, and the refusals with their numbers (a `wall_um` too large for the thinnest wall or
+  bead, an `interior_um` the grid cannot reach, terminals outside the block without `clip`). The wiring through a scene is tested
   in `crates/mesh/tests/vessels.rs`, on a synthetic set written in the shape of the real files.
 - The volume mesher (`crates/mesher/tests/volume.rs`): a straight tube's walls on the cylinder,
   a straight lobule as the prism with its exact volume and the pinned hash of its mesh

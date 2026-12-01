@@ -244,17 +244,40 @@ about 45 triangles, so the beads add a few thousand elements to 524,778, and all
 are present. The beads carve about 670 mm^3, 0.09 % of the block, against the 2697 mm^3 (0.37 %) the
 cutoff leaves uncarved and the porosity field accounts for.
 
-## Validation
+## Validation, and what it found
 
-- Every terminal of every tree's table appears in the mesh as a tagged surface, for cutoffs of 0,
-  1000, 1300 and 1600 um on set 10, and the tag counts match the table counts.
-- A bead on a pruned branch and a bead on a meshed branch both produce a connected, single-piece
-  mesh.
-- The porosity-weighted tissue volume agrees with the block minus the union to within the
-  reported bead over-carve.
-- The element count at a fixed `bead_um` does not change when the cutoff is lowered below
-  `bead_um / MAX_WALL_OVER_RADIUS`, which is the claim that the floor is now the parameter.
-- Set 10 at `bead_um = 1600`, cutoff 1600: under 1.2 M tetrahedra and under 200 s.
+Measured on set 10 in the block `[[-15000, -15000, -15000], [120000, 120000, 25000]]`, at a
+cutoff of 1600 um with `wall_um` 1313 and `interior_um` 25000, unless stated otherwise.
+
+- **Every terminal of every tree's table appears in the mesh as a tagged surface, and the tag
+  counts match the table counts.** Half true, and the half that fails is the important one. Every
+  terminal does get its bead: 39 of 39, at every cutoff, which is what the beads were for. But
+  only 12 of those beads carry a face of the mesh. 36 of the 39 terminals sit at 12 points shared
+  by all three trees, at exactly equal coordinates; three beads at one point are one sphere, a
+  face takes one tag, and the precedence `A` before `P` before `V` hands the whole sphere to the
+  first claimant. `A_terminal` ends with 1244 faces, `P_terminal` with 1205 and `V_terminal` with
+  **none at all**, so the draining tree has no outflow boundary. This is the data, not the mesh:
+  a transport study on these sets needs terminal points that differ between the trees. The
+  mesher now says it per tree, and `TerminalReport::with_face` carries the count.
+- **A bead on a pruned branch and a bead on a meshed branch both produce a connected,
+  single-piece mesh.** Holds: at a cutoff of 1600 um every one of the 39 beads is on a pruned
+  branch, and the mesher's single-piece check passes.
+- **The porosity field accounts for the volume the cutoff dropped.** Holds: 2518 mm^3 against the
+  2517 mm^3 of the independent Monte Carlo estimate, over 34,163 of the 649,771 tetrahedra.
+- **The element count at a fixed `bead_um` does not change when the cutoff is lowered below
+  `bead_um / MAX_WALL_OVER_RADIUS`.** Not measured. The floor claim is supported indirectly: the
+  sweep below raises `bead_um` from 1641.8 to 4000 um at a fixed cutoff and the element count
+  moves only from 650 k to 735 k, which is the mesh following the parameter rather than the file.
+- **Set 10 at cutoff 1600: under 1.2 M tetrahedra and under 200 s.** Holds with room: 649,771
+  tetrahedra in 49 to 65 seconds. The design named `bead_um = 1600`; that value is refused,
+  because `wall_um` must stay at or below 0.8 times the bead radius and 0.8 x 1600 = 1280 < 1313.
+  The example scene uses 1641.8 um, the thinnest radius a 1600 um cutoff keeps.
+
+| `bead_um` | terminals | swallowed | carrying a face, A/P/V | tetrahedra | serial |
+|---|---|---|---|---|---|
+| 1641.8 | 39 | 11 | 6/6/0 | 649,771 | 49-65 s |
+| 2500 | 39 | 8 | 8/6/1 | 687,835 | 57 s |
+| 4000 | 39 | 5 | 8/6/1 | 734,810 | 67 s |
 
 ## What is left to the builder
 

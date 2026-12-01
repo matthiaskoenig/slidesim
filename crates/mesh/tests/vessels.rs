@@ -142,10 +142,23 @@ fn a_cutoff_above_every_vessel_keeps_the_terminal_table() {
         panic!("a vessels scene is a tetrahedral mesh");
     };
     let report = quality.vessels.expect("the vessel report");
-    let counted: Vec<(&str, usize, usize, usize)> = (report.terminals.iter())
-        .map(|t| (t.tree.as_str(), t.listed, t.unmeshed_branch, t.swallowed))
+    // Each tree lists one terminal, each on a branch the cutoff dropped, none swallowed, and
+    // each carrying a face of its own: three boundary conditions the run has.
+    let counted: Vec<(&str, usize, usize, usize, usize)> = (report.terminals.iter())
+        .map(|t| {
+            (
+                t.tree.as_str(),
+                t.listed,
+                t.unmeshed_branch,
+                t.swallowed,
+                t.with_face,
+            )
+        })
         .collect();
-    assert_eq!(counted, [("A", 1, 1, 0), ("P", 1, 1, 0), ("V", 1, 1, 0)]);
+    assert_eq!(
+        counted,
+        [("A", 1, 1, 0, 1), ("P", 1, 1, 0, 1), ("V", 1, 1, 0, 1)]
+    );
 
     let trees: Vec<&str> = report.rows.iter().map(|r| r.tree.as_str()).collect();
     assert_eq!(trees, ["A", "P", "V"]);

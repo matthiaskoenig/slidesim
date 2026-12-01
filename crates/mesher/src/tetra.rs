@@ -117,6 +117,11 @@ pub struct TerminalReport {
     /// How many of them end a segment the radius cutoff dropped, so that the bead stands in the
     /// tissue with no lumen of its own leading to it.
     pub unmeshed_branch: usize,
+    /// How many of them carry a face of the mesh, which is how many of them are a boundary
+    /// condition the run actually has. A terminal is missing from this count when another lumen
+    /// swallows it, when the block clips it away, or when a coincident terminal of a tree
+    /// earlier in the tag precedence took every face of the sphere they share.
+    pub with_face: usize,
     /// How many of them another lumen covers.
     pub swallowed: usize,
     /// How many of them reach outside the block.

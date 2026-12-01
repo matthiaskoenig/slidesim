@@ -626,6 +626,8 @@ pub fn mesh_serial(
                     unmeshed_branch: (mine.iter())
                         .filter(|&&i| trees.terminals()[i].unmeshed_branch)
                         .count(),
+                    // Filled once the mesh is there, with the rows.
+                    with_face: 0,
                     swallowed: mine.iter().filter(|&&i| trees.is_swallowed(i)).count(),
                     clipped: (mine.iter())
                         .filter(|&&i| trees.is_clipped(i, spec.bounds_um))
@@ -648,8 +650,8 @@ pub fn mesh_serial(
             };
             log(&format!(
                 "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
-                 enough but cut off from the root); lumina {:.0} mm^3, of which {:.0} mm^3 \
-                 ({:.2} % of the block) too thin to mesh",
+                 enough but cut off from the root); {:.0} mm^3 of lumen carved out, and a \
+                 further {:.0} mm^3 ({:.2} % of the block) left in place below the cutoff",
                 trees.walls().len(),
                 report.below_cutoff,
                 report.unreachable,
@@ -708,6 +710,33 @@ pub fn mesh_serial(
                     unmeshed_branch: terminal.unmeshed_branch,
                 })
                 .collect();
+
+            // How many terminals of each tree are a boundary condition the run actually has.
+            // This is the number a study stands or falls on, and it is not the number of
+            // terminals: a tree whose terminals are all swallowed, clipped, or beaten to their
+            // faces by a coincident terminal of a tree earlier in the tag precedence has no
+            // boundary at all, and the mesh is made all the same.
+            let with_face: Vec<usize> = (report.terminals.iter())
+                .map(|tree| {
+                    (report.rows.iter())
+                        .filter(|row| row.tree == tree.tree && row.bead_area_mm2 > 0.0)
+                        .count()
+                })
+                .collect();
+            for (tree, with_face) in report.terminals.iter_mut().zip(with_face) {
+                tree.with_face = with_face;
+                log(&format!(
+                    "vessels: tree {}: {} of its {} terminals carry a face of the mesh{}",
+                    tree.tree,
+                    tree.with_face,
+                    tree.listed,
+                    if tree.with_face == 0 {
+                        ", so this tree has no boundary condition at all"
+                    } else {
+                        ""
+                    },
+                ));
+            }
             quality.vessels = Some(report);
             Ok((
                 GeneratedMesh::Tetrahedra(mesh),

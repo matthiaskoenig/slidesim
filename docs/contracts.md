@@ -152,7 +152,7 @@ room. Scenes of dimension 3 only.
 | --- | --- |
 | `path` | the directory holding `graphs/`, relative to the scene file |
 | `bounds_um` | the block the tissue fills, `[[x0, y0, z0], [x1, y1, z1]]` in um, each `x0 < x1`. It is given rather than read from the trees, because it is the modelling decision of how far the tissue reaches past them |
-| `radius_cutoff_um` | prunes each tree: a segment is meshed as lumen when its radius is at or above this **and** the tree's root still reaches it through segments which are, and is left as tissue otherwise. The terminals move to the leaves of what survives, so raising it coarsens the trees and, with them, the mesh. 0 keeps everything |
+| `radius_cutoff_um` | prunes each tree: a segment is meshed as lumen when its radius is at or above this **and** the tree's root still reaches it through segments which are, and is left as tissue otherwise. The terminals do not move with it: every terminal the table lists keeps its place and its bead whatever the cutoff does to the branch it sits on, and the volume of the dropped lumina is carried by the `porosity` cell field instead. Raising it coarsens the trees and, with them, the mesh. 0 keeps everything |
 | `size` | `wall_um`, the element size at the thinnest wall, and `interior_um`, the size far from every vessel; the size in between follows the radius of the nearest vessel and the distance to it. `bead_um` is the radius of the sphere each terminal is meshed as, at least the terminal's own vessel radius, and it is what sets the element size floor of the whole mesh in place of the thinnest vessel in the file; left out it is `wall_um / 0.8`, the thinnest vessel that wall size can mesh |
 | `clip` | false (the default) refuses bounds that leave a terminal outside, naming how many; true cuts those terminals away instead |
 
@@ -162,12 +162,12 @@ room. Scenes of dimension 3 only.
   "path": "Rectangle_quad_10",
   "bounds_um": [[-5000, -5000, 0], [110000, 110000, 25000]],
   "radius_cutoff_um": 0,
-  "size": {"wall_um": 200.0, "interior_um": 5000.0}
+  "size": {"wall_um": 200.0, "interior_um": 5000.0, "bead_um": 250.0}
 }
 ```
 
 The volume tag of the tissue is `tissue`. The face tags are `A_terminal`, `P_terminal` and
-`V_terminal`, the disc each terminal of that tree ends in, which is where a study puts its
+`V_terminal`, the bead each terminal of that tree is meshed as, which is where a study puts its
 pressures and its inflow concentrations; `vessel_wall`, the lateral surface of the `A`, `P` and
 `V` lumina; `bile_wall`, that of the biliary tree; and `block`, the six sides of the block. A
 `wall_um` above 0.8 times the radius of the thinnest meshed vessel is refused, as is an
