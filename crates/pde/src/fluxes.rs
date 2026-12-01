@@ -80,7 +80,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use petsc::{Dm, Point, Vector};
+use petsc::{Comm, Dm, Point, Vector};
 
 use crate::components::Overlap;
 use crate::simplex::Simplex;
@@ -183,7 +183,8 @@ impl Fluxes {
     /// condition whose flow cannot leave through a facet of the boundary of its tag (a pressure
     /// tag on facets inside the domain, on cells, or on vertices or edges alone), naming the tag,
     /// for a vertex whose cells are not connected through their facets at it (where the boundary
-    /// touches itself), for a facet of more than two cells, or for a cell which is not a simplex.
+    /// touches itself), for a facet of more than two cells, or for a cell which is not a simplex;
+    /// a [`PdeError::Petsc`] of one process on every process, the same.
     pub(crate) fn equilibrate(
         disc: &Discretization,
         diffusion: &[[f64; 6]],
@@ -199,58 +200,64 @@ impl Fluxes {
         let nodes = disc.node_coordinates();
         let points = disc.quadrature_points();
         let weights = disc.quadrature_weights();
-        let p = pressure.with_array(<[f64]>::to_vec)?;
         let numbering = dm.cell_numbering()?;
 
-        let mut local = Vec::with_capacity(cells.len());
-        let mut geometry = Vec::with_capacity(cells.len());
-        let mut records = Vec::with_capacity(cells.len());
-        for (c, cell) in cells.clone().enumerate() {
-            let topology = Topology::new(dm, cell, &vertices, dim)?;
-            let mut x = [[0.0; 3]; 4];
-            let mut pz = [0.0; 4];
-            for i in 0..=dim {
-                let dof = dm.local_dofs(topology.vertices[i])?.start;
-                x[i] = nodes[dof];
-                pz[i] = p[dof];
-            }
-            let simplex = Simplex::new(&x[..=dim]);
-            let grad_p = simplex.field_gradient(&pz[..=dim]);
-            let mut grad_v = [[0.0; 3]; 4];
-            for (i, g) in grad_v.iter_mut().enumerate().take(dim + 1) {
-                *g = simplex.gradient(i);
-            }
-            // The residuals of the vertices and the cell mean of the primal velocity.
-            let mut residual = [0.0; 4];
-            let mut mean = [0.0; 3];
-            let mut volume = 0.0;
-            for k in c * q..(c + 1) * q {
-                let flux = tensor_times(&diffusion[k], grad_p);
-                let w = weights[k];
-                for (i, r) in residual.iter_mut().enumerate().take(dim + 1) {
-                    let g = grad_v[i];
-                    let value = 1.0 + dot(g, [0, 1, 2].map(|a| points[k][a] - x[i][a]));
-                    *r += w * (source[k] * value - dot(flux, g));
+        // The cells of this process alone: an error of one process is that of all before the
+        // collectives of the patches.
+        let mine = || -> Result<_> {
+            let p = pressure.with_array(<[f64]>::to_vec)?;
+            let mut local = Vec::with_capacity(cells.len());
+            let mut geometry = Vec::with_capacity(cells.len());
+            let mut records = Vec::with_capacity(cells.len());
+            for (c, cell) in cells.clone().enumerate() {
+                let topology = Topology::new(dm, cell, &vertices, dim)?;
+                let mut x = [[0.0; 3]; 4];
+                let mut pz = [0.0; 4];
+                for i in 0..=dim {
+                    let dof = dm.local_dofs(topology.vertices[i])?.start;
+                    x[i] = nodes[dof];
+                    pz[i] = p[dof];
                 }
-                for (m, f) in mean.iter_mut().zip(flux) {
-                    *m -= w * f;
+                let simplex = Simplex::new(&x[..=dim]);
+                let grad_p = simplex.field_gradient(&pz[..=dim]);
+                let mut grad_v = [[0.0; 3]; 4];
+                for (i, g) in grad_v.iter_mut().enumerate().take(dim + 1) {
+                    *g = simplex.gradient(i);
                 }
-                volume += w;
+                // The residuals of the vertices and the cell mean of the primal velocity.
+                let mut residual = [0.0; 4];
+                let mut mean = [0.0; 3];
+                let mut volume = 0.0;
+                for k in c * q..(c + 1) * q {
+                    let flux = tensor_times(&diffusion[k], grad_p);
+                    let w = weights[k];
+                    for (i, r) in residual.iter_mut().enumerate().take(dim + 1) {
+                        let g = grad_v[i];
+                        let value = 1.0 + dot(g, [0, 1, 2].map(|a| points[k][a] - x[i][a]));
+                        *r += w * (source[k] * value - dot(flux, g));
+                    }
+                    for (m, f) in mean.iter_mut().zip(flux) {
+                        *m -= w * f;
+                    }
+                    volume += w;
+                }
+                let mean = mean.map(|m| m / volume);
+                let mut record = [0.0; RECORD];
+                record[0] = numbering[c] as f64;
+                record[1..=dim + 1].copy_from_slice(&residual[..=dim]);
+                let mut opposite = [[0.0; 3]; 4];
+                for f in 0..=dim {
+                    let normal = simplex.facet_normal(topology.opposite[f]);
+                    record[5 + f] = dot(mean, normal) / dim as f64;
+                    opposite[f] = x[topology.opposite[f]];
+                }
+                records.push(record);
+                geometry.push((opposite, dim as f64 * simplex.measure()));
+                local.push(topology);
             }
-            let mean = mean.map(|m| m / volume);
-            let mut record = [0.0; RECORD];
-            record[0] = numbering[c] as f64;
-            record[1..=dim + 1].copy_from_slice(&residual[..=dim]);
-            let mut opposite = [[0.0; 3]; 4];
-            for f in 0..=dim {
-                let normal = simplex.facet_normal(topology.opposite[f]);
-                record[5 + f] = dot(mean, normal) / dim as f64;
-                opposite[f] = x[topology.opposite[f]];
-            }
-            records.push(record);
-            geometry.push((opposite, dim as f64 * simplex.measure()));
-            local.push(topology);
-        }
+            Ok((local, geometry, records))
+        };
+        let (local, geometry, records) = agree(&dm.comm(), mine())?;
 
         let patches = Patches::new(dm, dim, &records, tags)?;
         let moments = patches.solve()?;
@@ -321,6 +328,46 @@ impl Fluxes {
     }
 }
 
+/// The first error of the processes of `comm`, on every process: `local` where no process has
+/// one, else the error of the lowest process with one, the same variant and text on every process
+/// (a [`PdeError::Unsupported`] and a [`PdeError::Petsc`] as they are, any other error as its
+/// message in a [`PdeError::Unsupported`]). Collective.
+fn agree<T>(comm: &Comm, local: Result<T>) -> Result<T> {
+    let (size, rank) = (comm.size(), comm.rank());
+    // The lowest failing process has the largest `size - rank`.
+    let first = comm.max_int(if local.is_err() {
+        (size - rank) as petsc::sys::PetscInt
+    } else {
+        0
+    })?;
+    if first == 0 {
+        return local;
+    }
+    let root = size - first as usize;
+    // The error of the root as bytes: the PETSc error code (`i32::MIN` for an unsupported
+    // one), then the message. Every process takes the error from them, the root too.
+    let mut bytes = match &local {
+        Err(e) if rank == root => {
+            let (code, message) = match e {
+                PdeError::Petsc(e) => (e.code, e.message.clone()),
+                PdeError::Unsupported(message) => (i32::MIN, message.clone()),
+                e => (i32::MIN, e.to_string()),
+            };
+            [&code.to_le_bytes()[..], message.as_bytes()].concat()
+        }
+        _ => Vec::new(),
+    };
+    comm.broadcast_bytes(root, &mut bytes)?;
+    let (code, message) = bytes.split_at(size_of::<i32>());
+    let code = i32::from_le_bytes(code.try_into().expect("4 bytes"));
+    let message = String::from_utf8_lossy(message).into_owned();
+    Err(if code == i32::MIN {
+        PdeError::Unsupported(message)
+    } else {
+        PdeError::Petsc(petsc::Error { code, message })
+    })
+}
+
 /// `D g` for the symmetric tensor `D` as `[D00, D01, D02, D11, D12, D22]`.
 fn tensor_times(d: &[f64; 6], g: [f64; 3]) -> [f64; 3] {
     let [d00, d01, d02, d11, d12, d22] = *d;
@@ -387,20 +434,26 @@ impl Patches {
             }
         }
         let (dm, local) = overlap.into_parts();
-        let mut marked = Vec::with_capacity(tags.len());
-        for &tag in tags {
-            let mut points = BTreeSet::new();
-            for value in dm.label_values(tag)? {
-                points.extend(dm.stratum_points(tag, value)?);
+        // The points of this process alone: an error of one process is that of all before the
+        // collectives of the solve.
+        let mine = || -> Result<_> {
+            let mut marked = Vec::with_capacity(tags.len());
+            for &tag in tags {
+                let mut points = BTreeSet::new();
+                for value in dm.label_values(tag)? {
+                    points.extend(dm.stratum_points(tag, value)?);
+                }
+                marked.push((tag.to_string(), points));
             }
-            marked.push((tag.to_string(), points));
-        }
-        let cells = dm.height_stratum(0)?;
-        let vertices = dm.depth_stratum(0)?;
-        let topology = cells
-            .clone()
-            .map(|cell| Topology::new(&dm, cell, &vertices, dim))
-            .collect::<Result<Vec<_>>>()?;
+            let cells = dm.height_stratum(0)?;
+            let vertices = dm.depth_stratum(0)?;
+            let topology = cells
+                .clone()
+                .map(|cell| Topology::new(&dm, cell, &vertices, dim))
+                .collect::<Result<Vec<_>>>()?;
+            Ok((marked, cells, topology))
+        };
+        let (marked, cells, topology) = agree(&dm.comm(), mine())?;
         Ok(Patches {
             dm,
             dim,
@@ -456,28 +509,8 @@ impl Patches {
                 self.tags[first as usize].0
             )));
         }
-        // A failure of a patch, with the message of the first process which has one on all.
-        let (size, rank) = (comm.size(), comm.rank());
-        let first = comm.max_int(
-            failure
-                .as_ref()
-                .map_or(0, |_| (size - rank) as petsc::sys::PetscInt),
-        )?;
-        if first > 0 {
-            let root = size - first as usize;
-            let mut message = match &failure {
-                Some(PdeError::Unsupported(message)) => message.clone(),
-                Some(e) => e.to_string(),
-                None => String::new(),
-            }
-            .into_bytes();
-            comm.broadcast_bytes(root, &mut message)?;
-            return Err(match failure {
-                Some(e) if rank == root => e,
-                _ => PdeError::Unsupported(String::from_utf8_lossy(&message).into_owned()),
-            });
-        }
-        Ok(moments)
+        // A failure of a patch: that of the first process which has one, on all.
+        agree(&comm, failure.map_or(Ok(moments), Err))
     }
 
     /// The pressure tag of the points `points` (the star of a vertex, or a facet): the last
@@ -715,7 +748,49 @@ fn cholesky_solve(a: &mut [f64], m: usize, b: &mut [f64]) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::cholesky_solve;
+    use petsc::Petsc;
+
+    use super::{PdeError, agree, cholesky_solve};
+
+    /// The error of [`agree`] on 2 processes, the same variant and text on both: none where no
+    /// process has one; that of the only process with one, a PETSc error on process 1 and on
+    /// process 0; that of process 0 where both have one.
+    #[test]
+    fn error_agrees_on_2_processes() {
+        const NAME: &str = "fluxes::tests::error_agrees_on_2_processes";
+        if test_support::ranks() == 1 {
+            test_support::parallel(2, &[NAME]);
+            return;
+        }
+        let p = Petsc::init(&[]).unwrap();
+        let comm = p.comm();
+        let rank = comm.rank();
+        const MESSAGE: &str = "a failure of PETSc";
+        let petsc = || {
+            PdeError::Petsc(petsc::Error {
+                code: 63,
+                message: MESSAGE.to_string(),
+            })
+        };
+        let is_petsc =
+            |e: &PdeError| matches!(e, PdeError::Petsc(e) if e.code == 63 && e.message == MESSAGE);
+        assert_eq!(agree(&comm, Ok(rank)).unwrap(), rank);
+        for root in [1, 0] {
+            let local = if rank == root { Err(petsc()) } else { Ok(()) };
+            let e = agree(&comm, local).unwrap_err();
+            assert!(is_petsc(&e), "process {rank}, failure on {root}: {e}");
+        }
+        let local: Result<(), _> = Err(if rank == 0 {
+            PdeError::Unsupported("a patch".to_string())
+        } else {
+            petsc()
+        });
+        let e = agree(&comm, local).unwrap_err();
+        assert!(
+            matches!(&e, PdeError::Unsupported(m) if m == "a patch"),
+            "process {rank}: {e}"
+        );
+    }
 
     /// The Laplacian of a path of three cells with a free facet at the first: solved exactly.
     #[test]

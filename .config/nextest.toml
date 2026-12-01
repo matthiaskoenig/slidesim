@@ -24,7 +24,8 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | (binary_id(petsc::threads) & (test(=matrix_vecs_have_petsc_layouts) \
                                | test(=direct_rows_bitwise_equal_coo))) \
 | (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
-                    | test(=vecops::tests::reductions_carry_nan_and_infinity))) \
+                    | test(=vecops::tests::reductions_carry_nan_and_infinity) \
+                    | test(=fluxes::tests::error_agrees_on_2_processes))) \
 | binary_id(slidesim::cli) | binary_id(test-support::mpiexec) \
 | (binary_id(slidesim::mesh3d) & test(=failure_of_a_3d_lobule_on_process_0_stops_all)) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
