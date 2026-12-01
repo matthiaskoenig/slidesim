@@ -1,11 +1,12 @@
 <!--
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y">`
   (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`, `?vars=` and `?pins=`). It
-  opens the result/2 store at `result` and shows it (a 3D store only with a note, until the
-  viewer slices tetrahedra); without one, or when it cannot be opened, it asks for a store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL
-  instead and shows its frames as they are computed (LiveViewer.vue, the live page
-  docs/demo/lobule). The variables shown, the pinned points and the session's choices (looping,
-  edges, each variable's colormap and range mode) stay as stores open and runs start.
+  opens the result/2 store at `result` and shows it (a 3D store only with a note, until the viewer
+  slices tetrahedra); without one, or when it cannot be opened, it asks for a store's URL. With
+  `live="<url>"` it runs the lobule demo of the bundle at that URL instead and shows its frames as
+  they are computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the
+  pinned points and the session's choices (looping, edges, each variable's colormap and range mode)
+  stay as stores open and runs start.
 -->
 <script setup lang="ts">
 import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'

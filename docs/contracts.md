@@ -476,11 +476,11 @@ evaluates the targets of the assignment rules in `cells.outputs`). The kernel is
 linked species of `cells.species` driven (`compileKernel(sbml, { driven })`); a kernel which
 drives other species, or none, is refused.
 The arrays are the names of `result/2` but the extents, little endian (`fields/<id>`,
-`cells/<value>` and `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written` and `complete` as
-above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs) as JSON, and
-`log`: what the simulation reported, UTF-8, one line each (the lines of the steps of the mesher
-of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints); slidesim
-writes nothing to stdout or stderr.
+`cells/<value>` and `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written`
+and `complete` as above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs)
+as JSON, and `log`: what the simulation reported, UTF-8, one line each (the lines of the steps of
+the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints);
+slidesim writes nothing to stdout or stderr.
 A memory growth past the host's cap fails the call (a trap or an error); Mmg, the remesher of the
 mesher, caps itself at 2 GiB in wasm (a constant of
 `scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`; PETSc's adaptor sets no

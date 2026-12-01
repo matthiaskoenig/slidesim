@@ -100,10 +100,10 @@ A slide passes three programs, joined by two contracts which slidesim defines
 - **slidesim** reads the scene and the `study/1`, which names the fields, their coefficients
   (numbers or tables over maps), the perfusion, the cell model and the times. It reads the gmsh mesh
   of the scene, or meshes tagged polygons or ideal lobules itself ([Meshing](methods/meshing.md)).
-  It solves the steady Darcy flow, then steps the fields and the cells, coupled by the driven coupling,
-  and writes the fields, the pressure, the velocity and the cell states as VTU, the fields and the
-  cell states with the mesh (2D or 3D) as the Zarr store `result/2` for viewers, and a `summary.json` with the
-  flows, the mass balance and the time per phase.
+  It solves the steady Darcy flow, then steps the fields and the cells, coupled by the driven
+  coupling, and writes the fields, the pressure, the velocity and the cell states as VTU, the fields
+  and the cell states with the mesh (2D or 3D) as the Zarr store `result/2` for viewers, and a
+  `summary.json` with the flows, the mass balance and the time per phase.
 
 Nothing in slidesim is specific to an organ or a model: maps, tags, fields and models are data
 of the contracts. "Portal", "central" and "zonation" appear only as names in the scenes and

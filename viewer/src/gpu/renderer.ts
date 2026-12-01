@@ -70,7 +70,10 @@ export interface Renderer {
   slideState(): SlideState
   /** Whether the mesh edges are drawn. */
   setEdges(on: boolean): void
-  /** The tags whose outlines are drawn (names of `mesh.tags` and `mesh.facets`), in `style.ts` `tagColour`. */
+  /**
+   * The tags whose outlines are drawn (names of `mesh.tags` and `mesh.facets`), in `style.ts`
+   * `tagColour`.
+   */
   setTags(names: readonly string[]): void
   /**
    * Draws on the next animation frame (calls coalesce); resolves once the GPU has done it. While

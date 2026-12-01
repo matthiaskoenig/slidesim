@@ -213,6 +213,17 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   ) {
     throw storeError(href, 'the root attributes are not those of result/2')
   }
+  // a tag is of the cells or of their facets, as the contract checks it
+  for (const { name, dim } of tags) {
+    if (dim !== dimension && dim !== dimension - 1) {
+      const d = String(dimension)
+      throw storeError(
+        href,
+        `tag '${name}': dim must be ${String(dimension - 1)} or ${d} in a ${d}D result, ` +
+          `got ${String(dim)}`,
+      )
+    }
+  }
   return meta as ResultMeta
 }
 

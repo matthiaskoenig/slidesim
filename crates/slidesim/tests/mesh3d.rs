@@ -222,11 +222,11 @@ fn mesh_writes_faces_in_2d() {
 /// `slidesim run` of the tracer study with perfusion on the small 3D lobule scene, the first 3D
 /// run: it meshes (the steps of the mesher and the quality line of the tetrahedra), solves the
 /// Darcy flow on the tetrahedra with its conservative velocity, and carries the tracer from the
-/// portal tracts (AFC and BDF2 in 3D). Exit code 0; the pressure, the velocity (3 components)
-/// and the tracer at each output time on the tetrahedra, `result.zarr` (`result/2` of dimension
-/// 3, its tetrahedra those of the VTU files, every output time written) and `summary.json`: the tracer not below zero, every interval balance
-/// closed to 1e-10 of its largest term, its amount growing, and the flow in through the portal
-/// tracts and out through the central vein, balanced.
+/// portal tracts (AFC and BDF2 in 3D). Exit code 0; the pressure, the velocity (3 components) and
+/// the tracer at each output time on the tetrahedra, `result.zarr` (`result/2` of dimension 3, its
+/// tetrahedra those of the VTU files, every output time written) and `summary.json`: the tracer not
+/// below zero, every interval balance closed to 1e-10 of its largest term, its amount growing, and
+/// the flow in through the portal tracts and out through the central vein, balanced.
 #[test]
 fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     let out = scratch("run_of_a_3d_lobule_writes_vtu_and_summary").join("out");

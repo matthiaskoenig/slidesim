@@ -1007,18 +1007,38 @@ fn extents_match_the_values() {
     }
 }
 
-/// Set in the runs of [`three_d_run_writes_result_2`] under `mpiexec`: the directory of the
-/// store of one process.
+/// Set in the runs of [`three_d_run_writes_result_2`] and
+/// [`three_d_refined_store_is_partition_independent`] under `mpiexec`: the directory of the store
+/// of one process.
 const REFERENCE_3D: &str = "SLIDESIM_TEST_RESULT_3D_REFERENCE";
 
 /// The linear study of the tiny 3D lobule (`lobules3d/linear.study.json`: perfusion, the
-/// substrate, cells), to 10 s with 3 output times.
-fn tiny_3d() -> (Inputs, PathBuf) {
+/// substrate, cells), to 10 s with 3 output times, its mesh refined `refinements` times.
+fn tiny_3d(refinements: u32) -> (Inputs, PathBuf) {
     let study = studies("lobules3d/linear.study.json");
     let mut inputs = Inputs::load(&study).unwrap();
     inputs.study.time.end = 10.0;
     inputs.study.time.outputs = vec![0.0, 5.0, 10.0];
+    inputs.study.mesh.refinements = refinements;
     (inputs, study)
+}
+
+/// In a run under `mpiexec` of a test with [`REFERENCE_3D`] set to `dir`: runs [`tiny_3d`] of
+/// `refinements` and asserts on process 0 that its store has the attributes, the mesh and the
+/// element ids of the cells of the store of one process in `dir/1`, bitwise.
+fn tiny_3d_against_one_process(dir: &str, refinements: u32) {
+    let petsc = Petsc::init(&[]).unwrap();
+    let ranks = petsc.comm().size();
+    let out = Path::new(dir).join(ranks.to_string());
+    let (inputs, study) = tiny_3d(refinements);
+    run_to_end(&petsc, inputs, &study, &out);
+    if petsc.comm().rank() == 0 {
+        let one = read_result(&Path::new(dir).join("1").join(RESULT_STORE)).unwrap();
+        let many = read_result(&out.join(RESULT_STORE)).unwrap();
+        assert_eq!(one.meta, many.meta);
+        assert!(one.mesh == many.mesh, "the mesh of {ranks} processes");
+        assert_eq!(one.cell_elements, many.cell_elements);
+    }
 }
 
 /// Runs `inputs` of the study file `study` to the end and writes its store into `out`.
@@ -1047,24 +1067,13 @@ fn run_to_end(petsc: &Petsc, inputs: Inputs, study: &Path, out: &Path) {
 fn three_d_run_writes_result_2() {
     c_cache();
     if let Ok(dir) = std::env::var(REFERENCE_3D) {
-        let petsc = Petsc::init(&[]).unwrap();
-        let ranks = petsc.comm().size();
-        let out = Path::new(&dir).join(ranks.to_string());
-        let (inputs, study) = tiny_3d();
-        run_to_end(&petsc, inputs, &study, &out);
-        if petsc.comm().rank() == 0 {
-            let one = read_result(&Path::new(&dir).join("1").join(RESULT_STORE)).unwrap();
-            let many = read_result(&out.join(RESULT_STORE)).unwrap();
-            assert_eq!(one.meta, many.meta);
-            assert!(one.mesh == many.mesh, "the mesh of {ranks} processes");
-            assert_eq!(one.cell_elements, many.cell_elements);
-        }
+        tiny_3d_against_one_process(&dir, 0);
         return;
     }
     let dir = scratch("three_d_run_writes_result_2", None);
     {
         let petsc = Petsc::init(&[]).unwrap();
-        let (inputs, study) = tiny_3d();
+        let (inputs, study) = tiny_3d(0);
         let scene = inputs.scene.clone();
         let out = dir.join("1");
         run_to_end(&petsc, inputs, &study, &out);
@@ -1151,6 +1160,51 @@ fn three_d_run_writes_result_2() {
     test_support::parallel_with_env(
         2,
         &["three_d_run_writes_result_2"],
+        &[(REFERENCE_3D, dir.to_str().unwrap())],
+    );
+}
+
+/// The store of the tiny 3D lobule refined once: 8 tetrahedra of each coarse one, its children
+/// together (the fine element ids sorted, `mesh/element` their coarse ids, each coarse element 8
+/// times in order), each of positive volume; on 2 processes the attributes, the mesh and the
+/// element ids of the cells are those of one process, bitwise (the fine ids of the refinement
+/// are partition independent).
+#[test]
+fn three_d_refined_store_is_partition_independent() {
+    c_cache();
+    if let Ok(dir) = std::env::var(REFERENCE_3D) {
+        tiny_3d_against_one_process(&dir, 1);
+        return;
+    }
+    let dir = scratch("three_d_refined_store_is_partition_independent", None);
+    {
+        let petsc = Petsc::init(&[]).unwrap();
+        let (inputs, study) = tiny_3d(1);
+        let out = dir.join("1");
+        run_to_end(&petsc, inputs, &study, &out);
+        let data = read_result(&out.join(RESULT_STORE)).unwrap();
+        assert_eq!((data.meta.dimension, data.meta.refinements), (3, 1));
+        let mesh = &data.mesh;
+        let coarse = mesh.element.last().map_or(0, |&e| e as usize + 1);
+        assert!(coarse > 100, "{coarse} coarse tetrahedra");
+        assert_eq!(mesh.cell_count(), 8 * coarse);
+        let expected: Vec<u64> = (0..8 * coarse as u64).map(|c| c / 8).collect();
+        assert_eq!(mesh.element, expected);
+        for t in mesh.cells.as_chunks::<4>().0 {
+            let [a, b, c, d] = t.map(|i| mesh.vertex(i as usize));
+            let e = |p: &[f64]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v, w) = (e(b), e(c), e(d));
+            let six = (u[1] * v[2] - u[2] * v[1]) * w[0]
+                + (u[2] * v[0] - u[0] * v[2]) * w[1]
+                + (u[0] * v[1] - u[1] * v[0]) * w[2];
+            assert!(six > 0.0, "{t:?} has no positive volume");
+        }
+        assert_eq!(assert_extents(&data), 3 * (1 + data.cells.len()));
+        // MPI is finalized before mpiexec starts.
+    }
+    test_support::parallel_with_env(
+        2,
+        &["three_d_refined_store_is_partition_independent"],
         &[(REFERENCE_3D, dir.to_str().unwrap())],
     );
 }

@@ -19,8 +19,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:?usage: scripts/viewer/bundle.sh <out dir> <result.zarr>}"
 STORE="${2:?usage: scripts/viewer/bundle.sh <out dir> <result.zarr>}"
 [[ -f "$STORE/zarr.json" ]] || { echo "no result/2 store at $STORE (no zarr.json)" >&2; exit 2; }
-grep -q '"version": *"result/2"' "$STORE/zarr.json" ||
-  { echo "no result/2 store at $STORE (another version in zarr.json: rerun the study)" >&2; exit 2; }
+grep -q '"version": *"result/2"' "$STORE/zarr.json" || {
+  echo "no result/2 store at $STORE (another version in zarr.json: rerun the study)" >&2
+  exit 2
+}
 [[ -d "$ROOT/viewer/node_modules" ]] ||
   { echo "no viewer/node_modules: run npm ci --prefix viewer" >&2; exit 2; }
 

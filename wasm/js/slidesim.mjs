@@ -402,8 +402,12 @@ class Simulation {
     for (const { name, dim } of this.#meta.tags) {
       if (dim === dimension) {
         tags[name] = new Uint32Array(instance.array(handle, `mesh/tags/${name}`));
-      } else {
+      } else if (dim === dimension - 1) {
         facets[name] = new Uint32Array(instance.array(handle, `mesh/facets/${name}`));
+      } else {
+        const d = dimension;
+        const must = `dim must be ${d - 1} or ${d} in a ${d}D result`;
+        throw new Error(`tag '${name}': ${must}, got ${dim}`);
       }
     }
     this.#mesh = Object.freeze({

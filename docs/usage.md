@@ -40,13 +40,14 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
    driven coupling ([Cell models](methods/cells.md)).
-5. At each output time (time 0 before any step) writes every field, and with cells the cells,
-   as VTU files and into `result.zarr`; at the end, process 0 writes `summary.json`. A run on a
-   3D mesh writes the fields (and the cells) at each output time as VTU files of tetrahedra and
-   into `result.zarr` of dimension 3 (the tetrahedra and the tagged faces of the walls) and, with perfusion, `pressure.vtu` and `velocity.vtu` (vectors of
-   three components); without perfusion the same without those two. Its `summary.json` has the
-   units of a volume (mM*um^3 for amounts, um^3/s for flows, see
-   [summary.json](contracts.md#summaryjson)). `result.raster` is refused with a 3D scene.
+5. At each output time (time 0 before any step) writes every field, and with cells the cells, as VTU
+   files and into `result.zarr`; at the end, process 0 writes `summary.json`. A run on a 3D mesh
+   writes the fields (and the cells) at each output time as VTU files of tetrahedra and into
+   `result.zarr` of dimension 3 (the tetrahedra and the tagged faces of the walls) and, with
+   perfusion, `pressure.vtu` and `velocity.vtu` (vectors of three components); without perfusion the
+   same without those two. Its `summary.json` has the units of a volume (mM*um^3 for amounts, um^3/s
+   for flows, see [summary.json](contracts.md#summaryjson)). `result.raster` is refused with a 3D
+   scene.
 
 ## Outputs
 

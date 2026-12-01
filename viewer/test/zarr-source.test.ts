@@ -345,6 +345,19 @@ describe('the source of a result/2 store', () => {
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
       /version result\/3, not result\/2/,
     )
+    // a tag neither of the cells nor of their facets
+    root.attributes.version = 'result/2'
+    root.attributes.tags = [{ name: 'points', dim: 0 as 1 }]
+    await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /tag 'points': dim must be 1 or 2 in a 2D result, got 0/,
+    )
+    root.attributes.dimension = 3
+    root.attributes.tags = [{ name: 'edges', dim: 1 }]
+    await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /tag 'edges': dim must be 2 or 3 in a 3D result, got 1/,
+    )
     // a store of before 3D results: what to do
     root.attributes.version = 'result/1'
     await writeFile(join(path, 'zarr.json'), JSON.stringify(root))

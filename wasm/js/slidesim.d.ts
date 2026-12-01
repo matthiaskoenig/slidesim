@@ -102,7 +102,10 @@ export interface SimulationMesh {
   element: BigUint64Array;
   /** `mesh/tags/<name>`, the tags of the cells: their indices `[k]`. */
   tags: Record<string, Uint32Array>;
-  /** `mesh/facets/<name>`, the tags of the facets: their vertex indices `[k, dimension]` flattened. */
+  /**
+   * `mesh/facets/<name>`, the tags of the facets: their vertex indices `[k, dimension]`
+   * flattened.
+   */
   facets: Record<string, Uint32Array>;
 }
 

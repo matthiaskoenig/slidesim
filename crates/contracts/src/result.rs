@@ -52,8 +52,11 @@ use crate::{ContractError, Slide};
 
 pub const RESULT_VERSION: &str = "result/2";
 
-/// The version before [`RESULT_VERSION`], refused with what to do.
+/// The version before [`RESULT_VERSION`], refused with [`RESULT_1_REFUSED`].
 const RESULT_VERSION_1: &str = "result/1";
+
+/// The refusal of a store of [`RESULT_VERSION_1`]: what to do.
+const RESULT_1_REFUSED: &str = "result/1 is no longer read: rerun with this slidesim";
 
 /// The root attributes of `result.zarr`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -135,9 +138,7 @@ impl ResultMeta {
     /// what to do rather than with the field it lacks.
     pub fn from_value(value: serde_json::Value) -> Result<ResultMeta, ContractError> {
         if value.get("version").and_then(|v| v.as_str()) == Some(RESULT_VERSION_1) {
-            return Err(ContractError::Invalid(format!(
-                "{RESULT_VERSION_1} is no longer read: rerun with this slidesim"
-            )));
+            return Err(ContractError::Invalid(RESULT_1_REFUSED.to_string()));
         }
         let meta: ResultMeta = serde_json::from_value(value)
             .map_err(|e| ContractError::Invalid(format!("result attributes: {e}")))?;
@@ -149,9 +150,7 @@ impl ResultMeta {
     pub fn check(&self) -> Result<(), ContractError> {
         let bad = |m: String| Err(ContractError::Invalid(m));
         if self.version == RESULT_VERSION_1 {
-            return bad(format!(
-                "{RESULT_VERSION_1} is no longer read: rerun with this slidesim"
-            ));
+            return bad(RESULT_1_REFUSED.to_string());
         }
         if self.version != RESULT_VERSION {
             return Err(ContractError::UnsupportedVersion {

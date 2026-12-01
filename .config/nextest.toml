@@ -22,7 +22,8 @@ test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
 | test(=process_without_points_counts_nothing) \
 | test(=write_failure_of_process_0_is_on_every_process) \
 | (binary_id(simulation::result) & (test(=extents_match_the_values) \
-                                    | test(=three_d_run_writes_result_2))) \
+                                    | test(=three_d_run_writes_result_2) \
+                                    | test(=three_d_refined_store_is_partition_independent))) \
 | test(=failing_cell_block_agrees_on_2_processes) \
 | test(=panicking_cell_block_agrees_on_2_processes) \
 | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
@@ -93,8 +94,9 @@ test-group = "across-threads"
 #   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
 #   locally; its conservation, front, outputs and errors stay, on the toy lobule and on the tiny
 #   3D lobule, 6 to 8 s each locally; its non-negativity there, 13 to 25 s, does not).
-# - the store of the tiny 3D lobule on 1 and 2 processes (12 s locally; the runs of the small 3D
-#   lobule of slidesim's mesh3d check its store on one process).
+# - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
+#   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
+#   process).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
 # local of the others, 1.18), and most of the time of the tests which run alone.
@@ -122,7 +124,7 @@ not (
                                    | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & (test(=result_is_partition_independent) \
-                                     | test(=three_d_run_writes_result_2)))
+                                     | test(/^three_d_/)))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
                              | test(=conservative_velocity_order)))
   | (binary_id(pde::multigrid) & (test(=iterations_bounded) \

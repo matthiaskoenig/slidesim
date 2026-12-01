@@ -450,8 +450,14 @@ impl Host {
             };
             let (map, group) = if dim == dimension {
                 (&mut tags.0, "tags")
-            } else {
+            } else if dim + 1 == dimension {
                 (&mut tags.1, "facets")
+            } else {
+                bail!(
+                    "tag '{name}': dim must be {} or {dimension} in a {dimension}D result, got \
+                     {dim}",
+                    dimension - 1
+                );
             };
             let values = u32s(&self.array(handle, &format!("mesh/{group}/{name}"))?);
             map.insert(name.to_string(), values);

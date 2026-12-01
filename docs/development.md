@@ -41,13 +41,13 @@ Before every push, run
 scripts/check.sh        # 20 to 30 min on 10 CPUs; --ci: what the job check of CI runs, as it does
 ```
 
-It runs what CI runs and what CI leaves out: the format, the process hygiene of the scripts,
-Clippy, the full test suite, the doctests, the heavy quality sweep of the mesher in a release
-build, ShellCheck and Ruff (with `uvx`), the browser build with its Clippy and its tests
-when its prerequisites are there (below), and the checks of the [viewer](#the-viewer) when its
-packages are installed. Every step runs through `run_sim` of
-`scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left behind); the tests run
-on 4 threads. The single commands:
+It runs what CI runs and what CI leaves out: the format, the process hygiene of the scripts, the
+lint of the workflows of CI (actionlint, with `uvx`, also with `--ci`), Clippy, the full test suite,
+the doctests, the heavy quality sweep of the mesher in a release build, ShellCheck and Ruff (with
+`uvx`), the browser build with its Clippy and its tests when its prerequisites are there (below),
+and the checks of the [viewer](#the-viewer) when its packages are installed. Every step runs through
+`run_sim` of `scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left behind); the
+tests run on 4 threads. The single commands:
 
 ```bash
 . deps/install/native-check/env.sh
@@ -126,11 +126,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The shell scripts and the Python of the scripts are kept clean of ShellCheck's and Ruff's
-findings (not run in CI; `scripts/check.sh` runs them):
+findings, the workflows of CI of actionlint's (not run in CI; `scripts/check.sh` runs them):
 
 ```bash
 git ls-files '*.sh' | xargs uvx --from shellcheck-py shellcheck -x
 git ls-files '*.py' | xargs uvx ruff check
+uvx --from actionlint-py==1.7.12.25 actionlint .github/workflows/*.yml
 ```
 
 ## WebAssembly dependencies
@@ -255,17 +256,17 @@ CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 \
 
 ## The viewer
 
-`viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue
-3.5, Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
+`viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue 3.5,
+Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
 eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/2` stores
 ([Contracts](contracts.md#result2)) over HTTP with `zarrita`: `openZarrResult(url)` in
 `src/source/zarr.ts` gives a `ResultSource` (`src/source/types.ts`) with the root attributes, the
-mesh (its dimension, vertices, cells, the tags of the cells and those of the facets), the times
-and the cell ids, and reads one output time of one field or cell value as its one chunk, and its
-extent (`extent(layer, t)`, the smallest and the largest value) as another. A 3D store opens
-with a note: it is not shown yet. `scripts/fixture-result.ts` writes the synthetic stores of the
-tests, `writeFixtureResult` a 2D one and `fixtureBox3d` the tetrahedra of a cube. A store still being written opens with the times written so far, and `refresh()` reads
-its root attributes again.
+mesh (its dimension, vertices, cells, the tags of the cells and those of the facets), the times and
+the cell ids, and reads one output time of one field or cell value as its one chunk, and its extent
+(`extent(layer, t)`, the smallest and the largest value) as another. A 3D store opens with a note:
+it is not shown yet. `scripts/fixture-result.ts` writes the synthetic stores of the tests,
+`writeFixtureResult` a 2D one and `fixtureBox3d` the tetrahedra of a cube. A store still being
+written opens with the times written so far, and `refresh()` reads its root attributes again.
 
 `createRenderer(canvas)` in `src/gpu/renderer.ts` draws a mesh with WebGPU (only: without it,
 it rejects with a message naming the browsers which have it): the fine triangles coloured by
