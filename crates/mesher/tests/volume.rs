@@ -390,6 +390,7 @@ fn untagged_face_is_an_error() {
         ref tag,
         distance,
         tol,
+        ..
     } = e
     else {
         panic!("{e:?}")
@@ -425,6 +426,52 @@ fn untagged_face_is_an_error() {
     };
     assert!((at[0].hypot(at[1]) - 15.0).abs() <= 1.0, "{at:?}");
     assert!(tag != &spec.centre.tag && distance > tol, "{e}");
+}
+
+#[test]
+fn an_untagged_face_names_only_a_surface_whose_box_reaches_it() {
+    // A surface of a large tolerance, boxed into a corner outside the domain: the tagging never
+    // offers it the faces at the tube, so the error must not name it either, however near it
+    // looks relative to its own tolerance.
+    let mut domain = cylinder(false);
+    domain.tags.push(tag("decoy", 2));
+    domain.level_sets[0].surfaces.push(Surface {
+        tag: 3,
+        distance: Box::new(|x: P3| x[0] - 195.0),
+        tol: 1000.0,
+        crease_tol: 1000.0,
+        precedence: 0,
+        near: Some([[190.0, 190.0, 0.0], [200.0, 200.0, CYLINDER_HEIGHT]]),
+    });
+    let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace {
+        surface, ref tag, ..
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!((surface, tag.as_str()), (2, "outer"), "{e}");
+}
+
+#[test]
+fn an_untagged_face_reports_the_element_it_was_cut_in() {
+    // The tolerance a face has to meet follows the element it was cut in, so the error states
+    // that element: the longest edge of the face, and the size the domain asked for there.
+    let e = generate_volume(&cylinder(false), &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace { edge_um, size_um, .. } = e else {
+        panic!("{e:?}")
+    };
+    // The faces at the tube lie where the size field asks for 5 um, and Mmg makes edges of a
+    // small multiple of it.
+    assert_eq!(size_um, 5.0, "{e}");
+    assert!(edge_um > 0.0 && edge_um <= 4.0 * size_um, "{e}");
+    assert!(
+        e.to_string().contains(&format!(
+            "its longest edge is {edge_um:.3} um, against the size {size_um:.3} um the domain \
+             asks for there"
+        )),
+        "{e}"
+    );
 }
 
 #[test]

@@ -154,11 +154,16 @@ pub enum MesherError {
     /// surface, a vertex of it lies farther than `tol` from it; `at` is its centroid. The
     /// nearest surface relative to its tolerance is `surface` (its index among the surfaces of
     /// the box, then those of each level set in order) with the tag named `tag`: its vertices
-    /// lie up to `distance` um from it, against its `tol` (um).
+    /// lie up to `distance` um from it, against its `tol` (um). Only a surface whose
+    /// [`Surface::near`] box holds a vertex of the face is named, because the tagging offers it
+    /// no other face. `edge_um` is the longest edge of the face and `size_um` the element size
+    /// the domain asks for at its centroid: an overrun with `edge_um` far above `size_um` is
+    /// Mmg failing to meet the size field, not a tolerance that is too tight.
     #[error(
         "a boundary face at ({}, {}, {}) um lies on no surface within its tolerance: the nearest \
          is surface {surface} ({tag}), {distance:.3} um off at a vertex against a tol of \
-         {tol:.3} um ({:.2} tol)",
+         {tol:.3} um ({:.2} tol); its longest edge is {edge_um:.3} um, against the size \
+         {size_um:.3} um the domain asks for there",
         at[0], at[1], at[2], distance / tol
     )]
     UntaggedFace {
@@ -167,6 +172,8 @@ pub enum MesherError {
         tag: String,
         distance: f64,
         tol: f64,
+        edge_um: f64,
+        size_um: f64,
     },
     /// A mesh of [`generate_volume`] in `count` pieces (tetrahedra joined through their faces),
     /// not one: a piece cut off at a crease, or a part of the domain which its walls alone bound;

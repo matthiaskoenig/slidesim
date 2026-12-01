@@ -617,15 +617,30 @@ fn tag_faces(
 }
 
 /// [`MesherError::UntaggedFace`] of the face with the vertices `face`: its centroid, and the
-/// surface of the smallest `e_s` of all `surfaces` (every one evaluated, its box aside; of equal
-/// ones the first).
+/// surface of the smallest `e_s` of the surfaces whose [`Surface::near`] box holds a vertex of
+/// it (of equal ones the first). A surface whose box leaves the face out was never offered it,
+/// so naming it would send the reader to a surface which could not have claimed it whatever its
+/// tolerance; only if no box reaches the face at all are they all ranked.
 fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> MesherError {
     let off = |s: &Surface| {
         face.map(|x| (s.distance)(x).abs())
             .into_iter()
             .fold(0.0, f64::max)
     };
-    let (index, distance) = (surfaces.iter().map(|s| off(s)).enumerate())
+    let reaches = |s: &Surface| match s.near {
+        None => true,
+        Some([lo, hi]) => (face.iter())
+            .any(|x| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k])),
+    };
+    let offered: Vec<usize> = (0..surfaces.len())
+        .filter(|&s| reaches(surfaces[s]))
+        .collect();
+    let ranked = if offered.is_empty() {
+        (0..surfaces.len()).collect()
+    } else {
+        offered
+    };
+    let (index, distance) = (ranked.into_iter().map(|s| (s, off(surfaces[s]))))
         .min_by(|&(a, da), &(b, db)| {
             (da / surfaces[a].crease_tol)
                 .total_cmp(&(db / surfaces[b].crease_tol))
@@ -633,12 +648,21 @@ fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> Mesh
         })
         .expect("a domain has surfaces");
     let surface = surfaces[index];
+    let edge_um = (0..3)
+        .map(|k| {
+            let (a, b) = (face[k], face[(k + 1) % 3]);
+            ((0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>()).sqrt()
+        })
+        .fold(0.0, f64::max);
+    let at = centroid(face);
     MesherError::UntaggedFace {
-        at: centroid(face),
+        at,
         surface: index,
         tag: domain.tags[usize::from(surface.tag)].name.clone(),
         distance,
         // The tolerance which failed is the crease one, which is the tol of a smooth surface.
         tol: surface.crease_tol,
+        edge_um,
+        size_um: (domain.size)(at),
     }
 }
