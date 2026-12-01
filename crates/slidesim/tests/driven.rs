@@ -1,5 +1,5 @@
 //! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
-//! `cells`): conservation, non-negativity, the parallel
+//! `cells`): conservation and non-negativity (also on tetrahedra), the parallel
 //! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
 //! field, outputs off the grid of the split steps, the errors of a failing cell and of a step
 //! which cannot be taken, and the same bytes from runs alike.
@@ -32,6 +32,12 @@ const LOBULE: &str = "studies/lobules/linear.study.json";
 
 /// The SPT model on the generated lobule, on the batched path.
 const SPT_LOBULE: &str = "studies/lobules/spt_batched.study.json";
+
+/// The linear model on the small 3D lobule (tetrahedra), on the batched path.
+const LINEAR_3D: &str = "studies/lobules3d/linear.study.json";
+
+/// The SPT model on the small 3D lobule (tetrahedra), on the batched path.
+const SPT_3D: &str = "studies/lobules3d/spt.study.json";
 
 /// The first-order uptake model in the straight channel.
 const CHANNEL: &str = "studies/channel/study.json";
@@ -331,39 +337,64 @@ fn driven_conservation_on_generated_lobule() {
 #[test]
 fn driven_non_negative() {
     for f in [1.0, 10.0, 100.0] {
-        non_negative("driven_non_negative", f, 1);
+        non_negative(SPT_TOY, "driven_non_negative", f, 1);
     }
 }
 
 /// [`driven_non_negative`] with `f_metabolism` 100 on 2 processes.
 #[test]
 fn driven_non_negative_on_2_processes() {
-    non_negative("driven_non_negative_on_2_processes", 100.0, 2);
+    non_negative(SPT_TOY, "driven_non_negative_on_2_processes", 100.0, 2);
 }
 
-/// The run of [`driven_non_negative`] with `f_metabolism` `f` on `ranks` processes (skipped
-/// without `mpiexec`), in the directory of the test `test`.
-fn non_negative(test: &str, f: f64, ranks: usize) {
+/// [`driven_conservation`] on the small 3D lobule (tetrahedra).
+#[test]
+fn driven_conservation_3d() {
+    let dir = scratch("driven_conservation_3d");
+    let out = dir.join("out");
+    run(&testdata(LINEAR_3D), &out);
+    assert_conserved(&summary_json(&out));
+}
+
+/// [`driven_non_negative`] on the small 3D lobule (tetrahedra), with `f_metabolism` 1 and 100.
+#[test]
+fn driven_non_negative_3d() {
+    for f in [1.0, 100.0] {
+        non_negative(SPT_3D, "driven_non_negative_3d", f, 1);
+    }
+}
+
+/// [`driven_non_negative_3d`] with `f_metabolism` 100 on 2 processes.
+#[test]
+fn driven_non_negative_3d_on_2_processes() {
+    non_negative(SPT_3D, "driven_non_negative_3d_on_2_processes", 100.0, 2);
+}
+
+/// The run of [`driven_non_negative`] of the SPT study `study` with `f_metabolism` `f` on `ranks`
+/// processes (skipped without `mpiexec`), in the directory of the test `test`.
+fn non_negative(study: &str, test: &str, f: f64, ranks: usize) {
     let dir = scratch(&format!("{test}_{f}"));
     let name = format!("f_metabolism_{f}");
-    let study = variant(&testdata(SPT_TOY), &dir, &name, |doc| {
+    let study = variant(&testdata(study), &dir, &name, |doc| {
         let parameters = doc["cells"]["parameters"].as_array_mut().unwrap();
         parameters.push(json!({"id": "f_metabolism", "value": f}));
         doc["time"] = json!({"end": 900.0, "dt": 15.0, "adaptive": false,
                               "outputs": [0.0, 300.0, 600.0, 900.0]});
     });
     let out = dir.join(&name);
+    let start = std::time::Instant::now();
     let Some(run) = run_on(ranks, &study, &out, &[]) else {
         return;
     };
+    let wall = start.elapsed().as_secs_f64();
     assert_success(&run);
     let summary = summary_json(&out);
-    let (fields, cells) = minima(&out, &["S", "P"], 4);
+    let (fields, cells) = minima(&out, &["S", "P"], 4, true);
     let c = &summary["cells"];
     eprintln!(
-        "f_metabolism {f} on {ranks} processes: field minimum {fields:e}, cell minimum {cells:e}, \
-         split steps {}, passes {}, halvings {}, unconverged {}, fallbacks S {} P {}, recovered \
-         S {} P {}",
+        "{test}, f_metabolism {f} on {ranks} processes in {wall:.1} s: field minimum {fields:e}, \
+         cell minimum {cells:e}, split steps {}, passes {}, halvings {}, unconverged {}, \
+         fallbacks S {} P {}, recovered S {} P {}",
         c["split_steps"],
         c["passes"],
         c["halvings"],
@@ -681,7 +712,7 @@ fn front_arrival_from_zero_field() {
         run(&study, &out);
         let summary = summary_json(&out);
         assert_conserved(&summary);
-        let (fields, cells) = minima(&out, &["substrate"], 4);
+        let (fields, cells) = minima(&out, &["substrate"], 4, true);
         assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
         let blood = vtu_array(&out.join("cells_1.vtu"), "A_ext");
         let largest = blood.iter().fold(0.0_f64, |m, v| m.max(*v));
@@ -1033,7 +1064,7 @@ fn remainder_never_takes_more_than_the_element_holds() {
     let out = dir.join("out");
     run(&study, &out);
     let summary = summary_json(&out);
-    let (fields, cells) = minima(&out, &["S", "P"], 3);
+    let (fields, cells) = minima(&out, &["S", "P"], 3, true);
     eprintln!("field minimum {fields:e}, cell minimum {cells:e}");
     assert!(fields >= 0.0 && cells >= 0.0, "{fields:e} {cells:e}");
     assert_eq!(summary["cells"]["clamped_drives"], 0);

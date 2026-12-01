@@ -389,12 +389,14 @@ pub enum CellsError {
     )]
     Unrestorable { feature: String },
     /// A failure at one element: `element` is its element id (`mesh::Mesh::element_ids`, the
-    /// same on any number of processes), `centroid` its centroid (um). The same on every
-    /// process.
-    #[error("element {element} at ({}, {}) um: {message}", .centroid[0], .centroid[1])]
+    /// same on any number of processes), `centroid` its centroid (um; z = 0 in 2D) of which the
+    /// message names the first `dim` coordinates, `dim` the dimension of the mesh. The same on
+    /// every process.
+    #[error("element {element} at ({}) um: {message}", coordinates(.centroid, *.dim))]
     Element {
         element: u64,
-        centroid: [f64; 2],
+        centroid: [f64; 3],
+        dim: usize,
         message: String,
     },
     /// Inputs which do not fit together: a setup whose lists differ in length, a map the
@@ -413,6 +415,12 @@ pub enum CellsError {
 }
 
 pub type Result<T, E = CellsError> = std::result::Result<T, E>;
+
+/// The first `dim` coordinates of `point`, separated by commas: `1.5, -2.25` in 2D.
+fn coordinates(point: &[f64; 3], dim: usize) -> String {
+    let shown: Vec<String> = point[..dim.min(3)].iter().map(f64::to_string).collect();
+    shown.join(", ")
+}
 
 /// The first error of the processes of `comm`, on every process: `local` where no process has
 /// one, else the error of the lowest process with one, the same on every process (an
@@ -487,19 +495,23 @@ const UNSUPPORTED: u8 = 4;
 const UNRESTORABLE: u8 = 5;
 const PANICKED: u8 = 6;
 
-/// `e` as bytes for [`decode`]: its kind, an element's number and centroid, the message.
+/// `e` as bytes for [`decode`]: its kind, an element's number, centroid and dimension, the
+/// message.
 fn encode(e: &CellsError) -> Vec<u8> {
     let mut bytes = Vec::new();
     match e {
         CellsError::Element {
             element,
             centroid,
+            dim,
             message,
         } => {
             bytes.push(ELEMENT);
             bytes.extend(element.to_le_bytes());
-            bytes.extend(centroid[0].to_le_bytes());
-            bytes.extend(centroid[1].to_le_bytes());
+            for x in centroid {
+                bytes.extend(x.to_le_bytes());
+            }
+            bytes.extend((*dim as u64).to_le_bytes());
             bytes.extend(message.as_bytes());
         }
         CellsError::Model { message } => {
@@ -534,11 +546,13 @@ fn encode(e: &CellsError) -> Vec<u8> {
 fn decode(bytes: &[u8]) -> CellsError {
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let f64_at = |i: usize| f64::from_le_bytes(bytes[i..i + 8].try_into().expect("8 bytes"));
+    let u64_at = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().expect("8 bytes"));
     match bytes.first() {
         Some(&ELEMENT) => CellsError::Element {
-            element: u64::from_le_bytes(bytes[1..9].try_into().expect("8 bytes")),
-            centroid: [f64_at(9), f64_at(17)],
-            message: text(&bytes[25..]),
+            element: u64_at(1),
+            centroid: [f64_at(9), f64_at(17), f64_at(25)],
+            dim: u64_at(33) as usize,
+            message: text(&bytes[41..]),
         },
         Some(&MODEL) => CellsError::Model {
             message: text(&bytes[1..]),
@@ -565,17 +579,20 @@ mod tests {
     fn errors_round_trip() {
         let element = CellsError::Element {
             element: (7 << 40) | 3,
-            centroid: [1.5, -2.25],
+            centroid: [1.5, -2.25, 0.0],
+            dim: 2,
             message: "it failed: é".into(),
         };
         match decode(&encode(&element)) {
             CellsError::Element {
                 element,
                 centroid,
+                dim,
                 message,
             } => {
                 assert_eq!(element, (7 << 40) | 3);
-                assert_eq!(centroid, [1.5, -2.25]);
+                assert_eq!(centroid, [1.5, -2.25, 0.0]);
+                assert_eq!(dim, 2);
                 assert_eq!(message, "it failed: é");
             }
             e => panic!("{e:?}"),
@@ -611,5 +628,39 @@ mod tests {
         assert_eq!(message, "a bug");
         let other = CellsError::Invalid("lengths".into());
         assert_eq!(decode(&encode(&other)).to_string(), "cells: lengths");
+    }
+
+    /// The error of an element names the first `dim` coordinates of its centroid, and comes
+    /// back with all three.
+    #[test]
+    fn element_error_names_its_3d_centroid() {
+        let element = CellsError::Element {
+            element: 7,
+            centroid: [1.5, -2.25, 3.0],
+            dim: 3,
+            message: "m".into(),
+        };
+        assert_eq!(element.to_string(), "element 7 at (1.5, -2.25, 3) um: m");
+        match decode(&encode(&element)) {
+            CellsError::Element {
+                element,
+                centroid,
+                dim,
+                message,
+            } => {
+                assert_eq!(element, 7);
+                assert_eq!(centroid, [1.5, -2.25, 3.0]);
+                assert_eq!(dim, 3);
+                assert_eq!(message, "m");
+            }
+            e => panic!("{e:?}"),
+        }
+        let flat = CellsError::Element {
+            element: 7,
+            centroid: [1.5, -2.25, 0.0],
+            dim: 2,
+            message: "m".into(),
+        };
+        assert_eq!(flat.to_string(), "element 7 at (1.5, -2.25) um: m");
     }
 }

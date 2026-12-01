@@ -29,8 +29,8 @@ pub(crate) struct CellStats {
     pub(crate) seconds: Seconds,
     pub(crate) attempts: Attempts,
     /// The split steps of the driven coupling, its passes, the split steps it halved, those it
-    /// accepted without the fixed point, the tries which needed passes for a safe remainder and the drives it clamped at
-    /// zero, of every process.
+    /// accepted without the fixed point, the tries which needed passes for a safe remainder and
+    /// the drives it clamped at zero, of every process.
     pub(crate) split_steps: u64,
     pub(crate) passes: Passes,
     pub(crate) halvings: u64,
@@ -91,14 +91,14 @@ pub(crate) struct Coupled {
     t: f64,
     driven: driven::Driven,
     work: Work,
-    /// For each linked species, the amount the cells gave to its field since t = 0 (mM*um^2),
-    /// over every process.
+    /// For each linked species, the amount the cells gave to its field since t = 0 (mM*um^2;
+    /// mM*um^3 in 3D), over every process.
     exchanged: Vec<f64>,
     /// The cells (local coarse cells) and their parameters, for the outputs.
     setup: CellSetup,
-    /// Per cell: `V_i / Vb_i`, the blood volume of its element (um^2) over the blood volume of
-    /// its model (in the model's units): the factor from amounts of the model to amounts of
-    /// the fields.
+    /// Per cell: `V_i / Vb_i`, the blood volume of its element (um^2; um^3 in 3D) over the blood
+    /// volume of its model (in the model's units): the factor from amounts of the model to
+    /// amounts of the fields.
     scale: Vec<f64>,
     /// Per cell: the volume of the cell compartment of the model.
     cell_volume: Vec<f64>,
@@ -308,7 +308,7 @@ impl Coupled {
     }
 
     /// For each linked species, the index of its field and the amount the cells gave to it
-    /// since t = 0 (mM*um^2).
+    /// since t = 0 (mM*um^2; mM*um^3 in 3D).
     pub(crate) fn exchanged(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.links
             .iter()
@@ -317,8 +317,8 @@ impl Coupled {
     }
 
     /// The amount of every species of the cell compartment in every cell, in the units of the
-    /// fields (mM*um^2): its concentration times the cell volume of the model, times the factor
-    /// of the cell from the model's volumes to um^2. Collective.
+    /// fields (mM*um^2; mM*um^3 in 3D): its concentration times the cell volume of the model,
+    /// times the factor of the cell from the model's volumes to um^2 (um^3 in 3D). Collective.
     pub(crate) fn amounts(&self, comm: &Comm) -> Result<Vec<(String, f64)>> {
         let mut outputs = Vec::new();
         self.solver.outputs(&mut outputs);

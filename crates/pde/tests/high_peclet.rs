@@ -254,6 +254,7 @@ fn failed_steps_are_taken_again_3d() {
     let p = Petsc::init(&[]).unwrap();
     let front = Front::cube(&p, 1, 1e4, 20.0, 8);
     let mut problem = front.problem("");
+    assert_eq!(problem.steps_per_step(), 1);
     run(&p, &mut problem, &front.time, "steps of dt");
     println!(
         "{} steps taken again, {} attempts in shorter steps; {} Newton iterations",

@@ -16,6 +16,9 @@ species, parameters and compartments only by the ids the study maps.
   error naming the element.
 - The compartment `volumes.blood` of the model is the porosity of the element, `volumes.cells`
   one minus the porosity; the model keeps its own volume units, only their ratio matters.
+- The element is a triangle in 2D and a tetrahedron in 3D: its volume is an area in um^2 or a
+  volume in um^3, and the amounts the cells exchange with the fields are in mM*um^2 or mM*um^3.
+  An error at an element names its id and its centroid, with two or three coordinates (um).
 - Time: the model's time unit is `cells.time_unit_s` seconds.
 
 ## Two paths behind one interface
@@ -221,8 +224,8 @@ libCEED operators on the quadrature points of the fine level, so that the whole 
 move to a GPU.
 
 **Means.** Cell \(i\) is the coarse element \(e_i\) with its blood volume
-\(V_i = \int_{e_i} \phi\). The concentration in its blood is the porosity-weighted mean of the
-field, the L2 projection to the coarse elements:
+\(V_i = \int_{e_i} \phi\) (um^2 in 2D, um^3 in 3D). The concentration in its blood is the
+porosity-weighted mean of the field, the L2 projection to the coarse elements:
 
 \[
 u_i = \frac{1}{V_i} \int_{e_i} \phi\, u

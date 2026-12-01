@@ -112,7 +112,9 @@ pub struct BatchedCells {
     rtol: f64,
     atol: f64,
     elements: Vec<u64>,
-    centroids: Vec<[f64; 2]>,
+    centroids: Vec<[f64; 3]>,
+    /// The dimension of the mesh ([`CellSetup::dim`]).
+    dim: usize,
     comm: OwnedComm,
     /// The error of a failed advance, after which the cells are not advanced again.
     poison: Poison,
@@ -436,6 +438,7 @@ impl BatchedCells {
                 .map_err(|e| CellsError::Element {
                     element: setup.elements[i],
                     centroid: setup.centroids[i],
+                    dim: setup.dim,
                     message: format!("the cell model does not initialize: {e}"),
                 })?;
                 Ok((stepper.state().to_vec(), stepper.parameters().to_vec()))
@@ -495,6 +498,7 @@ impl BatchedCells {
             atol: spec.atol,
             elements: setup.elements.clone(),
             centroids: setup.centroids.clone(),
+            dim: setup.dim,
             comm,
             poison: Poison::default(),
             t: 0.0,
@@ -669,6 +673,7 @@ impl BatchedCells {
         let element = |i: usize, message: String| CellsError::Element {
             element: self.elements[i],
             centroid: self.centroids[i],
+            dim: self.dim,
             message,
         };
         let reached = |i: usize| self.control[i * CONTROL + CONTROL_T] * self.time_unit_s;

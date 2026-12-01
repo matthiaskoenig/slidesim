@@ -265,6 +265,7 @@ dependencies = [
  "contracts",
  "maps",
  "mesh",
+ "mesher",
  "parallel",
  "pde",
  "petsc",

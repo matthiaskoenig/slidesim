@@ -273,9 +273,11 @@ fn no_value_in_tissue_is_an_error() {
         Err(CellsError::Element {
             element,
             centroid,
+            dim,
             message,
         }) => {
             assert!(element < u64::try_from(elements).unwrap());
+            assert_eq!((dim, centroid[2]), (2, 0.0), "{centroid:?}");
             let distance = (centroid[0] - 0.5).hypot(centroid[1] - 0.5);
             assert!(distance < 0.1 + 0.25, "{centroid:?}");
             assert!(message.contains("map 'hole'"), "{message}");
@@ -732,7 +734,7 @@ fn balanced_cells_match_unbalanced() {
         )
         .unwrap();
         let factor = if comm.rank() == 0 { 4.0 } else { 1.0 };
-        for (cell, [x, y]) in setup.parameters.iter_mut().zip(&setup.centroids) {
+        for (cell, [x, y, _]) in setup.parameters.iter_mut().zip(&setup.centroids) {
             let w = factor * (0.5 + 0.4 * (0.01 * x + 0.02 * y).sin());
             cell.iter_mut().find(|(id, _)| id == "w").unwrap().1 = w;
         }
@@ -740,7 +742,7 @@ fn balanced_cells_match_unbalanced() {
         let blood: Vec<f64> = setup
             .centroids
             .iter()
-            .map(|[x, _]| 1.0 + 0.001 * x)
+            .map(|[x, _, _]| 1.0 + 0.001 * x)
             .collect();
         let mut exchange = vec![0.0; blood.len()];
         let local: Vec<(u64, u64)> = (0..3)

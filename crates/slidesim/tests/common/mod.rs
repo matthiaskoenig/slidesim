@@ -147,19 +147,25 @@ pub fn residual(balance: &Value) -> (f64, f64) {
 
 /// The smallest value of the fields (their ids `fields`) and of the states of the cells at
 /// every one of the first `outputs` outputs of the run in `out`: the accumulators of the exchange
-/// (`__exchange`, signed by their nature) and the parameters of the cells left out; infinity for
-/// the cells of a run without them (no `cells_<index>.vtu`).
-pub fn minima(out: &Path, fields: &[&str], outputs: usize) -> (f64, f64) {
+/// (`__exchange`, signed by their nature) and the parameters of the cells left out. With `cells`
+/// every output has its `cells_<index>.vtu` (a missing one panics); without, the cells are not
+/// read and their minimum is infinity.
+pub fn minima(out: &Path, fields: &[&str], outputs: usize, cells: bool) -> (f64, f64) {
     let (mut field_min, mut cell_min) = (f64::INFINITY, f64::INFINITY);
     for index in 0..outputs {
         for id in fields {
             let values = vtu_array(&out.join(format!("{id}_{index}.vtu")), &format!("{id}.mM"));
             field_min = values.iter().fold(field_min, |m, v| m.min(*v));
         }
-        let path = out.join(format!("cells_{index}.vtu"));
-        if !path.exists() {
+        if !cells {
             continue;
         }
+        let path = out.join(format!("cells_{index}.vtu"));
+        assert!(
+            path.exists(),
+            "no cells at output {index}: {}",
+            path.display()
+        );
         for name in vtu_names(&path) {
             if name.ends_with("__exchange") {
                 continue;

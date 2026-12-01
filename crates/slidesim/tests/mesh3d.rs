@@ -394,7 +394,7 @@ const NOTE_3D: &str = "result: no result.zarr for a 3D mesh (result/1 holds tria
 /// `outputs` output times: its minimum at every output is at least 0.0, every interval balance
 /// after the first closes to 1e-10 of its largest term, and its amount increases.
 fn assert_tracer(out: &Path, summary: &Value, outputs: usize) {
-    let (minimum, _) = minima(out, &["tracer"], outputs);
+    let (minimum, _) = minima(out, &["tracer"], outputs, false);
     assert!(minimum >= 0.0, "tracer minimum {minimum:e}");
     let field = &summary["fields"]["tracer"];
     let balances = field["mass_balance"].as_array().unwrap();

@@ -326,7 +326,7 @@ fn every_cell_bytes(p: &Petsc, block: Option<usize>) -> Vec<u8> {
     let fixed: Vec<f64> = setup
         .centroids
         .iter()
-        .flat_map(|[x, y]| {
+        .flat_map(|[x, y, _]| {
             [
                 2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(),
                 0.1 + 0.05 * (0.015 * x).cos(),
@@ -379,9 +379,9 @@ fn batched_cells_independent_of_block_size() {
 /// The states of cells by the keys of their centroids.
 type ByCentroid = Vec<([i64; 2], Vec<f64>)>;
 
-/// The key of a centroid (um), the same on any number of processes: in nm.
-fn key(centroid: [f64; 2]) -> [i64; 2] {
-    centroid.map(|x| (x * 1e3).round() as i64)
+/// The key of a centroid (um) of the plane, the same on any number of processes: in nm.
+fn key([x, y, _]: [f64; 3]) -> [i64; 2] {
+    [x, y].map(|x| (x * 1e3).round() as i64)
 }
 
 /// The SPT model on every coarse element of `lobule_toy` (the parameters from the map), the
@@ -395,7 +395,7 @@ fn every_cell(p: &Petsc) -> (ByCentroid, u64) {
     let fixed: Vec<f64> = setup
         .centroids
         .iter()
-        .flat_map(|[x, y]| {
+        .flat_map(|[x, y, _]| {
             [
                 2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(),
                 0.1 + 0.05 * (0.015 * x).cos(),
@@ -861,7 +861,7 @@ fn balanced_run(p: &Petsc, ceed: &Ceed, balance: bool) -> BalancedRun {
     let blood: Vec<f64> = setup
         .centroids
         .iter()
-        .flat_map(|[x, y]| [2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(), 0.0])
+        .flat_map(|[x, y, _]| [2.5 + 2.0 * (0.01 * x + 0.02 * y).sin(), 0.0])
         .collect();
     let mut exchange = vec![0.0; blood.len()];
     let local = (0..4)
@@ -1060,13 +1060,50 @@ fn mpi_world_has_the_expected_size() {
     assert_eq!(p.comm().size(), test_support::ranks());
 }
 
+/// The cells of the unit cube of 2 x 2 x 2 cubes in Kuhn tetrahedra (48), refined once: one per
+/// coarse tetrahedron over all processes, every centroid of 3 coordinates inside the cube, their
+/// mean its centre.
+#[test]
+fn setup_on_tetrahedra() {
+    let p = Petsc::init(&[]).unwrap();
+    let ceed = ceed();
+    let sides = ["x0", "x1", "y0", "y1", "z0", "z1"];
+    let generated = (p.comm().rank() == 0).then(|| {
+        mesher::GeneratedMesh::Tetrahedra(mesher::TetMesh::kuhn_box(
+            [0.0; 3], [1.0; 3], [2; 3], "domain", sides,
+        ))
+    });
+    let mesh = Mesh::from_generated(&p, generated.as_ref(), 1).unwrap();
+    let fine = finest(&mesh, &ceed);
+    let mut spec = linear_spec(vec![parameter("k", Coefficient::Constant(0.1))]);
+    spec.areas = Some(vec!["domain".to_string()]);
+    let porosity = Coefficient::Constant(0.15);
+    let setup = CellSetup::new(&fine, &mesh, &spec, &Maps::default(), &porosity).unwrap();
+    assert_eq!(setup.dim, 3);
+    let comm = p.comm();
+    let n = comm.sum_int(setup.cells.len().try_into().unwrap()).unwrap();
+    assert_eq!(n, 48);
+    let mut sum = [0.0; 3];
+    for c in &setup.centroids {
+        for a in 0..3 {
+            assert!(c[a] > 0.0 && c[a] < 1.0, "centroid {c:?} outside the cube");
+            sum[a] += c[a];
+        }
+    }
+    for (a, s) in sum.iter().enumerate() {
+        let mean = comm.sum_real(*s).unwrap() / n as f64;
+        assert!((mean - 0.5).abs() <= 1e-12, "coordinate {a}: mean {mean}");
+    }
+}
+
 /// The tests [`parity`] runs again on several processes: errors one process finds, the choice
-/// of the path, the outputs.
-const PARALLEL_TESTS: [&str; 4] = [
+/// of the path, the outputs, the cells on tetrahedra.
+const PARALLEL_TESTS: [&str; 5] = [
     "mpi_world_has_the_expected_size",
     "failure_on_one_process_stops_all",
     "batched_refuses_events",
     "rule_outputs_read_constants",
+    "setup_on_tetrahedra",
 ];
 
 #[test]
