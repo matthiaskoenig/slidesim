@@ -6,8 +6,8 @@
     "format": "vessels",
     "path": "Rectangle_quad_10",
     "bounds_um": [[0, 0, 0], [100000, 100000, 20000]],
-    "radius_cutoff_um": 1600,
-    "clip": true,
-    "size": {"wall_um": 1306.0, "interior_um": 25000.0, "bead_um": 1633.5}
+    "radius_cutoff_um": 3000,
+    "terminals": "points",
+    "size": {"wall_um": 3000.0, "interior_um": 3000.0}
   }
 }

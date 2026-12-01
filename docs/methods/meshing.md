@@ -318,6 +318,15 @@ at the terminal node and the bead is a sphere of at least that radius at the sam
 bead covers the end ball and the union cannot reach past the terminal. The biliary tree is
 closed: it has no terminal, keeps its ball ends, and only takes up room.
 
+A bead is faithful and expensive. `mesh.terminals` at `points` carves nothing for a terminal at
+all: no sphere joins the lumen, no terminal tag carries a face, and the terminal is a row of
+`terminals.json` with its position, its radius, and the pressure and the flow its files state. A
+study then imposes its condition as a source term at that point rather than on a boundary. With
+`points` and a `radius_cutoff_um` above the thickest vessel of the set nothing is carved at all,
+there is no level set to cut with, and the mesh is the block itself at whatever size
+`wall_um` and `interior_um` ask for. [Why a terminal can be a point](#why-a-terminal-can-be-a-point)
+has the measurements.
+
 `bead_um` is what sets the element size floor of the whole mesh, in place of the thinnest vessel
 in the file. That is the point of the bead: the cutoff can drop a 264 um vessel without the mesh
 having to resolve a 264 um boundary condition at its end. Left out, `bead_um` is `wall_um / 0.8`,
@@ -387,16 +396,84 @@ That order is not a tree order, and the consequence for `V` is not an accident o
 and a row is read `A`, `P`, `V`, so a `V` bead is always preceded by the `A` bead of its own row
 at its own place. The `P` terminal of a row sits at another point of the same lattice, and
 whether an `A` or a `P` wins a given point depends only on which row comes first. Measured on the
-example scene: 6 points to `A`, 6 to `P`, 2 points swallowed outright, and `A_terminal` ends with
-1244 faces, `P_terminal` with 1205 and **`V_terminal` with none at all**. The draining tree has no
-outflow boundary in the mesh. The geometry is reported, not repaired - the mesher will not invent
-a partition of a sphere three trees claim - but a transport study on these sets needs terminal
-points that differ between the trees.
+example scene as it was then: 6 points to `A`, 6 to `P`, 2 points swallowed outright, and
+`A_terminal` ended with 1244 faces, `P_terminal` with 1205 and **`V_terminal` with none at all**.
+The draining tree had no outflow boundary in the mesh. The geometry is reported, not repaired -
+the mesher will not invent a partition of a sphere three trees claim - but a transport study needs
+terminal points that differ between the trees.
+
+The sets regenerated on 2026-12-01 give each tree its own terminal points, and the count is the
+check: `coincident` is 0 for `A`, `P` and `V` in the sets of 10, 100 and 1000, and all three trees
+carry faces of their own. The passage above stands as what the report would say if that ever
+changed again.
 
 A terminal at a node where several segments of its own tree meet is refused, and so is a terminal
 listed twice: the first is no leaf, so the tree does not end there, and the second would impose
 one condition on one disc twice. A root which `start_edge` names but which is no node of its tree
 is refused too.
+
+### Why a terminal can be a point
+
+A carved terminal sets the size of the whole mesh. A bead has to be larger than an element or no
+face can be tagged on it - the contract is `wall_um <= 0.8 * bead_um` - so a bead of radius \(R\)
+needs \(R \ge 1.25 h\), and one bead then takes at least \((4/3)\pi(1.25h)^3 = 8.2 h^3\) of
+tissue. For \(N\) terminals allowed to take a fraction \(f\) of a block of volume \(V\),
+
+$$
+\text{elements} \approx \frac{6V}{h^3} = \frac{49 N}{f}
+$$
+
+independent of the block: about a thousand elements per terminal at \(f = 5\,\%\). Measured on
+the 100 x 100 x 20 mm liver block of `rectangle.ply`, with one size everywhere, every vessel
+pruned, and only the beads carved:
+
+| set | terminals | `h` | `bead_um` | result |
+| --- | --- | --- | --- | --- |
+| 10 | 33 | 3000 um | 3750 um | 204,181 tetrahedra, 27 s |
+| 100 | 303 | 1600 um | 2000 um | 1,446,727 tetrahedra, 154 s |
+| 1000 | 3003 | 1000 um | 1250 um | no mesh, 647 s |
+
+Set 1000 does not fail for want of memory or time. Its 3003 beads take 23,141 mm^3, 11.6 % of the
+block, and at that density they percolate: they join into a connected sheet of carved-out volume
+which severs a corner of the tissue, and the single-piece check refuses the result. Carved
+terminals are not merely expensive at this size, they stop producing a valid domain. Grading the
+size down to the walls costs more again - the same set of 10 at `radius_cutoff_um` 1600,
+`bead_um` 1633.5 and `wall_um` 1306 came to 587,726 tetrahedra, and the set of 100 at `bead_um`
+1400 and `wall_um` 1120 to 2,153,287.
+
+With `mesh.terminals` at `points`, a `radius_cutoff_um` above the thickest vessel (2883.4 um in
+every set) and `wall_um` equal to `interior_um`, nothing is carved and the mesh is the block:
+
+| set | terminals | `h` | tetrahedra | vertices | wall clock | peak memory | lumen left in place |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 33 | 3000 um | 115,600 | 22,143 | 18 s | 416 MB | 6608 mm^3 (3.30 %) |
+| 100 | 303 | 2000 um | 312,023 | 57,650 | 29 s | 426 MB | 9195 mm^3 (4.60 %) |
+| 1000 | 3003 | 1500 um | 835,884 | 150,817 | 103 s | 565 MB | 11,121 mm^3 (5.56 %) |
+| 10000 | 30,003 | 1500 um | 835,884 | 150,817 | 57 s | 589 MB | 13,439 mm^3 (6.72 %) |
+
+The sets of 1000 and 10000 produce the same mesh, to the vertex, at the same size: the tree no
+longer enters it. Quality is better too, because a uniform mesh has no cut to distort it - the
+set of 10 came out with dihedral angles between 18.5 and 154.2 degrees, against 0.03 to 177.9 for
+the carved mesh of the same set.
+
+The porosity field accounts for 5968 of the 6608 mm^3 for the set of 10, and 12,721 of 13,439
+mm^3 for the set of 10000. The difference is lumen outside the block: the trees are generated
+over x and y from -5 to 110 mm, and the block is the 0 to 100 mm of `rectangle.ply`, so the roots
+and the first branches lie where the mesh is not.
+
+### The vessel files
+
+The mesh no longer holds the anatomy, so `slidesim mesh` writes it beside the mesh. `vessels.vtp`
+is the four trees as polylines, one two-point line per segment, with `radius_um` on the points
+and `tree` and `meshed` on the lines; `terminals.vtu` is the terminal table as points, with
+`tree`, `radius_um`, `pressure_Pa`, `flow_um3_per_s` and `unmeshed_branch`. Both are written from
+the graphs and cost no meshing, so they carry the full tree at every set size - 120,012 segments
+and 40,004 terminal points for the set of 10000, in 13 MB and 3.6 MB of ASCII.
+
+In ParaView: `Tube` on `vessels.vtp` with the radius varied by `radius_um` draws the trees at
+their true width, `Glyph` on `terminals.vtu` coloured by `tree` shows where each tree meets the
+tissue, and `Threshold` on `mesh.vtu` by `porosity` cuts the unmeshed lumina out of the tissue
+block.
 
 ### The size field and the tolerances
 
