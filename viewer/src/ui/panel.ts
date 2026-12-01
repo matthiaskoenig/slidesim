@@ -10,7 +10,7 @@ import { perTriangle } from '../gpu/geometry'
 import type { ResultSource } from '../source/types'
 import { extent, layerKey, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
-import { resolveRange, round3, unionOf } from './range'
+import { rangeOfAllTimes, resolveRange, round3, unionOf } from './range'
 import type { Scale } from './session'
 import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
@@ -41,8 +41,6 @@ export interface PanelContext {
   scales: Record<string, Scale>
 }
 
-/** The range over all times widens at most this often, ms: a few times a second. */
-export const WIDEN_MS = 250
 /** The lines of the time courses grow at most this often while their times arrive, ms. */
 export const COURSE_MS = 100
 
@@ -165,72 +163,43 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  // the range over all written times: the union of the extents of the times known so far, which
-  // only widens. The frame shown counts first; then every time is read in the background (behind
-  // the frames shown, its values dropped, only its extent kept: the cache of frames stays as it
-  // is), and the union shown widens at most every WIDEN_MS. More times written: only those load.
+  // the range over all written times: the union of the stored extents of the times known so far,
+  // which only widens. No frame is loaded for it: the extents are read from the source (one small
+  // request per time). More times written: only the new ones are read.
   const allExtent = shallowRef<[number, number]>()
-  const allProgress = ref<[number, number]>()
-  /** The times whose extent is in `union`. */
-  const known = new Set<number>()
-  let union: [number, number] | undefined
-  const publish = throttle(() => {
-    allExtent.value = union
-  }, WIDEN_MS)
-  /** The extent of time `k` joins the union. */
-  function widen(k: number, e: [number, number] | null | undefined): void {
-    known.add(k)
-    if (!e) return
-    const next = unionOf([union ?? null, e])
-    if (next && (next[0] !== union?.[0] || next[1] !== union[1])) {
-      union = next
-      publish()
-    }
-  }
+  /** The times whose extent is in `allExtent`. */
+  let scanned = 0
+  const scanning = ref(false)
+  let allController: AbortController | undefined
   watch(frame, (f) => {
-    if (!f) return
-    widen(f.t, f.extent ?? null)
-    if (f.extent && !Number.isFinite(fixed.value[0])) {
+    if (f?.extent && !Number.isFinite(fixed.value[0])) {
       fixed.value = [round3(f.extent[0]), round3(f.extent[1])]
     }
   })
-  let allController: AbortController | undefined
   watch(
     [written, rangeMode],
     ([w, mode]) => {
       allController?.abort()
       allController = undefined
-      allProgress.value = undefined
-      if (mode !== 'all') return
-      const times = Array.from({ length: w }, (_, k) => k).filter((k) => !known.has(k))
-      for (const k of times) {
-        const e = loader.extent(layer, k)
-        if (e !== undefined) widen(k, e)
-      }
-      const missing = times.filter((k) => !known.has(k))
-      if (missing.length === 0) {
-        publish.flush()
-        return
-      }
+      scanning.value = false
+      if (mode !== 'all' || w <= scanned) return
       const controller = new AbortController()
       allController = controller
-      let done = w - missing.length
-      allProgress.value = [done, w]
-      Promise.all(
-        missing.map(async (k) => {
-          await loader.load(layer, k, { signal: controller.signal, keep: false })
+      const from = scanned
+      scanning.value = true
+      rangeOfAllTimes(source, layer, w, from, controller.signal)
+        .then((e) => {
           if (controller.signal.aborted) return
-          widen(k, loader.extent(layer, k))
-          done++
-          allProgress.value = [done, w]
-        }),
-      )
-        .then(() => {
-          if (controller.signal.aborted) return
-          publish.flush()
-          allProgress.value = undefined
+          scanned = w
+          const next = unionOf([allExtent.value ?? null, e ?? null])
+          if (next && (next[0] !== allExtent.value?.[0] || next[1] !== allExtent.value[1])) {
+            allExtent.value = next
+          }
+          scanning.value = false
         })
-        .catch(ctx.fail)
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) ctx.fail(error)
+        })
     },
     { immediate: true },
   )
@@ -247,9 +216,6 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const rangeNote = computed(() => {
     if (rangeMode.value === 'fixed') return 'Fixed range'
     if (rangeMode.value === 'time') return 'Range of this time'
-    const progress = allProgress.value
-    if (progress)
-      return `Range of all times: loading ${String(progress[0])} of ${String(progress[1])}`
     return `Range of all ${String(written.value)} times`
   })
 
@@ -377,7 +343,6 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   }
 
   function stop(): void {
-    publish.cancel()
     publishSoon.cancel()
     stopAhead()
     for (const c of [frameController, allController, courseController]) c?.abort()
@@ -398,11 +363,11 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       probeValue,
       courses,
       courseProgress,
+      /** The range over all times is still being read. */
+      scanning,
       drawn,
       drawnRange,
       current,
-      /** The range over all times is still being read. */
-      scanning: computed(() => allProgress.value !== undefined),
       onDrawn,
       prefetch,
       stopAhead,
