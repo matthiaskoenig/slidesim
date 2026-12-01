@@ -100,12 +100,13 @@ const VELOCITY_UNIT: &str = "um/s";
 /// options database (the command line, for example `-perfusion_ksp_monitor`). The solves of every
 /// level read them. The options are set while the solve runs only ([`OptionsScope`]).
 ///
-/// Boundary flows ([`Flow::tag_flows`]): the net flow into the domain through each pressure
-/// tag (um^2/s in 2D, um^3/s in 3D, positive for inflow), from the residual of the full discrete equation at
-/// the dofs the tag constrains (the consistent flux): testing the equation with the function of
-/// a constrained dof `i` gives `R_i = a(p, v_i) - int f v_i = int_boundary (D grad p . n) v_i`,
-/// and `D grad p . n = -u . n` is the inflow. A dof several tags constrain counts for the tag
-/// listed last, whose pressure it has. The flows of the tags add up to the inflow through the
+/// Boundary flows ([`Flow::tag_flows`]): the net flow into the domain through each pressure tag
+/// (um^2/s in 2D, um^3/s in 3D, positive for inflow), from the residual of the full discrete
+/// equation at the dofs the tag constrains (the consistent flux): testing the equation with the
+/// function of a constrained dof `i` gives
+/// `R_i = a(p, v_i) - int f v_i = int_boundary (D grad p . n) v_i`, and `D grad p . n = -u . n`
+/// is the inflow. A dof several tags constrain counts for the tag listed last, whose pressure it
+/// has. The flows of the tags add up to the inflow through the
 /// whole boundary, `-int f` (zero for [`Flow::solve`]), to the tolerance of the solve.
 ///
 /// Islands: a connected component of the mesh (cells joined through their vertices) which no
@@ -162,21 +163,19 @@ impl Flow {
     /// `perfusion` is valid (`contracts::Study::validate`): positive viscosity, permeabilities
     /// and `g0`.
     ///
-    /// Errors: [`PdeError::Unsupported`] without pressure boundaries, or (on every process) if
-    /// no connected component of the mesh has a point of a pressure tag (the pressure is not
+    /// Errors: [`PdeError::Unsupported`] without pressure boundaries, or (on every process) if no
+    /// connected component of the mesh has a point of a pressure tag (the pressure is not
     /// determined), for a viscosity or `g0` which is not positive, or (on every process) for a
     /// pressure tag whose flow cannot leave through facets of the boundary of the tag (a tag on
     /// facets inside the domain, on cells or on vertices or edges alone), naming the tag: the
     /// equilibrated fluxes of the conservative velocity need it on facets of the boundary; (on
     /// every process) for a vertex where the boundary of a 3D mesh touches itself (its cells not
-    /// connected through their facets at it);
-    /// [`PdeError::Mesh`] for a
-    /// pressure tag the mesh does not have, listing its tags; [`PdeError::Map`] (on every
-    /// process) if a map cannot be evaluated at a quadrature point of a level, naming the
-    /// coefficient (`k_along`, `k_across` or `direction`); [`PdeError::SolveFailed`] if a
-    /// pressure solve does not converge, naming the level; [`PdeError::Petsc`] if a
-    /// pressure solve is running (it owns the options of the prefix) or PETSc rejects the
-    /// options.
+    /// connected through their facets at it); [`PdeError::Mesh`] for a pressure tag the mesh does
+    /// not have, listing its tags; [`PdeError::Map`] (on every process) if a map cannot be
+    /// evaluated at a quadrature point of a level, naming the coefficient (`k_along`, `k_across` or
+    /// `direction`); [`PdeError::SolveFailed`] if a pressure solve does not converge, naming the
+    /// level; [`PdeError::Petsc`] if a pressure solve is running (it owns the options of the
+    /// prefix) or PETSc rejects the options.
     pub fn solve(
         mesh: &Mesh,
         perfusion: &Perfusion,
@@ -362,8 +361,8 @@ impl Flow {
         &self.boundary_fluxes[level]
     }
 
-    /// The net flow into the domain through each pressure tag (um^2/s in 2D, um^3/s in 3D, positive for
-    /// inflow), in the order of `Perfusion::boundaries`: from the residual of the discrete
+    /// The net flow into the domain through each pressure tag (um^2/s in 2D, um^3/s in 3D, positive
+    /// for inflow), in the order of `Perfusion::boundaries`: from the residual of the discrete
     /// equation at the dofs the tag constrains (see [`Flow`]). The same on every process.
     pub fn tag_flows(&self) -> &[(String, f64)] {
         &self.tag_flows
@@ -419,15 +418,14 @@ impl Flow {
         Ok(self.disc.dm().comm().sum_real(local)?.sqrt())
     }
 
-    /// The velocities of the finest level at the nodes, for output only: the lumped L2
-    /// projection of the conservative velocity ([`Flow::velocity`]) and of the primal velocity
-    /// ([`Flow::primal_velocity`]), `u_i = int u v_i / int v_i` for the P1 function `v_i` of
-    /// node `i`. A new local vector of a DM of the finest level with two P1 fields of as many
-    /// components as the dimension each (x, y and z), named `velocity` and `primal_velocity`,
-    /// each component after
-    /// the unit, `um/s`; at each node the components of the first field, then of the second.
-    /// The vector has an empty name, so that a VTK viewer writes the point vectors `velocity`
-    /// and `primal_velocity`. Collective.
+    /// The velocities of the finest level at the nodes, for output only: the lumped L2 projection
+    /// of the conservative velocity ([`Flow::velocity`]) and of the primal velocity
+    /// ([`Flow::primal_velocity`]), `u_i = int u v_i / int v_i` for the P1 function `v_i` of node
+    /// `i`. A new local vector of a DM of the finest level with two P1 fields of as many components
+    /// as the dimension each (x, y and z), named `velocity` and `primal_velocity`, each component
+    /// after the unit, `um/s`; at each node the components of the first field, then of the second.
+    /// The vector has an empty name, so that a VTK viewer writes the point vectors `velocity` and
+    /// `primal_velocity`. Collective.
     pub fn nodal_velocity(&self) -> Result<Vector> {
         let free = &self.free;
         let finest = self.velocity.len() - 1;

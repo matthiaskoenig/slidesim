@@ -20,7 +20,9 @@ from scipy.spatial import cKDTree
 
 TYPES = {"Float64": "<f8", "Float32": "<f4", "Int32": "<i4", "Int64": "<i8", "UInt8": "u1"}
 ARRAY = re.compile(r'type="(\w+)" Name="([^"]+)"\s+NumberOfComponents="(\d+)" format="appended" offset="(\d+)"')
-# The Gauss points of an edge from its first end (slidesim's EDGE_GAUSS).
+# The two Gauss points of an edge from its first end, exact for cubic integrands: where the mass
+# balance of milestone 2 took the velocity. slidesim's balance now takes the flux through each
+# facet of the boundary from the conservative velocity (pde's Flow::boundary_fluxes).
 EDGE_GAUSS = np.array([0.5 - 0.5 / np.sqrt(3.0), 0.5 + 0.5 / np.sqrt(3.0)])
 
 
@@ -202,8 +204,8 @@ class Run:
         return [selected[piece == k] for k in np.unique(piece)]
 
     def edge_velocity(self, direction: DirectionMap) -> np.ndarray:
-        """The velocity at the two Gauss points of each boundary edge (edges, 2, 2) as slidesim's mass balance takes
-        it: the pressure gradient of the edge's cell with the permeability at the points, over the viscosity."""
+        """The velocity at the two Gauss points of each boundary edge (edges, 2, 2) as the mass balance of milestone 2
+        took it: the pressure gradient of the edge's cell with the permeability at the points, over the viscosity."""
         perfusion = self.study["perfusion"]
         grad = cell_gradient(self.points, self.cells, self.pressure)[self.edge_cell]
         a, b = self.points[self.edge_ends[:, 0]], self.points[self.edge_ends[:, 1]]

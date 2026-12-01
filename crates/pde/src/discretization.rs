@@ -21,7 +21,7 @@ use crate::{PdeError, Result};
 const FLOATING_LABEL: &str = "pde_floating";
 
 /// The connected components of the cells of a level of a mesh (cells joined through their
-/// facets) which no essential boundary reaches, which [`Discretization::pinned_hierarchy`] pins:
+/// vertices) which no essential boundary reaches, which [`Discretization::pinned_hierarchy`] pins:
 /// their number and their measure (`area`: um^2 in 2D, um^3 in 3D, [`crate::measure_unit`]). The
 /// same on every process and for any number of processes (the measure up to rounding).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -188,7 +188,7 @@ impl Discretization {
     }
 
     /// As [`Discretization::hierarchy`], with the floating components of each level pinned: the
-    /// connected components of its cells (cells joined through their facets, across processes)
+    /// connected components of its cells (cells joined through their vertices, across processes)
     /// without an essential dof, on which an operator of diffusion alone, with natural boundary
     /// conditions, determines a solution up to a constant only. Every dof of a floating component
     /// is essential, of value zero (a local vector holds zero there unless set otherwise), so
@@ -196,8 +196,10 @@ impl Discretization {
     /// and measure. Collective.
     ///
     /// A component has an essential dof if a point of the closure of one of its cells is marked
-    /// by an essential tag. Where the boundary of a 2D mesh touches itself, [`Mesh::load`] splits
-    /// the vertex, so cells which share a vertex are always joined through edges.
+    /// by an essential tag. A part of a 3D mesh which touches the rest only along an edge or at a
+    /// vertex is of the component of the rest. Where the boundary of a 2D mesh touches itself,
+    /// [`Mesh::load`] splits the vertex, so there the components are those of cells joined
+    /// through their edges.
     ///
     /// Errors also (on every process) [`PdeError::Unsupported`] if no component has an
     /// essential dof: nothing would be left to solve for.

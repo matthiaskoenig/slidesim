@@ -1,6 +1,7 @@
 //! The connected components of the cells of a level of a mesh (cells joined through their
-//! vertices, across processes), and the level with an overlap of one cell, which both they and the patches
-//! of the equilibrated fluxes ([`crate::fluxes`]) see the cells of other processes through.
+//! vertices, across processes), and the level with an overlap of one cell, through which both
+//! they and the patches of the equilibrated fluxes ([`crate::fluxes`]) see the cells of other
+//! processes.
 
 use std::ops::Range;
 

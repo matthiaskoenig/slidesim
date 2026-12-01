@@ -512,13 +512,13 @@ change with slidesim, contracts, schema, these docs and its readers together.
   once per process which has them as ghosts). 1 on one process; `null` where a process has none and
   another some. The values of a run depend on the partition, so on the number of processes.
 - `perfusion` (with perfusion): the flow through each pressure tag and the pressure islands.
+- `cells` (with cells): the cells' steps, times and step attempts, and the split steps, passes,
+  halvings, unconverged and guarded steps and clamped drives of the driven coupling, and per
+  output time the amounts exchanged with each linked field and held by the cells.
+- `phases`: the wall time of process 0 in each phase (s).
 
 Units: the amounts (`total_mass`, `cells.exchanged`, `cells.amounts`) are in mM*um^2, the flows
 (`perfusion.tag_flows`) in um^2/s, the terms of the mass balances in mM*um^2/s and the L2 norms
 in mM*um in a 2D scene; in a 3D scene, whose measure is a volume, in mM*um^3, um^3/s, mM*um^3/s
 and mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3 (the
 keys stay).
-- `cells` (with cells): the cells' steps, times and step attempts, and the split steps, passes,
-  halvings, unconverged and guarded steps and clamped drives of the driven coupling, and per
-  output time the amounts exchanged with each linked field and held by the cells.
-- `phases`: the wall time of process 0 in each phase (s).

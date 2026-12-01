@@ -25,14 +25,14 @@ Verdict:
   of the velocity (0.41 of its bound); the largest pointwise difference of the velocities is 0.29
   of the largest 2D speed (walls of 4 um), and the vertical velocity is 1.67 % of the velocity,
   not below 1 %. Both are the O(h) of the lowest-order velocity on two unrelated meshes; the
-  vertical velocity converges to zero at first order. By the controller's ruling the test gates
-  that convergence.
-- **Goal 4, 2D does not move: within rounding, by a ruling.** The 2D runs of `main` are reproduced
+  vertical velocity converges to zero at first order. Accepted: the test gates that convergence,
+  since a 1 % bound would need meshes of millions of tetrahedra.
+- **Goal 4, 2D does not move: within rounding.** The 2D runs of `main` are reproduced
   within 7.2e-11 (generated lobule) to 6.0e-9 (ring1) in `result.zarr` and within 5.6e-12 in the
   summaries except the channel's cell step counts, rounding of the patch equilibration amplified by
   the SPT cells over 120 s; every count of the transport and the coupling is unchanged, and on the
   channel the cells' CVODE took 2 steps fewer of 9723 ([below](#2d-against-main)). Above the 1e-12
-  of the goal, and accepted by the controller's rulings.
+  of the goal; accepted as rounding amplified by the coupling, since no count moved.
 - **BDF2 overshoots the inflow value on a steep front by 9.6 % in 3D** (2.3 % in 2D; backward Euler
   stays at 1 + 3.9e-10), accepted: the design guarantees non-negativity, not a maximum principle
   in time ([below](#bdf2-above-the-inflow-value)).
@@ -57,7 +57,7 @@ Verdict:
   prism (`prism.scene.json`, the same at walls of 6 um), and part A's slab of the browser demo: one
   lobule of `lobule_radius_um` 300, central vein 30 um, portal tracts 25 um, `wall_um` 20,
   `interior_um` 50, `jitter` 0.1, height 150 um ([the meshes of 3D
-  lobules](2026-11-lobule-3d-meshing.md)). The brief's slab with portal tracts of 24 um is refused
+  lobules](2026-11-lobule-3d-meshing.md)). The plan's slab with portal tracts of 24 um is refused
   by the mesher (`wall_um` 20 is above 0.8 times the radius, 19.2 um).
 - The studies: the tracer of `small.study.json` (diffusion 700 um^2/s, porosity 0.15, 1 mM at the
   portal walls, the perfusion of the 2D lobules: 390 Pa to 0 Pa) on the small lobule to 1 s and,
@@ -167,8 +167,8 @@ The cause is the discretization, not the 3D code: the lowest-order velocity is p
 its normal components and linear in each element, on two meshes that share no element, so a
 pointwise difference measures O(h) of either mesh; and in 3D the P1 gradient of a z-independent
 pressure and zonation on unstructured tetrahedra (1 to 3 tetrahedra over the 20 um height) and the
-tilted facets of the walls give a vertical velocity of order h. **The controller's ruling** on the
-prism test: the flow test meshes the prism at walls of 4 um, keeps the 1 % bounds of the pressure,
+tilted facets of the walls give a vertical velocity of order h. Accepted for the prism test, for
+that reason: the flow test meshes the prism at walls of 4 um, keeps the 1 % bounds of the pressure,
 the flows and the velocity norm, and replaces the 1 % bound of the vertical velocity by a gate on
 its convergence, the ratio `‖u_z‖ / ‖u3‖` at walls of 4 um at most 0.6 times that at walls of 8 um
 (measured 0.535; first order gives 0.5). The pointwise difference is printed, not gated. By the
@@ -203,8 +203,8 @@ design guarantees. With BDF2 its largest value overshoots the inflow value 1: by
 by 9.6 % in 3D (1.096). With backward Euler (`-ts_bdf_order 1`) the 3D maximum is 1 + 3.9e-10 and
 the minimum 4.2e-9: the overshoot is the extrapolation of BDF2, of the second order and so not
 bound-preserving (Bolley and Crouzeix 1978), not the spatial scheme, whose low-order operator and
-limiter keep the bounds. Accepted (the controller's ruling): the design guarantees non-negativity,
-not a maximum principle in time; a bound on the maximum would need a limiter of BDF2.
+limiter keep the bounds. Accepted: the design guarantees non-negativity, not a maximum principle
+in time; a bound on the maximum would need a limiter of BDF2.
 
 ## The residual of a vertex
 
@@ -246,11 +246,11 @@ steps fewer over the run, 9721 against 9723 (with them `cells.attempts`, 6.2e-5 
 control of CVODE reacting to inputs that differ at 2.9e-11, while no count of the transport, no
 split step and no pass moved.
 
-These are above the 1e-12 of goal 4, and every one was ruled: the 2D drift of the patch
-equilibration is accepted as rounding amplified by the coupling (the per-facet backflow and the
-residual of a vertex in the element of the smallest global number are not bitwise by
-construction; [the residual of a vertex](#the-residual-of-a-vertex)), and so are the second pair's
-deviations and the 2 steps of CVODE. Goal 4 is met within rounding in this sense, not to 1e-12.
+These are above the 1e-12 of goal 4, and every one is accepted: the 2D drift of the patch
+equilibration as rounding amplified by the coupling (the per-facet backflow and the residual of a
+vertex in the element of the smallest global number are not bitwise by construction; [the residual
+of a vertex](#the-residual-of-a-vertex)), and so are the second pair's deviations and the 2 steps of
+CVODE. Goal 4 is met within rounding in this sense, not to 1e-12.
 
 ## Left for part C
 
