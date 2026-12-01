@@ -64,14 +64,14 @@ export async function openZarrResult(
     facets: tagged.filter((tag): tag is FacetTag => 'vertices' in tag),
   }
 
-  const rows = async (path: string, n: number) =>
-    [path, await open(root, path, 'float64', [T, n])] as const
+  const rows = async (path: string, n: number, chunks?: number[]) =>
+    [path, await open(root, path, 'float64', [T, n], chunks)] as const
   const fields = new Map(await Promise.all(meta.fields.map(({ id }) => rows(`fields/${id}`, V))))
   const cells = new Map(await Promise.all(meta.cell_values.map((n) => rows(`cells/${n}`, C))))
   const extents = new Map(
     await Promise.all([
-      ...meta.fields.map(({ id }) => rows(`extents/fields/${id}`, 2)),
-      ...meta.cell_values.map((n) => rows(`extents/cells/${n}`, 2)),
+      ...meta.fields.map(({ id }) => rows(`extents/fields/${id}`, 2, [T, 2])),
+      ...meta.cell_values.map((n) => rows(`extents/cells/${n}`, 2, [T, 2])),
     ]),
   )
 
@@ -255,6 +255,7 @@ async function open<D extends Dtype>(
   path: string,
   dtype: D,
   shape: (number | null)[],
+  chunks?: number[],
 ): Promise<zarr.Array<D, Store>> {
   const href = root.store.url instanceof URL ? root.store.url.href : root.store.url
   let array: zarr.Array<zarr.DataType, Store>
@@ -270,6 +271,13 @@ async function open<D extends Dtype>(
     throw storeError(
       href,
       `${path} is ${array.dtype} [${array.shape.join(', ')}], not ${dtype} [${expected}]`,
+    )
+  }
+  if (chunks?.some((n, i) => n !== array.chunks[i])) {
+    throw storeError(
+      href,
+      `${path} has chunks [${array.chunks.join(', ')}], not [${chunks.join(', ')}]: ` +
+        'it was written by another version of slidesim, rerun it',
     )
   }
   // `is` narrows to zarrita's `NarrowDataType<DataType, D>`, which is `D` itself for these types

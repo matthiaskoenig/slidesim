@@ -237,6 +237,20 @@ describe('the source of a result/2 store', () => {
     await expect(source.field('P', 0, aborted.signal)).rejects.toThrow(/abort/i)
   })
 
+  test('zarr_source_refuses_extents_in_chunks_of_a_time', async () => {
+    const at = join(dir, 'rows-chunks')
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 4 })
+    const file = join(at, 'result.zarr/extents/fields/S/zarr.json')
+    const array = JSON.parse(await readFile(file, 'utf8')) as {
+      chunk_grid: { configuration: { chunk_shape: number[] } }
+    }
+    array.chunk_grid.configuration.chunk_shape = [1, 2]
+    await writeFile(file, JSON.stringify(array))
+    await expect(openZarrResult(`${server.url}rows-chunks/result.zarr`)).rejects.toThrow(
+      /extents\/fields\/S has chunks \[1, 2\], not \[4, 2\]/,
+    )
+  })
+
   test('zarr_source_reads_a_partial_store', async () => {
     const at = join(dir, 'partial')
     await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 2 })

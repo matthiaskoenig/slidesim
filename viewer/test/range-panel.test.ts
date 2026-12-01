@@ -71,8 +71,6 @@ describe('the range over all times of a panel', () => {
     expect(panel.scanning).toBe(false)
     expect(panel.range).toEqual([-4, 9])
     expect(panel.rangeNote).toBe('Range of all 4 times')
-    // rows of times not written (NaN) join nothing
-    written.value = 4
     panel.dispose()
   })
 

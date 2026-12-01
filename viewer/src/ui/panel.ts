@@ -1,5 +1,6 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
-// the frame of the time shown, the range over all written times (from the stored extents, widened as the times arrive),
+// the frame of the time shown, the range over all written times (from the stored extents,
+// widened as the times arrive),
 // the value at the probe and the time courses of the pinned points. The time, the probe and the
 // pinned points are the viewer's, shared by all panels; so is the loader of frames, which loads a
 // frame asked for by two panels once. A panel lives in an effect scope of its own: `dispose()`

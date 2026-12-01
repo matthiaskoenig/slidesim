@@ -892,7 +892,8 @@ fn shapes(store: &Path, path: &str) -> (Vec<u64>, Vec<u64>) {
 /// The store of a 2D run holds the triangles as `mesh/cells` `[N, 3]` beside `mesh/vertices`
 /// `[V, 2]`, each tag of the triangles as `mesh/tags/<name>` `[k]` and each tag of the edges as
 /// `mesh/facets/<name>` `[k, 2]` (each edge its vertex indices ascending, the edges ascending),
-/// and the extents of every field and cell value `[T, 2]`, one chunk `[T, 2]` of all the output times.
+/// and the extents of every field and cell value `[T, 2]`, one chunk `[T, 2]` of all the output
+/// times.
 #[test]
 fn two_d_store_has_cells_and_facets() {
     c_cache();

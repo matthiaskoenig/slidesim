@@ -342,10 +342,10 @@ also edges) is not written: no array and no entry of `tags`. `cells/element` is 
 study without cells has an empty `cells/element` (shape `[0]`) and no `cells/<value>`. The
 extent of an output time is the smallest and the largest finite value of the row, `[NaN, NaN]`
 for a row without one: a viewer scales its colours over all times from the extents without
-reading the rows; the extents of an array are one chunk of all `T` rows, which `slidesim run` replaces
-whole at each output time (by a rename, before it raises `written`), so a viewer reads the range of all
-times of a layer in one request. The rows of `fields/<id>`, `cells/<value>` and their extents hold the fill value
-NaN until their output time is written:
+reading the rows; the extents of an array are one chunk of all `T` rows, which `slidesim run`
+replaces whole at each output time (by a rename, before it raises `written`), so a viewer reads
+the range of all times of a layer in one request. The rows of `fields/<id>`, `cells/<value>` and
+their extents hold the fill value NaN until their output time is written:
 `slidesim run` writes each output time as it reaches it (the chunks first, then `written`, whose
 root attributes replace the old ones by a rename), so a viewer may read a store while the run goes
 on. That order holds against a crash of the process: a store left by a run which ended early is

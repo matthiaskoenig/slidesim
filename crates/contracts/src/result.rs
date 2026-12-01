@@ -32,8 +32,8 @@
 //! dimension (points; in 3D also edges) is not written: no array and no entry of `tags`.
 //! `cells/element` is ascending; a study without cells has an empty `cells/element` (shape
 //! `[0]`) and no `cells/<value>`. `study` and `scene` are the file names of the study and its
-//! scene, without directories. The extents of an array are one chunk of all `T` rows, replaced whole
-//! at each output time. The rows of `fields/<id>`, `cells/<value>` and their extents hold
+//! scene, without directories. The extents of an array are one chunk of all `T` rows, replaced
+//! whole at each output time. The rows of `fields/<id>`, `cells/<value>` and their extents hold
 //! the fill value NaN until their output time is written; an output time without a finite value
 //! has the extent `[NaN, NaN]`. The mesh is limited to about 40 million finest cells: the writer
 //! gathers it onto process 0, and MPI counts the bytes in a 32-bit integer.

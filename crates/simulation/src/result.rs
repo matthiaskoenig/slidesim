@@ -8,9 +8,8 @@
 //! `[1, V]` per time) and, with cells, the element ids of the cells (`cells/element`, ascending)
 //! and each cell value per output time (`cells/<value>`, one chunk `[1, C]` per time), and the
 //! range of every field and cell value per output time (`extents/fields/<id>`,
-//! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output time), zstd
-//! compressed. The root attributes
-//! are the [`ResultMeta`].
+//! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output
+//! time), zstd compressed. The root attributes are the [`ResultMeta`].
 //!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
@@ -117,6 +116,36 @@ struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(not(target_os = "wasi"))]
+impl ExtentArray {
+    /// Sets the [`extent`] of `values` as the row `t` and replaces the chunk in the store `dir`
+    /// with all the rows: encoded in `scratch` (the same array there), then renamed over it. An
+    /// all NaN chunk (no finite value so far) is written like any other.
+    fn replace_row(
+        &mut self,
+        dir: &Path,
+        scratch: &Path,
+        t: u64,
+        values: &[f64],
+        options: &CodecOptions,
+    ) -> Result<()> {
+        let t = t as usize;
+        self.rows[2 * t..2 * t + 2].copy_from_slice(&extent(values));
+        let path = self.array.path().to_string();
+        let path = path.trim_start_matches('/');
+        let context = || format!("cannot write {path} at {t}");
+        self.scratch
+            .store_chunk_opt(&[0, 0], self.rows.as_slice(), options)
+            .with_context(context)?;
+        let chunk = Path::new(path).join("c/0/0");
+        let target = dir.join(&chunk);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).with_context(context)?;
+        }
+        std::fs::rename(scratch.join(&chunk), &target).with_context(context)
     }
 }
 
@@ -631,26 +660,10 @@ impl Store {
     /// scratch directory and renamed over the one of the store, which a reader of the store
     /// being written sees whole, the one before or the one after.
     fn write_extent(&mut self, group: usize, k: usize, t: u64, values: &[f64]) -> Result<()> {
-        let options = &self.options;
         let Some(scratch) = &self.scratch else {
             return Err(anyhow!("the store has no scratch directory"));
         };
-        let extents = &mut self.extents[group][k];
-        let t = t as usize;
-        extents.rows[2 * t..2 * t + 2].copy_from_slice(&extent(values));
-        let path = extents.array.path().to_string();
-        let path = path.trim_start_matches('/');
-        let context = || format!("cannot write {path} at {t}");
-        extents
-            .scratch
-            .store_chunk_opt(&[0, 0], extents.rows.as_slice(), options)
-            .with_context(context)?;
-        let chunk = Path::new(path).join("c/0/0");
-        let target = self.dir.join(&chunk);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).with_context(context)?;
-        }
-        std::fs::rename(scratch.0.join(&chunk), &target).with_context(context)
+        self.extents[group][k].replace_row(&self.dir, &scratch.0, t, values, &self.options)
     }
 
     /// Writes `values` as the row `t` of the `[T, n]` array `array` (its chunk `[t, 0]`).
@@ -689,7 +702,11 @@ impl Store {
 /// other processes of the run.
 #[cfg(not(target_os = "wasi"))]
 fn codec_options(parallel: &Parallel) -> CodecOptions {
-    CodecOptions::default().with_concurrent_target(parallel.threads())
+    // Chunks equal to the fill value (all NaN: a row without a finite value, a raster outside
+    // the mesh) are written, not erased: every chunk below `written` exists in the store.
+    CodecOptions::default()
+        .with_store_empty_chunks(true)
+        .with_concurrent_target(parallel.threads())
 }
 
 /// The array `path` of `storage` of shape `shape`, chunks `chunks` (each at least 1) and data
@@ -951,7 +968,10 @@ fn shape_text(shape: &[Option<u64>]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::check_names;
+    use super::{ExtentArray, build_array, check_names};
+    use std::sync::Arc;
+    use zarrs::array::{Array, CodecOptions, data_type};
+    use zarrs::filesystem::FilesystemStore;
 
     fn tag(name: &str, dim: u8) -> mesh::Tag {
         mesh::Tag {
@@ -987,5 +1007,46 @@ mod tests {
         }
         let e = check_names(&[], 2, &values(&["element"])).unwrap_err();
         assert!(e.to_string().contains("'element'"), "{e}");
+    }
+
+    /// A field whose first time has no finite value has the extent `[NaN, NaN]` there: the chunk
+    /// of all NaN is written (not erased as one equal to the fill value) and renamed in place,
+    /// and a later time widens it.
+    #[test]
+    fn extents_of_a_row_without_a_finite_value() {
+        let dir = std::env::temp_dir().join(format!("slidesim-extents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (store, scratch) = (dir.join("store"), dir.join("scratch"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (a, b) = (
+            Arc::new(FilesystemStore::new(&store).unwrap()),
+            Arc::new(FilesystemStore::new(&scratch).unwrap()),
+        );
+        let shape = vec![3, 2];
+        let path = "/extents/fields/S";
+        let array =
+            super::new_array(&a, path, shape.clone(), shape.clone(), data_type::float64()).unwrap();
+        let temp = build_array(&b, path, shape.clone(), shape, data_type::float64()).unwrap();
+        let mut extents = ExtentArray {
+            array,
+            scratch: temp,
+            rows: vec![f64::NAN; 6],
+        };
+        let options = CodecOptions::default().with_store_empty_chunks(true);
+        let reader = Array::open(a.clone(), path).unwrap();
+        let read = || reader.retrieve_chunk::<Vec<f64>>(&[0, 0]).unwrap();
+        extents
+            .replace_row(&store, &scratch, 0, &[f64::NAN, f64::INFINITY], &options)
+            .unwrap();
+        assert!(read().iter().all(|x| x.is_nan()), "{:?}", read());
+        extents
+            .replace_row(&store, &scratch, 1, &[2.0, -1.0, f64::NAN], &options)
+            .unwrap();
+        let rows = read();
+        assert!(rows[0].is_nan() && rows[1].is_nan());
+        assert_eq!(rows[2..4], [-1.0, 2.0]);
+        assert!(rows[4].is_nan());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
