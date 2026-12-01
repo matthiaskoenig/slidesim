@@ -8,12 +8,15 @@ use vessels::{RawTree, TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um}
 
 fn main() {
     let Some(dir) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: dump <vessel set directory> [radius cutoff in um]");
+        eprintln!("usage: dump <vessel set directory> [radius cutoff in um] [bead radius in um]");
         std::process::exit(2);
     };
     let cutoff_um: f64 = std::env::args()
         .nth(2)
         .map_or(0.0, |text| text.parse().expect("a radius cutoff in um"));
+    let bead_um: f64 = std::env::args()
+        .nth(3)
+        .map_or(0.0, |text| text.parse().expect("a bead radius in um"));
     let set = match VesselTrees::load(&dir) {
         Ok(set) => set,
         Err(error) => {
@@ -85,40 +88,45 @@ fn main() {
         println!("no radius_mm column: every radius comes from the volume and the length");
     }
 
-    let vessels = Vessels::new(&set, cutoff_um).unwrap_or_else(|error| {
+    let vessels = Vessels::new(&set, cutoff_um, bead_um).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(1);
     });
     for tree in TreeId::ALL {
-        let discs: Vec<usize> = (0..vessels.discs().len())
-            .filter(|&i| vessels.discs()[i].tree == tree)
+        let mine: Vec<usize> = (0..vessels.terminals().len())
+            .filter(|&i| vessels.terminals()[i].tree == tree)
             .collect();
-        if discs.is_empty() {
+        if mine.is_empty() {
             continue;
         }
-        let swallowed = discs.iter().filter(|&&i| vessels.is_swallowed(i)).count();
-        let coincident = discs.iter().filter(|&&i| vessels.is_coincident(i)).count();
+        let swallowed = mine.iter().filter(|&&i| vessels.is_swallowed(i)).count();
+        let coincident = mine.iter().filter(|&&i| vessels.is_coincident(i)).count();
+        let unmeshed = (mine.iter())
+            .filter(|&&i| vessels.terminals()[i].unmeshed_branch)
+            .count();
         println!(
-            "{} discs={} swallowed={swallowed} coincident={coincident}",
+            "{} terminals={} swallowed={swallowed} coincident={coincident} \
+             on an unmeshed branch={unmeshed}",
             tree.letter(),
-            discs.len()
+            mine.len()
         );
     }
 
     let (thinnest, thickest) = vessels
-        .capsules()
+        .walls()
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
             (lo.min(c.r), hi.max(c.r))
         });
     println!("kept radii: thinnest {thinnest:.1} um, thickest {thickest:.1} um");
 
-    let naive: f64 = vessels.capsules().iter().map(|c| c.volume_um3()).sum();
+    let naive: f64 = vessels.walls().iter().map(|c| c.volume_um3()).sum();
     let union = vessels.union_volume_um3();
     println!(
-        "cutoff={cutoff_um} um: capsules={} dropped={} union={:.0} mm^3 (naive sum {:.0} mm^3, \
+        "cutoff={cutoff_um} um bead={bead_um} um: walls={} dropped={} union={:.0} mm^3 \
+         (naive sum {:.0} mm^3, \
          {:.1} % above)",
-        vessels.capsules().len(),
+        vessels.walls().len(),
         vessels.dropped_below_cutoff(),
         union / 1e9,
         naive / 1e9,
@@ -138,7 +146,7 @@ fn main() {
         .collect();
     if let [x, y, z] = probe[..] {
         let point = [x, y, z];
-        let mut near: Vec<(f64, usize)> = (vessels.capsules().iter().enumerate())
+        let mut near: Vec<(f64, usize)> = (vessels.walls().iter().enumerate())
             .map(|(i, c)| (c.distance(point), i))
             .collect();
         near.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
@@ -147,7 +155,7 @@ fn main() {
             vessels.distance(point)
         );
         for &(d, i) in near.iter().take(6) {
-            let c = vessels.capsules()[i];
+            let c = vessels.walls()[i];
             println!(
                 "  capsule {i} of tree {}: r={:.1} um, surface {:.3} um away",
                 vessels.tree_of(i).letter(),

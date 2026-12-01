@@ -14,8 +14,8 @@ mod geometry;
 mod random;
 mod read;
 
-pub use domain::{CREASE_OVER_SIZE, GRADING, MAX_GRADING, TAGS, WALL_OVER_RADIUS};
-pub use geometry::{Capsule, Disc, Vessels, radius_um};
+pub use domain::{CREASE_OVER_SIZE, GRADING, MAX_GRADING, TAGS, WALL_OVER_RADIUS, bead_radius};
+pub use geometry::{Capsule, Terminal, Vessels, radius_um};
 pub use read::{
     RawSegment, RawTerminal, RawTree, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees,
 };

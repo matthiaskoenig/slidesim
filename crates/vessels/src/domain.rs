@@ -70,7 +70,7 @@ const VESSEL_WALL: u16 = 4;
 const BILE_WALL: u16 = 5;
 const BLOCK: u16 = 6;
 
-/// The face tag of a tree's terminal discs. `B` has none: its tree is closed.
+/// The face tag of a tree's terminal beads. `B` has none: its tree is closed.
 fn terminal_tag(tree: TreeId) -> u16 {
     match tree {
         TreeId::A => 1,
@@ -85,15 +85,33 @@ fn invalid<T>(message: String) -> Result<T, VesselError> {
     Err(VesselError::Geometry { message })
 }
 
+/// The radius in um of the bead every terminal is meshed as: `size.bead_um` when the scene
+/// states one, and `size.wall_um / MAX_WALL_OVER_RADIUS` otherwise, which is the thinnest vessel
+/// the given wall size can mesh and so the floor that wall size already implies.
+///
+/// This is the one place the default lives: [`Vessels::new`] takes the resolved radius.
+///
+/// Errors with [`VesselError::Geometry`] for a stated `bead_um` that is not finite and positive.
+pub fn bead_radius(size: &VesselSize) -> Result<f64, VesselError> {
+    match size.bead_um {
+        None => Ok(size.wall_um / MAX_WALL_OVER_RADIUS),
+        Some(bead_um) if bead_um.is_finite() && bead_um > 0.0 => Ok(bead_um),
+        Some(bead_um) => invalid(format!(
+            "size.bead_um must be finite and > 0, got {bead_um}"
+        )),
+    }
+}
+
 impl Vessels {
-    /// The tissue domain of `spec`: its block with every kept lumen removed, the terminal discs
-    /// and the walls tagged, and the element size graded to each vessel's own radius.
+    /// The tissue domain of `spec`: its block with every kept lumen and every terminal bead
+    /// removed, the beads and the walls tagged, and the element size graded to each surface's
+    /// own radius.
     ///
     /// Errors with [`VesselError::Geometry`] for bounds that are no box, sizes that are not
     /// finite and positive or an `interior_um` below `wall_um`, an interior size more than
     /// [`MAX_GRADING`] times the smallest wall size, a `wall_um` above
-    /// `MAX_WALL_OVER_RADIUS` times the thinnest kept radius, a cutoff that leaves no vessel at
-    /// all, and bounds that leave a terminal disc outside unless `spec.clip` is set.
+    /// `MAX_WALL_OVER_RADIUS` times the thinnest radius of a wall or a bead, a cutoff that
+    /// leaves no lumen at all, and bounds that cut a bead unless `spec.clip` is set.
     pub fn domain<'a>(&'a self, spec: &'a VesselSpec) -> Result<VolumeDomain<'a>, VesselError> {
         let [lo, hi] = spec.bounds_um;
         if !(0..3).all(|k| lo[k].is_finite() && hi[k].is_finite() && lo[k] < hi[k]) {
@@ -102,6 +120,7 @@ impl Vessels {
         let VesselSize {
             wall_um,
             interior_um,
+            bead_um: _,
         } = spec.size;
         if !(wall_um.is_finite() && wall_um > 0.0) {
             return invalid(format!(
@@ -113,25 +132,28 @@ impl Vessels {
                 "size.interior_um must be finite and >= size.wall_um {wall_um}, got {interior_um}"
             ));
         }
-        if self.capsules.is_empty() {
+        if self.walls().is_empty() && self.terminals().is_empty() {
             return invalid(format!(
-                "the radius cutoff {} um leaves no vessel at all, of the {} the set holds",
+                "the radius cutoff {} um leaves no vessel at all, of the {} the set holds, and \
+                 the set has no terminal to put a bead at either",
                 spec.radius_cutoff_um,
                 self.dropped_below_cutoff()
             ));
         }
 
-        // The wall size of one vessel, and the smallest the field can ask for anywhere.
+        // The wall size of one surface, and the smallest the field can ask for anywhere. A bead
+        // is a surface the mesh has to resolve like a wall, so it counts here too.
         let wall_size = move |r: f64| (WALL_OVER_RADIUS * r).clamp(wall_um, interior_um);
-        let thinnest = (self.capsules.iter())
-            .map(|capsule| capsule.r)
+        let thinnest = (self.walls().iter().map(|capsule| capsule.r))
+            .chain(self.terminals().iter().map(|terminal| terminal.bead_r))
             .fold(f64::INFINITY, f64::min);
         if wall_um > MAX_WALL_OVER_RADIUS * thinnest {
             return invalid(format!(
                 "size.wall_um {wall_um} um is above {MAX_WALL_OVER_RADIUS} times the radius of \
-                 the thinnest vessel in the mesh, {thinnest} um: the cut would stray farther \
-                 from the wall than the wall's own tolerance and leave faces untagged. Lower \
-                 size.wall_um below {} um, or raise radius_cutoff_um above {} um",
+                 the thinnest wall or bead in the mesh, {thinnest} um: the cut would stray \
+                 farther from it than its own tolerance and leave faces untagged. Lower \
+                 size.wall_um below {} um, or raise radius_cutoff_um and size.bead_um above \
+                 {} um",
                 MAX_WALL_OVER_RADIUS * thinnest,
                 wall_um / MAX_WALL_OVER_RADIUS
             ));
@@ -146,14 +168,15 @@ impl Vessels {
             ));
         }
 
-        // A disc outside the block is a boundary condition that would vanish without a word.
+        // A bead the block cuts is a boundary condition that would partly vanish without a word.
         let inside = move |x: P3| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k]);
         let outside = self.clipped(spec.bounds_um);
         if outside > 0 && !spec.clip {
             return invalid(format!(
-                "{outside} of the {} terminal discs lie outside the bounds {:?} um, so their \
-                 conditions would be lost; widen bounds_um, or set clip to true to cut them away",
-                self.discs.len(),
+                "{outside} of the {} terminal beads reach outside the bounds {:?} um, so part \
+                 of their conditions would be lost; widen bounds_um, or set clip to true to cut \
+                 them away",
+                self.terminals().len(),
                 spec.bounds_um
             ));
         }
@@ -195,7 +218,7 @@ impl Vessels {
         // be dangerous on a surface evaluated everywhere: it would quietly take a wall face deep
         // inside the block that its own wall failed to claim, instead of reporting it. The slab
         // keeps it to the side it belongs to, and the lowest precedence keeps it behind the
-        // walls and the discs even there.
+        // walls and the beads even there.
         let reach = LONGEST_EDGE * interior_um;
         let side = move |axis: usize, at: f64, inward: f64| {
             let mut near_lo = [lo[0] - reach, lo[1] - reach, lo[2] - reach];
@@ -212,45 +235,50 @@ impl Vessels {
             }
         };
 
-        // The disc's rim is a sharp edge, where the cut of the level set is kinked and Mmg
-        // places it up to about an element size from the true surface, far outside the curvature
-        // tolerance a smooth wall needs. So a disc is given the whole element size as its
-        // tolerance, and the walls are tagged first: a face that is genuinely on a wall is the
-        // wall's whatever the disc would claim, and the disc's generous tolerance costs nothing
-        // but the faces at its own rim, which belong to it. The other order would hand the disc
-        // a sleeve of wall one element long and impose a terminal pressure on it.
-        let disc_tolerance = wall_size;
-        let discs = (self.discs.iter())
-            .filter(|disc| inside(disc.at))
-            .map(|&disc| {
-                let tol = disc_tolerance(disc.r);
-                let margin = disc.r + 2.0 * tol;
+        // A bead is a sphere, so it is smooth and takes a chord tolerance like a wall, not the
+        // whole element a flat disc's rim needed. Where its own vessel runs into it the union is
+        // creased, as it is at every joint, and the crease allowance covers that.
+        //
+        // A bead is tagged before the walls, which is the opposite of what the discs did. A disc
+        // took a whole element as its tolerance, so letting it claim first would have handed it
+        // a sleeve of wall an element long and imposed a terminal pressure on it. A bead takes a
+        // chord tolerance, so it claims only faces genuinely on its own sphere, and it has to
+        // claim them first: a bead whose radius is its vessel's own is that vessel's end cap,
+        // and a wall tagged first would take every face of it and leave the terminal with no
+        // boundary at all.
+        let beads = (self.terminals().iter())
+            .filter(|terminal| inside(terminal.at))
+            .map(|&terminal| {
+                let (at, r) = (terminal.at, terminal.bead_r);
+                let tol = tolerance(r);
+                let crease_tol = tol.max(CREASE_OVER_SIZE * wall_size(r));
+                let margin = r + 2.0 * crease_tol;
                 Surface {
-                    tag: terminal_tag(disc.tree),
+                    tag: terminal_tag(terminal.tree),
                     distance: Box::new(move |x: P3| {
-                        (0..3).map(|k| (x[k] - disc.at[k]) * disc.normal[k]).sum()
+                        ((0..3).map(|k| (x[k] - at[k]).powi(2)).sum::<f64>()).sqrt() - r
                     }),
                     tol,
-                    crease_tol: tol,
-                    precedence: 2,
-                    near: Some([disc.at.map(|c| c - margin), disc.at.map(|c| c + margin)]),
+                    crease_tol,
+                    precedence: 1,
+                    near: Some([at.map(|c| c - margin), at.map(|c| c + margin)]),
                 }
             });
-        let walls = (0..self.capsules.len()).map(|i| {
-            let capsule = self.capsules[i];
+        let walls = (0..self.walls().len()).map(|i| {
+            let capsule = self.walls()[i];
             let tol = tolerance(capsule.r);
             // Where two lumina cross, and at every joint of a tree, the union has a concave
             // crease, and the cut strays there by a fraction of an element however fine the
             // mesh is. Measured on set 10 at 0.26 and 0.29 of the element size, against a chord
             // tolerance of 0.125 of it, and at more than a whole element three times over; see
-            // CREASE_OVER_SIZE. It costs a disc nothing, because a disc claims its own faces
+            // CREASE_OVER_SIZE. It costs a bead nothing, because a bead claims its own faces
             // within its own tolerance and the crease allowance is offered only to a face no
             // surface claims that way.
             let crease_tol = tol.max(CREASE_OVER_SIZE * wall_size(capsule.r));
             let [blo, bhi] = capsule.bounds();
             let margin = 2.0 * crease_tol;
             Surface {
-                tag: if self.trees[i] == TreeId::B {
+                tag: if self.tree_of(i) == TreeId::B {
                     BILE_WALL
                 } else {
                     VESSEL_WALL
@@ -258,7 +286,7 @@ impl Vessels {
                 distance: Box::new(move |x: P3| capsule.distance(x)),
                 tol,
                 crease_tol,
-                precedence: 1,
+                precedence: 2,
                 near: Some([blo.map(|c| c - margin), bhi.map(|c| c + margin)]),
             }
         });
@@ -286,7 +314,7 @@ impl Vessels {
                 },
                 LevelSet {
                     value: Box::new(|x| self.distance(x)),
-                    surfaces: walls.chain(discs).collect(),
+                    surfaces: walls.chain(beads).collect(),
                     hausdorff_um: smallest * smallest / (8.0 * thinnest),
                 },
             ],

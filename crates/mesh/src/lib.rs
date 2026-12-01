@@ -605,8 +605,9 @@ pub fn mesh_serial(
                 )));
             }
             let set = vessels::VesselTrees::load(&spec.path).map_err(|e| cannot(&e))?;
-            let trees =
-                vessels::Vessels::new(&set, spec.radius_cutoff_um).map_err(|e| cannot(&e))?;
+            let bead_um = vessels::bead_radius(&spec.size).map_err(|e| cannot(&e))?;
+            let trees = vessels::Vessels::new(&set, spec.radius_cutoff_um, bead_um)
+                .map_err(|e| cannot(&e))?;
             let domain = trees.domain(spec).map_err(|e| cannot(&e))?;
 
             // What the vessels cost, reported rather than compensated: the volume of the lumina
@@ -616,8 +617,8 @@ pub fn mesh_serial(
             let [lo, hi] = spec.bounds_um;
             let block_mm3 = (0..3).map(|k| (hi[k] - lo[k]) / 1e3).product::<f64>();
             let of_tree = |tree: vessels::TreeId| {
-                let mine: Vec<usize> = (0..trees.discs().len())
-                    .filter(|&i| trees.discs()[i].tree == tree)
+                let mine: Vec<usize> = (0..trees.terminals().len())
+                    .filter(|&i| trees.terminals()[i].tree == tree)
                     .collect();
                 mesher::TerminalReport {
                     tree: tree.letter().to_string(),
@@ -644,7 +645,7 @@ pub fn mesh_serial(
                 "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
                  enough but cut off from the root); lumina {:.0} mm^3, of which {:.0} mm^3 \
                  ({:.2} % of the block) too thin to mesh",
-                trees.capsules().len(),
+                trees.walls().len(),
                 report.below_cutoff,
                 report.unreachable,
                 report.union_mm3,

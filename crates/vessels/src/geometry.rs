@@ -33,9 +33,9 @@ const UNION_SAMPLES_PER_AXIS: usize = 100;
 /// The seed of that jitter, fixed so the reported volume is the same on every run.
 const UNION_SEED: u64 = 0x5851_f42d_4c95_7f2d;
 
-/// How far past a disc, as a fraction of its own radius, [`Vessels::is_swallowed`] looks for
-/// tissue. Small enough that a disc on the boundary is never called swallowed, large enough to be
-/// clear of the plane itself.
+/// How far past a bead, as a fraction of its own radius, [`Vessels::is_swallowed`] looks for
+/// tissue. Small enough that a bead on the boundary is never called swallowed, large enough to be
+/// clear of the sphere itself.
 const SWALLOW_PROBE: f64 = 0.01;
 
 /// One vessel segment as a solid: the capsule of radius `r` around the axis from `a` to `b`, in
@@ -86,21 +86,30 @@ impl Capsule {
     }
 }
 
-/// A terminal disc: the flat face where one tree exchanges with the tissue, in um.
+/// A terminal bead: the sphere where one tree exchanges with the tissue, in um.
 ///
-/// A capsule ends in a ball, not a flat cap, so the disc is not part of the plain capsule union
-/// and has to be made: the lumen of the segment it ends is truncated by the half-space behind the
-/// disc, which turns the ball end into the disc.
+/// The bead stands in for the terminal, it is not the terminal's own geometry. Its radius is a
+/// scene parameter raised to the vessel's own radius where that is larger, so the element size
+/// the mesh needs at a terminal is chosen rather than dictated by the thinnest vessel of the
+/// file, and so a terminal whose branch the radius cutoff dropped still has a surface to carry
+/// its condition. The exchange area is wrong by construction and the true one is reported
+/// beside it, for a solver to correct the transfer with.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Disc {
-    /// The terminal node, in um.
+pub struct Terminal {
+    /// The terminal node, in um, exactly where the file puts it.
     pub at: P3,
-    /// The unit normal, pointing out of the tree along the segment the disc ends.
+    /// The unit normal, pointing out of the tree along the segment the terminal ends. The bead
+    /// is a sphere and does not use it; it is the true direction of the exchange, reported.
     pub normal: P3,
-    /// The radius of the segment the disc ends, in um, which is also the disc's.
+    /// The radius in um of the segment the terminal ends, which is the true terminal radius.
     pub r: f64,
-    /// The tree the disc belongs to, never [`TreeId::B`].
+    /// The radius in um of the bead as it is meshed, `bead_um` raised to `r`.
+    pub bead_r: f64,
+    /// The tree the terminal belongs to, never [`TreeId::B`].
     pub tree: TreeId,
+    /// Whether the radius cutoff dropped the segment this terminal ends, so that the bead
+    /// stands in the tissue with no lumen of its own leading to it.
+    pub unmeshed_branch: bool,
 }
 
 /// The radius in um of a cylinder of `volume_l` litres over `length_mm` millimetres.
@@ -113,19 +122,23 @@ pub fn radius_um(volume_l: f64, length_mm: f64) -> f64 {
 
 /// Every vessel of a set as one solid, with the index that makes its distance cheap to ask for.
 pub struct Vessels {
-    pub(crate) capsules: Vec<Capsule>,
-    pub(crate) trees: Vec<TreeId>,
+    /// The lumen: the kept vessel capsules first, then one zero-length capsule per terminal,
+    /// which is its bead. A sphere is a capsule whose ends coincide, so the union, its distance
+    /// and its volume need no separate treatment of the beads.
+    capsules: Vec<Capsule>,
+    /// How many of `capsules` are vessel walls; the rest are beads.
+    wall_count: usize,
+    /// The tree of each entry of `capsules`, beads included.
+    trees: Vec<TreeId>,
     boxes: Boxes,
     /// The capsules the cutoff dropped, with their own index: they are not part of the mesh, but
     /// their volume is reported.
     dropped: Vec<Capsule>,
     dropped_boxes: Boxes,
-    pub(crate) discs: Vec<Disc>,
-    /// Per capsule, the discs that truncate it: an index into `discs`.
-    planes: Vec<Vec<usize>>,
-    /// Per disc, whether another lumen covers the tissue side of it.
+    terminals: Vec<Terminal>,
+    /// Per terminal, whether another lumen covers the outward side of its bead.
     swallowed: Vec<bool>,
-    /// Per disc, whether another disc sits at the same point.
+    /// Per terminal, whether another terminal sits at the same point.
     coincident: Vec<bool>,
     /// How many of `dropped` are at or above the cutoff and went only because the root could no
     /// longer reach them.
@@ -137,17 +150,18 @@ pub struct Vessels {
 impl std::fmt::Debug for Vessels {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vessels")
-            .field("capsules", &self.capsules.len())
+            .field("walls", &self.wall_count)
             .field("dropped", &self.dropped.len())
-            .field("discs", &self.discs.len())
+            .field("terminals", &self.terminals.len())
             .field("swallowed", &self.swallowed())
             .finish()
     }
 }
 
 impl Vessels {
-    /// The capsules of `raw`, in um, pruned at `cutoff_um`, with a terminal disc at every leaf of
-    /// what survives except each tree's root.
+    /// The capsules of `raw`, in um, pruned at `cutoff_um`, with a terminal bead of radius
+    /// `bead_um` (raised to the vessel's own radius where that is larger) at every terminal the
+    /// table lists.
     ///
     /// The cutoff is what makes the large sets meshable: the thinnest segments of a set of 10000
     /// are far below the size a mesh of the whole block can resolve, and a wall it cannot resolve
@@ -156,21 +170,25 @@ impl Vessels {
     /// reaches it through segments which are, so what is left is a connected tree hanging off the
     /// root, never a floating island behind a vessel which is gone.
     ///
-    /// The terminals move with it. A terminal is a reference point where flow enters or leaves
-    /// the tissue, not a fixed point of the anatomy, so a terminal whose own vessel the cutoff
-    /// dropped moves up to the end of the vessel which carried it, and several terminals behind
-    /// one dropped vessel become one. At a cutoff of zero the discs are exactly the terminals the
-    /// table lists.
+    /// The terminals do not move with it. Every terminal the table lists keeps its own place and
+    /// its own bead whatever the cutoff does to the branch it sits on, because a terminal is the
+    /// whole boundary condition of the transport problem and the cutoff is a mesh decision. A
+    /// terminal whose branch is gone reports `unmeshed_branch`.
     ///
-    /// Errors with [`VesselError::Geometry`] for a cutoff that is not finite and non-negative, for
-    /// a segment whose radius is not finite and positive - a segment of zero length with no radius
-    /// column, for instance, whose radius cannot be derived from its volume - for a terminal that
-    /// is not a node of its own tree or is not a leaf of it, for a tree whose root cannot be told
-    /// apart, and for a cutoff which leaves a tree with no vessel at all.
-    pub fn new(raw: &VesselTrees, cutoff_um: f64) -> Result<Vessels, VesselError> {
+    /// Errors with [`VesselError::Geometry`] for a cutoff or a bead radius that is not finite and
+    /// non-negative, for a segment whose radius is not finite and positive (a segment of zero
+    /// length with no radius column, for instance, whose radius cannot be derived from its
+    /// volume), for a terminal that is not a node of its own tree or is not a leaf of it, for a
+    /// terminal listed twice, and for a tree whose root cannot be told apart.
+    pub fn new(raw: &VesselTrees, cutoff_um: f64, bead_um: f64) -> Result<Vessels, VesselError> {
         if !(cutoff_um.is_finite() && cutoff_um >= 0.0) {
             return Err(VesselError::Geometry {
                 message: format!("the radius cutoff must be finite and >= 0, got {cutoff_um}"),
+            });
+        }
+        if !(bead_um.is_finite() && bead_um >= 0.0) {
+            return Err(VesselError::Geometry {
+                message: format!("the bead radius must be finite and >= 0, got {bead_um}"),
             });
         }
 
@@ -216,14 +234,13 @@ impl Vessels {
             }
         }
 
-        // The terminal table says where each tree exchanges, and it is checked against the
-        // trees, but it is the topology which places the discs: every leaf of what survives the
-        // cutoff, except the root. At a cutoff of zero those are exactly the leaves the table
-        // lists; above it a terminal whose own vessel is gone moves up to the end of the vessel
-        // which carried it, because a terminal is a reference point where flow enters or leaves,
-        // not a fixed point of the anatomy.
+        // The terminal table says where each tree exchanges, it is checked against the trees,
+        // and it is what places the beads: one per listed terminal of a tree which exchanges, at
+        // the node the file names, in the order of the table. `found` carries the segment each
+        // one ends, which gives it its radius and its outward normal.
         let mut claimed: HashSet<(TreeId, [u64; 3])> = HashSet::new();
         let mut listed: HashMap<TreeId, HashSet<[u64; 3]>> = HashMap::new();
+        let mut found: Vec<(usize, [u64; 3], TreeId)> = Vec::new();
         for terminal in &raw.terminals {
             let node = (terminal.tree, key(terminal.at));
             listed.entry(terminal.tree).or_default().insert(node.1);
@@ -256,12 +273,13 @@ impl Vessels {
                 return Err(VesselError::Geometry {
                     message: format!(
                         "tree {}: the terminal at {:?} mm is listed twice, so its condition would \
-                         be imposed on one disc twice",
+                         be imposed on one bead twice",
                         terminal.tree.letter(),
                         terminal.at
                     ),
                 });
             }
+            found.push((segments[0], node.1, terminal.tree));
         }
 
         // The root of each tree: where it meets the rest of the circulation instead of the
@@ -318,82 +336,41 @@ impl Vessels {
                     }
                 }
             }
-            // A tree which exchanges must keep something to exchange through. The biliary tree
-            // is closed and only excludes volume, so losing it whole is a loss of volume, not of
-            // a boundary condition; a tree with no root exchanges nowhere either way.
-            if *id != TreeId::B
-                && listed.contains_key(id)
-                && !(0..all.len()).any(|i| kept[i] && all_trees[i] == *id)
-            {
+        }
+
+        // One bead per listed terminal, at the node the file names, whatever the cutoff did to
+        // the branch it sits on. The biliary tree is closed, so it has none and its capsules
+        // keep their ball ends.
+        let mut terminals: Vec<Terminal> = Vec::with_capacity(found.len());
+        for (i, node, tree) in found {
+            let (at, other) = if nodes_of[i][0] == node {
+                (all[i].a, all[i].b)
+            } else {
+                (all[i].b, all[i].a)
+            };
+            let axis = sub(at, other);
+            let length = dot(axis, axis).sqrt();
+            if !(length > 0.0 && length.is_finite()) {
                 return Err(VesselError::Geometry {
                     message: format!(
-                        "tree {}: the radius cutoff of {cutoff_um} um leaves no vessel of it, so \
-                         it has no lumen and nowhere to exchange",
-                        id.letter()
+                        "tree {}: the segment which ends at {at:?} um has no length, so its \
+                         terminal has no normal",
+                        tree.letter()
                     ),
                 });
             }
+            terminals.push(Terminal {
+                at,
+                normal: scale(axis, 1.0 / length),
+                r: all[i].r,
+                bead_r: bead_um.max(all[i].r),
+                tree,
+                unmeshed_branch: !kept[i],
+            });
         }
 
-        // One disc per leaf of what survives, except the root. The biliary tree is closed, so it
-        // has none and its capsules keep their ball ends.
-        let mut degree: HashMap<(TreeId, [u64; 3]), usize> = HashMap::new();
-        for i in 0..all.len() {
-            if kept[i] {
-                for node in nodes_of[i] {
-                    *degree.entry((all_trees[i], node)).or_default() += 1;
-                }
-            }
-        }
-        let mut discs: Vec<Disc> = Vec::new();
-        let mut discs_of = vec![Vec::new(); all.len()];
-        let mut placed: HashSet<(TreeId, [u64; 3])> = HashSet::new();
-        for i in 0..all.len() {
-            let tree = all_trees[i];
-            if !kept[i] || tree == TreeId::B {
-                continue;
-            }
-            for (k, node) in nodes_of[i].into_iter().enumerate() {
-                // A leaf of the whole tree which the table does not list is where the tree meets
-                // the circulation, not the tissue: the root. A leaf the cutoff made is new, and
-                // it is where the terminals behind it have moved to.
-                let was_a_leaf = ends[&(tree, node)].len() == 1;
-                let is_a_terminal = listed.get(&tree).is_some_and(|set| set.contains(&node));
-                if degree[&(tree, node)] != 1
-                    || (was_a_leaf && !is_a_terminal)
-                    || !placed.insert((tree, node))
-                {
-                    continue;
-                }
-                let (at, other) = if k == 0 {
-                    (all[i].a, all[i].b)
-                } else {
-                    (all[i].b, all[i].a)
-                };
-                let axis = sub(at, other);
-                let length = dot(axis, axis).sqrt();
-                if !(length > 0.0 && length.is_finite()) {
-                    return Err(VesselError::Geometry {
-                        message: format!(
-                            "tree {}: the segment which ends at {at:?} um has no length, so its \
-                             disc has no normal",
-                            tree.letter()
-                        ),
-                    });
-                }
-                discs_of[i].push(discs.len());
-                discs.push(Disc {
-                    at,
-                    normal: scale(axis, 1.0 / length),
-                    r: all[i].r,
-                    tree,
-                });
-            }
-        }
-
-        let mut capsules = Vec::with_capacity(all.len());
-        let mut trees = Vec::with_capacity(all.len());
-        let mut planes = Vec::with_capacity(all.len());
+        let mut capsules = Vec::with_capacity(all.len() + terminals.len());
+        let mut trees = Vec::with_capacity(all.len() + terminals.len());
         let mut dropped = Vec::new();
         let mut unreachable = 0usize;
         for (i, capsule) in all.into_iter().enumerate() {
@@ -406,103 +383,124 @@ impl Vessels {
             }
             capsules.push(capsule);
             trees.push(all_trees[i]);
-            planes.push(std::mem::take(&mut discs_of[i]));
+        }
+        // The beads join the lumen behind the walls: a sphere is a capsule whose ends coincide,
+        // so the union, its distance and its volume take them without a second index.
+        let wall_count = capsules.len();
+        for terminal in &terminals {
+            capsules.push(Capsule {
+                a: terminal.at,
+                b: terminal.at,
+                r: terminal.bead_r,
+            });
+            trees.push(terminal.tree);
         }
 
         let boxes = index(&capsules);
         let dropped_boxes = index(&dropped);
         let mut vessels = Vessels {
             capsules,
+            wall_count,
             trees,
             boxes,
             dropped,
             dropped_boxes,
-            discs,
-            planes,
+            terminals,
             swallowed: Vec::new(),
             coincident: Vec::new(),
             unreachable,
         };
-        // A disc is swallowed when another lumen still covers the tissue side of it: then it is
-        // not on the boundary of the tissue and its condition has nowhere to live.
-        vessels.swallowed = (0..vessels.discs.len())
+        // A bead is swallowed when another lumen still covers it just outside its own sphere:
+        // then it is not on the boundary of the tissue and its condition has nowhere to live.
+        // The probe goes outward along the terminal's normal, which is the direction furthest
+        // from the vessel the terminal ends and so the last place a bead loses its boundary.
+        vessels.swallowed = (0..vessels.terminals.len())
             .map(|i| {
-                let disc = vessels.discs[i];
-                let probe = add(disc.at, scale(disc.normal, disc.r * SWALLOW_PROBE));
-                vessels.distance(probe) < 0.0
+                let terminal = vessels.terminals[i];
+                let reach = terminal.bead_r * (1.0 + SWALLOW_PROBE);
+                vessels.distance(add(terminal.at, scale(terminal.normal, reach))) < 0.0
             })
             .collect();
         let mut at_point: HashMap<[u64; 3], usize> = HashMap::new();
-        for disc in &vessels.discs {
-            *at_point.entry(key(disc.at)).or_default() += 1;
+        for terminal in &vessels.terminals {
+            *at_point.entry(key(terminal.at)).or_default() += 1;
         }
-        vessels.coincident = (vessels.discs.iter())
-            .map(|disc| at_point[&key(disc.at)] > 1)
+        vessels.coincident = (vessels.terminals.iter())
+            .map(|terminal| at_point[&key(terminal.at)] > 1)
             .collect();
         Ok(vessels)
     }
 
-    /// The terminal discs, in the order of the terminal table, without the biliary tree's.
-    pub fn discs(&self) -> &[Disc] {
-        &self.discs
+    /// The terminal beads, in the order of the terminal table, without the biliary tree's.
+    pub fn terminals(&self) -> &[Terminal] {
+        &self.terminals
     }
 
-    /// Whether disc `i` has another lumen on its tissue side, so that it does not reach the
-    /// boundary of the tissue. Panics if `i` is not a disc.
+    /// Whether terminal `i` has another lumen just outside its bead, so that the bead does not
+    /// reach the boundary of the tissue. Panics if `i` is not a terminal.
     pub fn is_swallowed(&self, i: usize) -> bool {
         self.swallowed[i]
     }
 
-    /// How many discs are swallowed.
+    /// How many beads are swallowed.
     pub fn swallowed(&self) -> usize {
         self.swallowed.iter().filter(|&&yes| yes).count()
     }
 
-    /// Whether any part of disc `i` lies outside the box `bounds_um`, in um, so that clipping to
-    /// the box cuts some of its condition away. Panics if `i` is not a disc.
+    /// Whether any part of the bead of terminal `i` lies outside the box `bounds_um`, in um, so
+    /// that clipping to the box cuts some of its condition away. Panics if `i` is not a
+    /// terminal.
     ///
-    /// The whole disc is tested and not only its centre: a disc whose centre is just inside a
-    /// face still loses the part of its area past it, and that part is exchange surface the run
-    /// does not have. The extent of a circle of radius `r` and normal `n` along axis `k` is
-    /// `r sqrt(1 - n_k^2)`, which is exact, so a disc that only touches a face is not clipped.
+    /// The whole sphere is tested and not only its centre: a bead whose centre is just inside a
+    /// face still loses the part of its surface past it, and that part is exchange surface the
+    /// run does not have. A sphere reaches its own radius along every axis, so a bead that only
+    /// touches a face is not clipped.
     pub fn is_clipped(&self, i: usize, [lo, hi]: [P3; 2]) -> bool {
-        let disc = &self.discs[i];
+        let terminal = &self.terminals[i];
         (0..3).any(|k| {
-            let reach = disc.r * (1.0 - disc.normal[k] * disc.normal[k]).max(0.0).sqrt();
-            disc.at[k] - reach < lo[k] || disc.at[k] + reach > hi[k]
+            terminal.at[k] - terminal.bead_r < lo[k] || terminal.at[k] + terminal.bead_r > hi[k]
         })
     }
 
-    /// Whether another disc sits at the same point as disc `i`. Panics if `i` is not a disc.
+    /// Whether another terminal sits at the same point as terminal `i`. Panics if `i` is not a
+    /// terminal.
     ///
-    /// Two discs through one point make the faces of the tissue between them lie within
-    /// tolerance of both planes, so which of the two tags such a face takes, and with it which
-    /// tree's pressure it carries, is decided by a comparison of two near-zero distances. The
-    /// geometry is accepted as what the data is, as the merged walls are, and counted.
+    /// Two beads at one point overlap, and with one bead radius for every tree they are the same
+    /// sphere, so which of the two tags a face on it takes, and with it which tree's pressure it
+    /// carries, is decided by a comparison of two near-equal distances. The geometry is accepted
+    /// as what the data is, as the merged walls are, and counted.
     pub fn is_coincident(&self, i: usize) -> bool {
         self.coincident[i]
     }
 
-    /// How many discs sit at the same point as another disc.
+    /// How many beads sit at the same point as another bead.
     pub fn coincident(&self) -> usize {
         self.coincident.iter().filter(|&&yes| yes).count()
     }
 
-    /// How many terminal discs lie outside the box `bounds_um`, in um. Meshing refuses them
+    /// How many terminal beads reach outside the box `bounds_um`, in um. Meshing refuses them
     /// unless the scene asks to clip.
     pub fn clipped(&self, bounds_um: [P3; 2]) -> usize {
-        (0..self.discs.len())
+        (0..self.terminals.len())
             .filter(|&i| self.is_clipped(i, bounds_um))
             .count()
     }
 
-    /// The kept capsules, in the order of [`TreeId::ALL`] and then of the files.
-    pub fn capsules(&self) -> &[Capsule] {
-        &self.capsules
+    /// The kept vessel capsules, the walls of the lumen, in the order of [`TreeId::ALL`] and then
+    /// of the files. The beads are not among them; they are [`Vessels::terminals`].
+    pub fn walls(&self) -> &[Capsule] {
+        &self.capsules[..self.wall_count]
     }
 
-    /// The tree capsule `i` belongs to. Panics if `i` is not a capsule.
+    /// The capsules the radius cutoff dropped, which the mesh does not carve and the porosity
+    /// field accounts for instead.
+    pub fn unmeshed(&self) -> &[Capsule] {
+        &self.dropped
+    }
+
+    /// The tree wall `i` belongs to. Panics if `i` is not a wall.
     pub fn tree_of(&self, i: usize) -> TreeId {
+        assert!(i < self.wall_count, "{i} is no wall");
         self.trees[i]
     }
 
@@ -518,21 +516,21 @@ impl Vessels {
         self.dropped.len()
     }
 
-    /// The signed distance from `x` to the union, in um: negative inside any capsule, positive
-    /// outside every one of them, and `+inf` when the set holds no capsule at all.
+    /// The signed distance from `x` to the lumen, in um: negative inside any wall or bead,
+    /// positive outside every one of them, and `+inf` when the set holds neither.
     pub fn distance(&self, x: P3) -> f64 {
         self.nearest_wall(x).0
     }
 
-    /// The radius of the capsule whose surface is nearest to `x`, which is the radius the wall
-    /// size at `x` follows. `+inf` when the set holds no capsule.
+    /// The radius of the wall or bead whose surface is nearest to `x`, which is the radius the
+    /// element size at `x` follows. `+inf` when the set holds neither.
     pub fn nearest_radius(&self, x: P3) -> f64 {
         self.nearest_wall(x).1
     }
 
-    /// The signed distance to the union and the radius of the capsule it comes from, in one
-    /// search. The size field needs both at every vertex and the search is what it costs.
-    /// `(+inf, +inf)` when the set holds no capsule.
+    /// The signed distance to the lumen and the radius of the wall or bead it comes from, in
+    /// one search. The size field needs both at every vertex and the search is what it costs.
+    /// `(+inf, +inf)` when the set holds neither.
     pub fn nearest_wall(&self, x: P3) -> (f64, f64) {
         self.nearest(x)
             .map_or((f64::INFINITY, f64::INFINITY), |(d, i)| {
@@ -540,22 +538,11 @@ impl Vessels {
             })
     }
 
-    /// Whether `x` is in the union, surface included.
+    /// Whether `x` is in the lumen, surface included.
     pub fn contains(&self, x: P3) -> bool {
         self.boxes
             .locate_in_envelope_intersecting(AABB::from_point(x))
-            .any(|found| self.contribution(found.data, x) <= 0.0)
-    }
-
-    /// Capsule `i` as it enters the union: its own distance, raised by the half-space behind each
-    /// disc that truncates it, so a lumen stops flat where its tree ends.
-    fn contribution(&self, i: usize, x: P3) -> f64 {
-        let mut distance = self.capsules[i].distance(x);
-        for &disc in &self.planes[i] {
-            let disc = &self.discs[disc];
-            distance = distance.max(dot(sub(x, disc.at), disc.normal));
-        }
-        distance
+            .any(|found| self.capsules[found.data].distance(x) <= 0.0)
     }
 
     /// The smallest box holding every capsule, in um, or `None` when there is none.
@@ -576,11 +563,9 @@ impl Vessels {
     /// The volume in um^3 of the union of the capsules the cutoff dropped: the vessel volume the
     /// mesh does not have, sampled the same way as [`Vessels::union_volume_um3`].
     ///
-    /// The cutoff leaves these vessels as tissue rather than as lumen, and the spec asks for that
-    /// loss to be reported rather than compensated. A dropped capsule carries no disc, so nothing
-    /// truncates it and its own distance is what counts. The part of a dropped twig that lies
-    /// inside a capsule the mesh keeps is not lost and is left out: dropping it costs the mesh
-    /// nothing.
+    /// The cutoff leaves these vessels as tissue rather than as lumen, and the porosity field
+    /// accounts for them. The part of a dropped twig that lies inside a wall or a bead the mesh
+    /// does carve is not lost and is left out: dropping it costs the mesh nothing.
     pub fn unmeshed_volume_um3(&self) -> f64 {
         sampled_volume_um3(bounds_of(&self.dropped), |x| {
             self.dropped_boxes
@@ -590,8 +575,8 @@ impl Vessels {
         })
     }
 
-    /// The nearest capsule to `x`: its signed distance and its index, of two equally near the
-    /// smaller index.
+    /// The nearest wall or bead to `x`: its signed distance and its index into `capsules`, of
+    /// two equally near the smaller index.
     fn nearest(&self, x: P3) -> Option<(f64, usize)> {
         let mut best: Option<(f64, usize)> = None;
         for (found, box_distance2) in self.boxes.nearest_neighbor_iter_with_distance_2(x) {
@@ -604,7 +589,7 @@ impl Vessels {
                     break;
                 }
             }
-            let distance = self.contribution(found.data, x);
+            let distance = self.capsules[found.data].distance(x);
             let better = match best {
                 None => true,
                 Some((best_distance, best_index)) => {

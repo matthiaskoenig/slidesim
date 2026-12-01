@@ -47,6 +47,7 @@ fn scene(path: &Path, dimension: u8) -> Scene {
             size: VesselSize {
                 wall_um: 400.0,
                 interior_um: 5000.0,
+                bead_um: Some(500.0),
             },
             clip: false,
         }),
