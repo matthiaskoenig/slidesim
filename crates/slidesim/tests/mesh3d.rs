@@ -1,7 +1,7 @@
 //! End to end tests of 3D lobules through the binary: `slidesim mesh` of a 3D scene (its
 //! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and
-//! `slidesim run` of a 3D study, which meshes and then stops at the solvers (2D only), on one
-//! process and, for an error of the generator, on two.
+//! `slidesim run` of 3D studies: a tracer carried by the Darcy flow, a tracer diffusing without
+//! perfusion, the refusal of raster output, and, on two processes, an error of the generator.
 
 mod common;
 
@@ -215,6 +215,72 @@ fn mesh_writes_faces_in_2d() {
         .flat_map(|&[x, y]| [x, y, 0.0])
         .collect();
     assert_eq!(points, flat);
+}
+
+/// `slidesim run` of the tracer study with perfusion on the small 3D lobule scene, the first 3D
+/// run: it meshes (the steps of the mesher and the quality line of the tetrahedra), solves the
+/// Darcy flow on the tetrahedra with its conservative velocity, and carries the tracer from the
+/// portal tracts (AFC and BDF2 in 3D). Exit code 0, the note that a 3D run writes no
+/// `result.zarr`; the pressure, the velocity (3 components) and the tracer at each output time
+/// on the tetrahedra, and `summary.json`: the tracer not below zero, every interval balance
+/// closed to 1e-10 of its largest term, its amount growing, and the flow in through the portal
+/// tracts and out through the central vein, balanced.
+#[test]
+fn run_of_a_3d_lobule_writes_vtu_and_summary() {
+    let out = scratch("run_of_a_3d_lobule_writes_vtu_and_summary").join("out");
+    let study = studies("lobules3d/small.study.json");
+    let run = slidesim(&[
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    assert_success(&run);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(has_mesher_steps(&lines), "{}", run.stdout);
+    let quality = lines
+        .iter()
+        .find(|l| l.starts_with("mesh: ") && l.contains("tetrahedra"))
+        .unwrap_or_else(|| panic!("no quality line: {}", run.stdout));
+    let tetrahedra: usize = quality["mesh: ".len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(lines.contains(&NOTE_3D), "{}", run.stdout);
+    for file in [
+        "pressure.vtu",
+        "velocity.vtu",
+        "tracer_0.vtu",
+        "tracer_1.vtu",
+        "tracer_2.vtu",
+        "summary.json",
+    ] {
+        assert!(out.join(file).exists(), "{file}");
+    }
+    assert!(!out.join("result.zarr").exists());
+    assert_eq!(number_of_cells(&out.join("tracer_2.vtu")), tetrahedra);
+    let header = String::from_utf8_lossy(&std::fs::read(out.join("velocity.vtu")).unwrap())
+        .split("<AppendedData")
+        .next()
+        .unwrap()
+        .to_string();
+    let velocity = header
+        .find("Name=\"velocity\"")
+        .map(|at| &header[at..at + header[at..].find('>').unwrap()])
+        .unwrap_or_else(|| panic!("no velocity array: {header}"));
+    assert!(velocity.contains("NumberOfComponents=\"3\""), "{velocity}");
+    let summary = summary_json(&out);
+    assert_tracer(&out, &summary, 3);
+    let flows = &summary["perfusion"]["tag_flows"];
+    let (portal, central) = (
+        flows["portal_wall"].as_f64().unwrap(),
+        flows["central_wall"].as_f64().unwrap(),
+    );
+    eprintln!("{tetrahedra} tetrahedra, flows {flows}");
+    assert!(portal > 0.0 && central < 0.0, "{flows}");
+    assert!((portal + central).abs() <= 1e-8 * portal, "{flows}");
 }
 
 /// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
