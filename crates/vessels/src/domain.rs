@@ -135,7 +135,7 @@ impl Vessels {
         if self.walls().is_empty() && self.terminals().is_empty() {
             return invalid(format!(
                 "the radius cutoff {} um leaves no vessel at all, of the {} the set holds, and \
-                 the set has no terminal to put a bead at either",
+                 the set lists no terminal either",
                 spec.radius_cutoff_um,
                 self.dropped_below_cutoff()
             ));
@@ -151,12 +151,23 @@ impl Vessels {
         // that the default bead radius of `bead_radius`, which is this same division, is never
         // refused by a rounding of its own value.
         if thinnest < wall_um / MAX_WALL_OVER_RADIUS {
+            // With point terminals there is no bead to raise: `size.bead_um` is refused outright
+            // there, so advice to raise it would send the reader into a second refusal.
+            let surface = if self.beads().is_empty() {
+                "wall"
+            } else {
+                "wall or bead"
+            };
+            let raise = if self.beads().is_empty() {
+                "radius_cutoff_um"
+            } else {
+                "radius_cutoff_um and size.bead_um"
+            };
             return invalid(format!(
                 "size.wall_um {wall_um} um is above {MAX_WALL_OVER_RADIUS} times the radius of \
-                 the thinnest wall or bead in the mesh, {thinnest} um: the cut would stray \
-                 farther from it than its own tolerance and leave faces untagged. Lower \
-                 size.wall_um below {} um, or raise radius_cutoff_um and size.bead_um above \
-                 {} um",
+                 the thinnest {surface} in the mesh, {thinnest} um: the cut would stray farther \
+                 from it than its own tolerance and leave faces untagged. Lower size.wall_um \
+                 below {} um, or raise {raise} above {} um",
                 MAX_WALL_OVER_RADIUS * thinnest,
                 wall_um / MAX_WALL_OVER_RADIUS
             ));

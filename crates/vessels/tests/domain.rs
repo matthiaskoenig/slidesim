@@ -1,5 +1,6 @@
 //! The volume domain: the block with the vessel lumina removed, meshed by the mesher.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use contracts::{TerminalKind, VesselSize, VesselSpec};
@@ -87,6 +88,7 @@ fn four_trees() -> VesselTrees {
             terminal(TreeId::V, [700.0, 600.0, 150.0]),
             terminal(TreeId::B, [600.0, 780.0, 150.0]),
         ],
+        node_pressures_pa: HashMap::new(),
     }
 }
 
@@ -371,6 +373,7 @@ fn a_cutoff_that_keeps_no_vessel_is_refused() {
             segments: Vec::new(),
         }],
         terminals: Vec::new(),
+        node_pressures_pa: HashMap::new(),
     };
     let vessels = Vessels::new(&raw, 1000.0, Some(BEAD)).unwrap();
     assert_eq!(vessels.walls().len(), 0);
@@ -383,4 +386,21 @@ fn a_cutoff_that_keeps_no_vessel_is_refused() {
         .expect("a vessel set with no capsule is refused");
     let text = format!("{error}");
     assert!(text.contains("cutoff") && text.contains("1000"), "{text}");
+}
+
+#[test]
+fn a_wall_size_refused_with_points_does_not_advise_a_bead_size() {
+    // `size.bead_um` is refused outright with point terminals, so advice to raise it would send
+    // the reader into a second refusal. The cutoff is what moves the bound there.
+    let vessels = Vessels::new(&four_trees(), 0.0, None).unwrap();
+    let mut spec = spec(1200.0, 0.0, false);
+    spec.terminals = TerminalKind::Points;
+    spec.size.bead_um = None;
+    spec.size.wall_um = 45.0;
+
+    let error = (vessels.domain(&spec).err()).expect("too coarse a wall size should be refused");
+    let message = format!("{error}");
+    assert!(message.contains("thinnest"), "{message}");
+    assert!(!message.contains("bead"), "{message}");
+    assert!(message.contains("radius_cutoff_um"), "{message}");
 }
