@@ -32,8 +32,8 @@ sbmlsim-abi = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v
 sbmlsim-c = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.51.1" }
 sbmlsim-engine = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.51.1" }
 
-# The mesher's geometry in debug builds (the tests): unoptimized, spade and rstar make the
-# triangulation of a large domain about 50 times slower.
+# The mesher's geometry in debug builds (`cargo build`; the tests inherit it): unoptimized, spade
+# and rstar make the triangulation of a large domain about 50 times slower.
 [profile.dev.package.spade]
 opt-level = 3
 
@@ -43,8 +43,22 @@ opt-level = 3
 [profile.dev.package.robust]
 opt-level = 3
 
-# The multiply of the assembled matrices in debug builds (the tests): it replaces PETSc's
-# optimized C kernel (`Matrix::set_mult`), and unoptimized it made the debug runs of the dosed
-# slide field (`slide_field_spt_runs`) take more than twice as long. Debug assertions stay on.
+# The multiply of the assembled matrices in debug builds (`cargo build`; the tests inherit it): it
+# replaces PETSc's optimized C kernel (`Matrix::set_mult`), and unoptimized it made the debug runs
+# of the dosed slide field (`slide_field_spt_runs`) take more than twice as long. Debug
+# assertions stay on.
 [profile.dev.package.petsc]
+opt-level = 3
+
+# The tests (`cargo test`, nextest and the doctests build with the profile test): the workspace
+# at opt-level 2 and its dependencies at 3, with the debug assertions and the overflow checks of
+# dev. Measured on nine of the slowest tests, their CPU time 427 s at opt-level 0, 316 s with the
+# dependencies at 3, 166 s with the workspace at 1 and 152 s at 2; a cold build of the tests
+# takes 130 s instead of 30 s on 10 CPUs, a rebuild after an edit of a crate a few seconds as
+# before. `cargo build` (the profile dev, for a debugger) stays unoptimized but for the overrides
+# above.
+[profile.test]
+opt-level = 2
+
+[profile.test.package."*"]
 opt-level = 3
