@@ -341,6 +341,7 @@ fn one_tetrahedron() -> TetMesh {
         tetrahedron_tags: vec![0],
         faces: vec![[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]],
         face_tags: vec![1; 4],
+        cell_fields: Vec::new(),
     }
 }
 
@@ -458,7 +459,10 @@ fn an_untagged_face_reports_the_element_it_was_cut_in() {
     // The tolerance a face has to meet follows the element it was cut in, so the error states
     // that element: the longest edge of the face, and the size the domain asked for there.
     let e = generate_volume(&cylinder(false), &mut |_| {}).unwrap_err();
-    let MesherError::UntaggedFace { edge_um, size_um, .. } = e else {
+    let MesherError::UntaggedFace {
+        edge_um, size_um, ..
+    } = e
+    else {
         panic!("{e:?}")
     };
     // The faces at the tube lie where the size field asks for 5 um, and Mmg makes edges of a

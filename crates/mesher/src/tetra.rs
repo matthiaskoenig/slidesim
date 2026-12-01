@@ -13,7 +13,8 @@ use crate::{MeshTag, MesherError, VolumeDomain};
 /// (`tetrahedron_tags`);
 /// `faces` `[a, b, c]` with `a < b < c`, one entry per tagged face and tag, with the index of
 /// the tag (`face_tags`), sorted by tag and vertices. Tags of `dim` 3 are volume tags, of `dim` 2
-/// face tags.
+/// face tags. `cell_fields` carries one value per tetrahedron under a name of its own (the
+/// vessel meshes put `porosity` there), written beside the tags as a cell array.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TetMesh {
@@ -23,6 +24,8 @@ pub struct TetMesh {
     pub tetrahedron_tags: Vec<u16>,
     pub faces: Vec<[u32; 3]>,
     pub face_tags: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_fields: Vec<(String, Vec<f64>)>,
 }
 
 /// The quality of a tetrahedral mesh: the counts; the smallest and largest dihedral angle in
@@ -95,6 +98,11 @@ pub struct TerminalReport {
 /// Six times the signed volume of the tetrahedron `p`: `(p1 - p0) . ((p2 - p0) x (p3 - p0))`.
 pub(crate) fn volume6(p: [P3; 4]) -> f64 {
     dot(sub(p[1], p[0]), cross(sub(p[2], p[0]), sub(p[3], p[0])))
+}
+
+/// The volume of the tetrahedron `p`, in the cube of the unit its coordinates are in.
+pub fn tetrahedron_volume(p: [P3; 4]) -> f64 {
+    volume6(p).abs() / 6.0
 }
 
 /// `t` by an even permutation (which keeps the orientation) to start at its smallest vertex,
@@ -478,6 +486,7 @@ impl TetMesh {
             tetrahedron_tags,
             face_tags: tagged.iter().map(|f| f.0).collect(),
             faces: tagged.into_iter().map(|f| f.1).collect(),
+            cell_fields: Vec::new(),
         })
     }
 

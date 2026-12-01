@@ -11,6 +11,9 @@
 //! - `mesh.vtu`: the mesh for ParaView, one cell array per tag of the cells (the area tags in
 //!   2D, the volume tags in 3D), named after it, with the value of the tag in its cells and NaN
 //!   elsewhere;
+//! - `cells.vtu`: the cells for ParaView with their cell fields (the vessel meshes put
+//!   `porosity` there), written only when the mesh carries one; `mesh.vtu` holds the same cells
+//!   with their tags but no field of its own;
 //! - `faces.vtu`: the tagged boundary entities for ParaView, on the points of the mesh (z = 0 in
 //!   2D): the tagged edges in 2D (VTK_LINE), the tagged faces in 3D (VTK_TRIANGLE), one cell per
 //!   entry of `edges` or `faces` (an entity of two tags is two cells), and one cell array per
@@ -60,6 +63,9 @@ pub(crate) fn mesh(petsc: &Petsc, scene_path: &Path, out: &Path) -> Result<()> {
     write_cells(petsc, &generated, &path)
         .with_context(|| format!("cannot write {}", path.display()))?;
     write("faces.vtu", faces_vtu(&generated))?;
+    if let Some(text) = cells_vtu(&generated) {
+        write("cells.vtu", text)?;
+    }
     println!("{}", quality_line(&quality));
     Ok(())
 }
@@ -95,6 +101,26 @@ fn write_cells(petsc: &Petsc, generated: &GeneratedMesh, path: &Path) -> Result<
 /// The tagged boundary entities of `generated` as an ASCII VTU file (see the module
 /// documentation): the tagged edges of a 2D mesh as lines (VTK type 3), the tagged faces of a 3D
 /// mesh as triangles (VTK type 5), on all points of the mesh.
+/// The cells of `generated` with their cell fields as an ASCII VTU file, or `None` when the
+/// mesh carries no cell field. `mesh.vtu` holds the same cells with their tags, but it goes
+/// through PETSc and carries no field of its own; this file is written straight from the mesh,
+/// so a cell array here is in the order the mesh states.
+fn cells_vtu(generated: &GeneratedMesh) -> Option<String> {
+    match generated {
+        GeneratedMesh::Triangles(_) => None,
+        GeneratedMesh::Tetrahedra(m) if m.cell_fields.is_empty() => None,
+        GeneratedMesh::Tetrahedra(m) => Some(unstructured_grid(
+            &m.tags,
+            3,
+            &m.vertices,
+            &m.tetrahedra,
+            &m.tetrahedron_tags,
+            10,
+            &m.cell_fields,
+        )),
+    }
+}
+
 fn faces_vtu(generated: &GeneratedMesh) -> String {
     match generated {
         GeneratedMesh::Triangles(m) => unstructured_grid(
@@ -106,16 +132,18 @@ fn faces_vtu(generated: &GeneratedMesh) -> String {
             &m.edges,
             &m.edge_tags,
             3,
+            &[],
         ),
         GeneratedMesh::Tetrahedra(m) => {
-            unstructured_grid(&m.tags, 2, &m.vertices, &m.faces, &m.face_tags, 5)
+            unstructured_grid(&m.tags, 2, &m.vertices, &m.faces, &m.face_tags, 5, &[])
         }
     }
 }
 
 /// An ASCII VTU file of the cells `cells` (of the VTK type `vtk_type`) on the points `points`,
-/// with one Float64 cell array per tag of `tags` of the dimension `dim`, named after it: the
-/// value of the tag in the cells whose index in `cell_tags` is its own, NaN in the others.
+/// with one Float64 cell array per tag of `tags` of the dimension `dim`, named after it (the
+/// value of the tag in the cells whose index in `cell_tags` is its own, NaN in the others), and
+/// one more per entry of `fields`, which holds one value per cell.
 fn unstructured_grid<const N: usize>(
     tags: &[MeshTag],
     dim: u8,
@@ -123,6 +151,7 @@ fn unstructured_grid<const N: usize>(
     cells: &[[u32; N]],
     cell_tags: &[u16],
     vtk_type: u8,
+    fields: &[(String, Vec<f64>)],
 ) -> String {
     let mut s = String::new();
     // Writing into a String does not fail.
@@ -173,6 +202,16 @@ fn unstructured_grid<const N: usize>(
             } else {
                 w(format_args!("NaN\n"));
             }
+        }
+        w(format_args!("</DataArray>\n"));
+    }
+    for (name, values) in fields {
+        w(format_args!(
+            "<DataArray type=\"Float64\" Name=\"{}\" format=\"ascii\">\n",
+            xml_attribute(name)
+        ));
+        for value in values {
+            w(format_args!("{value}\n"));
         }
         w(format_args!("</DataArray>\n"));
     }

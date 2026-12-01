@@ -438,6 +438,7 @@ pub fn generate_volume(
         tetrahedra: tets,
         faces,
         face_tags,
+        cell_fields: Vec::new(),
     };
     let quality = mesh.quality(Some(domain))?;
     step(
@@ -629,8 +630,7 @@ fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> Mesh
     };
     let reaches = |s: &Surface| match s.near {
         None => true,
-        Some([lo, hi]) => (face.iter())
-            .any(|x| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k])),
+        Some([lo, hi]) => (face.iter()).any(|x| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k])),
     };
     let offered: Vec<usize> = (0..surfaces.len())
         .filter(|&s| reaches(surfaces[s]))

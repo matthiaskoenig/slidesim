@@ -154,7 +154,9 @@ fn the_terminal_normal_points_out_of_the_tree() {
         // Every segment starts at the origin, so the outward direction is the position itself.
         let outward: f64 = (0..3).map(|k| terminal.normal[k] * terminal.at[k]).sum();
         assert!(outward > 0.0, "{terminal:?}");
-        let length: f64 = (0..3).map(|k| terminal.normal[k] * terminal.normal[k]).sum();
+        let length: f64 = (0..3)
+            .map(|k| terminal.normal[k] * terminal.normal[k])
+            .sum();
         assert!((length - 1.0).abs() < 1e-12, "{terminal:?}");
     }
 }

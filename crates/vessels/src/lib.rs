@@ -11,6 +11,7 @@ mod domain;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 mod geometry;
+mod porosity;
 mod random;
 mod read;
 

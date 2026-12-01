@@ -131,10 +131,10 @@ pub struct Vessels {
     /// The tree of each entry of `capsules`, beads included.
     trees: Vec<TreeId>,
     boxes: Boxes,
-    /// The capsules the cutoff dropped, with their own index: they are not part of the mesh, but
-    /// their volume is reported.
-    dropped: Vec<Capsule>,
-    dropped_boxes: Boxes,
+    /// The capsules the cutoff dropped, with their own index: they are not part of the mesh, so
+    /// the porosity field accounts for their volume instead.
+    pub(crate) dropped: Vec<Capsule>,
+    pub(crate) dropped_boxes: Boxes,
     terminals: Vec<Terminal>,
     /// Per terminal, whether another lumen covers the outward side of its bead.
     swallowed: Vec<bool>,

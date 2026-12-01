@@ -666,8 +666,28 @@ pub fn mesh_serial(
                 ));
             }
 
-            let (mesh, mut quality) =
+            let (mut mesh, mut quality) =
                 mesher::generate_volume(&domain, log).map_err(|e| cannot(&e))?;
+
+            // The lumina the cutoff dropped are not carved, so the tissue mesh stands in their
+            // space. The porosity carries that volume instead, and the line below is its check:
+            // what the field accounts for against the Monte Carlo estimate of the same volume.
+            let porosity = trees.porosity(&mesh.vertices, &mesh.tetrahedra);
+            let accounted_mm3: f64 = (mesh.tetrahedra.iter().zip(&porosity))
+                .map(|(t, p)| {
+                    (1.0 - p) * mesher::tetrahedron_volume(t.map(|v| mesh.vertices[v as usize]))
+                })
+                .sum::<f64>()
+                / 1e9;
+            let holes = porosity.iter().filter(|&&p| p < 1.0).count();
+            log(&format!(
+                "vessels: porosity: {holes} of {} tetrahedra hold unmeshed lumen, {:.0} mm^3 \
+                 of the {:.0} mm^3 the cutoff dropped",
+                porosity.len(),
+                accounted_mm3,
+                report.unmeshed_mm3,
+            ));
+            mesh.cell_fields.push(("porosity".to_string(), porosity));
             quality.vessels = Some(report);
             Ok((
                 GeneratedMesh::Tetrahedra(mesh),
