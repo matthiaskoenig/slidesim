@@ -3,7 +3,8 @@
 # local run, against the native-check dependencies.
 #
 # 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh), the lint of the
-#    workflows of CI (actionlint, with uvx) and Clippy;
+#    workflows of CI (actionlint, with uvx), the tests of the Python scripts (pytest, with uvx)
+#    and Clippy;
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
 #    the fast tests), the doctests and the API docs without warnings (`cargo doc`, broken or
 #    private links fail);
@@ -96,6 +97,7 @@ step "process hygiene" bash scripts/tests/proc_kill.sh
 # The workflows of CI: an invalid one (a YAML error, an unknown key or expression) runs no job.
 command -v uvx >/dev/null || { echo "no uvx: it runs the workflow lint (actionlint)" >&2; exit 2; }
 step "workflow lint" uvx --from actionlint-py==1.7.12.25 actionlint .github/workflows/*.yml
+step "script tests" uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
 step clippy cargo clippy --workspace --all-targets -- -D warnings
 if [[ "$CI_ONLY" == 1 ]]; then
   step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
