@@ -88,15 +88,24 @@ const NO_CELL_MODEL: &str = "cells: the inputs have no cell model";
 #[cfg(not(feature = "native"))]
 const NO_CELL_MODEL: &str = "cells: the inputs have no kernel of the cell model";
 
-/// Checks the inputs before anything is made, as [`crate::Simulation::new`] does: a mesh of the
-/// inputs of the dimension of the scene, a study of at least one field, its times (again: a study
-/// may be changed after it was loaded), [`check`], no `result.raster` with a 3D scene (raster
-/// output is 2D only), and with cells, in the browser build a path
-/// other than the engine
-/// ([`cells::CellsError::EngineNeedsNative`], before the missing kernel such a study may have)
-/// and a cell model (errors on every process, with [`OnEveryProcess`]: every process has the
-/// inputs).
+/// Checks the inputs before anything is made, as [`crate::Simulation::new`] does: in the browser
+/// build a 2D scene, a mesh of the inputs of the dimension of the scene, a study of at least one
+/// field, its times (again: a study may be changed after it was loaded), [`check`], no
+/// `result.raster` with a 3D scene (raster output is 2D only), and with cells, in the browser build
+/// a path other than the engine ([`cells::CellsError::EngineNeedsNative`], before the missing
+/// kernel such a study may have) and a cell model (errors on every process, with
+/// [`OnEveryProcess`]: every process has the inputs).
 pub(crate) fn check_inputs(inputs: &Inputs) -> Result<()> {
+    // The result of the browser build (result/1) holds triangles: a 3D scene is refused before
+    // it is meshed and its flow solved.
+    #[cfg(not(feature = "native"))]
+    if inputs.scene.dimension == 3 {
+        return Err(anyhow!(
+            "a 3D scene: the browser build runs 2D scenes only (its result, result/1, holds \
+             triangles); run 3D studies with the native slidesim"
+        )
+        .context(OnEveryProcess("invalid inputs")));
+    }
     if let Some(mesh) = &inputs.mesh {
         let (m, s) = (mesh.dimension(), inputs.scene.dimension);
         if m != usize::from(s) {

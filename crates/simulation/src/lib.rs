@@ -235,13 +235,12 @@ impl<'p> Simulation<'p> {
     /// 3D lobules (one per step, see [`mesh::mesh_serial`]) and the quality of a mesh it
     /// generates in one line ([`quality_line`]), on process 0, as soon as it is made. Collective.
     ///
-    /// Errors: those of [`Inputs::load`]'s checks; a mesh of the inputs of another dimension
-    /// than the scene, a study without fields, or with `cells` and no cell model in the inputs
-    /// (these with [`OnEveryProcess`]); the cell model (one which
-    /// does not compile or does not fit the study), the mesh (with the context
-    /// [`OnEveryProcess`] if every process has the error, see
-    /// [`mesh::MeshError::is_collective`]), the maps (with [`OnEveryProcess`]), the flow, the
-    /// problems and the cells.
+    /// Errors: those of [`Inputs::load`]'s checks; in the browser build a 3D scene, a mesh of the
+    /// inputs of another dimension than the scene, a study without fields, or with `cells` and no
+    /// cell model in the inputs (these with [`OnEveryProcess`]); the cell model (one which does not
+    /// compile or does not fit the study), the mesh (with the context [`OnEveryProcess`] if every
+    /// process has the error, see [`mesh::MeshError::is_collective`]), the maps (with
+    /// [`OnEveryProcess`]), the flow, the problems and the cells.
     pub fn new(
         petsc: &'p Petsc,
         inputs: Inputs,

@@ -187,9 +187,9 @@ so that it moves within the hour), evaluated by the kernel's `sbmlsim_kernel_ass
 names the same element, centroid and time as the native one. The others check the lobule meshed in
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
 scene, and a cap of the memory (an error naming it, the host lives on).
-`lobule_3d_runs_in_wasm_then_stops_at_the_result_layout` meshes the small 3D lobule scene in wasm
-(Mmg in wasm32), solves its flow (the pressure and the conservative flux on tetrahedra) and stops
-at the result arrays, which hold triangles (`result/1`), with their error.
+`lobule_3d_is_refused_before_meshing` gives the small 3D lobule scene to the browser build, which
+refuses it in the checks of its inputs, before meshing: its result arrays hold triangles
+(`result/1`).
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
