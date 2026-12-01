@@ -28,26 +28,33 @@ dependencies are in [Installation](installation.md).
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
 | `scripts/wasm/` | the build of the browser build and of what its tests need (`build.sh`), and the bundle of the lobule demo (`bundle.sh`) |
 | `scripts/viewer/` | the bundle of the viewer's page of the site with a store (`bundle.sh`) |
-| `scripts/check.sh` | the checks before a push: what CI runs, the full test suite, the heavy mesher sweep and the browser build's tests |
+| `scripts/check.sh` | the checks, in two tiers: `--fast` after each change, and the full one before a pull request (what CI runs, the full test suite, the heavy mesher sweeps and the browser build's tests) |
 | `scripts/e2e/`, `scripts/bench/` | the end-to-end runs on real slides, and the benchmarks |
 | `spike/petsc-wasm/`, `spike/mmg/RESULT.md` | the spikes of milestone 0 (PETSc and libCEED from Rust in `wasm32-wasip1`) and milestone 4 (Mmg through `DMAdaptMetric`, natively and in `wasm32-wasip1`: its result; the code is in the history) |
 | `docs/` | these pages; `docs/superpowers/` holds the design documents and plans of the milestones, which are not part of the site |
 
 ## Tests
 
-Before every push, run
+The checks come in two tiers:
 
 ```bash
-scripts/check.sh        # 20 to 30 min on 10 CPUs; --ci: what the job check of CI runs, as it does
+scripts/check.sh --fast  # each development task: 2 to 4 min with a warm build
+scripts/check.sh         # before a pull request: 15 to 20 min on 10 CPUs; --ci: as CI
 ```
 
-It runs what CI runs and what CI leaves out: the format, the process hygiene of the scripts,
-Clippy, the full test suite, the doctests, the heavy quality sweep of the mesher in a release
-build, ShellCheck and Ruff (with `uvx`), the browser build with its Clippy and its tests
-when its prerequisites are there (below), and the checks of the [viewer](#the-viewer) when its
-packages are installed. Every step runs through `run_sim` of
-`scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left behind); the tests run
-on 4 threads. The single commands:
+`--fast` runs the format, the process hygiene of the scripts, Clippy, the fast tests (the
+profile `fast` of `.config/nextest.toml`, the tests CI runs, below), the doctests and
+the API docs, and the lint, the type check and the unit tests of the [viewer](#the-viewer) when
+its packages are installed. Run it after each change. The full check, before a pull request
+(and before a push to `main`), runs what CI runs and what CI leaves out: the format, the process
+hygiene of the scripts, Clippy, the full test suite, the doctests, the heavy quality sweeps of the
+mesher in a release build (in the background, beside the steps after them), ShellCheck and Ruff
+(with `uvx`), the browser build with its Clippy and its tests when its prerequisites are there
+(below), and the checks of the viewer, among them its end-to-end tests, when its packages are
+installed. Every step runs through `run_sim` of
+`scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left behind); nextest runs
+on as many test threads as `PROC_CPUS` has CPUs (`TEST_THREADS` overrides it). The single
+commands:
 
 ```bash
 . deps/install/native-check/env.sh
@@ -55,8 +62,14 @@ cargo nextest run --workspace   # one process per test; some start mpiexec
 cargo test --doc --workspace    # doctests, among them compile_fail tests
 ```
 
-`.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
-when other tests take their CPUs, and ends a test which hangs after ten minutes. A test which runs
+`.config/nextest.toml` gives each test its CPUs (`threads-required`): one, or for a test which
+starts `mpiexec` or runs on several threads the most processes times threads it runs at once, so
+that on as many test threads as CPUs the tests never take more CPUs than there are (MPI processes
+stall when other tests take their CPUs). On the runners of CI (the profile `ci`) these tests run
+alone; `scripts/tests/nextest_config.py` checks that its list is theirs. A new test which starts
+`mpiexec` or threads joins the list of its count and that of the profile `ci`. nextest starts the
+longest tests first (`priority`), so that none of them is left to run alone at the end, and ends
+a test which hangs after ten minutes. A test which runs
 a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
 1-minute load of the machine per CPU of the test when the run starts, rounded up, at most 9 min
 (`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor, and
@@ -68,17 +81,18 @@ which ends its processes, KILL for others), so none outlives a test nextest ende
 and the time limit of each step, it scales by the load per CPU of `PROC_CPUS` when it starts, at
 least by 3 (`CHECK_TIMEOUT_SCALE` overrides it): these are backstops for a hang in a test's own
 process, and the load may rise while the suite runs. It gives the runs the same least factor and
-at most a minute less than nextest's limit of a test, and prints the factor first. The tests which
-compare runs on several threads (`*_across_threads`, and the pool of `crates/parallel`) are its
-test group `across-threads`, one at a time: each takes as many CPUs as it has threads. The other
-tests run on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,
+at most a minute less than nextest's limit of a test, and prints the factor first. The tests run
+on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,
 `SLIDESIM_THREADS=1` in those which run the CLI, unless a test is about the threads; the browser
-build takes the default. The tests run against the `native-check` build (`-O2` with PETSc's
-debugging checks).
+build takes the default. The tests build with the profile `test` of `Cargo.toml`, the workspace at
+opt-level 2 and its dependencies at 3, with the debug assertions and the overflow checks of a
+debug build (`cargo build`, for a debugger, stays unoptimized), and run against the
+`native-check` build (`-O2` with PETSc's debugging checks).
 
-The default profile is the full suite. CI runs the profile `ci`
-(`cargo nextest run --workspace --profile ci`), which leaves out, by the filter of the profile in
-`.config/nextest.toml`, the tests which only a local run runs:
+The default profile is the full suite. `scripts/check.sh --fast` runs the profile `fast`
+(`cargo nextest run --workspace --profile fast`) and CI the profile `ci`, which inherits its
+tests: they leave out, by the filter of the profile `fast` in `.config/nextest.toml`, the tests
+which only the full suite runs:
 
 - the runs on 3 processes (`parallel_on_3_processes`): every test binary with one also runs the
   same test on 2 processes, the parallel code path with its communication and agreement; and the
@@ -97,11 +111,11 @@ The default profile is the full suite. CI runs the profile `ci`
   iterations, and the 2-process runs of the mesh, the flow and the multigrid.
 
 They were about 567 s of the 915 s of test time on a CI runner when last measured, before the
-bytes of the driven coupling on 1 and 4 threads (about 80 s locally) joined, most of it in tests
-which run alone. CI keeps the contracts and schemas, the mesher's fixture and small
-meshes, the toy lobule and the SPT toy study end to end through the CLI, and the 2-process runs
-of the other crates on both MPI implementations. A test which grows beyond 10 s on a CI runner
-joins the filter.
+bytes of the driven coupling on 1 and 4 threads (about 80 s locally) joined and before the tests
+were optimized, most of it in tests which run alone on a CI runner. CI keeps the contracts and
+schemas, the mesher's fixture and small meshes, the toy lobule and the SPT toy study end to end
+through the CLI, and the 2-process runs of the other crates on both MPI implementations. A test
+which grows beyond 10 s on a CI runner joins the filter.
 
 The tests are the acceptance of each milestone: manufactured solutions with their convergence rates,
 conservation of the mass balances, agreement across 1, 2 and 3 processes within 1e-10 at tight test
@@ -388,9 +402,10 @@ scripts, Clippy, the fast tests (the profile `ci`, [above](#tests)) and the doct
 which it caches (the key covers `deps/versions.env` but for the revision of sbmlsim-core, the build
 scripts and the patches; saved right after their build), with the Cargo registry and the
 dependencies' build artifacts in the target directory (rust-cache, keyed by the native
-dependencies). The full suite, the heavy quality sweep of the mesher (`quality_sweep_heavy`:
-rings 2 to 4, about 30 meshes, ignored in the debug test run, in a release build) and ShellCheck
-and Ruff run locally, in `scripts/check.sh`. Beside the job `check`, the job `wasm` runs the
+dependencies). The full suite, the heavy quality sweeps of the mesher (`quality_sweep_heavy_*`:
+rings 1 to 4, 22 meshes; and the 3D meshes of more than 10^5 tetrahedra in `tests/volume.rs`;
+ignored in the debug test run, in a release build) and ShellCheck and Ruff run locally, in
+`scripts/check.sh`. Beside the job `check`, the job `wasm` runs the
 browser build on Ubuntu 24.04: the native dependencies from the cache of the Open MPI leg (built
 there on a miss), the wasi dependencies, sbmlsim-core's artifacts and the target directories
 cached, `scripts/wasm/build.sh`, the format and Clippy of the browser build's crates, the tests
@@ -526,7 +541,8 @@ combinations within 32 cores, 3 runs each, take a few hours per study.
 ## Contributing
 
 Work happens on branches and reaches `main` through pull requests, which CI must pass;
-`scripts/check.sh` passes before every push. The commit
+`scripts/check.sh --fast` passes after each change and `scripts/check.sh` before every pull
+request. The commit
 messages follow the conventional style of the history (`feat(pde): ...`, `fix(mesh): ...`,
 `perf: ...`, `docs: ...`, `test: ...`). Every commit keeps `cargo fmt --check`, Clippy and the
 tests clean.

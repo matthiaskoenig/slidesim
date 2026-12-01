@@ -109,7 +109,8 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         # .config/nextest.toml: the profile ci (the fast tests; the slow ones and the runs on 3
-        # processes are local only), tests which start mpiexec run alone, and a timeout.
+        # processes are local only), tests which start mpiexec run alone on the 4 CPUs of a
+        # runner, and a timeout.
         run: |
           . deps/install/native-check/env.sh
           cargo nextest run --workspace --profile ci --no-tests=pass

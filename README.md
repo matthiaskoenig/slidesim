@@ -54,7 +54,8 @@ The `slidesim` binary has an absolute RUNPATH into the installation it was built
 ## Test
 
 ```bash
-scripts/check.sh                # before a push: lint, the full suite, the heavy sweep, wasm
+scripts/check.sh --fast         # after each change: lint, the fast tests, the viewer's unit tests
+scripts/check.sh                # before a pull request: lint, the full suite, the heavy sweeps, wasm
 . deps/install/native-check/env.sh
 cargo nextest run --workspace   # one process per test; some start mpiexec
 cargo test --doc --workspace    # doctests, among them compile_fail tests of the bindings
