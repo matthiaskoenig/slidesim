@@ -58,13 +58,17 @@ cargo test --doc --workspace    # doctests, among them compile_fail tests
 `.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
 when other tests take their CPUs, and ends a test which hangs after ten minutes. A test which runs
 a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
-1-minute load of the machine per CPU of the test when the run starts, rounded up
-(`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor), so
-that a hang ends with all its processes first and a loaded machine slows the runs without failing
-them. `scripts/check.sh` runs nextest with a copy of its configuration whose `slow-timeout`
-periods, and the time limit of each step, it scales by the load per CPU of `PROC_CPUS` when it
-starts, at least by 3 (`SCALE` overrides it): these are backstops for a hang in a test's own
-process, and the load may rise while the suite runs. It prints the factor first. The tests which
+1-minute load of the machine per CPU of the test when the run starts, rounded up, at most 9 min
+(`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor, and
+`SLIDESIM_TEST_TIMEOUT_MAX`, in seconds, sets the most), so that a hang ends with all its
+processes before nextest ends the test, and a loaded machine slows the runs without failing
+them; the program also gets a signal when its test ends (`PR_SET_PDEATHSIG`: TERM for `mpiexec`,
+which ends its processes, KILL for others), so none outlives a test nextest ended.
+`scripts/check.sh` runs nextest with a copy of its configuration whose `slow-timeout` periods,
+and the time limit of each step, it scales by the load per CPU of `PROC_CPUS` when it starts, at
+least by 3 (`CHECK_TIMEOUT_SCALE` overrides it): these are backstops for a hang in a test's own
+process, and the load may rise while the suite runs. It gives the runs the same least factor and
+at most a minute less than nextest's limit of a test, and prints the factor first. The tests which
 compare runs on several threads (`*_across_threads`, and the pool of `crates/parallel`) are its
 test group `across-threads`, one at a time: each takes as many CPUs as it has threads. The other
 tests run on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,

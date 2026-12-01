@@ -326,12 +326,12 @@ fn driven_conservation_on_generated_lobule() {
 
 /// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the model
 /// as published), 10 and 100 (filling, then dying within minutes): the minimum of every field and
-/// of every state of the cells is not below zero at any output, the amount the steps added by
-/// setting values below zero within the tolerance of the solves to zero is within that tolerance of
-/// the amount of the field, the drive of the cells was never clamped at zero (the guard that never
-/// fires), and every interval balance closes to 1e-10 of its largest term; the summary counts the
-/// 15 split steps of the run and the passes over them, and the safety-net retakes of the fields
-/// next to their fallbacks.
+/// of every state of the cells is not below zero at any output, no step of a field was taken again
+/// with backward Euler, the amount the steps added by setting values below zero within the
+/// tolerance of the solves to zero is within that tolerance of the amount of the field, the drive
+/// of the cells was never clamped at zero (the guard that never fires), and every interval balance
+/// closes to 1e-10 of its largest term; the summary counts the 15 split steps of the run and the
+/// passes over them, and the safety-net retakes of the fields next to their fallbacks.
 #[test]
 fn driven_non_negative() {
     for f in [1.0, 10.0, 100.0] {
@@ -432,6 +432,9 @@ fn non_negative(study: &str, test: &str, f: f64, ranks: usize) {
         for key in ["fallbacks", "recovered_steps", "shortened_attempts"] {
             assert_eq!(field[key].as_array().unwrap().len(), 4, "{id} {key}");
         }
+        // No step went below the tolerance of the solves, to be taken again with backward
+        // Euler (the count since t = 0, at the last output).
+        assert_eq!(field["fallbacks"][3], 0, "f_metabolism {f}, {id}");
         for b in field["mass_balance"].as_array().unwrap().iter().skip(1) {
             let (residual, scale) = residual(b);
             assert!(
