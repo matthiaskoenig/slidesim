@@ -79,7 +79,11 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 #   (35 s locally; that of a small matrix in petsc's threads tests stays), and the 2-process
 #   runs of the mesh (2D and 3D), the flow and the multigrid (13 to 28 s; their other parallel
 #   tests stay, and the 3D lobule scene loads on one process), and the run of the small 3D lobule
-#   on 1 and 2 processes (26 s locally; its run on one process and the error on two stay).
+#   on 1 and 2 processes (26 s locally; its run on one process and the error on two stay);
+# - of the transport on tetrahedra, the order at low Peclet on the unit cube and the tracer and
+#   the steep front on the small 3D lobule (10 to 13 s each locally; the twins on the unit cube
+#   of the balances, the bounds, the slivers and the fallback of BDF2 stay, and the flow through
+#   the small 3D lobule).
 # - of the driven coupling, its parity on 2 and 3 processes, its non-negativity in the SPT
 #   regimes, its parallel tube, its bytes on 1 and 4 threads on the generated lobule (80 s
 #   locally) and those of the transport alone on 1 to 4 threads (40 s locally), its runs alike on
@@ -99,6 +103,9 @@ not (
                                 | test(=output_bytes_equal_across_threads)))
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::mesh3d) & test(=two_ranks_match_one_3d))
+  | (binary_id(pde::advection) & (test(=orders_low_peclet_3d) \
+                                 | test(=no_advection_defect_with_conservative_velocity_3d)))
+  | (binary_id(pde::positivity) & test(=steep_front_stays_non_negative_3d))
   | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \

@@ -1,5 +1,6 @@
 //! What several test binaries of `pde` share: the unit square and the unit cube meshes, the
-//! libCEED context, and test maps over the unit square. Each binary uses some of it.
+//! libCEED context, test maps over the unit square (and at the vertices of 3D meshes), and the
+//! studies of `testdata/studies` with their meshes and maps. Each binary uses some of it.
 //!
 //! The maps are test Zarr arrays over `unit_square.msh` with pixels of [`PIXEL`] um, the centre
 //! of pixel (row 0, col 0) at ([`ORIGIN`], [`ORIGIN`]): [`PIXELS`] pixels cover [-0.05, 1.05] in
@@ -10,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use ceed::{Ceed, DEFAULT_RESOURCE};
-use contracts::{LengthUnit, MapSpec, MeshSource, SCENE_VERSION, Scene, Units};
+use contracts::{LengthUnit, MapSpec, MeshSource, SCENE_VERSION, Scene, Study, Units};
 use maps::Maps;
 use mesh::Mesh;
 use petsc::Petsc;
@@ -47,6 +48,12 @@ pub fn unit_cube(p: &Petsc, cells: u32, refinements: u32) -> Mesh {
         ))
     });
     Mesh::from_generated(p, generated.as_ref(), refinements).unwrap()
+}
+
+/// The nominal mesh size of [`unit_cube`] of `cells`^3 cubes refined `refinements` times: the edge
+/// of its cubes, `1 / (cells 2^refinements)` um.
+pub fn unit_cube_size(cells: u32, refinements: u32) -> f64 {
+    1.0 / f64::from(cells << refinements)
 }
 
 /// The Kuhn tetrahedra (six per cube, as [`mesher::TetMesh::kuhn_box`]) of the unit cubes
@@ -226,6 +233,17 @@ impl Drop for Scratch {
     }
 }
 
+/// The map `id` of `f` for the cells of `mesh` on this process: on a 2D mesh the test raster
+/// over the unit square in `scratch` (of `[x, y, 0]`), on a 3D mesh a map at the vertices.
+pub fn map_of(scratch: &Scratch, mesh: &Mesh, id: &str, f: fn([f64; 3]) -> f64) -> Maps {
+    if mesh.dimension() == 3 {
+        let mut maps = Maps::default();
+        maps.insert_vertices(maps::VertexMap::new(id, move |x| f([x[0], x[1], x[2]])));
+        return maps;
+    }
+    read_maps(&[scratch.map(id, PIXELS, |[x, y]| f([x, y, 0.0]))], mesh)
+}
+
 /// The maps `specs`, read for the cells of this process.
 pub fn read_maps(specs: &[MapSpec], mesh: &Mesh) -> Maps {
     let ids: Vec<&str> = specs.iter().map(|s| s.id.as_str()).collect();
@@ -235,6 +253,31 @@ pub fn read_maps(specs: &[MapSpec], mesh: &Mesh) -> Maps {
         mesh.local_bounds().expect("cells on every process"),
     )
     .unwrap()
+}
+
+/// The study `path` of `testdata/studies` with its mesh (refined as the study says) and its
+/// zonation map `zonation` for the cells of this process: the raster of the scene in 2D, the
+/// position between the walls of [`mesher::Lobules3d`] at the vertices for 3D lobules (as
+/// `slidesim run` computes it, under the id of their spec).
+pub fn study(p: &Petsc, path: &str) -> (Study, Mesh, Maps) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies")
+        .join(path);
+    let study = Study::load(&path).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    let mesh = Mesh::load(p, &scene, study.mesh.refinements, &mut |_| {}).unwrap();
+    let maps = match &scene.mesh {
+        MeshSource::Lobules(spec) if scene.dimension == 3 => {
+            let lobules = mesher::Lobules3d::new(spec).unwrap();
+            let mut maps = Maps::default();
+            maps.insert_vertices(maps::VertexMap::new(&spec.zonation.map, move |x| {
+                lobules.position([x[0], x[1], x[2]])
+            }));
+            maps
+        }
+        _ => Maps::read(&scene.maps, &["zonation"], mesh.local_bounds().unwrap()).unwrap(),
+    };
+    (study, mesh, maps)
 }
 
 /// The threads of the test: 1, unless it runs on more ([`test_support::on_threads`]).
