@@ -74,8 +74,8 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 #   each; the mesher's fixture, its lobule meshes and its small cases stay), the runs on the
 #   generated lobule and on the slide field (15 to 40 s, the outputs on 1, 3 and 4 threads among
 #   them; the toy lobule and the SPT toy study stay, end to end through the CLI, its outputs on 1
-#   and 3 threads too), the runs of the prism check on the 2D and the 3D prism lobule (the
-#   tracer 25 s and the SPT model 66 s locally; the prism check of the flow stays), the
+#   and 3 threads too), the prism check (its runs on the 2D and the 3D prism lobule, the tracer
+#   25 s and the SPT model 66 s locally, and its flow on three meshes, 40 to 80 s locally), the
 #   convergence orders of the flow on the tagged mesh and of the conservative velocity and the
 #   bound of the multigrid iterations (13 to 15 s; the orders on the square meshes stay), the
 #   multiply on threads of the levels of the 7 lobules against PETSc's (35 s locally; that of a
@@ -105,7 +105,7 @@ not (
   | test(/_on_generated_lobule$/)
   | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
                                 | test(=output_bytes_equal_across_threads)))
-  | binary_id(slidesim::prism)
+  | binary_id(slidesim::prism) | binary_id(pde::prism)
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
   | (binary_id(slidesim::mesh3d) & test(=two_ranks_match_one_3d))
   | (binary_id(pde::advection) & (test(=orders_low_peclet_3d) \
