@@ -16,8 +16,8 @@
 //! | `fields/<id>` | f64 | `[T, V]` | `[1, V]` | P1 nodal values on the finest mesh |
 //! | `cells/element` | u64 | `[C]` | all | coarse element ids holding cells |
 //! | `cells/<value>` | f64 | `[T, C]` | `[1, C]` | per-element cell value |
-//! | `extents/fields/<id>` | f64 | `[T, 2]` | `[1, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
-//! | `extents/cells/<value>` | f64 | `[T, 2]` | `[1, 2]` | the same of `cells/<value>` |
+//! | `extents/fields/<id>` | f64 | `[T, 2]` | `[T, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
+//! | `extents/cells/<value>` | f64 | `[T, 2]` | `[T, 2]` | the same of `cells/<value>` |
 //! | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
 //!
 //! Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
@@ -32,7 +32,8 @@
 //! dimension (points; in 3D also edges) is not written: no array and no entry of `tags`.
 //! `cells/element` is ascending; a study without cells has an empty `cells/element` (shape
 //! `[0]`) and no `cells/<value>`. `study` and `scene` are the file names of the study and its
-//! scene, without directories. The rows of `fields/<id>`, `cells/<value>` and their extents hold
+//! scene, without directories. The extents of an array are one chunk of all `T` rows, replaced whole
+//! at each output time. The rows of `fields/<id>`, `cells/<value>` and their extents hold
 //! the fill value NaN until their output time is written; an output time without a finite value
 //! has the extent `[NaN, NaN]`. The mesh is limited to about 40 million finest cells: the writer
 //! gathers it onto process 0, and MPI counts the bytes in a 32-bit integer.

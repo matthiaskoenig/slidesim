@@ -382,7 +382,7 @@ async function whole<D extends 'float64' | 'uint32' | 'uint64'>(
 
 /**
  * The array `path` of `[T, n]` in chunks `[1, n]`, the rows below `written` from `row`, and its
- * extents `extents/<path>` (`[T, 2]` in chunks `[1, 2]`).
+ * extents `extents/<path>` (`[T, 2]` in one chunk, NaN rows below `written`).
  */
 async function rows(
   root: Root,
@@ -392,21 +392,23 @@ async function rows(
   written: number,
   row: (t: number) => Float64Array,
 ): Promise<void> {
-  const create = (at: string, width: number) =>
+  const create = (at: string, width: number, chunkRows = 1) =>
     zarr.create(root.resolve(at), {
       shape: [T, width],
-      chunkShape: [1, Math.max(width, 1)],
+      chunkShape: [chunkRows, Math.max(width, 1)],
       dtype: 'float64',
       codecs: ZSTD,
       fillValue: NaN,
     })
   const array = await create(path, n)
-  const extents = await create(`extents/${path}`, 2)
+  const extents = await create(`extents/${path}`, 2, T)
+  const table = new Float64Array(2 * T).fill(NaN)
   for (let t = 0; t < written; t++) {
     const values = row(t)
     await zarr.set(array, [t, null], { data: values, shape: [n], stride: [1] })
-    await zarr.set(extents, [t, null], { data: extentOf(values), shape: [2], stride: [1] })
+    table.set(extentOf(values), 2 * t)
   }
+  await zarr.set(extents, null, { data: table, shape: [T, 2], stride: [2, 1] })
 }
 
 /** The row-major strides of `shape`. */

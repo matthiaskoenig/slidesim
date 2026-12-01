@@ -81,10 +81,12 @@ async function expectExtentsOfTheFrames(source: ResultSource): Promise<number> {
   ]
   let checked = 0
   for (const layer of layers) {
+    const rows = await source.extents(layer)
+    expect(rows.length, layer.id).toBe(2 * source.written())
     for (let t = 0; t < source.written(); t++) {
       const values =
         layer.kind === 'field' ? await source.field(layer.id, t) : await source.cells(layer.id, t)
-      expect(await source.extent(layer, t), `${layer.id} at ${String(t)}`).toEqual(minMax(values))
+      expect([rows[2 * t], rows[2 * t + 1]], `${layer.id} at ${String(t)}`).toEqual(minMax(values))
       checked++
     }
   }
@@ -145,11 +147,16 @@ describe('the source of a result/2 store', () => {
       fetch: requests.fetch,
     })
     expect(await expectExtentsOfTheFrames(source)).toBe(4 * 3)
-    // one extent is one request of its chunk [1, 2]
+    // the extents of a layer are one request of its one chunk [T, 2], past the HTTP cache
+    const fresh = await openZarrResult(`${server.url}complete/result.zarr`, {
+      fetch: requests.fetch,
+    })
     requests.urls.length = 0
-    await source.extent({ kind: 'cells', id: FIXTURE_CELL_VALUE }, 2)
-    expect(requests.urls).toEqual([`${server.url}complete/result.zarr/extents/cells/protein/c/2/0`])
-    await expect(source.extent({ kind: 'field', id: 'T' }, 0)).rejects.toThrow(/no field T/)
+    await fresh.extents({ kind: 'cells', id: FIXTURE_CELL_VALUE })
+    // asked again for the same times: the read is kept
+    await fresh.extents({ kind: 'cells', id: FIXTURE_CELL_VALUE })
+    expect(requests.urls).toEqual([`${server.url}complete/result.zarr/extents/cells/protein/c/0/0`])
+    await expect(source.extents({ kind: 'field', id: 'T' })).rejects.toThrow(/no field T/)
   })
 
   test('zarr_source_reads_a_3d_store', async () => {
@@ -205,8 +212,7 @@ describe('the source of a result/2 store', () => {
     expect(protein[0]).toBe(box3dCells(centroid[0] ?? 0, centroid[1] ?? 0, centroid[2] ?? 0, 1))
     // the extents of the written times are those of the frames, the last time has none yet
     expect(await expectExtentsOfTheFrames(source)).toBe(3 * 3)
-    expect(await source.extent({ kind: 'field', id: 'S' }, 3)).toBeUndefined()
-    expect(await source.extent({ kind: 'cells', id: FIXTURE_CELL_VALUE }, 3)).toBeUndefined()
+    expect((await source.extents({ kind: 'field', id: 'S' })).length).toBe(2 * 3)
   })
 
   test('zarr_source_reads_one_time_of_one_field', async () => {
@@ -242,6 +248,8 @@ describe('the source of a result/2 store', () => {
     await expect(source.field('S', 2)).rejects.toThrow(/time index 2 is not written \(2 of 4\)/)
     await expect(source.field('S', 3)).rejects.toThrow(/time index 3 is not written/)
     await expect(source.cells(FIXTURE_CELL_VALUE, 3)).rejects.toThrow(/not written/)
+    const S = { kind: 'field', id: 'S' } as const
+    expect((await source.extents(S)).length).toBe(2 * 2)
 
     // a refresh without news emits nothing
     let changes = 0
@@ -256,6 +264,10 @@ describe('the source of a result/2 store', () => {
     expect(source.written()).toBe(4)
     expect(source.meta.complete).toBe(true)
     expectBitwise('S at 3', await source.field('S', 3), fixtureField('S', 3, V))
+    // the extents are read again, past the cache of the earlier read: all four times
+    const rows = await source.extents(S)
+    expect(rows.length).toBe(2 * 4)
+    expect(rows.every(Number.isFinite)).toBe(true)
     off()
     await source.refresh()
     expect(changes).toBe(1)

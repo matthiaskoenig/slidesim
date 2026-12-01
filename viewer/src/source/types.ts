@@ -109,11 +109,11 @@ export interface ResultSource {
   /** `[C]` the cell value `name` per element of `cellElement` at time index `t`. */
   cells(name: string, t: number, signal?: AbortSignal): Promise<Float64Array>
   /**
-   * The smallest and the largest finite value of `layer` at time index `t`
-   * (`extents/fields/<id>`, `extents/cells/<id>`); undefined where it has none, or `t` is not
-   * written yet.
+   * `[written(), 2]` flat: the smallest and the largest finite value of `layer` at each written
+   * time (`extents/fields/<id>`, `extents/cells/<id>`), NaN for a time without a finite value.
+   * One request per call for a store, read past any HTTP cache.
    */
-  extent(layer: LayerId, t: number, signal?: AbortSignal): Promise<[number, number] | undefined>
+  extents(layer: LayerId, signal?: AbortSignal): Promise<Float64Array>
   /** Calls `fn` whenever `meta` and `written()` change; returns its removal. */
   on(event: 'change', fn: () => void): () => void
   /** Reads the root attributes again; emits `change` when they changed. */

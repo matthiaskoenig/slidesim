@@ -39,41 +39,32 @@ describe('range modes', () => {
 
 describe('range of all times from the stored extents', () => {
   const S = { kind: 'field', id: 'S' } as const
-  /** A source whose frames cannot be read; its extents are `table` (NaN rows: not written). */
-  function source(table: ([number, number] | undefined)[]): ResultSource {
+  /** A source whose frames cannot be read; its extents are `table`, a row per time. */
+  function source(table: number[]): ResultSource {
     const fail = () => Promise.reject(new Error('a frame was loaded'))
     return {
       field: fail,
       cells: fail,
-      extent: (_layer: unknown, t: number) => Promise.resolve(table[t]),
+      extents: () => Promise.resolve(Float64Array.from(table)),
     } as unknown as ResultSource
   }
 
   test('range_of_all_times_reads_extents_only', async () => {
-    const s = source([[1, 2], [-1, 0], undefined, [3, 5]])
+    const s = source([1, 2, -1, 0, NaN, NaN, 3, 5])
+    // a time without a finite value joins nothing
     expect(await rangeOfAllTimes(s, S, 4)).toEqual([-1, 5])
-    // many times, in batches
-    const many = Array.from({ length: 200 }, (_, k): [number, number] => [k, k + 1])
-    expect(await rangeOfAllTimes(source(many), S, 200)).toEqual([0, 200])
     expect(await rangeOfAllTimes(s, S, 0)).toBeUndefined()
+    expect(await rangeOfAllTimes(source([NaN, NaN]), S, 1)).toBeUndefined()
   })
 
   test('extents_of_a_growing_run', async () => {
-    // times not written yet have no extent (NaN in the store)
-    const table: ([number, number] | undefined)[] = [[1, 2], [0, 3], undefined, undefined]
-    const s = source(table)
+    // rows of times not written yet are NaN in the store; the store may also hold rows beyond
+    // the `written` the source has: they are not taken
+    const s = source([1, 2, 0, 3, NaN, NaN, NaN, NaN])
     expect(await rangeOfAllTimes(s, S, 2)).toEqual([0, 3])
-    // asking beyond the written times ignores the unwritten ones
     expect(await rangeOfAllTimes(s, S, 4)).toEqual([0, 3])
-    // a time written: the range widens; only the new times need reading (`from`)
-    table[2] = [-4, 1]
-    expect(await rangeOfAllTimes(s, S, 3, 2)).toEqual([-4, 1])
-    expect(
-      unionOf([
-        [0, 3],
-        [-4, 1],
-      ]),
-    ).toEqual([-4, 3])
-    expect(await rangeOfAllTimes(s, S, 3)).toEqual([-4, 3])
+    expect(await rangeOfAllTimes(source([1, 2, 0, 3, -4, 1, 8, 9]), S, 3)).toEqual([-4, 3])
+    // the range widens when a time is written
+    expect(await rangeOfAllTimes(source([1, 2, 0, 3, -4, 1, 8, 9]), S, 4)).toEqual([-4, 9])
   })
 })

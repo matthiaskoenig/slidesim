@@ -892,7 +892,7 @@ fn shapes(store: &Path, path: &str) -> (Vec<u64>, Vec<u64>) {
 /// The store of a 2D run holds the triangles as `mesh/cells` `[N, 3]` beside `mesh/vertices`
 /// `[V, 2]`, each tag of the triangles as `mesh/tags/<name>` `[k]` and each tag of the edges as
 /// `mesh/facets/<name>` `[k, 2]` (each edge its vertex indices ascending, the edges ascending),
-/// and the extents of every field and cell value `[T, 2]`, a chunk `[1, 2]` per output time.
+/// and the extents of every field and cell value `[T, 2]`, one chunk `[T, 2]` of all the output times.
 #[test]
 fn two_d_store_has_cells_and_facets() {
     c_cache();
@@ -941,8 +941,16 @@ fn two_d_store_has_cells_and_facets() {
         "/extents/fields/P",
         "/extents/cells/protein",
     ] {
-        assert_eq!(shapes(&store, path), (vec![t, 2], vec![1, 2]), "{path}");
+        assert_eq!(shapes(&store, path), (vec![t, 2], vec![t, 2]), "{path}");
+        // one chunk, and nothing of the writer's scratch left in the store
+        assert!(
+            store
+                .join(path.trim_start_matches('/'))
+                .join("c/0/0")
+                .is_file()
+        );
     }
+    assert!(!store.join(".scratch").exists());
 }
 
 /// Asserts that every extent of `data` is the smallest and the largest value of its array at

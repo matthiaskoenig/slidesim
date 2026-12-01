@@ -1,5 +1,5 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
-// the frame of the time shown, the range over all written times (widened as the times arrive),
+// the frame of the time shown, the range over all written times (from the stored extents, widened as the times arrive),
 // the value at the probe and the time courses of the pinned points. The time, the probe and the
 // pinned points are the viewer's, shared by all panels; so is the loader of frames, which loads a
 // frame asked for by two panels once. A panel lives in an effect scope of its own: `dispose()`
@@ -163,12 +163,12 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  // the range over all written times: the union of the stored extents of the times known so far,
-  // which only widens. No frame is loaded for it: the extents are read from the source (one small
-  // request per time). More times written: only the new ones are read.
+  // the range over all written times: the union of the stored extents, which only widens. No
+  // frame is loaded for it: the extents of all times of the layer are one read from the source.
+  // More times written: the read is made again (and a read still going on is given up), so the
+  // range covers every time written when it settles.
   const allExtent = shallowRef<[number, number]>()
-  /** The times whose extent is in `allExtent`. */
-  let scanned = 0
+  /** The range over all times is being read. */
   const scanning = ref(false)
   let allController: AbortController | undefined
   watch(frame, (f) => {
@@ -182,15 +182,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       allController?.abort()
       allController = undefined
       scanning.value = false
-      if (mode !== 'all' || w <= scanned) return
+      if (mode !== 'all') return
       const controller = new AbortController()
       allController = controller
-      const from = scanned
       scanning.value = true
-      rangeOfAllTimes(source, layer, w, from, controller.signal)
+      rangeOfAllTimes(source, layer, w, controller.signal)
         .then((e) => {
           if (controller.signal.aborted) return
-          scanned = w
           const next = unionOf([allExtent.value ?? null, e ?? null])
           if (next && (next[0] !== allExtent.value?.[0] || next[1] !== allExtent.value[1])) {
             allExtent.value = next
@@ -198,7 +196,9 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
           scanning.value = false
         })
         .catch((error: unknown) => {
-          if (!controller.signal.aborted) ctx.fail(error)
+          if (controller.signal.aborted) return
+          scanning.value = false
+          ctx.fail(error)
         })
     },
     { immediate: true },
@@ -216,6 +216,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const rangeNote = computed(() => {
     if (rangeMode.value === 'fixed') return 'Fixed range'
     if (rangeMode.value === 'time') return 'Range of this time'
+    if (scanning.value) return 'Range of all times: reading'
     return `Range of all ${String(written.value)} times`
   })
 

@@ -322,8 +322,8 @@ written before 3D results) is refused by every reader: rerun the study.
 | `fields/<id>` | f64 | `[T, V]` | `[1, V]` | P1 nodal values on the finest mesh |
 | `cells/element` | u64 | `[C]` | all | coarse element ids that hold cells |
 | `cells/<value>` | f64 | `[T, C]` | `[1, C]` | per-element cell value |
-| `extents/fields/<id>` | f64 | `[T, 2]` | `[1, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
-| `extents/cells/<value>` | f64 | `[T, 2]` | `[1, 2]` | the same of `cells/<value>` |
+| `extents/fields/<id>` | f64 | `[T, 2]` | `[T, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
+| `extents/cells/<value>` | f64 | `[T, 2]` | `[T, 2]` | the same of `cells/<value>` |
 | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
@@ -342,7 +342,9 @@ also edges) is not written: no array and no entry of `tags`. `cells/element` is 
 study without cells has an empty `cells/element` (shape `[0]`) and no `cells/<value>`. The
 extent of an output time is the smallest and the largest finite value of the row, `[NaN, NaN]`
 for a row without one: a viewer scales its colours over all times from the extents without
-reading the rows. The rows of `fields/<id>`, `cells/<value>` and their extents hold the fill value
+reading the rows; the extents of an array are one chunk of all `T` rows, which `slidesim run` replaces
+whole at each output time (by a rename, before it raises `written`), so a viewer reads the range of all
+times of a layer in one request. The rows of `fields/<id>`, `cells/<value>` and their extents hold the fill value
 NaN until their output time is written:
 `slidesim run` writes each output time as it reaches it (the chunks first, then `written`, whose
 root attributes replace the old ones by a rename), so a viewer may read a store while the run goes

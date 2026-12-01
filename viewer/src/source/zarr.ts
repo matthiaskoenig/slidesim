@@ -1,8 +1,8 @@
 // The source of a result/2 store (docs/contracts.md): Zarr v3, zstd, read over HTTP with
 // zarrita. Opening reads the root attributes, the times, the mesh (of 2 or 3 dimensions), the
 // cell ids and the metadata of every field and cell value and their extents; after that, one
-// output time of one field is one request (its chunk `[1, V]`), its extent another (`[1, 2]`),
-// and nothing else loads.
+// output time of one field is one request (its chunk `[1, V]`), the extents of all times of a
+// layer another (its one chunk `[T, 2]`), and nothing else loads.
 import * as zarr from 'zarrita'
 import type { CellTag, FacetTag, LayerId, Mesh, ResultMeta, ResultSource } from './types'
 
@@ -75,6 +75,9 @@ export async function openZarrResult(
     ]),
   )
 
+  /** The extents read, by layer, for the number of times written they were read at. */
+  const extentReads = new Map<string, { written: number; read: Promise<Float64Array> }>()
+
   const listeners = new Set<() => void>()
   let refreshing = Promise.resolve()
   const read = async (
@@ -108,14 +111,33 @@ export async function openZarrResult(
     written: () => meta.written,
     field: (id, t, signal) => read(fields, `fields/${id}`, `field ${id}`, t, signal),
     cells: (name, t, signal) => read(cells, `cells/${name}`, `cell value ${name}`, t, signal),
-    async extent(layer: LayerId, t, signal) {
+    async extents(layer: LayerId, signal) {
       const group = layer.kind === 'field' ? 'fields' : 'cells'
-      const what = `${layer.kind === 'field' ? 'field' : 'cell value'} ${layer.id}`
-      if (Number.isInteger(t) && t >= meta.written && t < T) return undefined
-      const [lo, hi] = await read(extents, `extents/${group}/${layer.id}`, what, t, signal)
-      return lo === undefined || hi === undefined || Number.isNaN(lo) || Number.isNaN(hi)
-        ? undefined
-        : [lo, hi]
+      const path = `extents/${group}/${layer.id}`
+      const array = extents.get(path)
+      if (!array)
+        throw new Error(
+          `${href} has no ${layer.kind === 'field' ? 'field' : 'cell value'} ${layer.id}`,
+        )
+      signal?.throwIfAborted()
+      const written = meta.written
+      let hit = extentReads.get(path)
+      if (hit?.written !== written) {
+        // read past any HTTP cache: the chunk is replaced at each output time; not for a caller
+        // alone, so no signal here
+        const options: { signal?: AbortSignal } & RequestInit = { cache: 'no-store' }
+        const read = array
+          .getChunk([0, 0], options)
+          .then((chunk) => chunk.data.slice(0, 2 * written))
+        hit = { written, read }
+        extentReads.set(path, hit)
+        read.catch(() => {
+          if (extentReads.get(path) === hit) extentReads.delete(path)
+        })
+      }
+      const rows = await hit.read
+      signal?.throwIfAborted()
+      return rows
     },
     on(_event, fn) {
       listeners.add(fn)

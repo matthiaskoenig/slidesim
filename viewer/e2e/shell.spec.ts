@@ -1749,15 +1749,33 @@ test.describe('the shell on a store of slidesim run', () => {
     test.use({ viewport: { width: 1280, height: 800 } })
 
     test('the_range_over_all_times_of_the_lobule_is_shown_at_once', async ({ page }) => {
+      // the range of the extents the Rust writer stored, against the frames read in Node
+      const result = await openZarrResult(store)
+      let lo = Infinity
+      let hi = -Infinity
+      for (let t = 0; t < LOBULE_TIMES.length; t++) {
+        const [a, b] = extent(await result.field('S', t))
+        lo = Math.min(lo, a)
+        hi = Math.max(hi, b)
+      }
+      const frames: string[] = []
+      const extentReads: string[] = []
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url())
+        const frame = /\/fields\/S\/c\/(\d+)\/0$/.exec(pathname)?.[1]
+        if (frame !== undefined) frames.push(frame)
+        if (pathname.includes('/extents/fields/S/c/')) extentReads.push(pathname)
+      })
       await open(page, store, 'S', ['field:S'])
       const legend = page.locator('.legend')
       await expect(legend.locator('.note')).toHaveText(
         `Range of all ${String(LOBULE_TIMES.length)} times`,
-        {
-          timeout: 20_000,
-        },
       )
-      await expect(legend.locator('.note')).not.toContainText('loading')
+      await expect(legend).toHaveAttribute('data-lo', String(lo))
+      await expect(legend).toHaveAttribute('data-hi', String(hi))
+      // no other frame was loaded for it, and the extents were one request
+      expect([...new Set(frames)]).toEqual(['0'])
+      expect(extentReads).toEqual(['/result.zarr/extents/fields/S/c/0/0'])
     })
 
     test('two_points_on_the_lobule_read_the_store', async ({ page }) => {

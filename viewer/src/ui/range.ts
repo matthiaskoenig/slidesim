@@ -50,25 +50,27 @@ export function round3(v: number): number {
   return Number.isFinite(v) ? Number(v.toPrecision(3)) : v
 }
 
-/** The extents read at once from the source: its requests are small, one per time. */
-const EXTENT_BATCH = 64
-
 /**
- * The union of the stored extents of the times `from .. written - 1` of `layer`: no frame is
- * loaded. Times without an extent (not written yet, no finite value) join nothing.
+ * The union of the stored extents of the written times of `layer`, from the one read of all its
+ * extents: no frame is loaded. A time without an extent (no finite value) joins nothing, nor do
+ * rows at or beyond `written` (a store being written may hold more than the `written` of the
+ * source) or NaN rows.
  */
 export async function rangeOfAllTimes(
   source: ResultSource,
   layer: LayerId,
   written: number,
-  from = 0,
   signal?: AbortSignal,
 ): Promise<[number, number] | undefined> {
+  const rows = await source.extents(layer, signal)
   const found: ([number, number] | null)[] = []
-  for (let k = from; k < written; k += EXTENT_BATCH) {
-    const ks = Array.from({ length: Math.min(EXTENT_BATCH, written - k) }, (_, i) => k + i)
-    const batch = await Promise.all(ks.map((t) => source.extent(layer, t, signal)))
-    for (const e of batch) found.push(e ?? null)
+  for (let t = 0; t < Math.min(written, rows.length / 2); t++) {
+    const [lo, hi] = [rows[2 * t], rows[2 * t + 1]]
+    found.push(
+      lo === undefined || hi === undefined || Number.isNaN(lo) || Number.isNaN(hi)
+        ? null
+        : [lo, hi],
+    )
   }
   return unionOf(found)
 }

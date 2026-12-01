@@ -133,11 +133,17 @@ describe('live source', () => {
     await expect(source.field('X', 0)).rejects.toThrow(/no field X/)
     await expect(source.cells('X', 0)).rejects.toThrow(/no cell value X/)
     // the extents of the frames: their finite values; a time not computed yet has none
-    expect(await source.extent({ kind: 'field', id: 'S' }, 1)).toEqual([1 / 3, 1.5])
-    expect(await source.extent({ kind: 'field', id: 'P' }, 1)).toEqual([-1, 0])
-    expect(await source.extent({ kind: 'cells', id: 'protein' }, 0)).toEqual([10, 10])
-    expect(await source.extent({ kind: 'field', id: 'S' }, 2)).toBeUndefined()
-    await expect(source.extent({ kind: 'field', id: 'X' }, 0)).rejects.toThrow(/no field X/)
+    expect(Array.from(await source.extents({ kind: 'field', id: 'S' }))).toEqual([
+      0,
+      0.5,
+      1 / 3,
+      1.5,
+    ])
+    expect(Array.from(await source.extents({ kind: 'field', id: 'P' })).slice(2)).toEqual([-1, 0])
+    expect(Array.from(await source.extents({ kind: 'cells', id: 'protein' })).slice(0, 2)).toEqual([
+      10, 10,
+    ])
+    await expect(source.extents({ kind: 'field', id: 'X' })).rejects.toThrow(/no field X/)
     const aborted = new AbortController()
     aborted.abort()
     await expect(source.field('S', 0, aborted.signal)).rejects.toThrow()

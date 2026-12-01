@@ -22,7 +22,8 @@ export interface LoadOptions {
   urgent?: boolean | undefined
   /**
    * Whether the values go into the cache (default true). A read which only passes by (a time
-   * course) drops its values, so that it does not push the frames shown out of the cache. A frame which another caller keeps is kept.
+   * course) drops its values, so that it does not push the frames shown out of the cache. A
+   * frame which another caller keeps is kept.
    */
   keep?: boolean | undefined
 }

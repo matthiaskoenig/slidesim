@@ -274,6 +274,8 @@ export function createLiveSource(
           return Promise.reject(error instanceof Error ? error : new Error(String(error)))
         }
       }
+      /** The extent of each frame, from when it first was asked for (null: no finite value). */
+      const known = new WeakMap<Float64Array, [number, number] | null>()
       const source: LiveSource = {
         kind: 'live',
         get meta() {
@@ -292,12 +294,23 @@ export function createLiveSource(
         written: () => frames.length,
         field: (id, t, signal) => read(`field ${id}`, (f) => f.fields[id], t, signal),
         cells: (name, t, signal) => read(`cell value ${name}`, (f) => f.cells[name], t, signal),
-        async extent(layer, t, signal) {
-          // a time not computed yet has no extent, as a time of a store not written
-          if (Number.isInteger(t) && t >= frames.length && t < mesh.times.length) return undefined
+        extents(layer, signal) {
           const what = `${layer.kind === 'field' ? 'field' : 'cell value'} ${layer.id}`
           const pick = (f: Frame) => (layer.kind === 'field' ? f.fields : f.cells)[layer.id]
-          return extentOf(await read(what, pick, t, signal))
+          try {
+            signal?.throwIfAborted()
+            const rows = new Float64Array(2 * frames.length).fill(NaN)
+            for (const [t, frame] of frames.entries()) {
+              const values = pick(frame)
+              if (!values) throw new Error(`the live run has no ${what}`)
+              let e = known.get(values)
+              if (e === undefined) known.set(values, (e = extentOf(values) ?? null))
+              if (e) rows.set(e, 2 * t)
+            }
+            return Promise.resolve(rows)
+          } catch (error) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+          }
         },
         on(_event, fn) {
           listeners.add(fn)

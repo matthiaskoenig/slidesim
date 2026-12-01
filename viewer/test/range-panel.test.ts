@@ -1,0 +1,88 @@
+import { nextTick, ref } from 'vue'
+import { describe, expect, test } from 'vitest'
+import type { LayerId, ResultSource } from '../src/source/types'
+import { FrameLoader } from '../src/ui/frames'
+import type { Hit } from '../src/ui/locate'
+import { createPanel, type PanelContext } from '../src/ui/panel'
+
+interface Read {
+  layer: LayerId
+  signal: AbortSignal | undefined
+  resolve: (rows: Float64Array) => void
+  reject: (error: Error) => void
+}
+
+/** A source of 4 times whose reads of extents wait until the test answers them. */
+function fakeSource(): { source: ResultSource; reads: Read[] } {
+  const reads: Read[] = []
+  const source = {
+    times: Float64Array.from({ length: 4 }, (_, k) => 60 * k),
+    // a frame never arrives: the range comes from the extents alone
+    field: () => new Promise<Float64Array>(() => undefined),
+    extents: (layer: LayerId, signal?: AbortSignal) =>
+      new Promise<Float64Array>((resolve, reject) => {
+        reads.push({ layer, signal, resolve, reject })
+      }),
+  } as unknown as ResultSource
+  return { source, reads }
+}
+
+function setup(written: number) {
+  const { source, reads } = fakeSource()
+  const failures: unknown[] = []
+  const ctx: PanelContext = {
+    source,
+    loader: new FrameLoader(source),
+    cellIndex: Int32Array.of(0),
+    written: ref(written),
+    t: ref(0),
+    hoverHit: ref<Hit>(),
+    pins: ref([]),
+    fail: (error) => failures.push(error),
+    loaded: () => undefined,
+    scales: { 'field:S': { colormap: 'viridis', rangeMode: 'all' } },
+  }
+  const panel = createPanel('field:S', { kind: 'field', id: 'S' }, ctx)
+  return { panel, reads, written: ctx.written, failures }
+}
+
+const rows = (...pairs: [number, number][]) => Float64Array.from(pairs.flat())
+const tick = () => new Promise((done) => setTimeout(done, 0))
+
+describe('the range over all times of a panel', () => {
+  test('a_growing_run_is_read_again_and_the_scan_ends', async () => {
+    const { panel, reads, written } = setup(2)
+    await nextTick()
+    expect(panel.scanning).toBe(true)
+    expect(panel.rangeNote).toBe('Range of all times: reading')
+    expect(reads).toHaveLength(1)
+    // two more times are written while the read goes on: it is given up, the new one asked
+    written.value = 4
+    await nextTick()
+    expect(reads).toHaveLength(2)
+    expect(reads[0]?.signal?.aborted).toBe(true)
+    expect(panel.scanning).toBe(true)
+    // the answer of the given up read is not taken
+    reads[0]?.resolve(rows([1, 2], [0, 3]))
+    await tick()
+    expect(panel.scanning).toBe(true)
+    reads[1]?.resolve(rows([1, 2], [0, 3], [-4, 1], [2, 9]))
+    await tick()
+    expect(panel.scanning).toBe(false)
+    expect(panel.range).toEqual([-4, 9])
+    expect(panel.rangeNote).toBe('Range of all 4 times')
+    // rows of times not written (NaN) join nothing
+    written.value = 4
+    panel.dispose()
+  })
+
+  test('a_failed_read_ends_the_scan', async () => {
+    const { panel, reads, failures } = setup(2)
+    await nextTick()
+    reads[0]?.reject(new Error('no extents'))
+    await tick()
+    expect(panel.scanning).toBe(false)
+    expect(failures).toHaveLength(1)
+    panel.dispose()
+  })
+})

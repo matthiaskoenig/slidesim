@@ -8,7 +8,8 @@
 //! `[1, V]` per time) and, with cells, the element ids of the cells (`cells/element`, ascending)
 //! and each cell value per output time (`cells/<value>`, one chunk `[1, C]` per time), and the
 //! range of every field and cell value per output time (`extents/fields/<id>`,
-//! `extents/cells/<value>`, one chunk `[1, 2]` per time), zstd compressed. The root attributes
+//! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output time), zstd
+//! compressed. The root attributes
 //! are the [`ResultMeta`].
 //!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
@@ -96,6 +97,33 @@ pub struct ResultWriter {
     next: usize,
 }
 
+/// An extents array `[T, 2]`, one chunk: the rows are kept here and the chunk is replaced whole
+/// at each output time, by a rename, so that a reader never sees a half written chunk.
+#[cfg(not(target_os = "wasi"))]
+struct ExtentArray {
+    /// The array in the store (its path and metadata).
+    array: Array<FilesystemStore>,
+    /// The same array in the scratch directory, where the chunk is encoded.
+    scratch: Array<FilesystemStore>,
+    /// The rows, `[T, 2]` flat, NaN for the output times not written.
+    rows: Vec<f64>,
+}
+
+/// The directory the chunks of the extents are encoded in; removed when dropped.
+#[cfg(not(target_os = "wasi"))]
+struct Scratch(std::path::PathBuf);
+
+#[cfg(not(target_os = "wasi"))]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The scratch directory in the store directory, for the chunks of the extents.
+#[cfg(not(target_os = "wasi"))]
+const SCRATCH: &str = ".scratch";
+
 /// The open store on process 0.
 #[cfg(not(target_os = "wasi"))]
 struct Store {
@@ -108,7 +136,10 @@ struct Store {
     cells: Vec<Array<FilesystemStore>>,
     /// `extents/fields/<id>` of each field and `extents/cells/<value>` of each cell value, in
     /// their orders.
-    extents: [Vec<Array<FilesystemStore>>; 2],
+    extents: [Vec<ExtentArray>; 2],
+    /// The directory the chunks of the extents are encoded in before they replace those of the
+    /// store (removed with the store).
+    scratch: Option<Scratch>,
     /// The element ids of the cells, `cells/element`.
     cell_elements: Vec<u64>,
     /// The raster pyramid, with its arrays `raster/<field>/<level>` of each field (in the order
@@ -325,10 +356,10 @@ impl ResultWriter {
         for field in 0..simulation.field_ids().len() {
             let values = simulation.field_values(field)?;
             let gathered = mesh.gather_vertex_values(&values).map_err(mesh_error)?;
-            if let (Some(values), Some(store), Ok(())) = (gathered, &self.store, &written) {
+            if let (Some(values), Some(store), Ok(())) = (gathered, &mut self.store, &written) {
                 written = store
                     .write_row(&store.fields[field], t, &values)
-                    .and_then(|()| store.write_extent(&store.extents[0][field], t, &values))
+                    .and_then(|()| store.write_extent(0, field, t, &values))
                     .and_then(|()| store.write_raster(field, t, &values));
             }
         }
@@ -337,7 +368,8 @@ impl ResultWriter {
             let gathered = mesh
                 .gather_element_values(ids, &table, width)
                 .map_err(mesh_error)?;
-            if let (Some((ids, table)), Some(store), Ok(())) = (gathered, &self.store, &written) {
+            if let (Some((ids, table)), Some(store), Ok(())) = (gathered, &mut self.store, &written)
+            {
                 written = store.write_cells(t, &ids, &table);
             }
         }
@@ -389,6 +421,7 @@ impl Store {
             fields: Vec::new(),
             cells: Vec::new(),
             extents: [Vec::new(), Vec::new()],
+            scratch: None,
             cell_elements,
             raster: None,
             parallel,
@@ -488,17 +521,44 @@ impl Store {
             .iter()
             .map(|name| per_time(format!("/cells/{name}"), c))
             .collect::<Result<_>>()?;
+        let scratch_dir = dir.join(SCRATCH);
+        std::fs::create_dir_all(&scratch_dir)
+            .with_context(|| format!("cannot create {}", scratch_dir.display()))?;
+        let scratch = Scratch(scratch_dir.clone());
+        let scratch_storage = Arc::new(FilesystemStore::new(&scratch_dir)?);
+        let extent_array = |path: String| -> Result<ExtentArray> {
+            let shape = vec![t, 2];
+            let array = new_array(
+                &storage,
+                &path,
+                shape.clone(),
+                shape.clone(),
+                data_type::float64(),
+            )?;
+            let temp = build_array(
+                &scratch_storage,
+                &path,
+                shape.clone(),
+                shape,
+                data_type::float64(),
+            )?;
+            Ok(ExtentArray {
+                array,
+                scratch: temp,
+                rows: vec![f64::NAN; 2 * t as usize],
+            })
+        };
         let field_extents = store
             .meta
             .fields
             .iter()
-            .map(|f| per_time(format!("/extents/fields/{}", f.id), 2))
+            .map(|f| extent_array(format!("/extents/fields/{}", f.id)))
             .collect::<Result<_>>()?;
         let cell_extents = store
             .meta
             .cell_values
             .iter()
-            .map(|name| per_time(format!("/extents/cells/{name}"), 2))
+            .map(|name| extent_array(format!("/extents/cells/{name}")))
             .collect::<Result<_>>()?;
         let raster = match raster {
             Some(raster) => {
@@ -527,6 +587,7 @@ impl Store {
             fields,
             cells,
             extents: [field_extents, cell_extents],
+            scratch: Some(scratch),
             raster,
             ..store
         })
@@ -551,26 +612,45 @@ impl Store {
 
     /// Writes the rows `table` of the cells `ids` (one value per cell value) as the output time
     /// `t` of each `cells/<value>`.
-    fn write_cells(&self, t: u64, ids: &[u64], table: &[f64]) -> Result<()> {
+    fn write_cells(&mut self, t: u64, ids: &[u64], table: &[f64]) -> Result<()> {
         ensure!(
             ids == self.cell_elements,
             "the cells are not those of cells/element"
         );
         let width = self.cells.len();
-        for (k, (array, extent)) in self.cells.iter().zip(&self.extents[1]).enumerate() {
+        for k in 0..width {
             let column: Vec<f64> = table.iter().skip(k).step_by(width).copied().collect();
-            self.write_row(array, t, &column)?;
-            self.write_extent(extent, t, &column)?;
+            self.write_row(&self.cells[k], t, &column)?;
+            self.write_extent(1, k, t, &column)?;
         }
         Ok(())
     }
 
-    /// Writes the [`extent`] of `values` as the row `t` of the `[T, 2]` array `array`.
-    fn write_extent(&self, array: &Array<FilesystemStore>, t: u64, values: &[f64]) -> Result<()> {
+    /// Sets the [`extent`] of `values` as the row `t` of the extents array `k` of `group` (0:
+    /// fields, 1: cells) and replaces its chunk with all the rows: the chunk is encoded in the
+    /// scratch directory and renamed over the one of the store, which a reader of the store
+    /// being written sees whole, the one before or the one after.
+    fn write_extent(&mut self, group: usize, k: usize, t: u64, values: &[f64]) -> Result<()> {
         let options = &self.options;
-        array
-            .store_chunk_opt(&[t, 0], extent(values).as_slice(), options)
-            .with_context(|| format!("cannot write {} at {t}", array.path()))
+        let Some(scratch) = &self.scratch else {
+            return Err(anyhow!("the store has no scratch directory"));
+        };
+        let extents = &mut self.extents[group][k];
+        let t = t as usize;
+        extents.rows[2 * t..2 * t + 2].copy_from_slice(&extent(values));
+        let path = extents.array.path().to_string();
+        let path = path.trim_start_matches('/');
+        let context = || format!("cannot write {path} at {t}");
+        extents
+            .scratch
+            .store_chunk_opt(&[0, 0], extents.rows.as_slice(), options)
+            .with_context(context)?;
+        let chunk = Path::new(path).join("c/0/0");
+        let target = self.dir.join(&chunk);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).with_context(context)?;
+        }
+        std::fs::rename(scratch.0.join(&chunk), &target).with_context(context)
     }
 
     /// Writes `values` as the row `t` of the `[T, n]` array `array` (its chunk `[t, 0]`).
@@ -623,6 +703,22 @@ fn new_array(
     chunks: Vec<u64>,
     data_type: DataType,
 ) -> Result<Array<FilesystemStore>> {
+    let array = build_array(storage, path, shape, chunks, data_type)?;
+    array
+        .store_metadata()
+        .with_context(|| format!("cannot write the array {path}"))?;
+    Ok(array)
+}
+
+/// The array `path` of `storage` as [`new_array`] makes it, its metadata not written.
+#[cfg(not(target_os = "wasi"))]
+fn build_array(
+    storage: &Arc<FilesystemStore>,
+    path: &str,
+    shape: Vec<u64>,
+    chunks: Vec<u64>,
+    data_type: DataType,
+) -> Result<Array<FilesystemStore>> {
     let chunks: Vec<u64> = chunks.into_iter().map(|c| c.max(1)).collect();
     let mut builder = if data_type == data_type::float64() {
         ArrayBuilder::new(shape, chunks, data_type, f64::NAN)
@@ -633,14 +729,10 @@ fn new_array(
     } else {
         ArrayBuilder::new(shape, chunks, data_type, 0u64)
     };
-    let array = builder
+    builder
         .bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))])
         .build(storage.clone(), path)
-        .with_context(|| format!("cannot make the array {path}"))?;
-    array
-        .store_metadata()
-        .with_context(|| format!("cannot write the array {path}"))?;
-    Ok(array)
+        .with_context(|| format!("cannot make the array {path}"))
 }
 
 /// Whether a tag of dimension `dim` of a mesh of dimension `dimension` is written: a tag of the
