@@ -11,11 +11,11 @@
 //!   must match.
 //!   What depends on how the run ran is skipped, as the `jq del` of `bitwise_vs.sh`: `phases`,
 //!   `threads`, `partition` and `cells.seconds`.
-//! - A result (`result.zarr`, [`compare_results`]): the root attributes as a summary (under
-//!   `meta`, its keys as top-level keys); the mesh and the element ids of the cells exactly; each array of values (the
-//!   output times, each field, each cell value, each level of the raster of each field) relative
-//!   to the largest magnitude in it, over both sides, with one deviation per array, the largest,
-//!   at its index. NaN (an output time not written) must be NaN on both sides.
+//! - A result (`result.zarr`, [`compare_results`]): the root attributes as a summary (under `meta`,
+//!   its keys as top-level keys); the mesh and the element ids of the cells exactly; each array of
+//!   values (the output times, each field, each cell value, each level of the raster of each field)
+//!   relative to the largest magnitude in it, over both sides, with one deviation per array, the
+//!   largest, at its index. NaN (an output time not written) must be NaN on both sides.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -28,7 +28,8 @@ use crate::ResultData;
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Deviation {
-    /// Numbers which differ by `value` relative to their scale (see the module), at `path`.
+    /// Numbers which differ by `value` relative to their scale (see the module), at `path`;
+    /// always finite (a difference which is not, such as one with an infinity, is a mismatch).
     Relative { path: String, value: f64 },
     /// What must match and does not: integers, strings, the structure, the mesh.
     Mismatch { path: String, what: String },
@@ -133,7 +134,8 @@ fn pairs<'a, T>(
 }
 
 /// The largest deviation of the array `b` from `a` relative to the largest magnitude of both, at
-/// its index in `shape` (row by row); a mismatch for other lengths or a NaN on one side.
+/// its index in `shape` (row by row); a mismatch for other lengths, a NaN on one side or a
+/// difference which is not finite (an infinity on one side or of both signs).
 #[cfg(not(target_os = "wasi"))]
 fn compare_arrays(path: &str, a: &[f64], b: &[f64], shape: &[usize], out: &mut Vec<Deviation>) {
     if a.len() != b.len() {
@@ -161,6 +163,13 @@ fn compare_arrays(path: &str, a: &[f64], b: &[f64], shape: &[usize], out: &mut V
             continue;
         }
         let value = (x - y).abs() / scale;
+        if !value.is_finite() {
+            out.push(mismatch(
+                &format!("{path}{}", index(i, shape)),
+                &format!("{x} against {y}"),
+            ));
+            return;
+        }
         if largest.is_none_or(|(_, v)| value > v) {
             largest = Some((i, value));
         }
@@ -273,9 +282,14 @@ fn compare_values(
                 y.as_f64().unwrap_or(f64::NAN),
             );
             if x != y {
-                out.push(Deviation::Relative {
-                    path: path.to_string(),
-                    value: (x - y).abs() / scale,
+                let value = (x - y).abs() / scale;
+                out.push(if value.is_finite() {
+                    Deviation::Relative {
+                        path: path.to_string(),
+                        value,
+                    }
+                } else {
+                    mismatch(path, &format!("{x} against {y}"))
                 });
             }
         }
@@ -479,6 +493,46 @@ mod tests {
             deviations
                 .iter()
                 .any(|d| matches!(d, Deviation::Mismatch { path, .. } if path == "time")),
+            "{deviations:?}"
+        );
+    }
+
+    /// A difference which is not finite fails the comparison: an infinity against a number in an
+    /// array (whose scale is then infinite, so the relative difference NaN) or of both signs, and
+    /// two numbers of a summary whose difference overflows. Equal infinities do not differ.
+    #[test]
+    fn non_finite_differences_are_mismatches() {
+        // 2 output times of the 3 vertices of the mesh of `result`.
+        let u = vec![0.5, 1.0, -2.0, 0.25, 0.75, 1.5];
+        for (k, other) in [(1, f64::INFINITY), (5, f64::NEG_INFINITY)] {
+            let mut v = u.clone();
+            v[k] = other;
+            let deviations = compare_results(&result(u.clone(), 2), &result(v, 2));
+            assert!(
+                matches!(deviations.as_slice(), [Deviation::Mismatch { path, what }]
+                    if path == &format!("fields/u[{}, {}]", k / 3, k % 3)
+                        && what.contains("inf")),
+                "{deviations:?}"
+            );
+        }
+        let mut a = u.clone();
+        a[3] = f64::INFINITY;
+        let mut b = a.clone();
+        assert_eq!(
+            compare_results(&result(a.clone(), 2), &result(b.clone(), 2)),
+            []
+        );
+        b[3] = f64::NEG_INFINITY;
+        let deviations = compare_results(&result(a, 2), &result(b, 2));
+        assert!(
+            matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }]
+                if path == "fields/u[1, 0]"),
+            "{deviations:?}"
+        );
+
+        let deviations = compare_summaries(&json!({"x": 1.7e308}), &json!({"x": -1.7e308}));
+        assert!(
+            matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }] if path == "x"),
             "{deviations:?}"
         );
     }

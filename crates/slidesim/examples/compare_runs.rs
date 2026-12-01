@@ -70,6 +70,11 @@ fn run(args: Vec<String>) -> Result<bool, String> {
     let mut mismatches = 0;
     for deviation in &deviations {
         match deviation {
+            // Finite by `compare_*`; a NaN would vanish in `max`, so it counts as a mismatch.
+            Deviation::Relative { path, value } if !value.is_finite() => {
+                println!("{path}: {value}");
+                mismatches += 1;
+            }
             Deviation::Relative { path, value } => {
                 println!("{path}: {value:e}");
                 largest = largest.max(*value);
