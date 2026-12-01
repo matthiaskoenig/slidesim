@@ -371,7 +371,7 @@ fn flow_without_a_direction_is_isotropic() {
     perfusion.direction = None;
     let maps = read_maps(&[], &mesh);
     let flow = Flow::solve(&mesh, &perfusion, &maps, &ceed(), "").unwrap();
-    assert_uniform_velocity(&mesh, &flow, [2.0, 0.0]);
+    assert_uniform_velocity(&mesh, &flow, [2.0, 0.0, 0.0]);
 }
 
 /// A manufactured pressure on the unit square or the unit cube, Dirichlet values on all sides.

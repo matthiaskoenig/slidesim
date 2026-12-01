@@ -487,7 +487,7 @@ pub fn generate_volume(
     // faces against the surfaces again.
     let triangles = box_faces(domain, &vertices, &tetrahedra)?;
     let optimized =
-        Mmg3d::with_triangles(&vertices, &tetrahedra, &triangles)?.optimize(&options)?;
+        Mmg3d::with_triangles(&vertices, &tetrahedra, &triangles)?.optimize(&adaptation)?;
     let all = (optimized.tetrahedra().into_iter())
         .map(|(t, _)| (t, MG_PLUS))
         .collect();

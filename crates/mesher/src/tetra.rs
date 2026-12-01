@@ -348,6 +348,7 @@ impl TetMesh {
             tetrahedra,
             face_tags: faces.iter().map(|&(tag, _)| tag).collect(),
             faces: faces.into_iter().map(|(_, face)| face).collect(),
+            cell_fields: Vec::new(),
         }
     }
 

@@ -146,6 +146,7 @@ pub fn kuhn_cubes_tagged(
             tetrahedra,
             face_tags: tagged.iter().map(|&(tag, _)| tag).collect(),
             faces: tagged.into_iter().map(|(_, face)| face).collect(),
+            cell_fields: Vec::new(),
         })
     });
     Mesh::from_generated(p, generated.as_ref(), 0).unwrap()
