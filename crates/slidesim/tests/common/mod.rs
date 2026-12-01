@@ -356,3 +356,93 @@ pub fn files_below(dir: &Path) -> Files {
     files.sort();
     files
 }
+
+/// The field `field` of `<out>/summary.json`: its arrays by name.
+pub fn summary(out: &Path, field: &str) -> [Vec<f64>; 3] {
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    let field = &summary["fields"][field];
+    ["times", "l2_norm", "total_mass"].map(|key| {
+        field[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {key} in {text}"))
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    })
+}
+
+/// The mass balances of the field `field` of `<out>/summary.json`, one per output time: `None`
+/// for an interval of no length, else the terms by name (`storage_rate`, `source`,
+/// `advection_defect`, `exchange`, `positivity`, `<tag>.advective`, `<tag>.diffusive`,
+/// `<tag>.resupply`), in the order of the file.
+pub fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
+    let summary = summary_json(out);
+    let balances = summary["fields"][field]["mass_balance"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no mass_balance in {summary}"))
+        .clone();
+    balances
+        .iter()
+        .map(|balance| {
+            if balance.is_null() {
+                return None;
+            }
+            let number = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{balance}"));
+            let mut terms: Vec<(String, f64)> = [
+                "storage_rate",
+                "source",
+                "advection_defect",
+                "exchange",
+                "positivity",
+            ]
+            .iter()
+            .map(|key| (key.to_string(), number(&balance[key])))
+            .collect();
+            for (tag, inflow) in balance["boundary"].as_object().unwrap() {
+                for part in ["advective", "diffusive", "resupply"] {
+                    terms.push((format!("{tag}.{part}"), number(&inflow[part])));
+                }
+            }
+            Some(terms)
+        })
+        .collect()
+}
+
+/// The largest absolute term of the balance `terms`.
+pub fn scale(terms: &[(String, f64)]) -> f64 {
+    terms.iter().fold(0.0, |m, (_, x)| m.max(x.abs()))
+}
+
+/// The largest difference of the balances `a` and `b` (of the same output times), term by term,
+/// relative to the largest term of the balance: terms which are rounding (zero flow, no source)
+/// have no relative difference of their own.
+pub fn max_balance_difference(
+    a: &[Option<Vec<(String, f64)>>],
+    b: &[Option<Vec<(String, f64)>>],
+) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let mut largest = 0.0_f64;
+    for (a, b) in a.iter().zip(b) {
+        let (Some(a), Some(b)) = (a, b) else {
+            assert!(a.is_none() && b.is_none(), "{a:?}\n{b:?}");
+            continue;
+        };
+        let names = |t: &[(String, f64)]| t.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(a), names(b));
+        let scale = scale(a).max(scale(b));
+        for ((_, x), (_, y)) in a.iter().zip(b) {
+            largest = largest.max((x - y).abs() / scale);
+        }
+    }
+    largest
+}
+
+/// The largest relative difference of `a` and `b`, entry by entry.
+pub fn max_relative_difference(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()))
+        .fold(0.0, f64::max)
+}
