@@ -651,6 +651,17 @@ pub fn mesh_serial(
                 terminals: [vessels::TreeId::A, vessels::TreeId::P, vessels::TreeId::V]
                     .map(of_tree)
                     .to_vec(),
+                // The anatomy the mesh does not hold: every segment of every tree, for the
+                // vessel file a viewer draws beside it.
+                segments: (trees.segments())
+                    .map(|(tree, capsule, meshed)| mesher::SegmentRow {
+                        tree: tree.letter().to_string(),
+                        a_um: capsule.a,
+                        b_um: capsule.b,
+                        radius_um: capsule.r,
+                        meshed,
+                    })
+                    .collect(),
                 // Filled once the mesh is there: a bead's area is the area of the faces it
                 // carries, which only the meshed boundary knows.
                 rows: Vec::new(),

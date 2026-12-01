@@ -47,7 +47,7 @@ pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
 pub use tetra::{
-    TerminalReport, TerminalRow, TetMesh, TetQuality, VesselReport, tetrahedron_volume,
+    SegmentRow, TerminalReport, TerminalRow, TetMesh, TetQuality, VesselReport, tetrahedron_volume,
 };
 pub use triangulate::triangulate;
 pub use volume::{LevelSet, Surface, VolumeDomain, generate_volume};

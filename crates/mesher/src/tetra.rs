@@ -77,11 +77,32 @@ pub struct VesselReport {
     pub unreachable: usize,
     /// The terminals of each tree that has them, in the order of the trees.
     pub terminals: Vec<TerminalReport>,
+    /// One row per segment of every tree, for the vessel file a mesh writes beside itself. Left
+    /// out of the serialized quality, which would otherwise carry 120,012 rows for a set of
+    /// 10000.
+    #[serde(skip)]
+    pub segments: Vec<SegmentRow>,
     /// One row per terminal of the mesh, in the order of the terminal table. Left out of the
     /// serialized quality, which would otherwise carry a row per terminal of a set of 10000;
     /// `slidesim mesh` writes them to a `terminals.json` of their own.
     #[serde(skip)]
     pub rows: Vec<TerminalRow>,
+}
+
+/// One segment of one tree, as the files state it, for a viewer to draw beside the mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegmentRow {
+    /// The letter of the tree, the biliary one among them.
+    pub tree: String,
+    /// The segment's first node, in um.
+    pub a_um: [f64; 3],
+    /// The segment's second node, in um.
+    pub b_um: [f64; 3],
+    /// The segment's radius, in um.
+    pub radius_um: f64,
+    /// Whether the mesh carved this segment out, or the radius cutoff left it in place for the
+    /// porosity field to account for.
+    pub meshed: bool,
 }
 
 /// One terminal of a vessel mesh, as the file has it and as the mesh has it.

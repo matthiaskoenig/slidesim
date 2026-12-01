@@ -148,6 +148,8 @@ pub struct Vessels {
     /// The capsules the cutoff dropped, with their own index: they are not part of the mesh, so
     /// the porosity field accounts for their volume instead.
     pub(crate) dropped: Vec<Capsule>,
+    /// The tree of each entry of `dropped`.
+    dropped_trees: Vec<TreeId>,
     pub(crate) dropped_boxes: Boxes,
     terminals: Vec<Terminal>,
     /// Per terminal, whether another lumen covers the outward side of its bead.
@@ -400,6 +402,7 @@ impl Vessels {
         let mut capsules = Vec::with_capacity(all.len() + terminals.len());
         let mut trees = Vec::with_capacity(all.len() + terminals.len());
         let mut dropped = Vec::new();
+        let mut dropped_trees = Vec::new();
         let mut unreachable = 0usize;
         for (i, capsule) in all.into_iter().enumerate() {
             if !kept[i] {
@@ -407,6 +410,7 @@ impl Vessels {
                     unreachable += 1;
                 }
                 dropped.push(capsule);
+                dropped_trees.push(all_trees[i]);
                 continue;
             }
             capsules.push(capsule);
@@ -434,6 +438,7 @@ impl Vessels {
             trees,
             boxes,
             dropped,
+            dropped_trees,
             dropped_boxes,
             terminals,
             swallowed: Vec::new(),
@@ -459,6 +464,20 @@ impl Vessels {
             .map(|terminal| at_point[&key(terminal.at)] > 1)
             .collect();
         Ok(vessels)
+    }
+
+    /// Every segment of every tree with the tree it belongs to and whether the mesh carved it
+    /// out: the kept walls first, then the ones the cutoff dropped. The terminal beads are not
+    /// segments and are not among them.
+    pub fn segments(&self) -> impl Iterator<Item = (TreeId, Capsule, bool)> + '_ {
+        (self.walls().iter())
+            .zip(&self.trees)
+            .map(|(&capsule, &tree)| (tree, capsule, true))
+            .chain(
+                (self.dropped.iter())
+                    .zip(&self.dropped_trees)
+                    .map(|(&capsule, &tree)| (tree, capsule, false)),
+            )
     }
 
     /// The bead of each terminal as a capsule, empty when the terminals are points.

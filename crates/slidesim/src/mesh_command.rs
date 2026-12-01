@@ -76,6 +76,8 @@ pub(crate) fn mesh(petsc: &Petsc, scene_path: &Path, out: &Path) -> Result<()> {
             "terminals.json",
             serde_json::to_string_pretty(&vessels.rows)? + "\n",
         )?;
+        write("terminals.vtu", terminals_vtu(&vessels.rows))?;
+        write("vessels.vtp", vessels_vtp(&vessels.segments))?;
     }
     println!("{}", quality_line(&quality));
     Ok(())
@@ -149,6 +151,124 @@ fn faces_vtu(generated: &GeneratedMesh) -> String {
             unstructured_grid(&m.tags, 2, &m.vertices, &m.faces, &m.face_tags, 5, &[])
         }
     }
+}
+
+/// The number a tree's letter is drawn as in the vessel files, so that a viewer can colour by
+/// it: NaN for a letter no tree of the tissue has.
+fn tree_number(letter: &str) -> f64 {
+    match letter {
+        "A" => 0.0,
+        "P" => 1.0,
+        "V" => 2.0,
+        "B" => 3.0,
+        _ => f64::NAN,
+    }
+}
+
+/// The terminals of a vessel mesh as an ASCII VTU file: one vertex cell per row of the terminal
+/// table, carrying the tree it belongs to, its radius, and the pressure and the flow its files
+/// state. A value the files do not state is NaN, which is what the tag arrays of
+/// [`unstructured_grid`] already use for "not this one".
+fn terminals_vtu(rows: &[mesher::TerminalRow]) -> String {
+    let points: Vec<[f64; 3]> = rows.iter().map(|row| row.at_um).collect();
+    let cells: Vec<[u32; 1]> = (0..rows.len() as u32).map(|i| [i]).collect();
+    let field = |name: &str, values: Vec<f64>| (name.to_string(), values);
+    let fields = [
+        field(
+            "tree",
+            rows.iter().map(|row| tree_number(&row.tree)).collect(),
+        ),
+        field("radius_um", rows.iter().map(|row| row.radius_um).collect()),
+        field(
+            "pressure_Pa",
+            (rows.iter().map(|row| row.pressure_pa.unwrap_or(f64::NAN))).collect(),
+        ),
+        field(
+            "flow_um3_per_s",
+            (rows
+                .iter()
+                .map(|row| row.flow_um3_per_s.unwrap_or(f64::NAN)))
+            .collect(),
+        ),
+        field(
+            "unmeshed_branch",
+            (rows
+                .iter()
+                .map(|row| f64::from(u8::from(row.unmeshed_branch))))
+            .collect(),
+        ),
+    ];
+    // No tags, so the dimension and the cell tags are never read.
+    unstructured_grid(&[], 0, &points, &cells, &[], 1, &fields)
+}
+
+/// The vessel trees of a mesh as an ASCII VTP file: one two-point line per segment, with its
+/// radius on the points, so that ParaView's `Tube` filter draws the tree at its true width, and
+/// the tree and whether the mesh carved it on the lines.
+///
+/// Two points per segment rather than one shared set: the trees are read as segments, and a
+/// tube does not care that the ends of neighbouring segments are written twice.
+fn vessels_vtp(segments: &[mesher::SegmentRow]) -> String {
+    let mut s = String::new();
+    // Writing into a String does not fail.
+    let mut w = |text: std::fmt::Arguments| s.write_fmt(text).unwrap();
+    w(format_args!(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"PolyData\" version=\"0.1\" \
+         byte_order=\"LittleEndian\">\n<PolyData>\n<Piece NumberOfPoints=\"{}\" \
+         NumberOfVerts=\"0\" NumberOfLines=\"{}\" NumberOfStrips=\"0\" \
+         NumberOfPolys=\"0\">\n",
+        2 * segments.len(),
+        segments.len()
+    ));
+    w(format_args!(
+        "<Points>\n<DataArray type=\"Float64\" Name=\"Position\" NumberOfComponents=\"3\" \
+         format=\"ascii\">\n"
+    ));
+    for segment in segments {
+        for [x, y, z] in [segment.a_um, segment.b_um] {
+            w(format_args!("{x} {y} {z}\n"));
+        }
+    }
+    w(format_args!("</DataArray>\n</Points>\n<Lines>\n"));
+    w(format_args!(
+        "<DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n"
+    ));
+    for i in 0..segments.len() {
+        w(format_args!("{} {}\n", 2 * i, 2 * i + 1));
+    }
+    w(format_args!(
+        "</DataArray>\n<DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n"
+    ));
+    for i in 1..=segments.len() {
+        w(format_args!("{}\n", 2 * i));
+    }
+    w(format_args!("</DataArray>\n</Lines>\n<PointData>\n"));
+    w(format_args!(
+        "<DataArray type=\"Float64\" Name=\"radius_um\" format=\"ascii\">\n"
+    ));
+    for segment in segments {
+        w(format_args!(
+            "{}\n{}\n",
+            segment.radius_um, segment.radius_um
+        ));
+    }
+    w(format_args!("</DataArray>\n</PointData>\n<CellData>\n"));
+    w(format_args!(
+        "<DataArray type=\"Float64\" Name=\"tree\" format=\"ascii\">\n"
+    ));
+    for segment in segments {
+        w(format_args!("{}\n", tree_number(&segment.tree)));
+    }
+    w(format_args!(
+        "</DataArray>\n<DataArray type=\"Float64\" Name=\"meshed\" format=\"ascii\">\n"
+    ));
+    for segment in segments {
+        w(format_args!("{}\n", u8::from(segment.meshed)));
+    }
+    w(format_args!(
+        "</DataArray>\n</CellData>\n</Piece>\n</PolyData>\n</VTKFile>\n"
+    ));
+    s
 }
 
 /// An ASCII VTU file of the cells `cells` (of the VTK type `vtk_type`) on the points `points`,
