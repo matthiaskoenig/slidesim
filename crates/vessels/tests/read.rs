@@ -252,8 +252,8 @@ fn every_inflow_terminal_carries_a_pressure() {
         let of_tree: Vec<_> = set.terminals.iter().filter(|t| t.tree == tree).collect();
         assert_eq!(of_tree.len(), 11, "{tree:?}");
         assert!(
-            of_tree.iter().all(|t| t.pressure_pa.is_some()),
-            "{tree:?} has a terminal without a pressure"
+            (of_tree.iter()).all(|t| t.pressure_pa.is_some_and(f64::is_finite)),
+            "{tree:?} has a terminal without a pressure that is a number"
         );
     }
 }
@@ -335,4 +335,56 @@ fn the_original_schema_states_the_flows_under_their_short_name() {
     write_fixture(&dir, 3, FixtureSchema::Original).unwrap();
     let set = VesselTrees::load(&dir).unwrap();
     assert!((set.terminals.iter()).any(|t| t.tree == TreeId::A && t.flow_um3_per_s.is_some()));
+}
+
+/// Copies the graph files of a set into `dir`, so that a test can rewrite one of them.
+fn copy_set(from: &Path, dir: &Path) {
+    std::fs::create_dir_all(dir.join("graphs")).unwrap();
+    for id in ["A", "P", "V", "B", "T"] {
+        let name = format!("graphs/{id}.arrow");
+        std::fs::copy(from.join(&name), dir.join(&name)).unwrap();
+    }
+}
+
+/// Rewrites a `float64` column of the Arrow IPC file at `path` as all NaN, which is what the
+/// generator writes in that column past the last node.
+fn fill_with_nan(path: &Path, name: &str) {
+    let batches: Vec<RecordBatch> = FileReader::try_new(std::fs::File::open(path).unwrap(), None)
+        .unwrap()
+        .map(|b| b.unwrap())
+        .collect();
+    let schema = batches[0].schema();
+    let k = schema.index_of(name).unwrap();
+    let mut out = Vec::new();
+    for batch in &batches {
+        let mut columns: Vec<ArrayRef> = batch.columns().to_vec();
+        columns[k] = Arc::new(Float64Array::from(vec![f64::NAN; batch.num_rows()]));
+        out.push(RecordBatch::try_new(schema.clone(), columns).unwrap());
+    }
+    let mut writer = FileWriter::try_new(std::fs::File::create(path).unwrap(), &schema).unwrap();
+    for batch in &out {
+        writer.write(batch).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn a_pressure_the_file_states_as_nan_is_absent() {
+    // The column is padded with NaN past the last node, so a NaN is the file saying nothing. A
+    // terminal must then carry no pressure at all, rather than one that is not a number: a NaN
+    // reaches `terminals.json` as a null and `terminals.vtu` as a value, and a study would take
+    // it for a condition.
+    let dir = scratch("nan-pressure");
+    copy_set(&testdata_set(), &dir);
+    fill_with_nan(&dir.join("graphs/A.arrow"), "nodes_pressures_mmHg");
+    let set = VesselTrees::load(&dir).unwrap();
+
+    let of_tree: Vec<_> = (set.terminals.iter())
+        .filter(|t| t.tree == TreeId::A)
+        .collect();
+    assert_eq!(of_tree.len(), 11);
+    assert!(
+        of_tree.iter().all(|t| t.pressure_pa.is_none()),
+        "a NaN reached a terminal as its pressure"
+    );
 }

@@ -113,7 +113,7 @@ pub struct RawTerminal {
 /// The key a node position is looked up by: its bits, so that a terminal of `T.arrow` matches the
 /// node of its tree holding exactly the same position. Both tables are read through
 /// [`points`], so both are snapped the same way before they are compared.
-fn node_key(at: [f64; 3]) -> [u64; 3] {
+pub(crate) fn node_key(at: [f64; 3]) -> [u64; 3] {
     at.map(f64::to_bits)
 }
 
@@ -124,6 +124,10 @@ pub struct VesselTrees {
     pub trees: Vec<RawTree>,
     /// Every terminal of every tree, as `T.arrow` lists them.
     pub terminals: Vec<RawTerminal>,
+    /// The pressure in Pa at each node of each tree, by the node's position in mm, for the trees
+    /// whose graph states one. `V` and `B` carry no pressure column, so no node of theirs is
+    /// here, and neither is a node the column leaves as NaN.
+    pub node_pressures_pa: HashMap<(TreeId, [u64; 3]), f64>,
 }
 
 /// What can go wrong reading a vessel set.
@@ -183,7 +187,16 @@ impl VesselTrees {
         let path = graphs.join("T.arrow");
         let batches = read_batches(&path)?;
         let terminals = read_terminals(&path, &batches, &pressures)?;
-        Ok(VesselTrees { trees, terminals })
+        // Kept beyond the terminals: the walls carry the same pressures to the file a viewer
+        // draws the trees from, which is where the gradient down a tree can be seen at all.
+        let node_pressures_pa = (pressures.iter())
+            .flat_map(|(&id, of_tree)| of_tree.iter().map(move |(&at, &pa)| ((id, at), pa)))
+            .collect();
+        Ok(VesselTrees {
+            trees,
+            terminals,
+            node_pressures_pa,
+        })
     }
 }
 
@@ -256,7 +269,10 @@ fn read_tree(
                     nodes.len(),
                 ));
             }
+            // Past the last node the column is padded with NaN, and a NaN is the file saying
+            // nothing: it must not reach a terminal as a pressure that is not a number.
             (nodes.iter().zip(&values))
+                .filter(|&(_, &mmhg)| mmhg.is_finite())
                 .map(|(&at, &mmhg)| (node_key(at), mmhg * PA_PER_MMHG))
                 .collect()
         }
