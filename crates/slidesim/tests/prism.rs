@@ -1,12 +1,12 @@
 //! The prism check of the runs (goal 3 of the 3D lobules), end to end through the binary: a 3D
-//! lobule with straight vessels (no jitter, `testdata/studies/lobules3d/prism.scene.json`, `H` =
-//! 20 um high) is a prism of the 2D lobule of the same plan and mesh sizes
+//! lobule with straight vessels (no jitter, `testdata/studies/lobules3d/prism.scene.json`, `H` (its
+//! `axial.height_um`) = 20 um high) is a prism of the 2D lobule of the same plan and mesh sizes
 //! (`prism2d.scene.json`), so the amounts and flows of its run over `H` agree with those of the
-//! same study on the 2D lobule: the outlet of a tracer through the central walls and its total
-//! mass (`prism_tracer.study.json`), and the S the cells of the SPT model take up
+//! same study on the 2D lobule: the outlet of a tracer through the central walls and its total mass
+//! (`prism_tracer.study.json`), and the S the cells of the SPT model take up
 //! (`prism_spt.study.json`), at every output within 1 % of the largest magnitude of the 2D values
-//! of it. Each run on one process; each deviation printed as a fraction of its bound, and the
-//! time of each run.
+//! of it. Each run on one process; each deviation printed as a fraction of its bound, and the time
+//! of each run.
 
 mod common;
 
@@ -14,10 +14,17 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use common::{assert_success, numbers, slidesim, summary_json, variant};
+use contracts::{MeshSource, Scene};
 use serde_json::Value;
 
-/// The height of the prism, in um.
-const H: f64 = 20.0;
+/// The height of the prism, `axial.height_um` of `prism.scene.json`, in um.
+fn height() -> f64 {
+    let scene = Scene::load(lobules3d("prism.scene.json")).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not a lobule scene: {scene:?}");
+    };
+    spec.axial().height_um
+}
 
 /// The bound of each comparison, relative to the largest magnitude of the 2D values.
 const BOUND: f64 = 0.01;
@@ -69,12 +76,13 @@ fn runs(study: &str, dir: &Path) -> [Value; 2] {
 fn fraction(name: &str, x2: &[f64], x3: &[f64]) -> f64 {
     assert_eq!(x2.len(), x3.len(), "{name}");
     let bound = BOUND * x2.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let h = height();
     let mut largest = 0.0_f64;
     for (k, (a, b)) in x2.iter().zip(x3).enumerate() {
-        let fraction = (b / H - a).abs() / bound;
+        let fraction = (b / h - a).abs() / bound;
         println!(
             "{name} [{k}]: 2D {a:.6e}, 3D / H {:.6e}, fraction of the bound {fraction:.4}",
-            b / H
+            b / h
         );
         largest = largest.max(fraction);
     }

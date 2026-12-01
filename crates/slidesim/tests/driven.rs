@@ -324,12 +324,14 @@ fn driven_conservation_on_generated_lobule() {
     assert_conserved(&summary_json(&out));
 }
 
-/// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the
-/// model as published), 10 and 100 (filling, then dying within minutes): the minimum of every
-/// field and of every state of the cells is not below zero at any output, the drive of the cells
-/// was never clamped at zero (the guard that never fires), and every interval balance closes to
-/// 1e-10 of its largest term; the summary counts the 15 split steps of the run and the passes
-/// over them, and the safety-net retakes of the fields next to their fallbacks.
+/// The SPT model on the toy lobule over 15 min with `f_metabolism` 1 (capacity-limited, the model
+/// as published), 10 and 100 (filling, then dying within minutes): the minimum of every field and
+/// of every state of the cells is not below zero at any output, the amount the steps added by
+/// setting values below zero within the tolerance of the solves to zero is within that tolerance of
+/// the amount of the field, the drive of the cells was never clamped at zero (the guard that never
+/// fires), and every interval balance closes to 1e-10 of its largest term; the summary counts the
+/// 15 split steps of the run and the passes over them, and the safety-net retakes of the fields
+/// next to their fallbacks.
 #[test]
 fn driven_non_negative() {
     for f in [1.0, 10.0, 100.0] {
@@ -349,6 +351,20 @@ fn driven_conservation_3d() {
     let dir = scratch("driven_conservation_3d");
     let out = dir.join("out");
     run(&testdata(LINEAR_3D), &out);
+    assert_conserved(&summary_json(&out));
+}
+
+/// [`driven_conservation_3d`] with the cells on the engine (`"solver": "engine"`, one model per
+/// cell, the records of the engine of the 3D geometry) in place of the batched kernel.
+#[test]
+fn driven_conservation_3d_engine() {
+    let dir = scratch("driven_conservation_3d_engine");
+    let study = variant(&testdata(LINEAR_3D), &dir, "engine", |doc| {
+        assert_eq!(doc["cells"]["solver"], "batched");
+        doc["cells"]["solver"] = json!("engine");
+    });
+    let out = dir.join("out");
+    run(&study, &out);
     assert_conserved(&summary_json(&out));
 }
 
@@ -410,6 +426,7 @@ fn non_negative(study: &str, test: &str, f: f64, ranks: usize) {
         c["passes"]["total"].as_u64().unwrap() >= 15,
         "f_metabolism {f}"
     );
+    let rtol = summary["solver"]["linear_rtol"].as_f64().unwrap();
     for id in ["S", "P"] {
         let field = &summary["fields"][id];
         for key in ["fallbacks", "recovered_steps", "shortened_attempts"] {
@@ -422,6 +439,24 @@ fn non_negative(study: &str, test: &str, f: f64, ranks: usize) {
                 "f_metabolism {f}, {id}: {residual:e} of {scale:e}"
             );
         }
+        // The minima above are those of the steps, which set the values below zero within the
+        // tolerance of the solves to zero: the amount this added over the run (its `positivity`
+        // over each interval) is within that tolerance of the largest amount of the field, so
+        // no step undershot.
+        let times = numbers(&field["times"]);
+        let clamped: f64 = field["mass_balance"].as_array().unwrap()[1..]
+            .iter()
+            .zip(times.windows(2))
+            .map(|(b, t)| b["positivity"].as_f64().unwrap() * (t[1] - t[0]))
+            .sum();
+        let mass = numbers(&field["total_mass"])
+            .iter()
+            .fold(0.0_f64, |m, x| m.max(*x));
+        eprintln!("f_metabolism {f}, {id}: set to zero {clamped:e} of the amount {mass:e}");
+        assert!(
+            clamped <= rtol * mass,
+            "f_metabolism {f}, {id}: set to zero {clamped:e} of {mass:e}"
+        );
     }
 }
 
@@ -649,7 +684,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
             points_by_position(&path(&parallel), "substrate.mM"),
         );
         assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-        let values = |p: &[([i64; 2], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
+        let values = |p: &[([i64; 3], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
         let fields = relative_difference(&values(&a), &values(&b));
         let path = |out: &Path| out.join(format!("cells_{last}.vtu"));
         let (a, b) = (
@@ -659,7 +694,7 @@ fn parity(study: &Path, dir: &Path) -> bool {
         let mut cells = 0.0_f64;
         for k in 0..names.len() {
             assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-            let column = |c: &[([i64; 2], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
+            let column = |c: &[([i64; 3], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
             cells = cells.max(relative_difference(&column(&a), &column(&b)));
         }
         eprintln!(

@@ -159,10 +159,11 @@ const FRONT_COURANT: f64 = 0.5;
 /// Peclet number 100 at the largest speed (`Pe = |w| h / (2 phi d)`, `h` the longest edge of the
 /// finest cells) and the step of the Courant number 0.5 there (`|w| dt / (phi h)`). The minimum of
 /// every step is non-negative: the solves leave values below zero within their tolerance (down to
-/// -1.1e-10 measured), which the steps set to zero (see `Problem::step_to`). SUPG,
-/// linear, undershot below the front by 12 % of the jump (measured minimum -0.118 at the first
-/// step, before algebraic flux correction replaced it). (The maximum exceeds 1 by up to 2 %: BDF2
-/// extrapolates the rising values at the top of the front, see [`discrete_maximum_principle`].)
+/// -1.1e-10 measured), which the steps set to zero (see `Problem::step_to`), and the amount this
+/// adds is within the tolerance of the solves of the amount in the domain. SUPG, linear, undershot
+/// below the front by 12 % of the jump (measured minimum -0.118 at the first step, before algebraic
+/// flux correction replaced it). (The maximum exceeds 1 by up to 2 %: BDF2 extrapolates the rising
+/// values at the top of the front, see [`discrete_maximum_principle`].)
 #[test]
 fn steep_front_stays_non_negative() {
     let p = Petsc::init(&[]).unwrap();
@@ -232,7 +233,18 @@ fn assert_steep_front_non_negative(p: &Petsc, study: &str) {
         problem.fallbacks()
     );
     // The front moved in: substance entered.
-    assert!(problem.total_mass().unwrap() > 0.0);
+    let mass = problem.total_mass().unwrap();
+    assert!(mass > 0.0);
+    // The minimum above is that of the steps, which take a step below the tolerance of the
+    // solves again with backward Euler and set the values below zero within it to zero: no step
+    // was taken again, and the amount the zeros added is within that tolerance of the amount in
+    // the domain, so no step undershot (an undershoot of the scheme is a fraction of the jump,
+    // see above). Measured: 4e-13 of it in 2D, none in 3D.
+    let clamped = problem.clamped_amount();
+    let rtol = problem.linear_rtol().unwrap();
+    println!("set to zero {clamped:e} of the amount {mass:e} (rtol {rtol:e})");
+    assert_eq!(problem.fallbacks(), 0);
+    assert!(clamped <= rtol * mass, "{clamped:e} of {mass:e}");
 }
 
 /// The length of `v`: `hypot` of its components, which in 2D (`v[2]` zero) is that of the plane.

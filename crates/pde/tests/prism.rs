@@ -1,11 +1,11 @@
 //! The prism check of the flow (goal 3 of the 3D lobules): a 3D lobule with straight vessels (no
-//! jitter, `testdata/studies/lobules3d/prism.scene.json`, `H` = 20 um high) is a prism of the 2D
-//! lobule of the same plan and mesh sizes (`prism2d.scene.json`), so its z-independent Darcy
-//! flow agrees with the 2D flow: the pressure at every node, the flows through the walls over
-//! `H`, and the L2 norm of the conservative velocity over `sqrt(H)`, each within 1 % of the
-//! largest magnitude of the 2D values of it, on both scenes meshed with walls of [`WALL`] um
-//! (finer than the 6 um of the scenes, which the runs of the binary use: there the pressure at
-//! the walls is at the bound, by the faceted walls of the two meshes).
+//! jitter, `testdata/studies/lobules3d/prism.scene.json`, `H` (its `axial.height_um`) = 20 um high)
+//! is a prism of the 2D lobule of the same plan and mesh sizes (`prism2d.scene.json`), so its
+//! z-independent Darcy flow agrees with the 2D flow: the pressure at every node, the flows through
+//! the walls over `H`, and the L2 norm of the conservative velocity over `sqrt(H)`, each within 1 %
+//! of the largest magnitude of the 2D values of it, on both scenes meshed with walls of [`WALL`] um
+//! (finer than the 6 um of the scenes, which the runs of the binary use: there the pressure at the
+//! walls is at the bound, by the faceted walls of the two meshes).
 //!
 //! The vertical velocity is gated by its convergence, not by 1 %: the spec's goal 3 bound of 1 %
 //! on the velocity is not reached at meshes of test size (the lowest-order velocity is O(h), on
@@ -29,8 +29,14 @@ use mesher::{Lobules, Lobules3d};
 use pde::Flow;
 use petsc::Petsc;
 
-/// The height of the prism, in um.
-const H: f64 = 20.0;
+/// The height of the prism, `axial.height_um` of `prism.scene.json`, in um.
+fn height() -> f64 {
+    let scene = Scene::load(lobules3d("prism.scene.json")).unwrap();
+    let MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not a lobule scene: {scene:?}");
+    };
+    spec.axial().height_um
+}
 
 /// The bound of each comparison, relative to the largest magnitude of the 2D values.
 const BOUND: f64 = 0.01;
@@ -360,16 +366,17 @@ fn prism_flow_matches_2d() {
     fractions.push((name.clone(), fraction(&name, pressure, BOUND * p2_max)));
 
     // The flows through the walls, over H.
+    let h = height();
     let (q2, q3) = (flow2.tag_flows(), flow3.tag_flows());
     let q2_max = q2.iter().fold(0.0_f64, |m, (_, q)| m.max(q.abs()));
     for tag in ["portal_wall", "central_wall"] {
         let of = |q: &[(String, f64)]| q.iter().find(|(t, _)| t == tag).unwrap().1;
         let (a, b) = (of(q2), of(q3));
-        println!("flow {tag}: 2D {a:.6e} um^2/s, 3D / H {:.6e} um^2/s", b / H);
+        println!("flow {tag}: 2D {a:.6e} um^2/s, 3D / H {:.6e} um^2/s", b / h);
         let name = format!("flow {tag} (um^2/s)");
         fractions.push((
             name.clone(),
-            fraction(&name, (b / H - a).abs(), BOUND * q2_max),
+            fraction(&name, (b / h - a).abs(), BOUND * q2_max),
         ));
     }
 
@@ -378,10 +385,10 @@ fn prism_flow_matches_2d() {
     let u3 = l2_norm(&flow3, &[0, 1, 2]);
     println!(
         "velocity L2 norms: 2D {u2:.6e}, 3D / sqrt(H) {:.6e}",
-        u3 / H.sqrt()
+        u3 / h.sqrt()
     );
     let name = "velocity L2 norm".to_string();
-    let deviation = (u3 / H.sqrt() - u2).abs();
+    let deviation = (u3 / h.sqrt() - u2).abs();
     fractions.push((name.clone(), fraction(&name, deviation, BOUND * u2)));
 
     // The vertical velocity converges to zero: `||u3_z|| / ||u3||` on walls of WALL um against

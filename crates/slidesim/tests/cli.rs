@@ -1004,7 +1004,7 @@ fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64)
         );
         assert_eq!(a.len(), b.len());
         assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-        let values = |p: &[([i64; 2], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
+        let values = |p: &[([i64; 3], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
         let fields = relative_difference(&values(&a), &values(&b));
         // The cells, element by element.
         let path = |out: &Path| out.join(format!("cells_{last}.vtu"));
@@ -1017,7 +1017,7 @@ fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64)
         let mut columns = Vec::new();
         for k in 0..cell_values.len() {
             assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-            let column = |c: &[([i64; 2], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
+            let column = |c: &[([i64; 3], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
             let difference = relative_difference(&column(&a), &column(&b));
             columns.push(format!("{} {difference:e}", cell_values[k]));
             cells = cells.max(difference);

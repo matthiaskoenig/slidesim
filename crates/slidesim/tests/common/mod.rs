@@ -242,9 +242,9 @@ fn vtu_ints(path: &Path, name: &str) -> Vec<Vec<i32>> {
         .collect()
 }
 
-/// The centroid of every cell of the `.vtu` file `path` (of its first two coordinates), in the
-/// order of the cell data.
-pub fn cell_centroids(path: &Path) -> Vec<[f64; 2]> {
+/// The centroid of every cell of the `.vtu` file `path` (x, y and z; z 0 in 2D), in the order of
+/// the cell data.
+pub fn cell_centroids(path: &Path) -> Vec<[f64; 3]> {
     let positions = raw_pieces(path, "Position");
     let connectivity = vtu_ints(path, "connectivity");
     let offsets = vtu_ints(path, "offsets");
@@ -260,10 +260,11 @@ pub fn cell_centroids(path: &Path) -> Vec<[f64; 2]> {
         for &end in offsets {
             let end = end as usize;
             let vertices = &connectivity[start..end];
-            let mut c = [0.0; 2];
+            let mut c = [0.0; 3];
             for &v in vertices {
-                c[0] += points[3 * v as usize];
-                c[1] += points[3 * v as usize + 1];
+                for (k, c) in c.iter_mut().enumerate() {
+                    *c += points[3 * v as usize + k];
+                }
             }
             centroids.push(c.map(|x| x / vertices.len() as f64));
             start = end;
@@ -274,10 +275,10 @@ pub fn cell_centroids(path: &Path) -> Vec<[f64; 2]> {
 
 /// The cell data `names` of the `.vtu` file `path` by cell, keyed by the centroid of the cell
 /// (rounded to 1e-6 um), so that the files of runs on different numbers of processes compare.
-pub fn cells_by_centroid(path: &Path, names: &[&str]) -> Vec<([i64; 2], Vec<f64>)> {
+pub fn cells_by_centroid(path: &Path, names: &[&str]) -> Vec<([i64; 3], Vec<f64>)> {
     let centroids = cell_centroids(path);
     let columns: Vec<Vec<f64>> = names.iter().map(|n| vtu_array(path, n)).collect();
-    let mut cells: Vec<([i64; 2], Vec<f64>)> = centroids
+    let mut cells: Vec<([i64; 3], Vec<f64>)> = centroids
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -289,18 +290,18 @@ pub fn cells_by_centroid(path: &Path, names: &[&str]) -> Vec<([i64; 2], Vec<f64>
     cells
 }
 
-/// The point data `name` of the `.vtu` file `path` by point, keyed by its coordinates (rounded
-/// to 1e-6 um), each point once (the pieces share points).
-pub fn points_by_position(path: &Path, name: &str) -> Vec<([i64; 2], f64)> {
+/// The point data `name` of the `.vtu` file `path` by point, keyed by its coordinates (x, y and
+/// z, rounded to 1e-6 um), each point once (the pieces share points).
+pub fn points_by_position(path: &Path, name: &str) -> Vec<([i64; 3], f64)> {
     let positions = vtu_array(path, "Position");
     let values = vtu_array(path, name);
     assert_eq!(positions.len(), 3 * values.len());
-    let mut points: Vec<([i64; 2], f64)> = positions
+    let mut points: Vec<([i64; 3], f64)> = positions
         .as_chunks::<3>()
         .0
         .iter()
         .zip(&values)
-        .map(|(x, &v)| ([x[0], x[1]].map(|x| (x * 1e6).round() as i64), v))
+        .map(|(x, &v)| (x.map(|x| (x * 1e6).round() as i64), v))
         .collect();
     points.sort_by_key(|a| a.0);
     points.dedup_by_key(|(key, _)| *key);
