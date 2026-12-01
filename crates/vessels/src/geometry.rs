@@ -14,7 +14,7 @@ use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
 
 use crate::random::Random;
-use crate::read::{TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees};
+use crate::read::{RawTree, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees};
 
 type P3 = [f64; 3];
 type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
@@ -89,15 +89,15 @@ impl Capsule {
 /// A terminal disc: the flat face where one tree exchanges with the tissue, in um.
 ///
 /// A capsule ends in a ball, not a flat cap, so the disc is not part of the plain capsule union
-/// and has to be made: the preterminal segment's lumen is truncated by the half-space behind the
+/// and has to be made: the lumen of the segment it ends is truncated by the half-space behind the
 /// disc, which turns the ball end into the disc.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Disc {
     /// The terminal node, in um.
     pub at: P3,
-    /// The unit normal, pointing out of the tree along the preterminal segment.
+    /// The unit normal, pointing out of the tree along the segment the disc ends.
     pub normal: P3,
-    /// The preterminal segment's radius, in um, which is also the disc's.
+    /// The radius of the segment the disc ends, in um, which is also the disc's.
     pub r: f64,
     /// The tree the disc belongs to, never [`TreeId::B`].
     pub tree: TreeId,
@@ -127,6 +127,9 @@ pub struct Vessels {
     swallowed: Vec<bool>,
     /// Per disc, whether another disc sits at the same point.
     coincident: Vec<bool>,
+    /// How many of `dropped` are at or above the cutoff and went only because the root could no
+    /// longer reach them.
+    unreachable: usize,
 }
 
 /// Its sizes, not its contents: a set of 10000 holds 85252 capsules and its index is not worth
@@ -143,19 +146,27 @@ impl std::fmt::Debug for Vessels {
 }
 
 impl Vessels {
-    /// The capsules of `raw`, in um, with a terminal disc for every terminal of `A`, `P` and `V`,
-    /// dropping every segment thinner than `cutoff_um` that no disc needs.
+    /// The capsules of `raw`, in um, pruned at `cutoff_um`, with a terminal disc at every leaf of
+    /// what survives except each tree's root.
     ///
     /// The cutoff is what makes the large sets meshable: the thinnest segments of a set of 10000
-    /// are far below the size a mesh of the whole block can resolve, and a wall they cannot
-    /// resolve is a wall the mesher would spend its budget on for nothing. A preterminal segment
-    /// is kept whatever its radius, so a disc is always attached to a wall and never a free
-    /// floating patch.
+    /// are far below the size a mesh of the whole block can resolve, and a wall it cannot resolve
+    /// is a wall the mesher would spend its budget on for nothing. It prunes rather than
+    /// punctures: a segment is kept when it is at or above the cutoff and the tree's root still
+    /// reaches it through segments which are, so what is left is a connected tree hanging off the
+    /// root, never a floating island behind a vessel which is gone.
+    ///
+    /// The terminals move with it. A terminal is a reference point where flow enters or leaves
+    /// the tissue, not a fixed point of the anatomy, so a terminal whose own vessel the cutoff
+    /// dropped moves up to the end of the vessel which carried it, and several terminals behind
+    /// one dropped vessel become one. At a cutoff of zero the discs are exactly the terminals the
+    /// table lists.
     ///
     /// Errors with [`VesselError::Geometry`] for a cutoff that is not finite and non-negative, for
     /// a segment whose radius is not finite and positive - a segment of zero length with no radius
-    /// column, for instance, whose radius cannot be derived from its volume - and for a terminal
-    /// that is not a node of its own tree, or whose preterminal segment has no direction.
+    /// column, for instance, whose radius cannot be derived from its volume - for a terminal that
+    /// is not a node of its own tree or is not a leaf of it, for a tree whose root cannot be told
+    /// apart, and for a cutoff which leaves a tree with no vessel at all.
     pub fn new(raw: &VesselTrees, cutoff_um: f64) -> Result<Vessels, VesselError> {
         if !(cutoff_um.is_finite() && cutoff_um >= 0.0) {
             return Err(VesselError::Geometry {
@@ -167,8 +178,9 @@ impl Vessels {
         // terminal can find the segment it ends.
         let mut all = Vec::new();
         let mut all_trees = Vec::new();
+        let mut nodes_of: Vec<[[u64; 3]; 2]> = Vec::new();
         let mut ends: HashMap<(TreeId, [u64; 3]), Vec<usize>> = HashMap::new();
-        for (id, _, segments) in &raw.trees {
+        for RawTree { id, segments, .. } in &raw.trees {
             for segment in segments {
                 let length_mm = {
                     let d = sub(segment.b, segment.a);
@@ -194,6 +206,7 @@ impl Vessels {
                 for node in [segment.a, segment.b] {
                     ends.entry((*id, key(node))).or_default().push(index);
                 }
+                nodes_of.push([key(segment.a), key(segment.b)]);
                 all.push(Capsule {
                     a: segment.a.map(|x| x * UM_PER_MM),
                     b: segment.b.map(|x| x * UM_PER_MM),
@@ -203,17 +216,20 @@ impl Vessels {
             }
         }
 
-        // One disc per terminal of A, P and V. The biliary tree is closed, so it has none and its
-        // capsules keep their ball ends.
-        let mut discs: Vec<Disc> = Vec::new();
-        let mut discs_of = vec![Vec::new(); all.len()];
-        let mut needed = vec![false; all.len()];
+        // The terminal table says where each tree exchanges, and it is checked against the
+        // trees, but it is the topology which places the discs: every leaf of what survives the
+        // cutoff, except the root. At a cutoff of zero those are exactly the leaves the table
+        // lists; above it a terminal whose own vessel is gone moves up to the end of the vessel
+        // which carried it, because a terminal is a reference point where flow enters or leaves,
+        // not a fixed point of the anatomy.
         let mut claimed: HashSet<(TreeId, [u64; 3])> = HashSet::new();
+        let mut listed: HashMap<TreeId, HashSet<[u64; 3]>> = HashMap::new();
         for terminal in &raw.terminals {
+            let node = (terminal.tree, key(terminal.at));
+            listed.entry(terminal.tree).or_default().insert(node.1);
             if terminal.tree == TreeId::B {
                 continue;
             }
-            let node = (terminal.tree, key(terminal.at));
             let Some(segments) = ends.get(&node) else {
                 return Err(VesselError::Geometry {
                     message: format!(
@@ -223,14 +239,13 @@ impl Vessels {
                     ),
                 });
             };
-            // A terminal is a leaf. A node where several segments of its own tree meet has no
-            // single preterminal segment, so the disc would take the normal and the radius of
-            // whichever segment the file happened to list first, silently.
+            // A terminal is a leaf. A node where several segments of its own tree meet is no leaf
+            // of it, so it is not a place the tree can end, and the table is wrong about it.
             if segments.len() != 1 {
                 return Err(VesselError::Geometry {
                     message: format!(
                         "tree {}: the terminal at {:?} mm is a node of {} segments of that tree, \
-                         so it is no leaf and its disc has no single preterminal segment",
+                         so it is no leaf and the tree does not end there",
                         terminal.tree.letter(),
                         terminal.at,
                         segments.len()
@@ -247,43 +262,145 @@ impl Vessels {
                     ),
                 });
             }
-            let index = segments[0];
-            let capsule = all[index];
-            let at = terminal.at.map(|x| x * UM_PER_MM);
-            let other = if capsule.a == at {
-                capsule.b
-            } else {
-                capsule.a
-            };
-            let axis = sub(at, other);
-            let length = dot(axis, axis).sqrt();
-            if length <= 0.0 || !length.is_finite() {
+        }
+
+        // The root of each tree: where it meets the rest of the circulation instead of the
+        // tissue. Only the file knows it, through `start_edge`; a set which states none leaves
+        // the cutoff to prune by radius alone, without the walk below.
+        let mut roots: HashMap<TreeId, [u64; 3]> = HashMap::new();
+        for RawTree { id, root, .. } in &raw.trees {
+            let Some(at) = root else { continue };
+            let node = key(*at);
+            if !ends.contains_key(&(*id, node)) {
                 return Err(VesselError::Geometry {
                     message: format!(
-                        "tree {}: the preterminal segment of the terminal at {:?} mm has no \
-                         length, so the disc has no normal",
-                        terminal.tree.letter(),
-                        terminal.at
+                        "tree {}: the root at {at:?} mm, which start_edge names, is not a node of \
+                         that tree",
+                        id.letter()
                     ),
                 });
             }
-            discs_of[index].push(discs.len());
-            needed[index] = true;
-            discs.push(Disc {
-                at,
-                normal: scale(axis, 1.0 / length),
-                r: capsule.r,
-                tree: terminal.tree,
-            });
+            roots.insert(*id, node);
         }
 
-        // The cutoff, which never drops a segment a disc sits on.
+        // The cutoff, walked from the root: a segment is kept when it is thick enough and the
+        // root still reaches it through segments which are. A thick segment behind a thin one is
+        // dropped with it, because no flow could reach it once the thin one is gone.
+        let mut kept = vec![false; all.len()];
+        for RawTree { id, segments, .. } in &raw.trees {
+            if segments.is_empty() {
+                continue;
+            }
+            match roots.get(id) {
+                // Walked from the root: a segment is kept when it is thick enough and the root
+                // still reaches it through segments which are.
+                Some(&root) => {
+                    let mut seen: HashSet<[u64; 3]> = HashSet::from([root]);
+                    let mut stack = vec![root];
+                    while let Some(node) = stack.pop() {
+                        for &i in ends.get(&(*id, node)).into_iter().flatten() {
+                            if kept[i] || all[i].r < cutoff_um {
+                                continue;
+                            }
+                            kept[i] = true;
+                            let [a, b] = nodes_of[i];
+                            let far = if a == node { b } else { a };
+                            if seen.insert(far) {
+                                stack.push(far);
+                            }
+                        }
+                    }
+                }
+                // No root to walk from, so the radius is the whole of the cutoff.
+                None => {
+                    for i in 0..all.len() {
+                        kept[i] |= all_trees[i] == *id && all[i].r >= cutoff_um;
+                    }
+                }
+            }
+            // A tree which exchanges must keep something to exchange through. The biliary tree
+            // is closed and only excludes volume, so losing it whole is a loss of volume, not of
+            // a boundary condition; a tree with no root exchanges nowhere either way.
+            if *id != TreeId::B
+                && listed.contains_key(id)
+                && !(0..all.len()).any(|i| kept[i] && all_trees[i] == *id)
+            {
+                return Err(VesselError::Geometry {
+                    message: format!(
+                        "tree {}: the radius cutoff of {cutoff_um} um leaves no vessel of it, so \
+                         it has no lumen and nowhere to exchange",
+                        id.letter()
+                    ),
+                });
+            }
+        }
+
+        // One disc per leaf of what survives, except the root. The biliary tree is closed, so it
+        // has none and its capsules keep their ball ends.
+        let mut degree: HashMap<(TreeId, [u64; 3]), usize> = HashMap::new();
+        for i in 0..all.len() {
+            if kept[i] {
+                for node in nodes_of[i] {
+                    *degree.entry((all_trees[i], node)).or_default() += 1;
+                }
+            }
+        }
+        let mut discs: Vec<Disc> = Vec::new();
+        let mut discs_of = vec![Vec::new(); all.len()];
+        let mut placed: HashSet<(TreeId, [u64; 3])> = HashSet::new();
+        for i in 0..all.len() {
+            let tree = all_trees[i];
+            if !kept[i] || tree == TreeId::B {
+                continue;
+            }
+            for (k, node) in nodes_of[i].into_iter().enumerate() {
+                // A leaf of the whole tree which the table does not list is where the tree meets
+                // the circulation, not the tissue: the root. A leaf the cutoff made is new, and
+                // it is where the terminals behind it have moved to.
+                let was_a_leaf = ends[&(tree, node)].len() == 1;
+                let is_a_terminal = listed.get(&tree).is_some_and(|set| set.contains(&node));
+                if degree[&(tree, node)] != 1
+                    || (was_a_leaf && !is_a_terminal)
+                    || !placed.insert((tree, node))
+                {
+                    continue;
+                }
+                let (at, other) = if k == 0 {
+                    (all[i].a, all[i].b)
+                } else {
+                    (all[i].b, all[i].a)
+                };
+                let axis = sub(at, other);
+                let length = dot(axis, axis).sqrt();
+                if !(length > 0.0 && length.is_finite()) {
+                    return Err(VesselError::Geometry {
+                        message: format!(
+                            "tree {}: the segment which ends at {at:?} um has no length, so its \
+                             disc has no normal",
+                            tree.letter()
+                        ),
+                    });
+                }
+                discs_of[i].push(discs.len());
+                discs.push(Disc {
+                    at,
+                    normal: scale(axis, 1.0 / length),
+                    r: all[i].r,
+                    tree,
+                });
+            }
+        }
+
         let mut capsules = Vec::with_capacity(all.len());
         let mut trees = Vec::with_capacity(all.len());
         let mut planes = Vec::with_capacity(all.len());
         let mut dropped = Vec::new();
+        let mut unreachable = 0usize;
         for (i, capsule) in all.into_iter().enumerate() {
-            if capsule.r < cutoff_um && !needed[i] {
+            if !kept[i] {
+                if capsule.r >= cutoff_um {
+                    unreachable += 1;
+                }
                 dropped.push(capsule);
                 continue;
             }
@@ -304,6 +421,7 @@ impl Vessels {
             planes,
             swallowed: Vec::new(),
             coincident: Vec::new(),
+            unreachable,
         };
         // A disc is swallowed when another lumen still covers the tissue side of it: then it is
         // not on the boundary of the tissue and its condition has nowhere to live.
@@ -388,7 +506,14 @@ impl Vessels {
         self.trees[i]
     }
 
-    /// How many segments the cutoff dropped.
+    /// How many of the dropped segments are at or above the cutoff, and went only because the
+    /// root could no longer reach them through segments which are.
+    pub fn unreachable(&self) -> usize {
+        self.unreachable
+    }
+
+    /// How many segments the cutoff dropped, those below it and those it cut off from the root
+    /// together.
     pub fn dropped_below_cutoff(&self) -> usize {
         self.dropped.len()
     }
@@ -423,7 +548,7 @@ impl Vessels {
     }
 
     /// Capsule `i` as it enters the union: its own distance, raised by the half-space behind each
-    /// disc that truncates it, so a preterminal lumen stops flat at its terminal.
+    /// disc that truncates it, so a lumen stops flat where its tree ends.
     fn contribution(&self, i: usize, x: P3) -> f64 {
         let mut distance = self.capsules[i].distance(x);
         for &disc in &self.planes[i] {

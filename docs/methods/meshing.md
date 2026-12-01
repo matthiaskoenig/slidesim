@@ -298,16 +298,41 @@ with no gap and no seam, which is what the design asks for. \(r\) is the file's 
 where there is one, otherwise \(r = \sqrt{V / (\pi L)}\) from the segment's volume and length;
 on the sets that state both these agree to 2e-7 relative.
 
-A segment thinner than `radius_cutoff_um` is dropped and left as tissue, unless a terminal sits on
-it: a preterminal segment is kept whatever its radius, so every disc has a wall to sit on and no
-terminal is lost to the cutoff. What the cutoff leaves out is measured and reported, not
-compensated.
+`radius_cutoff_um` prunes each tree rather than puncturing it. A segment is kept when its radius
+is at or above the cutoff **and** the tree's root still reaches it through segments which are, so
+a thick segment behind a thin one goes with the thin one: no flow could reach it once the thin one
+is gone, and leaving it would put a floating lumen in the tissue. The root is the node
+`start_edge` names, the one leaf of a tree which meets the rest of the circulation instead of the
+tissue; a set which states no root is pruned by radius alone. What the cutoff leaves out is
+measured and reported, not compensated.
 
-Every terminal of `A`, `P` and `V` becomes a disc: the plane through the terminal node, normal to
-its preterminal axis, of that segment's radius. The lumen of a preterminal segment is truncated at
-its own disc, \(\max(d_{\text{capsule}}, (x - c) \cdot n)\), so it stops flat at the terminal
-instead of ending in a ball, and the disc is a face of the tissue boundary. The biliary tree is
-closed: it has no terminal, keeps its ball ends, and only takes up room.
+The terminals move with the pruning. A terminal is a reference point where flow enters or leaves
+the tissue, not a fixed point of the anatomy, so the discs sit at the leaves of **what survives**:
+every node of the pruned tree with one segment left, except the root and except a leaf of the
+whole tree which the terminal table does not list. At a cutoff of zero those are exactly the
+terminals the table lists; above it, a terminal whose own vessel is gone has moved up to the end
+of the vessel which carried it, and the terminals behind one pruned vessel have become one. Each
+disc is the plane through its node, normal to the axis of the segment it ends, of that segment's
+radius, and that segment's lumen is truncated at it, \(\max(d_{\text{capsule}}, (x - c) \cdot
+n)\), so it stops flat at the terminal instead of ending in a ball and the disc is a face of the
+tissue boundary. The biliary tree is closed: it has no terminal, keeps its ball ends, and only
+takes up room.
+
+Because the cutoff decides the thinnest wall the mesh must resolve, it is also what decides how
+coarse the mesh may be: `wall_um` is capped at `MAX_WALL_OVER_RADIUS` times the thinnest kept
+radius, and pruning raises that radius. Measured on set 10 in the block
+`[[-15000, -15000, -15000], [120000, 120000, 25000]]`:
+
+| `radius_cutoff_um` | segments kept | terminals A/P/V | thinnest kept | `wall_um` | tetrahedra | serial |
+|---|---|---|---|---|---|---|
+| 0 | 100 of 100 | 13/13/13 | 264.2 um | 200 | 8,594,144 | 863 s |
+| 1000 | 58 | 1/13/13 | 1034.3 um | 827 | 1,982,129 | 516 s |
+| 1300 | 30 | 1/5/4 | 1303.1 um | 1042 | 1,000,095 | 198 s |
+| 1600 | 17 | 1/3/2 | 1641.8 um | 1313 | 524,778 | 115 s |
+
+A cutoff which leaves a tree that exchanges with no vessel at all is refused: it would have no
+lumen and nowhere to put its pressure. The biliary tree is exempt, because losing it whole costs
+volume, not a boundary condition.
 
 A disc is *swallowed* when another lumen still covers its tissue side, which the trees of these
 sets do often, because they are generated independently and pass through each other. A swallowed
@@ -318,8 +343,9 @@ at the same point, which makes the tag of a face between the two planes a compar
 near-zero distances. All three are counted and reported rather than hidden.
 
 A terminal at a node where several segments of its own tree meet is refused, and so is a terminal
-listed twice: neither has a single preterminal segment, so its disc would silently take the
-normal and the radius of whichever segment came first in the file.
+listed twice: the first is no leaf, so the tree does not end there, and the second would impose
+one condition on one disc twice. A root which `start_edge` names but which is no node of its tree
+is refused too.
 
 ### The size field and the tolerances
 
@@ -365,9 +391,11 @@ biliary tree's, and `block` for the six sides of the block.
 `quality.json` carries a `vessels` object: `union_mm3`, the volume of the lumina the mesh cut out,
 sampled on a jittered million-point grid rather than summed over the segments, which would count
 every joint twice and over-report by a third on these sets; `unmeshed_mm3`, the same measure of
-what the cutoff dropped; `below_cutoff`, how many segments those are; and `terminals`, one entry
-per tree with its terminals, how many another lumen swallowed, how many reach outside the block
-and how many share their point with another tree's. The mesher logs the unmeshed volume as a
+what the cutoff dropped; `below_cutoff`, how many segments those are; `unreachable`, how many of
+those were thick enough themselves and went only because the root no longer reaches them; and
+`terminals`, one entry per tree with how many terminals its table `listed`, how many it has after
+the cutoff, how many another lumen swallowed, how many reach outside the block and how many share
+their point with another tree's. The mesher logs the unmeshed volume as a
 fraction of the block as well.
 
 ## Verification
@@ -386,9 +414,9 @@ fraction of the block as well.
   and the refusals with their places (walls too close, a vessel reaching the border,
   a fold, a `wall_um` above 0.8 times the smaller radius, invalid input; proven or not).
 - The vessels (`crates/vessels/tests`): the radius from the volume against the generator's own,
-  both column shapes of the files, the signed distance and the union volume against the analytic
-  capsules, the cutoff keeping every preterminal segment, the discs and which of them are
-  swallowed, the domain passing the mesher's own checks with every tag present, and the refusals
+  both column shapes of the files, the root the start edge names, the signed distance and the
+  union volume against the analytic capsules, the cutoff pruning a tree back to its root and the
+  terminals moving to the leaves it leaves, the discs and which of them are swallowed, the domain passing the mesher's own checks with every tag present, and the refusals
   with their numbers (a `wall_um` too large for the thinnest wall, an `interior_um` the grid
   cannot reach, terminals outside the block without `clip`). The wiring through a scene is tested
   in `crates/mesh/tests/vessels.rs`, on a synthetic set written in the shape of the real files.

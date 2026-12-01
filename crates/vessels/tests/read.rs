@@ -70,12 +70,13 @@ fn reads_a_four_tree_set() {
     write_fixture(&dir, 3, FixtureSchema::Regenerated).unwrap();
     let trees = VesselTrees::load(&dir).unwrap();
 
-    let ids: Vec<TreeId> = trees.trees.iter().map(|(id, _, _)| *id).collect();
+    let ids: Vec<TreeId> = trees.trees.iter().map(|tree| tree.id).collect();
     assert_eq!(ids, vec![TreeId::A, TreeId::P, TreeId::V, TreeId::B]);
-    let inflow: Vec<bool> = trees.trees.iter().map(|(_, flag, _)| *flag).collect();
+    let inflow: Vec<bool> = trees.trees.iter().map(|tree| tree.is_inflow).collect();
     assert_eq!(inflow, vec![true, true, false, false]);
 
-    for (t, (_, _, segments)) in trees.trees.iter().enumerate() {
+    for (t, tree) in trees.trees.iter().enumerate() {
+        let segments = &tree.segments;
         assert_eq!(segments.len(), 3, "tree {t}");
         for (i, segment) in segments.iter().enumerate() {
             assert_eq!(segment.a, hub(t), "tree {t} segment {i}");
@@ -105,7 +106,7 @@ fn reads_the_regenerated_column_names() {
     write_fixture(&dir, 2, FixtureSchema::Regenerated).unwrap();
     let trees = VesselTrees::load(&dir).unwrap();
 
-    let segments = &trees.trees[0].2;
+    let segments = &trees.trees[0].segments;
     assert_eq!(segments[0].radius_mm, Some(radius_mm(0)));
     assert_eq!(segments[1].radius_mm, Some(radius_mm(1)));
     assert_eq!(segments[0].volume_l, volume_l(0));
@@ -118,7 +119,7 @@ fn reads_the_original_column_names() {
     write_fixture(&dir, 2, FixtureSchema::Original).unwrap();
     let trees = VesselTrees::load(&dir).unwrap();
 
-    let segments = &trees.trees[0].2;
+    let segments = &trees.trees[0].segments;
     assert_eq!(segments[0].radius_mm, None);
     assert_eq!(segments[1].radius_mm, None);
     assert_eq!(segments[0].volume_l, volume_l(0));
@@ -132,7 +133,7 @@ fn a_negative_zero_coordinate_is_snapped() {
     let trees = VesselTrees::load(&dir).unwrap();
 
     // The hub is written at z = -1.49e-07, which is a z of exactly 0 in the real files.
-    assert_eq!(trees.trees[0].2[0].a[2], 0.0);
+    assert_eq!(trees.trees[0].segments[0].a[2], 0.0);
 }
 
 #[test]
@@ -143,7 +144,7 @@ fn skips_self_loops_and_the_inlet_edge() {
 
     // `all_edges` holds the inlet edge, two real segments and one self-loop per terminal: five
     // edges, of which two are segments.
-    let segments = &trees.trees[0].2;
+    let segments = &trees.trees[0].segments;
     assert_eq!(segments.len(), 2);
     assert!(segments.iter().all(|segment| segment.a != segment.b));
 }
@@ -176,5 +177,16 @@ fn reports_the_t_schema_separately() {
             assert_eq!(column, "coordinates_1");
         }
         other => panic!("expected a Column error, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_root_of_a_tree_is_the_inner_node_of_its_start_edge() {
+    let dir = scratch("tree-root");
+    write_fixture(&dir, 3, FixtureSchema::Regenerated).unwrap();
+    let trees = VesselTrees::load(&dir).unwrap();
+
+    for (t, tree) in trees.trees.iter().enumerate() {
+        assert_eq!(tree.root, Some(hub(t)), "tree {t}");
     }
 }

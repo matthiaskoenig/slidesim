@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use vessels::{TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
+use vessels::{RawTree, TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
 
 fn main() {
     let Some(dir) = std::env::args().nth(1).map(PathBuf::from) else {
@@ -31,11 +31,18 @@ fn main() {
         }
     };
 
-    for (id, is_inflow, segments) in &set.trees {
+    for RawTree {
+        id,
+        is_inflow,
+        root,
+        segments,
+    } in &set.trees
+    {
         let volume_mm3: f64 = segments.iter().map(|s| s.volume_l).sum::<f64>() * VOLUME_UNIT_MM3;
         let radii = segments.iter().filter(|s| s.radius_mm.is_some()).count();
         println!(
-            "{} inflow={is_inflow} segments={} with radius_mm={radii} volume={volume_mm3:.1} mm^3",
+            "{} inflow={is_inflow} root={root:?} segments={} with radius_mm={radii} \
+             volume={volume_mm3:.1} mm^3",
             id.letter(),
             segments.len(),
         );
@@ -50,7 +57,7 @@ fn main() {
     // The sets that state a radius let the derivation be checked against the generator's own.
     let mut worst: f64 = 0.0;
     let mut stated_radii = 0usize;
-    for (_, _, segments) in &set.trees {
+    for RawTree { segments, .. } in &set.trees {
         for segment in segments {
             let Some(stated) = segment.radius_mm else {
                 continue;

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use contracts::{VesselSize, VesselSpec};
 use mesher::generate_volume;
-use vessels::{RawSegment, RawTerminal, TreeId, VesselTrees, Vessels};
+use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels};
 
 /// Micrometres per millimetre. The files are in mm, the geometry is in um.
 const MM: f64 = 1000.0;
@@ -34,42 +34,46 @@ fn four_trees() -> VesselTrees {
         |a: [f64; 3], b: [f64; 3], c: [f64; 3]| vec![segment(a, b, 80.0), segment(b, c, 50.0)];
     VesselTrees {
         trees: vec![
-            (
-                TreeId::A,
-                true,
-                tree(
+            RawTree {
+                id: TreeId::A,
+                is_inflow: true,
+                root: None,
+                segments: tree(
                     [100.0, 600.0, 150.0],
                     [300.0, 600.0, 150.0],
                     [500.0, 600.0, 150.0],
                 ),
-            ),
-            (
-                TreeId::P,
-                true,
-                tree(
+            },
+            RawTree {
+                id: TreeId::P,
+                is_inflow: true,
+                root: None,
+                segments: tree(
                     [600.0, 100.0, 150.0],
                     [600.0, 300.0, 150.0],
                     [600.0, 450.0, 150.0],
                 ),
-            ),
-            (
-                TreeId::V,
-                false,
-                tree(
+            },
+            RawTree {
+                id: TreeId::V,
+                is_inflow: false,
+                root: None,
+                segments: tree(
                     [1100.0, 600.0, 150.0],
                     [900.0, 600.0, 150.0],
                     [700.0, 600.0, 150.0],
                 ),
-            ),
-            (
-                TreeId::B,
-                false,
-                tree(
+            },
+            RawTree {
+                id: TreeId::B,
+                is_inflow: false,
+                root: None,
+                segments: tree(
                     [600.0, 1100.0, 150.0],
                     [600.0, 900.0, 150.0],
                     [600.0, 780.0, 150.0],
                 ),
-            ),
+            },
         ],
         terminals: vec![
             terminal(TreeId::A, [500.0, 600.0, 150.0]),
@@ -150,18 +154,33 @@ fn every_tag_is_present_and_its_dimension_is_right() {
 }
 
 #[test]
-fn a_cutoff_above_every_radius_leaves_discs_and_stubs() {
+fn a_cutoff_above_the_preterminal_segments_moves_the_discs_up() {
     let raw = four_trees();
-    let vessels = Vessels::new(&raw, 1000.0).unwrap();
+    let vessels = Vessels::new(&raw, 60.0).unwrap();
 
-    // The three preterminal segments survive whatever the cutoff says; the rest go.
-    assert_eq!(vessels.capsules().len(), 3);
-    assert_eq!(vessels.dropped_below_cutoff(), 5);
+    // Each tree is two segments, the preterminal one 50 um and the one behind it 80. The cutoff
+    // prunes the thin end of all four, and each tree now ends where that end was cut off.
+    assert_eq!(vessels.capsules().len(), 4);
+    assert_eq!(vessels.dropped_below_cutoff(), 4);
+    assert_eq!(vessels.unreachable(), 0);
     assert_eq!(vessels.discs().len(), 3);
+    for disc in vessels.discs() {
+        assert!((disc.r - 80.0).abs() < 1e-9, "{disc:?}");
+    }
+    assert_eq!(vessels.discs()[0].at, [300.0, 600.0, 150.0]);
 
     let spec = spec(1200.0, 1000.0, false);
     let (_, quality) = generate_volume(&vessels.domain(&spec).unwrap(), &mut |_| {}).unwrap();
     assert_eq!(quality.components, 1);
+}
+
+#[test]
+fn a_cutoff_above_every_radius_of_a_tree_is_refused() {
+    let Err(error) = Vessels::new(&four_trees(), 1000.0) else {
+        panic!("a cutoff above every radius should be refused");
+    };
+    let text = error.to_string();
+    assert!(text.contains("tree A") && text.contains("1000"), "{text}");
 }
 
 #[test]
@@ -245,11 +264,12 @@ fn a_cutoff_that_keeps_no_vessel_is_refused() {
     // Review Focus 4: a cutoff above every radius leaves nothing to cut the block with. The
     // domain must say so rather than hand the mesher an empty vessel set.
     let raw = VesselTrees {
-        trees: vec![(
-            TreeId::A,
-            true,
-            vec![segment([100.0, 100.0, 100.0], [500.0, 100.0, 100.0], 80.0)],
-        )],
+        trees: vec![RawTree {
+            id: TreeId::A,
+            is_inflow: true,
+            root: None,
+            segments: Vec::new(),
+        }],
         terminals: Vec::new(),
     };
     let vessels = Vessels::new(&raw, 1000.0).unwrap();

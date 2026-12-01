@@ -60,8 +60,12 @@ pub struct VesselReport {
     pub union_mm3: f64,
     /// The volume of the union of the vessels dropped below the radius cutoff, in mm^3.
     pub unmeshed_mm3: f64,
-    /// The number of vessel segments dropped below the radius cutoff.
+    /// The number of vessel segments the radius cutoff dropped, those below it and those it cut
+    /// off from their tree's root together.
     pub below_cutoff: usize,
+    /// How many of `below_cutoff` are at or above the cutoff themselves, and went only because
+    /// the root no longer reaches them through vessels which are.
+    pub unreachable: usize,
     /// The terminals of each tree that has them, in the order of the trees.
     pub terminals: Vec<TerminalReport>,
 }
@@ -73,7 +77,11 @@ pub struct VesselReport {
 pub struct TerminalReport {
     /// The letter of the tree.
     pub tree: String,
-    /// How many terminals the tree has.
+    /// How many terminals the tree's own table lists, before the radius cutoff moved any of
+    /// them up the tree.
+    pub listed: usize,
+    /// How many terminals the tree has after the cutoff: the leaves of what survived it, its
+    /// root apart.
     pub total: usize,
     /// How many of them another lumen covers.
     pub swallowed: usize,

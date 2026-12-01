@@ -519,11 +519,52 @@ surface claims within its own: the walls take a whole element, which is the allo
 already takes, and it costs a disc nothing because a disc claims first. Every other surface, here
 and in the lobules, has `crease_tol` equal to its `tol`.
 
-A terminal whose preterminal segment is below `r*` keeps that one segment as an explicit capsule
-stub, so the disc is always attached to a wall and never a free-floating patch that could trip
-`MesherError::Pieces`. The cutoff therefore never drops a terminal; only clipping at the box and
-being swallowed by another tree's lumen do, and those two counts are reported separately, with
-the coincident count beside them.
+#### The cutoff prunes, and the terminals move with it
+
+An earlier version of this section kept a sub-`r*` preterminal segment as an explicit capsule
+stub, so that every terminal of the file stayed exactly where the file put it. That is a dead
+end for the only thing the cutoff is for. `wall_um` is capped at `MAX_WALL_OVER_RADIUS` times the
+thinnest *kept* radius, so pinning the thinnest preterminal segments pins the thinnest kept
+radius, and the cutoff then changes the element count hardly at all: measured on set 10, the
+thinnest preterminal segment is 717.1 um whatever `radius_cutoff_um` says, `wall_um` is stuck at
+573, and the mesh never falls below about 2.5 million tetrahedra however much of the tree is
+dropped.
+
+So the cutoff prunes the tree instead. A segment is kept when its radius is at or above `r*` and
+the tree's root still reaches it through segments which are; a thick segment behind a thin one
+goes with the thin one, because no flow could reach it once the thin one is gone and leaving it
+would put a lumen in the tissue that nothing feeds. The root is the node `start_edge` names, the
+one leaf of a tree that meets the circulation rather than the tissue, resolved as the lower-degree
+end of that edge; a set that states none is pruned by radius alone.
+
+The terminals then follow the topology rather than the table. A disc sits at every leaf of what
+survives, except the root and except a leaf of the whole tree the table does not list. At `r* = 0`
+those are exactly the terminals the table lists, so nothing changes for the full-detail case; above
+it, a terminal whose own vessel is gone has moved up to the end of the vessel that carried it, and
+several terminals behind one pruned vessel have become one. This is what the user asked for in so
+many words: a terminal is a reference point where flow enters or leaves the tissue, not a fixed
+point of the anatomy. A disc is therefore always attached to a wall and never a free-floating
+patch that could trip `MesherError::Pieces`, and no terminal is lost - some are merged.
+
+Measured on set 10 in the block `[[-15000, -15000, -15000], [120000, 120000, 25000]]`, this is
+what the cutoff is worth:
+
+| `r*` | kept | terminals A/P/V | thinnest kept | `wall_um` | tetrahedra | serial |
+|---|---|---|---|---|---|---|
+| 0 | 100 | 13/13/13 | 264.2 um | 200 | 8,594,144 | 863 s |
+| 1000 | 58 | 1/13/13 | 1034.3 um | 827 | 1,982,129 | 516 s |
+| 1300 | 30 | 1/5/4 | 1303.1 um | 1042 | 1,000,095 | 198 s |
+| 1600 | 17 | 1/3/2 | 1641.8 um | 1313 | 524,778 | 115 s |
+
+A cutoff which leaves a tree that exchanges with nothing to exchange through is refused; the
+biliary tree is exempt, because losing it whole costs volume and not a boundary condition. A
+useful side effect: the coincident terminals of these sets, 12 of 13 per tree at `r* = 0`, are
+gone by `r* = 1300`, because the trees no longer reach the common points where they were
+generated to meet.
+
+Clipping at the box and being swallowed by another tree's lumen still lose a terminal, and those
+two counts are reported separately, with the coincident count and the table's own count beside
+them.
 
 #### The absolute-priority carve is dropped
 

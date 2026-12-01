@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use vessels::{RawSegment, TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
+use vessels::{RawSegment, RawTree, TreeId, VOLUME_UNIT_MM3, VesselTrees, Vessels, radius_um};
 
 /// Micrometres per millimetre. The files are in mm, the geometry is in um.
 const MM: f64 = 1000.0;
@@ -21,10 +21,30 @@ fn segment(a: [f64; 3], b: [f64; 3], radius_um: f64) -> RawSegment {
 fn arterial(segments: Vec<RawSegment>) -> VesselTrees {
     VesselTrees {
         trees: vec![
-            (TreeId::A, true, segments),
-            (TreeId::P, true, Vec::new()),
-            (TreeId::V, false, Vec::new()),
-            (TreeId::B, false, Vec::new()),
+            RawTree {
+                id: TreeId::A,
+                is_inflow: true,
+                root: None,
+                segments,
+            },
+            RawTree {
+                id: TreeId::P,
+                is_inflow: true,
+                root: None,
+                segments: Vec::new(),
+            },
+            RawTree {
+                id: TreeId::V,
+                is_inflow: false,
+                root: None,
+                segments: Vec::new(),
+            },
+            RawTree {
+                id: TreeId::B,
+                is_inflow: false,
+                root: None,
+                segments: Vec::new(),
+            },
         ],
         terminals: Vec::new(),
     }
@@ -146,35 +166,43 @@ fn the_cutoff_drops_only_thin_capsules() {
     assert_eq!(some.dropped_below_cutoff(), 1);
     assert!(some.capsules().iter().all(|c| c.r >= 50.0));
 
+    // These segments are a bare set with no terminal and so no root, which the cutoff prunes by
+    // radius alone: above every radius it leaves nothing, and that is not an error here because
+    // nothing in this set exchanges with the tissue.
     let none = Vessels::new(&raw, 2000.0).unwrap();
     assert_eq!(none.capsules().len(), 0);
     assert_eq!(none.dropped_below_cutoff(), 3);
+    assert_eq!(none.unreachable(), 0);
 }
 
 #[test]
 fn every_capsule_keeps_its_tree() {
     let raw = VesselTrees {
         trees: vec![
-            (
-                TreeId::A,
-                true,
-                vec![segment([0.0; 3], [100.0, 0.0, 0.0], 10.0)],
-            ),
-            (
-                TreeId::P,
-                true,
-                vec![segment([0.0; 3], [0.0, 100.0, 0.0], 10.0)],
-            ),
-            (
-                TreeId::V,
-                false,
-                vec![segment([0.0; 3], [0.0, 0.0, 100.0], 10.0)],
-            ),
-            (
-                TreeId::B,
-                false,
-                vec![segment([0.0; 3], [-100.0, 0.0, 0.0], 10.0)],
-            ),
+            RawTree {
+                id: TreeId::A,
+                is_inflow: true,
+                root: None,
+                segments: vec![segment([0.0; 3], [100.0, 0.0, 0.0], 10.0)],
+            },
+            RawTree {
+                id: TreeId::P,
+                is_inflow: true,
+                root: None,
+                segments: vec![segment([0.0; 3], [0.0, 100.0, 0.0], 10.0)],
+            },
+            RawTree {
+                id: TreeId::V,
+                is_inflow: false,
+                root: None,
+                segments: vec![segment([0.0; 3], [0.0, 0.0, 100.0], 10.0)],
+            },
+            RawTree {
+                id: TreeId::B,
+                is_inflow: false,
+                root: None,
+                segments: vec![segment([0.0; 3], [-100.0, 0.0, 0.0], 10.0)],
+            },
         ],
         terminals: Vec::new(),
     };

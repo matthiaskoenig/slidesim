@@ -55,6 +55,23 @@ impl TreeId {
     }
 }
 
+/// One tree of a vessel set: its segments, which way it flows, and where it meets the rest of
+/// the circulation.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RawTree {
+    /// Which tree this is.
+    pub id: TreeId,
+    /// Whether the tree carries blood into the tissue (`A` and `P`) or out of it (`V` and `B`).
+    pub is_inflow: bool,
+    /// Where the tree meets the rest of the circulation, in mm: the endpoint of `start_edge`
+    /// which is a node of the tree. The other endpoint is not a node of it, which is what marks
+    /// that edge as the inlet rather than a vessel. `None` where `start_edge` names no node of
+    /// the tree, which leaves the tree without a root and so without a direction.
+    pub root: Option<[f64; 3]>,
+    /// The tree's vessels, each between two of its nodes.
+    pub segments: Vec<RawSegment>,
+}
+
 /// One vessel segment, as the file gives it: the two node positions it runs between, in mm, and
 /// its volume in litres. `radius_mm` is present only in the sets that carry a `radius_mm` column;
 /// for the others the radius is derived from the volume and the length.
@@ -82,8 +99,8 @@ pub struct RawTerminal {
 /// A whole vessel set: the four trees with their segments, and every tree's terminals.
 #[derive(Clone, Debug)]
 pub struct VesselTrees {
-    /// The four trees in the order of [`TreeId::ALL`], each with its inflow flag and its segments.
-    pub trees: Vec<(TreeId, bool, Vec<RawSegment>)>,
+    /// The four trees in the order of [`TreeId::ALL`].
+    pub trees: Vec<RawTree>,
     /// Every terminal of every tree, as `T.arrow` lists them.
     pub terminals: Vec<RawTerminal>,
 }
@@ -166,11 +183,7 @@ fn read_batches(path: &Path) -> Result<Vec<RecordBatch>, VesselError> {
 }
 
 /// One tree file: its inflow flag and the segments of `all_edges` that are real vessels.
-fn read_tree(
-    id: TreeId,
-    path: &Path,
-    batches: &[RecordBatch],
-) -> Result<(TreeId, bool, Vec<RawSegment>), VesselError> {
+fn read_tree(id: TreeId, path: &Path, batches: &[RecordBatch]) -> Result<RawTree, VesselError> {
     let is_inflow = first_bool(&require(batches, "is_inflow", path)?, "is_inflow", path)?;
     let node_ids = ints(&require(batches, "nodes_ids", path)?, "nodes_ids", path)?;
     let nodes = points(
@@ -179,6 +192,7 @@ fn read_tree(
         path,
     )?;
     let edges = pairs(&require(batches, "all_edges", path)?, "all_edges", path)?;
+    let start = pairs(&require(batches, "start_edge", path)?, "start_edge", path)?;
 
     // The sets regenerated in 2026 name the units in the column; the older ones do not. Both
     // shapes are read, and only the volume is required: a radius the file does not state is
@@ -219,6 +233,7 @@ fn read_tree(
 
     let index: HashMap<i64, usize> = node_ids.iter().copied().zip(0..).collect();
     let mut segments = Vec::with_capacity(edges.len());
+    let mut degree: HashMap<usize, usize> = HashMap::new();
     for (i, edge) in edges.iter().enumerate() {
         // `all_edges` carries one self-loop per terminal and one inlet edge whose outer node is
         // not a node of the tree. Neither is a vessel.
@@ -228,6 +243,8 @@ fn read_tree(
         let (Some(&a), Some(&b)) = (index.get(&edge[0]), index.get(&edge[1])) else {
             continue;
         };
+        *degree.entry(a).or_default() += 1;
+        *degree.entry(b).or_default() += 1;
         segments.push(RawSegment {
             a: nodes[a],
             b: nodes[b],
@@ -235,7 +252,23 @@ fn read_tree(
             radius_mm: radii.as_ref().map(|radii| radii[i]),
         });
     }
-    Ok((id, is_inflow, segments))
+
+    // `start_edge` names the vessel where the tree meets the rest of the circulation. Its outer
+    // end is the root: the one leaf of the tree which exchanges with nothing, and the node every
+    // other one is reached from. Of its two nodes that is the one of the lower degree, which is
+    // the leaf against the bifurcation at the other end; a set whose start edge names only one
+    // node of the tree, as the test fixture's does, leaves that node.
+    let root = (start.iter().flatten())
+        .filter_map(|id| index.get(id).copied())
+        .filter(|i| degree.contains_key(i))
+        .min_by_key(|i| degree[i])
+        .map(|i| nodes[i]);
+    Ok(RawTree {
+        id,
+        is_inflow,
+        root,
+        segments,
+    })
 }
 
 /// `T.arrow`: four coordinate columns and four affiliation columns, one terminal unit per row.

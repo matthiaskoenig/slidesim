@@ -6,7 +6,7 @@
     "format": "vessels",
     "path": "Rectangle_quad_10",
     "bounds_um": [[-15000, -15000, -15000], [120000, 120000, 25000]],
-    "radius_cutoff_um": 0,
-    "size": {"wall_um": 200.0, "interior_um": 5000.0}
+    "radius_cutoff_um": 1300,
+    "size": {"wall_um": 1042.0, "interior_um": 20000.0}
   }
 }

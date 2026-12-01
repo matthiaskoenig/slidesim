@@ -1,6 +1,6 @@
 //! The terminal discs: the flat faces where a tree exchanges with the tissue.
 
-use vessels::{RawSegment, RawTerminal, TreeId, VesselTrees, Vessels};
+use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels};
 
 /// Micrometres per millimetre. The files are in mm, the geometry is in um.
 const MM: f64 = 1000.0;
@@ -23,15 +23,26 @@ fn terminal(tree: TreeId, at: [f64; 3]) -> RawTerminal {
     }
 }
 
+/// One tree, with no root of its own: `Vessels::new` then takes the leaf which no terminal
+/// claims, which is what the sets without a usable `start_edge` need.
+fn tree(id: TreeId, is_inflow: bool, segments: Vec<RawSegment>) -> RawTree {
+    RawTree {
+        id,
+        is_inflow,
+        root: None,
+        segments,
+    }
+}
+
 /// A vessel set from one list of segments per tree, and the terminals.
 fn set(trees: [Vec<RawSegment>; 4], terminals: Vec<RawTerminal>) -> VesselTrees {
     let [a, p, v, b] = trees;
     VesselTrees {
         trees: vec![
-            (TreeId::A, true, a),
-            (TreeId::P, true, p),
-            (TreeId::V, false, v),
-            (TreeId::B, false, b),
+            tree(TreeId::A, true, a),
+            tree(TreeId::P, true, p),
+            tree(TreeId::V, false, v),
+            tree(TreeId::B, false, b),
         ],
         terminals,
     }
@@ -128,7 +139,7 @@ fn b_has_no_discs() {
 }
 
 #[test]
-fn a_sub_cutoff_terminal_keeps_its_stub() {
+fn a_cutoff_above_a_preterminal_segment_moves_its_terminal_up() {
     let raw = set(
         [
             vec![
@@ -143,12 +154,80 @@ fn a_sub_cutoff_terminal_keeps_its_stub() {
     );
     let vessels = Vessels::new(&raw, 50.0).unwrap();
 
-    // The terminal segment is below the cutoff but is kept, so the disc sits on a wall.
-    assert_eq!(vessels.capsules().len(), 2);
-    assert_eq!(vessels.dropped_below_cutoff(), 0);
+    // The thin end is gone, and the terminal moved to the new end of the tree: the disc sits on
+    // the segment which survived, with its radius, and the lumen stops there.
+    assert_eq!(vessels.capsules().len(), 1);
+    assert_eq!(vessels.dropped_below_cutoff(), 1);
     assert_eq!(vessels.discs().len(), 1);
-    assert!((vessels.discs()[0].r - 10.0).abs() < 1e-9);
-    assert!(vessels.distance([155.0, 0.0, 0.0]) < 0.0);
+    assert_eq!(vessels.discs()[0].at, [100.0, 0.0, 0.0]);
+    assert!((vessels.discs()[0].r - 200.0).abs() < 1e-9);
+    assert!(vessels.distance([95.0, 0.0, 0.0]) < 0.0);
+    assert!(vessels.distance([105.0, 0.0, 0.0]) > 0.0);
+}
+
+#[test]
+fn a_segment_the_root_cannot_reach_through_kept_vessels_is_dropped() {
+    let mut raw = set(
+        [
+            vec![
+                segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 200.0),
+                segment([100.0, 0.0, 0.0], [160.0, 0.0, 0.0], 10.0),
+                segment([160.0, 0.0, 0.0], [260.0, 0.0, 0.0], 300.0),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        vec![terminal(TreeId::A, [260.0, 0.0, 0.0])],
+    );
+    raw.trees[0].root = Some([0.0, 0.0, 0.0]);
+    let vessels = Vessels::new(&raw, 50.0).unwrap();
+
+    // The last segment is well above the cutoff, but the only way to it is the thin one the
+    // cutoff dropped. No flow could reach it, so it is not lumen either.
+    assert_eq!(vessels.capsules().len(), 1);
+    assert_eq!(vessels.dropped_below_cutoff(), 2);
+    assert_eq!(vessels.discs().len(), 1);
+    assert_eq!(vessels.discs()[0].at, [100.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_cutoff_that_leaves_a_tree_without_a_vessel_is_refused() {
+    let raw = set(
+        [
+            vec![segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 10.0)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        vec![terminal(TreeId::A, [100.0, 0.0, 0.0])],
+    );
+    let Err(error) = Vessels::new(&raw, 50.0) else {
+        panic!("a cutoff above every segment of a tree should be refused");
+    };
+    let text = error.to_string();
+    assert!(text.contains("tree A"), "{text}");
+    assert!(text.contains("50"), "{text}");
+}
+
+#[test]
+fn a_root_which_is_not_a_node_of_its_tree_is_refused() {
+    let mut raw = set(
+        [
+            vec![segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 200.0)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        vec![terminal(TreeId::A, [100.0, 0.0, 0.0])],
+    );
+    raw.trees[0].root = Some([9.0, 9.0, 9.0]);
+
+    let Err(error) = Vessels::new(&raw, 0.0) else {
+        panic!("a root which is no node of the tree should be refused");
+    };
+    let text = error.to_string();
+    assert!(text.contains("tree A") && text.contains("root"), "{text}");
 }
 
 #[test]

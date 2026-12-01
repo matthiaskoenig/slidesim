@@ -621,6 +621,7 @@ pub fn mesh_serial(
                     .collect();
                 mesher::TerminalReport {
                     tree: tree.letter().to_string(),
+                    listed: (set.terminals.iter()).filter(|t| t.tree == tree).count(),
                     total: mine.len(),
                     swallowed: mine.iter().filter(|&&i| trees.is_swallowed(i)).count(),
                     clipped: (mine.iter())
@@ -633,25 +634,34 @@ pub fn mesh_serial(
                 union_mm3: trees.union_volume_um3() / 1e9,
                 unmeshed_mm3: trees.unmeshed_volume_um3() / 1e9,
                 below_cutoff: trees.dropped_below_cutoff(),
+                unreachable: trees.unreachable(),
                 // The biliary tree is closed and has no terminal, so it has no line.
                 terminals: [vessels::TreeId::A, vessels::TreeId::P, vessels::TreeId::V]
                     .map(of_tree)
                     .to_vec(),
             };
             log(&format!(
-                "vessels: {} segments meshed, {} below the cutoff; lumina {:.0} mm^3, of which \
-                 {:.0} mm^3 ({:.2} % of the block) too thin to mesh",
+                "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
+                 enough but cut off from the root); lumina {:.0} mm^3, of which {:.0} mm^3 \
+                 ({:.2} % of the block) too thin to mesh",
                 trees.capsules().len(),
                 report.below_cutoff,
+                report.unreachable,
                 report.union_mm3,
                 report.unmeshed_mm3,
                 100.0 * report.unmeshed_mm3 / block_mm3,
             ));
             for tree in &report.terminals {
                 log(&format!(
-                    "vessels: tree {}: {} terminals, {} swallowed by another lumen, {} reaching \
-                     outside the block, {} sharing a point with another tree's",
-                    tree.tree, tree.total, tree.swallowed, tree.clipped, tree.coincident
+                    "vessels: tree {}: {} terminals of the {} its table lists, {} swallowed by \
+                     another lumen, {} reaching outside the block, {} sharing a point with \
+                     another tree's",
+                    tree.tree,
+                    tree.total,
+                    tree.listed,
+                    tree.swallowed,
+                    tree.clipped,
+                    tree.coincident
                 ));
             }
 

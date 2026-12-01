@@ -262,28 +262,32 @@ target/debug/slidesim mesh testdata/studies/vessels/vessels_10.scene.json --out 
 ```
 
 Before the lines of the mesher it prints what the vessels cost: the volume of the lumina, how much
-of it the radius cutoff left unmeshed, and, per tree, how many terminals carry no boundary face of
-their own because another lumen covers them, because they reach outside the block, or because
-another tree's terminal sits at the same point.
+of it the radius cutoff pruned away, and, per tree, how many terminals it has against how many its
+table lists, and how many of them carry no boundary face of their own because another lumen covers
+them, because they reach outside the block, or because another tree's terminal sits at the same
+point.
 
 ```text
-vessels: 100 segments meshed, 0 below the cutoff; lumina 6357 mm^3, of which 0 mm^3 (0.00 % of the block) too thin to mesh
-vessels: tree A: 13 terminals, 13 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
-vessels: tree P: 13 terminals, 12 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
-vessels: tree V: 13 terminals, 13 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
-meshing: background box: 8100 vertices, 40368 tetrahedra (0.0 s)
-meshing: adapted: 59320 vertices, 346065 tetrahedra (4.5 s)
-meshing: cut 1 of 2: 202870 vertices, 1127197 tetrahedra (28.1 s)
-meshing: cut 2 of 2: 1620982 vertices, 8594144 tetrahedra (843.4 s)
-meshing: tagged: 399034 boundary faces on 145 surfaces (846.2 s)
-meshing: quality: 8594144 tetrahedra measured (862.8 s)
-mesh: 8594144 tetrahedra, 1620982 vertices, dihedral angles 0.12 to 178.80 deg, 100.0 % at least 15 deg, wall deviation / tol 0.87, edge length / size 0.00 to 1.48
+vessels: 30 segments meshed, 70 pruned by the cutoff (0 of them still thick enough but cut off from the root); lumina 4906 mm^3, of which 1437 mm^3 (0.20 % of the block) too thin to mesh
+vessels: tree A: 1 terminals of the 13 its table lists, 1 swallowed by another lumen, 0 reaching outside the block, 0 sharing a point with another tree's
+vessels: tree P: 5 terminals of the 13 its table lists, 1 swallowed by another lumen, 0 reaching outside the block, 0 sharing a point with another tree's
+vessels: tree V: 4 terminals of the 13 its table lists, 1 swallowed by another lumen, 0 reaching outside the block, 0 sharing a point with another tree's
+meshing: background box: 300 vertices, 972 tetrahedra (0.0 s)
+meshing: adapted: 9211 vertices, 51736 tetrahedra (3.2 s)
+meshing: cut 1 of 2: 50179 vertices, 278141 tetrahedra (22.0 s)
+meshing: cut 2 of 2: 187037 vertices, 1000095 tetrahedra (178.7 s)
+meshing: tagged: 40616 boundary faces on 46 surfaces (179.3 s)
+meshing: quality: 1000095 tetrahedra measured (182.6 s)
+mesh: 1000095 tetrahedra, 187037 vertices, dihedral angles 0.54 to 162.57 deg, 100.0 % at least 15 deg, wall deviation / tol 0.96, edge length / size 0.01 to 1.49
 ```
 
-This is the smallest of the four sets and it already takes 14 minutes, 1.8 GB and 8.6 million
-tetrahedra, and writes 820 MB into `DIR`. A 135 mm block resolved to 200 um at the thinnest wall
-is simply a large mesh; the sizes in the scene are the ones the refusals below allow, not a
-choice.
+The example scene prunes at 1300 um, which costs three minutes, 640 MB and a million tetrahedra,
+and writes 87 MB into `DIR`. The cutoff is what buys that: it decides the thinnest wall the mesh
+has to resolve, so it decides `wall_um`, and `wall_um` decides the size of the mesh. The same
+block with no cutoff at all needs `wall_um` 200, and then it is 8.6 million tetrahedra, 14 minutes
+and 1.8 GB. What the cutoff costs in exchange is detail: 70 of the 100 segments are left as
+tissue, a fifth of the lumen volume with them, and the three trees exchange through 10 terminals
+instead of 39.
 
 `DIR` is created if missing; the four files in it are overwritten.
 
@@ -292,7 +296,7 @@ choice.
 | `mesh.json` | 2D: `vertices` (`[x, y]` in um), `triangles` (three vertex indices, counterclockwise), `triangle_tags` (the index of the area tag of each triangle), `edges` (the tagged edges, `[a, b]` with `a < b`, one entry per edge and tag), `edge_tags` (the index of the tag of each), and `tags` (`name`, `value` and `dim`: 2 for an area tag, 1 for an edge tag). 3D: `vertices` (`[x, y, z]`), `tetrahedra` (four vertex indices, positively oriented), `tetrahedron_tags`, `faces` (the tagged boundary faces, `[a, b, c]` ascending, one entry per face and tag), `face_tags`, and `tags` (`dim` 3 for a volume tag, 2 for a face tag) |
 | `mesh.vtu` | for ParaView: one cell array per tag of the cells (area tags in 2D, volume tags in 3D), named after it, with the value of the tag in its cells and NaN elsewhere |
 | `faces.vtu` | for ParaView: the tagged edges (2D, lines) or faces (3D, triangles) of `mesh.json` on its points (z 0 in 2D), one cell per entry of `edges` or `faces`, and one cell array per edge or face tag, named after it, with the value of the tag in its cells and NaN elsewhere; ASCII. With a threshold on an array ParaView shows the walls of one tag |
-| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh), and for a mesh of vessel trees `vessels` (`union_mm3`, the volume of the lumina; `unmeshed_mm3`, the volume of the vessels below the radius cutoff; `below_cutoff`, how many segments those are; and `terminals`, one entry per inflow or draining tree with its `tree`, `total`, `swallowed` and `clipped`), which is absent for every other mesh. Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
+| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh), and for a mesh of vessel trees `vessels` (`union_mm3`, the volume of the lumina; `unmeshed_mm3`, the volume of the vessels the radius cutoff pruned; `below_cutoff`, how many segments those are, and `unreachable`, how many of them the cutoff only cut off from their root; and `terminals`, one entry per inflow or draining tree with its `tree`, `listed`, `total`, `swallowed`, `clipped` and `coincident`), which is absent for every other mesh. Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
 
 ## In the browser
 
