@@ -53,6 +53,7 @@ fn run(study: &Path, out: &Path) {
         status,
         stdout,
         stderr,
+        ..
     } = run_with_timeout(cmd);
     assert!(
         status.is_some_and(|s| s.success()),

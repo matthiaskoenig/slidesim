@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
-use test_support::{Mpiexec, Run, run_with_timeout, timeout};
+use test_support::{Mpiexec, Run, run_with_timeout};
 
 /// `slidesim` with `args`, on one process, without `LD_LIBRARY_PATH` (it finds PETSc and libCEED
 /// by its rpath) and with the C compiler cache [`c_cache`].
@@ -63,7 +63,7 @@ pub fn finished(run: Run) -> Run {
     assert!(
         run.status.is_some(),
         "timed out after {:?}:\n{}\n{}",
-        timeout(),
+        run.limit,
         run.stdout,
         run.stderr
     );

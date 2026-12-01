@@ -57,14 +57,14 @@ cargo test --doc --workspace    # doctests, among them compile_fail tests
 
 `.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
 when other tests take their CPUs, and ends a test which hangs after ten minutes. A test which runs
-a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min
-(`test_support::timeout`), so that a hang ends with all its processes first. Both times scale with
-`SLIDESIM_TEST_TIMEOUT_SCALE` (a whole number, default 1): `scripts/check.sh` sets it to the
-1-minute load of the machine per CPU of `PROC_CPUS`, rounded up and at least 1, and runs nextest
-with a copy of its configuration whose `slow-timeout` periods it scales alike (as it does the time
-limit of each step), so that a loaded machine slows the tests down without failing them; it
-prints the factor first. Set it by hand to run the suite on a loaded machine without the
-script. The tests which
+a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
+1-minute load of the machine per CPU of the test when the run starts, rounded up
+(`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor), so
+that a hang ends with all its processes first and a loaded machine slows the runs without failing
+them. `scripts/check.sh` runs nextest with a copy of its configuration whose `slow-timeout`
+periods, and the time limit of each step, it scales by the load per CPU of `PROC_CPUS` when it
+starts, at least by 3 (`SCALE` overrides it): these are backstops for a hang in a test's own
+process, and the load may rise while the suite runs. It prints the factor first. The tests which
 compare runs on several threads (`*_across_threads`, and the pool of `crates/parallel`) are its
 test group `across-threads`, one at a time: each takes as many CPUs as it has threads. The other
 tests run on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,

@@ -23,8 +23,7 @@
 //!
 //! A test which starts `mpiexec` needs an entry in `.config/nextest.toml` (`threads-required`,
 //! one test thread per process). [`timeout`] stays below nextest's `slow-timeout` there, so that
-//! it ends a hanging `mpiexec` with all its processes; both scale with
-//! `SLIDESIM_TEST_TIMEOUT_SCALE` ([`TIMEOUT_SCALE`]).
+//! it ends a hanging `mpiexec` with all its processes; both scale with the load of the machine.
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
@@ -42,28 +41,35 @@ pub const TEST_THREADS: &str = "SLIDESIM_TEST_THREADS";
 /// Set in the runs [`on_threads`] starts: the file of the results of the run.
 const TEST_OUT: &str = "SLIDESIM_TEST_OUT";
 
-/// The factor of [`timeout`], a whole number of at least 1 (default 1). `scripts/check.sh` sets
-/// it from the load of the machine (the 1-minute load per CPU the tests may run on, rounded up),
-/// and scales nextest's `slow-timeout` by the same factor, so that a loaded machine slows the
-/// tests without failing them.
+/// The least factor of [`timeout`], a whole number of at least 1 (default 1), to give the runs
+/// more time than the load asks for.
 pub const TIMEOUT_SCALE: &str = "SLIDESIM_TEST_TIMEOUT_SCALE";
 
-/// How long one run of a program (a test under `mpiexec`, the `slidesim` binary) may take before
-/// it counts as a hang (a process waiting for another which left a collective call with an
-/// error) and fails its test: 300 s times [`TIMEOUT_SCALE`].
+/// How long a run of a program (a test under `mpiexec`, the `slidesim` binary) which starts now
+/// may take before it counts as a hang (a process waiting for another which left a collective
+/// call with an error) and fails its test: 300 s times a factor, the load of the machine now
+/// (the 1-minute load per CPU this process may run on, rounded up) or [`TIMEOUT_SCALE`] if that
+/// is larger, at least 1. A machine loaded while the tests run slows them without failing them.
 pub fn timeout() -> Duration {
-    scaled_timeout(std::env::var(TIMEOUT_SCALE).ok().as_deref())
+    let load = std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse().ok());
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    scaled_timeout(std::env::var(TIMEOUT_SCALE).ok().as_deref(), load, cpus)
 }
 
-/// [`timeout`] with the value of [`TIMEOUT_SCALE`], if it is set.
-fn scaled_timeout(scale: Option<&str>) -> Duration {
-    let scale = scale.map_or(1, |s| {
+/// [`timeout`] with the value of [`TIMEOUT_SCALE`] (if it is set), the 1-minute load `load` (if
+/// known) and `cpus` CPUs.
+fn scaled_timeout(least: Option<&str>, load: Option<f64>, cpus: usize) -> Duration {
+    let least = least.map_or(1, |s| {
         s.parse::<u32>()
             .ok()
             .filter(|&n| n >= 1)
             .unwrap_or_else(|| panic!("{TIMEOUT_SCALE}={s}: not a whole number of at least 1"))
     });
-    Duration::from_secs(300) * scale
+    // At most 1000: a load of a broken /proc/loadavg does not overflow the duration.
+    let by_load = load.map_or(1, |l| (l / cpus as f64).ceil().clamp(1.0, 1000.0) as u32);
+    Duration::from_secs(300) * least.max(by_load)
 }
 
 /// The number of processes this test runs on: as started by [`parallel`], else 1.
@@ -212,13 +218,11 @@ fn run_test(mpiexec: Option<Mpiexec>, ranks: usize, test: &str, env: &[(&str, &s
         status,
         stdout,
         stderr,
+        limit,
     } = run_with_timeout(cmd);
     let output = format!("{stdout}\n{stderr}");
     let status = status.unwrap_or_else(|| {
-        panic!(
-            "{test} on {ranks} processes timed out after {:?}:\n{output}",
-            timeout()
-        )
+        panic!("{test} on {ranks} processes timed out after {limit:?}:\n{output}")
     });
     assert!(
         status.success(),
@@ -284,6 +288,8 @@ pub struct Run {
     pub status: Option<ExitStatus>,
     pub stdout: String,
     pub stderr: String,
+    /// The time the run was given ([`timeout`] when it started).
+    pub limit: Duration,
 }
 
 /// Runs `cmd` for at most [`timeout`], with its stdout and stderr piped and collected. If it takes
@@ -328,6 +334,7 @@ pub fn run_with_timeout(mut cmd: Command) -> Run {
         status,
         stdout: stdout.join().unwrap(),
         stderr: stderr.join().unwrap(),
+        limit,
     }
 }
 
@@ -335,22 +342,27 @@ pub fn run_with_timeout(mut cmd: Command) -> Run {
 mod tests {
     use super::*;
 
+    /// 300 s times the larger of the factor and the load per CPU, rounded up, at least 1.
     #[test]
-    fn timeout_scales_by_the_factor() {
-        assert_eq!(scaled_timeout(None), Duration::from_secs(300));
-        assert_eq!(scaled_timeout(Some("1")), Duration::from_secs(300));
-        assert_eq!(scaled_timeout(Some("4")), Duration::from_secs(1200));
+    fn timeout_scales_by_the_factor_and_the_load() {
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        assert_eq!(scaled_timeout(None, None, 4), minutes(5));
+        assert_eq!(scaled_timeout(Some("1"), Some(2.0), 4), minutes(5));
+        assert_eq!(scaled_timeout(Some("4"), None, 4), minutes(20));
+        assert_eq!(scaled_timeout(None, Some(4.1), 4), minutes(10));
+        assert_eq!(scaled_timeout(None, Some(80.0), 18), minutes(25));
+        assert_eq!(scaled_timeout(Some("6"), Some(80.0), 18), minutes(30));
     }
 
     #[test]
     #[should_panic(expected = "not a whole number of at least 1")]
     fn timeout_refuses_a_factor_below_1() {
-        scaled_timeout(Some("0"));
+        scaled_timeout(Some("0"), None, 1);
     }
 
     #[test]
     #[should_panic(expected = "not a whole number of at least 1")]
     fn timeout_refuses_a_fraction() {
-        scaled_timeout(Some("1.5"));
+        scaled_timeout(Some("1.5"), None, 1);
     }
 }

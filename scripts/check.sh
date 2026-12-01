@@ -45,25 +45,25 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 TEST_THREADS="${TEST_THREADS:-4}"
 
-# The factor of the timeouts of the tests (test-support's `timeout`, nextest's slow-timeout, the
-# limit of each step) from the load of the machine: the 1-minute load per CPU of PROC_CPUS,
-# rounded up, at least 1. A loaded machine slows the tests down, and a fixed timeout would fail
-# them; a set SLIDESIM_TEST_TIMEOUT_SCALE is kept.
+# The timeouts of the tests on a loaded machine: a run of a program in a test (test-support's
+# `timeout`) gets 5 min times the 1-minute load per CPU when it starts. nextest's slow-timeout
+# and the limit of each step are backstops for a hang in a test's own process, and the load may
+# rise while the suite runs: their factor is the load per CPU of PROC_CPUS now, rounded up, and
+# at least 3 (SCALE overrides it).
 cpus=0
 IFS=, read -ra ranges <<<"$PROC_CPUS"
 for range in "${ranges[@]}"; do
   cpus=$((cpus + ${range#*-} - ${range%-*} + 1))
 done
 read -r load _ </proc/loadavg
-SLIDESIM_TEST_TIMEOUT_SCALE="${SLIDESIM_TEST_TIMEOUT_SCALE:-$(awk -v l="$load" -v n="$cpus" \
-  'BEGIN { s = int(l / n); if (s < l / n) s++; if (s < 1) s = 1; print s }')}"
-export SLIDESIM_TEST_TIMEOUT_SCALE
-echo "==> timeouts times $SLIDESIM_TEST_TIMEOUT_SCALE (load $load on $cpus CPUs)"
-LIMIT="${LIMIT:-$((60 * SLIDESIM_TEST_TIMEOUT_SCALE))m}"
+SCALE="${SCALE:-$(awk -v l="$load" -v n="$cpus" \
+  'BEGIN { s = int(l / n); if (s < l / n) s++; if (s < 3) s = 3; print s }')}"
+echo "==> backstop timeouts times $SCALE (load $load on $cpus CPUs)"
+LIMIT="${LIMIT:-$((60 * SCALE))m}"
 # .config/nextest.toml with each slow-timeout period scaled (terminate-after counts periods).
 NEXTEST_CONFIG=target/check/nextest.toml
 mkdir -p target/check
-perl -pe 's/period = "(\d+)s"/"period = \"" . $1 * $ENV{SLIDESIM_TEST_TIMEOUT_SCALE} . "s\""/e' \
+SCALE=$SCALE perl -pe 's/period = "(\d+)s"/"period = \"" . $1 * $ENV{SCALE} . "s\""/e' \
   .config/nextest.toml >"$NEXTEST_CONFIG"
 STARTED=$SECONDS
 
