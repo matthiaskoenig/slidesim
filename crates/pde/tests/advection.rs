@@ -1,6 +1,7 @@
 //! Tests of advection by algebraic flux correction in [`Problem`], carried by the Darcy velocity
-//! of a [`Flow`] on the unit square: convergence orders against a manufactured solution from a
-//! cell Peclet number below 1 to an advection-dominated one, a front without oscillations, the
+//! of a [`Flow`] on the unit square (and, in the tests `*_3d`, on the tetrahedra of the unit cube
+//! and of the small 3D lobule): convergence orders against a manufactured solution from a cell
+//! Peclet number below 1 to an advection-dominated one, a front without oscillations, the
 //! inflow rule, the mass balance, and the agreement of results on several processes. nextest
 //! runs each test in its own process, so every test initializes PETSc once.
 //! `parallel_on_2_processes` and `parallel_on_3_processes` run some of them again under
@@ -9,18 +10,20 @@
 //! The flows are uniform, which P1 pressures represent exactly (as `uniform_flow` of the tests
 //! of the flow), scaled to the cell Peclet number wanted: `Pe = |u| h / (2 d)` for the
 //! diffusion coefficient `d` and the nominal mesh size `h = 0.25 / 2^r` of `unit_square.msh`
-//! refined `r` times. The direction maps are test Zarr arrays over the unit square (see
-//! `common`).
+//! refined `r` times (`0.5 / 2^r` of the unit cube of 2 cubes per side). The direction maps are
+//! test Zarr arrays over the unit square, and maps at the vertices in 3D (see `common`).
 
 mod common;
 
 use std::f64::consts::PI;
 use std::rc::Rc;
 
-use common::{PIXELS, Scratch, ceed, read_maps, unit_square};
+use common::{
+    CUBE_SIDES, Scratch, ceed, map_of, read_maps, unit_cube, unit_cube_size, unit_square,
+};
 use contracts::{
-    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary, Scene,
-    SolverOptions, Study, TimeSpec,
+    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary,
+    SolverOptions, TimeSpec,
 };
 use maps::Maps;
 use mesh::Mesh;
@@ -80,19 +83,19 @@ fn perfusion([k_along, k_across]: [f64; 2], boundaries: &[(&str, f64)]) -> Perfu
     }
 }
 
-/// The direction map of the flows, `x + 0.5 y`, read for the cells of this process.
+/// The direction map of the flows, `x + 0.5 y + 0.25 z` (in 2D `x + 0.5 y`), for the cells of
+/// this process.
 fn direction_maps(scratch: &Scratch, mesh: &Mesh) -> Maps {
-    read_maps(
-        &[scratch.map("direction", PIXELS, |[x, y]| x + 0.5 * y)],
-        mesh,
-    )
+    map_of(scratch, mesh, "direction", |[x, y, z]| {
+        x + 0.5 * y + 0.25 * z
+    })
 }
 
 /// The uniform flow `a (1, 0.5)` (um/s): isotropic `k = a`, the pressure `-(x + 0.5 y)` fixed
 /// on all four sides.
 fn diagonal_flow(mesh: &Mesh, maps: &Maps, a: f64) -> Flow {
     let boundaries: Vec<(&str, f64)> = SIDES.iter().map(|&side| (side, 0.0)).collect();
-    let pressure = |[x, y]: [f64; 2]| -(x + 0.5 * y);
+    let pressure = |[x, y, _]: [f64; 3]| -(x + 0.5 * y);
     Flow::solve_manufactured(
         mesh,
         &perfusion([a, a], &boundaries),
@@ -105,8 +108,8 @@ fn diagonal_flow(mesh: &Mesh, maps: &Maps, a: f64) -> Flow {
     .unwrap()
 }
 
-/// The uniform flow `(a, 0)` (um/s) from `left` (pressure `a`) to `right` (0), isotropic
-/// `k = 1`: no flow through `top` and `bottom`.
+/// The uniform flow `(a, 0)` (um/s), in 3D `(a, 0, 0)`, from `left` (pressure `a`) to `right`
+/// (0), isotropic `k = 1`: no flow through the other sides.
 fn flow_along_x(mesh: &Mesh, maps: &Maps, a: f64) -> Flow {
     let perfusion = perfusion([1.0, 1.0], &[("left", a), ("right", 0.0)]);
     Flow::solve(mesh, &perfusion, maps, &ceed(), "").unwrap()
@@ -143,18 +146,35 @@ fn fixed(end: f64, dt: f64) -> TimeSpec {
     }
 }
 
-fn phi([x, y]: [f64; 2]) -> f64 {
+fn phi([x, y, _]: [f64; 3]) -> f64 {
     (PI * x).sin() * (PI * y).sin()
 }
 
 /// The source `f` of `phi c_t + u . grad c - div(phi d grad c) + phi k c = phi f` for
 /// `c = sin(pi x) sin(pi y) e^-t` with the velocity `u`, the porosity [`POROSITY`], `d = D` and
 /// `k = K`, at `x` and `t = 0`: it scales with `e^-t`.
-fn manufactured_source(u: [f64; 2], x: [f64; 2]) -> f64 {
+fn manufactured_source(u: [f64; 2], x: [f64; 3]) -> f64 {
     let [px, py] = [PI * x[0], PI * x[1]];
     let grad = [PI * px.cos() * py.sin(), PI * px.sin() * py.cos()];
     let advection = u[0] * grad[0] + u[1] * grad[1];
     (K - 1.0 + 2.0 * PI * PI * D) * phi(x) + advection / POROSITY
+}
+
+/// `sin(pi x) sin(pi y) sin(pi z)`, zero on the six sides of the unit cube.
+fn phi_3d([x, y, z]: [f64; 3]) -> f64 {
+    phi([x, y, z]) * (PI * z).sin()
+}
+
+/// The source of [`manufactured_source`] for `c = phi_3d(x) e^-t` and the velocity `u`.
+fn manufactured_source_3d(u: [f64; 3], x: [f64; 3]) -> f64 {
+    let [s, c] = [x.map(|x| (PI * x).sin()), x.map(|x| (PI * x).cos())];
+    let grad = [
+        PI * c[0] * s[1] * s[2],
+        PI * s[0] * c[1] * s[2],
+        PI * s[0] * s[1] * c[2],
+    ];
+    let advection: f64 = (0..3).map(|i| u[i] * grad[i]).sum();
+    (K - 1.0 + 3.0 * PI * PI * D) * phi_3d(x) + advection / POROSITY
 }
 
 /// The time step of the convergence tests: a power of 2, so that the times `n DT` are exact.
@@ -166,8 +186,7 @@ const REFINEMENTS: [u32; 3] = [1, 2, 3];
 /// The L2 errors at t = 1 of `c = sin(pi x) sin(pi y) e^-t` (zero on the four sides) on each of
 /// [`REFINEMENTS`], carried by the uniform flow `a (1, 0.5)` with `a` for the cell Peclet
 /// number `peclet` on the mesh refined `at` times (the speed is the same on every mesh, so the
-/// Peclet number halves with each refinement). The source is set before each step to its value
-/// at the end of the step, where the BDF2 residual takes it.
+/// Peclet number halves with each refinement).
 fn advection_errors(p: &Petsc, test: &str, peclet: f64, at: u32) -> Vec<f64> {
     let a = speed(peclet, D, at) / 1.25_f64.sqrt();
     let u = [a, 0.5 * a];
@@ -180,35 +199,80 @@ fn advection_errors(p: &Petsc, test: &str, peclet: f64, at: u32) -> Vec<f64> {
             let mesh = unit_square(p, refinements);
             let maps = direction_maps(&scratch, &mesh);
             let flow = diagonal_flow(&mesh, &maps, a);
-            let inputs = Inputs {
-                maps: &maps,
-                flow: Some(&flow),
-            };
-            let mut problem = Problem::new(
-                &mesh,
-                &field,
-                &fixed(1.0, DT),
-                &ceed(),
-                &common::parallel(),
-                &SolverOptions::with_petsc_options(ACCURATE),
-                &inputs,
-            )
-            .unwrap();
-            problem.set_initial_condition(phi).unwrap();
-            let points = problem.discretization().quadrature_points().to_vec();
-            let source: Vec<f64> = points.iter().map(|&x| manufactured_source(u, x)).collect();
-            let steps = (1.0 / DT) as u32;
-            for n in 1..=steps {
-                let t = f64::from(n) * DT;
-                for (f, g) in problem.source_mut().iter_mut().zip(&source) {
-                    *f = g * (-t).exp();
-                }
-                problem.step_to(t).unwrap();
-            }
-            assert_eq!(problem.time(), 1.0);
-            problem.l2_error(|x, t| phi(x) * (-t).exp()).unwrap()
+            manufactured_error(&mesh, &maps, &flow, &field, phi, |x| {
+                manufactured_source(u, x)
+            })
         })
         .collect()
+}
+
+/// The L2 errors at t = 1 of `c = sin(pi x) sin(pi y) sin(pi z) e^-t` (zero on the six sides)
+/// on `unit_cube(p, 2, r)` for each `r` of `refinements`, carried by the uniform flow
+/// `(a, 0, 0)` from `left` to `right` with `a` for the cell Peclet number `peclet` on the mesh
+/// refined `at` times.
+fn advection_errors_3d(
+    p: &Petsc,
+    test: &str,
+    peclet: f64,
+    at: u32,
+    refinements: &[u32],
+) -> Vec<f64> {
+    let a = 2.0 * D * peclet / unit_cube_size(2, at);
+    let u = [a, 0.0, 0.0];
+    let scratch = Scratch::new(test);
+    let boundaries = CUBE_SIDES.iter().map(|side| dirichlet(side, 0.0)).collect();
+    let field = field(D, K, POROSITY, boundaries);
+    refinements
+        .iter()
+        .map(|&refinements| {
+            let mesh = unit_cube(p, 2, refinements);
+            let maps = direction_maps(&scratch, &mesh);
+            let flow = flow_along_x(&mesh, &maps, a);
+            manufactured_error(&mesh, &maps, &flow, &field, phi_3d, |x| {
+                manufactured_source_3d(u, x)
+            })
+        })
+        .collect()
+}
+
+/// The L2 error at t = 1 of `c = exact(x) e^-t` on `mesh`, `field` carried by `flow`, with the
+/// source `source(x) e^-t` set before each step of [`DT`] to its value at the end of the step,
+/// where the BDF2 residual takes it.
+fn manufactured_error(
+    mesh: &Mesh,
+    maps: &Maps,
+    flow: &Flow,
+    field: &FieldSpec,
+    exact: fn([f64; 3]) -> f64,
+    source: impl Fn([f64; 3]) -> f64,
+) -> f64 {
+    let inputs = Inputs {
+        maps,
+        flow: Some(flow),
+    };
+    let mut problem = Problem::new(
+        mesh,
+        field,
+        &fixed(1.0, DT),
+        &ceed(),
+        &common::parallel(),
+        &SolverOptions::with_petsc_options(ACCURATE),
+        &inputs,
+    )
+    .unwrap();
+    problem.set_initial_condition(exact).unwrap();
+    let points = problem.discretization().quadrature_points().to_vec();
+    let source: Vec<f64> = points.iter().map(|&x| source(x)).collect();
+    let steps = (1.0 / DT) as u32;
+    for n in 1..=steps {
+        let t = f64::from(n) * DT;
+        for (f, g) in problem.source_mut().iter_mut().zip(&source) {
+            *f = g * (-t).exp();
+        }
+        problem.step_to(t).unwrap();
+    }
+    assert_eq!(problem.time(), 1.0);
+    problem.l2_error(|x, t| exact(x) * (-t).exp()).unwrap()
 }
 
 /// Asserts the orders of `errors` between successive refinements are at least `min`.
@@ -230,6 +294,19 @@ fn assert_orders(errors: &[f64], min: f64) {
 fn orders_low_peclet() {
     let p = Petsc::init(&[]).unwrap();
     assert_orders(&advection_errors(&p, "orders_low_peclet", 0.5, 1), 1.9);
+}
+
+/// The speed of the cell Peclet number 0.5 on the unit cube of 2 cubes per side refined once,
+/// carried along `x`, on that cube refined 2 and 3 times (the nominal mesh sizes 1/8 and 1/16,
+/// the cell Peclet numbers 0.25 and 0.125): the rate of the Galerkin method, 2, on tetrahedra too
+/// (order 1.92; the meshes are coarser than those of [`orders_low_peclet`]). The mesh refined
+/// once, 4 cubes per side, is before the asymptotic range (order 1.60 from it to the next), as in
+/// the order of diffusion on tetrahedra.
+#[test]
+fn orders_low_peclet_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let errors = advection_errors_3d(&p, "orders_low_peclet_3d", 0.5, 1, &[2, 3]);
+    assert_orders(&errors, 1.8);
 }
 
 /// Cell Peclet numbers 400, 200, 100. For this smooth solution the orders are 2.33 and 2.57
@@ -277,11 +354,12 @@ fn front(p: &Petsc, test: &str) -> (Problem, Mesh) {
     (problem, mesh)
 }
 
-/// The front at the cell Peclet number 100, where the physical width of the front is below the
-/// mesh size: algebraic flux correction keeps it without oscillations (at t = 0.5 min 0, values
-/// within the tolerance of the solves below it set to zero, max 1.0015, the extrapolation of BDF2
-/// at the top of the rising front). SUPG, linear, reduced the oscillations of the Galerkin method (18 % at the Courant
-/// number 0.5) but did not remove them: min -0.033 and max 1.066 at this Courant number, 0.25.
+/// The front at the cell Peclet number 100, where the physical width of the front is below the mesh
+/// size: algebraic flux correction keeps it without oscillations (at t = 0.5 min 0, values within
+/// the tolerance of the solves below it set to zero, max 1.0015, the extrapolation of BDF2 at the
+/// top of the rising front). SUPG, linear, reduced the oscillations of the Galerkin method (18 % at
+/// the Courant number 0.5) but did not remove them: min -0.033 and max 1.066 at this Courant
+/// number, 0.25.
 #[test]
 fn front_without_oscillations() {
     let p = Petsc::init(&[]).unwrap();
@@ -451,7 +529,7 @@ fn rounding_flow_is_not_inflow() {
     let scratch = Scratch::new("rounding_flow_is_not_inflow");
     let maps = direction_maps(&scratch, &mesh);
     let boundaries: Vec<(&str, f64)> = SIDES.iter().map(|&side| (side, 0.0)).collect();
-    let pressure = |[x, _]: [f64; 2]| 1.0 - x;
+    let pressure = |[x, _, _]: [f64; 3]| 1.0 - x;
     let flow = Flow::solve_manufactured(
         &mesh,
         &perfusion([1.0, 1.0], &boundaries),
@@ -534,13 +612,31 @@ fn imbalance(balance: &pde::MassBalance) -> f64 {
 #[test]
 fn mass_balance_closes() {
     let p = Petsc::init(&[]).unwrap();
-    let mesh = unit_square(&p, 2);
-    let scratch = Scratch::new("mass_balance_closes");
-    let maps = direction_maps(&scratch, &mesh);
-    // Anisotropic permeability, no flow through top and bottom: a flow which is not uniform,
+    assert_mass_balance_closes(&unit_square(&p, 2), "mass_balance_closes", &SIDES);
+}
+
+/// [`mass_balance_closes`] on the unit cube of 2 cubes per side refined once.
+#[test]
+fn mass_balance_closes_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    assert_mass_balance_closes(&unit_cube(&p, 2, 1), "mass_balance_closes_3d", &CUBE_SIDES);
+}
+
+/// The balance of a tracer entering through `left` of `mesh` (whose sides are `sides`, each of
+/// measure 1), carried by an anisotropic flow from `left` to `right`, with the flux 0.1 through
+/// `top` and the source 0.3: it closes, and books the inflows by tag, without advection defect.
+fn assert_mass_balance_closes(mesh: &Mesh, test: &str, sides: &[&str]) {
+    let scratch = Scratch::new(test);
+    let maps = direction_maps(&scratch, mesh);
+    // Anisotropic permeability, no flow through the other sides: a flow which is not uniform,
     // whose primal velocity has a normal component jumping between the cells.
     let perfusion = perfusion([3.0, 1.0], &[("left", 1.0), ("right", 0.0)]);
-    let flow = Flow::solve(&mesh, &perfusion, &maps, &ceed(), "").unwrap();
+    let flow = Flow::solve(mesh, &perfusion, &maps, &ceed(), "").unwrap();
+    let walls: Vec<&str> = sides
+        .iter()
+        .copied()
+        .filter(|&side| side != "left" && side != "right")
+        .collect();
     let inputs = Inputs {
         maps: &maps,
         flow: Some(&flow),
@@ -554,7 +650,7 @@ fn mass_balance_closes() {
         ..field(D, 0.2, POROSITY, vec![dirichlet("left", 1.0), flux])
     };
     let mut problem = Problem::new(
-        &mesh,
+        mesh,
         &field,
         &fixed(0.5, 1.0 / 32.0),
         &ceed(),
@@ -569,17 +665,19 @@ fn mass_balance_closes() {
     for t in [1.0 / 32.0, 0.25, 0.5] {
         problem.step_to(t).unwrap();
         let balance = problem.mass_balance().unwrap();
+        let imbalance = imbalance(&balance);
         println!(
-            "t = {t}: {balance:?}, advection_defect {:e}",
+            "t = {t}: {balance:?}, advection_defect {:e}, imbalance {imbalance:e}",
             balance.advection_defect
         );
-        let imbalance = imbalance(&balance);
         assert!(imbalance < 1e-8, "t = {t}: imbalance {imbalance:e}");
-        // The tags: those of the conditions first, then the other edges of the boundary.
+        // The tags: those of the conditions first, then the other facets of the boundary.
         let mut tags: Vec<&str> = balance.boundary.iter().map(|b| b.tag.as_str()).collect();
         assert_eq!(tags[..2], ["left", "top"]);
         tags.sort_unstable();
-        assert_eq!(tags, ["bottom", "left", "right", "top"]);
+        let mut all = sides.to_vec();
+        all.sort_unstable();
+        assert_eq!(tags, all);
         let inflow = |tag: &str| balance.boundary.iter().find(|b| b.tag == tag).unwrap();
         assert!(inflow("left").total() > 0.0, "{balance:?}");
         assert!(inflow("left").advective > 0.0, "{balance:?}");
@@ -588,9 +686,11 @@ fn mass_balance_closes() {
         // condition, none at the free outflow; the advective part of a flux tag is outflow
         // only.
         assert_eq!(inflow("right").diffusive, 0.0, "{balance:?}");
-        assert_eq!(inflow("bottom").diffusive, 0.0, "{balance:?}");
+        for &tag in walls.iter().filter(|&&tag| tag != "top") {
+            assert_eq!(inflow(tag).diffusive, 0.0, "{tag}: {balance:?}");
+        }
         assert!((inflow("top").diffusive - 0.1).abs() < 1e-12, "{balance:?}");
-        for tag in ["right", "top", "bottom"] {
+        for &tag in walls.iter().chain(&["right"]) {
             assert!(inflow(tag).advective <= 0.0, "{tag}: {balance:?}");
         }
         // The conservative velocity has no normal component on the sides without flow, and its
@@ -601,7 +701,7 @@ fn mass_balance_closes() {
             balance.advection_defect.abs() < 1e-10 * scale,
             "{balance:?}"
         );
-        for tag in ["top", "bottom"] {
+        for &tag in &walls {
             assert_eq!(inflow(tag).advective, 0.0, "{tag}: {balance:?}");
         }
     }
@@ -674,12 +774,23 @@ fn mass_balance_of_a_uniform_flow() {
 #[test]
 fn no_advection_defect_with_conservative_velocity() {
     let p = Petsc::init(&[]).unwrap();
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/studies/lobule_toy/study.json");
-    let study = Study::load(&path).unwrap();
-    let scene = Scene::load(&study.scene).unwrap();
-    let mesh = Mesh::load(&p, &scene, study.mesh.refinements, &mut |_| {}).unwrap();
-    let maps = Maps::read(&scene.maps, &["zonation"], mesh.local_bounds().unwrap()).unwrap();
+    assert_no_advection_defect(&p, "lobule_toy/study.json", "section_edge");
+}
+
+/// [`no_advection_defect_with_conservative_velocity`] for the tracer of the small 3D lobule
+/// (`testdata/studies/lobules3d/small.study.json`), whose walls without flow are the facets of
+/// `field_cut`: the lateral border and the planes `z = 0` and `z = H`.
+#[test]
+fn no_advection_defect_with_conservative_velocity_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    assert_no_advection_defect(&p, "lobules3d/small.study.json", "field_cut");
+}
+
+/// The tracer of the study `study` (of `testdata/studies`) carried by its flow from
+/// `portal_wall`: no advection defect at its output times, nothing through the facets of the tag
+/// `no_flow` and the untagged facets of the boundary.
+fn assert_no_advection_defect(p: &Petsc, study: &str, no_flow: &str) {
+    let (study, mesh, maps) = common::study(p, study);
     let options = &study.solver.petsc_options;
     let perfusion = study.perfusion.as_ref().unwrap();
     let flow = Flow::solve(&mesh, perfusion, &maps, &ceed(), options).unwrap();
@@ -719,7 +830,7 @@ fn no_advection_defect_with_conservative_velocity() {
         let walls: Vec<&BoundaryInflow> = balance
             .boundary
             .iter()
-            .filter(|b| b.tag == "section_edge" || b.tag == UNTAGGED)
+            .filter(|b| b.tag == no_flow || b.tag == UNTAGGED)
             .collect();
         assert!(!walls.is_empty(), "{balance:?}");
         for wall in walls {
@@ -779,7 +890,7 @@ fn no_advection_defect_at_a_point_contact() {
             .iter()
             .filter(|b| ["rim", "hole_wall"].contains(&b.tag.as_str()))
         {
-            // The normal velocity at its Gauss points is zero up to rounding.
+            // The flux through its edges is zero (the backflow and the balance read the flux).
             assert!(
                 wall.advective.abs() <= 1e-12 * inflow,
                 "step {n}: {balance:?}"
@@ -799,7 +910,7 @@ const BETA: f64 = 2.0;
 /// `cos(pi y) < -1 / beta` (`y > 2/3`), where it comes back in.
 fn backflow_flow(mesh: &Mesh, maps: &Maps) -> Flow {
     let pressure =
-        |[x, y]: [f64; 2]| -x - BETA * (PI * x).sinh() * (PI * y).cos() / (PI * PI.cosh());
+        |[x, y, _]: [f64; 3]| -x - BETA * (PI * x).sinh() * (PI * y).cos() / (PI * PI.cosh());
     Flow::solve_manufactured(
         mesh,
         &perfusion([1.0, 1.0], &[("left", 0.0), ("right", 0.0)]),
@@ -812,12 +923,12 @@ fn backflow_flow(mesh: &Mesh, maps: &Maps) -> Flow {
     .unwrap()
 }
 
-/// Backflow through a side without condition: at the Gauss points of `right` with
-/// `u . n < 0` the boundary term lets no advective flux in, so the fluid which comes back in
-/// carries no substance. With the concentration 1 at the start and at the inflow, only the
-/// backflow changes it: the discrete energy `int c^2` falls step by step (by the flux of the
-/// backflow, `int (u . n)^- c^2`; without the term it would not fall), the concentration stays
-/// bounded, and the mass balance closes.
+/// Backflow through a side without condition: on the edges of `right` with `u . n < 0` (a negative
+/// outward flux) the boundary term lets no advective flux in, so the fluid which comes back in
+/// carries no substance. With the concentration 1 at the start and at the inflow, only the backflow
+/// changes it: the discrete energy `int c^2` falls step by step (by the flux of the backflow,
+/// `int (u . n)^- c^2`; without the term it would not fall), the concentration stays bounded, and
+/// the mass balance closes.
 #[test]
 fn backflow_without_condition() {
     let p = Petsc::init(&[]).unwrap();
@@ -826,12 +937,12 @@ fn backflow_without_condition() {
     let maps = direction_maps(&scratch, &mesh);
     let flow = backflow_flow(&mesh, &maps);
     let finest = mesh.levels().len() - 1;
-    // The flow comes back in through part of `right`.
+    // The flow comes back in through part of the boundary (`right`): facets of negative
+    // outward flux.
     let back = flow
-        .edge_velocity(finest)
+        .boundary_fluxes(finest)
         .iter()
-        .flat_map(|(_, u)| u.iter())
-        .filter(|u| u[0] < -0.1)
+        .filter(|(_, flux)| *flux < 0.0)
         .count();
     let back = p.comm().sum_int(back as petsc::sys::PetscInt).unwrap();
     assert!(back > 0, "no backflow");
@@ -901,7 +1012,7 @@ fn backflow_term_in_mult_diagonal_and_assembly() {
     let n = disc.num_quadrature_points();
     let data = PointData::isotropic(&disc, &vec![1.0; n], &vec![0.1; n], &vec![D; n])
         .with_velocity(flow.velocity(level).to_vec())
-        .with_backflow(&disc, flow.edge_velocity(level), &["left"])
+        .with_backflow(&disc, flow.boundary_fluxes(level), &["left"])
         .unwrap();
     let entries = p
         .comm()
@@ -992,6 +1103,7 @@ fn parity(ranks: usize, test: &str) {
                     "front_without_oscillations",
                     "inflow_without_dirichlet_is_error",
                     "mass_balance_closes",
+                    "mass_balance_closes_3d",
                     "mass_balance_of_a_uniform_flow",
                     "no_advection_defect_with_conservative_velocity",
                     "no_advection_defect_at_a_point_contact",

@@ -9,6 +9,8 @@
 //! `tissue_small.msh` with zero Dirichlet values on all its boundary tags, and with the
 //! coefficients of tissue: `d = 2000` um^2/s, `k = 0.1` 1/s.
 
+mod common;
+
 use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,8 @@ use pde::{
     Terms, Transport, configure_multigrid,
 };
 use petsc::{Dm, Ksp, Matrix, Petsc, Vector};
+
+use common::{CUBE_SIDES, unit_cube};
 
 /// Diffusion dominates on these meshes (`k h^2 / d` at most 5e-3 for `h` at most 10 um), the
 /// regime slidesim runs in, where Jacobi alone needs more iterations on every refinement (137,
@@ -87,7 +91,7 @@ fn ceed() -> Ceed {
     Ceed::new(DEFAULT_RESOURCE).unwrap()
 }
 
-fn phi([x, y]: [f64; 2]) -> f64 {
+fn phi([x, y, _]: [f64; 3]) -> f64 {
     (PI * x).sin() * (PI * y).sin()
 }
 
@@ -111,8 +115,14 @@ impl Steady {
 
     /// The problem on `mesh`, the shift `shift`.
     fn on(mesh: &Mesh, shift: f64) -> Steady {
+        Steady::with_boundary(mesh, &BOUNDARY, shift)
+    }
+
+    /// The problem on `mesh` with zero Dirichlet values on the tags `boundary`, the shift
+    /// `shift`.
+    fn with_boundary(mesh: &Mesh, boundary: &[&str], shift: f64) -> Steady {
         let ceed = ceed();
-        let discs = Discretization::hierarchy(mesh, &ceed, 1, &BOUNDARY).unwrap();
+        let discs = Discretization::hierarchy(mesh, &ceed, 1, boundary).unwrap();
         let levels = operators(&discs, shift);
         let fine = discs.last().unwrap().clone();
         let mut a = fine.shell_matrix(levels.last().unwrap().clone()).unwrap();
@@ -188,6 +198,27 @@ fn assert_bounded(counts: &[usize]) {
 fn iterations_bounded() {
     let p = Petsc::init(&[]).unwrap();
     assert_bounded(&iterations(&p, &[1, 2, 3, 4]));
+}
+
+/// [`iterations_bounded`] on tetrahedra: the unit cube of 2^3 cubes, refined once to three times,
+/// with zero Dirichlet values on its sides.
+#[test]
+fn iterations_bounded_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let counts: Vec<usize> = [1, 2, 3]
+        .into_iter()
+        .map(|r| {
+            Steady::with_boundary(&unit_cube(&p, 2, r), &CUBE_SIDES, 0.0)
+                .solve()
+                .1
+        })
+        .collect();
+    println!(
+        "CG + multigrid on the unit cube on {} processes, refinements [1, 2, 3]: iterations \
+         {counts:?}",
+        test_support::ranks()
+    );
+    assert_bounded(&counts);
 }
 
 /// A copy of the global vector `v` of `disc`.
@@ -634,30 +665,30 @@ fn two_processes_match_one() {
     }
 }
 
-/// The environment variable of the file of [`ring1_file`] in the runs of
+/// The environment variable of the file of [`lobule_file`] in the runs of
 /// [`threaded_mat_mult_equals_petsc`].
-const RING1: &str = "SLIDESIM_TEST_RING1";
+const LOBULE: &str = "SLIDESIM_TEST_LOBULE_MESH";
 
-/// The file of the mesh of the 7 lobules of the studies `ring1_*`
-/// (`testdata/studies/lobules/ring1.scene.json`) as the mesher makes it: written once by the test
-/// which starts the runs of [`threaded_mat_mult_equals_petsc`] (meshing takes most of a run in a
-/// debug build), under a name of its process (two invocations of the test may share the target
-/// directory), and read by each run, which finds it in [`RING1`].
-fn ring1_file() -> PathBuf {
-    std::env::var_os(RING1).map_or_else(
+/// The file of the mesh of the generated lobule of the studies `spt*`
+/// (`testdata/studies/lobules/scene.json`) as the mesher makes it: written once by the test which
+/// starts the runs of [`threaded_mat_mult_equals_petsc`] (meshing takes most of a run in a debug
+/// build), under a name of its process (two invocations of the test may share the target
+/// directory), and read by each run, which finds it in [`LOBULE`].
+fn lobule_file() -> PathBuf {
+    std::env::var_os(LOBULE).map_or_else(
         || {
             Path::new(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("multigrid_ring1-{}.mesh.json", std::process::id()))
+                .join(format!("multigrid_lobule-{}.mesh.json", std::process::id()))
         },
         PathBuf::from,
     )
 }
 
-/// Meshes the 7 lobules into `file`. Collective (one process).
-fn write_ring1(file: &Path) {
+/// Meshes the lobule into `file`. Collective (one process).
+fn write_lobule(file: &Path) {
     let p = Petsc::init(&[]).unwrap();
-    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/studies/lobules/ring1.scene.json");
+    let scene =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules/scene.json");
     let (generated, _) = mesh::mesh_serial(&p, &Scene::load(scene).unwrap(), &mut |_| {}).unwrap();
     std::fs::write(file, serde_json::to_vec(&generated).unwrap()).unwrap();
 }
@@ -671,11 +702,10 @@ impl Drop for Removed {
     }
 }
 
-/// The 7 lobules of [`ring1_file`], refined once as in the studies `ring1_*`: two levels, 21,000
-/// and 82,000 nodes. Collective.
-fn ring1(p: &Petsc) -> Mesh {
+/// The lobule of [`lobule_file`], refined once: two levels, 3,000 and 12,000 unknowns. Collective.
+fn lobule(p: &Petsc) -> Mesh {
     let generated: Option<mesher::GeneratedMesh> = (p.comm().rank() == 0)
-        .then(|| serde_json::from_slice(&std::fs::read(ring1_file()).unwrap()).unwrap());
+        .then(|| serde_json::from_slice(&std::fs::read(lobule_file()).unwrap()).unwrap());
     Mesh::from_generated(p, generated.as_ref(), 1).unwrap()
 }
 
@@ -709,7 +739,7 @@ fn seq_blocks(a: &Matrix, ranks: usize) -> Vec<petsc::sys::Mat> {
 }
 
 /// `MatMult` and `MatMultAdd` of the assembled levels of the multigrid of advection, diffusion and
-/// reaction on the 7 lobules (the meshes of `ring1_*`), on the threads (`Multigrid::set_mult`),
+/// reaction on the generated lobule ([`lobule`]), on the threads (`Multigrid::set_mult`),
 /// against PETSc's own kernel of the same matrices assembled again, with inodes as PETSc takes
 /// them and without (`MAT_USE_INODES` false, `-mat_no_inode`): equal bit for bit, on 1 and 3
 /// threads of 1 process and on 1 and 2 threads of each of 2 processes. PETSc's kernel there is
@@ -720,20 +750,20 @@ fn seq_blocks(a: &Matrix, ranks: usize) -> Vec<petsc::sys::Mat> {
 fn threaded_mat_mult_equals_petsc() {
     const NAME: &str = "threaded_mat_mult_equals_petsc";
     // Not a run of it: the mesh for the runs, PETSc finalized before they start.
-    let file = ring1_file();
+    let file = lobule_file();
     let _mesh = std::env::var_os(test_support::TEST_THREADS)
         .is_none()
         .then(|| {
-            write_ring1(&file);
+            write_lobule(&file);
             Removed(file.clone())
         });
-    let env = [(RING1, file.to_str().expect("a path in UTF-8"))];
+    let env = [(LOBULE, file.to_str().expect("a path in UTF-8"))];
     for (ranks, threads) in [(1, &[1, 3][..]), (2, &[1, 2][..])] {
         let Some(runs) = test_support::on_threads_with_env(ranks, threads, NAME, &env, || {
             let p = Petsc::init(&[]).unwrap();
             let parallel = parallel::Parallel::new(test_support::threads()).unwrap();
             let ranks = p.comm().size();
-            let mesh = ring1(&p);
+            let mesh = lobule(&p);
             let ceed = ceed();
             let discs = Discretization::hierarchy(&mesh, &ceed, 1, &["portal_wall"]).unwrap();
             let levels: Vec<SharedOperator> = discs
@@ -741,7 +771,7 @@ fn threaded_mat_mult_equals_petsc() {
                 .map(|disc| {
                     let n = disc.num_quadrature_points();
                     let data = PointData::isotropic(disc, &vec![1.0; n], &vec![K; n], &vec![D; n])
-                        .with_velocity(vec![[300.0, -200.0]; n]);
+                        .with_velocity(vec![[300.0, -200.0, 0.0]; n]);
                     let mut op =
                         Transport::low_order(disc, Rc::new(data), Terms::Jacobian).unwrap();
                     op.shift = 0.37;

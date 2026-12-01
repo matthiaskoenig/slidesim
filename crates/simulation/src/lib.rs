@@ -50,6 +50,8 @@
 //! process meets at the same point carries the context [`OnEveryProcess`]; after any other
 //! error of a collective function, the other processes may wait for the failing one forever.
 
+#[doc(hidden)]
+pub mod compare;
 mod coupled;
 mod inputs;
 mod phases;
@@ -233,13 +235,12 @@ impl<'p> Simulation<'p> {
     /// 3D lobules (one per step, see [`mesh::mesh_serial`]) and the quality of a mesh it
     /// generates in one line ([`quality_line`]), on process 0, as soon as it is made. Collective.
     ///
-    /// Errors: those of [`Inputs::load`]'s checks; a mesh of the inputs of another dimension
-    /// than the scene, a study without fields, or with `cells` and no cell model in the inputs
-    /// (these with [`OnEveryProcess`]); the cell model (one which
-    /// does not compile or does not fit the study), the mesh (with the context
-    /// [`OnEveryProcess`] if every process has the error, see
-    /// [`mesh::MeshError::is_collective`]), the maps (with [`OnEveryProcess`]), the flow, the
-    /// problems and the cells.
+    /// Errors: those of [`Inputs::load`]'s checks; in the browser build a 3D scene, a mesh of the
+    /// inputs of another dimension than the scene, a study without fields, or with `cells` and no
+    /// cell model in the inputs (these with [`OnEveryProcess`]); the cell model (one which does not
+    /// compile or does not fit the study), the mesh (with the context [`OnEveryProcess`] if every
+    /// process has the error, see [`mesh::MeshError::is_collective`]), the maps (with
+    /// [`OnEveryProcess`]), the flow, the problems and the cells.
     pub fn new(
         petsc: &'p Petsc,
         inputs: Inputs,
@@ -576,8 +577,9 @@ impl<'p> Simulation<'p> {
     }
 
     /// Remarks on the run for its log, one line each: the fields without a mass balance over
-    /// the output intervals (another time integration than BDF2, chosen by PETSc options), and
-    /// the pressure islands of the flow, if any.
+    /// the output intervals (another time integration than BDF2, chosen by PETSc options), the
+    /// pressure islands of the flow, if any (their measure, um^2 in 2D, um^3 in 3D), and on a 3D
+    /// mesh that there is no `result.zarr`.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         for (field, problem) in self.study.fields.iter().zip(&self.problems) {
@@ -594,12 +596,20 @@ impl<'p> Simulation<'p> {
             if islands.count > 0 {
                 let plural = if islands.count == 1 { "" } else { "s" };
                 notes.push(format!(
-                    "perfusion: {} pressure island{plural} of {} um^2 in all, which no pressure \
+                    "perfusion: {} pressure island{plural} of {} {} in all, which no pressure \
                      boundary reaches: pressure 0 and no flow there",
                     islands.count,
-                    significant(islands.area, 4)
+                    significant(islands.area, 4),
+                    pde::measure_unit(self.mesh.dimension())
                 ));
             }
+        }
+        if self.mesh.dimension() == 3 {
+            notes.push(
+                "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU files \
+                 and summary.json are written"
+                    .to_string(),
+            );
         }
         notes
     }

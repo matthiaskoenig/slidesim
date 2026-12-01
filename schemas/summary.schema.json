@@ -21,7 +21,7 @@
     },
     "BalanceSummary": {
       "additionalProperties": false,
-      "description": "The mass balance of a field over an interval (`pde::MassBalance`) in `summary.json`:\nmM*um^2/s.",
+      "description": "The mass balance of a field over an interval (`pde::MassBalance`) in `summary.json`:\nmM*um^2/s (mM*um^3/s in 3D).",
       "properties": {
         "advection_defect": {
           "format": "double",
@@ -106,7 +106,7 @@
             },
             "type": "array"
           },
-          "description": "Per species of the cell compartment and output time, its amount in all cells: mM*um^2.",
+          "description": "Per species of the cell compartment and output time, its amount in all cells: mM*um^2\n(mM*um^3 in 3D).",
           "type": "object"
         },
         "attempts": {
@@ -133,7 +133,7 @@
             },
             "type": "array"
           },
-          "description": "Per linked field and output time, the amount the cells gave to the field since t = 0:\nmM*um^2.",
+          "description": "Per linked field and output time, the amount the cells gave to the field since t = 0:\nmM*um^2 (mM*um^3 in 3D).",
           "type": "object"
         },
         "guarded": {
@@ -211,7 +211,7 @@
           "type": "array"
         },
         "l2_norm": {
-          "description": "mM*um.",
+          "description": "mM*um (mM*um^(3/2) in 3D).",
           "items": {
             "format": "double",
             "type": "number"
@@ -263,7 +263,7 @@
           "type": "array"
         },
         "total_mass": {
-          "description": "The amount of substance, `int phi c` (porosity `phi`): mM*um^2.",
+          "description": "The amount of substance, `int phi c` (porosity `phi`): mM*um^2 (mM*um^3 in 3D).",
           "items": {
             "format": "double",
             "type": "number"
@@ -310,7 +310,7 @@
     },
     "InflowSummary": {
       "additionalProperties": false,
-      "description": "The inflow through a tag of the boundary (`pde::BoundaryInflow`) in `summary.json`:\nmM*um^2/s.",
+      "description": "The inflow through a tag of the boundary (`pde::BoundaryInflow`) in `summary.json`:\nmM*um^2/s (mM*um^3/s in 3D).",
       "properties": {
         "advective": {
           "format": "double",
@@ -334,7 +334,7 @@
     },
     "IslandsSummary": {
       "additionalProperties": false,
-      "description": "The pressure islands of the flow (`pde::Flow::islands`) in `summary.json`: their number and\narea (um^2).",
+      "description": "The pressure islands of the flow (`pde::Flow::islands`) in `summary.json`: their number and\narea (um^2; in 3D `area_um2` holds their volume, um^3).",
       "properties": {
         "area_um2": {
           "format": "double",
@@ -403,7 +403,7 @@
             "format": "double",
             "type": "number"
           },
-          "description": "The flow through each pressure tag, positive into the domain: um^2/s.",
+          "description": "The flow through each pressure tag, positive into the domain: um^2/s (um^3/s in 3D).",
           "type": "object"
         }
       },

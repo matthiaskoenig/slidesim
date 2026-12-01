@@ -17,7 +17,9 @@ continuous normal component, so the advective form above equals the conservative
 
 ## Discretization
 
-P1 elements on triangles. The Galerkin weak form is
+P1 elements on triangles in 2D and on tetrahedra in 3D, by one code path: the dimension selects
+the QFunctions and the size of the data per quadrature point, nothing else. The Galerkin weak
+form is
 
 \[
 M_\phi\, \dot u + \left(A_{\mathbf{w}} + K_{\phi d} + R_{\phi k}\right) u = \int \phi f\, v + \sum_i \int_{\Gamma_i} q_i\, v
@@ -144,19 +146,24 @@ they changed the numbers once (see `docs/results/2026-11-parallel.md`).
 **Boundary conditions.** A `dirichlet` value is an essential condition on its tag (where tags
 meet, the tag listed last holds); a `flux` is an inward diffusive flux; every other boundary has
 zero diffusive flux. With advection, a tag through which the flow enters needs a Dirichlet
-condition, and where the flow leaves without a condition the outflow is free. At each Gauss point
-of a boundary edge without a Dirichlet condition where \(\mathbf{w} \cdot \mathbf{n} < 0\), the
-term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\), lumped, keeps advective flux from entering.
+condition, and where the flow leaves without a condition the outflow is free. On a boundary facet
+(an edge in 2D, a triangle in 3D) without a Dirichlet condition where
+\(\mathbf{w} \cdot \mathbf{n} < 0\), the term \(\int (\mathbf{w} \cdot \mathbf{n})^-\, u\, v\),
+lumped, keeps advective flux from entering. The normal component of the conservative velocity is
+constant on a facet, the flux \(F\) through it over its measure, so the term needs no quadrature
+on the facet: \(\max(0, -F) / d\) on the diagonal at each of its \(d\) vertices (\(d\) the
+dimension).
 
 ## Time stepping and solvers
 
 - **BDF2** of PETSc `TS`, with fixed steps `time.dt` or adaptive steps (`time.adaptive`). With
   cells, each field steps to the end of a split step, whose last step is shortened to end there.
-  BDF2, of the second order, is not positivity preserving (no linear method of order above one
-  is, Bolley and Crouzeix 1978): where values fall fast it can undershoot (a pulse at the cell
-  Peclet number 100: by 0.7 % of its height), and at the top of a rising front it overshoots (by
-  2 % on the toy lobule), whatever the spatial scheme. Backward Euler (`-ts_bdf_order 1`) keeps
-  the bounds of the limiter.
+  BDF2, of the second order, is not positivity preserving (no linear method of order above one is,
+  Bolley and Crouzeix 1978): where values fall fast it can undershoot (a pulse at the cell Peclet
+  number 100: by 0.7 % of its height), and at the top of a rising front it overshoots (by 2.3 % of
+  the jump on the toy lobule, 9.6 % on the small 3D lobule; backward Euler: 1 + 3.9e-10), whatever
+  the spatial scheme; the design guarantees non-negativity, not a maximum principle in time.
+  Backward Euler (`-ts_bdf_order 1`) keeps the bounds of the limiter.
 - **Positivity, strict.** Each step is checked when it ends. A value below \(-\varepsilon\), with
   \(\varepsilon\) the relative tolerance of the solves (`solver.linear_rtol`, or `-snes_rtol`)
   times the largest absolute value of the field (its Dirichlet values included), is a real
@@ -354,7 +361,10 @@ changed per field from the study or the command line ([Running a study](../usage
 
 The diffusive inflow at a Dirichlet tag is the consistent flux, the residual of the discrete
 equations there (the low-order operator and the limited fluxes of its edges); the advective part
-is the flux of the velocity times the concentration at the Gauss points of the edges. Summed over
+is the flux through each boundary facet (an edge in 2D, a triangle in 3D) times the mean of the
+concentration at its \(d\) vertices (exact for the constant normal velocity and the linear
+concentration on the facet), so neither boundary term needs a quadrature on the facets. The
+amounts are in mM um^2 in 2D and mM um^3 in 3D. Summed over
 all nodes, the artificial diffusion and the limited fluxes cancel edge by edge, and the lumped
 terms have the sums of the consistent ones, so the balance has the terms of the Galerkin form.
 The terms are integrated by the weights of the BDF steps (the limited fluxes, which depend on the
@@ -405,3 +415,13 @@ rounding with the conservative velocity of milestone 3.
   upwinding Courant number of the steps up to about 1, or with `-afc_courant_limit` (which keeps
   it there); at a larger Courant number without it, the shorter steps a failed solve is retaken
   in may differ between the partitions, and the results agree within about 2e-4 relative.
+- On tetrahedra, each a twin of a 2D test by the same helper: the order 1.92 in L2 at a cell Peclet
+  number below 1 (the unit cube at h 1/8 and 1/16); the mass balance closed to 1.4e-14 and no
+  advective flux through the walls without flow; the advection defect of the conservative velocity
+  1.4e-10 mM um^3/s against the portal flow of 1.5e5 um^3/s at 1 mM (about 1e-15 of it) on the small
+  3D lobule; a steep front non-negative at every step; backward Euler within [0, 1 + 1e-10]; the
+  balance over an interval of BDF2 steps with the limiter closed to 4.9e-12; a sliver tetrahedron
+  non-negative; failed steps taken again as in 2D; and the same results on 2 and 3 processes ([3D
+  solvers](../results/2026-12-lobule-3d-solvers.md)). On the prism, a 3D lobule with straight
+  vessels, the outlet of a tracer and its total mass agree with the 2D lobule within 0.24 and 0.07
+  of their bounds (1 % of the largest 2D value) after the first output.

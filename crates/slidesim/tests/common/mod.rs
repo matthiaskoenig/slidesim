@@ -6,13 +6,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use serde_json::Value;
 use test_support::{Mpiexec, Run, run_with_timeout};
-
-/// How long one run may take: a hang (processes waiting for one which failed) fails the test.
-pub const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// `slidesim` with `args`, on one process, without `LD_LIBRARY_PATH` (it finds PETSc and libCEED
 /// by its rpath) and with the C compiler cache [`c_cache`].
@@ -34,7 +30,7 @@ pub fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
         .env("SBMLSIM_C_CACHE", c_cache())
         .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
-    finished(run_with_timeout(cmd, TIMEOUT))
+    finished(run_with_timeout(cmd))
 }
 
 /// `slidesim` on `ranks` processes, or `None` without `mpiexec`.
@@ -59,14 +55,15 @@ pub fn slidesim_parallel_with_env(
         .env("SBMLSIM_C_CACHE", c_cache())
         .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
-    Some(finished(run_with_timeout(cmd, TIMEOUT)))
+    Some(finished(run_with_timeout(cmd)))
 }
 
 /// `run`, which did not time out.
 pub fn finished(run: Run) -> Run {
     assert!(
         run.status.is_some(),
-        "timed out after {TIMEOUT:?}:\n{}\n{}",
+        "timed out after {:?}:\n{}\n{}",
+        run.limit,
         run.stdout,
         run.stderr
     );
@@ -108,6 +105,76 @@ pub fn variant(path: &Path, dir: &Path, name: &str, change: impl FnOnce(&mut Val
     let study = dir.join(format!("{name}.study.json"));
     std::fs::write(&study, doc.to_string()).unwrap();
     study
+}
+
+/// `<out>/summary.json` as JSON.
+pub fn summary_json(out: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
+}
+
+/// The numbers of the JSON array `value`.
+pub fn numbers(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {value}"))
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect()
+}
+
+/// The terms of a mass balance of `summary.json` and its residual: storage minus the sum of
+/// the others, and the largest term.
+pub fn residual(balance: &Value) -> (f64, f64) {
+    let term = |name: &str| balance[name].as_f64().unwrap();
+    let mut terms = vec![
+        term("source"),
+        term("exchange"),
+        term("positivity"),
+        -term("advection_defect"),
+    ];
+    for inflow in balance["boundary"].as_object().unwrap().values() {
+        for part in ["advective", "diffusive", "resupply"] {
+            terms.push(inflow[part].as_f64().unwrap());
+        }
+    }
+    let storage = term("storage_rate");
+    let scale = terms.iter().fold(storage.abs(), |m, t| m.max(t.abs()));
+    (storage - terms.iter().sum::<f64>(), scale)
+}
+
+/// The smallest value of the fields (their ids `fields`) and of the states of the cells at
+/// every one of the first `outputs` outputs of the run in `out`: the accumulators of the exchange
+/// (`__exchange`, signed by their nature) and the parameters of the cells left out. With `cells`
+/// every output has its `cells_<index>.vtu` (a missing one panics); without, the cells are not
+/// read and their minimum is infinity.
+pub fn minima(out: &Path, fields: &[&str], outputs: usize, cells: bool) -> (f64, f64) {
+    let (mut field_min, mut cell_min) = (f64::INFINITY, f64::INFINITY);
+    for index in 0..outputs {
+        for id in fields {
+            let values = vtu_array(&out.join(format!("{id}_{index}.vtu")), &format!("{id}.mM"));
+            field_min = values.iter().fold(field_min, |m, v| m.min(*v));
+        }
+        if !cells {
+            continue;
+        }
+        let path = out.join(format!("cells_{index}.vtu"));
+        assert!(
+            path.exists(),
+            "no cells at output {index}: {}",
+            path.display()
+        );
+        for name in vtu_names(&path) {
+            if name.ends_with("__exchange") {
+                continue;
+            }
+            let values = vtu_array(&path, &name);
+            cell_min = values
+                .iter()
+                .filter(|v| !v.is_nan())
+                .fold(cell_min, |m, v| m.min(*v));
+        }
+    }
+    (field_min, cell_min)
 }
 
 /// The raw bytes of every piece of the data array `name` of the `.vtu` file `path`, piece by
@@ -175,9 +242,9 @@ fn vtu_ints(path: &Path, name: &str) -> Vec<Vec<i32>> {
         .collect()
 }
 
-/// The centroid of every cell of the `.vtu` file `path` (of its first two coordinates), in the
-/// order of the cell data.
-pub fn cell_centroids(path: &Path) -> Vec<[f64; 2]> {
+/// The centroid of every cell of the `.vtu` file `path` (x, y and z; z 0 in 2D), in the order of
+/// the cell data.
+pub fn cell_centroids(path: &Path) -> Vec<[f64; 3]> {
     let positions = raw_pieces(path, "Position");
     let connectivity = vtu_ints(path, "connectivity");
     let offsets = vtu_ints(path, "offsets");
@@ -193,10 +260,11 @@ pub fn cell_centroids(path: &Path) -> Vec<[f64; 2]> {
         for &end in offsets {
             let end = end as usize;
             let vertices = &connectivity[start..end];
-            let mut c = [0.0; 2];
+            let mut c = [0.0; 3];
             for &v in vertices {
-                c[0] += points[3 * v as usize];
-                c[1] += points[3 * v as usize + 1];
+                for (k, c) in c.iter_mut().enumerate() {
+                    *c += points[3 * v as usize + k];
+                }
             }
             centroids.push(c.map(|x| x / vertices.len() as f64));
             start = end;
@@ -207,10 +275,10 @@ pub fn cell_centroids(path: &Path) -> Vec<[f64; 2]> {
 
 /// The cell data `names` of the `.vtu` file `path` by cell, keyed by the centroid of the cell
 /// (rounded to 1e-6 um), so that the files of runs on different numbers of processes compare.
-pub fn cells_by_centroid(path: &Path, names: &[&str]) -> Vec<([i64; 2], Vec<f64>)> {
+pub fn cells_by_centroid(path: &Path, names: &[&str]) -> Vec<([i64; 3], Vec<f64>)> {
     let centroids = cell_centroids(path);
     let columns: Vec<Vec<f64>> = names.iter().map(|n| vtu_array(path, n)).collect();
-    let mut cells: Vec<([i64; 2], Vec<f64>)> = centroids
+    let mut cells: Vec<([i64; 3], Vec<f64>)> = centroids
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -222,18 +290,18 @@ pub fn cells_by_centroid(path: &Path, names: &[&str]) -> Vec<([i64; 2], Vec<f64>
     cells
 }
 
-/// The point data `name` of the `.vtu` file `path` by point, keyed by its coordinates (rounded
-/// to 1e-6 um), each point once (the pieces share points).
-pub fn points_by_position(path: &Path, name: &str) -> Vec<([i64; 2], f64)> {
+/// The point data `name` of the `.vtu` file `path` by point, keyed by its coordinates (x, y and
+/// z, rounded to 1e-6 um), each point once (the pieces share points).
+pub fn points_by_position(path: &Path, name: &str) -> Vec<([i64; 3], f64)> {
     let positions = vtu_array(path, "Position");
     let values = vtu_array(path, name);
     assert_eq!(positions.len(), 3 * values.len());
-    let mut points: Vec<([i64; 2], f64)> = positions
+    let mut points: Vec<([i64; 3], f64)> = positions
         .as_chunks::<3>()
         .0
         .iter()
         .zip(&values)
-        .map(|(x, &v)| ([x[0], x[1]].map(|x| (x * 1e6).round() as i64), v))
+        .map(|(x, &v)| (x.map(|x| (x * 1e6).round() as i64), v))
         .collect();
     points.sort_by_key(|a| a.0);
     points.dedup_by_key(|(key, _)| *key);
@@ -291,4 +359,94 @@ pub fn files_below(dir: &Path) -> Files {
     }
     files.sort();
     files
+}
+
+/// The field `field` of `<out>/summary.json`: its arrays by name.
+pub fn summary(out: &Path, field: &str) -> [Vec<f64>; 3] {
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    let field = &summary["fields"][field];
+    ["times", "l2_norm", "total_mass"].map(|key| {
+        field[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {key} in {text}"))
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    })
+}
+
+/// The mass balances of the field `field` of `<out>/summary.json`, one per output time: `None`
+/// for an interval of no length, else the terms by name (`storage_rate`, `source`,
+/// `advection_defect`, `exchange`, `positivity`, `<tag>.advective`, `<tag>.diffusive`,
+/// `<tag>.resupply`), in the order of the file.
+pub fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
+    let summary = summary_json(out);
+    let balances = summary["fields"][field]["mass_balance"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no mass_balance in {summary}"))
+        .clone();
+    balances
+        .iter()
+        .map(|balance| {
+            if balance.is_null() {
+                return None;
+            }
+            let number = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{balance}"));
+            let mut terms: Vec<(String, f64)> = [
+                "storage_rate",
+                "source",
+                "advection_defect",
+                "exchange",
+                "positivity",
+            ]
+            .iter()
+            .map(|key| (key.to_string(), number(&balance[key])))
+            .collect();
+            for (tag, inflow) in balance["boundary"].as_object().unwrap() {
+                for part in ["advective", "diffusive", "resupply"] {
+                    terms.push((format!("{tag}.{part}"), number(&inflow[part])));
+                }
+            }
+            Some(terms)
+        })
+        .collect()
+}
+
+/// The largest absolute term of the balance `terms`.
+pub fn scale(terms: &[(String, f64)]) -> f64 {
+    terms.iter().fold(0.0, |m, (_, x)| m.max(x.abs()))
+}
+
+/// The largest difference of the balances `a` and `b` (of the same output times), term by term,
+/// relative to the largest term of the balance: terms which are rounding (zero flow, no source)
+/// have no relative difference of their own.
+pub fn max_balance_difference(
+    a: &[Option<Vec<(String, f64)>>],
+    b: &[Option<Vec<(String, f64)>>],
+) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let mut largest = 0.0_f64;
+    for (a, b) in a.iter().zip(b) {
+        let (Some(a), Some(b)) = (a, b) else {
+            assert!(a.is_none() && b.is_none(), "{a:?}\n{b:?}");
+            continue;
+        };
+        let names = |t: &[(String, f64)]| t.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(a), names(b));
+        let scale = scale(a).max(scale(b));
+        for ((_, x), (_, y)) in a.iter().zip(b) {
+            largest = largest.max((x - y).abs() / scale);
+        }
+    }
+    largest
+}
+
+/// The largest relative difference of `a` and `b`, entry by entry.
+pub fn max_relative_difference(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()))
+        .fold(0.0, f64::max)
 }

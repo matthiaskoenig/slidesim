@@ -1,16 +1,20 @@
 # Methods
 
-slidesim discretizes the fields with P1 finite elements on the triangles of a slideviz mesh,
-applies its operators matrix-free with libCEED or assembled from them, and integrates in time
-with PETSc. The cell models run on the coarse elements of the same mesh, one model instance per
-element. Every piece is written once for all targets: the same libCEED QFunctions run on the CPU
-backends now and are what libCEED's JIT compiles for GPUs later.
+slidesim discretizes the fields with P1 finite elements on the triangles of a 2D mesh (a slideviz
+mesh, or the ideal lobules) or the tetrahedra of a 3D mesh (3D lobules), applies its operators
+matrix-free with libCEED or assembled from them, and integrates in time with PETSc. The cell
+models run on the coarse elements of the same mesh, one model instance per element (a triangle
+or a tetrahedron). One code path serves both dimensions: the dimension of the mesh selects the
+QFunctions and the size of the data per quadrature point, and the measure of an element is an
+area (um^2) in 2D and a volume (um^3) in 3D. Every piece is written once for all targets: the
+same libCEED QFunctions run on the CPU backends now and are what libCEED's JIT compiles for GPUs
+later.
 
 | Layer | Component |
 | --- | --- |
-| Mesh | a gmsh mesh, or tagged polygons or ideal lobules meshed by slidesim (`spade` and Mmg), in PETSc DMPlex with its tags, partitioned by PT-Scotch, refined uniformly `mesh.refinements` times; the coarse mesh is the level of the cells, the finest the level of the fields |
+| Mesh | a gmsh mesh (triangles or tetrahedra), or tagged polygons or ideal lobules meshed by slidesim (`spade` and Mmg; 3D lobules by Mmg's level-set mode), in PETSc DMPlex with its tags, partitioned by PT-Scotch, refined uniformly `mesh.refinements` times; the coarse mesh is the level of the cells, the finest the level of the fields |
 | Maps | Zarr v3 rasters, each process reads the window over its cells, sampled bilinearly at the quadrature points of every level |
-| Operators | libCEED QFunctions in C (`crates/pde/qfunctions/`): mass, tensor diffusion, advection, Darcy, with the reaction lumped and algebraic flux correction (monolithic convex limiting) for the transport; element restrictions and bases from the PETSc discretization, as Ratel and HONEE do |
+| Operators | libCEED QFunctions in C (`crates/pde/qfunctions/`): mass, tensor diffusion, advection, Darcy (the geometry, transport and velocity QFunctions one per dimension), with the reaction lumped and algebraic flux correction (monolithic convex limiting) for the transport; element restrictions and bases from the PETSc discretization, as Ratel and HONEE do |
 | Time stepping | BDF2 of PETSc `TS`, fixed or adaptive steps |
 | Solvers | CG for the Darcy pressure; Newton's method for the transport (the limiter makes it nonlinear) with GMRES, relative tolerance `solver.linear_rtol` (1e-10 by default) |
 | Preconditioner | geometric multigrid (`PCMG`) over the refinement levels, the operator discretized again on every level, Chebyshev-Jacobi smoothers (the finest on the Newton Jacobian, its interval from a Gershgorin bound); on the coarse level LU on one process, algebraic multigrid (`PCGAMG`) on several |
@@ -60,7 +64,7 @@ The pages of this section:
 - [Transport](transport.md): diffusion-reaction and advection of the fields, algebraic flux
   correction, BDF2, the multigrid, the mass balance.
 - [Perfusion](perfusion.md): the Darcy pressure with an anisotropic permeability, and the
-  conservative velocity from equilibrated edge fluxes.
+  conservative velocity from equilibrated facet fluxes (edges in 2D, triangles in 3D).
 - [Cell models](cells.md): the engine, batched and kernel paths, the driven coupling and the
   exchange with the blood.
 - [Regimes](regimes.md): capacity- and flow-limited uptake, the extraction of a lobule, and what

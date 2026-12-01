@@ -150,11 +150,11 @@ pub(super) struct Driven {
     /// The linked species of the model, in the order of the links.
     species: Vec<String>,
     /// Per linked species and cell: the clearance coefficients (1/s) and the releases
-    /// (mM*um^2/s) of the next pass.
+    /// (mM*um^2/s; mM*um^3/s in 3D) of the next pass.
     kappa: Vec<Vec<f64>>,
     release: Vec<Vec<f64>>,
     /// Per linked species and cell: the means of the field at the start and at the end of the
-    /// step (mM), and the amount the transport carried (mM*um^2).
+    /// step (mM), and the amount the transport carried (mM*um^2; mM*um^3 in 3D).
     means0: Vec<Vec<f64>>,
     means1: Vec<Vec<f64>>,
     carried: Vec<Vec<f64>>,
@@ -184,9 +184,9 @@ pub(super) struct Driven {
     /// The means and the time means of this process clamped at zero for the drive.
     pub(super) clamped: u64,
     /// Per cell and linked species: how much less the cells take up (or more they give) per
-    /// mM more blood, per s (mM*um^2/(mM*s)), from the secant of their exchange over two passes;
-    /// 0 where none is known yet. Kept from pass to pass and from step to step
-    /// ([`coefficients`]).
+    /// mM more blood, per s (mM*um^2/(mM*s); mM*um^3/(mM*s) in 3D), from the secant of their
+    /// exchange over two passes; 0 where none is known yet. Kept from pass to pass and from step
+    /// to step ([`coefficients`]).
     slope: Vec<f64>,
     /// Per cell and linked species: the mean of the field over the element after the step
     /// accepted last (its remainder given back), the blood of the cells at an output (mM).
@@ -444,13 +444,19 @@ impl Coupled {
             let element = self.setup.elements.get(worst.cell).copied().unwrap_or(0);
             // Element ids are far below 2^53: exact as floats.
             let element = of_root(element as f64)? as u64;
-            let [x, y] = self
+            let centroid = self
                 .setup
                 .centroids
                 .get(worst.cell)
                 .copied()
-                .unwrap_or([0.0; 2]);
-            let (x, y) = (of_root(x)?, of_root(y)?);
+                .unwrap_or([0.0; 3]);
+            let dim = self.setup.dim;
+            let mut agreed = [0.0; 3];
+            for (a, x) in agreed.iter_mut().zip(&centroid[..dim]) {
+                *a = of_root(*x)?;
+            }
+            let at = cells::coordinates(&agreed, dim);
+            let amount = format!("mM*{}", pde::measure_unit(dim));
             let species = of_root(worst.species as f64)? as usize;
             let (exchanged, carried, held) = (
                 of_root(worst.exchanged)?,
@@ -459,11 +465,11 @@ impl Coupled {
             );
             let field = &study.fields[self.links[species].0].id;
             Ok(anyhow!(
-                "element {element} at ({x}, {y}) um, species '{}' (field '{field}'), from t = \
-                 {t0} s to t = {t1} s at the smallest split step (time.dt = {} s): the cells \
-                 exchanged {exchanged} mM*um^2 and the transport carried {carried} mM*um^2, so \
-                 that giving the remainder back would take more than the {held} mM*um^2 the \
-                 element holds",
+                "element {element} at ({at}) um, species '{}' (field '{field}'), from t = {t0} s \
+                 to t = {t1} s at the smallest split step (time.dt = {} s): the cells exchanged \
+                 {exchanged} {amount} and the transport carried {carried} {amount}, so that \
+                 giving the remainder back would take more than the {held} {amount} the element \
+                 holds",
                 d.species[species],
                 d.dt
             ))

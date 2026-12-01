@@ -9,7 +9,10 @@ against a copy of the schema, which its tests validate the files against. Unknow
 errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
-viscosity Pa*s, velocity um/s; porosity is dimensionless.
+viscosity Pa*s, velocity um/s; porosity is dimensionless. What is integrated over the mesh takes
+the unit of its measure, um^2 in a 2D scene and um^3 in a 3D one: amounts of substance mM*um^2 or
+mM*um^3, flows um^2/s or um^3/s, the rates of the mass balances mM*um^2/s or mM*um^3/s (see
+[summary.json](#summaryjson)).
 
 ## scene/1
 
@@ -207,7 +210,7 @@ solvers.
 | `cells` | optional: a cell model on the elements, coupled to the fields |
 | `time` | `end` (s), `dt` (s, the first step if adaptive), `adaptive` (default false), `outputs` (s, required: at least one time, strictly increasing, the first >= 0 and the last equal to `end`; output index 0 is the state at the first time, the initial state when it is 0) |
 | `mesh` | `refinements`: the number of uniform refinements of the scene's mesh (default 0) |
-| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/1`](#result1): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1 |
+| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/1`](#result1): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
 | `solver` | `linear_rtol`: the relative tolerance of the linear solves of the transport, in (0, 1), default 1e-10 (the residual of each solve reduced by it; with fixed steps the time integration has no error estimate to derive it from, so the study sets it; `-ksp_rtol` in `petsc_options` overrides it); `petsc_options`: a PETSc options string, for example `-ksp_type cg -pc_type jacobi` |
 
 ### Coefficients
@@ -304,7 +307,8 @@ The linked fields and the maps named by `parameters` must exist (checked with th
 
 What a viewer reads from a finished run: the Zarr v3 store `result.zarr` (zstd compression). Its
 root attributes are the `ResultMeta` JSON (schema `schemas/result-1.schema.json`, checked by
-`ResultMeta::check`). Units: length um, time s, concentration mM.
+`ResultMeta::check`). Units: length um, time s, concentration mM. It holds triangles: a run on a 3D
+mesh writes no `result.zarr`, only its VTU files and `summary.json`.
 
 | Array | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
@@ -512,3 +516,9 @@ change with slidesim, contracts, schema, these docs and its readers together.
   halvings, unconverged and guarded steps and clamped drives of the driven coupling, and per
   output time the amounts exchanged with each linked field and held by the cells.
 - `phases`: the wall time of process 0 in each phase (s).
+
+Units: the amounts (`total_mass`, `cells.exchanged`, `cells.amounts`) are in mM*um^2, the flows
+(`perfusion.tag_flows`) in um^2/s, the terms of the mass balances in mM*um^2/s and the L2 norms
+in mM*um in a 2D scene; in a 3D scene, whose measure is a volume, in mM*um^3, um^3/s, mM*um^3/s
+and mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3 (the
+keys stay).

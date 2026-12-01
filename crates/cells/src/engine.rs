@@ -17,6 +17,9 @@ use crate::{
     Result, agree, agree_first, no_checkpoint, position,
 };
 
+/// The coordinates of the centroid of a cell in the records the balance of the work sends.
+const CENTROID: usize = 3;
+
 /// The cells of a process on sbmlsim-core's engine: the model translated to C, compiled once
 /// and loaded by every process ([`CellModel::new`]; `sbmlsim_c`, cached across processes and
 /// runs, see [`sbmlsim_c::Library::build`]), and one [`Stepper`] per cell, initialized with the
@@ -43,7 +46,9 @@ pub struct EngineCells {
     drives: Drives,
     time_unit_s: f64,
     elements: Vec<u64>,
-    centroids: Vec<[f64; 2]>,
+    centroids: Vec<[f64; 3]>,
+    /// The dimension of the mesh ([`CellSetup::dim`]).
+    dim: usize,
     comm: OwnedComm,
     /// The error of a failed advance, after which the cells are not advanced again.
     poison: Poison,
@@ -141,6 +146,7 @@ impl EngineCells {
                 .map_err(|e| CellsError::Element {
                     element: setup.elements[i],
                     centroid: setup.centroids[i],
+                    dim: setup.dim,
                     message: format!("the cell model does not initialize: {e}"),
                 })
             })
@@ -179,6 +185,7 @@ impl EngineCells {
             time_unit_s: spec.time_unit_s,
             elements: setup.elements.clone(),
             centroids: setup.centroids.clone(),
+            dim: setup.dim,
             comm,
             poison: Poison::default(),
             outputs,
@@ -233,9 +240,11 @@ impl EngineCells {
                 failure = Some((key, e));
             }
         };
-        let failed = |element: u64, centroid: [f64; 2], e: EngineError| CellsError::Element {
+        let dim = self.dim;
+        let failed = |element: u64, centroid: [f64; 3], e: EngineError| CellsError::Element {
             element,
             centroid,
+            dim,
             message: format!("the cell model failed from t = {t0} s to t = {t1} s: {e}"),
         };
         // The state of each cell with the accumulators at 0, and the paths into the parameters
@@ -255,11 +264,14 @@ impl EngineCells {
                 refused.push(i);
             }
         }
-        // A cell sent: its element id (its bits), its index, its centroid, its parameters, its
-        // state and its paths; back: its state, its steps and its rejected steps.
+        // A cell sent: its element id (its bits), its index, its centroid (CENTROID coordinates),
+        // its parameters (from `first`), its state and its paths; back: its state, its steps and
+        // its rejected steps.
         let nc = self.change_ids.len();
-        let (sent, back) = (4 + nc + ns + 2 * nb, ns + 2);
-        let (inputs, elements, centroids) = (&self.inputs, &self.elements, &self.centroids);
+        let first = 2 + CENTROID;
+        let (sent, back) = (first + nc + ns + 2 * nb, ns + 2);
+        let (inputs, elements) = (&self.inputs, &self.elements);
+        let centroids: &[[f64; CENTROID]] = &self.centroids;
         let changes = &self.changes;
         let guests = self
             .balance
@@ -307,13 +319,14 @@ impl EngineCells {
             left -= 1;
             let element = record[0].to_bits();
             let index = record[1] as usize;
-            let centroid = [record[2], record[3]];
-            let y = &record[4 + nc..4 + nc + ns];
+            let centroid: [f64; CENTROID] = record[2..first].try_into().expect("a centroid");
+            let y = &record[first + nc..first + nc + ns];
             guest_path.clear();
-            guest_path.extend(record[4 + nc + ns..].as_chunks::<2>().0);
+            guest_path.extend(record[first + nc + ns..].as_chunks::<2>().0);
             let error = |message: String| CellsError::Element {
                 element,
                 centroid,
+                dim,
                 message,
             };
             let stepper = match last.remove(&element) {
@@ -323,7 +336,7 @@ impl EngineCells {
                         .change_ids
                         .iter()
                         .cloned()
-                        .zip(record[4..4 + nc].iter().copied())
+                        .zip(record[first..first + nc].iter().copied())
                         .collect();
                     Stepper::new(
                         Box::new(self.model.clone()),
@@ -545,6 +558,7 @@ impl CellSolver for EngineCells {
             set_values(stepper, &mut self.paths).map_err(|e| CellsError::Element {
                 element: self.elements[i],
                 centroid: self.centroids[i],
+                dim: self.dim,
                 message: format!("the cell model refused the paths of its checkpoint: {e}"),
             })?;
         }

@@ -80,9 +80,12 @@ pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot write res
 #[cfg(target_os = "wasi")]
 pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot set up the result arrays");
 
-/// Writes the store of a run, output time by output time (see the module).
+/// Writes the store of a run, output time by output time (see the module); nothing for a 3D
+/// mesh.
 #[cfg(not(target_os = "wasi"))]
 pub struct ResultWriter {
+    /// Whether the run has a store: a 2D mesh.
+    stored: bool,
     /// The store, on process 0.
     store: Option<Store>,
     /// The output times, `time.outputs` of the study.
@@ -151,10 +154,16 @@ impl ResultLayout {
     /// see the module): `Some` on process 0, `None` on the others. Makes the canonical mesh,
     /// which the gathers of the vertex values need first. Collective.
     ///
-    /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
-    /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, a
-    /// raster which cannot be made.
+    /// Errors (on every process): a 3D mesh (`result/1` holds triangles), a tag or a cell value
+    /// whose name cannot name an array (empty, with a `/`, `.` or `..`, starting with `__`, or a
+    /// cell value `element`), the gathers, a raster which cannot be made.
     pub fn new(simulation: &Simulation, study: &Path) -> Result<Option<ResultLayout>> {
+        if simulation.mesh().dimension() != 2 {
+            return Err(
+                anyhow!("no result layout for a 3D mesh (result/1 holds triangles)")
+                    .context(CANNOT_WRITE),
+            );
+        }
         let comm = simulation.mesh().finest().comm();
         let names = simulation.cell_value_names();
         check_names(simulation.mesh().tags(), &names).map_err(|e| e.context(CANNOT_WRITE))?;
@@ -234,14 +243,23 @@ impl ResultWriter {
     /// (only its file name is kept): an earlier store there is removed whole, then the mesh, the
     /// output times and the arrays of the fields and the cells are written, no output time yet
     /// (`written` 0). Makes the canonical mesh, which the gathers of the vertex values need
-    /// first. `out` is created if missing. Collective.
+    /// first. `out` is created if missing. On a 3D mesh it makes no store (`result/1` holds
+    /// triangles), and [`ResultWriter::write`] writes nothing. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, the
     /// store cannot be written.
     pub fn create(out: &Path, simulation: &Simulation, study: &Path) -> Result<ResultWriter> {
-        let comm = simulation.mesh().finest().comm();
         let times = simulation.study().time.outputs.clone();
+        if simulation.mesh().dimension() != 2 {
+            return Ok(ResultWriter {
+                stored: false,
+                store: None,
+                times,
+                next: 0,
+            });
+        }
+        let comm = simulation.mesh().finest().comm();
         let parallel = simulation.parallel();
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
             parallel.run(|| {
@@ -257,6 +275,7 @@ impl ResultWriter {
         });
         let store = on_every_process(&comm, store.transpose())?;
         Ok(ResultWriter {
+            stored: true,
             store,
             times,
             next: 0,
@@ -265,8 +284,8 @@ impl ResultWriter {
 
     /// Writes the output time `index` of `simulation`, which is there (the index
     /// [`Simulation::next_output`] returned last): each field at the canonical vertices and each
-    /// cell value, then `written = index + 1`, and `complete` with the last output time. The
-    /// output times are written in turn, from 0. Collective.
+    /// cell value, then `written = index + 1`, and `complete` with the last output time; nothing
+    /// without a store (a 3D mesh). The output times are written in turn, from 0. Collective.
     ///
     /// Errors (on every process): `index` is not the output time to write next or the
     /// simulation is not at it, the gathers, the store cannot be written.
@@ -282,6 +301,10 @@ impl ResultWriter {
                 "the simulation is not at the output time {index} (it is at {} s)",
                 simulation.time()
             )));
+        }
+        if !self.stored {
+            self.next += 1;
+            return Ok(());
         }
         let comm = simulation.mesh().finest().comm();
         let mesh = simulation.mesh();

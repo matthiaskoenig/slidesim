@@ -12,9 +12,10 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use common::{
-    Files, TIMEOUT, assert_success, c_cache, cells_by_centroid, files_below, finished, mesh_args,
-    points_by_position, relative_difference, slidesim, slidesim_parallel,
-    slidesim_parallel_with_env, slidesim_with_env, variant, vtu_array,
+    Files, assert_success, balances, c_cache, cells_by_centroid, files_below, finished,
+    max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
+    relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
+    slidesim_with_env, summary, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
@@ -59,21 +60,6 @@ fn aborted(stderr: &str) -> bool {
     stderr.to_lowercase().contains("mpi_abort")
 }
 
-/// The field `field` of `<out>/summary.json`: its arrays by name.
-fn summary(out: &Path, field: &str) -> [Vec<f64>; 3] {
-    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
-    let summary: Value = serde_json::from_str(&text).unwrap();
-    let field = &summary["fields"][field];
-    ["times", "l2_norm", "total_mass"].map(|key| {
-        field[key]
-            .as_array()
-            .unwrap_or_else(|| panic!("no {key} in {text}"))
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect()
-    })
-}
-
 /// A copy of the tissue_oxygen study in `dir` with `refinements` mesh refinements and the other
 /// settings of the original (the full study is too slow for the debug build of PETSc).
 fn coarse_study(dir: &Path, refinements: u32) -> PathBuf {
@@ -91,11 +77,6 @@ fn lobule_study() -> PathBuf {
 
 /// The centre of the central hole of `lobule_toy.msh`, um.
 const CENTRAL: [f64; 2] = [310.0, 310.0];
-
-/// `<out>/summary.json` as JSON.
-fn summary_json(out: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap()
-}
 
 /// The names of the point data arrays of the `.vtu` file `path`.
 fn point_data(path: &Path) -> Vec<String> {
@@ -145,43 +126,6 @@ fn other_time_integration_runs_without_balance() {
     }
 }
 
-/// The mass balances of the field `field` of `<out>/summary.json`, one per output time: `None`
-/// for an interval of no length, else the terms by name (`storage_rate`, `source`,
-/// `advection_defect`, `exchange`, `positivity`, `<tag>.advective`, `<tag>.diffusive`,
-/// `<tag>.resupply`), in the order of the file.
-fn balances(out: &Path, field: &str) -> Vec<Option<Vec<(String, f64)>>> {
-    let summary = summary_json(out);
-    let balances = summary["fields"][field]["mass_balance"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no mass_balance in {summary}"))
-        .clone();
-    balances
-        .iter()
-        .map(|balance| {
-            if balance.is_null() {
-                return None;
-            }
-            let number = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{balance}"));
-            let mut terms: Vec<(String, f64)> = [
-                "storage_rate",
-                "source",
-                "advection_defect",
-                "exchange",
-                "positivity",
-            ]
-            .iter()
-            .map(|key| (key.to_string(), number(&balance[key])))
-            .collect();
-            for (tag, inflow) in balance["boundary"].as_object().unwrap() {
-                for part in ["advective", "diffusive", "resupply"] {
-                    terms.push((format!("{tag}.{part}"), number(&inflow[part])));
-                }
-            }
-            Some(terms)
-        })
-        .collect()
-}
-
 /// The term `name` of the balance `terms` (see [`balances`]).
 fn term(terms: &[(String, f64)], name: &str) -> f64 {
     terms
@@ -189,11 +133,6 @@ fn term(terms: &[(String, f64)], name: &str) -> f64 {
         .find(|(n, _)| n == name)
         .unwrap_or_else(|| panic!("no {name} in {terms:?}"))
         .1
-}
-
-/// The largest absolute term of the balance `terms`.
-fn scale(terms: &[(String, f64)]) -> f64 {
-    terms.iter().fold(0.0, |m, (_, x)| m.max(x.abs()))
 }
 
 /// Asserts that the balance `terms` closes, `storage_rate = source + inflows + exchange +
@@ -218,39 +157,6 @@ fn assert_closes(terms: &[(String, f64)]) {
         residual.abs() <= 1e-8 * scale(terms),
         "residual {residual:e}: {terms:?}"
     );
-}
-
-/// The largest difference of the balances `a` and `b` (of the same output times), term by term,
-/// relative to the largest term of the balance: terms which are rounding (zero flow, no source)
-/// have no relative difference of their own.
-fn max_balance_difference(
-    a: &[Option<Vec<(String, f64)>>],
-    b: &[Option<Vec<(String, f64)>>],
-) -> f64 {
-    assert_eq!(a.len(), b.len());
-    let mut largest = 0.0_f64;
-    for (a, b) in a.iter().zip(b) {
-        let (Some(a), Some(b)) = (a, b) else {
-            assert!(a.is_none() && b.is_none(), "{a:?}\n{b:?}");
-            continue;
-        };
-        let names = |t: &[(String, f64)]| t.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(names(a), names(b));
-        let scale = scale(a).max(scale(b));
-        for ((_, x), (_, y)) in a.iter().zip(b) {
-            largest = largest.max((x - y).abs() / scale);
-        }
-    }
-    largest
-}
-
-/// The largest relative difference of `a` and `b`, entry by entry.
-fn max_relative_difference(a: &[f64], b: &[f64]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()))
-        .fold(0.0, f64::max)
 }
 
 #[test]
@@ -424,7 +330,7 @@ fn slidesim_with_threads_env(args: &[String], env: Option<&str>) -> Run {
     if let Some(env) = env {
         cmd.env("SLIDESIM_THREADS", env);
     }
-    finished(run_with_timeout(cmd, TIMEOUT))
+    finished(run_with_timeout(cmd))
 }
 
 /// The threads of a run in `summary.json`, their count and its source: `--threads` before
@@ -1034,16 +940,6 @@ fn cells_study() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/cells_toy/cells.study.json")
 }
 
-/// The numbers of the JSON array `value`.
-fn numbers(value: &Value) -> Vec<f64> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("not an array: {value}"))
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect()
-}
-
 /// The study `study` with the cells on the path `solver` (`engine` or `batched`), written into
 /// `dir` with the paths of its scene and its model made absolute.
 fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
@@ -1108,7 +1004,7 @@ fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64)
         );
         assert_eq!(a.len(), b.len());
         assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-        let values = |p: &[([i64; 2], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
+        let values = |p: &[([i64; 3], f64)]| p.iter().map(|x| x.1).collect::<Vec<_>>();
         let fields = relative_difference(&values(&a), &values(&b));
         // The cells, element by element.
         let path = |out: &Path| out.join(format!("cells_{last}.vtu"));
@@ -1121,7 +1017,7 @@ fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64)
         let mut columns = Vec::new();
         for k in 0..cell_values.len() {
             assert!(a.iter().zip(&b).all(|(x, y)| x.0 == y.0));
-            let column = |c: &[([i64; 2], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
+            let column = |c: &[([i64; 3], Vec<f64>)]| c.iter().map(|x| x.1[k]).collect::<Vec<_>>();
             let difference = relative_difference(&column(&a), &column(&b));
             columns.push(format!("{} {difference:e}", cell_values[k]));
             cells = cells.max(difference);

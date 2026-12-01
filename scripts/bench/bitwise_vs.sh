@@ -14,6 +14,14 @@
 #   values.
 # Prints one line per study and part, `identical` or what differs, and exits 1 if anything does.
 #
+# With RTOL set, a part which differs is compared again by the example `compare_runs` of slidesim
+# (`simulation::compare`, built with this tree's binary) within that relative tolerance: each
+# number of summary.json relative to the largest magnitude in the element of the outermost array
+# on its path (in no array, in the subtree of its top-level key), each array of result.zarr to its
+# largest magnitude, the integers, the structure and the mesh exactly (the same keys skipped). It
+# prints `within RTOL (largest <x>)`, or the deviations and fails; a part compare_runs cannot read
+# is an error. Unset, the parts must be identical byte for byte.
+#
 # Both binaries get SLIDESIM_THREADS=1 (a REV before the threads ignores it). Every run goes
 # through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS (0-9) at nice 10, with
 # a wall-clock limit, and taken down with the script however it ends.
@@ -29,6 +37,7 @@
 #   PROC_CPUS   the CPUs of the runs and the builds, for taskset [0-9]
 #   CARGO_BUILD_JOBS  the jobs of each build [the number of CPUs of PROC_CPUS]
 #   PETSC_ENV   env.sh of the PETSc/libCEED install [deps/install/native-opt/env.sh]
+#   RTOL        the relative tolerance of a part which differs [empty: byte for byte]
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
 set -euo pipefail
@@ -46,6 +55,7 @@ RING1=$(realpath -m "${RING1:-$ROOT/testdata/studies/lobules/ring1_spt.study.jso
 END=${END:-120}
 OUT=$(realpath -m "${OUT:-$ROOT/target/bitwise/$short}")
 LIMIT=${LIMIT:-30m}
+RTOL=${RTOL:-}
 PETSC_ENV=${PETSC_ENV:-$ROOT/deps/install/native-opt/env.sh}
 
 # The number of CPUs of the taskset list `$1` (for example 0-4,6).
@@ -67,7 +77,7 @@ source "$PETSC_ENV"
 
 # The binaries: this tree's, and REV's from its worktree.
 (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release --locked \
-    -j "$JOBS" -p slidesim)
+    -j "$JOBS" -p slidesim --bin slidesim ${RTOL:+--example compare_runs})
 target=$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 worktree=$ROOT/target/bitwise/worktrees/$short
 # Forget worktrees whose folder is gone, then make this one again unless it is a clean checkout
@@ -94,6 +104,25 @@ of_study() {
 # summary.json `$1` without the wall times and the threads.
 results_of() {
     jq -S 'del(.phases, .threads, .partition, .cells.seconds)' "$1"
+}
+
+# The part `$2` of the old run against `$3` of the new one, which differ, within RTOL: prints
+# `$1 within RTOL (largest <x>)`, or the deviations and fails.
+within() {
+    local report code=0
+    report=$("$target/release/examples/compare_runs" "$2" "$3" --rtol "$RTOL") || code=$?
+    case $code in
+        0) echo "$1 within RTOL (largest ${report##* })" ;;
+        1)
+            echo "$1 differs beyond RTOL $RTOL:"
+            echo "$report" | tail -20
+            return 1
+            ;;
+        *)
+            echo "$1: compare_runs failed (status $code), see its error above" >&2
+            return 1
+            ;;
+    esac
 }
 
 status=0
@@ -123,6 +152,8 @@ for name in lobule ring1; do
     if differs=$(diff -rq "$old/result.zarr" "$new/result.zarr"); then
         files=$(find "$new/result.zarr" -type f | wc -l)
         echo "$name: result.zarr identical ($files files)"
+    elif [[ -n $RTOL ]]; then
+        within "$name: result.zarr" "$old/result.zarr" "$new/result.zarr" || status=1
     else
         echo "$name: result.zarr differs:"
         echo "$differs" | head -20
@@ -131,6 +162,8 @@ for name in lobule ring1; do
     if diff -q <(results_of "$old/summary.json") <(results_of "$new/summary.json") >/dev/null
     then
         echo "$name: summary.json identical (without phases, threads, partition and seconds)"
+    elif [[ -n $RTOL ]]; then
+        within "$name: summary.json" "$old/summary.json" "$new/summary.json" || status=1
     else
         echo "$name: summary.json differs:"
         diff <(results_of "$old/summary.json") <(results_of "$new/summary.json") | head -20

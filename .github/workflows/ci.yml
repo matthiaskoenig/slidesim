@@ -43,7 +43,7 @@ jobs:
       - name: Install system packages
         # cmake and m4 build PT-Scotch, Mmg and bison (flex and bison come from pinned tarballs);
         # Mmg's CMake project also needs the C++ compiler of the image.
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.mpi-packages }} pkg-config python3 cmake m4
+        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y ${{ matrix.mpi-packages }} pkg-config python3 cmake m4
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: taiki-e/install-action@v2
@@ -165,7 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install system packages
-        run: sudo apt-get update && sudo apt-get install -y $MPI_PACKAGES pkg-config python3 cmake m4
+        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/setup-node@v5

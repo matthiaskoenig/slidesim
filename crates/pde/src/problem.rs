@@ -213,7 +213,8 @@ pub struct Exchanged {
 /// `phi u_t + w . grad u = div(phi d grad u) - phi k u + phi f`, with `phi` the porosity
 /// (dimensionless), `w` the Darcy velocity of the flow (um/s) if the field has advection (else
 /// zero), `d` the diffusion coefficient (um^2/s), `k` the decay rate (1/s) and `f` the source
-/// (mM/s), on the finest level of the mesh, in the weak form of P1 elements:
+/// (mM/s), on the finest level of the mesh (triangles in 2D, tetrahedra in 3D), in the weak form
+/// of P1 elements:
 ///
 /// `M_phi u_t + (A_w + K_(phi d) + M_(phi k)) u = int phi f v + sum_i int_(Gamma_i) q_i v`,
 ///
@@ -241,11 +242,10 @@ pub struct Exchanged {
 /// needs a Dirichlet condition ([`PdeError::Inflow`] otherwise); where the flow leaves, without
 /// a condition, the outflow is free: the advective form needs no boundary term, and the
 /// diffusive flux is zero. The flow may come back in locally through a tag of net outflow (the
-/// conservative velocity has no normal component on walls without flow); at each Gauss point of
-/// an edge of the boundary without Dirichlet condition where `w . n < 0`, the term
-/// `int (w . n)^- u v`
-/// (`(w . n)^- = max(0, -w . n)`) keeps the advective flux from entering
-/// ([`PointData::with_backflow`], with the velocity at the edge, [`Flow::edge_velocity`]), in
+/// conservative velocity has no normal component on walls without flow); on each facet of the
+/// boundary without Dirichlet condition where `w . n < 0` (a negative outward flux), the term
+/// `int (w . n)^- u v` (`(w . n)^- = max(0, -w . n)`) keeps the advective flux from entering
+/// ([`PointData::with_backflow`], with the flux through the facet, [`Flow::boundary_fluxes`]), in
 /// the residual, the Jacobian and the operators of every multigrid level.
 ///
 /// Conservation: [`Problem::total_mass`] is the amount of substance `int phi u`, and
@@ -322,6 +322,9 @@ pub struct Exchanged {
 /// the tolerance (integrals of the solution within `1e-11` relative on `tissue_small`), where
 /// PETSc's default (`1e-5`) would not; a looser tolerance loosens this too.
 ///
+/// Units: the amounts here are in mM*um^2 in 2D and in mM*um^3 in 3D, the measure of the mesh
+/// ([`crate::measure_unit`]); where the documentation names mM*um^2, it is that of 2D.
+///
 /// Limit: one problem per field id lives at a time in a process, since it owns the options under
 /// its prefix; [`Problem::new`] fails for a second one until the first is dropped. Field ids
 /// match `^[A-Za-z][A-Za-z0-9_]*$` (the contracts enforce it; [`Problem::new`] checks it again).
@@ -344,11 +347,11 @@ pub struct Problem {
     fluxes: Vec<(String, f64)>,
     /// The tags of the conditions of the field, in the order listed.
     conditions: Vec<String>,
-    /// The tags of edges of the mesh, in its order.
-    edge_tags: Vec<String>,
-    /// The velocity at the Gauss points of the edges of the boundary of the finest level (none
-    /// without advection).
-    edge_velocity: Vec<(Point, [[f64; 2]; 2])>,
+    /// The tags of facets of the mesh, in its order.
+    facet_tags: Vec<String>,
+    /// The flux out of the domain through each facet of the boundary of the finest level, sorted
+    /// by facet (none without advection).
+    boundary_fluxes: Vec<(Point, f64)>,
     values: PointValues,
     /// The operators of the mass balance, built at its first computation.
     balance: OnceCell<Balance>,
@@ -491,7 +494,7 @@ impl Problem {
             .iter()
             .map(|b| Ok(mesh.tag(&b.tag)?.name))
             .collect::<Result<Vec<_>>>()?;
-        let edge_tags = mesh
+        let facet_tags = mesh
             .tags()
             .iter()
             .filter(|tag| usize::from(tag.dim) + 1 == dim)
@@ -529,7 +532,7 @@ impl Problem {
             }
             Ok(Some(Advection {
                 velocity: flow.velocity(level),
-                edges: flow.edge_velocity(level),
+                boundary_fluxes: flow.boundary_fluxes(level),
                 dirichlet: &essential,
             }))
         };
@@ -742,8 +745,9 @@ impl Problem {
             dirichlet,
             fluxes,
             conditions,
-            edge_tags,
-            edge_velocity: flow.map_or_else(Vec::new, |flow| flow.edge_velocity(finest).to_vec()),
+            facet_tags,
+            boundary_fluxes: flow
+                .map_or_else(Vec::new, |flow| flow.boundary_fluxes(finest).to_vec()),
             balance: OnceCell::new(),
             mark,
             without_interval_balance,
@@ -779,7 +783,7 @@ impl Problem {
     /// there. Collective.
     ///
     /// Errors: [`PdeError::Poisoned`] after a failed [`Problem::step_to`].
-    pub fn set_initial_condition(&mut self, f: impl Fn([f64; 2]) -> f64) -> Result<()> {
+    pub fn set_initial_condition(&mut self, f: impl Fn([f64; 3]) -> f64) -> Result<()> {
         self.ensure_usable()?;
         let set = self.disc.interpolate(f, &mut self.u);
         self.restart()?;
@@ -1786,7 +1790,7 @@ impl Problem {
 
     /// The L2 norm of the error of the solution against `exact(x, t)` at the current time, by
     /// the quadrature of the discretization. Collective.
-    pub fn l2_error(&self, exact: impl Fn([f64; 2], f64) -> f64) -> Result<f64> {
+    pub fn l2_error(&self, exact: impl Fn([f64; 3], f64) -> f64) -> Result<f64> {
         let values = self.point_values()?;
         let local: f64 = values
             .iter()
@@ -2057,8 +2061,8 @@ impl Problem {
                 conditions: &self.conditions,
                 dirichlet: &dirichlet,
                 fluxes: &fluxes,
-                edge_tags: &self.edge_tags,
-                edge_velocity: &self.edge_velocity,
+                facet_tags: &self.facet_tags,
+                boundary_fluxes: &self.boundary_fluxes,
                 edges: &Arc::clone(equation.afc.borrow().correction.edges()),
             })?;
             self.balance.get_or_init(|| balance);
@@ -2257,11 +2261,13 @@ impl Coefficients {
         Ok(match advection {
             Some(Advection {
                 velocity,
-                edges,
+                boundary_fluxes,
                 dirichlet,
-            }) => data
-                .with_velocity(velocity.to_vec())
-                .with_backflow(disc, edges, dirichlet)?,
+            }) => data.with_velocity(velocity.to_vec()).with_backflow(
+                disc,
+                boundary_fluxes,
+                dirichlet,
+            )?,
             None => data,
         })
     }
@@ -2271,9 +2277,10 @@ impl Coefficients {
 #[derive(Clone, Copy)]
 struct Advection<'a> {
     /// At the quadrature points.
-    velocity: &'a [[f64; 2]],
-    /// At the Gauss points of the edges of the boundary ([`Flow::edge_velocity`]).
-    edges: &'a [(Point, [[f64; 2]; 2])],
+    velocity: &'a [[f64; 3]],
+    /// The flux out of the domain through each facet of the boundary, sorted by facet
+    /// ([`Flow::boundary_fluxes`]).
+    boundary_fluxes: &'a [(Point, f64)],
     /// The Dirichlet tags of the field.
     dirichlet: &'a [&'a str],
 }

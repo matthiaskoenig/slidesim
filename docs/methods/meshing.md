@@ -331,7 +331,8 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
   the driven coupling in the split step ([Cell models](cells.md#verification)).
 - Through the binary (`crates/slidesim/tests/mesh3d.rs`): `slidesim mesh` of a 3D lobule (the
   steps of the mesher and the quality line, `mesh.json`, `mesh.vtu` of its tetrahedra and
-  `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `slidesim run` of a 3D study meshes and
-  stops at the solvers with the error and no output, and an error of the generator on process 0
-  stops both processes. In wasm the 3D lobule meshes and stops at the solvers the same way
-  (`lobule_3d_meshes_in_wasm_then_stops_at_the_solver`, `wasm/host`).
+  `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `slidesim run` of a 3D study meshes,
+  solves the flow and carries a tracer, writing the VTU files and `summary.json`
+  (`run_of_a_3d_lobule_writes_vtu_and_summary`), and an error of the generator on process 0
+  stops both processes. The browser build refuses a 3D scene before meshing it, since its result
+  arrays hold triangles (`lobule_3d_is_refused_before_meshing`, `wasm/host`).

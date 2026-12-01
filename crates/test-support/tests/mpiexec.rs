@@ -2,8 +2,6 @@
 //! none of them to cores of its own choosing, so a test run confined by `taskset` (check.sh's
 //! `PROC_CPUS`) keeps its ranks on those CPUs.
 
-use std::time::Duration;
-
 use test_support::{Mpiexec, run_with_timeout};
 
 /// The CPU list of `Cpus_allowed_list` in a `/proc/<pid>/status` text, one per process.
@@ -26,7 +24,7 @@ fn ranks_keep_the_cpus_of_their_launcher() {
     for ranks in [2, 3] {
         let mut cmd = mpiexec.command(ranks, "cat");
         cmd.arg("/proc/self/status");
-        let run = run_with_timeout(cmd, Duration::from_secs(60));
+        let run = run_with_timeout(cmd);
         assert!(
             run.status.is_some_and(|s| s.success()),
             "mpiexec -n {ranks} cat failed:\n{}{}",

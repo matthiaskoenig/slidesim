@@ -1,5 +1,6 @@
-//! A 3D lobule in the browser build: `slidesim.wasm` in wasmtime ([`slidesim_host::run`]) meshes
-//! the small 3D lobule scene (Mmg in wasm32) and then stops at the solvers, which are 2D only.
+//! A 3D lobule in the browser build: `slidesim.wasm` in wasmtime ([`slidesim_host::run`]) refuses
+//! a 3D scene before it meshes it, since its result (`result/1`) holds triangles: the browser
+//! shows 2D runs only.
 //! The artifacts are those of `scripts/wasm/build.sh`, as for `agreement.rs`.
 
 mod common;
@@ -7,10 +8,10 @@ mod common;
 use common::{Artifacts, read_json, root};
 use serde_json::json;
 
-/// `create` with the tracer study of the small 3D lobule scene and the scene: an error, which
-/// is the solver's, so the scene was meshed in wasm.
+/// `create` with the tracer study of the small 3D lobule scene and the scene: the error of the
+/// checks of the inputs, not that of the result layout after the mesh and the flow.
 #[test]
-fn lobule_3d_meshes_in_wasm_then_stops_at_the_solver() {
+fn lobule_3d_is_refused_before_meshing() {
     let a = Artifacts::load();
     let dir = root().join("testdata/studies/lobules3d");
     let inputs = json!({
@@ -20,7 +21,8 @@ fn lobule_3d_meshes_in_wasm_then_stops_at_the_solver() {
     let e = a.run_wasm(&inputs, None).unwrap_err();
     let message = format!("{e:#}");
     assert!(
-        message.contains("meshes of dimension 3 (only dimension 2 is supported)"),
+        message.contains("a 3D scene: the browser build runs 2D scenes only"),
         "{message}"
     );
+    assert!(!message.contains("result layout"), "{message}");
 }

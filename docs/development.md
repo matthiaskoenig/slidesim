@@ -56,7 +56,19 @@ cargo test --doc --workspace    # doctests, among them compile_fail tests
 ```
 
 `.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
-when other tests take their CPUs, and ends a test which hangs after ten minutes. The tests which
+when other tests take their CPUs, and ends a test which hangs after ten minutes. A test which runs
+a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
+1-minute load of the machine per CPU of the test when the run starts, rounded up, at most 9 min
+(`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor, and
+`SLIDESIM_TEST_TIMEOUT_MAX`, in seconds, sets the most), so that a hang ends with all its
+processes before nextest ends the test, and a loaded machine slows the runs without failing
+them; the program also gets a signal when its test ends (`PR_SET_PDEATHSIG`: TERM for `mpiexec`,
+which ends its processes, KILL for others), so none outlives a test nextest ended.
+`scripts/check.sh` runs nextest with a copy of its configuration whose `slow-timeout` periods,
+and the time limit of each step, it scales by the load per CPU of `PROC_CPUS` when it starts, at
+least by 3 (`CHECK_TIMEOUT_SCALE` overrides it): these are backstops for a hang in a test's own
+process, and the load may rise while the suite runs. It gives the runs the same least factor and
+at most a minute less than nextest's limit of a test, and prints the factor first. The tests which
 compare runs on several threads (`*_across_threads`, and the pool of `crates/parallel`) are its
 test group `across-threads`, one at a time: each takes as many CPUs as it has threads. The other
 tests run on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,
@@ -179,8 +191,9 @@ so that it moves within the hour), evaluated by the kernel's `sbmlsim_kernel_ass
 names the same element, centroid and time as the native one. The others check the lobule meshed in
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
 scene, and a cap of the memory (an error naming it, the host lives on).
-`lobule_3d_meshes_in_wasm_then_stops_at_the_solver` meshes the small 3D lobule scene in wasm
-(Mmg in wasm32) and stops at the solvers, which are 2D only, with their error.
+`lobule_3d_is_refused_before_meshing` gives the small 3D lobule scene to the browser build, which
+refuses it in the checks of its inputs, before meshing: its result arrays hold triangles
+(`result/1`).
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
@@ -441,7 +454,17 @@ These need the slides, which are not in the repository, and run on the optimized
   numbers: this tree against the commit `<rev>` (built in a worktree of its own under
   `target/bitwise/`), a lobule and a ring1 run of 2 min on one process and one thread each,
   their `result.zarr` compared byte for byte and their `summary.json` without the wall times and
-  the threads; it exits 1 if anything differs. No slide needed.
+  the threads; it exits 1 if anything differs. No slide needed. With `RTOL` set (for example
+  `RTOL=1e-12`), a part which differs is compared again within that relative tolerance by the
+  example `compare_runs` of `slidesim` (`cargo run --release -p slidesim --example compare_runs
+  -- <run_a> <run_b> --rtol <r>`, also on its own): each number of `summary.json` relative to the
+  largest magnitude in the element of the outermost array on its path (the whole of
+  `fields.S.mass_balance[2]`, so that the noise of a flux which is zero up to rounding counts
+  against the largest term of its balance) or, in no array, in the subtree of its top-level key,
+  each array of `result.zarr` relative to its largest magnitude, integers, the structure and the
+  mesh exactly; it prints `within RTOL (largest <x>)` or the deviations, and fails above `RTOL`
+  (and on a part it cannot read, as an error). The yardstick of a change which may
+  move 2D values by rounding only.
 - `scripts/bench/scaling.sh`: the scaling study, a study on every combination of processes
   (`--ranks`) and threads per process (`--threads`) within `--max-cores`, each run repeated
   (`--repeats`, the least stepping time counts) and each process bound to CPUs of its own; it

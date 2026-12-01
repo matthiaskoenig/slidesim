@@ -560,49 +560,7 @@ impl Mmg3d {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `n^3` cubes of side `side` (um) from the origin, 6 positively oriented tetrahedra each
-    /// (Kuhn's triangulation, conforming between the cubes).
-    fn kuhn_cubes(n: u32, side: f64) -> (Vec<[f64; 3]>, Vec<[u32; 4]>) {
-        let m = n + 1;
-        let id = |i: u32, j: u32, k: u32| i + m * (j + m * k);
-        let mut vertices = Vec::new();
-        for k in 0..m {
-            for j in 0..m {
-                for i in 0..m {
-                    vertices.push([i as f64 * side, j as f64 * side, k as f64 * side]);
-                }
-            }
-        }
-        const AXES: [[usize; 3]; 6] = [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ];
-        let mut tetrahedra = Vec::new();
-        for k in 0..n {
-            for j in 0..n {
-                for i in 0..n {
-                    for axes in AXES {
-                        let mut corner = [i, j, k];
-                        let mut t = [id(i, j, k); 4];
-                        for (s, &axis) in axes.iter().enumerate() {
-                            corner[axis] += 1;
-                            t[s + 1] = id(corner[0], corner[1], corner[2]);
-                        }
-                        if volume(&vertices, t) < 0.0 {
-                            t.swap(2, 3);
-                        }
-                        tetrahedra.push(t);
-                    }
-                }
-            }
-        }
-        (vertices, tetrahedra)
-    }
+    use crate::volume::kuhn;
 
     /// The signed volume of `t`.
     fn volume(vertices: &[[f64; 3]], t: [u32; 4]) -> f64 {
@@ -635,7 +593,7 @@ mod tests {
 
     #[test]
     fn adapt_refines_a_cube_to_the_size() {
-        let (vertices, tetrahedra) = kuhn_cubes(1, 1000.0);
+        let (vertices, tetrahedra) = kuhn([1; 3], |_, i| f64::from(i) * 1000.0);
         let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
         mmg.set_sizes(&vec![250.0; vertices.len()]).unwrap();
         // The flat faces of the cube are insensitive to the Hausdorff distance.
@@ -660,7 +618,7 @@ mod tests {
     /// The 10^3 cubes of side 100 um and the signed distance from the sphere of radius 300 um
     /// at their centre.
     fn sphere_in_cubes() -> (Vec<[f64; 3]>, Vec<[u32; 4]>, Vec<f64>) {
-        let (vertices, tetrahedra) = kuhn_cubes(10, 100.0);
+        let (vertices, tetrahedra) = kuhn([10; 3], |_, i| f64::from(i) * 100.0);
         let phi = vertices
             .iter()
             .map(|x| {
@@ -838,7 +796,7 @@ mod tests {
             for _ in 0..3 {
                 scope.spawn(|| {
                     for _ in 0..4 {
-                        let (vertices, tetrahedra) = kuhn_cubes(2, 500.0);
+                        let (vertices, tetrahedra) = kuhn([2; 3], |_, i| f64::from(i) * 500.0);
                         let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
                         mmg.set_sizes(&vec![250.0; vertices.len()]).unwrap();
                         let mmg = mmg.adapt(&Mmg3dOptions::new(1.0)).unwrap();
@@ -873,7 +831,7 @@ mod tests {
             Mmg3d::new(&[], &[]),
             Err(MesherError::InvalidMesh(_))
         ));
-        let (vertices, tetrahedra) = kuhn_cubes(1, 1000.0);
+        let (vertices, tetrahedra) = kuhn([1; 3], |_, i| f64::from(i) * 1000.0);
         let mut mmg = Mmg3d::new(&vertices, &tetrahedra).unwrap();
         let err = mmg.set_sizes(&[250.0; 3]).unwrap_err();
         assert!(matches!(err, MesherError::InvalidMesh(_)), "{err:?}");
@@ -999,7 +957,7 @@ mod tests {
         // planes without the references too, at tilts of 60 to 80 degrees and sizes of 25 to 40
         // um; the case which needs them, a tilted portal tract at the crease of the lateral
         // border with a plane, is `edge_specs_mesh_or_refuse` of tests/volume.rs.)
-        let (vertices, tetrahedra) = kuhn_cubes(6, 50.0);
+        let (vertices, tetrahedra) = kuhn([6; 3], |_, i| f64::from(i) * 50.0);
         let tilt = 60f64.to_radians();
         let axis = [tilt.sin(), 0.0, tilt.cos()];
         let phi: Vec<f64> = (vertices.iter())
@@ -1046,7 +1004,7 @@ mod tests {
 
     #[test]
     fn triangle_beyond_the_vertices_is_an_error() {
-        let (vertices, tetrahedra) = kuhn_cubes(1, 100.0);
+        let (vertices, tetrahedra) = kuhn([1; 3], |_, i| f64::from(i) * 100.0);
         let Err(err) = Mmg3d::with_triangles(&vertices, &tetrahedra, &[([0, 1, 8], 1)]) else {
             panic!("a triangle beyond the vertices was accepted");
         };

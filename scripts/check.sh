@@ -44,7 +44,31 @@ esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 TEST_THREADS="${TEST_THREADS:-4}"
-LIMIT="${LIMIT:-60m}"
+
+# The timeouts of the tests on a loaded machine: a run of a program in a test (test-support's
+# `timeout`) gets 5 min times the 1-minute load per CPU when it starts. nextest's slow-timeout
+# and the limit of each step are backstops for a hang in a test's own process, and the load may
+# rise while the suite runs: their factor is the load per CPU of PROC_CPUS now, rounded up, and
+# at least 3 (CHECK_TIMEOUT_SCALE overrides it). The runs get the same least factor, and at most
+# a minute less than nextest's limit of a test (10 periods), so that their own kill comes first.
+cpus=0
+IFS=, read -ra ranges <<<"$PROC_CPUS"
+for range in "${ranges[@]}"; do
+  cpus=$((cpus + ${range#*-} - ${range%-*} + 1))
+done
+read -r load _ </proc/loadavg
+CHECK_TIMEOUT_SCALE="${CHECK_TIMEOUT_SCALE:-$(awk -v l="$load" -v n="$cpus" \
+  'BEGIN { s = int(l / n); if (s < l / n) s++; if (s < 3) s = 3; print s }')}"
+echo "==> backstop timeouts times $CHECK_TIMEOUT_SCALE (load $load on $cpus CPUs)"
+export SLIDESIM_TEST_TIMEOUT_SCALE=$CHECK_TIMEOUT_SCALE
+export SLIDESIM_TEST_TIMEOUT_MAX=$((600 * CHECK_TIMEOUT_SCALE - 60))
+LIMIT="${LIMIT:-$((60 * CHECK_TIMEOUT_SCALE))m}"
+# .config/nextest.toml with each slow-timeout period scaled (terminate-after counts periods).
+NEXTEST_CONFIG=target/check/nextest.toml
+mkdir -p target/check
+CHECK_TIMEOUT_SCALE=$CHECK_TIMEOUT_SCALE perl -pe \
+  's/period = "(\d+)s"/"period = \"" . $1 * $ENV{CHECK_TIMEOUT_SCALE} . "s\""/e' \
+  .config/nextest.toml >"$NEXTEST_CONFIG"
 STARTED=$SECONDS
 
 # step <name> <cmd...>: the command through run_sim, with its name and wall time.
@@ -70,10 +94,11 @@ step format cargo fmt --all --check
 step "process hygiene" bash scripts/tests/proc_kill.sh
 step clippy cargo clippy --workspace --all-targets -- -D warnings
 if [[ "$CI_ONLY" == 1 ]]; then
-  step "tests (profile ci)" cargo nextest run --workspace --profile ci --no-tests=pass \
-    --test-threads "$TEST_THREADS"
+  step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
+    --profile ci --no-tests=pass --test-threads "$TEST_THREADS"
 else
-  step "tests (full suite)" cargo nextest run --workspace --test-threads "$TEST_THREADS"
+  step "tests (full suite)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
+    --test-threads "$TEST_THREADS"
 fi
 step doctests cargo test --doc --workspace
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet

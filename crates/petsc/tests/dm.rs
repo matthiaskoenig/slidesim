@@ -354,6 +354,53 @@ fn cones_of_cells_and_edges() {
     assert!(dm.cone(vertices.start).unwrap().is_empty());
 }
 
+/// The star of a point, the points whose closure holds it: on two triangles sharing an edge, of a
+/// shared vertex the vertex, its three edges and both cells; of the shared edge the edge and both
+/// cells; each starting with the point.
+#[test]
+fn star_is_the_points_around() {
+    let p = Petsc::init(&[]).unwrap();
+    let coordinates = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let dm =
+        Dm::plex_from_cells(&p.comm(), "two", 2, 3, &[0, 1, 2, 1, 3, 2], 2, &coordinates).unwrap();
+    let cells = dm.height_stratum(0).unwrap();
+    let edges = dm.depth_stratum(1).unwrap();
+    let vertices = dm.depth_stratum(0).unwrap();
+    // Vertex 1 of the cell list, at (1, 0).
+    let vertex = vertices.start + 1;
+    let star = dm.star(vertex).unwrap();
+    assert_eq!(star[0], vertex);
+    let mut around = star[1..].to_vec();
+    around.sort_unstable();
+    let star_edges: Vec<_> = around
+        .iter()
+        .filter(|e| edges.contains(e))
+        .copied()
+        .collect();
+    let star_cells: Vec<_> = around
+        .iter()
+        .filter(|c| cells.contains(c))
+        .copied()
+        .collect();
+    assert_eq!(star_edges.len(), 3, "{star:?}");
+    assert_eq!(star_cells, cells.clone().collect::<Vec<_>>(), "{star:?}");
+    assert_eq!(around.len(), 5, "{star:?}");
+    for &edge in &star_edges {
+        assert!(dm.cone(edge).unwrap().contains(&vertex), "{edge}");
+    }
+    // The shared edge: the one of two cells.
+    let shared = star_edges
+        .iter()
+        .copied()
+        .find(|&e| dm.support(e).unwrap().len() == 2)
+        .unwrap();
+    let star = dm.star(shared).unwrap();
+    assert_eq!(star[0], shared);
+    let mut around = star[1..].to_vec();
+    around.sort_unstable();
+    assert_eq!(around, cells.collect::<Vec<_>>());
+}
+
 /// The overlap of one cell: every cell which shares a vertex with a cell of the process, each
 /// cell a leaf of the cell it is on its process, whose data a broadcast brings.
 #[test]

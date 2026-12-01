@@ -184,8 +184,6 @@ fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherE
         ));
     }
     let (nx, ny, nz) = (nx as u32, ny as u32, nz as u32);
-    let x = |i: u32| lo[0] - s + f64::from(i) * s;
-    let y = |j: u32| lo[1] - s + f64::from(j) * s;
     let z = |k: u32| {
         if k == nz {
             hi[2]
@@ -193,11 +191,29 @@ fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherE
             lo[2] + f64::from(k) * (hi[2] - lo[2]) / f64::from(nz)
         }
     };
-    let mut vertices = Vec::with_capacity(points as usize);
+    Ok(kuhn([nx, ny, nz], |axis, i| match axis {
+        2 => z(i),
+        _ => lo[axis] - s + f64::from(i) * s,
+    }))
+}
+
+/// The Kuhn grid of `cells` cells along x, y and z: the grid line `i` of axis `a` at
+/// `coordinate(a, i)` (`i` up to `cells[a]`, ascending); each cell split into six tetrahedra
+/// around its diagonal from its lowest corner to its highest (the same split in every cell, so
+/// that the tetrahedra of neighbouring cells meet face to face). The vertices x fastest, then y,
+/// then z; the tetrahedra positively oriented, cell by cell in the same order, each the path
+/// from the lowest corner to the highest along the axes of one of the six orders.
+pub(crate) fn kuhn(
+    cells: [u32; 3],
+    coordinate: impl Fn(usize, u32) -> f64,
+) -> (Vec<P3>, Vec<[u32; 4]>) {
+    let [nx, ny, nz] = cells;
+    let size = |n: u32| n as usize;
+    let mut vertices = Vec::with_capacity(size(nx + 1) * size(ny + 1) * size(nz + 1));
     for k in 0..=nz {
         for j in 0..=ny {
             for i in 0..=nx {
-                vertices.push([x(i), y(j), z(k)]);
+                vertices.push([coordinate(0, i), coordinate(1, j), coordinate(2, k)]);
             }
         }
     }
@@ -211,7 +227,7 @@ fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherE
         [2, 0, 1],
         [2, 1, 0],
     ];
-    let mut tetrahedra = Vec::with_capacity(6 * (nx * ny * nz) as usize);
+    let mut tetrahedra = Vec::with_capacity(6 * size(nx) * size(ny) * size(nz));
     for k in 0..nz {
         for j in 0..ny {
             for i in 0..nx {
@@ -230,7 +246,7 @@ fn background(domain: &VolumeDomain) -> Result<(Vec<P3>, Vec<[u32; 4]>), MesherE
             }
         }
     }
-    Ok((vertices, tetrahedra))
+    (vertices, tetrahedra)
 }
 
 /// [`MesherError::InvalidDomain`] unless every one of the four sides `x` and `y` of the

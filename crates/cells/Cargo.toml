@@ -30,5 +30,6 @@ default = ["native"]
 native = ["dep:rayon", "dep:sbmlsim-c", "dep:sbmlsim-engine"]
 
 [dev-dependencies]
+mesher = { path = "../mesher" }
 serde_json = "1"
 test-support = { path = "../test-support" }

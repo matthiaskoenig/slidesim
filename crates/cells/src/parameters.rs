@@ -37,8 +37,11 @@ pub struct CellSetup {
     /// For each cell, the element id of its element ([`Mesh::element_ids`]): the same on any
     /// number of processes.
     pub elements: Vec<u64>,
-    /// For each cell, the centroid of its element (um).
-    pub centroids: Vec<[f64; 2]>,
+    /// For each cell, the centroid of its element (um; z = 0 in 2D).
+    pub centroids: Vec<[f64; 3]>,
+    /// The dimension of the mesh: the coordinates of the centroids the errors name
+    /// ([`CellsError::Element`]).
+    pub dim: usize,
     /// The communicator of the mesh, for errors on every process: owned, so that it outlives
     /// the mesh.
     comm: OwnedComm,
@@ -83,14 +86,17 @@ impl CellSetup {
 
         // The tissue of each coarse element (its finest cells in the areas), and the centroids.
         let mut tissue: Vec<Vec<usize>> = vec![Vec::new(); n_coarse];
-        let mut sums = vec![[0.0; 3]; n_coarse];
+        // Per coarse element: the weighted sums of the three coordinates (z = 0 in 2D), then the
+        // sum of the weights.
+        let mut sums = vec![[0.0; 4]; n_coarse];
         let (points, weights) = (disc.quadrature_points(), disc.quadrature_weights());
         for e in 0..n_fine {
             let c = mesh.coarse_cell(finest, e);
             for k in e * q..(e + 1) * q {
-                sums[c][0] += weights[k] * points[k][0];
-                sums[c][1] += weights[k] * points[k][1];
-                sums[c][2] += weights[k];
+                for (sum, x) in sums[c].iter_mut().zip(points[k]) {
+                    *sum += weights[k] * x;
+                }
+                sums[c][3] += weights[k];
             }
             if disc
                 .cell_area_tag(e)
@@ -101,10 +107,14 @@ impl CellSetup {
         }
         let cells: Vec<usize> = (0..n_coarse).filter(|&c| !tissue[c].is_empty()).collect();
         let elements: Vec<u64> = cells.iter().map(|&c| mesh.element_ids()[c]).collect();
-        let centroids: Vec<[f64; 2]> = cells
+        let centroids: Vec<[f64; 3]> = cells
             .iter()
-            .map(|&c| [sums[c][0] / sums[c][2], sums[c][1] / sums[c][2]])
+            .map(|&c| {
+                let [x, y, z, w] = sums[c];
+                [x / w, y / w, z / w]
+            })
             .collect();
+        let dim = disc.dimension();
         let means = Means {
             disc,
             q,
@@ -112,6 +122,7 @@ impl CellSetup {
             tissue: cells.iter().map(|&c| tissue[c].as_slice()).collect(),
             elements: &elements,
             centroids: &centroids,
+            dim,
         };
 
         let computed = (|| {
@@ -154,13 +165,14 @@ impl CellSetup {
             parameters,
             elements,
             centroids,
+            dim,
             comm: comm.duplicate()?,
         })
     }
 
     /// Cells of the parameters `parameters` (one list of changes per cell) on `comm`, without a
-    /// mesh: numbered from 0, their element ids their numbers, their centroids the origin (for
-    /// [`crate::probe`]).
+    /// mesh: numbered from 0, their element ids their numbers, their centroids the origin of the
+    /// plane (for [`crate::probe`]).
     pub(crate) fn from_parameters(
         comm: &Comm,
         parameters: Vec<Vec<(String, f64)>>,
@@ -170,7 +182,8 @@ impl CellSetup {
             cells: (0..n).collect(),
             parameters,
             elements: (0..n as u64).collect(),
-            centroids: vec![[0.0, 0.0]; n],
+            centroids: vec![[0.0; 3]; n],
+            dim: 2,
             comm: comm.duplicate()?,
         })
     }
@@ -234,7 +247,8 @@ struct Means<'a> {
     /// The finest local cells of each cell's tissue.
     tissue: Vec<&'a [usize]>,
     elements: &'a [u64],
-    centroids: &'a [[f64; 2]],
+    centroids: &'a [[f64; 3]],
+    dim: usize,
 }
 
 impl Means<'_> {
@@ -253,23 +267,29 @@ impl Means<'_> {
     }
 
     /// The mean of `g` of the map `id` over each cell's tissue: of a raster its samples at the
-    /// quadrature points, of a vertex map its P1 field there; `what` names it in errors.
+    /// quadrature points (a 2D mesh only: a raster is a 2D image), of a vertex map its P1 field
+    /// there; `what` names it in errors.
     fn map_mean(&self, id: &str, what: &str, g: impl Fn(f64) -> f64) -> Result<Vec<f64>> {
         let map = self
             .maps
             .get(id)
             .map_err(|e| CellsError::Invalid(e.to_string()))?;
+        let dim = self.disc.dimension();
         match map {
+            // The same kind of map on every process: every process refuses it.
+            MapRef::Raster(_) if dim == 3 => Err(CellsError::Invalid(format!(
+                "{what}: the raster map '{id}' is 2D, the mesh is 3D"
+            ))),
             MapRef::Raster(map) => {
                 let points = self.disc.quadrature_points();
-                self.mean(what, |k| map.sample(points[k]).map(&g))
+                self.mean(what, |k| map.sample([points[k][0], points[k][1]]).map(&g))
             }
             MapRef::Vertices(map) => {
                 let nodal: Vec<f64> = self
                     .disc
                     .node_coordinates()
                     .iter()
-                    .map(|x| map.value(x))
+                    .map(|x| map.value(&x[..dim]))
                     .collect();
                 let values = self.disc.p1_values(&nodal);
                 self.mean(what, |k| Ok(g(values[k])))
@@ -308,6 +328,7 @@ impl Means<'_> {
         CellsError::Element {
             element: self.elements[i],
             centroid: self.centroids[i],
+            dim: self.dim,
             message,
         }
     }
