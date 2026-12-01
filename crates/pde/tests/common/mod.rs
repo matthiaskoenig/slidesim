@@ -49,6 +49,101 @@ pub fn unit_cube(p: &Petsc, cells: u32, refinements: u32) -> Mesh {
     Mesh::from_generated(p, generated.as_ref(), refinements).unwrap()
 }
 
+/// The Kuhn tetrahedra (six per cube, as [`mesher::TetMesh::kuhn_box`]) of the unit cubes
+/// `cubes` (`[i, j, k]` the cube `[i, i + 1] x [j, j + 1] x [k, k + 1]` um), with their volume
+/// tagged `domain` and each face of their boundary tagged `tag_of_face(centre, normal)` (its
+/// centre, and its outward unit normal); made on process 0 by [`Mesh::from_generated`], not
+/// refined. Cubes which touch only along an edge or at a vertex are one mesh there, without a
+/// facet between them.
+pub fn kuhn_cubes_tagged(
+    p: &Petsc,
+    cubes: &[[u32; 3]],
+    tag_of_face: impl Fn([f64; 3], [f64; 3]) -> &'static str,
+) -> Mesh {
+    let generated = (p.comm().rank() == 0).then(|| {
+        let mut size = [1; 3];
+        for cube in cubes {
+            for a in 0..3 {
+                size[a] = size[a].max(cube[a] + 1);
+            }
+        }
+        let sides = ["x0", "x1", "y0", "y1", "z0", "z1"];
+        let grid = mesher::TetMesh::kuhn_box([0.0; 3], size.map(f64::from), size, "domain", sides);
+        // The six tetrahedra of cube [i, j, k] of the grid, cube by cube with i fastest.
+        let mut tetrahedra: Vec<[u32; 4]> = Vec::new();
+        for &[i, j, k] in cubes {
+            let first = 6 * (i + size[0] * (j + size[1] * k)) as usize;
+            tetrahedra.extend_from_slice(&grid.tetrahedra[first..first + 6]);
+        }
+        // The vertices in use, numbered in their order, which keeps the tetrahedra canonical.
+        let mut used: Vec<u32> = tetrahedra.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        let number = |v: u32| used.binary_search(&v).unwrap() as u32;
+        let tetrahedra: Vec<[u32; 4]> = tetrahedra.iter().map(|t| t.map(number)).collect();
+        let vertices: Vec<[f64; 3]> = used.iter().map(|&v| grid.vertices[v as usize]).collect();
+        // The faces of one tetrahedron: the boundary, with the vertex opposite each.
+        let mut faces: std::collections::BTreeMap<[u32; 3], (usize, u32)> = Default::default();
+        for t in &tetrahedra {
+            for o in 0..4 {
+                let mut face = [0, 1, 2, 3].map(|i| t[i]);
+                face.swap(o, 3);
+                let mut face = [face[0], face[1], face[2]];
+                face.sort_unstable();
+                faces.entry(face).or_insert((0, t[o])).0 += 1;
+            }
+        }
+        let mut names: Vec<&'static str> = Vec::new();
+        let mut tagged: Vec<(u16, [u32; 3])> = Vec::new();
+        for (face, (count, opposite)) in faces {
+            if count != 1 {
+                continue;
+            }
+            let x = face.map(|v| vertices[v as usize]);
+            let d = |k: usize| [0, 1, 2].map(|c| x[k][c] - x[0][c]);
+            let (u, v) = (d(1), d(2));
+            let normal = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            // Turned away from the opposite vertex, of unit length.
+            let away: f64 = (0..3)
+                .map(|c| normal[c] * (x[0][c] - vertices[opposite as usize][c]))
+                .sum();
+            let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+            let normal = normal.map(|n| n / length * away.signum());
+            let centre = [0, 1, 2].map(|c| (x[0][c] + x[1][c] + x[2][c]) / 3.0);
+            let name = tag_of_face(centre, normal);
+            let index = names.iter().position(|&n| n == name).unwrap_or_else(|| {
+                names.push(name);
+                names.len() - 1
+            });
+            tagged.push((index as u16 + 1, face));
+        }
+        tagged.sort_unstable();
+        let mut tags = vec![mesher::MeshTag {
+            name: "domain".to_string(),
+            value: 1,
+            dim: 3,
+        }];
+        tags.extend(names.iter().enumerate().map(|(i, name)| mesher::MeshTag {
+            name: name.to_string(),
+            value: 11 + i as i32,
+            dim: 2,
+        }));
+        mesher::GeneratedMesh::Tetrahedra(mesher::TetMesh {
+            tags,
+            vertices,
+            tetrahedron_tags: vec![0; tetrahedra.len()],
+            tetrahedra,
+            face_tags: tagged.iter().map(|&(tag, _)| tag).collect(),
+            faces: tagged.into_iter().map(|(_, face)| face).collect(),
+        })
+    });
+    Mesh::from_generated(p, generated.as_ref(), 0).unwrap()
+}
+
 /// The mesh `file` of `testdata/meshes`, refined `refinements` times.
 pub fn fixture_mesh(p: &Petsc, file: &str, refinements: u32) -> Mesh {
     let scene = Scene {

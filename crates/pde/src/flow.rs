@@ -1,6 +1,6 @@
 //! Steady Darcy perfusion: the pressure of `-div(K grad p / mu) = 0` with fixed pressures on
 //! boundary tags, the conservative velocity of its equilibrated facet fluxes and the primal
-//! velocity `u = -K grad p / mu` at the quadrature points.
+//! velocity `u = -K grad p / mu` at the quadrature points, on triangles (2D) and tetrahedra (3D).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -64,15 +64,22 @@ const VELOCITY_UNIT: &str = "um/s";
 /// ([`Flow::primal_velocity`]) is not conservative: its normal component jumps between the
 /// cells, and does not vanish on walls without flow (the condition is natural, so weak). The
 /// velocity a transport is carried by ([`Flow::velocity`]) is conservative: the lowest-order
-/// Raviart-Thomas field of the fluxes through the facets of the cells, edges in 2D
-/// ([`Flow::cell_fluxes`], [`Flow::boundary_fluxes`]), equilibrated from the residual of the
-/// discrete equations vertex patch by vertex patch (as Ladeveze, and Ainsworth and Oden; Larson
-/// and Niklasson 2004), so that the fluxes out of every cell add up to zero, the flux through
-/// each facet of a wall without pressure condition is zero, and the fluxes through the facets
-/// of each pressure tag add up to its flow ([`Flow::tag_flows`]). It
-/// converges at the order of the primal velocity, 1. (A point where the boundary touches itself
-/// is two vertices of the mesh, one per side, see [`Mesh::load`]: no flow passes there.) Both
-/// are at the quadrature points, not projected onto a finite element space.
+/// Raviart-Thomas field of the fluxes (um^dim/s) through the facets of the cells, edges in 2D
+/// and triangles in 3D ([`Flow::cell_fluxes`], [`Flow::boundary_fluxes`]), equilibrated from the
+/// residual of the discrete equations vertex patch by vertex patch (as Ladeveze, and Ainsworth
+/// and Oden; Larson and Niklasson 2004): the moments of each vertex are the solution, closest to
+/// the moments of the primal velocity in the least squares sense, of the equations on the graph
+/// of its patch, whose nodes are its cells and whose links are its facets, in both dimensions.
+/// So the fluxes out of every cell add up to zero, the flux through each facet of a wall without
+/// pressure condition is zero, and the fluxes through the facets of each pressure tag add up to
+/// its flow ([`Flow::tag_flows`]). It converges at the order of the primal velocity, 1. Where
+/// the boundary touches itself at a point, the cells around it are not connected through their
+/// facets at it: in 2D the point is two vertices of the mesh, one per side ([`Mesh::load`]), so
+/// that no flow passes there; in 3D such a vertex is an error. Both velocities are at the
+/// quadrature points, not projected onto a finite element space. Where no facet of a vertex is
+/// free (inside the domain, or on walls), the residual of the vertex, rounding after the
+/// iterative refinement of the solve, is taken by the cell of the smallest global number
+/// around it (see `crate::fluxes`).
 ///
 /// Discretization: P1 on every level of the mesh, with the pressure tags essential, and the
 /// operator `-div(D grad p)`, `D = K / mu`, of [`Transport`] ([`Terms::Steady`]). The pressure
@@ -94,14 +101,14 @@ const VELOCITY_UNIT: &str = "um/s";
 /// level read them. The options are set while the solve runs only ([`OptionsScope`]).
 ///
 /// Boundary flows ([`Flow::tag_flows`]): the net flow into the domain through each pressure
-/// tag (um^2/s in 2D, positive for inflow), from the residual of the full discrete equation at
+/// tag (um^2/s in 2D, um^3/s in 3D, positive for inflow), from the residual of the full discrete equation at
 /// the dofs the tag constrains (the consistent flux): testing the equation with the function of
 /// a constrained dof `i` gives `R_i = a(p, v_i) - int f v_i = int_boundary (D grad p . n) v_i`,
 /// and `D grad p . n = -u . n` is the inflow. A dof several tags constrain counts for the tag
 /// listed last, whose pressure it has. The flows of the tags add up to the inflow through the
 /// whole boundary, `-int f` (zero for [`Flow::solve`]), to the tolerance of the solve.
 ///
-/// Islands: a connected component of the mesh (cells joined through their edges) which no
+/// Islands: a connected component of the mesh (cells joined through their vertices) which no
 /// pressure tag reaches, for example a part of the domain bounded by walls alone, has a pressure
 /// determined up to a constant only. Its pressure is 0, every dof of it essential
 /// ([`Discretization::pinned_hierarchy`]): no flow, a velocity and facet fluxes of exactly zero
@@ -158,9 +165,11 @@ impl Flow {
     /// Errors: [`PdeError::Unsupported`] without pressure boundaries, or (on every process) if
     /// no connected component of the mesh has a point of a pressure tag (the pressure is not
     /// determined), for a viscosity or `g0` which is not positive, or (on every process) for a
-    /// pressure tag whose flow cannot leave through edges of the boundary of the tag (a tag on
-    /// edges inside the domain, on cells or on vertices alone), naming the tag: the
-    /// equilibrated fluxes of the conservative velocity need it on edges of the boundary;
+    /// pressure tag whose flow cannot leave through facets of the boundary of the tag (a tag on
+    /// facets inside the domain, on cells or on vertices or edges alone), naming the tag: the
+    /// equilibrated fluxes of the conservative velocity need it on facets of the boundary; (on
+    /// every process) for a vertex where the boundary of a 3D mesh touches itself (its cells not
+    /// connected through their facets at it);
     /// [`PdeError::Mesh`] for a
     /// pressure tag the mesh does not have, listing its tags; [`PdeError::Map`] (on every
     /// process) if a map cannot be evaluated at a quadrature point of a level, naming the
@@ -353,7 +362,7 @@ impl Flow {
         &self.boundary_fluxes[level]
     }
 
-    /// The net flow into the domain through each pressure tag (um^2/s in 2D, positive for
+    /// The net flow into the domain through each pressure tag (um^2/s in 2D, um^3/s in 3D, positive for
     /// inflow), in the order of `Perfusion::boundaries`: from the residual of the discrete
     /// equation at the dofs the tag constrains (see [`Flow`]). The same on every process.
     pub fn tag_flows(&self) -> &[(String, f64)] {
@@ -361,7 +370,8 @@ impl Flow {
     }
 
     /// The islands of the mesh: its connected components which no pressure tag reaches, whose
-    /// pressure is 0 and which have no flow (see [`Flow`]); their number and area (um^2). The
+    /// pressure is 0 and which have no flow (see [`Flow`]); their number and measure (an area in
+    /// um^2 in 2D, a volume in um^3 in 3D, [`crate::measure_unit`]). The
     /// same on every process.
     pub fn islands(&self) -> Floating {
         self.islands

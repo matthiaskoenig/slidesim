@@ -12,13 +12,14 @@ use crate::afc::Edges;
 use crate::operators::PointValues;
 use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
 
-/// The name of the entry of [`MassBalance::boundary`] for the edges of the boundary which no tag
-/// marks.
+/// The name of the entry of [`MassBalance::boundary`] for the facets of the boundary which no
+/// tag marks.
 pub const UNTAGGED: &str = "(untagged)";
 
 /// The balance of the amount of substance `int phi c` of a field `c` (porosity `phi`) at the end
 /// of a time step ([`crate::Problem::mass_balance`]) or over an interval of steps, each term its
-/// mean rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s, from the discrete
+/// mean rate there ([`crate::Problem::interval_balance`]), in mM*um^2/s (mM*um^3/s in 3D), from
+/// the discrete
 /// equations of [`crate::Problem`]:
 ///
 /// `storage_rate = source + sum(boundary totals) + exchange + positivity - advection_defect`,
@@ -38,7 +39,8 @@ pub const UNTAGGED: &str = "(untagged)";
 /// with `R_i` the residual of the equation of dof `i`, zero at the free dofs and the consistent
 /// flux (the diffusive inflow, as tested with `v_i`) at the Dirichlet dofs `D`,
 /// `int_Gamma_q q` the fluxes of the conditions, and `int_Gamma_N (u . n)^- c` the backflow
-/// term over the edges of the boundary `Gamma_N` without Dirichlet condition
+/// term over the facets of the boundary `Gamma_N` without Dirichlet condition (edges in 2D,
+/// triangles in 3D)
 /// ([`PointData::with_backflow`], `(u . n)^- = max(0, -u . n)`). Advection is in the
 /// non-conservative form, so its boundary term is apart: with `int_Gamma (u . n) c` over the
 /// boundary of the domain,
@@ -47,11 +49,11 @@ pub const UNTAGGED: &str = "(untagged)";
 ///
 /// which defines `advection_defect`. On `Gamma_N` the backflow term cancels the inflowing part
 /// of `int (u . n) c`, which leaves the outflow `int_Gamma_N (u . n)^+ c`; on the Dirichlet
-/// edges `Gamma_D` the advective flux `int (u . n) c` is whole, in and out. For a velocity
+/// facets `Gamma_D` the advective flux `int (u . n) c` is whole, in and out. For a velocity
 /// which conserves mass (`div u = 0` with a continuous normal component), as the conservative
 /// velocity of a [`crate::Flow`] ([`crate::Flow::velocity`]), it is zero up to rounding; for
 /// another velocity, as the primal Darcy velocity of P1 pressures with its jumps of `u . n`
-/// between the cells, `advection_defect` is their effect, `sum_edges int [u . n] c`, reported,
+/// between the cells, `advection_defect` is their effect, `sum_facets int [u . n] c`, reported,
 /// not corrected. Hence the terms:
 ///
 /// - `storage_rate`: `int phi c_t`, with `c_t` the time derivative of the BDF formula at the end
@@ -59,11 +61,11 @@ pub const UNTAGGED: &str = "(untagged)";
 /// - `source`: `int phi (f - k c)`, the sources less the decay;
 /// - `boundary`: the inflow through each tag, positive into the domain, as a
 ///   [`BoundaryInflow`] of an advective and a diffusive part, whose sum is the term of the
-///   balance. An edge of the boundary counts for one tag: of the tags of the conditions of the
-///   field the one listed last which marks it, else the first tag of edges of the mesh which
+///   balance. A facet of the boundary counts for one tag: of the tags of the conditions of the
+///   field the one listed last which marks it, else the first tag of facets of the mesh which
 ///   marks it, else [`UNTAGGED`]. The entries: the tags of the conditions in the order listed,
-///   then the other tags of edges of the mesh which mark edges of the boundary, in the order of
-///   the mesh, then [`UNTAGGED`] if there are edges of the boundary without tag;
+///   then the other tags of facets of the mesh which mark facets of the boundary, in the order of
+///   the mesh, then [`UNTAGGED`] if there are facets of the boundary without tag;
 /// - `advection_defect`: `int u . grad c - int_Gamma (u . n) c`;
 /// - `exchange`: what cell models gave to the field (negative where they took it,
 ///   [`crate::Exchange`]): between the steps ([`crate::Problem::modify`]), and over the steps by
@@ -94,8 +96,8 @@ pub struct MassBalance {
     pub positivity: f64,
 }
 
-/// The inflow through the edges of the boundary one tag counts for (see [`MassBalance`]), in
-/// mM*um^2/s, positive into the domain, as three parts:
+/// The inflow through the facets of the boundary one tag counts for (see [`MassBalance`]), in
+/// mM*um^2/s (mM*um^3/s in 3D), positive into the domain, as three parts:
 ///
 /// - `advective`: minus the advective flux through the facets, `-int (u . n) c` on a facet a
 ///   Dirichlet tag marks (in and out), else `-int (u . n)^+ c` (the outflow; the backflow term
@@ -104,7 +106,7 @@ pub struct MassBalance {
 ///   vertices;
 /// - `diffusive`: at a Dirichlet tag the consistent flux `sum R_i` over its dofs (a dof of
 ///   several Dirichlet tags counts for the one listed last, as its value does); at a flux tag
-///   `int q` over its edges; zero elsewhere (free outflow: no diffusive flux);
+///   `int q` over its facets; zero elsewhere (free outflow: no diffusive flux);
 /// - `resupply`: at a Dirichlet tag, what its fixed values resupplied when cell models changed
 ///   the field next to it or the element terms took from it or gave to it at its nodes (negative
 ///   where they took substance away, see [`crate::Exchange`]); zero elsewhere.

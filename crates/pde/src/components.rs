@@ -1,5 +1,5 @@
-//! The connected components of the cells of a level of a mesh (cells joined through their facets,
-//! across processes), and the level with an overlap of one cell, which both they and the patches
+//! The connected components of the cells of a level of a mesh (cells joined through their
+//! vertices, across processes), and the level with an overlap of one cell, which both they and the patches
 //! of the equilibrated fluxes ([`crate::fluxes`]) see the cells of other processes through.
 
 use std::ops::Range;
@@ -93,13 +93,15 @@ impl Overlap {
 }
 
 /// For each cell of this process of the level `level` (a DM of a level of a mesh, distributed
-/// without overlap): the connected component of cells joined through facets (edges in 2D,
-/// triangles in 3D) which it belongs to, named by the smallest global number of its cells, and
+/// without overlap): the connected component of cells joined through their vertices which it
+/// belongs to (a part of a 3D mesh which touches the rest along an edge or at a vertex is of its
+/// component; in 2D, where `mesh::Mesh::load` splits the vertices at which the boundary touches
+/// itself, the same as through their edges), named by the smallest global number of its cells, and
 /// whether a cell of the component is marked (`marked`, one per cell of this process). The same
 /// on every process for the cells of a component, and for any number of processes. Collective.
 ///
 /// Each process joins the cells of the level with an overlap of one cell ([`Overlap`]) which
-/// share a facet, and takes for its cells the smallest name and any mark of the cells joined to
+/// share a vertex, and takes for its cells the smallest name and any mark of the cells joined to
 /// them, the cells of other processes with the names and marks their processes have; until no
 /// process changes a name or a mark (one round more than the longest chain of processes a
 /// component passes through).
@@ -139,10 +141,11 @@ pub(crate) fn components(level: &Dm, marked: &[bool]) -> Result<Vec<(i64, bool)>
         .collect())
 }
 
-/// For each cell of `dm`, the group of the cells of `dm` joined to it through facets (the points
-/// of height 1), numbered from zero.
+/// For each cell of `dm`, the group of the cells of `dm` joined to it through their vertices,
+/// numbered from zero.
 fn joined_cells(dm: &Dm) -> Result<Vec<usize>> {
     let cells = dm.height_stratum(0)?;
+    let vertices = dm.depth_stratum(0)?;
     let mut parent: Vec<usize> = (0..cells.len()).collect();
     fn find(parent: &mut [usize], mut c: usize) -> usize {
         while parent[c] != c {
@@ -151,10 +154,20 @@ fn joined_cells(dm: &Dm) -> Result<Vec<usize>> {
         }
         c
     }
-    for facet in dm.height_stratum(1)? {
-        if let [a, b] = dm.support(facet)?[..] {
-            let a = find(&mut parent, (a - cells.start) as usize);
-            let b = find(&mut parent, (b - cells.start) as usize);
+    // Each cell joined to the first cell of each of its vertices.
+    let mut first = vec![usize::MAX; vertices.len()];
+    for (c, cell) in cells.clone().enumerate() {
+        for point in dm.closure(cell)? {
+            if !vertices.contains(&point) {
+                continue;
+            }
+            let v = (point - vertices.start) as usize;
+            if first[v] == usize::MAX {
+                first[v] = c;
+                continue;
+            }
+            let a = find(&mut parent, first[v]);
+            let b = find(&mut parent, c);
             parent[a.max(b)] = a.min(b);
         }
     }

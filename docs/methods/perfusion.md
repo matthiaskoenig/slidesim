@@ -53,21 +53,31 @@ inflow and a leak of 0.3 to 2.3 % through walls without flow
 ([results](../results/2026-11-m2-real-slide.md#conservation-of-the-primal-darcy-velocity)).
 
 Since milestone 3 the fields are carried by a conservative velocity, recovered from the pressure:
-edge fluxes consistent with the residual of the discrete Darcy equations, equilibrated vertex
-patch by vertex patch (as in the equilibrations of Ladeveze, of Ainsworth and Oden, and the
-conservative flux of Larson and Niklasson 2004). For an element \(T\) and a vertex \(z\) of it,
-with \(v_z\) the P1 function of \(z\), the residual is
+fluxes through the facets of the elements (edges in 2D, triangles in 3D) consistent with the
+residual of the discrete Darcy equations, equilibrated vertex patch by vertex patch (as in the
+equilibrations of Ladeveze, of Ainsworth and Oden, and the conservative flux of Larson and
+Niklasson 2004). For an element \(T\) and a vertex \(z\) of it, with \(v_z\) the P1 function
+of \(z\), the residual is
 
 \[
 r_T(z) = \int_T f\, v_z - \int_T \frac{K}{\mu}\, \nabla p_h \cdot \nabla v_z
 \]
 
-and the flux through an edge is the sum of two moments, one per end: at each vertex, the moments
-out of an element through its two edges there add up to \(r_T(z)\). Summed over the three
-vertices of an element, its outgoing fluxes add up to \(\int_T f\), zero for the Darcy problem,
-which has no sources. A sweep around each vertex solves its equations;
-what is left free is chosen closest, in the least squares sense, to the moments of the primal
-velocity. The result:
+and the flux through a facet is the sum of its moments, one per vertex of the facet: at each
+vertex, the moments out of an element through its \(d\) facets there (\(d\) the dimension) add
+up to \(r_T(z)\). Summed over the vertices of an element, its outgoing fluxes add up to
+\(\int_T f\), zero for the Darcy problem, which has no sources. The equations of a vertex live
+on the graph of its patch: its elements are the nodes, the facets at the vertex the links (an
+inner facet between its two elements; a facet of the boundary through which the flow of the
+vertex's pressure tag leaves, a link out of the domain; the other facets of the boundary carry no
+flow). With \(B\) the incidence of the graph, the moments \(\mu\) solve \(B \mu = r\), and of
+its solutions the one closest, in the least squares sense, to the moments \(t\) of the primal
+velocity is taken: \(\mu = t + B^T \lambda\) with \(B B^T \lambda = r - B t\), the graph
+Laplacian factored by Cholesky. Without a link out of the domain (an inner vertex, or one of walls
+alone) the Laplacian is singular; the element of the smallest global number then takes the
+residual of the vertex, which the discrete equations make zero up to the rounding of the
+refined pressure solve. In 2D, where a patch is a chain or a cycle of elements, this is the sweep
+around the vertex of milestone 3, the same moments up to rounding. The result:
 
 - the fluxes out of every element add up to zero;
 - walls without a pressure condition have exactly zero flux;
@@ -76,16 +86,20 @@ velocity. The result:
 The velocity at the quadrature points is the lowest-order Raviart-Thomas field of these fluxes,
 on every mesh level. The primal velocity stays an output (`primal_velocity` in `velocity.vtu`)
 for comparison. Patches across processes are solved on the mesh distributed with an overlap of
-one element, and a vertex where the boundary touches itself (two holes meeting at a point) is
-split into fans, each a patch of its own.
+one element, every process in the same order, so that a patch gets the same moments on each. A
+vertex where the boundary touches itself (two holes meeting at a point) is split into fans in 2D,
+each a patch of its own; in 3D such a vertex (elements touching only along an edge or at the
+vertex) is an error.
 
 ## Verification
 
 - Manufactured solutions, isotropic and anisotropic \(K\) (direction from an analytic map), on
   the unit square and on a tagged mesh, at 4 refinement levels: pressure of order 2 in L2,
-  velocity of order 1.
+  velocity of order 1. On tetrahedra, an anisotropic \(K\) with all six entries nonzero on the
+  unit cube at h 1/8 and 1/16: pressure of order 1.95, velocities of order 0.98.
 - Conservative velocity: zero divergence per element and zero flux through walls without flow,
-  to rounding; `advection_defect` zero.
+  to rounding, in 2D and 3D (a uniform flow on tetrahedra exact, two pressure tags meeting along
+  an edge, the small 3D lobule); `advection_defect` zero.
 - Parallel: the same flow on 1, 2 and 3 processes within 1e-10 relative.
 - End to end on a real slide: net inflow through each of the 5 portal wall pieces, net outflow
   through each of the 13 central ones, net flow below 3e-13 of the wall flow

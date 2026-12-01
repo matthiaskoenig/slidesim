@@ -60,7 +60,7 @@ The pages of this section:
 - [Transport](transport.md): diffusion-reaction and advection of the fields, algebraic flux
   correction, BDF2, the multigrid, the mass balance.
 - [Perfusion](perfusion.md): the Darcy pressure with an anisotropic permeability, and the
-  conservative velocity from equilibrated edge fluxes.
+  conservative velocity from equilibrated facet fluxes (edges in 2D, triangles in 3D).
 - [Cell models](cells.md): the engine, batched and kernel paths, the driven coupling and the
   exchange with the blood.
 - [Regimes](regimes.md): capacity- and flow-limited uptake, the extraction of a lobule, and what

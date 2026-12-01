@@ -217,40 +217,6 @@ fn mesh_writes_faces_in_2d() {
     assert_eq!(points, flat);
 }
 
-/// `slidesim run` of a tracer study with perfusion on the small 3D lobule scene: it meshes (the
-/// steps of the mesher and the quality line of the tetrahedra), reads the zonation of the 3D
-/// lobules, solves the pressure, and stops at the conservative flux of the flow, which is 2D
-/// only, with exit code 1 and the error, not a panic, before it writes anything.
-#[test]
-fn run_of_a_3d_lobule_stops_at_the_solver() {
-    let out = scratch("run_of_a_3d_lobule_stops_at_the_solver").join("out");
-    let study = studies("lobules3d/small.study.json");
-    let run = slidesim(&[
-        "run".to_string(),
-        study.display().to_string(),
-        "--out".to_string(),
-        out.display().to_string(),
-    ]);
-    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
-    let lines: Vec<&str> = run.stdout.lines().collect();
-    assert!(has_mesher_steps(&lines), "{}", run.stdout);
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("mesh: ") && l.contains("tetrahedra")),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stderr.contains("the conservative flux on tetrahedra"),
-        "{}",
-        run.stderr
-    );
-    assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
-    // It stops before the output directory is made: no partial output.
-    assert!(!out.exists(), "{}", out.display());
-}
-
 /// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
 /// perfusion: exit code 0, the note that a 3D run writes no `result.zarr`, the field at each output
 /// time and `summary.json` (no flow), the tracer not below zero, its amount growing, every interval

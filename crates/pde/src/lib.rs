@@ -44,8 +44,9 @@
 //! and the sizes of the data per quadrature point; points and gradients are `[f64; 3]` (z = 0 in
 //! 2D), diffusion tensors `[D00, D01, D02, D11, D12, D22]` (the entries with z not read in 2D).
 //! The measure of a mesh is an area in 2D (um^2) and a volume in 3D (um^3), [`measure_unit`].
-//! The conservative flux of a [`Flow`] is 2D only so far. Every constructor is collective on the
-//! communicator of the mesh.
+//! The conservative flux of a [`Flow`] is equilibrated on the graph of each vertex patch in both
+//! dimensions ([`Flow::cell_fluxes`]). Every constructor is collective on the communicator of the
+//! mesh.
 
 mod afc;
 mod balance;

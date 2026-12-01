@@ -1,21 +1,23 @@
-//! Tests of the steady Darcy perfusion [`Flow`] on the unit square: a uniform flow, which P1
-//! represents exactly; convergence orders of pressure and velocity (primal and conservative)
-//! against manufactured solutions, with isotropic and anisotropic permeability, and on the tagged
-//! mesh with holes `lobule_toy.msh` with a permeability which varies over the mesh; the
-//! conservation of the edge fluxes; the permeability where the direction map has no gradient;
-//! and errors. nextest runs each test in its own process, so
-//! every test initializes PETSc once. `parallel_on_2_processes` and `parallel_on_3_processes`
-//! run some of them again under `mpiexec`, and compare the results with those of one process.
+//! Tests of the steady Darcy perfusion [`Flow`] on the unit square and the unit cube: a uniform
+//! flow, which P1 and the lowest-order Raviart-Thomas field represent exactly; convergence orders
+//! of pressure and velocity (primal and conservative) against manufactured solutions, with
+//! isotropic and anisotropic permeability, on tetrahedra, and on the tagged mesh with holes
+//! `lobule_toy.msh` with a permeability which varies over the mesh; the conservation of the facet
+//! fluxes, on triangles and on tetrahedra (pressure tags which meet, the small 3D lobule); the
+//! permeability where the direction map has no gradient; and errors (a vertex where the boundary
+//! touches itself in 3D). nextest runs each test in its own process, so every test initializes
+//! PETSc once. `parallel_on_2_processes` and `parallel_on_3_processes` run some of them again
+//! under `mpiexec`, and compare the results with those of one process.
 //!
 //! The direction maps are test Zarr arrays over `unit_square.msh` (see `common`), and over
-//! `lobule_toy.msh` for its test.
+//! `lobule_toy.msh` for its test; on tetrahedra maps at the vertices.
 
 mod common;
 
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use common::{PIXELS, Scratch, ceed, read_maps, unit_square};
+use common::{CUBE_SIDES, PIXELS, Scratch, ceed, read_maps, unit_cube, unit_square};
 use contracts::{Coefficient, Direction, Perfusion, PressureBoundary};
 use maps::{Maps, VertexMap};
 use mesh::{Mesh, MeshError};
@@ -193,6 +195,23 @@ impl Facets {
         (worst, scale)
     }
 
+    /// The largest absolute sum of the fluxes of `flow` out of the two cells of an inner facet
+    /// through it, over the inner facets of two local cells.
+    fn worst_opposite(&self, flow: &Flow) -> f64 {
+        let dm = self.disc.dm();
+        let mut by_facet: HashMap<Point, Vec<f64>> = HashMap::new();
+        for (cell, fluxes) in dm.height_stratum(0).unwrap().zip(self.cell_fluxes(flow)) {
+            for (facet, flux) in dm.cone(cell).unwrap().into_iter().zip(fluxes) {
+                by_facet.entry(facet).or_default().push(*flux);
+            }
+        }
+        by_facet
+            .values()
+            .filter(|f| f.len() == 2)
+            .map(|f| (f[0] + f[1]).abs())
+            .fold(0.0, f64::max)
+    }
+
     /// The facets of the boundary on this process the tag `tag` marks, with the flux of `flow`
     /// out of the domain through each; some on some process.
     fn tagged(&self, flow: &Flow, tag: &str) -> Vec<(Point, f64)> {
@@ -367,6 +386,14 @@ struct Manufactured {
 /// direction maps.
 const G0: f64 = 1e-6;
 
+/// `g0` (1/um) of the flows on the unit cube.
+const G0_3D: f64 = 0.1;
+
+/// The direction map of the flows on the unit cube, `x + 0.5 y + 0.25 z`.
+fn direction_3d([x, y, z]: [f64; 3]) -> f64 {
+    x + 0.5 * y + 0.25 * z
+}
+
 /// The permeability `K = k_across I + (k_along - k_across) g g^T / (|g|^2 + g0^2)` of the constant
 /// gradient `g` of a direction map, `[K00, K01, K02, K11, K12, K22]`.
 fn tensor([k_along, k_across]: [f64; 2], g0: f64, g: [f64; 3]) -> [f64; 6] {
@@ -448,6 +475,52 @@ impl Manufactured {
             mesh: unit_square,
             sides: &SIDES,
             refinements: &REFINEMENTS,
+        }
+    }
+
+    /// On the unit cube of 2^3 cubes at 2 and 3 refinements (h 1/8 and 1/16, the meshes of
+    /// `spatial_order_p1_3d` of `verification.rs`; from 1 refinement, h 1/4, the pressure is not
+    /// yet at its order, 1.847 from 1 to 2): `p = sin(pi x) sin(pi y)
+    /// sin(pi z) + x + 0.5 y` with `k_along = 3`, `k_across = 1` along the gradient
+    /// `g = (1, 0.5, 0.25)` of the vertex map `x + 0.5 y + 0.25 z`, `g0 = 0.1`, `mu = 2`:
+    /// `K = I + 2 g g^T / (|g|^2 + 0.01)`, all six entries nonzero.
+    fn anisotropic_3d() -> Manufactured {
+        Manufactured {
+            viscosity: 2.0,
+            k: [3.0, 1.0],
+            g0: G0_3D,
+            direction: direction_3d,
+            tensor: tensor([3.0, 1.0], G0_3D, [1.0, 0.5, 0.25]),
+            pressure: |[x, y, z]| (PI * x).sin() * (PI * y).sin() * (PI * z).sin() + x + 0.5 * y,
+            gradient: |[x, y, z]| {
+                let (s, c) = (
+                    [x, y, z].map(|t| (PI * t).sin()),
+                    [x, y, z].map(|t| (PI * t).cos()),
+                );
+                [
+                    PI * c[0] * s[1] * s[2] + 1.0,
+                    PI * s[0] * c[1] * s[2] + 0.5,
+                    PI * s[0] * s[1] * c[2],
+                ]
+            },
+            hessian: |[x, y, z]| {
+                let (s, c) = (
+                    [x, y, z].map(|t| (PI * t).sin()),
+                    [x, y, z].map(|t| (PI * t).cos()),
+                );
+                let q = PI * PI;
+                [
+                    -q * s[0] * s[1] * s[2],
+                    q * c[0] * c[1] * s[2],
+                    q * c[0] * s[1] * c[2],
+                    -q * s[0] * s[1] * s[2],
+                    q * s[0] * c[1] * c[2],
+                    -q * s[0] * s[1] * s[2],
+                ]
+            },
+            mesh: |p, refinements| unit_cube(p, 2, refinements),
+            sides: &CUBE_SIDES,
+            refinements: &[2, 3],
         }
     }
 
@@ -1255,14 +1328,240 @@ fn unknown_pressure_tag_lists_tags() {
     }
 }
 
+/// The flow of `perfusion` on the 3D mesh `mesh` with the direction map `direction` at the
+/// vertices, solved with the default options.
+fn solve_3d(mesh: &Mesh, perfusion: &Perfusion) -> Result<Flow, PdeError> {
+    let mut maps = Maps::default();
+    maps.insert_vertices(VertexMap::new("direction", |x| {
+        direction_3d([x[0], x[1], x[2]])
+    }));
+    Flow::solve(mesh, perfusion, &maps, &ceed(), "")
+}
+
+/// Asserts that on every level of `mesh` the fluxes of `flow` out of each cell add up to at most
+/// `1e-12` of the largest cell flux of the level, and that the two cells of each inner facet on
+/// this process have opposite fluxes through it within the same bound.
+fn assert_cells_conserve(mesh: &Mesh, flow: &Flow) {
+    for level in 0..mesh.levels().len() {
+        let facets = Facets::new(mesh, level);
+        let (worst, scale) = facets.cell_sums(flow);
+        let opposite = facets.worst_opposite(flow);
+        println!(
+            "level {level}: largest flux {scale:e}, cell sum {worst:e}, inner facet {opposite:e}"
+        );
+        assert!(scale > 0.0, "level {level}");
+        assert!(
+            worst <= 1e-12 * scale,
+            "level {level}: {worst:e} of {scale:e}"
+        );
+        assert!(
+            opposite <= 1e-12 * scale,
+            "level {level}: {opposite:e} of {scale:e}"
+        );
+    }
+}
+
+/// The flow from `left` (pressure 1 Pa) to `right` (0) with isotropic `k = 2` um^2 and
+/// `mu = 0.5` Pa*s on the unit cube of 2^3 cubes refined once: `p = 1 - x`, `u = (4, 0, 0)` um/s.
+fn uniform_3d(p: &Petsc) -> (Mesh, Flow) {
+    let mesh = unit_cube(p, 2, 1);
+    let perfusion = perfusion(0.5, [2.0, 2.0], G0_3D, &[("left", 1.0), ("right", 0.0)]);
+    let flow = solve_3d(&mesh, &perfusion).unwrap();
+    (mesh, flow)
+}
+
+/// A uniform flow on tetrahedra, which P1 and the lowest-order Raviart-Thomas field represent
+/// exactly: the conservative and the primal velocity are `(4, 0, 0)` on every level, 4 um^3/s
+/// flow in through `left` and out through `right`, and no flux crosses a facet of the other
+/// sides.
+#[test]
+fn uniform_flow_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let (mesh, flow) = uniform_3d(&p);
+    assert_uniform_velocity(&mesh, &flow, [4.0, 0.0, 0.0]);
+    for ((tag, q), expected) in flow.tag_flows().iter().zip([4.0, -4.0]) {
+        assert!((q - expected).abs() <= 1e-10 * 4.0, "{tag}: {q}");
+    }
+    for level in 0..mesh.levels().len() {
+        let facets = Facets::new(&mesh, level);
+        for side in ["bottom", "top", "front", "back"] {
+            for (facet, flux) in facets.tagged(&flow, side) {
+                assert_eq!(flux, 0.0, "level {level}, {side}, facet {facet}");
+            }
+        }
+    }
+}
+
+/// The anisotropic flow on the unit cube of 2^3 cubes refined once, with the permeability of
+/// [`Manufactured::anisotropic_3d`] and the pressures `pressures`, without a source.
+fn anisotropic_flow_3d(p: &Petsc, pressures: &[(&str, f64)]) -> (Mesh, Flow) {
+    let mesh = unit_cube(p, 2, 1);
+    let perfusion = perfusion(2.0, [3.0, 1.0], G0_3D, pressures);
+    let flow = solve_3d(&mesh, &perfusion).unwrap();
+    (mesh, flow)
+}
+
+/// The pressures of the anisotropic flow of the 3D tests from `left` to `right`.
+const LEFT_TO_RIGHT: [(&str, f64); 2] = [("left", 1.0), ("right", 0.0)];
+
+/// On every level of the anisotropic flow on tetrahedra, the fluxes out of each cell add up to
+/// zero and the two cells of a facet have opposite fluxes through it, to rounding.
+#[test]
+fn cell_fluxes_sum_to_zero_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let (mesh, flow) = anisotropic_flow_3d(&p, &LEFT_TO_RIGHT);
+    assert_cells_conserve(&mesh, &flow);
+}
+
+/// The facet fluxes through each pressure tag of the anisotropic flow on tetrahedra add up to its
+/// flow from the residual ([`Flow::tag_flows`]).
+#[test]
+fn tag_flows_equal_facet_flux_sums_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let (mesh, flow) = anisotropic_flow_3d(&p, &LEFT_TO_RIGHT);
+    let facets = Facets::new(&mesh, mesh.levels().len() - 1);
+    let flows = flow.tag_flows();
+    let scale = flows.iter().fold(0.0_f64, |m, (_, q)| m.max(q.abs()));
+    for (tag, q) in flows {
+        let sum = facets.inflow(&flow, tag);
+        println!("{tag}: tag flow {q:e}, facet flux sum {sum:e}");
+        assert!((sum - q).abs() <= 1e-10 * scale, "{tag}: {sum} against {q}");
+    }
+}
+
+/// Two pressure tags which meet along an edge, `left` (1 Pa) and `bottom` (0 Pa), the vertices
+/// of the edge of the tag listed last: the flows balance, the facet fluxes of each tag add up to
+/// its flow, and every cell conserves mass.
+#[test]
+fn adjacent_pressure_tags_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let (mesh, flow) = anisotropic_flow_3d(&p, &[("left", 1.0), ("bottom", 0.0)]);
+    let flows = flow.tag_flows();
+    let (q_left, q_bottom) = (flows[0].1, flows[1].1);
+    println!("left {q_left:e}, bottom {q_bottom:e}");
+    assert!(q_left > 0.0);
+    assert!((q_left + q_bottom).abs() <= 1e-10 * q_left.abs());
+    let facets = Facets::new(&mesh, mesh.levels().len() - 1);
+    for (tag, q) in flows {
+        let sum = facets.inflow(&flow, tag);
+        assert!(
+            (sum - q).abs() <= 1e-10 * q_left.abs(),
+            "{tag}: {sum} against {q}"
+        );
+    }
+    assert_cells_conserve(&mesh, &flow);
+}
+
+/// Five unit cubes of which the first, `[0, 1]^3`, and the last, `[1, 2] x [1, 2] x [0, 1]`,
+/// touch only along the edge x = y = 1, 0 <= z <= 1, and are joined through the three others
+/// around (1, 1, 1): at (1, 1, 0) the boundary touches itself, the cells around it are those of
+/// the two cubes, not joined through a face. Pressure 1 Pa on the faces at x = 0 of the first,
+/// 0 Pa on the faces at x = 2 of the last.
+fn pinched_mesh_3d(p: &Petsc) -> Mesh {
+    let cubes = [[0, 0, 0], [0, 0, 1], [0, 1, 1], [1, 1, 1], [1, 1, 0]];
+    common::kuhn_cubes_tagged(p, &cubes, |[x, y, z], _| {
+        if x == 0.0 && y < 1.0 && z < 1.0 {
+            "left"
+        } else if x == 2.0 && z < 1.0 {
+            "right"
+        } else {
+            "wall"
+        }
+    })
+}
+
+/// A vertex where the boundary of a 3D mesh touches itself (its cells not connected through
+/// their faces at it, which `Mesh::load` does not split in 3D): an error on every process, no
+/// panic.
+#[test]
+fn pinched_vertex_3d_is_error() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = pinched_mesh_3d(&p);
+    let e = solve_3d(&mesh, &perfusion(1.0, [1.0, 1.0], G0_3D, &LEFT_TO_RIGHT)).unwrap_err();
+    let message = e.to_string();
+    assert!(matches!(e, PdeError::Unsupported(_)), "{message}");
+    assert!(
+        message.contains("not connected through their faces"),
+        "{message}"
+    );
+}
+
+/// Cells which touch the rest of a 3D mesh only at a vertex (two unit cubes touching at
+/// (1, 1, 1)) are of its connected component: a pressure tag on one cube leaves no island.
+#[test]
+fn cells_touching_at_a_vertex_are_one_component_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = common::kuhn_cubes_tagged(&p, &[[0, 0, 0], [1, 1, 1]], |[x, _, _], _| {
+        if x == 0.0 { "left" } else { "wall" }
+    });
+    let levels = Discretization::pinned_hierarchy(&mesh, &ceed(), 1, &["left"]).unwrap();
+    let islands = levels.last().unwrap().floating();
+    assert_eq!(islands.count, 0, "{islands:?}");
+}
+
+/// The Darcy flow through the small 3D lobule (`testdata/studies/lobules3d`): the scene meshed,
+/// the perfusion of its study with the zonation of the 3D lobules as the direction: inflow
+/// through `portal_wall`, outflow through `central_wall`, balanced; no flux through the facets
+/// of `field_cut`; finite velocities; every cell conserves mass.
+#[test]
+fn flow_on_the_small_lobule_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules3d");
+    let scene = contracts::Scene::load(dir.join("small.scene.json")).unwrap();
+    let study = contracts::Study::load(dir.join("small.study.json")).unwrap();
+    let contracts::MeshSource::Lobules(spec) = &scene.mesh else {
+        panic!("not lobules: {:?}", scene.mesh);
+    };
+    let lobules = mesher::Lobules3d::new(spec).unwrap();
+    let mut maps = Maps::default();
+    maps.insert_vertices(VertexMap::new(&spec.zonation.map, move |x| {
+        lobules.position([x[0], x[1], x[2]])
+    }));
+    let mesh = Mesh::load(&p, &scene, 0, &mut |_| {}).unwrap();
+    let perfusion = study.perfusion.unwrap();
+    let flow = Flow::solve(&mesh, &perfusion, &maps, &ceed(), "").unwrap();
+    let cells = p
+        .comm()
+        .sum_int(mesh.finest().height_stratum(0).unwrap().len() as petsc::sys::PetscInt)
+        .unwrap();
+    let flows = flow.tag_flows();
+    println!("{cells} tetrahedra, flows {flows:?}");
+    let q = |tag: &str| flows.iter().find(|(t, _)| t == tag).unwrap().1;
+    let (portal, central) = (q("portal_wall"), q("central_wall"));
+    assert!(portal > 0.0 && central < 0.0, "{flows:?}");
+    assert!((portal + central).abs() <= 1e-8 * portal, "{flows:?}");
+    for level in 0..mesh.levels().len() {
+        for (facet, flux) in Facets::new(&mesh, level).tagged(&flow, "field_cut") {
+            assert_eq!(flux, 0.0, "level {level}, facet {facet}");
+        }
+        for velocity in [flow.velocity(level), flow.primal_velocity(level)] {
+            assert!(velocity.iter().flatten().all(|u| u.is_finite()));
+        }
+    }
+    assert_cells_conserve(&mesh, &flow);
+}
+
+/// The pressure converges at order 2 and the velocities (primal and conservative) at order 1 on
+/// tetrahedra, against the anisotropic manufactured solution of
+/// [`Manufactured::anisotropic_3d`] with all six entries of `K` nonzero, and the flows through
+/// the sides balance the source.
+#[test]
+fn pressure_order_3d() {
+    let p = Petsc::init(&[]).unwrap();
+    let (errors, _) = Manufactured::anisotropic_3d().errors(&p, "pressure_order_3d");
+    assert_orders(&errors, 1.85);
+    assert_conservative_orders(&errors);
+}
+
 /// The results `parallel_on_*_processes` compares between process counts: of [`uniform`], of
 /// the flow through `lobule_toy.msh` ([`lobule_flow`]), of the flows of `pinched_boundary`
 /// ([`pinched_flow`]) and of the flow through `island.msh` ([`island_flow`]), the islands (their
 /// number and area, each plus 1 for a relative comparison), the L2 norm of the pressure, the
 /// L2 norms of the velocity (conservative and primal) and the sum of the absolute edge fluxes
 /// on every level, the flows through the tags, and the sums of the edge fluxes through them on
-/// the finest level; and those of the anisotropic manufactured solution (see
-/// [`Manufactured::errors`]).
+/// the finest level; and those of the anisotropic manufactured solutions on the unit square and
+/// on the unit cube (see [`Manufactured::errors`]).
 fn parity_results(p: &Petsc) -> Vec<f64> {
     let mut results = Vec::new();
     let pinched =
@@ -1291,6 +1590,8 @@ fn parity_results(p: &Petsc) -> Vec<f64> {
     }
     let (_, anisotropic) = Manufactured::anisotropic().errors(p, "parity_anisotropic");
     results.extend(anisotropic);
+    let (_, anisotropic_3d) = Manufactured::anisotropic_3d().errors(p, "parity_anisotropic_3d");
+    results.extend(anisotropic_3d);
     results
 }
 
@@ -1324,6 +1625,10 @@ fn parity(ranks: usize, test: &str) {
                     "isotropic_where_gradient_vanishes",
                     "divergence_is_error",
                     "unknown_pressure_tag_lists_tags",
+                    "uniform_flow_3d",
+                    "cell_fluxes_sum_to_zero_3d",
+                    "tag_flows_equal_facet_flux_sums_3d",
+                    "pinched_vertex_3d_is_error",
                 ],
             );
         }

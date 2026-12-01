@@ -81,7 +81,6 @@ impl Simplex {
 
     /// The gradient of the barycentric coordinate of vertex `i` (the P1 function of the vertex),
     /// constant on the simplex.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the flux on tetrahedra"))]
     pub(crate) fn gradient(&self, i: usize) -> [f64; 3] {
         if i > 0 {
             return self.adjugate[i - 1].map(|a| a / self.det);
@@ -116,7 +115,6 @@ impl Simplex {
     }
 
     /// The measure: the area of a triangle, the volume of a tetrahedron (`|det J| / dim!`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the flux on tetrahedra"))]
     pub(crate) fn measure(&self) -> f64 {
         let factorial = if self.dim == 3 { 6.0 } else { 2.0 };
         self.det.abs() / factorial
