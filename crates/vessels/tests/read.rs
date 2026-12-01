@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow::array::RecordBatch;
-use arrow::datatypes::{Field, Schema};
+use arrow::array::{Array, ArrayRef, FixedSizeListArray, Float64Array, RecordBatch};
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::reader::FileReader;
 use arrow::ipc::writer::FileWriter;
 use vessels::fixture::{FixtureSchema, write_fixture};
@@ -189,4 +189,150 @@ fn the_root_of_a_tree_is_the_inner_node_of_its_start_edge() {
     for (t, tree) in trees.trees.iter().enumerate() {
         assert_eq!(tree.root, Some(hub(t)), "tree {t}");
     }
+}
+
+/// The real set of 10, whose graphs state the pressures and the flows the generator computed.
+fn testdata_set() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/vessels/Rectangle_quad_10")
+}
+
+/// Rewrites `coordinates_1` of the Arrow IPC file at `path`, moving every point `shift` mm along
+/// x, to make a terminal table whose arterial positions match no node of the arterial tree.
+fn move_first_terminal_column(path: &Path, shift: f64) {
+    let batches: Vec<RecordBatch> = FileReader::try_new(std::fs::File::open(path).unwrap(), None)
+        .unwrap()
+        .map(|b| b.unwrap())
+        .collect();
+    let schema = batches[0].schema();
+    let k = schema.index_of("coordinates_1").unwrap();
+    let mut out = Vec::new();
+    for batch in &batches {
+        let list = (batch.column(k).as_any())
+            .downcast_ref::<FixedSizeListArray>()
+            .unwrap();
+        let values = (list.values().as_any())
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        let moved: Float64Array = (values.iter().enumerate())
+            .map(|(i, v)| v.map(|v| if i % 3 == 0 { v + shift } else { v }))
+            .collect();
+        let field = Arc::new(Field::new_list_field(DataType::Float64, false));
+        let moved =
+            FixedSizeListArray::try_new(field, 3, Arc::new(moved), list.nulls().cloned()).unwrap();
+        let mut columns: Vec<ArrayRef> = batch.columns().to_vec();
+        columns[k] = Arc::new(moved);
+        out.push(RecordBatch::try_new(schema.clone(), columns).unwrap());
+    }
+    let mut writer = FileWriter::try_new(std::fs::File::create(path).unwrap(), &schema).unwrap();
+    for batch in &out {
+        writer.write(batch).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn an_inflow_terminal_carries_the_pressure_of_its_node() {
+    let set = VesselTrees::load(&testdata_set()).unwrap();
+    let found = (set.terminals.iter())
+        .find(|t| t.tree == TreeId::A && t.at == [20.0, 10.0, 10.0])
+        .expect("the A terminal at [20, 10, 10] mm");
+    let pressure = found.pressure_pa.expect("a pressure");
+    assert!(
+        (pressure - 79.8148 * 133.322_387_415).abs() < 1.0,
+        "got {pressure} Pa"
+    );
+}
+
+#[test]
+fn every_inflow_terminal_carries_a_pressure() {
+    // The guard that matters: a position that stopped matching its node would leave every
+    // terminal of the tree without the condition a study puts there.
+    let set = VesselTrees::load(&testdata_set()).unwrap();
+    for tree in [TreeId::A, TreeId::P] {
+        let of_tree: Vec<_> = set.terminals.iter().filter(|t| t.tree == tree).collect();
+        assert_eq!(of_tree.len(), 11, "{tree:?}");
+        assert!(
+            of_tree.iter().all(|t| t.pressure_pa.is_some()),
+            "{tree:?} has a terminal without a pressure"
+        );
+    }
+}
+
+#[test]
+fn a_venous_terminal_has_no_pressure() {
+    // `V.arrow` carries no `nodes_pressures_mmHg` column at all.
+    let set = VesselTrees::load(&testdata_set()).unwrap();
+    let of_tree: Vec<_> = (set.terminals.iter())
+        .filter(|t| t.tree == TreeId::V)
+        .collect();
+    assert_eq!(of_tree.len(), 11);
+    assert!(of_tree.iter().all(|t| t.pressure_pa.is_none()));
+}
+
+#[test]
+fn the_terminal_flows_sum_to_the_flow_of_the_tree() {
+    // 0.096 L/min arterial, 0.384 portal, 0.4848 venous, shared over the terminals of the set.
+    let set = VesselTrees::load(&testdata_set()).unwrap();
+    for (tree, l_per_min) in [(TreeId::A, 0.096), (TreeId::P, 0.384), (TreeId::V, 0.4848)] {
+        let total: f64 = (set.terminals.iter())
+            .filter(|t| t.tree == tree)
+            .map(|t| t.flow_um3_per_s.expect("a flow"))
+            .sum();
+        assert!(
+            (total - l_per_min * 1.0e15 / 60.0).abs() < 1.0e6,
+            "{tree:?}: {total} um^3/s"
+        );
+    }
+}
+
+#[test]
+fn a_biliary_terminal_has_no_flow() {
+    let set = VesselTrees::load(&testdata_set()).unwrap();
+    let of_tree: Vec<_> = (set.terminals.iter())
+        .filter(|t| t.tree == TreeId::B)
+        .collect();
+    assert_eq!(of_tree.len(), 11);
+    assert!(of_tree.iter().all(|t| t.flow_um3_per_s.is_none()));
+}
+
+#[test]
+fn a_terminal_away_from_every_node_has_no_pressure() {
+    // A terminal the tree's own nodes do not hold takes no neighbour's pressure.
+    let dir = scratch("terminal-off-its-node");
+    write_fixture(&dir, 3, FixtureSchema::Regenerated).unwrap();
+    move_first_terminal_column(&dir.join("graphs/T.arrow"), 1.0);
+    let set = VesselTrees::load(&dir).unwrap();
+    let of_tree: Vec<_> = (set.terminals.iter())
+        .filter(|t| t.tree == TreeId::A)
+        .collect();
+    assert_eq!(of_tree.len(), 3);
+    assert!(of_tree.iter().all(|t| t.pressure_pa.is_none()));
+}
+
+#[test]
+fn the_fixture_states_a_pressure_for_its_inflow_trees_only() {
+    let dir = scratch("fixture-pressures");
+    write_fixture(&dir, 3, FixtureSchema::Regenerated).unwrap();
+    let set = VesselTrees::load(&dir).unwrap();
+    for tree in [TreeId::A, TreeId::P] {
+        assert!(
+            (set.terminals.iter()).any(|t| t.tree == tree && t.pressure_pa.is_some()),
+            "{tree:?}"
+        );
+    }
+    for tree in [TreeId::V, TreeId::B] {
+        assert!(
+            (set.terminals.iter()).all(|t| t.tree != tree || t.pressure_pa.is_none()),
+            "{tree:?}"
+        );
+    }
+}
+
+#[test]
+fn the_original_schema_states_the_flows_under_their_short_name() {
+    // The older sets name the column `flow_value_1` rather than `flow_value_L_per_min_1`.
+    let dir = scratch("original-flows");
+    write_fixture(&dir, 3, FixtureSchema::Original).unwrap();
+    let set = VesselTrees::load(&dir).unwrap();
+    assert!((set.terminals.iter()).any(|t| t.tree == TreeId::A && t.flow_um3_per_s.is_some()));
 }

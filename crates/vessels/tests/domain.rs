@@ -28,6 +28,8 @@ fn terminal(tree: TreeId, at: [f64; 3]) -> RawTerminal {
     RawTerminal {
         tree,
         at: at.map(|x| x / MM),
+        pressure_pa: None,
+        flow_um3_per_s: None,
     }
 }
 

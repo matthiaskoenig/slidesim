@@ -69,7 +69,7 @@ pub fn write_fixture(
         let path = graphs.join(format!("{}.arrow", id.letter()));
         write_tree(&path, t, id, segments_per_tree, schema)?;
     }
-    write_terminals(&graphs.join("T.arrow"), segments_per_tree)
+    write_terminals(&graphs.join("T.arrow"), segments_per_tree, schema)
 }
 
 /// One tree file.
@@ -128,6 +128,13 @@ fn write_tree(
             pairs_column(rows, (0..n).map(|i| Some(edge(i))).collect()),
         ),
     ];
+    // Only the inflow trees of the real sets state a pressure per node, so only they do here.
+    if matches!(id, TreeId::A | TreeId::P) {
+        let root_mmhg = if matches!(id, TreeId::A) { 80.0 } else { 10.0 };
+        let mut pressures = vec![Some(root_mmhg)];
+        pressures.extend((0..n).map(|i| Some(root_mmhg - 0.1 * (i as f64 + 1.0))));
+        columns.push(("nodes_pressures_mmHg".to_string(), float64(rows, pressures)));
+    }
     match schema {
         FixtureSchema::Regenerated => {
             columns.push((
@@ -157,8 +164,9 @@ fn write_tree(
     write_table(path, columns)
 }
 
-/// `T.arrow`: one row per terminal unit, with the four trees' terminals side by side.
-fn write_terminals(path: &Path, n: usize) -> Result<(), VesselError> {
+/// `T.arrow`: one row per terminal unit, with the four trees' terminals side by side and the
+/// three flows of the unit beside them.
+fn write_terminals(path: &Path, n: usize, schema: FixtureSchema) -> Result<(), VesselError> {
     let mut columns: Vec<(String, ArrayRef)> = Vec::with_capacity(2 * TreeId::ALL.len());
     for (t, _) in TreeId::ALL.into_iter().enumerate() {
         columns.push((
@@ -171,6 +179,30 @@ fn write_terminals(path: &Path, n: usize) -> Result<(), VesselError> {
             format!("affiliation_{}", t + 1),
             utf8(n, vec![Some(id.letter().to_string()); n]),
         ));
+    }
+    // The unit drains through `Outflow`; the two inflows name their tree in the species. The
+    // totals are those of the real sets, shared evenly over the terminals.
+    for (k, (species, flow_id, total)) in [
+        ("T_1", "Outflow", 0.48),
+        ("A_3_2", "Q_3_2", 0.096),
+        ("P_3_2", "Q_3_2", 0.384),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        columns.push((
+            format!("species_id_{}", k + 1),
+            utf8(n, vec![Some(species.to_string()); n]),
+        ));
+        columns.push((
+            format!("flow_id_{}", k + 1),
+            utf8(n, vec![Some(flow_id.to_string()); n]),
+        ));
+        let name = match schema {
+            FixtureSchema::Regenerated => format!("flow_value_L_per_min_{}", k + 1),
+            FixtureSchema::Original => format!("flow_value_{}", k + 1),
+        };
+        columns.push((name, float64(n, vec![Some(total / n as f64); n])));
     }
     write_table(path, columns)
 }

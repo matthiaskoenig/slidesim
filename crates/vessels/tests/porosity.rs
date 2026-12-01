@@ -33,6 +33,8 @@ fn thick_then_thin() -> VesselTrees {
         terminals: vec![RawTerminal {
             tree: TreeId::A,
             at: [20.0, 0.0, 0.0],
+            pressure_pa: None,
+            flow_um3_per_s: None,
         }],
     }
 }

@@ -17,6 +17,13 @@ use arrow::ipc::reader::FileReader;
 /// coordinates in millimetres, so a volume becomes a length cubed by multiplying with this.
 pub const VOLUME_UNIT_MM3: f64 = 1e6;
 
+/// One millimetre of mercury in pascals. The tree files state node pressures in mmHg.
+pub const PA_PER_MMHG: f64 = 133.322_387_415;
+
+/// One litre per minute in cubic micrometres per second. `T.arrow` states terminal flows in
+/// litres per minute.
+pub const UM3_PER_S_PER_L_PER_MIN: f64 = 1e15 / 60.0;
+
 /// How near zero a coordinate has to be, in mm, to be read as exactly zero. The generator writes
 /// values such as `-1.49e-07` for a coordinate meant to sit on the box face at zero, and a
 /// terminal must not fall outside the domain over a rounding error.
@@ -94,6 +101,20 @@ pub struct RawTerminal {
     pub tree: TreeId,
     /// The terminal's position, in mm.
     pub at: [f64; 3],
+    /// The pressure in Pa of the node of its tree the terminal sits on, where that tree's graph
+    /// states one. `V` and `B` carry no pressure column, so their terminals have none, and so has
+    /// a terminal whose position is no node of its tree.
+    pub pressure_pa: Option<f64>,
+    /// The flow in um^3/s through the terminal, as `T.arrow` states it. The biliary terminal of a
+    /// unit has none.
+    pub flow_um3_per_s: Option<f64>,
+}
+
+/// The key a node position is looked up by: its bits, so that a terminal of `T.arrow` matches the
+/// node of its tree holding exactly the same position. Both tables are read through
+/// [`points`], so both are snapped the same way before they are compared.
+fn node_key(at: [f64; 3]) -> [u64; 3] {
+    at.map(f64::to_bits)
 }
 
 /// A whole vessel set: the four trees with their segments, and every tree's terminals.
@@ -151,14 +172,17 @@ impl VesselTrees {
     pub fn load(dir: &Path) -> Result<VesselTrees, VesselError> {
         let graphs = dir.join("graphs");
         let mut trees = Vec::with_capacity(TreeId::ALL.len());
+        let mut pressures = HashMap::with_capacity(TreeId::ALL.len());
         for id in TreeId::ALL {
             let path = graphs.join(format!("{}.arrow", id.letter()));
             let batches = read_batches(&path)?;
-            trees.push(read_tree(id, &path, &batches)?);
+            let (tree, of_tree) = read_tree(id, &path, &batches)?;
+            trees.push(tree);
+            pressures.insert(id, of_tree);
         }
         let path = graphs.join("T.arrow");
         let batches = read_batches(&path)?;
-        let terminals = read_terminals(&path, &batches)?;
+        let terminals = read_terminals(&path, &batches, &pressures)?;
         Ok(VesselTrees { trees, terminals })
     }
 }
@@ -182,8 +206,13 @@ fn read_batches(path: &Path) -> Result<Vec<RecordBatch>, VesselError> {
     Ok(batches)
 }
 
-/// One tree file: its inflow flag and the segments of `all_edges` that are real vessels.
-fn read_tree(id: TreeId, path: &Path, batches: &[RecordBatch]) -> Result<RawTree, VesselError> {
+/// One tree file: its inflow flag and the segments of `all_edges` that are real vessels, with
+/// the pressure in Pa of each of its nodes beside it, which only the inflow trees state.
+fn read_tree(
+    id: TreeId,
+    path: &Path,
+    batches: &[RecordBatch],
+) -> Result<(RawTree, HashMap<[u64; 3], f64>), VesselError> {
     let is_inflow = first_bool(&require(batches, "is_inflow", path)?, "is_inflow", path)?;
     let node_ids = ints(&require(batches, "nodes_ids", path)?, "nodes_ids", path)?;
     let nodes = points(
@@ -212,6 +241,26 @@ fn read_tree(id: TreeId, path: &Path, batches: &[RecordBatch]) -> Result<RawTree
     let radii = match column(batches, "radius_mm") {
         Some(arrays) => Some(floats(&arrays, "radius_mm", path)?),
         None => None,
+    };
+    // Only `A` and `P` carry pressures; `V` and `B` have no such column at all. The column holds
+    // one value per row of the file rather than one per node, and the nodes come first, so the
+    // first `nodes.len()` of them are the nodes' own.
+    let pressures: HashMap<[u64; 3], f64> = match column(batches, "nodes_pressures_mmHg") {
+        Some(arrays) => {
+            let values = floats(&arrays, "nodes_pressures_mmHg", path)?;
+            if values.len() < nodes.len() {
+                return Err(mismatch(
+                    path,
+                    "nodes_pressures_mmHg",
+                    values.len(),
+                    nodes.len(),
+                ));
+            }
+            (nodes.iter().zip(&values))
+                .map(|(&at, &mmhg)| (node_key(at), mmhg * PA_PER_MMHG))
+                .collect()
+        }
+        None => HashMap::new(),
     };
 
     if node_ids.len() != nodes.len() {
@@ -263,16 +312,24 @@ fn read_tree(id: TreeId, path: &Path, batches: &[RecordBatch]) -> Result<RawTree
         .filter(|i| degree.contains_key(i))
         .min_by_key(|i| degree[i])
         .map(|i| nodes[i]);
-    Ok(RawTree {
-        id,
-        is_inflow,
-        root,
-        segments,
-    })
+    Ok((
+        RawTree {
+            id,
+            is_inflow,
+            root,
+            segments,
+        },
+        pressures,
+    ))
 }
 
-/// `T.arrow`: four coordinate columns and four affiliation columns, one terminal unit per row.
-fn read_terminals(path: &Path, batches: &[RecordBatch]) -> Result<Vec<RawTerminal>, VesselError> {
+/// `T.arrow`: four coordinate columns and four affiliation columns, one terminal unit per row,
+/// with three flows beside them. `pressures` holds each tree's nodes by position.
+fn read_terminals(
+    path: &Path,
+    batches: &[RecordBatch],
+    pressures: &HashMap<TreeId, HashMap<[u64; 3], f64>>,
+) -> Result<Vec<RawTerminal>, VesselError> {
     let mut columns = Vec::with_capacity(TreeId::ALL.len());
     for k in 1..=TreeId::ALL.len() {
         let coordinates = format!("coordinates_{k}");
@@ -286,6 +343,7 @@ fn read_terminals(path: &Path, batches: &[RecordBatch]) -> Result<Vec<RawTermina
     }
 
     let rows = columns[0].0.len();
+    let flows = read_flows(path, batches, rows)?;
     let mut terminals = Vec::with_capacity(rows * columns.len());
     for row in 0..rows {
         for (k, (at, trees)) in columns.iter().enumerate() {
@@ -305,10 +363,68 @@ fn read_terminals(path: &Path, batches: &[RecordBatch]) -> Result<Vec<RawTermina
                     trees[row]
                 ),
             })?;
-            terminals.push(RawTerminal { tree, at: at[row] });
+            terminals.push(RawTerminal {
+                tree,
+                at: at[row],
+                pressure_pa: (pressures.get(&tree))
+                    .and_then(|of_tree| of_tree.get(&node_key(at[row])))
+                    .copied(),
+                flow_um3_per_s: flows[row].get(&tree).copied(),
+            });
         }
     }
     Ok(terminals)
+}
+
+/// The three flows of each row of `T.arrow`, in um^3/s, by the tree each belongs to.
+///
+/// Which flow belongs to which tree is read from the row rather than assumed from the column
+/// number: the one whose `flow_id` is `Outflow` drains the unit, and the others are named after
+/// their species. A set that states no flows at all leaves every row empty.
+fn read_flows(
+    path: &Path,
+    batches: &[RecordBatch],
+    rows: usize,
+) -> Result<Vec<HashMap<TreeId, f64>>, VesselError> {
+    let mut flows = vec![HashMap::new(); rows];
+    for k in 1..=3 {
+        // The sets regenerated in 2026 name the units in the column; the older ones do not.
+        let long = format!("flow_value_L_per_min_{k}");
+        let short = format!("flow_value_{k}");
+        let (values, name) = match column(batches, &long) {
+            Some(arrays) => (floats(&arrays, &long, path)?, long),
+            None => match column(batches, &short) {
+                Some(arrays) => (floats(&arrays, &short, path)?, short),
+                None => continue,
+            },
+        };
+        let species_name = format!("species_id_{k}");
+        let flow_name = format!("flow_id_{k}");
+        let species = strings(&require(batches, &species_name, path)?, &species_name, path)?;
+        let ids = strings(&require(batches, &flow_name, path)?, &flow_name, path)?;
+        for (column, length) in [
+            (&name, values.len()),
+            (&species_name, species.len()),
+            (&flow_name, ids.len()),
+        ] {
+            if length < rows {
+                return Err(mismatch(path, column, length, rows));
+            }
+        }
+        for (row, flow) in flows.iter_mut().enumerate() {
+            // `Outflow` is the unit draining into the venous tree; the inflows name their tree in
+            // the species, as `A_3_2` does.
+            let tree = if ids[row] == "Outflow" {
+                Some(TreeId::V)
+            } else {
+                species[row].split('_').next().and_then(TreeId::from_letter)
+            };
+            if let Some(tree) = tree {
+                flow.insert(tree, values[row] * UM3_PER_S_PER_L_PER_MIN);
+            }
+        }
+    }
+    Ok(flows)
 }
 
 /// The arrays of one column across every batch, or `None` when the column is not there.
