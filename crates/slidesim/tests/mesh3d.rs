@@ -7,7 +7,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::{
     assert_success, balances, max_balance_difference, max_relative_difference, mesh_args, minima,
@@ -455,7 +455,6 @@ fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     let path = dir.join("study.json");
     std::fs::write(&path, study.to_string()).unwrap();
     let out = dir.join("out");
-    let started = Instant::now();
     let Some(run) = slidesim_parallel(
         2,
         &[
@@ -467,7 +466,6 @@ fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     ) else {
         return;
     };
-    assert!(started.elapsed() < Duration::from_secs(120));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     for rank in 0..2 {
         let line = run

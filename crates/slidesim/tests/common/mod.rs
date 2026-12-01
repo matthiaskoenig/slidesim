@@ -6,13 +6,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use serde_json::Value;
-use test_support::{Mpiexec, Run, run_with_timeout};
-
-/// How long one run may take: a hang (processes waiting for one which failed) fails the test.
-pub const TIMEOUT: Duration = Duration::from_secs(300);
+use test_support::{Mpiexec, Run, run_with_timeout, timeout};
 
 /// `slidesim` with `args`, on one process, without `LD_LIBRARY_PATH` (it finds PETSc and libCEED
 /// by its rpath) and with the C compiler cache [`c_cache`].
@@ -34,7 +30,7 @@ pub fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
         .env("SBMLSIM_C_CACHE", c_cache())
         .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
-    finished(run_with_timeout(cmd, TIMEOUT))
+    finished(run_with_timeout(cmd))
 }
 
 /// `slidesim` on `ranks` processes, or `None` without `mpiexec`.
@@ -59,14 +55,15 @@ pub fn slidesim_parallel_with_env(
         .env("SBMLSIM_C_CACHE", c_cache())
         .env("SLIDESIM_THREADS", "1")
         .envs(env.iter().copied());
-    Some(finished(run_with_timeout(cmd, TIMEOUT)))
+    Some(finished(run_with_timeout(cmd)))
 }
 
 /// `run`, which did not time out.
 pub fn finished(run: Run) -> Run {
     assert!(
         run.status.is_some(),
-        "timed out after {TIMEOUT:?}:\n{}\n{}",
+        "timed out after {:?}:\n{}\n{}",
+        timeout(),
         run.stdout,
         run.stderr
     );

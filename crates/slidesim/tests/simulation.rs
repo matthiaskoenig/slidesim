@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use petsc::Petsc;
 use simulation::{Inputs, Simulation, Threads};
@@ -40,7 +40,7 @@ fn simulation_matches_cli() {
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", &cache)
         .env("SLIDESIM_THREADS", "1");
-    let run = run_with_timeout(cmd, Duration::from_secs(300));
+    let run = run_with_timeout(cmd);
     assert!(
         run.status.is_some_and(|s| s.success()),
         "{:?}\n{}\n{}",

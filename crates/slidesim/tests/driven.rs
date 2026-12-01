@@ -8,7 +8,6 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use common::{
     Files, cells_by_centroid, files_below, minima, numbers, points_by_position,
@@ -16,9 +15,6 @@ use common::{
 };
 use serde_json::{Value, json};
 use test_support::{Mpiexec, Run, run_with_timeout};
-
-/// How long one run may take.
-const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The linear model (`A_ext` taken up into `A`, `uptake_rate = k (A_ext - A)`) on the toy
 /// lobule.
@@ -94,7 +90,7 @@ fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Optio
     .env("SBMLSIM_C_CACHE", c_cache())
     .env("SLIDESIM_THREADS", "1")
     .envs(env.iter().copied());
-    let run = run_with_timeout(cmd, TIMEOUT);
+    let run = run_with_timeout(cmd);
     assert!(
         run.status.is_some(),
         "timed out:\n{}\n{}",

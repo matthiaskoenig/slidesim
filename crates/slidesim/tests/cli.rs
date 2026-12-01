@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use common::{
-    Files, TIMEOUT, assert_success, balances, c_cache, cells_by_centroid, files_below, finished,
+    Files, assert_success, balances, c_cache, cells_by_centroid, files_below, finished,
     max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
     relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
     slidesim_with_env, summary, summary_json, variant, vtu_array,
@@ -330,7 +330,7 @@ fn slidesim_with_threads_env(args: &[String], env: Option<&str>) -> Run {
     if let Some(env) = env {
         cmd.env("SLIDESIM_THREADS", env);
     }
-    finished(run_with_timeout(cmd, TIMEOUT))
+    finished(run_with_timeout(cmd))
 }
 
 /// The threads of a run in `summary.json`, their count and its source: `--threads` before

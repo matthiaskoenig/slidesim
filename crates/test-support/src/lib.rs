@@ -19,11 +19,12 @@
 //! with [`threads`].
 //!
 //! For other programs (a binary of the workspace, or a test expected to fail), [`Mpiexec`] makes
-//! the `mpiexec` command and [`run_with_timeout`] runs it, a hang killed after a timeout.
+//! the `mpiexec` command and [`run_with_timeout`] runs it, a hang killed after [`timeout`].
 //!
 //! A test which starts `mpiexec` needs an entry in `.config/nextest.toml` (`threads-required`,
-//! one test thread per process), and its timeouts stay below nextest's `slow-timeout` there, so
-//! that they end a hanging `mpiexec` with all its processes.
+//! one test thread per process). [`timeout`] stays below nextest's `slow-timeout` there, so that
+//! it ends a hanging `mpiexec` with all its processes; both scale with
+//! `SLIDESIM_TEST_TIMEOUT_SCALE` ([`TIMEOUT_SCALE`]).
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
@@ -41,9 +42,29 @@ pub const TEST_THREADS: &str = "SLIDESIM_TEST_THREADS";
 /// Set in the runs [`on_threads`] starts: the file of the results of the run.
 const TEST_OUT: &str = "SLIDESIM_TEST_OUT";
 
-/// How long one run under `mpiexec` may take: a hang (a process waiting for another which left a
-/// collective call with an error) fails the test.
-pub const PARALLEL_TIMEOUT: Duration = Duration::from_secs(120);
+/// The factor of [`timeout`], a whole number of at least 1 (default 1). `scripts/check.sh` sets
+/// it from the load of the machine (the 1-minute load per CPU the tests may run on, rounded up),
+/// and scales nextest's `slow-timeout` by the same factor, so that a loaded machine slows the
+/// tests without failing them.
+pub const TIMEOUT_SCALE: &str = "SLIDESIM_TEST_TIMEOUT_SCALE";
+
+/// How long one run of a program (a test under `mpiexec`, the `slidesim` binary) may take before
+/// it counts as a hang (a process waiting for another which left a collective call with an
+/// error) and fails its test: 300 s times [`TIMEOUT_SCALE`].
+pub fn timeout() -> Duration {
+    scaled_timeout(std::env::var(TIMEOUT_SCALE).ok().as_deref())
+}
+
+/// [`timeout`] with the value of [`TIMEOUT_SCALE`], if it is set.
+fn scaled_timeout(scale: Option<&str>) -> Duration {
+    let scale = scale.map_or(1, |s| {
+        s.parse::<u32>()
+            .ok()
+            .filter(|&n| n >= 1)
+            .unwrap_or_else(|| panic!("{TIMEOUT_SCALE}={s}: not a whole number of at least 1"))
+    });
+    Duration::from_secs(300) * scale
+}
 
 /// The number of processes this test runs on: as started by [`parallel`], else 1.
 pub fn ranks() -> usize {
@@ -191,10 +212,13 @@ fn run_test(mpiexec: Option<Mpiexec>, ranks: usize, test: &str, env: &[(&str, &s
         status,
         stdout,
         stderr,
-    } = run_with_timeout(cmd, PARALLEL_TIMEOUT);
+    } = run_with_timeout(cmd);
     let output = format!("{stdout}\n{stderr}");
     let status = status.unwrap_or_else(|| {
-        panic!("{test} on {ranks} processes timed out after {PARALLEL_TIMEOUT:?}:\n{output}")
+        panic!(
+            "{test} on {ranks} processes timed out after {:?}:\n{output}",
+            timeout()
+        )
     });
     assert!(
         status.success(),
@@ -262,10 +286,11 @@ pub struct Run {
     pub stderr: String,
 }
 
-/// Runs `cmd` for at most `timeout`, with its stdout and stderr piped and collected. If it takes
+/// Runs `cmd` for at most [`timeout`], with its stdout and stderr piped and collected. If it takes
 /// longer, it is killed: with its whole process group if `cmd` was made the leader of one
 /// (`process_group(0)`, as [`Mpiexec::command`] does), else alone.
-pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Run {
+pub fn run_with_timeout(mut cmd: Command) -> Run {
+    let limit = timeout();
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -285,7 +310,7 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Run {
         if let Some(status) = child.try_wait().unwrap() {
             break Some(status);
         }
-        if start.elapsed() > timeout {
+        if start.elapsed() > limit {
             // A leader's group id is its pid; killing a group which does not exist fails, so
             // the child alone is killed as well.
             let group = format!("-{}", child.id());
@@ -303,5 +328,29 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Run {
         status,
         stdout: stdout.join().unwrap(),
         stderr: stderr.join().unwrap(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_scales_by_the_factor() {
+        assert_eq!(scaled_timeout(None), Duration::from_secs(300));
+        assert_eq!(scaled_timeout(Some("1")), Duration::from_secs(300));
+        assert_eq!(scaled_timeout(Some("4")), Duration::from_secs(1200));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a whole number of at least 1")]
+    fn timeout_refuses_a_factor_below_1() {
+        scaled_timeout(Some("0"));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a whole number of at least 1")]
+    fn timeout_refuses_a_fraction() {
+        scaled_timeout(Some("1.5"));
     }
 }

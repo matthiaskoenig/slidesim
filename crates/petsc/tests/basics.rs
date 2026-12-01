@@ -482,7 +482,7 @@ fn abort_ends_every_process() {
     ])
     .env(ABORT_RUN, "1")
     .env(test_support::MPI_RANKS, "2");
-    let run = test_support::run_with_timeout(cmd, std::time::Duration::from_secs(60));
+    let run = test_support::run_with_timeout(cmd);
     let output = format!("{}\n{}", run.stdout, run.stderr);
     let status = run.status.unwrap_or_else(|| panic!("hangs:\n{output}"));
     assert!(!status.success(), "{output}");
@@ -525,7 +525,7 @@ fn panic_ends_every_process() {
     ])
     .env(PANIC_RUN, "1")
     .env(test_support::MPI_RANKS, "2");
-    let run = test_support::run_with_timeout(cmd, std::time::Duration::from_secs(60));
+    let run = test_support::run_with_timeout(cmd);
     let output = format!("{}\n{}", run.stdout, run.stderr);
     let status = run.status.unwrap_or_else(|| panic!("hangs:\n{output}"));
     assert!(!status.success(), "{output}");
