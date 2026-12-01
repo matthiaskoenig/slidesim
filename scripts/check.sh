@@ -7,9 +7,9 @@
 #    the fast tests), the doctests and the API docs without warnings (`cargo doc`, broken or
 #    private links fail);
 # 3. the heavy quality sweeps of the mesher, ignored in the debug test run, in a release build:
-#    the 2D one (quality_sweep_heavy: rings 2 to 4, about 30 meshes) and the 3D meshes of more
-#    than 10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, rings 1, the specs at the
-#    edge of the contract);
+#    the 2D one (quality_sweep_heavy_*: rings 1 to 4, 22 meshes) and the 3D meshes of more than
+#    10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, a tall cylinder, rings 1, the
+#    specs at the edge of the contract), its tests beside each other;
 # 4. the test of the scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and
 #    ShellCheck and Ruff on the scripts and the strict build of the documentation (zensical, as
 #    the job docs of CI), when uvx is there;
@@ -105,11 +105,11 @@ step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --qu
 
 if [[ "$CI_ONLY" == 0 ]]; then
   step "scaling script" bash scripts/bench/test_scaling.sh
-  step "heavy mesher sweep" cargo test --release --locked -p mesher --test lobules -- \
-    --ignored --exact quality_sweep_heavy
-  step "heavy 3D mesher sweep" cargo test --release --locked -p mesher --test volume -- \
-    --ignored --exact lobule_3d_quality_heavy ring_1_faces_are_tagged_and_connected \
-    edge_specs_mesh_or_refuse --nocapture --test-threads 1
+  # The ignored tests of the 2D and the 3D sweep, in release, beside each other, with what they
+  # print of each mesh.
+  step "heavy mesher sweeps" cargo nextest run --cargo-profile release --locked -p mesher \
+    --config-file "$NEXTEST_CONFIG" --test-threads "$TEST_THREADS" --run-ignored only \
+    --success-output immediate -E 'binary_id(mesher::lobules) | binary_id(mesher::volume)'
 
   if command -v uvx >/dev/null; then
     mapfile -t shell_scripts < <(git ls-files '*.sh')
