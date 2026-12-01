@@ -180,13 +180,15 @@ test("pool_reports_worker_error", async () => {
 });
 
 test("pool_reports_a_stalled_worker", async () => {
-  // Workers whose kernel never returns: no error reaches the pool, only its stall timeout.
+  // Workers whose kernel never returns: no error reaches the pool, only its stall timeout. The
+  // timeout bounds the setup of the workers too, which took over 1 s on a loaded machine: 5 s,
+  // as `pool_reports_worker_error`.
   const pool = await createKernelPool({
     workers: 2,
     spawn: nodeSpawn({ fault: "hang" }),
     chunk: 1,
     minPoints: 1,
-    stallSeconds: 1,
+    stallSeconds: 5,
   });
   try {
     const sim = await createSimulation({
@@ -196,9 +198,9 @@ test("pool_reports_a_stalled_worker", async () => {
       pool,
     });
     const started = performance.now();
-    assert.throws(() => sim.step(), /the kernel pool made no progress within 1 s/);
+    assert.throws(() => sim.step(), /the kernel pool made no progress within 5 s/);
     const seconds = (performance.now() - started) / 1000;
-    assert.ok(seconds >= 1 && seconds < 4, `${seconds} s`);
+    assert.ok(seconds >= 5 && seconds < 8, `${seconds} s`);
     sim.free();
     await assert.rejects(
       createSimulation({
