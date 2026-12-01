@@ -17,8 +17,12 @@ type P3 = [f64; 3];
 /// on, so 64 samples in it.
 ///
 /// The samples are the centres of the cells of a cube of this many cells per axis, mapped into
-/// the tetrahedron by the fold below, which preserves volume: a deterministic stratified sample,
-/// the same on every run, with no random number generator and so nothing to seed.
+/// the tetrahedron by the fold below. The fold preserves volume, so the samples carry equal
+/// weight, but it is not injective on a grid whose symmetry planes are the fold's own seams:
+/// the 64 cell centres land on 40 distinct points of the tetrahedron, 24 of them twice. It is a
+/// deterministic stratified sample all the same, the same on every run, with no random number
+/// generator and so nothing to seed, and measured against exact plane cuts it is as accurate as
+/// 64 random samples would be.
 const SAMPLES_PER_AXIS: usize = 4;
 
 /// The barycentric coordinates of the point of the unit tetrahedron that `(u, v, w)` of the unit
@@ -53,8 +57,8 @@ impl Vessels {
     /// already taken that space out of the tissue. This is the same rule as
     /// [`Vessels::unmeshed_volume_um3`], so the two agree.
     ///
-    /// Only the tetrahedra whose own box meets the box of some dropped capsule are sampled, which
-    /// the index finds: at a cutoff of 1300 um on set 10 that is a few thousand of a million.
+    /// Only the tetrahedra whose own box meets the box of some dropped capsule are sampled,
+    /// which the index finds: on the example scene that is 34,163 of 649,771.
     pub fn porosity(&self, vertices: &[P3], tetrahedra: &[[u32; 4]]) -> Vec<f64> {
         let n = SAMPLES_PER_AXIS;
         let total = (n * n * n) as f64;

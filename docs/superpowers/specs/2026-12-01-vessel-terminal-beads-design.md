@@ -253,15 +253,24 @@ cutoff of 1600 um with `wall_um` 1313 and `interior_um` 25000, unless stated oth
   counts match the table counts.** Half true, and the half that fails is the important one. Every
   terminal does get its bead: 39 of 39, at every cutoff, which is what the beads were for. But
   only 12 of those beads carry a face of the mesh. 36 of the 39 terminals sit at 12 points shared
-  by all three trees, at exactly equal coordinates; three beads at one point are one sphere, a
-  face takes one tag, and the precedence `A` before `P` before `V` hands the whole sphere to the
-  first claimant. `A_terminal` ends with 1244 faces, `P_terminal` with 1205 and `V_terminal` with
-  **none at all**, so the draining tree has no outflow boundary. This is the data, not the mesh:
-  a transport study on these sets needs terminal points that differ between the trees. The
-  mesher now says it per tree, and `TerminalReport::with_face` carries the count.
+  by all three trees, at exactly equal coordinates; three beads at one point are one sphere of
+  one radius, a face takes one tag, and the tie falls to whichever of them the terminal table
+  lists first. That is not a tree order, and `V` loses for a sharper reason than bad luck: the
+  `A` and the `V` of one table row sit at exactly the same point, and a row is read `A`, `P`,
+  `V`, so a `V` bead is always preceded by the `A` bead of its own row at its own place.
+  `A_terminal` ends with 1244 faces, `P_terminal` with 1205 and `V_terminal` with **none at
+  all**, so the draining tree has no outflow boundary. This is the data, not the mesh: a
+  transport study on these sets needs terminal points that differ between the trees. The mesher
+  now says it per tree, and `TerminalReport::with_face` carries the count.
 - **A bead on a pruned branch and a bead on a meshed branch both produce a connected,
   single-piece mesh.** Holds: at a cutoff of 1600 um every one of the 39 beads is on a pruned
   branch, and the mesher's single-piece check passes.
+- **The tissue volume three ways, with the bead over-carve as its own number.** The over-carve
+  is now `VesselReport::beads_mm3`, the part of the carved void inside a bead and outside every
+  vessel wall, sampled like the union itself. It is smaller than the design feared: 177 mm^3 of
+  the 3891 mm^3 the example carves, 4.5 %, because the beads overlap each other and most of each
+  one sits inside lumen the mesh carves anyway. Before this it was counted as lumen in
+  `union_mm3` and nothing said so.
 - **The porosity field accounts for the volume the cutoff dropped.** Holds: 2518 mm^3 against the
   2517 mm^3 of the independent Monte Carlo estimate, over 34,163 of the 649,771 tetrahedra.
 - **The element count at a fixed `bead_um` does not change when the cutoff is lowered below

@@ -170,7 +170,7 @@ The volume tag of the tissue is `tissue`. The face tags are `A_terminal`, `P_ter
 `V_terminal`, the bead each terminal of that tree is meshed as, which is where a study puts its
 pressures and its inflow concentrations; `vessel_wall`, the lateral surface of the `A`, `P` and
 `V` lumina; `bile_wall`, that of the biliary tree; and `block`, the six sides of the block. A
-`wall_um` above 0.8 times the radius of the thinnest meshed vessel is refused, as is an
+`wall_um` above 0.8 times the radius of the thinnest wall or bead in the mesh is refused, as is an
 `interior_um` more than 64 times the smallest size the field asks for: the first leaves faces the
 mesher cannot tag, the second a background grid it cannot adapt down from.
 

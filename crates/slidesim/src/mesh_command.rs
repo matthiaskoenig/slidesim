@@ -109,9 +109,6 @@ fn write_cells(petsc: &Petsc, generated: &GeneratedMesh, path: &Path) -> Result<
     CellWriter::new(coarse, names)?.write(&local, &table, path)
 }
 
-/// The tagged boundary entities of `generated` as an ASCII VTU file (see the module
-/// documentation): the tagged edges of a 2D mesh as lines (VTK type 3), the tagged faces of a 3D
-/// mesh as triangles (VTK type 5), on all points of the mesh.
 /// The cells of `generated` with their cell fields as an ASCII VTU file, or `None` when the
 /// mesh carries no cell field. `mesh.vtu` holds the same cells with their tags, but it goes
 /// through PETSc and carries no field of its own; this file is written straight from the mesh,
@@ -132,6 +129,9 @@ fn cells_vtu(generated: &GeneratedMesh) -> Option<String> {
     }
 }
 
+/// The tagged boundary entities of `generated` as an ASCII VTU file (see the module
+/// documentation): the tagged edges of a 2D mesh as lines (VTK type 3), the tagged faces of a 3D
+/// mesh as triangles (VTK type 5), on all points of the mesh.
 fn faces_vtu(generated: &GeneratedMesh) -> String {
     match generated {
         GeneratedMesh::Triangles(m) => unstructured_grid(

@@ -841,7 +841,8 @@ fn tetrahedron_without_one_volume_tag_is_an_error() {
 
 #[test]
 fn generated_mesh_round_trips_through_json() {
-    let mesh = one_tetrahedron();
+    let mut mesh = one_tetrahedron();
+    mesh.cell_fields = vec![("porosity".to_string(), vec![0.25])];
     let generated = GeneratedMesh::Tetrahedra(mesh.clone());
     assert_eq!(generated.dimension(), 3);
     let json = serde_json::to_string(&generated).unwrap();
@@ -890,6 +891,23 @@ fn malformed_generated_mesh_is_a_precise_error() {
             .unwrap_err()
             .to_string()
     };
+    // `cell_fields` is a tetrahedral mesh's, and a triangle mesh carrying one is refused.
+    let two_d = serde_json::json!({
+        "tags": [{"name": "area", "value": 1, "dim": 2}],
+        "vertices": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        "triangles": [[0, 1, 2]],
+        "triangle_tags": [0],
+        "edges": [],
+        "edge_tags": [],
+        "cell_fields": [["porosity", [0.25]]],
+    });
+    let text = serde_json::to_string(&two_d).unwrap();
+    let e = serde_json::from_str::<GeneratedMesh>(&text).unwrap_err();
+    assert!(
+        (e.to_string()).contains("the field `cell_fields` in a mesh of dimension 2"),
+        "{e}"
+    );
+
     let cases: [(&Change, &str); 7] = [
         (
             &|d| d["tetrahedra"][0] = serde_json::json!([0, 1, 2]),

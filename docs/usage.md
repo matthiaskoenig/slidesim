@@ -261,25 +261,26 @@ vessel lumina cut out of it, and tags the terminal bead of each inflow or draini
 target/debug/slidesim mesh testdata/studies/vessels/vessels_10.scene.json --out mesh-vessels
 ```
 
-Before the lines of the mesher it prints what the vessels cost: how much lumen it carves out, how
-much the radius cutoff leaves in place, and, per tree, how many terminals it has, how many of
-them sit on a branch the cutoff dropped, and how many carry no boundary face of their own because
-another lumen covers them, because they reach outside the block, or because another tree's
-terminal sits at the same point. After the mesher it prints what the `porosity` field accounts
+Before the lines of the mesher it prints what the vessels cost: how much it carves out, how much
+of that is tissue the terminal beads take rather than lumen, how much lumen the radius cutoff
+leaves in place, and, per tree, how many terminals it has, how many of them sit on a branch the
+cutoff dropped, and how many carry no boundary face of their own because another lumen covers
+them, because they reach outside the block, or because another tree's terminal sits at the same
+point. After the mesher it prints what the `porosity` field accounts
 for against an independent estimate of the same volume, and how many terminals of each tree carry
 a face of the mesh.
 
 ```text
-vessels: 17 segments meshed, 83 pruned by the cutoff (0 of them still thick enough but cut off from the root); 3891 mm^3 of lumen carved out, and a further 2517 mm^3 (0.35 % of the block) left in place below the cutoff
+vessels: 17 segments meshed, 83 pruned by the cutoff (0 of them still thick enough but cut off from the root); 3891 mm^3 carved out, of which 177 mm^3 is tissue the terminal beads take, and a further 2517 mm^3 (0.35 % of the block) of lumen left in place below the cutoff
 vessels: tree A: 13 terminals, 13 of them on a branch the cutoff dropped, 4 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
 vessels: tree P: 13 terminals, 13 of them on a branch the cutoff dropped, 3 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
 vessels: tree V: 13 terminals, 13 of them on a branch the cutoff dropped, 4 swallowed by another lumen, 0 reaching outside the block, 12 sharing a point with another tree's
 meshing: background box: 243 vertices, 768 tetrahedra (0.0 s)
-meshing: adapted: 6963 vertices, 38177 tetrahedra (0.9 s)
-meshing: cut 1 of 2: 32176 vertices, 176755 tetrahedra (4.6 s)
-meshing: cut 2 of 2: 121132 vertices, 649771 tetrahedra (30.5 s)
-meshing: tagged: 24092 boundary faces on 62 surfaces (30.7 s)
-meshing: quality: 649771 tetrahedra measured (32.1 s)
+meshing: adapted: 6963 vertices, 38177 tetrahedra (1.0 s)
+meshing: cut 1 of 2: 32176 vertices, 176755 tetrahedra (7.2 s)
+meshing: cut 2 of 2: 121132 vertices, 649771 tetrahedra (58.9 s)
+meshing: tagged: 24092 boundary faces on 62 surfaces (59.1 s)
+meshing: quality: 649771 tetrahedra measured (60.3 s)
 vessels: porosity: 34163 of 649771 tetrahedra hold unmeshed lumen, 2518 mm^3 of the 2517 mm^3 the cutoff dropped
 vessels: tree A: 6 of its 13 terminals carry a face of the mesh
 vessels: tree P: 6 of its 13 terminals carry a face of the mesh
@@ -288,20 +289,24 @@ mesh: 649771 tetrahedra, 121132 vertices, dihedral angles 0.14 to 166.70 deg, 10
 ```
 
 The example scene prunes at 1600 um and meshes every terminal as a bead of 1641.8 um, which costs
-about a minute (49 to 65 seconds over repeated runs on one workstation), 440 MB and 650 thousand
-tetrahedra, and writes 89 MB into `DIR`. The cutoff is what
+about a minute on an idle workstation, 440 MB and 650 thousand tetrahedra, and writes 89 MB into
+`DIR`. The mesh is the same every run; the time is not, and repeated runs on the same machine
+ranged from 49 to 140 seconds with nothing but the load on it changing. The cutoff is what
 buys that: it decides which walls the mesh has to resolve, and the bead radius then decides the
 element size floor in place of the thinnest vessel in the file. The same block with no cutoff at
 all needs `wall_um` 200, and then it is 8.6 million tetrahedra, 14 minutes and 1.8 GB. What the
 cutoff costs in exchange is detail: 83 of the 100 segments are left as tissue, with 2517 mm^3 of
-lumen, 39 % of the 6408 mm^3 the trees hold, carried by the `porosity` field rather than cut out.
+lumen, two fifths of the 6231 mm^3 the trees hold, carried by the `porosity` field rather than
+cut out. The beads cost 177 mm^3 of tissue beyond the vessels they stand on, which is what
+meshing every terminal at one radius is worth paying.
 
 The last three lines are the ones to read before a study. All 39 terminals are meshed, but only
 12 of them carry a face of the mesh, and the hepatic vein has none at all. That is this data, not
-this mesh: in `Rectangle_quad_10` the `A`, `P` and `V` trees put 12 of their 13 terminals at
-exactly the same 12 points, three beads at one point are one sphere, and a face takes one tag, so
-the first tag in the precedence wins the sphere. A transport study needs terminal points that
-differ between the trees.
+this mesh: in `Rectangle_quad_10` the `A`, `P` and `V` trees put 12 of their 13 terminals on the
+same 12 points, and the `A` and the `V` of one table row sit at exactly the same point. Three
+beads at one point are one sphere, a face takes one tag, and the tie falls to whichever terminal
+the table lists first, which for an `A` and a `V` of one row is always the `A`. A transport study
+needs terminal points that differ between the trees.
 
 `DIR` is created if missing; the files in it are overwritten. `cells.vtu` is written only
 for a mesh which carries a cell field, and `terminals.json` only for a mesh of vessel trees.
@@ -313,7 +318,7 @@ for a mesh which carries a cell field, and `terminals.json` only for a mesh of v
 | `faces.vtu` | for ParaView: the tagged edges (2D, lines) or faces (3D, triangles) of `mesh.json` on its points (z 0 in 2D), one cell per entry of `edges` or `faces`, and one cell array per edge or face tag, named after it, with the value of the tag in its cells and NaN elsewhere; ASCII. With a threshold on an array ParaView shows the walls of one tag |
 | `cells.vtu` | for ParaView: the cells of `mesh.json` with their cell fields, one array per field; a mesh of vessel trees puts `porosity` there, the share of each tetrahedron that is tissue rather than a lumen the radius cutoff left unmeshed. Written only when the mesh carries a field; ASCII |
 | `terminals.json` | for a mesh of vessel trees: one row per terminal, with `tree`, `at_um` (the terminal node from the file), `radius_um` and `disc_area_mm2` (the true terminal radius and area), `bead_radius_um` and `bead_area_mm2` (the radius of the bead the mesh carves in its place and the area of the faces it carries), and `unmeshed_branch`. A solver scales the transfer at a terminal by `disc_area_mm2 / bead_area_mm2`; a `bead_area_mm2` of 0 is a terminal with no boundary face at all, swallowed by another lumen or clipped away by the block |
-| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh), and for a mesh of vessel trees `vessels` (`union_mm3`, the volume of the lumina; `unmeshed_mm3`, the volume of the vessels the radius cutoff pruned; `below_cutoff`, how many segments those are, and `unreachable`, how many of them the cutoff only cut off from their root; and `terminals`, one entry per inflow or draining tree with its `tree`, `listed` (how many terminals its table lists, which is how many beads it has), `unmeshed_branch` (how many of them end a segment the radius cutoff dropped), `with_face` (how many carry a face of the mesh, which is how many of them are a boundary condition the run actually has), `swallowed`, `clipped` and `coincident`), which is absent for every other mesh. Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
+| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh), and for a mesh of vessel trees `vessels` (`union_mm3`, the volume of the whole carved void, the lumina and the terminal beads together; `beads_mm3`, how much of that is tissue the beads take beyond the vessels they stand on; `unmeshed_mm3`, the volume of the vessels the radius cutoff pruned; `below_cutoff`, how many segments those are, and `unreachable`, how many of them the cutoff only cut off from their root; and `terminals`, one entry per inflow or draining tree with its `tree`, `listed` (how many terminals its table lists, which is how many beads it has), `unmeshed_branch` (how many of them end a segment the radius cutoff dropped), `with_face` (how many carry a face of the mesh, which is how many of them are a boundary condition the run actually has), `swallowed`, `clipped` and `coincident`), which is absent for every other mesh. Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
 
 ## In the browser
 

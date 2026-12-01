@@ -147,7 +147,10 @@ impl Vessels {
         let thinnest = (self.walls().iter().map(|capsule| capsule.r))
             .chain(self.terminals().iter().map(|terminal| terminal.bead_r))
             .fold(f64::INFINITY, f64::min);
-        if wall_um > MAX_WALL_OVER_RADIUS * thinnest {
+        // Compared as a division and not as `wall_um > MAX_WALL_OVER_RADIUS * thinnest`, so
+        // that the default bead radius of `bead_radius`, which is this same division, is never
+        // refused by a rounding of its own value.
+        if thinnest < wall_um / MAX_WALL_OVER_RADIUS {
             return invalid(format!(
                 "size.wall_um {wall_um} um is above {MAX_WALL_OVER_RADIUS} times the radius of \
                  the thinnest wall or bead in the mesh, {thinnest} um: the cut would stray \
@@ -239,13 +242,22 @@ impl Vessels {
         // whole element a flat disc's rim needed. Where its own vessel runs into it the union is
         // creased, as it is at every joint, and the crease allowance covers that.
         //
-        // A bead is tagged before the walls, which is the opposite of what the discs did. A disc
-        // took a whole element as its tolerance, so letting it claim first would have handed it
-        // a sleeve of wall an element long and imposed a terminal pressure on it. A bead takes a
-        // chord tolerance, so it claims only faces genuinely on its own sphere, and it has to
-        // claim them first: a bead whose radius is its vessel's own is that vessel's end cap,
-        // and a wall tagged first would take every face of it and leave the terminal with no
-        // boundary at all.
+        // A bead is tagged before the walls, which is the opposite of what the discs did, and
+        // it is clipped where its vessel takes over. It has to claim first because a bead whose
+        // radius is its vessel's own is that vessel's end cap: a wall tagged first would take
+        // every face of it and leave the terminal with no boundary at all. It has to be clipped
+        // because the chord tolerance is a distance along the sphere's own normal, and where the
+        // sphere runs tangent to its vessel it reaches the cylinder for a whole element behind
+        // the terminal node: a point of the cylinder at axial distance s behind the node is only
+        // sqrt(s^2 + r^2) - R away from a sphere of radius R. Unclipped and claiming first, a
+        // bead of the fixture took half its own area again as a ring of vessel wall, and the
+        // terminal pressure of the study would have landed on that wall.
+        //
+        // The clip is the circle where the sphere leaves its vessel, at s0 = sqrt(R^2 - r^2)
+        // behind the node with r the preterminal radius. In front of it the sphere is the
+        // boundary of the union and the bead owns it; behind it the cylinder is, and the bead
+        // does not reach there at any tolerance. A bead whose branch the cutoff dropped has no
+        // vessel behind it and is not clipped at all.
         let beads = (self.terminals().iter())
             .filter(|terminal| inside(terminal.at))
             .map(|&terminal| {
@@ -253,9 +265,19 @@ impl Vessels {
                 let tol = tolerance(r);
                 let crease_tol = tol.max(CREASE_OVER_SIZE * wall_size(r));
                 let margin = r + 2.0 * crease_tol;
+                let axis = terminal.normal;
+                let reach = if terminal.unmeshed_branch {
+                    f64::INFINITY
+                } else {
+                    (r * r - terminal.r * terminal.r).max(0.0).sqrt() + 0.5 * wall_size(r)
+                };
                 Surface {
                     tag: terminal_tag(terminal.tree),
                     distance: Box::new(move |x: P3| {
+                        let behind: f64 = (0..3).map(|k| (at[k] - x[k]) * axis[k]).sum();
+                        if behind > reach {
+                            return f64::INFINITY;
+                        }
                         ((0..3).map(|k| (x[k] - at[k]).powi(2)).sum::<f64>()).sqrt() - r
                     }),
                     tol,

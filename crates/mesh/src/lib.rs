@@ -637,6 +637,7 @@ pub fn mesh_serial(
             };
             let mut report = mesher::VesselReport {
                 union_mm3: trees.union_volume_um3() / 1e9,
+                beads_mm3: trees.bead_volume_um3() / 1e9,
                 unmeshed_mm3: trees.unmeshed_volume_um3() / 1e9,
                 below_cutoff: trees.dropped_below_cutoff(),
                 unreachable: trees.unreachable(),
@@ -650,12 +651,14 @@ pub fn mesh_serial(
             };
             log(&format!(
                 "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
-                 enough but cut off from the root); {:.0} mm^3 of lumen carved out, and a \
-                 further {:.0} mm^3 ({:.2} % of the block) left in place below the cutoff",
+                 enough but cut off from the root); {:.0} mm^3 carved out, of which {:.0} mm^3 \
+                 is tissue the terminal beads take, and a further {:.0} mm^3 ({:.2} % of the \
+                 block) of lumen left in place below the cutoff",
                 trees.walls().len(),
                 report.below_cutoff,
                 report.unreachable,
                 report.union_mm3,
+                report.beads_mm3,
                 report.unmeshed_mm3,
                 100.0 * report.unmeshed_mm3 / block_mm3,
             ));
@@ -698,7 +701,8 @@ pub fn mesh_serial(
 
             // The terminal table, which the study needs to scale the transfer at a terminal: the
             // true area of the terminal against the area of the bead that stands in for it.
-            let bead_areas = trees.bead_areas(&mesh.vertices, &mesh.faces, &mesh.face_tags);
+            let bead_areas =
+                trees.bead_areas(spec.bounds_um, &mesh.vertices, &mesh.faces, &mesh.face_tags);
             report.rows = (trees.terminals().iter().enumerate())
                 .map(|(i, terminal)| mesher::TerminalRow {
                     tree: terminal.tree.letter().to_string(),
@@ -730,7 +734,7 @@ pub fn mesh_serial(
                     tree.tree,
                     tree.with_face,
                     tree.listed,
-                    if tree.with_face == 0 {
+                    if tree.with_face == 0 && tree.listed > 0 {
                         ", so this tree has no boundary condition at all"
                     } else {
                         ""

@@ -190,3 +190,33 @@ fn a_vessels_scene_of_dimension_2_is_refused_by_mesh_serial() {
         "{text}"
     );
 }
+
+/// A terminal on a meshed branch carries the faces of its own sphere and no more. The fixture
+/// gives every bead the radius of its vessel, so the bead is that vessel's end cap and the
+/// surface it exposes to the tissue is a hemisphere: a bead that also took the ring of wall
+/// behind it would report half as much area again, and the terminal pressure of the study would
+/// land on the vessel wall, which the design forbids.
+#[test]
+fn a_bead_on_a_meshed_branch_takes_no_sleeve_of_its_wall() {
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("sleeve");
+    let (_, quality) = mesh_serial(&p, &scene(&set.0, 3), &mut |_| {}).unwrap();
+    let MeshQuality::Tetrahedra(quality) = quality else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    let report = quality.vessels.expect("the vessel report");
+    assert_eq!(report.rows.len(), 3);
+    for row in &report.rows {
+        assert_eq!(row.bead_radius_um, row.radius_um, "{row:?}");
+        let hemisphere = 2.0 * PI * row.bead_radius_um * row.bead_radius_um / 1e6;
+        let ratio = row.bead_area_mm2 / hemisphere;
+        // The band of faces across the circle where the sphere leaves its vessel is a whole
+        // element wide, and the fixture's elements are half the bead's radius, so the split of
+        // that band moves the area by a tenth either way: measured at 1.11 here. What the bound
+        // catches is the sleeve, which took a whole element of wall and measured 1.56.
+        assert!(
+            (0.8..1.2).contains(&ratio),
+            "{row:?} is {ratio:.3} of the hemisphere {hemisphere:.4} mm^2 it should carry"
+        );
+    }
+}

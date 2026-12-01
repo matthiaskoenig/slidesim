@@ -19,6 +19,11 @@ use crate::read::{RawTree, TreeId, VOLUME_UNIT_MM3, VesselError, VesselTrees};
 type P3 = [f64; 3];
 type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
 
+/// How many of the nearest bead centres [`Vessels::bead_areas`] ranks by surface distance. Beads
+/// of one tree are a vessel apart unless the file puts their nodes at one point, so the bead a
+/// face came from is among the first few centres whatever the radii are.
+const BEAD_CANDIDATES: usize = 8;
+
 /// Micrometres per millimetre. The vessel files are in mm and the mesher works in um, so this is
 /// the only scale in the crate and it appears here alone.
 const UM_PER_MM: f64 = 1000.0;
@@ -441,17 +446,27 @@ impl Vessels {
     ///
     /// `face_tags` are the tags [`Vessels::domain`] gave the mesh, so the tag of a face already
     /// says which tree's beads it can belong to; among those the face goes to the bead whose
-    /// centre is nearest. A face of a bead lies within the chord tolerance of that bead's
-    /// surface, and two beads of one tree are a vessel apart unless the file puts their nodes at
-    /// one point, so the nearest centre is the bead the mesher cut the face from.
+    /// own surface is nearest its centroid. Only the beads [`Vessels::domain`] built a surface
+    /// for are candidates, which are those whose centre is inside `bounds_um`: a bead the block
+    /// cut away entirely is on no face of this mesh and must not be credited with one.
     ///
-    /// A bead with no face of its own gets zero: either another lumen swallows it, or the block
-    /// was clipped through it.
-    pub fn bead_areas(&self, vertices: &[P3], faces: &[[u32; 3]], face_tags: &[u16]) -> Vec<f64> {
+    /// A bead with no face of its own gets zero: another lumen swallows it, the block clips it
+    /// away, or a terminal at the same point that the table lists earlier took every face of the
+    /// sphere they share.
+    pub fn bead_areas(
+        &self,
+        [lo, hi]: [P3; 2],
+        vertices: &[P3],
+        faces: &[[u32; 3]],
+        face_tags: &[u16],
+    ) -> Vec<f64> {
+        let meshed = |terminal: &Terminal| {
+            (0..3).all(|k| terminal.at[k] >= lo[k] && terminal.at[k] <= hi[k])
+        };
         let mut index: HashMap<u16, RTree<GeomWithData<P3, usize>>> = HashMap::new();
         for tree in [TreeId::A, TreeId::P, TreeId::V] {
             let of: Vec<GeomWithData<P3, usize>> = (self.terminals.iter().enumerate())
-                .filter(|(_, terminal)| terminal.tree == tree)
+                .filter(|(_, terminal)| terminal.tree == tree && meshed(terminal))
                 .map(|(i, terminal)| GeomWithData::new(terminal.at, i))
                 .collect();
             if !of.is_empty() {
@@ -465,7 +480,18 @@ impl Vessels {
             };
             let p = face.map(|v| vertices[v as usize]);
             let mid = scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
-            if let Some(bead) = beads.nearest_neighbor(mid) {
+            // The nearest centre is the right bead while every bead of a tree has the same
+            // radius, which is the usual case, but `bead_r` rises to the vessel's own radius
+            // where that is larger. Ranking the nearest few centres by the distance to their
+            // surfaces costs little and is right whatever the radii are.
+            let best = (beads.nearest_neighbor_iter(mid).take(BEAD_CANDIDATES)).min_by(|a, b| {
+                let off = |bead: &GeomWithData<P3, usize>| {
+                    let d: f64 = (0..3).map(|k| (mid[k] - bead.geom()[k]).powi(2)).sum();
+                    (d.sqrt() - self.terminals[bead.data].bead_r).abs()
+                };
+                off(a).total_cmp(&off(b))
+            });
+            if let Some(bead) = best {
                 areas[bead.data] += triangle_area(p);
             }
         }
@@ -594,6 +620,31 @@ impl Vessels {
     /// per cent on the real sets.
     pub fn union_volume_um3(&self) -> f64 {
         sampled_volume_um3(bounds_of(&self.capsules), |x| self.contains(x))
+    }
+
+    /// The volume in um^3 of tissue the terminal beads take: the part of the union which is
+    /// inside a bead and outside every vessel wall, sampled the same way as
+    /// [`Vessels::union_volume_um3`].
+    ///
+    /// A bead is not anatomy. It is a sphere the mesh carves so that the element size at a
+    /// terminal follows a parameter rather than the thinnest vessel of the file, and everything
+    /// it takes beyond the vessel it stands on is tissue the mesh does not have. That is the
+    /// price of the beads and it is reported rather than hidden; it is part of
+    /// [`Vessels::union_volume_um3`], which is the whole carved void.
+    pub fn bead_volume_um3(&self) -> f64 {
+        let beads = &self.capsules[self.wall_count..];
+        sampled_volume_um3(bounds_of(beads), |x| {
+            self.boxes
+                .locate_in_envelope_intersecting(AABB::from_point(x))
+                .any(|found| {
+                    found.data >= self.wall_count && self.capsules[found.data].distance(x) <= 0.0
+                })
+                && !(self.boxes)
+                    .locate_in_envelope_intersecting(AABB::from_point(x))
+                    .any(|found| {
+                        found.data < self.wall_count && self.capsules[found.data].distance(x) <= 0.0
+                    })
+        })
     }
 
     /// The volume in um^3 of the union of the capsules the cutoff dropped: the vessel volume the

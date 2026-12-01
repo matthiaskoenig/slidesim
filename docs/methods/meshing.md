@@ -355,8 +355,9 @@ and block at a cutoff of 1600 um, with `wall_um` 1313 and `interior_um` 25000:
 | 2500 | 39 | 8 | 8/6/1 | 687,835 | 57 s |
 | 4000 | 39 | 5 | 8/6/1 | 734,810 | 67 s |
 
-The times are single serial runs on one workstation and vary by a third between repeats; the
-element counts do not vary at all. A larger bead costs elements and buys boundary conditions: it
+The times are single serial runs on an idle workstation. The element counts are the same every
+run; the times are not, and the same mesh took between 49 and 140 seconds on the same machine as
+its load changed, so read them against each other and not as absolutes. A larger bead costs elements and buys boundary conditions: it
 reaches past the lumen that would otherwise swallow it, and the swallowed count falls from 11 to
 5 across the sweep. The element count rises slowly because the bead is the size floor and the
 mesh is nearly uniform at it, not because the beads themselves are large. What a larger bead does **not** buy is a terminal lost to
@@ -377,12 +378,20 @@ same point. All three are counted and reported rather than hidden.
 Coincident terminals are the sharp edge of this, and on the regenerated sets they are the rule
 rather than the exception. On set 10, 12 of the 15 distinct terminal points carry an `A`, a `P`
 **and** a `V` terminal at exactly the same coordinates: 36 of the 39 terminals share their point.
-Three beads at one point are one sphere, each face of it is within tolerance of all three, and a
-face takes one tag, so the first tag in the precedence wins the whole sphere. In the example scene
-that leaves `A_terminal` with 1244 faces, `P_terminal` with 1205 and **`V_terminal` with none at
-all**: the draining tree has no outflow boundary in the mesh. The geometry is reported, not
-repaired - the mesher will not invent a partition of a sphere three trees claim - but a transport
-study on these sets needs terminal points that differ between the trees.
+Three beads at one point are one sphere of one radius, each face of it is within tolerance of all
+three and equally far from each, so the tie falls to whichever bead comes first in the domain's
+surface list, which is the order of the terminal table.
+
+That order is not a tree order, and the consequence for `V` is not an accident of it. In
+`Rectangle_quad_10` the `A` and the `V` terminal of one table row sit at exactly the same point,
+and a row is read `A`, `P`, `V`, so a `V` bead is always preceded by the `A` bead of its own row
+at its own place. The `P` terminal of a row sits at another point of the same lattice, and
+whether an `A` or a `P` wins a given point depends only on which row comes first. Measured on the
+example scene: 6 points to `A`, 6 to `P`, 2 points swallowed outright, and `A_terminal` ends with
+1244 faces, `P_terminal` with 1205 and **`V_terminal` with none at all**. The draining tree has no
+outflow boundary in the mesh. The geometry is reported, not repaired - the mesher will not invent
+a partition of a sphere three trees claim - but a transport study on these sets needs terminal
+points that differ between the trees.
 
 A terminal at a node where several segments of its own tree meet is refused, and so is a terminal
 listed twice: the first is no leaf, so the tree does not end there, and the second would impose
@@ -424,11 +433,28 @@ order: the planes \(z\) of the block (tolerance \(h_{\min}/100\), which is drift
 curvature), the **terminal beads**, the vessel walls (\(\mathrm{tol} = (2 h_w)^2 / (8 r)\), a
 chord bound as for the lobule tubes), and the four lateral sides (\(2 h_i\)). A bead is a sphere
 and takes a chord bound of its own, \((2 h_w)^2 / (8 R)\), widened to the crease allowance where
-it meets its vessel. The beads claim **before** the walls, and that order is load-bearing: a bead
-of exactly its vessel's radius is the capsule's own end ball, every face of it is within the
-wall's tolerance too, and with the walls claiming first such a terminal would carry no face at
-all. Claiming first costs the beads nothing they should not have, because a bead reaches only one
-vessel's radius past the terminal node.
+it meets its vessel.
+
+The beads claim **before** the walls, and they are **clipped** where their vessel takes over.
+Both halves are needed. A bead of exactly its vessel's radius is the capsule's own end ball, so
+every face of it is within the wall's tolerance too, and with the walls claiming first such a
+terminal would carry no face at all. But a sphere's chord bound is a distance along its own
+normal, and where the sphere runs tangent to its vessel it reaches the cylinder for a whole
+element behind the terminal node: a point of the cylinder at axial distance \(s\) behind the
+node is only \(\sqrt{s^2 + r^2} - R\) from the sphere. Claiming first and unclipped, a bead took
+that ring of wall as its own: measured on the synthetic fixture it reported half its area again,
+and the terminal pressure of a study would have been imposed on vessel wall, which the design
+forbids.
+
+The clip is the circle where the sphere leaves its vessel, at \(s_0 = \sqrt{R^2 - r^2}\) behind
+the node with \(r\) the preterminal radius, plus half an element, because the mesher places a
+whole face and cannot split the band of faces that straddles the circle. In front of it the
+sphere is the boundary of the union and the bead owns it; behind it the cylinder is, and the bead
+does not reach there at any tolerance. A bead whose branch the cutoff dropped has no vessel
+behind it and is not clipped at all, which is every bead of the example scene. On the fixture,
+where the elements are half the bead's radius and that straddling band is therefore a third of
+the hemisphere, the bead ends with 1.11 times the area of the hemisphere it stands on; the error
+is the width of one element and falls with it.
 
 ### Tags and the report
 
@@ -436,10 +462,12 @@ vessel's radius past the terminal node.
 terminal beads, `vessel_wall` for the lateral surface of the `A`, `P` and `V` lumina, `bile_wall`
 for the biliary tree's, and `block` for the six sides of the block.
 
-`quality.json` carries a `vessels` object: `union_mm3`, the volume of the lumina the mesh cut out,
-sampled on a jittered million-point grid rather than summed over the segments, which would count
-every joint twice and over-report by a third on these sets; `unmeshed_mm3`, the same measure of
-what the cutoff dropped; `below_cutoff`, how many segments those are; `unreachable`, how many of
+`quality.json` carries a `vessels` object: `union_mm3`, the volume of the whole void the mesh cut
+out, the lumina and the terminal beads together, sampled on a jittered million-point grid rather
+than summed over the segments, which would count every joint twice and over-report by a third on
+these sets; `beads_mm3`, how much of that void is tissue the beads take rather than lumen, which
+is the price of the beads and is measured the same way; `unmeshed_mm3`, the same measure of what
+the cutoff dropped; `below_cutoff`, how many segments those are; `unreachable`, how many of
 those were thick enough themselves and went only because the root no longer reaches them; and
 `terminals`, one entry per tree with how many terminals its table `listed`, how many of them sit
 on a branch the cutoff dropped (`unmeshed_branch`), how many carry a face of the mesh

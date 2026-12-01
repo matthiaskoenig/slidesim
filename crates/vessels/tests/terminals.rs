@@ -395,3 +395,78 @@ fn a_terminal_at_a_node_of_several_segments_is_an_error() {
         "{text}"
     );
 }
+
+/// An arterial tree with two terminals: a wide one at the origin on a 500 um vessel, and a
+/// narrow one 400 um away on a 10 um vessel, so that the narrow bead's centre sits inside the
+/// wide bead. `bead_um` of 50 leaves the two beads 500 um and 50 um across.
+fn two_beads_of_different_size() -> VesselTrees {
+    set(
+        [
+            vec![
+                segment([-200.0, 0.0, 0.0], [-100.0, 0.0, 0.0], 500.0),
+                segment([-100.0, 0.0, 0.0], [0.0, 0.0, 0.0], 500.0),
+                segment([-100.0, 0.0, 0.0], [0.0, 400.0, 0.0], 10.0),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        vec![
+            terminal(TreeId::A, [0.0, 0.0, 0.0]),
+            terminal(TreeId::A, [0.0, 400.0, 0.0]),
+        ],
+    )
+}
+
+/// The index of the face tag of an arterial terminal.
+fn a_terminal() -> u16 {
+    (vessels::TAGS.iter())
+        .position(|(name, _)| *name == "A_terminal")
+        .expect("the arterial terminal tag") as u16
+}
+
+/// A small triangle around `at`, as the mesh would cut one.
+fn patch(at: [f64; 3]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    (
+        vec![
+            at,
+            [at[0] + 10.0, at[1], at[2]],
+            [at[0], at[1], at[2] + 10.0],
+        ],
+        vec![[0, 1, 2]],
+    )
+}
+
+/// A face goes to the bead whose own surface it lies on, not to the nearest bead centre. The
+/// narrow bead's centre is 100 um from this face and the wide bead's is 500, so the nearest
+/// centre is the wrong answer; the face is on the wide bead's sphere and belongs to it.
+#[test]
+fn a_face_goes_to_the_bead_whose_surface_it_lies_on() {
+    let vessels = Vessels::new(&two_beads_of_different_size(), 0.0, 50.0).unwrap();
+    let radii: Vec<f64> = vessels.terminals().iter().map(|t| t.bead_r).collect();
+    assert_eq!(radii, [500.0, 50.0]);
+
+    let (vertices, faces) = patch([0.0, 500.0, 0.0]);
+    let whole = [[-1e4; 3], [1e4; 3]];
+    let areas = vessels.bead_areas(whole, &vertices, &faces, &[a_terminal()]);
+    assert!(areas[0] > 0.0 && areas[1] == 0.0, "{areas:?}");
+}
+
+/// A bead whose centre is outside the block has no surface in the mesh, so it is credited with
+/// nothing: the faces near it belong to the beads the mesh does carve.
+#[test]
+fn a_bead_outside_the_block_is_credited_with_no_face() {
+    let vessels = Vessels::new(&two_beads_of_different_size(), 0.0, 50.0).unwrap();
+    let (vertices, faces) = patch([0.0, 450.0, 0.0]);
+
+    let whole = [[-1e4; 3], [1e4; 3]];
+    let areas = vessels.bead_areas(whole, &vertices, &faces, &[a_terminal()]);
+    assert!(
+        areas[1] > 0.0 && areas[0] == 0.0,
+        "inside the block: {areas:?}"
+    );
+
+    let short = [[-1e4; 3], [1e4, 300.0, 1e4]];
+    let areas = vessels.bead_areas(short, &vertices, &faces, &[a_terminal()]);
+    assert_eq!(areas[1], 0.0, "{areas:?}");
+}

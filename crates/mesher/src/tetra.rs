@@ -59,8 +59,14 @@ pub struct TetQuality {
 /// of the vessels too thin to be meshed, which is reported rather than compensated.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VesselReport {
-    /// The volume of the union of the meshed vessels, in mm^3.
+    /// The volume of the whole carved void, in mm^3: the meshed vessel lumina and the terminal
+    /// beads together.
     pub union_mm3: f64,
+    /// How much of `union_mm3` is tissue the terminal beads take, in mm^3: the part of the void
+    /// inside a bead and outside every vessel wall. A bead is a sphere the mesh carves so that
+    /// the element size at a terminal follows a parameter rather than the thinnest vessel of the
+    /// file, and what it takes beyond the vessel it stands on is tissue the mesh does not have.
+    pub beads_mm3: f64,
     /// The volume of the union of the vessels dropped below the radius cutoff, in mm^3.
     pub unmeshed_mm3: f64,
     /// The number of vessel segments the radius cutoff dropped, those below it and those it cut
@@ -119,8 +125,8 @@ pub struct TerminalReport {
     pub unmeshed_branch: usize,
     /// How many of them carry a face of the mesh, which is how many of them are a boundary
     /// condition the run actually has. A terminal is missing from this count when another lumen
-    /// swallows it, when the block clips it away, or when a coincident terminal of a tree
-    /// earlier in the tag precedence took every face of the sphere they share.
+    /// swallows it, when the block clips it away, or when a terminal at the same point that the
+    /// terminal table lists earlier took every face of the sphere they share.
     pub with_face: usize,
     /// How many of them another lumen covers.
     pub swallowed: usize,
