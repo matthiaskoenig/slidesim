@@ -5,8 +5,9 @@
   "mesh": {
     "format": "vessels",
     "path": "Rectangle_quad_10",
-    "bounds_um": [[-15000, -15000, -15000], [120000, 120000, 25000]],
+    "bounds_um": [[0, 0, 0], [100000, 100000, 20000]],
     "radius_cutoff_um": 1600,
-    "size": {"wall_um": 1313.0, "interior_um": 25000.0, "bead_um": 1641.8}
+    "clip": true,
+    "size": {"wall_um": 1306.0, "interior_um": 25000.0, "bead_um": 1633.5}
   }
 }
