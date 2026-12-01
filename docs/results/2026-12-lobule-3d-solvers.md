@@ -29,10 +29,10 @@ Verdict:
   that convergence.
 - **Goal 4, 2D does not move: within rounding, by a ruling.** The 2D runs of `main` are reproduced
   within 7.2e-11 (generated lobule) to 6.0e-9 (ring1) in `result.zarr` and within 5.6e-12 in the
-  summaries, rounding of the patch equilibration amplified by the SPT cells over 120 s; every count
-  of the transport and the coupling is unchanged, and on the channel the cells' CVODE took 2 steps
-  fewer of 9723 ([below](#2d-against-main)). Above the 1e-12 of the goal, and accepted by the
-  controller's rulings.
+  summaries except the channel's cell step counts, rounding of the patch equilibration amplified by
+  the SPT cells over 120 s; every count of the transport and the coupling is unchanged, and on the
+  channel the cells' CVODE took 2 steps fewer of 9723 ([below](#2d-against-main)). Above the 1e-12
+  of the goal, and accepted by the controller's rulings.
 - **BDF2 overshoots the inflow value on a steep front by 9.6 % in 3D** (2.3 % in 2D; backward Euler
   stays at 1 + 3.9e-10), accepted: the design guarantees non-negativity, not a maximum principle
   in time ([below](#bdf2-above-the-inflow-value)).
@@ -163,17 +163,17 @@ bound at walls of 4 um, 0.83 at 6 um). **The spec's literal, pointwise reading,
 1 % bound on the vertical velocity is missed too**: `‖u_z‖` is 1.67 % of `‖u3‖` at walls of 4 um
 (2.31 % at 6 um).
 
-The cause is the discretization, not the 3D code: the lowest-order velocity is piecewise
-constant in its normal components and linear in each element, on two meshes that share no
-element, so a pointwise difference measures O(h) of either mesh; and in 3D the P1 gradient of a
-z-independent pressure and zonation on unstructured tetrahedra (1 to 3 tetrahedra over the 20 um
-height) and the tilted facets of the walls give a vertical velocity of order h. **The
-controller's ruling** on the prism test: the flow test meshes the prism at walls of 4 um, keeps the 1 %
-bounds of the pressure, the flows and the velocity norm, and replaces the 1 % bound of the
-vertical velocity by a gate on its convergence, the ratio `‖u_z‖ / ‖u3‖` at walls of 4 um at most
-0.6 times that at walls of 8 um (measured 0.535; first order gives 0.5). The pointwise difference
-is printed, not gated. By the trend below a 1 % vertical velocity needs walls of about 1 to 2 um
-on both meshes (millions of tetrahedra); if wanted, that is a one-off measurement for part C.
+The cause is the discretization, not the 3D code: the lowest-order velocity is piecewise constant in
+its normal components and linear in each element, on two meshes that share no element, so a
+pointwise difference measures O(h) of either mesh; and in 3D the P1 gradient of a z-independent
+pressure and zonation on unstructured tetrahedra (1 to 3 tetrahedra over the 20 um height) and the
+tilted facets of the walls give a vertical velocity of order h. **The controller's ruling** on the
+prism test: the flow test meshes the prism at walls of 4 um, keeps the 1 % bounds of the pressure,
+the flows and the velocity norm, and replaces the 1 % bound of the vertical velocity by a gate on
+its convergence, the ratio `‖u_z‖ / ‖u3‖` at walls of 4 um at most 0.6 times that at walls of 8 um
+(measured 0.535; first order gives 0.5). The pointwise difference is printed, not gated. By the
+trend below a 1 % vertical velocity needs walls of about 1 to 2 um on both meshes (millions of
+tetrahedra); if wanted, that is a one-off measurement for part C.
 
 The measurements of the cause, the 2D and 3D scenes changed alike (as fractions of the bounds;
 the vertical velocity as the fraction of `‖u_z‖ / ‖u3‖` against 1 %, the ratio in brackets):
@@ -235,16 +235,16 @@ magnitude of its outermost array element, integers exactly. Measured at the end 
 | toy lobule, SPT (`cells_toy/spt`) | 1.9e-9 | `fields/P` (S 3.7e-11, `cells/P_ext` 1.5e-9) | 5.6e-12 | unchanged |
 | channel, first-order uptake (`channel/study`) | 2.9e-11 | `fields/substrate` | 1.7e-13 | `cells.steps` 9721 against 9723 |
 
-Every number of the default studies is that of the patch equilibration (measured when it came:
-after its commits lobule 7.2e-11 and ring1 6.0e-9 in `result.zarr`, 3.5e-15 and 3.5e-13 in the summaries;
+Every number of the default studies is that of the patch equilibration (measured when it came: after
+its commits lobule 7.2e-11 and ring1 6.0e-9 in `result.zarr`, 3.5e-15 and 3.5e-13 in the summaries;
 after the first, the per-facet backflow, 1.8e-10 and 1.4e-8). Nothing after it moved a 2D number.
-The deviations sit where the rounding of the flow is amplified by the SPT cells over 120 s (the
-same places as the rounding of the first generic geometry of this branch, 1.5e-10 and 1.3e-8,
-since made bit for bit in 2D), and none
-changes a step, a pass, a retake or a build of the transport or the coupling. In the channel the
-cells, on the engine path (CVODE, adaptive steps, `rtol` 1e-8), took 2 steps fewer over the run,
-9721 against 9723 (with them `cells.attempts`, 6.2e-5 relative): the step control of CVODE reacting
-to inputs that differ at 2.9e-11, while no count of the transport, no split step and no pass moved.
+The deviations sit where the rounding of the flow is amplified by the SPT cells over 120 s (the same
+places as the rounding of the first generic geometry of this branch, 1.5e-10 and 1.3e-8, since made
+bit for bit in 2D), and none changes a step, a pass, a retake or a build of the transport or the
+coupling. In the channel the cells, on the engine path (CVODE, adaptive steps, `rtol` 1e-8), took 2
+steps fewer over the run, 9721 against 9723 (with them `cells.attempts`, 6.2e-5 relative): the step
+control of CVODE reacting to inputs that differ at 2.9e-11, while no count of the transport, no
+split step and no pass moved.
 
 These are above the 1e-12 of goal 4, and every one was ruled: the 2D drift of the patch
 equilibration is accepted as rounding amplified by the coupling (the per-facet backflow and the
@@ -272,8 +272,8 @@ deviations and the 2 steps of CVODE. Goal 4 is met within rounding in this sense
 ## Reproduce
 
 Every command from the root of the repository, with the `native-opt` dependencies
-(`. deps/install/native-opt/env.sh`); the runs of this page were confined to the least busy CPUs with
-`taskset -c` and `nice -n 10` (and `systemd-run --user --scope -p MemoryMax=...`), which the
+(`. deps/install/native-opt/env.sh`); the runs of this page were confined to the least busy CPUs
+with `taskset -c` and `nice -n 10` (and `systemd-run --user --scope -p MemoryMax=...`), which the
 commands below leave out.
 
 The 2D yardstick (Step 1 of this page; prints one line per study and part, `identical` or `within
@@ -296,7 +296,9 @@ cargo build --release -p slidesim --example driven_run --bin slidesim
 R=testdata/studies/lobules3d
 reasons() { printf -- '-perfusion_ksp_converged_reason'; for id in "$@"; do
     printf -- ' -%s_snes_converged_reason -%s_ksp_converged_reason' "$id" "$id"; done; }
+# 4 threads on 1 process, 2 per process on 2 (as in Setup)
 export PROC_CPUS=6-9 OUT=target/bench/3d DRIVEN_RUN=target/release/examples/driven_run
+export SLIDESIM_THREADS=4
 STUDY=$R/small.study.json NPS=1 NAME=small PETSC_ARGS="$(reasons tracer)" scripts/bench/transport.sh
 STUDY=$R/prism_tracer.study.json NPS=1 NAME=prism_tracer PETSC_ARGS="$(reasons tracer)" \
     scripts/bench/transport.sh
@@ -307,7 +309,9 @@ jq '.mesh.lobule_radius_um = 300 | .mesh.centre.radius_um = 30 | .mesh.corner.ra
     | .mesh.size.wall_um = 20 | .mesh.size.interior_um = 50 | .mesh.jitter = 0.1
     | .mesh.axial = {"height_um": 150, "spacing_um": 300}' $R/small.scene.json > slab.scene.json
 jq --arg scene "$PWD/slab.scene.json" '.scene = $scene' $R/small.study.json > slab.study.json
-STUDY=slab.study.json END=60 NPS="1 2" NAME=slab PETSC_ARGS="$(reasons tracer)" \
+STUDY=slab.study.json END=60 NPS=1 NAME=slab PETSC_ARGS="$(reasons tracer)" \
+    scripts/bench/transport.sh
+STUDY=slab.study.json END=60 NPS=2 NAME=slab PETSC_ARGS="$(reasons tracer)" SLIDESIM_THREADS=2 \
     scripts/bench/transport.sh
 # the meshes alone: tetrahedra, vertices, angles (mesh/quality.json)
 target/release/slidesim mesh slab.scene.json --out mesh
