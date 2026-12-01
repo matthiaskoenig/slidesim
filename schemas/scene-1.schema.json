@@ -401,6 +401,15 @@
       "additionalProperties": false,
       "description": "Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from\nthem, with a graded transition that follows each vessel's own radius.",
       "properties": {
+        "bead_um": {
+          "description": "The radius in um of the sphere each terminal is meshed as, at least the terminal's own\nvessel radius. It is what sets the element size floor of the whole mesh, in place of the\nthinnest vessel in the file. Absent: `wall_um / 0.8`, the thinnest vessel the given wall\nsize can mesh.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "interior_um": {
           "description": "Element size away from every vessel, must be >= `wall_um`.",
           "exclusiveMinimum": 0,

@@ -153,7 +153,7 @@ room. Scenes of dimension 3 only.
 | `path` | the directory holding `graphs/`, relative to the scene file |
 | `bounds_um` | the block the tissue fills, `[[x0, y0, z0], [x1, y1, z1]]` in um, each `x0 < x1`. It is given rather than read from the trees, because it is the modelling decision of how far the tissue reaches past them |
 | `radius_cutoff_um` | prunes each tree: a segment is meshed as lumen when its radius is at or above this **and** the tree's root still reaches it through segments which are, and is left as tissue otherwise. The terminals move to the leaves of what survives, so raising it coarsens the trees and, with them, the mesh. 0 keeps everything |
-| `size` | `wall_um`, the element size at the thinnest wall, and `interior_um`, the size far from every vessel; the size in between follows the radius of the nearest vessel and the distance to it |
+| `size` | `wall_um`, the element size at the thinnest wall, and `interior_um`, the size far from every vessel; the size in between follows the radius of the nearest vessel and the distance to it. `bead_um` is the radius of the sphere each terminal is meshed as, at least the terminal's own vessel radius, and it is what sets the element size floor of the whole mesh in place of the thinnest vessel in the file; left out it is `wall_um / 0.8`, the thinnest vessel that wall size can mesh |
 | `clip` | false (the default) refuses bounds that leave a terminal outside, naming how many; true cuts those terminals away instead |
 
 ```json

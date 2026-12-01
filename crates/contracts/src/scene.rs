@@ -209,6 +209,13 @@ pub struct VesselSize {
     /// Element size away from every vessel, must be >= `wall_um`.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub interior_um: f64,
+    /// The radius in um of the sphere each terminal is meshed as, at least the terminal's own
+    /// vessel radius. It is what sets the element size floor of the whole mesh, in place of the
+    /// thinnest vessel in the file. Absent: `wall_um / 0.8`, the thinnest vessel the given wall
+    /// size can mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub bead_um: Option<f64>,
 }
 
 /// Element size as a function of the distance to the nearest edge of the `walls` tags: `min_um`

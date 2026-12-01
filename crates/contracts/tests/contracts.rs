@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use contracts::{
     AxialSpec, Coefficient, Condition, ContractError, MeshSource, Polygons, ResultMeta, Scene,
-    Study, Table, check_maps,
+    Study, Table, VesselSize, check_maps,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -828,6 +828,22 @@ fn a_vessels_scene_round_trips() {
     // `clip` is left out of the JSON again when it is false, as `no_value` is on a map.
     let text = serde_json::to_string(&scene.mesh).unwrap();
     assert!(!text.contains("clip"), "{text}");
+}
+
+#[test]
+fn a_vessel_size_round_trips_its_bead() {
+    let with: VesselSize =
+        serde_json::from_str(r#"{"wall_um": 30, "interior_um": 200, "bead_um": 50}"#).unwrap();
+    assert_eq!(with.bead_um, Some(50.0));
+
+    // Absent, it stays absent: the default belongs to `vessels::bead_radius`, not to the file.
+    let scene = Scene::load(data("scene-vessels.json")).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("{:?}", scene.mesh)
+    };
+    assert_eq!(spec.size.bead_um, None);
+    let text = serde_json::to_string(&scene.mesh).unwrap();
+    assert!(!text.contains("bead_um"), "{text}");
 }
 
 #[test]
