@@ -1,0 +1,13 @@
+{
+  "version": "scene/1",
+  "dimension": 3,
+  "units": {"length": "um"},
+  "mesh": {
+    "format": "vessels",
+    "path": "Rectangle_quad_10",
+    "bounds_um": [[-15000, -15000, -15000], [120000, 120000, 25000]],
+    "radius_cutoff_um": 1600,
+    "terminals": "beads",
+    "size": {"wall_um": 1313.0, "interior_um": 25000.0, "bead_um": 1641.8}
+  }
+}

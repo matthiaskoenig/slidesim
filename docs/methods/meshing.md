@@ -441,6 +441,12 @@ size down to the walls costs more again - the same set of 10 at `radius_cutoff_u
 `bead_um` 1633.5 and `wall_um` 1306 came to 587,726 tetrahedra, and the set of 100 at `bead_um`
 1400 and `wall_um` 1120 to 2,153,287.
 
+A point terminal asks one thing of the cutoff in exchange. A point inside a lumen the mesh
+carved is in the void, not in the tissue, and a source has no cell there: with a cutoff low
+enough to carve the branch a terminal ends, every terminal of that branch is in its own lumen.
+The report counts them as `swallowed` and the line before the mesher says how many sit inside a
+carved lumen. A cutoff above the thickest vessel carves nothing and the question does not arise.
+
 With `mesh.terminals` at `points`, a `radius_cutoff_um` above the thickest vessel (2883.4 um in
 every set) and `wall_um` equal to `interior_um`, nothing is carved and the mesh is the block:
 
@@ -452,7 +458,8 @@ every set) and `wall_um` equal to `interior_um`, nothing is carved and the mesh 
 | 10000 | 30,003 | 1500 um | 835,884 | 150,817 | 57 s | 589 MB | 13,439 mm^3 (6.72 %) |
 
 The sets of 1000 and 10000 produce the same mesh, to the vertex, at the same size: the tree no
-longer enters it. Quality is better too, because a uniform mesh has no cut to distort it - the
+longer enters it. Only the wall clock separates them, and that is the machine rather than the
+work - repeated runs of one scene on one idle workstation differ by a factor of two. Quality is better too, because a uniform mesh has no cut to distort it - the
 set of 10 came out with dihedral angles between 18.5 and 154.2 degrees, against 0.03 to 177.9 for
 the carved mesh of the same set.
 
@@ -464,16 +471,21 @@ and the first branches lie where the mesh is not.
 ### The vessel files
 
 The mesh no longer holds the anatomy, so `slidesim mesh` writes it beside the mesh. `vessels.vtp`
-is the four trees as polylines, one two-point line per segment, with `radius_um` on the points
-and `tree` and `meshed` on the lines; `terminals.vtu` is the terminal table as points, with
-`tree`, `radius_um`, `pressure_Pa`, `flow_um3_per_s` and `unmeshed_branch`. Both are written from
-the graphs and cost no meshing, so they carry the full tree at every set size - 120,012 segments
-and 40,004 terminal points for the set of 10000, in 13 MB and 3.6 MB of ASCII.
+is the four trees as polylines, one two-point line per segment, with `radius_um` and
+`pressure_Pa` on the points and `tree` and `meshed` on the lines; `terminals.vtu` is the terminal
+table as points, with `tree`, `radius_um`, `pressure_Pa`, `flow_um3_per_s`, `unmeshed_branch` and
+`inside_block` on the points. Both are written from the graphs and cost no meshing, so they carry
+the full tree at every set size - 80,004 segments and 30,003 terminal points for the set of
+10000, in 15 MB and 3.7 MB of ASCII. A tree of \(n\) terminals has \(2n - 1\) segments, and
+the biliary tree has terminals in the file but none of the tissue, which is why the two counts
+are not in the same ratio as the trees.
 
 In ParaView: `Tube` on `vessels.vtp` with the radius varied by `radius_um` draws the trees at
-their true width, `Glyph` on `terminals.vtu` coloured by `tree` shows where each tree meets the
-tissue, and `Threshold` on `mesh.vtu` by `porosity` cuts the unmeshed lumina out of the tissue
-block.
+their true width, and colouring that by `pressure_Pa` shows the pressure falling down the tree;
+`Glyph` on `terminals.vtu` coloured by `tree` shows where each tree meets the tissue; and
+`Threshold` on `mesh.vtu` by `porosity` cuts the unmeshed lumina out of the tissue block. The
+arrays of both files are point arrays, because `Glyph` and `Tube` carry point data onto the
+geometry they draw and leave cell data behind.
 
 ### The size field and the tolerances
 
@@ -548,10 +560,13 @@ the cutoff dropped; `below_cutoff`, how many segments those are; `unreachable`, 
 those were thick enough themselves and went only because the root no longer reaches them; and
 `terminals`, one entry per tree with how many terminals its table `listed`, how many of them sit
 on a branch the cutoff dropped (`unmeshed_branch`), how many carry a face of the mesh
-(`with_face`), how many another lumen swallowed, how many reach outside the block and how many
-share their point with another tree's. `with_face` is the number a study stands or falls on, and
-it is not `listed`: the mesher prints it per tree after the mesh, and says so plainly when a tree
-has no boundary condition at all. The mesher logs the
+(`with_face`), how many have no tissue where their condition belongs (`swallowed`: with beads,
+how many another lumen covers; with points, how many sit inside a lumen the mesh carved, their
+own included), how many reach outside the block and how many share their point with another
+tree's. `with_face` is the number a study stands or falls on, and it is not `listed`: the mesher
+prints it per tree after the mesh, and says so plainly when a tree has no boundary condition at
+all. With points there is no face to count, so the line after the mesh says instead that each
+terminal is a point a study imposes its condition at as a source. The mesher logs the
 unmeshed volume as a fraction of the block as well.
 
 `terminals.json` holds one row per terminal: `tree`, `at_um`, `radius_um` and `disc_area_mm2` for

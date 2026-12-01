@@ -1308,6 +1308,17 @@ fn the_vessels_study_validates() {
     );
 
     let study = Study::load(dir.join("vessels_10.study.json")).unwrap();
+    // The study imposes its conditions on the terminal faces of the mesh, and only a scene that
+    // carves its terminals as beads has any: the pair has to be the beads scene. The points
+    // scene of the same set is meshed without a terminal face at all, and a study of it waits on
+    // the well model, which imposes the condition at the point instead.
+    let paired = Scene::load(&study.scene).unwrap();
+    let MeshSource::Vessels(paired) = &paired.mesh else {
+        panic!("the study of the vessels scene is a vessels mesh source");
+    };
+    assert_eq!(paired.terminals, contracts::TerminalKind::Beads);
+    assert!(paired.size.bead_um.is_some());
+
     let perfusion = study.perfusion.as_ref().unwrap();
     // A 3D scene takes no maps, so there is no gradient to orient the permeability along: the
     // perfusion names no direction and K is isotropic.

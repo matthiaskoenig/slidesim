@@ -1,6 +1,6 @@
 {
   "version": "study/1",
-  "scene": "vessels_10.scene.json",
+  "scene": "vessels_10_beads.scene.json",
   "fields": [
     {
       "id": "tracer",
