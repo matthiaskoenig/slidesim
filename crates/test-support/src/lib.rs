@@ -314,42 +314,48 @@ pub struct Run {
     pub limit: Duration,
 }
 
-/// Runs `cmd` for at most [`timeout`], with its stdout and stderr piped and collected. If it takes
-/// longer, it is killed: with its whole process group if `cmd` was made the leader of one
-/// (`process_group(0)`, as [`Mpiexec::command`] does), else alone.
+/// Runs `cmd` for at most [`timeout`], with its stdout and stderr piped and collected, as the
+/// leader of a process group of its own (as [`Mpiexec::command`] makes it). If it takes longer,
+/// it is killed with its whole process group.
 ///
-/// The program also ends with the thread which runs this (`PR_SET_PDEATHSIG`): when nextest
-/// ends a test which takes too long, or the test panics, its program does not live on (a
-/// program of its own process group escapes nextest's kill of the test's group). `mpiexec` gets
-/// TERM, on which it ends its processes too (Open MPI 4.1, tried; on KILL its processes lived
-/// on), any other program KILL. This thread spawns the program and waits for it, so the
-/// signal comes only when it is gone.
-pub fn run_with_timeout(mut cmd: Command) -> Run {
+/// The program also ends with the thread which runs this (the parent-death signal, which
+/// util-linux's `setpriv --pdeathsig` sets before it executes the program): when nextest ends a
+/// test which takes too long, or the test panics, its program does not live on (a program of
+/// its own process group escapes nextest's kill of the test's group). `mpiexec` gets TERM, on
+/// which it ends its processes too (Open MPI 4.1, tried; on KILL its processes lived on), any
+/// other program KILL. This thread spawns the program and waits for it, so the signal comes
+/// only when it is gone. Through `setpriv` rather than a `pre_exec` of `cmd`, which would make
+/// std fork the process: in a process with MPI initialized, the fork handler of MPICH's
+/// libfabric (its EFA provider) aborts it. A test which ends in the few microseconds before
+/// `setpriv` sets the signal leaves the program without it. `cmd`'s program, arguments,
+/// environment and directory are kept; nothing else of it.
+pub fn run_with_timeout(cmd: Command) -> Run {
     let limit = timeout();
     let signal = if Path::new(cmd.get_program()).file_name() == Some(OsStr::new("mpiexec")) {
-        libc::SIGTERM
+        "TERM"
     } else {
-        libc::SIGKILL
+        "KILL"
     };
-    let parent = std::process::id();
-    // SAFETY: prctl and getppid are async-signal-safe, as `pre_exec` needs.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, signal) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            // The parent ended before the signal was set: end now.
-            if libc::getppid() as u32 != parent {
-                libc::_exit(1);
-            }
-            Ok(())
-        });
+    let mut wrapped = Command::new("setpriv");
+    wrapped
+        .args(["--pdeathsig", signal, "--"])
+        .arg(cmd.get_program())
+        .args(cmd.get_args())
+        .process_group(0);
+    for (name, value) in cmd.get_envs() {
+        match value {
+            Some(value) => wrapped.env(name, value),
+            None => wrapped.env_remove(name),
+        };
     }
-    let mut child = cmd
+    if let Some(dir) = cmd.get_current_dir() {
+        wrapped.current_dir(dir);
+    }
+    let mut child = wrapped
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|e| panic!("cannot run {cmd:?}: {e}"));
+        .unwrap_or_else(|e| panic!("cannot run {cmd:?} (through setpriv): {e}"));
     let read = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut text = String::new();
