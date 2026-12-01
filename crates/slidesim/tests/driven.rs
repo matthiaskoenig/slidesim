@@ -513,7 +513,9 @@ fn channel_parallel_tube() {
 /// `k L / v` = 10), against `exp(-k L / v)` within 1 %, at split steps of 120 s. The transport
 /// takes steps of the upwinding Courant number 2 at most (`-substrate_afc_courant_limit 2`: at a
 /// larger Courant number its Newton iterations need more care, and the steps agree across the
-/// processes only within about 2e-4).
+/// processes only within about 2e-4). The run at 3 refinements, 8 times that at 2 (4 times the
+/// elements at half the step), only where the error at 2 is above 1e-4 (`k L / v` = 10; 5e-7
+/// and 2e-5 at 0.1 and 1), to show it falls with the mesh.
 #[test]
 fn channel_parallel_tube_high_peclet() {
     let dir = scratch("channel_parallel_tube_high_peclet");
@@ -523,6 +525,9 @@ fn channel_parallel_tube_high_peclet() {
         let expected = (-da).exp();
         let mut errors = Vec::new();
         for refinements in [2, 3] {
+            if errors.first().is_some_and(|&e| e <= 1e-4) {
+                break;
+            }
             let name = format!("da_{da}_refinements_{refinements}");
             let options = Some("-substrate_afc_courant_limit 2");
             let error = channel_error(&dir, &name, k, d, refinements, expected, options);
