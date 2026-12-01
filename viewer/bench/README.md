@@ -25,13 +25,21 @@ a collection; the GPU bytes are the buffers alive, counted where they are made.
 
 ## Run
 
-Local only: the numbers depend on the machine (CI runs none of it). From `viewer/`, on an idle
-machine:
+Local only: the numbers depend on the machine (CI runs none of it). From `viewer/`, once the
+machine has room (a 1-minute load below 16, better below 10, and 12 GB free), on its idle CPUs
+(`IDLE`, a `taskset` list such as `0-7,11,13-19`), in a scope whose memory is capped:
 
 ```bash
-node bench/run.ts                                   # all: hardware and SwiftShader, n = 70 and 55
-node bench/run.ts --backends hardware --n 70 --candidates A,B --loads 5
+confined() {
+  systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- \
+      taskset -c "$IDLE" nice -n 10 "$@"
+}
+confined node bench/run.ts                          # all: hardware and SwiftShader, n = 70 and 55
+confined node bench/run.ts --backends hardware --n 70 --candidates A,B --loads 5
 ```
+
+The runner type-checks with `bench/tsconfig.json` (`npm run typecheck`): it runs under Node's type
+stripping, which takes its imports with their `.ts` extensions.
 
 It writes the stores once into `--cache` (default `$TMPDIR/slidesim-bench-box3d`, about 250 MB for
 n = 70 and 55), serves them and the page (`bench/slice.html`, Vite's dev server on port 5187, not

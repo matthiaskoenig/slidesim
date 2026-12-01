@@ -99,9 +99,11 @@ SwiftShader (1-minute load 9.3 to 12.5; CPUs 0,3,5,6,8,10,15-19):
 | 1.00e6 | C | 158 | 92.8 | **34.5** | 41.2 | 10.3 | 22.3 | 25.4 | 9.60 | 142 | 19 | 0.4 |
 | 1.00e6 | C-webgpu | 153 | 168 | **39.5** | 48.7 | 8.50 | 26.0 | 27.9 | 15.3 | 106 | 19 | 64 |
 
-Every slice checked: the area of the triangles is 600^2 um^2 to 1e-6 relative on every candidate,
-the colour values agree with the linear field to 3e-8 (A, C: f64 interpolation, f32 upload) and
-1e-7 (B: f32 on the GPU), and B's slots fitted on every slice (no growth needed).
+The slice at mid-height checked after each run: the area of its triangles is 600^2 um^2 to 1e-6
+relative, and its colour values agree with the linear field to 3e-8 (A: f64 interpolation, f32
+upload) and 1e-7 (B: f32 on the GPU); C draws A's slice, and its check reads that one. B's slots
+fitted on the slices whose fit was read back, the first at mid-height and the last of each run (no
+growth needed); the slider's positions in between were not read back.
 
 Reading the numbers:
 
@@ -136,9 +138,9 @@ The 2D features of the viewer, on the slice:
 | cell colours, flat per tetrahedron | yes | yes (gather of the tetrahedron per slot) | yes (cell data) |
 | tag outlines with halos | yes (line pass) | yes (cut of the facets on the GPU, line pass, indirect) | lines of one pixel without halos (WebGL2 has no wide lines); the halo style would need its own geometry |
 | probe and pins (3D points) | yes: `locateTet` on the 3D mesh, f64 on the CPU, independent of the slicer | yes, the same | the same with our own `locateTet` and the camera's transform; vtk.js's pickers do not know the tetrahedra |
-| synchronized panels | yes: the panels share the device, one worker slices for all | yes: the panels share the device and the mesh on it, each its gather of its values | each panel its own render window and WebGL context (browsers cap them at 16), cameras linked by hand |
+| synchronized panels | yes: the panels share the device, one worker slices for all | yes: the panels share the device and one slicer of the mesh on it (the mesh, the slots of the cut, its edges and the cut of the walls once), each panel its own values, range and gather (as the viewer builds it) | each panel its own render window and WebGL context (browsers cap them at 16), cameras linked by hand |
 | the slide under the mesh, the tiled pyramid with its cache | yes (the renderer's slide pass) | yes | no: would be re-implemented as textured actors |
-| mesh edges of the slice | yes (`uniqueEdges` of the slice) | not yet: the edges of the slots, a fixed pattern like the triangles | yes (edge visibility) |
+| mesh edges of the slice | yes (`uniqueEdges` of the slice) | not in the benchmark (the viewer draws them: each edge of the cut once, by a hash of its points' keys on the GPU) | yes (edge visibility) |
 | one renderer stack with 2D, lost-device recovery | yes | yes | no: a second stack beside the 2D renderer |
 | the slice on the CPU (exact, for tests and probes) | yes | read back on demand (`GpuSlicer.read`), f32 | via A |
 
@@ -161,12 +163,18 @@ through vertices, edges and faces) check it, and the GPU slice against it throug
 
 ## Rerun
 
-Local only, on an idle machine (`viewer/bench/README.md`):
+Local only (`viewer/bench/README.md`), confined as the runs of this page were: once the machine
+has room (a 1-minute load below 16 and 12 GB free; the runs above waited for a load below 10), on
+the idle CPUs (`IDLE`, a `taskset` list such as `0-7,11,13-19`), in a scope whose memory is capped,
+one browser at a time:
 
 ```bash
 cd viewer
-node bench/run.ts                         # hardware and SwiftShader, n = 70 and 55, A B C C-webgpu
-node bench/run.ts --backends hardware --n 70 --candidates A,B --shots /tmp/shots
+systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- \
+    taskset -c "$IDLE" nice -n 10 node bench/run.ts    # hardware and SwiftShader, n = 70 and 55
+systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- \
+    taskset -c "$IDLE" nice -n 10 node bench/run.ts --backends hardware --n 70 --candidates A,B \
+    --shots /tmp/shots
 ```
 
 The stores are written once into `$TMPDIR/slidesim-bench-box3d`; each candidate runs in a fresh
