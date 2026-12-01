@@ -4,15 +4,15 @@
 #
 # 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh) and Clippy;
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
-#    the fast tests) and the doctests;
+#    the fast tests), the doctests and the API docs without warnings (`cargo doc`, broken or
+#    private links fail);
 # 3. the heavy quality sweeps of the mesher, ignored in the debug test run, in a release build:
 #    the 2D one (quality_sweep_heavy: rings 2 to 4, about 30 meshes) and the 3D meshes of more
 #    than 10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, rings 1, the specs at the
 #    edge of the contract);
-# 4. the API docs without warnings (`cargo doc`, broken or private links fail), the test of the
-#    scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and ShellCheck and
-#    Ruff on the scripts and the strict build of the documentation (zensical, as the job docs of
-#    CI), when uvx is there;
+# 4. the test of the scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and
+#    ShellCheck and Ruff on the scripts and the strict build of the documentation (zensical, as
+#    the job docs of CI), when uvx is there;
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
 #    of wasm/host and, when the packages of wasm/js are installed (npm ci --prefix wasm/js), its
@@ -23,8 +23,8 @@
 #    the live page on the browser build of 5.
 #
 # Usage: scripts/check.sh [--ci]
-#   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests,
-#   debug builds with line tables only).
+#   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests
+#   and the API docs, debug builds with line tables only).
 # Every step runs through `run_sim` of scripts/lib/proc.sh: on the CPUs PROC_CPUS (default 0-9)
 # at nice 10, with a wall-clock limit, and no process left behind when the script ends. The tests
 # run on 4 threads (TEST_THREADS); the tests which start mpiexec run alone, on at most 4
@@ -76,10 +76,10 @@ else
   step "tests (full suite)" cargo nextest run --workspace --test-threads "$TEST_THREADS"
 fi
 step doctests cargo test --doc --workspace
+step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
 
 if [[ "$CI_ONLY" == 0 ]]; then
   step "scaling script" bash scripts/bench/test_scaling.sh
-  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
   step "heavy mesher sweep" cargo test --release --locked -p mesher --test lobules -- \
     --ignored --exact quality_sweep_heavy
   step "heavy 3D mesher sweep" cargo test --release --locked -p mesher --test volume -- \
