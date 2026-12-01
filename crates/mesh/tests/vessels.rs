@@ -7,7 +7,9 @@
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
-use contracts::{LengthUnit, MeshSource, SCENE_VERSION, Scene, Units, VesselSize, VesselSpec};
+use contracts::{
+    LengthUnit, MeshSource, SCENE_VERSION, Scene, TerminalKind, Units, VesselSize, VesselSpec,
+};
 use mesh::mesh_serial;
 use mesher::{GeneratedMesh, MeshQuality};
 use petsc::Petsc;
@@ -45,6 +47,7 @@ fn scene(path: &Path, dimension: u8) -> Scene {
             path: path.to_path_buf(),
             bounds_um: [[-5000.0, -5000.0, -5000.0], [315000.0, 25000.0, 8000.0]],
             radius_cutoff_um: 0.0,
+            terminals: TerminalKind::Beads,
             size: VesselSize {
                 wall_um: 400.0,
                 interior_um: 5000.0,
@@ -166,12 +169,14 @@ fn a_cutoff_above_every_vessel_keeps_the_terminal_table() {
         assert!(row.unmeshed_branch, "{row:?}");
         let disc = PI * row.radius_um * row.radius_um / 1e6;
         assert!((row.disc_area_mm2 - disc).abs() < 1e-12 * disc, "{row:?}");
-        assert_eq!(row.bead_radius_um, 500.0, "{row:?}");
+        let bead_radius_um = row.bead_radius_um.expect("a carved bead");
+        let bead_area_mm2 = row.bead_area_mm2.expect("the area of a carved bead");
+        assert_eq!(bead_radius_um, 500.0, "{row:?}");
         // No other lumen is left to swallow the bead, so the faces of the whole sphere are
         // there; a mesh of flat faces inscribed in it falls a little short of its area.
-        let sphere = 4.0 * PI * row.bead_radius_um * row.bead_radius_um / 1e6;
+        let sphere = 4.0 * PI * bead_radius_um * bead_radius_um / 1e6;
         assert!(
-            row.bead_area_mm2 > 0.5 * sphere && row.bead_area_mm2 < 1.01 * sphere,
+            bead_area_mm2 > 0.5 * sphere && bead_area_mm2 < 1.01 * sphere,
             "{row:?} against a sphere of {sphere} mm^2"
         );
     }
@@ -207,9 +212,10 @@ fn a_bead_on_a_meshed_branch_takes_no_sleeve_of_its_wall() {
     let report = quality.vessels.expect("the vessel report");
     assert_eq!(report.rows.len(), 3);
     for row in &report.rows {
-        assert_eq!(row.bead_radius_um, row.radius_um, "{row:?}");
-        let hemisphere = 2.0 * PI * row.bead_radius_um * row.bead_radius_um / 1e6;
-        let ratio = row.bead_area_mm2 / hemisphere;
+        let bead_radius_um = row.bead_radius_um.expect("a carved bead");
+        assert_eq!(bead_radius_um, row.radius_um, "{row:?}");
+        let hemisphere = 2.0 * PI * bead_radius_um * bead_radius_um / 1e6;
+        let ratio = row.bead_area_mm2.expect("the area of a carved bead") / hemisphere;
         // The band of faces across the circle where the sphere leaves its vessel is a whole
         // element wide, and the fixture's elements are half the bead's radius, so the split of
         // that band moves the area by a tenth either way: measured at 1.11 here. What the bound
@@ -219,4 +225,98 @@ fn a_bead_on_a_meshed_branch_takes_no_sleeve_of_its_wall() {
             "{row:?} is {ratio:.3} of the hemisphere {hemisphere:.4} mm^2 it should carry"
         );
     }
+}
+
+/// The same scene with its terminals as points: nothing of them is carved, so the mesh carries no
+/// terminal face and the table holds no bead.
+fn points_scene(path: &Path) -> Scene {
+    let mut scene = scene(path, 3);
+    let MeshSource::Vessels(spec) = &mut scene.mesh else {
+        panic!("a vessels scene");
+    };
+    spec.terminals = TerminalKind::Points;
+    spec.size.bead_um = None;
+    scene
+}
+
+/// The names of the tags that carry at least one face of `mesh`.
+fn tags_with_faces(mesh: &mesher::TetMesh) -> Vec<&str> {
+    (mesh.tags.iter().enumerate())
+        .filter(|(i, _)| mesh.face_tags.contains(&(*i as u16)))
+        .map(|(_, tag)| tag.name.as_str())
+        .collect()
+}
+
+#[test]
+fn a_points_scene_tags_no_terminal_face_and_still_carves_its_walls() {
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("points");
+    let (generated, quality) = mesh_serial(&p, &points_scene(&set.0), &mut |_| {}).unwrap();
+    let (GeneratedMesh::Tetrahedra(mesh), MeshQuality::Tetrahedra(quality)) = (generated, quality)
+    else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    let used = tags_with_faces(&mesh);
+    for name in ["A_terminal", "P_terminal", "V_terminal"] {
+        assert!(
+            !used.contains(&name),
+            "{name} carries a face of a points mesh"
+        );
+    }
+    for name in ["vessel_wall", "bile_wall", "block"] {
+        assert!(used.contains(&name), "{name} carries no face, of {used:?}");
+    }
+    let report = quality.vessels.expect("the vessel report");
+    assert_eq!(report.beads_mm3, 0.0);
+    assert!(report.rows.iter().all(|r| r.bead_radius_um.is_none()));
+    assert!(report.rows.iter().all(|r| r.bead_area_mm2.is_none()));
+    // The fixture states a pressure for its inflow trees and a flow for every terminal.
+    assert!(report.rows.iter().any(|r| r.pressure_pa.is_some()));
+    assert!(report.rows.iter().all(|r| r.flow_um3_per_s.is_some()));
+}
+
+#[test]
+fn a_points_scene_above_every_cutoff_is_the_plain_block() {
+    // Nothing is carved at all, so there is no vessel level set to cut with and the mesh is the
+    // block: only its own six sides carry faces, and the terminal table is still there.
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("points-block");
+    let mut scene = points_scene(&set.0);
+    let MeshSource::Vessels(spec) = &mut scene.mesh else {
+        panic!("a vessels scene");
+    };
+    spec.radius_cutoff_um = 1e6;
+    spec.size.wall_um = 5000.0;
+    spec.size.interior_um = 5000.0;
+    let (generated, quality) = mesh_serial(&p, &scene, &mut |_| {}).unwrap();
+    let (GeneratedMesh::Tetrahedra(mesh), MeshQuality::Tetrahedra(quality)) = (generated, quality)
+    else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    assert_eq!(tags_with_faces(&mesh), ["block"]);
+    assert_eq!(quality.components, 1);
+    let report = quality.vessels.expect("the vessel report");
+    assert_eq!(report.union_mm3, 0.0);
+    assert_eq!(report.rows.len(), 3);
+    assert!(report.unmeshed_mm3 > 0.0);
+}
+
+#[test]
+fn a_point_terminal_outside_the_block_is_refused_without_clip() {
+    // A point outside the block has no cell to live in, so bounds that lose one are refused in
+    // points mode exactly as they are in beads mode.
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("points-outside");
+    let mut scene = points_scene(&set.0);
+    let MeshSource::Vessels(spec) = &mut scene.mesh else {
+        panic!("a vessels scene");
+    };
+    // The fixture puts the terminals of A, P and V at x = 10, 110 and 210 mm (the fourth, at
+    // 310 mm, is the biliary tree's and is no terminal of the tissue): a block short of 210 mm
+    // loses one.
+    spec.bounds_um = [[-5000.0, -5000.0, -5000.0], [205000.0, 25000.0, 8000.0]];
+    let error = mesh_serial(&p, &scene, &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("reach outside the bounds"), "{error}");
 }

@@ -101,13 +101,24 @@ pub struct TerminalRow {
     pub radius_um: f64,
     /// The true exchange area in mm^2, `pi r^2`.
     pub disc_area_mm2: f64,
-    /// The radius in um of the bead the mesh carves in its place.
-    pub bead_radius_um: f64,
-    /// The area in mm^2 of the faces of the mesh this bead carries. Zero for a bead another
-    /// lumen swallows, which is a boundary condition the run does not have.
-    pub bead_area_mm2: f64,
+    /// The radius in um of the bead the mesh carves in its place, absent where the scene asks
+    /// for point terminals and nothing is carved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bead_radius_um: Option<f64>,
+    /// The area in mm^2 of the faces of the mesh this bead carries, absent where no bead is
+    /// carved. Zero for a bead another lumen swallows, which is a boundary condition the run
+    /// does not have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bead_area_mm2: Option<f64>,
     /// Whether the radius cutoff dropped the segment this terminal ends.
     pub unmeshed_branch: bool,
+    /// The pressure in Pa the tree's graph states at this terminal. The draining tree states
+    /// none, so a study has to supply its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure_pa: Option<f64>,
+    /// The flow in um^3/s through this terminal, as the terminal table states it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_um3_per_s: Option<f64>,
 }
 
 /// The terminals of one tree: how many there are, and how many of them carry no boundary face of

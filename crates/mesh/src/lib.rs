@@ -605,7 +605,13 @@ pub fn mesh_serial(
                 )));
             }
             let set = vessels::VesselTrees::load(&spec.path).map_err(|e| cannot(&e))?;
-            let bead_um = vessels::bead_radius(&spec.size).map_err(|e| cannot(&e))?;
+            // Point terminals carve nothing, so they ask for no bead radius at all.
+            let bead_um = match spec.terminals {
+                contracts::TerminalKind::Beads => {
+                    Some(vessels::bead_radius(&spec.size).map_err(|e| cannot(&e))?)
+                }
+                contracts::TerminalKind::Points => None,
+            };
             let trees = vessels::Vessels::new(&set, spec.radius_cutoff_um, bead_um)
                 .map_err(|e| cannot(&e))?;
             let domain = trees.domain(spec).map_err(|e| cannot(&e))?;
@@ -649,16 +655,24 @@ pub fn mesh_serial(
                 // carries, which only the meshed boundary knows.
                 rows: Vec::new(),
             };
+            // A bead clause only where beads are carved: with point terminals the carved volume
+            // is the lumen alone, and a "0 mm^3 of it bead" would say nothing.
+            let beads_clause = match bead_um {
+                Some(_) => format!(
+                    ", of which {:.0} mm^3 is tissue the terminal beads take",
+                    report.beads_mm3
+                ),
+                None => String::new(),
+            };
             log(&format!(
                 "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
-                 enough but cut off from the root); {:.0} mm^3 carved out, of which {:.0} mm^3 \
-                 is tissue the terminal beads take, and a further {:.0} mm^3 ({:.2} % of the \
-                 block) of lumen left in place below the cutoff",
+                 enough but cut off from the root); {:.0} mm^3 carved out{beads_clause}, and a \
+                 further {:.0} mm^3 ({:.2} % of the block) of lumen left in place below the \
+                 cutoff",
                 trees.walls().len(),
                 report.below_cutoff,
                 report.unreachable,
                 report.union_mm3,
-                report.beads_mm3,
                 report.unmeshed_mm3,
                 100.0 * report.unmeshed_mm3 / block_mm3,
             ));
@@ -701,17 +715,20 @@ pub fn mesh_serial(
 
             // The terminal table, which the study needs to scale the transfer at a terminal: the
             // true area of the terminal against the area of the bead that stands in for it.
-            let bead_areas =
-                trees.bead_areas(spec.bounds_um, &mesh.vertices, &mesh.faces, &mesh.face_tags);
+            let bead_areas = bead_um.map(|_| {
+                trees.bead_areas(spec.bounds_um, &mesh.vertices, &mesh.faces, &mesh.face_tags)
+            });
             report.rows = (trees.terminals().iter().enumerate())
                 .map(|(i, terminal)| mesher::TerminalRow {
                     tree: terminal.tree.letter().to_string(),
                     at_um: terminal.at,
                     radius_um: terminal.r,
                     disc_area_mm2: std::f64::consts::PI * terminal.r * terminal.r / 1e6,
-                    bead_radius_um: terminal.bead_r,
-                    bead_area_mm2: bead_areas[i] / 1e6,
+                    bead_radius_um: bead_um.map(|_| terminal.bead_r),
+                    bead_area_mm2: bead_areas.as_ref().map(|areas| areas[i] / 1e6),
                     unmeshed_branch: terminal.unmeshed_branch,
+                    pressure_pa: terminal.pressure_pa,
+                    flow_um3_per_s: terminal.flow_um3_per_s,
                 })
                 .collect();
 
@@ -723,7 +740,9 @@ pub fn mesh_serial(
             let with_face: Vec<usize> = (report.terminals.iter())
                 .map(|tree| {
                     (report.rows.iter())
-                        .filter(|row| row.tree == tree.tree && row.bead_area_mm2 > 0.0)
+                        .filter(|row| {
+                            row.tree == tree.tree && row.bead_area_mm2.is_some_and(|a| a > 0.0)
+                        })
                         .count()
                 })
                 .collect();

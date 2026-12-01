@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use contracts::{
     AxialSpec, Coefficient, Condition, ContractError, MeshSource, Polygons, ResultMeta, Scene,
-    Study, Table, VesselSize, check_maps,
+    Study, Table, TerminalKind, VesselSize, VesselSpec, check_maps,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -1317,12 +1317,14 @@ fn the_vessels_study_validates() {
         .iter()
         .map(|b| (b.tag.as_str(), b.pressure))
         .collect();
+    // The arterial and portal pressures are the mean of what the graphs state at the terminals
+    // of the set; the venous one is a choice, because `V.arrow` carries no pressure column.
     assert_eq!(
         pressures,
         [
-            ("A_terminal", 780.0),
-            ("P_terminal", 390.0),
-            ("V_terminal", 0.0)
+            ("A_terminal", 10643.5),
+            ("P_terminal", 1309.5),
+            ("V_terminal", 400.0)
         ]
     );
 
@@ -1380,4 +1382,50 @@ fn k_along_and_the_direction_travel_together() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("k_along") && e.contains("direction"), "{e}");
+}
+
+/// A vessel spec that validates, to vary one field at a time.
+fn vessel_spec() -> VesselSpec {
+    VesselSpec {
+        path: std::path::PathBuf::from("set"),
+        bounds_um: [[0.0, 0.0, 0.0], [100000.0, 100000.0, 20000.0]],
+        radius_cutoff_um: 1600.0,
+        terminals: TerminalKind::Beads,
+        size: VesselSize {
+            wall_um: 1306.0,
+            interior_um: 25000.0,
+            bead_um: Some(1633.5),
+        },
+        clip: false,
+    }
+}
+
+#[test]
+fn point_terminals_refuse_a_bead_size() {
+    // A bead size means nothing when no bead is carved, so it is an error, not a silent ignore.
+    let mut spec = vessel_spec();
+    spec.terminals = TerminalKind::Points;
+    let error = spec.validate().unwrap_err().to_string();
+    assert!(error.contains("mesh.size.bead_um"), "{error}");
+    assert!(error.contains("points"), "{error}");
+}
+
+#[test]
+fn point_terminals_without_a_bead_size_are_accepted() {
+    let mut spec = vessel_spec();
+    spec.terminals = TerminalKind::Points;
+    spec.size.bead_um = None;
+    spec.validate().unwrap();
+}
+
+#[test]
+fn a_scene_that_does_not_say_still_carves_beads() {
+    // The field was added after the first vessel scenes were written, so its absence means what
+    // those scenes meant.
+    let spec: VesselSpec = serde_json::from_str(
+        r#"{"path": "set", "bounds_um": [[0, 0, 0], [1, 1, 1]],
+            "size": {"wall_um": 1.0, "interior_um": 2.0}}"#,
+    )
+    .unwrap();
+    assert_eq!(spec.terminals, TerminalKind::Beads);
 }

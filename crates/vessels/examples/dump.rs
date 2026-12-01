@@ -88,7 +88,7 @@ fn main() {
         println!("no radius_mm column: every radius comes from the volume and the length");
     }
 
-    let vessels = Vessels::new(&set, cutoff_um, bead_um).unwrap_or_else(|error| {
+    let vessels = Vessels::new(&set, cutoff_um, Some(bead_um)).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(1);
     });

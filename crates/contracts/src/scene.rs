@@ -134,6 +134,32 @@ impl MeshSource {
     }
 }
 
+/// Whether a terminal is carved into the mesh as a bead, or is only a point a study puts its
+/// condition on.
+///
+/// A bead is faithful but costly: it has to be larger than an element to carry a face, so the
+/// element count follows the number of terminals rather than the size of the tissue. Points cost
+/// nothing and leave the mesh independent of the tree, at the price of a terminal that is a
+/// source term rather than a boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalKind {
+    /// A sphere carved out of the tissue, its surface tagged `A_terminal`, `P_terminal` or
+    /// `V_terminal`. The default, so that a scene written before this field keeps its meaning.
+    #[default]
+    Beads,
+    /// No geometry at all: the terminal is a row of the terminal table, and the mesh carries no
+    /// face of it.
+    Points,
+}
+
+impl TerminalKind {
+    /// For `skip_serializing_if`: the default is left out again.
+    fn is_beads(&self) -> bool {
+        matches!(self, TerminalKind::Beads)
+    }
+}
+
 /// A liver vessel set: four vascular trees read from their Arrow graphs, meshed as the block
 /// `bounds_um` with the vessel lumina removed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -150,6 +176,9 @@ pub struct VesselSpec {
     #[serde(default)]
     #[schemars(range(min = 0))]
     pub radius_cutoff_um: f64,
+    /// Whether a terminal is carved as a bead or is only a point. Absent: `beads`.
+    #[serde(default, skip_serializing_if = "TerminalKind::is_beads")]
+    pub terminals: TerminalKind,
     /// The element sizes.
     pub size: VesselSize,
     /// Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such
@@ -193,6 +222,14 @@ impl VesselSpec {
                 "mesh.size.interior_um must be finite and >= mesh.size.wall_um {wall}, got \
                  {interior}"
             )));
+        }
+        if self.terminals == TerminalKind::Points && self.size.bead_um.is_some() {
+            return Err(ContractError::Invalid(
+                "mesh.size.bead_um carves nothing with mesh.terminals \"points\", which gives a \
+                 terminal no geometry at all: leave the size out, or set mesh.terminals to \
+                 \"beads\""
+                    .to_string(),
+            ));
         }
         Ok(())
     }

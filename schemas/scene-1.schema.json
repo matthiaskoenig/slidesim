@@ -305,6 +305,10 @@
             "size": {
               "$ref": "#/$defs/VesselSize",
               "description": "The element sizes."
+            },
+            "terminals": {
+              "$ref": "#/$defs/TerminalKind",
+              "description": "Whether a terminal is carved as a bead or is only a point. Absent: `beads`."
             }
           },
           "required": [
@@ -383,6 +387,21 @@
         "um_per_px"
       ],
       "type": "object"
+    },
+    "TerminalKind": {
+      "description": "Whether a terminal is carved into the mesh as a bead, or is only a point a study puts its\ncondition on.\n\nA bead is faithful but costly: it has to be larger than an element to carry a face, so the\nelement count follows the number of terminals rather than the size of the tissue. Points cost\nnothing and leave the mesh independent of the tree, at the price of a terminal that is a\nsource term rather than a boundary.",
+      "oneOf": [
+        {
+          "const": "beads",
+          "description": "A sphere carved out of the tissue, its surface tagged `A_terminal`, `P_terminal` or\n`V_terminal`. The default, so that a scene written before this field keeps its meaning.",
+          "type": "string"
+        },
+        {
+          "const": "points",
+          "description": "No geometry at all: the terminal is a row of the terminal table, and the mesh carries no\nface of it.",
+          "type": "string"
+        }
+      ]
     },
     "Units": {
       "additionalProperties": false,

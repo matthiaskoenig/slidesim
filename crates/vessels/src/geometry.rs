@@ -108,13 +108,18 @@ pub struct Terminal {
     pub normal: P3,
     /// The radius in um of the segment the terminal ends, which is the true terminal radius.
     pub r: f64,
-    /// The radius in um of the bead as it is meshed, `bead_um` raised to `r`.
+    /// The radius in um of the bead as it is meshed, `bead_um` raised to `r`. Zero where the
+    /// scene asks for point terminals, which carve no bead at all.
     pub bead_r: f64,
     /// The tree the terminal belongs to, never [`TreeId::B`].
     pub tree: TreeId,
     /// Whether the radius cutoff dropped the segment this terminal ends, so that the bead
     /// stands in the tissue with no lumen of its own leading to it.
     pub unmeshed_branch: bool,
+    /// The pressure in Pa its tree's graph states for this node, where it states one.
+    pub pressure_pa: Option<f64>,
+    /// The flow in um^3/s through this terminal, where the terminal table states one.
+    pub flow_um3_per_s: Option<f64>,
 }
 
 /// The radius in um of a cylinder of `volume_l` litres over `length_mm` millimetres.
@@ -124,6 +129,10 @@ pub struct Terminal {
 pub fn radius_um(volume_l: f64, length_mm: f64) -> f64 {
     UM_PER_MM * (VOLUME_UNIT_MM3 * volume_l / (PI * length_mm)).sqrt()
 }
+
+/// One terminal of the table matched to the tree it ends: the segment it is the end of, the node
+/// it sits on, its tree, and the pressure and the flow the files state for it.
+type Found = (usize, [u64; 3], TreeId, Option<f64>, Option<f64>);
 
 /// Every vessel of a set as one solid, with the index that makes its distance cheap to ask for.
 pub struct Vessels {
@@ -185,13 +194,19 @@ impl Vessels {
     /// length with no radius column, for instance, whose radius cannot be derived from its
     /// volume), for a terminal that is not a node of its own tree or is not a leaf of it, for a
     /// terminal listed twice, and for a tree whose root cannot be told apart.
-    pub fn new(raw: &VesselTrees, cutoff_um: f64, bead_um: f64) -> Result<Vessels, VesselError> {
+    pub fn new(
+        raw: &VesselTrees,
+        cutoff_um: f64,
+        bead_um: Option<f64>,
+    ) -> Result<Vessels, VesselError> {
         if !(cutoff_um.is_finite() && cutoff_um >= 0.0) {
             return Err(VesselError::Geometry {
                 message: format!("the radius cutoff must be finite and >= 0, got {cutoff_um}"),
             });
         }
-        if !(bead_um.is_finite() && bead_um >= 0.0) {
+        if let Some(bead_um) = bead_um
+            && !(bead_um.is_finite() && bead_um >= 0.0)
+        {
             return Err(VesselError::Geometry {
                 message: format!("the bead radius must be finite and >= 0, got {bead_um}"),
             });
@@ -245,7 +260,7 @@ impl Vessels {
         // one ends, which gives it its radius and its outward normal.
         let mut claimed: HashSet<(TreeId, [u64; 3])> = HashSet::new();
         let mut listed: HashMap<TreeId, HashSet<[u64; 3]>> = HashMap::new();
-        let mut found: Vec<(usize, [u64; 3], TreeId)> = Vec::new();
+        let mut found: Vec<Found> = Vec::new();
         for terminal in &raw.terminals {
             let node = (terminal.tree, key(terminal.at));
             listed.entry(terminal.tree).or_default().insert(node.1);
@@ -284,7 +299,13 @@ impl Vessels {
                     ),
                 });
             }
-            found.push((segments[0], node.1, terminal.tree));
+            found.push((
+                segments[0],
+                node.1,
+                terminal.tree,
+                terminal.pressure_pa,
+                terminal.flow_um3_per_s,
+            ));
         }
 
         // The root of each tree: where it meets the rest of the circulation instead of the
@@ -347,7 +368,7 @@ impl Vessels {
         // the branch it sits on. The biliary tree is closed, so it has none and its capsules
         // keep their ball ends.
         let mut terminals: Vec<Terminal> = Vec::with_capacity(found.len());
-        for (i, node, tree) in found {
+        for (i, node, tree, pressure_pa, flow_um3_per_s) in found {
             let (at, other) = if nodes_of[i][0] == node {
                 (all[i].a, all[i].b)
             } else {
@@ -368,9 +389,11 @@ impl Vessels {
                 at,
                 normal: scale(axis, 1.0 / length),
                 r: all[i].r,
-                bead_r: bead_um.max(all[i].r),
+                bead_r: bead_um.map_or(0.0, |bead_um| bead_um.max(all[i].r)),
                 tree,
                 unmeshed_branch: !kept[i],
+                pressure_pa,
+                flow_um3_per_s,
             });
         }
 
@@ -392,13 +415,15 @@ impl Vessels {
         // The beads join the lumen behind the walls: a sphere is a capsule whose ends coincide,
         // so the union, its distance and its volume take them without a second index.
         let wall_count = capsules.len();
-        for terminal in &terminals {
-            capsules.push(Capsule {
-                a: terminal.at,
-                b: terminal.at,
-                r: terminal.bead_r,
-            });
-            trees.push(terminal.tree);
+        if bead_um.is_some() {
+            for terminal in &terminals {
+                capsules.push(Capsule {
+                    a: terminal.at,
+                    b: terminal.at,
+                    r: terminal.bead_r,
+                });
+                trees.push(terminal.tree);
+            }
         }
 
         let boxes = index(&capsules);
@@ -434,6 +459,11 @@ impl Vessels {
             .map(|terminal| at_point[&key(terminal.at)] > 1)
             .collect();
         Ok(vessels)
+    }
+
+    /// The bead of each terminal as a capsule, empty when the terminals are points.
+    pub fn beads(&self) -> &[Capsule] {
+        &self.capsules[self.wall_count..]
     }
 
     /// The terminal beads, in the order of the terminal table, without the biliary tree's.

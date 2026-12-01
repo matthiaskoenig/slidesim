@@ -69,7 +69,7 @@ fn radius_matches_the_volume_and_the_length() {
 #[test]
 fn distance_is_negative_inside_and_positive_outside() {
     let raw = arterial(vec![segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 10.0)]);
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     for (probe, want) in [
         ([50.0, 0.0, 0.0], -10.0),
@@ -89,7 +89,7 @@ fn two_overlapping_capsules_are_one_solid() {
         segment([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], 20.0),
         segment([80.0, 0.0, 0.0], [180.0, 0.0, 0.0], 20.0),
     ]);
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     // In the overlap the union is solid, and its distance is the nearer of the two surfaces.
     let probe = [90.0, 0.0, 0.0];
@@ -103,7 +103,7 @@ fn two_overlapping_capsules_are_one_solid() {
 #[test]
 fn a_radius_above_the_length_is_a_ball() {
     let raw = arterial(vec![segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 10.0)]);
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     // Ten radii around the start, in every direction: inside at 9.5, outside at 10.5.
     for u in [
@@ -125,7 +125,7 @@ fn a_radius_above_the_length_is_a_ball() {
 #[test]
 fn a_zero_length_segment_does_not_divide_by_zero() {
     let raw = arterial(vec![segment([7.0, 7.0, 7.0], [7.0, 7.0, 7.0], 5.0)]);
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     let inside = vessels.distance([7.0, 7.0, 7.0]);
     let outside = vessels.distance([17.0, 7.0, 7.0]);
@@ -143,7 +143,7 @@ fn a_segment_without_a_radius_uses_its_volume() {
         volume_l: volume_mm3 / VOLUME_UNIT_MM3,
         radius_mm: None,
     }]);
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     let r = vessels.walls()[0].r;
     assert!((r - 50.0).abs() < 1e-9, "{r}");
@@ -157,11 +157,11 @@ fn the_cutoff_drops_only_thin_capsules() {
         segment([0.0, 400.0, 0.0], [100.0, 400.0, 0.0], 1000.0),
     ]);
 
-    let all = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let all = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
     assert_eq!(all.walls().len(), 3);
     assert_eq!(all.dropped_below_cutoff(), 0);
 
-    let some = Vessels::new(&raw, 50.0, 0.0).unwrap();
+    let some = Vessels::new(&raw, 50.0, Some(0.0)).unwrap();
     assert_eq!(some.walls().len(), 2);
     assert_eq!(some.dropped_below_cutoff(), 1);
     assert!(some.walls().iter().all(|c| c.r >= 50.0));
@@ -169,7 +169,7 @@ fn the_cutoff_drops_only_thin_capsules() {
     // These segments are a bare set with no terminal and so no root, which the cutoff prunes by
     // radius alone: above every radius it leaves nothing, and that is not an error here because
     // nothing in this set exchanges with the tissue.
-    let none = Vessels::new(&raw, 2000.0, 0.0).unwrap();
+    let none = Vessels::new(&raw, 2000.0, Some(0.0)).unwrap();
     assert_eq!(none.walls().len(), 0);
     assert_eq!(none.dropped_below_cutoff(), 3);
     assert_eq!(none.unreachable(), 0);
@@ -206,7 +206,7 @@ fn every_capsule_keeps_its_tree() {
         ],
         terminals: Vec::new(),
     };
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     let trees: Vec<TreeId> = (0..vessels.walls().len())
         .map(|i| vessels.tree_of(i))
@@ -221,7 +221,7 @@ fn union_volume_is_below_the_naive_sum() {
         segment([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], 100.0),
         segment([500.0, -500.0, 0.0], [500.0, 500.0, 0.0], 100.0),
     ]);
-    let vessels = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
 
     let naive = 2.0 * capsule_volume(1000.0, 100.0);
     let union = vessels.union_volume_um3();
@@ -270,11 +270,11 @@ fn the_unmeshed_volume_is_the_union_of_the_dropped_capsules() {
     ]);
 
     // Nothing dropped, nothing unmeshed.
-    let all = Vessels::new(&raw, 0.0, 0.0).unwrap();
+    let all = Vessels::new(&raw, 0.0, Some(0.0)).unwrap();
     assert_eq!(all.unmeshed_volume_um3(), 0.0);
 
     // The thin one dropped: its own volume, to the accuracy of the sampling.
-    let some = Vessels::new(&raw, 100.0, 0.0).unwrap();
+    let some = Vessels::new(&raw, 100.0, Some(0.0)).unwrap();
     assert_eq!(some.dropped_below_cutoff(), 1);
     let exact = capsule_volume(1000.0, 50.0);
     let estimate = some.unmeshed_volume_um3();
@@ -284,7 +284,7 @@ fn the_unmeshed_volume_is_the_union_of_the_dropped_capsules() {
     );
 
     // Both dropped: both volumes, and the kept union is then empty.
-    let none = Vessels::new(&raw, 2000.0, 0.0).unwrap();
+    let none = Vessels::new(&raw, 2000.0, Some(0.0)).unwrap();
     assert_eq!(none.union_volume_um3(), 0.0);
     let exact = exact + capsule_volume(1000.0, 500.0);
     let estimate = none.unmeshed_volume_um3();
@@ -303,7 +303,7 @@ fn the_unmeshed_volume_leaves_out_what_the_kept_vessels_already_cover() {
         segment([100.0, 0.0, 0.0], [900.0, 0.0, 0.0], 50.0),
     ]);
 
-    let some = Vessels::new(&raw, 100.0, 0.0).unwrap();
+    let some = Vessels::new(&raw, 100.0, Some(0.0)).unwrap();
     assert_eq!(some.dropped_below_cutoff(), 1);
     let estimate = some.unmeshed_volume_um3();
     assert!(

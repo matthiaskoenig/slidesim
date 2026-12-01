@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use contracts::{VesselSize, VesselSpec};
+use contracts::{TerminalKind, VesselSize, VesselSpec};
 use mesher::generate_volume;
 use vessels::{CREASE_OVER_SIZE, RawSegment, RawTerminal, RawTree, TreeId, VesselTrees, Vessels};
 
@@ -96,6 +96,7 @@ fn spec(upper_x: f64, radius_cutoff_um: f64, clip: bool) -> VesselSpec {
         path: PathBuf::from("unused in these tests"),
         bounds_um: [[0.0, 0.0, 0.0], [upper_x, 1200.0, 300.0]],
         radius_cutoff_um,
+        terminals: TerminalKind::Beads,
         size: VesselSize {
             wall_um: 30.0,
             interior_um: 200.0,
@@ -107,7 +108,7 @@ fn spec(upper_x: f64, radius_cutoff_um: f64, clip: bool) -> VesselSpec {
 
 #[test]
 fn the_domain_passes_the_mesher_checks() {
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
     let spec = spec(1200.0, 0.0, false);
     let domain = vessels.domain(&spec).unwrap();
 
@@ -120,7 +121,7 @@ fn the_domain_passes_the_mesher_checks() {
 
 #[test]
 fn every_tag_is_present_and_its_dimension_is_right() {
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
     let spec = spec(1200.0, 0.0, false);
     let domain = vessels.domain(&spec).unwrap();
     let (mesh, _) = generate_volume(&domain, &mut |_| {}).unwrap();
@@ -165,7 +166,7 @@ fn a_wall_takes_a_crease_allowance_of_more_than_one_element() {
     // A crease displaces Mmg's cut by more than one element: measured at 1.04, 1.08 and 1.15 of
     // the element size on set 10 against an allowance of exactly one, each of them a boundary
     // face the tagging then had to refuse. The allowance is CREASE_OVER_SIZE elements.
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
     let spec = spec(1200.0, 0.0, false);
     let domain = vessels.domain(&spec).unwrap();
 
@@ -185,7 +186,7 @@ fn a_wall_takes_a_crease_allowance_of_more_than_one_element() {
 #[test]
 fn a_cutoff_above_the_preterminal_segments_keeps_the_terminals() {
     let raw = four_trees();
-    let vessels = Vessels::new(&raw, 60.0, BEAD).unwrap();
+    let vessels = Vessels::new(&raw, 60.0, Some(BEAD)).unwrap();
 
     // Each tree is two segments, the preterminal one 50 um and the one behind it 80. The cutoff
     // prunes the thin end of all four, and every terminal stays where the table puts it.
@@ -209,7 +210,7 @@ fn a_cutoff_above_the_preterminal_segments_keeps_the_terminals() {
 fn a_cutoff_above_every_radius_keeps_the_terminal_beads() {
     // The cutoff takes every wall of every tree, and the trees still exchange: their terminals
     // are beads of their own, which is what makes the element budget independent of them.
-    let vessels = Vessels::new(&four_trees(), 1000.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 1000.0, Some(BEAD)).unwrap();
     assert_eq!(vessels.walls().len(), 0);
     assert_eq!(vessels.terminals().len(), 3);
 
@@ -230,11 +231,11 @@ fn the_element_floor_is_the_bead_and_not_the_thinnest_vessel() {
     let raw = four_trees();
     let mut coarse = spec(1200.0, 60.0, false);
     coarse.size.wall_um = 48.0;
-    let pruned = Vessels::new(&raw, 60.0, BEAD).unwrap();
+    let pruned = Vessels::new(&raw, 60.0, Some(BEAD)).unwrap();
     let (_, quality) = generate_volume(&pruned.domain(&coarse).unwrap(), &mut |_| {}).unwrap();
     assert_eq!(quality.components, 1);
 
-    let whole = Vessels::new(&raw, 0.0, BEAD).unwrap();
+    let whole = Vessels::new(&raw, 0.0, Some(BEAD)).unwrap();
     let mut fine = spec(1200.0, 0.0, false);
     fine.size.wall_um = 48.0;
     let error = (whole.domain(&fine).err()).expect("48 um is above 0.8 of the 50 um vessels");
@@ -243,7 +244,7 @@ fn the_element_floor_is_the_bead_and_not_the_thinnest_vessel() {
 
 #[test]
 fn a_bead_is_a_sphere_with_a_chord_tolerance() {
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
     let spec = spec(1200.0, 0.0, false);
     let domain = vessels.domain(&spec).unwrap();
 
@@ -267,7 +268,7 @@ fn a_bead_no_wider_than_its_vessel_still_carries_its_faces() {
     // vessel's own end cap, so the two surfaces coincide. The bead is tagged before the walls
     // for this reason; tagged after, the wall would take every face of the cap and the terminal
     // would lose its boundary condition without a word.
-    let vessels = Vessels::new(&four_trees(), 0.0, 50.0).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(50.0)).unwrap();
     let spec = spec(1200.0, 0.0, false);
     let (mesh, quality) = generate_volume(&vessels.domain(&spec).unwrap(), &mut |_| {}).unwrap();
 
@@ -283,7 +284,7 @@ fn a_bead_no_wider_than_its_vessel_still_carries_its_faces() {
 
 #[test]
 fn bounds_that_exclude_a_terminal_are_refused() {
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
 
     // The hepatic terminal sits at x = 700 um, so its 60 um bead reaches to 760, outside a
     // block that stops at 670; the portal bead reaches to 660 and stays inside.
@@ -301,8 +302,8 @@ fn bounds_that_exclude_a_terminal_are_refused() {
 #[test]
 fn the_cutoff_is_the_identity_below_the_smallest_radius() {
     let raw = four_trees();
-    let none = Vessels::new(&raw, 0.0, BEAD).unwrap();
-    let below = Vessels::new(&raw, 49.0, BEAD).unwrap();
+    let none = Vessels::new(&raw, 0.0, Some(BEAD)).unwrap();
+    let below = Vessels::new(&raw, 49.0, Some(BEAD)).unwrap();
     assert_eq!(below.dropped_below_cutoff(), 0);
 
     let (a, _) = generate_volume(
@@ -323,9 +324,9 @@ fn the_cutoff_is_the_identity_below_the_smallest_radius() {
 fn the_mesh_is_deterministic() {
     let raw = four_trees();
     let spec = spec(1200.0, 0.0, false);
-    let once = Vessels::new(&raw, 0.0, BEAD).unwrap();
+    let once = Vessels::new(&raw, 0.0, Some(BEAD)).unwrap();
     let (a, _) = generate_volume(&once.domain(&spec).unwrap(), &mut |_| {}).unwrap();
-    let twice = Vessels::new(&raw, 0.0, BEAD).unwrap();
+    let twice = Vessels::new(&raw, 0.0, Some(BEAD)).unwrap();
     let (b, _) = generate_volume(&twice.domain(&spec).unwrap(), &mut |_| {}).unwrap();
 
     assert_eq!(a.vertices, b.vertices);
@@ -336,7 +337,7 @@ fn the_mesh_is_deterministic() {
 
 #[test]
 fn a_wall_size_above_the_thinnest_vessel_is_refused() {
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
     let mut spec = spec(1200.0, 0.0, false);
     // The thinnest vessel has a radius of 50 um, so a wall size of 45 um is above 0.8 r.
     spec.size.wall_um = 45.0;
@@ -348,7 +349,7 @@ fn a_wall_size_above_the_thinnest_vessel_is_refused() {
 
 #[test]
 fn a_size_field_the_background_cannot_reach_is_refused() {
-    let vessels = Vessels::new(&four_trees(), 0.0, BEAD).unwrap();
+    let vessels = Vessels::new(&four_trees(), 0.0, Some(BEAD)).unwrap();
     let mut spec = spec(1200.0, 0.0, false);
     spec.size.wall_um = 1.0;
     spec.size.interior_um = 2000.0;
@@ -371,7 +372,7 @@ fn a_cutoff_that_keeps_no_vessel_is_refused() {
         }],
         terminals: Vec::new(),
     };
-    let vessels = Vessels::new(&raw, 1000.0, BEAD).unwrap();
+    let vessels = Vessels::new(&raw, 1000.0, Some(BEAD)).unwrap();
     assert_eq!(vessels.walls().len(), 0);
     assert_eq!(vessels.terminals().len(), 0);
 

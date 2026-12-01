@@ -113,7 +113,7 @@ fn volume6(p: [[f64; 3]; 4]) -> f64 {
 
 #[test]
 fn a_tetrahedron_far_from_every_unmeshed_vessel_is_solid() {
-    let vessels = Vessels::new(&thick_then_thin(), 1000.0, 200.0).unwrap();
+    let vessels = Vessels::new(&thick_then_thin(), 1000.0, Some(200.0)).unwrap();
     let (vertices, tetrahedra) = one_tetrahedron([50000.0, 50000.0, 50000.0], 100.0);
 
     assert_eq!(vessels.porosity(&vertices, &tetrahedra), vec![1.0]);
@@ -121,7 +121,7 @@ fn a_tetrahedron_far_from_every_unmeshed_vessel_is_solid() {
 
 #[test]
 fn a_tetrahedron_inside_an_unmeshed_vessel_is_empty() {
-    let vessels = Vessels::new(&thick_then_thin(), 1000.0, 200.0).unwrap();
+    let vessels = Vessels::new(&thick_then_thin(), 1000.0, Some(200.0)).unwrap();
     // Well inside the thin segment, which runs from x = 10000 to 20000 um at a radius of 200.
     let (vertices, tetrahedra) = one_tetrahedron([15000.0, 0.0, 0.0], 50.0);
 
@@ -132,7 +132,7 @@ fn a_tetrahedron_inside_an_unmeshed_vessel_is_empty() {
 fn a_capsule_a_bead_covers_is_not_counted_twice() {
     // A bead of 3000 um around the terminal at x = 20000 covers the thin segment from 17000 on,
     // and the mesh carves that: the porosity there is 1, because nothing is lost.
-    let vessels = Vessels::new(&thick_then_thin(), 1000.0, 3000.0).unwrap();
+    let vessels = Vessels::new(&thick_then_thin(), 1000.0, Some(3000.0)).unwrap();
     let (vertices, tetrahedra) = one_tetrahedron([19000.0, 0.0, 0.0], 50.0);
 
     assert_eq!(vessels.porosity(&vertices, &tetrahedra), vec![1.0]);
@@ -143,7 +143,7 @@ fn a_capsule_a_bead_covers_is_not_counted_twice() {
 
 #[test]
 fn the_porosity_accounts_for_the_unmeshed_volume() {
-    let vessels = Vessels::new(&thick_then_thin(), 1000.0, 200.0).unwrap();
+    let vessels = Vessels::new(&thick_then_thin(), 1000.0, Some(200.0)).unwrap();
     // A box around the thin segment, fine enough that its 200 um radius is resolved.
     let (vertices, tetrahedra) = kuhn_grid(
         [9000.0, -600.0, -600.0],

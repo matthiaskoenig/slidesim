@@ -145,7 +145,7 @@ impl Vessels {
         // is a surface the mesh has to resolve like a wall, so it counts here too.
         let wall_size = move |r: f64| (WALL_OVER_RADIUS * r).clamp(wall_um, interior_um);
         let thinnest = (self.walls().iter().map(|capsule| capsule.r))
-            .chain(self.terminals().iter().map(|terminal| terminal.bead_r))
+            .chain(self.beads().iter().map(|capsule| capsule.r))
             .fold(f64::INFINITY, f64::min);
         // Compared as a division and not as `wall_um > MAX_WALL_OVER_RADIUS * thinnest`, so
         // that the default bead radius of `bead_radius`, which is this same division, is never
@@ -175,10 +175,14 @@ impl Vessels {
         let inside = move |x: P3| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k]);
         let outside = self.clipped(spec.bounds_um);
         if outside > 0 && !spec.clip {
+            let what = if self.beads().is_empty() {
+                "terminals"
+            } else {
+                "terminal beads"
+            };
             return invalid(format!(
-                "{outside} of the {} terminal beads reach outside the bounds {:?} um, so part \
-                 of their conditions would be lost; widen bounds_um, or set clip to true to cut \
-                 them away",
+                "{outside} of the {} {what} reach outside the bounds {:?} um, so part of their \
+                 conditions would be lost; widen bounds_um, or set clip to true to cut them away",
                 self.terminals().len(),
                 spec.bounds_um
             ));
@@ -258,8 +262,9 @@ impl Vessels {
         // boundary of the union and the bead owns it; behind it the cylinder is, and the bead
         // does not reach there at any tolerance. A bead whose branch the cutoff dropped has no
         // vessel behind it and is not clipped at all.
+        let has_beads = !self.beads().is_empty();
         let beads = (self.terminals().iter())
-            .filter(|terminal| inside(terminal.at))
+            .filter(|terminal| has_beads && inside(terminal.at))
             .map(|&terminal| {
                 let (at, r) = (terminal.at, terminal.bead_r);
                 let tol = tolerance(r);
@@ -313,6 +318,26 @@ impl Vessels {
             }
         });
 
+        // With no wall and no bead there is nothing to cut, and a level set of `+inf` has no
+        // Hausdorff distance to resolve: the mesh is the block itself.
+        let mut level_sets = vec![LevelSet {
+            value: Box::new(lateral),
+            surfaces: vec![
+                side(0, lo[0], 1.0),
+                side(0, hi[0], -1.0),
+                side(1, lo[1], 1.0),
+                side(1, hi[1], -1.0),
+            ],
+            hausdorff_um: interior_um * interior_um / (4.0 * span),
+        }];
+        if thinnest.is_finite() {
+            level_sets.push(LevelSet {
+                value: Box::new(|x| self.distance(x)),
+                surfaces: walls.chain(beads).collect(),
+                hausdorff_um: smallest * smallest / (8.0 * thinnest),
+            });
+        }
+
         Ok(VolumeDomain {
             tags: TAGS
                 .map(|(name, dim)| MeshTag {
@@ -323,23 +348,7 @@ impl Vessels {
                 .to_vec(),
             volume_tag: TISSUE,
             bounds: spec.bounds_um,
-            level_sets: vec![
-                LevelSet {
-                    value: Box::new(lateral),
-                    surfaces: vec![
-                        side(0, lo[0], 1.0),
-                        side(0, hi[0], -1.0),
-                        side(1, lo[1], 1.0),
-                        side(1, hi[1], -1.0),
-                    ],
-                    hausdorff_um: interior_um * interior_um / (4.0 * span),
-                },
-                LevelSet {
-                    value: Box::new(|x| self.distance(x)),
-                    surfaces: walls.chain(beads).collect(),
-                    hausdorff_um: smallest * smallest / (8.0 * thinnest),
-                },
-            ],
+            level_sets,
             size: Box::new(move |x| {
                 let (distance, radius) = self.nearest_wall(x);
                 (wall_size(radius) + GRADING * distance.max(0.0)).min(interior_um)

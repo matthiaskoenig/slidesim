@@ -67,7 +67,7 @@ fn one_terminal_tree() -> VesselTrees {
 fn the_lumen_ends_in_the_bead() {
     // A bead of 25 um on a vessel of 10: the lumen is a sphere around the terminal node, so it
     // reaches a bead radius past the node in every direction and stops there.
-    let vessels = Vessels::new(&one_terminal_tree(), 0.0, 25.0).unwrap();
+    let vessels = Vessels::new(&one_terminal_tree(), 0.0, Some(25.0)).unwrap();
 
     assert!(vessels.distance([120.0, 0.0, 0.0]) < 0.0);
     assert!(vessels.distance([130.0, 0.0, 0.0]) > 0.0);
@@ -78,7 +78,7 @@ fn the_lumen_ends_in_the_bead() {
 
 #[test]
 fn a_bead_is_never_thinner_than_its_own_vessel() {
-    let vessels = Vessels::new(&one_terminal_tree(), 0.0, 1.0).unwrap();
+    let vessels = Vessels::new(&one_terminal_tree(), 0.0, Some(1.0)).unwrap();
 
     assert_eq!(vessels.terminals().len(), 1);
     let terminal = vessels.terminals()[0];
@@ -115,7 +115,7 @@ fn every_listed_terminal_gets_a_bead_whatever_the_cutoff() {
         ],
         vec![terminal(TreeId::A, [160.0, 0.0, 0.0])],
     );
-    let vessels = Vessels::new(&raw, 50.0, 25.0).unwrap();
+    let vessels = Vessels::new(&raw, 50.0, Some(25.0)).unwrap();
 
     // The thin vessel is gone from the walls, but its terminal stays where the file put it.
     assert_eq!(vessels.walls().len(), 1);
@@ -149,7 +149,7 @@ fn the_terminal_normal_points_out_of_the_tree() {
             terminal(TreeId::A, [0.0, 0.0, 40.0]),
         ],
     );
-    let vessels = Vessels::new(&raw, 0.0, 5.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(5.0)).unwrap();
 
     assert_eq!(vessels.terminals().len(), 3);
     for terminal in vessels.terminals() {
@@ -177,7 +177,7 @@ fn b_has_no_terminals() {
             terminal(TreeId::B, [100.0, 50.0, 0.0]),
         ],
     );
-    let vessels = Vessels::new(&raw, 0.0, 25.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(25.0)).unwrap();
 
     assert_eq!(vessels.terminals().len(), 1);
     assert!(
@@ -205,7 +205,7 @@ fn a_segment_the_root_cannot_reach_through_kept_vessels_is_dropped() {
         vec![terminal(TreeId::A, [260.0, 0.0, 0.0])],
     );
     raw.trees[0].root = Some([0.0, 0.0, 0.0]);
-    let vessels = Vessels::new(&raw, 50.0, 25.0).unwrap();
+    let vessels = Vessels::new(&raw, 50.0, Some(25.0)).unwrap();
 
     // The last segment is well above the cutoff, but the only way to it is the thin one the
     // cutoff dropped. No flow could reach it, so it is not lumen either. Its terminal stays.
@@ -219,7 +219,7 @@ fn a_segment_the_root_cannot_reach_through_kept_vessels_is_dropped() {
 fn a_cutoff_that_leaves_a_tree_without_a_vessel_keeps_its_terminals() {
     // The cutoff takes every wall of the tree, and the tree still exchanges: its terminals are
     // beads of their own, which is the whole point of giving them a radius of their own.
-    let vessels = Vessels::new(&one_terminal_tree(), 50.0, 25.0).unwrap();
+    let vessels = Vessels::new(&one_terminal_tree(), 50.0, Some(25.0)).unwrap();
 
     assert_eq!(vessels.walls().len(), 0);
     assert_eq!(vessels.dropped_below_cutoff(), 1);
@@ -241,7 +241,7 @@ fn a_root_which_is_not_a_node_of_its_tree_is_refused() {
     );
     raw.trees[0].root = Some([9.0, 9.0, 9.0]);
 
-    let Err(error) = Vessels::new(&raw, 0.0, 25.0) else {
+    let Err(error) = Vessels::new(&raw, 0.0, Some(25.0)) else {
         panic!("a root which is no node of the tree should be refused");
     };
     let text = error.to_string();
@@ -263,7 +263,7 @@ fn a_bead_inside_another_lumen_is_reported_as_swallowed() {
             terminal(TreeId::V, [100.0, 500.0, 0.0]),
         ],
     );
-    let vessels = Vessels::new(&raw, 0.0, 20.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(20.0)).unwrap();
 
     let swallowed: Vec<TreeId> = (vessels.terminals().iter().enumerate())
         .filter(|(i, _)| vessels.is_swallowed(*i))
@@ -293,7 +293,7 @@ fn two_trees_ending_at_one_point_are_both_coincident() {
             terminal(TreeId::V, [100.0, 0.0, 0.0]),
         ],
     );
-    let vessels = Vessels::new(&raw, 0.0, 50.0).unwrap();
+    let vessels = Vessels::new(&raw, 0.0, Some(50.0)).unwrap();
 
     assert_eq!(vessels.terminals().len(), 2);
     assert_eq!(vessels.coincident(), 2);
@@ -302,7 +302,7 @@ fn two_trees_ending_at_one_point_are_both_coincident() {
     assert_eq!(vessels.swallowed(), 0);
 
     // A set whose terminals are apart has none.
-    let apart = Vessels::new(&one_terminal_tree(), 0.0, 50.0).unwrap();
+    let apart = Vessels::new(&one_terminal_tree(), 0.0, Some(50.0)).unwrap();
     assert_eq!(apart.coincident(), 0);
     assert!(!apart.is_coincident(0));
 }
@@ -311,7 +311,7 @@ fn two_trees_ending_at_one_point_are_both_coincident() {
 fn a_bead_reaching_past_the_bounds_is_clipped() {
     // The bead of `one_terminal_tree` at a radius of 25 um is the sphere of that radius around
     // (100, 0, 0) um, so it spans 75 to 125 along x and -25 to 25 along y and z.
-    let vessels = Vessels::new(&one_terminal_tree(), 0.0, 25.0).unwrap();
+    let vessels = Vessels::new(&one_terminal_tree(), 0.0, Some(25.0)).unwrap();
     let bounds = |lo: [f64; 3], hi: [f64; 3]| [lo, hi];
 
     // Wholly inside.
@@ -346,7 +346,7 @@ fn a_terminal_that_is_not_a_node_of_its_tree_is_an_error() {
         vec![terminal(TreeId::A, [42.0, 0.0, 0.0])],
     );
 
-    let error = Vessels::new(&raw, 0.0, 25.0).unwrap_err();
+    let error = Vessels::new(&raw, 0.0, Some(25.0)).unwrap_err();
     assert!(
         format!("{error}").contains("0.042"),
         "the error should name the terminal: {error}"
@@ -368,7 +368,7 @@ fn two_terminals_of_one_tree_at_one_node_are_an_error() {
         ],
     );
 
-    let error = Vessels::new(&raw, 0.0, 25.0).unwrap_err();
+    let error = Vessels::new(&raw, 0.0, Some(25.0)).unwrap_err();
     let text = format!("{error}");
     assert!(text.contains("0.1") && text.contains("twice"), "{text}");
 }
@@ -390,7 +390,7 @@ fn a_terminal_at_a_node_of_several_segments_is_an_error() {
         vec![terminal(TreeId::A, [100.0, 0.0, 0.0])],
     );
 
-    let error = Vessels::new(&raw, 0.0, 25.0).unwrap_err();
+    let error = Vessels::new(&raw, 0.0, Some(25.0)).unwrap_err();
     let text = format!("{error}");
     assert!(
         text.contains("0.1") && text.contains("2 segments"),
@@ -444,7 +444,7 @@ fn patch(at: [f64; 3]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
 /// centre is the wrong answer; the face is on the wide bead's sphere and belongs to it.
 #[test]
 fn a_face_goes_to_the_bead_whose_surface_it_lies_on() {
-    let vessels = Vessels::new(&two_beads_of_different_size(), 0.0, 50.0).unwrap();
+    let vessels = Vessels::new(&two_beads_of_different_size(), 0.0, Some(50.0)).unwrap();
     let radii: Vec<f64> = vessels.terminals().iter().map(|t| t.bead_r).collect();
     assert_eq!(radii, [500.0, 50.0]);
 
@@ -458,7 +458,7 @@ fn a_face_goes_to_the_bead_whose_surface_it_lies_on() {
 /// nothing: the faces near it belong to the beads the mesh does carve.
 #[test]
 fn a_bead_outside_the_block_is_credited_with_no_face() {
-    let vessels = Vessels::new(&two_beads_of_different_size(), 0.0, 50.0).unwrap();
+    let vessels = Vessels::new(&two_beads_of_different_size(), 0.0, Some(50.0)).unwrap();
     let (vertices, faces) = patch([0.0, 450.0, 0.0]);
 
     let whole = [[-1e4; 3], [1e4; 3]];
