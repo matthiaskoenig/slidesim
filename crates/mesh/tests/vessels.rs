@@ -251,7 +251,24 @@ fn tags_with_faces(mesh: &mesher::TetMesh) -> Vec<&str> {
 fn a_points_scene_tags_no_terminal_face_and_still_carves_its_walls() {
     let p = Petsc::init(&[]).unwrap();
     let set = Set::new("points");
-    let (generated, quality) = mesh_serial(&p, &points_scene(&set.0), &mut |_| {}).unwrap();
+    let mut lines: Vec<String> = Vec::new();
+    let (generated, quality) = mesh_serial(&p, &points_scene(&set.0), &mut |line| {
+        lines.push(line.to_string())
+    })
+    .unwrap();
+    // A point terminal carries no face by design, so the run must not report it as a tree whose
+    // boundary condition is missing.
+    let terminals: Vec<&String> = (lines.iter())
+        .filter(|line| line.starts_with("vessels: tree "))
+        .collect();
+    assert!(
+        !terminals.iter().any(|line| line.contains("no boundary")),
+        "{terminals:?}"
+    );
+    assert!(
+        terminals.iter().any(|line| line.contains("a point")),
+        "{terminals:?}"
+    );
     let (GeneratedMesh::Tetrahedra(mesh), MeshQuality::Tetrahedra(quality)) = (generated, quality)
     else {
         panic!("a vessels scene is a tetrahedral mesh");

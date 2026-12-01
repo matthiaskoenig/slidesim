@@ -759,6 +759,17 @@ pub fn mesh_serial(
                 .collect();
             for (tree, with_face) in report.terminals.iter_mut().zip(with_face) {
                 tree.with_face = with_face;
+                // A point terminal carries no face of its own by design, so the count of the
+                // ones that do would read as a tree whose boundary is missing when nothing is
+                // wrong. Say what the mesh holds instead.
+                if bead_um.is_none() {
+                    log(&format!(
+                        "vessels: tree {}: {} terminals, each a point the mesh carries no face \
+                         of; a study imposes its condition there as a source",
+                        tree.tree, tree.listed,
+                    ));
+                    continue;
+                }
                 log(&format!(
                     "vessels: tree {}: {} of its {} terminals carry a face of the mesh{}",
                     tree.tree,
