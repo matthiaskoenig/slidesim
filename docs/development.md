@@ -22,7 +22,7 @@ dependencies are in [Installation](installation.md).
 | `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md), the viewer in live mode, with its simulation worker and its service worker |
 | `docs/viewer/app` | the [viewer](viewer.md)'s page of the site, on its example result by default |
-| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
+| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/2` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
@@ -192,8 +192,7 @@ names the same element, centroid and time as the native one. The others check th
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
 scene, and a cap of the memory (an error naming it, the host lives on).
 `lobule_3d_is_refused_before_meshing` gives the small 3D lobule scene to the browser build, which
-refuses it in the checks of its inputs, before meshing: its result arrays hold triangles
-(`result/1`).
+refuses it in the checks of its inputs, before meshing: the browser build runs 2D scenes.
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
@@ -258,11 +257,14 @@ CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 \
 
 `viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue
 3.5, Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
-eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/1` stores
-([Contracts](contracts.md#result1)) over HTTP with `zarrita`: `openZarrResult(url)` in
+eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/2` stores
+([Contracts](contracts.md#result2)) over HTTP with `zarrita`: `openZarrResult(url)` in
 `src/source/zarr.ts` gives a `ResultSource` (`src/source/types.ts`) with the root attributes, the
-mesh, the times and the cell ids, and reads one output time of one field or cell value as its one
-chunk. A store still being written opens with the times written so far, and `refresh()` reads
+mesh (its dimension, vertices, cells, the tags of the cells and those of the facets), the times
+and the cell ids, and reads one output time of one field or cell value as its one chunk, and its
+extent (`extent(layer, t)`, the smallest and the largest value) as another. A 3D store opens
+with a note: it is not shown yet. `scripts/fixture-result.ts` writes the synthetic stores of the
+tests, `writeFixtureResult` a 2D one and `fixtureBox3d` the tetrahedra of a cube. A store still being written opens with the times written so far, and `refresh()` reads
 its root attributes again.
 
 `createRenderer(canvas)` in `src/gpu/renderer.ts` draws a mesh with WebGPU (only: without it,

@@ -1,5 +1,5 @@
-// The sources of the viewer: what it draws, read from a result/1 store (zarr.ts) or collected
-// from a live run, under the names of result/1 (docs/contracts.md).
+// The sources of the viewer: what it draws, read from a result/2 store (zarr.ts) or collected
+// from a live run, under the names of result/2 (docs/contracts.md).
 
 /** A stored field: `fields/<id>`. */
 export interface ResultField {
@@ -8,10 +8,13 @@ export interface ResultField {
   units: string
 }
 
-/** A stored tag: `mesh/tags/<name>`, 2 an area (triangle indices), 1 an edge (vertex pairs). */
+/**
+ * A stored tag: `dim == dimension` a tag of the cells (`mesh/tags/<name>`, cell indices),
+ * `dim == dimension - 1` a tag of the facets (`mesh/facets/<name>`, the vertices of each facet).
+ */
 export interface ResultTag {
   name: string
-  dim: 1 | 2
+  dim: 1 | 2 | 3
 }
 
 /** The raster pyramid under `raster/` (not read by the viewer). */
@@ -30,9 +33,11 @@ export interface SlideMeta {
 
 /** The root attributes of `result.zarr`: the JSON of the Rust `ResultMeta`. */
 export interface ResultMeta {
-  version: 'result/1'
+  version: 'result/2'
   study: string
   scene: string
+  /** The dimension of the mesh: 2 (triangles) or 3 (tetrahedra). */
+  dimension: 2 | 3
   refinements: number
   /** Output times in s, strictly increasing (the `time` array). */
   times: number[]
@@ -47,16 +52,39 @@ export interface ResultMeta {
   slide?: SlideMeta
 }
 
+/** A tag of the cells: `mesh/tags/<name>`. */
+export interface CellTag {
+  name: string
+  /** `[k]` the indices of its cells, ascending. */
+  cells: Uint32Array
+}
+
+/** A tag of the facets (edges in 2D, triangles in 3D): `mesh/facets/<name>`. */
+export interface FacetTag {
+  name: string
+  /** `[k, dimension]` row-major: the vertex indices of each facet, ascending. */
+  vertices: Uint32Array
+}
+
 /** The canonical finest mesh of a result. */
 export interface Mesh {
-  /** `[V, 2]` row-major, um. */
+  dimension: 2 | 3
+  /** `[V, dimension]` row-major, um. */
   vertices: Float64Array
-  /** `[N, 3]` row-major vertex indices, counterclockwise. */
-  triangles: Uint32Array
-  /** `[N]` coarse element id of each triangle. */
+  /** `[N, dimension + 1]` row-major vertex indices: triangles counterclockwise, tetrahedra. */
+  cells: Uint32Array
+  /** `[N]` coarse element id of each cell. */
   element: BigUint64Array | Uint32Array
-  /** Area tags (`dim` 2): triangle indices `[k]`; edge tags (`dim` 1): vertex pairs `[k, 2]`. */
-  tags: Record<string, { dim: 1 | 2; data: Uint32Array }>
+  /** The tags of the cells, in the order of `meta.tags`. */
+  tags: CellTag[]
+  /** The tags of the facets, in the order of `meta.tags`. */
+  facets: FacetTag[]
+}
+
+/** A layer of values: a field (`fields/<id>`) or a cell value (`cells/<id>`). */
+export interface LayerId {
+  kind: 'field' | 'cells'
+  id: string
 }
 
 /**
@@ -65,7 +93,7 @@ export interface Mesh {
  * `change` when there are. A live source (live.ts) grows by itself and has nothing to refresh.
  */
 export interface ResultSource {
-  /** `store`: a result/1 store, whose new times a refresh finds; `live`: a run in the browser. */
+  /** `store`: a result/2 store, whose new times a refresh finds; `live`: a run in the browser. */
   readonly kind: 'store' | 'live'
   /** The root attributes, as of the last refresh. */
   readonly meta: ResultMeta
@@ -80,6 +108,12 @@ export interface ResultSource {
   field(id: string, t: number, signal?: AbortSignal): Promise<Float64Array>
   /** `[C]` the cell value `name` per element of `cellElement` at time index `t`. */
   cells(name: string, t: number, signal?: AbortSignal): Promise<Float64Array>
+  /**
+   * The smallest and the largest finite value of `layer` at time index `t`
+   * (`extents/fields/<id>`, `extents/cells/<id>`); undefined where it has none, or `t` is not
+   * written yet.
+   */
+  extent(layer: LayerId, t: number, signal?: AbortSignal): Promise<[number, number] | undefined>
   /** Calls `fn` whenever `meta` and `written()` change; returns its removal. */
   on(event: 'change', fn: () => void): () => void
   /** Reads the root attributes again; emits `change` when they changed. */

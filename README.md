@@ -73,8 +73,8 @@ mpiexec -n 2 target/debug/slidesim run testdata/studies/tissue_oxygen/study.json
 ```
 
 `out` gets `<field id>_<index>.vtu` per output time (for ParaView), `summary.json` and
-`result.zarr` (the store `result/1` for viewers: the mesh and every field and cell value per output
-time, Zarr v3); outputs of an earlier run there are removed first. `slidesim run --help`
+`result.zarr` (the store `result/2` for viewers: the mesh, 2D or 3D, and every field and cell value
+per output time with its range, Zarr v3); outputs of an earlier run there are removed first. `slidesim run --help`
 describes them.
 
 `summary.json` has, per field and output time, the mass balance over the interval since the

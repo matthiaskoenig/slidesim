@@ -94,7 +94,7 @@ fn bad_outputs() {
 }
 
 /// `time.outputs` is at least one time, strictly increasing from >= 0 to `time.end` (which keeps
-/// the times of `result/1` strictly increasing and the run ending at the last output): `load`
+/// the times of `result/2` strictly increasing and the run ending at the last output): `load`
 /// refuses every other list, naming `time.outputs`, and the schema what it can express.
 #[test]
 fn outputs_increase_to_the_end() {
@@ -230,7 +230,7 @@ fn schemas_are_current() {
         ("scene-1.schema.json", contracts::schema_scene()),
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
-        ("result-1.schema.json", contracts::schema_result()),
+        ("result-2.schema.json", contracts::schema_result()),
         ("summary.schema.json", contracts::schema_summary()),
     ] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
@@ -1046,10 +1046,7 @@ fn schema_carries_the_hole_radius_defaults() {
 }
 
 fn result_meta(name: &str) -> Result<ResultMeta, String> {
-    let text = std::fs::read_to_string(data(name)).unwrap();
-    let meta: ResultMeta = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    meta.check().map_err(|e| e.to_string())?;
-    Ok(meta)
+    ResultMeta::from_value(json(name)).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -1068,11 +1065,80 @@ fn result_meta_round_trip() {
     assert_eq!(raster.shapes[1], [130, 150]);
 }
 
+/// The attributes of a 3D result: `dimension` 3, the tags of the tetrahedra (`dim` 3) and of
+/// their faces (`dim` 2), read and written unchanged.
+#[test]
+fn result_meta_round_trips_dimension_3() {
+    let name = "result-meta-3d.json";
+    let meta = result_meta(name).unwrap();
+    assert_eq!(meta.version, "result/2");
+    assert_eq!(meta.dimension, 3);
+    let dims: Vec<(&str, u32)> = meta.tags.iter().map(|t| (t.name.as_str(), t.dim)).collect();
+    assert_eq!(
+        dims,
+        [("central_wall", 2), ("portal_wall", 2), ("tissue", 3)]
+    );
+    let original: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data(name)).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&meta).unwrap(), original);
+    // The 2D fixtures read as result/2 of dimension 2.
+    for name in ["result-meta-minimal.json", "result-meta-raster.json"] {
+        assert_eq!(result_meta(name).unwrap().dimension, 2, "{name}");
+    }
+}
+
+/// A tag is of the cells (`dim == dimension`) or of their facets (`dim == dimension - 1`); any
+/// other dimension is an error naming the tag. A 3D result has no raster.
+#[test]
+fn tag_dim_out_of_range_is_error() {
+    let read = |doc: serde_json::Value| -> String {
+        let meta: ResultMeta = serde_json::from_value(doc).unwrap();
+        meta.check().unwrap_err().to_string()
+    };
+    let mut doc = json("result-meta-3d.json");
+    doc["tags"][0] = serde_json::json!({"name": "x", "dim": 1});
+    assert_eq!(
+        read(doc),
+        "tag 'x': dim must be 2 or 3 in a 3D result, got 1"
+    );
+    let mut doc = json("result-meta-minimal.json");
+    doc["tags"][0] = serde_json::json!({"name": "x", "dim": 3});
+    assert_eq!(
+        read(doc),
+        "tag 'x': dim must be 1 or 2 in a 2D result, got 3"
+    );
+    let mut doc = json("result-meta-3d.json");
+    doc["raster"] = json("result-meta-raster.json")["raster"].clone();
+    assert_eq!(
+        read(doc),
+        "raster: a 3D result has none (the raster is 2D only)"
+    );
+}
+
+/// A store of `result/1` (before 3D results, so without `dimension`) is refused with what to
+/// do, not with the field it lacks.
+#[test]
+fn result_1_is_refused() {
+    let e = result_meta("result-meta-bad-version.json").unwrap_err();
+    assert_eq!(e, "result/1 is no longer read: rerun with this slidesim");
+    let mut doc = json("result-meta-minimal.json");
+    doc["version"] = serde_json::json!("result/3");
+    let meta: ResultMeta = serde_json::from_value(doc).unwrap();
+    assert_eq!(
+        meta.check().unwrap_err().to_string(),
+        "unsupported contract version 'result/3', expected 'result/2'"
+    );
+}
+
 #[test]
 fn result_meta_rejects() {
     for (name, word) in [
         ("unknown-field", "extra"),
-        ("version", "result/2"),
+        (
+            "version",
+            "result/1 is no longer read: rerun with this slidesim",
+        ),
+        ("dimension", "dimension must be 2 or 3, got 4"),
         ("written", "written"),
         ("complete", "complete"),
         ("times", "times"),
@@ -1080,7 +1146,10 @@ fn result_meta_rejects() {
         ("levels", "levels"),
         ("shapes", "shapes"),
         ("um-per-px", "um_per_px"),
-        ("tag-dim", "dim"),
+        (
+            "tag-dim",
+            "tag 'tissue': dim must be 1 or 2 in a 2D result, got 0",
+        ),
         ("duplicate-tag", "tissue"),
         ("duplicate-cell-value", "protein"),
         ("shape-zero", "shapes"),
@@ -1093,11 +1162,22 @@ fn result_meta_rejects() {
 #[test]
 fn result_schema_rejects_what_it_can_express() {
     // Rules JSON Schema cannot state (uniqueness by key, cross-field rules) are only in `check`.
-    for name in ["unknown-field", "version", "levels", "um-per-px", "tag-dim"] {
+    for name in [
+        "unknown-field",
+        "version",
+        "dimension",
+        "levels",
+        "um-per-px",
+        "tag-dim",
+    ] {
         let file = format!("result-meta-bad-{name}.json");
         assert!(!schema_accepts(contracts::schema_result(), &file), "{name}");
     }
-    for file in ["result-meta-minimal.json", "result-meta-raster.json"] {
+    for file in [
+        "result-meta-minimal.json",
+        "result-meta-raster.json",
+        "result-meta-3d.json",
+    ] {
         assert!(schema_accepts(contracts::schema_result(), file), "{file}");
     }
 }

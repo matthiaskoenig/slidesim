@@ -350,7 +350,7 @@ export function useLiveRuns(
       state.phase = 'running'
       state.progress = { done: 0, total: current.total }
       state.status =
-        `Meshed in ${data.seconds.toFixed(1)} s: ${count(data.triangles.length / 3)} ` +
+        `Meshed in ${data.seconds.toFixed(1)} s: ${count(data.cells.length / 3)} ` +
         `triangles, min angle ${data.quality.min_angle_deg.toFixed(1)}°. Running…`
     } else if (data.type === 'frame') {
       current.time = data.time

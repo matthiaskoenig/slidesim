@@ -8,6 +8,7 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 import { PNG } from 'pngjs'
 import {
   FIXTURE_CELL_VALUE,
+  fixtureBox3d,
   fixtureCells,
   fixtureGrid,
   GRID,
@@ -444,7 +445,7 @@ test.describe('the shell on a synthetic store', () => {
     await rename(join(store, 'zarr.json'), join(store, 'zarr.json.away'))
     await page.getByRole('button', { name: 'Refresh' }).click()
     const alert = page.locator('.stage-errors')
-    await expect(alert).toContainText('No result/1 store at')
+    await expect(alert).toContainText('No result/2 store at')
     expect(await page.locator(CANVAS).boundingBox()).toEqual(canvas)
     await rename(join(store, 'zarr.json.away'), join(store, 'zarr.json'))
     await page.getByRole('button', { name: 'Refresh' }).click()
@@ -536,6 +537,17 @@ test.describe('the shell on a synthetic store', () => {
     await expect(probe).toHaveAttribute('data-value', afterFit ?? '')
   })
 
+  test('a_3d_store_opens_with_a_note', async ({ page }) => {
+    // until the viewer slices tetrahedra: the note, no canvas, the form to open another
+    await fixtureBox3d(join(dir, 'box'), { n: 2, times: TIMES, written: 2 })
+    await page.goto(`/?result=${encodeURIComponent(`${server.url}box/result.zarr`)}`)
+    const viewer = page.locator('.viewer')
+    await expect(viewer).toHaveAttribute('data-state', 'note')
+    await expect(page.getByRole('status')).toHaveText('3D results are shown from Task 5 on')
+    await expect(page.locator(CANVAS)).toHaveCount(0)
+    await expect(page.getByLabel('Result URL')).toBeVisible()
+  })
+
   test('a_missing_store_says_so', async ({ page }) => {
     expectedErrors = [/404/]
     const { dir: laterDir, url: later } = await ownStore('grid', false)
@@ -543,7 +555,7 @@ test.describe('the shell on a synthetic store', () => {
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-state', 'error')
     const alert = page.getByRole('alert')
-    await expect(alert).toContainText(`No result/1 store at ${later}`)
+    await expect(alert).toContainText(`No result/2 store at ${later}`)
     await expect(page.getByLabel('Result URL')).toHaveValue(later)
     // the same URL again, still missing: opened again, the same message
     let asked = 0
@@ -574,7 +586,7 @@ test.describe('the shell on a synthetic store', () => {
     await page.goto(`/?result=${encodeURIComponent('http://127.0.0.1:9/x/result.zarr')}`)
     await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'error')
     await expect(page.getByRole('alert')).toHaveText(
-      'Cannot read the result/1 store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
+      'Cannot read the result/2 store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
         'unreachable, or its server does not let this page read it (CORS).',
     )
   })
@@ -1160,7 +1172,7 @@ function pinsQuery(points: [number, number][]): string {
 
 /** The value of field `id` at time `t` at the point `um` of the mesh, as the store holds it. */
 function fieldAt(id: string, t: number, um: [number, number]): number {
-  const hit = new MeshLocator(MESH).find(...um)
+  const hit = new MeshLocator({ vertices: MESH.vertices, cells: MESH.triangles }).find(...um)
   if (!hit) throw new Error('off the mesh')
   return interpolate(hit, gridField(id, t))
 }
@@ -1796,7 +1808,7 @@ test.describe('the shell on a store of slidesim run', () => {
       const cellIndex = cellIndexOfTriangles(mesh.element, result.cellElement)
       // two triangles of cells, at their centroids (to 0.1 um, as the URL is)
       const middle = (k: number): [number, number] => {
-        const corners = [0, 1, 2].map((i) => mesh.triangles[3 * k + i] ?? 0)
+        const corners = [0, 1, 2].map((i) => mesh.cells[3 * k + i] ?? 0)
         const c = (d: number) =>
           corners.reduce((sum, v) => sum + (mesh.vertices[2 * v + d] ?? 0), 0) / 3
         return tenth([c(0), c(1)])

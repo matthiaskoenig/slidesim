@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thebranches: [main]
   pull_request:
 
 # A newer push to a pull request cancels its running run; every push to main runs (a group of its
@@ -21,276 +21,276 @@ env:
 
 jobs:
   check:
-    name: check (${{ matrix.os }}, ${{ matrix.mpi }})
-    # Fixed images: the cached dependencies are built against their compilers and MPI.
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Both MPI implementations (their handles and their output to mpiexec differ). MPICH on
-        # 22.04: the MPICH 4.2.0 package of Ubuntu 24.04 is built against PMIx, which its own
-        # mpiexec (hydra) does not serve, so that every process runs alone (MPI_COMM_WORLD of
-        # size 1).
-        include:
-          - os: ubuntu-24.04
-            mpi: openmpi
-            mpi-packages: openmpi-bin libopenmpi-dev
-          - os: ubuntu-22.04
-            mpi: mpich
-            mpi-packages: mpich libmpich-dev
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install system packages
-        # cmake and m4 build PT-Scotch, Mmg and bison (flex and bison come from pinned tarballs);
-        # Mmg's CMake project also needs the C++ compiler of the image.
-        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y ${{ matrix.mpi-packages }} pkg-config python3 cmake m4
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Install wasi-sdk
-        # bindgen uses wasi-sdk's libclang for every target (petsc-sys/build.rs).
-        run: |
-          . deps/versions.env
-          WASI_SDK_PATH="$RUNNER_TEMP/wasi-sdk"
-          archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
-          curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
-          echo "$WASI_SDK_SHA256  $archive" | sha256sum --check --strict
-          mkdir -p "$WASI_SDK_PATH"
-          tar xzf "$archive" --strip-components=1 -C "$WASI_SDK_PATH"
-          rm "$archive"
-          echo "WASI_SDK_PATH=$WASI_SDK_PATH" >> "$GITHUB_ENV"
-      - name: Native dependencies cache key
-        # The runner's OS release and MPI, the pinned versions (but sbmlsim-core's, which only
-        # the job wasm uses), the build scripts (PETSc's configure) and the patches of the
-        # dependencies.
-        id: deps-key
-        run: |
-          . /etc/os-release
-          mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show ${{ matrix.mpi-packages }})"
-          versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
-          echo "key=deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}" >> "$GITHUB_OUTPUT"
-      - name: Restore native dependencies
-        id: deps-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: deps/install
-          key: ${{ steps.deps-key.outputs.key }}
-      - name: Build native dependencies
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: scripts/deps/build-native.sh ${{ env.DEPS_MODE }}
-      - name: Save native dependencies
-        # At once, not at the end of the job: a later failing step keeps the build. The job wasm
-        # may have saved them under the same key meanwhile, which only warns.
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: deps/install
-          key: ${{ steps.deps-key.outputs.key }}
-      - name: Cache the Cargo registry and target directory
-        # The dependencies' build artifacts (not the workspace's crates), keyed by the native
-        # dependencies they are built against (and by rust-cache by the toolchain, the Cargo
-        # manifests and locks, and the CARGO_* and RUST* environment). Saved by main only, when
-        # the key is new: pull requests restore main's entries, and write none of their own into
-        # the 10 GB of the repository's caches.
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ steps.deps-key.outputs.key }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Process hygiene of the scripts
-        # No process a script starts outlives it (scripts/lib/proc.sh); needs setpriv and setsid.
-        run: bash scripts/tests/proc_kill.sh
-      - name: Clippy
-        run: |
-          . deps/install/native-check/env.sh
-          cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        # .config/nextest.toml: the profile ci (the fast tests; the slow ones and the runs on 3
-        # processes are local only), tests which start mpiexec run alone, and a timeout.
-        run: |
-          . deps/install/native-check/env.sh
-          cargo nextest run --workspace --profile ci --no-tests=pass
-      - name: Doctests
-        # nextest does not run doctests; among them the compile_fail tests of the bindings.
-        run: |
-          . deps/install/native-check/env.sh
-          cargo test --doc --workspace
-      - name: API docs
-        # Without warnings: a broken or private intra-doc link fails.
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          . deps/install/native-check/env.sh
-          cargo doc --no-deps --workspace
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thename: check (${{ matrix.os }}, ${{ matrix.mpi }})
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# Fixed images: the cached dependencies are built against their compilers and MPI.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of theruns-on: ${{ matrix.os }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thestrategy:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  fail-fast: false
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  matrix:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # Both MPI implementations (their handles and their output to mpiexec differ). MPICH on
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # 22.04: the MPICH 4.2.0 package of Ubuntu 24.04 is built against PMIx, which its own
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # mpiexec (hydra) does not serve, so that every process runs alone (MPI_COMM_WORLD of
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # size 1).
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    include:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      - os: ubuntu-24.04
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        mpi: openmpi
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        mpi-packages: openmpi-bin libopenmpi-dev
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      - os: ubuntu-22.04
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        mpi: mpich
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        mpi-packages: mpich libmpich-dev
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thesteps:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - uses: actions/checkout@v7
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install system packages
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # cmake and m4 build PT-Scotch, Mmg and bison (flex and bison come from pinned tarballs);
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # Mmg's CMake project also needs the C++ compiler of the image.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y ${{ matrix.mpi-packages }} pkg-config python3 cmake m4
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install Rust toolchain
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: rustup show active-toolchain || rustup toolchain install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - uses: taiki-e/install-action@v2
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      tool: cargo-nextest
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install wasi-sdk
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # bindgen uses wasi-sdk's libclang for every target (petsc-sys/build.rs).
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . deps/versions.env
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      WASI_SDK_PATH="$RUNNER_TEMP/wasi-sdk"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "$WASI_SDK_SHA256  $archive" | sha256sum --check --strict
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      mkdir -p "$WASI_SDK_PATH"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      tar xzf "$archive" --strip-components=1 -C "$WASI_SDK_PATH"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      rm "$archive"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "WASI_SDK_PATH=$WASI_SDK_PATH" >> "$GITHUB_ENV"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Native dependencies cache key
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # The runner's OS release and MPI, the pinned versions (but sbmlsim-core's, which only
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # the job wasm uses), the build scripts (PETSc's configure) and the patches of the
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # dependencies.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    id: deps-key
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . /etc/os-release
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show ${{ matrix.mpi-packages }})"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "key=deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}" >> "$GITHUB_OUTPUT"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Restore native dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    id: deps-cache
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache/restore@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: deps/install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.key }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Build native dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    if: steps.deps-cache.outputs.cache-hit != 'true'
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: scripts/deps/build-native.sh ${{ env.DEPS_MODE }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Save native dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # At once, not at the end of the job: a later failing step keeps the build. The job wasm
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # may have saved them under the same key meanwhile, which only warns.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    if: steps.deps-cache.outputs.cache-hit != 'true'
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache/save@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: deps/install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.key }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Cache the Cargo registry and target directory
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # The dependencies' build artifacts (not the workspace's crates), keyed by the native
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # dependencies they are built against (and by rust-cache by the toolchain, the Cargo
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # manifests and locks, and the CARGO_* and RUST* environment). Saved by main only, when
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # the key is new: pull requests restore main's entries, and write none of their own into
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # the 10 GB of the repository's caches.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: Swatinem/rust-cache@v2
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.key }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      save-if: ${{ github.ref == 'refs/heads/main' }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Format
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: cargo fmt --all --check
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Process hygiene of the scripts
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # No process a script starts outlives it (scripts/lib/proc.sh); needs setpriv and setsid.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: bash scripts/tests/proc_kill.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Clippy
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . deps/install/native-check/env.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cargo clippy --workspace --all-targets -- -D warnings
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Test
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # .config/nextest.toml: the profile ci (the fast tests; the slow ones and the runs on 3
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # processes are local only), tests which start mpiexec run alone, and a timeout.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . deps/install/native-check/env.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cargo nextest run --workspace --profile ci --no-tests=pass
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Doctests
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # nextest does not run doctests; among them the compile_fail tests of the bindings.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . deps/install/native-check/env.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cargo test --doc --workspace
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: API docs
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # Without warnings: a broken or private intra-doc link fails.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    env:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      RUSTDOCFLAGS: -D warnings
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . deps/install/native-check/env.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cargo doc --no-deps --workspace
 
   viewer:
-    # The viewer (viewer/): eslint and prettier, the type check (vue-tsc), the unit tests in Node
-    # against synthetic result/1 stores served over HTTP, and the end-to-end tests of the
-    # renderer in headless Chromium with WebGPU on SwiftShader (Playwright). The tests against a
-    # store of `slidesim run` need the native build and run in scripts/check.sh, those of the live
-    # page need the browser build and run in the job wasm; here they are skipped.
-    name: viewer
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - name: Install
-        run: npm ci --prefix viewer
-      - name: Lint
-        run: npm run lint --prefix viewer
-      - name: Type check
-        run: npm run typecheck --prefix viewer
-      - name: Test
-        run: npm test --prefix viewer
-      - name: End-to-end tests
-        run: |
-          (cd viewer && npx playwright install --with-deps chromium)
-          npm run e2e --prefix viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# The viewer (viewer/): eslint and prettier, the type check (vue-tsc), the unit tests in Node
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# against synthetic result/1 stores served over HTTP, and the end-to-end tests of the
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# renderer in headless Chromium with WebGPU on SwiftShader (Playwright). The tests against a
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# store of `slidesim run` need the native build and run in scripts/check.sh, those of the live
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# page need the browser build and run in the job wasm; here they are skipped.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thename: viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of theruns-on: ubuntu-24.04
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thesteps:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - uses: actions/checkout@v7
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - uses: actions/setup-node@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      node-version: 24
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: npm ci --prefix viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Lint
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: npm run lint --prefix viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Type check
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: npm run typecheck --prefix viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Test
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: npm test --prefix viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: End-to-end tests
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      (cd viewer && npx playwright install --with-deps chromium)
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      npm run e2e --prefix viewer
 
   wasm:
-    # The browser build (scripts/wasm/build.sh): slidesim.wasm against the wasi builds of PETSc,
-    # libCEED and Mmg, the batched kernel of sbmlsim-core, and the wasmtime host whose tests
-    # compare it with the native build (on the native dependencies of the Open MPI leg of the
-    # job check, from the same cache, built here on a miss), the JavaScript glue of wasm/js in
-    # Node, and the live page in Chromium. It runs beside the job check.
-    name: wasm
-    runs-on: ubuntu-24.04
-    env:
-      MPI_PACKAGES: openmpi-bin libopenmpi-dev
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install system packages
-        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - name: Install wasi-sdk
-        run: |
-          . deps/versions.env
-          WASI_SDK_PATH="$RUNNER_TEMP/wasi-sdk"
-          archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
-          curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
-          echo "$WASI_SDK_SHA256  $archive" | sha256sum --check --strict
-          mkdir -p "$WASI_SDK_PATH"
-          tar xzf "$archive" --strip-components=1 -C "$WASI_SDK_PATH"
-          rm "$archive"
-          echo "WASI_SDK_PATH=$WASI_SDK_PATH" >> "$GITHUB_ENV"
-      - name: Dependencies cache keys
-        # The native key as the check job computes it on this image; the wasi key of the pinned
-        # versions, the build scripts and the patches; sbmlsim-core's of its revision.
-        id: deps-key
-        run: |
-          . /etc/os-release
-          mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show $MPI_PACKAGES)"
-          versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
-          scripts="${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}"
-          native="deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-$scripts"
-          echo "native=$native" >> "$GITHUB_OUTPUT"
-          echo "wasi=deps-wasi-$(uname -m)-$versions-$scripts" >> "$GITHUB_OUTPUT"
-          echo "sbmlsim-js=sbmlsim-js-$(. deps/versions.env && echo "$SBMLSIM_CORE_KERNEL_REV")" >> "$GITHUB_OUTPUT"
-          # The target directories: the native and wasi dependencies (their versions and
-          # scripts are in the native key), the locks, the toolchain, the Cargo configuration,
-          # the flags of build.sh, and this workflow (its environment, e.g.
-          # CARGO_PROFILE_DEV_DEBUG, and the commands of the build).
-          echo "target=target-wasm-$native-${{ hashFiles('Cargo.lock', 'crates/slidesim-wasm/Cargo.lock', 'wasm/host/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/wasm/build.sh', '.github/workflows/ci.yml') }}" >> "$GITHUB_OUTPUT"
-      - name: Restore native dependencies
-        id: native-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: deps/install
-          key: ${{ steps.deps-key.outputs.native }}
-      - name: Build native dependencies
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        run: scripts/deps/build-native.sh ${{ env.DEPS_MODE }}
-      - name: Save native dependencies
-        # As the job check does, which may have saved them under the same key meanwhile.
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: deps/install
-          key: ${{ steps.deps-key.outputs.native }}
-      - name: Cache wasi dependencies
-        id: wasi-cache
-        uses: actions/cache@v5
-        with:
-          path: deps/install/wasi
-          key: ${{ steps.deps-key.outputs.wasi }}
-      - name: Build wasi dependencies
-        if: steps.wasi-cache.outputs.cache-hit != 'true'
-        run: scripts/deps/build-wasi.sh
-      - name: Cache sbmlsim-core's compiler and mathlib
-        uses: actions/cache@v5
-        with:
-          path: deps/install/sbmlsim-js
-          key: ${{ steps.deps-key.outputs.sbmlsim-js }}
-      - name: Cache the Cargo registry
-        # Saved by main only, as in the job check.
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ steps.deps-key.outputs.native }}
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Restore the target directories
-        # The three workspaces (the native one, slidesim-wasm and the wasmtime host) build into
-        # nested target directories (target, target/wasm, target/wasm/host), which rust-cache
-        # would clean with the packages of one workspace each, so the whole of target is cached
-        # as built, under the exact key of everything its artifacts depend on: no fallback to an
-        # older entry, whose stale artifacts would pile up from one key to the next (a new key
-        # builds once from scratch). Saved below, by main only.
-        id: target-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: target
-          key: ${{ steps.deps-key.outputs.target }}
-      - name: Build
-        run: NATIVE_DEPS=native-${{ env.DEPS_MODE }} scripts/wasm/build.sh
-      - name: Format and clippy
-        # The crates of the browser build (their paths without the feature native, for
-        # wasm32-wasip1), the wasm crate and the host.
-        run: |
-          cargo fmt --manifest-path crates/slidesim-wasm/Cargo.toml --check
-          cargo fmt --manifest-path wasm/host/Cargo.toml --check
-          (
-            . deps/install/wasi/env.sh
-            export CARGO_TARGET_DIR=target/wasm
-            cargo clippy --locked --target wasm32-wasip1 -p simulation -p cells -p maps --no-default-features --lib -- -D warnings
-            cargo clippy --locked --target wasm32-wasip1 --manifest-path crates/slidesim-wasm/Cargo.toml --release -- -D warnings
-          )
-          CARGO_TARGET_DIR=target/wasm/host cargo clippy --manifest-path wasm/host/Cargo.toml --all-targets --locked -- -D warnings
-      - name: Host tests
-        # slidesim.wasm in wasmtime against the native build.
-        env:
-          HWLOC_COMPONENTS: -gl
-        run: CARGO_TARGET_DIR=target/wasm/host cargo test --manifest-path wasm/host/Cargo.toml --locked
-      - name: Save the target directories
-        # After the last step which compiles (the build, Clippy and the host tests all write into
-        # target), whether or not the JavaScript glue passes; by main only, on a new key.
-        if: github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: target
-          key: ${{ steps.deps-key.outputs.target }}
-      - name: JavaScript glue
-        # slidesim.mjs and its declarations: the type check of slidesim.d.ts and the Node tests
-        # (the lobule study, bitwise against the wasmtime host, and the kernel pool).
-        env:
-          HWLOC_COMPONENTS: -gl
-        run: |
-          npm ci --prefix wasm/js
-          npm run typecheck --prefix wasm/js
-          npm test --prefix wasm/js
-      - name: Live page
-        # The lobule demo, the viewer in live mode, bundled with this browser build
-        # (scripts/wasm/bundle.sh) and run in headless Chromium (Playwright): on the kernel pool
-        # and on one thread, bitwise as Node. The job viewer skips it: it has no browser build.
-        run: |
-          npm ci --prefix viewer
-          (cd viewer && npx playwright install --with-deps chromium)
-          (cd viewer && npx playwright test e2e/live.spec.ts)
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# The browser build (scripts/wasm/build.sh): slidesim.wasm against the wasi builds of PETSc,
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# libCEED and Mmg, the batched kernel of sbmlsim-core, and the wasmtime host whose tests
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# compare it with the native build (on the native dependencies of the Open MPI leg of the
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# job check, from the same cache, built here on a miss), the JavaScript glue of wasm/js in
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the# Node, and the live page in Chromium. It runs beside the job check.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thename: wasm
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of theruns-on: ubuntu-24.04
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of theenv:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  MPI_PACKAGES: openmpi-bin libopenmpi-dev
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of thesteps:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - uses: actions/checkout@v7
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install system packages
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install Rust toolchain
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: rustup show active-toolchain || rustup toolchain install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - uses: actions/setup-node@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      node-version: 24
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Install wasi-sdk
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . deps/versions.env
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      WASI_SDK_PATH="$RUNNER_TEMP/wasi-sdk"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "$WASI_SDK_SHA256  $archive" | sha256sum --check --strict
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      mkdir -p "$WASI_SDK_PATH"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      tar xzf "$archive" --strip-components=1 -C "$WASI_SDK_PATH"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      rm "$archive"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "WASI_SDK_PATH=$WASI_SDK_PATH" >> "$GITHUB_ENV"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Dependencies cache keys
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # The native key as the check job computes it on this image; the wasi key of the pinned
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # versions, the build scripts and the patches; sbmlsim-core's of its revision.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    id: deps-key
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      . /etc/os-release
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show $MPI_PACKAGES)"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      scripts="${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      native="deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-$scripts"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "native=$native" >> "$GITHUB_OUTPUT"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "wasi=deps-wasi-$(uname -m)-$versions-$scripts" >> "$GITHUB_OUTPUT"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "sbmlsim-js=sbmlsim-js-$(. deps/versions.env && echo "$SBMLSIM_CORE_KERNEL_REV")" >> "$GITHUB_OUTPUT"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      # The target directories: the native and wasi dependencies (their versions and
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      # scripts are in the native key), the locks, the toolchain, the Cargo configuration,
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      # the flags of build.sh, and this workflow (its environment, e.g.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      # CARGO_PROFILE_DEV_DEBUG, and the commands of the build).
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      echo "target=target-wasm-$native-${{ hashFiles('Cargo.lock', 'crates/slidesim-wasm/Cargo.lock', 'wasm/host/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/wasm/build.sh', '.github/workflows/ci.yml') }}" >> "$GITHUB_OUTPUT"
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Restore native dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    id: native-cache
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache/restore@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: deps/install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.native }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Build native dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    if: steps.native-cache.outputs.cache-hit != 'true'
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: scripts/deps/build-native.sh ${{ env.DEPS_MODE }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Save native dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # As the job check does, which may have saved them under the same key meanwhile.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    if: steps.native-cache.outputs.cache-hit != 'true'
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache/save@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: deps/install
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.native }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Cache wasi dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    id: wasi-cache
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: deps/install/wasi
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.wasi }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Build wasi dependencies
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    if: steps.wasi-cache.outputs.cache-hit != 'true'
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: scripts/deps/build-wasi.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Cache sbmlsim-core's compiler and mathlib
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: deps/install/sbmlsim-js
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.sbmlsim-js }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Cache the Cargo registry
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # Saved by main only, as in the job check.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: Swatinem/rust-cache@v2
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.native }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cache-targets: false
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      save-if: ${{ github.ref == 'refs/heads/main' }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Restore the target directories
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # The three workspaces (the native one, slidesim-wasm and the wasmtime host) build into
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # nested target directories (target, target/wasm, target/wasm/host), which rust-cache
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # would clean with the packages of one workspace each, so the whole of target is cached
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # as built, under the exact key of everything its artifacts depend on: no fallback to an
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # older entry, whose stale artifacts would pile up from one key to the next (a new key
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # builds once from scratch). Saved below, by main only.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    id: target-cache
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache/restore@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: target
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.target }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Build
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: NATIVE_DEPS=native-${{ env.DEPS_MODE }} scripts/wasm/build.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Format and clippy
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # The crates of the browser build (their paths without the feature native, for
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # wasm32-wasip1), the wasm crate and the host.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cargo fmt --manifest-path crates/slidesim-wasm/Cargo.toml --check
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      cargo fmt --manifest-path wasm/host/Cargo.toml --check
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      (
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        . deps/install/wasi/env.sh
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        export CARGO_TARGET_DIR=target/wasm
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        cargo clippy --locked --target wasm32-wasip1 -p simulation -p cells -p maps --no-default-features --lib -- -D warnings
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the        cargo clippy --locked --target wasm32-wasip1 --manifest-path crates/slidesim-wasm/Cargo.toml --release -- -D warnings
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      )
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      CARGO_TARGET_DIR=target/wasm/host cargo clippy --manifest-path wasm/host/Cargo.toml --all-targets --locked -- -D warnings
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Host tests
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # slidesim.wasm in wasmtime against the native build.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    env:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      HWLOC_COMPONENTS: -gl
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: CARGO_TARGET_DIR=target/wasm/host cargo test --manifest-path wasm/host/Cargo.toml --locked
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Save the target directories
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # After the last step which compiles (the build, Clippy and the host tests all write into
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # target), whether or not the JavaScript glue passes; by main only, on a new key.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    if: github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    uses: actions/cache/save@v5
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    with:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      path: target
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      key: ${{ steps.deps-key.outputs.target }}
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: JavaScript glue
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # slidesim.mjs and its declarations: the type check of slidesim.d.ts and the Node tests
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # (the lobule study, bitwise against the wasmtime host, and the kernel pool).
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    env:
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      HWLOC_COMPONENTS: -gl
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      npm ci --prefix wasm/js
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      npm run typecheck --prefix wasm/js
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      npm test --prefix wasm/js
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the  - name: Live page
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # The lobule demo, the viewer in live mode, bundled with this browser build
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # (scripts/wasm/bundle.sh) and run in headless Chromium (Playwright): on the kernel pool
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    # and on one thread, bitwise as Node. The job viewer skips it: it has no browser build.
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the    run: |
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      npm ci --prefix viewer
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      (cd viewer && npx playwright install --with-deps chromium)
+ against synthetic result/1 stores served over HTTP, and the end-to-end tests of the      (cd viewer && npx playwright test e2e/live.spec.ts)

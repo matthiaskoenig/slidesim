@@ -80,7 +80,7 @@ The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declare
 [Running a study](usage.md#in-the-browser)): `lobuleScene` builds the scene of the parameters,
 `createSimulation` creates the simulation, and each `step()` advances to the next output time,
 whose `field(id)` and `cellValues(name)` the worker (`worker.mjs`) posts to the page, where the
-viewer keeps them as the output times of a `result/1` store
+viewer keeps them as the output times of a `result/2` store
 ([Development](development.md#live-mode)). On an isolated page the
 worker creates a `createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it
 to `createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which

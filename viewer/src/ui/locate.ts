@@ -24,8 +24,8 @@ export class Locator {
   private readonly starts: Uint32Array
   private readonly items: Uint32Array
 
-  constructor(private readonly mesh: Pick<Mesh, 'vertices' | 'triangles'>) {
-    const { vertices, triangles } = mesh
+  constructor(private readonly mesh: Pick<Mesh, 'vertices' | 'cells'>) {
+    const { vertices, cells: triangles } = mesh
     const N = triangles.length / 3
     let minX = Infinity
     let minY = Infinity
@@ -85,7 +85,7 @@ export class Locator {
   }
 
   private test(k: number, x: number, y: number): Hit | undefined {
-    const { vertices, triangles } = this.mesh
+    const { vertices, cells: triangles } = this.mesh
     const a = triangles[3 * k] ?? 0
     const b = triangles[3 * k + 1] ?? 0
     const c = triangles[3 * k + 2] ?? 0
@@ -109,7 +109,7 @@ export class Locator {
 
   /** The buckets of triangle k's box: [c0, r0, c1, r1], inclusive. */
   private span(k: number): [number, number, number, number] {
-    const { vertices, triangles } = this.mesh
+    const { vertices, cells: triangles } = this.mesh
     let minX = Infinity
     let minY = Infinity
     let maxX = -Infinity

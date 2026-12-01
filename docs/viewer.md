@@ -3,8 +3,9 @@
 [Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
-a `result/1` store ([Contracts](contracts.md#result1)) on the mesh over time, and, for a scene made
-from a slide, the slide under the mesh. The same viewer shows a run in the browser as it is
+a `result/2` store ([Contracts](contracts.md#result2)) on the mesh over time, and, for a scene made
+from a slide, the slide under the mesh. It shows 2D results; a 3D result opens with a note that it
+is not shown yet. The same viewer shows a run in the browser as it is
 computed: the [lobule demo](demo.md) is the viewer in live mode. It draws with WebGPU, and it
 loads only what it shows: one output time of one field is one chunk of the store.
 
@@ -66,7 +67,7 @@ repository.
   and says so; to pin a point next to another, zoom in.
 
 A store which is still being written (`written` below the number of times, see
-[Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
+[Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
 viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
 
 ## URL parameters

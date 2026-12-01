@@ -1,9 +1,10 @@
-// The source of a result/1 store (docs/contracts.md): Zarr v3, zstd, read over HTTP with
-// zarrita. Opening reads the root attributes, the times, the mesh, the cell ids and the metadata
-// of every field and cell value; after that, one output time of one field is one request (its
-// chunk `[1, V]`), and nothing else loads.
+// The source of a result/2 store (docs/contracts.md): Zarr v3, zstd, read over HTTP with
+// zarrita. Opening reads the root attributes, the times, the mesh (of 2 or 3 dimensions), the
+// cell ids and the metadata of every field and cell value and their extents; after that, one
+// output time of one field is one request (its chunk `[1, V]`), its extent another (`[1, 2]`),
+// and nothing else loads.
 import * as zarr from 'zarrita'
-import type { Mesh, ResultMeta, ResultSource } from './types'
+import type { CellTag, FacetTag, LayerId, Mesh, ResultMeta, ResultSource } from './types'
 
 export interface ZarrSourceOptions {
   /** The fetch of every request of the store (to count, authenticate or remap them). */
@@ -15,8 +16,8 @@ type Root = zarr.Location<Store>
 type Dtype = 'float64' | 'uint32' | 'uint64'
 
 /**
- * Opens the result/1 store at `url` (the directory `result.zarr`; relative to the page in a
- * browser). Rejects with a message naming the store when it is missing or is not result/1.
+ * Opens the result/2 store at `url` (the directory `result.zarr`; relative to the page in a
+ * browser). Rejects with a message naming the store when it is missing or is not result/2.
  */
 export async function openZarrResult(
   url: string,
@@ -28,38 +29,51 @@ export async function openZarrResult(
   let meta = await readMeta(store, href)
   const T = meta.times.length
 
-  const [times, vertices, triangles, element, cellElement] = await Promise.all([
+  const dim = meta.dimension
+  const [times, vertices, cellVertices, element, cellElement] = await Promise.all([
     whole(root, 'time', 'float64', [T]),
-    whole(root, 'mesh/vertices', 'float64', [null, 2]),
-    whole(root, 'mesh/triangles', 'uint32', [null, 3]),
+    whole(root, 'mesh/vertices', 'float64', [null, dim]),
+    whole(root, 'mesh/cells', 'uint32', [null, dim + 1]),
     whole(root, 'mesh/element', 'uint64', [null]),
     whole(root, 'cells/element', 'uint64', [null]),
   ])
-  const V = vertices.length / 2
-  const N = triangles.length / 3
+  const V = vertices.length / dim
+  const N = cellVertices.length / (dim + 1)
   const C = cellElement.length
   if (element.length !== N) {
-    throw storeError(
-      href,
-      `mesh/element has ${String(element.length)} ids for ${String(N)} triangles`,
-    )
+    throw storeError(href, `mesh/element has ${String(element.length)} ids for ${String(N)} cells`)
   }
   if (times.some((t, i) => t !== meta.times[i])) {
     throw storeError(href, 'the array time differs from the times of the root attributes')
   }
-  const tags: Mesh['tags'] = {}
-  await Promise.all(
-    meta.tags.map(async ({ name, dim }) => {
-      const data = await whole(root, `mesh/tags/${name}`, 'uint32', dim === 2 ? [null] : [null, 2])
-      tags[name] = { dim, data }
+  // The tags of the cells and of the facets, each in the order of the root attributes.
+  const tagged = await Promise.all(
+    meta.tags.map(async ({ name, dim: of }): Promise<CellTag | FacetTag> => {
+      if (of === dim)
+        return { name, cells: await whole(root, `mesh/tags/${name}`, 'uint32', [null]) }
+      const path = `mesh/facets/${name}`
+      return { name, vertices: await whole(root, path, 'uint32', [null, dim]) }
     }),
   )
-  const mesh: Mesh = { vertices, triangles, element, tags }
+  const mesh: Mesh = {
+    dimension: dim,
+    vertices,
+    cells: cellVertices,
+    element,
+    tags: tagged.filter((tag): tag is CellTag => 'cells' in tag),
+    facets: tagged.filter((tag): tag is FacetTag => 'vertices' in tag),
+  }
 
   const rows = async (path: string, n: number) =>
     [path, await open(root, path, 'float64', [T, n])] as const
   const fields = new Map(await Promise.all(meta.fields.map(({ id }) => rows(`fields/${id}`, V))))
   const cells = new Map(await Promise.all(meta.cell_values.map((n) => rows(`cells/${n}`, C))))
+  const extents = new Map(
+    await Promise.all([
+      ...meta.fields.map(({ id }) => rows(`extents/fields/${id}`, 2)),
+      ...meta.cell_values.map((n) => rows(`extents/cells/${n}`, 2)),
+    ]),
+  )
 
   const listeners = new Set<() => void>()
   let refreshing = Promise.resolve()
@@ -94,6 +108,15 @@ export async function openZarrResult(
     written: () => meta.written,
     field: (id, t, signal) => read(fields, `fields/${id}`, `field ${id}`, t, signal),
     cells: (name, t, signal) => read(cells, `cells/${name}`, `cell value ${name}`, t, signal),
+    async extent(layer: LayerId, t, signal) {
+      const group = layer.kind === 'field' ? 'fields' : 'cells'
+      const what = `${layer.kind === 'field' ? 'field' : 'cell value'} ${layer.id}`
+      if (Number.isInteger(t) && t >= meta.written && t < T) return undefined
+      const [lo, hi] = await read(extents, `extents/${group}/${layer.id}`, what, t, signal)
+      return lo === undefined || hi === undefined || Number.isNaN(lo) || Number.isNaN(hi)
+        ? undefined
+        : [lo, hi]
+    },
     on(_event, fn) {
       listeners.add(fn)
       return () => {
@@ -113,6 +136,7 @@ export async function openZarrResult(
     const next = await readMeta(store, href)
     if (same(next, meta)) return
     if (
+      next.dimension !== meta.dimension ||
       !same(next.times, meta.times) ||
       !same(next.fields, meta.fields) ||
       !same(next.cell_values, meta.cell_values) ||
@@ -138,12 +162,12 @@ function absolute(url: string): string {
 }
 
 function storeError(href: string, message: string): Error {
-  return new Error(`the result/1 store at ${href}: ${message}`)
+  return new Error(`the result/2 store at ${href}: ${message}`)
 }
 
 /**
  * The root attributes, read past any HTTP cache (they change while a run goes on), checked to
- * be result/1 as far as the source relies on them.
+ * be result/2 as far as the source relies on them.
  */
 async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   let bytes: Uint8Array | undefined
@@ -156,9 +180,9 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
       error instanceof TypeError
         ? 'the URL is unreachable, or its server does not let this page read it (CORS)'
         : String(error)
-    throw new Error(`cannot read the result/1 store at ${href}: ${reason}`, { cause: error })
+    throw new Error(`cannot read the result/2 store at ${href}: ${reason}`, { cause: error })
   }
-  if (!bytes) throw new Error(`no result/1 store at ${href} (no zarr.json)`)
+  if (!bytes) throw new Error(`no result/2 store at ${href} (no zarr.json)`)
   let root: { zarr_format?: unknown; node_type?: unknown; attributes?: Partial<ResultMeta> }
   try {
     root = JSON.parse(new TextDecoder().decode(bytes)) as typeof root
@@ -169,11 +193,15 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
     throw storeError(href, 'the root is not a Zarr v3 group')
   }
   const meta = root.attributes ?? {}
-  if (meta.version !== 'result/1') {
-    throw storeError(href, `version ${String(meta.version)}, not result/1`)
+  if ((meta.version as string | undefined) === 'result/1') {
+    throw storeError(href, 'result/1 is no longer read: rerun with this slidesim')
   }
-  const { times, written, fields, cell_values, tags } = meta
+  if (meta.version !== 'result/2') {
+    throw storeError(href, `version ${String(meta.version)}, not result/2`)
+  }
+  const { dimension, times, written, fields, cell_values, tags } = meta
   if (
+    (dimension !== 2 && dimension !== 3) ||
     !Array.isArray(times) ||
     !Array.isArray(fields) ||
     !Array.isArray(cell_values) ||
@@ -183,7 +211,7 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
     written < 0 ||
     written > times.length
   ) {
-    throw storeError(href, 'the root attributes are not those of result/1')
+    throw storeError(href, 'the root attributes are not those of result/2')
   }
   return meta as ResultMeta
 }

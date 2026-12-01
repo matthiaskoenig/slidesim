@@ -1,24 +1,29 @@
-//! `result/1`: the store `<out>/result.zarr` of a run, mesh native ([`ResultWriter`]), and its
-//! reader ([`read_result`]).
+//! `result/2`: the store `<out>/result.zarr` of a run, mesh native ([`ResultWriter`]), and its
+//! reader ([`read_result`]), of a 2D or a 3D mesh.
 //!
-//! The store is the Zarr v3 group of the contract `result/1` (see `contracts::ResultMeta` and
+//! The store is the Zarr v3 group of the contract `result/2` (see `contracts::ResultMeta` and
 //! `docs/contracts.md`): the canonical finest mesh ([`mesh::Mesh::canonical`]: `mesh/vertices`,
-//! `mesh/triangles`, `mesh/element`, `mesh/tags/<name>`), the output times (`time`), every field
-//! at the canonical vertices per output time (`fields/<id>`, one chunk `[1, V]` per time) and,
-//! with cells, the element ids of the cells (`cells/element`, ascending) and each cell value per
-//! output time (`cells/<value>`, one chunk `[1, C]` per time), zstd compressed. The root
-//! attributes are the [`ResultMeta`].
+//! `mesh/cells`, `mesh/element`, `mesh/tags/<name>`, `mesh/facets/<name>`), the output times
+//! (`time`), every field at the canonical vertices per output time (`fields/<id>`, one chunk
+//! `[1, V]` per time) and, with cells, the element ids of the cells (`cells/element`, ascending)
+//! and each cell value per output time (`cells/<value>`, one chunk `[1, C]` per time), and the
+//! range of every field and cell value per output time (`extents/fields/<id>`,
+//! `extents/cells/<value>`, one chunk `[1, 2]` per time), zstd compressed. The root attributes
+//! are the [`ResultMeta`].
 //!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
 //!   on. The study's path is an argument of [`ResultWriter::create`] (a [`Simulation`] holds the
 //!   study, not the file it was read from).
-//! - A tag of dimension 2 is `mesh/tags/<name>` of shape `[k]`, the indices of its triangles
-//!   ascending; a tag of dimension 1 is of shape `[k, 2]`, its edges as pairs of vertex indices,
-//!   the smaller first, the pairs ascending. A tag of another dimension (points) is not written,
-//!   in neither the arrays nor `tags`.
+//! - A tag of the cells (of the dimension of the mesh) is `mesh/tags/<name>` of shape `[k]`, the
+//!   indices of its cells ascending; a tag of the facets (one dimension lower) is
+//!   `mesh/facets/<name>` of shape `[k, dim]`, each facet its vertex indices ascending, the
+//!   facets ascending. A tag of a lower dimension (points; edges in 3D) is not written, in
+//!   neither the arrays nor `tags`.
 //! - A study without cells has an empty `cells/element` (shape `[0]`), no `cells/<value>` and an
 //!   empty `cell_values`.
+//! - The extent of an output time is the smallest and the largest finite value of the row
+//!   process 0 gathered, `[NaN, NaN]` for a row without one.
 //! - The arrays of the output times hold NaN (their fill value) until written. Before the
 //!   first output time `written` is 0; [`ResultWriter::write`] writes the chunks of an output
 //!   time first and then raises `written` (the root attributes are replaced atomically, by a
@@ -80,12 +85,9 @@ pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot write res
 #[cfg(target_os = "wasi")]
 pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot set up the result arrays");
 
-/// Writes the store of a run, output time by output time (see the module); nothing for a 3D
-/// mesh.
+/// Writes the store of a run, output time by output time (see the module).
 #[cfg(not(target_os = "wasi"))]
 pub struct ResultWriter {
-    /// Whether the run has a store: a 2D mesh.
-    stored: bool,
     /// The store, on process 0.
     store: Option<Store>,
     /// The output times, `time.outputs` of the study.
@@ -104,6 +106,9 @@ struct Store {
     fields: Vec<Array<FilesystemStore>>,
     /// `cells/<value>` of each cell value, in the order of the values.
     cells: Vec<Array<FilesystemStore>>,
+    /// `extents/fields/<id>` of each field and `extents/cells/<value>` of each cell value, in
+    /// their orders.
+    extents: [Vec<Array<FilesystemStore>>; 2],
     /// The element ids of the cells, `cells/element`.
     cell_elements: Vec<u64>,
     /// The raster pyramid, with its arrays `raster/<field>/<level>` of each field (in the order
@@ -122,8 +127,8 @@ pub struct ResultData {
     pub meta: ResultMeta,
     /// `time`.
     pub time: Vec<f64>,
-    /// `mesh/*`: the canonical mesh, with the tags of `meta.tags` (each with its triangles or
-    /// its edges).
+    /// `mesh/*`: the canonical mesh of `meta.dimension`, with the tags of `meta.tags` (each
+    /// with its cells, `mesh/tags/<name>`, or its facets, `mesh/facets/<name>`).
     pub mesh: CanonicalMesh,
     /// `fields/<id>` of each field of `meta.fields`: its id and its `[T, V]` values, row by row.
     pub fields: Vec<(String, Vec<f64>)>,
@@ -132,12 +137,33 @@ pub struct ResultData {
     /// `cells/<value>` of each name of `meta.cell_values`: the name and the `[T, C]` values, row
     /// by row.
     pub cells: Vec<(String, Vec<f64>)>,
+    /// `extents/*`: the range of each field and each cell value per output time.
+    pub extents: Extents,
     /// `raster/<field>/<level>` of each field of `meta.fields` when `meta.raster` is set (else
     /// empty): the id and, per level, the `[T, rows, cols]` values, row by row.
     pub rasters: Vec<(String, Vec<Vec<f32>>)>,
 }
 
-/// What `result/1` holds of a simulation apart from the values of its output times, on process 0:
+/// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
+/// of `meta.cell_values`: the id or the name and the `[T, 2]` values, row by row (`[smallest,
+/// largest]` per output time).
+#[cfg(not(target_os = "wasi"))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extents {
+    pub fields: Vec<(String, Vec<f64>)>,
+    pub cells: Vec<(String, Vec<f64>)>,
+}
+
+/// The extent of `values`: their smallest and their largest finite value, `[NaN, NaN]` without
+/// one.
+pub fn extent(values: &[f64]) -> [f64; 2] {
+    values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold([f64::NAN, f64::NAN], |[lo, hi], &v| [lo.min(v), hi.max(v)])
+}
+
+/// What `result/2` holds of a simulation apart from the values of its output times, on process 0:
 /// the root attributes before the first output time (`written` 0), the canonical finest mesh,
 /// the element ids of the cells (`cells/element`) and the raster of `result.raster` (if any).
 /// [`ResultWriter`] writes it into the store; the browser build serves it from memory.
@@ -154,19 +180,16 @@ impl ResultLayout {
     /// see the module): `Some` on process 0, `None` on the others. Makes the canonical mesh,
     /// which the gathers of the vertex values need first. Collective.
     ///
-    /// Errors (on every process): a 3D mesh (`result/1` holds triangles), a tag or a cell value
-    /// whose name cannot name an array (empty, with a `/`, `.` or `..`, starting with `__`, or a
-    /// cell value `element`), the gathers, a raster which cannot be made.
+    /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
+    /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, a
+    /// raster which cannot be made (a 3D mesh has none: [`Simulation::check_result_options`]
+    /// refuses it first).
     pub fn new(simulation: &Simulation, study: &Path) -> Result<Option<ResultLayout>> {
-        if simulation.mesh().dimension() != 2 {
-            return Err(
-                anyhow!("no result layout for a 3D mesh (result/1 holds triangles)")
-                    .context(CANNOT_WRITE),
-            );
-        }
         let comm = simulation.mesh().finest().comm();
+        let dimension = simulation.mesh().dimension();
         let names = simulation.cell_value_names();
-        check_names(simulation.mesh().tags(), &names).map_err(|e| e.context(CANNOT_WRITE))?;
+        check_names(simulation.mesh().tags(), dimension, &names)
+            .map_err(|e| e.context(CANNOT_WRITE))?;
         let canonical = simulation.mesh().canonical().map_err(mesh_error)?;
         let cell_elements = match simulation.cell_values() {
             Some((ids, table)) => simulation
@@ -198,6 +221,7 @@ impl ResultLayout {
                         version: RESULT_VERSION.to_string(),
                         study: file_name(study),
                         scene: file_name(&study_data.scene),
+                        dimension: dimension as u32,
                         refinements: study_data.mesh.refinements,
                         complete: times.is_empty(),
                         times,
@@ -214,7 +238,7 @@ impl ResultLayout {
                         tags: canonical
                             .tags
                             .iter()
-                            .filter(|t| matches!(t.dim, 1 | 2))
+                            .filter(|t| is_written(t.dim, dimension))
                             .map(|t| ResultTag {
                                 name: t.name.clone(),
                                 dim: u32::from(t.dim),
@@ -241,24 +265,15 @@ impl ResultLayout {
 impl ResultWriter {
     /// Makes the store `<out>/result.zarr` of `simulation`, run from the study file `study`
     /// (only its file name is kept): an earlier store there is removed whole, then the mesh, the
-    /// output times and the arrays of the fields and the cells are written, no output time yet
-    /// (`written` 0). Makes the canonical mesh, which the gathers of the vertex values need
-    /// first. `out` is created if missing. On a 3D mesh it makes no store (`result/1` holds
-    /// triangles), and [`ResultWriter::write`] writes nothing. Collective.
+    /// output times and the arrays of the fields, the cells and their extents are written, no
+    /// output time yet (`written` 0). Makes the canonical mesh, which the gathers of the vertex
+    /// values need first. `out` is created if missing. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, the
     /// store cannot be written.
     pub fn create(out: &Path, simulation: &Simulation, study: &Path) -> Result<ResultWriter> {
         let times = simulation.study().time.outputs.clone();
-        if simulation.mesh().dimension() != 2 {
-            return Ok(ResultWriter {
-                stored: false,
-                store: None,
-                times,
-                next: 0,
-            });
-        }
         let comm = simulation.mesh().finest().comm();
         let parallel = simulation.parallel();
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
@@ -275,7 +290,6 @@ impl ResultWriter {
         });
         let store = on_every_process(&comm, store.transpose())?;
         Ok(ResultWriter {
-            stored: true,
             store,
             times,
             next: 0,
@@ -284,8 +298,8 @@ impl ResultWriter {
 
     /// Writes the output time `index` of `simulation`, which is there (the index
     /// [`Simulation::next_output`] returned last): each field at the canonical vertices and each
-    /// cell value, then `written = index + 1`, and `complete` with the last output time; nothing
-    /// without a store (a 3D mesh). The output times are written in turn, from 0. Collective.
+    /// cell value, with their extents, then `written = index + 1`, and `complete` with the last
+    /// output time. The output times are written in turn, from 0. Collective.
     ///
     /// Errors (on every process): `index` is not the output time to write next or the
     /// simulation is not at it, the gathers, the store cannot be written.
@@ -302,10 +316,6 @@ impl ResultWriter {
                 simulation.time()
             )));
         }
-        if !self.stored {
-            self.next += 1;
-            return Ok(());
-        }
         let comm = simulation.mesh().finest().comm();
         let mesh = simulation.mesh();
         // Process 0 writes what it gets until it fails; every process takes part in every
@@ -318,6 +328,7 @@ impl ResultWriter {
             if let (Some(values), Some(store), Ok(())) = (gathered, &self.store, &written) {
                 written = store
                     .write_row(&store.fields[field], t, &values)
+                    .and_then(|()| store.write_extent(&store.extents[0][field], t, &values))
                     .and_then(|()| store.write_raster(field, t, &values));
             }
         }
@@ -377,6 +388,7 @@ impl Store {
             meta,
             fields: Vec::new(),
             cells: Vec::new(),
+            extents: [Vec::new(), Vec::new()],
             cell_elements,
             raster: None,
             parallel,
@@ -384,7 +396,16 @@ impl Store {
         };
         let options = &store.options;
         store.write_meta()?;
-        let groups = ["/mesh", "/mesh/tags", "/fields", "/cells"];
+        let groups = [
+            "/mesh",
+            "/mesh/tags",
+            "/mesh/facets",
+            "/fields",
+            "/cells",
+            "/extents",
+            "/extents/fields",
+            "/extents/cells",
+        ];
         for group in groups
             .into_iter()
             .chain(raster.is_some().then_some("/raster"))
@@ -402,44 +423,43 @@ impl Store {
             store.meta.times.as_slice(),
             options,
         )?;
-        let v = canonical.vertices.len() as u64;
-        let vertices: Vec<f64> = canonical.vertices.iter().flatten().copied().collect();
-        whole(&storage, "/mesh/vertices", vec![v, 2], data_type::float64())?.store_chunk_opt(
-            &[0, 0],
-            vertices,
-            options,
-        )?;
-        let n = canonical.triangles.len() as u64;
-        let triangles: Vec<u32> = canonical.triangles.iter().flatten().copied().collect();
-        whole(&storage, "/mesh/triangles", vec![n, 3], data_type::uint32())?.store_chunk_opt(
-            &[0, 0],
-            triangles,
-            options,
-        )?;
+        let dim = canonical.dimension as u64;
+        let v = canonical.vertex_count() as u64;
+        whole(
+            &storage,
+            "/mesh/vertices",
+            vec![v, dim],
+            data_type::float64(),
+        )?
+        .store_chunk_opt(&[0, 0], canonical.vertices.as_slice(), options)?;
+        let n = canonical.cell_count() as u64;
+        whole(
+            &storage,
+            "/mesh/cells",
+            vec![n, dim + 1],
+            data_type::uint32(),
+        )?
+        .store_chunk_opt(&[0, 0], canonical.cells.as_slice(), options)?;
         whole(&storage, "/mesh/element", vec![n], data_type::uint64())?.store_chunk_opt(
             &[0],
             canonical.element.as_slice(),
             options,
         )?;
         for tag in &canonical.tags {
-            let path = format!("/mesh/tags/{}", tag.name);
-            match tag.dim {
-                2 => {
-                    let k = tag.triangles.len() as u64;
-                    let array = whole(&storage, &path, vec![k], data_type::uint32())?;
-                    if k > 0 {
-                        array.store_chunk_opt(&[0], tag.triangles.as_slice(), options)?;
-                    }
+            if u64::from(tag.dim) == dim {
+                let path = format!("/mesh/tags/{}", tag.name);
+                let k = tag.cells.len() as u64;
+                let array = whole(&storage, &path, vec![k], data_type::uint32())?;
+                if k > 0 {
+                    array.store_chunk_opt(&[0], tag.cells.as_slice(), options)?;
                 }
-                1 => {
-                    let k = tag.edges.len() as u64;
-                    let edges: Vec<u32> = tag.edges.iter().flatten().copied().collect();
-                    let array = whole(&storage, &path, vec![k, 2], data_type::uint32())?;
-                    if k > 0 {
-                        array.store_chunk_opt(&[0, 0], edges, options)?;
-                    }
+            } else if u64::from(tag.dim) + 1 == dim {
+                let path = format!("/mesh/facets/{}", tag.name);
+                let k = tag.facets.len() as u64 / dim;
+                let array = whole(&storage, &path, vec![k, dim], data_type::uint32())?;
+                if k > 0 {
+                    array.store_chunk_opt(&[0, 0], tag.facets.as_slice(), options)?;
                 }
-                _ => {}
             }
         }
         let c = store.cell_elements.len() as u64;
@@ -468,6 +488,18 @@ impl Store {
             .iter()
             .map(|name| per_time(format!("/cells/{name}"), c))
             .collect::<Result<_>>()?;
+        let field_extents = store
+            .meta
+            .fields
+            .iter()
+            .map(|f| per_time(format!("/extents/fields/{}", f.id), 2))
+            .collect::<Result<_>>()?;
+        let cell_extents = store
+            .meta
+            .cell_values
+            .iter()
+            .map(|name| per_time(format!("/extents/cells/{name}"), 2))
+            .collect::<Result<_>>()?;
         let raster = match raster {
             Some(raster) => {
                 let mut arrays = Vec::new();
@@ -494,6 +526,7 @@ impl Store {
         Ok(Store {
             fields,
             cells,
+            extents: [field_extents, cell_extents],
             raster,
             ..store
         })
@@ -524,11 +557,20 @@ impl Store {
             "the cells are not those of cells/element"
         );
         let width = self.cells.len();
-        for (k, array) in self.cells.iter().enumerate() {
+        for (k, (array, extent)) in self.cells.iter().zip(&self.extents[1]).enumerate() {
             let column: Vec<f64> = table.iter().skip(k).step_by(width).copied().collect();
             self.write_row(array, t, &column)?;
+            self.write_extent(extent, t, &column)?;
         }
         Ok(())
+    }
+
+    /// Writes the [`extent`] of `values` as the row `t` of the `[T, 2]` array `array`.
+    fn write_extent(&self, array: &Array<FilesystemStore>, t: u64, values: &[f64]) -> Result<()> {
+        let options = &self.options;
+        array
+            .store_chunk_opt(&[t, 0], extent(values).as_slice(), options)
+            .with_context(|| format!("cannot write {} at {t}", array.path()))
     }
 
     /// Writes `values` as the row `t` of the `[T, n]` array `array` (its chunk `[t, 0]`).
@@ -601,10 +643,18 @@ fn new_array(
     Ok(array)
 }
 
-/// Checks that every tag (of dimension 1 or 2) and every cell value can name an array: not
-/// empty, no `/`, not `.` or `..`, not starting with `__` (reserved by Zarr), and no cell value
-/// `element` (the array of the element ids). The same on every process.
-fn check_names(tags: &[mesh::Tag], cell_values: &[String]) -> Result<()> {
+/// Whether a tag of dimension `dim` of a mesh of dimension `dimension` is written: a tag of the
+/// cells or of their facets.
+fn is_written(dim: u8, dimension: usize) -> bool {
+    let dim = usize::from(dim);
+    dim == dimension || dim + 1 == dimension
+}
+
+/// Checks that every tag written (of the cells or the facets of a mesh of dimension
+/// `dimension`) and every cell value can name an array: not empty, no `/`, not `.` or `..`, not
+/// starting with `__` (reserved by Zarr), and no cell value `element` (the array of the element
+/// ids). The same on every process.
+fn check_names(tags: &[mesh::Tag], dimension: usize, cell_values: &[String]) -> Result<()> {
     let bad = |name: &str| {
         name.is_empty()
             || name.contains('/')
@@ -614,9 +664,9 @@ fn check_names(tags: &[mesh::Tag], cell_values: &[String]) -> Result<()> {
     };
     for tag in tags {
         ensure!(
-            !matches!(tag.dim, 1 | 2) || !bad(&tag.name),
-            "the tag '{}' cannot name an array of mesh/tags (empty, a '/', '.', '..' or a \
-             leading '__')",
+            !is_written(tag.dim, dimension) || !bad(&tag.name),
+            "the tag '{}' cannot name an array of mesh/tags or mesh/facets (empty, a '/', '.', \
+             '..' or a leading '__')",
             tag.name
         );
     }
@@ -667,40 +717,37 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     let context = || format!("cannot read {}", path.display());
     let storage = Arc::new(FilesystemStore::new(path).with_context(context)?);
     let root = Group::open(storage.clone(), "/").with_context(context)?;
-    let meta: ResultMeta =
-        serde_json::from_value(Value::Object(root.attributes().clone())).with_context(context)?;
-    meta.check().with_context(context)?;
+    let meta =
+        ResultMeta::from_value(Value::Object(root.attributes().clone())).with_context(context)?;
     let t = Some(meta.times.len() as u64);
     let time: Vec<f64> = read_all(&storage, "/time", &[t])?;
-    let vertices: Vec<f64> = read_all(&storage, "/mesh/vertices", &[None, Some(2)])?;
-    let triangles: Vec<u32> = read_all(&storage, "/mesh/triangles", &[None, Some(3)])?;
-    let n = Some(triangles.len() as u64 / 3);
+    let dim = meta.dimension as u64;
+    let vertices: Vec<f64> = read_all(&storage, "/mesh/vertices", &[None, Some(dim)])?;
+    let cells: Vec<u32> = read_all(&storage, "/mesh/cells", &[None, Some(dim + 1)])?;
+    let n = Some(cells.len() as u64 / (dim + 1));
     let element: Vec<u64> = read_all(&storage, "/mesh/element", &[n])?;
-    let v = Some(vertices.len() as u64 / 2);
+    let v = Some(vertices.len() as u64 / dim);
     let tags = meta
         .tags
         .iter()
         .map(|tag| {
-            let path = format!("/mesh/tags/{}", tag.name);
-            let shape: &[Option<u64>] = if tag.dim == 2 {
-                &[None]
+            let of_cells = u64::from(tag.dim) == dim;
+            let values: Vec<u32> = if of_cells {
+                read_all(&storage, &format!("/mesh/tags/{}", tag.name), &[None])?
             } else {
-                &[None, Some(2)]
+                let path = format!("/mesh/facets/{}", tag.name);
+                read_all(&storage, &path, &[None, Some(dim)])?
             };
-            let values: Vec<u32> = read_all(&storage, &path, shape)?;
+            let (cells, facets) = if of_cells {
+                (values, Vec::new())
+            } else {
+                (Vec::new(), values)
+            };
             Ok(CanonicalTag {
                 name: tag.name.clone(),
                 dim: tag.dim as u8,
-                triangles: if tag.dim == 2 {
-                    values.clone()
-                } else {
-                    Vec::new()
-                },
-                edges: if tag.dim == 2 {
-                    Vec::new()
-                } else {
-                    values.as_chunks::<2>().0.to_vec()
-                },
+                cells,
+                facets,
             })
         })
         .collect::<Result<_>>()?;
@@ -716,7 +763,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         .collect::<Result<_>>()?;
     let cell_elements: Vec<u64> = read_all(&storage, "/cells/element", &[None])?;
     let c = Some(cell_elements.len() as u64);
-    let cells = meta
+    let cell_values = meta
         .cell_values
         .iter()
         .map(|name| {
@@ -726,6 +773,19 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
             ))
         })
         .collect::<Result<_>>()?;
+    let extents = |group: &str, names: Vec<&String>| -> Result<Vec<(String, Vec<f64>)>> {
+        names
+            .into_iter()
+            .map(|name| {
+                let path = format!("/extents/{group}/{name}");
+                Ok((name.clone(), read_all(&storage, &path, &[t, Some(2)])?))
+            })
+            .collect()
+    };
+    let extents = Extents {
+        fields: extents("fields", meta.fields.iter().map(|f| &f.id).collect())?,
+        cells: extents("cells", meta.cell_values.iter().collect())?,
+    };
     let rasters = match &meta.raster {
         Some(raster) => meta
             .fields
@@ -747,14 +807,16 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         meta,
         time,
         mesh: CanonicalMesh {
-            vertices: vertices.as_chunks::<2>().0.to_vec(),
-            triangles: triangles.as_chunks::<3>().0.to_vec(),
+            dimension: dim as usize,
+            vertices,
+            cells,
             element,
             tags,
         },
         fields,
         cell_elements,
-        cells,
+        cells: cell_values,
+        extents,
         rasters,
     })
 }
@@ -807,25 +869,31 @@ mod tests {
     }
 
     /// Tags and cell values name arrays: a name Zarr refuses, or the cell value `element`, is
-    /// an error; a tag of points is not written, so its name does not matter.
+    /// an error; a tag of points (or of edges in 3D) is not written, so its name does not
+    /// matter.
     #[test]
     fn names_of_arrays_are_checked() {
         let values = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         check_names(
             &[tag("portal wall", 1), tag("x/y", 0)],
+            2,
             &values(&["A", "_b"]),
         )
         .unwrap();
+        // In 3D the tags of the edges are not written either.
+        check_names(&[tag("a/b", 1), tag("wall", 2)], 3, &[]).unwrap();
         for bad in ["a/b", ".", "..", "__x", ""] {
-            let e = check_names(&[tag(bad, 2)], &[]).unwrap_err();
+            let e = check_names(&[tag(bad, 2)], 2, &[]).unwrap_err();
             assert!(e.to_string().contains(&format!("tag '{bad}'")), "{e}");
-            let e = check_names(&[], &values(&[bad])).unwrap_err();
+            let e = check_names(&[tag(bad, 2)], 3, &[]).unwrap_err();
+            assert!(e.to_string().contains(&format!("tag '{bad}'")), "{e}");
+            let e = check_names(&[], 2, &values(&[bad])).unwrap_err();
             assert!(
                 e.to_string().contains(&format!("cell value '{bad}'")),
                 "{e}"
             );
         }
-        let e = check_names(&[], &values(&["element"])).unwrap_err();
+        let e = check_names(&[], 2, &values(&["element"])).unwrap_err();
         assert!(e.to_string().contains("'element'"), "{e}");
     }
 }

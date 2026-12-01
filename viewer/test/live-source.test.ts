@@ -33,9 +33,10 @@ function mesh(): MeshMessage {
     type: 'mesh',
     mode: MODE,
     meta: {
-      version: 'result/1',
+      version: 'result/2',
       study: 'study.json',
       scene: 'scene.json',
+      dimension: 2,
       refinements: 0,
       times: [0, 60, 120],
       written: 1,
@@ -51,10 +52,12 @@ function mesh(): MeshMessage {
       ],
     },
     times: Float64Array.of(0, 60, 120),
+    dimension: 2,
     vertices: Float64Array.of(0, 0, 10, 0, 10, 10, 0, 10),
-    triangles: Uint32Array.of(0, 1, 2, 0, 2, 3),
+    cells: Uint32Array.of(0, 1, 2, 0, 2, 3),
     element: BigUint64Array.of(4n, 7n),
-    tags: { portal_wall: Uint32Array.of(0, 1), tissue: Uint32Array.of(0, 1) },
+    tags: { tissue: Uint32Array.of(0, 1) },
+    facets: { portal_wall: Uint32Array.of(0, 1) },
     cellIds: BigUint64Array.of(7n),
     quality: { min_angle_deg: 45 },
     seconds: 0.25,
@@ -101,13 +104,14 @@ describe('live source', () => {
     expect(source.meta.complete).toBe(false)
     expect(Array.from(source.times)).toEqual([0, 60, 120])
     expect(source.mesh.vertices).toBe(posted.vertices)
-    expect(source.mesh.triangles).toBe(posted.triangles)
+    expect(source.mesh.dimension).toBe(2)
+    expect(source.mesh.cells).toBe(posted.cells)
     expect(source.mesh.element).toBe(posted.element)
     expect(source.cellElement).toBe(posted.cellIds)
-    expect(source.mesh.tags).toEqual({
-      portal_wall: { dim: 1, data: posted.tags.portal_wall },
-      tissue: { dim: 2, data: posted.tags.tissue },
-    })
+    expect(source.mesh.tags).toEqual([{ name: 'tissue', cells: posted.tags.tissue }])
+    expect(source.mesh.facets).toEqual([
+      { name: 'portal_wall', vertices: posted.facets.portal_wall },
+    ])
     await expect(source.field('S', 0)).rejects.toThrow(/not computed yet \(0 of 3\)/)
 
     let changes = 0
@@ -128,6 +132,12 @@ describe('live source', () => {
     await expect(source.field('S', 2)).rejects.toThrow(/time index 2 is not computed yet/)
     await expect(source.field('X', 0)).rejects.toThrow(/no field X/)
     await expect(source.cells('X', 0)).rejects.toThrow(/no cell value X/)
+    // the extents of the frames: their finite values; a time not computed yet has none
+    expect(await source.extent({ kind: 'field', id: 'S' }, 1)).toEqual([1 / 3, 1.5])
+    expect(await source.extent({ kind: 'field', id: 'P' }, 1)).toEqual([-1, 0])
+    expect(await source.extent({ kind: 'cells', id: 'protein' }, 0)).toEqual([10, 10])
+    expect(await source.extent({ kind: 'field', id: 'S' }, 2)).toBeUndefined()
+    await expect(source.extent({ kind: 'field', id: 'X' }, 0)).rejects.toThrow(/no field X/)
     const aborted = new AbortController()
     aborted.abort()
     await expect(source.field('S', 0, aborted.signal)).rejects.toThrow()

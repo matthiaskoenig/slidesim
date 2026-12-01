@@ -1,0 +1,17 @@
+{
+  "version": "result/2",
+  "study": "small.study.json",
+  "scene": "small.scene.json",
+  "dimension": 3,
+  "refinements": 0,
+  "times": [0.0, 1.0, 2.0],
+  "written": 2,
+  "complete": false,
+  "fields": [{"id": "tracer", "units": "mM"}],
+  "cell_values": [],
+  "tags": [
+    {"name": "central_wall", "dim": 2},
+    {"name": "portal_wall", "dim": 2},
+    {"name": "tissue", "dim": 3}
+  ]
+}

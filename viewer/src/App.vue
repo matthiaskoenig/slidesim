@@ -1,8 +1,8 @@
 <!--
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y">`
   (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`, `?vars=` and `?pins=`). It
-  opens the result/1 store at `result` and shows it; without one, or when it cannot be opened, it
-  asks for a store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL
+  opens the result/2 store at `result` and shows it (a 3D store only with a note, until the
+  viewer slices tetrahedra); without one, or when it cannot be opened, it asks for a store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL
   instead and shows its frames as they are computed (LiveViewer.vue, the live page
   docs/demo/lobule). The variables shown, the pinned points and the session's choices (looping,
   edges, each variable's colormap and range mode) stay as stores open and runs start.
@@ -18,7 +18,7 @@ import { createSession, SESSION } from './ui/session'
 import type { ViewerStatus } from './ui/types'
 
 const props = defineProps<{
-  /** The URL of a result/1 store (`result.zarr`), relative to the page. */
+  /** The URL of a result/2 store (`result.zarr`), relative to the page. */
   result?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string
@@ -89,7 +89,7 @@ watch(
   },
 )
 
-type Phase = 'empty' | 'opening' | 'ready' | 'error'
+type Phase = 'empty' | 'opening' | 'ready' | 'error' | 'note'
 const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
 const error = ref('')
@@ -110,6 +110,12 @@ watch(
     try {
       const opened = await openZarrResult(next)
       if (mine !== generation.value) return
+      if (opened.mesh.dimension === 3) {
+        // until the viewer slices tetrahedra
+        error.value = THREE_D_NOTE
+        phase.value = 'note'
+        return
+      }
       source.value = opened
       phase.value = 'ready'
     } catch (e) {
@@ -119,6 +125,9 @@ watch(
   },
   { immediate: true },
 )
+
+/** What the viewer says of a 3D result, which it does not show yet. */
+const THREE_D_NOTE = '3D results are shown from Task 5 on'
 
 /** A message as a sentence: the sources write theirs to be quoted after a colon. */
 function sentence(message: string): string {
@@ -182,6 +191,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       <h1>slidesim viewer</h1>
       <p v-if="phase === 'opening'" class="soft">Opening {{ url }}…</p>
       <p v-else-if="phase === 'error'" class="message" role="alert">{{ error }}</p>
+      <p v-else-if="phase === 'note'" class="message" role="status">{{ error }}</p>
       <p v-else class="soft">Open a result of slidesim run: the URL of its result.zarr.</p>
       <form v-if="phase !== 'opening'" class="open" @submit.prevent="submit">
         <input

@@ -53,9 +53,11 @@ struct Store {
     meta: Value,
     time: Vec<f64>,
     vertices: Vec<f64>,
-    triangles: Vec<u32>,
+    /// `mesh/cells`.
+    mesh_cells: Vec<u32>,
     element: Vec<u64>,
     tags: BTreeMap<String, Vec<u32>>,
+    facets: BTreeMap<String, Vec<u32>>,
     /// Per field, `[T, V]`.
     fields: BTreeMap<String, Vec<f64>>,
     cell_elements: Vec<u64>,
@@ -84,18 +86,25 @@ fn read_store(path: &Path) -> Store {
             })
             .collect()
     };
+    let dimension = meta["dimension"].as_u64().unwrap();
+    let tags = |of_cells: bool| -> BTreeMap<String, Vec<u32>> {
+        (meta["tags"].as_array().unwrap().iter())
+            .filter(|t| (t["dim"].as_u64().unwrap() == dimension) == of_cells)
+            .map(|t| {
+                let name = t["name"].as_str().unwrap().to_string();
+                let group = if of_cells { "tags" } else { "facets" };
+                let values = all(&storage, &format!("/mesh/{group}/{name}"));
+                (name, values)
+            })
+            .collect()
+    };
     Store {
         time: all(&storage, "/time"),
         vertices: all(&storage, "/mesh/vertices"),
-        triangles: all(&storage, "/mesh/triangles"),
+        mesh_cells: all(&storage, "/mesh/cells"),
         element: all(&storage, "/mesh/element"),
-        tags: names("tags", "name")
-            .into_iter()
-            .map(|n| {
-                let values = all(&storage, &format!("/mesh/tags/{n}"));
-                (n, values)
-            })
-            .collect(),
+        tags: tags(true),
+        facets: tags(false),
         fields: names("fields", "id")
             .into_iter()
             .map(|id| {
@@ -517,16 +526,25 @@ fn native_and_wasm(name: &str, study: &Path) -> (Store, Outputs) {
 fn assert_agreement(native: &Store, wasm: &Outputs) {
     assert_eq!(wasm.stdout, "", "slidesim.wasm prints nothing");
     assert_eq!(wasm.quality, Value::Null, "a mesh of the inputs");
-    for key in ["times", "fields", "cell_values", "tags", "refinements"] {
+    for key in [
+        "version",
+        "dimension",
+        "times",
+        "fields",
+        "cell_values",
+        "tags",
+        "refinements",
+    ] {
         assert_eq!(wasm.meta[key], native.meta[key], "meta.{key}");
     }
     assert_eq!(wasm.meta["complete"], json!(true));
     assert_eq!(wasm.meta["written"], native.meta["written"]);
     assert_bitwise("time", &wasm.time, &native.time);
     assert_bitwise("mesh/vertices", &wasm.mesh.vertices, &native.vertices);
-    assert_eq!(wasm.mesh.triangles, native.triangles);
+    assert_eq!(wasm.mesh.cells, native.mesh_cells);
     assert_eq!(wasm.mesh.element, native.element);
     assert_eq!(wasm.mesh.tags, native.tags);
+    assert_eq!(wasm.mesh.facets, native.facets);
     assert_eq!(wasm.cell_elements, native.cell_elements);
     assert!(!native.cell_elements.is_empty());
     let t = native.time.len();
@@ -664,10 +682,18 @@ fn wasm_generated_lobule_is_valid() {
         ratio[0].as_f64().unwrap() >= 0.4 && ratio[1].as_f64().unwrap() <= 2.0,
         "{q}"
     );
-    let tags: Vec<&str> = first.mesh.tags.keys().map(String::as_str).collect();
-    assert_eq!(tags, ["central_wall", "field_cut", "portal_wall", "tissue"]);
+    assert_eq!(first.mesh.dimension, 2);
+    let names =
+        |tags: &BTreeMap<String, Vec<u32>>| -> Vec<String> { tags.keys().cloned().collect() };
+    assert_eq!(names(&first.mesh.tags), ["tissue"]);
+    assert_eq!(
+        names(&first.mesh.facets),
+        ["central_wall", "field_cut", "portal_wall"]
+    );
     assert!(
-        first.mesh.tags.values().all(|t| !t.is_empty()),
+        (first.mesh.tags.values())
+            .chain(first.mesh.facets.values())
+            .all(|t| !t.is_empty()),
         "every tag has entities"
     );
     assert!(
@@ -680,9 +706,10 @@ fn wasm_generated_lobule_is_valid() {
     let second = a.run_wasm(&inputs, None).unwrap();
     assert_eq!(first.quality, second.quality);
     assert_eq!(bits(&first.mesh.vertices), bits(&second.mesh.vertices));
-    assert_eq!(first.mesh.triangles, second.mesh.triangles);
+    assert_eq!(first.mesh.cells, second.mesh.cells);
     assert_eq!(first.mesh.element, second.mesh.element);
     assert_eq!(first.mesh.tags, second.mesh.tags);
+    assert_eq!(first.mesh.facets, second.mesh.facets);
     for (x, y) in first.outputs.iter().zip(&second.outputs) {
         assert_eq!(bits(&x.fields["S"]), bits(&y.fields["S"]));
     }

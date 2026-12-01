@@ -951,7 +951,7 @@ fn vertex_values_gather_in_canonical_order() {
     let gathered = mesh.gather_vertex_values(&values).unwrap();
     assert_eq!(gathered.is_some(), p.comm().rank() == 0);
     if let (Some(canonical), Some(gathered)) = (canonical, gathered) {
-        for ([x, y], u) in canonical.vertices.iter().zip(&gathered) {
+        for ([x, y], u) in canonical.vertices.as_chunks::<2>().0.iter().zip(&gathered) {
             let expected = if *x == 0.0 { 3.0 } else { 1.0 };
             assert_eq!(*u, expected, "at ({x}, {y})");
         }

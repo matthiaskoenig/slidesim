@@ -670,7 +670,7 @@
     },
     "ResultOptions": {
       "additionalProperties": false,
-      "description": "Options of the result store `result/1`.",
+      "description": "Options of the result store `result/2`.",
       "properties": {
         "raster": {
           "anyOf": [

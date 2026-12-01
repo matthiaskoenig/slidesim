@@ -1,4 +1,4 @@
-// The page of the renderer's end-to-end tests: a result/1 store drawn by the renderer, driven
+// The page of the renderer's end-to-end tests: a result/2 store drawn by the renderer, driven
 // by the tests through `window.harness`.
 import type { ColormapName } from '../../src/gpu/colormap'
 import { cellIndexOfTriangles, perTriangle } from '../../src/gpu/geometry'

@@ -1,7 +1,9 @@
-// A small synthetic result/1 store for the tests, written with zarrita as docs/contracts.md lays
-// it out (Zarr v3, zstd): the mesh, two fields, one cell value per triangle, an area and an edge
-// tag. The values are `fixtureField` (or the test's own) and `fixtureCells`, so a test knows what
-// it should read.
+// Small synthetic result/2 stores for the tests, written with zarrita as docs/contracts.md lays
+// them out (Zarr v3, zstd): the mesh, two fields, cell values, their extents and the tags.
+// `writeFixtureResult` writes a 2D store (triangles, one cell value per triangle, a tag of the
+// triangles and one of edges), `fixtureBox3d` a 3D one (the tetrahedra of a cube, the tags of
+// two of its faces). The values are `fixtureField` (or the test's own) and `fixtureCells` in 2D,
+// `box3dField` and `box3dCells` in 3D, so a test knows what it should read.
 // Times from `written` on have no chunks, as in a store whose run is still going on.
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -87,72 +89,268 @@ const ZSTD: zarr.CodecMetadata[] = [
   { name: 'zstd', configuration: { level: 3, checksum: false } },
 ]
 
+/** What a store holds; `writeStore` lays it out. */
+interface StoreContent {
+  dimension: 2 | 3
+  /** `[V, dimension]` row-major, um. */
+  vertices: Float64Array
+  /** `[N, dimension + 1]` row-major. */
+  cells: Uint32Array
+  /** `[N]` the coarse element of each cell. */
+  element: BigUint64Array
+  /** The tags of the cells and of the facets, sorted by name as `slidesim run` writes them. */
+  tags: ({ name: string; cells: Uint32Array } | { name: string; facets: Uint32Array })[]
+  times: number[]
+  written: number
+  /** `[C]` the elements which hold cells. */
+  cellElement: BigUint64Array
+  cellValues: readonly string[]
+  /** `[V]` the values of field `id` at time index `t`. */
+  field: (id: string, t: number) => Float64Array
+  /** `[C]` the cell value `name` at time index `t`. */
+  cellRow: (name: string, t: number) => Float64Array
+  slide?: SlideMeta
+}
+
 /**
  * Writes the fixture store `<dir>/result.zarr` (replacing one there) and returns its path. The
  * edge tag `wall` holds the edges of triangle 0, the area tag `tissue` every triangle.
  */
 export async function writeFixtureResult(dir: string, options: FixtureOptions): Promise<string> {
   const { vertices, triangles, times, written, cells = true, firstId = 0n } = options
-  const cellValues = cells ? (options.cellValues ?? [FIXTURE_CELL_VALUE]) : []
   const V = vertices.length / 2
   const N = triangles.length / 3
-  const field = options.field ?? ((id: string, t: number) => fixtureField(id, t, V))
-  const T = times.length
-  if (!Number.isInteger(V) || !Number.isInteger(N) || written < 0 || written > T) {
+  if (!Number.isInteger(V) || !Number.isInteger(N) || written < 0 || written > times.length) {
     throw new Error('the fixture needs [V, 2] vertices, [N, 3] triangles and written <= times')
   }
+  const element = BigUint64Array.from({ length: N }, (_, i) => firstId + BigInt(i))
+  return writeStore(dir, {
+    dimension: 2,
+    vertices,
+    cells: triangles,
+    element,
+    tags: [
+      { name: 'tissue', cells: Uint32Array.from({ length: N }, (_, i) => i) },
+      { name: 'wall', facets: edgesOfTriangle(triangles, 0) },
+    ],
+    times,
+    written,
+    cellElement: cells ? element : new BigUint64Array(),
+    cellValues: cells ? (options.cellValues ?? [FIXTURE_CELL_VALUE]) : [],
+    field: options.field ?? ((id, t) => fixtureField(id, t, V)),
+    cellRow: (name, t) => fixtureCells(name, t, N),
+    ...(options.slide ? { slide: options.slide } : {}),
+  })
+}
+
+/** The side of the cube of `fixtureBox3d`, um. */
+export const BOX3D_SIDE = 600
+
+/** `S` and `P` of `fixtureBox3d` at (x, y, z) um and time index `t`: linear in each. */
+export function box3dField(id: string, x: number, y: number, z: number, t: number): number {
+  return id === 'S' ? (x + 2 * y + 3 * z) / 1000 + t : 100 + (3 * x - y + 2 * z) / 1000 + t / 2
+}
+
+/** The cell value `protein` of `fixtureBox3d` of the tetrahedron of centroid (x, y, z) at `t`. */
+export function box3dCells(x: number, y: number, z: number, t: number): number {
+  return (x + y + z) / 1800 + t
+}
+
+export interface Box3dOptions {
+  /** Cubes per side: `6 n^3` tetrahedra on `(n + 1)^3` vertices. */
+  n: number
+  /** The output times in s. */
+  times: number[]
+  /** The number of times written. */
+  written: number
+}
+
+/**
+ * Writes the store `<dir>/result.zarr` of a 3D result (replacing one there) and returns its
+ * path: the cube `[0, BOX3D_SIDE]^3` um in `n^3` cubes, each 6 Kuhn tetrahedra (the paths from
+ * its lowest corner to its highest along the axes in each order, of positive volume), the
+ * vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P`
+ * (`box3dField` at the vertices), the cell value `protein` per tetrahedron (`box3dCells` at its
+ * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
+ * (x = 0) and `central_wall` (x = BOX3D_SIDE). `n = 70` gives 2,058,000 tetrahedra.
+ */
+export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
+  const { n, times, written } = options
+  if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
+    throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
+  }
+  const m = n + 1
+  const h = BOX3D_SIDE / n
+  const V = m * m * m
+  const N = 6 * n * n * n
+  const vertices = new Float64Array(3 * V)
+  for (let k = 0; k < m; k++) {
+    for (let j = 0; j < m; j++) {
+      for (let i = 0; i < m; i++) {
+        const v = 3 * (i + m * (j + m * k))
+        vertices[v] = i * h
+        vertices[v + 1] = j * h
+        vertices[v + 2] = k * h
+      }
+    }
+  }
+  // The six orders of the axes; an odd one gives a tetrahedron of negative volume, whose last
+  // two vertices are swapped.
+  const orders = [
+    [0, 1, 2, false],
+    [0, 2, 1, true],
+    [1, 0, 2, true],
+    [1, 2, 0, false],
+    [2, 0, 1, false],
+    [2, 1, 0, true],
+  ] as const
+  const step = [1, m, m * m]
+  const cells = new Uint32Array(4 * N)
+  const centroids = new Float64Array(3 * N)
+  let c = 0
+  for (let k = 0; k < n; k++) {
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const a = i + m * (j + m * k)
+        for (const [p, q, r, odd] of orders) {
+          const b = a + (step[p] ?? 0)
+          const d = b + (step[q] ?? 0)
+          const e = d + (step[r] ?? 0)
+          cells.set(odd ? [a, b, e, d] : [a, b, d, e], 4 * c)
+          for (let x = 0; x < 3; x++) {
+            let sum = 0
+            for (const v of [a, b, d, e]) sum += vertices[3 * v + x] ?? 0
+            centroids[3 * c + x] = sum / 4
+          }
+          c++
+        }
+      }
+    }
+  }
+  // The faces in x = 0 and x = side: the two triangles of each square, split along the diagonal
+  // from its lowest corner to its highest as the tetrahedra split it.
+  const wall = (i: number): Uint32Array => {
+    const out = new Uint32Array(6 * n * n)
+    let f = 0
+    for (let k = 0; k < n; k++) {
+      for (let j = 0; j < n; j++) {
+        const a = i + m * (j + m * k)
+        out.set([a, a + m, a + m + m * m], 3 * f++)
+        out.set([a, a + m * m, a + m + m * m], 3 * f++)
+      }
+    }
+    return sortTriples(out)
+  }
+  const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
+  return writeStore(dir, {
+    dimension: 3,
+    vertices,
+    cells,
+    element,
+    tags: [
+      { name: 'central_wall', facets: wall(n) },
+      { name: 'portal_wall', facets: wall(0) },
+      { name: 'tissue', cells: Uint32Array.from({ length: N }, (_, i) => i) },
+    ],
+    times,
+    written,
+    cellElement: element,
+    cellValues: [FIXTURE_CELL_VALUE],
+    field: (id, t) => {
+      const out = new Float64Array(V)
+      for (let v = 0; v < V; v++) {
+        const [x = 0, y = 0, z = 0] = vertices.subarray(3 * v, 3 * v + 3)
+        out[v] = box3dField(id, x, y, z, t)
+      }
+      return out
+    },
+    cellRow: (_name, t) => {
+      const out = new Float64Array(N)
+      for (let i = 0; i < N; i++) {
+        const [x = 0, y = 0, z = 0] = centroids.subarray(3 * i, 3 * i + 3)
+        out[i] = box3dCells(x, y, z, t)
+      }
+      return out
+    },
+  })
+}
+
+/** `[k, 3]` rows each ascending, the rows ascending. */
+function sortTriples(triples: Uint32Array): Uint32Array {
+  const rows: [number, number, number][] = []
+  for (let f = 0; f < triples.length; f += 3) {
+    const row = Array.from(triples.subarray(f, f + 3)).sort((p, q) => p - q)
+    rows.push([row[0] ?? 0, row[1] ?? 0, row[2] ?? 0])
+  }
+  rows.sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2])
+  return Uint32Array.from(rows.flat())
+}
+
+/** The smallest and the largest finite value of `values`, NaN without one. */
+function extentOf(values: Float64Array): Float64Array {
+  let lo = Infinity
+  let hi = -Infinity
+  for (const v of values) {
+    if (!Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  return lo <= hi ? Float64Array.of(lo, hi) : Float64Array.of(NaN, NaN)
+}
+
+/** Writes `content` as the store `<dir>/result.zarr` (replacing one there); returns its path. */
+async function writeStore(dir: string, content: StoreContent): Promise<string> {
+  const { dimension: dim, vertices, cells, element, times, written, cellElement } = content
+  const V = vertices.length / dim
+  const N = cells.length / (dim + 1)
+  const C = cellElement.length
+  const T = times.length
   const path = join(dir, 'result.zarr')
   await rm(path, { recursive: true, force: true })
   await mkdir(path, { recursive: true })
   const root = zarr.root(new FileSystemStore(path))
 
-  const wall = edgesOfTriangle(triangles, 0)
   const meta: ResultMeta = {
-    version: 'result/1',
+    version: 'result/2',
     study: 'fixture.study.json',
     scene: 'fixture.scene.json',
+    dimension: dim,
     refinements: 0,
     times,
     written,
     complete: written === T,
     fields: FIXTURE_FIELDS.map((id) => ({ id, units: 'mM' })),
-    cell_values: [...cellValues],
-    tags: [
-      { name: 'tissue', dim: 2 },
-      { name: 'wall', dim: 1 },
-    ],
+    cell_values: [...content.cellValues],
+    tags: content.tags.map((tag) => ({
+      name: tag.name,
+      dim: ('cells' in tag ? dim : dim - 1) as 1 | 2 | 3,
+    })),
   }
-  if (options.slide) meta.slide = options.slide
-  for (const group of ['mesh', 'mesh/tags', 'fields', 'cells']) {
+  if (content.slide) meta.slide = content.slide
+  const groups = ['mesh', 'mesh/tags', 'mesh/facets', 'fields', 'cells', 'extents']
+  for (const group of [...groups, 'extents/fields', 'extents/cells']) {
     await zarr.create(root.resolve(group))
   }
 
-  const element = BigUint64Array.from({ length: N }, (_, i) => firstId + BigInt(i))
   await whole(root, 'time', 'float64', [T], Float64Array.from(times))
-  await whole(root, 'mesh/vertices', 'float64', [V, 2], vertices)
-  await whole(root, 'mesh/triangles', 'uint32', [N, 3], triangles)
+  await whole(root, 'mesh/vertices', 'float64', [V, dim], vertices)
+  await whole(root, 'mesh/cells', 'uint32', [N, dim + 1], cells)
   await whole(root, 'mesh/element', 'uint64', [N], element)
-  await whole(
-    root,
-    'mesh/tags/tissue',
-    'uint32',
-    [N],
-    Uint32Array.from({ length: N }, (_, i) => i),
-  )
-  await whole(root, 'mesh/tags/wall', 'uint32', [wall.length / 2, 2], wall)
-  await whole(
-    root,
-    'cells/element',
-    'uint64',
-    [cells ? N : 0],
-    cells ? element : new BigUint64Array(),
-  )
+  for (const tag of content.tags) {
+    if ('cells' in tag) {
+      await whole(root, `mesh/tags/${tag.name}`, 'uint32', [tag.cells.length], tag.cells)
+    } else {
+      const shape = [tag.facets.length / dim, dim]
+      await whole(root, `mesh/facets/${tag.name}`, 'uint32', shape, tag.facets)
+    }
+  }
+  await whole(root, 'cells/element', 'uint64', [C], cellElement)
 
   for (const id of FIXTURE_FIELDS) {
-    await rows(root, `fields/${id}`, T, V, written, (t) => field(id, t))
+    await rows(root, `fields/${id}`, T, V, written, (t) => content.field(id, t))
   }
-  for (const name of cellValues) {
-    await rows(root, `cells/${name}`, T, N, written, (t) => fixtureCells(name, t, N))
+  for (const name of content.cellValues) {
+    await rows(root, `cells/${name}`, T, C, written, (t) => content.cellRow(name, t))
   }
 
   // The root attributes last, as `slidesim run` writes `written` after the chunks it counts.
@@ -182,7 +380,10 @@ async function whole<D extends 'float64' | 'uint32' | 'uint64'>(
   await zarr.set(array, null, { data, shape, stride: strides(shape) })
 }
 
-/** The array `path` of `[T, n]` in chunks `[1, n]`, the rows below `written` from `row`. */
+/**
+ * The array `path` of `[T, n]` in chunks `[1, n]`, the rows below `written` from `row`, and its
+ * extents `extents/<path>` (`[T, 2]` in chunks `[1, 2]`).
+ */
 async function rows(
   root: Root,
   path: string,
@@ -191,15 +392,20 @@ async function rows(
   written: number,
   row: (t: number) => Float64Array,
 ): Promise<void> {
-  const array = await zarr.create(root.resolve(path), {
-    shape: [T, n],
-    chunkShape: [1, Math.max(n, 1)],
-    dtype: 'float64',
-    codecs: ZSTD,
-    fillValue: NaN,
-  })
+  const create = (at: string, width: number) =>
+    zarr.create(root.resolve(at), {
+      shape: [T, width],
+      chunkShape: [1, Math.max(width, 1)],
+      dtype: 'float64',
+      codecs: ZSTD,
+      fillValue: NaN,
+    })
+  const array = await create(path, n)
+  const extents = await create(`extents/${path}`, 2)
   for (let t = 0; t < written; t++) {
-    await zarr.set(array, [t, null], { data: row(t), shape: [n], stride: [1] })
+    const values = row(t)
+    await zarr.set(array, [t, null], { data: values, shape: [n], stride: [1] })
+    await zarr.set(extents, [t, null], { data: extentOf(values), shape: [2], stride: [1] })
   }
 }
 

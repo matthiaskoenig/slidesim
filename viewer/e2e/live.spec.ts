@@ -241,7 +241,7 @@ interface Slidesim {
   createSimulation(options: object): Promise<{
     step(): number | null
     readonly time: number
-    readonly mesh: { vertices: Float64Array; triangles: Uint32Array; element: BigUint64Array }
+    readonly mesh: { vertices: Float64Array; cells: Uint32Array; element: BigUint64Array }
     readonly cellIds: BigUint64Array
     field(id: string): Float64Array
     cellValues(name: string): Float64Array
@@ -299,7 +299,7 @@ function nodeRun(inputs: object): Promise<NodeRun> {
       // the mesh is the simulation's own: copied before it is freed
       const mesh = {
         vertices: Float64Array.from(sim.mesh.vertices),
-        triangles: Uint32Array.from(sim.mesh.triangles),
+        triangles: Uint32Array.from(sim.mesh.cells),
         element: BigUint64Array.from(sim.mesh.element),
         cellIds: BigUint64Array.from(sim.cellIds),
       }

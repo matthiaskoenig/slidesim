@@ -9,7 +9,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
-import { cellIndexOfTriangles } from '../gpu/geometry'
+import { cellIndexOfTriangles, hasTag } from '../gpu/geometry'
 import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
 import {
   openSlide,
@@ -111,12 +111,12 @@ const session = useSession()
 const t = ref(0)
 const opacity = ref(1)
 const edges = toRef(session, 'edges')
-// in the store's order (the keys of mesh.tags follow the order their reads finished)
-const tagNames = meta.value.tags.map((tag) => tag.name).filter((name) => name in mesh.tags)
+// in the store's order
+const tagNames = meta.value.tags.map((tag) => tag.name).filter((name) => hasTag(mesh, name))
 /** The tags drawn, in that order, whatever order they were switched on in. */
 const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(name)))
-// the outlines of the walls (edge tags) are on at first, the areas off
-const tags = ref(meta.value.tags.filter((tag) => tag.dim === 1).map((tag) => tag.name))
+// the outlines of the walls (the tags of the edges) are on at first, the areas off
+const tags = ref(mesh.facets.map((tag) => tag.name))
 const playing = ref(false)
 const loop = toRef(session, 'loop')
 const speed = ref(2)

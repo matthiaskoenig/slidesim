@@ -395,15 +395,24 @@ class Simulation {
     this.#pool = pool;
     this.#meta = instance.json(handle, "meta");
     this.#times = new Float64Array(instance.array(handle, "time"));
+    // The tags of the cells (`dim == dimension`) and of their facets (`dim == dimension - 1`).
+    const { dimension } = this.#meta;
     const tags = {};
-    for (const { name } of this.#meta.tags) {
-      tags[name] = new Uint32Array(instance.array(handle, `mesh/tags/${name}`));
+    const facets = {};
+    for (const { name, dim } of this.#meta.tags) {
+      if (dim === dimension) {
+        tags[name] = new Uint32Array(instance.array(handle, `mesh/tags/${name}`));
+      } else {
+        facets[name] = new Uint32Array(instance.array(handle, `mesh/facets/${name}`));
+      }
     }
     this.#mesh = Object.freeze({
+      dimension,
       vertices: new Float64Array(instance.array(handle, "mesh/vertices")),
-      triangles: new Uint32Array(instance.array(handle, "mesh/triangles")),
+      cells: new Uint32Array(instance.array(handle, "mesh/cells")),
       element: new BigUint64Array(instance.array(handle, "mesh/element")),
       tags: Object.freeze(tags),
+      facets: Object.freeze(facets),
     });
     this.#cellIds = new BigUint64Array(instance.array(handle, "cells/element"));
     this.#advance();

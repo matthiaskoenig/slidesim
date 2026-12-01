@@ -37,10 +37,11 @@
 //! - `slidesim_time(h) -> f64`: the time the simulation reached (s).
 //! - `slidesim_array(h, name_ptr, name_len) -> ptr` and `slidesim_array_len() -> u32`: the bytes
 //!   of the array `name` now, valid until the next call of `slidesim_array`; the pointer 0 with
-//!   the error for a name there is none of. The arrays are those of `result/1`
+//!   the error for a name there is none of. The arrays are those of `result/2`
 //!   (`docs/contracts.md`), little endian: `time` (f64), `mesh/vertices` (f64, `[V, 2]`),
-//!   `mesh/triangles` (u32, `[N, 3]`), `mesh/element` (u64), `mesh/tags/<name>` (u32),
-//!   `fields/<id>` (f64, `[V]`: the row of the current output time; the field now), `cells/element`
+//!   `mesh/cells` (u32, `[N, 3]`), `mesh/element` (u64), `mesh/tags/<name>` (u32, a tag of the
+//!   triangles), `mesh/facets/<name>` (u32, `[k, 2]`, a tag of the edges), `fields/<id>` (f64,
+//!   `[V]`: the row of the current output time; the field now), `cells/element`
 //!   (u64), `cells/<value>` (f64, `[C]`, the row now) and, with `result.raster`,
 //!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); and as JSON `meta` (the
 //!   `ResultMeta`: `written` the output times reached, `complete` after the last), `summary`
@@ -202,8 +203,8 @@ impl State {
         let mesh = &layout.canonical;
         Ok(match name {
             "time" => le(layout.meta.times.iter(), f64::to_le_bytes),
-            "mesh/vertices" => le(mesh.vertices.iter().flatten(), f64::to_le_bytes),
-            "mesh/triangles" => le(mesh.triangles.iter().flatten(), u32::to_le_bytes),
+            "mesh/vertices" => le(mesh.vertices.iter(), f64::to_le_bytes),
+            "mesh/cells" => le(mesh.cells.iter(), u32::to_le_bytes),
             "mesh/element" => le(mesh.element.iter(), u64::to_le_bytes),
             "cells/element" => le(layout.cell_elements.iter(), u64::to_le_bytes),
             "meta" => json(&layout.meta)?,
@@ -211,17 +212,17 @@ impl State {
             "quality" => json(&run.quality)?,
             "log" => run.log.as_bytes().to_vec(),
             _ => {
+                let dim = mesh.dimension;
                 if let Some(tag) = name.strip_prefix("mesh/tags/") {
-                    let tag = mesh
-                        .tags
-                        .iter()
-                        .find(|t| t.name == tag && matches!(t.dim, 1 | 2))
-                        .ok_or_else(|| anyhow!("the mesh has no tag '{tag}'"))?;
-                    if tag.dim == 2 {
-                        le(tag.triangles.iter(), u32::to_le_bytes)
-                    } else {
-                        le(tag.edges.iter().flatten(), u32::to_le_bytes)
-                    }
+                    let tag = (mesh.tags.iter())
+                        .find(|t| t.name == tag && usize::from(t.dim) == dim)
+                        .ok_or_else(|| anyhow!("the mesh has no tag '{tag}' of its cells"))?;
+                    le(tag.cells.iter(), u32::to_le_bytes)
+                } else if let Some(tag) = name.strip_prefix("mesh/facets/") {
+                    let tag = (mesh.tags.iter())
+                        .find(|t| t.name == tag && usize::from(t.dim) + 1 == dim)
+                        .ok_or_else(|| anyhow!("the mesh has no tag '{tag}' of its facets"))?;
+                    le(tag.facets.iter(), u32::to_le_bytes)
                 } else if let Some(id) = name.strip_prefix("fields/") {
                     le(field_row(simulation, id)?.iter(), f64::to_le_bytes)
                 } else if let Some(value) = name.strip_prefix("cells/") {

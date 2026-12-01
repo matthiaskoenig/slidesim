@@ -13,13 +13,12 @@ import type { Mesh } from '../src/source/types'
 
 /** A unit square of two triangles, plus a third triangle on its right. */
 const MESH: Mesh = {
+  dimension: 2,
   vertices: Float64Array.from([0, 0, 1, 0, 1, 1, 0, 1, 2, 0.5]),
-  triangles: Uint32Array.from([0, 1, 2, 0, 2, 3, 1, 4, 2]),
+  cells: Uint32Array.from([0, 1, 2, 0, 2, 3, 1, 4, 2]),
   element: BigUint64Array.from([7n, 7n, 9n]),
-  tags: {
-    square: { dim: 2, data: Uint32Array.from([0, 1]) },
-    wall: { dim: 1, data: Uint32Array.from([0, 1, 3, 0]) },
-  },
+  tags: [{ name: 'square', cells: Uint32Array.from([0, 1]) }],
+  facets: [{ name: 'wall', vertices: Uint32Array.from([0, 1, 0, 3]) }],
 }
 
 /** Sorted `[min, max]` pairs of a pair list, to compare sets of edges. */
@@ -35,12 +34,12 @@ function pairs(data: Uint32Array): string[] {
 
 describe('geometry', () => {
   test('the edges of the mesh, each once', () => {
-    expect(pairs(uniqueEdges(MESH.triangles, 5))).toEqual(
+    expect(pairs(uniqueEdges(MESH.cells, 5))).toEqual(
       ['0-1', '1-2', '2-3', '0-3', '0-2', '1-4', '2-4'].sort(),
     )
   })
 
-  test('the outline of an area tag is its boundary, of an edge tag its pairs', () => {
+  test('the outline of a tag of the triangles is its boundary, of the edges its pairs', () => {
     expect(pairs(outline(MESH, 'square'))).toEqual(['0-1', '1-2', '2-3', '0-3'].sort())
     expect(pairs(outline(MESH, 'wall'))).toEqual(['0-1', '0-3'])
     expect(() => outline(MESH, 'none')).toThrow(/none/)

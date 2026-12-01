@@ -102,7 +102,7 @@ A slide passes three programs, joined by two contracts which slidesim defines
   of the scene, or meshes tagged polygons or ideal lobules itself ([Meshing](methods/meshing.md)).
   It solves the steady Darcy flow, then steps the fields and the cells, coupled by the driven coupling,
   and writes the fields, the pressure, the velocity and the cell states as VTU, the fields and the
-  cell states with the mesh as the Zarr store `result/1` for viewers, and a `summary.json` with the
+  cell states with the mesh (2D or 3D) as the Zarr store `result/2` for viewers, and a `summary.json` with the
   flows, the mass balance and the time per phase.
 
 Nothing in slidesim is specific to an organ or a model: maps, tags, fields and models are data
@@ -120,7 +120,7 @@ studies of the liver.
 | 4 | Meshing in Rust (tagged polygons and parametric lobules), faster transport solves, the `result/1` output, the browser build in WebAssembly | [Meshing real slides](results/2026-11-m4-meshing.md), [transport solves](results/2026-11-m4-performance.md), [split step](results/2026-11-m4-split-step.md) |
 | Driven coupling | The cells driven by their blood, positivity-preserving transport, the regimes of uptake | [Regimes and split steps](results/2026-11-driven-coupling.md) |
 | Browser on all cores | The cells of the browser build on a pool of kernel workers, bitwise as one thread | [The browser on all cores](results/2026-11-browser-multicore.md) |
-| Viewer v1 | The web viewer (WebGPU): the fields and cell values of a `result/1` store or a live run on the mesh over time, the slide under it; on this site with an example result and as the lobule demo | [Viewer](viewer.md), [lobule demo](demo.md) |
+| Viewer v1 | The web viewer (WebGPU): the fields and cell values of a `result/2` store or a live run on the mesh over time, the slide under it; on this site with an example result and as the lobule demo | [Viewer](viewer.md), [lobule demo](demo.md) |
 
 Later milestones bring GPUs (libCEED's CUDA and HIP backends) and 3D meshes from stacks of serial
 sections; the cell models on the dosed slides, calibrated to their necrosis, wait for larger

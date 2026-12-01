@@ -100,14 +100,17 @@ test("lobule_runs_in_node", async () => {
   const quality = sim.meshQuality();
   assert.ok(quality.min_angle_deg >= 20, JSON.stringify(quality));
   assert.match(sim.log(), /^mesh: \d+ triangles/);
-  assert.deepEqual(Object.keys(sim.mesh.tags).sort(), [
+  assert.equal(sim.meta.version, "result/2");
+  assert.equal(sim.mesh.dimension, 2);
+  assert.deepEqual(Object.keys(sim.mesh.tags), ["tissue"]);
+  assert.deepEqual(Object.keys(sim.mesh.facets).sort(), [
     "central_wall",
     "field_cut",
     "portal_wall",
-    "tissue",
   ]);
+  for (const edges of Object.values(sim.mesh.facets)) assert.equal(edges.length % 2, 0);
   const vertices = sim.mesh.vertices.length / 2;
-  assert.equal(sim.mesh.triangles.length / 3, sim.mesh.element.length);
+  assert.equal(sim.mesh.cells.length / 3, sim.mesh.element.length);
   assert.ok(sim.cellIds.length > 0);
   const { fields, cell_values: cellValues } = sim.meta;
 
@@ -207,9 +210,11 @@ test("node_matches_wasmtime", async () => {
   assert.equal(sim.log(), wasmtime("log.txt").toString("utf8"));
   same("time", sim.times);
   same("mesh/vertices", sim.mesh.vertices);
-  same("mesh/triangles", sim.mesh.triangles);
+  same("mesh/cells", sim.mesh.cells);
   same("mesh/element", sim.mesh.element);
   for (const [name, values] of Object.entries(sim.mesh.tags)) same(`mesh/tags/${name}`, values);
+  for (const [name, values] of Object.entries(sim.mesh.facets)) same(`mesh/facets/${name}`, values);
+  assert.ok(Object.keys(sim.mesh.facets).length > 0, "the walls are tags of the edges");
   same("cells/element", sim.cellIds);
   const { fields, cell_values: cellValues } = sim.meta;
   let compared = 0;
@@ -239,7 +244,7 @@ test("node_matches_wasmtime", async () => {
   assert.deepEqual(timeless(sim.summary()), timeless(JSON.parse(wasmtime("summary.json"))));
   const S = sim.field("S");
   console.log(
-    `node_matches_wasmtime: ${sim.mesh.triangles.length / 3} triangles, ${cellValues.length} ` +
+    `node_matches_wasmtime: ${sim.mesh.cells.length / 3} triangles, ${cellValues.length} ` +
       `cell values, 3 output times bitwise equal; |S|^2 bits ${bits([S.reduce((s, v) => s + v * v, 0)])}`,
   );
   sim.free();

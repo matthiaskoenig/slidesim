@@ -4,7 +4,7 @@ import { interpolate, Locator } from '../src/ui/locate'
 
 describe('locator', () => {
   const mesh = fixtureGrid()
-  const locator = new Locator(mesh)
+  const locator = new Locator({ vertices: mesh.vertices, cells: mesh.triangles })
   const N = mesh.triangles.length / 3
   const corner = (k: number, i: number): [number, number] => {
     const v = mesh.triangles[3 * k + i] ?? 0
@@ -53,7 +53,7 @@ describe('locator', () => {
     // a hole: two triangles, a gap between them
     const holed = new Locator({
       vertices: Float64Array.of(0, 0, 1, 0, 0, 1, 3, 0, 4, 0, 4, 1),
-      triangles: Uint32Array.of(0, 1, 2, 3, 4, 5),
+      cells: Uint32Array.of(0, 1, 2, 3, 4, 5),
     })
     expect(holed.find(2, 0.1)).toBeUndefined()
     expect(holed.find(0.2, 0.2)?.triangle).toBe(0)

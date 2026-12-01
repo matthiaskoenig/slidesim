@@ -12,10 +12,12 @@
 //!   What depends on how the run ran is skipped, as the `jq del` of `bitwise_vs.sh`: `phases`,
 //!   `threads`, `partition` and `cells.seconds`.
 //! - A result (`result.zarr`, [`compare_results`]): the root attributes as a summary (under `meta`,
-//!   its keys as top-level keys); the mesh and the element ids of the cells exactly; each array of
-//!   values (the output times, each field, each cell value, each level of the raster of each field)
-//!   relative to the largest magnitude in it, over both sides, with one deviation per array, the
-//!   largest, at its index. NaN (an output time not written) must be NaN on both sides.
+//!   its keys as top-level keys); the mesh (vertices, cells, element ids, the tags of the cells and
+//!   of the facets) and the element ids of the cells exactly; each array of values (the output
+//!   times, each field, each cell value, the extents of each, each level of the raster of each
+//!   field) relative to the largest magnitude in it, over both sides, with one deviation per
+//!   array, the largest, at its index. NaN (an output time not written) must be NaN on both
+//!   sides.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -60,9 +62,10 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
     if a.mesh != b.mesh {
         let size = |r: &ResultData| {
             format!(
-                "{} vertices, {} cells",
-                r.mesh.vertices.len(),
-                r.mesh.triangles.len()
+                "{}D, {} vertices, {} cells",
+                r.mesh.dimension,
+                r.mesh.vertex_count(),
+                r.mesh.cell_count()
             )
         };
         let what = if size(a) == size(b) {
@@ -82,13 +85,20 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
             ),
         ));
     }
-    let vertices = a.mesh.vertices.len();
+    let vertices = a.mesh.vertex_count();
     let elements = a.cell_elements.len();
     for (path, x, y) in pairs("fields", &a.fields, &b.fields, &mut out) {
         compare_arrays(&path, x, y, &[times(a), vertices], &mut out);
     }
     for (path, x, y) in pairs("cells", &a.cells, &b.cells, &mut out) {
         compare_arrays(&path, x, y, &[times(a), elements], &mut out);
+    }
+    let (x, y) = (&a.extents, &b.extents);
+    for (path, x, y) in pairs("extents/fields", &x.fields, &y.fields, &mut out) {
+        compare_arrays(&path, x, y, &[times(a), 2], &mut out);
+    }
+    for (path, x, y) in pairs("extents/cells", &x.cells, &y.cells, &mut out) {
+        compare_arrays(&path, x, y, &[times(a), 2], &mut out);
     }
     let shapes = a.meta.raster.as_ref().map(|r| r.shapes.clone());
     for (path, x, y) in pairs("raster", &a.rasters, &b.rasters, &mut out) {
@@ -432,6 +442,7 @@ mod tests {
             version: contracts::RESULT_VERSION.to_string(),
             study: "s.study.json".to_string(),
             scene: "s.scene.json".to_string(),
+            dimension: 2,
             refinements: 0,
             times: (0..times).map(|t| t as f64).collect(),
             written: times,
@@ -445,18 +456,24 @@ mod tests {
             raster: None,
             slide: None,
         };
+        let extents = u.chunks(3).flat_map(crate::extent).collect();
         ResultData {
             time: meta.times.clone(),
             meta,
             mesh: CanonicalMesh {
-                vertices: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-                triangles: vec![[0, 1, 2]],
+                dimension: 2,
+                vertices: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                cells: vec![0, 1, 2],
                 element: vec![0],
                 tags: Vec::new(),
             },
             fields: vec![("u".to_string(), u)],
             cell_elements: Vec::new(),
             cells: Vec::new(),
+            extents: crate::Extents {
+                fields: vec![("u".to_string(), extents)],
+                cells: Vec::new(),
+            },
             rasters: Vec::new(),
         }
     }
@@ -480,7 +497,7 @@ mod tests {
         );
 
         let mut moved = result(u.clone(), 2);
-        moved.mesh.vertices[1][0] = 2.0;
+        moved.mesh.vertices[2] = 2.0;
         let deviations = compare_results(&result(u.clone(), 2), &moved);
         assert!(
             deviations
@@ -497,6 +514,29 @@ mod tests {
         );
     }
 
+    /// The extents are compared as values: relative to their largest magnitude, at `[t, k]`; NaN
+    /// (an output time without a finite value) must be NaN on both sides.
+    #[test]
+    fn extents_are_compared_like_values() {
+        let u = vec![0.5, 1.0, -2.0, 0.25, 0.75, 1.5];
+        let mut b = result(u.clone(), 2);
+        b.extents.fields[0].1[3] += 1e-13;
+        let deviations = compare_results(&result(u.clone(), 2), &b);
+        let [Deviation::Relative { path, value }] = deviations.as_slice() else {
+            panic!("{deviations:?}");
+        };
+        assert_eq!(path, "extents/fields/u[1, 1]");
+        assert!((value / 5e-14 - 1.0).abs() < 1e-3, "{value}");
+        let mut b = result(u.clone(), 2);
+        b.extents.fields[0].1[0] = f64::NAN;
+        let deviations = compare_results(&result(u, 2), &b);
+        assert!(
+            matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }]
+                if path == "extents/fields/u[0, 0]"),
+            "{deviations:?}"
+        );
+    }
+
     /// A difference which is not finite fails the comparison: an infinity against a number in an
     /// array (whose scale is then infinite, so the relative difference NaN) or of both signs, and
     /// two numbers of a summary whose difference overflows. Equal infinities do not differ.
@@ -507,9 +547,13 @@ mod tests {
         for (k, other) in [(1, f64::INFINITY), (5, f64::NEG_INFINITY)] {
             let mut v = u.clone();
             v[k] = other;
+            // The extents hold finite values alone: the infinity is a mismatch of the field.
             let deviations = compare_results(&result(u.clone(), 2), &result(v, 2));
+            let mismatches: Vec<&Deviation> = (deviations.iter())
+                .filter(|d| matches!(d, Deviation::Mismatch { .. }))
+                .collect();
             assert!(
-                matches!(deviations.as_slice(), [Deviation::Mismatch { path, what }]
+                matches!(mismatches.as_slice(), [Deviation::Mismatch { path, what }]
                     if path == &format!("fields/u[{}, {}]", k / 3, k % 3)
                         && what.contains("inf")),
                 "{deviations:?}"

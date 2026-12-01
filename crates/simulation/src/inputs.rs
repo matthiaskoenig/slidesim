@@ -96,13 +96,13 @@ const NO_CELL_MODEL: &str = "cells: the inputs have no kernel of the cell model"
 /// kernel such a study may have) and a cell model (errors on every process, with
 /// [`OnEveryProcess`]: every process has the inputs).
 pub(crate) fn check_inputs(inputs: &Inputs) -> Result<()> {
-    // The result of the browser build (result/1) holds triangles: a 3D scene is refused before
-    // it is meshed and its flow solved.
+    // The browser build runs 2D scenes: a 3D scene is refused before it is meshed and its flow
+    // solved.
     #[cfg(not(feature = "native"))]
     if inputs.scene.dimension == 3 {
         return Err(anyhow!(
-            "a 3D scene: the browser build runs 2D scenes only (its result, result/1, holds \
-             triangles); run 3D studies with the native slidesim"
+            "a 3D scene: the browser build runs 2D scenes only; run 3D studies with the native \
+             slidesim"
         )
         .context(OnEveryProcess("invalid inputs")));
     }

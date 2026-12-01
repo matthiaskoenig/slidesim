@@ -12,7 +12,7 @@ export const VIEWER_TAG = 'slidesim-viewer'
 
 /** `<slidesim-viewer>`: its attributes, as properties too. */
 export interface SlidesimViewerHTMLElement extends HTMLElement {
-  /** The URL of a result/1 store (`result.zarr`), relative to the page. */
+  /** The URL of a result/2 store (`result.zarr`), relative to the page. */
   result?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string

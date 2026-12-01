@@ -222,9 +222,9 @@ fn mesh_writes_faces_in_2d() {
 /// `slidesim run` of the tracer study with perfusion on the small 3D lobule scene, the first 3D
 /// run: it meshes (the steps of the mesher and the quality line of the tetrahedra), solves the
 /// Darcy flow on the tetrahedra with its conservative velocity, and carries the tracer from the
-/// portal tracts (AFC and BDF2 in 3D). Exit code 0, the note that a 3D run writes no
-/// `result.zarr`; the pressure, the velocity (3 components) and the tracer at each output time
-/// on the tetrahedra, and `summary.json`: the tracer not below zero, every interval balance
+/// portal tracts (AFC and BDF2 in 3D). Exit code 0; the pressure, the velocity (3 components)
+/// and the tracer at each output time on the tetrahedra, `result.zarr` (`result/2` of dimension
+/// 3, its tetrahedra those of the VTU files, every output time written) and `summary.json`: the tracer not below zero, every interval balance
 /// closed to 1e-10 of its largest term, its amount growing, and the flow in through the portal
 /// tracts and out through the central vein, balanced.
 #[test]
@@ -250,7 +250,7 @@ fn run_of_a_3d_lobule_writes_vtu_and_summary() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!(lines.contains(&NOTE_3D), "{}", run.stdout);
+    assert!(!run.stdout.contains("result.zarr"), "{}", run.stdout);
     for file in [
         "pressure.vtu",
         "velocity.vtu",
@@ -261,8 +261,8 @@ fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     ] {
         assert!(out.join(file).exists(), "{file}");
     }
-    assert!(!out.join("result.zarr").exists());
     assert_eq!(number_of_cells(&out.join("tracer_2.vtu")), tetrahedra);
+    assert_result_3d(&out, tetrahedra, 3);
     let header = String::from_utf8_lossy(&std::fs::read(out.join("velocity.vtu")).unwrap())
         .split("<AppendedData")
         .next()
@@ -349,8 +349,8 @@ fn two_ranks_match_one_3d() {
 }
 
 /// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
-/// perfusion: exit code 0, the note that a 3D run writes no `result.zarr`, the field at each output
-/// time and `summary.json` (no flow), the tracer not below zero, its amount growing, every interval
+/// perfusion: exit code 0, the field at each output time, `result.zarr` and `summary.json` (no
+/// flow), the tracer not below zero, its amount growing, every interval
 /// balance closed to 1e-10 of its largest term.
 #[test]
 fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
@@ -374,21 +374,45 @@ fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
         out.display().to_string(),
     ]);
     assert_success(&run);
-    assert!(run.stdout.contains(NOTE_3D), "{}", run.stdout);
     for index in 0..3 {
         assert!(out.join(format!("tracer_{index}.vtu")).exists(), "{index}");
     }
-    for file in ["result.zarr", "pressure.vtu", "velocity.vtu"] {
+    for file in ["pressure.vtu", "velocity.vtu"] {
         assert!(!out.join(file).exists(), "{file}");
     }
+    assert_result_3d(&out, number_of_cells(&out.join("tracer_2.vtu")), 3);
     let summary = summary_json(&out);
     assert!(summary.get("perfusion").is_none(), "{summary}");
     assert_tracer(&out, &summary, 3);
 }
 
-/// The note of a 3D run on its output.
-const NOTE_3D: &str = "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU \
-                       files and summary.json are written";
+/// Asserts of `result.zarr` of a finished 3D run in `out` of `tetrahedra` tetrahedra and
+/// `outputs` output times: `result/2` of dimension 3, complete, its mesh of as many tetrahedra
+/// (`[N, 4]`) on vertices of three coordinates, the faces of the walls tagged (`[k, 3]`), and the
+/// tracer and its extent at every output time.
+fn assert_result_3d(out: &Path, tetrahedra: usize, outputs: usize) {
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let meta = &data.meta;
+    assert_eq!((meta.version.as_str(), meta.dimension), ("result/2", 3));
+    assert_eq!((meta.written, meta.complete), (outputs, true));
+    assert_eq!(data.mesh.dimension, 3);
+    assert_eq!(data.mesh.cell_count(), tetrahedra);
+    assert_eq!(data.mesh.cells.len(), 4 * tetrahedra);
+    assert_eq!(data.mesh.vertices.len(), 3 * data.mesh.vertex_count());
+    for wall in ["portal_wall", "central_wall"] {
+        let tag = data.mesh.tags.iter().find(|t| t.name == wall).unwrap();
+        assert_eq!(tag.dim, 2, "{wall}");
+        assert!(
+            !tag.facets.is_empty() && tag.facets.len() % 3 == 0,
+            "{wall}"
+        );
+    }
+    let (id, values) = &data.fields[0];
+    assert_eq!(id, "tracer");
+    assert_eq!(values.len(), outputs * data.mesh.vertex_count());
+    let extent = &data.extents.fields[0].1;
+    assert!(extent.iter().all(|x| x.is_finite()), "{extent:?}");
+}
 
 /// Asserts of the tracer of a run of the small 3D lobule in `out` with the summary `summary` and
 /// `outputs` output times: its minimum at every output is at least 0.0, every interval balance
@@ -412,7 +436,7 @@ fn assert_tracer(out: &Path, summary: &Value, outputs: usize) {
 }
 
 /// `slidesim run` of the small 3D lobule study with raster output: refused before anything is
-/// meshed or written (the raster of `result/1` is 2D only), exit code 1 with the error naming
+/// meshed or written (the raster of `result/2` is 2D only), exit code 1 with the error naming
 /// `result.raster`, not a panic.
 #[test]
 fn raster_output_of_a_3d_run_is_refused() {

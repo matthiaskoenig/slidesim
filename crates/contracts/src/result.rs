@@ -1,39 +1,47 @@
-//! `result/1`: what a viewer reads from a finished run (`result.zarr`).
+//! `result/2`: what a viewer reads from a run (`result.zarr`), of a 2D or a 3D mesh.
 //!
 //! The store is a Zarr v3 group with zstd compression; its root attributes are [`ResultMeta`].
 //! All coordinates are um, concentrations mM. A time index `t < written` is complete and
-//! readable alone.
+//! readable alone. `dim` is the dimension of the mesh, `dimension` of the attributes: 2
+//! (triangles) or 3 (tetrahedra).
 //!
 //! | Array | dtype | shape | chunks | Meaning |
 //! | --- | --- | --- | --- | --- |
 //! | `time` | f64 | `[T]` | all | output times in s |
-//! | `mesh/vertices` | f64 | `[V, 2]` | all | vertex coordinates in um |
-//! | `mesh/triangles` | u32 | `[N, 3]` | all | vertex indices, counterclockwise |
-//! | `mesh/element` | u64 | `[N]` | all | coarse element id of each finest triangle |
-//! | `mesh/tags/<name>` | u32 | `[k]` or `[k, 2]` | all | area tag: triangle indices; edge tag: vertex index pairs |
+//! | `mesh/vertices` | f64 | `[V, dim]` | all | vertex coordinates in um |
+//! | `mesh/cells` | u32 | `[N, dim + 1]` | all | vertex indices of each triangle (counterclockwise) or tetrahedron (positive volume) |
+//! | `mesh/element` | u64 | `[N]` | all | coarse element id of each finest cell |
+//! | `mesh/tags/<name>` | u32 | `[k]` | all | a tag of the cells (`dim == dimension`): their indices |
+//! | `mesh/facets/<name>` | u32 | `[k, dim]` | all | a tag of the facets (`dim == dimension - 1`): the vertex indices of each facet |
 //! | `fields/<id>` | f64 | `[T, V]` | `[1, V]` | P1 nodal values on the finest mesh |
 //! | `cells/element` | u64 | `[C]` | all | coarse element ids holding cells |
 //! | `cells/<value>` | f64 | `[T, C]` | `[1, C]` | per-element cell value |
-//! | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
+//! | `extents/fields/<id>` | f64 | `[T, 2]` | `[1, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
+//! | `extents/cells/<value>` | f64 | `[T, 2]` | `[1, 2]` | the same of `cells/<value>` |
+//! | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
 //!
 //! Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
-//! undistributed mesh; the id of a finest triangle is `(coarse << (2 * level)) | child bits`. The
-//! triangles of `mesh/triangles` are sorted by that fine id, the vertices are numbered by first
-//! appearance in that order, and `mesh/element` holds the coarse id of each triangle.
+//! undistributed mesh; the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
+//! cells of `mesh/cells` are sorted by that fine id, the vertices are numbered by first
+//! appearance in that order, and `mesh/element` holds the coarse id of each cell.
 //!
-//! Each triangle starts at its vertex with the smallest x (of two with the same x, the smaller
-//! y) and runs counterclockwise. An area tag holds the indices of its triangles ascending; an
-//! edge tag holds its edges as vertex index pairs `[min, max]`, the pairs ascending. A tag of
-//! dimension 0 (points) is not written: no array and no entry of `tags`. `cells/element` is
-//! ascending; a study without cells has an empty `cells/element` (shape `[0]`) and no
-//! `cells/<value>`. `study` and `scene` are the file names of the study and its scene, without
-//! directories. The rows of `fields/<id>` and `cells/<value>` hold the fill value NaN until
-//! their output time is written. The mesh is limited to about 40 million finest triangles: the
-//! writer gathers it onto process 0, and MPI counts the bytes in a 32-bit integer.
+//! Each cell starts at its vertex with the smallest coordinates (by x, then y, then z); a
+//! triangle runs counterclockwise, a tetrahedron `[a, b, c, d]` has a positive volume, `(b - a)
+//! x (c - a) . (d - a)`. A tag of the cells holds their indices ascending; a tag of the facets
+//! holds each facet as its vertex indices ascending, the facets ascending. A tag of a lower
+//! dimension (points; in 3D also edges) is not written: no array and no entry of `tags`.
+//! `cells/element` is ascending; a study without cells has an empty `cells/element` (shape
+//! `[0]`) and no `cells/<value>`. `study` and `scene` are the file names of the study and its
+//! scene, without directories. The rows of `fields/<id>`, `cells/<value>` and their extents hold
+//! the fill value NaN until their output time is written; an output time without a finite value
+//! has the extent `[NaN, NaN]`. The mesh is limited to about 40 million finest cells: the writer
+//! gathers it onto process 0, and MPI counts the bytes in a 32-bit integer.
 //!
 //! `written` is the number of output times reached so far; in a finished run `complete` is true
 //! and `written == times.len()`. The live API (`wasm/js/slidesim.d.ts`) says the same: a created
 //! simulation has `written == 1` (the initial state at `times[0]`), each step reaches one more.
+//!
+//! A store of `result/1` (2D only, before this version) is refused: rerun the study.
 
 use std::collections::HashSet;
 
@@ -42,19 +50,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ContractError, Slide};
 
-pub const RESULT_VERSION: &str = "result/1";
+pub const RESULT_VERSION: &str = "result/2";
+
+/// The version before [`RESULT_VERSION`], refused with what to do.
+const RESULT_VERSION_1: &str = "result/1";
 
 /// The root attributes of `result.zarr`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResultMeta {
-    /// Contract version, exactly `result/1`.
-    #[schemars(extend("const" = "result/1"))]
+    /// Contract version, exactly `result/2`.
+    #[schemars(extend("const" = "result/2"))]
     pub version: String,
     /// The study file the run was made from.
     pub study: String,
     /// The scene file of the study.
     pub scene: String,
+    /// The dimension of the mesh: 2 (triangles) or 3 (tetrahedra).
+    #[schemars(range(min = 2, max = 3))]
+    pub dimension: u32,
     /// Uniform refinements of the mesh beyond the coarse one.
     pub refinements: u32,
     /// Output times in s, strictly increasing; the length of the `time` array.
@@ -67,9 +81,10 @@ pub struct ResultMeta {
     pub fields: Vec<ResultField>,
     /// The per-element cell values stored under `cells/<value>`.
     pub cell_values: Vec<String>,
-    /// The tags stored under `mesh/tags/<name>`.
+    /// The tags stored under `mesh/tags/<name>` (of the cells) and `mesh/facets/<name>` (of the
+    /// facets), sorted by name.
     pub tags: Vec<ResultTag>,
-    /// The raster pyramid under `raster/`, when written.
+    /// The raster pyramid under `raster/`, when written (2D only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster: Option<RasterMeta>,
     /// The slide whose um frame the scene, and so the result, uses; copied from the scene.
@@ -92,8 +107,9 @@ pub struct ResultField {
 #[serde(deny_unknown_fields)]
 pub struct ResultTag {
     pub name: String,
-    /// 2 for an area (triangle indices), 1 for an edge (vertex index pairs).
-    #[schemars(range(min = 1, max = 2))]
+    /// The dimension of what it tags: `dimension` for cells (`mesh/tags/<name>`, cell indices),
+    /// `dimension - 1` for facets (`mesh/facets/<name>`, the vertex indices of each facet).
+    #[schemars(range(min = 1, max = 3))]
     pub dim: u32,
 }
 
@@ -114,14 +130,37 @@ pub struct RasterMeta {
 }
 
 impl ResultMeta {
+    /// The root attributes `value` of a store, read and checked ([`ResultMeta::check`]): the
+    /// version first, so that a store of `result/1`, which has no `dimension`, is refused with
+    /// what to do rather than with the field it lacks.
+    pub fn from_value(value: serde_json::Value) -> Result<ResultMeta, ContractError> {
+        if value.get("version").and_then(|v| v.as_str()) == Some(RESULT_VERSION_1) {
+            return Err(ContractError::Invalid(format!(
+                "{RESULT_VERSION_1} is no longer read: rerun with this slidesim"
+            )));
+        }
+        let meta: ResultMeta = serde_json::from_value(value)
+            .map_err(|e| ContractError::Invalid(format!("result attributes: {e}")))?;
+        meta.check()?;
+        Ok(meta)
+    }
+
     /// Check the rules of the contract; the message names the field.
     pub fn check(&self) -> Result<(), ContractError> {
         let bad = |m: String| Err(ContractError::Invalid(m));
+        if self.version == RESULT_VERSION_1 {
+            return bad(format!(
+                "{RESULT_VERSION_1} is no longer read: rerun with this slidesim"
+            ));
+        }
         if self.version != RESULT_VERSION {
             return Err(ContractError::UnsupportedVersion {
                 found: self.version.clone(),
                 expected: RESULT_VERSION,
             });
+        }
+        if !(2..=3).contains(&self.dimension) {
+            return bad(format!("dimension must be 2 or 3, got {}", self.dimension));
         }
         if self.written > self.times.len() {
             return bad(format!(
@@ -151,11 +190,14 @@ impl ResultMeta {
             }
         }
         let mut names = HashSet::new();
+        let d = self.dimension;
         for t in &self.tags {
-            if !(1..=2).contains(&t.dim) {
+            if !(d - 1..=d).contains(&t.dim) {
                 return bad(format!(
-                    "tag '{}': dim must be 1 or 2, got {}",
-                    t.name, t.dim
+                    "tag '{}': dim must be {} or {d} in a {d}D result, got {}",
+                    t.name,
+                    d - 1,
+                    t.dim
                 ));
             }
             if !names.insert(t.name.as_str()) {
@@ -169,6 +211,9 @@ impl ResultMeta {
             }
         }
         if let Some(r) = &self.raster {
+            if d != 2 {
+                return bad("raster: a 3D result has none (the raster is 2D only)".to_string());
+            }
             if r.levels < 1 {
                 return bad("raster levels must be >= 1".to_string());
             }

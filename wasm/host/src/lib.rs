@@ -54,17 +54,22 @@ pub const PAGE: u64 = 64 * 1024;
 /// The most bytes of slidesim's stdout and stderr each which [`Outputs`] keeps.
 const STDIO_CAPACITY: usize = 1 << 20;
 
-/// The arrays `mesh/*` of `result/1`.
+/// The arrays `mesh/*` of `result/2`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshArrays {
-    /// `mesh/vertices`, `[V, 2]` row by row (um).
+    /// `meta.dimension`: 2 (the browser build runs 2D scenes).
+    pub dimension: usize,
+    /// `mesh/vertices`, `[V, dimension]` row by row (um).
     pub vertices: Vec<f64>,
-    /// `mesh/triangles`, `[N, 3]` row by row.
-    pub triangles: Vec<u32>,
+    /// `mesh/cells`, `[N, dimension + 1]` row by row.
+    pub cells: Vec<u32>,
     /// `mesh/element`, `[N]`.
     pub element: Vec<u64>,
-    /// `mesh/tags/<name>` of each tag of `meta.tags`.
+    /// `mesh/tags/<name>` of each tag of the cells of `meta.tags` (`dim == dimension`).
     pub tags: BTreeMap<String, Vec<u32>>,
+    /// `mesh/facets/<name>` of each tag of the facets of `meta.tags` (`dim == dimension - 1`),
+    /// `[k, dimension]` row by row.
+    pub facets: BTreeMap<String, Vec<u32>>,
 }
 
 /// The arrays of one output time.
@@ -430,25 +435,35 @@ impl Host {
                 })
                 .collect()
         };
-        let (field_ids, cell_values, tags) = (
-            strings("fields")?,
-            strings("cell_values")?,
-            strings("tags")?,
-        );
+        let (field_ids, cell_values) = (strings("fields")?, strings("cell_values")?);
+        let dimension = meta["dimension"]
+            .as_u64()
+            .with_context(|| format!("meta.dimension is no number: {}", meta["dimension"]))?;
+        // The tags of the cells and of the facets, by their `dim`.
+        let mut tags = (BTreeMap::new(), BTreeMap::new());
+        for tag in meta["tags"]
+            .as_array()
+            .context("meta.tags is not an array")?
+        {
+            let (Some(name), Some(dim)) = (tag["name"].as_str(), tag["dim"].as_u64()) else {
+                bail!("meta.tags holds {tag}");
+            };
+            let (map, group) = if dim == dimension {
+                (&mut tags.0, "tags")
+            } else {
+                (&mut tags.1, "facets")
+            };
+            let values = u32s(&self.array(handle, &format!("mesh/{group}/{name}"))?);
+            map.insert(name.to_string(), values);
+        }
         let raster_levels = meta["raster"]["levels"].as_u64();
         let mesh = MeshArrays {
+            dimension: dimension as usize,
             vertices: f64s(&self.array(handle, "mesh/vertices")?),
-            triangles: u32s(&self.array(handle, "mesh/triangles")?),
+            cells: u32s(&self.array(handle, "mesh/cells")?),
             element: u64s(&self.array(handle, "mesh/element")?),
-            tags: tags
-                .iter()
-                .map(|name| {
-                    Ok((
-                        name.clone(),
-                        u32s(&self.array(handle, &format!("mesh/tags/{name}"))?),
-                    ))
-                })
-                .collect::<Result<_>>()?,
+            tags: tags.0,
+            facets: tags.1,
         };
         let time = f64s(&self.array(handle, "time")?);
         let cell_elements = u64s(&self.array(handle, "cells/element")?);

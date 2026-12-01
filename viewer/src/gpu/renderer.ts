@@ -18,7 +18,7 @@ import {
   watchSize,
   WebGPUUnavailableError,
 } from './device'
-import { bounds, normalise, outline, uniqueEdges } from './geometry'
+import { bounds, hasTag, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
 import { MeshPass, source } from './mesh-pass'
 import { SlideLoader, type SlideState } from './slide-loader'
@@ -70,7 +70,7 @@ export interface Renderer {
   slideState(): SlideState
   /** Whether the mesh edges are drawn. */
   setEdges(on: boolean): void
-  /** The tags whose outlines are drawn (names of `mesh.tags`), in `style.ts` `tagColour`. */
+  /** The tags whose outlines are drawn (names of `mesh.tags` and `mesh.facets`), in `style.ts` `tagColour`. */
   setTags(names: readonly string[]): void
   /**
    * Draws on the next animation frame (calls coalesce); resolves once the GPU has done it. While
@@ -176,13 +176,13 @@ class WebGPURenderer implements Renderer {
     this.edgePairs = undefined
     this.outlines.clear()
     this.values = undefined
-    this.tags = this.tags.filter((name) => name in mesh.tags)
+    this.tags = this.tags.filter((name) => hasTag(mesh, name))
     if (this.gpu) this.uploadMesh(this.gpu)
   }
 
   setValues(kind: ValueKind, values: Float64Array): void {
     const mesh = this.requireMesh()
-    const expected = kind === 'nodal' ? mesh.vertices.length / 2 : mesh.triangles.length / 3
+    const expected = kind === 'nodal' ? mesh.vertices.length / 2 : mesh.cells.length / 3
     if (values.length !== expected) {
       throw new Error(
         `${kind} values are one per ${kind === 'nodal' ? 'vertex' : 'triangle'}: ` +
@@ -262,7 +262,7 @@ class WebGPURenderer implements Renderer {
   setTags(names: readonly string[]): void {
     const mesh = this.requireMesh()
     for (const name of names) {
-      if (!(name in mesh.tags)) throw new Error(`the mesh has no tag ${name}`)
+      if (!hasTag(mesh, name)) throw new Error(`the mesh has no tag ${name}`)
     }
     this.tags = [...new Set(names)]
     if (this.gpu) this.uploadLines(this.gpu)
@@ -379,8 +379,8 @@ class WebGPURenderer implements Renderer {
     const mesh = this.mesh
     if (mesh) {
       gpu.positions = storage(gpu.device, 'positions', this.positions)
-      gpu.triangles = storage(gpu.device, 'triangles', mesh.triangles)
-      gpu.mesh.setGeometry(gpu.positions, gpu.triangles, mesh.triangles.length / 3)
+      gpu.triangles = storage(gpu.device, 'triangles', mesh.cells)
+      gpu.mesh.setGeometry(gpu.positions, gpu.triangles, mesh.cells.length / 3)
     }
     this.uploadValues(gpu)
     this.uploadLines(gpu)
@@ -407,7 +407,7 @@ class WebGPURenderer implements Renderer {
       return
     }
     if (this.edges && !gpu.edges) {
-      this.edgePairs ??= uniqueEdges(mesh.triangles, mesh.vertices.length / 2)
+      this.edgePairs ??= uniqueEdges(mesh.cells, mesh.vertices.length / 2)
       gpu.edges = gpu.lines.layer(positions, this.edgePairs, [EDGE_STYLE])
     } else if (!this.edges && gpu.edges) {
       gpu.edges.destroy()
