@@ -71,7 +71,7 @@ const BILE_WALL: u16 = 5;
 const BLOCK: u16 = 6;
 
 /// The face tag of a tree's terminal beads. `B` has none: its tree is closed.
-fn terminal_tag(tree: TreeId) -> u16 {
+pub(crate) fn terminal_tag(tree: TreeId) -> u16 {
     match tree {
         TreeId::A => 1,
         TreeId::P => 2,

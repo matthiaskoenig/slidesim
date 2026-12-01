@@ -4,6 +4,7 @@
 //! the wiring, the tags the study refers to, and the vessel numbers in the quality report.
 #![cfg(feature = "vessels")]
 
+use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
 use contracts::{LengthUnit, MeshSource, SCENE_VERSION, Scene, Units, VesselSize, VesselSpec};
@@ -91,9 +92,9 @@ fn mesh_serial_meshes_a_vessels_scene() {
     assert_eq!(report.below_cutoff, 0);
     assert_eq!(report.unreachable, 0);
     assert_eq!(report.unmeshed_mm3, 0.0);
-    // One terminal per tree, the one its table lists, none swallowed, none reaching outside the
-    // block and none sharing a point with another tree's. The biliary tree is closed and has no
-    // line of its own.
+    // One terminal per tree, none on a dropped branch at a cutoff of 0, none swallowed, none
+    // reaching outside the block and none sharing a point with another tree's. The biliary tree
+    // is closed and has no line of its own.
     let terminals: Vec<(&str, usize, usize, usize, usize, usize)> = report
         .terminals
         .iter()
@@ -101,7 +102,7 @@ fn mesh_serial_meshes_a_vessels_scene() {
             (
                 t.tree.as_str(),
                 t.listed,
-                t.total,
+                t.unmeshed_branch,
                 t.swallowed,
                 t.clipped,
                 t.coincident,
@@ -111,9 +112,9 @@ fn mesh_serial_meshes_a_vessels_scene() {
     assert_eq!(
         terminals,
         [
-            ("A", 1, 1, 0, 0, 0),
-            ("P", 1, 1, 0, 0, 0),
-            ("V", 1, 1, 0, 0, 0)
+            ("A", 1, 0, 0, 0, 0),
+            ("P", 1, 0, 0, 0, 0),
+            ("V", 1, 0, 0, 0, 0)
         ]
     );
     assert!(
@@ -121,6 +122,46 @@ fn mesh_serial_meshes_a_vessels_scene() {
         "{}",
         report.union_mm3
     );
+}
+
+/// A radius cutoff above every vessel of the fixture: no wall is meshed, and every terminal the
+/// table lists still has its bead. The report counts each of them on a branch the cutoff
+/// dropped, and the terminal table holds a row per terminal whose disc area is that of the
+/// vessel it ends and whose bead carries faces of its own.
+#[test]
+fn a_cutoff_above_every_vessel_keeps_the_terminal_table() {
+    let p = Petsc::init(&[]).unwrap();
+    let set = Set::new("table");
+    let mut scene = scene(&set.0, 3);
+    let MeshSource::Vessels(spec) = &mut scene.mesh else {
+        panic!("a vessels scene");
+    };
+    spec.radius_cutoff_um = 1e6;
+    let (_, quality) = mesh_serial(&p, &scene, &mut |_| {}).unwrap();
+    let MeshQuality::Tetrahedra(quality) = quality else {
+        panic!("a vessels scene is a tetrahedral mesh");
+    };
+    let report = quality.vessels.expect("the vessel report");
+    let counted: Vec<(&str, usize, usize, usize)> = (report.terminals.iter())
+        .map(|t| (t.tree.as_str(), t.listed, t.unmeshed_branch, t.swallowed))
+        .collect();
+    assert_eq!(counted, [("A", 1, 1, 0), ("P", 1, 1, 0), ("V", 1, 1, 0)]);
+
+    let trees: Vec<&str> = report.rows.iter().map(|r| r.tree.as_str()).collect();
+    assert_eq!(trees, ["A", "P", "V"]);
+    for row in &report.rows {
+        assert!(row.unmeshed_branch, "{row:?}");
+        let disc = PI * row.radius_um * row.radius_um / 1e6;
+        assert!((row.disc_area_mm2 - disc).abs() < 1e-12 * disc, "{row:?}");
+        assert_eq!(row.bead_radius_um, 500.0, "{row:?}");
+        // No other lumen is left to swallow the bead, so the faces of the whole sphere are
+        // there; a mesh of flat faces inscribed in it falls a little short of its area.
+        let sphere = 4.0 * PI * row.bead_radius_um * row.bead_radius_um / 1e6;
+        assert!(
+            row.bead_area_mm2 > 0.5 * sphere && row.bead_area_mm2 < 1.01 * sphere,
+            "{row:?} against a sphere of {sphere} mm^2"
+        );
+    }
 }
 
 #[test]

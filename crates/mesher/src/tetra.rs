@@ -71,21 +71,52 @@ pub struct VesselReport {
     pub unreachable: usize,
     /// The terminals of each tree that has them, in the order of the trees.
     pub terminals: Vec<TerminalReport>,
+    /// One row per terminal of the mesh, in the order of the terminal table. Left out of the
+    /// serialized quality, which would otherwise carry a row per terminal of a set of 10000;
+    /// `slidesim mesh` writes them to a `terminals.json` of their own.
+    #[serde(skip)]
+    pub rows: Vec<TerminalRow>,
+}
+
+/// One terminal of a vessel mesh, as the file has it and as the mesh has it.
+///
+/// The bead is not the terminal: it is a sphere of a radius the scene chooses, so that the
+/// element size the mesh needs at a terminal does not follow the thinnest vessel of the file.
+/// Its area is therefore not the terminal's own area, and both are given here. A solver which
+/// prescribes a condition at a terminal scales the transfer by `disc_area_mm2 / bead_area_mm2`,
+/// the way a well index corrects a reservoir cell for a wellbore it cannot resolve.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerminalRow {
+    /// The letter of the tree.
+    pub tree: String,
+    /// The terminal node in um, where the file puts it.
+    pub at_um: [f64; 3],
+    /// The radius in um of the segment the terminal ends, which is the true terminal radius.
+    pub radius_um: f64,
+    /// The true exchange area in mm^2, `pi r^2`.
+    pub disc_area_mm2: f64,
+    /// The radius in um of the bead the mesh carves in its place.
+    pub bead_radius_um: f64,
+    /// The area in mm^2 of the faces of the mesh this bead carries. Zero for a bead another
+    /// lumen swallows, which is a boundary condition the run does not have.
+    pub bead_area_mm2: f64,
+    /// Whether the radius cutoff dropped the segment this terminal ends.
+    pub unmeshed_branch: bool,
 }
 
 /// The terminals of one tree: how many there are, and how many of them carry no boundary face of
 /// their own, which is a boundary condition the run does not have. A swallowed terminal is one
-/// another lumen covers, a clipped one is outside the block.
+/// another lumen covers, a clipped one is one whose bead reaches outside the block.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TerminalReport {
     /// The letter of the tree.
     pub tree: String,
-    /// How many terminals the tree's own table lists, before the radius cutoff moved any of
-    /// them up the tree.
+    /// How many terminals the tree's own table lists, which is how many beads it has: the
+    /// radius cutoff neither moves nor removes a terminal.
     pub listed: usize,
-    /// How many terminals the tree has after the cutoff: the leaves of what survived it, its
-    /// root apart.
-    pub total: usize,
+    /// How many of them end a segment the radius cutoff dropped, so that the bead stands in the
+    /// tissue with no lumen of its own leading to it.
+    pub unmeshed_branch: usize,
     /// How many of them another lumen covers.
     pub swallowed: usize,
     /// How many of them reach outside the block.

@@ -248,6 +248,52 @@ fn run_of_a_3d_lobule_stops_at_the_solver() {
     assert!(!out.exists(), "{}", out.display());
 }
 
+/// `slidesim mesh` of a scene of vessel trees writes `terminals.json`: one row per terminal of
+/// the synthetic set, in the order of the trees, each with the place and area of the terminal
+/// itself and the radius and meshed face area of the bead which stands in for it.
+///
+/// The cutoff is above every vessel of the fixture, so the mesh is the three beads alone: the
+/// file is what this test is about, and meshing the walls as well would cost it a minute.
+#[test]
+fn mesh_writes_the_terminal_table_of_a_vessels_scene() {
+    let dir = scratch("mesh_writes_the_terminal_table_of_a_vessels_scene");
+    let set = dir.join("set");
+    vessels::fixture::write_fixture(&set, 1, vessels::fixture::FixtureSchema::Regenerated).unwrap();
+    let scene = dir.join("scene.json");
+    std::fs::write(
+        &scene,
+        serde_json::to_string(&serde_json::json!({
+            "version": "scene/1",
+            "dimension": 3,
+            "units": {"length": "um"},
+            "mesh": {
+                "format": "vessels",
+                "path": set.display().to_string(),
+                "bounds_um": [[-5000.0, -5000.0, -5000.0], [315000.0, 25000.0, 8000.0]],
+                "radius_cutoff_um": 1e6,
+                "size": {"wall_um": 400.0, "interior_um": 10000.0, "bead_um": 500.0}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let run = slidesim(&mesh_args(&scene, &out));
+    assert_success(&run);
+
+    let table = read_json(&out.join("terminals.json"));
+    let rows = table.as_array().unwrap();
+    let trees: Vec<&str> = rows.iter().map(|r| r["tree"].as_str().unwrap()).collect();
+    assert_eq!(trees, ["A", "P", "V"]);
+    for row in rows {
+        assert_eq!(row["bead_radius_um"].as_f64().unwrap(), 500.0, "{row}");
+        assert!(row["unmeshed_branch"].as_bool().unwrap(), "{row}");
+        assert_eq!(row["at_um"].as_array().unwrap().len(), 3, "{row}");
+        assert!(row["disc_area_mm2"].as_f64().unwrap() > 0.0, "{row}");
+        assert!(row["bead_area_mm2"].as_f64().unwrap() > 0.0, "{row}");
+    }
+}
+
 /// A 3D lobule scene which the generator refuses (vessels of 20 um radius 100 um apart, 60 um
 /// between their walls, less than the 70 um of `2 wall_um`) in a study on two processes: process
 /// 0 meshes alone, and both end with exit code 1 and the error, none waiting for the other, and

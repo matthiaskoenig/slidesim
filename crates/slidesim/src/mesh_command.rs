@@ -25,7 +25,10 @@
 //!   largest dihedral angle in degrees and where the smallest is, the share of the dihedral
 //!   angles of at least 15 degrees, the number of pieces, and for a generated mesh the wall
 //!   deviation against the tolerance, and for a mesh of vessel trees the [`mesher::VesselReport`]);
-//!   for a generated mesh the smallest and largest ratio of an edge length to the size field.
+//!   for a generated mesh the smallest and largest ratio of an edge length to the size field;
+//! - `terminals.json`: for a mesh of vessel trees, one [`mesher::TerminalRow`] per terminal:
+//!   where it is, the radius and area of the terminal itself, the radius and the meshed face
+//!   area of the bead which stands in for it, and whether the radius cutoff dropped its branch.
 //!
 //! The quality is printed in one line ([`quality_line`]), as a run prints it for a generated
 //! mesh; before it, for 3D lobules, one line per step of the mesher as it ends (see
@@ -37,7 +40,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use contracts::Scene;
 use mesh::Mesh;
-use mesher::{GeneratedMesh, MeshTag};
+use mesher::{GeneratedMesh, MeshQuality, MeshTag};
 use petsc::Petsc;
 use simulation::quality_line;
 use simulation::vtu::CellWriter;
@@ -65,6 +68,14 @@ pub(crate) fn mesh(petsc: &Petsc, scene_path: &Path, out: &Path) -> Result<()> {
     write("faces.vtu", faces_vtu(&generated))?;
     if let Some(text) = cells_vtu(&generated) {
         write("cells.vtu", text)?;
+    }
+    if let MeshQuality::Tetrahedra(tet) = &quality
+        && let Some(vessels) = &tet.vessels
+    {
+        write(
+            "terminals.json",
+            serde_json::to_string_pretty(&vessels.rows)? + "\n",
+        )?;
     }
     println!("{}", quality_line(&quality));
     Ok(())

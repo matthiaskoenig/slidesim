@@ -622,8 +622,10 @@ pub fn mesh_serial(
                     .collect();
                 mesher::TerminalReport {
                     tree: tree.letter().to_string(),
-                    listed: (set.terminals.iter()).filter(|t| t.tree == tree).count(),
-                    total: mine.len(),
+                    listed: mine.len(),
+                    unmeshed_branch: (mine.iter())
+                        .filter(|&&i| trees.terminals()[i].unmeshed_branch)
+                        .count(),
                     swallowed: mine.iter().filter(|&&i| trees.is_swallowed(i)).count(),
                     clipped: (mine.iter())
                         .filter(|&&i| trees.is_clipped(i, spec.bounds_um))
@@ -631,7 +633,7 @@ pub fn mesh_serial(
                     coincident: mine.iter().filter(|&&i| trees.is_coincident(i)).count(),
                 }
             };
-            let report = mesher::VesselReport {
+            let mut report = mesher::VesselReport {
                 union_mm3: trees.union_volume_um3() / 1e9,
                 unmeshed_mm3: trees.unmeshed_volume_um3() / 1e9,
                 below_cutoff: trees.dropped_below_cutoff(),
@@ -640,6 +642,9 @@ pub fn mesh_serial(
                 terminals: [vessels::TreeId::A, vessels::TreeId::P, vessels::TreeId::V]
                     .map(of_tree)
                     .to_vec(),
+                // Filled once the mesh is there: a bead's area is the area of the faces it
+                // carries, which only the meshed boundary knows.
+                rows: Vec::new(),
             };
             log(&format!(
                 "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
@@ -654,12 +659,12 @@ pub fn mesh_serial(
             ));
             for tree in &report.terminals {
                 log(&format!(
-                    "vessels: tree {}: {} terminals of the {} its table lists, {} swallowed by \
-                     another lumen, {} reaching outside the block, {} sharing a point with \
-                     another tree's",
+                    "vessels: tree {}: {} terminals, {} of them on a branch the cutoff dropped, \
+                     {} swallowed by another lumen, {} reaching outside the block, {} sharing a \
+                     point with another tree's",
                     tree.tree,
-                    tree.total,
                     tree.listed,
+                    tree.unmeshed_branch,
                     tree.swallowed,
                     tree.clipped,
                     tree.coincident
@@ -688,6 +693,21 @@ pub fn mesh_serial(
                 report.unmeshed_mm3,
             ));
             mesh.cell_fields.push(("porosity".to_string(), porosity));
+
+            // The terminal table, which the study needs to scale the transfer at a terminal: the
+            // true area of the terminal against the area of the bead that stands in for it.
+            let bead_areas = trees.bead_areas(&mesh.vertices, &mesh.faces, &mesh.face_tags);
+            report.rows = (trees.terminals().iter().enumerate())
+                .map(|(i, terminal)| mesher::TerminalRow {
+                    tree: terminal.tree.letter().to_string(),
+                    at_um: terminal.at,
+                    radius_um: terminal.r,
+                    disc_area_mm2: std::f64::consts::PI * terminal.r * terminal.r / 1e6,
+                    bead_radius_um: terminal.bead_r,
+                    bead_area_mm2: bead_areas[i] / 1e6,
+                    unmeshed_branch: terminal.unmeshed_branch,
+                })
+                .collect();
             quality.vessels = Some(report);
             Ok((
                 GeneratedMesh::Tetrahedra(mesh),

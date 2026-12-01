@@ -436,6 +436,42 @@ impl Vessels {
         &self.terminals
     }
 
+    /// The area in um^2 of the mesh faces each terminal bead carries, in the order of
+    /// [`Vessels::terminals`].
+    ///
+    /// `face_tags` are the tags [`Vessels::domain`] gave the mesh, so the tag of a face already
+    /// says which tree's beads it can belong to; among those the face goes to the bead whose
+    /// centre is nearest. A face of a bead lies within the chord tolerance of that bead's
+    /// surface, and two beads of one tree are a vessel apart unless the file puts their nodes at
+    /// one point, so the nearest centre is the bead the mesher cut the face from.
+    ///
+    /// A bead with no face of its own gets zero: either another lumen swallows it, or the block
+    /// was clipped through it.
+    pub fn bead_areas(&self, vertices: &[P3], faces: &[[u32; 3]], face_tags: &[u16]) -> Vec<f64> {
+        let mut index: HashMap<u16, RTree<GeomWithData<P3, usize>>> = HashMap::new();
+        for tree in [TreeId::A, TreeId::P, TreeId::V] {
+            let of: Vec<GeomWithData<P3, usize>> = (self.terminals.iter().enumerate())
+                .filter(|(_, terminal)| terminal.tree == tree)
+                .map(|(i, terminal)| GeomWithData::new(terminal.at, i))
+                .collect();
+            if !of.is_empty() {
+                index.insert(crate::domain::terminal_tag(tree), RTree::bulk_load(of));
+            }
+        }
+        let mut areas = vec![0.0; self.terminals.len()];
+        for (face, tag) in faces.iter().zip(face_tags) {
+            let Some(beads) = index.get(tag) else {
+                continue;
+            };
+            let p = face.map(|v| vertices[v as usize]);
+            let mid = scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
+            if let Some(bead) = beads.nearest_neighbor(mid) {
+                areas[bead.data] += triangle_area(p);
+            }
+        }
+        areas
+    }
+
     /// Whether terminal `i` has another lumen just outside its bead, so that the bead does not
     /// reach the boundary of the tissue. Panics if `i` is not a terminal.
     pub fn is_swallowed(&self, i: usize) -> bool {
@@ -620,6 +656,17 @@ fn sub(a: P3, b: P3) -> P3 {
 
 fn scale(a: P3, s: f64) -> P3 {
     [a[0] * s, a[1] * s, a[2] * s]
+}
+
+/// The area of the triangle `p`, half the length of the cross product of two of its edges.
+fn triangle_area(p: [P3; 3]) -> f64 {
+    let (u, v) = (sub(p[1], p[0]), sub(p[2], p[0]));
+    let c = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    0.5 * dot(c, c).sqrt()
 }
 
 fn dot(a: P3, b: P3) -> f64 {
