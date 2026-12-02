@@ -26,7 +26,8 @@ The page's element names that view, and a link to the page with [URL
 parameters](#url-parameters) shows another one of the example:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960"></slidesim-viewer>
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960">
+</slidesim-viewer>
 ```
 
 - [`viewer/app/?time=60&vars=S`](viewer/app/index.html?time=60&vars=S): S after one minute, still
@@ -188,8 +189,8 @@ chunks load beside it). A page embeds it as the viewer's page does:
 
 ```html
 <script type="module" src="viewer/slidesim-viewer.js"></script>
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960" style="height: 600px">
-</slidesim-viewer>
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960"
+                 style="height: 600px"></slidesim-viewer>
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
@@ -275,7 +276,8 @@ jq --arg s "$S" '.scene = "\($s)/scene.json"
   | .cells.model = "\($s)/../../../models/spt_liver_cell.xml"
   | .time.end = 300 | .time.outputs = [0, 60, 120, 180, 240, 300]' \
   "$S/spt_batched.study.json" > /tmp/run281/short.study.json
-taskset -c 0-9 nice -n 10 slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
+taskset -c 0-9 nice -n 10 \
+    slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
 ```
 
 Then the three servers, in a subshell, so that Ctrl-C stops them all (a subshell has no job
@@ -284,8 +286,9 @@ control: its background jobs get the signal with it, and the trap ends what is l
 ```bash
 (
   trap 'kill 0' EXIT
-  node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &   # the slide data: mouse_apap_281mg_m1_he.zarr
-  node scripts/serve.ts /tmp/run281/out 8002 &    # the run: result.zarr
+  # the slide data (mouse_apap_281mg_m1_he.zarr) and the run (result.zarr)
+  node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &
+  node scripts/serve.ts /tmp/run281/out 8002 &
   npx vite --port 5173
 )
 ```
@@ -312,19 +315,20 @@ The site's build in CI puts the viewer's build and the example's store beside th
 
 ```bash
 cargo build --release -p slidesim
-target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out /tmp/example
+target/release/slidesim run \
+    testdata/studies/lobules/viewer_example.study.json --out /tmp/example
 npm ci --prefix viewer
 scripts/viewer/bundle.sh target/viewer app /tmp/example/result.zarr
 python3 -m http.server --directory target/viewer 8000
 # open http://localhost:8000/app/
 ```
 
-The page of the 3D example the same way, its store from 2 processes (`mpiexec`, [Example
-studies](examples.md#3d-lobules)) and the page named:
+The page of the 3D example the same way, its store from 2 processes of 2 threads (`mpiexec`,
+[Example studies](examples.md#3d-lobules)):
 
 ```bash
-mpiexec -n 2 --bind-to none target/release/slidesim run \
-    testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d --threads 2
+mpiexec -n 2 --bind-to none target/release/slidesim run --threads 2 \
+    testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d
 scripts/viewer/bundle.sh target/viewer app3d /tmp/example3d/result.zarr
 # open http://localhost:8000/app3d/
 ```
