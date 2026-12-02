@@ -7,7 +7,8 @@
   canvas always ends on the time the slider shows. The slide of `slide` (a URL) is shown when the
   result lies in its frame, with its pixel size. A 3D result is shown on a slice (`slice`, as the
   URL holds it: `z:150`), which the slice bar moves: every panel shows the same plane, the probe
-  and new pins are points of it, and the pinned points are 3D points (`x,y,z`).
+  and new pins are points of it, and the pinned points are 3D points (`x,y,z`). The time of
+  `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is written.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -59,7 +60,7 @@ import {
   type Pin,
   type Point,
 } from './pins'
-import { nextTime } from './playback'
+import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { useSession } from './session'
 import SliceBar from './SliceBar.vue'
@@ -80,6 +81,8 @@ const props = defineProps<{
   pins?: string | undefined
   /** The slice of a 3D result, as the URL holds it (`z:150`, um); else z at mid-height. */
   slice?: string | undefined
+  /** The time shown, s, as the URL holds it (`900`): the nearest output time; else the first. */
+  time?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -90,6 +93,8 @@ const emit = defineEmits<{
   pins: [pins: string]
   /** The user moved the slice: as the URL holds it. */
   slice: [slice: string]
+  /** The user moved the time (or paused): as the URL holds it, s. */
+  time: [time: string]
 }>()
 
 const source = props.source
@@ -188,6 +193,35 @@ if (props.vars !== undefined && formatVars(selected.value, layers.value) !== pro
 // what the panels share; looping and the edges are the session's (they stay for the next store)
 const session = useSession()
 const t = ref(0)
+// the time of `time`: the output time nearest it (the run's nearest end outside it), shown once
+// it is written; until then the last written one, as a growing run reaches it. A move of the
+// time by the user, or playback, ends the wait.
+/** The index of the output time asked for and not written yet. */
+let wanted: number | undefined
+/** Shows the time of `text` (s), as far as it is written. */
+function askTime(text: string | undefined): void {
+  const seconds = parseTime(text)
+  const index = seconds === undefined ? undefined : snapTime(source.times, seconds)
+  // a time snapped, or one which is no time, leaves the address as the view shows it
+  const shown = index === undefined ? '' : formatTimeParam(source.times[index] ?? 0)
+  if (text !== undefined && shown !== text) emit('time', shown)
+  wanted = index
+  reachTime()
+}
+/** The time asked for, or the last written before it; done once it is written. */
+function reachTime(): void {
+  if (wanted === undefined) return
+  t.value = Math.min(wanted, Math.max(written.value - 1, 0))
+  if (wanted < written.value) wanted = undefined
+}
+/** The time shown as the URL holds it, s. */
+const timeText = () => formatTimeParam(source.times[t.value] ?? 0)
+/** The user moved the time: shown and reported. */
+function moveTime(next: number): void {
+  wanted = undefined
+  t.value = next
+  if (!playing.value) emit('time', timeText())
+}
 const opacity = ref(1)
 const edges = toRef(session, 'edges')
 // in the store's order; a 3D result's slice outlines the tags of the facets (the walls)
@@ -201,6 +235,18 @@ const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(n
 // the outlines of the walls (the tags of the edges) are on at first, the areas off
 const tags = ref(mesh.facets.map((tag) => tag.name))
 const playing = ref(false)
+// playing ends the wait for a time asked for; pausing reports the time playback stopped at
+watch(playing, (on) => {
+  if (on) wanted = undefined
+  else emit('time', timeText())
+})
+askTime(props.time)
+watch(
+  () => props.time,
+  (text) => {
+    if ((text ?? '') !== timeText()) askTime(text)
+  },
+)
 const loop = toRef(session, 'loop')
 const speed = ref(2)
 const camera = new CameraLink()
@@ -478,8 +524,10 @@ const offChange = source.on('change', () => {
   const was = written.value
   meta.value = source.meta
   written.value = source.written()
-  // at the last written time, the view follows the new ones
-  if (!playing.value && was > 0 && t.value === was - 1 && written.value > was) {
+  // the time asked for once it is written; else, at the last written time, the view follows
+  // the new ones
+  if (wanted !== undefined) reachTime()
+  else if (!playing.value && was > 0 && t.value === was - 1 && written.value > was) {
     t.value = written.value - 1
   }
 })
@@ -763,14 +811,15 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       @update:plane="moveSlice"
     />
     <TimeBar
-      v-model:t="t"
       v-model:playing="playing"
       v-model:loop="loop"
       v-model:speed="speed"
+      :t="t"
       class="times"
       :times="source.times"
       :written="written"
       :unit="unit"
+      @update:t="moveTime"
     />
     <aside class="side">
       <div class="legends">

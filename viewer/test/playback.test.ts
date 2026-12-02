@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { nextTime } from '../src/ui/playback'
+import { formatTimeParam, nextTime, parseTime, snapTime } from '../src/ui/playback'
 
 describe('the playback step', () => {
   test('steps_to_the_next_written_time', () => {
@@ -23,5 +23,43 @@ describe('the playback step', () => {
   test('nothing_to_play_with_fewer_than_two_times', () => {
     expect(nextTime(0, 1, true)).toBeUndefined()
     expect(nextTime(0, 0, true)).toBeUndefined()
+  })
+})
+
+describe('the time of ?time=', () => {
+  const times = [0, 120, 240, 360, 1800]
+
+  test('snaps_to_the_nearest_output_time', () => {
+    expect(snapTime(times, 240)).toBe(2)
+    expect(snapTime(times, 250)).toBe(2)
+    expect(snapTime(times, 350)).toBe(3)
+    expect(snapTime(times, 1000)).toBe(3)
+    expect(snapTime(times, 1100)).toBe(4)
+    // halfway between two: the earlier
+    expect(snapTime(times, 60)).toBe(0)
+    expect(snapTime(times, 180)).toBe(1)
+  })
+
+  test('a_time_outside_the_run_snaps_to_its_nearest_end', () => {
+    expect(snapTime(times, -5)).toBe(0)
+    expect(snapTime(times, 1e9)).toBe(4)
+    expect(snapTime([600], 0)).toBe(0)
+    expect(snapTime([], 10)).toBeUndefined()
+  })
+
+  test('parses_seconds_and_refuses_the_rest', () => {
+    expect(parseTime('900')).toBe(900)
+    expect(parseTime(' 90.5 ')).toBe(90.5)
+    expect(parseTime('-3')).toBe(-3)
+    for (const text of ['', ' ', 'abc', '12s', 'Infinity', 'NaN', null, undefined]) {
+      expect(parseTime(text)).toBeUndefined()
+    }
+  })
+
+  test('formats_seconds_without_float_noise', () => {
+    expect(formatTimeParam(900)).toBe('900')
+    expect(formatTimeParam(0.5)).toBe('0.5')
+    expect(formatTimeParam(0.1 + 0.2)).toBe('0.3')
+    expect(formatTimeParam(0)).toBe('0')
   })
 })

@@ -1,11 +1,11 @@
 <!--
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
-  slice="z:150">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`, `?vars=`,
-  `?pins=` and `?slice=`). It opens the result/2 store at `result` and shows it, a 3D store on its
+  slice="z:150" time="900">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`,
+  `?vars=`, `?pins=`, `?slice=` and `?time=`). It opens the result/2 store at `result` and shows it, a 3D store on its
   slice; without one, or when it cannot be opened, it asks for a store's URL. With
   `live="<url>"` it runs the lobule demo of the bundle at that URL instead and shows its frames as
   they are computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the
-  pinned points, the slice and the session's choices (looping, edges, each variable's colormap and range mode)
+  pinned points, the slice, the time and the session's choices (looping, edges, each variable's colormap and range mode)
   stay as stores open and runs start.
 -->
 <script setup lang="ts">
@@ -29,6 +29,8 @@ const props = defineProps<{
   pins?: string
   /** The slice of a 3D result (`z:150`, um); else z at mid-height. */
   slice?: string
+  /** The time shown, s (`900`): the nearest output time; else the first. */
+  time?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -52,6 +54,8 @@ const emit = defineEmits<{
   pins: [pins: string]
   /** The user moved the slice: as `slice` takes it. */
   slice: [slice: string]
+  /** The user moved the time: as `time` takes it. */
+  time: [time: string]
 }>()
 
 // looping, the edges and each variable's colormap and range mode, kept as stores open and runs
@@ -89,6 +93,17 @@ watch(
 function onSlice(next: string): void {
   slice.value = next
   emit('slice', next)
+}
+
+/** The time now, s: kept when another store opens (snapped to its output times). */
+const time = ref(props.time)
+watch(
+  () => props.time,
+  (next) => (time.value = next),
+)
+function onTime(next: string): void {
+  time.value = next
+  emit('time', next)
 }
 
 const url = ref(props.result ?? '')
@@ -191,9 +206,11 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :vars="vars"
       :pins="pins"
       :slice="slice"
+      :time="time"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
+      @time="onTime"
       @status="(s) => (status = s)"
       @error="fail"
     />

@@ -15,10 +15,24 @@ loads only what it shows: one output time of one field is one chunk of the store
 The viewer's page opens an example: the SPT study on the default lobule
 (`testdata/studies/lobules/viewer_example.study.json`, that of `spt_1h.study.json` for 30 min with
 an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
-the SPT model in each of the 5,902 elements at 31 output times. The site's build in CI runs it
-with the native slidesim and publishes its store beside the page, `viewer/app/example/result.zarr`
-(about 15 MB, of which the first view loads 150 kB, the mesh and one output time of S, and the
-range of S over all times from its extents); nothing of it is in the repository.
+the SPT model in each of the 5,902 elements at 31 output times. It opens on S and P at 16 min,
+when S has filled the lobule from the portal veins and P, made by the cells, rises towards the
+central vein. The site's build in CI runs it with the native slidesim and publishes its store
+beside the page, `viewer/app/example/result.zarr` (about 15 MB, of which the first view loads 190
+kB: the mesh, S and P at the time shown, and their range over all times from the extents);
+nothing of it is in the repository.
+
+The page's element names that view, and a link to the page with [URL
+parameters](#url-parameters) shows another one of the example:
+
+```html
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960"></slidesim-viewer>
+```
+
+- [`viewer/app/?time=60&vars=S`](viewer/app/index.html?time=60&vars=S): S after one minute, still
+  coming in from the portal veins;
+- [`viewer/app/?time=1800&vars=P,protein`](viewer/app/index.html?time=1800&vars=P,protein): P
+  and the zonated CYP2E1 of the cells at the end.
 
 ## The 3D example
 
@@ -26,11 +40,21 @@ range of S over all times from its extents); nothing of it is in the repository.
 study on a 3D lobule (`testdata/studies/lobules3d/viewer_example.study.json`, one lobule 300 um
 high in 130,505 tetrahedra, [Example studies](examples.md#3d-lobules)), 30 min with an output
 every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown on
-the slice across z at mid-height, z = 150 um ([3D results](#3d-results)). The site's build in CI
-runs it with the native slidesim on 2 processes of 2 threads (2.2 min on 4 CPUs of a workstation,
-[The native 3D examples](results/2026-12-lobule-3d-examples.md); at most 20 min on the runner) and publishes its store beside the page, `viewer/app3d/example/result.zarr` (about
-157 MB, at most 200 MB, of which the first view loads 2.4 MB, the mesh and one output time of S,
-and the range of S over all times from its extents; most of the store is the cell values).
+the slice across z at mid-height, z = 150 um ([3D results](#3d-results)), on S and P at 16 min as
+the 2D example. The site's build in CI runs it with the native slidesim on 2 processes of 2
+threads (2.2 min on 4 CPUs of a workstation, [The native 3D
+examples](results/2026-12-lobule-3d-examples.md); at most 20 min on the runner) and publishes its
+store beside the page, `viewer/app3d/example/result.zarr` (about 157 MB, at most 200 MB, most of it
+the cell values; the first view loads 2.7 MB: the mesh, S and P at the time shown, and their range
+over all times from the extents). Its element is that of the 2D page, and its links take the slice
+as well:
+
+- [`viewer/app3d/?slice=x:0&time=960&vars=P`](viewer/app3d/index.html?slice=x:0&time=960&vars=P):
+  P on the slice x = 0 through the central vein, from the portal walls to the central wall over the
+  whole height;
+- [`viewer/app3d/?slice=y:0&time=1800&vars=protein`](viewer/app3d/index.html?slice=y:0&time=1800&vars=protein):
+  the zonated CYP2E1 of the cells on the slice y = 0, from 0.1 at the border of the lobule to 1 at
+  the central vein.
 
 ## What it shows
 
@@ -61,7 +85,8 @@ and the range of S over all times from its extents; most of the store is the cel
   click fits the scene again. In any panel: the others follow.
 - **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
   after the last written time, the first again; off, playback stops at the last), the speed in
-  output times per second, and the time shown with its unit.
+  output times per second, and the time shown with its unit. Moving the time, or pausing, puts it
+  into the URL (`?time=`), so that the view can be linked.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
   other panels mark the point).
 - **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
@@ -123,8 +148,10 @@ The CPU slice of `viewer/src/slice/slice.ts` is the exact reference of the GPU's
 The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
 
 - `?result=<url>`: the store to open instead of the page's example, its `result.zarr`, absolute or
-  relative to the page. A store of another origin needs a server which allows it (CORS), as
-  `scripts/serve.ts` does (see [A real slide, locally](#a-real-slide-locally)).
+  relative to the page, which opens without the view of the example (its variables and its time),
+  at its first time on its first variable unless the other parameters say otherwise. A store of
+  another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
+  slide, locally](#a-real-slide-locally)).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
   (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
@@ -139,13 +166,17 @@ The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
 - `?slice=z:150`: the slice of a 3D result, its axis and its position in um, rounded to 0.1 um;
   without it z at mid-height. A position beyond the mesh is taken as its bound. Moving the slice
   updates it; a 2D result ignores it.
+- `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
+  as near), a time before the first or after the last the run's first or last; without it, or
+  with one which is no number, the first. A store still written shows its last written time until
+  that one is written. Moving the time, or pausing, updates it.
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field goes into the URL, so that a reload or a link shows it again. The live page
-takes `?vars=` and `?pins=` as well (each run starts with the variables chosen and the points
-pinned, whose time courses grow as the frames are computed), and has parameters of its own,
+takes `?vars=` and `?pins=` as well, not `?time=` (each run starts with the variables chosen and the
+points pinned, whose time courses grow as the frames are computed), and has parameters of its own,
 `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
 times computed so far.
 
@@ -157,27 +188,31 @@ chunks load beside it). A page embeds it as the viewer's page does:
 
 ```html
 <script type="module" src="viewer/slidesim-viewer.js"></script>
-<slidesim-viewer result="example/result.zarr" style="height: 600px"></slidesim-viewer>
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960" style="height: 600px">
+</slidesim-viewer>
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
-takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live
-mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`,
-when a store is opened from its own form, `vars`, with the variables in `detail[0]`, when the user
-changes them (and once at first when `vars` names variables the store does not have), and `pins`,
-with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or removes one
-(and once at first when points of `pins` are dropped), and `slice`, with the slice in `detail[0]`,
-when the user moves it (and once at first when `slice` was beyond the mesh or no slice); points
-and slices the page sets are shown without one.
-The element holds the viewer in an open shadow root: the page's styles do not reach it and its
-styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
-(`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
-that a page which themes those themes the viewer too. It follows the page's `color-scheme`. It fills
-the height its page gives it; narrower than 720 px (its own width) it stacks the toolbar, the mesh,
-the slice bar of a 3D result, the time bar and the legend with the probe, and needs the height
-they take, so that a page leaves its height free there, as the viewer's page does. All panels of a
-viewer draw with one WebGPU device, which the viewers of a page share.
+takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
+`?time=` takes it), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
+live mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in
+`detail[0]`, when a store is opened from its own form, `vars`, with the variables in `detail[0]`,
+when the user changes them (and once at first when `vars` names variables the store does not have),
+`pins`, with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or
+removes one (and once at first when points of `pins` are dropped), `slice`, with the slice in
+`detail[0]`, when the user moves it (and once at first when `slice` was beyond the mesh or no
+slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user moves the time or
+pauses (and once at first when `time` was no output time: the one shown, or empty for none); points,
+slices and times the page sets are shown without one. The element holds the viewer in an open shadow
+root: the page's styles do not reach it and its styles do not leave it, but for the colours, which
+it reads from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent`
+and the others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too.
+It follows the page's `color-scheme`. It fills the height its page gives it; narrower than 720 px
+(its own width) it stacks the toolbar, the mesh, the slice bar of a 3D result, the time bar and the
+legend with the probe, and needs the height they take, so that a page leaves its height free there,
+as the viewer's page does. All panels of a viewer draw with one WebGPU device, which the viewers of
+a page share.
 
 ## Slides
 

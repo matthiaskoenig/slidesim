@@ -1,13 +1,14 @@
 // The viewer's page of the site (docs/viewer/app) in Chromium, as scripts/viewer/bundle.sh
 // assembles it and GitHub Pages serves it, with a synthetic store as its example (the docs
-// workflow bundles a run of slidesim): it opens its example by default, the store and the slide
-// of its URL parameters otherwise (the slide's tiles drawn), takes the colour scheme of the
+// workflow bundles a run of slidesim): it opens its example by default, on S and P at the time
+// its page names, the store and the slide of its URL parameters otherwise (at their first time,
+// the slide's tiles drawn), takes the colour scheme of the
 // documentation's palette (its own site's, also inside the element's shadow root, so in the
 // built bundle), and holds at 390 px without horizontal scroll. The page of the 3D example
-// (docs/viewer/app3d) opens its store on the slice at mid-height: the 3D fixture, or the store of
-// `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json which
-// SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it. The site
-// is served under /slidesim/, as GitHub Pages serves a project site.
+// (docs/viewer/app3d) opens its store on the slice at mid-height, at the same time: the 3D
+// fixture, or the store of `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json
+// which SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it.
+// The site is served under /slidesim/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,7 +32,16 @@ const BUNDLE_MS = 120_000
 const SITE3D_STORE_ENV = 'SLIDESIM_VIEWER_SITE3D_STORE'
 
 /** The output times of the example, and of the other store, s. */
-const EXAMPLE_TIMES = [0, 60, 120, 180]
+const EXAMPLE_TIMES = [0, 480, 960, 1440]
+/** The time (s) and the variables the pages open their example at (docs/viewer/app*). */
+const EXAMPLE_TIME = 960
+const EXAMPLE_VARS = ['S', 'P']
+/** What the panels show of an example of `times` as it opens. */
+function exampleDrawn(times: ArrayLike<number>): string {
+  const t = Array.from(times).indexOf(EXAMPLE_TIME)
+  if (t < 0) throw new Error(`the example has no output time ${String(EXAMPLE_TIME)} s`)
+  return EXAMPLE_VARS.map((id) => `field:${id}@${String(t)}`).join(' ')
+}
 const OTHER_TIMES = [0, 600]
 
 /** The one colour of the synthetic slide. */
@@ -138,12 +148,19 @@ test.afterEach(() => {
   expect(errors).toEqual([])
 })
 
-/** Opens the viewer's page with `query` and waits for its first frame (field S at time 0). */
-async function openPage(page: Page, query = ''): Promise<void> {
+/**
+ * Opens the viewer's page with `query` and waits for its first frames, `drawn` (the example's
+ * view by default).
+ */
+async function openPage(
+  page: Page,
+  query = '',
+  drawn = exampleDrawn(EXAMPLE_TIMES),
+): Promise<void> {
   await page.goto(`${server.url}slidesim/viewer/app/${query}`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
-  await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0')
+  await expect(viewer).toHaveAttribute('data-drawn', drawn)
   await expect(viewer).toHaveAttribute('data-busy', 'false')
 }
 
@@ -160,6 +177,9 @@ test('site_page_opens_its_example', async ({ page }) => {
   await expect(page.locator('body > header h1')).toHaveText('Viewer')
   await expect(page.getByRole('link', { name: 'about the viewer' })).toHaveAttribute('href', '../')
   await expect(page.locator('.head .status')).toHaveText(`${String(EXAMPLE_TIMES.length)} times`)
+  await expect(page.getByRole('slider', { name: 'Time' })).toHaveValue(
+    String(EXAMPLE_TIMES.indexOf(EXAMPLE_TIME)),
+  )
   // the example stays out of the URL: a link to the page is a link to whatever it shows first
   expect(new URL(page.url()).search).toBe('')
   // the viewer fills the page below its header, without scroll
@@ -170,11 +190,16 @@ test('site_page_opens_its_example', async ({ page }) => {
 })
 
 test('site_page_opens_the_store_and_slide_of_its_url', async ({ page }) => {
-  await openPage(page, `?result=${encodeURIComponent('../../stores/other/result.zarr')}`)
+  // another store opens without the example's view: its first time, its first variable
+  await openPage(
+    page,
+    `?result=${encodeURIComponent('../../stores/other/result.zarr')}`,
+    'field:S@0',
+  )
   await expect(page.locator('.head .status')).toHaveText(`${String(OTHER_TIMES.length)} times`)
   const result = `${server.url}slidesim/stores/small/result.zarr`
   const slide = `${server.url}slidesim/slides/small.zarr`
-  await openPage(page, `?${new URLSearchParams({ result, slide }).toString()}`)
+  await openPage(page, `?${new URLSearchParams({ result, slide }).toString()}`, 'field:S@0')
   await expect(page.getByRole('checkbox', { name: 'Slide' })).toBeChecked()
   await expect(page.locator('.slide-name')).toHaveText('small')
   await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false', { timeout: 30_000 })
@@ -245,7 +270,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.keyboard.press('End')
       await expect(page.locator('.viewer')).toHaveAttribute(
         'data-drawn',
-        `field:S@${String(EXAMPLE_TIMES.length - 1)}`,
+        EXAMPLE_VARS.map((id) => `field:${id}@${String(EXAMPLE_TIMES.length - 1)}`).join(' '),
       )
       expect(await noScroll(page)).toBe(true)
     })
@@ -265,23 +290,31 @@ test('site_3d_example_opens', async ({ page }) => {
     'href',
     '../#the-3d-example',
   )
-  // its store on the slice across z at mid-height, the first time of S
+  // its store on the slice across z at mid-height, S and P at the example's time
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
-  await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0', { timeout: 60_000 })
-  await expect(viewer).toHaveAttribute('data-drawn-slice', `z:${String(mid)}`)
+  await expect(viewer).toHaveAttribute('data-drawn', exampleDrawn(store.times), {
+    timeout: 60_000,
+  })
+  await expect(viewer).toHaveAttribute(
+    'data-drawn-slice',
+    EXAMPLE_VARS.map(() => `z:${String(mid)}`).join(' '),
+  )
   await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
   await expect(page.locator('.head .status')).toHaveText(`${String(store.times.length)} times`)
   await expect(page.getByRole('radio', { name: 'z' })).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByLabel('Slice position, µm')).toHaveValue(String(mid))
-  // the slice is drawn: much of the stage is not its background (its top left)
-  const png = PNG.sync.read(await page.locator('.mesh-view canvas').screenshot())
-  const bg = png.data.subarray(0, 3).join()
-  let drawn = 0
-  for (let k = 0; k < png.data.length; k += 4) {
-    if (png.data.subarray(k, k + 3).join() !== bg) drawn++
+  // the slice is drawn in each panel: much of the stage is not its background (its top left)
+  for (const panel of EXAMPLE_VARS.keys()) {
+    const canvas = page.locator('.mesh-view canvas').nth(panel)
+    const png = PNG.sync.read(await canvas.screenshot())
+    const bg = png.data.subarray(0, 3).join()
+    let drawn = 0
+    for (let k = 0; k < png.data.length; k += 4) {
+      if (png.data.subarray(k, k + 3).join() !== bg) drawn++
+    }
+    expect(drawn / (png.width * png.height)).toBeGreaterThan(0.3)
   }
-  expect(drawn / (png.width * png.height)).toBeGreaterThan(0.3)
   // the example and its slice stay out of the URL
   expect(new URL(page.url()).search).toBe('')
   // the viewer fills the page below its header

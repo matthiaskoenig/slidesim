@@ -97,6 +97,26 @@ test.afterAll(async () => {
 let copies = 0
 
 /**
+ * The run of the copy `store` of `partial` goes on to the 4 written times of `partial-next`: the
+ * chunks first, the root attributes last (as slidesim run writes them).
+ */
+async function growPartial(store: string): Promise<void> {
+  const next = join(dir, 'partial-next/result.zarr')
+  for (const array of [
+    'fields/S',
+    'fields/P',
+    `cells/${FIXTURE_CELL_VALUE}`,
+    'extents/fields/S',
+    'extents/fields/P',
+    `extents/cells/${FIXTURE_CELL_VALUE}`,
+  ]) {
+    await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
+  }
+  await writeFile(join(store, 'zarr.json.tmp'), await readFile(join(next, 'zarr.json')))
+  await rename(join(store, 'zarr.json.tmp'), join(store, 'zarr.json'))
+}
+
+/**
  * A place of the test's own for the store `name`: its directory and its URL; with `copy` (the
  * default), a copy of the store as beforeAll wrote it (which no test changes) is there.
  */
@@ -419,20 +439,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect(timeText(page)).toHaveText(formatTime(60, UNIT))
     await expect(page.locator('.time-end')).toHaveText(formatTime(60, UNIT))
 
-    // the run goes on: the chunks first, the root attributes last (as slidesim run writes them)
-    const next = join(dir, 'partial-next/result.zarr')
-    for (const array of [
-      'fields/S',
-      'fields/P',
-      `cells/${FIXTURE_CELL_VALUE}`,
-      'extents/fields/S',
-      'extents/fields/P',
-      `extents/cells/${FIXTURE_CELL_VALUE}`,
-    ]) {
-      await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
-    }
-    await writeFile(join(store, 'zarr.json.tmp'), await readFile(join(next, 'zarr.json')))
-    await rename(join(store, 'zarr.json.tmp'), join(store, 'zarr.json'))
+    await growPartial(store)
     await page.getByRole('button', { name: 'Refresh' }).click()
     await expect(timeSlider(page)).toHaveAttribute('max', '3')
     await expect(page.locator('.status')).toHaveText('4 of 5 times written')
@@ -440,6 +447,58 @@ test.describe('the shell on a synthetic store', () => {
     await drawn(page, 'field:S', 3)
     await expect(timeText(page)).toHaveText(formatTime(180, UNIT))
     await expect(viewer).toHaveAttribute('data-state', 'ready')
+  })
+
+  test('time_of_the_url_is_shown_and_follows_the_view', async ({ page }) => {
+    const urlTime = () => new URL(page.url()).searchParams.get('time')
+    const at = async (store: string, time: string) => {
+      await page.goto(`/?result=${encodeURIComponent(store)}&time=${time}`)
+      await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    }
+    // without one, the first time, and none in the URL
+    await open(page)
+    expect(urlTime()).toBeNull()
+    // an output time: shown at once, the URL as it was
+    await at(gridUrl, '180')
+    await drawn(page, 'field:S', 3)
+    await expect(timeSlider(page)).toHaveValue('3')
+    await expect(timeText(page)).toHaveText(formatTime(180, UNIT))
+    expect(urlTime()).toBe('180')
+    // between two: the nearest, which the URL then holds; beyond the run: its end
+    await at(gridUrl, '100')
+    await drawn(page, 'field:S', 2)
+    await expect(timeText(page)).toHaveText(formatTime(120, UNIT))
+    await expect.poll(urlTime).toBe('120')
+    await at(gridUrl, '1e9')
+    await drawn(page, 'field:S', 4)
+    await expect.poll(urlTime).toBe('240')
+    // no time: the first, and the URL without it
+    await at(gridUrl, 'soon')
+    await drawn(page, 'field:S', 0)
+    await expect.poll(urlTime).toBeNull()
+    // moving the time puts it into the URL, by the keys and by playback paused
+    await timeSlider(page).focus()
+    await page.keyboard.press('ArrowRight')
+    await drawn(page, 'field:S', 1)
+    await expect.poll(urlTime).toBe('60')
+    await page.keyboard.press('End')
+    await drawn(page, 'field:S', 4)
+    await expect.poll(urlTime).toBe('240')
+    await page.getByRole('button', { name: 'Play' }).click()
+    await page.getByRole('button', { name: 'Pause' }).click()
+    const shown = Number(await timeSlider(page).inputValue())
+    await expect.poll(urlTime).toBe(String(TIMES[shown]))
+
+    // a run still written: the last written time until the one asked for is written
+    const { store, url } = await ownStore('partial')
+    await at(url, '180')
+    await drawn(page, 'field:S', 1)
+    expect(urlTime()).toBe('180')
+    await growPartial(store)
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await drawn(page, 'field:S', 3)
+    await expect(timeText(page)).toHaveText(formatTime(180, UNIT))
+    expect(urlTime()).toBe('180')
   })
 
   test('a_failed_refresh_shows_over_the_canvas', async ({ page }) => {

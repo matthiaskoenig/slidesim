@@ -1,5 +1,5 @@
 // The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>" vars="S,P"
-// pins="x1,y1;x2,y2" slice="z:150">`
+// pins="x1,y1;x2,y2" slice="z:150" time="900">`
 // or, in live mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the
 // shell and its styles: a page embeds the viewer without its styles reaching the page or the
 // page's reaching it (but for the theme tokens, `theme.css`).
@@ -22,6 +22,8 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   pins?: string
   /** The slice of a 3D result: the axis and the position, um, to 0.1 um (`z:150`). */
   slice?: string
+  /** The time shown, s (`900`): the nearest output time, once written; else the first. */
+  time?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo: live mode (`result` and `slide` unused). */
@@ -33,12 +35,13 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 }
 
 /**
- * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice` and
- * `theme`; `live` and `workers` for live mode. It dispatches `open`, with the URL in `detail[0]`,
+ * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice`,
+ * `time` and `theme`; `live` and `workers` for live mode. It dispatches `open`, with the URL in `detail[0]`,
  * when a store is opened from the viewer's own form, `vars`, with the variables as `vars` takes
  * them in `detail[0]`, when the user changes them, `pins`, with the points as `pins` takes them,
- * when the user pins or removes one, and `slice`, with the slice as `slice` takes it, when the
- * user moves the slice of a 3D result.
+ * when the user pins or removes one, `slice`, with the slice as `slice` takes it, when the user
+ * moves the slice of a 3D result, and `time`, with the time as `time` takes it, when the user
+ * moves the time or pauses.
  */
 export const SlidesimViewerElement = build()
 
