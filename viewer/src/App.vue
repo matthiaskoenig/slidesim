@@ -1,13 +1,14 @@
 <!--
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
-  slice="z:150" time="960">` (element.ts), and the app's page (main.ts, with `?result=`,
-  `?slide=`, `?vars=`, `?pins=`, `?slice=` and `?time=`). It opens the result/2 store at `result`
-  and shows it, a 3D store on its slice; without one, or when it cannot be opened, it asks for a
+  slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
+  `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
+  `?cam=`, `?clip=` and `?side=`). It opens the result/2 store at `result` and shows it, a 3D store
+  on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
   computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points,
-  the slice, the time and the session's choices (looping, edges, each variable's colormap and range
-  mode) stay as stores open and runs start.
+  the slice, the time, the 3D view and the session's choices (looping, edges, each variable's
+  colormap and range mode) stay as stores open and runs start.
 -->
 <script setup lang="ts">
 import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'
@@ -32,6 +33,16 @@ const props = defineProps<{
   slice?: string
   /** The time shown, s (`960`): the nearest output time; else the first. */
   time?: string
+  /** The view of a 3D result: `3d`, else the 2D slice. */
+  view?: string
+  /** The mode of the 3D view: `cutaway`. */
+  mode?: string
+  /** The camera of the 3D view (`tx,ty,tz,yaw,pitch,distance`, um and degrees); else the default. */
+  cam?: string
+  /** The clip of the 3D view by the slice's plane: `on` (else) or `off`. */
+  clip?: string
+  /** The side of the plane the clip of the 3D view keeps: `below` (else) or `above`. */
+  side?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -59,6 +70,13 @@ const emit = defineEmits<{
   slice: [slice: string]
   /** The user moved the time: as `time` takes it. */
   time: [time: string]
+  /** The user chose the view, the mode of the 3D view, its clip or its side, or moved its
+   * camera: as `view`, `mode`, `clip`, `side` and `cam` take them. */
+  view: [view: string]
+  mode: [mode: string]
+  cam: [cam: string]
+  clip: [clip: string]
+  side: [side: string]
   /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */
   scene: [scene: string]
 }>()
@@ -109,6 +127,53 @@ watch(
 function onTime(next: string): void {
   time.value = next
   emit('time', next)
+}
+
+/** The 3D view now: kept when another store opens (a 2D one has none). */
+const view = ref(props.view)
+const mode = ref(props.mode)
+const cam = ref(props.cam)
+const clip = ref(props.clip)
+const side = ref(props.side)
+watch(
+  () => props.view,
+  (next) => (view.value = next),
+)
+watch(
+  () => props.mode,
+  (next) => (mode.value = next),
+)
+watch(
+  () => props.cam,
+  (next) => (cam.value = next),
+)
+watch(
+  () => props.clip,
+  (next) => (clip.value = next),
+)
+watch(
+  () => props.side,
+  (next) => (side.value = next),
+)
+function onView(next: string): void {
+  view.value = next
+  emit('view', next)
+}
+function onMode(next: string): void {
+  mode.value = next
+  emit('mode', next)
+}
+function onCam(next: string): void {
+  cam.value = next
+  emit('cam', next)
+}
+function onClip(next: string): void {
+  clip.value = next
+  emit('clip', next)
+}
+function onSide(next: string): void {
+  side.value = next
+  emit('side', next)
 }
 
 const url = ref(props.result ?? '')
@@ -216,10 +281,20 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :pins="pins"
       :slice="slice"
       :time="time"
+      :view="view"
+      :mode="mode"
+      :cam="cam"
+      :clip="clip"
+      :side="side"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
       @time="onTime"
+      @view="onView"
+      @mode="onMode"
+      @cam="onCam"
+      @clip="onClip"
+      @side="onSide"
       @status="(s) => (status = s)"
       @error="fail"
     />

@@ -20,6 +20,14 @@ import {
 } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
+import {
+  corners,
+  defaultOrbit,
+  parseOrbit,
+  project,
+  type Orbit,
+  type Vec3,
+} from '../src/gpu3d/orbit'
 import { tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
 import { tetLocator } from '../src/slice/locate3d'
@@ -644,3 +652,499 @@ test.describe('the shell on the tiny 3D lobule of slidesim run', () => {
 async function review(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   await writeFile(testInfo.outputPath(name), await page.screenshot({ fullPage: true }))
 }
+
+// The 3D view: the switch in the slice bar, the orbit camera the panels share, the clip by the
+// slice's plane, pins on the surface, and the view in the URL.
+const CANVAS3D = '.mesh-view3d canvas'
+/** Looking straight down at the box's centre (x to the right, y up), and up from below. */
+const FROM_ABOVE = '300,300,300,-90,89.4,2400'
+const FROM_BELOW = '300,300,300,-90,-89.4,2400'
+
+/** The orbit of a camera of the URL. */
+function orbitOf(cam: string): Orbit {
+  const o = parseOrbit(cam)
+  if (!o) throw new Error(`${cam} is no camera`)
+  return o
+}
+
+/** The scene of the 3D view as the panels report it: the clip plane and the side kept. */
+const scene3d = (slice: string, side = 'below') => `3d:${slice}:${side}`
+
+/** Opens the app on `store` with `query` in the 3D view, and waits for `scene` drawn. */
+async function open3d(
+  page: Page,
+  store: string,
+  query: string,
+  scene = scene3d('z:300'),
+  layers = ['field:S'],
+): Promise<void> {
+  await page.goto(`/?result=${encodeURIComponent(store)}&view=3d${query}`)
+  await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+  await drawn(page, layers, 0, scene, 20_000)
+  await settled(page)
+}
+
+/** Waits until every 3D panel shows the camera the panels share now. */
+async function settled(page: Page): Promise<string> {
+  const cam = (await page.locator('.view-panels').getAttribute('data-cam')) ?? ''
+  expect(cam).not.toBe('')
+  const panels = page.locator('.mesh-view3d')
+  for (let k = 0; k < (await panels.count()); k++) {
+    await expect(panels.nth(k)).toHaveAttribute('data-cam', cam)
+  }
+  return cam
+}
+
+async function shot3d(page: Page, panel = 0): Promise<PNG> {
+  return PNG.sync.read(
+    await page.locator(CANVAS3D).nth(panel).screenshot({ animations: 'disabled' }),
+  )
+}
+
+/** The page point of the 3D point `p` (um) under the orbit `o` in panel `panel`. */
+async function toPage(page: Page, o: Orbit, p: Vec3, panel = 0): Promise<[number, number]> {
+  const rect = await page.locator(CANVAS3D).nth(panel).boundingBox()
+  if (!rect) throw new Error('no canvas')
+  const q = project(o, rect.width / rect.height, p)
+  if (!q) throw new Error('behind the eye')
+  return [rect.x + ((q[0] + 1) / 2) * rect.width, rect.y + ((1 - q[1]) / 2) * rect.height]
+}
+
+/** The um of a pixel at the depth of the point `p` under the orbit `o` in panel `panel`. */
+async function pixelUm(page: Page, o: Orbit, p: Vec3, panel = 0): Promise<number> {
+  const rect = await page.locator(CANVAS3D).nth(panel).boundingBox()
+  const depth = project(o, (rect?.width ?? 1) / (rect?.height ?? 1), p)?.[2] ?? NaN
+  return (2 * depth * Math.tan(Math.PI / 12)) / (rect?.height ?? 1)
+}
+
+/**
+ * The worst difference (0-255) between the colours of panel `panel` at the 3D points `points`
+ * and the colormap of `value` there in the range drawn, each the best of the 3 x 3 pixels around
+ * it (an edge of the mesh is a line of a pixel).
+ */
+async function worstColour(
+  page: Page,
+  o: Orbit,
+  points: Vec3[],
+  value: (p: Vec3) => number,
+  panel = 0,
+): Promise<number> {
+  const png = await shot3d(page, panel)
+  const rect = await page.locator(CANVAS3D).nth(panel).boundingBox()
+  const range = ((await page.locator('.viewer').getAttribute('data-drawn-range')) ?? '')
+    .split(' ')
+    [panel]?.split(',')
+    .map(Number) ?? [0, 1]
+  const [lo = 0, hi = 1] = range
+  let worst = 0
+  for (const p of points) {
+    const [x, y] = await toPage(page, o, p, panel)
+    const expected = sampleColormap(colormaps.viridis, (value(p) - lo) / (hi - lo))
+    let best = Infinity
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const px = Math.floor(x - (rect?.x ?? 0)) + dx
+        const py = Math.floor(y - (rect?.y ?? 0)) + dy
+        const k = 4 * (py * png.width + px)
+        const got = [...png.data.subarray(k, k + 3)]
+        best = Math.min(best, Math.max(...got.map((c, n) => Math.abs(c - (expected[n] ?? 0)))))
+      }
+    }
+    worst = Math.max(worst, best)
+  }
+  return worst
+}
+
+/** Points of the plane `axis = position` of the box, away from its rim and its edges. */
+function planePoints(axis: Axis, position: number): Vec3[] {
+  // inside the triangles of the box's cubes of 75 um (their diagonals u = w), 16 px or more off
+  // their edges, where the edges' lines do not reach
+  const out: Vec3[] = []
+  for (let i = 1; i < 7; i++) {
+    for (let j = 1; j < 7; j++) {
+      const [u, w] = [75 * i + 20, 75 * j + 50]
+      const p: Vec3 =
+        axis === 0 ? [position, u, w] : axis === 1 ? [u, position, w] : [u, w, position]
+      out.push(p)
+    }
+  }
+  return out
+}
+
+/** The share of the canvas's width and height the mesh spans (pixels not the background). */
+function spans(png: PNG): [number, number] {
+  const bg = png.data.subarray(0, 3).join()
+  let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity]
+  for (let y = 0; y < png.height; y++) {
+    for (let x = 0; x < png.width; x++) {
+      const k = 4 * (y * png.width + x)
+      if (png.data.subarray(k, k + 3).join() === bg) continue
+      x0 = Math.min(x0, x)
+      x1 = Math.max(x1, x)
+      y0 = Math.min(y0, y)
+      y1 = Math.max(y1, y)
+    }
+  }
+  return [(x1 - x0 + 1) / png.width, (y1 - y0 + 1) / png.height]
+}
+
+/**
+ * The share of the pixels which the mesh covers in one of two pictures and not within a pixel of
+ * them in the other (covered: not the background), of those it covers in either:
+ * two panels of one grid may differ in size by a pixel, and their pictures by half of one. The
+ * rim of 2 px is left out: a screenshot of a canvas at a fraction of a pixel takes in the line
+ * between the panels.
+ */
+function shapeDiff(a: PNG, b: PNG): number {
+  const covered = (png: PNG) => {
+    // the background inside the rim
+    const at = 4 * (3 * png.width + 3)
+    const bg = [...png.data.subarray(at, at + 3)]
+    const out = new Uint8Array(png.width * png.height)
+    for (let k = 0; k < out.length; k++) {
+      out[k] = [0, 1, 2].some((c) => png.data[4 * k + c] !== bg[c]) ? 1 : 0
+    }
+    return out
+  }
+  const [ca, cb] = [covered(a), covered(b)]
+  const near = (m: Uint8Array, png: PNG, x: number, y: number) => {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const [u, v] = [x + dx, y + dy]
+        if (u >= 0 && v >= 0 && u < png.width && v < png.height && m[v * png.width + u]) return true
+      }
+    }
+    return false
+  }
+  const [width, height] = [Math.min(a.width, b.width), Math.min(a.height, b.height)]
+  let [either, one] = [0, 0]
+  for (let y = 2; y < height - 2; y++) {
+    for (let x = 2; x < width - 2; x++) {
+      const [x1, x2] = [ca[y * a.width + x], cb[y * b.width + x]]
+      if (!x1 && !x2) continue
+      either++
+      if ((x1 && !near(cb, b, x, y)) || (x2 && !near(ca, a, x, y))) one++
+    }
+  }
+  return one / Math.max(either, 1)
+}
+
+const viewRadio = (page: Page, name: string) =>
+  page.getByRole('radiogroup', { name: 'View' }).getByRole('radio', { name, exact: true })
+const clipBox = (page: Page) => page.getByRole('checkbox', { name: 'Clip', exact: true })
+const flipButton = (page: Page) => page.getByRole('button', { name: 'Flip the clip' })
+const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name)
+
+test.describe('the 3D view', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('the switch shows for 3D only', async ({ page }) => {
+    await open(page, boxUrl)
+    await expect(viewRadio(page, '2D slice')).toHaveAttribute('aria-checked', 'true')
+    await expect(viewRadio(page, '3D view')).toHaveAttribute('aria-checked', 'false')
+    // the controls of the 3D view only in it
+    await expect(clipBox(page)).toHaveCount(0)
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveCount(0)
+    await viewRadio(page, '3D view').click()
+    await drawn(page, ['field:S'], 0, scene3d('z:300'))
+    expect(param(page, 'view')).toBe('3d')
+    await expect(clipBox(page)).toBeChecked()
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
+    await expect(page.locator(CANVAS3D)).toHaveAttribute(
+      'aria-label',
+      /^S in 3D, cut at z = 300\.0 µm, at /,
+    )
+    // a 2D result has none
+    await page.goto(`/?result=${encodeURIComponent(gridUrl)}&view=3d`)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'field:S@0', {
+      timeout: 20_000,
+    })
+    await expect(page.getByRole('radiogroup', { name: 'View' })).toHaveCount(0)
+    await expect(page.locator(CANVAS3D)).toHaveCount(0)
+  })
+
+  test('3D view opens from the URL with camera and clip', async ({ page }) => {
+    // from above, the side below the plane kept: the cut face, the field on it unlit
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&slice=z:222`, scene3d('z:222'))
+    expect(param(page, 'cam')).toBe(FROM_ABOVE)
+    await expect(viewRadio(page, '3D view')).toHaveAttribute('aria-checked', 'true')
+    await expect(clipBox(page)).toBeChecked()
+    await expect(flipButton(page)).toHaveAttribute('aria-pressed', 'false')
+    const above = orbitOf(FROM_ABOVE)
+    const S = (p: Vec3) => box3dField('S', ...p, 0)
+    expect(await worstColour(page, above, planePoints(2, 222), S)).toBeLessThanOrEqual(2)
+    // from below, the side above kept: the same plane from the other side
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_BELOW}&slice=z:222&side=above&clip=on`,
+      scene3d('z:222', 'above'),
+    )
+    await expect(flipButton(page)).toHaveAttribute('aria-pressed', 'true')
+    const below = orbitOf(FROM_BELOW)
+    expect(await worstColour(page, below, planePoints(2, 222), S)).toBeLessThanOrEqual(2)
+    // the clip off: the bottom face, facing the light
+    await open3d(page, boxUrl, `&cam=${FROM_BELOW}&slice=z:222&clip=off`, '3d:off')
+    await expect(clipBox(page)).not.toBeChecked()
+    expect(await worstColour(page, below, planePoints(2, 0), S)).toBeLessThanOrEqual(2)
+  })
+
+  test('a mode not known falls back to the cutaway', async ({ page }) => {
+    await open3d(page, boxUrl, '&mode=volume')
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
+    await expect(page.locator('.stage-errors')).toContainText(
+      'The 3D mode volume is not known: the cutaway is shown.',
+    )
+    expect(param(page, 'mode')).toBe('cutaway')
+  })
+
+  test('turning one panel turns all', async ({ page }) => {
+    const layers = ['field:S', 'field:P']
+    await open3d(page, boxUrl, '&vars=S,P', scene3d('z:300'), layers)
+    // the panels' names over their corners are not of the canvas
+    await page.locator('.view-panel-label').evaluateAll((labels) => {
+      for (const label of labels) (label as HTMLElement).style.visibility = 'hidden'
+    })
+    const before = await settled(page)
+    const [s, p] = [await shot3d(page, 0), await shot3d(page, 1)]
+    expect(shapeDiff(s, p)).toBeLessThanOrEqual(0.002)
+    const rect = await page.locator(CANVAS3D).nth(0).boundingBox()
+    const [x, y] = [(rect?.x ?? 0) + 100, (rect?.y ?? 0) + 100]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 120, y + 40, { steps: 6 })
+    await page.mouse.up()
+    const after = await settled(page)
+    expect(after).not.toBe(before)
+    const [s2, p2] = [await shot3d(page, 0), await shot3d(page, 1)]
+    expect(shapeDiff(s2, p2)).toBeLessThanOrEqual(0.002)
+    expect(shapeDiff(s2, s)).toBeGreaterThan(0.05)
+    expect(shapeDiff(p2, p)).toBeGreaterThan(0.05)
+    // the turn in the URL, and no point pinned by the drag
+    await expect(page).toHaveURL(/[?&]cam=[-\d.,]+(&|$)/)
+    expect(param(page, 'pins')).toBeNull()
+    // the keys of the focused canvas: an arrow turns, + zooms; in both panels
+    await page.locator(CANVAS3D).nth(1).focus()
+    await page.keyboard.press('ArrowLeft')
+    const turned = await settled(page)
+    expect(turned).not.toBe(after)
+    await page.keyboard.press('+')
+    const zoomed = await settled(page)
+    const [d0, d1] = [parseOrbit(turned)?.distance ?? 0, parseOrbit(zoomed)?.distance ?? 0]
+    expect(d1).toBeCloseTo(d0 / 1.1, 0)
+  })
+
+  test('double click resets the view', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    const fitted = await settled(page)
+    const start = await shot3d(page)
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    const [x, y] = [(rect?.x ?? 0) + 60, (rect?.y ?? 0) + 60]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 200, y + 80, { steps: 5 })
+    await page.mouse.up()
+    expect(await settled(page)).not.toBe(fitted)
+    await expect(page).toHaveURL(/[?&]cam=/)
+    const box = await page.locator(CANVAS3D).boundingBox()
+    const centre: [number, number] = [
+      (box?.x ?? 0) + (box?.width ?? 0) / 2,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    ]
+    // on the mesh: the clicks of a double click pin nothing
+    await page.mouse.dblclick(...centre)
+    expect(await settled(page)).toBe(fitted)
+    await expect(page).not.toHaveURL(/[?&]cam=/)
+    expect((await shot3d(page)).data.equals(start.data)).toBe(true)
+    // a click after it pins one point, the only one
+    await page.mouse.click(centre[0] + 5, centre[1] + 5)
+    await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,[-\d.]+(&|$)/)
+    await expect(page.locator('.pin-marker')).toHaveCount(1)
+  })
+
+  test('a click pins a 3D point and its time course appears', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&slice=z:222`, scene3d('z:222'))
+    const above = orbitOf(FROM_ABOVE)
+    const target: Vec3 = [210.3, 333.3, 222]
+    const [x, y] = await toPage(page, above, target)
+    await page.mouse.click(x, y)
+    await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,222(&|$)/)
+    const pinned = (param(page, 'pins') ?? '').split(',').map(Number) as Vec3
+    const reach = await pixelUm(page, above, target)
+    expect(Math.abs(pinned[0] - target[0])).toBeLessThanOrEqual(reach + 0.05)
+    expect(Math.abs(pinned[1] - target[1])).toBeLessThanOrEqual(reach + 0.05)
+    const points = page.locator('.course .point')
+    await expect(points).toHaveCount(TIMES.length)
+    for (let t = 0; t < TIMES.length; t++) {
+      relative1e6(
+        Number(await points.nth(t).getAttribute('data-value')),
+        box3dField('S', ...pinned, t),
+      )
+    }
+    // its marker at the point, in front
+    const marker = page.locator('.pin-marker')
+    await expect(marker).not.toHaveClass(/behind/)
+    const m = await marker.boundingBox()
+    expect(Math.abs((m?.x ?? 0) + (m?.width ?? 0) / 2 - x)).toBeLessThanOrEqual(1.5)
+    expect(Math.abs((m?.y ?? 0) + (m?.height ?? 0) / 2 - y)).toBeLessThanOrEqual(1.5)
+    // seen from below, the bottom of the box hides it
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_BELOW}&slice=z:222&pins=${pinned.join(',')}`,
+      scene3d('z:222'),
+    )
+    await expect(page.locator('.pin-marker')).toHaveClass(/behind/)
+    // a point on a side face of the default view, its course the store's there
+    await open3d(page, boxUrl, '')
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    const o = defaultOrbit(BOX_BOUNDS, (rect?.width ?? 1) / (rect?.height ?? 1))
+    const side: Vec3 = [600, 300, 150]
+    await page.mouse.click(...(await toPage(page, o, side)))
+    await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,[-\d.]+(&|$)/)
+    const onSide = (param(page, 'pins') ?? '').split(',').map(Number) as Vec3
+    const um = await pixelUm(page, o, side)
+    for (let a = 0; a < 3; a++) {
+      expect(Math.abs((onSide[a] ?? NaN) - (side[a] ?? 0))).toBeLessThanOrEqual(2 * um + 0.1)
+    }
+    expect(onSide[0]).toBeLessThanOrEqual(600)
+    await expect(points).toHaveCount(TIMES.length)
+    for (let t = 0; t < TIMES.length; t++) {
+      relative1e6(
+        Number(await points.nth(t).getAttribute('data-value')),
+        box3dField('S', ...onSide, t),
+      )
+    }
+  })
+
+  test('thin slab fills the panel', async ({ page }) => {
+    // Review Focus 1: a slab 75 um high and 600 um wide, at its real aspect; the default view
+    // fits it to the axis of the panel it fills first (wide panels: the height)
+    const thin = join(dir, 'thin')
+    await fixtureBox3d(thin, { n: 8, nz: 1, times: [0], written: 1 })
+    const bounds = box3(box3dMesh(8, 1).vertices)
+    for (const [width, height] of [
+      [1280, 800],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      // the whole slab: the clip at mid-height would leave its lower half
+      await open3d(page, `${server.url}thin/result.zarr`, '&clip=off', '3d:off')
+      const rect = await page.locator(CANVAS3D).boundingBox()
+      const aspect = (rect?.width ?? 1) / (rect?.height ?? 1)
+      const o = defaultOrbit(bounds, aspect)
+      const ndc = corners(bounds).map((c): Vec3 => project(o, aspect, c) ?? [0, 0, 0])
+      const extent = (a: 0 | 1) =>
+        Math.max(...ndc.map((q) => q[a])) - Math.min(...ndc.map((q) => q[a]))
+      const limits = extent(0) >= extent(1) ? 0 : 1
+      const fill = spans(await shot3d(page))
+      expect(fill[limits], `${String(width)} px`).toBeGreaterThanOrEqual(0.8)
+      if (width === 390) expect(fill[0]).toBeGreaterThanOrEqual(0.8)
+    }
+    // the clip reaches every z of it
+    await clipBox(page).check()
+    await drawn(page, ['field:S'], 0, scene3d('z:37.5'))
+    await sliceSlider(page).focus()
+    await page.keyboard.press('Home')
+    await drawn(page, ['field:S'], 0, scene3d('z:0'))
+    await page.keyboard.press('End')
+    await drawn(page, ['field:S'], 0, scene3d('z:75'))
+  })
+
+  test('switching views keeps pins and releases buffers', async ({ page }) => {
+    // Review Focus 5
+    const pins = '210.3,333.3,222;100,500,40.5'
+    await open(page, boxUrl, `&pins=${pins}`)
+    const slicers = () =>
+      page.evaluate(async () => {
+        const path = '/src/slice/gpu-slice.ts'
+        const module = (await import(path)) as typeof import('../src/slice/gpu-slice')
+        return module.liveSlicers().length
+      })
+    const live = await slicers()
+    expect(live).toBe(1)
+    for (let k = 0; k < 10; k++) {
+      await viewRadio(page, '3D view').click()
+      await drawn(page, ['field:S'], 0, scene3d('z:300'))
+      await expect(page.locator('.pin-marker')).toHaveCount(2)
+      expect(await slicers()).toBe(live)
+      await viewRadio(page, '2D slice').click()
+      await drawn(page, ['field:S'], 0, 'z:300')
+      await expect(page.locator('.pin-marker')).toHaveCount(2)
+      expect(await slicers()).toBe(live)
+      expect(param(page, 'pins')).toBe(pins)
+    }
+    await expect(
+      page.getByRole('list', { name: 'Pinned points' }).getByRole('listitem'),
+    ).toHaveCount(2)
+  })
+
+  test('the slice controls move the clip', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}`)
+    const above = orbitOf(FROM_ABOVE)
+    const S = (p: Vec3) => box3dField('S', ...p, 0)
+    await sliceSlider(page).focus()
+    await page.keyboard.press('PageDown')
+    await drawn(page, ['field:S'], 0, scene3d('z:240'))
+    expect(sliceParam(page)).toBe('z:240')
+    expect(await worstColour(page, above, planePoints(2, 240), S)).toBeLessThanOrEqual(2)
+    await sliceField(page).fill('123.4')
+    await sliceField(page).press('Enter')
+    await drawn(page, ['field:S'], 0, scene3d('z:123.4'))
+    expect(await worstColour(page, above, planePoints(2, 123.4), S)).toBeLessThanOrEqual(2)
+    // flipped: the side above kept, seen from above: the top face, lit straight on
+    await flipButton(page).click()
+    await drawn(page, ['field:S'], 0, scene3d('z:123.4', 'above'))
+    expect(param(page, 'side')).toBe('above')
+    expect(await worstColour(page, above, planePoints(2, 600), S)).toBeLessThanOrEqual(2)
+    // the clip off and on again
+    await clipBox(page).uncheck()
+    await drawn(page, ['field:S'], 0, '3d:off')
+    expect(param(page, 'clip')).toBe('off')
+    await expect(sliceSlider(page)).toBeDisabled()
+    await clipBox(page).check()
+    await drawn(page, ['field:S'], 0, scene3d('z:123.4', 'above'))
+    // another axis: the plane x at its middle
+    await flipButton(page).click()
+    await axisButton(page, 'x').click()
+    await drawn(page, ['field:S'], 0, scene3d('x:300'))
+    expect(sliceParam(page)).toBe('x:300')
+  })
+
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 844],
+  ] as const) {
+    for (const theme of ['light', 'dark']) {
+      test(`looks right at ${String(width)} px, ${theme}`, async ({ page }, testInfo) => {
+        await page.setViewportSize({ width, height })
+        await open3d(
+          page,
+          boxUrl,
+          `&theme=${theme}&vars=S,P&pins=210.3,333.3,300;600,200,150&slice=z:300`,
+          scene3d('z:300'),
+          ['field:S', 'field:P'],
+        )
+        await expect(page.locator('.pin-marker')).toHaveCount(4)
+        // every control of the slice bar inside the page, nothing wider than it
+        for (const control of [
+          viewRadio(page, '2D slice'),
+          viewRadio(page, '3D view'),
+          page.getByRole('combobox', { name: '3D mode' }),
+          clipBox(page),
+          axisButton(page, 'x'),
+          axisButton(page, 'z'),
+          flipButton(page),
+          sliceSlider(page),
+          sliceField(page),
+        ]) {
+          const box = await control.boundingBox()
+          expect((box?.x ?? -1) >= 0 && (box?.x ?? 0) + (box?.width ?? 0) <= width).toBe(true)
+        }
+        const scroll = await page.evaluate(() => document.documentElement.scrollWidth)
+        expect(scroll).toBeLessThanOrEqual(width)
+        await review(page, testInfo, `view3d-${String(width)}-${theme}.png`)
+      })
+    }
+  }
+})

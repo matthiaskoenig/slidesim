@@ -7,6 +7,7 @@ import {
   parsePins,
   pinsFromUrl,
   pinStyle,
+  pointOnMesh,
   removePin,
   type Pin,
 } from '../src/ui/pins'
@@ -259,5 +260,29 @@ describe('the pinned points in the URL', () => {
       expect(Math.abs(x - (pins[k]?.um[0] ?? NaN))).toBeLessThanOrEqual(0.05 + 1e-9)
       expect(Math.abs(y - (pins[k]?.um[1] ?? NaN))).toBeLessThanOrEqual(0.05 + 1e-9)
     })
+  })
+})
+
+describe('a point picked on the surface of a 3D mesh', () => {
+  // the cube [0, 600]^3: inside when every coordinate is
+  const onMesh = (um: readonly number[]) => um.every((x) => x >= 0 && x <= 600)
+
+  test('rounded_to_a_tenth_and_on_the_mesh', () => {
+    expect(pointOnMesh([123.456, 600, 7.04], [0, -1, 0], onMesh, 2)).toEqual([123.5, 600, 7])
+  })
+
+  test('stepped_into_the_mesh_along_the_view', () => {
+    // off the top face by 0.3 um, the view looking down into it
+    expect(pointOnMesh([300.02, 300, 600.3], [0, 0, -1], onMesh, 2)).toEqual([300, 300, 600])
+    // obliquely: each step rounded
+    const p = pointOnMesh([600.24, 10, 10], [-Math.SQRT1_2, Math.SQRT1_2, 0], onMesh, 2)
+    expect(p).toBeDefined()
+    expect(onMesh(p ?? [])).toBe(true)
+    for (const x of p ?? []) expect(Math.abs(x * 10 - Math.round(x * 10))).toBeLessThan(1e-9)
+  })
+
+  test('none_beyond_its_reach', () => {
+    expect(pointOnMesh([300, 300, 610], [0, 0, -1], onMesh, 2)).toBeUndefined()
+    expect(pointOnMesh([300, 300, 610], [0, 0, -1], onMesh, 20)).toEqual([300, 300, 600])
   })
 })

@@ -189,6 +189,20 @@ export function unproject(o: Orbit, aspect: number, box: Box3, ndc: Vec3): Vec3 
   ) as Vec3
 }
 
+/**
+ * The picture's point of the world point `p`, in f64: x and y of clip space (-1..1 across the
+ * view) and the depth along the view, um; undefined for a point at or behind the eye.
+ */
+export function project(o: Orbit, aspect: number, p: Vec3): Vec3 | undefined {
+  const { right, up, forward } = basis(o)
+  const e = eye(o)
+  const d: Vec3 = [p[0] - e[0], p[1] - e[1], p[2] - e[2]]
+  const depth = dot(d, forward)
+  if (!(depth > 0)) return undefined
+  const f = 1 / Math.tan(FOV_Y / 2)
+  return [(dot(d, right) * f) / (aspect * depth), (dot(d, up) * f) / depth, depth]
+}
+
 /** `cam=tx,ty,tz,yaw_deg,pitch_deg,distance` of the page's URL: um and degrees, one decimal. */
 export function formatOrbit(o: Orbit): string {
   const deg = (r: number) => ((r * 180) / Math.PI).toFixed(1)

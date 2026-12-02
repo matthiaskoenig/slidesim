@@ -1,5 +1,5 @@
 // The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>" vars="S,P"
-// pins="x1,y1;x2,y2" slice="z:150" time="960">`
+// pins="x1,y1;x2,y2" slice="z:150" time="960" view="3d" cam="..." clip="on" side="below">`
 // or, in live mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the
 // shell and its styles: a page embeds the viewer without its styles reaching the page or the
 // page's reaching it (but for the theme tokens, `theme.css`).
@@ -24,6 +24,19 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   slice?: string
   /** The time shown, s (`960`): the nearest output time, once written; else the first. */
   time?: string
+  /** The view of a 3D result: `3d` (the 3D view), else the 2D slice. */
+  view?: string
+  /** The mode of the 3D view: `cutaway` (another falls back to it, said). */
+  mode?: string
+  /**
+   * The camera of the 3D view: `tx,ty,tz,yaw,pitch,distance` (the target, um; the angles,
+   * degrees; the distance, um); else the default view, fitted to the mesh.
+   */
+  cam?: string
+  /** The clip of the 3D view by the plane of `slice`: `on` (else) or `off`. */
+  clip?: string
+  /** The side of the plane the clip keeps: `below` (else) or `above`. */
+  side?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo: live mode (`result` and `slide` unused). */
@@ -38,13 +51,16 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 
 /**
  * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice`,
- * `time` and `theme`; `live`, `workers` and `scene` for live mode. It dispatches `open`, with the
+ * `time`, `view`, `mode`, `cam`, `clip`, `side` and `theme`; `live`, `workers` and `scene` for live
+ * mode. It dispatches `open`, with the
  * URL in `detail[0]`, when a store is opened from the viewer's own form, `vars`, with the
  * variables as `vars` takes them in `detail[0]`, when the user changes them, `pins`, with the
  * points as `pins` takes them, when the user pins or removes one, `slice`, with the slice as
  * `slice` takes it, when the user moves the slice of a 3D result, `time`, with the time as `time`
- * takes it, when the user moves the time or pauses, and in live mode `scene`, with the scene as
- * `scene` takes it, when the user chooses another.
+ * takes it, when the user moves the time or pauses, `view`, `mode`, `cam`, `clip` and `side`, as
+ * those take them, when the user chooses the view, the mode, the clip or its side, or moves the
+ * camera of the 3D view (`cam` empty: the default view), and in live mode `scene`, with the scene
+ * as `scene` takes it, when the user chooses another.
  */
 export const SlidesimViewerElement = build()
 

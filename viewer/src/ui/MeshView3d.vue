@@ -1,0 +1,698 @@
+<!--
+  The canvas of a panel in the 3D view: the 3D renderer (gpu3d/renderer3d.ts) under the orbit
+  camera the panels share (`orbit`), the mesh cut by the plane of the slice (`slice`, the clip on
+  or off and the side it keeps). The pointer turns the view (a drag), pans it (a right drag, a
+  drag with Shift, two fingers) and zooms it (the wheel, a pinch); a double click or a double tap
+  resets it; the keys of the focused canvas turn it (the arrows), pan it (Shift and the arrows) and
+  zoom it (+ and -). A click without moving pins the point of the surface under it, read from the
+  GPU (`pick`), a click on a point's marker removes it; the mouse probes the point under it. The
+  markers of the pinned 3D points sit where the points project, hidden behind the surface (a pick
+  at each marker, a few times a second while the view moves). A move only changes the camera and
+  asks for a frame. Before the values the mesh is drawn in a neutral grey. It applies what it is
+  given and tells when that is on the screen (`drawn`, the scene `3d:z:150:below`), and the
+  renderer's notices.
+-->
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import type { ColormapName } from '../gpu/colormap'
+import {
+  eye,
+  FOV_Y,
+  formatOrbit,
+  orbitBy,
+  panBy,
+  project,
+  zoomBy,
+  type Orbit,
+  type Vec3,
+} from '../gpu3d/orbit'
+import { createRenderer3d, type Renderer3d } from '../gpu3d/renderer3d'
+import type { SlicePlane } from '../slice/plane'
+import type { Mesh } from '../source/types'
+import type { OrbitLink } from './orbit-link'
+import { pinKey, type Pin } from './pins'
+import { throttle } from './throttle'
+import type { MeshValues } from './types'
+import { scene3d, type Picked, type Side } from './view3d'
+import type { Marker } from './types'
+import ViewMarkers from './ViewMarkers.vue'
+
+const props = defineProps<{
+  mesh: Mesh
+  values: MeshValues | undefined
+  colormap: ColormapName
+  range: [number, number]
+  opacity: number
+  edges: boolean
+  tags: string[]
+  /** The pinned points, by number. */
+  pins: Pin[]
+  /** The number of the point highlighted. */
+  highlight?: number | undefined
+  /** The probe's point in another panel, um: marked here. */
+  cursor?: Vec3 | undefined
+  /** The orbit the panels share. */
+  orbit: OrbitLink
+  /** What the canvas shows, in words (its accessible name). */
+  description: string
+  /** The plane of the clip. */
+  slice: SlicePlane
+  /** The clip on, and the side of the plane it keeps. */
+  clip: boolean
+  side: Side
+}>()
+
+const emit = defineEmits<{
+  /** The point under the mouse; null when it is over no surface or left the canvas. */
+  hover: [picked: Picked | null]
+  /** A click pinned the point of the surface under it; undefined: there is none there. */
+  pin: [picked: Picked | undefined]
+  /** A click on the marker of point `n`. */
+  unpin: [n: number]
+  /** The pointer is over the marker of point `n`; undefined: it left it. */
+  highlight: [n: number | undefined]
+  /** On the screen: the values of `key` in `range` (`lo,hi`), the scene `scene`. */
+  drawn: [key: string, range: string, scene: string]
+  error: [message: string]
+  /** What the renderer tells about the picture (`Renderer3d.notice`), or ''. */
+  notice: [text: string]
+}>()
+
+const root = ref<HTMLDivElement>()
+const canvas = ref<HTMLCanvasElement>()
+/** The device is lost and not back yet. */
+const lost = ref(false)
+/** The markers of the pinned 3D points, CSS px of the canvas. */
+const markers = shallowRef<Marker[]>([])
+/** The marker of the probe of another panel, CSS px of the canvas. */
+const cursorMarker = shallowRef<[number, number]>()
+/**
+ * The marker's radius as a target, CSS px: its badge with some room for a mouse, a fingertip for
+ * a touch.
+ */
+const MARKER_HIT = 10
+const MARKER_TOUCH = 20
+/** CSS px a press may move and still be a click. */
+const CLICK_SLOP = 4
+/** A second click or tap within this (ms) and this near (CSS px) makes a double one. */
+const DOUBLE_MS = 300
+const DOUBLE_SLOP = { mouse: 6, touch: 24 }
+/** The px of a drag an arrow key turns or pans by, and the zoom of + and -. */
+const KEY_PX = 20
+const KEY_ZOOM = 1.1
+/** A marker is behind the surface when what its pixel shows is nearer by more than these px. */
+const BEHIND_PX = 8
+/** The markers' look behind the surface follows a moving view this often, ms. */
+const BEHIND_MS = 200
+/** The grey of the mesh before its values: the middle of the grey colormap. */
+const NEUTRAL_RANGE: [number, number] = [0, 1]
+
+let renderer: Renderer3d | undefined
+/** The mesh's surface is found and on the device: frames show it. */
+let meshReady: Promise<void> = Promise.resolve()
+/** The values given to the renderer: a frame's, or the neutral grey. */
+let shown: MeshValues | 'neutral' | undefined
+let neutral: Float64Array | undefined
+let alive = true
+/** Whether the canvas is still there, after an await. */
+const isAlive = () => alive
+/** This canvas, as the orbit link knows it. */
+const self = {}
+let offOrbit: (() => void) | undefined
+
+onMounted(async () => {
+  const element = canvas.value
+  if (!element) return
+  let r: Renderer3d
+  try {
+    r = await createRenderer3d(element)
+  } catch (error) {
+    emit('error', message(error))
+    return
+  }
+  if (!alive) {
+    r.destroy()
+    return
+  }
+  renderer = r
+  r.on('lost', () => (lost.value = true))
+  r.on('restored', () => (lost.value = false))
+  r.on('resize', resized)
+  r.on('notice', () => {
+    emit('notice', r.notice())
+  })
+  meshReady = r.setMesh(props.mesh).catch((error: unknown) => {
+    emit('error', message(error))
+  })
+  // the orbit the others show, or the default one at this canvas's aspect
+  props.orbit.resize(aspect(), self)
+  const now = props.orbit.current
+  if (now) r.setOrbit(now)
+  offOrbit = props.orbit.on((o, from) => {
+    if (from === self || !renderer) return
+    renderer.setOrbit(o)
+    frame()
+    hoverAgain()
+  })
+  if (r.notice()) emit('notice', r.notice())
+  apply()
+})
+
+onBeforeUnmount(() => {
+  alive = false
+  offOrbit?.()
+  occlusion.cancel()
+  clearTimeout(pending)
+  renderer?.destroy()
+  renderer = undefined
+})
+
+watch(
+  () => [
+    props.values,
+    props.colormap,
+    props.range[0],
+    props.range[1],
+    props.opacity,
+    props.edges,
+    props.tags,
+    props.slice.axis,
+    props.slice.position,
+    props.clip,
+    props.side,
+  ],
+  apply,
+)
+watch(
+  () => props.pins,
+  () => {
+    placeMarkers()
+    occlusion()
+  },
+)
+watch(() => props.cursor, placeMarkers)
+
+/** Gives the renderer what the props say and draws. */
+function apply(): void {
+  const r = renderer
+  if (!r) return
+  const values = props.values
+  if (values) {
+    r.setColormap(props.colormap, props.range)
+    if (values !== shown) {
+      shown = values
+      r.setValues(values.kind, values.data)
+    }
+  } else {
+    // a panel is never blank: the mesh in grey until its values come
+    r.setColormap('grey', NEUTRAL_RANGE)
+    if (shown !== 'neutral') {
+      shown = 'neutral'
+      neutral ??= new Float64Array(props.mesh.vertices.length / 3).fill(0.5)
+      r.setValues('nodal', neutral)
+    }
+  }
+  r.setSlice(props.slice)
+  r.setClip({ on: props.clip, flip: props.side === 'above' })
+  r.setOpacity(props.opacity)
+  r.setEdges(props.edges)
+  r.setTags(props.tags)
+  frame()
+}
+
+/** The key of the values shown: empty for the grey. */
+const keyNow = () => (shown && shown !== 'neutral' ? shown.key : '')
+const rangeNow = () => `${String(props.range[0])},${String(props.range[1])}`
+const sceneNow = () => scene3d(props.slice, props.clip, props.side)
+
+/** Draws the state now once the surface is there, and reports it on the screen. */
+function frame(): void {
+  const r = renderer
+  if (!r) return
+  placeMarkers()
+  const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
+  const cam = formatOrbit(r.orbit())
+  meshReady
+    .then(() => r.draw())
+    .then(
+      () => {
+        if (!alive) return
+        // the orbit drawn, for the tests and a curious reader
+        if (root.value) root.value.dataset.cam = cam
+        // only what is still asked for: a later frame reports its own
+        if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {
+          emit('drawn', key, range, scene)
+        }
+        if (props.pins.length > 0) occlusion()
+      },
+      (error: unknown) => {
+        emit('error', message(error))
+      },
+    )
+}
+
+/** The canvas's size changed: a fitted view fits it, the markers follow. */
+function resized(): void {
+  const r = renderer
+  if (!r) return
+  props.orbit.resize(aspect(), self)
+  const now = props.orbit.current
+  if (now) r.setOrbit(now)
+  frame()
+}
+
+/** The canvas's CSS size. */
+function size(): [number, number] {
+  const element = canvas.value
+  return [Math.max(element?.clientWidth ?? 1, 1), Math.max(element?.clientHeight ?? 1, 1)]
+}
+
+const aspect = () => {
+  const [w, h] = size()
+  return w / h
+}
+
+/** The CSS px of the canvas of the picture's point `q` (`project`). */
+function toPx(q: Vec3): [number, number] {
+  const [w, h] = size()
+  return [((q[0] + 1) / 2) * w, ((1 - q[1]) / 2) * h]
+}
+
+/** The um of a CSS px at `depth` um from the eye. */
+function pxUm(depth: number): number {
+  return (2 * depth * Math.tan(FOV_Y / 2)) / size()[1]
+}
+
+/** Behind the surface, by the key of the point (`pinKey`): the last look at each marker's pixel. */
+let behind = new Map<string, boolean>()
+
+function placeMarkers(): void {
+  const r = renderer
+  if (!r) return
+  const o = r.orbit()
+  const a = aspect()
+  const next: Marker[] = []
+  for (const p of props.pins) {
+    if (p.um.length !== 3) continue
+    const q = project(o, a, p.um)
+    if (q) next.push({ n: p.n, at: toPx(q), behind: behind.get(pinKey(p)) === true })
+  }
+  // no new list for none: nothing to draw again
+  if (next.length > 0 || markers.value.length > 0) markers.value = next
+  const c = props.cursor ? project(o, a, props.cursor) : undefined
+  const at = c ? toPx(c) : undefined
+  if (at || cursorMarker.value) cursorMarker.value = at
+}
+
+/**
+ * Whether each marker is behind the surface: what its pixel shows (a pick) nearer than its point.
+ * One look at a time; one more when asked for meanwhile.
+ */
+const occlusion = throttle(() => {
+  void lookBehind()
+}, BEHIND_MS)
+let looking = false
+let lookAgain = false
+const askedAgain = () => lookAgain
+
+async function lookBehind(): Promise<void> {
+  if (looking) {
+    lookAgain = true
+    return
+  }
+  looking = true
+  try {
+    do {
+      lookAgain = false
+      const r = renderer
+      if (!r || !alive) return
+      const o = r.orbit()
+      const a = aspect()
+      const [w, h] = size()
+      const looks = props.pins.flatMap((p) => {
+        if (p.um.length !== 3) return []
+        const q = project(o, a, p.um)
+        if (!q) return []
+        const at = toPx(q)
+        if (at[0] < 0 || at[0] >= w || at[1] < 0 || at[1] >= h) return []
+        return [{ key: pinKey(p), depth: q[2], hit: r.pick(at) }]
+      })
+      const next = new Map<string, boolean>()
+      for (const look of looks) {
+        const hit = await look.hit
+        const depth = hit ? project(o, a, hit)?.[2] : undefined
+        next.set(look.key, depth !== undefined && depth < look.depth - BEHIND_PX * pxUm(depth))
+      }
+      if (!isAlive()) return
+      behind = next
+      placeMarkers()
+    } while (askedAgain())
+  } catch {
+    // a device which cannot be restored: the markers stay as they were (the frames say why)
+  } finally {
+    looking = false
+  }
+}
+
+/** The point read under `at` (CSS px), with the view's ray through it. */
+async function pickAt(at: [number, number]): Promise<Picked | undefined> {
+  const r = renderer
+  if (!r) return undefined
+  const um = await r.pick(at)
+  if (!um) return undefined
+  const o = r.orbit()
+  const e = eye(o)
+  const d: Vec3 = [um[0] - e[0], um[1] - e[1], um[2] - e[2]]
+  const length = Math.hypot(...d) || 1
+  const depth = project(o, aspect(), um)?.[2] ?? length
+  return {
+    um,
+    ray: [d[0] / length, d[1] / length, d[2] / length],
+    reach: 2 * pxUm(depth),
+  }
+}
+
+/** The view moved here: drawn, and the other panels follow. */
+function move(o: Orbit): void {
+  const r = renderer
+  if (!r) return
+  r.setOrbit(o)
+  props.orbit.set(o, self)
+  frame()
+}
+
+/** The mouse over the canvas (CSS px), while it is there. */
+let mouse: [number, number] | undefined
+/** The point the probe should read next, while one is read (one pick at a time). */
+let hoverWanted: [number, number] | undefined
+let hovering = false
+
+function hoverAt(at: [number, number]): void {
+  hoverWanted = at
+  if (!hovering) void readHover()
+}
+
+async function readHover(): Promise<void> {
+  hovering = true
+  try {
+    while (hoverWanted && alive) {
+      const at = hoverWanted
+      hoverWanted = undefined
+      const picked = await pickAt(at).catch(() => undefined)
+      // the mouse left meanwhile: no probe
+      if (!isAlive() || !mouse) break
+      emit('hover', picked ?? null)
+    }
+  } finally {
+    hovering = false
+  }
+}
+
+/** The probe at the mouse again, after the view moved under it. */
+function hoverAgain(): void {
+  if (mouse && pointers.size === 0) hoverAt(mouse)
+}
+
+/** The number of the marker within `radius` of `at` (CSS px), the nearest shown, if any. */
+function markerAt(at: [number, number], radius = MARKER_HIT): number | undefined {
+  let best: number | undefined
+  let bestDistance = radius
+  for (const m of markers.value) {
+    if (m.behind) continue
+    const d = Math.hypot(m.at[0] - at[0], m.at[1] - at[1])
+    if (d <= bestDistance) {
+      best = m.n
+      bestDistance = d
+    }
+  }
+  return best
+}
+
+/** The marker under the mouse, which it highlights. */
+const overMarker = ref<number>()
+function hoverMarker(n: number | undefined): void {
+  if (n === overMarker.value) return
+  overMarker.value = n
+  emit('highlight', n)
+}
+
+// The pointer: one drags (turns, or pans with the right button or Shift; a click without moving
+// pins), two pinch and pan; the wheel zooms.
+const pointers = new Map<number, [number, number]>()
+let press: { id: number; at: [number, number]; moved: boolean; pan: boolean } | undefined
+let pinch: { distance: number; centre: [number, number] } | undefined
+/** The last click or tap, for a double one. */
+let lastTap: { time: number; at: [number, number] } | undefined
+/** What a click does once no second one follows. */
+let pending: ReturnType<typeof setTimeout> | undefined
+
+function point(event: PointerEvent | WheelEvent): [number, number] {
+  const box = canvas.value?.getBoundingClientRect()
+  return [event.clientX - (box?.left ?? 0), event.clientY - (box?.top ?? 0)]
+}
+
+function pinchOf(): { distance: number; centre: [number, number] } | undefined {
+  const [a, b] = [...pointers.values()]
+  if (!a || !b) return undefined
+  return {
+    distance: Math.hypot(a[0] - b[0], a[1] - b[1]),
+    centre: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
+  }
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 && event.button !== 2) return
+  canvas.value?.setPointerCapture(event.pointerId)
+  const at = point(event)
+  pointers.set(event.pointerId, at)
+  if (pointers.size === 1) {
+    press = { id: event.pointerId, at, moved: false, pan: event.button === 2 || event.shiftKey }
+  } else {
+    press = undefined
+    pinch = pinchOf()
+  }
+}
+
+function onPointerMove(event: PointerEvent): void {
+  const at = point(event)
+  if (event.pointerType === 'mouse') mouse = at
+  const before = pointers.get(event.pointerId)
+  const r = renderer
+  if (!r) return
+  if (!before) {
+    if (event.pointerType === 'mouse') {
+      hoverAt(at)
+      hoverMarker(markerAt(at))
+    }
+    return
+  }
+  pointers.set(event.pointerId, at)
+  if (pointers.size >= 2) {
+    const next = pinchOf()
+    if (pinch && next && pinch.distance > 0) {
+      const zoomed = zoomBy(r.orbit(), next.distance / pinch.distance)
+      const dx = next.centre[0] - pinch.centre[0]
+      const dy = next.centre[1] - pinch.centre[1]
+      move(panBy(zoomed, dx, dy, size()[1]))
+    }
+    pinch = next
+    return
+  }
+  let from = before
+  if (press && !press.moved) {
+    press.moved = Math.hypot(at[0] - press.at[0], at[1] - press.at[1]) > CLICK_SLOP
+    if (!press.moved) return
+    from = press.at
+  }
+  const [dx, dy] = [at[0] - from[0], at[1] - from[1]]
+  const o = r.orbit()
+  move(press?.pan ? panBy(o, dx, dy, size()[1]) : orbitBy(o, dx, dy))
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!pointers.delete(event.pointerId)) return
+  if (press?.id === event.pointerId && !press.moved && !press.pan && event.button === 0) {
+    tap(point(event), event.pointerType !== 'mouse')
+  }
+  press = undefined
+  pinch = pointers.size >= 2 ? pinchOf() : undefined
+}
+
+function onPointerCancel(event: PointerEvent): void {
+  pointers.delete(event.pointerId)
+  press = undefined
+  pinch = undefined
+}
+
+/**
+ * A click or a tap at `at`: a second one soon after and near it resets the view; else, once no
+ * second one follows, it pins the point under it, or removes the point of the marker under it.
+ */
+function tap(at: [number, number], touch: boolean): void {
+  const now = performance.now()
+  const near = touch ? DOUBLE_SLOP.touch : DOUBLE_SLOP.mouse
+  if (
+    lastTap &&
+    now - lastTap.time <= DOUBLE_MS &&
+    Math.hypot(at[0] - lastTap.at[0], at[1] - lastTap.at[1]) <= near
+  ) {
+    clearTimeout(pending)
+    pending = undefined
+    lastTap = undefined
+    props.orbit.reset()
+    return
+  }
+  lastTap = { time: now, at }
+  clearTimeout(pending)
+  const n = markerAt(at, touch ? MARKER_TOUCH : MARKER_HIT)
+  // the point is read at once, used once no second click follows
+  const picked = n === undefined ? pickAt(at).catch(() => undefined) : undefined
+  pending = setTimeout(() => {
+    pending = undefined
+    if (n !== undefined) {
+      marked(n, touch)
+      return
+    }
+    void picked?.then((p) => {
+      if (!alive) return
+      clicked(p, touch)
+    })
+  }, DOUBLE_MS)
+}
+
+/**
+ * A click on the marker of `n` removes its point: the mouse's marker is highlighted already, a
+ * tap highlights it first and removes it with a second tap.
+ */
+function marked(n: number, touch: boolean): void {
+  if (!touch || n === props.highlight) {
+    emit('unpin', n)
+    hoverMarker(undefined)
+  } else {
+    overMarker.value = n
+    emit('highlight', n)
+  }
+}
+
+/** A click on the mesh pins the point under it (none: the page there). */
+function clicked(picked: Picked | undefined, touch: boolean): void {
+  // a tap elsewhere ends the highlight of a tap on a marker, in whichever panel it was
+  if (touch && props.highlight !== undefined) {
+    overMarker.value = undefined
+    emit('highlight', undefined)
+  }
+  emit('pin', picked)
+  // a touch has no hover: the probe reads where it pinned
+  if (touch) emit('hover', picked ?? null)
+}
+
+function onWheel(event: WheelEvent): void {
+  const r = renderer
+  if (!r) return
+  event.preventDefault()
+  // pixels, lines or pages of scroll alike: a notch of a wheel is about 100 px, as in the 2D view
+  const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
+  mouse = point(event)
+  move(zoomBy(r.orbit(), Math.exp((-event.deltaY * scale) / 500)))
+}
+
+/** The keys of the focused canvas: the arrows turn (with Shift pan), + and - zoom. */
+function onKey(event: KeyboardEvent): void {
+  const r = renderer
+  if (!r || event.altKey || event.ctrlKey || event.metaKey) return
+  const arrows: Record<string, [number, number]> = {
+    ArrowLeft: [-KEY_PX, 0],
+    ArrowRight: [KEY_PX, 0],
+    ArrowUp: [0, -KEY_PX],
+    ArrowDown: [0, KEY_PX],
+  }
+  const o = r.orbit()
+  const by = arrows[event.key]
+  let next: Orbit | undefined
+  if (by) next = event.shiftKey ? panBy(o, by[0], by[1], size()[1]) : orbitBy(o, by[0], by[1])
+  else if (event.key === '+' || event.key === '=') next = zoomBy(o, KEY_ZOOM)
+  else if (event.key === '-' || event.key === '_') next = zoomBy(o, 1 / KEY_ZOOM)
+  if (!next) return
+  event.preventDefault()
+  move(next)
+}
+
+function onLeave(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse') return
+  mouse = undefined
+  hoverWanted = undefined
+  emit('hover', null)
+  hoverMarker(undefined)
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+</script>
+
+<template>
+  <div ref="root" class="mesh-view3d">
+    <canvas
+      ref="canvas"
+      role="img"
+      tabindex="0"
+      :aria-label="description"
+      :class="{ 'over-marker': overMarker !== undefined }"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerCancel"
+      @pointerleave="onLeave"
+      @wheel="onWheel"
+      @keydown="onKey"
+      @contextmenu.prevent
+    ></canvas>
+    <ViewMarkers :markers="markers" :highlight="highlight" :cursor="cursorMarker" />
+    <p v-if="lost" class="notice">The graphics device was lost. Restoring it…</p>
+  </div>
+</template>
+
+<style scoped>
+.mesh-view3d {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+canvas:active {
+  cursor: grabbing;
+}
+
+/* the keys turn the view of the focused canvas: its ring inside it, the panel clips outside */
+canvas:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: -2px;
+}
+
+canvas.over-marker {
+  cursor: pointer;
+}
+
+.notice {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  margin: 0;
+  padding: 4px 10px;
+  transform: translateX(-50%);
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+}
+</style>

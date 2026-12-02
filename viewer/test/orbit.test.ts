@@ -1,5 +1,6 @@
 // The orbit camera of the 3D view (src/gpu3d/orbit.ts): the default view, the limits of a drag,
-// the projection and its inverse, and the URL's form.
+// the projection and its inverse, and the URL's form; and the orbit the panels share
+// (src/ui/orbit-link.ts).
 import { describe, expect, it } from 'vitest'
 import {
   FOV_Y,
@@ -10,6 +11,7 @@ import {
   orbitBy,
   panBy,
   parseOrbit,
+  project,
   projMatrix,
   unproject,
   viewMatrix,
@@ -17,6 +19,7 @@ import {
   type Orbit,
 } from '../src/gpu3d/orbit'
 import type { Box3 } from '../src/slice/plane'
+import { OrbitLink } from '../src/ui/orbit-link'
 
 const BOX: Box3 = { min: [0, 0, 0], max: [1000, 1000, 75] }
 const ASPECT = 16 / 9
@@ -128,5 +131,104 @@ describe('orbit', () => {
   })
   it('keeps the field of view', () => {
     expect(FOV_Y).toBeCloseTo(Math.PI / 6, 12)
+  })
+})
+
+describe('project', () => {
+  it('is the projection of the matrices, in f64', () => {
+    const block: Box3 = { min: [0, 0, 0], max: [100000, 100000, 20000] }
+    for (const box of [BOX, block]) {
+      const o = orbitBy(defaultOrbit(box, ASPECT), -70, 25)
+      for (const c of corners(box)) {
+        const [x, y] = toNdc(o, ASPECT, box, c)
+        const p = project(o, ASPECT, c)
+        expect(p).toBeDefined()
+        expect(p?.[0]).toBeCloseTo(x, 5)
+        expect(p?.[1]).toBeCloseTo(y, 5)
+        // the depth along the view: unproject of the point's ndc lies at it
+        const back = unproject(o, ASPECT, box, toNdc(o, ASPECT, box, c))
+        const e = [0, 1, 2].map((a) => (back[a] ?? 0) - (c[a] ?? 0))
+        expect(Math.hypot(...e)).toBeLessThan(1e-6 * 100000)
+        expect(p?.[2]).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('is undefined behind the eye', () => {
+    const o = defaultOrbit(BOX, ASPECT)
+    // the target is at the centre of the picture, at the orbit's distance
+    const [x, y, depth] = project(o, ASPECT, o.target) ?? []
+    expect(x).toBeCloseTo(0, 9)
+    expect(y).toBeCloseTo(0, 9)
+    expect(depth).toBeCloseTo(o.distance, 6)
+    // beyond the eye, on the far side of it from the target
+    expect(project(o, ASPECT, toEyeSide(o, 10))).toBeUndefined()
+  })
+})
+
+/** A point on the line from the target through the eye, `k` distances from the target. */
+function toEyeSide(o: Orbit, k: number): [number, number, number] {
+  const [cy, sy, cp, sp] = [Math.cos(o.yaw), Math.sin(o.yaw), Math.cos(o.pitch), Math.sin(o.pitch)]
+  const back = [cp * cy, cp * sy, sp]
+  return [0, 1, 2].map((a) => (o.target[a] ?? 0) + (back[a] ?? 0) * o.distance * k) as [
+    number,
+    number,
+    number,
+  ]
+}
+
+describe('the orbit the panels share', () => {
+  it('fits the panels until a move, and after a reset', () => {
+    const link = new OrbitLink(BOX)
+    const heard: [Orbit, object | undefined][] = []
+    link.on((o, from) => heard.push([o, from]))
+    expect(link.current).toBeUndefined()
+    expect(link.fitted).toBe(true)
+    const a = {}
+    link.resize(ASPECT, a)
+    expect(link.current).toEqual(defaultOrbit(BOX, ASPECT))
+    expect(heard).toEqual([[defaultOrbit(BOX, ASPECT), a]])
+    // the same aspect again: nothing
+    link.resize(ASPECT, {})
+    expect(heard).toHaveLength(1)
+    // a fitted view fits another aspect
+    link.resize(1, a)
+    expect(link.current).toEqual(defaultOrbit(BOX, 1))
+    // a move: no longer fitted, the others hear it from its canvas
+    const moved = orbitBy(defaultOrbit(BOX, 1), 50, 10)
+    link.set(moved, a)
+    expect(link.fitted).toBe(false)
+    expect(heard.at(-1)).toEqual([moved, a])
+    link.resize(ASPECT, a)
+    expect(link.current).toEqual(moved)
+    // a reset: the default at the panels' aspect, from nobody
+    link.reset()
+    expect(link.fitted).toBe(true)
+    expect(heard.at(-1)).toEqual([defaultOrbit(BOX, ASPECT), undefined])
+  })
+
+  it('keeps a copy of what it is given', () => {
+    const start: Orbit = { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 900 }
+    const link = new OrbitLink(BOX, start)
+    expect(link.fitted).toBe(false)
+    start.target[0] = 99
+    expect(link.current?.target).toEqual([1, 2, 3])
+    // a canvas's aspect does not move a view that was moved
+    link.resize(ASPECT)
+    expect(link.current?.target).toEqual([1, 2, 3])
+    const off = link.on(() => {
+      throw new Error('removed')
+    })
+    off()
+    link.set({ ...start, target: [4, 5, 6] })
+    expect(link.current?.target).toEqual([4, 5, 6])
+  })
+
+  it('a reset before any canvas waits for one', () => {
+    const link = new OrbitLink(BOX, { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 900 })
+    link.reset()
+    expect(link.current).toBeUndefined()
+    link.resize(ASPECT)
+    expect(link.current).toEqual(defaultOrbit(BOX, ASPECT))
   })
 })

@@ -7,8 +7,12 @@
   canvas always ends on the time the slider shows. The slide of `slide` (a URL) is shown when the
   result lies in its frame, with its pixel size. A 3D result is shown on a slice (`slice`, as the
   URL holds it: `z:150`), which the slice bar moves: every panel shows the same plane, the probe
-  and new pins are points of it, and the pinned points are 3D points (`x,y,z`). The time of
-  `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is written.
+  and new pins are points of it, and the pinned points are 3D points (`x,y,z`). Or in the 3D view
+  (`view`: `3d`), the slice bar's switch away: every panel shows the mesh in 3D under one orbit
+  camera (`cam`), cut by the plane of the slice (`clip` on or off, `side` the side kept), in the
+  mode `mode` (`cutaway`); the probe and new pins are the points of the surface under the
+  pointer. The time of `time` (s, as the URL holds it: `900`) is the output time nearest it,
+  shown once it is written.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -30,6 +34,8 @@ import {
   AXIS_NAMES,
   type SlicePlane,
 } from '../slice/plane'
+import { formatOrbit, parseOrbit } from '../gpu3d/orbit'
+import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
@@ -47,6 +53,8 @@ import { FrameLoader, isAbort } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
 import MeshView from './MeshView.vue'
+import MeshView3d from './MeshView3d.vue'
+import { OrbitLink } from './orbit-link'
 import { createPanel, frameKey, layerOf, type Panel, type PinnedHit } from './panel'
 import {
   addPin,
@@ -54,6 +62,7 @@ import {
   OFF_MESH,
   pinKey,
   pinsFromUrl,
+  pointOnMesh,
   otherDimension,
   removePin,
   tooMany,
@@ -64,12 +73,23 @@ import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { useSession } from './session'
 import SliceBar from './SliceBar.vue'
+import { throttle } from './throttle'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
 import { tagColour } from '../gpu/style'
 import type { CourseSeries, LayerOption, ProbeRow, ViewerStatus } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
+import {
+  parseClip,
+  parseMode,
+  parseSide,
+  parseView,
+  scene3d,
+  type Picked,
+  type Side,
+  type View,
+} from './view3d'
 
 const props = defineProps<{
   source: ResultSource
@@ -83,6 +103,16 @@ const props = defineProps<{
   slice?: string | undefined
   /** The time shown, s, as the URL holds it (`900`): the nearest output time; else the first. */
   time?: string | undefined
+  /** The view of a 3D result: `3d`, else the 2D slice. */
+  view?: string | undefined
+  /** The mode of the 3D view: `cutaway`. */
+  mode?: string | undefined
+  /** The orbit camera of the 3D view (orbit.ts `formatOrbit`); else the default view. */
+  cam?: string | undefined
+  /** The clip of the 3D view by the slice's plane: `on` (else) or `off`. */
+  clip?: string | undefined
+  /** The side of the plane the clip keeps: `below` (else) or `above`. */
+  side?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -95,6 +125,15 @@ const emit = defineEmits<{
   slice: [slice: string]
   /** The user moved the time (or paused): as the URL holds it, s. */
   time: [time: string]
+  /**
+   * The user chose the view, the mode, the clip or its side, or moved the camera: as the URL
+   * holds them (`cam` empty: the default view).
+   */
+  view: [view: string]
+  mode: [mode: string]
+  cam: [cam: string]
+  clip: [clip: string]
+  side: [side: string]
 }>()
 
 const source = props.source
@@ -137,6 +176,125 @@ const sliceSlots = ref<number>()
 watch(plane, () => {
   sliceSlots.value = undefined
 })
+
+// the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
+const view = ref<View>(box ? parseView(props.view) : '2d')
+const mode = ref<Mode3d>(parseMode(props.mode).mode)
+/** The mode of the URL is one the view does not have: said until the user chooses one. */
+const modeNote = ref(box ? parseMode(props.mode).note : '')
+const clip = ref(parseClip(props.clip))
+const side = ref<Side>(parseSide(props.side))
+const orbit = box ? new OrbitLink(box, parseOrbit(props.cam)) : undefined
+/** What the renderers of the 3D view tell about their picture (Renderer3d.notice). */
+const notice3d = ref('')
+const is3d = computed(() => view.value === '3d' && !!plane.value)
+/** Reports a choice of the 3D view as the address holds it. */
+function report(name: 'view' | 'mode' | 'cam' | 'clip' | 'side', text: string): void {
+  if (name === 'view') emit('view', text)
+  else if (name === 'mode') emit('mode', text)
+  else if (name === 'cam') emit('cam', text)
+  else if (name === 'clip') emit('clip', text)
+  else emit('side', text)
+}
+if (box) {
+  // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows it
+  const normal = [
+    ['view', props.view, view.value],
+    ['mode', props.mode, mode.value],
+    ['clip', props.clip, clip.value ? 'on' : 'off'],
+    ['side', props.side, side.value],
+  ] as const
+  for (const [name, given, shown] of normal) {
+    if (given !== undefined && given !== shown) report(name, shown)
+  }
+  if (props.cam !== undefined && !orbit?.current) report('cam', '')
+}
+watch(
+  () => props.view,
+  (text) => {
+    if (box) view.value = parseView(text)
+  },
+)
+watch(
+  () => props.mode,
+  (text) => {
+    mode.value = parseMode(text).mode
+  },
+)
+watch(
+  () => props.clip,
+  (text) => (clip.value = parseClip(text)),
+)
+watch(
+  () => props.side,
+  (text) => (side.value = parseSide(text)),
+)
+/** The camera as the address holds it: the host's, or the last reported. */
+let camText = props.cam ?? ''
+watch(
+  () => props.cam,
+  (text) => {
+    if (!orbit || (text ?? '') === camText) return
+    camText = text ?? ''
+    const o = parseOrbit(text)
+    if (o) orbit.set(o)
+    else orbit.reset()
+  },
+)
+/** The camera moved: reported a few times a second at most, the default view as none. */
+const reportCam = throttle(() => {
+  const o = orbit?.current
+  const text = !o || orbit.fitted ? '' : formatOrbit(o)
+  if (text === camText) return
+  camText = text
+  emit('cam', text)
+}, 250)
+const viewPanels = ref<HTMLDivElement>()
+const offOrbit = orbit?.on((o) => {
+  // the orbit the panels are to show, for the tests and a curious reader: no render of the shell
+  if (viewPanels.value) viewPanels.value.dataset.cam = formatOrbit(o)
+  reportCam()
+})
+onMounted(() => {
+  const o = orbit?.current
+  if (o && viewPanels.value) viewPanels.value.dataset.cam = formatOrbit(o)
+})
+function chooseView(next: View): void {
+  if (next === view.value) return
+  view.value = next
+  modeNote.value = ''
+  hover.value = undefined
+  hover3d.value = undefined
+  hoverPanel.value = undefined
+  sliceSlots.value = undefined
+  notice3d.value = ''
+  report('view', next)
+}
+function chooseMode(next: Mode3d): void {
+  mode.value = next
+  modeNote.value = ''
+  report('mode', next)
+}
+function chooseClip(next: boolean): void {
+  clip.value = next
+  report('clip', next ? 'on' : 'off')
+}
+function chooseSide(next: Side): void {
+  side.value = next
+  report('side', next)
+}
+/** The fit of the tool bar: every panel's whole mesh, the default view in 3D. */
+function fitView(): void {
+  if (is3d.value) orbit?.reset()
+  else camera.fit()
+}
+/**
+ * What the panels show besides their values, as they report it once drawn: the slice (`z:150`),
+ * or in the 3D view the clip (`3d:z:150:below`).
+ */
+const sceneText = computed(() =>
+  is3d.value && plane.value ? scene3d(plane.value, clip.value, side.value) : sliceText.value,
+)
 
 // the cell at a point: the triangle under it, or the tetrahedron at a 3D point
 const locator = dimension === 2 ? new Locator(mesh) : undefined
@@ -258,9 +416,12 @@ const refreshError = ref('')
 // the probe and the pinned points: one for all panels. The probe is a point of the canvas (of
 // the slice's plane in 3D), its 3D point that on the plane.
 const hover = shallowRef<[number, number]>()
+/** The probe's 3D point in the 3D view: the point of the surface under the pointer. */
+const hover3d = shallowRef<[number, number, number]>()
 /** The panel the pointer is over: the others mark the probe's point. */
 const hoverPanel = ref<string>()
 const hoverPoint = computed<Point | undefined>(() => {
+  if (is3d.value) return hover3d.value
   const uw = hover.value
   if (!uw) return undefined
   return plane.value ? onPlane(uw, plane.value) : uw
@@ -360,6 +521,21 @@ function pinAt(uw: [number, number]): void {
   else say(tooMany())
 }
 
+/**
+ * A click in the 3D view pins the point of the surface under it (rounded as the URL holds it, on
+ * the mesh), unless there is none or the most are pinned.
+ */
+function pinAt3d(picked: Picked | undefined): void {
+  const um = picked && pointOnMesh(picked.um, picked.ray, onMesh, picked.reach)
+  if (!um) {
+    say(OFF_MESH)
+    return
+  }
+  const next = addPin(points.value, um)
+  if (next) commit(next)
+  else say(tooMany())
+}
+
 /** Removes point `n`; all of them without one. */
 function unpin(n?: number): void {
   commit(n === undefined ? [] : removePin(points.value, n))
@@ -375,7 +551,7 @@ const context = {
   cellIndex,
   written,
   t,
-  slice: sliceText,
+  slice: sceneText,
   hoverHit,
   pins: pinHits,
   fail: failFrame,
@@ -567,6 +743,8 @@ onBeforeUnmount(() => {
   for (const p of panels.value) p.dispose()
   offBusy()
   offChange()
+  offOrbit?.()
+  reportCam.flush()
 })
 
 /** A failed load (not a cancelled one): shown over the canvas. */
@@ -585,6 +763,13 @@ function message(e: unknown): string {
 function onHover(key: string, um: [number, number] | null): void {
   hover.value = um ?? undefined
   hoverPanel.value = um ? key : undefined
+}
+
+/** The probe in the 3D view: the point of the surface under the pointer, on the mesh. */
+function onHover3d(key: string, picked: Picked | null): void {
+  const um = picked ? pointOnMesh(picked.um, picked.ray, onMesh, picked.reach) : undefined
+  hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
+  hoverPanel.value = picked ? key : undefined
 }
 
 function onSlide(key: string, state: SlideState): void {
@@ -627,6 +812,10 @@ const stageErrors = computed(() => {
     ]),
   ].filter(Boolean)
 })
+/** What the view tells beside them: a mode it does not have, what the 3D view cannot draw. */
+const stageNotices = computed(() =>
+  is3d.value ? [modeNote.value, notice3d.value].filter(Boolean) : [],
+)
 
 const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
@@ -663,9 +852,25 @@ const sliceWords = computed(() =>
     : '',
 )
 
+/** The 3D view in words: `in 3D, cut at z = 300.0 µm`. */
+const view3dWords = computed(() =>
+  plane.value && clip.value
+    ? `in 3D, cut at ${AXIS_NAMES[plane.value.axis]} = ${formatPosition(plane.value.position)} µm`
+    : 'in 3D',
+)
+
 /** A panel's canvas in words: the variable, the time, the colormap and its range. */
 function describe(p: Panel): string {
   const name = labelOf(p.key)
+  if (is3d.value) {
+    if (!p.frame) return `The mesh of ${title.value} ${view3dWords.value}`
+    const [lo, hi] = p.range
+    const u = unitsOf(p.key)
+    return (
+      `${readable(name)} ${view3dWords.value}, at ${timeShown.value}, ${p.colormap} from ` +
+      `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
+    )
+  }
   const where = plane.value ? sliceWords.value : 'the mesh'
   if (!p.frame) return `${plane.value ? 'The slice' : 'The mesh'} of ${title.value}`
   const [lo, hi] = p.range
@@ -743,7 +948,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       :layers="layers"
       :tag-names="tagNames"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
-      @fit="camera.fit()"
+      @fit="fitView"
     />
     <div
       ref="stage"
@@ -751,7 +956,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       :style="{ '--cols': String(grid.cols), '--rows': String(grid.rows) }"
       :class="{ several: panels.length > 1 }"
     >
-      <div class="view-panels">
+      <div ref="viewPanels" class="view-panels">
         <div
           v-for="p in panels"
           :key="p.key"
@@ -759,7 +964,33 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
           :data-layer="p.key"
           :data-drawn="p.drawn"
         >
+          <MeshView3d
+            v-if="is3d && plane && orbit"
+            :mesh="mesh"
+            :values="p.meshValues"
+            :colormap="p.colormap"
+            :range="p.range"
+            :opacity="opacity"
+            :edges="edges"
+            :tags="tags"
+            :pins="points"
+            :highlight="highlight"
+            :cursor="hoverPanel === p.key ? undefined : hover3d"
+            :orbit="orbit"
+            :description="describe(p)"
+            :slice="plane"
+            :clip="clip"
+            :side="side"
+            @hover="(picked) => onHover3d(p.key, picked)"
+            @pin="pinAt3d"
+            @unpin="unpin"
+            @highlight="(n) => (highlight = n)"
+            @drawn="p.onDrawn"
+            @notice="(text) => (notice3d = text)"
+            @error="(message) => emit('error', message)"
+          />
           <MeshView
+            v-else
             :mesh="mesh"
             :values="p.meshValues"
             :colormap="p.colormap"
@@ -795,12 +1026,13 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       <p v-if="written === 0" class="stage-note">
         No output time is {{ source.kind === 'live' ? 'computed' : 'written' }} yet.
       </p>
-      <p v-else-if="plane && sliceSlots === 0" class="stage-note" role="status">
+      <p v-else-if="plane && !is3d && sliceSlots === 0" class="stage-note" role="status">
         The plane {{ AXIS_NAMES[plane.axis] }} = {{ formatPosition(plane.position) }} µm cuts
         nothing of the mesh.
       </p>
-      <div v-if="stageErrors.length" class="stage-errors" role="alert">
+      <div v-if="stageErrors.length || stageNotices.length" class="stage-errors" role="alert">
         <p v-for="text in stageErrors" :key="text">{{ text }}</p>
+        <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
       </div>
     </div>
     <SliceBar
@@ -808,7 +1040,15 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       class="slices"
       :plane="plane"
       :box="box"
+      :view="view"
+      :mode="mode"
+      :clip="clip"
+      :side="side"
       @update:plane="moveSlice"
+      @update:view="chooseView"
+      @update:mode="chooseMode"
+      @update:clip="chooseClip"
+      @update:side="chooseSide"
     />
     <TimeBar
       v-model:playing="playing"
@@ -958,6 +1198,11 @@ h1 {
 .stage-errors p {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* what the view tells, not what went wrong */
+.stage-errors .stage-notice {
+  color: var(--_fg);
 }
 
 .stage {
