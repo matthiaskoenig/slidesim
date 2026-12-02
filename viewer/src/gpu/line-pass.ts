@@ -1,5 +1,7 @@
 // The line passes: segments between mesh vertices (the mesh edges, the tag outlines) drawn as
-// antialiased quads of a width in CSS px (shaders/line.wgsl). A `LineLayer` is one set of
+// antialiased quads of a width in CSS px (shaders/line.wgsl): a translucent style blended with its
+// coverage of each pixel, an opaque one (alpha 1, no fade: the halo and the colour of an outline)
+// written per sample of the multisampling with round caps. A `LineLayer` is one set of
 // segments with its styles, each drawn in turn (a dark halo under a coloured core). The segments
 // of a slice computed on the GPU (slice/gpu-slice.ts) are drawn indirectly, their count on the
 // GPU, from the slicer's buffer of segments (shared by every layer of its cuts).
@@ -11,7 +13,10 @@ export interface LineStyle {
   /** RGBA, 0 to 1, not premultiplied. */
   colour: readonly [number, number, number, number]
   width: number
-  /** Past each end: 0 butt caps, `width / 2` square caps. */
+  /**
+   * Past each end: 0 butt caps; for an opaque style `width / 2`, round caps (the quad reaches the
+   * cap's end).
+   */
   extend: number
   /** Segments shorter than `fade[0]` on screen are not drawn; they fade in over `fade[1]` more. */
   fade?: readonly [number, number]
@@ -20,8 +25,16 @@ export interface LineStyle {
 /** The bytes of the uniforms of shaders/line.wgsl. */
 const UNIFORM_BYTES = 64
 
+/** Whether `style` is drawn opaque: per sample, round caps, no blending. */
+export function isOpaque(style: LineStyle): boolean {
+  return style.colour[3] === 1 && style.fade === undefined
+}
+
 export class LinePass {
+  /** Translucent styles: blended with their coverage. */
   readonly pipeline: GPURenderPipeline
+  /** Opaque styles: per sample, as they are. */
+  readonly opaque: GPURenderPipeline
 
   constructor(
     readonly device: GPUDevice,
@@ -29,14 +42,17 @@ export class LinePass {
     sampleCount: number,
   ) {
     const module = device.createShaderModule({ label: 'line', code })
-    this.pipeline = device.createRenderPipeline({
-      label: 'line',
-      layout: 'auto',
-      vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      multisample: { count: sampleCount },
-    })
+    const make = (label: string, entryPoint: string, blend?: GPUBlendState) =>
+      device.createRenderPipeline({
+        label,
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint, targets: [blend ? { format, blend } : { format }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        multisample: { count: sampleCount },
+      })
+    this.pipeline = make('line', 'fs', PREMULTIPLIED)
+    this.opaque = make('line opaque', 'fs_opaque')
   }
 
   /**
@@ -59,7 +75,12 @@ export class LineLayer {
   /** Whether the layer made `segments` (and frees it). */
   private readonly owned: boolean
   private readonly count: number
-  private readonly draws: { style: LineStyle; uniforms: GPUBuffer; bindGroup: GPUBindGroup }[]
+  private readonly draws: {
+    style: LineStyle
+    pipeline: GPURenderPipeline
+    uniforms: GPUBuffer
+    bindGroup: GPUBindGroup
+  }[]
 
   /** The number of styles. */
   get styles(): number {
@@ -73,7 +94,7 @@ export class LineLayer {
     styles: readonly LineStyle[],
     private readonly indirect?: GPUBuffer,
   ) {
-    const { device, pipeline } = pass
+    const { device } = pass
     if (segments instanceof Uint32Array) {
       this.count = segments.length / 2
       this.segments = device.createBuffer({
@@ -95,6 +116,7 @@ export class LineLayer {
         size: UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       })
+      const pipeline = isOpaque(style) ? pass.opaque : pass.pipeline
       const bindGroup = device.createBindGroup({
         label: 'line',
         layout: pipeline.getBindGroupLayout(0),
@@ -104,7 +126,7 @@ export class LineLayer {
           { binding: 2, resource: { buffer: this.segments } },
         ],
       })
-      return { style, uniforms, bindGroup }
+      return { style, pipeline, uniforms, bindGroup }
     })
   }
 
@@ -123,9 +145,9 @@ export class LineLayer {
   ): void {
     const draw = this.draws[index]
     if (this.count === 0 || !draw) return
-    const { device, pipeline } = this.pass
+    const { device } = this.pass
+    const { style, pipeline, uniforms, bindGroup } = draw
     render.setPipeline(pipeline)
-    const { style, uniforms, bindGroup } = draw
     const [r, g, b, a] = style.colour
     const [fadeStart, fadeSpan] = style.fade ?? [0, 0]
     device.queue.writeBuffer(
