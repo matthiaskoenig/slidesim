@@ -13,7 +13,7 @@ on real slides.
 ## Requirements
 
 - Rust: the toolchain of `rust-toolchain.toml` (rustup installs it on the first `cargo` call in
-  the repository), and [cargo-nextest](https://nexte.st) for the tests
+  the repository), and [cargo-nextest](https://nexte.st) 0.9.145 or later for the tests
   (`cargo install cargo-nextest --locked`).
 - An MPI with `mpicc` and `mpiexec`, and a C compiler behind `mpicc`: Open MPI
   (`apt install openmpi-bin libopenmpi-dev`) or MPICH (`apt install mpich libmpich-dev`); CI tests
@@ -54,16 +54,18 @@ The `slidesim` binary has an absolute RUNPATH into the installation it was built
 ## Test
 
 ```bash
-scripts/check.sh                # before a push: lint, the full suite, the heavy sweep, wasm
+scripts/check.sh --fast         # after each change: lint, the fast tests, the viewer's unit tests
+scripts/check.sh                # before a pull request: lint, the full suite, the heavy sweeps, wasm
 . deps/install/native-check/env.sh
 cargo nextest run --workspace   # one process per test; some start mpiexec
 cargo test --doc --workspace    # doctests, among them compile_fail tests of the bindings
 ```
 
-`.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
-when other tests take their CPUs, and ends a test which hangs after ten minutes. CI runs its
-profile `ci`, the fast tests; the slow ones run locally (see
-[Development](docs/development.md#tests)).
+`.config/nextest.toml` gives each test which starts `mpiexec` or threads the CPUs it takes at once
+(`threads-required`), so that on as many test threads as CPUs the tests never take more CPUs than
+there are (MPI processes stall when other tests take their CPUs), starts the longest tests first
+and ends a test which hangs after ten minutes. CI runs its profile `ci`, the fast tests, those on
+several CPUs alone; the slow ones run locally (see [Development](docs/development.md#tests)).
 
 ## Run
 

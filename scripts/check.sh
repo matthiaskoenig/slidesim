@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# The checks before a push: what CI runs (.github/workflows/ci.yml) and what it leaves to a
-# local run, against the native-check dependencies.
+# The checks of slidesim, in two tiers (docs/development.md, Tests):
 #
-# 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh), the lint of the
-#    workflows of CI (actionlint, with uvx), the tests of the Python scripts (pytest, with uvx)
-#    and Clippy;
+# - `--fast`, the checks of each development task, a few minutes with a warm build: 1 and 2
+#   below with the fast tests (the profile fast of .config/nextest.toml, what CI runs), ShellCheck
+#   and Ruff when uvx is there, and the lint, the type check and the unit tests of the viewer
+#   when its packages are installed;
+# - without an option, the checks before a pull request: what CI runs (.github/workflows/ci.yml)
+#   and what it leaves to a local run, against the native-check dependencies:
+#
+# 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh), the CPUs of the
+#    tests in .config/nextest.toml (scripts/tests/nextest_config.py), the lint of the workflows
+#    of CI (actionlint, with uvx), the tests of the Python scripts (pytest, with uvx) and Clippy;
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
-#    the fast tests), the doctests and the API docs without warnings (`cargo doc`, broken or
-#    private links fail);
+#    the fast tests, those which take several CPUs alone), the doctests and the API docs without
+#    warnings (`cargo doc`, broken or private links fail);
 # 3. the heavy quality sweeps of the mesher, ignored in the debug test run, in a release build:
-#    the 2D one (quality_sweep_heavy: rings 2 to 4, about 30 meshes) and the 3D meshes of more
-#    than 10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, rings 1, the specs at the
-#    edge of the contract);
+#    the 2D one (quality_sweep_heavy_*: rings 1 to 4, 22 meshes) and the 3D meshes of more than
+#    10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, a tall cylinder, rings 1, the
+#    specs at the edge of the contract), its tests beside each other, and the sweeps beside the
+#    steps 4 to 6;
 # 4. the test of the scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and
 #    ShellCheck and Ruff on the scripts and the strict build of the documentation (zensical, as
 #    the job docs of CI), when uvx is there;
@@ -25,28 +32,31 @@
 #    the live page on the browser build of 5, and its timing gates (the Playwright project perf,
 #    on the machine's GPU where it has one; not in CI).
 #
-# Usage: scripts/check.sh [--ci]
+# Usage: scripts/check.sh [--fast | --ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests
-#   and the API docs, debug builds with line tables only).
+#   and the API docs, debug builds with line tables only, 4 test threads).
+#   --fast: see above.
 # Every step runs through `run_sim` of scripts/lib/proc.sh: on the CPUs PROC_CPUS (default 0-9)
-# at nice 10, with a wall-clock limit, and no process left behind when the script ends. The tests
-# run on 4 threads (TEST_THREADS); the tests which start mpiexec run alone, on at most 4
-# processes, within PROC_CPUS (no binding by mpiexec: test-support's `Mpiexec::command` passes
+# at nice 10, with a wall-clock limit, and no process left behind when the script ends. nextest
+# runs on as many test threads as PROC_CPUS has CPUs (4 with --ci; TEST_THREADS overrides it), each
+# test taking as many as it has processes and threads (`threads-required` of .config/nextest.toml),
+# within PROC_CPUS (no binding by mpiexec: test-support's `Mpiexec::command` passes
 # `--bind-to none`, and run_sim tells Open MPI not to bind).
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/proc.sh"
 set -euo pipefail
 
 CI_ONLY=0
+FAST=0
 case "${1:-}" in
   "") ;;
   --ci) CI_ONLY=1 ;;
-  *) echo "usage: scripts/check.sh [--ci]" >&2; exit 2 ;;
+  --fast) FAST=1 ;;
+  *) echo "usage: scripts/check.sh [--fast | --ci]" >&2; exit 2 ;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-TEST_THREADS="${TEST_THREADS:-4}"
 
 # The timeouts of the tests on a loaded machine: a run of a program in a test (test-support's
 # `timeout`) gets 5 min times the 1-minute load per CPU when it starts. nextest's slow-timeout
@@ -59,6 +69,12 @@ IFS=, read -ra ranges <<<"$PROC_CPUS"
 for range in "${ranges[@]}"; do
   cpus=$((cpus + ${range#*-} - ${range%-*} + 1))
 done
+# As many test threads as CPUs; with --ci the 4 of a CI runner, as CI runs it.
+if [[ "$CI_ONLY" == 1 ]]; then
+  TEST_THREADS="${TEST_THREADS:-4}"
+else
+  TEST_THREADS="${TEST_THREADS:-$cpus}"
+fi
 read -r load _ </proc/loadavg
 CHECK_TIMEOUT_SCALE="${CHECK_TIMEOUT_SCALE:-$(awk -v l="$load" -v n="$cpus" \
   'BEGIN { s = int(l / n); if (s < l / n) s++; if (s < 3) s = 3; print s }')}"
@@ -95,6 +111,13 @@ fi
 
 step format cargo fmt --all --check
 step "process hygiene" bash scripts/tests/proc_kill.sh
+# The lists of the tests on several CPUs (scripts/tests/nextest_config.py); before the full
+# suite also every name in them a test of the built binaries.
+if [[ "$CI_ONLY" == 0 && "$FAST" == 0 ]]; then
+  step "nextest config" python3 scripts/tests/nextest_config.py --list
+else
+  step "nextest config" python3 scripts/tests/nextest_config.py
+fi
 # The workflows of CI: an invalid one (a YAML error, an unknown key or expression) runs no job.
 command -v uvx >/dev/null || { echo "no uvx: it runs the workflow lint (actionlint)" >&2; exit 2; }
 step "workflow lint" uvx --from actionlint-py==1.7.12.25 actionlint .github/workflows/*.yml
@@ -103,6 +126,9 @@ step clippy cargo clippy --workspace --all-targets -- -D warnings
 if [[ "$CI_ONLY" == 1 ]]; then
   step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
     --profile ci --no-tests=pass --test-threads "$TEST_THREADS"
+elif [[ "$FAST" == 1 ]]; then
+  step "tests (profile fast)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
+    --profile fast --no-tests=pass --test-threads "$TEST_THREADS"
 else
   step "tests (full suite)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
     --test-threads "$TEST_THREADS"
@@ -110,13 +136,37 @@ fi
 step doctests cargo test --doc --workspace
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
 
-if [[ "$CI_ONLY" == 0 ]]; then
+if [[ "$FAST" == 1 ]]; then
+  if command -v uvx >/dev/null; then
+    mapfile -t shell_scripts < <(git ls-files '*.sh')
+    mapfile -t python_scripts < <(git ls-files '*.py')
+    step shellcheck uvx --from shellcheck-py shellcheck -x "${shell_scripts[@]}"
+    step ruff uvx ruff check "${python_scripts[@]}"
+  else
+    echo "==> shellcheck and ruff skipped: no uvx"
+  fi
+  if [[ -d viewer/node_modules ]]; then
+    step "lint of the viewer" npm run lint --prefix viewer
+    step "type check of the viewer" npm run typecheck --prefix viewer
+    step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer
+  else
+    echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
+  fi
+elif [[ "$CI_ONLY" == 0 ]]; then
   step "scaling script" bash scripts/bench/test_scaling.sh
-  step "heavy mesher sweep" cargo test --release --locked -p mesher --test lobules -- \
-    --ignored --exact quality_sweep_heavy
-  step "heavy 3D mesher sweep" cargo test --release --locked -p mesher --test volume -- \
-    --ignored --exact lobule_3d_quality_heavy ring_1_faces_are_tagged_and_connected \
-    edge_specs_mesh_or_refuse --nocapture --test-threads 1
+  # The ignored tests of the 2D and the 3D sweep, in release, with what they print of each mesh:
+  # on 4 test threads, the longest first (their priority in .config/nextest.toml), they take as
+  # long as the slab of one lobule alone, about 4 min. They run in the background on 4 of the
+  # CPUs of PROC_CPUS, beside the steps below, which mostly wait for one process (Node, the
+  # browser); their output goes to a file, shown at the end.
+  SWEEPS_LOG=target/check/heavy-mesher-sweeps.log
+  step "heavy mesher sweeps" cargo nextest run --cargo-profile release --locked -p mesher \
+    --config-file "$NEXTEST_CONFIG" --test-threads "$((TEST_THREADS < 4 ? TEST_THREADS : 4))" \
+    --run-ignored only \
+    --success-output immediate -E 'binary_id(mesher::lobules) | binary_id(mesher::volume)' \
+    >"$SWEEPS_LOG" 2>&1 &
+  sweeps=$!
+  echo "==> heavy mesher sweeps in the background (output in $SWEEPS_LOG)"
 
   if command -v uvx >/dev/null; then
     mapfile -t shell_scripts < <(git ls-files '*.sh')
@@ -174,6 +224,14 @@ if [[ "$CI_ONLY" == 0 ]]; then
     step "viewer timing gates" env HWLOC_COMPONENTS=-gl npm run e2e:perf --prefix viewer
   else
     echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
+  fi
+
+  status=0
+  wait "$sweeps" || status=$?
+  cat "$SWEEPS_LOG"
+  if [[ "$status" != 0 ]]; then
+    echo "heavy mesher sweeps failed (status $status)" >&2
+    exit "$status"
   fi
 fi
 
