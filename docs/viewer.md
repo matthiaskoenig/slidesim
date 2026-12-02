@@ -2,6 +2,7 @@
 
 [Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
 [Open the 3D example](viewer/app3d/index.html){ .md-button }
+{ .button-row }
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
 a `result/2` store ([Contracts](contracts.md#result2)) on the mesh over time, and, for a scene made
