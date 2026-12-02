@@ -410,7 +410,9 @@ class WebGPURenderer3d implements Renderer3d {
     const off = slicer.onSettled(() => {
       if (!this.destroyed && this.gpu === gpu) this.loop.schedule()
     })
-    gpu.slice = { mesh, slicer, colours: slicer.colours(), version: -1, off }
+    // the layers of the lines are made once on the slicer's buffers as they are (`bindCut` makes
+    // them again when the buffers grow)
+    gpu.slice = { mesh, slicer, colours: slicer.colours(), version: slicer.version, off }
     this.uploadSurface(gpu)
     this.uploadValues(gpu)
   }
