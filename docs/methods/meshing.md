@@ -408,6 +408,27 @@ the boundary of the tissue, so it carries no face and its condition has nowhere 
 along each axis and not on its centre, and *coincident* when another tree's terminal sits at the
 same point. All three are counted and reported rather than hidden.
 
+Two beads of different trees can also come close, and that is a trap of its own. A bead is never
+smaller than the radius of the terminal it stands on, so `bead_um` is a floor and not the size:
+on the current set of 10, 22 of the 33 beads are larger than a `bead_um` of 1200 because their
+terminals are. The closest pair of two trees is an arterial terminal of 1166.9 um at
+(64026, 75176, 17469) um and a venous one of 1830.1 um, 2484 um away. The arterial bead is the
+1200 um the scene asks for, the venous one is the 1830.1 um of its own vessel, and the two
+overlap by 547 um: the mesh carves them as one cavity carrying both an arterial terminal face
+and a venous one, with no tissue between those faces at all. No `bead_um` separates them, since
+the two terminal vessels themselves overlap by 513 um. What comes that close is the trees, which
+are generated independently and pass through each other.
+
+The cost of it is not only in the model. The 399 Pa the study holds between the two trees falls
+across the waist of that cavity, and 126,910 um/s runs through it, 7 times the 17,426 um/s which
+is the fastest flow more than 2 mm away from the pair and 144 times the median of 881 um/s. The
+time step of the transport follows the fastest element, and all 19 elements of the mesh whose
+Courant rate is over 1,000 /s are at this one pair, so one pair of terminals sets the cost of a
+run ([what the gadoxetate run costs](../results/2026-12-vessels-ged-runtime.md)).
+The line after the per-tree counts names the closest pair of two trees and the gap between their
+beads, and where the gap is under `wall_um` either the `bead_um` which would open it or, where
+the terminals' own radii already fill the room, that none will.
+
 Coincident terminals are the sharp edge of this, and on the regenerated sets they are the rule
 rather than the exception. On set 10, 12 of the 15 distinct terminal points carry an `A`, a `P`
 **and** a `V` terminal at exactly the same coordinates: 36 of the 39 terminals share their point.
