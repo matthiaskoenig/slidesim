@@ -1,6 +1,6 @@
 // The inputs of the lobule demo: its scene, the 2D lobule of the panel's parameters (the `lobules`
-// source of scene/1, built by `lobuleScene` of slidesim.mjs) or the 3D slab, and the SPT study on
-// it.
+// source of scene/1, built by `lobuleScene` of slidesim.mjs) or one of the two 3D slabs, and the
+// SPT study on it.
 import DEMO_STUDY from './demo.study.json' with { type: 'json' }
 
 /** The tag and map names of the demo's lobules: slidesim fixes none. */
@@ -133,9 +133,15 @@ export interface Slab {
 }
 
 /**
- * The slabs: 75 µm high, the default, within the 2 GiB which every browser gives a page, and
- * part A's slab, 150 µm high, which takes most of the 4 GiB of wasm32 and runs where the browser
- * grows a memory that far.
+ * The memory (GiB) the default slab is held to (`HALF_CAP_BYTES` of wasm/host/tests/lobule3d.rs):
+ * a browser may refuse to grow a wasm memory past it (some phones and tablets do), so a slab
+ * which needs more says so in its hint.
+ */
+export const SMALL_MEMORY_GIB = 2
+
+/**
+ * The slabs: 75 µm high, the default, within `SMALL_MEMORY_GIB`, and part A's slab, 150 µm high,
+ * which takes most of the 4 GiB of wasm32 and runs where the browser grows a memory that far.
  */
 export const SLABS: Record<SlabId, Slab> = {
   slab3d: { scene: slabScene(75.0), tetrahedra: 32_035, memoryGiB: 1.8 },
@@ -163,7 +169,7 @@ export const FIELD_IDS = DEMO_STUDY.fields.map((f) => f.id)
 /** The study by name on each scene, as the viewer's title shows it. */
 export const STUDY_NAMES: Record<SceneId, string> = {
   lobule2d: 'SPT on the lobule',
-  slab3d: 'SPT on the slab',
+  slab3d: 'SPT on the 75 µm slab',
   slab3d150: 'SPT on the 150 µm slab',
 }
 

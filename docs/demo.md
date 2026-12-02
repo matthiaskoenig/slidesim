@@ -46,14 +46,13 @@ the wall time of the run in the cells, in the transport and in all, and where th
 **Totals** are those of the run's `summary.json` ([Running a study](usage.md#summaryjson)) at the
 newest output time: the amount of each field in the lobule and what it received from the cells since
 the start (negative: taken up), the number of cells and the inflow through the portal veins (a dash
-until the first output time, so that the panel keeps its size while a run starts). The amounts
-are in mol with an SI prefix, from amol up (`summary.json` has them in mM·µm³ in 3D, and 1 mM·µm³
-is 1 amol: −160 pmol taken up from S in 30 minutes on the 150 um slab), in 2D per µm of the
-lobule's thickness (fmol/µm; 1 mM·µm² is 1 amol/µm); the inflow is in µm²/s in 2D and µm³/s in
-3D. Beside it the
-viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Variables**
-selects one or more fields (P1 values at the vertices, interpolated) or values of the cells (one
-per element: the states of the model, its parameters such as `position` from the zonation, and
+until the first output time, so that the panel keeps its size while a run starts). The amounts are
+in mol with an SI prefix, from amol up (`summary.json` has them in mM·µm³ in 3D, and 1 mM·µm³ is 1
+amol: −160 pmol taken up from S in 30 minutes on the 150 um slab), in 2D per µm of the lobule's
+thickness (fmol/µm; 1 mM·µm² is 1 amol/µm); the inflow is in µm²/s in 2D and µm³/s in 3D. Beside it
+the viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Variables**
+selects one or more fields (P1 values at the vertices, interpolated) or values of the cells (one per
+element: the states of the model, its parameters such as `position` from the zonation, and
 `protein`), each in a synchronized panel with its own colormap and range (by default over all times
 computed), with the lines of the veins and the mesh (on at first), the probe under the cursor and
 the time course of a pinned point. While the run goes on, the time bar ends at the newest output

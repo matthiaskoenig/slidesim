@@ -18,6 +18,7 @@ import {
   SCENES,
   SLAB_PARAMS,
   SLABS,
+  SMALL_MEMORY_GIB,
   type LobuleParams,
   type ParamSpec,
   type SceneId,
@@ -59,7 +60,7 @@ function slabHint(scene: SceneId): string {
   return (
     ` of one lobule ${String(s.mesh.axial.height_um)} µm high: ${grouped(tetrahedra)} ` +
     `tetrahedra, about ${String(memoryGiB)} GiB of memory` +
-    (memoryGiB > 2 ? ', more than some browsers give a page.' : '.')
+    (memoryGiB > SMALL_MEMORY_GIB ? ', more than some browsers give a page.' : '.')
   )
 }
 /** What the run computes, on the scene chosen, and on which cores. */

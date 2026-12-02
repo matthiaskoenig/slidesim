@@ -229,7 +229,9 @@ at about 24 kB per tetrahedron each). `mmg_allows_itself_the_address_space` read
 allows itself in wasm (`slidesim_mmg_memory_limit` of `slidesim-probe.wasm`): all of the address
 space, so that the host's cap is the limit which holds. `slab_past_the_cap_names_it` runs the
 150 um slab under a cap of 3 GiB, and under 160 MiB, where Mmg's own allocation fails in the
-mesher: both errors name the cap and what failed.
+mesher: both errors name the cap and what failed. These three runs of the slabs take up to 3.7 GiB
+of wasm memory each and run one at a time (an exclusive lock of `target/tmp/wasm-host-slabs.lock`,
+whichever runner and however many runs of the tests), so that the 16 GB of a CI runner hold them.
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
@@ -250,9 +252,9 @@ balance closes within 1e-8 of its largest term), the same study on the native me
 against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every array
 of every output time bitwise equal; the refusals of the engine path and of a file scene, a memory
 cap (an `Error` naming it, then the next simulation runs), a trap (the simulation unusable after it,
-another untouched) and an error which is not a trap. `slab_meshes_in_node` meshes the lobule
-demo's 150 um slab in Node with the demo's study under a cap of 4 GiB: 63,974 tetrahedra, its
-tags, finite fields and cells at its second output time, and a memory past 2 GiB. The lobule demo, which runs the
+another untouched) and an error which is not a trap. `slab_meshes_in_node` meshes the lobule demo's
+150 um slab in Node with the demo's study under a cap of 4 GiB: 63,974 tetrahedra, its tags, finite
+fields and cells at its second output time, and a memory past 2 GiB. The lobule demo, which runs the
 browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in

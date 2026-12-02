@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,8 +26,21 @@ fn lobules3d() -> PathBuf {
 const CAP_BYTES: u64 = 4 << 30;
 
 /// The memory of a browser which refuses to grow a wasm memory past 2 GiB, which the live demo's
-/// default slab fits.
+/// default slab fits (`SMALL_MEMORY_GIB` of `viewer/src/live/study.ts`).
 const HALF_CAP_BYTES: u64 = 2 << 30;
+
+/// Holds the lock of the slabs' runs, which take up to 3.7 GiB of wasm memory each: one at a time
+/// on the machine, whatever runs them (`cargo test` on its threads, a process per test, two
+/// runs of the tests at once), so that a 16 GB runner holds them. An exclusive lock of a file
+/// (`flock`), which each open of it takes on its own, in this process too, and which ends with
+/// the guard, also when its test panics.
+fn one_slab_at_a_time() -> File {
+    let dir = root().join("target/tmp");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = File::create(dir.join("wasm-host-slabs.lock")).unwrap();
+    file.lock().unwrap();
+    file
+}
 
 /// The arrays of a native `result.zarr` the comparison reads.
 struct Store {
@@ -204,6 +218,7 @@ fn mib(bytes: u64) -> f64 {
 /// the first split steps, after which the memory hardly grows. Its outputs, with the tetrahedra
 /// and the peak memory (a wasm memory never shrinks: its size at the end) printed.
 fn run_slab(scene: &str, cap: u64) -> Outputs {
+    let _slabs = one_slab_at_a_time();
     let a = Artifacts::load();
     let inputs = json!({
         "scene": read_json(&lobules3d().join(scene)),
@@ -263,7 +278,12 @@ fn tall_slab_fits_the_address_space() {
 fn mmg_allows_itself_the_address_space() {
     let a = Artifacts::load();
     let limit = mmg_memory_limit(&a.probe_wasm, &a.spt_kernel(), &a.mathlib).unwrap();
-    assert_eq!(limit, u64::from(u32::MAX), "4 GiB less a byte");
+    assert_eq!(
+        limit,
+        u64::from(u32::MAX),
+        "Mmg's limit is not 4 GiB less a byte: a wasi build of Mmg without the patch \
+         (deps/install/wasi older than it): rerun scripts/deps/build-wasi.sh"
+    );
 }
 
 /// Under a cap of 3 GiB, part A's slab (150 um, 63,974 tetrahedra), which needs about 3.6 GiB
@@ -273,6 +293,7 @@ fn mmg_allows_itself_the_address_space() {
 /// named as well, and quickly (the mesh's first steps).
 #[test]
 fn slab_past_the_cap_names_it() {
+    let _slabs = one_slab_at_a_time();
     let a = Artifacts::load();
     let inputs = json!({
         "scene": read_json(&lobules3d().join("slab.scene.json")),

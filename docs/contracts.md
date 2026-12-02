@@ -438,14 +438,14 @@ of a worker, which `step()` throws as an `Error` naming the worker) is refused, 
 caller makes a new one. `stats()` counts the calls of `advance` (`pooled + local`), the pooled
 points and seconds; `terminate()` ends the workers.
 
-`CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host
-creates for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error`
-naming the cap: an error of slidesim when PETSc's allocation failed (the simulation stays
-usable), a trap when Rust's or libCEED's did (the simulation is unusable); it holds for Mmg too
-(below). Without it the engine's limit holds, at most the 4 GiB of wasm32. Each simulation has its own instance of `slidesim.wasm` and its
-own memory, so a trap ends only the simulation it happened in. The getters of a `Simulation`
-throw after a trap and after `free()` like its methods; `mesh` is the simulation's own arrays,
-the same on every access (not copies).
+`CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host creates
+for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error` naming the
+cap: an error of slidesim when PETSc's allocation failed (the simulation stays usable), a trap when
+Rust's or libCEED's did (the simulation is unusable); it holds for Mmg too (below). Without it the
+engine's limit holds, at most the 4 GiB of wasm32. Each simulation has its own instance of
+`slidesim.wasm` and its own memory, so a trap ends only the simulation it happened in. The getters
+of a `Simulation` throw after a trap and after `free()` like its methods; `mesh` is the simulation's
+own arrays, the same on every access (not copies).
 
 Under the live API lies the C ABI of `slidesim.wasm` (`crates/slidesim-wasm`, a WASI reactor,
 `_initialize` first), over its memory, pointers and lengths `u32` byte offsets and counts. The

@@ -258,9 +258,9 @@ pub fn probe(slidesim: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) ->
     })
 }
 
-/// The memory Mmg allows itself in `slidesim-probe.wasm` at `slidesim` (`slidesim_mmg_memory_limit`,
-/// the feature `probe` of `crates/slidesim-wasm`), in bytes; the kernel in `kernel_dir` and
-/// `mathlib.wasm` at `mathlib` only link the module.
+/// The memory Mmg allows itself in `slidesim-probe.wasm` at `slidesim`
+/// (`slidesim_mmg_memory_limit`, the feature `probe` of `crates/slidesim-wasm`), in bytes; the
+/// kernel in `kernel_dir` and `mathlib.wasm` at `mathlib` only link the module.
 ///
 /// Errors: a module which cannot be read, compiled or linked, a module without the export and an
 /// error of slidesim (its message).

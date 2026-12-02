@@ -192,7 +192,6 @@ test("slab_meshes_in_node", async () => {
   assert.ok(sim.cellValues("protein").every(Number.isFinite));
   assert.equal(sim.step(), null);
   // the memory's peak, past 2 GiB and within the cap
-  console.log(`slab.scene.json in Node: peak memory ${sim.memoryBytes} bytes`);
   assert.ok(sim.memoryBytes > 2 ** 31 && sim.memoryBytes <= 2 ** 32, String(sim.memoryBytes));
   sim.free();
   assert.throws(() => sim.memoryBytes, /the simulation was freed/);
