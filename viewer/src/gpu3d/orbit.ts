@@ -35,7 +35,7 @@ const radius = (box: Box3): number =>
 const FIT_MARGIN = 1.03
 
 /** The 8 corners of the box. */
-const corners = (box: Box3): Vec3[] =>
+export const corners = (box: Box3): Vec3[] =>
   [0, 1].flatMap((i) =>
     [0, 1].flatMap((j) =>
       [0, 1].map((k): Vec3 => [
@@ -47,50 +47,30 @@ const corners = (box: Box3): Vec3[] =>
   )
 
 /**
- * From above and the side, the target and the distance chosen so the box's 8 corners fill the view
- * of the real aspect, a margin left. A corner at `s` along the view direction and `x` across it
- * needs the eye at least `|x| / tan(half angle) - s` from the target; the perspective makes the
- * near corners larger, so the target is moved in the screen's plane until the corners are centred
- * (a few steps converge) and the distance is fitted again.
+ * From above and the side, looking at the centre of the box (the pivot of a drag), at the distance
+ * where its 8 corners fit the view of the real aspect, with a margin. A corner at `s` along the
+ * view direction and `x` across it needs the eye at least `|x| / tan(half angle) - s` from the
+ * target. The picture is not centred when the perspective makes the near corners larger. The pitch
+ * is pi/4: at 16:9 a flat box at pi/6 fills only 75 % of the height, as the
+ * target stays at the centre of the bounds.
  */
 export function defaultOrbit(box: Box3, aspect: number): Orbit {
-  const o: Orbit = { target: centre(box), yaw: -Math.PI / 4, pitch: Math.PI / 6, distance: 0 }
+  const o: Orbit = { target: centre(box), yaw: -Math.PI / 4, pitch: Math.PI / 4, distance: 0 }
   const { right, up, forward } = basis(o)
   const tanY = Math.tan(FOV_Y / 2)
   const tanX = tanY * aspect
-  const points = corners(box)
-  for (let step = 0; step < 8; step++) {
-    let distance = 0
-    for (const p of points) {
-      const d: Vec3 = [p[0] - o.target[0], p[1] - o.target[1], p[2] - o.target[2]]
-      const s = dot(d, forward)
-      distance = Math.max(
-        distance,
-        Math.abs(dot(d, right)) / tanX - s,
-        Math.abs(dot(d, up)) / tanY - s,
-      )
-    }
-    o.distance = Math.max(distance, 1e-3)
-    // Centre the projected extent: the middle of it, as a shift at the target's depth.
-    const lo = [Infinity, Infinity]
-    const hi = [-Infinity, -Infinity]
-    for (const p of points) {
-      const d: Vec3 = [p[0] - o.target[0], p[1] - o.target[1], p[2] - o.target[2]]
-      const depth = o.distance + dot(d, forward)
-      const x = dot(d, right) / depth / tanX
-      const y = dot(d, up) / depth / tanY
-      lo[0] = Math.min(lo[0] ?? 0, x)
-      hi[0] = Math.max(hi[0] ?? 0, x)
-      lo[1] = Math.min(lo[1] ?? 0, y)
-      hi[1] = Math.max(hi[1] ?? 0, y)
-    }
-    const dx = (((lo[0] ?? 0) + (hi[0] ?? 0)) / 2) * tanX * o.distance
-    const dy = (((lo[1] ?? 0) + (hi[1] ?? 0)) / 2) * tanY * o.distance
-    o.target = [0, 1, 2].map(
-      (a) => (o.target[a] ?? 0) + (right[a] ?? 0) * dx + (up[a] ?? 0) * dy,
-    ) as Vec3
+  let distance = 0
+  for (const p of corners(box)) {
+    const d: Vec3 = [p[0] - o.target[0], p[1] - o.target[1], p[2] - o.target[2]]
+    const s = dot(d, forward)
+    distance = Math.max(
+      distance,
+      Math.abs(dot(d, right)) / tanX - s,
+      Math.abs(dot(d, up)) / tanY - s,
+    )
   }
-  o.distance *= FIT_MARGIN
+  // A box of no extent still gets a positive distance.
+  o.distance = Math.max(distance * FIT_MARGIN, 1)
   return o
 }
 
@@ -162,8 +142,10 @@ function clipRange(o: Orbit, box: Box3): { near: number; far: number } {
   const c = centre(box)
   const d = Math.hypot(c[0] - e[0], c[1] - e[1], c[2] - e[2])
   const r = radius(box)
-  const far = Math.max(d + r, 1e-3)
-  return { far, near: Math.max(d - r, far * 1e-3) }
+  // A pad keeps near < far for a box of no extent (and the eye inside or at the box).
+  const pad = Math.max(1e-3 * d, 1e-6)
+  const far = d + r + pad
+  return { far, near: Math.max(d - r - pad, far * 1e-3) }
 }
 
 /** View to clip, depth 0..1; near and far enclose the box. */

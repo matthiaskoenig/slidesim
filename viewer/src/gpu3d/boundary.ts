@@ -77,9 +77,9 @@ export function boundaryFaces(mesh: Pick<Mesh, 'vertices' | 'cells'>): Boundary 
 
 /** The faces of the facet tag `name` of a 3D mesh, `[T, 3]` vertex indices. */
 export function facetTriangles(mesh: Mesh, name: string): Uint32Array {
+  if (mesh.dimension !== 3) throw new Error('facetTriangles: the mesh is not 3D')
   const tag = mesh.facets.find((f) => f.name === name)
   if (!tag) throw new Error(`facetTriangles: the mesh has no facet tag ${name}`)
-  if (mesh.dimension !== 3) throw new Error('facetTriangles: the mesh is not 3D')
   return tag.vertices.slice()
 }
 
