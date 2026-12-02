@@ -178,6 +178,11 @@ priority = 40
 # - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
 #   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
 #   process).
+# - the meshes of vessel trees which take more than 10 s on CI (20 to 97 s each there, about 720 s
+#   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
+#   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
+#   above every radius stays, and the refusals and the geometry), and the terminal table of
+#   slidesim's mesh3d (its trees and terminals stay, end to end through the CLI).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
 # local of the others, 1.18), and most of the time of the tests which start mpiexec (alone on the
@@ -192,7 +197,23 @@ not (
                                 | test(=output_bytes_equal_across_threads)))
   | binary_id(slidesim::prism) | binary_id(pde::prism)
   | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
-  | (binary_id(slidesim::mesh3d) & test(=two_ranks_match_one_3d))
+  | (binary_id(slidesim::mesh3d) & (test(=two_ranks_match_one_3d) \
+      | test(=mesh_writes_the_terminal_table_of_a_vessels_scene)))
+  | (binary_id(mesh::vessels) & (test(=mesh_serial_meshes_a_vessels_scene) \
+      | test(=a_cutoff_above_every_vessel_keeps_the_terminal_table) \
+      | test(=a_bead_on_a_meshed_branch_takes_no_sleeve_of_its_wall) \
+      | test(=a_points_scene_tags_no_terminal_face_and_still_carves_its_walls) \
+      | test(=a_points_scene_says_which_terminals_sit_in_a_carved_lumen) \
+      | test(=a_terminal_the_block_cuts_away_is_marked_in_the_table) \
+      | test(=a_carved_wall_carries_the_pressure_of_the_nodes_it_runs_between)))
+  | (binary_id(vessels::domain) & (test(=the_domain_passes_the_mesher_checks) \
+      | test(=every_tag_is_present_and_its_dimension_is_right) \
+      | test(=a_cutoff_above_the_preterminal_segments_keeps_the_terminals) \
+      | test(=the_element_floor_is_the_bead_and_not_the_thinnest_vessel) \
+      | test(=a_bead_no_wider_than_its_vessel_still_carries_its_faces) \
+      | test(=bounds_that_exclude_a_terminal_are_refused) \
+      | test(=the_cutoff_is_the_identity_below_the_smallest_radius) \
+      | test(=the_mesh_is_deterministic)))
   | (binary_id(pde::advection) & (test(=orders_low_peclet_3d) \
                                  | test(=no_advection_defect_with_conservative_velocity_3d)))
   | (binary_id(pde::positivity) & test(=steep_front_stays_non_negative_3d))
