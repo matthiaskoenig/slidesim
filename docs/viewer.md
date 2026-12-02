@@ -1,6 +1,7 @@
 # Viewer
 
 [Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
+[Open the 3D example](viewer/app3d/index.html){ .md-button }
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
 a `result/2` store ([Contracts](contracts.md#result2)) on the mesh over time, and, for a scene made
@@ -16,9 +17,20 @@ The viewer's page opens an example: the SPT study on the default lobule
 an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
 the SPT model in each of the 5,902 elements at 31 output times. The site's build in CI runs it
 with the native slidesim and publishes its store beside the page, `viewer/app/example/result.zarr`
-(about 15 MB, of which the first view loads 140 kB to draw, the mesh and one output time of S,
-and then reads the other 30 times of S for the range over all times); nothing of it is in the
-repository.
+(about 15 MB, of which the first view loads 150 kB, the mesh and one output time of S, and the
+range of S over all times from its extents); nothing of it is in the repository.
+
+## The 3D example
+
+[The viewer's page of the 3D example](viewer/app3d/index.html) (`viewer/app3d/`) opens the same
+study on a 3D lobule (`testdata/studies/lobules3d/viewer_example.study.json`, one lobule 300 um
+high in 130,505 tetrahedra, [Example studies](examples.md#3d-lobules)), 30 min with an output
+every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown on
+the slice across z at mid-height, z = 150 um ([3D results](#3d-results)). The site's build in CI
+runs it with the native slidesim on 2 processes of 2 threads (2.2 min on 4 CPUs of a workstation,
+[The native 3D examples](results/2026-12-lobule-3d-examples.md); at most 20 min on the runner) and publishes its store beside the page, `viewer/app3d/example/result.zarr` (about
+157 MB, at most 200 MB, of which the first view loads 2.4 MB, the mesh and one output time of S,
+and the range of S over all times from its extents; most of the store is the cell values).
 
 ## What it shows
 
@@ -37,9 +49,9 @@ repository.
 - **Colormap and range**, per panel, in its legend beside the mesh: viridis (the default),
   cividis, magma, a diverging map (for changes) and grey; the range auto over all written times
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
-  The range over all times starts from the time shown and widens as the other times arrive (a
-  few times a second, never narrower), each read only for its smallest and largest value; the
-  legend says how many have loaded. **Opacity** of the mesh's colours.
+  The range over all times is the union of the store's smallest and largest value of each
+  written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
+  frame loaded. **Opacity** of the mesh's colours.
 - **The session**: looping, the edges and each variable's colormap and range mode stay as they
   were set when another store opens or another live run starts (a fixed range starts again from
   the new store's first frame: its values were those of the other store's).
@@ -108,9 +120,9 @@ The CPU slice of `viewer/src/slice/slice.ts` is the exact reference of the GPU's
 
 ## URL parameters
 
-The viewer's page (`viewer/app/`) takes:
+The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
 
-- `?result=<url>`: the store to open instead of the example, its `result.zarr`, absolute or
+- `?result=<url>`: the store to open instead of the page's example, its `result.zarr`, absolute or
   relative to the page. A store of another origin needs a server which allows it (CORS), as
   `scripts/serve.ts` does (see [A real slide, locally](#a-real-slide-locally)).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
@@ -270,6 +282,16 @@ npm ci --prefix viewer
 scripts/viewer/bundle.sh target/viewer/app /tmp/example/result.zarr
 python3 -m http.server --directory target/viewer 8000
 # open http://localhost:8000/app/
+```
+
+The page of the 3D example the same way, its store from 2 processes (`mpiexec`, [Example
+studies](examples.md#3d-lobules)) and the page named:
+
+```bash
+mpiexec -n 2 --bind-to none target/release/slidesim run \
+    testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d --threads 2
+scripts/viewer/bundle.sh target/viewer/app3d /tmp/example3d/result.zarr app3d
+# open http://localhost:8000/app3d/
 ```
 
 For work on the viewer itself, its dev server (`npx vite` in `viewer/`) serves the app's page,

@@ -84,11 +84,13 @@ jobs:
           retention-days: 7
 
   example:
-    # The viewer's page (docs/viewer/app) with its example: the native slidesim, built against the
-    # native dependencies of the Open MPI leg of the job check of ci.yml from the same cache (built
-    # here on a miss), runs testdata/studies/lobules/viewer_example.study.json (the default lobule,
-    # 30 min, an output every minute), and scripts/viewer/bundle.sh puts its store beside the
-    # page with the viewer's build. Nothing of it is committed.
+    # The viewer's pages (docs/viewer/app and docs/viewer/app3d) with their examples: the native
+    # slidesim, built against the native dependencies of the Open MPI leg of the job check of
+    # ci.yml from the same cache (built here on a miss), runs
+    # testdata/studies/lobules/viewer_example.study.json (the default lobule, 30 min, an output
+    # every minute) and testdata/studies/lobules3d/viewer_example.study.json (a 3D lobule of
+    # 130,505 tetrahedra, 30 min, an output every 2 min), and scripts/viewer/bundle.sh puts each
+    # store beside its page with the viewer's build. Nothing of it is committed.
     name: example
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -160,14 +162,40 @@ jobs:
         run: |
           . deps/install/native-check/env.sh
           target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out "$RUNNER_TEMP/example"
+      - name: Run the 3D example
+        # On 2 processes of 2 threads, the 4 CPUs of the runner: on 1 process the transport's
+        # solves are LU factorizations of the whole mesh, several times slower than the algebraic
+        # multigrid of 2 (docs/examples.md, 3D lobules). 3.7 min on 4 CPUs of a workstation against
+        # the same dependencies.
+        timeout-minutes: 20
+        env:
+          HWLOC_COMPONENTS: -gl
+        run: |
+          . deps/install/native-check/env.sh
+          mpiexec -n 2 --bind-to none target/release/slidesim run \
+            testdata/studies/lobules3d/viewer_example.study.json --out "$RUNNER_TEMP/example3d" --threads 2
+      - name: Size of the 3D example's store
+        # at most 200 MB (10^6 bytes, the size of its files): the site carries it, and the viewer
+        # reads it over the network
+        run: |
+          bytes="$(du -sb "$RUNNER_TEMP/example3d/result.zarr" | cut -f1)"
+          echo "the 3D example's store: $((bytes / 1000000)) MB (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$bytes" -le 200000000 ]
       - name: Bundle the viewer's page
         run: |
           npm ci --prefix viewer
           scripts/viewer/bundle.sh bundle/viewer "$RUNNER_TEMP/example/result.zarr"
+      - name: Bundle the viewer's page of the 3D example
+        run: scripts/viewer/bundle.sh bundle/viewer3d "$RUNNER_TEMP/example3d/result.zarr" app3d
       - uses: actions/upload-artifact@v6
         with:
           name: viewer-page
           path: bundle/viewer
+          retention-days: 7
+      - uses: actions/upload-artifact@v6
+        with:
+          name: viewer-page-3d
+          path: bundle/viewer3d
           retention-days: 7
 
   docs:
@@ -200,6 +228,12 @@ jobs:
         with:
           name: viewer-page
           path: site/viewer/app
+      - name: Add the viewer's page of the 3D example
+        # beside the page of docs/viewer/app3d, which the build copied to site/viewer/app3d
+        uses: actions/download-artifact@v7
+        with:
+          name: viewer-page-3d
+          path: site/viewer/app3d
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

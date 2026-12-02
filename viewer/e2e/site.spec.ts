@@ -3,8 +3,11 @@
 // workflow bundles a run of slidesim): it opens its example by default, the store and the slide
 // of its URL parameters otherwise (the slide's tiles drawn), takes the colour scheme of the
 // documentation's palette (its own site's, also inside the element's shadow root, so in the
-// built bundle), and holds at 390 px without horizontal scroll. The site is served under
-// /slidesim/, as GitHub Pages serves a project site.
+// built bundle), and holds at 390 px without horizontal scroll. The page of the 3D example
+// (docs/viewer/app3d) opens its store on the slice at mid-height: the 3D fixture, or the store of
+// `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json which
+// SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it. The site
+// is served under /slidesim/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,14 +15,20 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
+import { fixtureBox3d, fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
 import { SLIDE_UM_PER_PX, writeFixtureSlide, type Rgb } from '../scripts/fixture-slide'
 import { serve, type Served } from '../scripts/serve'
+import { box3 } from '../src/slice/plane'
+import { openZarrResult } from '../src/source/zarr'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
-/** The longest the bundle may take (a build of the viewer). */
+/** The longest a bundle may take (a build of the viewer). */
 const BUNDLE_MS = 120_000
+
+/** The environment variable which names a store of the 3D example for its page, else the 3D
+ * fixture. */
+const SITE3D_STORE_ENV = 'SLIDESIM_VIEWER_SITE3D_STORE'
 
 /** The output times of the example, and of the other store, s. */
 const EXAMPLE_TIMES = [0, 60, 120, 180]
@@ -37,7 +46,7 @@ let site: string
 let server: Served
 
 test.beforeAll(async () => {
-  test.setTimeout(BUNDLE_MS + 60_000)
+  test.setTimeout(2 * BUNDLE_MS + 60_000)
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-site-'))
   site = join(dir, 'pages/slidesim')
   const grid = fixtureGrid()
@@ -47,6 +56,14 @@ test.beforeAll(async () => {
     written: EXAMPLE_TIMES.length,
   })
   await bundle(join(site, 'viewer/app'), example)
+  const example3d =
+    process.env[SITE3D_STORE_ENV] ??
+    (await fixtureBox3d(join(dir, 'example3d'), {
+      n: 8,
+      times: EXAMPLE_TIMES,
+      written: EXAMPLE_TIMES.length,
+    }))
+  await bundle(join(site, 'viewer/app3d'), example3d, 'app3d')
   await writeFixtureResult(join(site, 'stores/other'), {
     ...grid,
     times: OTHER_TIMES,
@@ -82,11 +99,12 @@ test.afterAll(async () => {
 })
 
 /**
- * Runs scripts/viewer/bundle.sh into `out` with `store`. At the time limit it gets TERM: it runs
- * in a process group of its own (scripts/lib/proc.sh), whose cleanup ends the build with it.
+ * Runs scripts/viewer/bundle.sh into `out` with `store` and the page `page` of docs/viewer. At the
+ * time limit it gets TERM: it runs in a process group of its own (scripts/lib/proc.sh), whose
+ * cleanup ends the build with it.
  */
-async function bundle(out: string, store: string): Promise<void> {
-  const child = spawn(join(REPO, 'scripts/viewer/bundle.sh'), [out, store], {
+async function bundle(out: string, store: string, page = 'app'): Promise<void> {
+  const child = spawn(join(REPO, 'scripts/viewer/bundle.sh'), [out, store, page], {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''
@@ -233,3 +251,40 @@ for (const scheme of ['light', 'dark'] as const) {
     })
   })
 }
+
+test('site_3d_example_opens', async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const store = await openZarrResult(`${server.url}slidesim/viewer/app3d/example/result.zarr`)
+  const bounds = box3(store.mesh.vertices)
+  const mid = Math.round(((bounds.min[2] + bounds.max[2]) / 2) * 10) / 10
+  await page.goto(`${server.url}slidesim/viewer/app3d/`)
+  await expect(page).toHaveTitle('3D example - Viewer - slidesim')
+  await expect(page.locator('body > header h1')).toHaveText('Viewer, 3D example')
+  await expect(page.getByRole('link', { name: 'about the 3D example' })).toHaveAttribute(
+    'href',
+    '../#the-3d-example',
+  )
+  // its store on the slice across z at mid-height, the first time of S
+  const viewer = page.locator('.viewer')
+  await expect(viewer).toHaveAttribute('data-state', 'ready')
+  await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0', { timeout: 60_000 })
+  await expect(viewer).toHaveAttribute('data-drawn-slice', `z:${String(mid)}`)
+  await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
+  await expect(page.locator('.head .status')).toHaveText(`${String(store.times.length)} times`)
+  await expect(page.getByRole('radio', { name: 'z' })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByLabel('Slice position, µm')).toHaveValue(String(mid))
+  // the slice is drawn: much of the stage is not its background (its top left)
+  const png = PNG.sync.read(await page.locator('.mesh-view canvas').screenshot())
+  const bg = png.data.subarray(0, 3).join()
+  let drawn = 0
+  for (let k = 0; k < png.data.length; k += 4) {
+    if (png.data.subarray(k, k + 3).join() !== bg) drawn++
+  }
+  expect(drawn / (png.width * png.height)).toBeGreaterThan(0.3)
+  // the example and its slice stay out of the URL
+  expect(new URL(page.url()).search).toBe('')
+  // the viewer fills the page below its header
+  const element = await page.locator('slidesim-viewer').boundingBox()
+  expect(element && element.y + element.height).toBe(page.viewportSize()?.height)
+})

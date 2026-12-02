@@ -21,7 +21,7 @@ dependencies are in [Installation](installation.md).
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
 | `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md), the viewer in live mode, with its simulation worker and its service worker |
-| `docs/viewer/app` | the [viewer](viewer.md)'s page of the site, on its example result by default |
+| `docs/viewer/app`, `docs/viewer/app3d` | the [viewer](viewer.md)'s pages of the site, on their example results by default (2D and 3D) |
 | `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/2` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
@@ -362,6 +362,11 @@ The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
 result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it
 from `scripts/viewer/bundle.sh <out dir> <result.zarr>`, which the docs workflow runs on the store
 of `testdata/studies/lobules/viewer_example.study.json` ([Viewer](viewer.md#building-it-locally)).
+The page of the 3D example (`docs/viewer/app3d/index.html`) gets them from
+`scripts/viewer/bundle.sh <out dir> <result.zarr> app3d`, on the store of
+`testdata/studies/lobules3d/viewer_example.study.json`; `site_3d_example_opens` checks that it
+opens its store on the slice at mid-height, on the 3D fixture, or on a store of that study which
+`SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
 
 ### Live mode
 
@@ -440,7 +445,10 @@ the viewer's build goes to `demo/lobule/` of the site. Its job `example` builds 
 slidesim in release (the native dependencies from the cache of the Open MPI leg of the job
 `check`, under the same key, built there on a miss; rust-cache saved by `main`), runs the
 viewer's example (`testdata/studies/lobules/viewer_example.study.json`, about 10 s) and bundles
-its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site.
+its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site, and
+the 3D example (`testdata/studies/lobules3d/viewer_example.study.json`, on 2 processes of 2
+threads, within a step timeout of 20 min, its store at most 200 MB, which the step summary
+reports) into `viewer/app3d/`.
 
 Before a pull request is merged, check on its CI run that `fixture_mesh_is_stable`
 (`crates/mesher/tests/mesher.rs`) and its 3D twin `straight_lobule_is_a_prism`

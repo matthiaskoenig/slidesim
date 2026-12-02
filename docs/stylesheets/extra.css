@@ -32,3 +32,10 @@
 .sim-diagram .sd-module rect { fill: color-mix(in srgb, var(--sd-accent) 8%, transparent); }
 .sim-diagram line, .sim-diagram path.sd-link { stroke: currentColor; stroke-width: 1.5; fill: none; }
 .sim-diagram .sd-call { stroke: var(--sd-accent); stroke-width: 2; }
+
+/* A row of buttons (a paragraph of them only, as the viewer's): spaced, also when it wraps */
+.md-typeset p:has(> .md-button):not(:has(> :not(.md-button))) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
