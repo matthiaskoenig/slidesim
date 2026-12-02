@@ -1132,35 +1132,45 @@ test.describe('the 3D view', () => {
         return module.renderer3dStats()
       })
     const before = await stats()
-    // moves in one task: none rests, so none is read
-    const during = await page.evaluate(
+    // moves a frame or two apart, each within the rest of the one before: none is read. A move
+    // which came later than the rest (a busy machine) lets the probe read once, and is counted.
+    const moving = await page.evaluate(
       async ({ px, py }) => {
         const path = '/src/gpu3d/renderer3d.ts'
         const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
         const host = document.querySelector('slidesim-viewer')
         const canvas = host?.shadowRoot?.querySelector('.mesh-view3d canvas')
         if (!canvas) throw new Error('no 3D canvas')
-        for (let k = 20; k >= 0; k--) {
+        const frame = () => new Promise((done) => requestAnimationFrame(done))
+        let rests = 0
+        let last = performance.now()
+        for (let k = 10; k >= 0; k--) {
+          const now = performance.now()
+          // the wait of the probe (80 ms) passed since the move before
+          if (k < 10 && now - last >= 80) rests++
+          last = now
           canvas.dispatchEvent(
             new PointerEvent('pointermove', {
-              clientX: px + k,
+              clientX: px + 2 * k,
               clientY: py,
               pointerType: 'mouse',
               pointerId: 1,
               bubbles: true,
             }),
           )
+          await frame()
+          await frame()
         }
-        return module.renderer3dStats()
+        return { rests, stats: module.renderer3dStats() }
       },
       { px: x, py: y },
     )
-    expect(during).toEqual(before)
+    expect(moving.stats.picks - before.picks).toBeLessThanOrEqual(moving.rests)
     // at rest: one pick, and no frame drawn for it
     const probe = page.locator('.probe-cursor').first()
     await expect(probe).toHaveAttribute('data-value', /./)
     const after = await stats()
-    expect(after.picks).toBe(before.picks + 1)
+    expect(after.picks).toBe(moving.stats.picks + 1)
     expect(after.frames).toBe(before.frames)
     const value = Number(await probe.getAttribute('data-value'))
     expect(Math.abs(value - box3dField('S', ...target, 0))).toBeLessThanOrEqual(0.01)
@@ -1239,6 +1249,54 @@ test.describe('the 3D view', () => {
     await drawn(page, ['field:S'], 0, 'z:300', 20_000)
     await expect(notes).toHaveText(['The 3D mode volume is not known: the cutaway is shown.'])
     expect(param(page, 'mode')).toBe('cutaway')
+  })
+
+  test('a moved clip keeps the view, in the address and on a resize', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    const fitted = await settled(page)
+    expect(param(page, 'cam')).toBeNull()
+    await sliceSlider(page).focus()
+    await page.keyboard.press('PageDown')
+    await drawn(page, ['field:S'], 0, scene3d('z:240'))
+    // the view as it was, now one of its own: in the address
+    expect(await settled(page)).toBe(fitted)
+    await expect(page).toHaveURL(/[?&]cam=[-\d.,]+(&|$)/)
+    expect(param(page, 'cam')).toBe(fitted)
+    // a link opens the same picture
+    await page.reload()
+    await drawn(page, ['field:S'], 0, scene3d('z:240'), 20_000)
+    expect(await settled(page)).toBe(fitted)
+    // a resize leaves it
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await drawn(page, ['field:S'], 0, scene3d('z:240'))
+    expect(await settled(page)).toBe(fitted)
+  })
+
+  test('a camera which comes with another store is kept', async ({ page }) => {
+    const slab = `${server.url}slab/result.zarr`
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}`)
+    const cam = '32,32,4.7,-90,60,400'
+    await page.evaluate(
+      ({ url, at }) => {
+        const viewer = document.querySelector('slidesim-viewer')
+        viewer?.setAttribute('cam', at)
+        viewer?.setAttribute('result', url)
+      },
+      { url: slab, at: cam },
+    )
+    await drawn(page, ['field:S'], 0, scene3d('z:4.7'), 20_000)
+    expect(await settled(page)).toBe('32.0,32.0,4.7,-90.0,60.0,400.0')
+    // the other order alike
+    await page.evaluate(
+      ({ url, at }) => {
+        const viewer = document.querySelector('slidesim-viewer')
+        viewer?.setAttribute('result', url)
+        viewer?.setAttribute('cam', at)
+      },
+      { url: boxUrl, at: FROM_ABOVE },
+    )
+    await drawn(page, ['field:S'], 0, scene3d('z:300'), 20_000)
+    expect(await settled(page)).toBe('300.0,300.0,300.0,-90.0,89.4,2400.0')
   })
 
   test('another store forgets the camera', async ({ page }) => {

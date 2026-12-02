@@ -147,10 +147,6 @@ watch(
   (next) => (mode.value = next),
 )
 watch(
-  () => props.cam,
-  (next) => (cam.value = next),
-)
-watch(
   () => props.clip,
   (next) => (clip.value = next),
 )
@@ -184,10 +180,25 @@ const url = ref(props.result ?? '')
 const typed = ref(props.result ?? '')
 /** One more on every opening, also of the same URL again (a retry): what the viewer is keyed by. */
 const generation = ref(0)
+/**
+ * The host gave a camera in this task: one which comes with another store (the attributes set
+ * together, which the element hands over one after the other) is that store's.
+ */
+let camGiven = false
+watch(
+  () => props.cam,
+  (next) => {
+    cam.value = next
+    camGiven = true
+    setTimeout(() => {
+      camGiven = false
+    })
+  },
+)
 watch(
   () => props.result,
   (next) => {
-    if ((next ?? '') !== url.value) forgetCam()
+    if ((next ?? '') !== url.value && !camGiven) forgetCam()
     url.value = next ?? ''
     typed.value = next ?? ''
     generation.value++

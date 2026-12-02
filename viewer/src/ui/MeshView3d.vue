@@ -697,7 +697,7 @@ function message(error: unknown): string {
     <p :id="hintId" class="hint">
       Drag to turn, right drag or Shift and drag to pan, the wheel or a pinch to zoom, a double
       click to reset; click to pin a point. Keys: the arrows turn, Shift and the arrows pan, + and -
-      zoom, Home resets.
+      zoom, Home or 0 resets.
     </p>
     <p v-if="lost" class="notice">The graphics device was lost. Restoring it…</p>
   </div>

@@ -293,3 +293,23 @@ describe('the default view of the part the clip keeps', () => {
     expect(keptBox(box, { axis: 1, position: -9 }, true, 'below').max[1]).toBe(0)
   })
 })
+
+describe('a default view left as it is', () => {
+  it('unfit keeps the orbit through a resize and a later fit', () => {
+    const box: Box3 = { min: [0, 0, 0], max: [600, 600, 600] }
+    let plane = { axis: 2 as const, position: 300 }
+    const link = new OrbitLink(() => keptBox(box, plane, true, 'below'))
+    // nothing shown yet: nothing to keep
+    link.unfit()
+    expect(link.fitted).toBe(true)
+    link.resize(ASPECT)
+    const shown = link.current
+    plane = { axis: 2, position: 100 }
+    link.unfit()
+    expect(link.fitted).toBe(false)
+    link.resize(1)
+    expect(link.current).toEqual(shown)
+    link.reset()
+    expect(link.current).toEqual(defaultOrbit(keptBox(box, plane, true, 'below'), 1))
+  })
+})

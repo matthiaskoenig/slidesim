@@ -47,6 +47,14 @@ export class OrbitLink {
     this.tell(copy(o), from)
   }
 
+  /**
+   * The view stays as it is, as if moved there: what the default view fitted has changed (the
+   * clip), and a link or a resize must not fit another picture.
+   */
+  unfit(): void {
+    if (this.orbit) this.isFitted = false
+  }
+
   /** Every panel shows the default view again. */
   reset(): void {
     this.isFitted = true

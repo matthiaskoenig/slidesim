@@ -628,13 +628,14 @@ class WebGPURenderer3d implements Renderer3d {
     // the requests are of the state asked for: an interim frame serves none
     const done = interim ? [] : this.loop.take(PICKS_PER_FRAME)
     const encoder = gpu.device.createCommandEncoder({ label: '3d frame' })
-    if (slice && at) {
-      // the values at the slice's points, before the pass which draws them
-      slice.colours.encode(encoder)
-      if (slice.version !== slice.slicer.version) this.bindCut(gpu)
-    }
     const centre = slice?.slicer.centre ?? [0, 0, 0]
     if (picksOnly) {
+      // the picture on the screen read as it is; but for a slicer which grew since (another
+      // renderer of the mesh sliced): its values then gathered and the cut bound to its buffers
+      if (slice && at && slice.version !== slice.slicer.version) {
+        slice.colours.encode(encoder)
+        this.bindCut(gpu)
+      }
       const canvas = this.context.canvas
       const frame = this.frameOf(canvas.width, canvas.height, centre, at)
       gpu.pass.prepare(frame.surface)
@@ -643,6 +644,11 @@ class WebGPURenderer3d implements Renderer3d {
       stats.picks += read ? done.length : 0
       this.loop.submitted(gpu.device, done, read?.())
       return
+    }
+    if (slice && at) {
+      // the values at the slice's points, before the pass which draws them
+      slice.colours.encode(encoder)
+      if (slice.version !== slice.slicer.version) this.bindCut(gpu)
     }
     const texture = this.context.getCurrentTexture()
     const { target, depth } = attachments(gpu, texture)

@@ -291,6 +291,13 @@ const reportCam = throttle(() => {
   noteOf('cam', '')
   emit('cam', text)
 }, 250)
+// the default view fitted the part the clip kept: once the clip moves, it is a view of its own,
+// which the address keeps and a resize leaves as it is
+watch([plane, clip, side], () => {
+  if (!orbit?.fitted || !orbit.current) return
+  orbit.unfit()
+  reportCam()
+})
 const viewPanels = ref<HTMLDivElement>()
 const offOrbit = orbit?.on((o) => {
   // the orbit the panels are to show, for the tests and a curious reader: no render of the shell
