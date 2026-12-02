@@ -1,13 +1,31 @@
+--- a/src/common/mmgcommon_private.h
++++ b/src/common/mmgcommon_private.h
+@@ -75,7 +75,13 @@ extern "C" {
+ /** Maximal memory used if available memory compitation fail. */
+ #define MMG5_MEMMAX  800        /**< Default mem if unable to compute memMax */
+ #define MMG5_BITWIZE_MB_TO_B 20 /**< Bitwise convertion from Mo to O */
++#ifdef __wasm32__
++/* All of the 32 bit address space of a wasm instance (MMG5_memSize), which has no other process
++ * to leave memory to. */
++#define MMG5_MEMPERCENT 1.0
++#else
+ #define MMG5_MEMPERCENT 0.5     /**< Percent of RAM used by default */
++#endif
+ 
+ /* Macro for unset or unititialized mark */
+ #define MMG5_UNSET -1
 --- a/src/common/tools.c
 +++ b/src/common/tools.c
-@@ -859,6 +859,12 @@
+@@ -859,6 +859,14 @@ size_t MMG5_memSize (void) {
    if ( sysctlbyname("hw.memsize",&mem,&size,NULL,0) == -1)
      return 0;
  
 +#elif defined(__wasm32__)
 +  /* WebAssembly (wasm32-wasip1, in wasmtime or a browser) has no physical memory to ask for:
-+   * the most an instance can have is its 32 bit address space (65536 pages of 64 KiB). The
-+   * limit is half of it (MMG5_MEMPERCENT), 2 GiB, unless MMG*_IPARAM_mem sets one. */
++   * the most an instance can have is its 32 bit address space (65536 pages of 64 KiB), which
++   * it shares with no other process. The limit is all of it (MMG5_MEMPERCENT is 1 there),
++   * 4 GiB, unless MMG*_IPARAM_mem sets one; the memory the host allows holds below it (an
++   * allocation past it fails, which Mmg reports). */
 +  mem = SIZE_MAX;
 +
  #elif defined(__unix__) || defined(__unix) || defined(unix)

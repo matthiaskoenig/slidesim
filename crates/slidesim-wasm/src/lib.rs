@@ -52,11 +52,13 @@
 //! - `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32`: the message of the last
 //!   error (UTF-8), the error and its causes as `slidesim run` prints them.
 //! - `slidesim_destroy(h)`: frees the simulation.
-//! - With the feature `cells-probe` only (`slidesim-probe.wasm` of `scripts/wasm/build.sh`, for
-//!   the agreement test of the kernel path in `wasm/host`): `slidesim_cells_probe(ptr, len) ->
-//!   ptr`, the cells of a model alone on the kernel along prescribed paths (`cells::probe`) of
-//!   the JSON `{"probe", "kernel"}`, their states and exchanges after each advance as the JSON
-//!   bytes of an array (`slidesim_array_len`), null with the error.
+//! - With the feature `probe` only (`slidesim-probe.wasm` of `scripts/wasm/build.sh`, for the
+//!   tests of `wasm/host`): `slidesim_cells_probe(ptr, len) -> ptr`, the cells of a model alone
+//!   on the kernel along prescribed paths (`cells::probe`) of the JSON `{"probe", "kernel"}`,
+//!   their states and exchanges after each advance as the JSON bytes of an array
+//!   (`slidesim_array_len`), null with the error (the agreement test of the kernel path); and
+//!   `slidesim_mmg_memory_limit() -> u32`, the memory Mmg allows itself in bytes
+//!   (`mesher::mmg_memory_limit`), 0 with the error.
 //!
 //! slidesim prints nothing to stdout or stderr (a panic, a bug, writes its message to stderr and
 //! traps). PETSc is initialized once, at the first `slidesim_create`, and stays.
@@ -74,10 +76,9 @@
 //! Memory: a wasm32 memory has at most 4 GiB; the host may cap it lower (the maximum of the
 //! memory it creates: `wasm/host`, `CreateOptions.memory` of the JavaScript API), and an
 //! allocation past the cap fails the call (a trap, or an error of PETSc or Mmg). Mmg, the
-//! remesher of the mesher, caps itself at 2 GiB in wasm (the constant of
-//! `scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`: half the address space by Mmg's own
-//! rule): PETSc's adaptor sets no `MMG2D_IPARAM_mem`, so the cap of the host cannot reach Mmg's
-//! own limit.
+//! remesher of the mesher, allows itself the whole address space in wasm
+//! (`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`), so the cap of the host is the
+//! limit which holds for it too.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -452,7 +453,7 @@ pub extern "C" fn slidesim_error_len() -> usize {
 /// The cells of a model alone along prescribed paths (`cells::probe::run`) of the JSON `bytes`
 /// `{"probe", "kernel"}` (`probe` a `cells::probe::Probe`, `kernel` the `kernel.json` of its
 /// model with the linked species driven): the JSON of the cells after each advance.
-#[cfg(feature = "cells-probe")]
+#[cfg(feature = "probe")]
 fn cells_probe(state: &mut State, bytes: &[u8]) -> Result<Vec<u8>> {
     use cells::probe::{self, Probe};
     let petsc = state.petsc()?;
@@ -473,11 +474,11 @@ fn cells_probe(state: &mut State, bytes: &[u8]) -> Result<Vec<u8>> {
 /// The cells of a model alone along prescribed paths, of the request at `ptr` of `len` bytes
 /// (see `cells_probe`): the JSON of the cells after each advance, as the bytes of an array
 /// ([`slidesim_array_len`], valid until the next call); null with the error. With the feature
-/// `cells-probe` only.
+/// `probe` only.
 ///
 /// # Safety
 /// `ptr` points to `len` readable bytes (any pointer for 0 bytes).
-#[cfg(feature = "cells-probe")]
+#[cfg(feature = "probe")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn slidesim_cells_probe(ptr: *const u8, len: usize) -> *const u8 {
     // SAFETY: the caller's contract.
@@ -491,6 +492,20 @@ pub unsafe extern "C" fn slidesim_cells_probe(ptr: *const u8, len: usize) -> *co
             state.array.clear();
             state.error = causes(&e);
             std::ptr::null()
+        }
+    })
+}
+
+/// The memory Mmg allows itself, in bytes (`mesher::mmg_memory_limit`): the whole address space
+/// of wasm32, 4 GiB less a byte; 0 with the error. With the feature `probe` only.
+#[cfg(feature = "probe")]
+#[unsafe(no_mangle)]
+pub extern "C" fn slidesim_mmg_memory_limit() -> usize {
+    with_state(|state| match mesher::mmg_memory_limit() {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            state.error = causes(&anyhow::Error::from(e));
+            0
         }
     })
 }

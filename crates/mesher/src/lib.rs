@@ -43,6 +43,7 @@ pub use domain::{Domain, MeshTag};
 pub use generated::{GeneratedMesh, MeshQuality, generated_to_dm};
 pub use lobules::Lobules;
 pub use lobules3d::{Lobules3d, MAX_WALL_OVER_RADIUS, Vessel};
+pub use mmg::mmg_memory_limit;
 pub use quality::Quality;
 pub use size::Size;
 pub use tagged::TaggedMesh;
@@ -216,11 +217,12 @@ pub enum MesherError {
     /// smallest and largest size `sizes` (um) of its size field, if one was set; a remeshing
     /// which ends in `MMG5_LOWFAILURE` (a conform mesh, but not the one asked for) is a failure
     /// too. The usual cause is a mesh too fine for the memory: Mmg stops at half the physical
-    /// memory.
+    /// memory, in wasm32 at the memory the host allows.
     #[error(
         "Mmg failed in {step} (code {code}) on {vertices} vertices and {tetrahedra} tetrahedra{}; \
-         Mmg stops when it needs more than half the physical memory, so a mesh too fine fails \
-         this way: a coarser size field (larger wall_um and interior_um) gives fewer elements",
+         Mmg stops when it needs more than half the physical memory (in the browser build, more \
+         than the memory of the page), so a mesh too fine fails this way: a coarser size field \
+         (larger wall_um and interior_um) gives fewer elements",
         sizes.map_or(String::new(), |[min, max]| format!(", sizes {min:.3} to {max:.3} um"))
     )]
     Mmg {

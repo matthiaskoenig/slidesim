@@ -226,8 +226,8 @@ meshing: quality: 63974 tetrahedra measured (20.8 s)
 The tagging evaluates each tube only at the vertices near its axis (an R-tree of the boxes of the
 axes), so its cost grows with the boundary, not with the boundary times the lobules. A failure of
 Mmg names the mesh it started from (vertices, tetrahedra and the range of the size field) with
-the hint that Mmg stops at half the physical memory: a mesh too fine fails so, and a coarser
-size field gives fewer elements.
+the hint that Mmg stops at half the physical memory (in the browser build, at the memory of the
+page): a mesh too fine fails so, and a coarser size field gives fewer elements.
 
 ### Tags and `tol`
 

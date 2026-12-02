@@ -163,9 +163,9 @@ impl<'a> VolumeDomain<'a> {
 }
 
 /// The most vertices of the background grid: with its six tetrahedra per vertex about 1.2 GB,
-/// before Mmg's copy of it. Mmg itself stops at half the physical memory (its default) with an
-/// error ([`MesherError::Mmg`]), so a domain too fine for the memory is an error, not the end of
-/// the process.
+/// before Mmg's copy of it. Mmg itself stops at half the physical memory (its default; in wasm32
+/// at the memory the host allows) with an error ([`MesherError::Mmg`]), so a domain too fine for
+/// the memory is an error, not the end of the process.
 const MAX_BACKGROUND_POINTS: f64 = 1e7;
 
 /// The Kuhn grid of the box of `domain` (see the module): its vertices and its positively

@@ -15,8 +15,9 @@
 # - the native slidesim (target/release/slidesim, with deps/install/$NATIVE_DEPS, default
 #   native-check), which the agreement tests of wasm/host run beside the wasm build, and the
 #   example cells_probe of crates/slidesim (the cells alone along prescribed paths, natively);
-# - target/wasm/slidesim-probe.wasm: slidesim.wasm with the feature cells-probe (the export
-#   slidesim_cells_probe, the same cells on the kernel), for the agreement test of the kernel path;
+# - target/wasm/slidesim-probe.wasm: slidesim.wasm with the feature probe (the exports
+#   slidesim_cells_probe, the same cells on the kernel, for the agreement test of the kernel path,
+#   and slidesim_mmg_memory_limit, the memory Mmg allows itself);
 # - target/wasm/host/debug/dump: the wasmtime host as a program (wasm/host/src/bin/dump.rs), whose
 #   arrays the Node tests of wasm/js compare with theirs;
 # - target/wasm/artifacts.env: the paths of all of these, which the tests of wasm/host and
@@ -142,7 +143,7 @@ fi
   cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim.wasm"
   if [[ "$BROWSER" == 0 ]]; then
     cargo build --quiet --locked --release --target wasm32-wasip1 \
-      --manifest-path "$ROOT/crates/slidesim-wasm/Cargo.toml" --features cells-probe
+      --manifest-path "$ROOT/crates/slidesim-wasm/Cargo.toml" --features probe
     cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim-probe.wasm"
   fi
 )

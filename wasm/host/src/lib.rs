@@ -185,6 +185,8 @@ struct Slidesim {
     destroy: TypedFunc<i32, ()>,
     /// `slidesim_cells_probe`, of `slidesim-probe.wasm` only.
     cells_probe: Option<TypedFunc<(i32, i32), i32>>,
+    /// `slidesim_mmg_memory_limit`, of `slidesim-probe.wasm` only.
+    mmg_memory_limit: Option<TypedFunc<(), i32>>,
 }
 
 /// A store with slidesim, mathlib and the kernel instantiated and linked.
@@ -228,7 +230,7 @@ pub fn run(
 }
 
 /// Runs the cells of a model alone along prescribed paths in `slidesim-probe.wasm` at `slidesim`
-/// (`slidesim_cells_probe`, the feature `cells-probe` of `crates/slidesim-wasm`): `probe` is
+/// (`slidesim_cells_probe`, the feature `probe` of `crates/slidesim-wasm`): `probe` is
 /// the JSON of a `cells::probe::Probe`, run on the kernel in `kernel_dir` (its model with the
 /// linked species driven) with `mathlib.wasm` at `mathlib`. The JSON of the cells after each
 /// advance.
@@ -254,6 +256,25 @@ pub fn probe(slidesim: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) ->
             ))
         }
     })
+}
+
+/// The memory Mmg allows itself in `slidesim-probe.wasm` at `slidesim` (`slidesim_mmg_memory_limit`,
+/// the feature `probe` of `crates/slidesim-wasm`), in bytes; the kernel in `kernel_dir` and
+/// `mathlib.wasm` at `mathlib` only link the module.
+///
+/// Errors: a module which cannot be read, compiled or linked, a module without the export and an
+/// error of slidesim (its message).
+pub fn mmg_memory_limit(slidesim: &Path, kernel_dir: &Path, mathlib: &Path) -> Result<u64> {
+    let mut host = Host::new(slidesim, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
+    let limit = (host.slidesim.mmg_memory_limit.clone())
+        .context("the module has no slidesim_mmg_memory_limit: use slidesim-probe.wasm")?
+        .call(&mut host.store, ())?;
+    // A usize of wasm32, which wasm passes as an i32.
+    let bytes = u64::from(limit as u32);
+    if bytes == 0 {
+        bail!("{}", host.error()?);
+    }
+    Ok(bytes)
 }
 
 /// The JSON object `inputs` with the key `kernel` set to the JSON `kernel`. The values pass
@@ -667,6 +688,9 @@ impl Slidesim {
             destroy: instance.get_typed_func(&mut *store, "slidesim_destroy")?,
             cells_probe: instance
                 .get_typed_func(&mut *store, "slidesim_cells_probe")
+                .ok(),
+            mmg_memory_limit: instance
+                .get_typed_func(&mut *store, "slidesim_mmg_memory_limit")
                 .ok(),
         })
     }

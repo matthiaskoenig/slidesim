@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::{Artifacts, read_json, root};
 use serde_json::{Value, json};
-use slidesim_host::{Outputs, PAGE};
+use slidesim_host::{Outputs, PAGE, mmg_memory_limit};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
@@ -239,6 +239,16 @@ fn slab_fits_the_browser() {
         mib(out.memory_bytes)
     );
     assert_eq!(out.mesh.cells.len() / 4, 63_974, "the tetrahedra of part A");
+}
+
+/// Mmg, the remesher of the mesher, allows itself the whole address space of wasm32 (4 GiB less
+/// a byte), not half of it as of the physical memory natively: the memory the host allows is the
+/// limit which holds (`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`).
+#[test]
+fn mmg_allows_itself_the_address_space() {
+    let a = Artifacts::load();
+    let limit = mmg_memory_limit(&a.probe_wasm, &a.spt_kernel(), &a.mathlib).unwrap();
+    assert_eq!(limit, u64::from(u32::MAX), "4 GiB less a byte");
 }
 
 /// Past the 2 GiB of the browser build, part A's slab (150 um, 63,974 tetrahedra) with the demo's
