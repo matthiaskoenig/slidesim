@@ -67,6 +67,27 @@ are not part of CI.
   pointwise (0.29 of the largest speed, the O(h) of the lowest-order velocity on two unrelated
   meshes); BDF2 above the inflow value by 9.6 % on a steep 3D front; 2D within rounding of `main`
   (up to 6.0e-9 after 120 s of SPT, every transport count unchanged).
+- **[The native 3D examples](2026-12-lobule-3d-examples.md)**: the first 3D runs at the sizes of
+  the examples: the viewer's example (one lobule of 300 um height, S and P with the SPT cells for
+  30 min) within its caps, a store of 157 MB in 2.2 min on 2 processes; the capacity- and the
+  flow-limited regime on one lobule of 600 um height for 12 h and 3 h (cut from 24 h to the cap of
+  1 h on 10 CPUs), with pericentral necrosis from 3 h, and the flow-limited uptake of the first
+  minutes; nothing negative, the balances closed; a tracer through seven lobules of 150 um height
+  (451,779 tetrahedra, 12.4 GB), cut from 600 um since a 3D run takes 27 kB per tetrahedron (most
+  in libCEED's vectors) and part A's 1.8 x 10^6 would take 49 GB, the Krylov iterations per Newton
+  step 1.04 times those of one lobule; on one process the LU of the whole mesh makes the transport
+  up to 6 times slower than algebraic multigrid on two.
+- **[The 3D renderer benchmark](2026-12-viewer-3d-benchmark.md)**: the slice of 2 x 10^6
+  tetrahedra computed and drawn by the viewer's own WebGPU passes (on the CPU in a worker, or in a
+  compute shader) against vtk.js: a slider move in 4.9 ms with the compute shader on an integrated
+  GPU, 18.3 ms with the CPU slicer, 31.8 ms with vtk.js, which cannot slice tetrahedra itself;
+  the compute shader is taken, every candidate under 100 ms at 10^6 tetrahedra.
+- **[The 3D viewer and the browser slab](2026-12-lobule-3d-viewer.md)**: the viewer's slice of
+  10^6 tetrahedra in its page within 16.6 to 24.4 ms on an integrated GPU (the spec's 100 ms);
+  the browser build meshing a 3D lobule bit for bit as natively; the demo's slabs at about 24 kB
+  per tetrahedron and field, 1804 MiB on the 75 um slab (the default, within 2 GiB) and 3658 MiB
+  on the 150 um slab (within the 4 GiB of wasm32) in wasmtime, Node, Chromium and Firefox; the
+  first frame of the default slab in 10 to 12 s (the spec's 60 s).
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

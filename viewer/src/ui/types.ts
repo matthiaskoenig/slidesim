@@ -65,6 +65,8 @@ export interface ViewerStatus {
   drawn: string
   /** Their ranges, `lo,hi lo,hi`. */
   drawnRange: string
+  /** Their slices of a 3D result, `z:150 z:150`; empty in 2D. */
+  drawnSlice: string
   /** Something is loading, or the screen is behind what is asked for. */
   busy: boolean
 }

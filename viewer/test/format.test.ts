@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import {
   distinctDigits,
   fileTitle,
+  formatAmount,
   formatNumber,
   formatTicks,
   formatPosition,
@@ -142,5 +143,30 @@ describe('format', () => {
     expect(fileTitle('spt_quick.study.json')).toBe('spt quick')
     expect(fileTitle('ring1.scene.json')).toBe('ring1')
     expect(fileTitle('/a/b/scene.json')).toBe('scene')
+  })
+
+  test('amounts_in_mol_with_a_prefix', () => {
+    const n = '\u00a0'
+    const g = '\u202f'
+    const m = '\u2212'
+    // amol in, 3 significant digits, the prefix which puts them in 1 to 999
+    const cases: [number, string][] = [
+      [-1.6e8, `${m}160${n}pmol`],
+      [2.52e7, `25.2${n}pmol`],
+      [1.5e7, `15.0${n}pmol`],
+      [-2.5e5, `${m}250${n}fmol`],
+      [999.4, `999${n}amol`],
+      [999.6, `1.00${n}fmol`],
+      [1, `1.00${n}amol`],
+      [0.041234, `0.0412${n}amol`],
+      [1.23e-5, `1.23e${m}5${n}amol`],
+      [3.2e17, `320${n}mmol`],
+      [1.234e21, `1${g}230${n}mol`],
+      [0, `0.00${n}mol`],
+      [Number.NaN, `NaN${n}mol`],
+    ]
+    for (const [v, text] of cases) expect(formatAmount(v), String(v)).toBe(text)
+    // in 2D per µm of the lobule's thickness
+    expect(formatAmount(852_049.7, '/µm')).toBe(`852${n}fmol/µm`)
   })
 })

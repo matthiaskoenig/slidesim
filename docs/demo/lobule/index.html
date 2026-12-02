@@ -5,63 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Lobule demo - slidesim</title>
-  <meta name="description" content="slidesim in the browser: perfusion, transport and the SPT cell model on a parametric liver lobule, meshed and simulated in WebAssembly and shown by slidesim's viewer as it is computed.">
+  <meta name="description" content="slidesim in the browser: perfusion, transport and the SPT cell model on a parametric liver lobule in 2D or a slab of one in 3D, meshed and simulated in WebAssembly and shown by slidesim's viewer as it is computed.">
   <!--
     The live page: slidesim's viewer in live mode (`<slidesim-viewer live="./">`, the module
     viewer/slidesim-viewer.js), on the browser build beside it (scripts/wasm/bundle.sh). The
     simulation runs in worker.mjs, on a kernel pool where coi.js makes the page cross-origin
-    isolated. URL parameters: `?workers=N` (N kernel workers), `?coi=0` (not isolated).
+    isolated. Its colour scheme and styles are those of the viewer's pages, ../../viewer/page.js
+    and ../../viewer/page.css, but for its narrow layout: the panel goes above the viewer below
+    1100 px, and the page scrolls from there. URL parameters: `?workers=N` (N kernel workers),
+    `?coi=0` (not isolated), `?scene=slab3d` and `?scene=slab3d150` (the 3D slabs, 75 and 150 um
+    high) and those of the viewer (docs/viewer.md).
   -->
-  <script>
-    // The colour scheme chosen with the palette toggle of the documentation, else the system's.
-    // The toggle stores it as "<site path>.__palette"; the site is two folders up. Only this
-    // site's key: the project sites of one github.io origin share its storage.
-    try {
-      const key = new URL("../../", location).pathname + ".__palette";
-      const color = JSON.parse(localStorage.getItem(key))?.color;
-      if (color && color.media !== "(prefers-color-scheme)") {
-        document.documentElement.style.colorScheme = color.scheme === "slate" ? "dark" : "light";
-      }
-    } catch {}
-  </script>
+  <script src="../../viewer/page.js"></script>
+  <link rel="stylesheet" href="../../viewer/page.css">
   <style>
-    /* The page's surface and header in the viewer's tokens (viewer/src/theme.css). */
-    :root {
-      color-scheme: light dark;
-      --bg: light-dark(rgb(255 255 255), rgb(20 23 28));
-      --fg: light-dark(rgb(27 31 36), rgb(230 233 238));
-      --fg-soft: light-dark(rgb(91 100 114), rgb(154 164 178));
-      --line: light-dark(rgb(227 230 234), rgb(42 48 56));
-      --accent: light-dark(rgb(59 91 219), rgb(116 143 252));
-      background: var(--bg);
-      color: var(--fg);
-      font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      -webkit-font-smoothing: antialiased;
-    }
-    body {
-      display: flex;
-      flex-direction: column;
-      height: 100vh;
-      height: 100dvh;
-      margin: 0;
-    }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 2px 14px;
-      align-items: baseline;
-      padding: 10px 16px;
-      border-bottom: 1px solid var(--line);
-    }
-    h1 { margin: 0; font-size: 15px; font-weight: 600; }
-    header p { margin: 0; color: var(--fg-soft); }
-    a { color: var(--accent); }
-    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    slidesim-viewer { flex: 1 1 auto; min-height: 0; }
-    /* Until the viewer's module defines the element: a word if it never does. */
-    .fallback { margin: 0; padding: 48px 16px; color: var(--fg-soft); text-align: center; }
-    slidesim-viewer:not(:defined) .fallback { animation: appear 0s 3s both; }
-    @keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
     /* The panel above the viewer: the page scrolls. */
     @media (max-width: 1099px) {
       body { height: auto; }
@@ -76,7 +33,7 @@
     <p>slidesim in your browser - <a href="../">about this demo</a></p>
   </header>
   <slidesim-viewer live="./">
-    <p class="fallback">The viewer did not load. This copy of the site has no browser build: scripts/wasm/build.sh --browser, then scripts/wasm/bundle.sh into this folder.</p>
+    <p class="fallback">The viewer did not load. This copy of the site has no browser build: scripts/wasm/build.sh --browser, then scripts/wasm/bundle.sh into the site.</p>
   </slidesim-viewer>
 </body>
 </html>

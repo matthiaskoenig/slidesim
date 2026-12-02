@@ -3,15 +3,27 @@
 [Open the lobule demo](demo/lobule/index.html){ .md-button .md-button--primary }
 
 The demo runs slidesim in the browser: the browser build of slidesim (`slidesim.wasm`, PETSc,
-libCEED and Mmg in WebAssembly) meshes a parametric liver lobule, solves the perfusion and steps
-the SPT study on it, the transport of the substrate S and the product P with the SPT cell model
-in every element. Nothing is sent to a server: the page compiles the cell model from its SBML with
-sbmlsim-core's compiler, and the mesh, the flow, the fields and the cells are computed on your
-computer, in a worker beside the page. The page is slidesim's [viewer](viewer.md) in live mode:
-every output time appears as it is computed, and the time bar reaches all of them.
+libCEED and Mmg in WebAssembly) meshes a parametric liver lobule in 2D, or a slab of one in 3D,
+solves the perfusion and steps the SPT study on it, the transport of the substrate S and the product
+P with the SPT cell model in every element. Nothing is sent to a server: the page compiles the cell
+model from its SBML with sbmlsim-core's compiler, and the mesh, the flow, the fields and the cells
+are computed on your computer, in a worker beside the page. The page is slidesim's
+[viewer](viewer.md) in live mode: every output time appears as it is computed, and the time bar
+reaches all of them.
 
 ## What it shows
 
+- **Scene**, the control beside the Lobule heading: **2D**, the lobule of the parameters below in
+  the plane, or a slab of one lobule in tetrahedra, which the viewer shows on a slice
+  ([Viewer](viewer.md)) and whose parameters are fixed (radius 300 um, veins of 30 and 25 um,
+  `jitter` 0.1, walls of 20 um and an interior of 50 um): **3D 75 µm**, 75 um high
+  (`testdata/studies/lobules3d/slab_h75.scene.json`, 32,035 tetrahedra), whose run takes about
+  1.8 GiB of memory, or **3D 150 µm**, the slab of part A of the 3D examples
+  ([Example studies](examples.md); `slab.scene.json`, 63,974 tetrahedra), whose run takes about
+  3.6 GiB. The browser build may use the whole 4 GiB of a wasm32 memory; a browser which refuses
+  to grow it that far (some phones and tablets) ends the run with an out-of-memory error, so the
+  75 um slab, which fits in 2 GiB, is the default of 3D. The page's URL keeps the scene:
+  `?scene=slab3d` (75 um) or `?scene=slab3d150`.
 - **Lobule**: the radius of the hexagonal lobule, the rings of neighbouring lobules (0 to 4: 1,
   7, 19, 37 or 61 lobules), the displacement of the veins (`jitter`, a fraction of the radius,
   with its `seed`) and the radii of the central vein and of the portal veins at the corners
@@ -34,20 +46,25 @@ the wall time of the run in the cells, in the transport and in all, and where th
 **Totals** are those of the run's `summary.json` ([Running a study](usage.md#summaryjson)) at the
 newest output time: the amount of each field in the lobule and what it received from the cells since
 the start (negative: taken up), the number of cells and the inflow through the portal veins (a dash
-until the first output time, so that the panel keeps its size while a run starts). Beside it the
-viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)): **Variables**
-selects one or more fields (P1 values at the vertices, interpolated) or values of the cells (one
-per element: the states of the model, its parameters such as `position` from the zonation, and
-`protein`), each in a synchronized panel with its own colormap and range (by default over all times
-computed), with the lines of the veins and the mesh (on at first), the probe under the cursor and
-the time course of a pinned point. While the run goes on, the time bar ends at the newest output
-time and follows it, until you move the slider back; playback loops over the times computed so
-far (the loop toggle beside Play stops it at the last instead). All output times
+until the first output time, so that the panel keeps its size while a run starts). The amounts are
+in mol with an SI prefix, from amol up (`summary.json` has them in mM·µm³ in 3D, and 1 mM·µm³
+is 1 amol: −160 pmol taken up from S in 30 minutes on the 150 um slab), in 2D per µm of the
+lobule's thickness (fmol/µm; 1 mM·µm² is 1 amol/µm); the inflow is in µm²/s in 2D and µm³/s
+in 3D. Beside it the viewer shows the run as the viewer shows a stored result ([Viewer](viewer.md)):
+**Variables** selects one or more fields (P1 values at the vertices, interpolated) or values of the
+cells (one per element: the states of the model, its parameters such as `position` from the
+zonation, and `protein`), each in a synchronized panel with its own colormap and range (by default
+over all times computed), with the lines of the veins and the mesh (on at first), the probe under
+the cursor and the time course of a pinned point. While the run goes on, the time bar ends at the
+newest output time and follows it, until you move the slider back; playback loops over the times
+computed so far (the loop toggle beside Play stops it at the last instead). All output times
 stay in the page's memory, at most 1 GB of them: a run which would keep more (many rings and a long
 duration) is refused once its mesh is made.
 
 On a laptop the default lobule simulates 30 minutes in under ten seconds; each ring of neighbours
-multiplies the mesh about seven times, and the time with it. Errors of slidesim (veins which would
+multiplies the mesh about seven times, and the time with it. The slab takes about 20 s to mesh
+and set up before its first frame, and about a minute for 30 minutes on a desktop's Chromium.
+Errors of slidesim (veins which would
 touch, a mesh the mesher cannot make) appear in the panel with slidesim's message. The viewer
 needs WebGPU: a recent Chrome, Edge or Safari (version 26 or later), or Firefox on Windows or
 macOS.
@@ -70,23 +87,26 @@ never reloads a second time. Isolation has a rule of its own: every resource of 
 same-origin, since `Cross-Origin-Embedder-Policy: require-corp` blocks a font or a script of
 another origin which does not opt in.
 
-Two URL parameters: `?workers=N` runs on N kernel workers (N + 1 cores), and `?coi=0` skips the
-service worker, so the page is not isolated.
+Three URL parameters of its own: `?workers=N` runs on N kernel workers (N + 1 cores), `?coi=0`
+skips the service worker, so the page is not isolated, and `?scene=slab3d` or `?scene=slab3d150`
+chooses a 3D slab; those of the [viewer](viewer.md) (`?vars=`, `?pins=`, `?slice=`) apply to
+every run.
 
 ## The API under it
 
 The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declared in
-`wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and
-[Running a study](usage.md#in-the-browser)): `lobuleScene` builds the scene of the parameters,
-`createSimulation` creates the simulation, and each `step()` advances to the next output time,
-whose `field(id)` and `cellValues(name)` the worker (`worker.mjs`) posts to the page, where the
-viewer keeps them as the output times of a `result/1` store
-([Development](development.md#live-mode)). On an isolated page the
-worker creates a `createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it
-to `createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which
-does not start, or cannot take the simulation (then the run is created again without it), leaves
-the run on one core with the reason in the mode, and that number of workers is not tried again
-until the page is reloaded.
+`wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and [Running a
+study](usage.md#in-the-browser)): `lobuleScene` builds the 2D scene of the parameters (the slabs'
+scenes are those of `slab_h75.scene.json` and `slab.scene.json`), `createSimulation` creates the
+simulation, and each
+`step()` advances to the next output time, whose `field(id)` and `cellValues(name)` the worker
+(`worker.mjs`) posts to the page, where the viewer keeps them as the output times of a `result/2`
+store ([Development](development.md#live-mode)). On an isolated page the worker creates a
+`createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it to
+`createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which does
+not start, or cannot take the simulation (then the run is created again without it), leaves the run
+on one core with the reason in the mode, and that number of workers is not tried again until the
+page is reloaded.
 
 ## Building it locally
 
@@ -95,10 +115,13 @@ The site's build in CI puts the browser build and the viewer's build beside the 
 ```bash
 scripts/wasm/build.sh --browser              # slidesim.wasm and sbmlsim-core's modules
 npm ci --prefix viewer
-scripts/wasm/bundle.sh target/wasm/demo/lobule   # builds the viewer too
-python3 -m http.server --directory target/wasm/demo 8000
-# open http://localhost:8000/lobule/
+scripts/wasm/bundle.sh target/wasm/site      # builds the viewer too
+python3 -m http.server --directory target/wasm/site 8000
+# open http://localhost:8000/demo/lobule/
 ```
+
+`bundle.sh` writes the page as the site has it: in `demo/lobule/` of the folder, with the colour
+scheme and styles it shares with the viewer's pages in `viewer/`.
 
 A copy of the site built without the bundle (`zensical serve`) has the page but neither the
 viewer nor the modules: it says so.

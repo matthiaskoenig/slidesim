@@ -97,6 +97,26 @@ test.afterAll(async () => {
 let copies = 0
 
 /**
+ * The run of the copy `store` of `partial` goes on to the 4 written times of `partial-next`: the
+ * chunks first, the root attributes last (as slidesim run writes them).
+ */
+async function growPartial(store: string): Promise<void> {
+  const next = join(dir, 'partial-next/result.zarr')
+  for (const array of [
+    'fields/S',
+    'fields/P',
+    `cells/${FIXTURE_CELL_VALUE}`,
+    'extents/fields/S',
+    'extents/fields/P',
+    `extents/cells/${FIXTURE_CELL_VALUE}`,
+  ]) {
+    await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
+  }
+  await writeFile(join(store, 'zarr.json.tmp'), await readFile(join(next, 'zarr.json')))
+  await rename(join(store, 'zarr.json.tmp'), join(store, 'zarr.json'))
+}
+
+/**
  * A place of the test's own for the store `name`: its directory and its URL; with `copy` (the
  * default), a copy of the store as beforeAll wrote it (which no test changes) is there.
  */
@@ -419,13 +439,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect(timeText(page)).toHaveText(formatTime(60, UNIT))
     await expect(page.locator('.time-end')).toHaveText(formatTime(60, UNIT))
 
-    // the run goes on: the chunks first, the root attributes last (as slidesim run writes them)
-    const next = join(dir, 'partial-next/result.zarr')
-    for (const array of ['fields/S', 'fields/P', `cells/${FIXTURE_CELL_VALUE}`]) {
-      await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
-    }
-    await writeFile(join(store, 'zarr.json.tmp'), await readFile(join(next, 'zarr.json')))
-    await rename(join(store, 'zarr.json.tmp'), join(store, 'zarr.json'))
+    await growPartial(store)
     await page.getByRole('button', { name: 'Refresh' }).click()
     await expect(timeSlider(page)).toHaveAttribute('max', '3')
     await expect(page.locator('.status')).toHaveText('4 of 5 times written')
@@ -433,6 +447,88 @@ test.describe('the shell on a synthetic store', () => {
     await drawn(page, 'field:S', 3)
     await expect(timeText(page)).toHaveText(formatTime(180, UNIT))
     await expect(viewer).toHaveAttribute('data-state', 'ready')
+  })
+
+  test('time_of_the_url_is_shown_and_follows_the_view', async ({ page }) => {
+    const urlTime = () => new URL(page.url()).searchParams.get('time')
+    const at = async (store: string, time: string) => {
+      await page.goto(`/?result=${encodeURIComponent(store)}&time=${time}`)
+      await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    }
+    // without one, the first time, and none in the URL
+    await open(page)
+    expect(urlTime()).toBeNull()
+    // an output time: shown at once, the URL as it was
+    await at(gridUrl, '180')
+    await drawn(page, 'field:S', 3)
+    await expect(timeSlider(page)).toHaveValue('3')
+    await expect(timeText(page)).toHaveText(formatTime(180, UNIT))
+    expect(urlTime()).toBe('180')
+    // between two: the nearest, which the URL then holds; beyond the run: its end
+    await at(gridUrl, '100')
+    await drawn(page, 'field:S', 2)
+    await expect(timeText(page)).toHaveText(formatTime(120, UNIT))
+    await expect.poll(urlTime).toBe('120')
+    await at(gridUrl, '1e9')
+    await drawn(page, 'field:S', 4)
+    await expect.poll(urlTime).toBe('240')
+    // no time: the first, and the URL without it
+    await at(gridUrl, 'soon')
+    await drawn(page, 'field:S', 0)
+    await expect.poll(urlTime).toBeNull()
+    // moving the time puts it into the URL, by the keys and by playback paused
+    await timeSlider(page).focus()
+    await page.keyboard.press('ArrowRight')
+    await drawn(page, 'field:S', 1)
+    await expect.poll(urlTime).toBe('60')
+    await page.keyboard.press('End')
+    await drawn(page, 'field:S', 4)
+    await expect.poll(urlTime).toBe('240')
+    // playback leaves the URL alone, frame after frame; pausing puts the time shown into it
+    await page.evaluate(() => {
+      const w = window as unknown as { urlTimes: (string | null)[]; frames: number }
+      w.urlTimes = []
+      w.frames = 0
+      const replace = history.replaceState.bind(history)
+      history.replaceState = (data: unknown, unused: string, url?: string | URL | null) => {
+        w.urlTimes.push(url ? new URL(url, location.href).searchParams.get('time') : null)
+        replace(data, unused, url)
+      }
+      const viewer = document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+      if (!viewer) throw new Error('no viewer')
+      new MutationObserver(() => w.frames++).observe(viewer, {
+        attributes: true,
+        attributeFilter: ['data-drawn'],
+      })
+    })
+    const played = () =>
+      page.evaluate(() => {
+        const w = window as unknown as { urlTimes: (string | null)[]; frames: number }
+        return { urlTimes: w.urlTimes, frames: w.frames }
+      })
+    await page.getByRole('button', { name: 'Play' }).click()
+    // looping (the default), so playback goes on through the run's end
+    await expect.poll(async () => (await played()).frames, { timeout: 10_000 }).toBeGreaterThan(5)
+    expect((await played()).urlTimes).toEqual([])
+    expect(urlTime()).toBe('240')
+    await page.getByRole('button', { name: 'Pause' }).click()
+    const paused = Number(await timeSlider(page).inputValue())
+    await expect.poll(async () => (await played()).urlTimes).toEqual([String(TIMES[paused])])
+    await page.getByRole('button', { name: 'Play' }).click()
+    await page.getByRole('button', { name: 'Pause' }).click()
+    const shown = Number(await timeSlider(page).inputValue())
+    await expect.poll(urlTime).toBe(String(TIMES[shown]))
+
+    // a run still written: the last written time until the one asked for is written
+    const { store, url } = await ownStore('partial')
+    await at(url, '180')
+    await drawn(page, 'field:S', 1)
+    expect(urlTime()).toBe('180')
+    await growPartial(store)
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await drawn(page, 'field:S', 3)
+    await expect(timeText(page)).toHaveText(formatTime(180, UNIT))
+    expect(urlTime()).toBe('180')
   })
 
   test('a_failed_refresh_shows_over_the_canvas', async ({ page }) => {
@@ -444,7 +540,7 @@ test.describe('the shell on a synthetic store', () => {
     await rename(join(store, 'zarr.json'), join(store, 'zarr.json.away'))
     await page.getByRole('button', { name: 'Refresh' }).click()
     const alert = page.locator('.stage-errors')
-    await expect(alert).toContainText('No result/1 store at')
+    await expect(alert).toContainText('No result/2 store at')
     expect(await page.locator(CANVAS).boundingBox()).toEqual(canvas)
     await rename(join(store, 'zarr.json.away'), join(store, 'zarr.json'))
     await page.getByRole('button', { name: 'Refresh' }).click()
@@ -543,7 +639,7 @@ test.describe('the shell on a synthetic store', () => {
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-state', 'error')
     const alert = page.getByRole('alert')
-    await expect(alert).toContainText(`No result/1 store at ${later}`)
+    await expect(alert).toContainText(`No result/2 store at ${later}`)
     await expect(page.getByLabel('Result URL')).toHaveValue(later)
     // the same URL again, still missing: opened again, the same message
     let asked = 0
@@ -574,7 +670,7 @@ test.describe('the shell on a synthetic store', () => {
     await page.goto(`/?result=${encodeURIComponent('http://127.0.0.1:9/x/result.zarr')}`)
     await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'error')
     await expect(page.getByRole('alert')).toHaveText(
-      'Cannot read the result/1 store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
+      'Cannot read the result/2 store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
         'unreachable, or its server does not let this page read it (CORS).',
     )
   })
@@ -868,98 +964,33 @@ test.describe('several variables on a synthetic store', () => {
     await expect(page.getByLabel('Variable of panel 4')).toBeFocused()
   })
 
-  test('the_range_over_all_times_widens_as_they_arrive', async ({ page }) => {
-    // every time but the first arrives slowly
+  test('the_range_over_all_times_is_shown_at_once', async ({ page }) => {
+    // every frame but the first arrives slowly: the range comes from the stored extents
     const chunk = /\/long\/result\.zarr\/fields\/S\/c\/(\d+)\/0$/
     delay = (path) => {
       const t = chunk.exec(path)?.[1]
       return t === undefined || t === '0' ? 0 : 150
     }
+    const frames: string[] = []
+    page.on('request', (request) => {
+      const t = chunk.exec(new URL(request.url()).pathname)?.[1]
+      if (t !== undefined) frames.push(t)
+    })
     await page.goto(`/?result=${encodeURIComponent(`${server.url}long/result.zarr`)}`)
     const viewer = page.locator('.viewer')
     const legend = page.locator('.legend')
-    // the legend's range as it changes, with when
-    await page.evaluate(() => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
-      const changes: { at: number; lo: number; hi: number }[] = []
-      ;(window as unknown as { changes: typeof changes }).changes = changes
-      const watch = () => {
-        const element = root?.querySelector('.legend')
-        if (!element) {
-          requestAnimationFrame(watch)
-          return
-        }
-        const note = () => {
-          const lo = Number(element.getAttribute('data-lo'))
-          const hi = Number(element.getAttribute('data-hi'))
-          const last = changes.at(-1)
-          // [0, 1]: before the first frame, no range yet
-          if (lo === 0 && hi === 1) return
-          if (last?.lo !== lo || last.hi !== hi) changes.push({ at: performance.now(), lo, hi })
-        }
-        note()
-        new MutationObserver(note).observe(element, { attributes: true })
-      }
-      watch()
-    })
-    // whenever the viewer says it is not busy, the legend's range then
-    await page.evaluate(() => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
-      const idle: { lo: string | null; hi: string | null }[] = []
-      ;(window as unknown as { idle: typeof idle }).idle = idle
-      const watch = () => {
-        const viewer = root?.querySelector('.viewer')
-        if (!viewer) {
-          requestAnimationFrame(watch)
-          return
-        }
-        new MutationObserver(() => {
-          const legend = root?.querySelector('.legend')
-          if (viewer.getAttribute('data-busy') === 'false' && viewer.getAttribute('data-drawn')) {
-            idle.push({
-              lo: legend?.getAttribute('data-lo') ?? null,
-              hi: legend?.getAttribute('data-hi') ?? null,
-            })
-          }
-        }).observe(viewer, { attributes: true, attributeFilter: ['data-busy'] })
-      }
-      watch()
-    })
-    // the time shown is drawn first, while the other times still load
     await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0', { timeout: 20_000 })
-    await expect(legend.locator('.note')).toContainText('loading')
-    await expect(viewer).toHaveAttribute('data-busy', 'true')
-    await expect(legend.locator('.note')).toHaveText(
-      `Range of all ${String(LONG_TIMES.length)} times`,
-      {
-        timeout: 30_000,
-      },
-    )
-    await expect(viewer).toHaveAttribute('data-busy', 'false')
     const all = LONG_TIMES.map((_, t) => extent(gridField('S', t)))
     const lo = Math.min(...all.map(([a]) => a))
     const hi = Math.max(...all.map(([, b]) => b))
     await expect(legend).toHaveAttribute('data-lo', String(lo))
     await expect(legend).toHaveAttribute('data-hi', String(hi))
-    const changes = await page.evaluate(
-      () => (window as unknown as { changes: { at: number; lo: number; hi: number }[] }).changes,
+    await expect(legend.locator('.note')).toHaveText(
+      `Range of all ${String(LONG_TIMES.length)} times`,
     )
-    // it widened in steps, only ever wider, at most about four times a second
-    expect(changes.length).toBeGreaterThanOrEqual(3)
-    for (let k = 1; k < changes.length; k++) {
-      const [a, b] = [changes[k - 1], changes[k]]
-      if (!a || !b) continue
-      expect(b.lo).toBeLessThanOrEqual(a.lo)
-      expect(b.hi).toBeGreaterThanOrEqual(a.hi)
-    }
-    const elapsed = (changes.at(-1)?.at ?? 0) - (changes[0]?.at ?? 0)
-    expect(changes.length).toBeLessThanOrEqual(elapsed / 250 + 2)
-    // not busy only once the final range is shown
-    const idle = await page.evaluate(
-      () => (window as unknown as { idle: { lo: string; hi: string }[] }).idle,
-    )
-    expect(idle.length).toBeGreaterThanOrEqual(1)
-    for (const state of idle) expect(state).toEqual({ lo: String(lo), hi: String(hi) })
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    // no other frame was loaded for it
+    expect([...new Set(frames)]).toEqual(['0'])
   })
 
   test('the_session_keeps_its_choices_for_another_store', async ({ page }) => {
@@ -1009,7 +1040,7 @@ test.describe('several variables on a synthetic store', () => {
     // pinned: the lanes; a variable added then loads its lane while the others stay
     await page.mouse.click(...(await pagePoint(page, vertex(2 * GRID.cols + 4))))
     await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
-    delay = (path) => (/\/fields\/P\/c\/[1-9]/.test(path) ? 1_500 : 0)
+    delay = (path) => (/\/result\.zarr\/fields\/P\/c\/[1-9]/.test(path) ? 1_500 : 0)
     await addVariable(page, P)
     const lanes = page.locator('.course .lane')
     await expect(lanes).toHaveCount(2)
@@ -1160,7 +1191,7 @@ function pinsQuery(points: [number, number][]): string {
 
 /** The value of field `id` at time `t` at the point `um` of the mesh, as the store holds it. */
 function fieldAt(id: string, t: number, um: [number, number]): number {
-  const hit = new MeshLocator(MESH).find(...um)
+  const hit = new MeshLocator({ vertices: MESH.vertices, cells: MESH.triangles }).find(...um)
   if (!hit) throw new Error('off the mesh')
   return interpolate(hit, gridField(id, t))
 }
@@ -1489,7 +1520,7 @@ test.describe('several pinned points on a synthetic store', () => {
     const longUrl = `${server.url}long/result.zarr`
     const three = [centroid(5), centroid(21), centroid(40)]
     // the later times arrive late
-    delay = (path) => (/\/fields\/S\/c\/(2\d|3\d)\//.test(path) ? 2_000 : 0)
+    delay = (path) => (/\/result\.zarr\/fields\/S\/c\/(2\d|3\d)\//.test(path) ? 2_000 : 0)
     await page.goto(`/?result=${encodeURIComponent(longUrl)}&pins=${pinsQuery(three)}`)
     const lines = page.locator('.course .line')
     await expect(lines).toHaveCount(3)
@@ -1537,12 +1568,19 @@ test.describe('several pinned points on a synthetic store', () => {
     for (const k of [0, 1]) await expect(lines.nth(k).locator('.point')).toHaveCount(2)
     // the run goes on; the new times load slowly: the lines stay as they are meanwhile
     const next = join(dir, 'partial-next/result.zarr')
-    for (const array of ['fields/S', 'fields/P', `cells/${FIXTURE_CELL_VALUE}`]) {
+    for (const array of [
+      'fields/S',
+      'fields/P',
+      `cells/${FIXTURE_CELL_VALUE}`,
+      'extents/fields/S',
+      'extents/fields/P',
+      `extents/cells/${FIXTURE_CELL_VALUE}`,
+    ]) {
       await cp(join(next, array, 'c'), join(store, array, 'c'), { recursive: true })
     }
     await writeFile(join(store, 'zarr.json.tmp'), await readFile(join(next, 'zarr.json')))
     await rename(join(store, 'zarr.json.tmp'), join(store, 'zarr.json'))
-    delay = (path) => (/\/fields\/S\/c\/[23]/.test(path) ? 1_500 : 0)
+    delay = (path) => (/\/result\.zarr\/fields\/S\/c\/[23]/.test(path) ? 1_500 : 0)
     await page.getByRole('button', { name: 'Refresh' }).click()
     await expect(page.locator('.course-loading')).toHaveText(/^Loading \d of 4 times/)
     for (const k of [0, 1]) await expect(lines.nth(k).locator('.point')).toHaveCount(2)
@@ -1787,6 +1825,36 @@ test.describe('the shell on a store of slidesim run', () => {
   test.describe('several points', () => {
     test.use({ viewport: { width: 1280, height: 800 } })
 
+    test('the_range_over_all_times_of_the_lobule_is_shown_at_once', async ({ page }) => {
+      // the range of the extents the Rust writer stored, against the frames read in Node
+      const result = await openZarrResult(store)
+      let lo = Infinity
+      let hi = -Infinity
+      for (let t = 0; t < LOBULE_TIMES.length; t++) {
+        const [a, b] = extent(await result.field('S', t))
+        lo = Math.min(lo, a)
+        hi = Math.max(hi, b)
+      }
+      const frames: string[] = []
+      const extentReads: string[] = []
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url())
+        const frame = /\/fields\/S\/c\/(\d+)\/0$/.exec(pathname)?.[1]
+        if (frame !== undefined) frames.push(frame)
+        if (pathname.includes('/extents/fields/S/c/')) extentReads.push(pathname)
+      })
+      await open(page, store, 'S', ['field:S'])
+      const legend = page.locator('.legend')
+      await expect(legend.locator('.note')).toHaveText(
+        `Range of all ${String(LOBULE_TIMES.length)} times`,
+      )
+      await expect(legend).toHaveAttribute('data-lo', String(lo))
+      await expect(legend).toHaveAttribute('data-hi', String(hi))
+      // no other frame was loaded for it, and the extents were one request
+      expect([...new Set(frames)]).toEqual(['0'])
+      expect(extentReads).toEqual(['/result.zarr/extents/fields/S/c/0/0'])
+    })
+
     test('two_points_on_the_lobule_read_the_store', async ({ page }) => {
       const result = await openZarrResult(store)
       const cell = result.meta.cell_values[0]
@@ -1796,7 +1864,7 @@ test.describe('the shell on a store of slidesim run', () => {
       const cellIndex = cellIndexOfTriangles(mesh.element, result.cellElement)
       // two triangles of cells, at their centroids (to 0.1 um, as the URL is)
       const middle = (k: number): [number, number] => {
-        const corners = [0, 1, 2].map((i) => mesh.triangles[3 * k + i] ?? 0)
+        const corners = [0, 1, 2].map((i) => mesh.cells[3 * k + i] ?? 0)
         const c = (d: number) =>
           corners.reduce((sum, v) => sum + (mesh.vertices[2 * v + d] ?? 0), 0) / 3
         return tenth([c(0), c(1)])

@@ -193,8 +193,9 @@ describe('the pinned points in the URL', () => {
       [1, 2],
       [3.5, -4],
     ])
-    expect(parsePins(' 1 , 2 ;;x,3;4;5,6,7;1e400,1;7,8 ')).toEqual([
+    expect(parsePins(' 1 , 2 ;;x,3;4;5,6,7;1e400,1;7,8;1,2,3,4;1,,2 ')).toEqual([
       [1, 2],
+      [5, 6, 7],
       [7, 8],
     ])
     expect(parsePins('')).toEqual([])
@@ -204,20 +205,20 @@ describe('the pinned points in the URL', () => {
   })
 
   test('points_off_the_mesh_are_dropped_before_the_most_are_kept', () => {
-    const onMesh = ([x]: [number, number]) => x >= 0
+    const onMesh = ([x]: readonly number[]) => (x ?? -1) >= 0
     // the first off the mesh: the eight after it are all kept
     const nine = [-1, ...Array.from({ length: 8 }, (_, k) => k)].map((x) => `${String(x)},0`)
-    const a = pinsFromUrl(nine.join(';'), onMesh)
+    const a = pinsFromUrl(nine.join(';'), 2, onMesh)
     expect(a.pins.map((p) => [p.n, p.um[0]])).toEqual(
       Array.from({ length: 8 }, (_, k) => [k + 1, k]),
     )
     expect(a.note).toBe('The pinned point is off the mesh.')
     // ten on it, two off: eight kept, both said
     const twelve = [-1, -2, ...Array.from({ length: 10 }, (_, k) => k)].map((x) => `${String(x)},0`)
-    const b = pinsFromUrl(twelve.join(';'), onMesh)
+    const b = pinsFromUrl(twelve.join(';'), 2, onMesh)
     expect(b.pins).toHaveLength(MAX_PINS)
     expect(b.note).toBe('2 pinned points are off the mesh. At most 8 points: 2 dropped.')
-    expect(pinsFromUrl('1,0;2,0', onMesh)).toEqual({
+    expect(pinsFromUrl('1,0;2,0', 2, onMesh)).toEqual({
       pins: [
         { n: 1, um: [1, 0] },
         { n: 2, um: [2, 0] },
@@ -226,8 +227,28 @@ describe('the pinned points in the URL', () => {
     })
   })
 
+  test('pins_of_the_other_dimension', () => {
+    // Review Focus 4: 2D points on a 3D result and 3D points on a 2D one are dropped, named
+    const onMesh = () => true
+    const three = pinsFromUrl('1,2;3,4,5;6.25,7;8,9,10', 3, onMesh)
+    expect(three.pins).toEqual([
+      { n: 1, um: [3, 4, 5] },
+      { n: 2, um: [8, 9, 10] },
+    ])
+    expect(three.note).toBe('2 2D points dropped, the result is 3D: 1,2; 6.3,7.')
+    const two = pinsFromUrl('1,2;3,4,5', 2, onMesh)
+    expect(two.pins).toEqual([{ n: 1, um: [1, 2] }])
+    expect(two.note).toBe('A 3D point dropped, the result is 2D: 3,4,5.')
+    // with the others: the dimension first, then off the mesh, then the most
+    const off = pinsFromUrl('1,2,3;-1,0;-2,0', 2, ([x]) => x >= 0)
+    expect(off.pins).toEqual([])
+    expect(off.note).toBe(
+      'A 3D point dropped, the result is 2D: 1,2,3. 2 pinned points are off the mesh.',
+    )
+  })
+
   test('round_trip', () => {
-    for (const text of ['30412.3,20000', '1,2;3.5,-4;0.1,0.2', '']) {
+    for (const text of ['30412.3,20000', '1,2;3.5,-4;0.1,0.2', '', '1,2,3;4.5,0,-6.1']) {
       const pins = parsePins(text).map((um, k) => ({ n: k + 1, um }))
       expect(formatPins(pins)).toBe(text)
     }

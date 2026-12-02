@@ -26,10 +26,11 @@ serde_json = "1"
 simulation = { path = "../simulation", default-features = false }
 
 [features]
-# The export `slidesim_cells_probe`: the cells of a model alone on the kernel, along prescribed
-# paths (`cells::probe`), for the agreement test of the kernel path in wasm/host. Built into a
-# module of its own (`slidesim-probe.wasm`, scripts/wasm/build.sh), not into `slidesim.wasm`.
-cells-probe = []
+# The exports for the tests of wasm/host: `slidesim_cells_probe`, the cells of a model alone on
+# the kernel along prescribed paths (`cells::probe`), for the agreement test of the kernel path,
+# and `slidesim_mmg_memory_limit`, the memory Mmg allows itself. Built into a module of its own
+# (`slidesim-probe.wasm`, scripts/wasm/build.sh), not into `slidesim.wasm`.
+probe = []
 
 [profile.release]
 # One codegen unit and LTO: a smaller module.

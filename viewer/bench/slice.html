@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Slice benchmark</title>
+    <style>
+      /* The page of the 3D renderer benchmark (bench/README.md): one canvas of the own renderer
+         (candidates A and B) and one container of vtk.js (C), each 800 x 600 CSS px. Served by
+         the Vite dev server only, never part of the build. */
+      html,
+      body {
+        margin: 0;
+        background: #f6f7f8;
+      }
+      canvas,
+      #vtk {
+        display: block;
+        width: 800px;
+        height: 600px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="gpu" width="800" height="600"></canvas>
+    <div id="vtk"></div>
+    <script type="module" src="./slice.ts"></script>
+  </body>
+</html>

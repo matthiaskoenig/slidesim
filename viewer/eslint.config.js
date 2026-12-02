@@ -30,13 +30,17 @@ export default tseslint.config(
   },
   {
     // what runs in Node: the configuration, the scripts which write the test data, the tests (the
-    // end-to-end ones drive the browser from Node; their pages, e2e/harness, run in it)
+    // end-to-end ones drive the browser from Node; their pages, e2e/harness, run in it), and the
+    // runner of the benchmark (its page, bench/slice.ts, runs in the browser)
     files: [
       'vite.config.ts',
       'playwright.config.ts',
       'scripts/**/*.ts',
       'test/**/*.ts',
       'e2e/**/*.spec.ts',
+      'e2e/**/*.perf.ts',
+      'e2e/global-setup.ts',
+      'bench/run.ts',
       '**/*.js',
     ],
     languageOptions: { globals: { ...globals.node } },

@@ -73,9 +73,9 @@
       "description": "A stored tag.",
       "properties": {
         "dim": {
-          "description": "2 for an area (triangle indices), 1 for an edge (vertex index pairs).",
+          "description": "The dimension of what it tags: `dimension` for cells (`mesh/tags/<name>`, cell indices),\n`dimension - 1` for facets (`mesh/facets/<name>`, the vertex indices of each facet).",
           "format": "uint32",
-          "maximum": 2,
+          "maximum": 3,
           "minimum": 1,
           "type": "integer"
         },
@@ -127,6 +127,13 @@
       "description": "Whether the run finished, then `written == times.len()`.",
       "type": "boolean"
     },
+    "dimension": {
+      "description": "The dimension of the mesh: 2 (triangles) or 3 (tetrahedra).",
+      "format": "uint32",
+      "maximum": 3,
+      "minimum": 2,
+      "type": "integer"
+    },
     "fields": {
       "description": "The fields stored under `fields/<id>`.",
       "items": {
@@ -143,7 +150,7 @@
           "type": "null"
         }
       ],
-      "description": "The raster pyramid under `raster/`, when written."
+      "description": "The raster pyramid under `raster/`, when written (2D only)."
     },
     "refinements": {
       "description": "Uniform refinements of the mesh beyond the coarse one.",
@@ -171,7 +178,7 @@
       "type": "string"
     },
     "tags": {
-      "description": "The tags stored under `mesh/tags/<name>`.",
+      "description": "The tags stored under `mesh/tags/<name>` (of the cells) and `mesh/facets/<name>` (of the\nfacets), sorted by name.",
       "items": {
         "$ref": "#/$defs/ResultTag"
       },
@@ -186,8 +193,8 @@
       "type": "array"
     },
     "version": {
-      "const": "result/1",
-      "description": "Contract version, exactly `result/1`.",
+      "const": "result/2",
+      "description": "Contract version, exactly `result/2`.",
       "type": "string"
     },
     "written": {
@@ -201,6 +208,7 @@
     "version",
     "study",
     "scene",
+    "dimension",
     "refinements",
     "times",
     "written",

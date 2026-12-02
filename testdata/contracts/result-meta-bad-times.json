@@ -1,7 +1,8 @@
 {
-  "version": "result/1",
+  "version": "result/2",
   "study": "study-minimal.json",
   "scene": "scene-minimal.json",
+  "dimension": 2,
   "refinements": 1,
   "times": [
     0.0,

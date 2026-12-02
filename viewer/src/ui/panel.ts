@@ -1,5 +1,6 @@
 // A view panel: one selected variable (a field or a cell value) with its own colormap and range,
-// the frame of the time shown, the range over all written times (widened as the times arrive),
+// the frame of the time shown, the range over all written times (from the stored extents,
+// widened as the times arrive),
 // the value at the probe and the time courses of the pinned points. The time, the probe and the
 // pinned points are the viewer's, shared by all panels; so is the loader of frames, which loads a
 // frame asked for by two panels once. A panel lives in an effect scope of its own: `dispose()`
@@ -10,7 +11,7 @@ import { perTriangle } from '../gpu/geometry'
 import type { ResultSource } from '../source/types'
 import { extent, layerKey, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
-import { resolveRange, round3, unionOf } from './range'
+import { rangeOfAllTimes, resolveRange, round3, unionOf } from './range'
 import type { Scale } from './session'
 import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
@@ -30,6 +31,8 @@ export interface PanelContext {
   written: Ref<number>
   /** The time index shown. */
   t: Ref<number>
+  /** The slice shown of a 3D result (`z:150`, plane.ts `formatSlice`); empty in 2D. */
+  slice: Ref<string>
   hoverHit: Ref<Hit | undefined>
   /** The pinned points, by number: each its key (`pinKey`) and its place in the mesh. */
   pins: Ref<PinnedHit[]>
@@ -41,8 +44,6 @@ export interface PanelContext {
   scales: Record<string, Scale>
 }
 
-/** The range over all times widens at most this often, ms: a few times a second. */
-export const WIDEN_MS = 250
 /** The lines of the time courses grow at most this often while their times arrive, ms. */
 export const COURSE_MS = 100
 
@@ -73,7 +74,7 @@ export function sample(
   cellIndex: Int32Array,
 ): number {
   if (layer.kind === 'field') return interpolate(hit, values)
-  const i = cellIndex[hit.triangle] ?? -1
+  const i = cellIndex[hit.cell] ?? -1
   return i < 0 ? NaN : (values[i] ?? NaN)
 }
 
@@ -108,9 +109,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   // the frame on the canvas: the one of the slider's time once it is loaded
   const frame = shallowRef<Frame>()
   const frameLoading = ref(false)
-  /** What the canvas shows: the frame's key and its range (`lo,hi`), once on the screen. */
+  /**
+   * What the canvas shows: the frame's key, its range (`lo,hi`) and its slice (`z:150`), once on
+   * the screen.
+   */
   const drawn = ref('')
   const drawnRange = ref('')
+  const drawnSlice = ref('')
 
   /** The values for the canvas: nodal for a field, one per triangle for a cell value. */
   const meshValues = computed<MeshValues | undefined>(() => {
@@ -165,72 +170,43 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  // the range over all written times: the union of the extents of the times known so far, which
-  // only widens. The frame shown counts first; then every time is read in the background (behind
-  // the frames shown, its values dropped, only its extent kept: the cache of frames stays as it
-  // is), and the union shown widens at most every WIDEN_MS. More times written: only those load.
+  // the range over all written times: the union of the stored extents, which only widens. No
+  // frame is loaded for it: the extents of all times of the layer are one read from the source.
+  // More times written: the read is made again (and a read still going on is given up), so the
+  // range covers every time written when it settles.
   const allExtent = shallowRef<[number, number]>()
-  const allProgress = ref<[number, number]>()
-  /** The times whose extent is in `union`. */
-  const known = new Set<number>()
-  let union: [number, number] | undefined
-  const publish = throttle(() => {
-    allExtent.value = union
-  }, WIDEN_MS)
-  /** The extent of time `k` joins the union. */
-  function widen(k: number, e: [number, number] | null | undefined): void {
-    known.add(k)
-    if (!e) return
-    const next = unionOf([union ?? null, e])
-    if (next && (next[0] !== union?.[0] || next[1] !== union[1])) {
-      union = next
-      publish()
-    }
-  }
+  /** The range over all times is being read. */
+  const scanning = ref(false)
+  let allController: AbortController | undefined
   watch(frame, (f) => {
-    if (!f) return
-    widen(f.t, f.extent ?? null)
-    if (f.extent && !Number.isFinite(fixed.value[0])) {
+    if (f?.extent && !Number.isFinite(fixed.value[0])) {
       fixed.value = [round3(f.extent[0]), round3(f.extent[1])]
     }
   })
-  let allController: AbortController | undefined
   watch(
     [written, rangeMode],
     ([w, mode]) => {
       allController?.abort()
       allController = undefined
-      allProgress.value = undefined
+      scanning.value = false
       if (mode !== 'all') return
-      const times = Array.from({ length: w }, (_, k) => k).filter((k) => !known.has(k))
-      for (const k of times) {
-        const e = loader.extent(layer, k)
-        if (e !== undefined) widen(k, e)
-      }
-      const missing = times.filter((k) => !known.has(k))
-      if (missing.length === 0) {
-        publish.flush()
-        return
-      }
       const controller = new AbortController()
       allController = controller
-      let done = w - missing.length
-      allProgress.value = [done, w]
-      Promise.all(
-        missing.map(async (k) => {
-          await loader.load(layer, k, { signal: controller.signal, keep: false })
+      scanning.value = true
+      rangeOfAllTimes(source, layer, w, controller.signal)
+        .then((e) => {
           if (controller.signal.aborted) return
-          widen(k, loader.extent(layer, k))
-          done++
-          allProgress.value = [done, w]
-        }),
-      )
-        .then(() => {
-          if (controller.signal.aborted) return
-          publish.flush()
-          allProgress.value = undefined
+          const next = unionOf([allExtent.value ?? null, e ?? null])
+          if (next && (next[0] !== allExtent.value?.[0] || next[1] !== allExtent.value[1])) {
+            allExtent.value = next
+          }
+          scanning.value = false
         })
-        .catch(ctx.fail)
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return
+          scanning.value = false
+          ctx.fail(error)
+        })
     },
     { immediate: true },
   )
@@ -247,9 +223,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const rangeNote = computed(() => {
     if (rangeMode.value === 'fixed') return 'Fixed range'
     if (rangeMode.value === 'time') return 'Range of this time'
-    const progress = allProgress.value
-    if (progress)
-      return `Range of all times: loading ${String(progress[0])} of ${String(progress[1])}`
+    if (scanning.value) return 'Range of all times: reading'
     return `Range of all ${String(written.value)} times`
   })
 
@@ -271,6 +245,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const courseProgress = ref<[number, number]>()
   /** The values at each point by time index, as far as they are known. */
   const samples = new Map<string, number[]>()
+  /** The cell each point's values were sampled in: another (a 3D point on a face) samples anew. */
+  const sampledIn = new Map<string, number>()
   /** The times being loaded. */
   const pending = new Set<number>()
   let courseController = new AbortController()
@@ -309,6 +285,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
         for (const p of ctx.pins.value) {
           let known = samples.get(p.key)
           if (!known) samples.set(p.key, (known = []))
+          sampledIn.set(p.key, p.hit.cell)
           known[k] ??= sample(layer, values, p.hit, cellIndex)
         }
         if (pending.size === 0) {
@@ -325,8 +302,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   watch(
     [ctx.pins, written],
     ([pins, w]) => {
-      const keys = new Set(pins.map((p) => p.key))
-      for (const key of samples.keys()) if (!keys.has(key)) samples.delete(key)
+      const cells = new Map(pins.map((p) => [p.key, p.hit.cell]))
+      for (const key of samples.keys()) {
+        if (cells.get(key) !== sampledIn.get(key)) {
+          samples.delete(key)
+          sampledIn.delete(key)
+        }
+      }
       if (pins.length === 0 && pending.size > 0) {
         // nothing pinned: what still loads for the lines is given up
         courseController.abort()
@@ -346,19 +328,21 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  /** The canvas shows the frame of the time shown, in the range asked for. */
+  /** The canvas shows the frame of the time shown, in the range and on the slice asked for. */
   const current = computed(() => {
     const r = range.value
     return (
       drawn.value === frameKey(layer, t.value) &&
-      drawnRange.value === `${String(r[0])},${String(r[1])}`
+      drawnRange.value === `${String(r[0])},${String(r[1])}` &&
+      drawnSlice.value === ctx.slice.value
     )
   })
 
-  /** On the screen: the values of `k` in the range `r` (`lo,hi`). */
-  function onDrawn(k: string, r: string): void {
+  /** On the screen: the values of `k` in the range `r` (`lo,hi`) on the slice `s` (`z:150`). */
+  function onDrawn(k: string, r: string, s: string): void {
     drawn.value = k
     drawnRange.value = r
+    drawnSlice.value = s
   }
 
   // playback's look-ahead: the next frames of this panel, cancelled when it stops or goes
@@ -377,7 +361,6 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   }
 
   function stop(): void {
-    publish.cancel()
     publishSoon.cancel()
     stopAhead()
     for (const c of [frameController, allController, courseController]) c?.abort()
@@ -398,11 +381,12 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       probeValue,
       courses,
       courseProgress,
+      /** The range over all times is still being read. */
+      scanning,
       drawn,
       drawnRange,
+      drawnSlice,
       current,
-      /** The range over all times is still being read. */
-      scanning: computed(() => allProgress.value !== undefined),
       onDrawn,
       prefetch,
       stopAhead,

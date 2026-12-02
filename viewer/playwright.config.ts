@@ -9,6 +9,10 @@ import { defineConfig } from '@playwright/test'
 // exists"), while drawing into a texture works. On a machine with a GPU the first two are enough;
 // one without (the CI runners) needs the third as well. One worker: the local runs share the
 // machine with the simulations (docs/development.md).
+//
+// Two projects: `e2e` (the specs, CI and scripts/check.sh) and `perf` (the timing gates, local
+// only: scripts/check.sh runs it, CI does not), which launches its own browsers on the machine's
+// GPU where it has one.
 const PORT = 5181
 
 export default defineConfig({
@@ -34,6 +38,10 @@ export default defineConfig({
       ],
     },
   },
+  projects: [
+    { name: 'e2e', testMatch: /.*\.spec\.ts$/ },
+    { name: 'perf', testMatch: /.*\.perf\.ts$/ },
+  ],
   webServer: {
     command: `node node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${String(PORT)} --strictPort`,
     url: `http://127.0.0.1:${String(PORT)}/e2e/harness/render.html`,

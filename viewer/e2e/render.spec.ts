@@ -6,14 +6,21 @@ import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import {
+  BOX3D_SIDE,
+  box3dCells,
+  box3dField,
+  box3dMesh,
   FIXTURE_CELL_VALUE,
+  fixtureBox3d,
   fixtureCells,
   fixtureGrid,
   GRID,
   writeFixtureResult,
 } from '../scripts/fixture-result'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
-import { tagColour } from '../src/gpu/style'
+import { EDGE_STYLE, SLICE_EDGE_STYLE, tagColour } from '../src/gpu/style'
+import { toPicture, type Axis } from '../src/slice/plane'
+import { sliceTets } from '../src/slice/slice'
 import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
 import type { Range } from './harness/render'
@@ -26,6 +33,10 @@ const { x0: X0, y0: Y0, cols: COLS } = GRID
 const MESH = fixtureGrid()
 const V = MESH.vertices.length / 2
 const N = MESH.triangles.length / 3
+
+/** The 3D fixture: the cube [0, L]^3 um in 8^3 cubes of 6 tetrahedra. */
+const BOX_N = 8
+const L = BOX3D_SIDE
 
 /** Field S: linear in x, 2 on the left edge, 5 on the right. P: linear in y. */
 function linearField(id: string): Float64Array {
@@ -55,6 +66,7 @@ let dir: string
 let server: Served
 let url: string
 let otherUrl: string
+let boxUrl: string
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-e2e-'))
@@ -65,9 +77,11 @@ test.beforeAll(async () => {
     field: (id) => linearField(id),
   })
   await writeFixtureResult(join(dir, 'other'), { ...OTHER, times: [0], written: 1 })
+  await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: [0], written: 1 })
   server = await serve(dir)
   url = `${server.url}linear/result.zarr`
   otherUrl = `${server.url}other/result.zarr`
+  boxUrl = `${server.url}box/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -500,5 +514,308 @@ test.describe('a store of slidesim run', () => {
     await page.evaluate(() => window.harness.zoom([400, 300], 8))
     await save(page, testInfo, 'lobule-zoomed.png')
     await lobule.close()
+  })
+})
+
+test.describe('a 3D store on its slice', () => {
+  test.use({ viewport: { width: 800, height: 600 } })
+
+  /**
+   * The canvas px of the plane's point (u, w) um, its axes' coordinates (`planeAxes`), on a slice
+   * across `axis` (z, whose picture has y downwards; on x and y z points up).
+   */
+  const px = (page: Page, u: number, w: number, axis: Axis = 2) =>
+    toPx(page, toPicture([u, w], axis))
+
+  test('renders_a_slice_of_tetrahedra', async ({ page }, testInfo) => {
+    await open(page, boxUrl)
+    // between the layers of vertices: z = 222 um cuts the tetrahedra in triangles and quads
+    const z = 222
+    const sliced = await page.evaluate((p) => window.harness.slice(2, p), z)
+    expect(sliced?.slots).toBeGreaterThan(0)
+    const range: [number, number] = [0.5, 2.5]
+    await field(page, 'S', 0, 'viridis', range)
+    const png = await shot(page)
+    await save(page, testInfo, 'slice-field.png')
+    // S at the pixel's centre on the plane: (x + 2 y + 3 z) / 1000, exact P1 within each cut
+    const [x0, y0] = await px(page, 0, 0)
+    const [x1, y1] = await px(page, L, L)
+    let worst = 0
+    let inside = 0
+    let outside = 0
+    for (let j = 0; j < png.height; j += 7) {
+      for (let i = 0; i < png.width; i += 7) {
+        const [l, r, t, b] = [i, i + 1, j, j + 1]
+        if (l >= x0 && r <= x1 && t >= y0 && b <= y1) {
+          const x = ((i + 0.5 - x0) / (x1 - x0)) * L
+          const y = ((j + 0.5 - y0) / (y1 - y0)) * L
+          const s = box3dField('S', x, y, z, 0)
+          const expected = sampleColormap(colormaps.viridis, (s - range[0]) / (range[1] - range[0]))
+          worst = Math.max(worst, diff(rgb(png, i, j), expected))
+          inside++
+        } else if (r <= x0 - 1 || l >= x1 + 1 || b <= y0 - 1 || t >= y1 + 1) {
+          outside = Math.max(outside, diff(rgb(png, i, j), BACKGROUND))
+        }
+      }
+    }
+    expect(inside).toBeGreaterThan(1000)
+    expect(worst).toBeLessThanOrEqual(1)
+    expect(outside).toBe(0)
+  })
+
+  test('cell_values_flat_per_tetrahedron', async ({ page }, testInfo) => {
+    await open(page, boxUrl)
+    const z = 222
+    await page.evaluate((p) => window.harness.slice(2, p), z)
+    const [lo, hi] = await page.evaluate(
+      (name) => window.harness.cells(name, 0, 'magma', 'auto'),
+      FIXTURE_CELL_VALUE,
+    )
+    const png = await shot(page)
+    await save(page, testInfo, 'slice-cells.png')
+    // each triangle of the cut at its centroid, and towards its corners: its tetrahedron's value
+    const { vertices, cells, centroids } = box3dMesh(BOX_N)
+    const slice = sliceTets(vertices, cells, 2, z)
+    let checked = 0
+    for (let q = 0; q < slice.tet.length; q++) {
+      const corners = [0, 1, 2].map((k) => {
+        const p = slice.triangles[3 * q + k] ?? 0
+        return [slice.points[2 * p] ?? 0, slice.points[2 * p + 1] ?? 0] as const
+      })
+      const at = await Promise.all(corners.map(([u, w]) => px(page, u, w)))
+      const cx = at.reduce((s, p) => s + p[0], 0) / 3
+      const cy = at.reduce((s, p) => s + p[1], 0) / 3
+      // only triangles with room for a pixel 3 px inside each side
+      const doubled = Math.abs(
+        ((at[1]?.[0] ?? 0) - (at[0]?.[0] ?? 0)) * ((at[2]?.[1] ?? 0) - (at[0]?.[1] ?? 0)) -
+          ((at[2]?.[0] ?? 0) - (at[0]?.[0] ?? 0)) * ((at[1]?.[1] ?? 0) - (at[0]?.[1] ?? 0)),
+      )
+      const sides = [0, 1, 2].map((k) => {
+        const a = at[k] ?? [0, 0]
+        const b = at[(k + 1) % 3] ?? [0, 0]
+        return Math.hypot(b[0] - a[0], b[1] - a[1])
+      })
+      if (doubled / Math.max(...sides) < 8) continue
+      const c = slice.tet[q] ?? 0
+      const [x = 0, y = 0, zc = 0] = centroids.subarray(3 * c, 3 * c + 3)
+      const value = box3dCells(x, y, zc, 0)
+      const expected = sampleColormap(colormaps.magma, (value - lo) / (hi - lo))
+      const centre = rgb(png, cx, cy)
+      expect(diff(centre, expected), `triangle ${String(q)}`).toBeLessThanOrEqual(1)
+      for (const [ax, ay] of at) {
+        const tx = cx + 0.5 * (ax - cx)
+        const ty = cy + 0.5 * (ay - cy)
+        expect(rgb(png, tx, ty), `triangle ${String(q)} towards a corner`).toEqual(centre)
+      }
+      checked++
+    }
+    expect(checked).toBeGreaterThan(50)
+  })
+
+  test('a_slice_recovers_from_a_device_loss', async ({ page }) => {
+    // the slicer of the lost device goes with it: the restored renderer slices on the new one
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(1, 222))
+    await field(page, 'S', 0, 'viridis', [0.5, 2.5])
+    await page.evaluate(() => window.harness.layers({ edges: true, tags: ['portal_wall'] }))
+    const before = await shot(page)
+    await page.evaluate(async () => {
+      const restored = window.harness.restored()
+      window.harness.loseDevice()
+      await restored
+    })
+    expect(await page.evaluate(() => window.harness.events)).toEqual(['lost', 'restored'])
+    await page.evaluate(() => window.harness.layers({}))
+    // the same picture: the GPU appends the cut's segments in an order of its own, and where two
+    // lines overlap the rounding of their blending can differ by a level
+    const after = await shot(page)
+    let changed = 0
+    let most = 0
+    for (let k = 0; k < after.data.length; k += 4) {
+      const by = diff([...after.data.subarray(k, k + 3)], [...before.data.subarray(k, k + 3)])
+      if (by > 0) changed++
+      most = Math.max(most, by)
+    }
+    expect(most).toBeLessThanOrEqual(1)
+    expect(changed).toBeLessThan(0.001 * after.width * after.height)
+    // and slices on
+    const sliced = await page.evaluate(() => window.harness.slice(2, 111))
+    expect(sliced?.plane).toEqual({ axis: 2, position: 111 })
+    expect((await shot(page)).data.equals(before.data)).toBe(false)
+  })
+
+  test('a_slice_which_fails_rejects_its_draws_and_says_so', async ({ page }) => {
+    // not a lost device: the read-back of the slots fails once; the draw of that plane fails with
+    // the error, which the console tells, and the next plane slices as before
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(2, 222))
+    expectedErrors = [/The slice of the mesh failed: no read-back/]
+    const failed = await page.evaluate(async () => {
+      const map = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')
+        ?.value as GPUBuffer['mapAsync']
+      GPUBuffer.prototype.mapAsync = function () {
+        GPUBuffer.prototype.mapAsync = map
+        return Promise.reject(new Error('no read-back'))
+      }
+      try {
+        await window.harness.slice(2, 111)
+        return 'resolved'
+      } catch (error) {
+        return String(error)
+      }
+    })
+    expect(failed).toContain('no read-back')
+    expect(errors.some((e) => e.includes('The slice of the mesh failed: no read-back'))).toBe(true)
+    const sliced = await page.evaluate(() => window.harness.slice(2, 333))
+    expect(sliced?.plane).toEqual({ axis: 2, position: 333 })
+  })
+
+  test('a_new_axis_shows_no_frame_of_the_old_one_while_it_is_sliced', async ({ page }) => {
+    // the read-backs slowed: a slice along z is under way when the axis changes to x; the plane
+    // of z which settles then is not drawn under the picture axes of x, so the one frame is x's
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(2, 222))
+    const { frames, sliced } = await page.evaluate(async () => {
+      const map = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')
+        ?.value as GPUBuffer['mapAsync']
+      GPUBuffer.prototype.mapAsync = function (...args) {
+        return new Promise((done) => setTimeout(done, 300)).then(() => map.apply(this, args))
+      }
+      const texture = Object.getOwnPropertyDescriptor(
+        GPUCanvasContext.prototype,
+        'getCurrentTexture',
+      )?.value as GPUCanvasContext['getCurrentTexture']
+      let frames = 0
+      GPUCanvasContext.prototype.getCurrentTexture = function () {
+        frames++
+        return texture.call(this)
+      }
+      try {
+        const along = window.harness.slice(2, 300)
+        // its frame asked the slice of z = 300 (two animation frames: the render, then a margin)
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+        frames = 0
+        const across = window.harness.slice(0, 300)
+        const [, sliced] = await Promise.all([along, across])
+        return { frames, sliced }
+      } finally {
+        GPUBuffer.prototype.mapAsync = map
+        GPUCanvasContext.prototype.getCurrentTexture = texture
+      }
+    })
+    expect(sliced?.plane).toEqual({ axis: 0, position: 300 })
+    expect(frames).toBe(1)
+  })
+
+  test('a_slice_which_fails_rejects_only_the_draws_asked_for_before', async ({ page }) => {
+    // a plane asked for after the failure, while the renderer waits to tell a failure from a
+    // lost device, is drawn; the draw of the plane which failed still fails
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(2, 222))
+    expectedErrors = [/The slice of the mesh failed: no read-back/]
+    const [first, later] = await page.evaluate(async () => {
+      const map = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')
+        ?.value as GPUBuffer['mapAsync']
+      let refused: () => void = () => undefined
+      const refusal = new Promise<void>((done) => (refused = done))
+      GPUBuffer.prototype.mapAsync = function () {
+        GPUBuffer.prototype.mapAsync = map
+        refused()
+        return Promise.reject(new Error('no read-back'))
+      }
+      const outcome = (draw: Promise<unknown>) =>
+        draw.then(
+          (sliced) => JSON.stringify(sliced),
+          (error: unknown) => String(error),
+        )
+      const first = outcome(window.harness.slice(2, 111))
+      await refusal
+      await new Promise((done) => setTimeout(done, 50))
+      const later = outcome(window.harness.slice(2, 333))
+      return Promise.all([first, later])
+    })
+    expect(first).toContain('no read-back')
+    expect(JSON.parse(later)).toMatchObject({ plane: { axis: 2, position: 333 } })
+  })
+
+  test('thin_cuts_draw_their_edges_as_one', async ({ page }, testInfo) => {
+    await open(page, boxUrl)
+    // z = 301 um, just above a layer of faces: the tetrahedra on the faces give their triangles
+    // (a little smaller), those on an edge of them thin strips along it, 1 um wide. The sides of
+    // a strip are drawn at half each (a strip below 2 px on screen counts nothing, the triangle
+    // beyond fully), so across the edge the darkening is that of one edge, as at z = 300, not
+    // that of two lines side by side.
+    await page.evaluate(() => window.harness.slice(2, 301))
+    await field(page, 'S', 0, 'viridis', [0.5, 2.5])
+    const base = await shot(page)
+    await page.evaluate(() => window.harness.layers({ edges: true }))
+    const edges = await shot(page)
+    await save(page, testInfo, 'slice-thin-edges.png')
+    const [ex, ey] = await px(page, 150, 262.5)
+    const brightness = (p: readonly number[]) => p.reduce((s, x) => s + x, 0)
+    let darkening = 0
+    for (let dx = -3; dx <= 3; dx++) {
+      darkening += 1 - brightness(rgb(edges, ex + dx, ey)) / brightness(rgb(base, ex + dx, ey))
+    }
+    const alpha = SLICE_EDGE_STYLE.colour[3]
+    expect(darkening).toBeGreaterThan(0.75 * alpha)
+    expect(darkening).toBeLessThan(1.3 * alpha)
+  })
+
+  test('edges_once_and_walls_on_a_slice', async ({ page }, testInfo) => {
+    await open(page, boxUrl)
+    // z = 300 um holds a layer of faces: the cut is their triangles, each edge between two
+    await page.evaluate(() => window.harness.slice(2, 300))
+    await field(page, 'S', 0, 'viridis', [0.5, 2.5])
+    const base = await shot(page)
+    await page.evaluate(() => window.harness.layers({ edges: true }))
+    const edges = await shot(page)
+    await save(page, testInfo, 'slice-edges.png')
+    // an edge of the grid x = 150 um between two cut triangles, drawn once: across it the
+    // darkening sums to the edges' opacity times their width of 1 px (twice drawn: 1.8 times it)
+    const [ex, ey] = await px(page, 150, 262.5)
+    const brightness = (p: readonly number[]) => p.reduce((s, x) => s + x, 0)
+    let darkening = 0
+    for (let dx = -3; dx <= 3; dx++) {
+      darkening += 1 - brightness(rgb(edges, ex + dx, ey)) / brightness(rgb(base, ex + dx, ey))
+    }
+    const alpha = EDGE_STYLE.colour[3]
+    expect(darkening).toBeGreaterThan(0.75 * alpha)
+    expect(darkening).toBeLessThan(1.3 * alpha)
+    // the walls: portal_wall crosses the plane along x = 0, central_wall along x = L
+    await page.evaluate(() =>
+      window.harness.layers({ edges: false, tags: ['portal_wall', 'central_wall'] }),
+    )
+    const walls = await shot(page)
+    await save(page, testInfo, 'slice-walls.png')
+    const [lx, ly] = await px(page, 0, 300)
+    const [rx, ry] = await px(page, L, 300)
+    expect(near(walls, lx, ly, 2, tagColour('portal_wall'))).toBeLessThanOrEqual(3)
+    expect(near(walls, rx, ry, 2, tagColour('central_wall'))).toBeLessThanOrEqual(3)
+    // central_wall in the plane x = L (the highest bound): its border outlined, its inside not
+    await page.evaluate((side) => window.harness.slice(0, side), L)
+    const inPlane = await shot(page)
+    await save(page, testInfo, 'slice-wall-in-plane.png')
+    for (const [u, w] of [
+      [L / 2, 0],
+      [0, L / 2],
+      [L, L / 3],
+      [L / 4, L],
+    ] as const) {
+      const [bx, by] = await px(page, u, w, 0)
+      expect(
+        near(inPlane, bx, by, 2, tagColour('central_wall')),
+        `${String(u)},${String(w)}`,
+      ).toBeLessThanOrEqual(3)
+    }
+    const [mx, my] = await px(page, L / 2, L / 2, 0)
+    expect(near(inPlane, mx, my, 4, tagColour('central_wall'))).toBeGreaterThan(40)
+    // and portal_wall at x = 0, the lowest bound, alike
+    await page.evaluate(() => window.harness.slice(0, 0))
+    const low = await shot(page)
+    const [px0, py0] = await px(page, L / 2, 0, 0)
+    expect(near(low, px0, py0, 2, tagColour('portal_wall'))).toBeLessThanOrEqual(3)
+    const [qx, qy] = await px(page, L / 2, L / 2, 0)
+    expect(near(low, qx, qy, 4, tagColour('portal_wall'))).toBeGreaterThan(40)
   })
 })

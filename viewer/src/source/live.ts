@@ -1,8 +1,8 @@
 // The source of a live run: the frames the simulation worker of the lobule demo
-// (docs/demo/lobule/worker.mjs) posts, kept in memory under the names of result/1. The worker
+// (docs/demo/lobule/worker.mjs) posts, kept in memory under the names of result/2. The worker
 // posts the mesh of a run, then every output time with all fields and cell values, then the end
 // (or an error); `written()` is the number of frames received, and there is nothing to refresh.
-import type { Mesh, ResultMeta, ResultSource } from './types'
+import type { CellTag, FacetTag, ResultMeta, ResultSource } from './types'
 
 /** The mode of a run: its cores, its kernel workers and why there are none. */
 export interface LiveMode {
@@ -25,14 +25,22 @@ export interface MeshMessage {
   /** The root attributes of the simulation (`Simulation.meta`), at output index 0. */
   meta: ResultMeta
   times: Float64Array
+  dimension: 2 | 3
+  /** `[V, dimension]` row-major, um. */
   vertices: Float64Array
-  triangles: Uint32Array
+  /** `[N, dimension + 1]` row-major vertex indices. */
+  cells: Uint32Array
   element: BigUint64Array
-  /** Area tags: triangle indices; edge tags: vertex index pairs, flattened. */
+  /** The tags of the cells: their indices. */
   tags: Record<string, Uint32Array>
+  /** The tags of the facets: the vertex indices of each facet, flattened. */
+  facets: Record<string, Uint32Array>
   cellIds: BigUint64Array
-  /** The quality report of the generated mesh. */
-  quality: { min_angle_deg: number } & Record<string, unknown>
+  /**
+   * The quality report of the generated mesh: `min_angle_deg` of triangles, `min_dihedral_deg` of
+   * tetrahedra, and more.
+   */
+  quality: Record<string, unknown>
   /** Since the worker received the run. */
   seconds: number
 }
@@ -63,6 +71,8 @@ export interface FrameMessage {
   fields: Record<string, Float64Array>
   cells: Record<string, Float64Array>
   summary: LiveSummary
+  /** The bytes of the simulation's wasm memory now: its peak so far. */
+  memory: number
   seconds: number
 }
 
@@ -71,6 +81,8 @@ export interface DoneMessage {
   type: 'done'
   mode: LiveMode
   stats: PoolStats
+  /** The bytes of the simulation's wasm memory at the end: its peak. */
+  memory: number
   seconds: number
 }
 
@@ -124,7 +136,7 @@ export class LiveBudgetError extends Error {
 
 /** The bytes of all frames of the run of `mesh`: its fields and cell values at every time. */
 export function liveBytes(mesh: MeshMessage): number {
-  const V = mesh.vertices.length / 2
+  const V = mesh.vertices.length / mesh.dimension
   const C = mesh.cellIds.length
   const perTime = mesh.meta.fields.length * V + mesh.meta.cell_values.length * C
   return mesh.times.length * perTime * Float64Array.BYTES_PER_ELEMENT
@@ -133,6 +145,18 @@ export function liveBytes(mesh: MeshMessage): number {
 /** `bytes` for people: `1.2 GB`. */
 function gigabytes(bytes: number): string {
   return `${(bytes / 1e9).toPrecision(2)} GB`
+}
+
+/** The smallest and the largest finite value of `values`, undefined without one. */
+export function extentOf(values: Float64Array): [number, number] | undefined {
+  let lo = Infinity
+  let hi = -Infinity
+  for (const v of values) {
+    if (!Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  return lo <= hi ? [lo, hi] : undefined
 }
 
 interface Frame {
@@ -225,10 +249,14 @@ export function createLiveSource(
           complete: false,
         },
       }
-      const tags: Mesh['tags'] = {}
-      for (const { name, dim } of mesh.meta.tags) {
-        const data = mesh.tags[name]
-        if (data) tags[name] = { dim, data }
+      // The tags in the order of the root attributes, as a store has them.
+      const tags: CellTag[] = []
+      const facets: FacetTag[] = []
+      for (const { name } of mesh.meta.tags) {
+        const cells = mesh.tags[name]
+        const vertices = mesh.facets[name]
+        if (cells) tags.push({ name, cells })
+        if (vertices) facets.push({ name, vertices })
       }
       const read = (
         what: string,
@@ -253,17 +281,44 @@ export function createLiveSource(
           return Promise.reject(error instanceof Error ? error : new Error(String(error)))
         }
       }
+      /** The extent of each frame, from when it first was asked for (null: no finite value). */
+      const known = new WeakMap<Float64Array, [number, number] | null>()
       const source: LiveSource = {
         kind: 'live',
         get meta() {
           return state.meta
         },
-        mesh: { vertices: mesh.vertices, triangles: mesh.triangles, element: mesh.element, tags },
+        mesh: {
+          dimension: mesh.dimension,
+          vertices: mesh.vertices,
+          cells: mesh.cells,
+          element: mesh.element,
+          tags,
+          facets,
+        },
         times: mesh.times,
         cellElement: mesh.cellIds,
         written: () => frames.length,
         field: (id, t, signal) => read(`field ${id}`, (f) => f.fields[id], t, signal),
         cells: (name, t, signal) => read(`cell value ${name}`, (f) => f.cells[name], t, signal),
+        extents(layer, signal) {
+          const what = `${layer.kind === 'field' ? 'field' : 'cell value'} ${layer.id}`
+          const pick = (f: Frame) => (layer.kind === 'field' ? f.fields : f.cells)[layer.id]
+          try {
+            signal?.throwIfAborted()
+            const rows = new Float64Array(2 * frames.length).fill(NaN)
+            for (const [t, frame] of frames.entries()) {
+              const values = pick(frame)
+              if (!values) throw new Error(`the live run has no ${what}`)
+              let e = known.get(values)
+              if (e === undefined) known.set(values, (e = extentOf(values) ?? null))
+              if (e) rows.set(e, 2 * t)
+            }
+            return Promise.resolve(rows)
+          } catch (error) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+          }
+        },
         on(_event, fn) {
           listeners.add(fn)
           return () => {

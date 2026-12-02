@@ -38,7 +38,7 @@ pub struct Study {
     pub result: Option<ResultOptions>,
 }
 
-/// Options of the result store `result/1`.
+/// Options of the result store `result/2`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResultOptions {

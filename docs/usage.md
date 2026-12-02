@@ -40,15 +40,15 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
    driven coupling ([Cell models](methods/cells.md)).
-5. At each output time (time 0 before any step) writes every field, and with cells the cells,
-   as VTU files and, on a 2D mesh, into `result.zarr`; at the end, process 0 writes
-   `summary.json`. A run on a 3D mesh writes no `result.zarr` (`result/1` holds triangles) and
-   says so in a note: `result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU
-   files and summary.json are written`. It writes the fields (and the cells) at each output time
-   as VTU files of tetrahedra and, with perfusion, `pressure.vtu` and `velocity.vtu` (vectors of
-   three components); without perfusion the same without those two. Its `summary.json` has the
-   units of a volume (mM*um^3 for amounts, um^3/s for flows, see
-   [summary.json](contracts.md#summaryjson)). `result.raster` is refused with a 3D scene.
+5. At each output time (time 0 before any step) writes every field, and with cells the cells, as VTU
+   files and into `result.zarr`; at the end, process 0 writes `summary.json`. A run on a 3D mesh
+   writes the fields (and the cells) at each output time as VTU files of tetrahedra and into
+   `result.zarr` of dimension 3 (the tetrahedra and the tagged faces of the walls, which the
+   viewer shows on a slice: [3D results](viewer.md#3d-results)) and, with perfusion,
+   `pressure.vtu` and `velocity.vtu` (vectors of three components); without perfusion the same
+   without those two. Its `summary.json` has the units of a volume (mM*um^3 for amounts, um^3/s
+   for flows, see [summary.json](contracts.md#summaryjson)). `result.raster` is refused with a 3D
+   scene.
 
 ## Outputs
 
@@ -63,7 +63,7 @@ bounded by those errors. `slidesim run --help` describes the outputs.
 | `pressure.vtu` | with perfusion: the pressure, point data `pressure.Pa` |
 | `velocity.vtu` | with perfusion: the point vectors `velocity` (the conservative velocity the fields are carried by) and `primal_velocity` (`-K grad p / mu`), um/s |
 | `summary.json` | per field and output time: norms, amounts and the mass balance; flows, cells and the time per phase |
-| `result.zarr` | 2D only: the store [`result/1`](contracts.md#result1) for viewers (Zarr v3, zstd): the finest mesh, and per output time every field at its vertices and every value of the cells; with `result.raster` in the study also the fields as a raster pyramid |
+| `result.zarr` | the store [`result/2`](contracts.md#result2) for viewers (Zarr v3, zstd): the finest mesh (triangles or tetrahedra, its tagged cells and facets), and per output time every field at its vertices, every value of the cells and the range of each; with `result.raster` in the study (2D only) also the fields as a raster pyramid |
 
 ## result.zarr
 
@@ -73,16 +73,21 @@ the root attribute `written` counts it; the last output time sets `complete`. A 
 early leaves `complete` false and the output times below `written` readable. The mesh is the
 finest level in a form independent of the number of processes (the same arrays from 1, 2 or 3
 processes), its vertices numbered as the field values are stored. `study` and `scene` name the
-files by their file names. Reading it in Python:
+files by their file names. Beside each field and cell value the store holds its range per output
+time (`extents/fields/<id>`, `extents/cells/<value>`: the smallest and the largest value), so a
+viewer scales its colours over all times without reading every one. A store of `result/1` (2D
+only, written before 3D results) is not read: rerun the study. Reading it in Python:
 
 ```python
 import zarr
 
 root = zarr.open_group("out/result.zarr", mode="r")
-meta = root.attrs.asdict()  # ResultMeta: times, written, fields, cell_values, tags
-vertices = root["mesh/vertices"][:]  # [V, 2], um
-triangles = root["mesh/triangles"][:]  # [N, 3]
+meta = root.attrs.asdict()  # ResultMeta: dimension, times, written, fields, cell_values, tags
+d = meta["dimension"]  # 2 or 3
+vertices = root["mesh/vertices"][:]  # [V, d], um
+cells = root["mesh/cells"][:]  # [N, d + 1]: triangles or tetrahedra
 S = root["fields/S"][meta["written"] - 1]  # [V], mM, the last output time written
+low, high = root["extents/fields/S"][meta["written"] - 1]  # its range
 ```
 
 With `"result": {"raster": {"um_per_px": 10, "levels": 4}}` in the study (`origin_um` optional)
@@ -90,7 +95,7 @@ the store also holds each field sampled on a pixel grid, `raster/<field>/<level>
 f32 in chunks of 256 x 256, level 0 at `um_per_px` over the mesh's bounding box, row 0 at the
 smallest y, NaN outside the mesh, each further level the mean of 2 x 2 pixels of the one before.
 `meta["raster"]` has the pixel size, the origin and the shape of each level; see
-[`result/1`](contracts.md#result1). A viewer overlays it on a slide image of the tissue by the
+[`result/2`](contracts.md#result2). A viewer overlays it on a slide image of the tissue by the
 origin and the pixel size.
 
 ```python
@@ -299,11 +304,13 @@ mesh: 18402 tetrahedra, 4163 vertices, dihedral angles 18.32 to 146.76 deg, 100.
 ## In the browser
 
 The browser build runs a study in a page, a worker or Node: `wasm/js/slidesim.mjs`, the live API
-declared in `wasm/js/slidesim.d.ts` ([Contracts](contracts.md#live-api)), over `slidesim.wasm`
-and sbmlsim-core's `compiler.wasm` and `mathlib.wasm` (`scripts/wasm/build.sh`; its
-`compile.mjs` and `kernel.mjs` beside the glue in `sbmlsim-core/`). The scene's mesh is generated
-(`lobules`) or given as the `mesh.json` of `slidesim mesh`; the cells run on the batched path. The
-[lobule demo](demo.md) is a page built on it.
+declared in `wasm/js/slidesim.d.ts` ([Contracts](contracts.md#live-api)), over `slidesim.wasm` and
+sbmlsim-core's `compiler.wasm` and `mathlib.wasm` (`scripts/wasm/build.sh`; its `compile.mjs` and
+`kernel.mjs` beside the glue in `sbmlsim-core/`). The scene's mesh is generated (`lobules`, in 2D or
+3D, the tetrahedra of a 3D lobule bit for bit those of the native build) or given as the `mesh.json`
+of `slidesim mesh`; the cells run on the batched path. The [lobule demo](demo.md) is a page built on
+it. A 3D run needs memory: the demo's slab of 32,035 tetrahedra takes 1.8 GiB with two fields and
+the cells, its slab of 63,974 about 3.6 GiB, of the 4 GiB a wasm32 memory can have.
 
 ```js
 import { createSimulation, lobuleScene } from "./slidesim.mjs";
@@ -332,8 +339,10 @@ sim.free();
 time and returns its index, `null` at the end. Errors of slidesim are thrown as an `Error` with
 its message, and the simulation goes on. A trap of the module (a panic, an allocation of Rust or
 libCEED past the memory) is an `Error` too, after which that simulation is unusable.
-`memory: { maximumPages }` caps the memory of a simulation; past it, the `Error` names the cap,
-whether it is an error (PETSc's allocation) or a trap. Compile `slidesim.wasm` once
+`memory: { maximumPages }` caps the memory of a simulation (at most 65536 pages, 4 GiB); past it,
+the `Error` names the cap, whether it is an error (PETSc's or Mmg's allocation) or a trap. Without
+it the engine's limit holds: a browser which refuses to grow the memory that far gives an
+out-of-memory `Error` too. Compile `slidesim.wasm` once
 (`WebAssembly.compile`) and pass the module to create many simulations, capped or not. A step
 blocks its thread, so a page runs the simulation in a worker, as the demo does.
 

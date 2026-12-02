@@ -94,7 +94,7 @@ fn bad_outputs() {
 }
 
 /// `time.outputs` is at least one time, strictly increasing from >= 0 to `time.end` (which keeps
-/// the times of `result/1` strictly increasing and the run ending at the last output): `load`
+/// the times of `result/2` strictly increasing and the run ending at the last output): `load`
 /// refuses every other list, naming `time.outputs`, and the schema what it can express.
 #[test]
 fn outputs_increase_to_the_end() {
@@ -230,7 +230,7 @@ fn schemas_are_current() {
         ("scene-1.schema.json", contracts::schema_scene()),
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
-        ("result-1.schema.json", contracts::schema_result()),
+        ("result-2.schema.json", contracts::schema_result()),
         ("summary.schema.json", contracts::schema_summary()),
     ] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
@@ -428,38 +428,51 @@ fn schemas_match_load() {
     }
 }
 
-/// The studies of `testdata/studies` (`<name>/study.json` and `<name>/<variant>.study.json`, run
+/// The files of the example studies whose names `keep` accepts, sorted: every file under
+/// `testdata/studies` at any depth, but those of `m2_real_slide` and `m3_real_slide` (their scenes
+/// are written from slides outside the repository) and the inside of the zarr stores of the maps.
+fn example_files(keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, keep: &dyn Fn(&str) -> bool, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() {
+                if !name.ends_with("_real_slide") && !name.ends_with(".zarr") {
+                    walk(&path, keep, found);
+                }
+            } else if keep(name) {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies"),
+        &keep,
+        &mut found,
+    );
+    found.sort();
+    found
+}
+
+/// The studies of `testdata/studies` (`study.json` and `<variant>.study.json` at any depth, run
 /// end to end by the `slidesim` tests; `m2_real_slide` and `m3_real_slide` have a test of their
-/// own) are valid: by the
-/// schemas, and by `Study::load` and `Scene::load`, which resolve the scene and the mesh.
+/// own) are valid: by the schemas, and by `Study::load` and `Scene::load`, which resolve the scene
+/// and the mesh.
 #[test]
 fn example_studies_are_valid() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies");
     let validates = |schema: serde_json::Value, path: &Path| {
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         jsonschema::validator_for(&schema).unwrap().is_valid(&doc)
     };
-    let mut studies: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            !path
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .ends_with("_real_slide")
-        })
-        .flat_map(|dir| std::fs::read_dir(dir).unwrap())
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            name == "study.json" || name.ends_with(".study.json")
-        })
-        .collect();
-    studies.sort();
-    assert!(studies.len() >= 5, "{studies:?}");
+    let studies = example_files(|name| name == "study.json" || name.ends_with(".study.json"));
+    assert!(
+        studies
+            .iter()
+            .any(|p| p.ends_with("slide_fields/281mg_m1/spt.study.json")),
+        "{studies:?}"
+    );
     for study_path in studies {
         let study = study_path.display();
         assert!(validates(contracts::schema_study(), &study_path), "{study}");
@@ -474,6 +487,73 @@ fn example_studies_are_valid() {
             assert!(path.is_file(), "{}", path.display());
         }
         check_maps(&loaded, &scene).unwrap();
+    }
+}
+
+/// Every scene of the example studies (`scene.json` and `<name>.scene.json` at any depth under
+/// `testdata/studies`, the real slides' aside) is valid by the schema and loads, those which no
+/// study names among them (the slab of part A, `lobules3d/slab.scene.json`, and that of the
+/// browser demo, `lobules3d/slab_h75.scene.json`).
+#[test]
+fn example_scenes_are_valid() {
+    let schema = jsonschema::validator_for(&contracts::schema_scene()).unwrap();
+    let scenes = example_files(|name| name == "scene.json" || name.ends_with(".scene.json"));
+    for expected in [
+        "lobules3d/slab.scene.json",
+        "lobules3d/slab_h75.scene.json",
+        "slide_fields/281mg_m1/scene.json",
+    ] {
+        assert!(scenes.iter().any(|p| p.ends_with(expected)), "{scenes:?}");
+    }
+    for path in scenes {
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(schema.is_valid(&doc), "{}", path.display());
+        Scene::load(&path).unwrap();
+    }
+}
+
+/// The scenes of the 3D examples are the scenes part A measured
+/// (`docs/results/2026-11-lobule-3d-meshing.md`): one plan, `lobule_radius_um` 300, vessels of 30
+/// and 25 um, `jitter` 0.1, `wall_um` 20, `interior_um` 50, planes every 300 um, at the rings and
+/// height of each example (the meshes of 251,069, 1,810,594, 130,505 and 63,974 tetrahedra), and
+/// the seven lobules at the slab's height of 150 um, the mesh of `perfusion.study.json` (451,779
+/// tetrahedra, which a run takes in 24 GB: `docs/results/2026-12-lobule-3d-examples.md`), and the
+/// default slab of the browser demo at half its height, 75 um (32,035 tetrahedra, whose run with
+/// the demo's two fields fits in 2 GiB of memory: `wasm/host/tests/lobule3d.rs`).
+#[test]
+fn lobule_3d_example_scenes_are_those_measured() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules3d");
+    for (name, rings, height) in [
+        ("lobule.scene.json", 0, 600.0),
+        ("lobules7.scene.json", 1, 600.0),
+        ("viewer.scene.json", 0, 300.0),
+        ("slab.scene.json", 0, 150.0),
+        ("lobules7_h150.scene.json", 1, 150.0),
+        ("slab_h75.scene.json", 0, 75.0),
+    ] {
+        let expected = serde_json::json!({
+            "version": "scene/1",
+            "dimension": 3,
+            "units": {"length": "um"},
+            "mesh": {
+                "format": "lobules",
+                "lobule_radius_um": 300.0,
+                "rings": rings,
+                "jitter": 0.1,
+                "seed": 0,
+                "centre": {"radius_um": 30.0, "tag": "central_wall"},
+                "corner": {"radius_um": 25.0, "tag": "portal_wall"},
+                "outer_tag": "field_cut",
+                "area_tag": "tissue",
+                "size": {"wall_um": 20.0, "interior_um": 50.0},
+                "zonation": {"map": "zonation"},
+                "axial": {"height_um": height, "spacing_um": 300.0}
+            }
+        });
+        let found: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap();
+        assert_eq!(found, expected, "{name}");
     }
 }
 
@@ -1046,10 +1126,7 @@ fn schema_carries_the_hole_radius_defaults() {
 }
 
 fn result_meta(name: &str) -> Result<ResultMeta, String> {
-    let text = std::fs::read_to_string(data(name)).unwrap();
-    let meta: ResultMeta = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    meta.check().map_err(|e| e.to_string())?;
-    Ok(meta)
+    ResultMeta::from_value(json(name)).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -1068,11 +1145,80 @@ fn result_meta_round_trip() {
     assert_eq!(raster.shapes[1], [130, 150]);
 }
 
+/// The attributes of a 3D result: `dimension` 3, the tags of the tetrahedra (`dim` 3) and of
+/// their faces (`dim` 2), read and written unchanged.
+#[test]
+fn result_meta_round_trips_dimension_3() {
+    let name = "result-meta-3d.json";
+    let meta = result_meta(name).unwrap();
+    assert_eq!(meta.version, "result/2");
+    assert_eq!(meta.dimension, 3);
+    let dims: Vec<(&str, u32)> = meta.tags.iter().map(|t| (t.name.as_str(), t.dim)).collect();
+    assert_eq!(
+        dims,
+        [("central_wall", 2), ("portal_wall", 2), ("tissue", 3)]
+    );
+    let original: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data(name)).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&meta).unwrap(), original);
+    // The 2D fixtures read as result/2 of dimension 2.
+    for name in ["result-meta-minimal.json", "result-meta-raster.json"] {
+        assert_eq!(result_meta(name).unwrap().dimension, 2, "{name}");
+    }
+}
+
+/// A tag is of the cells (`dim == dimension`) or of their facets (`dim == dimension - 1`); any
+/// other dimension is an error naming the tag. A 3D result has no raster.
+#[test]
+fn tag_dim_out_of_range_is_error() {
+    let read = |doc: serde_json::Value| -> String {
+        let meta: ResultMeta = serde_json::from_value(doc).unwrap();
+        meta.check().unwrap_err().to_string()
+    };
+    let mut doc = json("result-meta-3d.json");
+    doc["tags"][0] = serde_json::json!({"name": "x", "dim": 1});
+    assert_eq!(
+        read(doc),
+        "tag 'x': dim must be 2 or 3 in a 3D result, got 1"
+    );
+    let mut doc = json("result-meta-minimal.json");
+    doc["tags"][0] = serde_json::json!({"name": "x", "dim": 3});
+    assert_eq!(
+        read(doc),
+        "tag 'x': dim must be 1 or 2 in a 2D result, got 3"
+    );
+    let mut doc = json("result-meta-3d.json");
+    doc["raster"] = json("result-meta-raster.json")["raster"].clone();
+    assert_eq!(
+        read(doc),
+        "raster: a 3D result has none (the raster is 2D only)"
+    );
+}
+
+/// A store of `result/1` (before 3D results, so without `dimension`) is refused with what to
+/// do, not with the field it lacks.
+#[test]
+fn result_1_is_refused() {
+    let e = result_meta("result-meta-bad-version.json").unwrap_err();
+    assert_eq!(e, "result/1 is no longer read: rerun with this slidesim");
+    let mut doc = json("result-meta-minimal.json");
+    doc["version"] = serde_json::json!("result/3");
+    let meta: ResultMeta = serde_json::from_value(doc).unwrap();
+    assert_eq!(
+        meta.check().unwrap_err().to_string(),
+        "unsupported contract version 'result/3', expected 'result/2'"
+    );
+}
+
 #[test]
 fn result_meta_rejects() {
     for (name, word) in [
         ("unknown-field", "extra"),
-        ("version", "result/2"),
+        (
+            "version",
+            "result/1 is no longer read: rerun with this slidesim",
+        ),
+        ("dimension", "dimension must be 2 or 3, got 4"),
         ("written", "written"),
         ("complete", "complete"),
         ("times", "times"),
@@ -1080,7 +1226,10 @@ fn result_meta_rejects() {
         ("levels", "levels"),
         ("shapes", "shapes"),
         ("um-per-px", "um_per_px"),
-        ("tag-dim", "dim"),
+        (
+            "tag-dim",
+            "tag 'tissue': dim must be 1 or 2 in a 2D result, got 0",
+        ),
         ("duplicate-tag", "tissue"),
         ("duplicate-cell-value", "protein"),
         ("shape-zero", "shapes"),
@@ -1093,11 +1242,22 @@ fn result_meta_rejects() {
 #[test]
 fn result_schema_rejects_what_it_can_express() {
     // Rules JSON Schema cannot state (uniqueness by key, cross-field rules) are only in `check`.
-    for name in ["unknown-field", "version", "levels", "um-per-px", "tag-dim"] {
+    for name in [
+        "unknown-field",
+        "version",
+        "dimension",
+        "levels",
+        "um-per-px",
+        "tag-dim",
+    ] {
         let file = format!("result-meta-bad-{name}.json");
         assert!(!schema_accepts(contracts::schema_result(), &file), "{name}");
     }
-    for file in ["result-meta-minimal.json", "result-meta-raster.json"] {
+    for file in [
+        "result-meta-minimal.json",
+        "result-meta-raster.json",
+        "result-meta-3d.json",
+    ] {
         assert!(schema_accepts(contracts::schema_result(), file), "{file}");
     }
 }

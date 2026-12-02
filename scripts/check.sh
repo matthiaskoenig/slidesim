@@ -3,13 +3,15 @@
 #
 # - `--fast`, the checks of each development task, a few minutes with a warm build: 1 and 2
 #   below with the fast tests (the profile fast of .config/nextest.toml, what CI runs), ShellCheck
-#   and Ruff when uvx is there, and the lint, the type check and the unit tests of the viewer
-#   when its packages are installed;
+#   and Ruff, and the lint, the type check and the unit tests of the viewer when its packages are
+#   installed;
 # - without an option, the checks before a pull request: what CI runs (.github/workflows/ci.yml)
 #   and what it leaves to a local run, against the native-check dependencies:
 #
 # 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh), the CPUs of the
-#    tests in .config/nextest.toml (scripts/tests/nextest_config.py) and Clippy;
+#    tests in .config/nextest.toml (scripts/tests/nextest_config.py), the lint of the workflows
+#    of CI (actionlint, with ShellCheck on their scripts), the tests of the Python scripts
+#    (pytest) and Clippy;
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
 #    the fast tests, those which take several CPUs alone), the doctests and the API docs without
 #    warnings (`cargo doc`, broken or private links fail);
@@ -18,22 +20,25 @@
 #    10^5 tetrahedra (tests/volume.rs: the default one-lobule slab, a tall cylinder, rings 1, the
 #    specs at the edge of the contract), its tests beside each other, and the sweeps beside the
 #    steps 4 to 6;
-# 4. the test of the scaling study's script (scripts/bench/test_scaling.sh, on stand-ins), and
+# 4. the test of the scaling study's script (scripts/bench/test_scaling.sh, on stand-ins),
 #    ShellCheck and Ruff on the scripts and the strict build of the documentation (zensical, as
-#    the job docs of CI), when uvx is there;
+#    the job docs of CI);
 # 5. the browser build when its prerequisites are there (deps/install/wasi and wasi-sdk, see
 #    docs/development.md): scripts/wasm/build.sh, the format and Clippy of its crates, the tests
 #    of wasm/host and, when the packages of wasm/js are installed (npm ci --prefix wasm/js), its
 #    type check and its Node tests;
 # 6. the viewer when its packages are installed (npm ci --prefix viewer): its lint, its type check
 #    and its unit and end-to-end tests (Playwright's Chromium: cd viewer && npx playwright install
-#    chromium), among them those against a store of the release build of slidesim and those of
-#    the live page on the browser build of 5.
+#    chromium), among them those against stores of the release build of slidesim and those of
+#    the live page on the browser build of 5, and its timing gates (the Playwright project perf,
+#    on the machine's GPU where it has one; not in CI).
 #
 # Usage: scripts/check.sh [--fast | --ci]
 #   --ci: only what the job check of CI runs, as it runs it (1, the profile ci with the doctests
 #   and the API docs, debug builds with line tables only, 4 test threads).
 #   --fast: see above.
+# It needs uv (uvx runs actionlint, ShellCheck, pytest, Ruff and zensical at pinned versions or
+# their latest) and the native-check dependencies.
 # Every step runs through `run_sim` of scripts/lib/proc.sh: on the CPUs PROC_CPUS (default 0-9)
 # at nice 10, with a wall-clock limit, and no process left behind when the script ends. nextest
 # runs on as many test threads as PROC_CPUS has CPUs (4 with --ci; TEST_THREADS overrides it), each
@@ -97,6 +102,7 @@ step() {
   echo "    $name: $((SECONDS - start)) s"
 }
 
+command -v uvx >/dev/null || { echo "no uvx: install uv (docs/development.md)" >&2; exit 2; }
 [[ -f deps/install/native-check/env.sh ]] ||
   { echo "no deps/install/native-check: run scripts/deps/build-native.sh check" >&2; exit 2; }
 # shellcheck source=/dev/null
@@ -116,6 +122,11 @@ if [[ "$CI_ONLY" == 0 && "$FAST" == 0 ]]; then
 else
   step "nextest config" python3 scripts/tests/nextest_config.py
 fi
+# The workflows of CI: an invalid one (a YAML error, an unknown key or expression) runs no job.
+# ShellCheck checks the scripts of their steps, as on the runners of CI, which have it.
+step "workflow lint" uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 \
+  actionlint .github/workflows/*.yml
+step "script tests" uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
 step clippy cargo clippy --workspace --all-targets -- -D warnings
 if [[ "$CI_ONLY" == 1 ]]; then
   step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
@@ -130,15 +141,11 @@ fi
 step doctests cargo test --doc --workspace
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
 
+mapfile -t shell_scripts < <(git ls-files '*.sh')
+mapfile -t python_scripts < <(git ls-files '*.py')
 if [[ "$FAST" == 1 ]]; then
-  if command -v uvx >/dev/null; then
-    mapfile -t shell_scripts < <(git ls-files '*.sh')
-    mapfile -t python_scripts < <(git ls-files '*.py')
-    step shellcheck uvx --from shellcheck-py shellcheck -x "${shell_scripts[@]}"
-    step ruff uvx ruff check "${python_scripts[@]}"
-  else
-    echo "==> shellcheck and ruff skipped: no uvx"
-  fi
+  step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
+  step ruff uvx ruff check "${python_scripts[@]}"
   if [[ -d viewer/node_modules ]]; then
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
@@ -162,17 +169,11 @@ elif [[ "$CI_ONLY" == 0 ]]; then
   sweeps=$!
   echo "==> heavy mesher sweeps in the background (output in $SWEEPS_LOG)"
 
-  if command -v uvx >/dev/null; then
-    mapfile -t shell_scripts < <(git ls-files '*.sh')
-    mapfile -t python_scripts < <(git ls-files '*.py')
-    step shellcheck uvx --from shellcheck-py shellcheck -x "${shell_scripts[@]}"
-    step ruff uvx ruff check "${python_scripts[@]}"
-    # As the job docs of .github/workflows/docs.yml: --strict fails on any warning, such as a
-    # link to a page outside the site (docs/superpowers is excluded from it).
-    step "docs build" uvx --from zensical==0.1.3 zensical build --clean --strict
-  else
-    echo "==> shellcheck, ruff and the docs build skipped: no uvx"
-  fi
+  step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
+  step ruff uvx ruff check "${python_scripts[@]}"
+  # As the job docs of .github/workflows/docs.yml: --strict fails on any warning, such as a
+  # link to a page outside the site (docs/superpowers is excluded from it).
+  step "docs build" uvx --from zensical==0.1.3 zensical build --clean --strict
 
   WASI_SDK_PATH="${WASI_SDK_PATH:-$HOME/opt/wasi-sdk}"
   if [[ -f deps/install/wasi/env.sh && -x "$WASI_SDK_PATH/bin/clang" ]]; then
@@ -207,14 +208,15 @@ elif [[ "$CI_ONLY" == 0 ]]; then
   fi
 
   if [[ -d viewer/node_modules ]]; then
-    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read a store of
+    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read stores of
     # target/release/slidesim, which the job viewer of CI lacks; e2e/live.spec.ts bundles the
-    # browser build of 5 (the job wasm of CI runs it).
+    # browser build of 5 (the job wasm of CI runs it); the timing gates are local only.
     step "release build of slidesim" cargo build --release --locked -p slidesim
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
     step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer
     step "viewer end-to-end tests" env HWLOC_COMPONENTS=-gl npm run e2e --prefix viewer
+    step "viewer timing gates" env HWLOC_COMPONENTS=-gl npm run e2e:perf --prefix viewer
   else
     echo "==> viewer checks skipped: no viewer/node_modules (npm ci --prefix viewer)"
   fi

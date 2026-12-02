@@ -61,7 +61,6 @@ describe('frame loader', () => {
     expect(await a).toBe(await b)
     expect(await loader.load(S, 2)).toBe(await a)
     expect(reads).toHaveLength(1)
-    expect(loader.extent(S, 2)).toEqual([-1, 3])
     // the cells of the same name are another layer
     void loader.load({ kind: 'cells', id: 'S' }, 2)
     expect(reads[1]?.id).toBe('cells:S')
@@ -113,8 +112,6 @@ describe('frame loader', () => {
     expect(loader.peek(S, 0)).toBeUndefined()
     expect(loader.peek(S, 1)).toEqual(Float64Array.of(1))
     expect(loader.peek(S, 2)).toEqual(Float64Array.of(2))
-    // the extents stay
-    expect(loader.extent(S, 0)).toEqual([0, 0])
   })
 
   test('a_frame_stored_twice_is_counted_once', async () => {
@@ -156,10 +153,10 @@ describe('frame loader', () => {
     expect(reads).toHaveLength(2)
   })
 
-  test('a_scan_keeps_the_extent_and_not_the_values', async () => {
+  test('a_pass_by_does_not_keep_the_values', async () => {
     const { source, reads } = fakeSource()
     const loader = new FrameLoader(source)
-    // a frame the canvas shows stays; a frame read for the range only leaves its extent
+    // a frame the canvas shows stays; a frame read in passing is not kept
     const shown = loader.load(S, 0)
     const scanned = loader.load(S, 1, { keep: false })
     reads[0]?.resolve(Float64Array.of(1, 2))
@@ -167,7 +164,6 @@ describe('frame loader', () => {
     await Promise.all([shown, scanned])
     expect(loader.peek(S, 0)).toEqual(Float64Array.of(1, 2))
     expect(loader.peek(S, 1)).toBeUndefined()
-    expect(loader.extent(S, 1)).toEqual([-5, 7])
     expect(loader.cachedBytes).toBe(16)
     // asked for by both: kept
     const scan = loader.load(S, 2, { keep: false })

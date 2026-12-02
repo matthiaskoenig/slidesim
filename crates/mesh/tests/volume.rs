@@ -98,6 +98,107 @@ fn lobule_3d_scene_loads() {
         assert!(quality.min_dihedral_deg > 5.0, "{quality:?}");
     }
     assert_labels_survive_refinement(&mesh);
+    assert_canonical_tetrahedra(&mesh);
+}
+
+/// The canonical mesh of the 3D `mesh` on process 0 (collective): every tetrahedron of the
+/// finest level once, of positive volume, starting at its vertex of the smallest coordinates and
+/// its other vertices by their coordinates but for the orientation, the volumes summing to that
+/// of the mesh, the vertices numbered by first appearance, the elements in order; the volume tag
+/// on every cell, each face tag on as many faces as the mesh marks, each face three vertices
+/// ascending, the faces ascending.
+fn assert_canonical_tetrahedra(mesh: &Mesh) {
+    let finest = mesh.finest();
+    let cells = global_cells(finest) as usize;
+    let exact = volume(finest);
+    let faces: Vec<(String, i32)> = (mesh.tags().iter())
+        .filter(|t| t.dim == 2)
+        .map(|t| {
+            let stratum = finest.height_stratum(1).unwrap();
+            let ghosts = finest.ghost_points().unwrap();
+            let mut points: Vec<_> = (finest.label_values(&t.name).unwrap().iter())
+                .flat_map(|&v| finest.stratum_points(&t.name, v).unwrap())
+                .filter(|p| stratum.contains(p) && ghosts.binary_search(p).is_err())
+                .collect();
+            points.sort_unstable();
+            points.dedup();
+            let n = finest.comm().sum_int(points.len() as i32).unwrap();
+            (t.name.clone(), n)
+        })
+        .collect();
+    let canonical = mesh.canonical().unwrap();
+    assert_eq!(canonical.is_some(), finest.comm().rank() == 0);
+    let Some(canonical) = canonical else {
+        return;
+    };
+    assert_eq!(canonical.dimension, 3);
+    assert_eq!(canonical.cell_count(), cells);
+    assert_eq!(canonical.element.len(), cells);
+    assert!(canonical.element.is_sorted());
+    let less = |a: &[f64], b: &[f64]| {
+        (0..3)
+            .map(|k| a[k].total_cmp(&b[k]))
+            .find(|o| o.is_ne())
+            .is_some_and(|o| o.is_lt())
+    };
+    let mut next = 0;
+    let mut sum = 0.0;
+    for t in canonical.cells.as_chunks::<4>().0 {
+        for &v in t {
+            assert!(v <= next, "vertex {v} appears before {next}");
+            next = next.max(v + 1);
+        }
+        let [a, b, c, d] = t.map(|v| canonical.vertex(v as usize));
+        assert!(
+            less(a, b) && less(a, c) && less(a, d),
+            "{t:?} does not start lowest"
+        );
+        let (c, d) = if less(c, d) { (c, d) } else { (d, c) };
+        assert!(
+            less(b, c),
+            "{t:?}: its vertices are not by their coordinates"
+        );
+        let e = |p: &[f64]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+        let (u, v, w) = (e(b), e(c), e(d));
+        let six = (u[1] * v[2] - u[2] * v[1]) * w[0]
+            + (u[2] * v[0] - u[0] * v[2]) * w[1]
+            + (u[0] * v[1] - u[1] * v[0]) * w[2];
+        assert!(six != 0.0, "{t:?} is flat");
+        sum += six.abs() / 6.0;
+        let [_, _, c, d] = t.map(|v| canonical.vertex(v as usize));
+        let (v, w) = (e(c), e(d));
+        let signed = (u[1] * v[2] - u[2] * v[1]) * w[0]
+            + (u[2] * v[0] - u[0] * v[2]) * w[1]
+            + (u[0] * v[1] - u[1] * v[0]) * w[2];
+        assert!(signed > 0.0, "{t:?} has a negative volume");
+    }
+    assert_eq!(next as usize, canonical.vertex_count());
+    assert!(
+        ((sum - exact) / exact).abs() < 1e-12,
+        "volume {sum}, {exact}"
+    );
+    for tag in &canonical.tags {
+        match tag.dim {
+            3 => assert_eq!(tag.cells, (0..cells as u32).collect::<Vec<_>>()),
+            2 => {
+                let expected = faces.iter().find(|(n, _)| *n == tag.name).unwrap().1;
+                let triples = tag.facets.as_chunks::<3>().0;
+                assert_eq!(triples.len(), expected as usize, "{}", tag.name);
+                assert!(tag.cells.is_empty(), "{}", tag.name);
+                assert!(triples.is_sorted(), "{}", tag.name);
+                assert!(
+                    triples.iter().all(|[a, b, c]| a < b && b < c),
+                    "{}",
+                    tag.name
+                );
+            }
+            _ => assert!(
+                tag.cells.is_empty() && tag.facets.is_empty(),
+                "{}",
+                tag.name
+            ),
+        }
+    }
 }
 
 /// The labels of the 3D `mesh` after its refinements: on every level; a face tag on boundary faces

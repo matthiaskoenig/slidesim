@@ -226,8 +226,8 @@ meshing: quality: 63974 tetrahedra measured (20.8 s)
 The tagging evaluates each tube only at the vertices near its axis (an R-tree of the boxes of the
 axes), so its cost grows with the boundary, not with the boundary times the lobules. A failure of
 Mmg names the mesh it started from (vertices, tetrahedra and the range of the size field) with
-the hint that Mmg stops at half the physical memory: a mesh too fine fails so, and a coarser
-size field gives fewer elements.
+the hint that Mmg stops at half the physical memory (in the browser build, at the memory of the
+page): a mesh too fine fails so, and a coarser size field gives fewer elements.
 
 ### Tags and `tol`
 
@@ -334,5 +334,6 @@ The zonation of 3D lobules is the 2D formula with 3D distances: \(p = d_p / (d_p
   `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `slidesim run` of a 3D study meshes,
   solves the flow and carries a tracer, writing the VTU files and `summary.json`
   (`run_of_a_3d_lobule_writes_vtu_and_summary`), and an error of the generator on process 0
-  stops both processes. The browser build refuses a 3D scene before meshing it, since its result
-  arrays hold triangles (`lobule_3d_is_refused_before_meshing`, `wasm/host`).
+  stops both processes. The browser build meshes a 3D lobule as the native one does, bit for bit
+  (`lobule_3d_runs_in_the_browser_build`, `wasm/host`), the slab of the
+  [lobule demo](../demo.md) too (`slab_fits_the_browser`).

@@ -4,27 +4,32 @@
 //! numbered in an order of its own. Its canonical form ([`Mesh::canonical`]) is the same for any
 //! number of processes, bitwise:
 //!
-//! - the triangles are the cells of the finest level sorted by their fine element id
-//!   ([`Mesh::fine_element_id`]), which is partition independent;
-//! - each triangle starts at its vertex with the smallest coordinates (by `x`, then `y`) and is
-//!   counterclockwise: a rule on the coordinates, which are the same on every process (those of
-//!   the coarse mesh, and midpoints `(a + b) / 2` of edges, whose sum does not depend on the
-//!   order), so it does not depend on the order of the vertices of a cell on its process;
-//! - the vertices are numbered by their first appearance in the triangles in that order (two
+//! - the cells (triangles in 2D, tetrahedra in 3D) are the cells of the finest level sorted by
+//!   their fine element id ([`Mesh::fine_element_id`]), which is partition independent;
+//! - each cell starts at its vertex with the smallest coordinates (by `x`, then `y`, then `z`); a
+//!   triangle runs counterclockwise, a tetrahedron `[a, b, c, d]` has its other three vertices
+//!   by their coordinates (`x`, then `y`, then `z`), the last two swapped where that makes
+//!   `(b - a) x (c - a) . (d - a)` negative, so its volume is positive. These are rules on the
+//!   coordinates, which are the same on every process (those of the coarse mesh, and midpoints
+//!   `(a + b) / 2` of edges, whose sum does not depend on the order), so they do not depend on
+//!   the order of the vertices of a cell on its process;
+//! - the vertices are numbered by their first appearance in the cells in that order (two
 //!   vertices at the same coordinates, the copies of a split pinched vertex, stay two);
-//! - `element` holds the coarse element id of each triangle ([`Mesh::element_ids`]);
-//! - an area tag (dimension 2) holds the indices of the triangles it marks, ascending; an edge
-//!   tag (dimension 1) the edges it marks as pairs of vertex indices, the smaller first, the
-//!   pairs ascending. A tag of another dimension holds nothing.
+//! - `element` holds the coarse element id of each cell ([`Mesh::element_ids`]);
+//! - a tag of the cells (of the dimension of the mesh) holds the indices of the cells it marks,
+//!   ascending; a tag of the facets (one dimension lower: edges in 2D, faces in 3D) the facets it
+//!   marks as their vertex indices, ascending, the facets ascending. A tag of another dimension
+//!   holds nothing.
 //!
 //! The processes identify the vertices they share by their global numbers
 //! ([`Dm::vertex_numbering`]); each process sends the coordinates of the vertices it owns.
 //!
 //! Size limit: MPI counts the bytes of a gather in a 32-bit integer, so the parts of all
-//! processes together are at most `i32::MAX` bytes (2 GiB). A part takes 32 bytes per cell, 24
-//! per owned vertex (about half a vertex per triangle) and 8 per marked cell or 16 per marked
-//! edge: about 44 bytes per triangle and the tags, so the canonical mesh holds up to about 40
-//! million finest triangles. A larger mesh is an error on every process
+//! processes together are at most `i32::MAX` bytes (2 GiB). A part takes `8 (dim + 2)` bytes per
+//! cell (32 for a triangle, 40 for a tetrahedron), `8 (dim + 1)` per owned vertex (about half a
+//! vertex per triangle, a sixth per tetrahedron) and 8 per marked cell or `8 dim` per marked
+//! facet: about 44 bytes per triangle or tetrahedron and the tags, so the canonical mesh holds up
+//! to about 40 million finest cells. A larger mesh is an error on every process
 //! ([`MeshError::Gather`]). A gather of values is far below it: 8 bytes per vertex, `8 (1 +
 //! width)` per element.
 
@@ -35,14 +40,41 @@ use crate::{Mesh, MeshError};
 /// The finest level of a mesh in a form independent of the partition (see the module).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CanonicalMesh {
-    /// The coordinates (um), numbered by first appearance in `triangles`.
-    pub vertices: Vec<[f64; 2]>,
-    /// The vertex indices of each triangle, counterclockwise, sorted by fine element id.
-    pub triangles: Vec<[u32; 3]>,
-    /// The coarse element id of each triangle.
+    /// The dimension of the mesh: 2 (triangles) or 3 (tetrahedra).
+    pub dimension: usize,
+    /// The coordinates (um), `[V, dimension]` row by row, numbered by first appearance in
+    /// `cells`.
+    pub vertices: Vec<f64>,
+    /// The vertex indices of each cell, `[N, dimension + 1]` row by row, sorted by fine element
+    /// id; a triangle counterclockwise, a tetrahedron of positive volume (see the module).
+    pub cells: Vec<u32>,
+    /// The coarse element id of each cell.
     pub element: Vec<u64>,
     /// The tags of the mesh, in its order (sorted by name).
     pub tags: Vec<CanonicalTag>,
+}
+
+impl CanonicalMesh {
+    /// The number of vertices.
+    pub fn vertex_count(&self) -> usize {
+        self.vertices.len() / self.dimension
+    }
+
+    /// The number of cells.
+    pub fn cell_count(&self) -> usize {
+        self.cells.len() / (self.dimension + 1)
+    }
+
+    /// The coordinates of the vertex `v`.
+    pub fn vertex(&self, v: usize) -> &[f64] {
+        &self.vertices[v * self.dimension..(v + 1) * self.dimension]
+    }
+
+    /// The vertex indices of the cell `c`.
+    pub fn cell(&self, c: usize) -> &[u32] {
+        let n = self.dimension + 1;
+        &self.cells[c * n..(c + 1) * n]
+    }
 }
 
 /// Rows of values per element from [`Mesh::gather_element_values`]: the element ids, ascending,
@@ -53,12 +85,13 @@ pub type ElementRows = (Vec<u64>, Vec<f64>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalTag {
     pub name: String,
-    /// 2 for an area, 1 for edges.
+    /// The dimension of what it marks: that of the mesh for cells, one lower for facets.
     pub dim: u8,
-    /// An area tag: the indices of the triangles it marks, ascending; else empty.
-    pub triangles: Vec<u32>,
-    /// An edge tag: the edges it marks, the smaller vertex index first, ascending; else empty.
-    pub edges: Vec<[u32; 2]>,
+    /// A tag of the cells: the indices of the cells it marks, ascending; else empty.
+    pub cells: Vec<u32>,
+    /// A tag of the facets: the facets it marks, `[k, dimension]` row by row, each its vertex
+    /// indices ascending, the facets ascending; else empty.
+    pub facets: Vec<u32>,
 }
 
 /// How values at the local vertices of the finest level go into the canonical order: made with
@@ -73,32 +106,36 @@ pub(crate) struct VertexOrder {
     slots: Option<(usize, Vec<Vec<u32>>)>,
 }
 
-/// A process's part of the canonical mesh: its cells, the vertices it owns, the points of the
-/// tags it holds.
+/// A process's part of the canonical mesh of dimension `dim`: its cells, the vertices it owns,
+/// the points of the tags it holds.
 struct Part {
-    /// For each cell, its fine element id and the global numbers of its vertices.
-    cells: Vec<(u64, [u64; 3])>,
-    /// For each owned vertex, its global number and coordinates.
-    vertices: Vec<(u64, [f64; 2])>,
-    /// For each tag of the mesh: of an area tag the fine element ids of the cells it marks, of
-    /// an edge tag the global numbers of the vertices of each edge it marks.
+    /// The fine element id of each cell.
+    ids: Vec<u64>,
+    /// The global numbers of the `dim + 1` vertices of each cell, cell by cell.
+    corners: Vec<u64>,
+    /// The global number of each owned vertex.
+    owned: Vec<u64>,
+    /// The `dim` coordinates of each owned vertex, vertex by vertex.
+    coordinates: Vec<f64>,
+    /// For each tag of the mesh: of a tag of the cells the fine element ids of the cells it
+    /// marks, of a tag of the facets the global numbers of the `dim` vertices of each facet it
+    /// marks.
     tags: Vec<Vec<u64>>,
 }
 
 impl Part {
-    fn to_bytes(&self) -> Vec<u8> {
+    fn to_bytes(&self, dim: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut put = |x: u64| bytes.extend(x.to_le_bytes());
-        put(self.cells.len() as u64);
-        for (id, vertices) in &self.cells {
+        put(self.ids.len() as u64);
+        for (id, corners) in self.ids.iter().zip(self.corners.chunks_exact(dim + 1)) {
             put(*id);
-            vertices.iter().for_each(|&v| put(v));
+            corners.iter().for_each(|&v| put(v));
         }
-        put(self.vertices.len() as u64);
-        for (g, [x, y]) in &self.vertices {
+        put(self.owned.len() as u64);
+        for (g, x) in self.owned.iter().zip(self.coordinates.chunks_exact(dim)) {
             put(*g);
-            put(x.to_bits());
-            put(y.to_bits());
+            x.iter().for_each(|x| put(x.to_bits()));
         }
         for tag in &self.tags {
             put(tag.len() as u64);
@@ -107,26 +144,36 @@ impl Part {
         bytes
     }
 
-    /// The part of the bytes of [`Part::to_bytes`] with `tags` tags.
-    fn from_bytes(bytes: &[u8], tags: usize) -> Part {
+    /// The part of dimension `dim` of the bytes of [`Part::to_bytes`] with `tags` tags.
+    fn from_bytes(bytes: &[u8], dim: usize, tags: usize) -> Part {
         let mut words = bytes
             .as_chunks::<8>()
             .0
             .iter()
             .map(|w| u64::from_le_bytes(*w));
         let mut next = || words.next().expect("a part is complete");
-        let cells = (0..next())
-            .map(|_| (next(), [next(), next(), next()]))
-            .collect();
-        let vertices = (0..next())
-            .map(|_| (next(), [f64::from_bits(next()), f64::from_bits(next())]))
-            .collect();
+        let n = next() as usize;
+        let mut ids = Vec::with_capacity(n);
+        let mut corners = Vec::with_capacity(n * (dim + 1));
+        for _ in 0..n {
+            ids.push(next());
+            corners.extend((0..=dim).map(|_| next()));
+        }
+        let n = next() as usize;
+        let mut owned = Vec::with_capacity(n);
+        let mut coordinates = Vec::with_capacity(n * dim);
+        for _ in 0..n {
+            owned.push(next());
+            coordinates.extend((0..dim).map(|_| f64::from_bits(next())));
+        }
         let tags = (0..tags)
             .map(|_| (0..next()).map(|_| next()).collect())
             .collect();
         Part {
-            cells,
-            vertices,
+            ids,
+            corners,
+            owned,
+            coordinates,
             tags,
         }
     }
@@ -164,7 +211,7 @@ impl Mesh {
     /// processes (see the module); `None` on the other processes. It also makes the order of
     /// [`Mesh::gather_vertex_values`], which needs it first. Collective.
     ///
-    /// The mesh is limited to about 40 million finest triangles (see the module).
+    /// The mesh is limited to about 40 million finest cells (see the module).
     ///
     /// Errors (on every process): [`MeshError::Gather`] if PETSc fails on a process while it
     /// collects its part (the message of the lowest such process), or the parts exceed the size
@@ -294,15 +341,15 @@ impl Mesh {
             part.as_ref().map(|_| ()).map_err(ToString::to_string),
         )?;
         let (part, owned) = part?;
-        let Some(gathered) = gather(&comm, &part.to_bytes())? else {
+        let Some(gathered) = gather(&comm, &part.to_bytes(self.dim))? else {
             return Ok((None, VertexOrder { owned, slots: None }));
         };
         let parts: Vec<Part> = gathered
             .iter()
-            .map(|b| Part::from_bytes(b, self.tags.len()))
+            .map(|b| Part::from_bytes(b, self.dim, self.tags.len()))
             .collect();
         let (canonical, slots) = self.assemble(&parts);
-        let n = canonical.vertices.len();
+        let n = canonical.vertex_count();
         Ok((
             Some(canonical),
             VertexOrder {
@@ -316,43 +363,56 @@ impl Mesh {
     /// the part's vertices), with the vertex numbering `numbering` of the finest level. Not
     /// collective; the caller agrees on errors.
     fn part(&self, numbering: &[petsc::sys::PetscInt]) -> Result<(Part, Vec<usize>), MeshError> {
+        let dim = self.dim;
         let level = self.levels.len() - 1;
         let dm = self.finest();
         let cells = dm.height_stratum(0)?;
-        let edges = dm.depth_stratum(1)?;
+        let facets = dm.height_stratum(1)?;
         let vertices = dm.depth_stratum(0)?;
         let global = |v: Point| -> u64 {
             let g = numbering[(v - vertices.start) as usize];
             (if g >= 0 { g } else { -(g + 1) }) as u64
         };
-        let coordinates = vertex_coordinates(dm, &vertices)?;
-        let mut part = Part {
-            cells: Vec::with_capacity(cells.len()),
-            vertices: Vec::new(),
-            tags: Vec::with_capacity(self.tags.len()),
-        };
-        let fine_id = |cell: Point| self.fine_element_id(level, (cell - cells.start) as usize);
-        for cell in cells.clone() {
+        // The global numbers of the vertices of `point`, which has `n` of them.
+        let corners = |point: Point, n: usize, what: &str| -> Result<Vec<u64>, MeshError> {
             let corners: Vec<u64> = dm
-                .closure(cell)?
+                .closure(point)?
                 .into_iter()
                 .filter(|p| vertices.contains(p))
                 .map(global)
                 .collect();
-            let corners: [u64; 3] = corners.try_into().map_err(|c: Vec<u64>| petsc::Error {
-                code: petsc::sys::PETSC_ERR_SUP,
-                message: format!(
-                    "a cell of {} vertices; the canonical mesh is of triangles",
-                    c.len()
-                ),
-            })?;
-            part.cells.push((fine_id(cell), corners));
+            if corners.len() == n {
+                Ok(corners)
+            } else {
+                Err(MeshError::Petsc(petsc::Error {
+                    code: petsc::sys::PETSC_ERR_SUP,
+                    message: format!(
+                        "a {what} of {} vertices; the canonical mesh of dimension {dim} has {n}",
+                        corners.len()
+                    ),
+                }))
+            }
+        };
+        let coordinates = vertex_coordinates(dm, &vertices, dim)?;
+        let mut part = Part {
+            ids: Vec::with_capacity(cells.len()),
+            corners: Vec::with_capacity(cells.len() * (dim + 1)),
+            owned: Vec::new(),
+            coordinates: Vec::new(),
+            tags: Vec::with_capacity(self.tags.len()),
+        };
+        let fine_id = |cell: Point| self.fine_element_id(level, (cell - cells.start) as usize);
+        for cell in cells.clone() {
+            part.ids.push(fine_id(cell));
+            part.corners.extend(corners(cell, dim + 1, "cell")?);
         }
         let mut owned = Vec::new();
         for (i, v) in vertices.clone().enumerate() {
             if numbering[i] >= 0 {
                 owned.push(i);
-                part.vertices.push((global(v), coordinates[i]));
+                part.owned.push(global(v));
+                part.coordinates
+                    .extend_from_slice(&coordinates[i * dim..(i + 1) * dim]);
             }
         }
         for tag in &self.tags {
@@ -362,12 +422,10 @@ impl Mesh {
             }
             let mut marked = Vec::new();
             for p in points {
-                match tag.dim {
-                    2 if cells.contains(&p) => marked.push(fine_id(p)),
-                    1 if edges.contains(&p) => {
-                        marked.extend(dm.cone(p)?.into_iter().map(global));
-                    }
-                    _ => {}
+                if usize::from(tag.dim) == dim && cells.contains(&p) {
+                    marked.push(fine_id(p));
+                } else if usize::from(tag.dim) + 1 == dim && facets.contains(&p) {
+                    marked.extend(corners(p, dim, "facet")?);
                 }
             }
             part.tags.push(marked);
@@ -378,14 +436,22 @@ impl Mesh {
     /// The canonical mesh of the parts of the processes (in the order of the ranks), and for
     /// each process the canonical index of each vertex of its part.
     fn assemble(&self, parts: &[Part]) -> (CanonicalMesh, Vec<Vec<u32>>) {
+        let dim = self.dim;
         let level = self.levels.len() - 1;
-        let n_vertices: usize = parts.iter().map(|p| p.vertices.len()).sum();
-        let mut coordinates = vec![[f64::NAN; 2]; n_vertices];
-        for (g, x) in parts.iter().flat_map(|p| &p.vertices) {
-            coordinates[*g as usize] = *x;
+        let n_vertices: usize = parts.iter().map(|p| p.owned.len()).sum();
+        let mut coordinates = vec![f64::NAN; n_vertices * dim];
+        for p in parts {
+            for (g, x) in p.owned.iter().zip(p.coordinates.chunks_exact(dim)) {
+                let g = *g as usize;
+                coordinates[g * dim..(g + 1) * dim].copy_from_slice(x);
+            }
         }
-        let mut cells: Vec<(u64, [u64; 3])> =
-            parts.iter().flat_map(|p| p.cells.iter().copied()).collect();
+        let at = |g: u64| &coordinates[g as usize * dim..(g as usize + 1) * dim];
+        // Each cell as its fine id and the index of its corners in the parts.
+        let mut cells: Vec<(u64, &[u64])> = parts
+            .iter()
+            .flat_map(|p| p.ids.iter().copied().zip(p.corners.chunks_exact(dim + 1)))
+            .collect();
         cells.sort_unstable_by_key(|c| c.0);
         assert!(
             cells.windows(2).all(|w| w[0].0 < w[1].0),
@@ -393,79 +459,102 @@ impl Mesh {
         );
         const NONE: u32 = u32::MAX;
         let mut canonical_of = vec![NONE; n_vertices];
-        let mut vertices = Vec::with_capacity(n_vertices);
-        let mut triangles = Vec::with_capacity(cells.len());
+        let mut vertices = Vec::with_capacity(n_vertices * dim);
+        let mut out = Vec::with_capacity(cells.len() * (dim + 1));
+        let mut order = Vec::with_capacity(dim + 1);
         for (_, corners) in &cells {
-            let x = corners.map(|g| coordinates[g as usize]);
-            let first = (0..3)
-                .min_by(|&a, &b| {
-                    x[a][0]
-                        .total_cmp(&x[b][0])
-                        .then(x[a][1].total_cmp(&x[b][1]))
-                })
-                .expect("three corners");
-            let mut order = [first, (first + 1) % 3, (first + 2) % 3];
-            let [a, b, c] = order.map(|i| x[i]);
-            if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0 {
-                order.swap(1, 2);
+            order.clear();
+            order.extend(0..=dim);
+            if dim == 2 {
+                let x: [[f64; 2]; 3] = std::array::from_fn(|i| {
+                    let x = at(corners[i]);
+                    [x[0], x[1]]
+                });
+                let first = (0..3)
+                    .min_by(|&a, &b| {
+                        x[a][0]
+                            .total_cmp(&x[b][0])
+                            .then(x[a][1].total_cmp(&x[b][1]))
+                    })
+                    .expect("three corners");
+                order.copy_from_slice(&[first, (first + 1) % 3, (first + 2) % 3]);
+                let [a, b, c] = [order[0], order[1], order[2]].map(|i| x[i]);
+                if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0 {
+                    order.swap(1, 2);
+                }
+            } else {
+                order.sort_by(|&a, &b| {
+                    let (a, b) = (at(corners[a]), at(corners[b]));
+                    (0..dim)
+                        .map(|k| a[k].total_cmp(&b[k]))
+                        .find(|o| o.is_ne())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let x: [&[f64]; 4] = std::array::from_fn(|i| at(corners[order[i]]));
+                if orientation(x) < 0.0 {
+                    order.swap(2, 3);
+                }
             }
-            triangles.push(order.map(|i| {
+            for &i in &order {
                 let g = corners[i] as usize;
                 if canonical_of[g] == NONE {
-                    canonical_of[g] = vertices.len() as u32;
-                    vertices.push(coordinates[g]);
+                    canonical_of[g] = (vertices.len() / dim) as u32;
+                    vertices.extend_from_slice(at(g as u64));
                 }
-                canonical_of[g]
-            }));
+                out.push(canonical_of[g]);
+            }
         }
-        assert_eq!(vertices.len(), n_vertices, "every vertex is in a cell");
+        assert_eq!(
+            vertices.len(),
+            n_vertices * dim,
+            "every vertex is in a cell"
+        );
         let ids: Vec<u64> = cells.iter().map(|c| c.0).collect();
-        let element = ids.iter().map(|id| id >> (self.dim * level)).collect();
+        let element = ids.iter().map(|id| id >> (dim * level)).collect();
         let tags = self
             .tags
             .iter()
             .enumerate()
             .map(|(t, tag)| {
-                let marked = || parts.iter().flat_map(|p| p.tags[t].iter().copied());
-                let mut triangles = Vec::new();
-                let mut edges = Vec::new();
-                if tag.dim == 2 {
-                    triangles = marked()
-                        .map(|id| ids.binary_search(&id).expect("a marked cell") as u32)
+                let mut cells = Vec::new();
+                let mut facets: Vec<Vec<u32>> = Vec::new();
+                if usize::from(tag.dim) == dim {
+                    cells = parts
+                        .iter()
+                        .flat_map(|p| p.tags[t].iter())
+                        .map(|id| ids.binary_search(id).expect("a marked cell") as u32)
                         .collect();
-                    triangles.sort_unstable();
-                    triangles.dedup();
-                } else if tag.dim == 1 {
+                    cells.sort_unstable();
+                    cells.dedup();
+                } else if usize::from(tag.dim) + 1 == dim {
                     for p in parts {
-                        for pair in p.tags[t].as_chunks::<2>().0 {
-                            let [a, b] = pair.map(|g| canonical_of[g as usize]);
-                            edges.push([a.min(b), a.max(b)]);
+                        for facet in p.tags[t].chunks_exact(dim) {
+                            let mut facet: Vec<u32> =
+                                facet.iter().map(|&g| canonical_of[g as usize]).collect();
+                            facet.sort_unstable();
+                            facets.push(facet);
                         }
                     }
-                    edges.sort_unstable();
-                    edges.dedup();
+                    facets.sort_unstable();
+                    facets.dedup();
                 }
                 CanonicalTag {
                     name: tag.name.clone(),
                     dim: tag.dim,
-                    triangles,
-                    edges,
+                    cells,
+                    facets: facets.concat(),
                 }
             })
             .collect();
         let slots = parts
             .iter()
-            .map(|p| {
-                p.vertices
-                    .iter()
-                    .map(|(g, _)| canonical_of[*g as usize])
-                    .collect()
-            })
+            .map(|p| p.owned.iter().map(|g| canonical_of[*g as usize]).collect())
             .collect();
         (
             CanonicalMesh {
+                dimension: dim,
                 vertices,
-                triangles,
+                cells: out,
                 element,
                 tags,
             },
@@ -474,18 +563,35 @@ impl Mesh {
     }
 }
 
-/// The coordinates of the local vertices `vertices` of `dm` (the first two), from its local
-/// coordinates (set up).
-fn vertex_coordinates(dm: &Dm, vertices: &std::ops::Range<Point>) -> petsc::Result<Vec<[f64; 2]>> {
+/// `(b - a) x (c - a) . (d - a)` of the four points `[a, b, c, d]` (3D): six times the signed
+/// volume of the tetrahedron.
+fn orientation(p: [&[f64]; 4]) -> f64 {
+    let d = |i: usize, k: usize| p[i][k] - p[0][k];
+    let (u, v, w) = (
+        [d(1, 0), d(1, 1), d(1, 2)],
+        [d(2, 0), d(2, 1), d(2, 2)],
+        [d(3, 0), d(3, 1), d(3, 2)],
+    );
+    (u[1] * v[2] - u[2] * v[1]) * w[0]
+        + (u[2] * v[0] - u[0] * v[2]) * w[1]
+        + (u[0] * v[1] - u[1] * v[0]) * w[2]
+}
+
+/// The coordinates of the local vertices `vertices` of `dm` (the first `dim`), vertex by vertex,
+/// from its local coordinates (set up).
+fn vertex_coordinates(
+    dm: &Dm,
+    vertices: &std::ops::Range<Point>,
+    dim: usize,
+) -> petsc::Result<Vec<f64>> {
     let coordinate_dm = dm.coordinate_dm()?;
     let coordinates = dm.local_coordinates()?;
-    vertices
-        .clone()
-        .map(|v| {
-            let i = coordinate_dm.local_dofs(v)?.start;
-            Ok([coordinates[i], coordinates[i + 1]])
-        })
-        .collect()
+    let mut out = Vec::with_capacity(vertices.len() * dim);
+    for v in vertices.clone() {
+        let i = coordinate_dm.local_dofs(v)?.start;
+        out.extend_from_slice(&coordinates[i..i + dim]);
+    }
+    Ok(out)
 }
 
 /// The bytes `bytes` of every process on process 0 ([`Comm::gather_bytes`]), with its error of

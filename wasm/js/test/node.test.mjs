@@ -100,14 +100,17 @@ test("lobule_runs_in_node", async () => {
   const quality = sim.meshQuality();
   assert.ok(quality.min_angle_deg >= 20, JSON.stringify(quality));
   assert.match(sim.log(), /^mesh: \d+ triangles/);
-  assert.deepEqual(Object.keys(sim.mesh.tags).sort(), [
+  assert.equal(sim.meta.version, "result/2");
+  assert.equal(sim.mesh.dimension, 2);
+  assert.deepEqual(Object.keys(sim.mesh.tags), ["tissue"]);
+  assert.deepEqual(Object.keys(sim.mesh.facets).sort(), [
     "central_wall",
     "field_cut",
     "portal_wall",
-    "tissue",
   ]);
+  for (const edges of Object.values(sim.mesh.facets)) assert.equal(edges.length % 2, 0);
   const vertices = sim.mesh.vertices.length / 2;
-  assert.equal(sim.mesh.triangles.length / 3, sim.mesh.element.length);
+  assert.equal(sim.mesh.cells.length / 3, sim.mesh.element.length);
   assert.ok(sim.cellIds.length > 0);
   const { fields, cell_values: cellValues } = sim.meta;
 
@@ -153,6 +156,45 @@ test("lobule_runs_in_node", async () => {
     assert.throws(call, /the simulation was freed: it is unusable/);
   }
   sim.free(); // twice is no error
+});
+
+test("slab_meshes_in_node", async () => {
+  // The live demo's larger slab (part A's, one lobule 150 um high) meshed in Node with the demo's
+  // study (S, P and the SPT cells: viewer/src/live/demo.study.json, which the page runs), within
+  // the 4 GiB of wasm32: a 3D mesh of 63,974 tetrahedra as natively, its tags of tetrahedra and
+  // of faces, and its fields and cells finite at the second output time, in a memory past 2 GiB.
+  const study = await readJson("viewer/src/live/demo.study.json");
+  study.time = { ...study.time, end: 60.0, outputs: [0.0, 60.0] };
+  const sim = await createSimulation({
+    ...(await modules()),
+    scene: await readJson("testdata/studies/lobules3d/slab.scene.json"),
+    study,
+    memory: { maximumPages: 65536 },
+  });
+  const { mesh } = sim;
+  assert.equal(mesh.dimension, 3);
+  assert.equal(sim.meta.dimension, 3);
+  const tetrahedra = mesh.cells.length / 4;
+  assert.equal(tetrahedra, 63974);
+  assert.equal(mesh.element.length, tetrahedra);
+  assert.equal(mesh.vertices.length % 3, 0);
+  assert.deepEqual(Object.keys(mesh.tags), ["tissue"]);
+  assert.deepEqual(Object.keys(mesh.facets).sort(), ["central_wall", "field_cut", "portal_wall"]);
+  for (const faces of Object.values(mesh.facets)) assert.equal(faces.length % 3, 0);
+  assert.ok(sim.meshQuality().min_dihedral_deg > 0, JSON.stringify(sim.meshQuality()));
+  assert.equal(sim.step(), 1);
+  for (const { id } of sim.meta.fields) {
+    const values = sim.field(id);
+    assert.equal(values.length, mesh.vertices.length / 3);
+    assert.ok(values.every(Number.isFinite), `field ${id}`);
+  }
+  assert.equal(sim.cellIds.length, tetrahedra);
+  assert.ok(sim.cellValues("protein").every(Number.isFinite));
+  assert.equal(sim.step(), null);
+  // the memory's peak, past 2 GiB and within the cap
+  assert.ok(sim.memoryBytes > 2 ** 31 && sim.memoryBytes <= 2 ** 32, String(sim.memoryBytes));
+  sim.free();
+  assert.throws(() => sim.memoryBytes, /the simulation was freed/);
 });
 
 test("summary_reports_phases", async () => {
@@ -207,9 +249,11 @@ test("node_matches_wasmtime", async () => {
   assert.equal(sim.log(), wasmtime("log.txt").toString("utf8"));
   same("time", sim.times);
   same("mesh/vertices", sim.mesh.vertices);
-  same("mesh/triangles", sim.mesh.triangles);
+  same("mesh/cells", sim.mesh.cells);
   same("mesh/element", sim.mesh.element);
   for (const [name, values] of Object.entries(sim.mesh.tags)) same(`mesh/tags/${name}`, values);
+  for (const [name, values] of Object.entries(sim.mesh.facets)) same(`mesh/facets/${name}`, values);
+  assert.ok(Object.keys(sim.mesh.facets).length > 0, "the walls are tags of the edges");
   same("cells/element", sim.cellIds);
   const { fields, cell_values: cellValues } = sim.meta;
   let compared = 0;
@@ -239,13 +283,13 @@ test("node_matches_wasmtime", async () => {
   assert.deepEqual(timeless(sim.summary()), timeless(JSON.parse(wasmtime("summary.json"))));
   const S = sim.field("S");
   console.log(
-    `node_matches_wasmtime: ${sim.mesh.triangles.length / 3} triangles, ${cellValues.length} ` +
+    `node_matches_wasmtime: ${sim.mesh.cells.length / 3} triangles, ${cellValues.length} ` +
       `cell values, 3 output times bitwise equal; |S|^2 bits ${bits([S.reduce((s, v) => s + v * v, 0)])}`,
   );
   sim.free();
 });
 
-// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.51.1)
+// The page's compiler.wasm compiles the kernel of the contract kernel/2 (sbmlsim-core 0.63.0)
 // with the linked species of the SPT study driven (`compileKernel(sbml, { driven })`, as
 // createSimulation compiles it), whose paths are parameters of each point and whose
 // accumulators are states: the bytes of the kernel of scripts/wasm/build.sh, which the wasmtime

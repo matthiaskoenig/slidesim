@@ -8,3 +8,4 @@ site/
 __pycache__/
 wasm/js/node_modules/
 wasm/js/sbmlsim-core/
+test-results/

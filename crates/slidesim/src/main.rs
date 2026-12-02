@@ -125,11 +125,11 @@ Output files in DIR:
                           transport, exchange, cells and output
   pressure.vtu            with perfusion: the pressure, point data 'pressure.Pa'
   velocity.vtu            with perfusion: the Darcy velocity (um/s), the point vector 'velocity'
-  result.zarr             the store result/1 for viewers (Zarr v3, zstd): the finest mesh, and
-                          per output time every field at its vertices and the values of the
-                          cells; written by process 0 as the output times are reached (its
-                          attributes 'written' and 'complete' tell how far); 2D only (a 3D run
-                          writes the VTU files and summary.json)
+  result.zarr             the store result/2 for viewers (Zarr v3, zstd): the finest mesh
+                          (triangles or tetrahedra, with its tagged cells and facets), and per
+                          output time every field at its vertices, the values of the cells and
+                          the range of each; written by process 0 as the output times are
+                          reached (its attributes 'written' and 'complete' tell how far)
 Files <field id>_<index>.vtu, cells_<index>.vtu, pressure.vtu and velocity.vtu of an earlier run
 in DIR are removed first, result.zarr whole; other files stay.
 

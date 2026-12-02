@@ -8,12 +8,16 @@ import FileSystemStore from '@zarrita/storage/fs'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import * as zarr from 'zarrita'
 import {
+  BOX3D_SIDE,
+  box3dCells,
+  box3dField,
   FIXTURE_CELL_VALUE,
+  fixtureBox3d,
   fixtureCells,
   fixtureField,
   writeFixtureResult,
 } from '../scripts/fixture-result'
-import type { ResultMeta } from '../src/source/types'
+import type { LayerId, ResultMeta, ResultSource } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
 import { serve, type Served } from '../scripts/serve'
 
@@ -64,7 +68,32 @@ function counting(): { fetch: (request: Request) => Promise<Response>; urls: str
 
 const TIMES = [0, 60, 120, 180]
 
-describe('the source of a result/1 store', () => {
+/** The smallest and the largest of `values`. */
+function minMax(values: Float64Array): [number, number] {
+  return [values.reduce((m, v) => Math.min(m, v)), values.reduce((m, v) => Math.max(m, v))]
+}
+
+/** Every extent of `source` at every written time is the min and max of that time's values. */
+async function expectExtentsOfTheFrames(source: ResultSource): Promise<number> {
+  const layers: LayerId[] = [
+    ...source.meta.fields.map(({ id }) => ({ kind: 'field' as const, id })),
+    ...source.meta.cell_values.map((id) => ({ kind: 'cells' as const, id })),
+  ]
+  let checked = 0
+  for (const layer of layers) {
+    const rows = await source.extents(layer)
+    expect(rows.length, layer.id).toBe(2 * source.written())
+    for (let t = 0; t < source.written(); t++) {
+      const values =
+        layer.kind === 'field' ? await source.field(layer.id, t) : await source.cells(layer.id, t)
+      expect([rows[2 * t], rows[2 * t + 1]], `${layer.id} at ${String(t)}`).toEqual(minMax(values))
+      checked++
+    }
+  }
+  return checked
+}
+
+describe('the source of a result/2 store', () => {
   let dir: string
   let server: Served
   const { vertices, triangles } = grid(4)
@@ -90,25 +119,100 @@ describe('the source of a result/1 store', () => {
   test('zarr_source_reads_the_mesh_and_times', async () => {
     const source = await openZarrResult(`${server.url}complete/result.zarr`)
     expectBitwise('vertices', source.mesh.vertices, vertices)
-    expectBitwise('triangles', source.mesh.triangles, triangles)
+    expect(source.meta.version).toBe('result/2')
+    expect(source.mesh.dimension).toBe(2)
+    expectBitwise('cells', source.mesh.cells, triangles)
     const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
     expectBitwise('element', source.mesh.element, element)
     expectBitwise('cells/element', source.cellElement, element)
-    expect(Object.keys(source.mesh.tags).sort()).toEqual(['tissue', 'wall'])
-    expect(source.mesh.tags.tissue?.dim).toBe(2)
+    expect(source.mesh.tags.map((t) => t.name)).toEqual(['tissue'])
     expectBitwise(
       'tissue',
-      source.mesh.tags.tissue?.data ?? new Uint32Array(),
+      source.mesh.tags[0]?.cells ?? new Uint32Array(),
       Uint32Array.from({ length: N }, (_, i) => i),
     )
     // triangle 0 is (0, 1, 5): its edges [0, 1], [0, 5], [1, 5]
-    expect(source.mesh.tags.wall?.dim).toBe(1)
-    expect(Array.from(source.mesh.tags.wall?.data ?? [])).toEqual([0, 1, 0, 5, 1, 5])
+    expect(source.mesh.facets.map((t) => t.name)).toEqual(['wall'])
+    expect(Array.from(source.mesh.facets[0]?.vertices ?? [])).toEqual([0, 1, 0, 5, 1, 5])
     expectBitwise('times', source.times, Float64Array.from(TIMES))
     expect(source.written()).toBe(4)
     expect(source.meta.complete).toBe(true)
     expect(source.meta.fields.map((f) => f.id)).toEqual(['S', 'P'])
     expect(source.meta.cell_values).toEqual([FIXTURE_CELL_VALUE])
+  })
+
+  test('zarr_source_reads_the_extents_of_the_frames', async () => {
+    const requests = counting()
+    const source = await openZarrResult(`${server.url}complete/result.zarr`, {
+      fetch: requests.fetch,
+    })
+    expect(await expectExtentsOfTheFrames(source)).toBe(4 * 3)
+    // the extents of a layer are one request of its one chunk [T, 2], past the HTTP cache
+    const fresh = await openZarrResult(`${server.url}complete/result.zarr`, {
+      fetch: requests.fetch,
+    })
+    requests.urls.length = 0
+    await fresh.extents({ kind: 'cells', id: FIXTURE_CELL_VALUE })
+    // asked again for the same times: the read is kept
+    await fresh.extents({ kind: 'cells', id: FIXTURE_CELL_VALUE })
+    expect(requests.urls).toEqual([`${server.url}complete/result.zarr/extents/cells/protein/c/0/0`])
+    await expect(source.extents({ kind: 'field', id: 'T' })).rejects.toThrow(/no field T/)
+  })
+
+  test('zarr_source_reads_a_3d_store', async () => {
+    // the cube of 2 x 2 x 2 cubes: 48 tetrahedra on 27 vertices, 3 of 4 times written
+    await fixtureBox3d(join(dir, 'box'), { n: 2, times: TIMES, written: 3 })
+    const source = await openZarrResult(`${server.url}box/result.zarr`)
+    expect(source.meta.dimension).toBe(3)
+    const { mesh } = source
+    expect(mesh.dimension).toBe(3)
+    expect(mesh.vertices.length).toBe(27 * 3)
+    expect(mesh.cells.length).toBe(48 * 4)
+    expect(mesh.element.length).toBe(48)
+    expect(source.cellElement.length).toBe(48)
+    expect(mesh.tags.map((t) => [t.name, t.cells.length])).toEqual([['tissue', 48]])
+    // each wall 2 x 2 squares of two triangles, its vertices on x = 0 and x = side
+    expect(mesh.facets.map((t) => [t.name, t.vertices.length / 3])).toEqual([
+      ['central_wall', 8],
+      ['portal_wall', 8],
+    ])
+    for (const { name, vertices } of mesh.facets) {
+      const x = name === 'portal_wall' ? 0 : BOX3D_SIDE
+      for (const v of vertices) expect(mesh.vertices[3 * v], name).toBe(x)
+    }
+    // the tetrahedra fill the cube, each of positive volume
+    let volume = 0
+    for (let c = 0; c < 48; c++) {
+      const p = Array.from(mesh.cells.subarray(4 * c, 4 * c + 4), (v) =>
+        Array.from(mesh.vertices.subarray(3 * v, 3 * v + 3)),
+      )
+      const [a = [], b = [], d = [], e = []] = p
+      const u = b.map((x, k) => x - (a[k] ?? 0))
+      const w = d.map((x, k) => x - (a[k] ?? 0))
+      const z = e.map((x, k) => x - (a[k] ?? 0))
+      const [u0 = 0, u1 = 0, u2 = 0] = u
+      const [w0 = 0, w1 = 0, w2 = 0] = w
+      const [z0 = 0, z1 = 0, z2 = 0] = z
+      const six = (u1 * w2 - u2 * w1) * z0 + (u2 * w0 - u0 * w2) * z1 + (u0 * w1 - u1 * w0) * z2
+      expect(six).toBeGreaterThan(0)
+      volume += six / 6
+    }
+    expect(volume).toBeCloseTo(BOX3D_SIDE ** 3, 3)
+    // the values: S at the vertices, protein at the centroids
+    const S = await source.field('S', 2)
+    for (let v = 0; v < 27; v++) {
+      const [x = 0, y = 0, z = 0] = mesh.vertices.subarray(3 * v, 3 * v + 3)
+      expect(S[v]).toBe(box3dField('S', x, y, z, 2))
+    }
+    const protein = await source.cells(FIXTURE_CELL_VALUE, 1)
+    const [a = 0, b = 0, c = 0, d = 0] = mesh.cells.subarray(0, 4)
+    const centroid = [0, 1, 2].map(
+      (k) => [a, b, c, d].reduce((sum, v) => sum + (mesh.vertices[3 * v + k] ?? 0), 0) / 4,
+    )
+    expect(protein[0]).toBe(box3dCells(centroid[0] ?? 0, centroid[1] ?? 0, centroid[2] ?? 0, 1))
+    // the extents of the written times are those of the frames, the last time has none yet
+    expect(await expectExtentsOfTheFrames(source)).toBe(3 * 3)
+    expect((await source.extents({ kind: 'field', id: 'S' })).length).toBe(2 * 3)
   })
 
   test('zarr_source_reads_one_time_of_one_field', async () => {
@@ -133,6 +237,20 @@ describe('the source of a result/1 store', () => {
     await expect(source.field('P', 0, aborted.signal)).rejects.toThrow(/abort/i)
   })
 
+  test('zarr_source_refuses_extents_in_chunks_of_a_time', async () => {
+    const at = join(dir, 'rows-chunks')
+    await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 4 })
+    const file = join(at, 'result.zarr/extents/fields/S/zarr.json')
+    const array = JSON.parse(await readFile(file, 'utf8')) as {
+      chunk_grid: { configuration: { chunk_shape: number[] } }
+    }
+    array.chunk_grid.configuration.chunk_shape = [1, 2]
+    await writeFile(file, JSON.stringify(array))
+    await expect(openZarrResult(`${server.url}rows-chunks/result.zarr`)).rejects.toThrow(
+      /extents\/fields\/S has chunks \[1, 2\], not \[4, 2\]/,
+    )
+  })
+
   test('zarr_source_reads_a_partial_store', async () => {
     const at = join(dir, 'partial')
     await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 2 })
@@ -144,6 +262,8 @@ describe('the source of a result/1 store', () => {
     await expect(source.field('S', 2)).rejects.toThrow(/time index 2 is not written \(2 of 4\)/)
     await expect(source.field('S', 3)).rejects.toThrow(/time index 3 is not written/)
     await expect(source.cells(FIXTURE_CELL_VALUE, 3)).rejects.toThrow(/not written/)
+    const S = { kind: 'field', id: 'S' } as const
+    expect((await source.extents(S)).length).toBe(2 * 2)
 
     // a refresh without news emits nothing
     let changes = 0
@@ -158,6 +278,10 @@ describe('the source of a result/1 store', () => {
     expect(source.written()).toBe(4)
     expect(source.meta.complete).toBe(true)
     expectBitwise('S at 3', await source.field('S', 3), fixtureField('S', 3, V))
+    // the extents are read again, past the cache of the earlier read: all four times
+    const rows = await source.extents(S)
+    expect(rows.length).toBe(2 * 4)
+    expect(rows.every(Number.isFinite)).toBe(true)
     off()
     await source.refresh()
     expect(changes).toBe(1)
@@ -233,19 +357,38 @@ describe('the source of a result/1 store', () => {
     await expect(source.cells(FIXTURE_CELL_VALUE, 0)).rejects.toThrow(/no cell value protein/)
   })
 
-  test('zarr_source_refuses_what_is_not_result_1', async () => {
+  test('zarr_source_refuses_what_is_not_result_2', async () => {
     await expect(openZarrResult(`${server.url}missing/result.zarr`)).rejects.toThrow(
-      /no result\/1 store at .*missing\/result\.zarr/,
+      /no result\/2 store at .*missing\/result\.zarr/,
     )
     const at = join(dir, 'other')
     const path = await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 1 })
     const root = JSON.parse(await readFile(join(path, 'zarr.json'), 'utf8')) as {
       attributes: Omit<ResultMeta, 'version'> & { version: string }
     }
-    root.attributes.version = 'result/2'
+    root.attributes.version = 'result/3'
     await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
-      /version result\/2, not result\/1/,
+      /version result\/3, not result\/2/,
+    )
+    // a tag neither of the cells nor of their facets
+    root.attributes.version = 'result/2'
+    root.attributes.tags = [{ name: 'points', dim: 0 as 1 }]
+    await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /tag 'points': dim must be 1 or 2 in a 2D result, got 0/,
+    )
+    root.attributes.dimension = 3
+    root.attributes.tags = [{ name: 'edges', dim: 1 }]
+    await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /tag 'edges': dim must be 2 or 3 in a 3D result, got 1/,
+    )
+    // a store of before 3D results: what to do
+    root.attributes.version = 'result/1'
+    await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /result\/1 is no longer read: rerun with this slidesim/,
     )
   })
 
@@ -318,25 +461,25 @@ describe('the source of a result/1 store', () => {
 
       expectBitwise('time', source.times, (await read('time')) as Float64Array)
       expectBitwise('vertices', source.mesh.vertices, (await read('mesh/vertices')) as Float64Array)
-      expectBitwise(
-        'triangles',
-        source.mesh.triangles,
-        (await read('mesh/triangles')) as Uint32Array,
-      )
+      expect(source.mesh.dimension).toBe(2)
+      expectBitwise('cells', source.mesh.cells, (await read('mesh/cells')) as Uint32Array)
       expectBitwise('element', source.mesh.element, (await read('mesh/element')) as BigUint64Array)
       expectBitwise(
         'cells/element',
         source.cellElement,
         (await read('cells/element')) as BigUint64Array,
       )
-      expect(Object.keys(source.mesh.tags).sort()).toEqual(meta.tags.map((t) => t.name).sort())
-      for (const tag of meta.tags) {
-        expect(source.mesh.tags[tag.name]?.dim).toBe(tag.dim)
-        expectBitwise(
-          tag.name,
-          source.mesh.tags[tag.name]?.data ?? new Uint32Array(),
-          (await read(`mesh/tags/${tag.name}`)) as Uint32Array,
-        )
+      const names = [...source.mesh.tags, ...source.mesh.facets].map((t) => t.name).sort()
+      expect(names).toEqual(meta.tags.map((t) => t.name).sort())
+      expect(source.mesh.facets.length).toBeGreaterThan(0)
+      for (const tag of source.mesh.tags) {
+        expect(meta.tags.find((t) => t.name === tag.name)?.dim).toBe(2)
+        expectBitwise(tag.name, tag.cells, (await read(`mesh/tags/${tag.name}`)) as Uint32Array)
+      }
+      for (const tag of source.mesh.facets) {
+        expect(meta.tags.find((t) => t.name === tag.name)?.dim).toBe(1)
+        const stored = (await read(`mesh/facets/${tag.name}`)) as Uint32Array
+        expectBitwise(tag.name, tag.vertices, stored)
       }
       expect(meta.fields.length).toBeGreaterThan(0)
       expect(meta.cell_values.length).toBeGreaterThan(0)
@@ -358,6 +501,10 @@ describe('the source of a result/1 store', () => {
           )
         }
       }
+      // slidesim's extents are those of its frames
+      expect(await expectExtentsOfTheFrames(source)).toBe(
+        3 * (meta.fields.length + meta.cell_values.length),
+      )
       // the run moved: S is not uniform at the last time
       const S = await source.field('S', 2)
       expect(Math.max(...S)).toBeGreaterThan(Math.min(...S))

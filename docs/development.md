@@ -21,13 +21,13 @@ dependencies are in [Installation](installation.md).
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
 | `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md), the viewer in live mode, with its simulation worker and its service worker |
-| `docs/viewer/app` | the [viewer](viewer.md)'s page of the site, on its example result by default |
-| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/1` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
+| `docs/viewer/app`, `docs/viewer/app3d` | the [viewer](viewer.md)'s pages of the site, on their example results by default (2D and 3D) |
+| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/2` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
 | `scripts/wasm/` | the build of the browser build and of what its tests need (`build.sh`), and the bundle of the lobule demo (`bundle.sh`) |
-| `scripts/viewer/` | the bundle of the viewer's page of the site with a store (`bundle.sh`) |
+| `scripts/viewer/` | the bundle of a viewer's page of the site with a store (`bundle.sh`) |
 | `scripts/check.sh` | the checks, in two tiers: `--fast` after each change, and the full one before a pull request (what CI runs, the full test suite, the heavy mesher sweeps and the browser build's tests) |
 | `scripts/e2e/`, `scripts/bench/` | the end-to-end runs on real slides, and the benchmarks |
 | `spike/petsc-wasm/`, `spike/mmg/RESULT.md` | the spikes of milestone 0 (PETSc and libCEED from Rust in `wasm32-wasip1`) and milestone 4 (Mmg through `DMAdaptMetric`, natively and in `wasm32-wasip1`: its result; the code is in the history) |
@@ -42,18 +42,24 @@ scripts/check.sh --fast  # each development task: 2 to 4 min with a warm build
 scripts/check.sh         # before a pull request: 15 to 20 min on 10 CPUs; --ci: as CI
 ```
 
-`--fast` runs the format, the process hygiene of the scripts, Clippy, the fast tests (the profile
-`fast` of `.config/nextest.toml`, the tests CI runs, below), the doctests and the API docs,
-ShellCheck and Ruff (with `uvx`), and the lint, the type check and the unit tests of the
-[viewer](#the-viewer) when its packages are installed. Run it after each change. The full check,
-before a pull request (and before a push to `main`), runs what CI runs and what CI leaves out: the
-format, the process hygiene of the scripts, Clippy, the full test suite, the doctests, the heavy
-quality sweeps of the mesher in a release build (in the background, beside the steps after them),
-ShellCheck and Ruff (with `uvx`), the browser build with its Clippy and its tests when its
-prerequisites are there (below), and the checks of the viewer, among them its end-to-end tests, when
-its packages are installed. Every step runs through `run_sim` of `scripts/lib/proc.sh` (CPUs 0-9 at
-nice 10, a time limit, no process left behind); nextest runs on as many test threads as `PROC_CPUS`
-has CPUs (`TEST_THREADS` overrides it). The single commands:
+Both need `uvx` ([uv](https://docs.astral.sh/uv/)), which runs the Python tools at their pinned
+versions. `--fast` runs the format, the process hygiene of the scripts, the check of the CPUs of
+the tests (below), the lint of the workflows of CI (actionlint, with ShellCheck on the scripts of
+their steps), the tests of the Python scripts (pytest), Clippy, the fast tests (the profile `fast`
+of `.config/nextest.toml`, the tests CI runs, below), the doctests and the API docs, ShellCheck and
+Ruff, and the lint, the type check and the unit tests of the [viewer](#the-viewer) when its
+packages are installed. Run it after each change. The full check, before a pull request (and
+before a push to `main`), runs what CI runs and what CI leaves out: the format, the process
+hygiene of the scripts, the check of the CPUs of the tests, actionlint and the tests of the Python
+scripts (as the job `check` of CI, also with `--ci`), Clippy, the full test suite, the doctests,
+the heavy quality sweeps of the mesher in a release build (in the background, beside the steps
+after them), ShellCheck and Ruff, the browser build with its Clippy and its tests when its
+prerequisites are there (below),
+and the checks of the viewer, among them its end-to-end tests and its timing gates (the Playwright
+project `perf`, `npm run e2e:perf`, local only), when its packages are installed. Every step runs
+through `run_sim` of `scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left
+behind); nextest runs on as many test threads as `PROC_CPUS` has CPUs (`TEST_THREADS` overrides
+it). The single commands:
 
 ```bash
 . deps/install/native-check/env.sh
@@ -144,11 +150,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The shell scripts and the Python of the scripts are kept clean of ShellCheck's and Ruff's
-findings (not run in CI; `scripts/check.sh` runs them):
+findings, the workflows of CI of actionlint's (with ShellCheck on the scripts of their steps), and
+the tests of the Python scripts pass (the last two also in the job `check` of CI;
+`scripts/check.sh` runs them all, in both tiers):
 
 ```bash
-git ls-files '*.sh' | xargs uvx --from shellcheck-py shellcheck -x
+git ls-files '*.sh' | xargs uvx --from shellcheck-py==0.11.0.1 shellcheck -x
 git ls-files '*.py' | xargs uvx ruff check
+uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 \
+    actionlint .github/workflows/*.yml
+uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
 ```
 
 ## WebAssembly dependencies
@@ -209,9 +220,23 @@ so that it moves within the hour), evaluated by the kernel's `sbmlsim_kernel_ass
 names the same element, centroid and time as the native one. The others check the lobule meshed in
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
 scene, and a cap of the memory (an error naming it, the host lives on).
-`lobule_3d_is_refused_before_meshing` gives the small 3D lobule scene to the browser build, which
-refuses it in the checks of its inputs, before meshing: its result arrays hold triangles
-(`result/1`).
+`lobule_3d_runs_in_the_browser_build` (`tests/lobule3d.rs`) runs the tracer of the small 3D
+lobule (`lobules3d/small.study.json`) natively and in wasm: on the native mesh, the mesh arrays and
+the times bitwise and the fields within 1e-5 of their maximum (measured: bitwise equal); meshed in
+wasm (Mmg's `mmg3d` and its level-set mode), the native mesh bit for bit with its quality, and the
+same run. `slab_fits_the_browser` meshes the lobule demo's default slab
+(`lobules3d/slab_h75.scene.json`) in wasm, 32,035 tetrahedra, and runs the demo's study on it to
+its second output time within a memory of 2 GiB (its peak printed, 1804 MiB), so that it runs in a
+browser which refuses to grow a memory to the 4 GiB of wasm32 (some phones and tablets);
+`tall_slab_fits_the_address_space` does so with the demo's other slab, part A's of 150 um
+(`slab.scene.json`, 63,974 tetrahedra), within the 4 GiB of wasm32 (3658 MiB: two fields at about
+24 kB per tetrahedron each). `mmg_allows_itself_the_address_space` reads the memory Mmg
+allows itself in wasm (`slidesim_mmg_memory_limit` of `slidesim-probe.wasm`): all of the address
+space, so that the host's cap is the limit which holds. `slab_past_the_cap_names_it` runs the
+150 um slab under a cap of 3 GiB, and under 160 MiB, where Mmg's own allocation fails in the
+mesher: both errors name the cap and what failed. These three runs of the slabs take up to 3.7 GiB
+of wasm memory each and run one at a time (an exclusive lock of `target/tmp/wasm-host-slabs.lock`,
+whichever runner and however many runs of the tests), so that the 16 GB of a CI runner hold them.
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
@@ -229,11 +254,13 @@ npm run typecheck --prefix wasm/js         # tsc of slidesim.d.ts (TypeScript of
 
 `test/node.test.mjs` runs the SPT study of 30 min on the generated lobule in Node (every mass
 balance closes within 1e-8 of its largest term), the same study on the native mesher's `mesh.json`
-against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every
-array of every output time bitwise equal; the refusals of the engine path and of a file scene,
-a memory cap (an `Error` naming it, then the next simulation runs), a trap (the simulation
-unusable after it, another untouched) and an error which is not a trap. The lobule demo, which
-runs the browser build in a page, is tested with the viewer ([live mode](#live-mode)).
+against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every array
+of every output time bitwise equal; the refusals of the engine path and of a file scene, a memory
+cap (an `Error` naming it, then the next simulation runs), a trap (the simulation unusable after it,
+another untouched) and an error which is not a trap. `slab_meshes_in_node` meshes the lobule demo's
+150 um slab in Node with the demo's study under a cap of 4 GiB: 63,974 tetrahedra, its tags, finite
+fields and cells at its second output time, and a memory past 2 GiB. The lobule demo, which runs the
+browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
 `slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
@@ -274,14 +301,17 @@ CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 \
 
 ## The viewer
 
-`viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue
-3.5, Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
-eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/1` stores
-([Contracts](contracts.md#result1)) over HTTP with `zarrita`: `openZarrResult(url)` in
+`viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue 3.5,
+Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
+eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/2` stores
+([Contracts](contracts.md#result2)) over HTTP with `zarrita`: `openZarrResult(url)` in
 `src/source/zarr.ts` gives a `ResultSource` (`src/source/types.ts`) with the root attributes, the
-mesh, the times and the cell ids, and reads one output time of one field or cell value as its one
-chunk. A store still being written opens with the times written so far, and `refresh()` reads
-its root attributes again.
+mesh (its dimension, vertices, cells, the tags of the cells and those of the facets), the times and
+the cell ids, and reads one output time of one field or cell value as its one chunk, and its extent
+(`extent(layer, t)`, the smallest and the largest value) as another. A 3D store opens with a note:
+it is not shown yet. `scripts/fixture-result.ts` writes the synthetic stores of the tests,
+`writeFixtureResult` a 2D one and `fixtureBox3d` the tetrahedra of a cube. A store still being
+written opens with the times written so far, and `refresh()` reads its root attributes again.
 
 `createRenderer(canvas)` in `src/gpu/renderer.ts` draws a mesh with WebGPU (only: without it,
 it rejects with a message naming the browsers which have it): the fine triangles coloured by
@@ -351,8 +381,17 @@ errors in any of them.
 
 The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
 result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it
-from `scripts/viewer/bundle.sh <out dir> <result.zarr>`, which the docs workflow runs on the store
-of `testdata/studies/lobules/viewer_example.study.json` ([Viewer](viewer.md#building-it-locally)).
+from `scripts/viewer/bundle.sh <viewer dir> app <result.zarr>`, which the docs workflow runs on
+the store of `testdata/studies/lobules/viewer_example.study.json` into `site/viewer`
+([Viewer](viewer.md#building-it-locally)). The page of the 3D example
+(`docs/viewer/app3d/index.html`) gets them from
+`scripts/viewer/bundle.sh <viewer dir> app3d <result.zarr>`, on the store of
+`testdata/studies/lobules3d/viewer_example.study.json`. Both load their colour scheme (the
+documentation's palette, else the system's) and their styles from the
+folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the site's build and
+`bundle.sh` put there. `site_3d_example_opens` checks that the page of the 3D example opens its
+store on the slice at mid-height, on the 3D fixture, or on a store of that study which
+`SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
 
 ### Live mode
 
@@ -366,36 +405,55 @@ with the service worker `coi.js` (one reload, guarded in `sessionStorage`). `cre
 `refresh()` has nothing to do, and the time bar covers the frames computed so far (on the newest
 until the user scrubs back). Every frame stays in memory, at most 1 GB of them
 (`LIVE_MAX_BYTES`): a run which would keep more is refused at its mesh. The panel
-(`src/ui/LivePanel.vue`) holds the parameters, Run and Stop, the mode, the timing and the totals,
-whose terms it shows before the first frame (`PENDING_TOTALS`), so that it keeps its size.
+(`src/ui/LivePanel.vue`) holds the scene (the 2D lobule of its parameters, or a 3D slab of
+`src/live/study.ts`: `?scene=slab3d`, 75 µm high, and `?scene=slab3d150`, 150 µm, which
+`test/live-study.test.ts` holds to `testdata/studies/lobules3d/slab_h75.scene.json` and
+`slab.scene.json`; the study of `src/live/demo.study.json`, which
+the memory tests of the browser build run too), the parameters, Run and Stop, the mode, the
+timing and the totals (the amounts in mol with an SI prefix, `formatAmount` of `src/ui/format.ts`,
+per µm in 2D; the inflow in µm²/s in 2D, µm³/s in 3D), whose terms it shows
+before the first frame (`PENDING_TOTALS`), so that it keeps its size. A 3D run opens on its slice
+(`?slice=`), as a stored 3D result does.
 
 `npm run build --prefix viewer` builds the viewer as `dist/slidesim-viewer.js` (and its chunks),
-which `scripts/wasm/bundle.sh` places in `viewer/` beside the page and the browser build:
+which `scripts/wasm/bundle.sh <site dir>` places in `viewer/` beside the page and the browser
+build in `<site dir>/demo/lobule/`, and the colour scheme and styles the page shares with the
+viewer's pages (`docs/viewer/page.js`, `docs/viewer/page.css`) in `<site dir>/viewer/`, as on the
+documentation's site:
 
 ```bash
 scripts/wasm/build.sh --browser
 npm ci --prefix viewer
-scripts/wasm/bundle.sh target/wasm/demo/lobule
-node viewer/scripts/serve.ts target/wasm/demo 8000   # http://127.0.0.1:8000/lobule/
+scripts/wasm/bundle.sh target/wasm/site
+node viewer/scripts/serve.ts target/wasm/site 8000   # http://127.0.0.1:8000/demo/lobule/
 ```
 
-`e2e/live.spec.ts` bundles the page once for its tests (skipped without the browser build;
-`bundle.sh` runs under `scripts/lib/proc.sh`, so a time limit ends the build with it), serves it
-without isolation headers, as GitHub Pages, and runs it in headless Chromium with `?workers=2` for
-the CPU rules: 5 min on the kernel pool after at most one reload, the time bar over all 6 frames,
-the page's L2 norm of S and sum of squares of S bitwise those of the same run in Node, the totals
-in the shell's number format, more than 50 colours on the canvas for S and 20 for `protein`, and
-the probe at a vertex and in a cell equal to the values of the Node run; a Stop which ends the
-simulation worker with its kernel workers, the frames computed kept, the slider following the
-newest frame until scrubbed back, and a new run after it; an error of slidesim with its message,
-then a run on the same worker; `?coi=0` and blocked service workers on one core without a
-reload, bitwise as Node; a service worker whose install fails, which settles at once and is not
-tried again on the next load; kernel workers which do not start and kernel workers which refuse
-the attach, both on one core with the reason shown, bitwise as Node and not tried again; a Stop
-while slidesim loads; and the page at 390 px without horizontal scroll and at 1280 px, with
-nothing of the panel (its totals too, from before the run through its loading, held there) nor
-the header's count, the time bar or the legend moving while the frames come in. There are no
-console errors.
+`e2e/live.spec.ts` bundles the site once for its tests (`e2e/live-site.ts`; skipped without the
+browser build; `bundle.sh` runs under `scripts/lib/proc.sh`, so a time limit ends the build with
+it), serves it without isolation headers, as GitHub Pages, and runs it in headless Chromium with
+`?workers=2` for the CPU rules: 5 min on the kernel pool after at most one reload, the time bar over
+all 6 frames, the page's L2 norm of S and sum of squares of S bitwise those of the same run in Node,
+the totals in the shell's number format, more than 50 colours on the canvas for S and 20 for
+`protein`, and the probe at a vertex and in a cell equal to the values of the Node run; a Stop which
+ends the simulation worker with its kernel workers, the frames computed kept, the slider following
+the newest frame until scrubbed back, and a new run after it; an error of slidesim with its message,
+then a run on the same worker; `?coi=0` and blocked service workers on one core without a reload,
+bitwise as Node; a service worker whose install fails, which settles at once and is not tried again
+on the next load; kernel workers which do not start and kernel workers which refuse the attach, both
+on one core with the reason shown, bitwise as Node and not tried again; a Stop while slidesim loads;
+and the page at 390 px without horizontal scroll and at 1280 px, with nothing of the panel (its
+totals too, from before the run through its loading, held there) nor the header's count, the time
+bar or the legend moving while the frames come in. `live_slab_first_frame` opens `?scene=slab3d`:
+the slab's fixed parameters shown and disabled, its first frame drawn on the slice at mid-height
+(the time from Run to it recorded, not gated on SwiftShader), the status naming its tetrahedra, the
+150 um slab chosen with its height, mesh and memory in the hint and its scene in the address, and
+back to the 2D lobule with its inputs as they were. The local gates `e2e/live-slab.perf.ts` (the
+project `perf`, not in CI) take that first frame within 60 s on the machine's GPU, and run the
+150 um slab to its end in Chromium and in Playwright's Firefox (`npx playwright install firefox`;
+without it that run is skipped): its wasm memory past 2 GiB and within 4 GiB, its last frame on
+the slice (in Firefox without WebGPU, as on Linux, the viewer's note instead), its wall time and
+peak printed and a screenshot kept; `SLIDESIM_PERF_TALL_MINUTES` (default 2) sets its minutes.
+There are no console errors.
 
 ## CI
 
@@ -431,7 +489,10 @@ the viewer's build goes to `demo/lobule/` of the site. Its job `example` builds 
 slidesim in release (the native dependencies from the cache of the Open MPI leg of the job
 `check`, under the same key, built there on a miss; rust-cache saved by `main`), runs the
 viewer's example (`testdata/studies/lobules/viewer_example.study.json`, about 10 s) and bundles
-its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site.
+its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site, and
+the 3D example (`testdata/studies/lobules3d/viewer_example.study.json`, on 2 processes of 2
+threads, within a step timeout of 20 min, its store at most 200 MB, which the step summary
+reports) into `viewer/app3d/`.
 
 Before a pull request is merged, check on its CI run that `fixture_mesh_is_stable`
 (`crates/mesher/tests/mesher.rs`) and its 3D twin `straight_lobule_is_a_prism`
