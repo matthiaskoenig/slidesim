@@ -85,12 +85,13 @@ jobs:
           retention-days: 7
 
   example:
-    # The viewer's pages (docs/viewer/app and docs/viewer/app3d) with their examples: the native
-    # slidesim, built against the native dependencies of the Open MPI leg of the job check of
-    # ci.yml from the same cache (built here on a miss), runs
+    # The viewer's pages (docs/viewer/app, docs/viewer/app3d and docs/viewer/vessels) with their
+    # examples: the native slidesim, built against the native dependencies of the Open MPI leg of
+    # the job check of ci.yml from the same cache (built here on a miss), runs
     # testdata/studies/lobules/viewer_example.study.json (the default lobule, 30 min, an output
     # every minute) and testdata/studies/lobules3d/viewer_example.study.json (a 3D lobule of
-    # 130,505 tetrahedra, 30 min, an output every 2 min), and scripts/viewer/bundle.sh puts each
+    # 130,505 tetrahedra, 30 min, an output every 2 min); the store of the vessel tree example
+    # is downloaded (too long a run for the runner); and scripts/viewer/bundle.sh puts each
     # store beside its page with the viewer's build, and the pages' shared colour scheme and
     # styles beside them, into the viewer's folder of the site. Nothing of it is committed.
     name: example
@@ -180,20 +181,39 @@ jobs:
           mpiexec -n 2 --bind-to none target/release/slidesim run \
             testdata/studies/lobules3d/viewer_example.study.json \
             --out "$RUNNER_TEMP/example3d" --threads 2
-      - name: Size of the 3D example's store
-        # at most 200 MB (10^6 bytes, the size of its files): the site carries it, and the viewer
-        # reads it over the network
+      - name: Fetch the vessel tree example
+        # The store of testdata/studies/vessels/vessels_10_ged.study.json (553,482 tetrahedra,
+        # 300 s, 7 output times): about an hour on the runner, so scripts/examples/vessels_ged.sh
+        # makes it once on 16 processes of a large machine and a maintainer publishes it as the
+        # asset of a prerelease of slidesim, example-vessels-ged-<short sha>. A new store is a new
+        # release and a new pin here: the download must have the sha256 pinned.
+        env:
+          VESSELS_URL: https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-174a949/vessels-ged-174a949.result.zarr.tar
+          VESSELS_SHA256: 6d2cba7f29d89932b8fe4bf13292024806a8def14daf90220aa01ac76b81d7c3
         run: |
-          bytes="$(du -sb "$RUNNER_TEMP/example3d/result.zarr" | cut -f1)"
-          size="$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1e6 }')"
-          echo "the 3D example's store: $size (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$bytes" -le 200000000 ] ||
-            { echo "::error::the 3D example's store is $size ($bytes bytes), over 200 MB"; exit 1; }
+          dir="$RUNNER_TEMP/vessels"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$dir/store.tar" "$VESSELS_URL"
+          echo "$VESSELS_SHA256  $dir/store.tar" | sha256sum --check --strict
+          tar -xf "$dir/store.tar" -C "$dir" result.zarr
+          rm "$dir/store.tar"
+      - name: Size of the 3D stores
+        # each at most 200 MB (10^6 bytes, the size of its files): the site carries them, and the
+        # viewer reads them over the network
+        run: |
+          for example in example3d vessels; do
+            bytes="$(du -sb "$RUNNER_TEMP/$example/result.zarr" | cut -f1)"
+            size="$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1e6 }')"
+            echo "the store of $example: $size (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$bytes" -le 200000000 ] ||
+              { echo "::error::the store of $example is $size ($bytes bytes), over 200 MB"; exit 1; }
+          done
       - name: Bundle the viewer's pages
         run: |
           npm ci --prefix viewer
           scripts/viewer/bundle.sh bundle/viewer app "$RUNNER_TEMP/example/result.zarr"
           scripts/viewer/bundle.sh bundle/viewer app3d "$RUNNER_TEMP/example3d/result.zarr"
+          scripts/viewer/bundle.sh bundle/viewer vessels "$RUNNER_TEMP/vessels/result.zarr"
       - uses: actions/upload-artifact@v6
         with:
           name: viewer-pages
@@ -225,13 +245,21 @@ jobs:
           name: lobule-demo
           path: site/demo/lobule
       - name: Add the viewer's pages with their examples
-        # into site/viewer, where the build copied the pages of docs/viewer/app and
-        # docs/viewer/app3d and their page.js and page.css: the viewer's build and the store
-        # beside each page
+        # into site/viewer, where the build copied the pages of docs/viewer/app, docs/viewer/app3d
+        # and docs/viewer/vessels and their page.js and page.css: the viewer's build and the
+        # store beside each page
         uses: actions/download-artifact@v7
         with:
           name: viewer-pages
           path: site/viewer
+      - name: Size of the site
+        # GitHub Pages publishes a site of at most 1 GB
+        run: |
+          bytes="$(du -sb site | cut -f1)"
+          size="$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1e6 }')"
+          echo "the site: $size (at most 1 GB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$bytes" -le 1000000000 ] ||
+            { echo "::error::the site is $size ($bytes bytes), over 1 GB"; exit 1; }
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
