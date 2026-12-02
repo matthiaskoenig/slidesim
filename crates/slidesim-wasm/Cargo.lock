@@ -1118,8 +1118,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-abi"
-version = "0.51.1"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.51.1#5ddd0c6de725704b7a1c5792d0db531f441fe8e7"
+version = "0.63.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
 dependencies = [
  "serde",
  "thiserror",
