@@ -5,9 +5,10 @@
 // the slide's tiles drawn), takes the colour scheme of the
 // documentation's palette (its own site's, also inside the element's shadow root, so in the
 // built bundle), and holds at 390 px without horizontal scroll. The page of the 3D example
-// (docs/viewer/app3d) opens its store on the slice at mid-height, at the same time: the 3D
-// fixture, or the store of `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json
-// which SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it.
+// (docs/viewer/app3d) opens its store in the 3D view, cut at mid-height, at the same time, and
+// on the slice at mid-height one click (or `?view=2d`) away: the 3D fixture, or the store of
+// `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json which
+// SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it.
 // The site is served under /slidesim/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -310,7 +311,7 @@ test('site_3d_example_opens', async ({ page }) => {
   const store = await openZarrResult(`${server.url}slidesim/viewer/app3d/example/result.zarr`)
   const bounds = box3(store.mesh.vertices)
   const mid = Math.round(((bounds.min[2] + bounds.max[2]) / 2) * 10) / 10
-  await page.goto(`${server.url}slidesim/viewer/app3d/`)
+  await page.goto(`${server.url}slidesim/viewer/app3d/?view=2d`)
   await expect(page).toHaveTitle('3D example - Viewer - slidesim')
   await expect(page.locator('body > header h1')).toHaveText('Viewer, 3D example')
   await expect(page.getByRole('link', { name: 'about the 3D example' })).toHaveAttribute(
@@ -343,8 +344,68 @@ test('site_3d_example_opens', async ({ page }) => {
     expect(drawn / (png.width * png.height)).toBeGreaterThan(0.3)
   }
   // the example and its slice stay out of the URL
-  expect(new URL(page.url()).search).toBe('')
+  expect(new URL(page.url()).search).toBe('?view=2d')
   // the viewer fills the page below its header
   const element = await page.locator('slidesim-viewer').boundingBox()
   expect(element && element.y + element.height).toBe(page.viewportSize()?.height)
+})
+
+test('the 3D example opens in the 3D view', async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const store = await openZarrResult(`${server.url}slidesim/viewer/app3d/example/result.zarr`)
+  const bounds = box3(store.mesh.vertices)
+  const mid = Math.round(((bounds.min[2] + bounds.max[2]) / 2) * 10) / 10
+  await page.goto(`${server.url}slidesim/viewer/app3d/`)
+  // S and P at the example's time, in the 3D view cut at mid-height, the side below kept
+  const viewer = page.locator('.viewer')
+  await expect(viewer).toHaveAttribute('data-state', 'ready')
+  await expect(viewer).toHaveAttribute('data-drawn', exampleDrawn(store.times), {
+    timeout: 60_000,
+  })
+  await expect(viewer).toHaveAttribute(
+    'data-drawn-slice',
+    EXAMPLE_VARS.map(() => `3d:z:${String(mid)}:below`).join(' '),
+    { timeout: 60_000 },
+  )
+  await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
+  const views = page.getByRole('radiogroup', { name: 'View' })
+  const radio = (name: string) => views.getByRole('radio', { name, exact: true })
+  await expect(radio('3D view')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByRole('checkbox', { name: 'Clip', exact: true })).toBeChecked()
+  await expect(page.getByLabel('Slice position, µm')).toHaveValue(String(mid))
+  // each panel draws the lobule: much of its canvas is not the background (its top left)
+  const canvases = page.locator('.mesh-view3d canvas')
+  await expect(canvases).toHaveCount(EXAMPLE_VARS.length)
+  for (const panel of EXAMPLE_VARS.keys()) {
+    const png = PNG.sync.read(await canvases.nth(panel).screenshot())
+    const bg = png.data.subarray(0, 3).join()
+    let drawn = 0
+    for (let k = 0; k < png.data.length; k += 4) {
+      if (png.data.subarray(k, k + 3).join() !== bg) drawn++
+    }
+    expect(drawn / (png.width * png.height)).toBeGreaterThan(0.25)
+  }
+  // the example's view stays out of the URL
+  expect(new URL(page.url()).search).toBe('')
+  // the 2D slice one click away, kept by a reload; the 3D view one click back
+  await radio('2D slice').click()
+  await expect(viewer).toHaveAttribute(
+    'data-drawn-slice',
+    EXAMPLE_VARS.map(() => `z:${String(mid)}`).join(' '),
+  )
+  expect(new URL(page.url()).searchParams.get('view')).toBe('2d')
+  await page.reload()
+  await expect(viewer).toHaveAttribute(
+    'data-drawn-slice',
+    EXAMPLE_VARS.map(() => `z:${String(mid)}`).join(' '),
+    { timeout: 60_000 },
+  )
+  await expect(radio('2D slice')).toHaveAttribute('aria-checked', 'true')
+  await radio('3D view').click()
+  await expect(viewer).toHaveAttribute(
+    'data-drawn-slice',
+    EXAMPLE_VARS.map(() => `3d:z:${String(mid)}:below`).join(' '),
+  )
+  expect(new URL(page.url()).searchParams.get('view')).toBe('3d')
 })

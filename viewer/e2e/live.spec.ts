@@ -3,8 +3,9 @@
 // statically without the headers of cross-origin isolation, as GitHub Pages serves it (the page's
 // service worker coi.js adds them). It runs on the kernel pool and on one thread, its results
 // against the same run in Node, the time bar covering the frames computed so far; the isolation
-// and the pool fall back as they should; the 3D slab (`?scene=slab3d`) draws its first frame on
-// its slice. At most 3 kernel workers, by `?workers=N`, for the CPU rules (docs/development.md).
+// and the pool fall back as they should; the 3D slab (`?scene=slab3d`) draws its first frame
+// in the 3D view, cut at its slice, which follows the frames as they come with the camera kept.
+// At most 3 kernel workers, by `?workers=N`, for the CPU rules (docs/development.md).
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -902,9 +903,9 @@ test('live_slab_first_frame', async ({ browser }) => {
   const run = await liveRun(page)
   expect(run.inputs?.scene).toMatchObject({ dimension: 3, mesh: { axial: { height_um: 75 } } })
   expect(run.frame?.index).toBeGreaterThanOrEqual(0)
-  // on its slice: the slice bar, the plane at mid-height of the 75 um slab
+  // in the 3D view, cut at its slice: the slice bar, the plane at mid-height of the 75 um slab
   await expect(page.getByRole('group', { name: 'Slice' })).toBeVisible()
-  await expect(page.locator('.viewer')).toHaveAttribute('data-drawn-slice', 'z:37.5')
+  await expect(page.locator('.viewer')).toHaveAttribute('data-drawn-slice', '3d:z:37.5:below')
   await expect(page.locator('.result-empty')).toHaveCount(0)
   expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d')
   // stopped, unless it ended meanwhile (no race on a disabled Stop)
@@ -923,10 +924,56 @@ test('live_slab_first_frame', async ({ browser }) => {
   await expect(page.locator('#lobuleRadiusUm')).toBeDisabled()
   expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d150')
   // back to the 2D lobule: its inputs as they were, and the address without the scene
-  await page.getByText('2D', { exact: true }).click()
+  await page.getByRole('radiogroup', { name: 'Scene' }).getByText('2D', { exact: true }).click()
   await expect(page.locator('#scene-lobule2d')).toBeChecked()
   await expect(page.locator('#lobuleRadiusUm')).toBeEnabled()
   await expect(page.locator('#wallSizeUm')).toHaveValue('8')
   expect(new URL(page.url()).searchParams.get('scene')).toBeNull()
+  expect(errors).toEqual([])
+})
+
+test('3D follows a growing run', async ({ browser }) => {
+  // the slab in the 3D view, as the live page opens it: turned by the user while it runs, each
+  // new frame drawn in the view the user left, the 2D slice one click away
+  const { page, errors } = await openLive(browser, 'workers=2&scene=slab3d')
+  await slabFirstFrame(page, 30)
+  const viewer = page.locator('.viewer')
+  await expect(viewer).toHaveAttribute('data-drawn-slice', '3d:z:37.5:below')
+  const views = page.getByRole('radiogroup', { name: 'View' })
+  await expect(views.getByRole('radio', { name: '3D view', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  )
+  const canvas = page.locator('.mesh-view3d canvas').first()
+  const rect = await canvas.boundingBox()
+  const [x, y] = [(rect?.x ?? 0) + 80, (rect?.y ?? 0) + 80]
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 120, y + 30, { steps: 6 })
+  await page.mouse.up()
+  // the turn shown, and in the address once its reports (a few a second) caught up
+  const panels = page.locator('.view-panels')
+  const shown = await panels.getAttribute('data-cam')
+  await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-cam', shown ?? '')
+  const cam = () => new URL(page.url()).searchParams.get('cam')
+  await expect.poll(cam).toBe(shown)
+  /** The index of the frame drawn: the panel's `field:S@<index>`. */
+  const drawnIndex = async () =>
+    Number(/@(\d+)/.exec((await viewer.getAttribute('data-drawn')) ?? '')?.[1])
+  const index = await drawnIndex()
+  const before = PNG.sync.read(await canvas.screenshot())
+  // a newer frame: drawn in the same view, its picture another
+  await expect.poll(drawnIndex, { timeout: 120_000 }).toBeGreaterThan(index)
+  await expect(viewer).toHaveAttribute('data-busy', 'false')
+  expect(await panels.getAttribute('data-cam')).toBe(shown)
+  await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-cam', shown ?? '')
+  expect(cam()).toBe(shown)
+  const after = PNG.sync.read(await canvas.screenshot())
+  expect(after.data.equals(before.data)).toBe(false)
+  // the 2D slice one click away, the same frames on it
+  await views.getByRole('radio', { name: '2D slice', exact: true }).click()
+  await expect(viewer).toHaveAttribute('data-drawn-slice', 'z:37.5')
+  expect(new URL(page.url()).searchParams.get('view')).toBe('2d')
+  await stopIfRunning(page)
   expect(errors).toEqual([])
 })

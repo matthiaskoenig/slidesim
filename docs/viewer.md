@@ -6,8 +6,9 @@
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
 a `result/2` store ([Contracts](contracts.md#result2)) on the mesh over time, and, for a scene made
-from a slide, the slide under the mesh. A 3D result it shows on a slice by an axis-aligned plane
-([3D results](#3d-results)). The same viewer shows a run in the browser as it is
+from a slide, the slide under the mesh. A 3D result it shows in 3D, cut by an axis-aligned plane
+([The 3D view](#the-3d-view)), or on a slice by that plane ([3D results](#3d-results)). The same
+viewer shows a run in the browser as it is
 computed: the [lobule demo](demo.md) is the viewer in live mode. It draws with WebGPU, and it
 loads only what it shows: one output time of one field is one chunk of the store.
 
@@ -41,24 +42,29 @@ parameters](#url-parameters) shows another one of the example:
 [The viewer's page of the 3D example](viewer/app3d/index.html) (`viewer/app3d/`) opens the same
 study on a 3D lobule (`testdata/studies/lobules3d/viewer_example.study.json`, one lobule 300 um
 high in 130,505 tetrahedra, [Example studies](examples.md#3d-lobules)), 30 min with an output
-every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown on
-the slice across z at mid-height, z = 150 um ([3D results](#3d-results)), on S and P at 16 min as
-the 2D example. The site's build in CI runs it with the native slidesim on 2 processes of 2
+every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown in
+the 3D view ([The 3D view](#the-3d-view)), the lobule cut across z at mid-height, z = 150 um, on S
+and P at 16 min as the 2D example; the 2D slice of that plane ([3D results](#3d-results)) is one
+click away. The site's build in CI runs it with the native slidesim on 2 processes of 2
 threads against the debug-checked PETSc of CI (3.7 min on 4 CPUs of a workstation, 2.2 min with
 the optimized dependencies of [The native 3D examples](results/2026-12-lobule-3d-examples.md); at
 most 20 min on the runner) and publishes its store beside the page,
 `viewer/app3d/example/result.zarr` (about 157 MB, at most 200 MB, most of it the cell values; the
 first view loads 2.7 MB: the mesh, S and P at the time shown, and their range over all times from
-the extents). Its element is that of the 2D page, and its links take the slice as well:
+the extents). Its element is that of the 2D page with `view="3d"`, and its links take the slice,
+the view and its camera as well:
 
-- [`viewer/app3d/?slice=x:0&time=960&vars=P`](viewer/app3d/index.html?slice=x:0&time=960&vars=P):
-  P on the slice x = 0 through the central vein, from the portal walls to the central wall over the
-  whole height;
-- [`viewer/app3d/?slice=y:0&time=1800&vars=protein`][app3d-protein]:
-  the zonated CYP2E1 of the cells on the slice y = 0, from 0.1 at the border of the lobule to 1 at
-  the central vein.
+- [`viewer/app3d/?slice=x:0&side=above&time=960&vars=P&cam=...`][app3d-cut]: P in the half of
+  the lobule at x > 0, seen onto its cut at x = 0 through the central vein, from the portal walls
+  to the central wall over the whole height;
+- [`viewer/app3d/?view=2d&slice=x:0&time=960&vars=P`][app3d-slice]: the same plane as the 2D
+  slice;
+- [`viewer/app3d/?view=2d&slice=y:0&time=1800&vars=protein`][app3d-protein]: the zonated CYP2E1
+  of the cells on the slice y = 0, from 0.1 at the border of the lobule to 1 at the central vein.
 
-[app3d-protein]: viewer/app3d/index.html?slice=y:0&time=1800&vars=protein
+[app3d-cut]: viewer/app3d/index.html?slice=x:0&side=above&time=960&vars=P&cam=100,0,150,-150,30,1300
+[app3d-slice]: viewer/app3d/index.html?view=2d&slice=x:0&time=960&vars=P
+[app3d-protein]: viewer/app3d/index.html?view=2d&slice=y:0&time=1800&vars=protein
 
 ## What it shows
 
@@ -151,6 +157,42 @@ slab](results/2026-12-lobule-3d-viewer.md#the-slice-in-the-page)), the renderer 
 renderer benchmark](results/2026-12-viewer-3d-benchmark.md).
 The CPU slice of `viewer/src/slice/slice.ts` is the exact reference of the GPU's in the tests.
 
+## The 3D view
+
+The **View** switch at the start of the slice bar of a 3D result chooses between the **2D** slice
+and the **3D** view, in which every panel shows the mesh in 3D: its boundary surface coloured by
+the panel's variable, cut by the slice's plane. The plane is the slice's, moved by the same
+controls (the axis, the slider and the field), so that a switch between the views keeps it; the
+3D view adds beside them the **mode** (Cutaway, for now the only one), **Clip**, which turns the
+cut off to show the whole surface, and the **flip** button, which keeps the part above the plane
+instead of the part below. A 2D result has no switch.
+
+- **The camera.** Drag turns the mesh about the centre of the part shown (z up), a right drag or
+  Shift and drag pans, the wheel or a pinch zooms, a double click or a double tap resets the view;
+  on the focused canvas the arrows turn, Shift and the arrows pan, + and - zoom, and Home or 0
+  reset. The panels share one camera: turning one turns all. The default view, from above and the
+  side, fits the part the clip keeps to the panel, a thin slab too; **Fit view** of the toolbar
+  resets it.
+- **The cut face** shows the field inside exactly as the 2D slice does (the P1 values of a field
+  interpolated on the plane, a cell value flat over the cut of its tetrahedron), unlit, so that its
+  colours are those of the legend. The boundary surface is lit by a light at the camera, so that
+  its shape reads. **Opacity** is that of the surface and the cut face.
+- **The lines.** The wall checkboxes tint the faces of their walls in the legend's colour over the
+  field, and outline their cut on the cut face; **Edges** draws the edges of the triangles of the
+  surface and of the cut, faded where they get small on the screen as on the slice.
+- **Points.** The probe reads the point of the surface or the cut face under the resting cursor; a
+  click pins that point, whose time course is that of the 3D point as on the slice, and whose
+  marker is drawn where it lies, hidden while the surface is in front of it. A click on a marker removes
+  its point.
+- **Time** works as on the slice: playing, the time bar and `?time=`; a run which grows (a store
+  being written, or a run in the browser) shows each new time in the view the user left.
+
+The boundary surface is found once per mesh, on a worker, and stays on the GPU with the tags of its
+faces; the cut face is the GPU's slice of the plane, shared with the 2D view. Turning the view
+draws a frame of the seven lobules (451,779 tetrahedra) in about 11 ms on an integrated GPU (Intel
+UHD 770; the gate is 16 ms), and a move of the clip on 10^6 tetrahedra is drawn in about 35 ms
+(the gate is 100 ms), the gates of `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
+
 ## URL parameters
 
 The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
@@ -174,6 +216,19 @@ The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
 - `?slice=z:150`: the slice of a 3D result, its axis and its position in um, rounded to 0.1 um;
   without it z at mid-height. A position beyond the mesh is taken as its bound. Moving the slice
   updates it; a 2D result ignores it.
+- `?view=3d`: the 3D view of a 3D result ([The 3D view](#the-3d-view)); `?view=2d`, the 2D slice
+  (without the parameter the page's default: the slice, but on the page of the 3D example and on
+  the live page's slabs, which open in the 3D view). Choosing the view updates it.
+- `?mode=cutaway`: the mode of the 3D view; a mode it does not know is shown as the cutaway, with a
+  note.
+- `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
+  its angles in degrees (the yaw, a turn about z; the pitch, above the horizon, within ±89.4) and
+  its distance from that point (um), each to one decimal; without it the default view. Turning,
+  panning or zooming updates it a few times a second, a reset removes it; so does another store,
+  whose mesh is another. A link with it opens the same picture.
+- `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
+  `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
+  that of `?slice=`.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -181,11 +236,15 @@ The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=` or `?side=` which the viewer does not know is
+said in a note over the panels and shown as the default; the URL then says what is shown.
+
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes
 into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=` and
-`?slice=` as well, not `?time=` (each run starts with the variables chosen, the points pinned and
-the slice, the time courses growing as the frames are computed), and has parameters of its own,
+`?slice=` as well, and on a slab those of the 3D view, not `?time=` (each run starts with the
+variables chosen, the points pinned, the slice and the view, the time courses growing as the
+frames are computed), and has parameters of its own,
 `?scene=slab3d` or `?scene=slab3d150` (the 3D slab of 75 um or of 150 um, [Lobule demo](demo.md)),
 `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
 times computed so far.
@@ -205,7 +264,8 @@ chunks load beside it). A page embeds it as the viewer's page does:
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
 takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
+`?time=` takes it), `view`, `mode`, `cam`, `clip` and `side`, the 3D view (as the parameters of
+the same names take them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
 live mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in
 `detail[0]`, when a store is opened from its own form, `vars`, with the variables in `detail[0]`,
 when the user changes them (and once at first when `vars` names variables the store does not have),
@@ -213,8 +273,11 @@ when the user changes them (and once at first when `vars` names variables the st
 removes one (and once at first when points of `pins` are dropped), `slice`, with the slice in
 `detail[0]`, when the user moves it (and once at first when `slice` was beyond the mesh or no
 slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user moves the time or
-pauses (and once at first when `time` was no output time: the one shown, or empty for none); points,
-slices and times the page sets are shown without one. The element holds the viewer in an open shadow
+pauses (and once at first when `time` was no output time: the one shown, or empty for none), and
+`view`, `mode`, `cam`, `clip` and `side`, each with its value in `detail[0]` as its attribute takes
+it, when the user chooses the view, the mode, the clip or its side, or moves the camera (`cam`
+empty: the default view; also when another store opens), and once at first for a value it does
+not know (the one shown); points, slices, times and views the page sets are shown without one. The element holds the viewer in an open shadow
 root: the page's styles do not reach it and its styles do not leave it, but for the colours, which
 it reads from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent`
 and the others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too.

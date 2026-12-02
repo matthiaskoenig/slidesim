@@ -5,13 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>3D example - Viewer - slidesim</title>
-  <meta name="description" content="slidesim's viewer on a 3D result: the fields and cell values of a result/2 store on a slice of the tetrahedra over time, by default an example run of the SPT model on a 3D liver lobule.">
+  <meta name="description" content="slidesim's viewer on a 3D result: the fields and cell values of a result/2 store in 3D, cut by a plane, or on a slice of the tetrahedra over time, by default an example run of the SPT model on a 3D liver lobule.">
   <!--
     The viewer's page of the site on the 3D example: the page of docs/viewer/app on the 3D store
     beside it, example/result.zarr, which the docs workflow makes with `slidesim run` of
     testdata/studies/lobules3d/viewer_example.study.json (scripts/viewer/bundle.sh assembles the
-    folder), with the same colour scheme and styles, ../page.js and ../page.css. URL parameters:
-    those of the page of docs/viewer/app, among them `?slice=z:150` (the slice).
+    folder), with the same colour scheme and styles, ../page.js and ../page.css. It opens in the
+    3D view (`view="3d"`), the 2D slice one click away. URL parameters: those of the page of
+    docs/viewer/app, among them `?slice=z:150` (the slice and the plane of the clip), `?view=2d`
+    (the 2D slice) and those of the 3D view, `?cam=`, `?clip=` and `?side=` (docs/viewer.md).
   -->
   <script src="../page.js"></script>
   <link rel="stylesheet" href="../page.css">
@@ -21,9 +23,9 @@
 <body>
   <header>
     <h1>Viewer, 3D example</h1>
-    <p>a 3D lobule on a slice - <a href="../#the-3d-example">about the 3D example</a></p>
+    <p>a 3D lobule - <a href="../#the-3d-example">about the 3D example</a></p>
   </header>
-  <slidesim-viewer result="example/result.zarr" vars="S,P" time="960">
+  <slidesim-viewer result="example/result.zarr" vars="S,P" time="960" view="3d">
     <p class="fallback">The viewer did not load. This copy of the site has no viewer build: scripts/viewer/bundle.sh, the page app3d.</p>
   </slidesim-viewer>
 </body>

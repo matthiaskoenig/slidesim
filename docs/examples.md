@@ -245,8 +245,8 @@ MB), measured in [the native 3D examples](results/2026-12-lobule-3d-examples.md)
   `lobules7.scene.json` would take about 49 GB, more than this machine gives a run, and a coarser
   interior saves only a few percent (the walls hold the tetrahedra).
 
-A 3D run writes `result.zarr` (opened by the [viewer](viewer.md) on a slice), the VTU files of
-each output time and `summary.json`. On one process the solves of `refinements` 0 are LU
+A 3D run writes `result.zarr` (opened by the [viewer](viewer.md) in 3D or on a slice), the VTU
+files of each output time and `summary.json`. On one process the solves of `refinements` 0 are LU
 factorizations of the whole mesh, several times slower in 3D than the algebraic multigrid of
 several processes, so the examples run under `mpiexec`:
 
@@ -395,8 +395,10 @@ throughout:
 ![The MRI signal SI of the tissue at t = 300 s, cut at y = 50 mm](examples/vessels-ged-si-300s.png)
 
 The run also writes `result.zarr`, the `result/2` store, which the
-[viewer](viewer.md) opens: the slice moves through the block, the time bar plays the seven
-output times, and a click on the mesh pins a point and plots its value over time.
+[viewer](viewer.md) opens: in its [3D view](viewer.md#the-3d-view) the block turns, cut by a plane
+which moves through it with the terminals' walls tinted, or on the slice of that plane; the time
+bar plays the seven output times, and a click on the mesh pins a point and plots its value over
+time.
 
 The study takes a fixed step of 0.5 s and a `linear_rtol` of 1e-4, both measured rather than
 assumed: a step of 0.1 s pays for more steps than it saves in recovered ones, 0.25 s recovers
