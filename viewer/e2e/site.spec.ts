@@ -55,7 +55,7 @@ test.beforeAll(async () => {
     times: EXAMPLE_TIMES,
     written: EXAMPLE_TIMES.length,
   })
-  await bundle(join(site, 'viewer/app'), example)
+  await bundle(join(site, 'viewer'), 'app', example)
   const example3d =
     process.env[SITE3D_STORE_ENV] ??
     (await fixtureBox3d(join(dir, 'example3d'), {
@@ -63,7 +63,7 @@ test.beforeAll(async () => {
       times: EXAMPLE_TIMES,
       written: EXAMPLE_TIMES.length,
     }))
-  await bundle(join(site, 'viewer/app3d'), example3d, 'app3d')
+  await bundle(join(site, 'viewer'), 'app3d', example3d)
   await writeFixtureResult(join(site, 'stores/other'), {
     ...grid,
     times: OTHER_TIMES,
@@ -99,12 +99,12 @@ test.afterAll(async () => {
 })
 
 /**
- * Runs scripts/viewer/bundle.sh into `out` with `store` and the page `page` of docs/viewer. At the
- * time limit it gets TERM: it runs in a process group of its own (scripts/lib/proc.sh), whose
- * cleanup ends the build with it.
+ * Runs scripts/viewer/bundle.sh: the page `page` of docs/viewer with `store` into the viewer's
+ * folder `dir` of a site. At the time limit it gets TERM: it runs in a process group of its own
+ * (scripts/lib/proc.sh), whose cleanup ends the build with it.
  */
-async function bundle(out: string, store: string, page = 'app'): Promise<void> {
-  const child = spawn(join(REPO, 'scripts/viewer/bundle.sh'), [out, store, page], {
+async function bundle(dir: string, page: string, store: string): Promise<void> {
+  const child = spawn(join(REPO, 'scripts/viewer/bundle.sh'), [dir, page, store], {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''

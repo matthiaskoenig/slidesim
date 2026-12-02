@@ -27,7 +27,7 @@ dependencies are in [Installation](installation.md).
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
 | `scripts/wasm/` | the build of the browser build and of what its tests need (`build.sh`), and the bundle of the lobule demo (`bundle.sh`) |
-| `scripts/viewer/` | the bundle of the viewer's page of the site with a store (`bundle.sh`) |
+| `scripts/viewer/` | the bundle of a viewer's page of the site with a store (`bundle.sh`) |
 | `scripts/check.sh` | the checks, in two tiers: `--fast` after each change, and the full one before a pull request (what CI runs, the full test suite, the heavy mesher sweeps and the browser build's tests) |
 | `scripts/e2e/`, `scripts/bench/` | the end-to-end runs on real slides, and the benchmarks |
 | `spike/petsc-wasm/`, `spike/mmg/RESULT.md` | the spikes of milestone 0 (PETSc and libCEED from Rust in `wasm32-wasip1`) and milestone 4 (Mmg through `DMAdaptMetric`, natively and in `wasm32-wasip1`: its result; the code is in the history) |
@@ -360,12 +360,15 @@ errors in any of them.
 
 The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
 result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it
-from `scripts/viewer/bundle.sh <out dir> <result.zarr>`, which the docs workflow runs on the store
-of `testdata/studies/lobules/viewer_example.study.json` ([Viewer](viewer.md#building-it-locally)).
-The page of the 3D example (`docs/viewer/app3d/index.html`) gets them from
-`scripts/viewer/bundle.sh <out dir> <result.zarr> app3d`, on the store of
-`testdata/studies/lobules3d/viewer_example.study.json`; `site_3d_example_opens` checks that it
-opens its store on the slice at mid-height, on the 3D fixture, or on a store of that study which
+from `scripts/viewer/bundle.sh <viewer dir> app <result.zarr>`, which the docs workflow runs on
+the store of `testdata/studies/lobules/viewer_example.study.json` into `site/viewer`
+([Viewer](viewer.md#building-it-locally)). The page of the 3D example
+(`docs/viewer/app3d/index.html`) gets them from `scripts/viewer/bundle.sh <viewer dir> app3d
+<result.zarr>`, on the store of `testdata/studies/lobules3d/viewer_example.study.json`. Both load
+their colour scheme (the documentation's palette, else the system's) and their styles from the
+folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the site's build and
+`bundle.sh` put there. `site_3d_example_opens` checks that the page of the 3D example opens its
+store on the slice at mid-height, on the 3D fixture, or on a store of that study which
 `SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
 
 ### Live mode

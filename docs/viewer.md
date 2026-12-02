@@ -279,7 +279,7 @@ The site's build in CI puts the viewer's build and the example's store beside th
 cargo build --release -p slidesim
 target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out /tmp/example
 npm ci --prefix viewer
-scripts/viewer/bundle.sh target/viewer/app /tmp/example/result.zarr
+scripts/viewer/bundle.sh target/viewer app /tmp/example/result.zarr
 python3 -m http.server --directory target/viewer 8000
 # open http://localhost:8000/app/
 ```
@@ -290,7 +290,7 @@ studies](examples.md#3d-lobules)) and the page named:
 ```bash
 mpiexec -n 2 --bind-to none target/release/slidesim run \
     testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d --threads 2
-scripts/viewer/bundle.sh target/viewer/app3d /tmp/example3d/result.zarr app3d
+scripts/viewer/bundle.sh target/viewer app3d /tmp/example3d/result.zarr
 # open http://localhost:8000/app3d/
 ```
 

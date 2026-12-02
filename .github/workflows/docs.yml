@@ -90,7 +90,8 @@ jobs:
     # testdata/studies/lobules/viewer_example.study.json (the default lobule, 30 min, an output
     # every minute) and testdata/studies/lobules3d/viewer_example.study.json (a 3D lobule of
     # 130,505 tetrahedra, 30 min, an output every 2 min), and scripts/viewer/bundle.sh puts each
-    # store beside its page with the viewer's build. Nothing of it is committed.
+    # store beside its page with the viewer's build, and the pages' shared colour scheme and
+    # styles beside them, into the viewer's folder of the site. Nothing of it is committed.
     name: example
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -181,21 +182,15 @@ jobs:
           bytes="$(du -sb "$RUNNER_TEMP/example3d/result.zarr" | cut -f1)"
           echo "the 3D example's store: $((bytes / 1000000)) MB (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$bytes" -le 200000000 ]
-      - name: Bundle the viewer's page
+      - name: Bundle the viewer's pages
         run: |
           npm ci --prefix viewer
-          scripts/viewer/bundle.sh bundle/viewer "$RUNNER_TEMP/example/result.zarr"
-      - name: Bundle the viewer's page of the 3D example
-        run: scripts/viewer/bundle.sh bundle/viewer3d "$RUNNER_TEMP/example3d/result.zarr" app3d
+          scripts/viewer/bundle.sh bundle/viewer app "$RUNNER_TEMP/example/result.zarr"
+          scripts/viewer/bundle.sh bundle/viewer app3d "$RUNNER_TEMP/example3d/result.zarr"
       - uses: actions/upload-artifact@v6
         with:
-          name: viewer-page
+          name: viewer-pages
           path: bundle/viewer
-          retention-days: 7
-      - uses: actions/upload-artifact@v6
-        with:
-          name: viewer-page-3d
-          path: bundle/viewer3d
           retention-days: 7
 
   docs:
@@ -222,18 +217,14 @@ jobs:
         with:
           name: lobule-demo
           path: site/demo/lobule
-      - name: Add the viewer's page with its example
-        # beside the page of docs/viewer/app, which the build copied to site/viewer/app
+      - name: Add the viewer's pages with their examples
+        # into site/viewer, where the build copied the pages of docs/viewer/app and
+        # docs/viewer/app3d and their page.js and page.css: the viewer's build and the store
+        # beside each page
         uses: actions/download-artifact@v7
         with:
-          name: viewer-page
-          path: site/viewer/app
-      - name: Add the viewer's page of the 3D example
-        # beside the page of docs/viewer/app3d, which the build copied to site/viewer/app3d
-        uses: actions/download-artifact@v7
-        with:
-          name: viewer-page-3d
-          path: site/viewer/app3d
+          name: viewer-pages
+          path: site/viewer
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
