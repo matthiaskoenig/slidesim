@@ -85,9 +85,10 @@ export function otherDimension(dropped: readonly (readonly number[])[], dimensio
   if (dropped.length === 0) return ''
   const other = dimension === 2 ? '3D' : '2D'
   const named = dropped.map(formatPoint).join('; ')
+  const result = `the result is ${String(dimension)}D: ${named}.`
   return dropped.length === 1
-    ? `A ${other} point dropped, the result is ${String(dimension)}D: ${named}.`
-    : `${String(dropped.length)} ${other} points dropped, the result is ${String(dimension)}D: ${named}.`
+    ? `A ${other} point dropped, ${result}`
+    : `${String(dropped.length)} ${other} points dropped, ${result}`
 }
 
 /**

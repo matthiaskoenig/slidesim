@@ -1,8 +1,8 @@
-// The 3D renderer benchmark (bench/README.md): writes the Kuhn box stores (scripts/fixture-result.ts
-// `fixtureBox3d`) once into a cache directory, serves them, serves the bench page with the Vite dev
-// server, and runs each candidate in a fresh Chromium on each WebGPU adapter asked for; prints the
-// medians and writes every sample as JSON. Local only: the numbers depend on the machine, CI runs
-// none of it.
+// The 3D renderer benchmark (bench/README.md): writes the Kuhn box stores
+// (scripts/fixture-result.ts `fixtureBox3d`) once into a cache directory, serves them, serves the
+// bench page with the Vite dev server, and runs each candidate in a fresh Chromium on each WebGPU
+// adapter asked for; prints the medians and writes every sample as JSON. Local only: the numbers
+// depend on the machine, CI runs none of it.
 //
 //   node bench/run.ts [--backends hardware,swiftshader] [--n 70,55] [--candidates A,B,C,C-webgpu]
 //                     [--loads 20] [--repeats 20] [--moves 50] [--out results.json] [--cache DIR]
@@ -178,10 +178,30 @@ async function main(): Promise<void> {
       r.load1.map((x) => x.toFixed(1)).join(' to '),
     ].join(' | '),
   )
+  const columns = [
+    'adapter',
+    'tets',
+    'cand.',
+    'load',
+    'first slice',
+    'slider move',
+    'move p90',
+    'slice alone',
+    'time step',
+    'cell step',
+    'pan',
+    'heap MB',
+    'worker MB',
+    'GPU MB',
+    'fitted',
+    'area / L^2',
+    'value err',
+    'load (1 min)',
+  ]
   process.stdout.write(
     [
-      '| adapter | tets | cand. | load | first slice | slider move | move p90 | slice alone | time step | cell step | pan | heap MB | worker MB | GPU MB | fitted | area / L^2 | value err | load (1 min) |',
-      '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
+      `| ${columns.join(' | ')} |`,
+      `|${columns.map(() => '---|').join('')}`,
       ...rows.map((r) => `| ${r} |`),
     ].join('\n') + '\n',
   )

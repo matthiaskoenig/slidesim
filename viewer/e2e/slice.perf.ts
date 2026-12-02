@@ -115,9 +115,10 @@ test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) 
     const sorted = [...times].sort((a, b) => a - b)
     const median = sorted[Math.floor(sorted.length / 2)] ?? NaN
     const p90 = sorted[Math.floor(0.9 * (sorted.length - 1))] ?? NaN
+    const all = times.map((t) => t.toFixed(1)).join(' ')
     console.log(
       `slider move on ${String(6 * N ** 3)} tetrahedra (${adapter ?? 'no adapter'}): ` +
-        `median ${median.toFixed(1)} ms, p90 ${p90.toFixed(1)} ms, all ${times.map((t) => t.toFixed(1)).join(' ')}`,
+        `median ${median.toFixed(1)} ms, p90 ${p90.toFixed(1)} ms, all ${all}`,
     )
     expect(errors).toEqual([])
     if (adapter && !/swiftshader|fallback/.test(adapter)) expect(median).toBeLessThan(GATE_MS)

@@ -168,7 +168,7 @@ describe('slice_of_one_tetrahedron', () => {
     }
   })
 
-  it('a_face_on_the_plane: at the lowest bound by the mirror rule, at the highest as the rule', () => {
+  it('a_face_on_the_plane: the mirror rule at the lowest bound, the rule at the highest', () => {
     // the face z = 0 is the lowest of the mesh
     const low = cut(unit, 0)
     expect(low.triangles).toBe(1)
@@ -238,7 +238,7 @@ describe('slice_through_vertices_edges_faces', () => {
     })
   }
 
-  it('cutsTet: exactly the tetrahedra sliceTets draws, none of those which only touch the plane', () => {
+  it('cutsTet: the tetrahedra sliceTets draws, none of those which only touch the plane', () => {
     // through faces (0.5 L), between layers (0.37 L), at the bounds (the mirror rule at 0)
     for (const axis of [0, 1, 2] as const) {
       for (const position of [0.5 * L, 0.37 * L, L, 0]) {

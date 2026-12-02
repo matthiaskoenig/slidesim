@@ -2,12 +2,13 @@
   The canvas of a panel: the renderer, pan and zoom by the pointer (drag, wheel, pinch, a double
   click fits), the hover of the probe and the click which pins a point (on a point's marker: which
   removes it), the numbered markers of the pinned points and that of the probe of another panel;
-  the slide under the mesh. Its camera is that of
-  `camera`, which the panels share: a move here moves them all. It applies what it is given and
-  tells when that is on the screen (`drawn`), and how the slide's tiles load (`slide`). A 3D mesh
-  shows its slice by `slice`: the points of the canvas (hover, pin) are those of the plane's two
-  axes, the pinned 3D points are marked where they lie along the slice's axis, faded when off
-  the plane; `sliced` tells how many tetrahedra a slice cut once it is settled.
+  the slide under the mesh. Its camera is that of `camera`, which the panels share: a move here
+  moves them all. It applies what it is given and tells when that is on the screen (`drawn`), and
+  how the slide's tiles load (`slide`). A 3D mesh shows its slice by `slice`: the points of the
+  canvas (hover, pin) are those of the slice's picture (the plane's two axes, z upwards on a slice
+  across x or y: `pictureSign` of slice/plane.ts), which the viewer turns into 3D points
+  (`onPlane`); the pinned 3D points are marked where they lie along the slice's axis, faded when
+  off the plane; `sliced` tells how many tetrahedra a slice cut once it is settled.
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
