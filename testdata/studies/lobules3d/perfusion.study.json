@@ -1,6 +1,6 @@
 {
   "version": "study/1",
-  "scene": "lobules7.scene.json",
+  "scene": "lobules7_h150.scene.json",
   "fields": [
     {
       "id": "tracer",

@@ -71,10 +71,12 @@ are not part of CI.
   the examples: the viewer's example (one lobule of 300 um height, S and P with the SPT cells for
   30 min) within its caps, a store of 157 MB in 2.2 min on 2 processes; the capacity- and the
   flow-limited regime on one lobule of 600 um height for 12 h and 3 h (cut from 24 h to the cap of
-  1 h on 10 CPUs), with pericentral necrosis from 3 h; nothing negative, the balances closed; the
-  seven lobules need about 49 GB (27 kB per tetrahedron, most in libCEED's vectors) and do not
-  run on this machine; on one process the LU of the whole mesh makes the transport 6 times
-  slower than algebraic multigrid on two.
+  1 h on 10 CPUs), with pericentral necrosis from 3 h, and the flow-limited uptake of the first
+  minutes; nothing negative, the balances closed; a tracer through seven lobules of 150 um height
+  (451,779 tetrahedra, 12.4 GB), cut from 600 um since a 3D run takes 27 kB per tetrahedron (most
+  in libCEED's vectors) and part A's 1.8 x 10^6 would take 49 GB, the Krylov iterations per Newton
+  step 1.04 times those of one lobule; on one process the LU of the whole mesh makes the transport
+  6 times slower than algebraic multigrid on two.
 - **[The 3D renderer benchmark](2026-12-viewer-3d-benchmark.md)**: the slice of 2 x 10^6
   tetrahedra computed and drawn by the viewer's own WebGPU passes (on the CPU in a worker, or in a
   compute shader) against vtk.js: a slider move in 4.9 ms with the compute shader on an integrated

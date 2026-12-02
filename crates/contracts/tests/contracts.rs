@@ -513,7 +513,9 @@ fn example_scenes_are_valid() {
 /// The scenes of the 3D examples are the scenes part A measured
 /// (`docs/results/2026-11-lobule-3d-meshing.md`): one plan, `lobule_radius_um` 300, vessels of 30
 /// and 25 um, `jitter` 0.1, `wall_um` 20, `interior_um` 50, planes every 300 um, at the rings and
-/// height of each example (the meshes of 251,069, 1,810,594, 130,505 and 63,974 tetrahedra).
+/// height of each example (the meshes of 251,069, 1,810,594, 130,505 and 63,974 tetrahedra), and
+/// the seven lobules at the slab's height of 150 um, the mesh of `perfusion.study.json` (451,779
+/// tetrahedra, which a run takes in 24 GB: `docs/results/2026-12-lobule-3d-examples.md`).
 #[test]
 fn lobule_3d_example_scenes_are_those_measured() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules3d");
@@ -522,6 +524,7 @@ fn lobule_3d_example_scenes_are_those_measured() {
         ("lobules7.scene.json", 1, 600.0),
         ("viewer.scene.json", 0, 300.0),
         ("slab.scene.json", 0, 150.0),
+        ("lobules7_h150.scene.json", 1, 150.0),
     ] {
         let expected = serde_json::json!({
             "version": "scene/1",

@@ -19,7 +19,7 @@ polygons.
 | `lobules/linear.study.json` | `lobules/scene.json` | the linear cell model on the generated lobule for 1 h: conservation, agreement across process counts, convergence in the split step |
 | `lobules3d/viewer_example.study.json` | `lobules3d/viewer.scene.json`: one 3D lobule, 300 um high, generated | `S` and `P` with the SPT cells for 30 min, the 3D example of the [viewer](viewer.md) |
 | `lobules3d/spt_capacity.study.json`, `lobules3d/spt_flow.study.json` | `lobules3d/lobule.scene.json`: one 3D lobule, 600 um high | the regimes of `lobules/spt_capacity` (24 h) and `lobules/spt_flow` (3 h) in 3D |
-| `lobules3d/perfusion.study.json` | `lobules3d/lobules7.scene.json`: 7 3D lobules, 600 um high | Darcy perfusion and a tracer from the portal tracts for 60 s; needs about 49 GB of memory ([3D examples](results/2026-12-lobule-3d-examples.md)) |
+| `lobules3d/perfusion.study.json`, `lobules3d/perfusion_one.study.json` | `lobules3d/lobules7_h150.scene.json`: 7 3D lobules, 150 um high; `lobules3d/slab.scene.json`: one | Darcy perfusion and a tracer from the portal tracts for 60 s; the height cut from 600 um to fit 24 GB ([3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules)) |
 | `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
 | `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-substrate_afc_courant_limit 2` among the PETSc options ([transport](methods/transport.md)) |
 | `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the convergence of the driven coupling in the split step |
@@ -214,9 +214,10 @@ central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um a
 | Scene | Rings, height | Tetrahedra (vertices) | Studies |
 | --- | --- | --- | --- |
 | `lobule.scene.json` | 0, 600 um | 251,069 (48,168) | `spt_capacity`, `spt_flow` |
-| `lobules7.scene.json` | 1, 600 um | 1,810,594 (339,558) | `perfusion` |
+| `lobules7.scene.json` | 1, 600 um | 1,810,594 (339,558) | none: about 49 GB |
 | `viewer.scene.json` | 0, 300 um | 130,505 (25,364) | `viewer_example` |
-| `slab.scene.json` | 0, 150 um | 63,974 (12,855) | the slab of the browser demo |
+| `slab.scene.json` | 0, 150 um | 63,974 (12,855) | `perfusion_one`, the slab of the browser demo |
+| `lobules7_h150.scene.json` | 1, 150 um | 451,779 (88,618) | `perfusion` |
 
 The studies are those of 2D on the 3D scenes, their end times cut to the caps of the examples (1
 h on 10 CPUs; `viewer_example` 20 min on the 4 CPUs of the docs runner and a store of at most 200
@@ -228,11 +229,15 @@ MB), measured in [the native 3D examples](results/2026-12-lobule-3d-examples.md)
 - `spt_capacity.study.json` and `spt_flow.study.json`: `lobules/spt_capacity` and
   `lobules/spt_flow` on `lobule.scene.json`, the capacity-limited regime for 12 h with hourly
   outputs (21.5 min on 10 processes; necrosis from 3 h, pericentral first) and the flow-limited one
-  for 3 h with an output every 15 min (22.5 min on 10 processes; necrosis within minutes),
-  instead of the 24 h of 2D.
+  for 3 h with an output every minute over the first 30 min and every 5 min after (23.6 min on
+  10 processes; the uptake of the first minutes, then necrosis), instead of the 24 h of 2D.
 - `perfusion.study.json`: Darcy perfusion of the seven lobules and a tracer, 1 mM at the portal
-  walls, for 60 s in steps of 0.5 s. It needs about 49 GB of memory (27 kB per tetrahedron), more
-  than this machine gives a run; its counterpart on one lobule fits in 7 GB.
+  walls, for 60 s in steps of 0.5 s (3.6 min on 8 processes, 12.4 GB at most), and
+  `perfusion_one.study.json`, the same on the slab, one lobule at the same mesh parameters. The
+  seven lobules are 150 um high, not part A's 600 um: a 3D run takes about 27 kB per tetrahedron,
+  most of it in libCEED's element vectors and quadrature data, so the 1,810,594 tetrahedra of
+  `lobules7.scene.json` would take about 49 GB, more than this machine gives a run, and a coarser
+  interior saves only a few percent (the walls hold the tetrahedra).
 
 A 3D run writes `result.zarr` (opened by the [viewer](viewer.md) on a slice), the VTU files of
 each output time and `summary.json`. On one process the solves of `refinements` 0 are LU
