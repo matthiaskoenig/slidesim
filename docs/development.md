@@ -42,17 +42,19 @@ scripts/check.sh --fast  # each development task: 2 to 4 min with a warm build
 scripts/check.sh         # before a pull request: 15 to 20 min on 10 CPUs; --ci: as CI
 ```
 
-`--fast` runs the format, the process hygiene of the scripts, the check of the CPUs of the tests
-(below), the lint of the workflows of CI (actionlint, with `uvx`), the tests of the Python scripts
-(pytest, with `uvx`), Clippy, the fast tests (the profile `fast` of `.config/nextest.toml`, the
-tests CI runs, below), the doctests and the API docs, ShellCheck and Ruff (with `uvx`), and the
-lint, the type check and the unit tests of the [viewer](#the-viewer) when its packages are
-installed. Run it after each change. The full check, before a pull request (and before a push to
-`main`), runs what CI runs and what CI leaves out: the format, the process hygiene of the scripts,
-the check of the CPUs of the tests, actionlint and the tests of the Python scripts (these two also
-with `--ci`), Clippy, the full test suite, the doctests, the heavy quality sweeps of the mesher in
-a release build (in the background, beside the steps after them), ShellCheck and Ruff (with
-`uvx`), the browser build with its Clippy and its tests when its prerequisites are there (below),
+Both need `uvx` ([uv](https://docs.astral.sh/uv/)), which runs the Python tools at their pinned
+versions. `--fast` runs the format, the process hygiene of the scripts, the check of the CPUs of
+the tests (below), the lint of the workflows of CI (actionlint, with ShellCheck on the scripts of
+their steps), the tests of the Python scripts (pytest), Clippy, the fast tests (the profile `fast`
+of `.config/nextest.toml`, the tests CI runs, below), the doctests and the API docs, ShellCheck and
+Ruff, and the lint, the type check and the unit tests of the [viewer](#the-viewer) when its
+packages are installed. Run it after each change. The full check, before a pull request (and
+before a push to `main`), runs what CI runs and what CI leaves out: the format, the process
+hygiene of the scripts, the check of the CPUs of the tests, actionlint and the tests of the Python
+scripts (as the job `check` of CI, also with `--ci`), Clippy, the full test suite, the doctests,
+the heavy quality sweeps of the mesher in a release build (in the background, beside the steps
+after them), ShellCheck and Ruff, the browser build with its Clippy and its tests when its
+prerequisites are there (below),
 and the checks of the viewer, among them its end-to-end tests and its timing gates (the Playwright
 project `perf`, `npm run e2e:perf`, local only), when its packages are installed. Every step runs
 through `run_sim` of `scripts/lib/proc.sh` (CPUs 0-9 at nice 10, a time limit, no process left
@@ -148,13 +150,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The shell scripts and the Python of the scripts are kept clean of ShellCheck's and Ruff's
-findings, the workflows of CI of actionlint's, and the tests of the Python scripts pass (not run in
-CI; `scripts/check.sh` runs them, in both tiers):
+findings, the workflows of CI of actionlint's (with ShellCheck on the scripts of their steps), and
+the tests of the Python scripts pass (the last two also in the job `check` of CI;
+`scripts/check.sh` runs them all, in both tiers):
 
 ```bash
-git ls-files '*.sh' | xargs uvx --from shellcheck-py shellcheck -x
+git ls-files '*.sh' | xargs uvx --from shellcheck-py==0.11.0.1 shellcheck -x
 git ls-files '*.py' | xargs uvx ruff check
-uvx --from actionlint-py==1.7.12.25 actionlint .github/workflows/*.yml
+uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 \
+    actionlint .github/workflows/*.yml
 uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
 ```
 
@@ -380,8 +384,8 @@ result="example/result.zarr">`) gets the viewer's build in `viewer/` and its exa
 from `scripts/viewer/bundle.sh <viewer dir> app <result.zarr>`, which the docs workflow runs on
 the store of `testdata/studies/lobules/viewer_example.study.json` into `site/viewer`
 ([Viewer](viewer.md#building-it-locally)). The page of the 3D example
-(`docs/viewer/app3d/index.html`) gets them from `scripts/viewer/bundle.sh <viewer dir> app3d
-<result.zarr>`, on the store of `testdata/studies/lobules3d/viewer_example.study.json`. Both load
+(`docs/viewer/app3d/index.html`) gets them from
+`scripts/viewer/bundle.sh <viewer dir> app3d <result.zarr>`, on the store of `testdata/studies/lobules3d/viewer_example.study.json`. Both load
 their colour scheme (the documentation's palette, else the system's) and their styles from the
 folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the site's build and
 `bundle.sh` put there. `site_3d_example_opens` checks that the page of the 3D example opens its
