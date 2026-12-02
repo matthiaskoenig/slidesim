@@ -31,10 +31,9 @@
 //! returns NULL and Rust's allocator aborts, a trap), and any failure of the run after a refused
 //! growth is reported as an error naming the cap, then what failed (slidesim's error, as Mmg's
 //! when its own allocation failed, or for a trap what slidesim wrote to stderr). The host process
-//! lives on: a trap of slidesim
-//! is an error of [`run`], not a crash of the host. Every [`run`] instantiates the modules
-//! afresh, so an instance that trapped is dropped with its store, as it must be (see
-//! `crates/slidesim-wasm`: after a trap its state is that of the middle of a call).
+//! lives on: a trap of slidesim is an error of [`run`], not a crash of the host. Every [`run`]
+//! instantiates the modules afresh, so an instance that trapped is dropped with its store, as it
+//! must be (see `crates/slidesim-wasm`: after a trap its state is that of the middle of a call).
 
 use std::collections::BTreeMap;
 use std::path::Path;
