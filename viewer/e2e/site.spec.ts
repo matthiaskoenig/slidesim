@@ -218,6 +218,33 @@ test('site_page_opens_the_store_and_slide_of_its_url', async ({ page }) => {
     .toEqual([0, 0])
 })
 
+test('site_page_opens_a_store_of_its_form_as_a_reload_shows_it', async ({ page }) => {
+  // the example cannot be opened: the form asks for another store
+  await page.route('**/viewer/app/example/result.zarr/zarr.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{' }),
+  )
+  await page.goto(`${server.url}slidesim/viewer/app/`)
+  const viewer = page.locator('.viewer')
+  await expect(viewer).toHaveAttribute('data-state', 'error')
+  const other = `${server.url}slidesim/stores/other/result.zarr`
+  await page.getByLabel('Result URL').fill(other)
+  await page.getByRole('button', { name: 'Open' }).click()
+  // it opens without the view of the example, as `?result=` does: a reload shows the same
+  const view = async () => {
+    await expect(viewer).toHaveAttribute('data-state', 'ready')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    return {
+      drawn: await viewer.getAttribute('data-drawn'),
+      time: await page.getByRole('slider', { name: 'Time' }).inputValue(),
+    }
+  }
+  const opened = await view()
+  expect(new URL(page.url()).searchParams.get('result')).toBe(other)
+  await page.reload()
+  expect(await view()).toEqual(opened)
+  expect(opened).toEqual({ drawn: 'field:S@0', time: '0' })
+})
+
 test('site_page_takes_the_palette_of_the_documentation', async ({ page }) => {
   // the documentation's toggle set to dark (its "slate") in a system scheme of light
   await page.emulateMedia({ colorScheme: 'light' })

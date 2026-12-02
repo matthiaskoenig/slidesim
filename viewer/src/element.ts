@@ -1,5 +1,5 @@
 // The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>" vars="S,P"
-// pins="x1,y1;x2,y2" slice="z:150" time="900">`
+// pins="x1,y1;x2,y2" slice="z:150" time="960">`
 // or, in live mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the
 // shell and its styles: a page embeds the viewer without its styles reaching the page or the
 // page's reaching it (but for the theme tokens, `theme.css`).
@@ -22,7 +22,7 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   pins?: string
   /** The slice of a 3D result: the axis and the position, um, to 0.1 um (`z:150`). */
   slice?: string
-  /** The time shown, s (`900`): the nearest output time, once written; else the first. */
+  /** The time shown, s (`960`): the nearest output time, once written; else the first. */
   time?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string

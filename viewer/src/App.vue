@@ -30,7 +30,7 @@ const props = defineProps<{
   pins?: string
   /** The slice of a 3D result (`z:150`, um); else z at mid-height. */
   slice?: string
-  /** The time shown, s (`900`): the nearest output time; else the first. */
+  /** The time shown, s (`960`): the nearest output time; else the first. */
   time?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string

@@ -1,21 +1,22 @@
 // The pages of the viewer: the viewer on the whole page. The app's page (index.html) has none in
 // its HTML and gets one, on the store of `?result=<url>` and the slide of `?slide=<url>`; the
 // viewer's pages of the docs (docs/viewer/app, app3d) have theirs, on their example with the
-// view it opens on (`vars`, `time`), which another store of `?result=` opens without; the live
-// page (docs/demo/lobule) has its own, `<slidesim-viewer live="./">`, whose kernel workers
-// `?workers=N` sets and whose scene `?scene=slab3d` or `slab3d150` (a 3D slab; else the 2D
-// lobule). All show the variables of `?vars=S,P` and the pinned points of `?pins=x1,y1;x2,y2`
-// (um; `x,y,z` on a 3D result), a 3D result on the slice of `?slice=z:150`, and a store at the
-// output time nearest `?time=900` (s; the live page has no use for it). A store opened from the
-// viewer's form, the variables chosen, the points pinned, the slice, the time and the live page's
-// scene go into the URL, so that a reload or a link shows them again.
+// view it opens on (`vars`, `time`), which another store, of `?result=` or of the viewer's form,
+// opens without; the live page (docs/demo/lobule) has its own, `<slidesim-viewer live="./">`,
+// whose kernel workers `?workers=N` sets and whose scene `?scene=slab3d` or `slab3d150` (a 3D
+// slab; else the 2D lobule). All show the variables of `?vars=S,P` and the pinned points of
+// `?pins=x1,y1;x2,y2` (um; `x,y,z` on a 3D result), a 3D result on the slice of `?slice=z:150`,
+// and a store at the output time nearest `?time=960` (s; the live page has no use for it). A
+// store opened from the viewer's form, the variables chosen, the points pinned, the slice, the
+// time and the live page's scene go into the URL, so that a reload or a link shows them again.
 import { register, VIEWER_TAG } from './element'
 
 const params = new URLSearchParams(location.search)
 const viewer = document.querySelector(VIEWER_TAG) ?? document.createElement(VIEWER_TAG)
-// the view of a page's example is not that of another store
+/** The attributes of the view of a page's example, which is not that of another store. */
+const EXAMPLE_VIEW = ['slide', 'vars', 'pins', 'slice', 'time'] as const
 if (params.get('result')) {
-  for (const name of ['slide', 'vars', 'pins', 'slice', 'time']) viewer.removeAttribute(name)
+  for (const name of EXAMPLE_VIEW) viewer.removeAttribute(name)
 }
 for (const name of [
   'result',
@@ -49,6 +50,14 @@ function remember(name: string, value: string): void {
 }
 viewer.addEventListener('open', (event) => {
   remember('result', (event as CustomEvent<[string]>).detail[0])
+  // as `?result=` opens it, so that a reload shows the same: without the view of the example,
+  // with that of the URL (the choices made since)
+  const now = new URLSearchParams(location.search)
+  for (const name of EXAMPLE_VIEW) {
+    const value = now.get(name)
+    if (value) viewer.setAttribute(name, value)
+    else viewer.removeAttribute(name)
+  }
 })
 viewer.addEventListener('vars', (event) => {
   remember('vars', (event as CustomEvent<[string]>).detail[0])
