@@ -31,13 +31,13 @@ Verdict:
 - **Machine:** Intel Alder Lake-S, 20 CPUs, 62 GB, Ubuntu (Linux 7.0); the runs confined to the
   idle CPUs (`taskset`, listed per table) at the 1-minute load given per row, `nice 10`, in a
   scope of `MemoryMax=24G`.
-- **Hardware WebGPU:** Chromium of Playwright 1.65.0, headless, `--enable-unsafe-webgpu
-  --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist`; adapter
-  `{vendor: intel, architecture: gen-12lp, fallback: false}`, WebGL `ANGLE (Intel, Vulkan
-  1.4.318 (Intel(R) UHD Graphics 770 (ADL-S GT1)), Intel open-source Mesa driver)`: the
+- **Hardware WebGPU:** Chromium of Playwright 1.65.0, headless, `--enable-unsafe-webgpu`
+  `--enable-features=Vulkan` `--use-angle=vulkan` `--ignore-gpu-blocklist`; adapter
+  `{vendor: intel, architecture: gen-12lp, fallback: false}`, WebGL renderer "ANGLE (Intel,
+  Vulkan 1.4.318 (Intel(R) UHD Graphics 770 (ADL-S GT1)), Intel open-source Mesa driver)": the
   integrated GPU, the weakest a viewer is likely to meet.
-- **SwiftShader:** the flags of `viewer/playwright.config.ts` (as CI); adapter `{vendor: google,
-  architecture: swiftshader, fallback: true}`.
+- **SwiftShader:** the flags of `viewer/playwright.config.ts` (as CI); adapter
+  `{vendor: google, architecture: swiftshader, fallback: true}`.
 - **Data:** `fixtureBox3d` (`viewer/scripts/fixture-result.ts`), the cube [0, 600]^3 um, `6 n^3`
   Kuhn tetrahedra, at `n = 70` (2,058,000 tetrahedra, 357,911 vertices) and `n = 55` (998,250,
   175,616); S and P linear, one cell value per tetrahedron, 4 output times, the facet tags

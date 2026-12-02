@@ -69,12 +69,12 @@ Verdict:
   against the `native-opt` dependencies, one process per CPU (`--threads 1`) for the perfusion
   and the 600 um lobule, 2 processes of 2 threads for `viewer_example`. The phases are the wall
   times of process 0 from `summary.json`; `setup` includes meshing the scene on process 0.
-- The machine: an Intel Core i7-12700 (8 P-cores with 2 threads each, CPUs 0 to 15, 4 E-cores,
-  16 to 19), **shared with other sessions**; each run had the CPUs idle at its start (`taskset`,
-  given beside it) at `nice -n 10`, its memory capped at 24 GB (`systemd-run --scope -p
-  MemoryMax=24G`). The 1-minute load average at the start and the end is given beside each run;
-  other sessions loaded the machine up to 89 during the runs of this page, and a first run of
-  `spt_capacity` under that load was stopped.
+- The machine: an Intel Core i7-12700 (8 P-cores with 2 threads each, CPUs 0 to 15, 4 E-cores, 16
+  to 19), **shared with other sessions**; each run had the CPUs idle at its start (`taskset`, given
+  beside it) at `nice -n 10`, its memory capped at 24 GB (`systemd-run --scope -p MemoryMax=24G`).
+  The 1-minute load average at the start and the end is given beside each run; other sessions loaded
+  the machine up to 89 during the runs of this page, and a first run of `spt_capacity` under that
+  load was stopped.
 
 ## The runs
 
@@ -200,8 +200,8 @@ Part A's seven lobules (`lobules7.scene.json`, `rings` 1, 600 um, 1,810,594 tetr
 49 GB at 27 kB per tetrahedron ([below](#memory)); the run of this page may take 24 GB, so its
 target was at most 600,000 tetrahedra (about 16 GB). The walls hold most of the tetrahedra
 (`wall_um` 20 at every vessel, the largest the bound of 0.8 times the portal radius of 25 um
-allows), so a coarser interior does not get there, and the height went down instead (`slidesim
-mesh`, the seven lobules):
+allows), so a coarser interior does not get there, and the height went down instead
+(`slidesim mesh`, the seven lobules):
 
 | height | `interior_um` | tetrahedra | smallest dihedral angle | wall deviation / tol | meshing |
 |---|---|---|---|---|---|

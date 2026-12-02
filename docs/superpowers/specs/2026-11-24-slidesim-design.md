@@ -149,11 +149,13 @@ slideviz (Python)                         slidesim
   from the label volume. An octree hex mesh with p4est was the earlier plan and is dropped: its
   vessel walls are stepped, which spoils the wall fluxes, slidesim's bindings of libCEED
   (`crates/ceed`) have simplex bases only, and p4est is GPL.
-- **Mesh hierarchy** (design call, the same in 2D and 3D): the given or generated mesh is the
-  coarse level. Uniform DMPlex refinements of it give the finer levels on which the PDE is
-  solved and the levels of `PCMG` (GAMG as fallback). Triangles and tetrahedra use libCEED's
-  non-tensor simplex bases, without sum factorization. `result/2` stores the fields on the
-  finest mesh; in 2D they may also be resampled onto a raster pyramid aligned to the slide.
+- **Mesh hierarchy** (design call, the same in 2D and 3D): the given or generated mesh is the coarse
+  level. Uniform DMPlex refinements of it give the finer levels on which the PDE is solved and the
+  levels of `PCMG` (GAMG as fallback). The 3D examples have no refinement (`refinements` 0): a
+  refinement multiplies the tetrahedra by 8, so they solve on the coarse mesh, with GAMG (LU on one
+  process). Triangles and tetrahedra use libCEED's non-tensor simplex bases, without sum
+  factorization. `result/2` stores the fields on the finest mesh; in 2D they may also be resampled
+  onto a raster pyramid aligned to the slide.
 
 ### PDE solver stack
 
@@ -164,7 +166,7 @@ slideviz (Python)                         slidesim
 | Nonlinear | PETSc `SNES` only where PDE terms are nonlinear. With coefficients frozen per split step each step is linear. |
 | Linear | PETSc `KSP`: CG for the symmetric problems (diffusion, Darcy pressure), GMRES for advection. |
 | Preconditioner | `PCMG` geometric multigrid on the levels of the mesh hierarchy, matrix-free Chebyshev-Jacobi smoothers (diagonal from libCEED), assembled coarse level solved by GAMG or hypre BoomerAMG (on GPU where available). Pattern of Ratel and HONEE. |
-| Operators | libCEED, matrix-free: mass, diffusion, advection with SUPG stabilization, Darcy. Backends `/gpu/cuda/gen`, `/gpu/hip/gen`, `/cpu/self/opt` (or libxsmm), `/cpu/self` in wasm. Triangles and tetrahedra, P1, one code path with the dimension as a parameter. |
+| Operators | libCEED, matrix-free: mass, diffusion, advection with algebraic flux correction (Kuzmin; Zalesak's FCT as the alternative limiter), Darcy. Backends `/gpu/cuda/gen`, `/gpu/hip/gen`, `/cpu/self/opt` (or libxsmm), `/cpu/self` in wasm. Triangles and tetrahedra, P1, one code path with the dimension as a parameter. |
 | Data | PETSc `VECKOKKOS` on GPU (decided), covering NVIDIA and AMD; the ODE kernel reads and writes the same device buffers. |
 
 Physics milestones: diffusion and diffusion-reaction first, then Darcy perfusion (a pressure

@@ -40,14 +40,14 @@ the colours, the draw and the status. Gate: a median under 100 ms on the machine
 | slice shipped (task 5), load 4.9 | 16.7 ms | 20.3 ms |
 | slice shipped (task 5), load 3.6 | 16.6 ms | 18.7 ms |
 | edges faded by the size of their cuts (task 8), first run | 24.4 ms | 31.9 ms |
-| A/B, before the fade, mean of 3 rounds back to back, load 0.7 to 0.8 | 20.1 ms | 31.6 ms |
+| A/B, before the fade, mean of 3 rounds back to back, load 0.65 to 0.83 | 20.1 ms | 31.6 ms |
 | A/B, with the fade, mean of 3 rounds back to back | 21.6 ms | 31.8 ms |
 
-The GPU is an Intel UHD 770 (WebGPU adapter `intel gen-12lp`), in Playwright's Chromium on
-Vulkan. The fade of the edges costs about 1.5 ms (7 %), within the noise of one run; the runs of
-task 5 and the first run of task 8 were on other days at other loads. On SwiftShader the median is
-300 ms (p90 344 ms): without the pass of the edges 66 ms, so the cost is rasterizing about 10^5
-antialiased edge quads on the CPU. The timing gate is local; CI runs the slice tests on
+The GPU is an Intel UHD 770 (WebGPU adapter `intel gen-12lp`), in Playwright's Chromium on Vulkan.
+The fade of the edges costs about 1.5 ms (7 %), within the noise of one run; the runs of task 5 and
+the first run of task 8 were at other times and loads (4.9 and 3.6 for task 5). On SwiftShader the
+median is 300 ms (p90 344 ms): without the pass of the edges 66 ms, so the cost is rasterizing about
+10^5 antialiased edge quads on the CPU. The timing gate is local; CI runs the slice tests on
 SwiftShader without a time limit.
 
 The 3D example on this site ([Viewer](../viewer.md#the-3d-example), one lobule of 300 um height,
@@ -81,9 +81,8 @@ The memory grows with the fields, not with Mmg: one field without flow takes the
 native mesh as on the mesh made in wasm. Each field takes about 24 kB per tetrahedron, in the
 element vectors and the quadrature data of libCEED's operators, natively too ([the native 3D
 examples](2026-12-lobule-3d-examples.md#memory)); libCEED's reference backend saves nothing
-material. So the
-75 um slab, which fits in 2 GiB, is the demo's default ([Lobule demo](../demo.md)), and the 150 um
-slab is its second 3D scene.
+material. So the 75 um slab, which fits in 2 GiB, is the demo's default ([Lobule
+demo](../demo.md)), and the 150 um slab is its second 3D scene.
 
 The 150 um slab with the demo's study on every host:
 

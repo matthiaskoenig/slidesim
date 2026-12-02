@@ -336,8 +336,8 @@ Each cell starts at its vertex with the smallest coordinates (by x, then y, then
 runs counterclockwise; the other three vertices of a tetrahedron follow by their coordinates, the
 last two swapped where that makes its volume `(b - a) x (c - a) . (d - a)` negative, so every
 tetrahedron `[a, b, c, d]` has a positive volume. A tag of the cells holds their indices
-ascending; a tag of the facets holds each facet as its vertex indices ascending (pairs `[min,
-max]` in 2D, triples in 3D), the facets ascending. A tag of a lower dimension (points; in 3D
+ascending; a tag of the facets holds each facet as its vertex indices ascending (pairs
+`[min, max]` in 2D, triples in 3D), the facets ascending. A tag of a lower dimension (points; in 3D
 also edges) is not written: no array and no entry of `tags`. `cells/element` is ascending; a
 study without cells has an empty `cells/element` (shape `[0]`) and no `cells/<value>`. The
 extent of an output time is the smallest and the largest finite value of the row, `[NaN, NaN]`
@@ -397,8 +397,8 @@ Attributes (`ResultMeta`):
 
 ### Live API
 
-The browser build exposes the same arrays for a running simulation (of a 2D scene: it refuses a
-3D one), but the extents, which a caller takes from the rows it holds; the declarations are in
+The browser build exposes the same arrays for a running simulation of a 2D or a 3D scene, but the
+extents, which a caller takes from the rows it holds; the declarations are in
 `wasm/js/slidesim.d.ts` (type check: `npm run typecheck --prefix wasm/js`, TypeScript 5.6.3 of
 its lock), implemented by `wasm/js/slidesim.mjs`. `createSimulation(options)` resolves to a
 `Simulation` whose `mesh` holds `dimension`, `mesh/vertices`, `mesh/cells`, `mesh/element`,

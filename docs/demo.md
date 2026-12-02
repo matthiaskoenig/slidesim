@@ -89,8 +89,8 @@ another origin which does not opt in.
 
 Three URL parameters of its own: `?workers=N` runs on N kernel workers (N + 1 cores), `?coi=0`
 skips the service worker, so the page is not isolated, and `?scene=slab3d` or `?scene=slab3d150`
-chooses a 3D slab;
-those of the [viewer](viewer.md) (`?vars=`, `?pins=`, `?slice=`) apply to every run.
+chooses a 3D slab; those of the [viewer](viewer.md) (`?vars=`, `?pins=`, `?slice=`) apply to
+every run.
 
 ## The API under it
 

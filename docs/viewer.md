@@ -44,19 +44,21 @@ high in 130,505 tetrahedra, [Example studies](examples.md#3d-lobules)), 30 min w
 every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown on
 the slice across z at mid-height, z = 150 um ([3D results](#3d-results)), on S and P at 16 min as
 the 2D example. The site's build in CI runs it with the native slidesim on 2 processes of 2
-threads (2.2 min on 4 CPUs of a workstation, [The native 3D
-examples](results/2026-12-lobule-3d-examples.md); at most 20 min on the runner) and publishes its
-store beside the page, `viewer/app3d/example/result.zarr` (about 157 MB, at most 200 MB, most of it
-the cell values; the first view loads 2.7 MB: the mesh, S and P at the time shown, and their range
-over all times from the extents). Its element is that of the 2D page, and its links take the slice
-as well:
+threads against the debug-checked PETSc of CI (3.7 min on 4 CPUs of a workstation, 2.2 min with
+the optimized dependencies of [The native 3D examples](results/2026-12-lobule-3d-examples.md); at
+most 20 min on the runner) and publishes its store beside the page,
+`viewer/app3d/example/result.zarr` (about 157 MB, at most 200 MB, most of it the cell values; the
+first view loads 2.7 MB: the mesh, S and P at the time shown, and their range over all times from
+the extents). Its element is that of the 2D page, and its links take the slice as well:
 
 - [`viewer/app3d/?slice=x:0&time=960&vars=P`](viewer/app3d/index.html?slice=x:0&time=960&vars=P):
   P on the slice x = 0 through the central vein, from the portal walls to the central wall over the
   whole height;
-- [`viewer/app3d/?slice=y:0&time=1800&vars=protein`](viewer/app3d/index.html?slice=y:0&time=1800&vars=protein):
+- [`viewer/app3d/?slice=y:0&time=1800&vars=protein`][app3d-protein]:
   the zonated CYP2E1 of the cells on the slice y = 0, from 0.1 at the border of the lobule to 1 at
   the central vein.
+
+[app3d-protein]: viewer/app3d/index.html?slice=y:0&time=1800&vars=protein
 
 ## What it shows
 
@@ -144,7 +146,9 @@ once for all panels, and a new plane is a few dispatches, drawn by the same pass
 without a read-back but for the count of the cut tetrahedra (a slice which does not fit its
 buffers grows them and is made again before it is shown). A time step gathers the new values at
 the points of the slice without slicing again. A slider move on 10^6 tetrahedra is drawn in about
-16 ms on an integrated GPU ([The 3D renderer benchmark](results/2026-12-viewer-3d-benchmark.md)).
+20 ms on an integrated GPU ([The 3D viewer and the browser
+slab](results/2026-12-lobule-3d-viewer.md#the-slice-in-the-page)), the renderer chosen in [The 3D
+renderer benchmark](results/2026-12-viewer-3d-benchmark.md).
 The CPU slice of `viewer/src/slice/slice.ts` is the exact reference of the GPU's in the tests.
 
 ## URL parameters
@@ -178,9 +182,11 @@ The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
   chosen with the toggle of this documentation, else the system's.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
-opened from that field goes into the URL, so that a reload or a link shows it again. The live page
-takes `?vars=` and `?pins=` as well, not `?time=` (each run starts with the variables chosen and the
-points pinned, whose time courses grow as the frames are computed), and has parameters of its own,
+opened from that field opens as one of `?result=` (without the view of the page's example) and goes
+into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=` and
+`?slice=` as well, not `?time=` (each run starts with the variables chosen, the points pinned and
+the slice, the time courses growing as the frames are computed), and has parameters of its own,
+`?scene=slab3d` or `?scene=slab3d150` (the 3D slab of 75 um or of 150 um, [Lobule demo](demo.md)),
 `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
 times computed so far.
 
