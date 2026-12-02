@@ -200,17 +200,19 @@ impl OptionsScope {
         };
         let name = format!("-{}{name}", self.key);
         // PETSc marks nothing as used for a `PetscOptionsFindPair`, so the scope counts the
-        // reads of its caller itself (see `OptionsScope::unused_of`).
-        self.read.borrow_mut().insert(name.clone());
+        // reads of its caller itself (see `OptionsScope::unused_of`). Lower case, as PETSc
+        // matches option names: the scope's prefix keeps the case it was made with, and the
+        // name the caller asks for need not have it.
+        self.read.borrow_mut().insert(name.to_ascii_lowercase());
         get(&name)
     }
 
-    /// The options of `text` which nothing has read: their full names (`-prefix_name`), in the
-    /// order the scope set them. An option lands in the database whatever its name says, so this
-    /// is what tells a misspelt name (`-ksp_tyep`), a name which already carries the prefix
-    /// (`-u_ksp_type` under `u_`, set as `-u_u_ksp_type`), a name of another prefix, and an
-    /// option of a solver the options did not build (`-mg_coarse_pc_type` under `-pc_type
-    /// jacobi`) from one which did its work.
+    /// The options of `text` which nothing has read, named as `text` writes them (without the
+    /// prefix the scope adds), in the order the scope set them. An option lands in the database
+    /// whatever its name says, so this is what tells a misspelt name (`-ksp_tyep`), a name which
+    /// already carries the prefix (`-u_ksp_type` under `u_`, set as `-u_u_ksp_type`), a name of
+    /// another prefix, and an option of a solver the options did not build (`-mg_coarse_pc_type`
+    /// under `-pc_type jacobi`) from one which did its work.
     ///
     /// `text` is one of the texts the scope was made with, which is what restricts the answer to
     /// the options of one caller: a default the scope sets for every problem may be the option
@@ -223,8 +225,11 @@ impl OptionsScope {
     /// set up and have taken a step; before that the options of the later readers are still
     /// unused. The reads through [`OptionsScope::get`] count as reads here.
     ///
+    /// Collective on `comm`: an option one process read is read (`MPI_Allreduce`), so the
+    /// processes cannot disagree about what to do next.
+    ///
     /// Errors: PETSc cannot read `text` (`PETSC_ERR_ARG_WRONG`).
-    pub fn unused_of(&self, text: &str) -> Result<Vec<String>> {
+    pub fn unused_of(&self, text: &str, comm: &Comm<'_>) -> Result<Vec<String>> {
         let of_text: BTreeSet<String> = parse(&self.key, &[text])?
             .into_iter()
             .map(|(name, _)| name.to_ascii_lowercase())
@@ -234,14 +239,17 @@ impl OptionsScope {
         for name in &self.set {
             // PETSc stores the names without the leading '-' (`PetscOptionsSetValue` strips it).
             let bare = name.trim_start_matches('-');
-            if !of_text.contains(&bare.to_ascii_lowercase()) || read.contains(name) {
+            let lower = bare.to_ascii_lowercase();
+            if !of_text.contains(&lower) || read.contains(&format!("-{lower}")) {
                 continue;
             }
-            let bare = c_string(bare, "PETSc option")?;
             let mut used = false;
-            chk!(unsafe { sys::PetscOptionsUsed(null_mut(), bare.as_ptr(), &mut used) });
-            if !used {
-                unused.push(name.clone());
+            let c = c_string(bare, "PETSc option")?;
+            chk!(unsafe { sys::PetscOptionsUsed(null_mut(), c.as_ptr(), &mut used) });
+            if comm.max_int(sys::PetscInt::from(used))? == 0 {
+                // As the caller wrote it: the prefix is the scope's, and it keeps its length
+                // whatever its case.
+                unused.push(format!("-{}", &bare[self.key.len()..]));
             }
         }
         Ok(unused)

@@ -71,6 +71,11 @@ fn coarse_study(dir: &Path, refinements: u32) -> PathBuf {
     path
 }
 
+/// The two field study of the toy slide with cells, whose field ids are `S` and `P`.
+fn spt_study() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/cells_toy/spt.study.json")
+}
+
 fn lobule_study() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobule_toy/study.json")
 }
@@ -800,13 +805,21 @@ fn abort_keeps_the_monitor_output() {
 /// so without this a study is measured without the setting it asks for and nothing says so.
 #[test]
 fn a_study_option_no_solver_reads_fails_the_run() {
-    for (name, options) in [
+    for (name, options, dead) in [
         // The field's prefix is added by the problem: this is set as `-oxygen_oxygen_ksp_type`.
-        ("prefixed", "-oxygen_ksp_type bcgs"),
-        ("misspelt", "-ksp_tyep bcgs"),
-        ("another_field", "-substrate_ksp_type bcgs"),
+        ("prefixed", "-oxygen_ksp_type bcgs", "-oxygen_ksp_type"),
+        ("misspelt", "-ksp_tyep bcgs", "-ksp_tyep"),
+        (
+            "another_field",
+            "-substrate_ksp_type bcgs",
+            "-substrate_ksp_type",
+        ),
         // An option of a solver these options did not build.
-        ("absent_solver", "-pc_type jacobi -mg_levels_ksp_max_it 3"),
+        (
+            "absent_solver",
+            "-pc_type jacobi -mg_levels_ksp_max_it 3",
+            "-mg_levels_ksp_max_it",
+        ),
     ] {
         let dir = scratch(&format!(
             "a_study_option_no_solver_reads_fails_the_run_{name}"
@@ -828,10 +841,30 @@ fn a_study_option_no_solver_reads_fails_the_run() {
             .find(|l| l.starts_with("error: "))
             .unwrap_or_else(|| panic!("{name}: no error: {}", run.stderr));
         assert!(line.contains("no solver read"), "{name}: {line}");
-        assert!(line.contains("field 'oxygen'"), "{name}: {line}");
+        // Named as the study writes it, which is the text to go and correct.
+        assert!(line.contains(dead), "{name}: {dead} not in {line}");
         assert!(!run.stderr.contains("panicked"), "{name}: {}", run.stderr);
         println!("{name}: {line}");
     }
+}
+
+/// An option slidesim reads itself counts as read, under the prefix of every field of a study
+/// whose ids are upper case (`S` and `P` here). The prefix of a scope keeps the case it was made
+/// with and PETSc matches an option name without regard to case, so a read recorded in one case
+/// and an option set in another are the same option; counting them apart made
+/// `-afc_courant_limit`, which no PETSc solver reads, look dead and ended the run.
+#[test]
+fn an_option_slidesim_reads_is_not_dead_under_an_upper_case_field() {
+    let dir = scratch("an_option_slidesim_reads_is_not_dead_under_an_upper_case_field");
+    let study = variant(&spt_study(), &dir, "limit", |doc| {
+        assert_eq!(doc["fields"][0]["id"], "S");
+        assert_eq!(doc["fields"][1]["id"], "P");
+        doc["time"]["end"] = Value::from(30.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 15.0, 30.0]);
+        doc["solver"] = serde_json::json!({ "petsc_options": "-afc_courant_limit 2" });
+    });
+    let out = dir.join("limit");
+    assert_success(&slidesim(&args(&study, &out, &[])));
 }
 
 #[test]

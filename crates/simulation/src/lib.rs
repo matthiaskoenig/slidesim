@@ -67,7 +67,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ceed::Ceed;
 use cells::CellModel;
 use contracts::{
@@ -130,6 +130,17 @@ pub fn causes(e: &anyhow::Error) -> String {
         text.push_str(&cause);
     }
     text
+}
+
+/// The options no field read, from the options each field did not read (in its own order): an
+/// option of `solver.petsc_options` reaches the study where any one of its fields reads it, and
+/// the solvers of one field need not read what another's do. Keeps the order of the first field.
+fn dead_options(unused: Vec<Vec<String>>) -> Vec<String> {
+    let mut fields = unused.into_iter();
+    let first = fields.next().unwrap_or_default();
+    fields.fold(first, |dead, unused| {
+        dead.into_iter().filter(|o| unused.contains(o)).collect()
+    })
 }
 
 /// The error `e` of a step of the field `field` ([`Problem::step_to`]): as it is where it names
@@ -226,6 +237,9 @@ pub struct Simulation<'p> {
     /// Whether [`Simulation::next_output`] returned `None`: the summary of the whole run is
     /// complete.
     finished: bool,
+    /// Whether the options of `solver.petsc_options` have been checked to have reached a solver,
+    /// which the first advance does (see [`Simulation::check_options`]).
+    options_checked: bool,
 }
 
 impl<'p> Simulation<'p> {
@@ -363,6 +377,7 @@ impl<'p> Simulation<'p> {
             next: 0,
             current: None,
             finished: false,
+            options_checked: false,
         })
     }
 
@@ -463,14 +478,54 @@ impl<'p> Simulation<'p> {
     /// Collective.
     fn advance(&mut self, t: f64) -> Result<()> {
         match &mut self.coupled {
-            Some(coupled) => coupled.advance(&self.study, &mut self.problems, t, &mut self.phases),
+            Some(coupled) => {
+                coupled.advance(&self.study, &mut self.problems, t, &mut self.phases)?;
+            }
             None => {
                 for (field, problem) in self.study.fields.iter().zip(self.problems.iter_mut()) {
                     problem.step_to(t).map_err(|e| step_error(e, &field.id))?;
                 }
-                self.phases.end("transport")
+                self.phases.end("transport")?;
             }
         }
+        self.check_options()
+    }
+
+    /// Fails, once the fields have stepped, naming the options of `solver.petsc_options` which
+    /// no solver of any field read. PETSc sets an option whatever its name says and reports
+    /// nothing, so a name which already carries a field's prefix (these options are written
+    /// without it, since the problem of a field adds it), a misspelt name, a name of another
+    /// field and an option of a solver the options did not build would all be dropped in
+    /// silence, and the study would be measured without the setting it asks for.
+    ///
+    /// The one options string is given to every field, and the solvers of one field need not
+    /// read what another's do (the eigenvalue estimator of the smoothers is `cg` without
+    /// advection and `gmres` with it), so an option is dead only where no field read it. The
+    /// options of the solvers are read in their `SetFromOptions` and, for the ones a
+    /// preconditioner builds, in its `SetUp`, so this is after the first advance and not before.
+    /// Collective.
+    fn check_options(&mut self) -> Result<()> {
+        if self.options_checked {
+            return Ok(());
+        }
+        self.options_checked = true;
+        let mut unused = Vec::with_capacity(self.problems.len());
+        for problem in &self.problems {
+            unused.push(problem.unused_options()?);
+        }
+        let dead = dead_options(unused);
+        if dead.is_empty() {
+            return Ok(());
+        }
+        bail!(
+            "PETSc options of the study which no solver read: {}. They are set in the options \
+             database, so PETSc accepts them in silence and the fields are solved without them. \
+             The options of `solver.petsc_options` are written without the prefix of a field, \
+             which its problem adds (so `-ts_bdf_order 1`, not `-<field id>_ts_bdf_order 1`); a \
+             misspelt name, a name of another prefix, and an option of a solver these options \
+             did not build reach nothing either",
+            dead.join(" ")
+        )
     }
 
     /// The time the fields reached (s): 0 at the start, an output time after a
@@ -769,7 +824,9 @@ fn zonation_map(spec: &LobuleSpec, dimension: u8) -> Result<VertexMap> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OnEveryProcess, causes, quality_line, significant, step_error, zonation_map};
+    use super::{
+        OnEveryProcess, causes, dead_options, quality_line, significant, step_error, zonation_map,
+    };
     use contracts::{MeshSource, Scene};
     use mesher::{Lobules, Lobules3d, MeshQuality, Quality, TetQuality};
     use pde::PdeError;
@@ -921,5 +978,24 @@ mod tests {
         assert!(message.starts_with("field 'oxygen': "), "{message}");
         let message = causes(&step_error(diverged, "oxygen"));
         assert_eq!(message.matches("field 'oxygen'").count(), 1, "{message}");
+    }
+
+    /// An option reaches the study where any one field reads it: only the options no field read
+    /// are dead. One options string is given to every field, and the solvers of one field need
+    /// not read what another's do.
+    #[test]
+    fn dead_options_are_the_ones_no_field_read() {
+        let of = |o: &[&str]| o.iter().map(|o| (*o).to_string()).collect::<Vec<_>>();
+        // Read by no field, by the second alone, by the first alone.
+        let unused = vec![
+            of(&["-dead", "-read_by_the_second"]),
+            of(&["-dead", "-read_by_the_first"]),
+        ];
+        assert_eq!(dead_options(unused), of(&["-dead"]));
+        // One field: what it did not read is dead, in its order.
+        assert_eq!(dead_options(vec![of(&["-b", "-a"])]), of(&["-b", "-a"]));
+        // Every field read everything, and a study with no field at all.
+        assert!(dead_options(vec![of(&[]), of(&["-a"])]).is_empty());
+        assert!(dead_options(vec![]).is_empty());
     }
 }

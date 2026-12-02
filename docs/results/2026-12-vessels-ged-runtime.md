@@ -160,18 +160,20 @@ same mass, in both.
 
 The fix is not a check on the shape of the name, which would catch this one mistake and refuse
 the options of a field whose own id is `ts` or `pc`. PETSc marks an option used where a solver
-reads it, so the first step now asks it which options of `solver.petsc_options` nothing read and
-fails naming them (`OptionsScope::unused_of`). That catches a name which carries the prefix
-already, a misspelt name, a name of another field, and an option of a solver these options did
-not build, such as `-mg_coarse_pc_gamg_coarse_eq_limit` under `-pc_type jacobi`. A sweep for the
+reads it, so the run now asks, once its fields have taken their first steps, which options of
+`solver.petsc_options` nothing read, and ends naming them (`OptionsScope::unused_of`). That
+catches a name which carries the prefix already, a misspelt name, a name of another field, and an
+option of a solver these options did not build, such as `-mg_coarse_pc_gamg_coarse_eq_limit`
+under `-pc_type jacobi`. The one options string is given to every field, so an option is dead
+only where no field read it. A sweep for the
 original mistake found a third instance, the Courant limit of the high Peclet channel test in
 `crates/slidesim/tests/driven.rs`, which had been dead for as long; the two places which
 documented the prefixed form, `docs/methods/transport.md` and `docs/examples.md`, were wrong
 with it.
 
-**A study with cells could not change its time integration at all.** Written correctly,
-`-ts_bdf_order 1` does reach the solver, and the run then died partway through the second split
-step on every process:
+**A study with cells could not change its time integration, and under one the integral cannot
+follow it failed late and obscurely.** Written correctly, `-ts_bdf_order 1` does reach the
+solver, and the run then died partway through the second split step on every process:
 
 ```
 error: unsupported: the mass balance over an interval does not follow the time steps:

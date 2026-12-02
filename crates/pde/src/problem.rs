@@ -311,8 +311,9 @@ pub struct Exchanged {
 /// followed; `-ts_bdf_order 1` keeps [`Problem::interval_balance`] and [`Problem::time_means`],
 /// which follow the steps of BDF of order 1 and 2, and a time integration they cannot follow
 /// (`-ts_type cn`, `-ts_bdf_order 3`) gives neither ([`Problem::without_interval_balance`] says
-/// why). An option of `solver.petsc_options` which no solver reads fails the first step, so a
-/// study is never measured without a setting it asks for.
+/// why). [`Problem::unused_options`] names the options of `solver.petsc_options` which no solver
+/// of this field read, for the caller which holds every field of a study to end the run over, so
+/// a study is never measured without a setting it asks for.
 ///
 /// Processes: the limiter takes the bounds of every node from its neighbours on every process, and
 /// each edge's flux is computed once, by the process which owns the edge, so the discrete equations
@@ -401,10 +402,9 @@ pub struct Problem {
     carried_mark: Vec<f64>,
     /// The time of the last [`Problem::start_carried`] (s), the start of [`Problem::time_means`].
     carried_t: f64,
-    /// The options of the caller (`SolverSpec::petsc_options`), which the first step checks
-    /// reached a solver, and `false` until it has (see [`Problem::check_options`]).
+    /// The options of the caller (`SolverSpec::petsc_options`), which
+    /// [`Problem::unused_options`] reports the unread ones of.
     petsc_options: String,
-    options_checked: bool,
     /// Dropped after the `TS`, which may read options until it is destroyed.
     options: OptionsScope,
 }
@@ -777,7 +777,6 @@ impl Problem {
             carried_mark: Vec::new(),
             carried_t: 0.0,
             petsc_options: solver.petsc_options.clone(),
-            options_checked: false,
             options,
         };
         problem.mark.mass = problem.total_mass()?;
@@ -1294,42 +1293,30 @@ impl Problem {
                 value,
             });
         }
-        let stepped = self.solve_to(t).and_then(|()| self.check_options());
+        let stepped = self.solve_to(t);
         if let Err(e) = &stepped {
             self.failure = Some(e.to_string());
         }
         stepped
     }
 
-    /// Fails, once, naming the options of `SolverSpec::petsc_options` which nothing read. PETSc
-    /// sets an option whatever its name says and reports nothing, so a name which already
-    /// carries the field's prefix (these options are written without it), a misspelt name, a
-    /// name of another field and an option of a solver the options did not build would all be
-    /// dropped in silence, and a study would be measured without the setting it asks for. The
-    /// defaults of the problem are not checked: one of them is an option of BDF, and the options
-    /// may choose another time integration. The options of the solvers are read in their
-    /// `SetFromOptions` and, for the ones a preconditioner builds, in its `SetUp`, so this runs
-    /// after the first step and not before.
-    fn check_options(&mut self) -> Result<()> {
-        if self.options_checked {
-            return Ok(());
-        }
-        self.options_checked = true;
-        let unused = self.options.unused_of(&self.petsc_options)?;
-        if unused.is_empty() {
-            return Ok(());
-        }
-        let names = unused.join(" ");
-        // The id was checked to be an options prefix when the problem was made.
-        let prefix = format!("{}_", self.id);
-        Err(PdeError::Unsupported(format!(
-            "PETSc options which no solver read: {names}. They are set in the options database, \
-             so PETSc accepts them in silence and the field is solved without them. The options \
-             of a field are written without its prefix '{prefix}', which the problem adds (so \
-             '-ts_bdf_order 1', not '-{prefix}ts_bdf_order 1'); a misspelt name, a name of \
-             another field, and an option of a solver these options did not build reach nothing \
-             either"
-        )))
+    /// The options of `SolverSpec::petsc_options` which no solver of this field read, named as
+    /// the study writes them. PETSc sets an option whatever its name says and reports nothing,
+    /// so a name which already carries the field's prefix (these options are written without
+    /// it), a misspelt name, a name of another field and an option of a solver the options did
+    /// not build are all dropped in silence, and the field is solved without them.
+    ///
+    /// The defaults of the problem are not checked: one of them is an option of BDF, and the
+    /// options may choose another time integration. The options of the solvers are read in their
+    /// `SetFromOptions` and, for the ones a preconditioner builds, in its `SetUp`, so ask this
+    /// once the field has taken a step and not before. One options string is given to every
+    /// field of a study, and the solvers of one field need not read what another's do, so an
+    /// option is reached by the study if any field read it: it is the caller which holds every
+    /// field that decides. Collective.
+    pub fn unused_options(&self) -> Result<Vec<String>> {
+        self.options
+            .unused_of(&self.petsc_options, &self.disc.dm().comm())
+            .map_err(Into::into)
     }
 
     /// [`PdeError::Poisoned`] if the time integration failed earlier.
