@@ -1,7 +1,10 @@
 // The iso-surfaces by marching tetrahedra on the CPU (src/gpu3d/iso.ts), the exact reference of
-// the GPU's (iso-pass.ts): the cases of one tetrahedron, the plane of a linear field on the Kuhn
-// box of the 3D fixture (at a level between the vertices' values and at one through vertices,
-// edges and faces), the triangles turned towards the larger values, and missing values.
+// the GPU's (iso-pass.ts): the cases of one tetrahedron; on the Kuhn box of the 3D fixture the
+// plane of a linear field at a level between the vertices' values (x + 2 y + 3 z, n = 4) and at
+// levels on the grid, where the plane passes through vertices only (x + 2 y + 3 z, n = 6), along
+// edges (x + y) or along whole faces (x); a ridge and a valley of the field on the level (each
+// face drawn once); no triangle of no area; the triangles turned towards the larger values, and
+// missing values.
 import { describe, expect, it } from 'vitest'
 import { BOX3D_SIDE, box3dMesh } from '../scripts/fixture-result'
 import { isoPoints, isoTriangles } from '../src/gpu3d/iso'
@@ -30,6 +33,52 @@ const TET = {
   cells: Uint32Array.of(0, 1, 2, 3),
 }
 
+/** The Kuhn box of `n` cubes per side and `f` at its vertices. */
+function boxField(n: number, f: (x: number, y: number, z: number) => number) {
+  const { vertices, cells } = box3dMesh(n)
+  const nodal = new Float64Array(vertices.length / 3)
+  for (let v = 0; v < nodal.length; v++) {
+    nodal[v] = f(vertices[3 * v] ?? 0, vertices[3 * v + 1] ?? 0, vertices[3 * v + 2] ?? 0)
+  }
+  return { mesh: { vertices, cells }, nodal }
+}
+
+/**
+ * The iso-surface of `f` at `level` on the box of `n` is a plane of normal `normal` and `area`:
+ * each vertex on it, the area exact, each triangle of some area, none twice, each turned along
+ * `normal`.
+ */
+function expectPlane(
+  n: number,
+  f: (x: number, y: number, z: number) => number,
+  level: number,
+  normal: [number, number, number],
+  area: number,
+): Float64Array {
+  const { mesh, nodal } = boxField(n, f)
+  const points = isoPoints(mesh, nodal, level)
+  expect(points.length).toBeGreaterThan(0)
+  const scale = Math.max(Math.abs(level), 1)
+  for (let k = 0; k < points.length; k += 3) {
+    const value = f(points[k] ?? NaN, points[k + 1] ?? NaN, points[k + 2] ?? NaN)
+    expect(Math.abs(value - level) / scale).toBeLessThan(1e-9)
+  }
+  expect(Math.abs(areaOf(points) - area) / area).toBeLessThan(1e-9)
+  const seen = new Set<string>()
+  for (let t = 0; t < points.length / 9; t++) {
+    const c = crossOf(points, t)
+    expect(Math.hypot(...c)).toBeGreaterThan(0)
+    expect(c[0] * normal[0] + c[1] * normal[1] + c[2] * normal[2]).toBeGreaterThan(0)
+    const key = [0, 1, 2]
+      .map((k) => [...points.subarray(9 * t + 3 * k, 9 * t + 3 * k + 3)].join(','))
+      .sort()
+      .join(';')
+    expect(seen.has(key)).toBe(false)
+    seen.add(key)
+  }
+  return points
+}
+
 describe('isoPoints', () => {
   it('a vertex apart gives a triangle, two apart a quad', () => {
     // f = x: the vertex (1, 0, 0) above 0.5
@@ -44,6 +93,28 @@ describe('isoPoints', () => {
     expect(areaOf(two)).toBeCloseTo(Math.SQRT2 / 4, 14)
   })
 
+  it('a cut through vertices on the level gives no triangle of no area', () => {
+    // a vertex on the level, one below: the triangle of the other two edges and the vertex
+    expect(isoPoints(TET, Float64Array.of(0, 1, 0.5, 1), 0.5).length).toBe(9)
+    // two below, two above of which one on the level: the quad's triangle of no area dropped
+    expect(isoPoints(TET, Float64Array.of(0, 0, 1, 0.5), 0.5).length).toBe(9)
+    // the only one above on the level, or an edge on it with the others below: nothing
+    expect(isoPoints(TET, Float64Array.of(0, 0.5, 0, 0), 0.5).length).toBe(0)
+    expect(isoPoints(TET, Float64Array.of(0, 0.5, 0.5, 0), 0.5).length).toBe(0)
+  })
+
+  it('a face on the level is drawn, whichever side the fourth vertex is', () => {
+    expect(areaOf(isoPoints(TET, Float64Array.of(0, 0.5, 0.5, 0.5), 0.5))).toBeCloseTo(
+      Math.sqrt(3) / 2,
+      14,
+    )
+    const above = isoPoints(TET, Float64Array.of(1, 0.5, 0.5, 0.5), 0.5)
+    expect(areaOf(above)).toBeCloseTo(Math.sqrt(3) / 2, 14)
+    // turned towards the larger values: towards the origin
+    const [a, b, c] = crossOf(above, 0)
+    expect(a + b + c).toBeLessThan(0)
+  })
+
   it('a level outside the values draws nothing', () => {
     expect(isoPoints(TET, Float64Array.of(0, 1, 1, 0), 1.5).length).toBe(0)
     expect(isoPoints(TET, Float64Array.of(0, 1, 1, 0), -0.5).length).toBe(0)
@@ -54,47 +125,48 @@ describe('isoPoints', () => {
     expect(isoPoints(TET, Float64Array.of(0, 1, Infinity, 0), 0.5).length).toBe(0)
   })
 
-  // between the vertices' values (h = 150) and through vertices, edges and faces (h = 100)
-  for (const n of [4, 6]) {
-    it(`iso of a linear field is the exact plane (n = ${String(n)})`, () => {
-      const { vertices, cells } = box3dMesh(n)
-      const V = vertices.length / 3
-      const f = (x: number, y: number, z: number) => x + 2 * y + 3 * z
-      const nodal = new Float64Array(V)
-      for (let v = 0; v < V; v++) {
-        nodal[v] = f(vertices[3 * v] ?? 0, vertices[3 * v + 1] ?? 0, vertices[3 * v + 2] ?? 0)
-      }
-      const level = 1000
-      const points = isoPoints({ vertices, cells }, nodal, level)
-      expect(points.length).toBeGreaterThan(0)
-      for (let k = 0; k < points.length; k += 3) {
-        const value = f(points[k] ?? NaN, points[k + 1] ?? NaN, points[k + 2] ?? NaN)
-        expect(Math.abs(value - level) / level).toBeLessThan(1e-9)
-      }
-      // the plane in the cube: x + 2 y <= 1000 in the square below it (z from 0 to 600 there),
-      // 210,000 um^2, lifted by |(1, 2, 3)| / 3
-      const exact = ((1000 * L - (L * L) / 2) / 2) * (Math.sqrt(14) / 3)
-      expect(Math.abs(areaOf(points) - exact) / exact).toBeLessThan(1e-9)
-      // each triangle turned towards the larger values (counterclockwise seen from there)
-      for (let t = 0; t < points.length / 9; t++) {
-        const [a, b, c] = crossOf(points, t)
-        expect(a + 2 * b + 3 * c).toBeGreaterThanOrEqual(0)
-      }
-    })
-  }
+  // the plane x + 2 y <= level in the square below it (z from 0 to 600 there), lifted by
+  // |(1, 2, 3)| / 3
+  const tilted = (level: number) => ((level * L - (L * L) / 2) / 2) * (Math.sqrt(14) / 3)
+  const linear = (x: number, y: number, z: number) => x + 2 * y + 3 * z
+
+  it('iso of a linear field is the exact plane (n = 4: between the values)', () => {
+    expectPlane(4, linear, 1000, [1, 2, 3], tilted(1000))
+  })
+
+  it('iso of a linear field is the exact plane (n = 6: through vertices)', () => {
+    expectPlane(6, linear, 1000, [1, 2, 3], tilted(1000))
+  })
+
+  it('iso of a linear field is the exact plane (along edges)', () => {
+    // x + y = 600 through the vertices i + j = 4 and the edges along z between them
+    expectPlane(4, (x, y) => x + y, 600, [1, 1, 0], L * L * Math.SQRT2)
+  })
+
+  it('iso of a linear field is the exact plane (along faces)', () => {
+    // x = 300: the faces of the cubes there, 2 triangles per square, each once
+    const points = expectPlane(4, (x) => x, 300, [1, 0, 0], L * L)
+    expect(points.length / 9).toBe(2 * 4 * 4)
+  })
+
+  it('a ridge and a valley on the level draw each face once', () => {
+    // below on both sides of x = 300, then above on both sides
+    const ridge = expectPlane(4, (x) => -Math.abs(x - 300), 0, [1, 0, 0], L * L)
+    expect(ridge.length / 9).toBe(2 * 4 * 4)
+    // drawn by the tetrahedra of smaller index (x < 300), towards their larger values
+    const valley = expectPlane(4, (x) => Math.abs(x - 300), 0, [-1, 0, 0], L * L)
+    expect(valley.length / 9).toBe(2 * 4 * 4)
+  })
 })
 
 describe('isoTriangles', () => {
   it('is the f32 of the exact points', () => {
-    const { vertices, cells } = box3dMesh(3)
-    const V = vertices.length / 3
-    const nodal = new Float64Array(V)
-    for (let v = 0; v < V; v++) {
-      const [x = 0, y = 0, z = 0] = vertices.subarray(3 * v, 3 * v + 3)
-      nodal[v] = (x - 300) ** 2 + (y - 300) ** 2 + (z - 300) ** 2
-    }
-    const exact = isoPoints({ vertices, cells }, nodal, 200 ** 2)
-    const triangles = isoTriangles({ vertices, cells }, nodal, 200 ** 2)
+    const { mesh, nodal } = boxField(
+      3,
+      (x, y, z) => (x - 300) ** 2 + (y - 300) ** 2 + (z - 300) ** 2,
+    )
+    const exact = isoPoints(mesh, nodal, 200 ** 2)
+    const triangles = isoTriangles(mesh, nodal, 200 ** 2)
     expect(triangles).toBeInstanceOf(Float32Array)
     expect([...triangles]).toEqual([...Float32Array.from(exact)])
   })

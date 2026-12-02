@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { box3dMesh } from '../scripts/fixture-result'
 import { vertexAverage } from '../src/gpu3d/average'
+import { vertexTets } from '../src/gpu3d/average-pass'
 
 describe('vertexAverage', () => {
   it('average of a constant is the constant', () => {
@@ -41,5 +42,23 @@ describe('vertexAverage', () => {
     const cells = Uint32Array.of(0, 1, 2, 3)
     const nodal = vertexAverage({ vertices, cells }, Float64Array.of(4))
     expect([...nodal]).toEqual([4, 4, 4, 4])
+  })
+})
+
+describe('vertexTets', () => {
+  it('lists the tetrahedra around each vertex, each once, in order', () => {
+    const { vertices, cells } = box3dMesh(2)
+    const { offsets, tets } = vertexTets({ vertices, cells })
+    const V = vertices.length / 3
+    expect(offsets.length).toBe(V + 1)
+    expect(offsets[V]).toBe(cells.length)
+    for (let v = 0; v < V; v++) {
+      const around = [...tets.subarray(offsets[v] ?? 0, offsets[v + 1] ?? 0)]
+      const expected: number[] = []
+      for (let c = 0; c < cells.length / 4; c++) {
+        if (cells.subarray(4 * c, 4 * c + 4).includes(v)) expected.push(c)
+      }
+      expect(around).toEqual(expected)
+    }
   })
 })

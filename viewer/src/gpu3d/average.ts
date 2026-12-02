@@ -17,19 +17,16 @@ export function vertexAverage(
   if (cells.length !== N) {
     throw new Error(`${String(cells.length)} cell values for ${String(N)} tetrahedra`)
   }
+  const volumes = tetVolumes(mesh)
   const sum = new Float64Array(V)
   const weight = new Float64Array(V)
-  // of the cells of no volume: the fallback of a vertex which has only those
+  // the plain sum and count of the cells around each vertex: its mean when they have no volume
   const plainSum = new Float64Array(V)
   const plainCount = new Uint32Array(V)
   for (let c = 0; c < N; c++) {
     const value = cells[c] ?? NaN
     if (!Number.isFinite(value)) continue
-    const a = tets[4 * c] ?? 0
-    const b = tets[4 * c + 1] ?? 0
-    const d = tets[4 * c + 2] ?? 0
-    const e = tets[4 * c + 3] ?? 0
-    const volume = Math.abs(volume6(vertices, a, b, d, e))
+    const volume = volumes[c] ?? 0
     for (let k = 0; k < 4; k++) {
       const v = tets[4 * c + k] ?? 0
       sum[v] = (sum[v] ?? 0) + volume * value
@@ -46,6 +43,17 @@ export function vertexAverage(
     else out[v] = count > 0 ? (plainSum[v] ?? 0) / count : NaN
   }
   return out
+}
+
+/** The volume of each tetrahedron of `mesh`, um^3 (`[N]`, of either orientation). */
+export function tetVolumes(mesh: Pick<Mesh, 'vertices' | 'cells'>): Float64Array {
+  const { vertices, cells } = mesh
+  const volumes = new Float64Array(cells.length / 4)
+  for (let c = 0; c < volumes.length; c++) {
+    const [a = 0, b = 0, d = 0, e = 0] = cells.subarray(4 * c, 4 * c + 4)
+    volumes[c] = Math.abs(volume6(vertices, a, b, d, e)) / 6
+  }
+  return volumes
 }
 
 /** Six times the signed volume of the tetrahedron `(a, b, d, e)`. */

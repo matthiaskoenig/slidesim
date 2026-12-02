@@ -5,34 +5,58 @@
 // draw; the level of each vertex says its colour.
 //
 // For the renderer, which draws them:
-// - `vertices`: 2 vec4f per vertex, 3 vertices per triangle (a triangle list, no index buffer):
-//   `(x, y, z, level)`, the position in um relative to `slicer.centre` and the index of its level
-//   in the `levels` of `extract` (as f32: 0, 1, ...), then `(nx, ny, nz, 0)`, the unit normal of
-//   the field's gradient in its tetrahedron (towards the larger values; the same for the
-//   triangles of a tetrahedron and level). Stride 32 bytes: a vertex buffer of two `float32x4`
-//   attributes at offsets 0 and 16, or a storage buffer read by `vertex_index`.
+// - `vertices`: a triangle list (no index buffer), 16 bytes per vertex (shaders/iso-vertex.wgsl,
+//   exported as `ISO_VERTEX_WGSL` for the renderer's shader): the position, f32 x, y, z in um
+//   relative to `slicer.centre`, then a u32 packing the index of its level in the `levels` of
+//   `extract` (`iso_level`) and the unit normal of the field's gradient in its tetrahedron,
+//   towards the larger values (`iso_normal`; the same for every triangle of a tetrahedron, at
+//   any level). A vertex buffer of `float32x3` at 0 and `uint32` at 12, or a storage buffer of
+//   `array<vec4u>` read by `vertex_index`.
 // - `args`: the indirect arguments of `drawIndirect(args, 0)`, `[3 triangles, 1, 0, 0]`.
 // - Each triangle is counterclockwise seen from the side of the larger values: with culling off,
 //   `front_facing` says which side the camera sees.
 // - `version` grows whenever `vertices` is a new buffer (the extraction outgrew it): bind it again.
+// - `truncated`: the triangles asked for did not fit within the device's limits (`limit`); the
+//   buffer holds those which did, drawable, and the panel should say that the surface is cut
+//   short.
 //
 // `extract` dispatches and reads back how many triangles were asked for; when they did not fit,
-// the buffer grows (by half again) and the extraction runs again, so that an extraction settled
-// is never a truncated one (as the slicer's `sliceTo`). Until it settled, the buffers hold a
-// partial one: draw after `extract` resolved.
+// the buffer grows (by half again, up to the limit) and the extraction runs again, so that an
+// extraction settled is complete unless `truncated`. Until it settled, the buffers hold a partial
+// one: draw after `extract` resolved. A face lying on a level is drawn once (iso.ts): when an
+// extraction meets such faces, a pass enters them in a table first and the extraction runs again;
+// the next extractions do so at once as long as they meet some.
 import type { GpuSlicer } from '../slice/gpu-slice'
 import code from './shaders/iso.wgsl?raw'
+import vertexCode from './shaders/iso-vertex.wgsl?raw'
+
+/** The WGSL of a vertex of `IsoPass.vertices`: `iso_level` and `iso_normal` of its packed u32. */
+export const ISO_VERTEX_WGSL = vertexCode
 
 /** The levels one extraction takes at most (a vec4f of the shader's parameters). */
 export const MAX_LEVELS = 4
 
 const WORKGROUP = 256
-/** Bytes per triangle: 3 vertices of 2 vec4f. */
-const TRIANGLE_BYTES = 3 * 2 * 16
+/** Bytes per triangle: 3 vertices of 16 bytes. */
+const TRIANGLE_BYTES = 3 * 16
+/** The entries of the table of the faces on a level at first. */
+const TABLE_ENTRIES = 4096
+/** iso-vertex.wgsl `ISO_NORMAL_SCALE`. */
+const NORMAL_SCALE = 8191
 
 interface Wanted {
   values: GPUBuffer
   levels: number[]
+}
+
+/** The vertices of an extraction read back. */
+export interface IsoVertices {
+  /** `[3k, 3]` xyz um relative to the slicer's centre. */
+  positions: Float32Array
+  /** `[3k, 3]` the unit normals. */
+  normals: Float32Array
+  /** `[3k]` the index of each vertex's level. */
+  levels: Uint8Array
 }
 
 /** The tetrahedra of the slicer on the GPU (`[N]` vec4u) and their count. */
@@ -44,20 +68,48 @@ function tetrahedraOf(slicer: GpuSlicer): { cells: GPUBuffer; count: number } {
   /* eslint-enable @typescript-eslint/dot-notation */
 }
 
+/** The smallest power of two at least `n` (and 2). */
+function pow2(n: number): number {
+  return 2 ** Math.ceil(Math.log2(Math.max(n, 2)))
+}
+
+/** The level index of a packed vertex (iso-vertex.wgsl `iso_level`). */
+export function isoLevel(packed: number): number {
+  return packed >>> 28
+}
+
+/** The unit normal of a packed vertex (iso-vertex.wgsl `iso_normal`). */
+export function isoNormal(packed: number): [number, number, number] {
+  const ex = (packed & 0x3fff) / NORMAL_SCALE - 1
+  const ey = ((packed >>> 14) & 0x3fff) / NORMAL_SCALE - 1
+  let [x, y] = [ex, ey]
+  const z = 1 - Math.abs(ex) - Math.abs(ey)
+  if (z < 0) {
+    x = (1 - Math.abs(ey)) * (ex >= 0 ? 1 : -1)
+    y = (1 - Math.abs(ex)) * (ey >= 0 ? 1 : -1)
+  }
+  const length = Math.hypot(x, y, z)
+  return [x / length, y / length, z / length]
+}
+
 export class IsoPass {
   /** The vertices of the triangles of the last extraction (see above). */
   vertices!: GPUBuffer
   /**
-   * The indirect arguments of the draw: `[vertices, 1, 0, 0]`, and the triangles asked for in
-   * the fifth word.
+   * The indirect arguments of the draw: `[vertices, 1, 0, 0]`, then the triangles asked for and
+   * the tetrahedra of a face on a level met (`iso_tets`).
    */
   readonly args: GPUBuffer
   /** Grows by one whenever `vertices` is a new buffer: the passes bind it again. */
   version = 0
   /** The triangles `vertices` holds. */
   capacity: number
-  /** The triangles of the extraction settled last (`extract`), over all its levels. */
+  /** The most triangles `vertices` may hold: the device's limits on a buffer. */
+  limit: number
+  /** The triangles of the extraction settled last (`extract`) which the buffer holds. */
   triangles = 0
+  /** The triangles the extraction settled last asked for: more than `triangles` if truncated. */
+  asked = 0
   /** The levels of the extraction settled last. */
   levels: readonly number[] = []
   private readonly device: GPUDevice
@@ -66,25 +118,52 @@ export class IsoPass {
   private readonly count: number
   private readonly params: GPUBuffer
   private readonly readback: GPUBuffer
-  private readonly pipelines: { iso: GPUComputePipeline; finish: GPUComputePipeline }
+  private readonly pipelines: Record<'faces' | 'tets' | 'finish', GPUComputePipeline>
   private readonly finishGroup: GPUBindGroup
-  /** The bind group of the last values and buffers bound. */
-  private group: { values: GPUBuffer; version: number; group: GPUBindGroup } | undefined
+  private table!: GPUBuffer
+  /** The bind groups of the last values and buffers bound. */
+  private groups:
+    | {
+        values: GPUBuffer
+        version: number
+        table: GPUBuffer
+        faces: GPUBindGroup
+        tets: GPUBindGroup
+      }
+    | undefined
+  /**
+   * Whether the last extraction had faces on its levels: the next one enters them in the table
+   * first (else it finds out and runs again).
+   */
+  private faces = false
   private wanted: Wanted | undefined
   private running: Promise<number> | undefined
   private destroyed = false
 
   /**
    * The iso-surfaces on `slicer`'s mesh, of `capacity` triangles at first (default: as many as
-   * the slicer's estimate of a plane's cut, twice).
+   * the slicer's estimate of a plane's cut, twice), at most `maxTriangles` (default and at most:
+   * the device's limits).
    */
-  constructor(device: GPUDevice, slicer: GpuSlicer, capacity?: number) {
+  constructor(
+    device: GPUDevice,
+    slicer: GpuSlicer,
+    options: { capacity?: number; maxTriangles?: number } = {},
+  ) {
     this.device = device
     this.coords = slicer.coords
     const { cells, count } = tetrahedraOf(slicer)
     this.cells = cells
     this.count = count
-    this.capacity = capacity ?? Math.max(4096, Math.ceil(16 * count ** (2 / 3)))
+    const { maxStorageBufferBindingSize, maxBufferSize } = device.limits
+    this.limit = Math.min(
+      Math.floor(Math.min(maxStorageBufferBindingSize, maxBufferSize) / TRIANGLE_BYTES),
+      options.maxTriangles ?? Infinity,
+    )
+    this.capacity = Math.min(
+      options.capacity ?? Math.max(4096, Math.ceil(16 * count ** (2 / 3))),
+      this.limit,
+    )
     this.params = device.createBuffer({
       label: 'iso params',
       size: 32,
@@ -92,7 +171,7 @@ export class IsoPass {
     })
     this.args = device.createBuffer({
       label: 'iso draw args',
-      size: 5 * 4,
+      size: 6 * 4,
       usage:
         GPUBufferUsage.STORAGE |
         GPUBufferUsage.INDIRECT |
@@ -101,17 +180,21 @@ export class IsoPass {
     })
     this.readback = device.createBuffer({
       label: 'iso triangles asked',
-      size: 4,
+      size: 8,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
-    const module = device.createShaderModule({ label: 'iso', code })
+    const module = device.createShaderModule({ label: 'iso', code: `${vertexCode}\n${code}` })
     const pipeline = (entryPoint: string) =>
       device.createComputePipeline({
         label: `iso ${entryPoint}`,
         layout: 'auto',
         compute: { module, entryPoint },
       })
-    this.pipelines = { iso: pipeline('iso_tets'), finish: pipeline('finish_iso') }
+    this.pipelines = {
+      faces: pipeline('iso_faces'),
+      tets: pipeline('iso_tets'),
+      finish: pipeline('finish_iso'),
+    }
     this.finishGroup = device.createBindGroup({
       label: 'iso finish',
       layout: this.pipelines.finish.getBindGroupLayout(0),
@@ -120,15 +203,22 @@ export class IsoPass {
         { binding: 4, resource: { buffer: this.args } },
       ],
     })
-    this.allocate()
+    this.table = this.makeTable(TABLE_ENTRIES)
+    this.vertices = this.makeVertices(this.capacity)
+    this.version++
+  }
+
+  /** Whether the extraction settled last asked for more triangles than the limit. */
+  get truncated(): boolean {
+    return this.asked > this.triangles
   }
 
   /**
    * Extracts the iso-surfaces of the nodal values `values` (`[V]` f32 as the slicer takes them,
-   * `GpuSliceColours.inputs`: missing values below its `MISSING`) at `levels` (1 to
-   * `MAX_LEVELS`; none: nothing) and resolves, once they fitted, to their triangles over all
-   * levels. A call while one is under way takes its place: both resolve once the last one asked
-   * for has settled.
+   * `GpuSliceColours.inputs`: missing values below its `MISSING`) at `levels` (0 to
+   * `MAX_LEVELS`; none: nothing) and resolves, once they fitted (or reached the limit), to the
+   * triangles drawn over all levels. A call while one is under way takes its place: both resolve
+   * once the last one asked for has settled. After `destroy()`, resolves 0.
    */
   extract(values: GPUBuffer, levels: readonly number[]): Promise<number> {
     if (levels.length > MAX_LEVELS) {
@@ -145,16 +235,29 @@ export class IsoPass {
     for (;;) {
       const wanted = this.wanted
       if (this.gone() || !wanted) return 0
-      this.dispatch(wanted)
-      const asked = await this.asked()
-      if (this.gone()) return 0
-      if (asked > this.capacity) {
-        this.grow(asked)
+      const faces = this.faces
+      this.dispatch(wanted, faces)
+      const read = await this.readAsked()
+      if (!read || this.gone()) return 0
+      const [asked, onLevel] = read
+      // faces on a level: drawn once only after the pass which enters them in the table
+      this.faces = onLevel > 0
+      if (this.faces && (!faces || 2 * onLevel > this.table.size / 4)) {
+        if (2 * onLevel > this.table.size / 4) {
+          this.table.destroy()
+          this.table = this.makeTable(pow2(4 * onLevel))
+        }
         continue
       }
-      this.triangles = asked
+      if (asked > this.capacity && this.capacity < this.limit) {
+        const grown = await this.grow(Math.min(Math.ceil(1.5 * asked), this.limit))
+        if (this.gone()) return 0
+        if (grown) continue
+      }
+      this.asked = asked
+      this.triangles = Math.min(asked, this.capacity)
       this.levels = wanted.levels
-      if (this.wanted === wanted) return asked
+      if (this.wanted === wanted) return this.triangles
     }
   }
 
@@ -163,21 +266,26 @@ export class IsoPass {
     return this.destroyed
   }
 
-  private dispatch({ values, levels }: Wanted): void {
+  /** Runs `iso_faces` before the pass when `faces` (the extraction has faces on its levels). */
+  private dispatch({ values, levels }: Wanted, faces: boolean): void {
     const { queue } = this.device
     const p = new ArrayBuffer(32)
-    new Uint32Array(p, 0, 3).set([this.count, this.capacity, levels.length])
+    new Uint32Array(p, 0, 4).set([this.count, this.capacity, levels.length, this.table.size / 4])
     new Float32Array(p, 16, 4).set(levels)
     queue.writeBuffer(this.params, 0, p)
-    queue.writeBuffer(this.args, 0, Uint32Array.of(0, 1, 0, 0, 0))
+    queue.writeBuffer(this.args, 0, Uint32Array.of(0, 1, 0, 0, 0, 0))
     const encoder = this.device.createCommandEncoder({ label: 'iso' })
+    encoder.clearBuffer(this.table)
     const pass = encoder.beginComputePass({ label: 'iso' })
     const groups = levels.length > 0 ? Math.ceil(this.count / WORKGROUP) : 0
     if (groups > 0) {
       const x = Math.min(groups, 65535)
-      pass.setPipeline(this.pipelines.iso)
-      pass.setBindGroup(0, this.bindGroup(values))
-      pass.dispatchWorkgroups(x, Math.ceil(groups / x))
+      const bound = this.bindGroups(values)
+      for (const name of faces ? (['faces', 'tets'] as const) : (['tets'] as const)) {
+        pass.setPipeline(this.pipelines[name])
+        pass.setBindGroup(0, bound[name])
+        pass.dispatchWorkgroups(x, Math.ceil(groups / x))
+      }
     }
     pass.setPipeline(this.pipelines.finish)
     pass.setBindGroup(0, this.finishGroup)
@@ -186,60 +294,115 @@ export class IsoPass {
     queue.submit([encoder.finish()])
   }
 
-  private bindGroup(values: GPUBuffer): GPUBindGroup {
-    if (this.group?.values === values && this.group.version === this.version) {
-      return this.group.group
+  private bindGroups(values: GPUBuffer): { faces: GPUBindGroup; tets: GPUBindGroup } {
+    const g = this.groups
+    if (g?.values === values && g.version === this.version && g.table === this.table) return g
+    const bind = (name: 'faces' | 'tets', buffers: [number, GPUBuffer][]) =>
+      this.device.createBindGroup({
+        label: `iso ${name}`,
+        layout: this.pipelines[name].getBindGroupLayout(0),
+        entries: buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+      })
+    const shared: [number, GPUBuffer][] = [
+      [0, this.params],
+      [2, this.cells],
+      [3, values],
+      [6, this.table],
+    ]
+    const groups = {
+      values,
+      version: this.version,
+      table: this.table,
+      faces: bind('faces', shared),
+      tets: bind('tets', [...shared, [1, this.coords], [4, this.args], [5, this.vertices]]),
     }
-    const group = this.device.createBindGroup({
-      label: 'iso',
-      layout: this.pipelines.iso.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.params } },
-        { binding: 1, resource: { buffer: this.coords } },
-        { binding: 2, resource: { buffer: this.cells } },
-        { binding: 3, resource: { buffer: values } },
-        { binding: 4, resource: { buffer: this.args } },
-        { binding: 5, resource: { buffer: this.vertices } },
-      ],
-    })
-    this.group = { values, version: this.version, group }
-    return group
-  }
-
-  /** The triangles the last extraction asked for, read back. */
-  private async asked(): Promise<number> {
-    const encoder = this.device.createCommandEncoder({ label: 'iso triangles asked' })
-    encoder.copyBufferToBuffer(this.args, 16, this.readback, 0, 4)
-    this.device.queue.submit([encoder.finish()])
-    await this.readback.mapAsync(GPUMapMode.READ)
-    const asked = new Uint32Array(this.readback.getMappedRange())[0] ?? 0
-    this.readback.unmap()
-    return asked
-  }
-
-  private grow(asked: number): void {
-    this.capacity = Math.ceil(1.5 * asked)
-    this.vertices.destroy()
-    this.allocate()
-  }
-
-  private allocate(): void {
-    this.vertices = this.device.createBuffer({
-      label: 'iso vertices',
-      size: TRIANGLE_BYTES * this.capacity,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC,
-    })
-    this.version++
+    this.groups = groups
+    return groups
   }
 
   /**
-   * The vertices of the last extraction read back (for checks, never for drawing): `[3k, 8]`
-   * as `vertices` holds them, `k` the triangles which fitted.
+   * The triangles the last extraction asked for and the faces on a level it tried, read back;
+   * none when the pass was destroyed meanwhile.
    */
-  async read(): Promise<Float32Array> {
+  private async readAsked(): Promise<[number, number] | undefined> {
+    const encoder = this.device.createCommandEncoder({ label: 'iso triangles asked' })
+    encoder.copyBufferToBuffer(this.args, 16, this.readback, 0, 8)
+    this.device.queue.submit([encoder.finish()])
+    try {
+      await this.readback.mapAsync(GPUMapMode.READ)
+    } catch (error) {
+      // destroyed while mapping: the mapping is aborted
+      if (this.gone()) return undefined
+      throw error
+    }
+    const [asked = 0, faces = 0] = new Uint32Array(this.readback.getMappedRange())
+    this.readback.unmap()
+    return [asked, faces]
+  }
+
+  /**
+   * Grows `vertices` to `capacity` triangles; whether it did. When the device has not the memory,
+   * the buffer stays as it is and the limit comes down to it: the extraction is truncated there.
+   */
+  private async grow(capacity: number): Promise<boolean> {
+    this.device.pushErrorScope('out-of-memory')
+    const vertices = this.makeVertices(capacity)
+    const error = await this.device.popErrorScope()
+    if (error || this.gone()) {
+      vertices.destroy()
+      this.limit = this.capacity
+      return false
+    }
+    this.vertices.destroy()
+    this.vertices = vertices
+    this.capacity = capacity
+    this.version++
+    return true
+  }
+
+  private makeVertices(capacity: number): GPUBuffer {
+    return this.device.createBuffer({
+      label: 'iso vertices',
+      size: Math.max(TRIANGLE_BYTES * capacity, 16),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC,
+    })
+  }
+
+  private makeTable(entries: number): GPUBuffer {
+    return this.device.createBuffer({
+      label: 'iso faces table',
+      size: 4 * entries,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+  }
+
+  /**
+   * The vertices of the last extraction read back as they are (for checks, never for drawing):
+   * `[3k, 4]` u32, `k` the triangles which fitted. Not after `destroy()`.
+   */
+  async readRaw(): Promise<Uint32Array> {
     const drawn = new Uint32Array(await this.copyOut(this.args, 0, 4))[0] ?? 0
-    const bytes = 32 * Math.min(drawn, 3 * this.capacity)
-    return new Float32Array(await this.copyOut(this.vertices, 0, bytes), 0, bytes / 4)
+    const bytes = 16 * Math.min(drawn, 3 * this.capacity)
+    return new Uint32Array(await this.copyOut(this.vertices, 0, bytes), 0, bytes / 4)
+  }
+
+  /** The vertices of the last extraction read back and unpacked (for checks). */
+  async read(): Promise<IsoVertices> {
+    const raw = await this.readRaw()
+    const count = raw.length / 4
+    const floats = new Float32Array(raw.buffer, raw.byteOffset, raw.length)
+    const out: IsoVertices = {
+      positions: new Float32Array(3 * count),
+      normals: new Float32Array(3 * count),
+      levels: new Uint8Array(count),
+    }
+    for (let k = 0; k < count; k++) {
+      const packed = raw[4 * k + 3] ?? 0
+      out.positions.set(floats.subarray(4 * k, 4 * k + 3), 3 * k)
+      out.normals.set(isoNormal(packed), 3 * k)
+      out.levels[k] = isoLevel(packed)
+    }
+    return out
   }
 
   /**
@@ -247,17 +410,20 @@ export class IsoPass {
    * `[3k, 3]` xyz, um relative to the slicer's centre, in the order they were appended.
    */
   async readTriangles(level: number): Promise<Float32Array> {
-    const all = await this.read()
+    const { positions, levels } = await this.read()
     const out: number[] = []
-    for (let k = 0; k < all.length; k += 8) {
-      if (all[k + 3] === level) out.push(all[k] ?? NaN, all[k + 1] ?? NaN, all[k + 2] ?? NaN)
+    for (let k = 0; k < levels.length; k++) {
+      if (levels[k] === level) out.push(...positions.subarray(3 * k, 3 * k + 3))
     }
     return Float32Array.from(out)
   }
 
+  /** Frees the buffers; an extraction under way resolves 0. */
   destroy(): void {
     this.destroyed = true
-    for (const buffer of [this.vertices, this.args, this.params, this.readback]) buffer.destroy()
+    for (const buffer of [this.vertices, this.table, this.args, this.params, this.readback]) {
+      buffer.destroy()
+    }
   }
 
   private async copyOut(source: GPUBuffer, offset: number, bytes: number): Promise<ArrayBuffer> {
