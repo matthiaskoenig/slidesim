@@ -385,8 +385,9 @@ from `scripts/viewer/bundle.sh <viewer dir> app <result.zarr>`, which the docs w
 the store of `testdata/studies/lobules/viewer_example.study.json` into `site/viewer`
 ([Viewer](viewer.md#building-it-locally)). The page of the 3D example
 (`docs/viewer/app3d/index.html`) gets them from
-`scripts/viewer/bundle.sh <viewer dir> app3d <result.zarr>`, on the store of `testdata/studies/lobules3d/viewer_example.study.json`. Both load
-their colour scheme (the documentation's palette, else the system's) and their styles from the
+`scripts/viewer/bundle.sh <viewer dir> app3d <result.zarr>`, on the store of
+`testdata/studies/lobules3d/viewer_example.study.json`. Both load their colour scheme (the
+documentation's palette, else the system's) and their styles from the
 folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the site's build and
 `bundle.sh` put there. `site_3d_example_opens` checks that the page of the 3D example opens its
 store on the slice at mid-height, on the 3D fixture, or on a store of that study which
