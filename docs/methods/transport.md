@@ -246,8 +246,9 @@ dimension).
   whether Newton's method finds its way through depends on its path, so on the number of
   processes (at the Courant number 5 a step stalled on 1 and 2 processes and converged on 3).
   A step whose nonlinear solve does not converge is therefore taken again (below), by default.
-  With the option `-afc_courant_limit c` (under the prefix of the field, for example
-  `-substrate_afc_courant_limit 2` in `solver.petsc_options`) the length of the steps is chosen
+  With the option `-afc_courant_limit c` (`-afc_courant_limit 2` in `solver.petsc_options`,
+  which adds the field's prefix itself, or `-substrate_afc_courant_limit 2` on the command line
+  after `--`) the length of the steps is chosen
   before they are solved instead, the same on every process count, from the Courant number of the
   upwinding, the step times
   \(\max_i \sum_j \min(d_{ij}, |k_{ij} - k_{ji}| / 2) / m_i\) (`Problem::upwind_rate`): the

@@ -419,6 +419,64 @@ fn options_scope_sets_and_removes_prefixed_options() {
     OptionsScope::new("s_", &[]).unwrap();
 }
 
+/// Every way an option of a scope can land where nothing reads it: it is set as it is written,
+/// so PETSc reports nothing, and what tells them apart from an option which did its work is that
+/// nothing marked them used.
+#[test]
+fn the_options_nothing_read_are_named() {
+    let p = Petsc::init(&[]).unwrap();
+    // A default of every problem which only BDF reads, against the text of the caller below.
+    let default = "-ts_bdf_order 2";
+    let text = concat!(
+        // Read by `TSSetFromOptions`.
+        "-ts_type beuler ",
+        // The scope adds the prefix, so this is set as `-decay_decay_ts_bdf_order`.
+        "-decay_ts_bdf_order 1 ",
+        // A misspelt name, and a name of another prefix.
+        "-ksp_tyep cg -other_ksp_type cg ",
+        // An option of no solver: the caller's own, read through `get` below.
+        "-limit 2"
+    );
+    let comm = p.comm_self();
+    let scope = OptionsScope::new("decay_", &[default, text]).unwrap();
+    // Before a solver has read anything, every option of the text is unused.
+    assert_eq!(scope.unused_of(text, &comm).unwrap().len(), 5);
+    assert_eq!(scope.get("-limit").unwrap().as_deref(), Some("2"));
+    let (mut ts, mut u, _) = decay(&p, 0.1, None);
+    assert_eq!(ts.type_name().unwrap(), "beuler");
+    ts.set_max_time(0.1).unwrap();
+    ts.solve(&mut u).unwrap();
+    // The three names nothing reads, as the text writes them, in the order the scope set them.
+    // The option the solvers read and the one the caller read itself are used.
+    assert_eq!(
+        scope.unused_of(text, &comm).unwrap(),
+        ["-decay_ts_bdf_order", "-ksp_tyep", "-other_ksp_type"]
+    );
+    // The default is not of the text, and goes unread under `beuler` without being named.
+    assert_eq!(scope.unused_of(default, &comm).unwrap(), ["-ts_bdf_order"]);
+    // Each of them is in the database, which is why PETSc has nothing to report.
+    assert_eq!(
+        p.option("-decay_decay_ts_bdf_order").unwrap().as_deref(),
+        Some("1")
+    );
+}
+
+/// The prefix keeps the case it is made with and PETSc matches names without it, so what the
+/// scope set and what the caller read are the same option however either is spelt. Without
+/// this, the option of a field whose id is `S` and which only slidesim reads counts as unread
+/// and ends the run.
+#[test]
+fn the_case_of_a_prefix_does_not_hide_a_read() {
+    let p = Petsc::init(&[]).unwrap();
+    let comm = p.comm_self();
+    let text = "-LIMIT 2 -ksp_tyep cg";
+    let scope = OptionsScope::new("S_", &[text]).unwrap();
+    // Read as the caller spells it, which is neither the case of the prefix nor of the name.
+    assert_eq!(scope.get("-limit").unwrap().as_deref(), Some("2"));
+    assert_eq!(p.option("-s_limit").unwrap().as_deref(), Some("2"));
+    assert_eq!(scope.unused_of(text, &comm).unwrap(), ["-ksp_tyep"]);
+}
+
 #[test]
 fn options_already_set_survive_the_scope_and_its_drop() {
     // From the command line, and set by the caller (in another case: names are case
