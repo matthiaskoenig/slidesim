@@ -8,6 +8,7 @@
 // run (it remembers which pools failed).
 import { reactive, shallowRef, type ShallowRef } from 'vue'
 import {
+  formatAmount,
   formatNumber,
   formatQuantity,
   formatTime,
@@ -140,14 +141,15 @@ const NOT_ISOLATED = 'page not cross-origin isolated'
 
 /**
  * The totals of `summary` of a run on a mesh of `dimension`, as the old page showed them: the
- * amount of each field of `fieldIds` (mM·µm² over the area of a 2D lobule, mM·µm³ over the volume
- * of the slab), then what each received from the cells since the start (negative: taken up), the
- * cells and the inflow through the portal veins (µm²/s through their walls in the plane, µm³/s
- * in 3D), those of the cells and the inflow only where the run has them.
+ * amount of each field of `fieldIds` (in mol with an SI prefix, `formatAmount`: the mM·µm³ of
+ * `summary.json` over the volume of a slab are amol, the mM·µm² over the area of a 2D lobule amol
+ * per µm of its thickness), then what each received from the cells since the start (negative:
+ * taken up), the cells and the inflow through the portal veins (µm²/s through their walls in the
+ * plane, µm³/s in 3D), those of the cells and the inflow only where the run has them.
  */
 export function totals(fieldIds: string[], summary: LiveSummary, dimension: 2 | 3): Total[] {
   const out: Total[] = []
-  const amount = (v: number | undefined) => formatQuantity(v ?? NaN, `mM·µm${POWER[dimension]}`)
+  const amount = (v: number | undefined) => formatAmount(v ?? NaN, dimension === 2 ? '/µm' : '')
   for (const id of fieldIds) {
     out.push({ term: `Amount of ${id}`, value: amount(summary.fields[id]?.total_mass.at(-1)) })
   }

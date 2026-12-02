@@ -402,7 +402,8 @@ until the user scrubs back). Every frame stays in memory, at most 1 GB of them
 `test/live-study.test.ts` holds to `testdata/studies/lobules3d/slab_h75.scene.json` and
 `slab.scene.json`; the study of `src/live/demo.study.json`, which
 the memory tests of the browser build run too), the parameters, Run and Stop, the mode, the
-timing and the totals (mM·µm² and µm²/s in 2D, mM·µm³ and µm³/s in 3D), whose terms it shows
+timing and the totals (the amounts in mol with an SI prefix, `formatAmount` of `src/ui/format.ts`,
+per µm in 2D; the inflow in µm²/s in 2D, µm³/s in 3D), whose terms it shows
 before the first frame (`PENDING_TOTALS`), so that it keeps its size. A 3D run opens on its slice
 (`?slice=`), as a stored 3D result does.
 

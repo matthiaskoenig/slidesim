@@ -168,9 +168,10 @@ async function expectTotals(page: Page): Promise<void> {
   expect(values.at(4)).toMatch(/^\d{1,3}(\u202f\d{3})*$/)
   for (const value of values.filter((_, k) => k !== 4)) {
     // 3 significant digits, grouped in threes by a narrow space, an exponent only below 0.001 or
-    // from 10^9 on, the units after a space which does not break
+    // from 10^9 on, the units after a space which does not break: the amounts in mol with an SI
+    // prefix per µm of the lobule's thickness, the inflow in µm²/s
     expect(value).toMatch(
-      /^\u2212?(\d{1,3}(\u202f\d{3})*(\.\d+)?|\d\.\d{2}e\u2212?\d+)(\u00a0(mM·µm²|µm²\/s))?$/,
+      /^\u2212?(\d{1,3}(\u202f\d{3})*(\.\d+)?|\d\.\d{2}e\u2212?\d+)\u00a0([afpnµm]?mol\/µm|µm²\/s)$/,
     )
     const mantissa = value.split('e')[0] ?? ''
     const digits = mantissa.replace(/\D/g, '').replace(/^0+/, '').replace(/0+$/, '')
