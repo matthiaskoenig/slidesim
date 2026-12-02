@@ -595,7 +595,8 @@ class WebGPURenderer implements Renderer {
           this.sliceFailed(gpu, error)
         },
       )
-      if (!slice.slicer.drawable()) return
+      // a frame of another axis would show its slice under this plane's picture axes
+      if (slice.slicer.drawable()?.axis !== plane.axis) return
       interim = true
     } else if (slice && plane && this.settled?.plane !== plane) {
       // settled (by this renderer or another of the mesh): told before it is drawn
@@ -668,10 +669,12 @@ class WebGPURenderer implements Renderer {
   }
 
   /**
-   * A slice failed: by the loss of the device (the restore draws again), or else its draws fail
-   * with the error, and it is reported.
+   * A slice failed: by the loss of the device (the restore draws again), or else the draws asked
+   * for until then fail with the error, and it is reported. Draws asked for after the failure
+   * (of a later plane) are left to their own frames.
    */
   private sliceFailed(gpu: Gpu, error: unknown): void {
+    const failed = this.waiting.splice(0)
     const lost = gpu.device.lost.then(() => true)
     const alive = new Promise<boolean>((done) => {
       setTimeout(() => {
@@ -679,10 +682,20 @@ class WebGPURenderer implements Renderer {
       }, LOSS_WAIT_MS)
     })
     void Promise.race([lost, alive]).then((isLost) => {
-      if (isLost || this.destroyed || this.gpu !== gpu) return
+      if (this.destroyed) {
+        // as destroy() ends the draws waiting
+        for (const { resolve } of failed) resolve()
+        return
+      }
+      if (isLost || this.gpu !== gpu) {
+        // drawn again on the restored device, as the draws asked for while it is lost
+        this.waiting.unshift(...failed)
+        this.schedule()
+        return
+      }
       const failure = error instanceof Error ? error : new Error(String(error))
       console.error(`The slice of the mesh failed: ${failure.message}`)
-      for (const { reject } of this.waiting.splice(0)) reject(failure)
+      for (const { reject } of failed) reject(failure)
     })
   }
 

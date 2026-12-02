@@ -670,6 +670,74 @@ test.describe('a 3D store on its slice', () => {
     expect(sliced?.plane).toEqual({ axis: 2, position: 333 })
   })
 
+  test('a_new_axis_shows_no_frame_of_the_old_one_while_it_is_sliced', async ({ page }) => {
+    // the read-backs slowed: a slice along z is under way when the axis changes to x; the plane
+    // of z which settles then is not drawn under the picture axes of x, so the one frame is x's
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(2, 222))
+    const { frames, sliced } = await page.evaluate(async () => {
+      const map = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')
+        ?.value as GPUBuffer['mapAsync']
+      GPUBuffer.prototype.mapAsync = function (...args) {
+        return new Promise((done) => setTimeout(done, 300)).then(() => map.apply(this, args))
+      }
+      const texture = Object.getOwnPropertyDescriptor(
+        GPUCanvasContext.prototype,
+        'getCurrentTexture',
+      )?.value as GPUCanvasContext['getCurrentTexture']
+      let frames = 0
+      GPUCanvasContext.prototype.getCurrentTexture = function () {
+        frames++
+        return texture.call(this)
+      }
+      try {
+        const along = window.harness.slice(2, 300)
+        // its frame asked the slice of z = 300 (two animation frames: the render, then a margin)
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+        frames = 0
+        const across = window.harness.slice(0, 300)
+        const [, sliced] = await Promise.all([along, across])
+        return { frames, sliced }
+      } finally {
+        GPUBuffer.prototype.mapAsync = map
+        GPUCanvasContext.prototype.getCurrentTexture = texture
+      }
+    })
+    expect(sliced?.plane).toEqual({ axis: 0, position: 300 })
+    expect(frames).toBe(1)
+  })
+
+  test('a_slice_which_fails_rejects_only_the_draws_asked_for_before', async ({ page }) => {
+    // a plane asked for after the failure, while the renderer waits to tell a failure from a
+    // lost device, is drawn; the draw of the plane which failed still fails
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(2, 222))
+    expectedErrors = [/The slice of the mesh failed: no read-back/]
+    const [first, later] = await page.evaluate(async () => {
+      const map = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')
+        ?.value as GPUBuffer['mapAsync']
+      let refused: () => void = () => undefined
+      const refusal = new Promise<void>((done) => (refused = done))
+      GPUBuffer.prototype.mapAsync = function () {
+        GPUBuffer.prototype.mapAsync = map
+        refused()
+        return Promise.reject(new Error('no read-back'))
+      }
+      const outcome = (draw: Promise<unknown>) =>
+        draw.then(
+          (sliced) => JSON.stringify(sliced),
+          (error: unknown) => String(error),
+        )
+      const first = outcome(window.harness.slice(2, 111))
+      await refusal
+      await new Promise((done) => setTimeout(done, 50))
+      const later = outcome(window.harness.slice(2, 333))
+      return Promise.all([first, later])
+    })
+    expect(first).toContain('no read-back')
+    expect(JSON.parse(later)).toMatchObject({ plane: { axis: 2, position: 333 } })
+  })
+
   test('thin_cuts_draw_their_edges_as_one', async ({ page }, testInfo) => {
     await open(page, boxUrl)
     // z = 301 um, just above a layer of faces: the tetrahedra on the faces give their triangles
