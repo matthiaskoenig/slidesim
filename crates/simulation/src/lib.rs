@@ -477,6 +477,7 @@ impl<'p> Simulation<'p> {
     /// Advances the fields to the time `t`: each alone, or with the cells all together.
     /// Collective.
     fn advance(&mut self, t: f64) -> Result<()> {
+        let before = self.time();
         match &mut self.coupled {
             Some(coupled) => {
                 coupled.advance(&self.study, &mut self.problems, t, &mut self.phases)?;
@@ -488,11 +489,17 @@ impl<'p> Simulation<'p> {
                 self.phases.end("transport")?;
             }
         }
-        self.check_options()
+        // An output at the start time advances nothing, and the options are not all read until
+        // the fields have stepped: the levels of a multigrid preconditioner read theirs where it
+        // builds them, at the first solve (`PCSetUp_MG`).
+        if self.time() > before {
+            self.check_options()?;
+        }
+        Ok(())
     }
 
-    /// Fails, once the fields have stepped, naming the options of `solver.petsc_options` which
-    /// no solver of any field read. PETSc sets an option whatever its name says and reports
+    /// Fails, at the first output after the start time where the fields have stepped, naming
+    /// the options of `solver.petsc_options` which no solver of any field read. PETSc sets an option whatever its name says and reports
     /// nothing, so a name which already carries a field's prefix (these options are written
     /// without it, since the problem of a field adds it), a misspelt name, a name of another
     /// field and an option of a solver the options did not build would all be dropped in
@@ -502,8 +509,8 @@ impl<'p> Simulation<'p> {
     /// read what another's do (the eigenvalue estimator of the smoothers is `cg` without
     /// advection and `gmres` with it), so an option is dead only where no field read it. The
     /// options of the solvers are read in their `SetFromOptions` and, for the ones a
-    /// preconditioner builds, in its `SetUp`, so this is after the first advance and not before.
-    /// Collective.
+    /// preconditioner builds, where it builds them at the first solve (`PCSetUp_MG`), so this is
+    /// after the first advance which stepped and not before. Collective.
     fn check_options(&mut self) -> Result<()> {
         if self.options_checked {
             return Ok(());

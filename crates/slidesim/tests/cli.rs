@@ -848,6 +848,37 @@ fn a_study_option_no_solver_reads_fails_the_run() {
     }
 }
 
+/// An option a solver reads only where it is built counts as read. The levels and the coarse
+/// grid of the multigrid preconditioner are built at the first solve (`PCSetUp_MG`), so their
+/// options are unread while the fields stand at the start time, which the first output of a
+/// study is: asking there made valid options, these two among them, end the run at t = 0.
+#[test]
+fn an_option_read_at_the_first_solve_is_not_dead() {
+    let dir = scratch("an_option_read_at_the_first_solve_is_not_dead");
+    for (name, ranks, refinements, options) in [
+        ("smoother", 1, 2, "-mg_levels_ksp_max_it 3"),
+        // The coarse solver is an LU on one process and `gamg`, which reads this, on several;
+        // without refinements the hierarchy is the one level whose coarse solver that is.
+        ("coarse", 2, 0, "-mg_coarse_pc_gamg_coarse_eq_limit 1000"),
+    ] {
+        let study = variant(&study(), &dir, name, |doc| {
+            // The study outputs at its start time, where nothing has stepped.
+            assert_eq!(doc["time"]["outputs"][0], 0.0);
+            doc["mesh"]["refinements"] = Value::from(refinements);
+            doc["solver"] = serde_json::json!({ "petsc_options": options });
+        });
+        let out = dir.join(name);
+        let args = args(&study, &out, &[]);
+        match ranks {
+            1 => assert_success(&slidesim(&args)),
+            ranks => match slidesim_parallel(ranks, &args) {
+                Some(run) => assert_success(&run),
+                None => eprintln!("{name}: skipped, no mpiexec"),
+            },
+        }
+    }
+}
+
 /// An option slidesim reads itself counts as read, under the prefix of every field of a study
 /// whose ids are upper case (`S` and `P` here). The prefix of a scope keeps the case it was made
 /// with and PETSc matches an option name without regard to case, so a read recorded in one case

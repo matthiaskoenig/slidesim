@@ -160,8 +160,10 @@ same mass, in both.
 
 The fix is not a check on the shape of the name, which would catch this one mistake and refuse
 the options of a field whose own id is `ts` or `pc`. PETSc marks an option used where a solver
-reads it, so the run now asks, once its fields have taken their first steps, which options of
-`solver.petsc_options` nothing read, and ends naming them (`OptionsScope::unused_of`). That
+reads it, so the run now asks, at the first output after the start time where its fields have
+taken their first steps, which options of `solver.petsc_options` nothing read, and ends naming
+them (`OptionsScope::unused_of`). It cannot ask earlier: the levels of a multigrid
+preconditioner read their options where it builds them, at the first solve. That
 catches a name which carries the prefix already, a misspelt name, a name of another field, and an
 option of a solver these options did not build, such as `-mg_coarse_pc_gamg_coarse_eq_limit`
 under `-pc_type jacobi`. The one options string is given to every field, so an option is dead
