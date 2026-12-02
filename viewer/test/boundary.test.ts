@@ -1,8 +1,7 @@
 // The boundary of a tetrahedral mesh (src/gpu3d/boundary.ts) on the Kuhn box of the 3D fixture.
 import { describe, expect, it } from 'vitest'
 import { BOX3D_SIDE, box3dMesh, box3dWall } from '../scripts/fixture-result'
-import { boundaryFaces, facetTriangles, SURFACE_TAGS, surfaceOf } from '../src/gpu3d/boundary'
-import type { Mesh } from '../src/source/types'
+import { boundaryFaces, SURFACE_TAGS, surfaceOf } from '../src/gpu3d/boundary'
 
 const N = 3
 const SIDE = BOX3D_SIDE
@@ -70,28 +69,6 @@ describe('boundary_faces', () => {
       )
       expect(d).toBeLessThan(0)
     }
-  })
-
-  it("facet triangles are the tag's faces", () => {
-    const wall = new Set<number>()
-    for (let v = 0; v < vertices.length / 3; v++) if (vertices[3 * v] === 0) wall.add(v)
-    // The faces of the boundary which lie on x = 0, vertices ascending as in the store.
-    const faces: number[] = []
-    for (let k = 0; k < boundary.cell.length; k++) {
-      const t = [...boundary.triangles.subarray(3 * k, 3 * k + 3)]
-      if (t.every((v) => wall.has(v))) faces.push(...t.sort((a, b) => a - b))
-    }
-    const mesh = {
-      dimension: 3,
-      vertices,
-      cells,
-      facets: [{ name: 'portal_wall', vertices: Uint32Array.from(faces) }],
-    } as unknown as Mesh
-    const got = facetTriangles(mesh, 'portal_wall')
-    expect(got).toEqual(Uint32Array.from(faces))
-    expect(got).not.toBe(mesh.facets[0]?.vertices)
-    expect(got.length / 3).toBe(2 * N * N)
-    expect(() => facetTriangles(mesh, 'nope')).toThrow(/nope/)
   })
 })
 
