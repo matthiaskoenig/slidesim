@@ -251,3 +251,13 @@ def test_plane_outside_the_bounds_is_an_error():
     points, _ = kuhn_cube(1)
     with pytest.raises(ValueError, match=r"outside.*\[0, 1\]"):
         render_vtu.check_plane(points, "z", 3.0)
+
+
+def test_time_of_a_file_is_that_of_its_index():
+    """The time of `<field>_<index>.vtu` is the `index`-th output time of the summary, also when
+    files of other times are missing (deleted, or a run stopped early)."""
+    times = [0.0, 60.0, 120.0, 180.0]
+    assert render_vtu.output_time(Path("S_2.vtu"), times) == 120.0
+    assert render_vtu.output_time(Path("S_0.vtu"), times) == 0.0
+    assert render_vtu.output_time(Path("S_7.vtu"), times) is None
+    assert render_vtu.output_time(Path("S_1.vtu"), None) is None

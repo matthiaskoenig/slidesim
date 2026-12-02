@@ -243,6 +243,18 @@ def load(path: Path, plane: tuple[str, float | None] | None) -> dict:
     }
 
 
+def file_index(path: Path) -> int:
+    """The output index of `<field>_<index>.vtu`."""
+    return int(re.search(r"_(\d+)\.vtu$", path.name).group(1))
+
+
+def output_time(path: Path, times: list[float] | None) -> float | None:
+    """The time of the output file `path`: the output time of its index in `times` (those of
+    `summary.json`), `None` without them."""
+    index = file_index(path)
+    return times[index] if times is not None and index < len(times) else None
+
+
 def values(mesh: dict, field: str) -> tuple[str, np.ndarray]:
     """The point data of `field` (named `<field>.<unit>` by slidesim) and its unit."""
     for name, data in mesh["point_data"].items():
@@ -369,25 +381,26 @@ def main() -> None:
                 f"--slice {args.slice!r}: expected AXIS=POS, AXIS x, y or z, POS in um"
             )
 
-    files = sorted(
-        args.out_dir.glob(f"{args.field}_*.vtu"),
-        key=lambda p: int(re.search(r"_(\d+)\.vtu$", p.name).group(1)),
-    )
+    files = sorted(args.out_dir.glob(f"{args.field}_*.vtu"), key=file_index)
     if not files:
         raise SystemExit(f"no {args.field}_<index>.vtu in {args.out_dir}")
     summary = args.out_dir / "summary.json"
     times = (
         json.loads(summary.read_text())["fields"][args.field]["times"]
         if summary.exists()
-        else [None] * len(files)
+        else None
     )
     meshes = [load(f, plane) for f in files]
     vmax = max(values(m, args.field)[1].max() for m in meshes)
     args.png_dir.mkdir(parents=True, exist_ok=True)
     suffix = f"_{meshes[0]['slice']}" if meshes[0]["slice"] else ""
-    for path, mesh, time in zip(files, meshes, times):
+    for path, mesh in zip(files, meshes):
         render_field(
-            mesh, args.field, time, vmax, args.png_dir / f"{path.stem}{suffix}.png"
+            mesh,
+            args.field,
+            output_time(path, times),
+            vmax,
+            args.png_dir / f"{path.stem}{suffix}.png",
         )
         if args.reference is not None:
             reference = load(args.reference / path.name, plane)
