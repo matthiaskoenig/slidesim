@@ -1219,11 +1219,7 @@ test.describe('the 3D view', () => {
   })
 
   test('values of the URL the view does not know are said and rewritten', async ({ page }) => {
-    await page.goto(
-      `/?result=${encodeURIComponent(boxUrl)}&view=4d&mode=volume&clip=maybe&side=left&cam=abc`,
-    )
-    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
-    await drawn(page, ['field:S'], 0, 'z:300', 20_000)
+    await open(page, boxUrl, '&view=4d&mode=volume&clip=maybe&side=left&cam=abc')
     const notes = page.locator('.stage-errors .stage-notice')
     for (const text of [
       'The view 4d is not known: the 2D slice is shown.',
@@ -1245,8 +1241,7 @@ test.describe('the 3D view', () => {
     await expect(notes.filter({ hasText: 'The view 4d' })).toHaveCount(0)
     await expect(notes.filter({ hasText: 'The 3D mode volume' })).toHaveCount(1)
     // the 2D view with a mode it does not know says so too
-    await page.goto(`/?result=${encodeURIComponent(boxUrl)}&view=2d&mode=volume`)
-    await drawn(page, ['field:S'], 0, 'z:300', 20_000)
+    await open(page, boxUrl, '&view=2d&mode=volume')
     await expect(notes).toHaveText(['The 3D mode volume is not known: the cutaway is shown.'])
     expect(param(page, 'mode')).toBe('cutaway')
   })
