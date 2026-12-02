@@ -190,6 +190,28 @@ Pointer: left drag orbits (`orbitBy`), wheel and pinch zoom (`zoomBy`, factor 1.
   timed (report it beside the 16 ms gate). Screenshots looked at; nothing of it committed.
 - [ ] **Step 5: Commit** `feat(docs): the 3D example and the live slabs open in the 3D view`; then the controller opens PR 1.
 
+### Task 5b: The vessel tree example on the site
+
+Added 2026-12-02 by the user's request: the docs site shows the vessel-tree simulation (the
+gadoxetate study of #23, `testdata/studies/vessels/vessels_10_ged.study.json`, 553,482 tetrahedra)
+interactively in the 3D view, beside the 3D lobule example.
+
+**Files:**
+- Create: `scripts/examples/vessels_ged.sh` (reproduces the store on a large machine: build, run, pack, sha256)
+- Modify: `.github/workflows/docs.yml` (fetch the store, verify its sha256, bundle it as its own page), `scripts/viewer/bundle.sh` if it needs a page name or example option, `docs/examples.md` and `docs/viewer.md` (the page, a link opening `view=3d` on `SI` at 300 s with the clip through the terminal beads), `viewer/e2e/site.spec.ts` (append)
+
+The store is too long to run on every docs deploy (about 1 h on a CI runner), so it is computed once
+on a large machine and published as an asset of a GitHub release of slidesim named
+`example-vessels-ged-<short sha>` (a prerelease holding only data; its notes name the study, the
+commit, the command and the sha256). The docs workflow downloads that asset, checks the sha256 pinned
+in the workflow, and fails on a mismatch. A new store means a new release and a new pin.
+
+- [ ] **Step 1: Failing test:** site e2e `the vessel example opens in the 3D view` (the page loads the store, the 3D view draws, the time bar has 7 times, the walls A_terminal, P_terminal, V_terminal and block are listed, console clean).
+- [ ] **Step 2: Run** it against a local bundle of the store; expect FAIL.
+- [ ] **Step 3: Implement** the script, the workflow steps and the docs.
+- [ ] **Step 4: Run** the site e2e against a local bundle (the store from /home/mkoenig/results/slidesim/vessels-ged-*), the strict docs build; screenshots 1280/390 light/dark looked at.
+- [ ] **Step 5: Commit** `feat(docs): the vessel tree example in the 3D view`; the controller creates the release with the asset before PR 1 opens.
+
 ## PR 2: iso-surfaces
 
 ### Task 6: Vertex averaging and marching tetrahedra
