@@ -102,8 +102,8 @@ pub struct RawTerminal {
     /// The terminal's position, in mm.
     pub at: [f64; 3],
     /// The pressure in Pa of the node of its tree the terminal sits on, where that tree's graph
-    /// states one. `V` and `B` carry no pressure column, so their terminals have none, and so has
-    /// a terminal whose position is no node of its tree.
+    /// states one. A terminal whose position is no node of its tree has none, and so has one whose
+    /// tree carries no pressure column or leaves that node's entry as NaN.
     pub pressure_pa: Option<f64>,
     /// The flow in um^3/s through the terminal, as `T.arrow` states it. The biliary terminal of a
     /// unit has none.
@@ -125,8 +125,8 @@ pub struct VesselTrees {
     /// Every terminal of every tree, as `T.arrow` lists them.
     pub terminals: Vec<RawTerminal>,
     /// The pressure in Pa at each node of each tree, by the node's position in mm, for the trees
-    /// whose graph states one. `V` and `B` carry no pressure column, so no node of theirs is
-    /// here, and neither is a node the column leaves as NaN.
+    /// whose graph states one. A tree that carries no pressure column has no node here, and
+    /// neither has a node the column leaves as NaN.
     pub node_pressures_pa: HashMap<(TreeId, [u64; 3]), f64>,
 }
 

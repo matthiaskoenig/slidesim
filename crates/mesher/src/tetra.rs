@@ -103,8 +103,8 @@ pub struct SegmentRow {
     /// Whether the mesh carved this segment out, or the radius cutoff left it in place for the
     /// porosity field to account for.
     pub meshed: bool,
-    /// The pressure in Pa at `a_um` and at `b_um`, where the tree's graph states one. The
-    /// draining and the biliary tree state none.
+    /// The pressure in Pa at `a_um` and at `b_um`, where the tree's graph states one. An end
+    /// the graph says nothing about has none.
     pub pressure_pa: [Option<f64>; 2],
 }
 
@@ -140,8 +140,8 @@ pub struct TerminalRow {
     /// and counted, but there is no tissue there: a study has no cell to put its condition in,
     /// and only `mesh.clip` lets a mesh be made at all with one.
     pub inside_block: bool,
-    /// The pressure in Pa the tree's graph states at this terminal. The draining tree states
-    /// none, so a study has to supply its own.
+    /// The pressure in Pa the tree's graph states at this terminal. A set that states none
+    /// leaves it out, and a study then has to supply its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pressure_pa: Option<f64>,
     /// The flow in um^3/s through this terminal, as the terminal table states it.

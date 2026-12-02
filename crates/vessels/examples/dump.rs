@@ -112,6 +112,46 @@ fn main() {
         );
     }
 
+    // The pressures and the flows the graphs state: what a study imposes at the terminals, and
+    // the only place to see whether a regenerated set still states them.
+    for tree in TreeId::ALL {
+        let mine: Vec<&vessels::Terminal> = (vessels.terminals().iter())
+            .filter(|terminal| terminal.tree == tree)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let range = |values: Vec<f64>| match values.is_empty() {
+            true => "none".to_string(),
+            false => {
+                let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let mean = values.iter().sum::<f64>() / values.len() as f64;
+                format!(
+                    "{} of {}, {lo:.4} to {hi:.4}, mean {mean:.4}",
+                    values.len(),
+                    mine.len()
+                )
+            }
+        };
+        println!(
+            "{} terminal pressure in mmHg: {}; flow in L/min: {}",
+            tree.letter(),
+            range(
+                (mine.iter())
+                    .filter_map(|terminal| terminal.pressure_pa)
+                    .map(|pa| pa / vessels::PA_PER_MMHG)
+                    .collect()
+            ),
+            range(
+                (mine.iter())
+                    .filter_map(|terminal| terminal.flow_um3_per_s)
+                    .map(|q| q / vessels::UM3_PER_S_PER_L_PER_MIN)
+                    .collect()
+            ),
+        );
+    }
+
     let (thinnest, thickest) = vessels
         .walls()
         .iter()

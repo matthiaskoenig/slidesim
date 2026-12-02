@@ -239,7 +239,7 @@ fn terminals_vtu(rows: &[mesher::TerminalRow]) -> String {
 /// The vessel trees of a mesh as an ASCII VTP file: one two-point line per segment, with its
 /// radius and the pressure its graph states on the points, so that ParaView's `Tube` filter
 /// draws the tree at its true width and the pressure falls along it, and the tree and whether
-/// the mesh carved it on the lines. A tree whose graph states no pressure has NaN there.
+/// the mesh carved it on the lines. An end whose graph states no pressure has NaN there.
 ///
 /// Two points per segment rather than one shared set: the trees are read as segments, and a
 /// tube does not care that the ends of neighbouring segments are written twice.

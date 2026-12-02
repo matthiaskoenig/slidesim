@@ -1425,14 +1425,14 @@ fn the_vessels_study_validates() {
         .iter()
         .map(|b| (b.tag.as_str(), b.pressure))
         .collect();
-    // The arterial and portal pressures are the mean of what the graphs state at the terminals
-    // of the set; the venous one is a choice, because `V.arrow` carries no pressure column.
+    // Each pressure is the mean of what the graphs state at the terminals of that tree: 26.02,
+    // 8.36 and 4.05 mmHg.
     assert_eq!(
         pressures,
         [
-            ("A_terminal", 10643.5),
-            ("P_terminal", 1309.5),
-            ("V_terminal", 400.0)
+            ("A_terminal", 3468.4),
+            ("P_terminal", 1113.9),
+            ("V_terminal", 540.4)
         ]
     );
 

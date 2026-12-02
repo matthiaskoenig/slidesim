@@ -307,7 +307,7 @@ segment from \(a\) to \(b\), which is the cylinder with a ball of radius \(r\) a
 The lumen is the union of the capsules, and the balls are what joins two segments at a shared node
 with no gap and no seam, which is what the design asks for. \(r\) is the file's `radius_mm`
 where there is one, otherwise \(r = \sqrt{V / (\pi L)}\) from the segment's volume and length;
-on the sets that state both these agree to 2e-7 relative.
+on the sets that state both these agree to 2e-16 relative.
 
 `radius_cutoff_um` prunes each tree rather than puncturing it. A segment is kept when its radius
 is at or above the cutoff **and** the tree's root still reaches it through segments which are, so
@@ -339,8 +339,8 @@ there is no level set to cut with, and the mesh is the block itself at whatever 
 has the measurements.
 
 `bead_um` is what sets the element size floor of the whole mesh, in place of the thinnest vessel
-in the file. That is the point of the bead: the cutoff can drop a 264 um vessel without the mesh
-having to resolve a 264 um boundary condition at its end. Left out, `bead_um` is `wall_um / 0.8`,
+in the file. That is the point of the bead: the cutoff can drop an 84 um vessel without the mesh
+having to resolve an 84 um boundary condition at its end. Left out, `bead_um` is `wall_um / 0.8`,
 the thinnest vessel that wall size can mesh.
 
 A bead is not the terminal it stands for, and its area is not the terminal's area. The mesher
@@ -348,12 +348,14 @@ therefore writes `terminals.json`, one row per terminal, with the terminal's own
 area \(\pi r^2\) beside the bead's radius and the area of the faces the bead actually carries.
 A solver scales the transfer at a terminal by `disc_area_mm2 / bead_area_mm2`, the way a well
 index corrects a reservoir cell for a wellbore it cannot resolve. On the example scene below that
-ratio runs from 0.057 to 0.185.
+ratio runs from 0.145 to 2.84 over the 27 terminals that carry a face: a bead mostly buried in
+the lumen of its own branch keeps a patch smaller than the disc it stands for, which is why the
+correction goes both ways.
 
 `wall_um` is capped at `MAX_WALL_OVER_RADIUS` times the radius of the thinnest wall **or bead**
 in the mesh, so whichever of the two is thinner decides how coarse the mesh may be. Before the
 beads that was always the thinnest kept vessel, and the cutoff was the only knob. Measured that
-way on set 10 in the block
+way on set 10 of an earlier generation of the sets, in the block
 `[[-15000, -15000, -15000], [120000, 120000, 25000]]`:
 
 | `radius_cutoff_um` | segments kept | terminals A/P/V | thinnest kept | `wall_um` | tetrahedra | serial |
@@ -365,28 +367,39 @@ way on set 10 in the block
 
 That table was measured with the terminal discs, before the beads: the terminal columns fall with
 the cutoff because the discs moved up the tree with it. They no longer do. With beads every tree
-keeps its 13 terminals at every cutoff, and the thinnest wall in the mesh is the bead rather than
-the thinnest kept vessel, which is what frees `wall_um` from the file. Measured on the same set
-and block at a cutoff of 1600 um, with `wall_um` 1313 and `interior_um` 25000:
+keeps all of its terminals at every cutoff, and the thinnest wall in the mesh is the bead rather
+than the thinnest kept vessel, which is what frees `wall_um` from the file. The sets have been
+regenerated since, so the counts and the radii of that table are not those of the files today:
+the current set of 10 has 84 segments, 11 terminals per tree, and radii from 83.9 to 4070.0 um.
+Measured on the current set and the same block at a cutoff of 1600 um, which keeps 48 of the 84
+segments and nothing thinner than 1655.8 um, with `wall_um` 1324 and `interior_um` 25000:
 
-| `bead_um` | terminals | swallowed | carrying a face, A/P/V | tetrahedra | serial |
+| `bead_um` | terminals | probed as swallowed | carrying a face, A/P/V | tetrahedra | serial |
 |---|---|---|---|---|---|
-| 1641.8 | 39 | 11 | 6/6/0 | 649,771 | 49-65 s |
-| 2500 | 39 | 8 | 8/6/1 | 687,835 | 57 s |
-| 4000 | 39 | 5 | 8/6/1 | 734,810 | 67 s |
+| 1655.8 | 33 | 10 | 10/9/8 | 1,342,162 | 309 s |
+| 2500 | 33 | 11 | 11/10/9 | 1,341,098 | 197 s |
+| 4000 | 33 | 9 | 11/11/11 | 1,356,642 | 186 s |
 
 The times are single serial runs on an idle workstation. The element counts are the same every
-run; the times are not, and the same mesh took between 49 and 140 seconds on the same machine as
-its load changed, so read them against each other and not as absolutes. A larger bead costs elements and buys boundary conditions: it
-reaches past the lumen that would otherwise swallow it, and the swallowed count falls from 11 to
-5 across the sweep. The element count rises slowly because the bead is the size floor and the
-mesh is nearly uniform at it, not because the beads themselves are large. What a larger bead does **not** buy is a terminal lost to
-coincidence, which is why the faces stop moving past 2500 um: 24 of the 39 terminals share their
-sphere with a tree earlier in the tag precedence, and no radius changes that.
+run; the times are not, and the same mesh took between 186 and 309 seconds on the same machine as
+its load changed, so read them against each other and not as absolutes. A larger bead costs
+elements and buys boundary conditions: it reaches past the lumen that would otherwise cover it,
+and the terminals that carry a face go from 27 of the 33 to all of them. The element count barely
+moves, because the bead is the size floor and the mesh is nearly uniform at it: the extra tissue
+a 4000 um bead takes shows up as carved volume (6371 mm^3 of tissue against 157 at 1655.8 um),
+not as elements.
+
+The swallowed column is a probe, not the answer. `Vessels::is_swallowed` asks whether one point
+just past the bead, along the terminal's normal, is inside the union of the lumina; a bead that
+fails that probe can still break the surface somewhere else on its sphere. At `bead_um` 4000 nine
+beads probe as swallowed and all 33 terminals carry a face. The count is a warning that a
+condition may have nowhere to live; the line the mesher prints after the run, how many terminals
+of each tree carry a face, is what a study has to go by.
 
 `wall_um` above 0.8 times the bead radius is refused, so the two must be chosen together: at
-`bead_um` 1641.0 the bound is 1312.8 um and a `wall_um` of 1313 is refused by 0.2 um. The example
-scene uses 1641.8, the thinnest radius a cutoff of 1600 um keeps.
+`bead_um` 1655.8 the bound is 1324.64 um, so a `wall_um` of 1325 is refused by 0.4 um. The
+example scene uses `bead_um` 1655.8, the thinnest radius a cutoff of 1600 um keeps, with
+`wall_um` 1324.
 
 A bead is *swallowed* when another lumen covers it, which the trees of these sets do often,
 because they are generated independently and pass through each other. A swallowed bead is not on
@@ -414,8 +427,8 @@ the mesher will not invent a partition of a sphere three trees claim - but a tra
 terminal points that differ between the trees.
 
 The sets regenerated on 2026-12-01 give each tree its own terminal points, and the count is the
-check: `coincident` is 0 for `A`, `P` and `V` in the sets of 10, 100 and 1000, and all three trees
-carry faces of their own. The passage above stands as what the report would say if that ever
+check: `coincident` is 0 for `A`, `P` and `V` in all four sets, from 10 to 10000, and all three
+trees carry faces of their own. The passage above stands as what the report would say if that ever
 changed again.
 
 A terminal at a node where several segments of its own tree meet is refused, and so is a terminal
@@ -436,7 +449,7 @@ $$
 
 independent of the block: about a thousand elements per terminal at \(f = 5\,\%\). Measured on
 the 100 x 100 x 20 mm liver block of `rectangle.ply`, with one size everywhere, every vessel
-pruned, and only the beads carved:
+pruned, and only the beads carved, on an earlier generation of the sets:
 
 | set | terminals | `h` | `bead_um` | result |
 | --- | --- | --- | --- | --- |
@@ -447,10 +460,17 @@ pruned, and only the beads carved:
 Set 1000 does not fail for want of memory or time. Its 3003 beads take 23,141 mm^3, 11.6 % of the
 block, and at that density they percolate: they join into a connected sheet of carved-out volume
 which severs a corner of the tissue, and the single-piece check refuses the result. Carved
-terminals are not merely expensive at this size, they stop producing a valid domain. Grading the
-size down to the walls costs more again - the same set of 10 at `radius_cutoff_um` 1600,
-`bead_um` 1633.5 and `wall_um` 1306 came to 587,726 tetrahedra, and the set of 100 at `bead_um`
-1400 and `wall_um` 1120 to 2,153,287.
+terminals are not merely expensive at this size, they stop producing a valid domain.
+
+The sets regenerated on 2026-12-01 put every terminal at its own point, so the beads no longer
+share spheres and there are more of them to carve. The same scene for the set of 10, with
+`mesh.clip` on because a bead at the edge of the block now reaches outside it, comes to 681,413
+tetrahedra in 86 s, where the 33 beads take 7160 mm^3 of tissue. The rows for the sets of 100 and
+1000 have not been measured again on these files.
+
+Grading the size down to the walls costs more again - the same set of 10 at `radius_cutoff_um`
+1600, `bead_um` 1655.8 and `wall_um` 1324 came to 1,342,162 tetrahedra, and the set of 100 at
+`bead_um` 1400 and `wall_um` 1120 to 3,195,893.
 
 A point terminal asks one thing of the cutoff in exchange. A point inside a lumen the mesh
 carved is in the void, not in the tissue, and a source has no cell there: with a cutoff low
@@ -458,23 +478,23 @@ enough to carve the branch a terminal ends, every terminal of that branch is in 
 The report counts them as `swallowed` and the line before the mesher says how many sit inside a
 carved lumen. A cutoff above the thickest vessel carves nothing and the question does not arise.
 
-With `mesh.terminals` at `points`, a `radius_cutoff_um` above the thickest vessel (2883.4 um in
+With `mesh.terminals` at `points`, a `radius_cutoff_um` above the thickest vessel (4070.0 um in
 every set) and `wall_um` equal to `interior_um`, nothing is carved and the mesh is the block:
 
 | set | terminals | `h` | tetrahedra | vertices | wall clock | peak memory | lumen left in place |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 | 33 | 3000 um | 115,600 | 22,143 | 18 s | 416 MB | 6608 mm^3 (3.30 %) |
-| 100 | 303 | 2000 um | 312,023 | 57,650 | 29 s | 426 MB | 9195 mm^3 (4.60 %) |
-| 1000 | 3003 | 1500 um | 835,884 | 150,817 | 103 s | 565 MB | 11,121 mm^3 (5.56 %) |
-| 10000 | 30,003 | 1500 um | 835,884 | 150,817 | 57 s | 589 MB | 13,439 mm^3 (6.72 %) |
+| 10 | 33 | 3000 um | 117,984 | 22,663 | 12 s | 416 MB | 13,686 mm^3 (6.84 %) |
+| 100 | 303 | 2000 um | 313,132 | 57,968 | 12 s | 428 MB | 17,472 mm^3 (8.74 %) |
+| 1000 | 3003 | 1500 um | 852,552 | 154,284 | 40 s | 577 MB | 21,749 mm^3 (10.87 %) |
+| 10000 | 30,003 | 1500 um | 852,552 | 154,284 | 43 s | 610 MB | 25,380 mm^3 (12.69 %) |
 
 The sets of 1000 and 10000 produce the same mesh, to the vertex, at the same size: the tree no
 longer enters it. Only the wall clock separates them, and that is the machine rather than the
 work - repeated runs of one scene on one idle workstation differ by a factor of two. Quality is better too, because a uniform mesh has no cut to distort it - the
-set of 10 came out with dihedral angles between 18.5 and 154.2 degrees, against 0.03 to 177.9 for
+set of 10 came out with dihedral angles between 20.3 and 144.9 degrees, against 0.03 to 177.9 for
 the carved mesh of the same set.
 
-The porosity field accounts for 5968 of the 6608 mm^3 for the set of 10, and 12,721 of 13,439
+The porosity field accounts for 12,213 of the 13,686 mm^3 for the set of 10, and 23,908 of 25,380
 mm^3 for the set of 10000. The difference is lumen outside the block: the trees are generated
 over x and y from -5 to 110 mm, and the block is the 0 to 100 mm of `rectangle.ply`, so the roots
 and the first branches lie where the mesh is not.

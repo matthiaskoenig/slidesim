@@ -238,17 +238,19 @@ fn an_inflow_terminal_carries_the_pressure_of_its_node() {
         .expect("the A terminal at [20, 10, 10] mm");
     let pressure = found.pressure_pa.expect("a pressure");
     assert!(
-        (pressure - 79.8148 * 133.322_387_415).abs() < 1.0,
+        (pressure - 23.4748 * 133.322_387_415).abs() < 1.0,
         "got {pressure} Pa"
     );
 }
 
 #[test]
-fn every_inflow_terminal_carries_a_pressure() {
+fn every_terminal_of_the_tissue_carries_a_pressure() {
     // The guard that matters: a position that stopped matching its node would leave every
-    // terminal of the tree without the condition a study puts there.
+    // terminal of the tree without the condition a study puts there. All three trees of the
+    // tissue state a pressure at their nodes; the biliary one does too, but it has no terminal
+    // of the tissue.
     let set = VesselTrees::load(&testdata_set()).unwrap();
-    for tree in [TreeId::A, TreeId::P] {
+    for tree in [TreeId::A, TreeId::P, TreeId::V] {
         let of_tree: Vec<_> = set.terminals.iter().filter(|t| t.tree == tree).collect();
         assert_eq!(of_tree.len(), 11, "{tree:?}");
         assert!(
@@ -259,28 +261,41 @@ fn every_inflow_terminal_carries_a_pressure() {
 }
 
 #[test]
-fn a_venous_terminal_has_no_pressure() {
-    // `V.arrow` carries no `nodes_pressures_mmHg` column at all.
+fn the_pressure_falls_from_the_arterial_terminals_to_the_draining_ones() {
+    // The three trees of the tissue state the pressures of one circulation: the arterial
+    // terminals are the highest, the portal ones below them, and the draining ones the lowest,
+    // which is the gradient a study transports along.
     let set = VesselTrees::load(&testdata_set()).unwrap();
-    let of_tree: Vec<_> = (set.terminals.iter())
-        .filter(|t| t.tree == TreeId::V)
-        .collect();
-    assert_eq!(of_tree.len(), 11);
-    assert!(of_tree.iter().all(|t| t.pressure_pa.is_none()));
+    let mmhg = |tree: TreeId| -> Vec<f64> {
+        (set.terminals.iter())
+            .filter(|t| t.tree == tree)
+            .map(|t| t.pressure_pa.expect("a pressure") / 133.322_387_415)
+            .collect()
+    };
+    let (a, p, v) = (mmhg(TreeId::A), mmhg(TreeId::P), mmhg(TreeId::V));
+    assert_eq!((a.len(), p.len(), v.len()), (11, 11, 11));
+    let lowest = |values: &[f64]| values.iter().copied().fold(f64::INFINITY, f64::min);
+    let highest = |values: &[f64]| values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(lowest(&a) > highest(&p), "A {a:?} against P {p:?}");
+    assert!(lowest(&p) > highest(&v), "P {p:?} against V {v:?}");
+    assert!(lowest(&v) > 0.0, "V {v:?}");
 }
 
 #[test]
 fn the_terminal_flows_sum_to_the_flow_of_the_tree() {
-    // 0.096 L/min arterial, 0.384 portal, 0.4848 venous, shared over the terminals of the set.
+    // 0.35 L/min arterial and 1.0 portal, which is the 25/75 split of the 1.35 L/min the liver
+    // takes, and the same 1.35 back out through the draining tree. Each tree shares its flow
+    // evenly over its terminals.
     let set = VesselTrees::load(&testdata_set()).unwrap();
-    for (tree, l_per_min) in [(TreeId::A, 0.096), (TreeId::P, 0.384), (TreeId::V, 0.4848)] {
+    for (tree, l_per_min) in [(TreeId::A, 0.35), (TreeId::P, 1.0), (TreeId::V, 1.35)] {
         let total: f64 = (set.terminals.iter())
             .filter(|t| t.tree == tree)
             .map(|t| t.flow_um3_per_s.expect("a flow"))
             .sum();
+        let want = l_per_min * 1.0e15 / 60.0;
         assert!(
-            (total - l_per_min * 1.0e15 / 60.0).abs() < 1.0e6,
-            "{tree:?}: {total} um^3/s"
+            (total - want).abs() < 1.0e-3 * want,
+            "{tree:?}: {total} um^3/s against {want}"
         );
     }
 }
