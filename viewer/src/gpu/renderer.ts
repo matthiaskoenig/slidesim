@@ -26,14 +26,17 @@ import {
   canvasFormat,
   configure,
   currentDevice,
+  LOSS_WAIT_MS,
   releaseDevice,
+  SAMPLES,
   shareDevice,
+  storage,
   watchSize,
   WebGPUUnavailableError,
 } from './device'
 import { bounds, hasTag, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
-import { MeshPass, source } from './mesh-pass'
+import { MeshPass } from './mesh-pass'
 import { SlideLoader, type SlideState } from './slide-loader'
 import {
   DEFAULT_SLIDE_DISPLAY,
@@ -116,10 +119,6 @@ export interface Renderer {
 
 export { WebGPUUnavailableError }
 
-/** The samples per pixel. */
-const SAMPLES = 4
-/** How long a failed slice waits to tell a lost device (whose restore draws again), ms. */
-const LOSS_WAIT_MS = 1000
 /** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
 export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
 
@@ -754,15 +753,4 @@ function destroyGpu(gpu: Gpu): void {
   gpu.triangles?.destroy()
   gpu.target?.destroy()
   gpu.mesh.destroy()
-}
-
-/** A storage buffer holding `data`. */
-function storage(device: GPUDevice, label: string, data: Float32Array | Uint32Array): GPUBuffer {
-  const buffer = device.createBuffer({
-    label,
-    size: Math.max(data.byteLength, 4),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  })
-  device.queue.writeBuffer(buffer, 0, source(data))
-  return buffer
 }

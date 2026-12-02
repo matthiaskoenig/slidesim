@@ -1,5 +1,6 @@
-// The look of the line layers: the mesh edges, and the outline colours of the tags. Apart from
-// the renderer (no shaders here), so that the legend and the tests can use the colours.
+// The look of the line layers: the mesh edges, and the outline colours of the tags; the light of
+// the 3D view. Apart from the renderers (no shaders here), so that the legend and the tests can
+// use them.
 import type { LineStyle } from './line-pass'
 
 /** The mesh edges: a thin dark line, faded out where the triangles get small on screen. */
@@ -12,6 +13,13 @@ export const EDGE_STYLE: LineStyle = { colour: [0, 0, 0, 0.3], width: 1, extend:
  * as one line.
  */
 export const SLICE_EDGE_STYLE: LineStyle = { ...EDGE_STYLE, sizeFade: [2, 8] }
+
+/**
+ * The light of the 3D view's surfaces: a light at the camera shining along its view (Lambert,
+ * cos the angle between a face's normal and the view), plus ambient light. The two add up to 1,
+ * so a face which faces the camera shows the colours of the legend.
+ */
+export const HEADLIGHT = { ambient: 0.4, diffuse: 0.6 } as const
 
 /** The halo of a tag outline, under its colour: it stands out on every colour of a map. */
 const HALO: LineStyle['colour'] = [0.06, 0.06, 0.06, 1]
