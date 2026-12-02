@@ -428,38 +428,51 @@ fn schemas_match_load() {
     }
 }
 
-/// The studies of `testdata/studies` (`<name>/study.json` and `<name>/<variant>.study.json`, run
+/// The files of the example studies whose names `keep` accepts, sorted: every file under
+/// `testdata/studies` at any depth, but those of `m2_real_slide` and `m3_real_slide` (their scenes
+/// are written from slides outside the repository) and the inside of the zarr stores of the maps.
+fn example_files(keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, keep: &dyn Fn(&str) -> bool, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() {
+                if !name.ends_with("_real_slide") && !name.ends_with(".zarr") {
+                    walk(&path, keep, found);
+                }
+            } else if keep(name) {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies"),
+        &keep,
+        &mut found,
+    );
+    found.sort();
+    found
+}
+
+/// The studies of `testdata/studies` (`study.json` and `<variant>.study.json` at any depth, run
 /// end to end by the `slidesim` tests; `m2_real_slide` and `m3_real_slide` have a test of their
-/// own) are valid: by the
-/// schemas, and by `Study::load` and `Scene::load`, which resolve the scene and the mesh.
+/// own) are valid: by the schemas, and by `Study::load` and `Scene::load`, which resolve the scene
+/// and the mesh.
 #[test]
 fn example_studies_are_valid() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies");
     let validates = |schema: serde_json::Value, path: &Path| {
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         jsonschema::validator_for(&schema).unwrap().is_valid(&doc)
     };
-    let mut studies: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            !path
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .ends_with("_real_slide")
-        })
-        .flat_map(|dir| std::fs::read_dir(dir).unwrap())
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            name == "study.json" || name.ends_with(".study.json")
-        })
-        .collect();
-    studies.sort();
-    assert!(studies.len() >= 5, "{studies:?}");
+    let studies = example_files(|name| name == "study.json" || name.ends_with(".study.json"));
+    assert!(
+        studies
+            .iter()
+            .any(|p| p.ends_with("slide_fields/281mg_m1/spt.study.json")),
+        "{studies:?}"
+    );
     for study_path in studies {
         let study = study_path.display();
         assert!(validates(contracts::schema_study(), &study_path), "{study}");
@@ -477,31 +490,19 @@ fn example_studies_are_valid() {
     }
 }
 
-/// Every scene of the example studies (`scene.json` and `<name>.scene.json` under
+/// Every scene of the example studies (`scene.json` and `<name>.scene.json` at any depth under
 /// `testdata/studies`, the real slides' aside) is valid by the schema and loads, those which no
 /// study names among them (the slab of the browser demo, `lobules3d/slab.scene.json`).
 #[test]
 fn example_scenes_are_valid() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies");
     let schema = jsonschema::validator_for(&contracts::schema_scene()).unwrap();
-    let mut scenes: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| !path.to_str().unwrap().ends_with("_real_slide"))
-        .flat_map(|dir| std::fs::read_dir(dir).unwrap())
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            name == "scene.json" || name.ends_with(".scene.json")
-        })
-        .collect();
-    scenes.sort();
-    assert!(
-        scenes
-            .iter()
-            .any(|p| p.ends_with("lobules3d/slab.scene.json")),
-        "{scenes:?}"
-    );
+    let scenes = example_files(|name| name == "scene.json" || name.ends_with(".scene.json"));
+    for expected in [
+        "lobules3d/slab.scene.json",
+        "slide_fields/281mg_m1/scene.json",
+    ] {
+        assert!(scenes.iter().any(|p| p.ends_with(expected)), "{scenes:?}");
+    }
     for path in scenes {
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
