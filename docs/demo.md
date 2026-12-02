@@ -14,14 +14,16 @@ reaches all of them.
 ## What it shows
 
 - **Scene**, the control beside the Lobule heading: **2D**, the lobule of the parameters below in
-  the plane, or **3D slab**, one lobule 75 um high in tetrahedra
-  (`testdata/studies/lobules3d/slab_h75.scene.json`: radius 300 um, veins of 30 and 25 um,
-  `jitter` 0.1, walls of 20 um and an interior of 50 um, 32,035 tetrahedra), which the viewer
-  shows on a slice ([Viewer](viewer.md)) and whose parameters are fixed. The 3D lobules of the
-  native examples are taller ([Example studies](examples.md)): the slab of part A, 150 um high,
-  has 63,974 tetrahedra, and the demo's study on it takes about 3.6 GiB, past the 2 GiB the
-  browser build is held to; at 75 um it takes 1.8 GiB. The page's URL keeps the scene:
-  `?scene=slab3d`.
+  the plane, or a slab of one lobule in tetrahedra, which the viewer shows on a slice
+  ([Viewer](viewer.md)) and whose parameters are fixed (radius 300 um, veins of 30 and 25 um,
+  `jitter` 0.1, walls of 20 um and an interior of 50 um): **3D 75 µm**, 75 um high
+  (`testdata/studies/lobules3d/slab_h75.scene.json`, 32,035 tetrahedra), whose run takes about
+  1.8 GiB of memory, or **3D 150 µm**, the slab of part A of the 3D examples
+  ([Example studies](examples.md); `slab.scene.json`, 63,974 tetrahedra), whose run takes about
+  3.6 GiB. The browser build may use the whole 4 GiB of a wasm32 memory; a browser which refuses
+  to grow it that far (some phones and tablets) ends the run with an out-of-memory error, so the
+  75 um slab, which fits in 2 GiB, is the default of 3D. The page's URL keeps the scene:
+  `?scene=slab3d` (75 um) or `?scene=slab3d150`.
 - **Lobule**: the radius of the hexagonal lobule, the rings of neighbouring lobules (0 to 4: 1,
   7, 19, 37 or 61 lobules), the displacement of the veins (`jitter`, a fraction of the radius,
   with its `seed`) and the radii of the central vein and of the portal veins at the corners
@@ -84,15 +86,17 @@ same-origin, since `Cross-Origin-Embedder-Policy: require-corp` blocks a font or
 another origin which does not opt in.
 
 Three URL parameters of its own: `?workers=N` runs on N kernel workers (N + 1 cores), `?coi=0`
-skips the service worker, so the page is not isolated, and `?scene=slab3d` chooses the 3D slab;
+skips the service worker, so the page is not isolated, and `?scene=slab3d` or `?scene=slab3d150`
+chooses a 3D slab;
 those of the [viewer](viewer.md) (`?vars=`, `?pins=`, `?slice=`) apply to every run.
 
 ## The API under it
 
 The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declared in
 `wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and [Running a
-study](usage.md#in-the-browser)): `lobuleScene` builds the 2D scene of the parameters (the slab's
-scene is that of `slab_h75.scene.json`), `createSimulation` creates the simulation, and each
+study](usage.md#in-the-browser)): `lobuleScene` builds the 2D scene of the parameters (the slabs'
+scenes are those of `slab_h75.scene.json` and `slab.scene.json`), `createSimulation` creates the
+simulation, and each
 `step()` advances to the next output time, whose `field(id)` and `cellValues(name)` the worker
 (`worker.mjs`) posts to the page, where the viewer keeps them as the output times of a `result/2`
 store ([Development](development.md#live-mode)). On an isolated page the worker creates a

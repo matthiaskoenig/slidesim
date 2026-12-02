@@ -66,62 +66,92 @@ export const MINUTES: ParamSpec = {
   value: 30,
 }
 
-/** The scenes of the demo: the lobule of the panel's parameters in 2D, or the slab in 3D. */
-export type SceneId = 'lobule2d' | 'slab3d'
+/** The slabs of the demo: one lobule in 3D, 75 µm high (the default) or 150 µm. */
+export type SlabId = 'slab3d' | 'slab3d150'
+
+/** The scenes of the demo: the lobule of the panel's parameters in 2D, or a slab in 3D. */
+export type SceneId = 'lobule2d' | SlabId
 
 /** The scenes in the order of the panel's control, beside the lobule's legend, with their names. */
 export const SCENES: readonly { id: SceneId; label: string }[] = [
   { id: 'lobule2d', label: '2D' },
-  { id: 'slab3d', label: '3D slab' },
+  { id: 'slab3d', label: '3D 75 µm' },
+  { id: 'slab3d150', label: '3D 150 µm' },
 ]
 
-/** The scene of `?scene=` (`slab3d`), else the 2D lobule. */
+/** Whether `scene` is a slab. */
+export function isSlab(scene: SceneId): scene is SlabId {
+  return scene !== 'lobule2d'
+}
+
+/** The scene of `?scene=` (`slab3d`, `slab3d150`), else the 2D lobule. */
 export function sceneOf(text: string | undefined): SceneId {
-  return text === 'slab3d' ? 'slab3d' : 'lobule2d'
+  return SCENES.find((s) => s.id === text)?.id ?? 'lobule2d'
 }
 
 /**
- * The slab: one lobule of part A's 3D plan (testdata/studies/lobules3d/slab_h75.scene.json, which
- * a test holds this to), 75 µm high, 32,035 tetrahedra. Half the height of part A's slab
- * (`slab.scene.json`, 63,974 tetrahedra), whose run with the demo's two fields would take about
- * 3.6 GiB, past the 2 GiB the browser build is held to.
+ * The slab `height_um` high: one lobule of part A's 3D plan, as
+ * testdata/studies/lobules3d/slab_h75.scene.json (75 µm) and slab.scene.json (150 µm) have it,
+ * which a test holds these to.
  */
-export const SLAB_SCENE = {
-  version: 'scene/1',
-  dimension: 3,
-  units: { length: 'um' },
-  mesh: {
-    format: 'lobules',
-    lobule_radius_um: 300.0,
-    rings: 0,
-    jitter: 0.1,
-    seed: 0,
-    centre: { radius_um: 30.0, tag: TAGS.centre },
-    corner: { radius_um: 25.0, tag: TAGS.corner },
-    outer_tag: TAGS.outer,
-    area_tag: TAGS.area,
-    size: { wall_um: 20.0, interior_um: 50.0 },
-    zonation: { map: TAGS.zonation },
-    axial: { height_um: 75.0, spacing_um: 300.0 },
-  },
-} as const
+function slabScene(heightUm: number) {
+  return {
+    version: 'scene/1',
+    dimension: 3,
+    units: { length: 'um' },
+    mesh: {
+      format: 'lobules',
+      lobule_radius_um: 300.0,
+      rings: 0,
+      jitter: 0.1,
+      seed: 0,
+      centre: { radius_um: 30.0, tag: TAGS.centre },
+      corner: { radius_um: 25.0, tag: TAGS.corner },
+      outer_tag: TAGS.outer,
+      area_tag: TAGS.area,
+      size: { wall_um: 20.0, interior_um: 50.0 },
+      zonation: { map: TAGS.zonation },
+      axial: { height_um: heightUm, spacing_um: 300.0 },
+    },
+  } as const
+}
+
+/** A slab of the demo, which the panel tells. */
+export interface Slab {
+  /** Its `scene/1`. */
+  scene: ReturnType<typeof slabScene>
+  /**
+   * Its tetrahedra (its mesh, the same in every build: `wasm/host/tests/lobule3d.rs` and
+   * `wasm/js/test/node.test.mjs` hold them to it).
+   */
+  tetrahedra: number
+  /**
+   * The wasm memory its run takes (GiB, the peak of a 30 min run in the browser): two fields at
+   * about 24 kB per tetrahedron each, the memory of the solver natively too.
+   */
+  memoryGiB: number
+}
 
 /**
- * The tetrahedra of the slab (its mesh, the same in every build: `wasm/host/tests/lobule3d.rs`
- * and `wasm/js/test/node.test.mjs` hold them to it), which the panel tells.
+ * The slabs: 75 µm high, the default, within the 2 GiB which every browser gives a page, and
+ * part A's slab, 150 µm high, which takes most of the 4 GiB of wasm32 and runs where the browser
+ * grows a memory that far.
  */
-export const SLAB_TETRAHEDRA = 32_035
+export const SLABS: Record<SlabId, Slab> = {
+  slab3d: { scene: slabScene(75.0), tetrahedra: 32_035, memoryGiB: 1.8 },
+  slab3d150: { scene: slabScene(150.0), tetrahedra: 63_974, memoryGiB: 3.6 },
+}
 
-/** The slab's parameters as the panel shows them (fixed: its inputs are disabled). */
+/** The parameters of both slabs as the panel shows them (fixed: its inputs are disabled). */
 export const SLAB_PARAMS: LobuleParams = {
-  lobuleRadiusUm: SLAB_SCENE.mesh.lobule_radius_um,
-  rings: SLAB_SCENE.mesh.rings,
-  jitter: SLAB_SCENE.mesh.jitter,
-  seed: SLAB_SCENE.mesh.seed,
-  centreRadiusUm: SLAB_SCENE.mesh.centre.radius_um,
-  cornerRadiusUm: SLAB_SCENE.mesh.corner.radius_um,
-  wallSizeUm: SLAB_SCENE.mesh.size.wall_um,
-  interiorSizeUm: SLAB_SCENE.mesh.size.interior_um,
+  lobuleRadiusUm: SLABS.slab3d.scene.mesh.lobule_radius_um,
+  rings: SLABS.slab3d.scene.mesh.rings,
+  jitter: SLABS.slab3d.scene.mesh.jitter,
+  seed: SLABS.slab3d.scene.mesh.seed,
+  centreRadiusUm: SLABS.slab3d.scene.mesh.centre.radius_um,
+  cornerRadiusUm: SLABS.slab3d.scene.mesh.corner.radius_um,
+  wallSizeUm: SLABS.slab3d.scene.mesh.size.wall_um,
+  interiorSizeUm: SLABS.slab3d.scene.mesh.size.interior_um,
 }
 
 /** Seconds between the output times (the frames). */
@@ -134,6 +164,7 @@ export const FIELD_IDS = DEMO_STUDY.fields.map((f) => f.id)
 export const STUDY_NAMES: Record<SceneId, string> = {
   lobule2d: 'SPT on the lobule',
   slab3d: 'SPT on the slab',
+  slab3d150: 'SPT on the 150 µm slab',
 }
 
 /**

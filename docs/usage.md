@@ -309,7 +309,7 @@ sbmlsim-core's `compiler.wasm` and `mathlib.wasm` (`scripts/wasm/build.sh`; its 
 3D, the tetrahedra of a 3D lobule bit for bit those of the native build) or given as the `mesh.json`
 of `slidesim mesh`; the cells run on the batched path. The [lobule demo](demo.md) is a page built on
 it. A 3D run needs memory: the demo's slab of 32,035 tetrahedra takes 1.8 GiB with two fields and
-the cells.
+the cells, its slab of 63,974 about 3.6 GiB, of the 4 GiB a wasm32 memory can have.
 
 ```js
 import { createSimulation, lobuleScene } from "./slidesim.mjs";
@@ -338,8 +338,10 @@ sim.free();
 time and returns its index, `null` at the end. Errors of slidesim are thrown as an `Error` with
 its message, and the simulation goes on. A trap of the module (a panic, an allocation of Rust or
 libCEED past the memory) is an `Error` too, after which that simulation is unusable.
-`memory: { maximumPages }` caps the memory of a simulation; past it, the `Error` names the cap,
-whether it is an error (PETSc's allocation) or a trap. Compile `slidesim.wasm` once
+`memory: { maximumPages }` caps the memory of a simulation (at most 65536 pages, 4 GiB); past it,
+the `Error` names the cap, whether it is an error (PETSc's or Mmg's allocation) or a trap. Without
+it the engine's limit holds: a browser which refuses to grow the memory that far gives an
+out-of-memory `Error` too. Compile `slidesim.wasm` once
 (`WebAssembly.compile`) and pass the module to create many simulations, capped or not. A step
 blocks its thread, so a page runs the simulation in a worker, as the demo does.
 

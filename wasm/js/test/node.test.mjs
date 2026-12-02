@@ -159,24 +159,23 @@ test("lobule_runs_in_node", async () => {
 });
 
 test("slab_meshes_in_node", async () => {
-  // The slab of the live demo (one lobule 75 um high) meshed in Node with the demo's study (S, P
-  // and the SPT cells: viewer/src/live/demo.study.json, which the page runs), within the 2 GiB
-  // the browser build is held to: a 3D mesh of at most 10^5 tetrahedra, 32,035 as natively, its
-  // tags of tetrahedra and of faces, and its fields and cells finite at the second output time.
+  // The live demo's larger slab (part A's, one lobule 150 um high) meshed in Node with the demo's
+  // study (S, P and the SPT cells: viewer/src/live/demo.study.json, which the page runs), within
+  // the 4 GiB of wasm32: a 3D mesh of 63,974 tetrahedra as natively, its tags of tetrahedra and
+  // of faces, and its fields and cells finite at the second output time, in a memory past 2 GiB.
   const study = await readJson("viewer/src/live/demo.study.json");
   study.time = { ...study.time, end: 60.0, outputs: [0.0, 60.0] };
   const sim = await createSimulation({
     ...(await modules()),
-    scene: await readJson("testdata/studies/lobules3d/slab_h75.scene.json"),
+    scene: await readJson("testdata/studies/lobules3d/slab.scene.json"),
     study,
-    memory: { maximumPages: 32768 },
+    memory: { maximumPages: 65536 },
   });
   const { mesh } = sim;
   assert.equal(mesh.dimension, 3);
   assert.equal(sim.meta.dimension, 3);
   const tetrahedra = mesh.cells.length / 4;
-  assert.ok(tetrahedra <= 1e5, `${tetrahedra} tetrahedra`);
-  assert.equal(tetrahedra, 32035);
+  assert.equal(tetrahedra, 63974);
   assert.equal(mesh.element.length, tetrahedra);
   assert.equal(mesh.vertices.length % 3, 0);
   assert.deepEqual(Object.keys(mesh.tags), ["tissue"]);
@@ -192,8 +191,9 @@ test("slab_meshes_in_node", async () => {
   assert.equal(sim.cellIds.length, tetrahedra);
   assert.ok(sim.cellValues("protein").every(Number.isFinite));
   assert.equal(sim.step(), null);
-  // the memory's peak, within the cap
-  assert.ok(sim.memoryBytes > 1 << 30 && sim.memoryBytes <= 2 ** 31, String(sim.memoryBytes));
+  // the memory's peak, past 2 GiB and within the cap
+  console.log(`slab.scene.json in Node: peak memory ${sim.memoryBytes} bytes`);
+  assert.ok(sim.memoryBytes > 2 ** 31 && sim.memoryBytes <= 2 ** 32, String(sim.memoryBytes));
   sim.free();
   assert.throws(() => sim.memoryBytes, /the simulation was freed/);
 });

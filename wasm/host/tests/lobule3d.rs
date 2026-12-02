@@ -20,8 +20,13 @@ fn lobules3d() -> PathBuf {
     root().join("testdata/studies/lobules3d")
 }
 
-/// The cap of the browser's memory: 2 GiB (`CreateOptions.memory` of the JavaScript API).
-const CAP_BYTES: u64 = 2 << 30;
+/// The most memory of the browser build: the whole address space of wasm32, 4 GiB
+/// (`CreateOptions.memory` of the JavaScript API caps it lower).
+const CAP_BYTES: u64 = 4 << 30;
+
+/// The memory of a browser which refuses to grow a wasm memory past 2 GiB, which the live demo's
+/// default slab fits.
+const HALF_CAP_BYTES: u64 = 2 << 30;
 
 /// The arrays of a native `result.zarr` the comparison reads.
 struct Store {
@@ -194,27 +199,21 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / f64::from(1 << 20)
 }
 
-/// The slab of the live demo (`slab_h75.scene.json`, one lobule 75 um high) meshed in wasm, at
-/// most 10^5 tetrahedra (32,035, as natively), with the demo's study (S, P and the SPT cells)
-/// within the 2 GiB the browser build is held to: the peak (a wasm memory never shrinks: its
-/// size at the end), printed. To its second output time: the mesh, the flow, the setup and the
-/// first split steps, after which the memory hardly grows. The slab of part A
-/// (`slab.scene.json`, 150 um, 63,974 tetrahedra) meshes alike in wasm, but its run takes about
-/// 3.6 GiB (two fields at about 24 kB per tetrahedron each, the memory of the solver natively
-/// too): the demo's slab is half as high.
-#[test]
-fn slab_fits_the_browser() {
+/// Runs the scene `scene` of the 3D lobules with the demo's study (S, P and the SPT cells) in
+/// wasm to its second output time, under a cap of `cap` bytes: the mesh, the flow, the setup and
+/// the first split steps, after which the memory hardly grows. Its outputs, with the tetrahedra
+/// and the peak memory (a wasm memory never shrinks: its size at the end) printed.
+fn run_slab(scene: &str, cap: u64) -> Outputs {
     let a = Artifacts::load();
-    let dir = lobules3d();
     let inputs = json!({
-        "scene": read_json(&dir.join("slab_h75.scene.json")),
+        "scene": read_json(&lobules3d().join(scene)),
         "study": demo_study(60.0, &[0.0, 60.0]),
     });
-    let out = a.run_wasm(&inputs, Some(CAP_BYTES / PAGE)).unwrap();
-    let tets = out.mesh.cells.len() / 4;
+    let out = a.run_wasm(&inputs, Some(cap / PAGE)).unwrap();
     eprintln!(
-        "slab_h75: {tets} tetrahedra, {} vertices, {} cells, create {:.1} s, peak memory {} \
-         bytes ({:.0} MiB) of the cap {CAP_BYTES}",
+        "{scene}: {} tetrahedra, {} vertices, {} cells, create {:.1} s, peak memory {} bytes \
+         ({:.0} MiB) of the cap {cap}",
+        out.mesh.cells.len() / 4,
         out.mesh.vertices.len() / 3,
         out.cell_elements.len(),
         out.create_seconds,
@@ -222,23 +221,39 @@ fn slab_fits_the_browser() {
         mib(out.memory_bytes)
     );
     assert_eq!(out.mesh.dimension, 3);
+    assert_eq!(out.meta["complete"], json!(true));
+    out
+}
+
+/// The slab of the live demo's default (`slab_h75.scene.json`, one lobule 75 um high) meshed in
+/// wasm, at most 10^5 tetrahedra (32,035, as natively), with the demo's study within 2 GiB: it
+/// runs in a browser which refuses a larger memory.
+#[test]
+fn slab_fits_the_browser() {
+    let out = run_slab("slab_h75.scene.json", HALF_CAP_BYTES);
+    let tets = out.mesh.cells.len() / 4;
     assert_eq!(tets, 32_035, "the tetrahedra of the native mesh");
     assert!(tets <= 100_000);
-    assert!(out.memory_bytes < CAP_BYTES, "{} bytes", out.memory_bytes);
-    assert_eq!(out.meta["complete"], json!(true));
-
-    // Part A's slab, meshed in wasm with a study of one field which does not step.
-    let mut study = read_json(&dir.join("perfusion_one.study.json"));
-    study["time"] = json!({"end": 0.5, "dt": 0.5, "adaptive": false, "outputs": [0.5]});
-    let inputs = json!({"scene": read_json(&dir.join("slab.scene.json")), "study": study});
-    let out = a.run_wasm(&inputs, Some(CAP_BYTES / PAGE)).unwrap();
-    eprintln!(
-        "slab: {} tetrahedra, create {:.1} s, {:.0} MiB",
-        out.mesh.cells.len() / 4,
-        out.create_seconds,
-        mib(out.memory_bytes)
+    assert!(
+        out.memory_bytes < HALF_CAP_BYTES,
+        "{} bytes",
+        out.memory_bytes
     );
+}
+
+/// Part A's slab (`slab.scene.json`, 150 um high, 63,974 tetrahedra as natively), the live
+/// demo's second 3D scene, with the demo's study within the 4 GiB of wasm32: two fields at about
+/// 24 kB per tetrahedron each (the memory of the solver natively too), about 3.6 GiB.
+#[test]
+fn tall_slab_fits_the_address_space() {
+    let out = run_slab("slab.scene.json", CAP_BYTES);
     assert_eq!(out.mesh.cells.len() / 4, 63_974, "the tetrahedra of part A");
+    assert!(
+        out.memory_bytes > HALF_CAP_BYTES,
+        "{} bytes",
+        out.memory_bytes
+    );
+    assert!(out.memory_bytes < CAP_BYTES, "{} bytes", out.memory_bytes);
 }
 
 /// Mmg, the remesher of the mesher, allows itself the whole address space of wasm32 (4 GiB less
@@ -251,11 +266,11 @@ fn mmg_allows_itself_the_address_space() {
     assert_eq!(limit, u64::from(u32::MAX), "4 GiB less a byte");
 }
 
-/// Past the 2 GiB of the browser build, part A's slab (150 um, 63,974 tetrahedra) with the demo's
-/// study fails with an error naming the cap, and what failed: an allocation of Rust's in the
-/// setup (a trap, slidesim's stderr), not a hang. Under a cap of 160 MiB the mesher fails
-/// first, in Mmg's own allocation (C's calloc, which Mmg reports as an error of slidesim): named
-/// as well, and quickly (the mesh's first steps).
+/// Under a cap of 3 GiB, part A's slab (150 um, 63,974 tetrahedra), which needs about 3.6 GiB
+/// with the demo's study, fails with an error naming the cap, and what failed: an allocation of
+/// Rust's in the setup (a trap, slidesim's stderr), not a hang. Under a cap of 160 MiB the mesher
+/// fails first, in Mmg's own allocation (C's calloc, which Mmg reports as an error of slidesim):
+/// named as well, and quickly (the mesh's first steps).
 #[test]
 fn slab_past_the_cap_names_it() {
     let a = Artifacts::load();
@@ -265,11 +280,11 @@ fn slab_past_the_cap_names_it() {
     });
     let e = format!(
         "{:#}",
-        a.run_wasm(&inputs, Some(CAP_BYTES / PAGE)).unwrap_err()
+        a.run_wasm(&inputs, Some((3 << 30) / PAGE)).unwrap_err()
     );
-    eprintln!("2 GiB: {e}");
+    eprintln!("3 GiB: {e}");
     assert!(
-        e.contains("needs more memory than its maximum of 32768 wasm pages (2048 MiB)"),
+        e.contains("needs more memory than its maximum of 49152 wasm pages (3072 MiB)"),
         "{e}"
     );
     assert!(e.contains("memory allocation of"), "{e}");

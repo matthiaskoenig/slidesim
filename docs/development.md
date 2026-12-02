@@ -220,13 +220,16 @@ scene, and a cap of the memory (an error naming it, the host lives on).
 lobule (`lobules3d/small.study.json`) natively and in wasm: on the native mesh, the mesh arrays and
 the times bitwise and the fields within 1e-5 of their maximum (measured: bitwise equal); meshed in
 wasm (Mmg's `mmg3d` and its level-set mode), the native mesh bit for bit with its quality, and the
-same run. `slab_fits_the_browser` meshes the slab of the lobule demo
+same run. `slab_fits_the_browser` meshes the lobule demo's default slab
 (`lobules3d/slab_h75.scene.json`) in wasm, 32,035 tetrahedra, and runs the demo's study on it to
-its second output time within a memory of 2 GiB (its peak printed, 1804 MiB); part A's slab of 150
-um (`slab.scene.json`) meshes alike, 63,974 tetrahedra, but the demo's study on it takes about
-3.6 GiB, two fields at about 24 kB per tetrahedron each, which is why the demo's slab is half as
-high. `slab_past_the_cap_names_it` runs that study under the cap of 2 GiB, and under 160 MiB,
-where Mmg's own allocation fails in the mesher: both errors name the cap and what failed.
+its second output time within a memory of 2 GiB (its peak printed, 1804 MiB), which every browser
+gives a page; `tall_slab_fits_the_address_space` does so with the demo's other slab, part A's of
+150 um (`slab.scene.json`, 63,974 tetrahedra), within the 4 GiB of wasm32 (3658 MiB: two fields
+at about 24 kB per tetrahedron each). `mmg_allows_itself_the_address_space` reads the memory Mmg
+allows itself in wasm (`slidesim_mmg_memory_limit` of `slidesim-probe.wasm`): all of the address
+space, so that the host's cap is the limit which holds. `slab_past_the_cap_names_it` runs the
+150 um slab under a cap of 3 GiB, and under 160 MiB, where Mmg's own allocation fails in the
+mesher: both errors name the cap and what failed.
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
@@ -247,9 +250,9 @@ balance closes within 1e-8 of its largest term), the same study on the native me
 against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every array
 of every output time bitwise equal; the refusals of the engine path and of a file scene, a memory
 cap (an `Error` naming it, then the next simulation runs), a trap (the simulation unusable after it,
-another untouched) and an error which is not a trap. `slab_meshes_in_node` meshes the slab of the
-lobule demo in Node with the demo's study under a cap of 2 GiB: at most 10^5 tetrahedra (32,035),
-its tags, and finite fields and cells at its second output time. The lobule demo, which runs the
+another untouched) and an error which is not a trap. `slab_meshes_in_node` meshes the lobule
+demo's 150 um slab in Node with the demo's study under a cap of 4 GiB: 63,974 tetrahedra, its
+tags, finite fields and cells at its second output time, and a memory past 2 GiB. The lobule demo, which runs the
 browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
@@ -394,9 +397,10 @@ with the service worker `coi.js` (one reload, guarded in `sessionStorage`). `cre
 `refresh()` has nothing to do, and the time bar covers the frames computed so far (on the newest
 until the user scrubs back). Every frame stays in memory, at most 1 GB of them
 (`LIVE_MAX_BYTES`): a run which would keep more is refused at its mesh. The panel
-(`src/ui/LivePanel.vue`) holds the scene (the 2D lobule of its parameters, or the 3D slab of
-`src/live/study.ts`, `?scene=slab3d`, which `test/live-study.test.ts` holds to
-`testdata/studies/lobules3d/slab_h75.scene.json`; the study of `src/live/demo.study.json`, which
+(`src/ui/LivePanel.vue`) holds the scene (the 2D lobule of its parameters, or a 3D slab of
+`src/live/study.ts`: `?scene=slab3d`, 75 µm high, and `?scene=slab3d150`, 150 µm, which
+`test/live-study.test.ts` holds to `testdata/studies/lobules3d/slab_h75.scene.json` and
+`slab.scene.json`; the study of `src/live/demo.study.json`, which
 the memory tests of the browser build run too), the parameters, Run and Stop, the mode, the
 timing and the totals (mM·µm² and µm²/s in 2D, mM·µm³ and µm³/s in 3D), whose terms it shows
 before the first frame (`PENDING_TOTALS`), so that it keeps its size. A 3D run opens on its slice
@@ -432,10 +436,15 @@ and the page at 390 px without horizontal scroll and at 1280 px, with nothing of
 totals too, from before the run through its loading, held there) nor the header's count, the time
 bar or the legend moving while the frames come in. `live_slab_first_frame` opens `?scene=slab3d`:
 the slab's fixed parameters shown and disabled, its first frame drawn on the slice at mid-height
-(the time from Run to it recorded, not gated on SwiftShader), the status naming its tetrahedra, and
-back to the 2D lobule with its inputs as they were. The timing gate `e2e/live-slab.perf.ts` (the
-project `perf`, local only) takes that first frame within 60 s on the machine's GPU. There are no
-console errors.
+(the time from Run to it recorded, not gated on SwiftShader), the status naming its tetrahedra, the
+150 um slab chosen with its height, mesh and memory in the hint and its scene in the address, and
+back to the 2D lobule with its inputs as they were. The local gates `e2e/live-slab.perf.ts` (the
+project `perf`, not in CI) take that first frame within 60 s on the machine's GPU, and run the
+150 um slab to its end in Chromium and in Playwright's Firefox (`npx playwright install firefox`;
+without it that run is skipped): its wasm memory past 2 GiB and within 4 GiB, its last frame on
+the slice (in Firefox without WebGPU, as on Linux, the viewer's note instead), its wall time and
+peak printed and a screenshot kept; `SLIDESIM_PERF_TALL_MINUTES` (default 2) sets its minutes.
+There are no console errors.
 
 ## CI
 

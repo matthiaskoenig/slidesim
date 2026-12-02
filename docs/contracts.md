@@ -441,8 +441,8 @@ points and seconds; `terminate()` ends the workers.
 `CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host
 creates for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error`
 naming the cap: an error of slidesim when PETSc's allocation failed (the simulation stays
-usable), a trap when Rust's or libCEED's did (the simulation is unusable). Mmg's own cap of 2 GiB
-in wasm, below, holds above it. Each simulation has its own instance of `slidesim.wasm` and its
+usable), a trap when Rust's or libCEED's did (the simulation is unusable); it holds for Mmg too
+(below). Without it the engine's limit holds, at most the 4 GiB of wasm32. Each simulation has its own instance of `slidesim.wasm` and its
 own memory, so a trap ends only the simulation it happened in. The getters of a `Simulation`
 throw after a trap and after `free()` like its methods; `mesh` is the simulation's own arrays,
 the same on every access (not copies).
@@ -487,9 +487,9 @@ as JSON, and `log`: what the simulation reported, UTF-8, one line each (the line
 the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints);
 slidesim writes nothing to stdout or stderr.
 A memory growth past the host's cap fails the call (a trap or an error); Mmg, the remesher of the
-mesher, caps itself at 2 GiB in wasm (a constant of
-`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`; PETSc's adaptor sets no
-`MMG2D_IPARAM_mem`), so a lower cap of the host is the one that holds.
+mesher, allows itself the whole 4 GiB address space in wasm
+(`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`), so the host's cap is the one that
+holds for it too.
 
 After a trap of `slidesim.wasm` (a panic, an allocation past the host's cap) the instance must be
 discarded with every simulation in it: the trap leaves slidesim in the middle of a call (its state

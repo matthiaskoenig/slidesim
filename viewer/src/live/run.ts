@@ -29,7 +29,8 @@ import { settleIsolation } from './isolation'
 import {
   demoStudy,
   FIELD_IDS,
-  SLAB_SCENE,
+  isSlab,
+  SLABS,
   STUDY_NAMES,
   TAGS,
   type LobuleParams,
@@ -314,14 +315,15 @@ export function useLiveRuns(
     state.mode = planned(request.cores)
     state.phase = 'loading'
     state.status = 'Loading slidesim…'
-    const what = request.scene === 'slab3d' ? 'slab' : 'lobule'
+    const what = isSlab(request.scene) ? 'slab' : 'lobule'
     if (!source.value) state.note = `The ${what} is meshed and set up in your browser…`
     const kernelWorkers = state.isolated ? request.cores - 1 : 0
     Promise.all([loadAssets(), loadLibrary()])
       .then(([modules, slidesim]) => {
         if (run !== current || !current.active) return
-        const scene =
-          request.scene === 'slab3d' ? SLAB_SCENE : slidesim.lobuleScene(request.lobule, TAGS)
+        const scene = isSlab(request.scene)
+          ? SLABS[request.scene].scene
+          : slidesim.lobuleScene(request.lobule, TAGS)
         const study = demoStudy(request.minutes)
         liveRun.inputs = { scene, study }
         state.phase = 'meshing'

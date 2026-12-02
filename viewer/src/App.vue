@@ -4,7 +4,7 @@
   `?slide=`, `?vars=`, `?pins=`, `?slice=` and `?time=`). It opens the result/2 store at `result`
   and shows it, a 3D store on its slice; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the
-  2D lobule, or the 3D slab with `scene="slab3d"`) and shows its frames as they are computed
+  2D lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are computed
   (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points, the
   slice, the time and the session's choices (looping, edges, each variable's colormap and range
   mode) stay as stores open and runs start.
@@ -38,7 +38,7 @@ const props = defineProps<{
   live?: string
   /** Live mode: the kernel workers at first, else the machine's cores but one. */
   workers?: string
-  /** Live mode: the scene of the demo, `slab3d` (the 3D slab); else the 2D lobule. */
+  /** Live mode: the scene of the demo, `slab3d` or `slab3d150` (a 3D slab); else the 2D lobule. */
   scene?: string
 }>()
 

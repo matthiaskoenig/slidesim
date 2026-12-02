@@ -328,9 +328,11 @@ then the viewer (`viewer/src/live`, with `docs/demo/lobule` as the viewer in liv
     `--with-pthread=0 --with-mpi=0`), libCEED, Mmg and f2cblaslapack.
   - The build without threads stays `wasm32-wasip1` from the same Rust and C sources. CI builds
     both.
-  - Ruling: the maximum memory is 2 GiB, set at link time and recorded in the existing
-    `slidesim.memory` section. Cost if wrong: a scene that needs more fails with a clear
-    out-of-memory error; a larger maximum is one link flag.
+  - Ruling: the maximum memory is 4 GiB, the whole address space of wasm32, as the build without
+    threads may use (a shared memory needs a declared maximum; V8 grows a shared wasm32 memory to
+    4 GiB), set at link time (`--max-memory=4294967296`) and recorded in the existing
+    `slidesim.memory` section. Cost if wrong: a browser which refuses that much fails the growth
+    with a clear out-of-memory error.
 - **Threads in JS.** The JS host (`slidesim.mjs`) implements wasi-threads `thread-spawn`, the
   import Rust's std uses on this target.
   - Ruling: `createSimulation({ threads })` counts the threads in total, the simulation's own

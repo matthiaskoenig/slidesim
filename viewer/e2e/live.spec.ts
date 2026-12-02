@@ -21,7 +21,7 @@ import {
 import { PNG } from 'pngjs'
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
-import { SLAB_TETRAHEDRA } from '../src/live/study'
+import { SLABS } from '../src/live/study'
 import { grouped } from '../src/ui/format'
 import { serve, type Served } from '../scripts/serve'
 import {
@@ -873,8 +873,8 @@ test('live_slab_first_frame', async ({ browser }) => {
   // the slab chosen: the lobule's inputs show its fixed parameters, disabled
   await expect(page.locator('#scene-slab3d')).toBeChecked()
   await expect(page.locator('#study-hint')).toContainText(
-    `of one lobule 75 µm high: ${grouped(SLAB_TETRAHEDRA)} tetrahedra, fixed to fit the ` +
-      "browser's memory.",
+    `of one lobule 75 µm high: ${grouped(SLABS.slab3d.tetrahedra)} tetrahedra, about 1.8 GiB ` +
+      'of memory. The cell',
   )
   for (const [id, value] of [
     ['lobuleRadiusUm', '300'],
@@ -893,7 +893,7 @@ test('live_slab_first_frame', async ({ browser }) => {
   const note = `first frame of the slab ${(ms / 1000).toFixed(1)} s (SwiftShader, not gated)`
   console.log(note)
   test.info().annotations.push({ type: 'live_slab_first_frame', description: note })
-  const tetrahedra = grouped(SLAB_TETRAHEDRA)
+  const tetrahedra = grouped(SLABS.slab3d.tetrahedra)
   await expect(page.locator('#status')).toHaveText(
     new RegExp(
       `^Meshed in [\\d.]+ s: ${tetrahedra} tetrahedra, min dihedral angle [\\d.]+°\\. Running…$`,
@@ -910,8 +910,19 @@ test('live_slab_first_frame', async ({ browser }) => {
   // stopped, unless it ended meanwhile (no race on a disabled Stop)
   await stopIfRunning(page)
   await expect(page.locator('#status')).toHaveText(/^(Stopped at t = |Done: )/)
+  // the larger slab (e2e/live-slab.perf.ts runs it): its height, its mesh and its memory told,
+  // its inputs fixed, in the address; the radio is the label's (hidden): a click on the label,
+  // as a user's
+  await page.getByText('3D 150 µm', { exact: true }).click()
+  await expect(page.locator('#scene-slab3d150')).toBeChecked()
+  await expect(page.locator('#study-hint')).toContainText(
+    `of one lobule 150 µm high: ${grouped(SLABS.slab3d150.tetrahedra)} tetrahedra, about ` +
+      '3.6 GiB of memory, more than some browsers give a page. The cell',
+  )
+  await expect(page.locator('#lobuleRadiusUm')).toHaveValue('300')
+  await expect(page.locator('#lobuleRadiusUm')).toBeDisabled()
+  expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d150')
   // back to the 2D lobule: its inputs as they were, and the address without the scene
-  // the radio is the label's (hidden): a click on the label, as a user's
   await page.getByText('2D', { exact: true }).click()
   await expect(page.locator('#scene-lobule2d')).toBeChecked()
   await expect(page.locator('#lobuleRadiusUm')).toBeEnabled()

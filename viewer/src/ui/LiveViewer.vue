@@ -1,14 +1,14 @@
 <!--
   The viewer in live mode: the live panel beside the viewer of the newest run which reached its
-  mesh (its frames appear as they are computed, the time bar covering those so far; the 3D slab
-  on its slice). Before the first run, and after one which failed without a mesh, the viewer's
+  mesh (its frames appear as they are computed, the time bar covering those so far; a 3D slab on
+  its slice). Before the first run, and after one which failed without a mesh, the viewer's
   place says what is going on. The runs, the simulation worker and the isolation are those of
   `useLiveRuns` (live/run.ts).
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useLiveRuns, type LiveRun } from '../live/run'
-import { sceneOf, type SceneId } from '../live/study'
+import { isSlab, sceneOf, type SceneId } from '../live/study'
 import LivePanel from './LivePanel.vue'
 import ResultViewer from './ResultViewer.vue'
 import type { ViewerStatus } from './types'
@@ -18,7 +18,7 @@ const props = defineProps<{
   base: string
   /** The kernel workers at first (`?workers=N`): a count, else the machine's cores but one. */
   workers?: string | undefined
-  /** The scene at first (`?scene=slab3d`): the 3D slab; else the 2D lobule. */
+  /** The scene at first (`?scene=slab3d`, `slab3d150`): a 3D slab; else the 2D lobule. */
   scene?: string | undefined
   /** The variables shown (`S,P`): the viewer of each run starts with them. */
   vars?: string | undefined
@@ -66,7 +66,7 @@ watch(
 )
 function chooseScene(next: SceneId): void {
   scene.value = next
-  emit('scene', next === 'slab3d' ? next : '')
+  emit('scene', isSlab(next) ? next : '')
 }
 
 onBeforeUnmount(() => {

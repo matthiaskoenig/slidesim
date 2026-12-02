@@ -519,8 +519,8 @@ fn example_scenes_are_valid() {
 /// height of each example (the meshes of 251,069, 1,810,594, 130,505 and 63,974 tetrahedra), and
 /// the seven lobules at the slab's height of 150 um, the mesh of `perfusion.study.json` (451,779
 /// tetrahedra, which a run takes in 24 GB: `docs/results/2026-12-lobule-3d-examples.md`), and the
-/// slab of the browser demo at half its height, 75 um (32,035 tetrahedra, whose run with the
-/// demo's two fields fits the 2 GiB of the browser build: `wasm/host/tests/lobule3d.rs`).
+/// default slab of the browser demo at half its height, 75 um (32,035 tetrahedra, whose run with
+/// the demo's two fields fits in 2 GiB of memory: `wasm/host/tests/lobule3d.rs`).
 #[test]
 fn lobule_3d_example_scenes_are_those_measured() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules3d");

@@ -3,12 +3,12 @@
 // viewer's pages of the docs (docs/viewer/app, app3d) have theirs, on their example with the
 // view it opens on (`vars`, `time`), which another store of `?result=` opens without; the live
 // page (docs/demo/lobule) has its own, `<slidesim-viewer live="./">`, whose kernel workers
-// `?workers=N` sets and whose scene `?scene=slab3d` (the 3D slab; else the 2D lobule). All show
-// the variables of `?vars=S,P` and the pinned points of `?pins=x1,y1;x2,y2` (um; `x,y,z` on a 3D
-// result), a 3D result on the slice of `?slice=z:150`, and a store at the output time nearest
-// `?time=900` (s; the live page has no use for it). A store opened from the viewer's form, the
-// variables chosen, the points pinned, the slice, the time and the live page's scene go into the
-// URL, so that a reload or a link shows them again.
+// `?workers=N` sets and whose scene `?scene=slab3d` or `slab3d150` (a 3D slab; else the 2D
+// lobule). All show the variables of `?vars=S,P` and the pinned points of `?pins=x1,y1;x2,y2`
+// (um; `x,y,z` on a 3D result), a 3D result on the slice of `?slice=z:150`, and a store at the
+// output time nearest `?time=900` (s; the live page has no use for it). A store opened from the
+// viewer's form, the variables chosen, the points pinned, the slice, the time and the live page's
+// scene go into the URL, so that a reload or a link shows them again.
 import { register, VIEWER_TAG } from './element'
 
 const params = new URLSearchParams(location.search)

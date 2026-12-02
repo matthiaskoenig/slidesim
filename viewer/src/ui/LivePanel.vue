@@ -1,5 +1,5 @@
 <!--
-  The live panel: the scene (the 2D lobule or the 3D slab), the parameters of the lobule, its mesh
+  The live panel: the scene (the 2D lobule or a 3D slab), the parameters of the lobule, its mesh
   and the simulation (its duration and cores), Run and Stop, the progress, the mode of the run (its
   cores, or why it has one), its wall time in the cells, in the transport and in all, where it is,
   and its totals. Everything which changes while the frames come in keeps its place: nothing
@@ -12,12 +12,12 @@
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
 import { modeText, PENDING_TOTALS, RUNNING, type LiveState, type RunRequest } from '../live/run'
 import {
+  isSlab,
   MINUTES,
   PARAM_GROUPS,
   SCENES,
   SLAB_PARAMS,
-  SLAB_SCENE,
-  SLAB_TETRAHEDRA,
+  SLABS,
   type LobuleParams,
   type ParamSpec,
   type SceneId,
@@ -46,19 +46,27 @@ watch(
   },
 )
 
-const slab = computed(() => props.scene === 'slab3d')
+const slab = computed(() => isSlab(props.scene))
 /** What an input of the lobule shows: the slab's fixed value, else the text typed. */
 function shown(id: keyof LobuleParams): string {
   return slab.value ? String(SLAB_PARAMS[id]) : (values[id] ?? '')
+}
+/** The slab's part of the hint: its height, its mesh and the memory its run takes. */
+function slabHint(scene: SceneId): string {
+  if (!isSlab(scene))
+    return '. Each ring of neighbouring lobules multiplies the mesh about seven times.'
+  const { scene: s, tetrahedra, memoryGiB } = SLABS[scene]
+  return (
+    ` of one lobule ${String(s.mesh.axial.height_um)} µm high: ${grouped(tetrahedra)} ` +
+    `tetrahedra, about ${String(memoryGiB)} GiB of memory` +
+    (memoryGiB > 2 ? ', more than some browsers give a page.' : '.')
+  )
 }
 /** What the run computes, on the scene chosen, and on which cores. */
 const studyHint = computed(
   () =>
     'Perfusion, transport of S and P and the SPT cell model in every element' +
-    (slab.value
-      ? ` of one lobule ${String(SLAB_SCENE.mesh.axial.height_um)} µm high: ` +
-        `${grouped(SLAB_TETRAHEDRA)} tetrahedra, fixed to fit the browser's memory.`
-      : '. Each ring of neighbouring lobules multiplies the mesh about seven times.') +
+    slabHint(props.scene) +
     ' The cell models run on the cores chosen, the transport on one.',
 )
 

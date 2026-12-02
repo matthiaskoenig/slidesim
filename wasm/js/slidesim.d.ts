@@ -194,9 +194,9 @@ export interface CreateOptions {
    * 4 GiB): the maximum of the memory the host creates for it (slidesim.wasm imports its memory),
    * for a compiled module and bytes alike. Exceeding it is an `Error` naming the cap: an error of
    * slidesim when the allocation which failed was PETSc's (the simulation stays usable), a trap
-   * when it was Rust's or libCEED's (the simulation is unusable afterwards). Mmg, the remesher of
-   * the mesher, caps itself at 2 GiB in wasm (a constant of the Mmg patch of the wasi build), so
-   * a cap below that is the one which holds; without a cap the browser's limit holds.
+   * when it was Rust's or libCEED's (the simulation is unusable afterwards); it holds for Mmg, the
+   * remesher of the mesher, too, which allows itself the whole address space in wasm. Without a
+   * cap the engine's limit holds, at most 4 GiB (some browsers refuse to grow a memory that far).
    */
   memory?: { maximumPages: number };
   /**

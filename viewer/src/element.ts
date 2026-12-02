@@ -30,7 +30,7 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   live?: string
   /** Live mode: the kernel workers at first (a count), else the machine's cores but one. */
   workers?: string
-  /** Live mode: the scene of the demo at first, `slab3d` (the 3D slab); else the 2D lobule. */
+  /** Live mode: the demo's scene at first, `slab3d` or `slab3d150` (a 3D slab); else 2D. */
   scene?: string
   /** Live mode: the current run, as far as a test or a curious reader may see it. */
   readonly liveRun?: LiveRun
