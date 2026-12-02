@@ -76,7 +76,7 @@ are not part of CI.
   (451,779 tetrahedra, 12.4 GB), cut from 600 um since a 3D run takes 27 kB per tetrahedron (most
   in libCEED's vectors) and part A's 1.8 x 10^6 would take 49 GB, the Krylov iterations per Newton
   step 1.04 times those of one lobule; on one process the LU of the whole mesh makes the transport
-  6 times slower than algebraic multigrid on two.
+  up to 6 times slower than algebraic multigrid on two.
 - **[The 3D renderer benchmark](2026-12-viewer-3d-benchmark.md)**: the slice of 2 x 10^6
   tetrahedra computed and drawn by the viewer's own WebGPU passes (on the CPU in a worker, or in a
   compute shader) against vtk.js: a slider move in 4.9 ms with the compute shader on an integrated

@@ -18,7 +18,7 @@ polygons.
 | `lobules/ring1_spt.study.json`, `lobules/ring1_spt_batched.study.json` | `lobules/ring1.scene.json`: 7 ideal lobules, generated | the same on a ring of lobules |
 | `lobules/linear.study.json` | `lobules/scene.json` | the linear cell model on the generated lobule for 1 h: conservation, agreement across process counts, convergence in the split step |
 | `lobules3d/viewer_example.study.json` | `lobules3d/viewer.scene.json`: one 3D lobule, 300 um high, generated | `S` and `P` with the SPT cells for 30 min, the 3D example of the [viewer](viewer.md) |
-| `lobules3d/spt_capacity.study.json`, `lobules3d/spt_flow.study.json` | `lobules3d/lobule.scene.json`: one 3D lobule, 600 um high | the regimes of `lobules/spt_capacity` (24 h) and `lobules/spt_flow` (3 h) in 3D |
+| `lobules3d/spt_capacity.study.json`, `lobules3d/spt_flow.study.json` | `lobules3d/lobule.scene.json`: one 3D lobule, 600 um high | the regimes of `lobules/spt_capacity` and `lobules/spt_flow` in 3D, for 12 h and 3 h (24 h in 2D) |
 | `lobules3d/perfusion.study.json`, `lobules3d/perfusion_one.study.json` | `lobules3d/lobules7_h150.scene.json`: 7 3D lobules, 150 um high; `lobules3d/slab.scene.json`: one | Darcy perfusion and a tracer from the portal tracts for 60 s; the height cut from 600 um to fit 24 GB ([3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules)) |
 | `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
 | `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-substrate_afc_courant_limit 2` among the PETSc options ([transport](methods/transport.md)) |
@@ -183,11 +183,13 @@ target/release/slidesim run testdata/studies/lobules/spt_batched.study.json --ou
 
 `testdata/studies/lobules3d` holds the 3D examples: the lobules of the 2D examples extruded
 along z, their vessels wandering tubes ([Meshing](methods/meshing.md#lobules-in-3d)), meshed by
-slidesim into tetrahedra on which the fields and cells live (`refinements` 0). The four scenes
-share one plan, part A's measured scenes
+slidesim into tetrahedra on which the fields and cells live (`refinements` 0). The five scenes
+share one plan, that of part A's measured scenes
 ([the meshes of 3D lobules](results/2026-11-lobule-3d-meshing.md)): `lobule_radius_um` 300, a
 central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um and an interior of
-50 um, and differ in the rings and the height:
+50 um, and differ in the rings and the height. Four are part A's; the fifth,
+`lobules7_h150.scene.json`, the seven lobules at the slab's height, was measured with the
+[3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules):
 
 ```json
 {
@@ -217,7 +219,7 @@ central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um a
 | `lobules7.scene.json` | 1, 600 um | 1,810,594 (339,558) | none: about 49 GB |
 | `viewer.scene.json` | 0, 300 um | 130,505 (25,364) | `viewer_example` |
 | `slab.scene.json` | 0, 150 um | 63,974 (12,855) | `perfusion_one`, the slab of the browser demo |
-| `lobules7_h150.scene.json` | 1, 150 um | 451,779 (88,618) | `perfusion` |
+| `lobules7_h150.scene.json` (measured with the examples) | 1, 150 um | 451,779 (88,618) | `perfusion` |
 
 The studies are those of 2D on the 3D scenes, their end times cut to the caps of the examples (1
 h on 10 CPUs; `viewer_example` 20 min on the 4 CPUs of the docs runner and a store of at most 200

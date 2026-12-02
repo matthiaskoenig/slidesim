@@ -12,8 +12,9 @@ Verdict:
   and `P` and the SPT cells for 30 min, its store 157 MB (cap 200 MB), in 132 s on 2 processes on
   4 CPUs; on 1 process, as the docs CI runs it today, 474 s (cap 20 min). It keeps the 2D end time;
   its outputs are every 2 min instead of every minute, since 31 outputs make a store of 299 MB.
-- **`spt_capacity` and `spt_flow` meet the cap of 1 h on 10 CPUs at shortened end times**: one
-  lobule of 600 um height (251,069 tetrahedra), `spt_capacity` for 12 h (24 h in 2D) in 21.5 min,
+- **`spt_capacity` and `spt_flow` meet the cap of 1 h on 10 CPUs at shortened end times** (the
+  plan's rule: an example over its time cap shortens its end time, not its mesh): one lobule of
+  600 um height (251,069 tetrahedra), `spt_capacity` for 12 h (24 h in 2D) in 21.5 min,
   `spt_flow` for 3 h (24 h in 2D) in 23.6 min, with an output every minute over the first 30 min
   (the uptake before the necrosis) and every 5 min after. The 24 h of 2D would take 40 to 65 min
   (`spt_capacity`, by the load of the machine) and 1.5 to 2 h (`spt_flow`).
@@ -115,7 +116,11 @@ at the cap with the load of a shared machine, so the example runs 12 h, half the
 of `spt_flow` over 30 min (8 processes, load 10) took 446 s of stepping (224 s transport, 208 s
 cells, split steps of 15 s), 6 h for 24 h at that rate; the full run took 5.7 min for its first
 15 min (setup aside), then 0.9 to 2.3 min for each further 15 min as the cells die: 24 h would take
-1.5 to 2 h, so the example runs 3 h, by when every cell is necrotic.
+1.5 to 2 h, so the example runs 3 h, by when every cell is necrotic. Both follow the plan's rule
+for an example over its time cap: shorten the end time, not the mesh; their meshes are part A's.
+The seven lobules of `perfusion` are the one mesh cut, and for memory, not for time: part A's mesh
+of 600 um would run its 60 s in minutes but needs about 49 GB, more than a run may take here, and
+no end time changes that ([the seven lobules](#the-seven-lobules)).
 
 ## The results
 
@@ -218,13 +223,15 @@ at 2.1 GB.
 
 ## Memory
 
-A 3D run takes about 27 kB per tetrahedron. A tracer alone (`perfusion.study.json` on the one
-lobule of 600 um, 251,069 tetrahedra, 1 s) peaked at 6.7 GB on 2 processes and 7.1 GB on 8 (the
-resident memory of all processes, sampled every second); on the lobule of 300 um (130,505
-tetrahedra, 1 process) at 3.7 GB, of which PETSc's own allocations were 0.5 GB (`-malloc_view`).
-The seven lobules at 150 um (451,779 tetrahedra, 8 processes) peaked at 12.4 GB; at 600 um
-(1,810,594 tetrahedra) they would take about 49 GB, and on 8 processes the run reached 17.1 GB at
-the start of the transport and was killed by the cap of 24 GB. A heap profile
+A 3D run takes about 27 kB per tetrahedron. A tracer alone (`perfusion.study.json` with `scene`
+set to `lobule.scene.json`, the one lobule of 600 um, 251,069 tetrahedra, and `time.end` to 1 s,
+its outputs at 0 and 1 s) peaked at 6.7 GB on 2 processes and 7.1 GB on 8 (the resident memory of
+all processes, sampled every second); with `scene` set to `viewer.scene.json` (the lobule of 300
+um, 130,505 tetrahedra) and `time.end` to 0.5 s, on 1 process, at 3.7 GB, of which PETSc's own
+allocations were 0.5 GB (`-malloc_view`). The seven lobules at 150 um (451,779 tetrahedra, 8
+processes) peaked at 12.4 GB; at 600 um (1,810,594 tetrahedra) they would take about 49 GB, and on
+8 processes the run reached 17.1 GB at the start of the transport and was killed by the cap of 24
+GB. A heap profile
 (`valgrind --tool=massif`, the tracer on the small 3D lobule of 18,402 tetrahedra) puts 58 % of
 the heap at the end of the run, 301 MB (16 kB per tetrahedron), in the arrays of libCEED vectors:
 the element vectors of the operators of the `/cpu/self/opt/blocked` backend (in
