@@ -105,7 +105,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install system packages
-        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
+        run: |
+          # shellcheck disable=SC2086 # MPI_PACKAGES is a list of packages, one word each
+          sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/setup-node@v5
@@ -128,6 +130,7 @@ jobs:
         id: deps-key
         run: |
           . /etc/os-release
+          # shellcheck disable=SC2086 # MPI_PACKAGES is a list of packages, one word each
           mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show $MPI_PACKAGES)"
           versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
           echo "key=deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}" >> "$GITHUB_OUTPUT"
@@ -175,14 +178,17 @@ jobs:
         run: |
           . deps/install/native-check/env.sh
           mpiexec -n 2 --bind-to none target/release/slidesim run \
-            testdata/studies/lobules3d/viewer_example.study.json --out "$RUNNER_TEMP/example3d" --threads 2
+            testdata/studies/lobules3d/viewer_example.study.json \
+            --out "$RUNNER_TEMP/example3d" --threads 2
       - name: Size of the 3D example's store
         # at most 200 MB (10^6 bytes, the size of its files): the site carries it, and the viewer
         # reads it over the network
         run: |
           bytes="$(du -sb "$RUNNER_TEMP/example3d/result.zarr" | cut -f1)"
-          echo "the 3D example's store: $((bytes / 1000000)) MB (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$bytes" -le 200000000 ]
+          size="$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1e6 }')"
+          echo "the 3D example's store: $size (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$bytes" -le 200000000 ] ||
+            { echo "::error::the 3D example's store is $size ($bytes bytes), over 200 MB"; exit 1; }
       - name: Bundle the viewer's pages
         run: |
           npm ci --prefix viewer
