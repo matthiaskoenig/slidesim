@@ -17,6 +17,9 @@ polygons.
 | `lobules/spt_capacity.study.json`, `lobules/spt_intermediate.study.json`, `lobules/spt_flow.study.json` | `lobules/scene.json` | the batched SPT study with `f_metabolism` 1 (the model as published), 10 and 100: capacity-limited, intermediate and flow-limited uptake ([regimes](methods/regimes.md)) |
 | `lobules/ring1_spt.study.json`, `lobules/ring1_spt_batched.study.json` | `lobules/ring1.scene.json`: 7 ideal lobules, generated | the same on a ring of lobules |
 | `lobules/linear.study.json` | `lobules/scene.json` | the linear cell model on the generated lobule for 1 h: conservation, agreement across process counts, convergence in the split step |
+| `lobules3d/viewer_example.study.json` | `lobules3d/viewer.scene.json`: one 3D lobule, 300 um high, generated | `S` and `P` with the SPT cells for 30 min, the 3D example of the [viewer](viewer.md) |
+| `lobules3d/spt_capacity.study.json`, `lobules3d/spt_flow.study.json` | `lobules3d/lobule.scene.json`: one 3D lobule, 600 um high | the regimes of `lobules/spt_capacity` (24 h) and `lobules/spt_flow` (3 h) in 3D |
+| `lobules3d/perfusion.study.json` | `lobules3d/lobules7.scene.json`: 7 3D lobules, 600 um high | Darcy perfusion and a tracer from the portal tracts for 60 s; needs about 49 GB of memory ([3D examples](results/2026-12-lobule-3d-examples.md)) |
 | `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
 | `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-substrate_afc_courant_limit 2` among the PETSc options ([transport](methods/transport.md)) |
 | `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the convergence of the driven coupling in the split step |
@@ -174,6 +177,74 @@ with an output every minute, the example of the [viewer](viewer.md#the-example).
 ```bash
 target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh
 target/release/slidesim run testdata/studies/lobules/spt_batched.study.json --out spt
+```
+
+## 3D lobules
+
+`testdata/studies/lobules3d` holds the 3D examples: the lobules of the 2D examples extruded
+along z, their vessels wandering tubes ([Meshing](methods/meshing.md#lobules-in-3d)), meshed by
+slidesim into tetrahedra on which the fields and cells live (`refinements` 0). The four scenes
+share one plan, part A's measured scenes
+([the meshes of 3D lobules](results/2026-11-lobule-3d-meshing.md)): `lobule_radius_um` 300, a
+central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um and an interior of
+50 um, and differ in the rings and the height:
+
+```json
+{
+  "version": "scene/1",
+  "dimension": 3,
+  "units": {"length": "um"},
+  "mesh": {
+    "format": "lobules",
+    "lobule_radius_um": 300.0,
+    "rings": 0,
+    "jitter": 0.1,
+    "seed": 0,
+    "centre": {"radius_um": 30.0, "tag": "central_wall"},
+    "corner": {"radius_um": 25.0, "tag": "portal_wall"},
+    "outer_tag": "field_cut",
+    "area_tag": "tissue",
+    "size": {"wall_um": 20.0, "interior_um": 50.0},
+    "zonation": {"map": "zonation"},
+    "axial": {"height_um": 600.0, "spacing_um": 300.0}
+  }
+}
+```
+
+| Scene | Rings, height | Tetrahedra (vertices) | Studies |
+| --- | --- | --- | --- |
+| `lobule.scene.json` | 0, 600 um | 251,069 (48,168) | `spt_capacity`, `spt_flow` |
+| `lobules7.scene.json` | 1, 600 um | 1,810,594 (339,558) | `perfusion` |
+| `viewer.scene.json` | 0, 300 um | 130,505 (25,364) | `viewer_example` |
+| `slab.scene.json` | 0, 150 um | 63,974 (12,855) | the slab of the browser demo |
+
+The studies are those of 2D on the 3D scenes, their end times cut to the caps of the examples (1
+h on 10 CPUs; `viewer_example` 20 min on the 4 CPUs of the docs runner and a store of at most 200
+MB), measured in [the native 3D examples](results/2026-12-lobule-3d-examples.md):
+
+- `viewer_example.study.json`: `lobules/viewer_example` (S and P with the SPT cells, 30 min) on
+  `viewer.scene.json`, an output every 2 min (16 outputs, a store of 157 MB; every minute, as in
+  2D, makes 299 MB). 2.2 min on 2 processes, 7.9 min on 1.
+- `spt_capacity.study.json` and `spt_flow.study.json`: `lobules/spt_capacity` and
+  `lobules/spt_flow` on `lobule.scene.json`, the capacity-limited regime for 12 h with hourly
+  outputs (21.5 min on 10 processes; necrosis from 3 h, pericentral first) and the flow-limited one
+  for 3 h with an output every 15 min (22.5 min on 10 processes; necrosis within minutes),
+  instead of the 24 h of 2D.
+- `perfusion.study.json`: Darcy perfusion of the seven lobules and a tracer, 1 mM at the portal
+  walls, for 60 s in steps of 0.5 s. It needs about 49 GB of memory (27 kB per tetrahedron), more
+  than this machine gives a run; its counterpart on one lobule fits in 7 GB.
+
+A 3D run writes `result.zarr` (opened by the [viewer](viewer.md) on a slice), the VTU files of
+each output time and `summary.json`. On one process the solves of `refinements` 0 are LU
+factorizations of the whole mesh, several times slower in 3D than the algebraic multigrid of
+several processes, so the examples run under `mpiexec`:
+
+```bash
+mpiexec -n 2 --bind-to none target/release/slidesim run \
+    testdata/studies/lobules3d/viewer_example.study.json --out viewer_example --threads 2
+mpiexec -n 10 --bind-to none target/release/slidesim run \
+    testdata/studies/lobules3d/spt_capacity.study.json --out spt_capacity --threads 1
+uv run scripts/render_vtu.py spt_capacity png --field S --slice z=300
 ```
 
 ## Real-slide fields

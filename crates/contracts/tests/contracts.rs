@@ -477,6 +477,77 @@ fn example_studies_are_valid() {
     }
 }
 
+/// Every scene of the example studies (`scene.json` and `<name>.scene.json` under
+/// `testdata/studies`, the real slides' aside) is valid by the schema and loads, those which no
+/// study names among them (the slab of the browser demo, `lobules3d/slab.scene.json`).
+#[test]
+fn example_scenes_are_valid() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies");
+    let schema = jsonschema::validator_for(&contracts::schema_scene()).unwrap();
+    let mut scenes: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| !path.to_str().unwrap().ends_with("_real_slide"))
+        .flat_map(|dir| std::fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name == "scene.json" || name.ends_with(".scene.json")
+        })
+        .collect();
+    scenes.sort();
+    assert!(
+        scenes
+            .iter()
+            .any(|p| p.ends_with("lobules3d/slab.scene.json")),
+        "{scenes:?}"
+    );
+    for path in scenes {
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(schema.is_valid(&doc), "{}", path.display());
+        Scene::load(&path).unwrap();
+    }
+}
+
+/// The scenes of the 3D examples are the scenes part A measured
+/// (`docs/results/2026-11-lobule-3d-meshing.md`): one plan, `lobule_radius_um` 300, vessels of 30
+/// and 25 um, `jitter` 0.1, `wall_um` 20, `interior_um` 50, planes every 300 um, at the rings and
+/// height of each example (the meshes of 251,069, 1,810,594, 130,505 and 63,974 tetrahedra).
+#[test]
+fn lobule_3d_example_scenes_are_those_measured() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules3d");
+    for (name, rings, height) in [
+        ("lobule.scene.json", 0, 600.0),
+        ("lobules7.scene.json", 1, 600.0),
+        ("viewer.scene.json", 0, 300.0),
+        ("slab.scene.json", 0, 150.0),
+    ] {
+        let expected = serde_json::json!({
+            "version": "scene/1",
+            "dimension": 3,
+            "units": {"length": "um"},
+            "mesh": {
+                "format": "lobules",
+                "lobule_radius_um": 300.0,
+                "rings": rings,
+                "jitter": 0.1,
+                "seed": 0,
+                "centre": {"radius_um": 30.0, "tag": "central_wall"},
+                "corner": {"radius_um": 25.0, "tag": "portal_wall"},
+                "outer_tag": "field_cut",
+                "area_tag": "tissue",
+                "size": {"wall_um": 20.0, "interior_um": 50.0},
+                "zonation": {"map": "zonation"},
+                "axial": {"height_um": height, "spacing_um": 300.0}
+            }
+        });
+        let found: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap();
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
 /// The studies of the end-to-end runs on a real slide (`testdata/studies/m2_real_slide`,
 /// `<name>.study.json`, and `testdata/studies/m3_real_slide/spt.study.json`) are valid by the
 /// schema. Their scenes are written from slides outside the repository (by

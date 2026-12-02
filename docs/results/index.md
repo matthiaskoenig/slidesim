@@ -67,6 +67,14 @@ are not part of CI.
   pointwise (0.29 of the largest speed, the O(h) of the lowest-order velocity on two unrelated
   meshes); BDF2 above the inflow value by 9.6 % on a steep 3D front; 2D within rounding of `main`
   (up to 6.0e-9 after 120 s of SPT, every transport count unchanged).
+- **[The native 3D examples](2026-12-lobule-3d-examples.md)**: the first 3D runs at the sizes of
+  the examples: the viewer's example (one lobule of 300 um height, S and P with the SPT cells for
+  30 min) within its caps, a store of 157 MB in 2.2 min on 2 processes; the capacity- and the
+  flow-limited regime on one lobule of 600 um height for 12 h and 3 h (cut from 24 h to the cap of
+  1 h on 10 CPUs), with pericentral necrosis from 3 h; nothing negative, the balances closed; the
+  seven lobules need about 49 GB (27 kB per tetrahedron, most in libCEED's vectors) and do not
+  run on this machine; on one process the LU of the whole mesh makes the transport 6 times
+  slower than algebraic multigrid on two.
 - **[The 3D renderer benchmark](2026-12-viewer-3d-benchmark.md)**: the slice of 2 x 10^6
   tetrahedra computed and drawn by the viewer's own WebGPU passes (on the CPU in a worker, or in a
   compute shader) against vtk.js: a slider move in 4.9 ms with the compute shader on an integrated
