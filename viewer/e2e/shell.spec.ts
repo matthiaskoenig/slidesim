@@ -894,7 +894,7 @@ test.describe('several variables on a synthetic store', () => {
     await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(0)
     // a reload shows the same
     await page.reload()
-    await drawnAll(page, [`cells:${FIXTURE_CELL_VALUE}`], 0)
+    await firstFrames(page, [`cells:${FIXTURE_CELL_VALUE}`])
     expect(await chips(page)).toEqual([`cells:${FIXTURE_CELL_VALUE}`])
     // an unknown name is left out, of the view and of the address
     await load(page, gridUrl, '&vars=X,P', [P])
@@ -1018,7 +1018,7 @@ test.describe('several variables on a synthetic store', () => {
     }, partialUrl)
     await expect(page.locator('.status')).toHaveText('2 of 5 times written')
     // the partial store has no atp: it leaves the view and the address
-    await drawn(page, 'field:S', 0)
+    await firstFrames(page, ['field:S'])
     expect(await chips(page)).toEqual([S])
     await expect.poll(() => new URL(page.url()).searchParams.get('vars')).toBe('S')
     await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute(
@@ -1433,12 +1433,13 @@ test.describe('several pinned points on a synthetic store', () => {
     await page.locator('slidesim-viewer').evaluate((e, next) => {
       e.setAttribute('result', next)
     }, url)
+    await firstFrames(page, [S])
     await expect(page.locator('.course .line')).toHaveCount(2)
     await expect.poll(() => markers(page)).toEqual(['1', '3'])
     await expectLine(page, 0, 3, 'S', tenth(POINTS[2] ?? [0, 0]))
     // a reload, a link: numbered in their order
     await page.reload()
-    await drawn(page, S, 0)
+    await firstFrames(page, [S])
     await expect.poll(() => markers(page)).toEqual(['1', '2'])
   })
 
