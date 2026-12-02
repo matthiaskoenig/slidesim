@@ -123,7 +123,9 @@ stands as it lies.
 
 Everything of 2D is there on the slice: the fields exact (P1 on each cut tetrahedron), a cell
 value flat over the cut of its tetrahedron, the edges of the cut (where the plane crosses the
-faces of the tetrahedra, each once), the outlines of the tags of the facets (the walls: where a
+faces of the tetrahedra, each once; faded where the cuts on their sides are small on the screen,
+as where the plane passes near a vertex of the mesh, and a thin cut's two sides drawn as one
+line), the outlines of the tags of the facets (the walls: where a
 wall crosses the plane a line, a wall lying in the plane outlined at its border), the panels on
 the same plane, the probe and the pinned points. The probe reads the point of the plane under the
 cursor (its x, y and z beside the values); a click pins that 3D point, whose time course is that

@@ -5,6 +5,14 @@ import type { LineStyle } from './line-pass'
 /** The mesh edges: a thin dark line, faded out where the triangles get small on screen. */
 export const EDGE_STYLE: LineStyle = { colour: [0, 0, 0, 0.3], width: 1, extend: 0, fade: [3, 6] }
 
+/**
+ * The edges of a slice of tetrahedra: those of the mesh edges, faded out also where their cuts
+ * get small on screen (below 2 CSS px, in over 8 more: `LineStyle.sizeFade`), as around a vertex
+ * of the mesh near the plane, where many tiny cuts meet, and the two sides of a thin cut drawn
+ * as one line.
+ */
+export const SLICE_EDGE_STYLE: LineStyle = { ...EDGE_STYLE, sizeFade: [2, 8] }
+
 /** The halo of a tag outline, under its colour: it stands out on every colour of a map. */
 const HALO: LineStyle['colour'] = [0.06, 0.06, 0.06, 1]
 

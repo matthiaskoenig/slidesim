@@ -14,8 +14,14 @@
 // `finish_slice` clamps the count to the capacity and keeps the slots asked for (args[4]): the
 // caller grows the buffers when they did not fit.
 // `slice_edges`: one invocation per slot, the edges of its cut (where the plane crosses the
-// faces of its tetrahedron), each once: an edge between two cut tetrahedra is in both slots,
-// and the slot which claims its key in a hash table first draws it.
+// faces of its tetrahedron; never the diagonal which splits a quad into its two triangles), each
+// once: an edge between two cut tetrahedra is in both slots, and the slot which claims its key
+// in a hash table first draws it. `slice_edge_sizes` then gives each edge the smallest and the
+// largest size of the cuts it bounds (`slot_size`; one cut: its size twice), independent of which
+// slot drew it: the line pass fades each side by its size on the screen and draws the edge at
+// the mean, so that the tiny cuts where the plane passes near a vertex of the mesh draw nothing,
+// and a thin strip between two large cuts (the plane just off a face) draws its two sides as one
+// line, not two.
 // `gather_nodal`, `gather_cells`: the values of the points (P1, interpolated on their edges) or
 // of the triangles (their tetrahedron's cell value), normalised to the range as geometry.ts
 // `normalise` does. Each panel has its own inputs and values.
@@ -84,6 +90,11 @@ const WORKGROUP: u32 = 256u;
 // the hash table of the segments, per entry: the candidate which claimed it + 1 (0: free); of
 // the facets also the facets in the plane with its edge, and whether a crossing has it
 @group(0) @binding(16) var<storage, read_write> table: array<atomic<u32>>;
+// 2 per segment of the edges: the smallest and the largest size of its cuts (`slot_size`, um),
+// their f32 bits (the u32 order for sizes >= 0, as atomicMin and atomicMax want)
+@group(0) @binding(17) var<storage, read_write> line_sizes: array<atomic<u32>>;
+// 1 per entry of the edge table: the segment drawn by the slot which claimed it
+@group(0) @binding(18) var<storage, read_write> entry_lines: array<u32>;
 
 fn index_of(gid: vec3u, groups: vec3u) -> u32 {
   return gid.x + gid.y * groups.x * WORKGROUP;
@@ -315,6 +326,25 @@ fn slot_edge_key(id: u32) -> vec4u {
   return segment_key(samples[4u * s + k].xy, samples[4u * s + (k + 1u) % 4u].xy);
 }
 
+/**
+ * The size of the cut of slot `s` in the plane, um: 4 area / perimeter of its polygon (the side
+ * of a square, the diameter of a triangle's incircle; small for a cut which is small or thin).
+ */
+fn slot_size(s: u32) -> f32 {
+  var twice_area = 0.0;
+  var perimeter = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    let p = points[4u * s + k];
+    let q = points[4u * s + (k + 1u) % 4u];
+    twice_area += p.x * q.y - q.x * p.y;
+    perimeter += length(q - p);
+  }
+  if (perimeter <= 0.0) {
+    return 0.0;
+  }
+  return 2.0 * abs(twice_area) / perimeter;
+}
+
 @compute @workgroup_size(256)
 fn slice_edges(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
   let s = index_of(gid, groups);
@@ -338,6 +368,10 @@ fn slice_edges(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroup
         let i = atomicAdd(&line_args[1], 1u);
         line_points[2u * i] = points[4u * s + k];
         line_points[2u * i + 1u] = points[4u * s + (k + 1u) % 4u];
+        entry_lines[h] = i;
+        let size = bitcast<u32>(slot_size(s));
+        atomicStore(&line_sizes[2u * i], size);
+        atomicStore(&line_sizes[2u * i + 1u], size);
         break;
       }
       // a weak exchange may fail spuriously: the same entry again
@@ -346,6 +380,41 @@ fn slice_edges(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroup
       }
       // drawn by the slot which claimed it
       if (all(slot_edge_key(r.old_value - 1u) == key)) {
+        break;
+      }
+      h = (h + 1u) & mask;
+    }
+  }
+}
+
+@compute @workgroup_size(256)
+fn slice_edge_sizes(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(num_workgroups) groups: vec3u,
+) {
+  let s = index_of(gid, groups);
+  if (s >= min(atomicLoad(&args[0]) / 6u, params.capacity)) {
+    return;
+  }
+  let size = bitcast<u32>(slot_size(s));
+  let mask = params.table - 1u;
+  for (var k = 0u; k < 4u; k++) {
+    let key = slot_edge_key(4u * s + k);
+    // the repeated point of a cut of three
+    if (all(key.xy == key.zw)) {
+      continue;
+    }
+    var h = hash4(key) & mask;
+    loop {
+      let claimed = atomicLoad(&table[h]);
+      // not drawn (cannot happen: slice_edges claimed every edge)
+      if (claimed == 0u) {
+        break;
+      }
+      if (all(slot_edge_key(claimed - 1u) == key)) {
+        let i = entry_lines[h];
+        atomicMin(&line_sizes[2u * i], size);
+        atomicMax(&line_sizes[2u * i + 1u], size);
         break;
       }
       h = (h + 1u) & mask;

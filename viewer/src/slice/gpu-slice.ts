@@ -27,6 +27,15 @@ export interface GpuSegments {
   args: GPUBuffer
 }
 
+/**
+ * The edges of a cut: segments with the smaller and the larger size of the cuts on their sides
+ * (`[k, 2]` f32 um, 4 area / perimeter; one cut: its size twice), by which the line pass fades
+ * those of cuts small on the screen.
+ */
+export interface GpuEdges extends GpuSegments {
+  sizes: GPUBuffer
+}
+
 /** The cut of a facet tag. */
 export interface GpuOutline extends GpuSegments {
   name: string
@@ -38,12 +47,16 @@ export type GpuSliceMode = 'nodal' | 'cells'
 const WORKGROUP = 256
 /** Bytes per slot: 4 points (vec2f), 4 samples (vec4u), 1 tetrahedron, 6 indices. */
 const SLOT_BYTES = 4 * 8 + 4 * 16 + 4 + 6 * 4
-/** The bytes of the edges per slot: 4 segments of 2 vec2f, their hash entries. */
-const EDGE_BYTES = 4 * 16 + 8 * 4
+/**
+ * The bytes of the edges per slot: 4 segments of 2 vec2f and their 2 sizes, their hash entries
+ * and the segment of each.
+ */
+const EDGE_BYTES = 4 * 16 + 4 * 8 + 2 * 8 * 4
 /** A value below which is missing (slice.wgsl `MISSING_BELOW`): what NaN is uploaded as. */
 const MISSING = -3e38
 
-type Pipeline = 'slice' | 'finish' | 'edges' | 'nodal' | 'cells' | 'facetKeys' | 'facetEmit'
+type Pipeline =
+  'slice' | 'finish' | 'edges' | 'edgeSizes' | 'nodal' | 'cells' | 'facetKeys' | 'facetEmit'
 
 interface Tag {
   name: string
@@ -73,8 +86,8 @@ export class GpuSlicer {
   triangles!: GPUBuffer
   /** The indirect arguments of the mesh pass's draw. */
   readonly args: GPUBuffer
-  /** The edges of the cut, each once. */
-  edges!: GpuSegments
+  /** The edges of the cut, each once, with their sizes. */
+  edges!: GpuEdges
   /** `(2k, 2k + 1)` for every segment of a cut: the line pass's segments of the buffers above. */
   identity!: GPUBuffer
   /** Grows by one whenever the buffers above are new ones: the passes bind them again. */
@@ -96,7 +109,9 @@ export class GpuSlicer {
   private readonly readback: GPUBuffer
   private readonly edgeArgs: GPUBuffer
   private edgeTable!: GPUBuffer
-  private groups!: Record<'slice' | 'finish' | 'edges', GPUBindGroup>
+  /** Per entry of the edge table: the segment drawn for it. */
+  private entryLines!: GPUBuffer
+  private groups!: Record<'slice' | 'finish' | 'edges' | 'edgeSizes', GPUBindGroup>
   private readonly tags: Tag[]
   /** The plane of the last dispatch. */
   private plane: SlicePlane = { axis: 2, position: 0 }
@@ -170,6 +185,7 @@ export class GpuSlicer {
       slice: pipeline('slice_tets'),
       finish: pipeline('finish_slice'),
       edges: pipeline('slice_edges'),
+      edgeSizes: pipeline('slice_edge_sizes'),
       nodal: pipeline('gather_nodal'),
       cells: pipeline('gather_cells'),
       facetKeys: pipeline('facet_keys'),
@@ -331,6 +347,7 @@ export class GpuSlicer {
     pass.setBindGroup(0, this.groups.finish)
     pass.dispatchWorkgroups(1)
     this.dispatch(pass, 'edges', this.groups.edges, this.capacity)
+    this.dispatch(pass, 'edgeSizes', this.groups.edgeSizes, this.capacity)
     for (const tag of this.tags) {
       this.dispatch(pass, 'facetKeys', tag.keys, tag.count)
       this.dispatch(pass, 'facetEmit', tag.emit, tag.count)
@@ -381,6 +398,15 @@ export class GpuSlicer {
       values: new Float32Array(values, 0, colours ? 4 * count : 0),
       tets: new Uint32Array(tets, 0, count),
     }
+  }
+
+  /**
+   * The sizes of the edges of the last slice read back: `[k, 2]` the smaller and the larger of
+   * their cuts, um, in the order of `edges`.
+   */
+  async readEdgeSizes(): Promise<Float32Array> {
+    const k = new Uint32Array(await this.copyOut(this.edges.args, 4, 4))[0] ?? 0
+    return new Float32Array(await this.copyOut(this.edges.sizes, 0, 8 * k)).slice(0, 2 * k)
   }
 
   /** The segments of `segments` read back: `[k, 4]`, relative to the plane's centre. */
@@ -505,12 +531,14 @@ export class GpuSlicer {
       positions: make('slice edges', 4 * 16 * slots),
       capacity: 4 * slots,
       args: this.edgeArgs,
+      sizes: make('slice edge sizes', 4 * 8 * slots),
     }
     this.edgeTable = this.device.createBuffer({
       label: 'slice edge table',
       size: 4 * pow2(8 * slots),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
+    this.entryLines = make('slice edge table segments', this.edgeTable.size)
     // the most segments of a cut: the edges, or the cut of the largest tag
     const most = Math.max(4 * slots, ...this.tags.map((tag) => tag.outline.capacity))
     const identity = new Uint32Array(2 * most)
@@ -538,6 +566,17 @@ export class GpuSlicer {
         [14, this.edgeArgs],
         [15, this.edges.positions],
         [16, this.edgeTable],
+        [17, this.edges.sizes],
+        [18, this.entryLines],
+      ]),
+      edgeSizes: this.bind('edgeSizes', [
+        [0, this.params],
+        [3, this.args],
+        [4, this.positions],
+        [5, this.samples],
+        [16, this.edgeTable],
+        [17, this.edges.sizes],
+        [18, this.entryLines],
       ]),
     }
     this.version++
@@ -550,7 +589,9 @@ export class GpuSlicer {
       this.tets,
       this.triangles,
       this.edges.positions,
+      this.edges.sizes,
       this.edgeTable,
+      this.entryLines,
       this.identity,
     ]) {
       buffer.destroy()

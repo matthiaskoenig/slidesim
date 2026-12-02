@@ -18,7 +18,7 @@ import {
   writeFixtureResult,
 } from '../scripts/fixture-result'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
-import { EDGE_STYLE, tagColour } from '../src/gpu/style'
+import { EDGE_STYLE, SLICE_EDGE_STYLE, tagColour } from '../src/gpu/style'
 import { toPicture, type Axis } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
 import { serve, type Served } from '../scripts/serve'
@@ -668,6 +668,30 @@ test.describe('a 3D store on its slice', () => {
     expect(errors.some((e) => e.includes('The slice of the mesh failed: no read-back'))).toBe(true)
     const sliced = await page.evaluate(() => window.harness.slice(2, 333))
     expect(sliced?.plane).toEqual({ axis: 2, position: 333 })
+  })
+
+  test('thin_cuts_draw_their_edges_as_one', async ({ page }, testInfo) => {
+    await open(page, boxUrl)
+    // z = 301 um, just above a layer of faces: the tetrahedra on the faces give their triangles
+    // (a little smaller), those on an edge of them thin strips along it, 1 um wide. The sides of
+    // a strip are drawn at half each (a strip below 2 px on screen counts nothing, the triangle
+    // beyond fully), so across the edge the darkening is that of one edge, as at z = 300, not
+    // that of two lines side by side.
+    await page.evaluate(() => window.harness.slice(2, 301))
+    await field(page, 'S', 0, 'viridis', [0.5, 2.5])
+    const base = await shot(page)
+    await page.evaluate(() => window.harness.layers({ edges: true }))
+    const edges = await shot(page)
+    await save(page, testInfo, 'slice-thin-edges.png')
+    const [ex, ey] = await px(page, 150, 262.5)
+    const brightness = (p: readonly number[]) => p.reduce((s, x) => s + x, 0)
+    let darkening = 0
+    for (let dx = -3; dx <= 3; dx++) {
+      darkening += 1 - brightness(rgb(edges, ex + dx, ey)) / brightness(rgb(base, ex + dx, ey))
+    }
+    const alpha = SLICE_EDGE_STYLE.colour[3]
+    expect(darkening).toBeGreaterThan(0.75 * alpha)
+    expect(darkening).toBeLessThan(1.3 * alpha)
   })
 
   test('edges_once_and_walls_on_a_slice', async ({ page }, testInfo) => {

@@ -24,6 +24,8 @@ export interface SliceRead {
   tets: number[]
   /** `[k, 4]` the edges of the cut and the cut of each facet tag. */
   edges: number[]
+  /** `[k, 2]` the smaller and the larger size of each edge's cuts (4 area / perimeter, um). */
+  edgeSizes: number[]
   outlines: Record<string, number[]>
 }
 
@@ -116,6 +118,7 @@ window.slicer = {
       cellValues: Array.from(cellRead.values.subarray(0, 2 * read.slots)),
       tets: Array.from(read.tets),
       edges: absolute(await s.readSegments(s.edges), centre, axis),
+      edgeSizes: Array.from(await s.readEdgeSizes()),
       outlines,
     }
   },

@@ -4,7 +4,12 @@
 // - `fs` (translucent styles, the mesh edges): the coverage of the pixel by the line as a box
 //   filter of one pixel, blended; butt caps (`extend` 0). Segments shorter on screen than
 //   `fade.x` device px are not drawn, and fade in over `fade.y` more (0: always drawn), so that
-//   dense edges do not cover the field when zoomed out.
+//   dense edges do not cover the field when zoomed out. The edges of a slice of tetrahedra fade
+//   also by the sizes of the cuts on their two sides on the screen (`sizes`, um, the smaller and
+//   the larger; each by `size_fade` as `fade`, smoothly, and the edge at their mean;
+//   `size_fade.y` 0: not): the tiny cuts where the plane passes near a vertex of the mesh do not
+//   stack their edges into dark stars, and the two sides of a thin cut between two large ones
+//   draw as one line.
 // - `fs_opaque` (opaque styles, the halo and the colour of an outline): per sample of the 4x
 //   multisampling, inside or out of a capsule (round caps of radius width / 2), its colour written
 //   as it is. Lines of the same colour which overlap (the halos of an outline's segments at their
@@ -22,11 +27,16 @@ struct Uniforms {
   // device px
   width: f32,
   extend: f32,
+  // device px: the cut's size below which an edge of a slice is not drawn, the span it fades in
+  size_fade: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> positions: array<vec2f>;
 @group(0) @binding(2) var<storage, read> segments: array<u32>;
+// per segment, um: the smaller and the larger size of the cuts on its sides (a slice's edges;
+// read only with `size_fade.y` > 0)
+@group(0) @binding(3) var<storage, read> sizes: array<vec2f>;
 
 struct Varyings {
   @builtin(position) position: vec4f,
@@ -75,6 +85,12 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) segment: u32)
   var alpha = 1.0;
   if (u.fade.y > 0.0) {
     alpha = clamp((length_px - u.fade.x) / u.fade.y, 0.0, 1.0);
+  }
+  if (u.size_fade.y > 0.0) {
+    // device px per um: the view keeps the aspect
+    let size_px = sizes[segment] * abs(u.scale.x) * half_viewport.x;
+    let sides = smoothstep(vec2f(u.size_fade.x), vec2f(u.size_fade.x + u.size_fade.y), size_px);
+    alpha *= 0.5 * (sides.x + sides.y);
   }
   out.alpha = alpha;
   if (alpha <= 0.0) {

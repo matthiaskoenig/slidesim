@@ -4,7 +4,8 @@
 // written per sample of the multisampling with round caps. A `LineLayer` is one set of
 // segments with its styles, each drawn in turn (a dark halo under a coloured core). The segments
 // of a slice computed on the GPU (slice/gpu-slice.ts) are drawn indirectly, their count on the
-// GPU, from the slicer's buffer of segments (shared by every layer of its cuts).
+// GPU, from the slicer's buffer of segments (shared by every layer of its cuts); the edges of a
+// slice also fade by the size of their cut (`LineStyle.sizeFade`, the slicer's sizes).
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/line.wgsl?raw'
 
@@ -20,6 +21,12 @@ export interface LineStyle {
   extend: number
   /** Segments shorter than `fade[0]` on screen are not drawn; they fade in over `fade[1]` more. */
   fade?: readonly [number, number]
+  /**
+   * The edges of a slice (a layer with sizes): each side of an edge whose cut is smaller on
+   * screen than `sizeFade[0]` counts nothing, one larger than that by `sizeFade[1]` counts fully
+   * (smoothly between), and the edge is drawn at the mean of its two sides.
+   */
+  sizeFade?: readonly [number, number]
 }
 
 /** The bytes of the uniforms of shaders/line.wgsl. */
@@ -35,6 +42,8 @@ export class LinePass {
   readonly pipeline: GPURenderPipeline
   /** Opaque styles: per sample, as they are. */
   readonly opaque: GPURenderPipeline
+  /** The sizes of a layer without any (never read: its styles fade by none). */
+  readonly noSizes: GPUBuffer
 
   constructor(
     readonly device: GPUDevice,
@@ -53,20 +62,32 @@ export class LinePass {
       })
     this.pipeline = make('line', 'fs', PREMULTIPLIED)
     this.opaque = make('line opaque', 'fs_opaque')
+    // one vec2f, the least a binding of the shader's `array<vec2f>` takes
+    this.noSizes = device.createBuffer({
+      label: 'line no sizes',
+      size: 8,
+      usage: GPUBufferUsage.STORAGE,
+    })
   }
 
   /**
    * A layer of `segments` (vertex pairs into `positions`, or a buffer of them which the caller
    * owns), drawn in `styles` in turn; with `indirect`, as many of them as its arguments
-   * (`[6, segments, 0, 0]` u32) say.
+   * (`[6, segments, 0, 0]` u32) say; with `sizes` (the slicer's, `[segments, 2]` f32 um), its
+   * styles' `sizeFade` fades them.
    */
   layer(
     positions: GPUBuffer,
     segments: Uint32Array | GPUBuffer,
     styles: readonly LineStyle[],
     indirect?: GPUBuffer,
+    sizes?: GPUBuffer,
   ): LineLayer {
-    return new LineLayer(this, positions, segments, styles, indirect)
+    return new LineLayer(this, positions, segments, styles, indirect, sizes)
+  }
+
+  destroy(): void {
+    this.noSizes.destroy()
   }
 }
 
@@ -93,6 +114,7 @@ export class LineLayer {
     segments: Uint32Array | GPUBuffer,
     styles: readonly LineStyle[],
     private readonly indirect?: GPUBuffer,
+    private readonly sizes?: GPUBuffer,
   ) {
     const { device } = pass
     if (segments instanceof Uint32Array) {
@@ -124,6 +146,7 @@ export class LineLayer {
           { binding: 0, resource: { buffer: uniforms } },
           { binding: 1, resource: { buffer: positions } },
           { binding: 2, resource: { buffer: this.segments } },
+          { binding: 3, resource: { buffer: sizes ?? pass.noSizes } },
         ],
       })
       return { style, pipeline, uniforms, bindGroup }
@@ -150,6 +173,7 @@ export class LineLayer {
     render.setPipeline(pipeline)
     const [r, g, b, a] = style.colour
     const [fadeStart, fadeSpan] = style.fade ?? [0, 0]
+    const [sizeStart, sizeSpan] = (this.sizes ? style.sizeFade : undefined) ?? [0, 0]
     device.queue.writeBuffer(
       uniforms,
       0,
@@ -165,8 +189,8 @@ export class LineLayer {
         a,
         style.width * dpr,
         style.extend * dpr,
-        0,
-        0,
+        sizeStart * dpr,
+        sizeSpan * dpr,
       ]),
     )
     render.setBindGroup(0, bindGroup)

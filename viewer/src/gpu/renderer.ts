@@ -42,7 +42,7 @@ import {
   tileKey,
   type SlideDisplay,
 } from './slide-pass'
-import { EDGE_STYLE, tagStyles } from './style'
+import { EDGE_STYLE, SLICE_EDGE_STYLE, tagStyles } from './style'
 import { View } from './view'
 
 export type ValueKind = 'nodal' | 'element'
@@ -552,8 +552,8 @@ class WebGPURenderer implements Renderer {
    */
   private uploadSliceLines(gpu: Gpu, slicer: GpuSlicer): void {
     if (this.edges && !gpu.edges) {
-      const { positions, args } = slicer.edges
-      gpu.edges = gpu.lines.layer(positions, slicer.identity, [EDGE_STYLE], args)
+      const { positions, args, sizes } = slicer.edges
+      gpu.edges = gpu.lines.layer(positions, slicer.identity, [SLICE_EDGE_STYLE], args, sizes)
     } else if (!this.edges && gpu.edges) {
       gpu.edges.destroy()
       gpu.edges = undefined
@@ -736,6 +736,7 @@ function destroyGpu(gpu: Gpu): void {
   gpu.slide.destroy()
   gpu.edges?.destroy()
   for (const layer of gpu.tags.values()) layer.destroy()
+  gpu.lines.destroy()
   gpu.positions?.destroy()
   gpu.triangles?.destroy()
   gpu.target?.destroy()

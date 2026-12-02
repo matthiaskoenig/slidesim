@@ -3,7 +3,8 @@
 // fixture at planes through vertices, edges and whole faces and between them, on every axis.
 // The same area and the same cut tetrahedra, the values within f32, no zero-area or duplicate
 // triangle once the empty triangle of a cut of three points is dropped (the GPU's slots keep
-// it), the edges of the cut each once, the cut of the walls as facets.ts cuts them, and a slice
+// it), the edges of the cut each once (a quad's four sides, never its diagonal) with the size of
+// the larger of their cuts, the cut of the walls as facets.ts cuts them, and a slice
 // which did not fit its slots grown into them, after which it fits. And on the tiny 3D lobule of
 // `slidesim run` (global-setup.ts), whose coordinates a mesher made: the same cut tetrahedra and
 // walls at the bounds and between.
@@ -150,6 +151,78 @@ function cpuEdges(s: Slice): number[] {
   })
 }
 
+/**
+ * The edges of the CPU slice's polygons, each once, with the smaller and the larger size of the
+ * cuts they bound (4 area / perimeter of a tetrahedron's cut, as slice.wgsl `slot_size`; one cut:
+ * its size twice), by their midpoints: `[x, y, smaller, larger]`.
+ */
+function cpuEdgeSizes(s: Slice): [number, number, number, number][] {
+  const point = (i: number) => [s.points[2 * i] ?? 0, s.points[2 * i + 1] ?? 0] as const
+  const byTet = new Map<number, { area: number; counts: Map<string, number> }>()
+  for (let q = 0; q < s.tet.length; q++) {
+    const tet = s.tet[q] ?? 0
+    let cut = byTet.get(tet)
+    if (!cut) byTet.set(tet, (cut = { area: 0, counts: new Map<string, number>() }))
+    const tri = [...s.triangles.subarray(3 * q, 3 * q + 3)]
+    cut.area += area(tri.flatMap((i) => [...point(i)]))
+    for (let k = 0; k < 3; k++) {
+      const pair = [tri[k] ?? 0, tri[(k + 1) % 3] ?? 0].sort((a, b) => a - b).join(',')
+      cut.counts.set(pair, (cut.counts.get(pair) ?? 0) + 1)
+    }
+  }
+  const sizes = new Map<string, number[]>()
+  for (const { area: a, counts } of byTet.values()) {
+    const sides = [...counts].filter(([, count]) => count === 1).map(([pair]) => pair)
+    let perimeter = 0
+    for (const pair of sides) {
+      const [i = 0, j = 0] = pair.split(',').map(Number)
+      const [ax, ay] = point(i)
+      const [bx, by] = point(j)
+      perimeter += Math.hypot(bx - ax, by - ay)
+    }
+    for (const pair of sides) sizes.set(pair, [...(sizes.get(pair) ?? []), (4 * a) / perimeter])
+  }
+  return [...sizes].map(([pair, list]) => {
+    const [i = 0, j = 0] = pair.split(',').map(Number)
+    const [ax, ay] = point(i)
+    const [bx, by] = point(j)
+    return [(ax + bx) / 2, (ay + by) / 2, Math.min(...list), Math.max(...list)]
+  })
+}
+
+/**
+ * Each edge of the GPU's slice has the sizes of the CPU's edge at its midpoint, within `tol`
+ * (relative to `scale`; f32 by default).
+ */
+function expectEdgeSizes(
+  gpu: SliceRead,
+  cpu: Slice,
+  scale: number,
+  where: string,
+  tol = 1e-5,
+): void {
+  const expected = cpuEdgeSizes(cpu)
+  expect(gpu.edgeSizes.length, where).toBe(2 * expected.length)
+  for (let k = 0; 4 * k < gpu.edges.length; k++) {
+    const [ax = 0, ay = 0, bx = 0, by = 0] = gpu.edges.slice(4 * k, 4 * k + 4)
+    const [mx, my] = [(ax + bx) / 2, (ay + by) / 2]
+    let best: [number, number, number, number] | undefined
+    for (const e of expected) {
+      if (!best || Math.hypot(e[0] - mx, e[1] - my) < Math.hypot(best[0] - mx, best[1] - my)) {
+        best = e
+      }
+    }
+    if (!best) throw new Error(`${where}: no CPU edge`)
+    expect(Math.hypot(best[0] - mx, best[1] - my), where).toBeLessThanOrEqual(tol * scale)
+    expect(Math.abs((gpu.edgeSizes[2 * k] ?? NaN) - best[2]), where).toBeLessThanOrEqual(
+      tol * scale,
+    )
+    expect(Math.abs((gpu.edgeSizes[2 * k + 1] ?? NaN) - best[3]), where).toBeLessThanOrEqual(
+      tol * scale,
+    )
+  }
+}
+
 function lengths(segments: readonly number[]): number[] {
   const out: number[] = []
   for (let k = 0; k < segments.length; k += 4) {
@@ -223,6 +296,8 @@ for (const capacity of [undefined, 1]) {
         const gpuEdges = lengths(gpu.edges)
         expect(gpuEdges.length, where).toBe(edges.length)
         expect(Math.abs(sum(gpuEdges) - sum(edges)), where).toBeLessThanOrEqual(1e-5 * sum(edges))
+        // each with the smaller and the larger size of its cuts, whichever slot drew it
+        expectEdgeSizes(gpu, cpu, L, where)
         // the walls, as facets.ts cuts them
         for (const name of ['portal_wall', 'central_wall']) {
           const expected = lengths([...cutFacets(MESH, { axis, position }, name)])
@@ -236,6 +311,36 @@ for (const capacity of [undefined, 1]) {
     }
   })
 }
+
+test('a_quad_cut_draws_its_four_sides', async ({ page }) => {
+  // one tetrahedron, two vertices on each side of z = 50: its cut is a square of side 50, drawn
+  // as two triangles; its edges are the square's four sides, without the diagonal between them,
+  // each of the size of the square (4 area / perimeter: its side) on both sides
+  const tet: Mesh = {
+    dimension: 3,
+    vertices: Float64Array.of(0, 0, 0, 100, 0, 0, 0, 100, 100, 0, 0, 100),
+    cells: Uint32Array.of(0, 1, 2, 3),
+    element: new Uint32Array(1),
+    tags: [],
+    facets: [],
+  }
+  await load(page, undefined, tet)
+  const gpu = await slice(page, 2, 50, [0, 0, 0, 0], [0])
+  expect(gpu.slots).toBe(1)
+  const { points: tris } = gpuTriangles(gpu)
+  expect(tris.length).toBe(2)
+  expect(sum(tris.map(area))).toBeCloseTo(2500, 3)
+  const sides = lengths(gpu.edges)
+  expect(sides.length).toBe(4)
+  for (const side of sides) expect(side).toBeCloseTo(50, 4)
+  // the square bounds each alone: its size twice
+  expect(gpu.edgeSizes).toHaveLength(8)
+  for (const size of gpu.edgeSizes) expect(size).toBeCloseTo(50, 3)
+  // the CPU's cut alike: four sides, the diagonal shared by its triangles not among them
+  const cpu = sliceTets(tet.vertices, tet.cells, 2, 50)
+  expect(cpu.triangles.length / 3).toBe(2)
+  expect(cpuEdges(cpu).map((e) => e.toFixed(3))).toEqual(['50.000', '50.000', '50.000', '50.000'])
+})
 
 test('two_callers_of_one_plane_slice_once', async ({ page }) => {
   // the panels of a mesh ask for the same plane, each with an object of its own
@@ -284,6 +389,10 @@ test.describe('on the tiny 3D lobule of slidesim run', () => {
           const a = gpuTriangles(gpu).points.map(area)
           expect(Math.abs(sum(a) - cpuArea(cpu)), where).toBeLessThanOrEqual(1e-5 * cpuArea(cpu))
           expect(lengths(gpu.edges).length, where).toBe(cpuEdges(cpu).length)
+          // a mesher's coordinates: a point on an edge nearly in the plane moves with the f32
+          // of its ends (the area above is a sum, its error averages out)
+          const extent = Math.max(...[0, 1, 2].map((k) => (box.max[k] ?? 0) - (box.min[k] ?? 0)))
+          expectEdgeSizes(gpu, cpu, extent, where, 1e-3)
           for (const { name } of mesh.facets) {
             const expected = lengths([...cutFacets(mesh, { axis, position }, name)])
             const got = lengths(gpu.outlines[name] ?? [])
