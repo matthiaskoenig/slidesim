@@ -1,9 +1,10 @@
-// The page of the volume's end-to-end test (e2e/volume.spec.ts): the volume pass of
-// src/gpu3d/volume-pass.ts on the slicer of a mesh the test serves (`MESH_URL`), fed the nodal
-// values as a panel feeds them (`GpuSliceColours.inputs`), its texture read back, driven through
-// `window.volume`.
+// The page of the volume's end-to-end test (e2e/volume.spec.ts): a volume grid and its passes
+// (src/gpu3d/volume-pass.ts) on the slicer of a mesh the test serves (`MESH_URL`), fed values as
+// a panel feeds them (`GpuSliceColours.inputs`), the owners and textures read back, driven
+// through `window.volume`.
 import { acquireDevice } from '../../src/gpu/device'
-import { VolumePass } from '../../src/gpu3d/volume-pass'
+import type { VolumeMode } from '../../src/gpu3d/resample'
+import { VolumeGrid, VolumePass } from '../../src/gpu3d/volume-pass'
 import { GpuSlicer, type GpuSliceColours } from '../../src/slice/gpu-slice'
 
 /**
@@ -13,12 +14,21 @@ import { GpuSlicer, type GpuSliceColours } from '../../src/slice/gpu-slice'
 export const MESH_URL = '/volume-mesh.bin'
 
 export interface VolumeHarness {
-  /** The slicer of the mesh at `MESH_URL` and a volume pass of `grid`; how long the pass took, ms. */
-  load(grid: [number, number, number]): Promise<number>
-  /** `nodal` (NaN: missing) resampled, the texture read back (x fastest, missing as stored). */
-  resample(nodal: readonly number[]): Promise<number[]>
-  /** The median time of `runs` resamplings of `nodal`, from the call until it resolved, ms. */
-  time(nodal: readonly number[], runs: number): Promise<number>
+  /**
+   * The slicer of the mesh at `MESH_URL`, a volume grid of `grid` and `panels` passes on it (each
+   * read before any resampling); how long the grid took, ms.
+   */
+  load(grid: [number, number, number], panels?: number): Promise<number>
+  /** A grid of `grid` on the loaded slicer, made and freed: the error it was refused with. */
+  refused(grid: [number, number, number]): Promise<string | undefined>
+  /** The voxels' tetrahedra read back (-1: none). */
+  owners(): Promise<number[]>
+  /** Pass `panel`'s texture as it is (x fastest, missing as stored). */
+  texture(panel?: number): Promise<number[]>
+  /** `values` (NaN: missing) of `mode` resampled by pass `panel`, its texture read back. */
+  resample(values: readonly number[], mode?: VolumeMode, panel?: number): Promise<number[]>
+  /** The median time of `runs` resamplings of `values`, from the call until it resolved, ms. */
+  time(values: readonly number[], runs: number, mode?: VolumeMode): Promise<number>
 }
 
 declare global {
@@ -29,18 +39,19 @@ declare global {
 
 let slicer: GpuSlicer | undefined
 let colours: GpuSliceColours | undefined
-let pass: VolumePass | undefined
+let volume: VolumeGrid | undefined
+let passes: VolumePass[] = []
 
-/** The values buffer of `nodal`, as a panel's colours hold it. */
-function inputsOf(nodal: readonly number[]): GPUBuffer {
+/** The values buffer of `values`, as a panel's colours hold it. */
+function inputsOf(values: readonly number[], mode: VolumeMode): GPUBuffer {
   if (!colours) throw new Error('load a mesh first')
-  colours.set('nodal', Float64Array.from(nodal), [0, 1])
+  colours.set(mode, Float64Array.from(values), [0, 1])
   const inputs = colours.inputs
   if (!inputs) throw new Error('no inputs')
   return inputs
 }
 
-/** The texture of `pass` read back: `[nx ny nz]`, x fastest. */
+/** `texture` read back: `[nx ny nz]`, x fastest. */
 async function readTexture(device: GPUDevice, texture: GPUTexture): Promise<Float32Array> {
   const [nx, ny, nz] = [texture.width, texture.height, texture.depthOrArrayLayers]
   const bytesPerRow = Math.ceil((4 * nx) / 256) * 256
@@ -68,9 +79,16 @@ async function readTexture(device: GPUDevice, texture: GPUTexture): Promise<Floa
   return out
 }
 
+function passOf(panel: number): VolumePass {
+  const pass = passes[panel]
+  if (!pass || !slicer) throw new Error(`no pass ${String(panel)}`)
+  return pass
+}
+
 window.volume = {
-  async load(grid) {
-    pass?.destroy()
+  async load(grid, panels = 1) {
+    for (const pass of passes) pass.destroy()
+    volume?.destroy()
     colours?.destroy()
     slicer?.destroy()
     const device = await acquireDevice()
@@ -81,23 +99,44 @@ window.volume = {
     slicer = new GpuSlicer(device, vertices, cells, [])
     colours = slicer.colours()
     const start = performance.now()
-    pass = new VolumePass(device, slicer, grid)
+    volume = await VolumeGrid.create(device, slicer, grid)
     await device.queue.onSubmittedWorkDone()
-    return performance.now() - start
+    const took = performance.now() - start
+    const made = volume
+    passes = await Promise.all(Array.from({ length: panels }, () => VolumePass.create(made)))
+    return took
   },
-  async resample(nodal) {
-    if (!pass || !slicer) throw new Error('load a mesh first')
-    await pass.resample(inputsOf(nodal))
-    return [...(await readTexture(slicer.device, pass.texture))]
+  async refused(grid) {
+    if (!slicer) throw new Error('load a mesh first')
+    try {
+      const made = await VolumeGrid.create(slicer.device, slicer, grid)
+      made.destroy()
+      return undefined
+    } catch (error) {
+      return String(error)
+    }
   },
-  async time(nodal, runs) {
-    if (!pass) throw new Error('load a mesh first')
-    const values = inputsOf(nodal)
-    await pass.resample(values)
+  async owners() {
+    if (!volume) throw new Error('load a mesh first')
+    return [...(await volume.readOwners())]
+  },
+  async texture(panel = 0) {
+    const pass = passOf(panel)
+    return [...(await readTexture(pass.volume.device, pass.texture))]
+  },
+  async resample(values, mode = 'nodal', panel = 0) {
+    const pass = passOf(panel)
+    await pass.resample(inputsOf(values, mode), mode)
+    return [...(await readTexture(pass.volume.device, pass.texture))]
+  },
+  async time(values, runs, mode = 'nodal') {
+    const pass = passOf(0)
+    const inputs = inputsOf(values, mode)
+    await pass.resample(inputs, mode)
     const times: number[] = []
     for (let r = 0; r < runs; r++) {
       const start = performance.now()
-      await pass.resample(values)
+      await pass.resample(inputs, mode)
       times.push(performance.now() - start)
     }
     times.sort((a, b) => a - b)

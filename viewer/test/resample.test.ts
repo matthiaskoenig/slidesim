@@ -7,13 +7,15 @@
 import { describe, expect, it } from 'vitest'
 import { BOX3D_SIDE, box3dField, box3dMesh } from '../scripts/fixture-result'
 import {
-  BYTES_PER_VOXEL,
   gridFor,
   MAX_DIMENSION,
+  OWNER_BYTES,
   resample,
   TARGET_MARGIN,
+  TEXEL_BYTES,
   VOLUME_BUDGET,
   voxelCentre,
+  voxelOwners,
   volumeBytes,
 } from '../src/gpu3d/resample'
 import { box3, type Box3 } from '../src/slice/plane'
@@ -45,7 +47,7 @@ describe('gridFor', () => {
     const box = box3(box3dMesh(70).vertices)
     const grid = gridFor(box, VOLUME_BUDGET)
     expect(VOLUME_BUDGET).toBe(256 * MiB)
-    expect(volumeBytes(grid)).toBe(BYTES_PER_VOXEL * grid[0] * grid[1] * grid[2])
+    expect(volumeBytes(grid)).toBe(8 * grid[0] * grid[1] * grid[2])
     expect(volumeBytes(grid) + TARGET_MARGIN).toBeLessThanOrEqual(256 * MiB)
     // and it takes most of its share: a cube of equal counts
     expect(volumeBytes(grid)).toBeGreaterThan(0.95 * (VOLUME_BUDGET - TARGET_MARGIN))
@@ -63,9 +65,28 @@ describe('gridFor', () => {
     expect(Math.max(...edges) / Math.min(...edges)).toBeLessThan(1.05)
   })
 
+  it('1 to 4 panels share the budget: one grid, one owner per voxel, a texel per panel', () => {
+    // the flat block of the vessels and the 2e6 example box
+    for (const box of [boxOf(100_000, 100_000, 20_000), boxOf(L, L, L)]) {
+      let last = Infinity
+      for (let panels = 1; panels <= 4; panels++) {
+        const grid = gridFor(box, VOLUME_BUDGET, panels)
+        const voxels = grid[0] * grid[1] * grid[2]
+        expect(volumeBytes(grid, panels)).toBe((4 + 4 * panels) * voxels)
+        expect(volumeBytes(grid, panels) + TARGET_MARGIN).toBeLessThanOrEqual(VOLUME_BUDGET)
+        // most of the share, and fewer voxels with each panel more
+        expect(volumeBytes(grid, panels)).toBeGreaterThan(0.95 * (VOLUME_BUDGET - TARGET_MARGIN))
+        expect(voxels).toBeLessThan(last)
+        last = voxels
+      }
+    }
+    expect(gridFor(boxOf(L, L, L), VOLUME_BUDGET, 4)).toEqual([215, 215, 215])
+    expect(() => gridFor(boxOf(L, L, L), VOLUME_BUDGET, 0)).toThrow(/panels/)
+  })
+
   it('a smaller budget, a coarser grid of the same aspect', () => {
     const box = boxOf(300, 200, 100)
-    const grid = gridFor(box, TARGET_MARGIN + BYTES_PER_VOXEL * 6000)
+    const grid = gridFor(box, TARGET_MARGIN + (OWNER_BYTES + TEXEL_BYTES) * 6000)
     expect(grid).toEqual([30, 20, 10])
   })
 
@@ -157,7 +178,7 @@ describe('resample', () => {
 
   it('NaN in the tetrahedra of a missing vertex, the others as before', () => {
     const grid: [number, number, number] = [12, 12, 12]
-    // the vertex (3, 3, 3), the centre of the cube; infinite counts as missing as well
+    // the vertex (3, 3, 3), the centre of the cube, and its neighbour; infinite is missing too
     const centre = 3 + 7 * (3 + 7 * 3)
     const lower = 2 + 7 * (3 + 7 * 3)
     const field = Float64Array.from(linear)
@@ -165,27 +186,63 @@ describe('resample', () => {
     field[lower] = Infinity
     const out = resample(mesh, field, grid)
     const full = resample(mesh, linear, grid)
+    const owners = voxelOwners(mesh, grid)
     let missing = 0
-    for (let k = 0; k < 12; k++) {
-      for (let j = 0; j < 12; j++) {
-        for (let i = 0; i < 12; i++) {
-          const v = i + 12 * (j + 12 * k)
-          const [x, y, z] = voxelCentre(box3(mesh.vertices), grid, i, j, k)
-          // the cubes around the two vertices, of side 100 um, and only they
-          const near = (q: readonly number[]) =>
-            Math.abs(x - (q[0] ?? 0)) < 100 &&
-            Math.abs(y - (q[1] ?? 0)) < 100 &&
-            Math.abs(z - (q[2] ?? 0)) < 100
-          if (Number.isNaN(out[v])) {
-            missing++
-            expect(near(at(centre)) || near(at(lower))).toBe(true)
-          } else {
-            expect(out[v]).toBe(full[v])
-          }
-        }
+    for (let v = 0; v < out.length; v++) {
+      const t = owners[v] ?? -1
+      expect(t).toBeGreaterThanOrEqual(0)
+      const touches = [...mesh.cells.subarray(4 * t, 4 * t + 4)].some(
+        (u) => u === centre || u === lower,
+      )
+      // missing exactly where the voxel's tetrahedron has a missing vertex
+      if (touches) {
+        expect(out[v]).toBeNaN()
+        missing++
+      } else {
+        expect(out[v]).toBe(full[v])
       }
     }
     expect(missing).toBeGreaterThan(0)
+  })
+
+  it('cell values: the value of the tetrahedron of the voxel, NaN where missing', () => {
+    const grid: [number, number, number] = [9, 8, 7]
+    const N = mesh.cells.length / 4
+    const cellValues = Float64Array.from({ length: N }, (_, t) => (t % 5 === 0 ? NaN : 10 + t))
+    cellValues[1] = -Infinity
+    const out = resample(mesh, cellValues, grid, 'cells')
+    const owners = voxelOwners(mesh, grid)
+    let missing = 0
+    for (let v = 0; v < out.length; v++) {
+      const t = owners[v] ?? -1
+      const value = cellValues[t] ?? NaN
+      if (Number.isFinite(value)) {
+        expect(out[v]).toBe(Math.fround(value))
+      } else {
+        expect(out[v]).toBeNaN()
+        missing++
+      }
+    }
+    expect(missing).toBeGreaterThan(0)
+    expect(missing).toBeLessThan(out.length / 2)
+    // values of the other kind are refused
+    expect(() => resample(mesh, cellValues, grid)).toThrow(/nodal/)
+    expect(() => resample(mesh, linear, grid, 'cells')).toThrow(/cells/)
+  })
+
+  it('the owners: a tetrahedron which contains the centre, the smallest of them', () => {
+    const grid: [number, number, number] = [8, 8, 8]
+    const owners = voxelOwners(mesh, grid)
+    const box = box3(mesh.vertices)
+    // on the diagonal of a cube (of 100 um), which its six tetrahedra share: the first of them
+    expect(voxelCentre(box, grid, 0, 0, 0)).toEqual([37.5, 37.5, 37.5])
+    expect(owners[0]).toBe(0)
+    expect(voxelCentre(box, grid, 1, 1, 1)).toEqual([112.5, 112.5, 112.5])
+    expect(owners[1 + 8 * (1 + 8 * 1)]).toBe(6 * (1 + 6 * (1 + 6 * 1)))
+    // outside: none
+    const turned = box3dMesh(2, 2, 0.6)
+    const corner = voxelOwners(turned, [4, 4, 1])
+    expect(corner[0]).toBe(-1)
   })
 
   it('on a face of two tetrahedra: the one of the smaller index', () => {
