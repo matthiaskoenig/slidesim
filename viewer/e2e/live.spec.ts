@@ -3,14 +3,12 @@
 // statically without the headers of cross-origin isolation, as GitHub Pages serves it (the page's
 // service worker coi.js adds them). It runs on the kernel pool and on one thread, its results
 // against the same run in Node, the time bar covering the frames computed so far; the isolation
-// and the pool fall back as they should. At most 3 kernel workers, by `?workers=N`, for the CPU
-// rules (docs/development.md).
-import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+// and the pool fall back as they should; the 3D slab (`?scene=slab3d`) draws its first frame on
+// its slice. At most 3 kernel workers, by `?workers=N`, for the CPU rules (docs/development.md).
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   expect,
   test,
@@ -24,26 +22,17 @@ import { PNG } from 'pngjs'
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { serve, type Served } from '../scripts/serve'
+import {
+  BUNDLE_MS,
+  bundleSite,
+  HAS_BROWSER_BUILD,
+  LIVE_PAGE,
+  REPO,
+  SLAB_TETRAHEDRA,
+  slabFirstFrame,
+} from './live-site'
 
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-
-/** What bundle.sh copies of the browser build (scripts/wasm/build.sh makes them). */
-const BROWSER_BUILD = [
-  'target/wasm/slidesim.wasm',
-  'target/wasm/artifacts.env',
-  'deps/install/sbmlsim-js/compiler.wasm',
-  'deps/install/sbmlsim-js/mathlib.wasm',
-  'wasm/js/sbmlsim-core/compile.mjs',
-  'wasm/js/sbmlsim-core/kernel.mjs',
-].map((path) => join(REPO, path))
-
-/** The longest the bundle may take. */
-const BUNDLE_MS = 180_000
-
-test.skip(
-  !BROWSER_BUILD.every((file) => existsSync(file)),
-  'no browser build of slidesim: scripts/wasm/build.sh',
-)
+test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
 test.describe.configure({ timeout: 240_000 })
 
 let dir: string | undefined
@@ -52,39 +41,14 @@ let served: Served | undefined
 test.beforeAll(async () => {
   test.setTimeout(BUNDLE_MS + 30_000)
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-live-'))
-  const out = join(dir, 'lobule')
-  await bundle(out)
-  served = await serve(out)
+  await bundleSite(dir)
+  served = await serve(dir)
 })
 
 test.afterAll(async () => {
   await served?.close()
   if (dir) await rm(dir, { recursive: true, force: true })
 })
-
-/**
- * Runs scripts/wasm/bundle.sh into `out`. At the time limit it gets TERM: it runs in a process
- * group of its own (scripts/lib/proc.sh), whose cleanup ends the build with it, and it would end
- * with this process too.
- */
-async function bundle(out: string): Promise<void> {
-  const child = spawn(join(REPO, 'scripts/wasm/bundle.sh'), [out], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()))
-  child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()))
-  const timer = setTimeout(() => child.kill('SIGTERM'), BUNDLE_MS)
-  const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((done) => {
-    child.on('close', (c, s) => {
-      done([c, s])
-    })
-  })
-  clearTimeout(timer)
-  if (code !== 0) {
-    throw new Error(`bundle.sh failed (${String(code ?? signal)}):\n${output}`)
-  }
-}
 
 /** What the page tells of its run (the `liveRun` of `<slidesim-viewer live>`). */
 interface LiveRun {
@@ -118,7 +82,7 @@ interface Opened {
 }
 
 /**
- * A new page of the live page at `index.html?<query>` in a context of its own (`options`), once
+ * A new page of the live page at `demo/lobule/index.html?<query>` in a context of its own (`options`), once
  * its Run button is enabled (the isolation settled, after the reload of the service worker's
  * first visit). `prepare(page)` runs before the page loads. The context closes when the test
  * ends, also when it fails, so that no kernel worker outlives it.
@@ -153,7 +117,7 @@ async function openLive(
     live.add(worker)
     worker.on('close', () => live.delete(worker))
   })
-  await page.goto(`${served?.url ?? ''}index.html?${query}`)
+  await page.goto(`${served?.url ?? ''}${LIVE_PAGE}?${query}`)
   await expect(page.locator('#run')).toBeEnabled({ timeout: 60_000 })
   return { page, errors, loads: () => loads, workers, live }
 }
@@ -897,4 +861,57 @@ test('live_error_then_run_again', async ({ browser }) => {
   // the worker stayed; it made its pool anew after the error
   expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 4 })
   expect(errors, 'no console errors').toEqual([])
+})
+
+test('live_slab_first_frame', async ({ browser }) => {
+  // the 3D slab of `?scene=slab3d`: meshed, its flow solved and set up in the browser build, its
+  // first frame drawn on its slice. The time from Run to that frame is recorded; on SwiftShader
+  // (here and in CI) it is not gated, e2e/live-slab.perf.ts gates it on the machine's GPU.
+  const { page, errors } = await openLive(browser, 'workers=2&scene=slab3d')
+  // the slab chosen: the lobule's inputs show its fixed parameters, disabled
+  await expect(page.locator('#scene-slab3d')).toBeChecked()
+  await expect(page.locator('#study-hint')).toContainText(
+    "of one lobule 75 µm high: 32\u202f035 tetrahedra, fixed to fit the browser's memory.",
+  )
+  for (const [id, value] of [
+    ['lobuleRadiusUm', '300'],
+    ['rings', '0'],
+    ['jitter', '0.1'],
+    ['centreRadiusUm', '30'],
+    ['cornerRadiusUm', '25'],
+    ['wallSizeUm', '20'],
+    ['interiorSizeUm', '50'],
+  ] as const) {
+    await expect(page.locator(`#${id}`)).toHaveValue(value)
+    await expect(page.locator(`#${id}`)).toBeDisabled()
+  }
+  // 30 min: the run goes on while the page is looked at, and Stop ends it
+  const ms = await slabFirstFrame(page, 30)
+  const note = `first frame of the slab ${(ms / 1000).toFixed(1)} s (SwiftShader, not gated)`
+  console.log(note)
+  test.info().annotations.push({ type: 'live_slab_first_frame', description: note })
+  const tetrahedra = SLAB_TETRAHEDRA.toLocaleString('en').replace(',', '\u202f')
+  await expect(page.locator('#status')).toHaveText(
+    new RegExp(
+      `^Meshed in [\\d.]+ s: ${tetrahedra} tetrahedra, min dihedral angle [\\d.]+°\\. Running…$`,
+    ),
+  )
+  const run = await liveRun(page)
+  expect(run.inputs?.scene).toMatchObject({ dimension: 3, mesh: { axial: { height_um: 75 } } })
+  expect(run.frame?.index).toBeGreaterThanOrEqual(0)
+  // on its slice: the slice bar, the plane at mid-height of the 75 um slab
+  await expect(page.getByRole('group', { name: 'Slice' })).toBeVisible()
+  await expect(page.locator('.viewer')).toHaveAttribute('data-drawn-slice', 'z:37.5')
+  await expect(page.locator('.result-empty')).toHaveCount(0)
+  expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d')
+  await page.locator('#stop').click()
+  await expect(page.locator('#status')).toHaveText(/^Stopped at t = /)
+  // back to the 2D lobule: its inputs as they were, and the address without the scene
+  // the radio is the label's (hidden): a click on the label, as a user's
+  await page.getByText('2D', { exact: true }).click()
+  await expect(page.locator('#scene-lobule2d')).toBeChecked()
+  await expect(page.locator('#lobuleRadiusUm')).toBeEnabled()
+  await expect(page.locator('#wallSizeUm')).toHaveValue('8')
+  expect(new URL(page.url()).searchParams.get('scene')).toBeNull()
+  expect(errors).toEqual([])
 })

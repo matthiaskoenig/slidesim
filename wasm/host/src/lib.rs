@@ -57,7 +57,7 @@ const STDIO_CAPACITY: usize = 1 << 20;
 /// The arrays `mesh/*` of `result/2`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshArrays {
-    /// `meta.dimension`: 2 (the browser build runs 2D scenes).
+    /// `meta.dimension`: 2 or 3.
     pub dimension: usize,
     /// `mesh/vertices`, `[V, dimension]` row by row (um).
     pub vertices: Vec<f64>,
@@ -114,6 +114,9 @@ pub struct Outputs {
     /// The wall time of `slidesim_create` (s): the checks, the mesh, the maps, the flow and the
     /// setup of the fields and the cells.
     pub create_seconds: f64,
+    /// The size of slidesim's memory after the run (bytes), its peak: a wasm memory never
+    /// shrinks.
+    pub memory_bytes: u64,
 }
 
 /// Caps each linear memory of a store at a number of bytes, and remembers a refused growth.
@@ -514,6 +517,7 @@ impl Host {
         let summary = self.json(handle, "summary")?;
         let meta = self.json(handle, "meta")?;
         let log = String::from_utf8(self.array(handle, "log")?).context("the log is not UTF-8")?;
+        let memory_bytes = self.slidesim.memory.data_size(&self.store) as u64;
         self.slidesim.destroy.call(&mut self.store, handle)?;
         Ok(Outputs {
             mesh,
@@ -527,6 +531,7 @@ impl Host {
             stdout: String::new(),
             stderr: String::new(),
             create_seconds,
+            memory_bytes,
         })
     }
 

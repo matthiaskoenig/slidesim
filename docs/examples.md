@@ -183,13 +183,15 @@ target/release/slidesim run testdata/studies/lobules/spt_batched.study.json --ou
 
 `testdata/studies/lobules3d` holds the 3D examples: the lobules of the 2D examples extruded
 along z, their vessels wandering tubes ([Meshing](methods/meshing.md#lobules-in-3d)), meshed by
-slidesim into tetrahedra on which the fields and cells live (`refinements` 0). The five scenes
+slidesim into tetrahedra on which the fields and cells live (`refinements` 0). The six scenes
 share one plan, that of part A's measured scenes
 ([the meshes of 3D lobules](results/2026-11-lobule-3d-meshing.md)): `lobule_radius_um` 300, a
 central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um and an interior of
 50 um, and differ in the rings and the height. Four are part A's; the fifth,
 `lobules7_h150.scene.json`, the seven lobules at the slab's height, was measured with the
-[3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules):
+[3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules), and the sixth,
+`slab_h75.scene.json`, is the slab of the [lobule demo](demo.md) at half the height, whose run
+with the demo's two fields fits the 2 GiB of the browser build:
 
 ```json
 {
@@ -218,8 +220,9 @@ central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um a
 | `lobule.scene.json` | 0, 600 um | 251,069 (48,168) | `spt_capacity`, `spt_flow` |
 | `lobules7.scene.json` | 1, 600 um | 1,810,594 (339,558) | none: about 49 GB |
 | `viewer.scene.json` | 0, 300 um | 130,505 (25,364) | `viewer_example` |
-| `slab.scene.json` | 0, 150 um | 63,974 (12,855) | `perfusion_one`, the slab of the browser demo |
+| `slab.scene.json` | 0, 150 um | 63,974 (12,855) | `perfusion_one` |
 | `lobules7_h150.scene.json` (measured with the examples) | 1, 150 um | 451,779 (88,618) | `perfusion` |
+| `slab_h75.scene.json` (the lobule demo's slab) | 0, 75 um | 32,035 (6,813) | the [lobule demo](demo.md)'s SPT study in the browser |
 
 The studies are those of 2D on the 3D scenes, their end times cut to the caps of the examples (1
 h on 10 CPUs; `viewer_example` 20 min on the 4 CPUs of the docs runner and a store of at most 200

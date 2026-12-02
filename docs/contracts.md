@@ -419,7 +419,7 @@ the last index. `written` is the number of output times reached so far, as in `r
 index `t < written` is complete. `meshQuality()` is the quality report of a generated mesh, `null`
 for a loaded mesh, and `log()` the array `log` (the lines of the steps of the mesher of 3D
 lobules and the quality line of a generated mesh).
-`lobuleScene(params, tags)` builds a lobule `scene/1`; the tag names are supplied by the caller
+`lobuleScene(params, tags)` builds a 2D lobule `scene/1`; the tag names are supplied by the caller
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
 and the map `zonation`); slidesim fixes no names.
 

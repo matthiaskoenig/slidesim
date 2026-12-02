@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Assembles the live page, the lobule demo, with the browser build into a folder a static server
-# serves:
+# Assembles the live page, the lobule demo, with the browser build into a site a static server
+# serves, as the documentation's site has it: the page in <site>/demo/lobule/ with
 #
 # - the page of docs/demo/lobule (index.html), its simulation worker worker.mjs and its service
 #   worker coi.js, which makes the page cross-origin isolated;
@@ -9,19 +9,25 @@
 # - the JavaScript glue wasm/js/slidesim.mjs with its kernel pool (pool.mjs, kernel-worker.mjs)
 #   and sbmlsim-core's compile.mjs and kernel.mjs in sbmlsim-core/;
 # - slidesim.wasm, sbmlsim-core's compiler.wasm and mathlib.wasm;
-# - the SBML of the SPT cell model (testdata/models/spt_liver_cell.xml).
+# - the SBML of the SPT cell model (testdata/models/spt_liver_cell.xml);
 #
-# Usage: scripts/wasm/bundle.sh <out dir>
+# and the colour scheme and styles the page loads from the viewer's folder of the site,
+# docs/viewer/page.js and docs/viewer/page.css, in <site>/viewer/, as the site's build puts them
+# there.
+#
+# Usage: scripts/wasm/bundle.sh <site dir>
 # Needs: scripts/wasm/build.sh (or build.sh --browser) first, and the viewer's packages
-# (npm ci --prefix viewer). The docs workflow bundles into site/demo/lobule after the site is
-# built; locally a folder under target/ is ignored by git. No process it starts outlives it
-# (scripts/lib/proc.sh): the end-to-end tests run it with a time limit.
+# (npm ci --prefix viewer). The docs workflow bundles into a folder of its own and adds its
+# demo/lobule to the site after the site is built; locally a folder under target/ is ignored by
+# git. No process it starts outlives it (scripts/lib/proc.sh): the end-to-end tests run it with a
+# time limit.
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OUT="${1:?usage: scripts/wasm/bundle.sh <out dir>}"
+SITE="${1:?usage: scripts/wasm/bundle.sh <site dir>}"
+OUT="$SITE/demo/lobule"
 JS="$ROOT/deps/install/sbmlsim-js"
 files=(
   "$ROOT/target/wasm/slidesim.wasm"
@@ -40,7 +46,7 @@ done
 # build's processes too
 npm run build --prefix "$ROOT/viewer" --silent >/dev/null &
 wait "$!"
-mkdir -p "$OUT/sbmlsim-core"
+mkdir -p "$OUT/sbmlsim-core" "$SITE/viewer"
 rm -rf "$OUT/viewer"
 cp -R "$ROOT/viewer/dist" "$OUT/viewer"
 cp "$ROOT"/docs/demo/lobule/{index.html,worker.mjs,coi.js} "$OUT/"
@@ -48,4 +54,5 @@ cp "$ROOT"/wasm/js/{slidesim.mjs,pool.mjs,kernel-worker.mjs} "$OUT/"
 cp "$ROOT/wasm/js/sbmlsim-core/compile.mjs" "$ROOT/wasm/js/sbmlsim-core/kernel.mjs" "$OUT/sbmlsim-core/"
 cp "$ROOT/target/wasm/slidesim.wasm" "$JS/compiler.wasm" "$JS/mathlib.wasm" "$OUT/"
 cp "$ROOT/testdata/models/spt_liver_cell.xml" "$OUT/"
+cp "$ROOT/docs/viewer/page.js" "$ROOT/docs/viewer/page.css" "$SITE/viewer/"
 echo "the lobule demo in $OUT ($(du -sh "$OUT" | cut -f1))"

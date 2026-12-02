@@ -15,10 +15,19 @@ import {
   type LiveMode,
   type LiveSource,
   type LiveSummary,
+  type MeshMessage,
   type PoolStats,
 } from '../source/live'
 import { settleIsolation } from './isolation'
-import { demoStudy, FIELD_IDS, STUDY_NAME, TAGS, type LobuleParams } from './study'
+import {
+  demoStudy,
+  FIELD_IDS,
+  SLAB_SCENE,
+  STUDY_NAMES,
+  TAGS,
+  type LobuleParams,
+  type SceneId,
+} from './study'
 
 /** Where a run is. */
 export type LivePhase =
@@ -75,8 +84,9 @@ export interface LiveRun {
   stats: PoolStats
 }
 
-/** What a run asks for: the lobule, the simulated time and the cores. */
+/** What a run asks for: the scene, the lobule of the 2D scene, the simulated time, the cores. */
 export interface RunRequest {
+  scene: SceneId
   lobule: LobuleParams
   minutes: number
   cores: number
@@ -105,6 +115,8 @@ interface Run {
   total: number
   /** The fields of the study, in its order. */
   fieldIds: string[]
+  /** The dimension of the run's mesh, once it is there. */
+  dimension: 2 | 3
   /** The time of the newest frame, s; `null` before the first. */
   time: number | null
 }
@@ -121,17 +133,16 @@ function count(n: number): string {
 
 const NOT_ISOLATED = 'page not cross-origin isolated'
 
-/** The units of an amount of a field over the lobule's area. */
-const AMOUNT = 'mM·µm²'
-
 /**
- * The totals of `summary`, as the old page showed them: the amount of each field of `fieldIds`,
- * then what each received from the cells since the start (negative: taken up), the cells and the
- * inflow through the portal veins, those of the cells and the inflow only where the run has them.
+ * The totals of `summary` of a run on a mesh of `dimension`, as the old page showed them: the
+ * amount of each field of `fieldIds` (mM·µm² over the area of a 2D lobule, mM·µm³ over the volume
+ * of the slab), then what each received from the cells since the start (negative: taken up), the
+ * cells and the inflow through the portal veins (µm²/s through their walls in the plane, µm³/s
+ * in 3D), those of the cells and the inflow only where the run has them.
  */
-export function totals(fieldIds: string[], summary: LiveSummary): Total[] {
+export function totals(fieldIds: string[], summary: LiveSummary, dimension: 2 | 3): Total[] {
   const out: Total[] = []
-  const amount = (v: number | undefined) => formatQuantity(v ?? NaN, AMOUNT)
+  const amount = (v: number | undefined) => formatQuantity(v ?? NaN, `mM·µm${POWER[dimension]}`)
   for (const id of fieldIds) {
     out.push({ term: `Amount of ${id}`, value: amount(summary.fields[id]?.total_mass.at(-1)) })
   }
@@ -142,20 +153,27 @@ export function totals(fieldIds: string[], summary: LiveSummary): Total[] {
   if (summary.cells) out.push({ term: 'Cells', value: count(summary.cells.count) })
   const inflow = summary.perfusion?.tag_flows?.[TAGS.corner]
   if (inflow !== undefined)
-    out.push({ term: 'Portal inflow', value: formatQuantity(inflow, 'µm²/s') })
+    out.push({ term: 'Portal inflow', value: formatQuantity(inflow, `µm${POWER[dimension]}/s`) })
   return out
 }
+
+/** The superscript of the units of a dimension. */
+const POWER = { 2: '²', 3: '³' } as const
 
 /**
  * The totals of a run of the demo's study before its first output time: their terms, without
  * values. The panel shows them from the start, so that it does not grow at the first frame.
  */
-export const PENDING_TOTALS: Total[] = totals(FIELD_IDS, {
-  phases: {},
-  fields: Object.fromEntries(FIELD_IDS.map((id) => [id, { total_mass: [], l2_norm: [] }])),
-  cells: { count: 0, exchanged: Object.fromEntries(FIELD_IDS.map((id) => [id, []])) },
-  perfusion: { tag_flows: { [TAGS.corner]: 0 } },
-}).map(({ term }) => ({ term, value: '-' }))
+export const PENDING_TOTALS: Total[] = totals(
+  FIELD_IDS,
+  {
+    phases: {},
+    fields: Object.fromEntries(FIELD_IDS.map((id) => [id, { total_mass: [], l2_norm: [] }])),
+    cells: { count: 0, exchanged: Object.fromEntries(FIELD_IDS.map((id) => [id, []])) },
+    perfusion: { tag_flows: { [TAGS.corner]: 0 } },
+  },
+  2,
+).map(({ term }) => ({ term, value: '-' }))
 
 /**
  * The live runs of the bundle at `base` (the folder of worker.mjs, slidesim.mjs, the wasm
@@ -190,7 +208,7 @@ export function useLiveRuns(
     timing: null,
     progress: null,
     totals: null,
-    note: 'Set the lobule and press Run: the mesh and the simulation run in your browser.',
+    note: 'Choose the scene, then Run: the mesh and the simulation run in your browser.',
   })
   const source = shallowRef<LiveSource>()
   const liveRun: LiveRun = { inputs: null, frame: null, done: false, mode: null, stats: null }
@@ -268,6 +286,7 @@ export function useLiveRuns(
       unit: null,
       total: 0,
       fieldIds: [],
+      dimension: 2,
       time: null,
     }
     run = current
@@ -283,16 +302,18 @@ export function useLiveRuns(
     state.mode = planned(request.cores)
     state.phase = 'loading'
     state.status = 'Loading slidesim…'
-    if (!source.value) state.note = 'The lobule is meshed and set up in your browser…'
+    const what = request.scene === 'slab3d' ? 'slab' : 'lobule'
+    if (!source.value) state.note = `The ${what} is meshed and set up in your browser…`
     const kernelWorkers = state.isolated ? request.cores - 1 : 0
     Promise.all([loadAssets(), loadLibrary()])
       .then(([modules, slidesim]) => {
         if (run !== current || !current.active) return
-        const scene = slidesim.lobuleScene(request.lobule, TAGS)
+        const scene =
+          request.scene === 'slab3d' ? SLAB_SCENE : slidesim.lobuleScene(request.lobule, TAGS)
         const study = demoStudy(request.minutes)
         liveRun.inputs = { scene, study }
         state.phase = 'meshing'
-        state.status = 'Meshing the lobule and setting up the simulation…'
+        state.status = `Meshing the ${what} and setting up the simulation…`
         worker ??= new Worker(new URL('worker.mjs', base), { type: 'module' })
         const w = worker
         current.worker = w
@@ -301,7 +322,11 @@ export function useLiveRuns(
           endWorker()
           fail(current, message)
         }
-        const options = { study: STUDY_NAME, signal: current.abort.signal, onError }
+        const options = {
+          study: STUDY_NAMES[request.scene],
+          signal: current.abort.signal,
+          onError,
+        }
         createLiveSource(w, options).then(
           (opened) => {
             if (run !== current || !current.active) {
@@ -347,11 +372,10 @@ export function useLiveRuns(
       current.unit = timeUnit(data.times)
       current.total = data.times.length
       current.fieldIds = data.meta.fields.map((f) => f.id)
+      current.dimension = data.dimension
       state.phase = 'running'
       state.progress = { done: 0, total: current.total }
-      state.status =
-        `Meshed in ${data.seconds.toFixed(1)} s: ${count(data.cells.length / 3)} ` +
-        `triangles, min angle ${data.quality.min_angle_deg.toFixed(1)}°. Running…`
+      state.status = `Meshed in ${data.seconds.toFixed(1)} s: ${meshed(data)}. Running…`
     } else if (data.type === 'frame') {
       current.time = data.time
       let squares = 0
@@ -363,7 +387,7 @@ export function useLiveRuns(
         squares,
       }
       state.progress = { done: data.index + 1, total: current.total }
-      state.totals = totals(current.fieldIds, data.summary)
+      state.totals = totals(current.fieldIds, data.summary, current.dimension)
       state.timing = {
         cells: data.summary.phases.cells ?? 0,
         transport: data.summary.phases.transport ?? 0,
@@ -439,10 +463,25 @@ export function useLiveRuns(
   return { state, source, liveRun, start, stop, plan, dispose }
 }
 
+/** The mesh of a run: its elements and its quality, "3 512 triangles, min angle 24.1°". */
+function meshed({ dimension, cells, quality }: MeshMessage): string {
+  const elements = count(cells.length / (dimension + 1))
+  if (dimension === 2) {
+    return `${elements} triangles, min angle ${number(quality.min_angle_deg).toFixed(1)}°`
+  }
+  const dihedral = number(quality.min_dihedral_deg).toFixed(1)
+  return `${elements} tetrahedra, min dihedral angle ${dihedral}°`
+}
+
+/** A number of the quality report, NaN for anything else. */
+function number(value: unknown): number {
+  return typeof value === 'number' ? value : NaN
+}
+
 /** What a copy of the site without the bundle lacks. */
 const NO_BUILD =
   'This copy of the site has no browser build: scripts/wasm/build.sh --browser, then ' +
-  'scripts/wasm/bundle.sh into this folder.'
+  'scripts/wasm/bundle.sh into the site.'
 
 /** A message as a sentence. */
 function sentence(message: string): string {

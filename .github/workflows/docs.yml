@@ -76,11 +76,12 @@ jobs:
         # the page is the viewer in live mode: bundle.sh builds the viewer beside the modules
         run: |
           npm ci --prefix viewer
-          scripts/wasm/bundle.sh bundle/lobule
+          scripts/wasm/bundle.sh bundle
       - uses: actions/upload-artifact@v6
         with:
           name: lobule-demo
-          path: bundle/lobule
+          # the page's folder: the site's build puts docs/viewer/page.js and page.css in place
+          path: bundle/demo/lobule
           retention-days: 7
 
   example:

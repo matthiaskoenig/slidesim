@@ -158,6 +158,46 @@ test("lobule_runs_in_node", async () => {
   sim.free(); // twice is no error
 });
 
+test("slab_meshes_in_node", async () => {
+  // The slab of the live demo (one lobule 75 um high) meshed in Node with the demo's study (S, P
+  // and the SPT cells, its split step and time step), within the 2 GiB the browser build is held
+  // to: a 3D mesh of at most 10^5 tetrahedra, 32,035 as natively, its tags of tetrahedra and of
+  // faces, and its fields and cells finite at the second output time.
+  const study = await readJson("testdata/studies/lobules/spt_batched.study.json");
+  study.scene = "slab_h75.scene.json";
+  study.cells.split_step = 30.0;
+  study.time = { end: 60.0, dt: 15.0, adaptive: false, outputs: [0.0, 60.0] };
+  study.mesh.refinements = 0;
+  const sim = await createSimulation({
+    ...(await modules()),
+    scene: await readJson("testdata/studies/lobules3d/slab_h75.scene.json"),
+    study,
+    memory: { maximumPages: 32768 },
+  });
+  const { mesh } = sim;
+  assert.equal(mesh.dimension, 3);
+  assert.equal(sim.meta.dimension, 3);
+  const tetrahedra = mesh.cells.length / 4;
+  assert.ok(tetrahedra <= 1e5, `${tetrahedra} tetrahedra`);
+  assert.equal(tetrahedra, 32035);
+  assert.equal(mesh.element.length, tetrahedra);
+  assert.equal(mesh.vertices.length % 3, 0);
+  assert.deepEqual(Object.keys(mesh.tags), ["tissue"]);
+  assert.deepEqual(Object.keys(mesh.facets).sort(), ["central_wall", "field_cut", "portal_wall"]);
+  for (const faces of Object.values(mesh.facets)) assert.equal(faces.length % 3, 0);
+  assert.ok(sim.meshQuality().min_dihedral_deg > 0, JSON.stringify(sim.meshQuality()));
+  assert.equal(sim.step(), 1);
+  for (const { id } of sim.meta.fields) {
+    const values = sim.field(id);
+    assert.equal(values.length, mesh.vertices.length / 3);
+    assert.ok(values.every(Number.isFinite), `field ${id}`);
+  }
+  assert.equal(sim.cellIds.length, tetrahedra);
+  assert.ok(sim.cellValues("protein").every(Number.isFinite));
+  assert.equal(sim.step(), null);
+  sim.free();
+});
+
 test("summary_reports_phases", async () => {
   const study = await sptStudy(600, [0, 600]);
   const sim = await createSimulation({

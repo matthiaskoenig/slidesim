@@ -30,18 +30,21 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   live?: string
   /** Live mode: the kernel workers at first (a count), else the machine's cores but one. */
   workers?: string
+  /** Live mode: the scene of the demo at first, `slab3d` (the 3D slab); else the 2D lobule. */
+  scene?: string
   /** Live mode: the current run, as far as a test or a curious reader may see it. */
   readonly liveRun?: LiveRun
 }
 
 /**
  * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice`,
- * `time` and `theme`; `live` and `workers` for live mode. It dispatches `open`, with the URL in `detail[0]`,
- * when a store is opened from the viewer's own form, `vars`, with the variables as `vars` takes
- * them in `detail[0]`, when the user changes them, `pins`, with the points as `pins` takes them,
- * when the user pins or removes one, `slice`, with the slice as `slice` takes it, when the user
- * moves the slice of a 3D result, and `time`, with the time as `time` takes it, when the user
- * moves the time or pauses.
+ * `time` and `theme`; `live`, `workers` and `scene` for live mode. It dispatches `open`, with the
+ * URL in `detail[0]`, when a store is opened from the viewer's own form, `vars`, with the
+ * variables as `vars` takes them in `detail[0]`, when the user changes them, `pins`, with the
+ * points as `pins` takes them, when the user pins or removes one, `slice`, with the slice as
+ * `slice` takes it, when the user moves the slice of a 3D result, `time`, with the time as `time`
+ * takes it, when the user moves the time or pauses, and in live mode `scene`, with the scene as
+ * `scene` takes it, when the user chooses another.
  */
 export const SlidesimViewerElement = build()
 

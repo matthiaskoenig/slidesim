@@ -216,9 +216,16 @@ so that it moves within the hour), evaluated by the kernel's `sbmlsim_kernel_ass
 names the same element, centroid and time as the native one. The others check the lobule meshed in
 wasm against the mesher's bounds and twice the same, the refusals of the engine path and of a file
 scene, and a cap of the memory (an error naming it, the host lives on).
-`lobule_3d_is_refused_before_meshing` gives the small 3D lobule scene to the browser build, which
-refuses it in the checks of its inputs, before meshing: the browser build runs 2D scenes.
-`mesher_wall_times` (ignored) prints the time of the mesher in wasm.
+`lobule_3d_runs_in_the_browser_build` (`tests/lobule3d.rs`) runs the tracer of the small 3D
+lobule (`lobules3d/small.study.json`) natively and in wasm: on the native mesh, the mesh arrays and
+the times bitwise and the fields within 1e-5 of their maximum (measured: bitwise equal); meshed in
+wasm (Mmg's `mmg3d` and its level-set mode), the native mesh bit for bit with its quality, and the
+same run. `slab_fits_the_browser` meshes the slab of the lobule demo
+(`lobules3d/slab_h75.scene.json`) in wasm, 32,035 tetrahedra, and runs the demo's study on it to
+its second output time within a memory of 2 GiB (its peak printed, 1804 MiB); part A's slab of 150
+um (`slab.scene.json`) meshes alike, 63,974 tetrahedra, but the demo's study on it takes about
+3.6 GiB, two fields at about 24 kB per tetrahedron each, which is why the demo's slab is half as
+high. `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
 ([Contracts](contracts.md#live-api)) over the exports of `slidesim.wasm`: WASI preview 1 over
@@ -238,7 +245,9 @@ balance closes within 1e-8 of its largest term), the same study on the native me
 against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every
 array of every output time bitwise equal; the refusals of the engine path and of a file scene,
 a memory cap (an `Error` naming it, then the next simulation runs), a trap (the simulation
-unusable after it, another untouched) and an error which is not a trap. The lobule demo, which
+unusable after it, another untouched) and an error which is not a trap. `slab_meshes_in_node`
+meshes the slab of the lobule demo in Node with the demo's study under a cap of 2 GiB: at most
+10^5 tetrahedra (32,035), its tags, and finite fields and cells at its second output time. The lobule demo, which
 runs the browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
@@ -383,35 +392,46 @@ with the service worker `coi.js` (one reload, guarded in `sessionStorage`). `cre
 `refresh()` has nothing to do, and the time bar covers the frames computed so far (on the newest
 until the user scrubs back). Every frame stays in memory, at most 1 GB of them
 (`LIVE_MAX_BYTES`): a run which would keep more is refused at its mesh. The panel
-(`src/ui/LivePanel.vue`) holds the parameters, Run and Stop, the mode, the timing and the totals,
-whose terms it shows before the first frame (`PENDING_TOTALS`), so that it keeps its size.
+(`src/ui/LivePanel.vue`) holds the scene (the 2D lobule of its parameters, or the 3D slab of
+`src/live/study.ts`, `?scene=slab3d`, which `test/live-study.test.ts` holds to
+`testdata/studies/lobules3d/slab_h75.scene.json`), the parameters, Run and Stop, the mode, the
+timing and the totals (mM·µm² and µm²/s in 2D, mM·µm³ and µm³/s in 3D), whose terms it shows
+before the first frame (`PENDING_TOTALS`), so that it keeps its size. A 3D run opens on its slice
+(`?slice=`), as a stored 3D result does.
 
 `npm run build --prefix viewer` builds the viewer as `dist/slidesim-viewer.js` (and its chunks),
-which `scripts/wasm/bundle.sh` places in `viewer/` beside the page and the browser build:
+which `scripts/wasm/bundle.sh <site dir>` places in `viewer/` beside the page and the browser
+build in `<site dir>/demo/lobule/`, and the colour scheme and styles the page shares with the
+viewer's pages (`docs/viewer/page.js`, `docs/viewer/page.css`) in `<site dir>/viewer/`, as on the
+documentation's site:
 
 ```bash
 scripts/wasm/build.sh --browser
 npm ci --prefix viewer
-scripts/wasm/bundle.sh target/wasm/demo/lobule
-node viewer/scripts/serve.ts target/wasm/demo 8000   # http://127.0.0.1:8000/lobule/
+scripts/wasm/bundle.sh target/wasm/site
+node viewer/scripts/serve.ts target/wasm/site 8000   # http://127.0.0.1:8000/demo/lobule/
 ```
 
-`e2e/live.spec.ts` bundles the page once for its tests (skipped without the browser build;
-`bundle.sh` runs under `scripts/lib/proc.sh`, so a time limit ends the build with it), serves it
-without isolation headers, as GitHub Pages, and runs it in headless Chromium with `?workers=2` for
-the CPU rules: 5 min on the kernel pool after at most one reload, the time bar over all 6 frames,
-the page's L2 norm of S and sum of squares of S bitwise those of the same run in Node, the totals
-in the shell's number format, more than 50 colours on the canvas for S and 20 for `protein`, and
-the probe at a vertex and in a cell equal to the values of the Node run; a Stop which ends the
-simulation worker with its kernel workers, the frames computed kept, the slider following the
-newest frame until scrubbed back, and a new run after it; an error of slidesim with its message,
-then a run on the same worker; `?coi=0` and blocked service workers on one core without a
-reload, bitwise as Node; a service worker whose install fails, which settles at once and is not
-tried again on the next load; kernel workers which do not start and kernel workers which refuse
-the attach, both on one core with the reason shown, bitwise as Node and not tried again; a Stop
-while slidesim loads; and the page at 390 px without horizontal scroll and at 1280 px, with
-nothing of the panel (its totals too, from before the run through its loading, held there) nor
-the header's count, the time bar or the legend moving while the frames come in. There are no
+`e2e/live.spec.ts` bundles the site once for its tests (`e2e/live-site.ts`; skipped without the
+browser build; `bundle.sh` runs under `scripts/lib/proc.sh`, so a time limit ends the build with
+it), serves it without isolation headers, as GitHub Pages, and runs it in headless Chromium with
+`?workers=2` for the CPU rules: 5 min on the kernel pool after at most one reload, the time bar over
+all 6 frames, the page's L2 norm of S and sum of squares of S bitwise those of the same run in Node,
+the totals in the shell's number format, more than 50 colours on the canvas for S and 20 for
+`protein`, and the probe at a vertex and in a cell equal to the values of the Node run; a Stop which
+ends the simulation worker with its kernel workers, the frames computed kept, the slider following
+the newest frame until scrubbed back, and a new run after it; an error of slidesim with its message,
+then a run on the same worker; `?coi=0` and blocked service workers on one core without a reload,
+bitwise as Node; a service worker whose install fails, which settles at once and is not tried again
+on the next load; kernel workers which do not start and kernel workers which refuse the attach, both
+on one core with the reason shown, bitwise as Node and not tried again; a Stop while slidesim loads;
+and the page at 390 px without horizontal scroll and at 1280 px, with nothing of the panel (its
+totals too, from before the run through its loading, held there) nor the header's count, the time
+bar or the legend moving while the frames come in. `live_slab_first_frame` opens `?scene=slab3d`:
+the slab's fixed parameters shown and disabled, its first frame drawn on the slice at mid-height
+(the time from Run to it recorded, not gated on SwiftShader), the status naming its tetrahedra, and
+back to the 2D lobule with its inputs as they were. The timing gate `e2e/live-slab.perf.ts` (the
+project `perf`, local only) takes that first frame within 60 s on the machine's GPU. There are no
 console errors.
 
 ## CI

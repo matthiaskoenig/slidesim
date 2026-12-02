@@ -306,7 +306,10 @@ The browser build runs a study in a page, a worker or Node: `wasm/js/slidesim.mj
 declared in `wasm/js/slidesim.d.ts` ([Contracts](contracts.md#live-api)), over `slidesim.wasm`
 and sbmlsim-core's `compiler.wasm` and `mathlib.wasm` (`scripts/wasm/build.sh`; its
 `compile.mjs` and `kernel.mjs` beside the glue in `sbmlsim-core/`). The scene's mesh is generated
-(`lobules`) or given as the `mesh.json` of `slidesim mesh`; the cells run on the batched path. The
+(`lobules`, in 2D or 3D, the tetrahedra of a 3D lobule bit for bit those of the native build) or
+given as the `mesh.json` of `slidesim mesh`; the cells run on the batched path. A 3D run needs
+memory: the [lobule demo](demo.md)'s slab of 32,035 tetrahedra with two fields and the cells takes
+1.8 GiB. The
 [lobule demo](demo.md) is a page built on it.
 
 ```js

@@ -72,7 +72,7 @@ export interface ResultMeta {
   version: "result/2";
   study: string;
   scene: string;
-  /** The dimension of the mesh: 2 in the browser build (it runs 2D scenes). */
+  /** The dimension of the mesh: 2 (triangles) or 3 (tetrahedra). */
   dimension: 2 | 3;
   refinements: number;
   times: number[];

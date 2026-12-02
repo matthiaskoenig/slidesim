@@ -36,8 +36,11 @@ export interface MeshMessage {
   /** The tags of the facets: the vertex indices of each facet, flattened. */
   facets: Record<string, Uint32Array>
   cellIds: BigUint64Array
-  /** The quality report of the generated mesh. */
-  quality: { min_angle_deg: number } & Record<string, unknown>
+  /**
+   * The quality report of the generated mesh: `min_angle_deg` of triangles, `min_dihedral_deg` of
+   * tetrahedra, and more.
+   */
+  quality: Record<string, unknown>
   /** Since the worker received the run. */
   seconds: number
 }

@@ -38,9 +38,10 @@
 //! - `slidesim_array(h, name_ptr, name_len) -> ptr` and `slidesim_array_len() -> u32`: the bytes
 //!   of the array `name` now, valid until the next call of `slidesim_array`; the pointer 0 with
 //!   the error for a name there is none of. The arrays are those of `result/2`
-//!   (`docs/contracts.md`), little endian: `time` (f64), `mesh/vertices` (f64, `[V, 2]`),
-//!   `mesh/cells` (u32, `[N, 3]`), `mesh/element` (u64), `mesh/tags/<name>` (u32, a tag of the
-//!   triangles), `mesh/facets/<name>` (u32, `[k, 2]`, a tag of the edges), `fields/<id>` (f64,
+//!   (`docs/contracts.md`), little endian: `time` (f64), `mesh/vertices` (f64, `[V, d]` of a
+//!   scene of dimension `d`, 2 or 3), `mesh/cells` (u32, `[N, d + 1]`: triangles or
+//!   tetrahedra), `mesh/element` (u64), `mesh/tags/<name>` (u32, a tag of the cells),
+//!   `mesh/facets/<name>` (u32, `[k, d]`, a tag of the edges or faces), `fields/<id>` (f64,
 //!   `[V]`: the row of the current output time; the field now), `cells/element`
 //!   (u64), `cells/<value>` (f64, `[C]`, the row now) and, with `result.raster`,
 //!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); and as JSON `meta` (the

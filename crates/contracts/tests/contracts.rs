@@ -492,13 +492,15 @@ fn example_studies_are_valid() {
 
 /// Every scene of the example studies (`scene.json` and `<name>.scene.json` at any depth under
 /// `testdata/studies`, the real slides' aside) is valid by the schema and loads, those which no
-/// study names among them (the slab of the browser demo, `lobules3d/slab.scene.json`).
+/// study names among them (the slab of part A, `lobules3d/slab.scene.json`, and that of the
+/// browser demo, `lobules3d/slab_h75.scene.json`).
 #[test]
 fn example_scenes_are_valid() {
     let schema = jsonschema::validator_for(&contracts::schema_scene()).unwrap();
     let scenes = example_files(|name| name == "scene.json" || name.ends_with(".scene.json"));
     for expected in [
         "lobules3d/slab.scene.json",
+        "lobules3d/slab_h75.scene.json",
         "slide_fields/281mg_m1/scene.json",
     ] {
         assert!(scenes.iter().any(|p| p.ends_with(expected)), "{scenes:?}");
@@ -516,7 +518,9 @@ fn example_scenes_are_valid() {
 /// and 25 um, `jitter` 0.1, `wall_um` 20, `interior_um` 50, planes every 300 um, at the rings and
 /// height of each example (the meshes of 251,069, 1,810,594, 130,505 and 63,974 tetrahedra), and
 /// the seven lobules at the slab's height of 150 um, the mesh of `perfusion.study.json` (451,779
-/// tetrahedra, which a run takes in 24 GB: `docs/results/2026-12-lobule-3d-examples.md`).
+/// tetrahedra, which a run takes in 24 GB: `docs/results/2026-12-lobule-3d-examples.md`), and the
+/// slab of the browser demo at half its height, 75 um (32,035 tetrahedra, whose run with the
+/// demo's two fields fits the 2 GiB of the browser build: `wasm/host/tests/lobule3d.rs`).
 #[test]
 fn lobule_3d_example_scenes_are_those_measured() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules3d");
@@ -526,6 +530,7 @@ fn lobule_3d_example_scenes_are_those_measured() {
         ("viewer.scene.json", 0, 300.0),
         ("slab.scene.json", 0, 150.0),
         ("lobules7_h150.scene.json", 1, 150.0),
+        ("slab_h75.scene.json", 0, 75.0),
     ] {
         let expected = serde_json::json!({
             "version": "scene/1",
