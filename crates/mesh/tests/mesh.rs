@@ -994,27 +994,32 @@ fn fine_element_ids_are_partition_independent() {
 
 /// `canonical` as text: every value of every array, the coordinates as the bits of the numbers.
 fn canonical_text(canonical: &CanonicalMesh) -> String {
-    let mut text = format!("vertices {}\n", canonical.vertices.len());
-    for [x, y] in &canonical.vertices {
-        text.push_str(&format!("{:016x} {:016x}\n", x.to_bits(), y.to_bits()));
+    let mut text = format!("vertices {}\n", canonical.vertex_count());
+    for v in 0..canonical.vertex_count() {
+        let bits: Vec<String> = (canonical.vertex(v).iter())
+            .map(|x| format!("{:016x}", x.to_bits()))
+            .collect();
+        text.push_str(&format!("{}\n", bits.join(" ")));
     }
-    text.push_str(&format!("triangles {}\n", canonical.triangles.len()));
-    for ([a, b, c], e) in canonical.triangles.iter().zip(&canonical.element) {
-        text.push_str(&format!("{a} {b} {c} {e}\n"));
+    text.push_str(&format!("cells {}\n", canonical.cell_count()));
+    for (c, e) in canonical.element.iter().enumerate() {
+        let corners: Vec<String> = canonical.cell(c).iter().map(u32::to_string).collect();
+        text.push_str(&format!("{} {e}\n", corners.join(" ")));
     }
     for tag in &canonical.tags {
         text.push_str(&format!(
-            "tag {} {} triangles {} edges {}\n",
+            "tag {} {} cells {} facets {}\n",
             tag.name,
             tag.dim,
-            tag.triangles.len(),
-            tag.edges.len()
+            tag.cells.len(),
+            tag.facets.len() / canonical.dimension
         ));
-        for t in &tag.triangles {
+        for t in &tag.cells {
             text.push_str(&format!("{t}\n"));
         }
-        for [a, b] in &tag.edges {
-            text.push_str(&format!("{a} {b}\n"));
+        for facet in tag.facets.chunks_exact(canonical.dimension) {
+            let corners: Vec<String> = facet.iter().map(u32::to_string).collect();
+            text.push_str(&format!("{}\n", corners.join(" ")));
         }
     }
     text
@@ -1046,7 +1051,8 @@ impl Expected {
 /// once, counterclockwise, the coarse elements in order, the vertices numbered by first
 /// appearance, the area that of the mesh, each tag on the triangles or the edges it marks.
 fn check_canonical(name: &str, expected: &Expected, canonical: &CanonicalMesh) {
-    let n = canonical.triangles.len();
+    assert_eq!(canonical.dimension, 2, "{name}");
+    let n = canonical.cell_count();
     assert_eq!(n, expected.cells[0], "{name}");
     assert_eq!(canonical.element.len(), n, "{name}");
     assert!(
@@ -1060,12 +1066,12 @@ fn check_canonical(name: &str, expected: &Expected, canonical: &CanonicalMesh) {
     );
     let mut next = 0;
     let mut area = 0.0;
-    for t in &canonical.triangles {
+    for t in canonical.cells.as_chunks::<3>().0 {
         for &v in t {
             assert!(v <= next, "{name}: vertex {v} appears before {next}");
             next = next.max(v + 1);
         }
-        let [a, b, c] = t.map(|v| canonical.vertices[v as usize]);
+        let [a, b, c] = t.map(|v| canonical.vertex(v as usize));
         let twice = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         assert!(
             twice > 0.0,
@@ -1073,7 +1079,7 @@ fn check_canonical(name: &str, expected: &Expected, canonical: &CanonicalMesh) {
         );
         area += twice / 2.0;
     }
-    assert_eq!(next as usize, canonical.vertices.len(), "{name}");
+    assert_eq!(next as usize, canonical.vertex_count(), "{name}");
     let exact = expected.area;
     assert!(
         ((area - exact) / exact).abs() < 1e-12,
@@ -1097,17 +1103,18 @@ fn check_canonical(name: &str, expected: &Expected, canonical: &CanonicalMesh) {
             .find(|(n, _)| *n == tag.name)
             .unwrap()
             .1;
+        let pairs = tag.facets.as_chunks::<2>().0;
         assert!(
-            tag.triangles.is_sorted() && tag.edges.is_sorted(),
+            tag.cells.is_sorted() && pairs.is_sorted(),
             "{name} {}",
             tag.name
         );
         match tag.dim {
-            2 => assert_eq!((tag.triangles.len(), tag.edges.len()), (cells as usize, 0)),
-            1 => assert_eq!((tag.triangles.len(), tag.edges.len()), (0, edges as usize)),
+            2 => assert_eq!((tag.cells.len(), pairs.len()), (cells as usize, 0)),
+            1 => assert_eq!((tag.cells.len(), pairs.len()), (0, edges as usize)),
             _ => panic!("{name}: tag {} of dimension {}", tag.name, tag.dim),
         }
-        assert!(tag.edges.iter().all(|[a, b]| a < b), "{name} {}", tag.name);
+        assert!(pairs.iter().all(|[a, b]| a < b), "{name} {}", tag.name);
     }
 }
 
@@ -1173,6 +1180,8 @@ fn gathered_vertex_values_follow_canonical_order() {
             if let (Some(gathered), Some(canonical)) = (gathered, &canonical) {
                 let expected: Vec<f64> = canonical
                     .vertices
+                    .as_chunks::<2>()
+                    .0
                     .iter()
                     .map(|[x, y]| x + 2.0 * y)
                     .collect();

@@ -88,8 +88,8 @@ reaching 5 um inward.
    the worst it replaces, until the elements around a vertex reach that margin or a budget of
    operations is spent. The quality bounds below rest on this step: nothing guarantees that it
    lifts every element Mmg leaves below them, so the quality sweeps of the tests check it (rings
-   0 and 1 in the full test run, rings 2 to 4 in the release step `quality_sweep_heavy` of
-   `scripts/check.sh`, before every push).
+   0 and 1 in the full test run, rings 1 to 4 in the release step `quality_sweep_heavy_*` of
+   `scripts/check.sh`, before a pull request).
 6. **Quality.** The smallest angle, the SICN of every triangle (\(4\sqrt{3} A / (l_1^2 + l_2^2 +
    l_3^2)\), 1 for an equilateral triangle, 0 for a degenerate one) and the ratio of every edge
    length to the size at its midpoint. It is measured and reported, not enforced. The tests see
@@ -226,8 +226,8 @@ meshing: quality: 63974 tetrahedra measured (20.8 s)
 The tagging evaluates each tube only at the vertices near its axis (an R-tree of the boxes of the
 axes), so its cost grows with the boundary, not with the boundary times the lobules. A failure of
 Mmg names the mesh it started from (vertices, tetrahedra and the range of the size field) with
-the hint that Mmg stops at half the physical memory: a mesh too fine fails so, and a coarser
-size field gives fewer elements.
+the hint that Mmg stops at half the physical memory (in the browser build, at the memory of the
+page): a mesh too fine fails so, and a coarser size field gives fewer elements.
 
 ### Tags and `tol`
 
@@ -668,5 +668,6 @@ dropped, and 34,163 of the 649,771 tetrahedra hold some unmeshed lumen.
   `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `slidesim run` of a 3D study meshes,
   solves the flow and carries a tracer, writing the VTU files and `summary.json`
   (`run_of_a_3d_lobule_writes_vtu_and_summary`), and an error of the generator on process 0
-  stops both processes. The browser build refuses a 3D scene before meshing it, since its result
-  arrays hold triangles (`lobule_3d_is_refused_before_meshing`, `wasm/host`).
+  stops both processes. The browser build meshes a 3D lobule as the native one does, bit for bit
+  (`lobule_3d_runs_in_the_browser_build`, `wasm/host`), the slab of the
+  [lobule demo](../demo.md) too (`slab_fits_the_browser`).

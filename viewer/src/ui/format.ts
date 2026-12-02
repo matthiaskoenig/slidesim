@@ -84,6 +84,26 @@ export function displayUnits(units: string): string {
   return units === 'um' ? 'µm' : units
 }
 
+/** The SI prefixes of the mole from atto up, a factor of 1000 apart. */
+const MOLE_PREFIXES = ['a', 'f', 'p', 'n', 'µ', 'm', ''] as const
+
+/**
+ * An amount of substance of `attomoles` (amol; 1 mM·µm³ is exactly 1 amol) to 3 significant
+ * digits in mol with the SI prefix from amol up to mol which puts them between 1 and 999
+ * (−160 pmol, 25.2 pmol, 1.23 fmol), amol below that (0.0412 amol) and mol above (1 230 mol);
+ * mol for 0 and what is not finite. `per` follows the unit: `/µm` for the amounts of a 2D
+ * lobule, per µm of its thickness (1 mM·µm² is 1 amol/µm).
+ */
+export function formatAmount(attomoles: number, per = ''): string {
+  // rounded first, so that the prefix is that of the number shown (999.6 amol is 1.00 fmol)
+  const r = Number(Math.abs(attomoles).toPrecision(3))
+  let k = 0
+  if (!Number.isFinite(r) || r === 0) k = MOLE_PREFIXES.length - 1
+  else while (k < MOLE_PREFIXES.length - 1 && r >= 1000 ** (k + 1)) k++
+  const unit = `${MOLE_PREFIXES[k] ?? ''}mol${per}`
+  return `${formatNumber(attomoles / 1000 ** k)}${NBSP}${unit}`
+}
+
 /** `v` to `digits` significant digits with its units (none for `''`). */
 export function formatQuantity(v: number, units: string, digits = 3): string {
   const shown = displayUnits(units)
@@ -125,6 +145,12 @@ export function formatPosition(um: number): string {
   return um < 0 && Number(text) !== 0 ? `${MINUS}${text}` : text
 }
 
+/** Where a point is, in words: `x 1.0, y 2.0 µm` (and `z` in 3D). */
+export function formatWhere(um: readonly number[]): string {
+  const names = ['x', 'y', 'z']
+  return `${um.map((v, k) => `${names[k] ?? ''} ${formatPosition(v)}`).join(', ')} µm`
+}
+
 /** An id as words: `central_wall` is "central wall". */
 export function readable(id: string): string {
   return id.replace(/_+/g, ' ').trim()
@@ -134,4 +160,9 @@ export function readable(id: string): string {
 export function fileTitle(file: string): string {
   const base = file.split(/[\\/]/).pop() ?? file
   return readable(base.replace(/(\.(study|scene))?\.json$/, ''))
+}
+
+/** An integer with its digits grouped in threes by a narrow space which does not break. */
+export function grouped(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')
 }

@@ -14,6 +14,9 @@ import { defineConfig } from 'vitest/config'
 // (`cssTarget`): for older targets the minifier would rewrite `light-dark()` into variables which
 // only a `color-scheme` of the same stylesheet sets, and the shadow root's tokens would be lost.
 //
+// The benchmark of the 3D renderers (bench/, with vtk.js, a devDependency) is served by the dev
+// server only: the build has the one input below and never reaches it (bench/README.md).
+//
 // The tests run in Node against stores served over HTTP by the test itself (scripts/serve.ts),
 // so that the source reads them as the viewer does. At most two workers: the local runs share the
 // machine with the simulations (docs/development.md). The test files share their workers

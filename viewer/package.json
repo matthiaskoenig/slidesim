@@ -1,7 +1,7 @@
 {
   "name": "@slidesim/viewer",
   "version": "0.1.0",
-  "description": "The viewer of slidesim results: fields and cell values on the mesh over time, from a result/1 store or a live run",
+  "description": "The viewer of slidesim results: fields and cell values on the mesh over time, from a result/2 store or a live run",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -11,8 +11,9 @@
   "scripts": {
     "build": "vite build",
     "test": "vitest run",
-    "e2e": "playwright test",
-    "typecheck": "vue-tsc --noEmit",
+    "e2e": "playwright test --project=e2e",
+    "e2e:perf": "SLIDESIM_VIEWER_NO_RUNS=1 playwright test --project=perf",
+    "typecheck": "vue-tsc --noEmit && vue-tsc --noEmit -p bench",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write ."
   },
@@ -21,6 +22,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@kitware/vtk.js": "38.0.12",
     "@playwright/test": "1.65.0",
     "@types/node": "26.6.6",
     "@types/pngjs": "6.0.5",

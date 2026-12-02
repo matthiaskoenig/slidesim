@@ -1,7 +1,8 @@
-//! Tests of `result/1`, the store `result.zarr` of a run ([`ResultWriter`], [`read_result`]): the
-//! mesh is the canonical mesh, every field and cell value at every output time is the value the
-//! simulation had, bitwise, each output time is a chunk of its own, the root attributes are a
-//! valid `ResultMeta`, a run on 2 or 3 processes writes the same store, and an unfinished run is
+//! Tests of `result/2`, the store `result.zarr` of a run ([`ResultWriter`], [`read_result`]): the
+//! mesh is the canonical mesh (triangles or tetrahedra, the tags of the cells and of the facets),
+//! every field and cell value at every output time is the value the simulation had, bitwise,
+//! with its extent, each output time is a chunk of its own, the root attributes are a valid
+//! `ResultMeta`, a run on 2 or 3 processes writes the same store, and an unfinished run is
 //! marked as such. nextest runs each test in its own process, so every test initializes PETSc
 //! once; `result_is_partition_independent` runs itself again under `mpiexec`.
 
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::{RESULT_VERSION, RasterOptions, ResultMeta, ResultOptions};
+use contracts::{MeshSource, RESULT_VERSION, RasterOptions, ResultMeta, ResultOptions};
 use mesh::CanonicalMesh;
 use petsc::Petsc;
 use simulation::raster::Raster;
@@ -165,6 +166,7 @@ fn result_round_trip() {
     assert_eq!(meta.study, "spt.study.json");
     assert_eq!(meta.scene, "scene.json");
     assert_eq!(meta.refinements, 1);
+    assert_eq!(meta.dimension, 2);
     assert_eq!(meta.times, TIMES);
     assert_eq!((meta.written, meta.complete), (TIMES.len(), true));
     let ids: Vec<&str> = meta.fields.iter().map(|f| f.id.as_str()).collect();
@@ -190,7 +192,7 @@ fn result_round_trip() {
     let mut canonical = canonical;
     canonical.tags.retain(|t| t.dim > 0);
     assert!(data.mesh == canonical, "the mesh is not the canonical mesh");
-    let n = data.mesh.vertices.len();
+    let n = data.mesh.vertex_count();
     let c = data.cell_elements.len();
     for (t, gathered) in values.iter().enumerate() {
         let (fields, ids, columns) = gathered.as_ref().unwrap();
@@ -210,13 +212,13 @@ fn result_round_trip() {
 }
 
 /// The root attributes of the store are a valid `ResultMeta`: by the committed schema
-/// `schemas/result-1.schema.json` and by `ResultMeta::check`, also before the first output.
+/// `schemas/result-2.schema.json` and by `ResultMeta::check`, also before the first output.
 #[test]
 fn result_metadata_is_schema_valid() {
     c_cache();
     let petsc = Petsc::init(&[]).unwrap();
     let out = scratch("result_metadata_is_schema_valid", None);
-    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/result-1.schema.json");
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/result-2.schema.json");
     let schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(schema).unwrap()).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
@@ -327,14 +329,14 @@ fn unfinished_result_is_marked() {
     let data = read_result(&out.join(RESULT_STORE)).unwrap();
     assert_eq!((data.meta.written, data.meta.complete), (2, false));
     assert_eq!(data.meta.times, TIMES);
-    let n = data.mesh.vertices.len();
+    let n = data.mesh.vertex_count();
     let (fields, _, _) = values[1].as_ref().unwrap();
     assert!(bitwise(row(&data.fields[0].1, 1, n), &fields[0]));
     assert!(row(&data.fields[0].1, 2, n).iter().all(|x| x.is_nan()));
 }
 
-/// The reader checks the shape of every array against the attributes: an area tag of two
-/// dimensions is refused, naming the array.
+/// The reader checks the shape of every array against the attributes: a tag of the cells of two
+/// dimensions is refused, naming the array; a store of `result/1` is refused, saying what to do.
 #[test]
 fn reader_checks_the_shapes() {
     c_cache();
@@ -343,7 +345,11 @@ fn reader_checks_the_shapes() {
     run(&petsc, inputs(false), &out, 1);
     let store = out.join(RESULT_STORE);
     let meta = read_result(&store).unwrap().meta;
-    let tag = meta.tags.iter().find(|t| t.dim == 2).expect("an area tag");
+    let tag = meta
+        .tags
+        .iter()
+        .find(|t| t.dim == 2)
+        .expect("a tag of the cells");
     let path = format!("/mesh/tags/{}", tag.name);
     let storage = Arc::new(FilesystemStore::new(&store).unwrap());
     ArrayBuilder::new(vec![1, 1], vec![1, 1], data_type::uint32(), 0u32)
@@ -354,6 +360,21 @@ fn reader_checks_the_shapes() {
     let e = read_result(&store).unwrap_err();
     assert!(
         format!("{e:#}").contains(&format!("the array {path} has the shape [1, 1], not [_]")),
+        "{e:#}"
+    );
+    // A store of result/1 (its attributes without `dimension`) is refused with what to do.
+    let root = store.join("zarr.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&root).unwrap()).unwrap();
+    doc["attributes"]["version"] = "result/1".into();
+    doc["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dimension");
+    std::fs::write(&root, doc.to_string()).unwrap();
+    let e = read_result(&store).unwrap_err();
+    assert!(
+        format!("{e:#}").ends_with("result/1 is no longer read: rerun with this slidesim"),
         "{e:#}"
     );
 }
@@ -533,6 +554,16 @@ fn compare(one: &ResultData, many: &ResultData, ranks: usize) {
         assert!(d < 1e-10, "cell value {name} on {ranks} processes: {d:e}");
         differences.push(format!("{name} {d:.1e}"));
     }
+    let (x, y) = (&one.extents, &many.extents);
+    for ((name, a), (_, b)) in x
+        .fields
+        .iter()
+        .chain(&x.cells)
+        .zip(y.fields.iter().chain(&y.cells))
+    {
+        let d = relative(a, b);
+        assert!(d < 1e-10, "extent of {name} on {ranks} processes: {d:e}");
+    }
     assert_eq!(one.rasters.len(), one.fields.len());
     for ((id, a), (_, b)) in one.rasters.iter().zip(&many.rasters) {
         for (k, (a, b)) in a.iter().zip(b).enumerate() {
@@ -553,7 +584,7 @@ fn compare(one: &ResultData, many: &ResultData, ranks: usize) {
 /// [0, 2] x [2, 4]; the square [2, 4] x [2, 4] is missing), each split into two triangles,
 /// counterclockwise.
 fn l_mesh() -> CanonicalMesh {
-    let mut vertices = Vec::new();
+    let mut vertices: Vec<[f64; 2]> = Vec::new();
     let mut index = |x: f64, y: f64| {
         let k = vertices
             .iter()
@@ -570,20 +601,23 @@ fn l_mesh() -> CanonicalMesh {
         let b = index(x + 2.0, y);
         let c = index(x + 2.0, y + 2.0);
         let d = index(x, y + 2.0);
-        triangles.push([a, b, c]);
-        triangles.push([a, c, d]);
+        triangles.extend([a, b, c]);
+        triangles.extend([a, c, d]);
     }
     CanonicalMesh {
-        vertices,
-        element: vec![0; triangles.len()],
-        triangles,
+        dimension: 2,
+        vertices: vertices.concat(),
+        element: vec![0; triangles.len() / 3],
+        cells: triangles,
         tags: Vec::new(),
     }
 }
 
 /// `x + 2 y` at the vertices.
 fn linear(mesh: &CanonicalMesh) -> Vec<f64> {
-    mesh.vertices.iter().map(|v| v[0] + 2.0 * v[1]).collect()
+    (mesh.vertices.as_chunks::<2>().0.iter())
+        .map(|v| v[0] + 2.0 * v[1])
+        .collect()
 }
 
 /// A level 0 pixel of a linear field is the field at its centre (within f32 rounding), NaN
@@ -789,7 +823,7 @@ fn store_holds_the_raster_pyramid() {
     for ((id, nodal), (rid, levels)) in data.fields.iter().zip(&data.rasters) {
         assert_eq!(id, rid);
         assert_eq!(levels.len(), 3);
-        let v = data.mesh.vertices.len();
+        let v = data.mesh.vertex_count();
         for t in 0..data.meta.written {
             let expected = raster.pyramid(&nodal[t * v..(t + 1) * v]);
             for (k, level) in levels.iter().enumerate() {
@@ -841,5 +875,345 @@ fn huge_raster_is_refused() {
     assert!(
         format!("{e:#}").contains("result.raster.um_per_px"),
         "{e:#}"
+    );
+}
+
+/// The shape of the array `path` of the store `store`, and that of its chunk at the origin.
+fn shapes(store: &Path, path: &str) -> (Vec<u64>, Vec<u64>) {
+    let storage = Arc::new(FilesystemStore::new(store).unwrap());
+    let array = Array::open(storage, path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let origin = vec![0; array.shape().len()];
+    let chunk = (array.chunk_shape(&origin).unwrap().iter())
+        .map(|s| s.get())
+        .collect();
+    (array.shape().to_vec(), chunk)
+}
+
+/// The store of a 2D run holds the triangles as `mesh/cells` `[N, 3]` beside `mesh/vertices`
+/// `[V, 2]`, each tag of the triangles as `mesh/tags/<name>` `[k]` and each tag of the edges as
+/// `mesh/facets/<name>` `[k, 2]` (each edge its vertex indices ascending, the edges ascending),
+/// and the extents of every field and cell value `[T, 2]`, one chunk `[T, 2]` of all the output
+/// times.
+#[test]
+fn two_d_store_has_cells_and_facets() {
+    c_cache();
+    let petsc = Petsc::init(&[]).unwrap();
+    let out = scratch("two_d_store_has_cells_and_facets", None);
+    run(&petsc, inputs(false), &out, 1);
+    let store = out.join(RESULT_STORE);
+    let data = read_result(&store).unwrap();
+    assert_eq!(data.meta.dimension, 2);
+    let (v, n) = (
+        data.mesh.vertex_count() as u64,
+        data.mesh.cell_count() as u64,
+    );
+    assert!(v > 0 && n > 0);
+    assert_eq!(shapes(&store, "/mesh/vertices").0, [v, 2]);
+    assert_eq!(shapes(&store, "/mesh/cells").0, [n, 3]);
+    assert_eq!(shapes(&store, "/mesh/element").0, [n]);
+    assert!(!store.join("mesh/triangles").exists());
+    let mut facets = 0;
+    for (tag, stored) in data.meta.tags.iter().zip(&data.mesh.tags) {
+        assert_eq!(tag.name, stored.name);
+        let (cells, facet) = (store.join("mesh/tags"), store.join("mesh/facets"));
+        if tag.dim == 2 {
+            let k = stored.cells.len() as u64;
+            assert_eq!(shapes(&store, &format!("/mesh/tags/{}", tag.name)).0, [k]);
+            assert!(!facet.join(&tag.name).exists(), "{}", tag.name);
+            continue;
+        }
+        assert_eq!(tag.dim, 1, "{}", tag.name);
+        facets += 1;
+        let pairs = stored.facets.as_chunks::<2>().0;
+        let k = pairs.len() as u64;
+        assert!(k > 0, "{}", tag.name);
+        assert_eq!(
+            shapes(&store, &format!("/mesh/facets/{}", tag.name)).0,
+            [k, 2]
+        );
+        assert!(!cells.join(&tag.name).exists(), "{}", tag.name);
+        assert!(pairs.iter().all(|[a, b]| a < b && u64::from(*b) < v));
+        assert!(pairs.is_sorted());
+    }
+    assert!(facets > 0, "{:?}", data.meta.tags);
+    let t = TIMES.len() as u64;
+    for path in [
+        "/extents/fields/S",
+        "/extents/fields/P",
+        "/extents/cells/protein",
+    ] {
+        assert_eq!(shapes(&store, path), (vec![t, 2], vec![t, 2]), "{path}");
+        // one chunk, and nothing of the writer's scratch left in the store
+        assert!(
+            store
+                .join(path.trim_start_matches('/'))
+                .join("c/0/0")
+                .is_file()
+        );
+    }
+    assert!(!store.join(".scratch").exists());
+}
+
+/// Asserts that every extent of `data` is the smallest and the largest value of its array at
+/// that output time, bitwise, and `[NaN, NaN]` at the output times not written; returns the
+/// number of extents checked.
+fn assert_extents(data: &ResultData) -> usize {
+    let t_all = data.meta.times.len();
+    let mut checked = 0;
+    let arrays = [
+        (&data.fields, &data.extents.fields),
+        (&data.cells, &data.extents.cells),
+    ];
+    for (values, extents) in arrays {
+        let names = |v: &[(String, Vec<f64>)]| v.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(values), names(extents));
+        for ((name, values), (_, extents)) in values.iter().zip(extents) {
+            assert_eq!(extents.len(), 2 * t_all, "{name}");
+            let n = values.len() / t_all;
+            for t in 0..t_all {
+                let [lo, hi] = [extents[2 * t], extents[2 * t + 1]];
+                let row = row(values, t, n);
+                if t < data.meta.written {
+                    let min = row.iter().copied().fold(f64::INFINITY, f64::min);
+                    let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    assert!(row.iter().all(|x| x.is_finite()), "{name} at {t}");
+                    assert_eq!(
+                        (lo.to_bits(), hi.to_bits()),
+                        (min.to_bits(), max.to_bits()),
+                        "{name} at {t}: [{lo}, {hi}] against [{min}, {max}]"
+                    );
+                    checked += 1;
+                } else {
+                    assert!(lo.is_nan() && hi.is_nan(), "{name} at {t}: [{lo}, {hi}]");
+                }
+            }
+        }
+    }
+    checked
+}
+
+/// The extent of every field and cell value at every output time written is the smallest and
+/// the largest of its values at that time, NaN before the time is written: on 1 and 2
+/// processes (where process 0 has the values of both).
+#[test]
+fn extents_match_the_values() {
+    c_cache();
+    test_support::parallel(2, &["extents_match_the_values"]);
+    let petsc = Petsc::init(&[]).unwrap();
+    let ranks = petsc.comm().size();
+    let out = scratch(&format!("extents_match_the_values-{ranks}"), Some(&petsc));
+    // 3 of the 4 output times: the last stays NaN.
+    run(&petsc, inputs(false), &out, 3);
+    if petsc.comm().rank() == 0 {
+        let data = read_result(&out.join(RESULT_STORE)).unwrap();
+        assert_eq!(data.meta.written, 3);
+        let checked = assert_extents(&data);
+        assert_eq!(checked, 3 * (data.fields.len() + data.cells.len()));
+        assert!(!data.cells.is_empty());
+        // The values move: S is not uniform at the last time written.
+        let s = &data.extents.fields[0].1;
+        assert!(s[5] > s[4], "{s:?}");
+    }
+}
+
+/// Set in the runs of [`three_d_run_writes_result_2`] and
+/// [`three_d_refined_store_is_partition_independent`] under `mpiexec`: the directory of the store
+/// of one process.
+const REFERENCE_3D: &str = "SLIDESIM_TEST_RESULT_3D_REFERENCE";
+
+/// The linear study of the tiny 3D lobule (`lobules3d/linear.study.json`: perfusion, the
+/// substrate, cells), to 10 s with 3 output times, its mesh refined `refinements` times.
+fn tiny_3d(refinements: u32) -> (Inputs, PathBuf) {
+    let study = studies("lobules3d/linear.study.json");
+    let mut inputs = Inputs::load(&study).unwrap();
+    inputs.study.time.end = 10.0;
+    inputs.study.time.outputs = vec![0.0, 5.0, 10.0];
+    inputs.study.mesh.refinements = refinements;
+    (inputs, study)
+}
+
+/// In a run under `mpiexec` of a test with [`REFERENCE_3D`] set to `dir`: runs [`tiny_3d`] of
+/// `refinements` and asserts on process 0 that its store has the attributes, the mesh and the
+/// element ids of the cells of the store of one process in `dir/1`, bitwise.
+fn tiny_3d_against_one_process(dir: &str, refinements: u32) {
+    let petsc = Petsc::init(&[]).unwrap();
+    let ranks = petsc.comm().size();
+    let out = Path::new(dir).join(ranks.to_string());
+    let (inputs, study) = tiny_3d(refinements);
+    run_to_end(&petsc, inputs, &study, &out);
+    if petsc.comm().rank() == 0 {
+        let one = read_result(&Path::new(dir).join("1").join(RESULT_STORE)).unwrap();
+        let many = read_result(&out.join(RESULT_STORE)).unwrap();
+        assert_eq!(one.meta, many.meta);
+        assert!(one.mesh == many.mesh, "the mesh of {ranks} processes");
+        assert_eq!(one.cell_elements, many.cell_elements);
+    }
+}
+
+/// Runs `inputs` of the study file `study` to the end and writes its store into `out`.
+fn run_to_end(petsc: &Petsc, inputs: Inputs, study: &Path, out: &Path) {
+    let mut simulation = Simulation::new(
+        petsc,
+        inputs,
+        one_thread(petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut writer = ResultWriter::create(out, &simulation, study).unwrap();
+    while let Some(index) = simulation.next_output().unwrap() {
+        writer.write(&simulation, index).unwrap();
+    }
+}
+
+/// A run on the tiny 3D lobule writes `result/2`: `dimension` 3, `mesh/vertices` `[V, 3]`,
+/// `mesh/cells` `[N, 4]` (tetrahedra of positive volume), the tag of the tetrahedra
+/// `mesh/tags/tissue` (every cell) and the tags of their faces `mesh/facets/portal_wall` and
+/// `central_wall` `[k, 3]`, every vertex of each face on the surface of its wall within the
+/// mesher's tolerance of that surface; the fields, the cell values and their extents at every
+/// output time. On 2 processes the attributes and the mesh are those of one, bitwise.
+#[test]
+fn three_d_run_writes_result_2() {
+    c_cache();
+    if let Ok(dir) = std::env::var(REFERENCE_3D) {
+        tiny_3d_against_one_process(&dir, 0);
+        return;
+    }
+    let dir = scratch("three_d_run_writes_result_2", None);
+    {
+        let petsc = Petsc::init(&[]).unwrap();
+        let (inputs, study) = tiny_3d(0);
+        let scene = inputs.scene.clone();
+        let out = dir.join("1");
+        run_to_end(&petsc, inputs, &study, &out);
+        let store = out.join(RESULT_STORE);
+        let data = read_result(&store).unwrap();
+        let meta = &data.meta;
+        assert_eq!((meta.version.as_str(), meta.dimension), (RESULT_VERSION, 3));
+        assert_eq!((meta.written, meta.complete), (3, true));
+        assert_eq!(
+            (meta.study.as_str(), meta.scene.as_str()),
+            ("linear.study.json", "tiny.scene.json")
+        );
+        let tags: Vec<(&str, u32)> = meta.tags.iter().map(|t| (t.name.as_str(), t.dim)).collect();
+        assert_eq!(
+            tags,
+            [
+                ("central_wall", 2),
+                ("field_cut", 2),
+                ("portal_wall", 2),
+                ("tissue", 3)
+            ]
+        );
+        let mesh = &data.mesh;
+        let (v, n) = (mesh.vertex_count() as u64, mesh.cell_count() as u64);
+        assert!(n > 100, "{n} tetrahedra");
+        assert_eq!(shapes(&store, "/mesh/vertices").0, [v, 3]);
+        assert_eq!(shapes(&store, "/mesh/cells").0, [n, 4]);
+        assert_eq!(shapes(&store, "/mesh/element").0, [n]);
+        assert_eq!(shapes(&store, "/mesh/tags/tissue").0, [n]);
+        for t in mesh.cells.as_chunks::<4>().0 {
+            let [a, b, c, d] = t.map(|i| mesh.vertex(i as usize));
+            let e = |p: &[f64]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v, w) = (e(b), e(c), e(d));
+            let six = (u[1] * v[2] - u[2] * v[1]) * w[0]
+                + (u[2] * v[0] - u[0] * v[2]) * w[1]
+                + (u[0] * v[1] - u[1] * v[0]) * w[2];
+            assert!(six > 0.0, "{t:?} has no positive volume");
+        }
+        // The surfaces of the walls, as the mesher tags the faces on them.
+        let MeshSource::Lobules(spec) = &scene.mesh else {
+            panic!("the tiny scene is of lobules");
+        };
+        let lobules = mesher::Lobules3d::new(spec).unwrap();
+        let domain = lobules.domain(spec);
+        let surfaces: Vec<&mesher::Surface> = (domain.surfaces.iter())
+            .chain(domain.level_sets.iter().flat_map(|l| &l.surfaces))
+            .collect();
+        for wall in ["portal_wall", "central_wall"] {
+            let tag = mesh.tags.iter().find(|t| t.name == wall).unwrap();
+            let triples = tag.facets.as_chunks::<3>().0;
+            let k = triples.len() as u64;
+            assert!(k > 0, "{wall}");
+            assert_eq!(shapes(&store, &format!("/mesh/facets/{wall}")).0, [k, 3]);
+            assert!(triples.is_sorted() && triples.iter().all(|[a, b, c]| a < b && b < c));
+            let on = || {
+                surfaces
+                    .iter()
+                    .filter(|s| domain.tags[s.tag as usize].name == wall)
+            };
+            assert!(on().count() > 0, "{wall}");
+            for facet in triples {
+                // Within the tolerance of one surface of the wall (of the tube it lies on).
+                let deviation = on()
+                    .map(|s| {
+                        (facet.iter())
+                            .map(|&i| {
+                                let x = mesh.vertex(i as usize);
+                                (s.distance)([x[0], x[1], x[2]]).abs() / s.tol
+                            })
+                            .fold(0.0, f64::max)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(deviation <= 1.0 + 1e-9, "{wall} {facet:?}: {deviation}");
+            }
+        }
+        assert_eq!(data.fields.len(), 1);
+        assert!(!data.cells.is_empty());
+        assert_eq!(assert_extents(&data), 3 * (1 + data.cells.len()));
+        // The substrate comes in through the portal tracts.
+        let substrate = &data.extents.fields[0].1;
+        assert!(substrate[5] > 0.0, "{substrate:?}");
+        // MPI is finalized before mpiexec starts.
+    }
+    test_support::parallel_with_env(
+        2,
+        &["three_d_run_writes_result_2"],
+        &[(REFERENCE_3D, dir.to_str().unwrap())],
+    );
+}
+
+/// The store of the tiny 3D lobule refined once: 8 tetrahedra of each coarse one, its children
+/// together (the fine element ids sorted, `mesh/element` their coarse ids, each coarse element 8
+/// times in order), each of positive volume; on 2 processes the attributes, the mesh and the
+/// element ids of the cells are those of one process, bitwise (the fine ids of the refinement
+/// are partition independent).
+#[test]
+fn three_d_refined_store_is_partition_independent() {
+    c_cache();
+    if let Ok(dir) = std::env::var(REFERENCE_3D) {
+        tiny_3d_against_one_process(&dir, 1);
+        return;
+    }
+    let dir = scratch("three_d_refined_store_is_partition_independent", None);
+    {
+        let petsc = Petsc::init(&[]).unwrap();
+        let (inputs, study) = tiny_3d(1);
+        let out = dir.join("1");
+        run_to_end(&petsc, inputs, &study, &out);
+        let data = read_result(&out.join(RESULT_STORE)).unwrap();
+        assert_eq!((data.meta.dimension, data.meta.refinements), (3, 1));
+        let mesh = &data.mesh;
+        let coarse = mesh.element.last().map_or(0, |&e| e as usize + 1);
+        assert!(coarse > 100, "{coarse} coarse tetrahedra");
+        assert_eq!(mesh.cell_count(), 8 * coarse);
+        let expected: Vec<u64> = (0..8 * coarse as u64).map(|c| c / 8).collect();
+        assert_eq!(mesh.element, expected);
+        for t in mesh.cells.as_chunks::<4>().0 {
+            let [a, b, c, d] = t.map(|i| mesh.vertex(i as usize));
+            let e = |p: &[f64]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v, w) = (e(b), e(c), e(d));
+            let six = (u[1] * v[2] - u[2] * v[1]) * w[0]
+                + (u[2] * v[0] - u[0] * v[2]) * w[1]
+                + (u[0] * v[1] - u[1] * v[0]) * w[2];
+            assert!(six > 0.0, "{t:?} has no positive volume");
+        }
+        assert_eq!(assert_extents(&data), 3 * (1 + data.cells.len()));
+        // MPI is finalized before mpiexec starts.
+    }
+    test_support::parallel_with_env(
+        2,
+        &["three_d_refined_store_is_partition_independent"],
+        &[(REFERENCE_3D, dir.to_str().unwrap())],
     );
 }

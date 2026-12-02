@@ -32,9 +32,10 @@
 //! `velocity`, the conservative velocity the fields are carried by, and `primal_velocity`, `-K grad
 //! p / mu`, um/s).
 //!
-//! [`ResultWriter`] writes the state of each output time into the store `result/1`,
-//! `<out>/result.zarr`, for viewers: the canonical finest mesh, the fields at its vertices and
-//! the cell values per element (see its module); [`read_result`] reads such a store. Neither is
+//! [`ResultWriter`] writes the state of each output time into the store `result/2`,
+//! `<out>/result.zarr`, for viewers, of a 2D or a 3D mesh: the canonical finest mesh, the fields
+//! at its vertices and the cell values per element, with the range of each per output time (see
+//! its module); [`read_result`] reads such a store. Neither is
 //! built for WASI (Zarr's filesystem store needs positioned file I/O): the browser build serves
 //! the arrays from memory, from a [`ResultLayout`] and the values of each output time.
 //!
@@ -85,9 +86,9 @@ use crate::coupled::Coupled;
 pub use crate::coupled::{Limits as DrivenLimits, set_limits as set_driven_limits};
 pub use crate::inputs::Inputs;
 use crate::phases::Phases;
-pub use crate::result::ResultLayout;
 #[cfg(not(target_os = "wasi"))]
-pub use crate::result::{RESULT_STORE, ResultData, ResultWriter, read_result};
+pub use crate::result::{Extents, RESULT_STORE, ResultData, ResultWriter, read_result};
+pub use crate::result::{ResultLayout, extent};
 #[doc(hidden)]
 pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
 pub use crate::threads::{THREADS_ENV, Threads};
@@ -202,7 +203,7 @@ fn significant(x: f64, digits: i32) -> String {
 /// time is reached. Each [`Simulation::next_output`] steps to the next output time and returns
 /// its index; the first returns `Some(0)` without a step if the first output time is 0 (the
 /// initial state, as `slidesim run` writes output 0). The live API of the browser build and
-/// `result/1` (simulation at output index 0 when it is created, each step to the next index) is
+/// `result/2` (simulation at output index 0 when it is created, each step to the next index) is
 /// a `Simulation::new` followed by one `next_output`.
 pub struct Simulation<'p> {
     // Declared in the order of their drop: the cells and the problems before what they were
@@ -577,9 +578,8 @@ impl<'p> Simulation<'p> {
     }
 
     /// Remarks on the run for its log, one line each: the fields without a mass balance over
-    /// the output intervals (another time integration than BDF2, chosen by PETSc options), the
-    /// pressure islands of the flow, if any (their measure, um^2 in 2D, um^3 in 3D), and on a 3D
-    /// mesh that there is no `result.zarr`.
+    /// the output intervals (another time integration than BDF2, chosen by PETSc options) and the
+    /// pressure islands of the flow, if any (their measure, um^2 in 2D, um^3 in 3D).
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         for (field, problem) in self.study.fields.iter().zip(&self.problems) {
@@ -603,13 +603,6 @@ impl<'p> Simulation<'p> {
                     pde::measure_unit(self.mesh.dimension())
                 ));
             }
-        }
-        if self.mesh.dimension() == 3 {
-            notes.push(
-                "result: no result.zarr for a 3D mesh (result/1 holds triangles); the VTU files \
-                 and summary.json are written"
-                    .to_string(),
-            );
         }
         notes
     }

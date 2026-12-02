@@ -1,8 +1,8 @@
 // The frames of a source as the shell loads them: one output time of one layer (a field or a
 // cell value) is one request, at most `concurrency` of them in flight, the urgent ones (the time
-// the slider shows) before the others (a time course, the range over all times, playback ahead).
+// the slider shows) before the others (a time course, playback ahead).
 // A frame asked for twice is loaded once; a load is cancelled when every caller has given it up.
-// Loaded frames stay in a cache bounded by bytes, their extents for as long as the loader lives.
+// Loaded frames stay in a cache bounded by bytes.
 import type { ResultSource } from '../source/types'
 
 /** What the mesh is coloured by: a field (nodal) or a cell value (per cell). */
@@ -21,9 +21,9 @@ export interface LoadOptions {
   /** Ahead of the loads which are not. */
   urgent?: boolean | undefined
   /**
-   * Whether the values go into the cache (default true). A read for the range over all times
-   * only needs the extent: its values are dropped, so that it does not push the frames shown out
-   * of the cache. A frame which another caller keeps is kept.
+   * Whether the values go into the cache (default true). A read which only passes by (a time
+   * course) drops its values, so that it does not push the frames shown out of the cache. A
+   * frame which another caller keeps is kept.
    */
   keep?: boolean | undefined
 }
@@ -64,7 +64,6 @@ export class FrameLoader {
   private readonly cacheBytes: number
   private readonly cache = new Map<string, Float64Array>()
   private cached = 0
-  private readonly extents = new Map<string, [number, number] | null>()
   private readonly entries = new Map<string, Entry>()
   private queue: Entry[] = []
   private active = 0
@@ -99,11 +98,6 @@ export class FrameLoader {
       this.cache.set(key, values)
     }
     return values
-  }
-
-  /** The extent of the frame of `layer` at `t` once it was loaded (null: no finite value). */
-  extent(layer: Layer, t: number): [number, number] | null | undefined {
-    return this.extents.get(frameKey(layer, t))
   }
 
   /**
@@ -221,7 +215,6 @@ export class FrameLoader {
   }
 
   private store(key: string, values: Float64Array, keep: boolean): void {
-    this.extents.set(key, extent(values) ?? null)
     if (!keep) return
     // a load given up whose read still arrived, and the new load of the same frame, both store
     // it: the old copy's bytes go before the new one's count

@@ -1,6 +1,6 @@
-//! The raster pyramid of a result (`raster/<field>/<level>` of `result/1`): the P1 fields of
-//! the canonical mesh sampled at pixel centres, for a viewer which overlays results on a slide
-//! image.
+//! The raster pyramid of a result (`raster/<field>/<level>` of `result/2`, 2D only): the P1
+//! fields of the canonical mesh sampled at pixel centres, for a viewer which overlays results on
+//! a slide image.
 //!
 //! - Level 0 covers the bounding box of the mesh from the origin (default: the lower corner of
 //!   the box): `cols = ceil((x_max - x0) / h)` and `rows = ceil((y_max - y0) / h)`, at least 1
@@ -51,8 +51,8 @@ impl Raster {
     /// corner of pixel (0, 0) at `origin_um` (default: the lower corner of the bounding box of
     /// the mesh).
     ///
-    /// Errors: `um_per_px` not finite and > 0, `levels` 0, `origin_um` not finite, a mesh
-    /// without triangles, or more than [`MAX_PIXELS`] pixels in level 0 (the message names
+    /// Errors: `um_per_px` not finite and > 0, `levels` 0, `origin_um` not finite, a 3D mesh, a
+    /// mesh without triangles, or more than [`MAX_PIXELS`] pixels in level 0 (the message names
     /// `result.raster.um_per_px`).
     pub fn new(
         mesh: &CanonicalMesh,
@@ -70,12 +70,18 @@ impl Raster {
             "result.raster.origin_um must be finite"
         );
         ensure!(
-            !mesh.triangles.is_empty(),
+            mesh.dimension == 2,
+            "result.raster: the raster is 2D only, the mesh is {}D",
+            mesh.dimension
+        );
+        ensure!(
+            !mesh.cells.is_empty(),
             "the raster needs a mesh with triangles"
         );
+        let vertices = mesh.vertices.as_chunks::<2>().0;
         let mut low = [f64::INFINITY; 2];
         let mut high = [f64::NEG_INFINITY; 2];
-        for v in &mesh.vertices {
+        for v in vertices {
             for d in 0..2 {
                 low[d] = low[d].min(v[d]);
                 high[d] = high[d].max(v[d]);
@@ -93,8 +99,8 @@ impl Raster {
             origin_um,
             shapes,
             triangle: vec![OUTSIDE; (rows * cols) as usize],
-            triangles: mesh.triangles.clone(),
-            vertices: mesh.vertices.clone(),
+            triangles: mesh.cells.as_chunks::<3>().0.to_vec(),
+            vertices: vertices.to_vec(),
         };
         raster.locate();
         Ok(raster)
@@ -119,7 +125,7 @@ impl Raster {
         Ok([rows as u64, cols as u64])
     }
 
-    /// The raster attributes of `result/1`.
+    /// The raster attributes of `result/2`.
     pub fn meta(&self) -> RasterMeta {
         RasterMeta {
             um_per_px: self.um_per_px,

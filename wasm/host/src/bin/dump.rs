@@ -5,8 +5,9 @@
 //! Usage: `dump <slidesim.wasm> <kernel dir> <mathlib.wasm> <inputs.json> <out dir>`
 //!
 //! `<inputs.json>` is the JSON `{"scene", "study", "mesh"?}` of [`slidesim_host::run`]. The out
-//! directory gets the arrays of `result/1` under their names, as little endian bytes (`time`,
-//! `mesh/vertices`, `mesh/triangles`, `mesh/element`, `mesh/tags/<name>`, `cells/element`), each
+//! directory gets the arrays of `result/2` under their names, as little endian bytes (`time`,
+//! `mesh/vertices`, `mesh/cells`, `mesh/element`, `mesh/tags/<name>`, `mesh/facets/<name>`,
+//! `cells/element`), each
 //! output time `k` in `outputs/<k>/` (`time`, the f64 of `slidesim_time`, `fields/<id>`,
 //! `cells/<value>`, `raster/<field>/<level>` (f32), `meta.json`), and `meta.json`,
 //! `summary.json`, `quality.json` and `log.txt` of the end. An existing out directory is
@@ -55,10 +56,13 @@ fn main() -> Result<()> {
 
     write(at("time"), &f64s(&outputs.time))?;
     write(at("mesh/vertices"), &f64s(&outputs.mesh.vertices))?;
-    write(at("mesh/triangles"), &u32s(&outputs.mesh.triangles))?;
+    write(at("mesh/cells"), &u32s(&outputs.mesh.cells))?;
     write(at("mesh/element"), &u64s(&outputs.mesh.element))?;
     for (name, values) in &outputs.mesh.tags {
         write(at(&format!("mesh/tags/{name}")), &u32s(values))?;
+    }
+    for (name, values) in &outputs.mesh.facets {
+        write(at(&format!("mesh/facets/{name}")), &u32s(values))?;
     }
     write(at("cells/element"), &u64s(&outputs.cell_elements))?;
     for output in &outputs.outputs {

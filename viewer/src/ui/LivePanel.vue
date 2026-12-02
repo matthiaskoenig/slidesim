@@ -1,19 +1,37 @@
 <!--
-  The live panel: the parameters of the lobule, its mesh and the simulation (its duration and
-  cores), Run and Stop, the progress, the mode of the run (its cores, or why it has one), its wall
-  time in the cells, in the transport and in all, where it is, and its totals. Everything which
-  changes while the frames come in keeps its place: nothing follows a changing number on its line
-  (the units are in the labels), the lines keep their height, and the totals' terms are there
-  before the first frame brings their values.
+  The live panel: the scene (the 2D lobule or a 3D slab), the parameters of the lobule, its mesh
+  and the simulation (its duration and cores), Run and Stop, the progress, the mode of the run (its
+  cores, or why it has one), its wall time in the cells, in the transport and in all, where it is,
+  and its totals. Everything which changes while the frames come in keeps its place: nothing
+  follows a changing number on its line (the units are in the labels), the lines keep their
+  height, and the totals' terms are there before the first frame brings their values. The slab's
+  parameters are fixed: its inputs show them, disabled, and the 2D lobule's come back as they
+  were typed.
 -->
 <script setup lang="ts">
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
 import { modeText, PENDING_TOTALS, RUNNING, type LiveState, type RunRequest } from '../live/run'
-import { MINUTES, PARAM_GROUPS, type LobuleParams, type ParamSpec } from '../live/study'
-import { formatNumber } from './format'
+import {
+  isSlab,
+  MINUTES,
+  PARAM_GROUPS,
+  SCENES,
+  SLAB_PARAMS,
+  SLABS,
+  SMALL_MEMORY_GIB,
+  type LobuleParams,
+  type ParamSpec,
+  type SceneId,
+} from '../live/study'
+import { formatNumber, grouped } from './format'
 
-const props = defineProps<{ state: LiveState }>()
-const emit = defineEmits<{ run: [request: RunRequest]; stop: []; plan: [cores: number] }>()
+const props = defineProps<{ state: LiveState; scene: SceneId }>()
+const emit = defineEmits<{
+  run: [request: RunRequest]
+  stop: []
+  plan: [cores: number]
+  scene: [scene: SceneId]
+}>()
 
 const specs: ParamSpec[] = [...PARAM_GROUPS.flatMap((g) => g.params), MINUTES]
 /** The text of each input, as typed. */
@@ -27,6 +45,30 @@ watch(
   (n) => {
     cores.value = String(n)
   },
+)
+
+const slab = computed(() => isSlab(props.scene))
+/** What an input of the lobule shows: the slab's fixed value, else the text typed. */
+function shown(id: keyof LobuleParams): string {
+  return slab.value ? String(SLAB_PARAMS[id]) : (values[id] ?? '')
+}
+/** The slab's part of the hint: its height, its mesh and the memory its run takes. */
+function slabHint(scene: SceneId): string {
+  if (!isSlab(scene))
+    return '. Each ring of neighbouring lobules multiplies the mesh about seven times.'
+  const { scene: s, tetrahedra, memoryGiB } = SLABS[scene]
+  return (
+    ` of one lobule ${String(s.mesh.axial.height_um)} µm high: ${grouped(tetrahedra)} ` +
+    `tetrahedra, about ${String(memoryGiB)} GiB of memory` +
+    (memoryGiB > SMALL_MEMORY_GIB ? ', more than some browsers give a page.' : '.')
+  )
+}
+/** What the run computes, on the scene chosen, and on which cores. */
+const studyHint = computed(
+  () =>
+    'Perfusion, transport of S and P and the SPT cell model in every element' +
+    slabHint(props.scene) +
+    ' The cell models run on the cores chosen, the transport on one.',
 )
 
 const settled = computed(() => props.state.phase !== 'settling')
@@ -46,7 +88,8 @@ function submit(): void {
   const lobule = Object.fromEntries(
     PARAM_GROUPS.flatMap((g) => g.params).map((p) => [p.id, number(p.id)]),
   ) as unknown as LobuleParams
-  emit('run', { lobule, minutes: number(MINUTES.id), cores: Number(cores.value) })
+  const request = { lobule, minutes: number(MINUTES.id), cores: Number(cores.value) }
+  emit('run', { scene: props.scene, ...request })
 }
 
 /** While a count is typed, the mode stays that of the last valid one. */
@@ -71,21 +114,46 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
 <template>
   <form ref="form" class="live-panel" novalidate aria-label="Live run" @submit.prevent="submit">
     <div class="groups">
-      <fieldset v-for="group in PARAM_GROUPS" :key="group.legend" class="group">
-        <legend class="heading">{{ group.legend }}</legend>
+      <fieldset v-for="(group, k) in PARAM_GROUPS" :key="group.legend" class="group">
+        <legend v-if="k > 0" class="heading">{{ group.legend }}</legend>
+        <!-- the lobule's group: its legend with the scene, the 2D lobule or the 3D slab -->
+        <legend v-else class="heading legend-scene">
+          {{ group.legend }}
+          <span class="scenes" role="radiogroup" aria-label="Scene">
+            <label
+              v-for="s in SCENES"
+              :key="s.id"
+              class="button small scene"
+              :class="{ checked: s.id === scene, disabled: running }"
+            >
+              <input
+                :id="`scene-${s.id}`"
+                class="scene-input"
+                type="radio"
+                name="scene"
+                :value="s.id"
+                :checked="s.id === scene"
+                :disabled="running"
+                @change="emit('scene', s.id)"
+              />
+              {{ s.label }}
+            </label>
+          </span>
+        </legend>
         <div class="fields">
           <label v-for="p in group.params" :key="p.id" class="field">
             <span class="label">{{ p.label }}</span>
             <input
               :id="p.id"
-              v-model="values[p.id]"
+              :value="shown(p.id as keyof LobuleParams)"
               class="input"
               type="number"
               :min="p.min"
               :max="p.max"
               :step="p.step"
               required
-              :disabled="running"
+              :disabled="running || slab"
+              @input="values[p.id] = ($event.target as HTMLInputElement).value"
             />
           </label>
         </div>
@@ -123,11 +191,7 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
             />
           </label>
         </div>
-        <p class="hint">
-          Perfusion, transport of S and P and the SPT cell model in every element. Each ring of
-          neighbouring lobules multiplies the mesh about seven times. The cell models run on the
-          cores chosen, the transport on one.
-        </p>
+        <p id="study-hint" class="hint">{{ studyHint }}</p>
       </fieldset>
     </div>
     <div class="run">
@@ -228,6 +292,75 @@ const seconds = (v: number | undefined) => (v === undefined ? '-' : formatNumber
 .field .input {
   width: 100%;
   font-variant-numeric: tabular-nums;
+}
+
+/* the lobule's legend: its name, and the scene on the right */
+.legend-scene {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+/* the scenes as one segmented control of radio buttons: the chosen one in the accent, as the
+   axes of the slice bar */
+.scenes {
+  display: flex;
+  flex: none;
+}
+
+.scene {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.scene + .scene {
+  margin-left: -1px;
+}
+
+.scene:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.scene:last-child {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.scene.checked {
+  z-index: 1;
+  border-color: var(--_accent);
+  background: color-mix(in srgb, var(--_accent) 12%, var(--_bg-card));
+  color: var(--_accent);
+  font-weight: 600;
+}
+
+.scene:has(.scene-input:focus-visible) {
+  z-index: 2;
+  outline: 2px solid var(--_accent);
+  outline-offset: 1px;
+}
+
+.scene.disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* the radio itself is the label's: hidden, still focusable and announced */
+.scene-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* as a disabled button: the surfaces of the dark scheme do not tell a disabled field apart */

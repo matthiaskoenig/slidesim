@@ -1,12 +1,14 @@
 <!--
   The viewer in live mode: the live panel beside the viewer of the newest run which reached its
-  mesh (its frames appear as they are computed, the time bar covering those so far). Before the
-  first run, and after one which failed without a mesh, the viewer's place says what is going on.
-  The runs, the simulation worker and the isolation are those of `useLiveRuns` (live/run.ts).
+  mesh (its frames appear as they are computed, the time bar covering those so far; a 3D slab on
+  its slice). Before the first run, and after one which failed without a mesh, the viewer's
+  place says what is going on. The runs, the simulation worker and the isolation are those of
+  `useLiveRuns` (live/run.ts).
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useLiveRuns, type LiveRun } from '../live/run'
+import { isSlab, sceneOf, type SceneId } from '../live/study'
 import LivePanel from './LivePanel.vue'
 import ResultViewer from './ResultViewer.vue'
 import type { ViewerStatus } from './types'
@@ -16,10 +18,14 @@ const props = defineProps<{
   base: string
   /** The kernel workers at first (`?workers=N`): a count, else the machine's cores but one. */
   workers?: string | undefined
+  /** The scene at first (`?scene=slab3d`, `slab3d150`): a 3D slab; else the 2D lobule. */
+  scene?: string | undefined
   /** The variables shown (`S,P`): the viewer of each run starts with them. */
   vars?: string | undefined
   /** The pinned points (`x1,y1;x2,y2`): the viewer of each run starts with them. */
   pins?: string | undefined
+  /** The slice of a 3D run (`z:37.5`): the viewer of each run starts on it. */
+  slice?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -28,6 +34,10 @@ const emit = defineEmits<{
   vars: [vars: string]
   /** The user changed the pinned points. */
   pins: [pins: string]
+  /** The user moved the slice of a 3D run. */
+  slice: [slice: string]
+  /** The user chose another scene: as `?scene=` takes it, empty for the 2D lobule. */
+  scene: [scene: string]
 }>()
 
 const base = new URL(props.base || './', document.baseURI)
@@ -45,8 +55,19 @@ const viewError = ref('')
 watch(source, () => {
   generation.value++
   viewError.value = ''
-  emit('status', { drawn: '', drawnRange: '', busy: false })
+  emit('status', { drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 })
+
+/** The scene of the panel: that of the next run; follows the element's `scene`. */
+const scene = ref<SceneId>(sceneOf(props.scene))
+watch(
+  () => props.scene,
+  (next) => (scene.value = sceneOf(next)),
+)
+function chooseScene(next: SceneId): void {
+  scene.value = next
+  emit('scene', isSlab(next) ? next : '')
+}
 
 onBeforeUnmount(() => {
   runs.dispose()
@@ -58,6 +79,8 @@ onBeforeUnmount(() => {
     <aside class="panel" aria-label="Lobule demo">
       <LivePanel
         :state="state"
+        :scene="scene"
+        @scene="chooseScene"
         @run="(request) => runs.start(request)"
         @stop="runs.stop()"
         @plan="(cores) => runs.plan(cores)"
@@ -70,8 +93,10 @@ onBeforeUnmount(() => {
         :source="source"
         :vars="vars"
         :pins="pins"
+        :slice="slice"
         @vars="(v) => emit('vars', v)"
         @pins="(p) => emit('pins', p)"
+        @slice="(s) => emit('slice', s)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

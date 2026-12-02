@@ -719,36 +719,45 @@ fn ring_1_faces_are_tagged_and_connected() {
 
 #[test]
 #[ignore = "release only: scripts/check.sh runs it"]
-fn edge_specs_mesh_or_refuse() {
-    // The largest radii the 2D check allows at the largest jitter: the 3D generator meshes them
-    // or refuses them by its checks, never another error. In one interval of the control
-    // heights the axes are straight, tilted by up to atan(50 / H) (jitter 0.25 of R 100 at both
-    // ends): 51 deg at the briefed H 40, 68 deg at H 20.
-    for height in [40.0, 20.0] {
-        for seed in 0..4 {
-            let name = format!("edge H {height} seed {seed}");
-            let mut spec = spec3(100.0, 1, 0.25, seed, height, 300.0);
-            spec.centre.radius_um = 13.0;
-            spec.corner.radius_um = 11.0;
-            spec.size.wall_um = 8.0;
-            spec.size.interior_um = 16.0;
-            Lobules::new(&spec).unwrap();
-            let start = Instant::now();
-            match mesh_of(&spec) {
-                Ok((_, quality)) => {
-                    let lobules = Lobules3d::new(&spec).unwrap();
-                    let seconds = start.elapsed().as_secs_f64();
-                    report(&name, &quality, seconds, Some(&lobules));
-                    assert_eq!(quality.components, 1, "{name}");
-                    assert!(quality.wall_deviation.unwrap() <= 1.0, "{name}");
-                }
-                Err(
-                    e @ (MesherError::VesselsTooClose { .. }
-                    | MesherError::VesselReachesBorder { .. }
-                    | MesherError::VesselBendsTooTightly { .. }),
-                ) => eprintln!("{name}: refused: {e}"),
-                Err(e) => panic!("{name}: {e}"),
+fn edge_specs_mesh_or_refuse_at_height_40() {
+    edge_specs_mesh_or_refuse(40.0);
+}
+
+#[test]
+#[ignore = "release only: scripts/check.sh runs it"]
+fn edge_specs_mesh_or_refuse_at_height_20() {
+    edge_specs_mesh_or_refuse(20.0);
+}
+
+/// The largest radii the 2D check allows at the largest jitter, at the height `height` of the
+/// slab and the seeds 0 to 3: the 3D generator meshes them or refuses them by its checks, never
+/// another error. In one interval of the control heights the axes are straight, tilted by up to
+/// atan(50 / H) (jitter 0.25 of R 100 at both ends): 51 deg at the briefed H 40, 68 deg at H 20.
+/// One test per height, so that the two run beside each other.
+fn edge_specs_mesh_or_refuse(height: f64) {
+    for seed in 0..4 {
+        let name = format!("edge H {height} seed {seed}");
+        let mut spec = spec3(100.0, 1, 0.25, seed, height, 300.0);
+        spec.centre.radius_um = 13.0;
+        spec.corner.radius_um = 11.0;
+        spec.size.wall_um = 8.0;
+        spec.size.interior_um = 16.0;
+        Lobules::new(&spec).unwrap();
+        let start = Instant::now();
+        match mesh_of(&spec) {
+            Ok((_, quality)) => {
+                let lobules = Lobules3d::new(&spec).unwrap();
+                let seconds = start.elapsed().as_secs_f64();
+                report(&name, &quality, seconds, Some(&lobules));
+                assert_eq!(quality.components, 1, "{name}");
+                assert!(quality.wall_deviation.unwrap() <= 1.0, "{name}");
             }
+            Err(
+                e @ (MesherError::VesselsTooClose { .. }
+                | MesherError::VesselReachesBorder { .. }
+                | MesherError::VesselBendsTooTightly { .. }),
+            ) => eprintln!("{name}: refused: {e}"),
+            Err(e) => panic!("{name}: {e}"),
         }
     }
 }
@@ -772,7 +781,13 @@ fn lobule_3d_quality_heavy() {
     assert_eq!(quality.components, 1);
     assert!(quality.min_dihedral_deg > 0.0, "{quality:?}");
     assert!(quality.wall_deviation.unwrap() <= 1.0, "{quality:?}");
-    // The cylinder of `straight_tube_walls_are_the_cylinder` at the brief's height of 100 um.
+}
+
+/// The cylinder of `straight_tube_walls_are_the_cylinder` at the brief's height of 100 um: its
+/// volume within 0.5 %, in one piece. A test of its own beside [`lobule_3d_quality_heavy`].
+#[test]
+#[ignore = "release only: scripts/check.sh runs it"]
+fn cylinder_3d_quality_heavy() {
     let mut domain = cylinder(true);
     domain.bounds[1][2] = 100.0;
     domain.surfaces[1].distance = Box::new(|x| x[2] - 100.0);

@@ -1,5 +1,5 @@
 //! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
-//! output contracts `result/1` and `summary.json`.
+//! output contracts `result/2` and `summary.json`.
 //!
 //! Units are fixed: length um, time s, concentration mM; diffusion um^2/s,
 //! decay 1/s, source mM/s, flux mM*um/s, pressure Pa, permeability um^2, viscosity Pa*s,

@@ -395,15 +395,28 @@ class Simulation {
     this.#pool = pool;
     this.#meta = instance.json(handle, "meta");
     this.#times = new Float64Array(instance.array(handle, "time"));
+    // The tags of the cells (`dim == dimension`) and of their facets (`dim == dimension - 1`).
+    const { dimension } = this.#meta;
     const tags = {};
-    for (const { name } of this.#meta.tags) {
-      tags[name] = new Uint32Array(instance.array(handle, `mesh/tags/${name}`));
+    const facets = {};
+    for (const { name, dim } of this.#meta.tags) {
+      if (dim === dimension) {
+        tags[name] = new Uint32Array(instance.array(handle, `mesh/tags/${name}`));
+      } else if (dim === dimension - 1) {
+        facets[name] = new Uint32Array(instance.array(handle, `mesh/facets/${name}`));
+      } else {
+        const d = dimension;
+        const must = `dim must be ${d - 1} or ${d} in a ${d}D result`;
+        throw new Error(`tag '${name}': ${must}, got ${dim}`);
+      }
     }
     this.#mesh = Object.freeze({
+      dimension,
       vertices: new Float64Array(instance.array(handle, "mesh/vertices")),
-      triangles: new Uint32Array(instance.array(handle, "mesh/triangles")),
+      cells: new Uint32Array(instance.array(handle, "mesh/cells")),
       element: new BigUint64Array(instance.array(handle, "mesh/element")),
       tags: Object.freeze(tags),
+      facets: Object.freeze(facets),
     });
     this.#cellIds = new BigUint64Array(instance.array(handle, "cells/element"));
     this.#advance();
@@ -455,6 +468,11 @@ class Simulation {
   get cellIds() {
     this.#live();
     return this.#cellIds.slice();
+  }
+
+  /** The bytes of the simulation's wasm memory now: its peak so far (a memory never shrinks). */
+  get memoryBytes() {
+    return this.#live().memory.buffer.byteLength;
   }
 
   step() {

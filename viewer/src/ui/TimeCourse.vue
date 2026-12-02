@@ -11,9 +11,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   displayUnits,
   formatNumber,
-  formatPosition,
   formatTicks,
   formatTime,
+  formatWhere,
   type TimeUnit,
 } from './format'
 import { pinStyle, type Pin } from './pins'
@@ -173,7 +173,7 @@ const plot = computed(() => {
 })
 
 /** Where point `pin` is, in words. */
-const where = (pin: Pin) => `x ${formatPosition(pin.um[0])}, y ${formatPosition(pin.um[1])} µm`
+const where = (pin: Pin) => formatWhere(pin.um)
 /** The variable in the heading, when there is one lane. */
 const alone = computed(() => (several.value ? undefined : props.series[0]))
 /** The plot in words. */

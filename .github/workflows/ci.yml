@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 # CI runs the fast tests (the nextest profile ci of .config/nextest.toml); the full suite, the
-# heavy mesher sweep and the rest run locally before a push (scripts/check.sh).
+# heavy mesher sweeps and the rest run locally before a pull request (scripts/check.sh).
 env:
   # -O2 with PETSc's debugging checks (scripts/deps/build-native.sh), several times faster than debug.
   DEPS_MODE: check
@@ -107,9 +107,29 @@ jobs:
         run: |
           . deps/install/native-check/env.sh
           cargo clippy --workspace --all-targets -- -D warnings
+      - name: CPUs of the tests
+        # Every test which starts mpiexec or threads is in the lists of .config/nextest.toml
+        # (threads-required, alone in the profile ci). Its tomllib needs Python 3.11: Ubuntu 24.04
+        # has 3.12, 22.04 3.10.
+        if: matrix.os == 'ubuntu-24.04'
+        run: python3 scripts/tests/nextest_config.py
+      - uses: astral-sh/setup-uv@v10.2.0
+        if: matrix.os == 'ubuntu-24.04'
+      - name: Workflow lint
+        # An invalid workflow (a YAML error, an unknown key or expression) runs no job; the
+        # scripts of its steps through ShellCheck, pinned as in scripts/check.sh.
+        if: matrix.os == 'ubuntu-24.04'
+        run: >-
+          uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1
+          actionlint .github/workflows/*.yml
+      - name: Tests of the Python scripts
+        # scripts/render_vtu.py: the slices of tetrahedral meshes, the reader of PETSc's VTU
+        if: matrix.os == 'ubuntu-24.04'
+        run: uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
       - name: Test
         # .config/nextest.toml: the profile ci (the fast tests; the slow ones and the runs on 3
-        # processes are local only), tests which start mpiexec run alone, and a timeout.
+        # processes are local only), tests which start mpiexec run alone on the 4 CPUs of a
+        # runner, and a timeout.
         run: |
           . deps/install/native-check/env.sh
           cargo nextest run --workspace --profile ci --no-tests=pass
@@ -128,7 +148,7 @@ jobs:
 
   viewer:
     # The viewer (viewer/): eslint and prettier, the type check (vue-tsc), the unit tests in Node
-    # against synthetic result/1 stores served over HTTP, and the end-to-end tests of the
+    # against synthetic result/2 stores served over HTTP, and the end-to-end tests of the
     # renderer in headless Chromium with WebGPU on SwiftShader (Playwright). The tests against a
     # store of `slidesim run` need the native build and run in scripts/check.sh, those of the live
     # page need the browser build and run in the job wasm; here they are skipped.
@@ -165,7 +185,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install system packages
-        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
+        run: |
+          # shellcheck disable=SC2086 # MPI_PACKAGES is a list of packages, one word each
+          sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $MPI_PACKAGES pkg-config python3 cmake m4
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/setup-node@v5
@@ -188,18 +210,21 @@ jobs:
         id: deps-key
         run: |
           . /etc/os-release
+          # shellcheck disable=SC2086 # MPI_PACKAGES is a list of packages, one word each
           mpi="$(dpkg-query --showformat='${Package}-${Version}+' --show $MPI_PACKAGES)"
           versions="$(grep -v '^SBMLSIM_CORE_' deps/versions.env | sha256sum | cut -c1-16)"
           scripts="${{ hashFiles('scripts/deps/*.sh', 'scripts/deps/patches/*.patch') }}"
           native="deps-${{ env.DEPS_MODE }}-$ID-$VERSION_ID-$(uname -m)-${mpi%+}-$versions-$scripts"
-          echo "native=$native" >> "$GITHUB_OUTPUT"
-          echo "wasi=deps-wasi-$(uname -m)-$versions-$scripts" >> "$GITHUB_OUTPUT"
-          echo "sbmlsim-js=sbmlsim-js-$(. deps/versions.env && echo "$SBMLSIM_CORE_KERNEL_REV")" >> "$GITHUB_OUTPUT"
-          # The target directories: the native and wasi dependencies (their versions and
-          # scripts are in the native key), the locks, the toolchain, the Cargo configuration,
-          # the flags of build.sh, and this workflow (its environment, e.g.
-          # CARGO_PROFILE_DEV_DEBUG, and the commands of the build).
-          echo "target=target-wasm-$native-${{ hashFiles('Cargo.lock', 'crates/slidesim-wasm/Cargo.lock', 'wasm/host/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/wasm/build.sh', '.github/workflows/ci.yml') }}" >> "$GITHUB_OUTPUT"
+          {
+            echo "native=$native"
+            echo "wasi=deps-wasi-$(uname -m)-$versions-$scripts"
+            echo "sbmlsim-js=sbmlsim-js-$(. deps/versions.env && echo "$SBMLSIM_CORE_KERNEL_REV")"
+            # The target directories: the native and wasi dependencies (their versions and
+            # scripts are in the native key), the locks, the toolchain, the Cargo configuration,
+            # the flags of build.sh, and this workflow (its environment, e.g.
+            # CARGO_PROFILE_DEV_DEBUG, and the commands of the build).
+            echo "target=target-wasm-$native-${{ hashFiles('Cargo.lock', 'crates/slidesim-wasm/Cargo.lock', 'wasm/host/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/wasm/build.sh', '.github/workflows/ci.yml') }}"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore native dependencies
         id: native-cache
         uses: actions/cache/restore@v5
@@ -290,6 +315,11 @@ jobs:
         # The lobule demo, the viewer in live mode, bundled with this browser build
         # (scripts/wasm/bundle.sh) and run in headless Chromium (Playwright): on the kernel pool
         # and on one thread, bitwise as Node. The job viewer skips it: it has no browser build.
+        # SLIDESIM_VIEWER_NO_RUNS: none of the stores of the native slidesim, which the global
+        # setup of the viewer's tests writes when target/release/slidesim is there (it is, from
+        # the build above) and which these tests do not read.
+        env:
+          SLIDESIM_VIEWER_NO_RUNS: 1
         run: |
           npm ci --prefix viewer
           (cd viewer && npx playwright install --with-deps chromium)

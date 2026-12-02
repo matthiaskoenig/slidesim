@@ -44,19 +44,20 @@ export function uniqueEdges(triangles: Uint32Array, vertices: number): Uint32Arr
 }
 
 /**
- * The outline of tag `name` as vertex pairs: an edge tag's pairs; for an area tag the boundary of
- * its triangles (the edges of exactly one of them).
+ * The outline of tag `name` of a 2D mesh as vertex pairs: a tag of the edges its pairs; for a
+ * tag of the triangles the boundary of its triangles (the edges of exactly one of them).
  */
 export function outline(mesh: Mesh, name: string): Uint32Array {
-  const tag = mesh.tags[name]
+  const facets = mesh.facets.find((tag) => tag.name === name)
+  if (facets) return facets.vertices.slice()
+  const tag = mesh.tags.find((t) => t.name === name)
   if (!tag) throw new Error(`the mesh has no tag ${name}`)
-  if (tag.dim === 1) return tag.data.slice()
   const V = mesh.vertices.length / 2
-  const keys = new Float64Array(3 * tag.data.length)
-  tag.data.forEach((t, i) => {
-    const a = mesh.triangles[3 * t] ?? 0
-    const b = mesh.triangles[3 * t + 1] ?? 0
-    const c = mesh.triangles[3 * t + 2] ?? 0
+  const keys = new Float64Array(3 * tag.cells.length)
+  tag.cells.forEach((t, i) => {
+    const a = mesh.cells[3 * t] ?? 0
+    const b = mesh.cells[3 * t + 1] ?? 0
+    const c = mesh.cells[3 * t + 2] ?? 0
     keys[3 * i] = key(a, b, V)
     keys[3 * i + 1] = key(b, c, V)
     keys[3 * i + 2] = key(c, a, V)
@@ -70,6 +71,11 @@ export function outline(mesh: Mesh, name: string): Uint32Array {
     k = j
   }
   return Uint32Array.from(out)
+}
+
+/** Whether `mesh` has a tag (of its cells or its facets) named `name`. */
+export function hasTag(mesh: Mesh, name: string): boolean {
+  return mesh.tags.some((t) => t.name === name) || mesh.facets.some((t) => t.name === name)
 }
 
 /**

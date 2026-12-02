@@ -1,10 +1,13 @@
 # Viewer
 
 [Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
+[Open the 3D example](viewer/app3d/index.html){ .md-button }
+{ .button-row }
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
-a `result/1` store ([Contracts](contracts.md#result1)) on the mesh over time, and, for a scene made
-from a slide, the slide under the mesh. The same viewer shows a run in the browser as it is
+a `result/2` store ([Contracts](contracts.md#result2)) on the mesh over time, and, for a scene made
+from a slide, the slide under the mesh. A 3D result it shows on a slice by an axis-aligned plane
+([3D results](#3d-results)). The same viewer shows a run in the browser as it is
 computed: the [lobule demo](demo.md) is the viewer in live mode. It draws with WebGPU, and it
 loads only what it shows: one output time of one field is one chunk of the store.
 
@@ -13,11 +16,49 @@ loads only what it shows: one output time of one field is one chunk of the store
 The viewer's page opens an example: the SPT study on the default lobule
 (`testdata/studies/lobules/viewer_example.study.json`, that of `spt_1h.study.json` for 30 min with
 an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
-the SPT model in each of the 5,902 elements at 31 output times. The site's build in CI runs it
-with the native slidesim and publishes its store beside the page, `viewer/app/example/result.zarr`
-(about 15 MB, of which the first view loads 140 kB to draw, the mesh and one output time of S,
-and then reads the other 30 times of S for the range over all times); nothing of it is in the
-repository.
+the SPT model in each of the 5,902 elements at 31 output times. It opens on S and P at 16 min,
+when S has filled the lobule from the portal veins and P, made by the cells, rises towards the
+central vein. The site's build in CI runs it with the native slidesim and publishes its store
+beside the page, `viewer/app/example/result.zarr` (about 15 MB, of which the first view loads 190
+kB: the mesh, S and P at the time shown, and their range over all times from the extents);
+nothing of it is in the repository.
+
+The page's element names that view, and a link to the page with [URL
+parameters](#url-parameters) shows another one of the example:
+
+```html
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960">
+</slidesim-viewer>
+```
+
+- [`viewer/app/?time=60&vars=S`](viewer/app/index.html?time=60&vars=S): S after one minute, still
+  coming in from the portal veins;
+- [`viewer/app/?time=1800&vars=P,protein`](viewer/app/index.html?time=1800&vars=P,protein): P
+  and the zonated CYP2E1 of the cells at the end.
+
+## The 3D example
+
+[The viewer's page of the 3D example](viewer/app3d/index.html) (`viewer/app3d/`) opens the same
+study on a 3D lobule (`testdata/studies/lobules3d/viewer_example.study.json`, one lobule 300 um
+high in 130,505 tetrahedra, [Example studies](examples.md#3d-lobules)), 30 min with an output
+every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown on
+the slice across z at mid-height, z = 150 um ([3D results](#3d-results)), on S and P at 16 min as
+the 2D example. The site's build in CI runs it with the native slidesim on 2 processes of 2
+threads against the debug-checked PETSc of CI (3.7 min on 4 CPUs of a workstation, 2.2 min with
+the optimized dependencies of [The native 3D examples](results/2026-12-lobule-3d-examples.md); at
+most 20 min on the runner) and publishes its store beside the page,
+`viewer/app3d/example/result.zarr` (about 157 MB, at most 200 MB, most of it the cell values; the
+first view loads 2.7 MB: the mesh, S and P at the time shown, and their range over all times from
+the extents). Its element is that of the 2D page, and its links take the slice as well:
+
+- [`viewer/app3d/?slice=x:0&time=960&vars=P`](viewer/app3d/index.html?slice=x:0&time=960&vars=P):
+  P on the slice x = 0 through the central vein, from the portal walls to the central wall over the
+  whole height;
+- [`viewer/app3d/?slice=y:0&time=1800&vars=protein`][app3d-protein]:
+  the zonated CYP2E1 of the cells on the slice y = 0, from 0.1 at the border of the lobule to 1 at
+  the central vein.
+
+[app3d-protein]: viewer/app3d/index.html?slice=y:0&time=1800&vars=protein
 
 ## What it shows
 
@@ -36,9 +77,9 @@ repository.
 - **Colormap and range**, per panel, in its legend beside the mesh: viridis (the default),
   cividis, magma, a diverging map (for changes) and grey; the range auto over all written times
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
-  The range over all times starts from the time shown and widens as the other times arrive (a
-  few times a second, never narrower), each read only for its smallest and largest value; the
-  legend says how many have loaded. **Opacity** of the mesh's colours.
+  The range over all times is the union of the store's smallest and largest value of each
+  written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
+  frame loaded. **Opacity** of the mesh's colours.
 - **The session**: looping, the edges and each variable's colormap and range mode stay as they
   were set when another store opens or another live run starts (a fixed range starts again from
   the new store's first frame: its values were those of the other store's).
@@ -48,7 +89,8 @@ repository.
   click fits the scene again. In any panel: the others follow.
 - **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
   after the last written time, the first again; off, playback stops at the last), the speed in
-  output times per second, and the time shown with its unit.
+  output times per second, and the time shown with its unit. Moving the time, or pausing, puts it
+  into the URL (`?time=`), so that the view can be linked.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
   other panels mark the point).
 - **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
@@ -66,32 +108,85 @@ repository.
   and says so; to pin a point next to another, zoom in.
 
 A store which is still being written (`written` below the number of times, see
-[Contracts](contracts.md#result1)) opens too: its time bar ends at the last time written, and the
+[Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
 viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
+
+## 3D results
+
+A result of a 3D mesh (tetrahedra, `dimension: 3`) is shown on a slice: the cut of the mesh by a
+plane across one axis, x, y or z, at a position on it. It opens on z at mid-height. The **slice
+bar** above the time bar chooses the axis (each axis keeps the position it was left at; one not
+chosen yet opens at its middle) and moves the plane: its slider over the mesh's extent on the axis
+(an arrow key moves it by a hundredth of the extent, with Shift by 0.1 um, Page Up and Down by a
+tenth, Home and End to the bounds) and a field for the exact position, um to 0.1 um. The picture's
+axes are the other two in increasing order (y and z on a slice across x): on a slice across z, x
+to the right and y downwards as on a 2D result; across x or y, z points upwards, so that a slab
+stands as it lies.
+
+Everything of 2D is there on the slice: the fields exact (P1 on each cut tetrahedron), a cell
+value flat over the cut of its tetrahedron, the edges of the cut (where the plane crosses the
+faces of the tetrahedra, each once; faded where the cuts on their sides are small on the screen,
+as where the plane passes near a vertex of the mesh, and a thin cut's two sides drawn as one
+line), the outlines of the tags of the facets (the walls: where a
+wall crosses the plane a line, a wall lying in the plane outlined at its border), the panels on
+the same plane, the probe and the pinned points. The probe reads the point of the plane under the
+cursor (its x, y and z beside the values); a click pins that 3D point, whose time course is that
+of the point whatever slice is shown later. A pinned point is marked where it lies along the
+slice's axis, faded while it is off the plane. The tags of the cells (the tissue) have no outline
+on a slice.
+
+A position beyond the mesh is taken as its bound. The slice at the lowest bound shows the mesh's
+boundary there (its faces in the plane), as the slice at the highest bound does. A vertex within a
+millionth of the mesh's extent of the plane counts as on it, so that the faces of a mesher's slab,
+whose coordinates differ in the last digits, show as faces. A plane which cuts nothing of the mesh
+(at the corner of a hexagon, or between two parts) shows no picture and says so.
+
+The slice is computed on the GPU (`viewer/src/slice/gpu-slice.ts`): the mesh stays on the device,
+once for all panels, and a new plane is a few dispatches, drawn by the same passes as a 2D mesh
+without a read-back but for the count of the cut tetrahedra (a slice which does not fit its
+buffers grows them and is made again before it is shown). A time step gathers the new values at
+the points of the slice without slicing again. A slider move on 10^6 tetrahedra is drawn in about
+20 ms on an integrated GPU ([The 3D viewer and the browser
+slab](results/2026-12-lobule-3d-viewer.md#the-slice-in-the-page)), the renderer chosen in [The 3D
+renderer benchmark](results/2026-12-viewer-3d-benchmark.md).
+The CPU slice of `viewer/src/slice/slice.ts` is the exact reference of the GPU's in the tests.
 
 ## URL parameters
 
-The viewer's page (`viewer/app/`) takes:
+The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
 
-- `?result=<url>`: the store to open instead of the example, its `result.zarr`, absolute or
-  relative to the page. A store of another origin needs a server which allows it (CORS), as
-  `scripts/serve.ts` does (see [A real slide, locally](#a-real-slide-locally)).
+- `?result=<url>`: the store to open instead of the page's example, its `result.zarr`, absolute or
+  relative to the page, which opens without the view of the example (its variables and its time),
+  at its first time on its first variable unless the other parameters say otherwise. A store of
+  another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
+  slide, locally](#a-real-slide-locally)).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
   (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
   key (`cells:S`). Names the store does not have are left out; without a known one, the first
   variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
 - `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
-  scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`). Points
-  off the mesh are dropped, then the first 8 are taken, each with a message. Pinning and removing
-  points updates it, so that a view with its time courses can be linked.
+  scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`); on a
+  3D result points of three coordinates (`?pins=120,250.5,300`). Points of the other dimension
+  are dropped, named in a message, then points off the mesh, then the first 8 are taken, each with
+  a message. Pinning and removing points updates it, so that a view with its time courses can be
+  linked.
+- `?slice=z:150`: the slice of a 3D result, its axis and its position in um, rounded to 0.1 um;
+  without it z at mid-height. A position beyond the mesh is taken as its bound. Moving the slice
+  updates it; a 2D result ignores it.
+- `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
+  as near), a time before the first or after the last the run's first or last; without it, or
+  with one which is no number, the first. A store still written shows its last written time until
+  that one is written. Moving the time, or pausing, updates it.
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
-opened from that field goes into the URL, so that a reload or a link shows it again. The live page
-takes `?vars=` and `?pins=` as well (each run starts with the variables chosen and the points
-pinned, whose time courses grow as the frames are computed), and has parameters of its own,
+opened from that field opens as one of `?result=` (without the view of the page's example) and goes
+into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=` and
+`?slice=` as well, not `?time=` (each run starts with the variables chosen, the points pinned and
+the slice, the time courses growing as the frames are computed), and has parameters of its own,
+`?scene=slab3d` or `?scene=slab3d150` (the 3D slab of 75 um or of 150 um, [Lobule demo](demo.md)),
 `?workers=N` and `?coi=0` ([Lobule demo](demo.md#on-all-cores)). In live mode the loop plays the
 times computed so far.
 
@@ -103,25 +198,31 @@ chunks load beside it). A page embeds it as the viewer's page does:
 
 ```html
 <script type="module" src="viewer/slidesim-viewer.js"></script>
-<slidesim-viewer result="example/result.zarr" style="height: 600px"></slidesim-viewer>
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960"
+                 style="height: 600px"></slidesim-viewer>
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
-takes them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live
-mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`,
-when a store is opened from its own form, `vars`, with the variables in `detail[0]`, when the user
-changes them (and once at first when `vars` names variables the store does not have), and `pins`,
-with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or removes one
-(and once at first when points of `pins` are dropped); points the page sets are shown without one.
-The element holds the viewer in an open shadow root: the page's styles do not reach it and its
-styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
-(`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
-that a page which themes those themes the viewer too. It follows the page's `color-scheme`. It fills
-the height its page gives it; narrower than 720 px (its own width) it stacks the toolbar, the mesh,
-the time bar and the legend with the probe, and needs the height they take, so that a page leaves
-its height free there, as the viewer's page does. All panels of a viewer draw with one WebGPU
-device, which the viewers of a page share.
+takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
+`?time=` takes it), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
+live mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in
+`detail[0]`, when a store is opened from its own form, `vars`, with the variables in `detail[0]`,
+when the user changes them (and once at first when `vars` names variables the store does not have),
+`pins`, with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or
+removes one (and once at first when points of `pins` are dropped), `slice`, with the slice in
+`detail[0]`, when the user moves it (and once at first when `slice` was beyond the mesh or no
+slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user moves the time or
+pauses (and once at first when `time` was no output time: the one shown, or empty for none); points,
+slices and times the page sets are shown without one. The element holds the viewer in an open shadow
+root: the page's styles do not reach it and its styles do not leave it, but for the colours, which
+it reads from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent`
+and the others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too.
+It follows the page's `color-scheme`. It fills the height its page gives it; narrower than 720 px
+(its own width) it stacks the toolbar, the mesh, the slice bar of a 3D result, the time bar and the
+legend with the probe, and needs the height they take, so that a page leaves its height free there,
+as the viewer's page does. All panels of a viewer draw with one WebGPU device, which the viewers of
+a page share.
 
 ## Slides
 
@@ -184,7 +285,8 @@ jq --arg s "$S" '.scene = "\($s)/scene.json"
   | .cells.model = "\($s)/../../../models/spt_liver_cell.xml"
   | .time.end = 300 | .time.outputs = [0, 60, 120, 180, 240, 300]' \
   "$S/spt_batched.study.json" > /tmp/run281/short.study.json
-taskset -c 0-9 nice -n 10 slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
+taskset -c 0-9 nice -n 10 \
+    slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
 ```
 
 Then the three servers, in a subshell, so that Ctrl-C stops them all (a subshell has no job
@@ -193,8 +295,9 @@ control: its background jobs get the signal with it, and the trap ends what is l
 ```bash
 (
   trap 'kill 0' EXIT
-  node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &   # the slide data: mouse_apap_281mg_m1_he.zarr
-  node scripts/serve.ts /tmp/run281/out 8002 &    # the run: result.zarr
+  # the slide data (mouse_apap_281mg_m1_he.zarr) and the run (result.zarr)
+  node scripts/serve.ts "$SLIDEVIZ_DATA" 8001 &
+  node scripts/serve.ts /tmp/run281/out 8002 &
   npx vite --port 5173
 )
 ```
@@ -221,11 +324,22 @@ The site's build in CI puts the viewer's build and the example's store beside th
 
 ```bash
 cargo build --release -p slidesim
-target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out /tmp/example
+target/release/slidesim run \
+    testdata/studies/lobules/viewer_example.study.json --out /tmp/example
 npm ci --prefix viewer
-scripts/viewer/bundle.sh target/viewer/app /tmp/example/result.zarr
+scripts/viewer/bundle.sh target/viewer app /tmp/example/result.zarr
 python3 -m http.server --directory target/viewer 8000
 # open http://localhost:8000/app/
+```
+
+The page of the 3D example the same way, its store from 2 processes of 2 threads (`mpiexec`,
+[Example studies](examples.md#3d-lobules)):
+
+```bash
+mpiexec -n 2 --bind-to none target/release/slidesim run --threads 2 \
+    testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d
+scripts/viewer/bundle.sh target/viewer app3d /tmp/example3d/result.zarr
+# open http://localhost:8000/app3d/
 ```
 
 For work on the viewer itself, its dev server (`npx vite` in `viewer/`) serves the app's page,

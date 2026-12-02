@@ -4,7 +4,9 @@ slidesim simulates spatial PDE-ODE systems on real tissue geometry. The geometry
 parameters come from whole-slide scans and spatial transcriptomics, preprocessed by slideviz.
 On this geometry, PDEs describe transport (diffusion, perfusion along the sinusoids, advection),
 and every mesh element carries an SBML ODE network which supplies local sources and sinks and
-which changes coefficients of the PDEs. The results are explored in a web viewer.
+which changes coefficients of the PDEs. slidesim solves on triangles in 2D and on tetrahedra in
+3D. It meshes ideal liver lobules in 3D itself, their vessel walls cut by Mmg's level-set mode.
+The results are explored in a web viewer, which shows a 3D result on an axis-aligned slice.
 
 Documentation: https://matthiaskoenig.github.io/slidesim/ (built from `docs/` with Zensical:
 `uvx --from zensical==0.1.3 zensical build --clean --strict`), with the results of the milestones
@@ -13,7 +15,7 @@ on real slides.
 ## Requirements
 
 - Rust: the toolchain of `rust-toolchain.toml` (rustup installs it on the first `cargo` call in
-  the repository), and [cargo-nextest](https://nexte.st) for the tests
+  the repository), and [cargo-nextest](https://nexte.st) 0.9.145 or later for the tests
   (`cargo install cargo-nextest --locked`).
 - An MPI with `mpicc` and `mpiexec`, and a C compiler behind `mpicc`: Open MPI
   (`apt install openmpi-bin libopenmpi-dev`) or MPICH (`apt install mpich libmpich-dev`); CI tests
@@ -54,16 +56,18 @@ The `slidesim` binary has an absolute RUNPATH into the installation it was built
 ## Test
 
 ```bash
-scripts/check.sh                # before a push: lint, the full suite, the heavy sweep, wasm
+scripts/check.sh --fast         # after each change: lint, the fast tests, the viewer's unit tests
+scripts/check.sh                # before a pull request: lint, the full suite, the heavy sweeps, wasm
 . deps/install/native-check/env.sh
 cargo nextest run --workspace   # one process per test; some start mpiexec
 cargo test --doc --workspace    # doctests, among them compile_fail tests of the bindings
 ```
 
-`.config/nextest.toml` runs the tests which start `mpiexec` alone, because MPI processes stall
-when other tests take their CPUs, and ends a test which hangs after ten minutes. CI runs its
-profile `ci`, the fast tests; the slow ones run locally (see
-[Development](docs/development.md#tests)).
+`.config/nextest.toml` gives each test which starts `mpiexec` or threads the CPUs it takes at once
+(`threads-required`), so that on as many test threads as CPUs the tests never take more CPUs than
+there are (MPI processes stall when other tests take their CPUs), starts the longest tests first
+and ends a test which hangs after ten minutes. CI runs its profile `ci`, the fast tests, those on
+several CPUs alone; the slow ones run locally (see [Development](docs/development.md#tests)).
 
 ## Run
 
@@ -73,9 +77,9 @@ mpiexec -n 2 target/debug/slidesim run testdata/studies/tissue_oxygen/study.json
 ```
 
 `out` gets `<field id>_<index>.vtu` per output time (for ParaView), `summary.json` and
-`result.zarr` (the store `result/1` for viewers: the mesh and every field and cell value per output
-time, Zarr v3); outputs of an earlier run there are removed first. `slidesim run --help`
-describes them.
+`result.zarr` (the store `result/2` for viewers: the mesh, 2D or 3D, and every field and cell value
+per output time with its range, Zarr v3); outputs of an earlier run there are removed first.
+`slidesim run --help` describes them.
 
 `summary.json` has, per field and output time, the mass balance over the interval since the
 output time before (`mass_balance`, each term its mean rate there: the rate of change of the

@@ -1,11 +1,13 @@
 <!--
-  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y">`
-  (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`, `?vars=` and `?pins=`). It
-  opens the result/1 store at `result` and shows it; without one, or when it cannot be opened, it
-  asks for a store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL
-  instead and shows its frames as they are computed (LiveViewer.vue, the live page
-  docs/demo/lobule). The variables shown, the pinned points and the session's choices (looping,
-  edges, each variable's colormap and range mode) stay as stores open and runs start.
+  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
+  slice="z:150" time="960">` (element.ts), and the app's page (main.ts, with `?result=`,
+  `?slide=`, `?vars=`, `?pins=`, `?slice=` and `?time=`). It opens the result/2 store at `result`
+  and shows it, a 3D store on its slice; without one, or when it cannot be opened, it asks for a
+  store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
+  lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
+  computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points,
+  the slice, the time and the session's choices (looping, edges, each variable's colormap and range
+  mode) stay as stores open and runs start.
 -->
 <script setup lang="ts">
 import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'
@@ -18,20 +20,26 @@ import { createSession, SESSION } from './ui/session'
 import type { ViewerStatus } from './ui/types'
 
 const props = defineProps<{
-  /** The URL of a result/1 store (`result.zarr`), relative to the page. */
+  /** The URL of a result/2 store (`result.zarr`), relative to the page. */
   result?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string
   /** The variables shown, a panel each (`S,protein`); else the first. */
   vars?: string
-  /** The pinned points, um (`x1,y1;x2,y2`). */
+  /** The pinned points, um (`x1,y1;x2,y2`; `x1,y1,z1;...` in 3D). */
   pins?: string
+  /** The slice of a 3D result (`z:150`, um); else z at mid-height. */
+  slice?: string
+  /** The time shown, s (`960`): the nearest output time; else the first. */
+  time?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
   live?: string
   /** Live mode: the kernel workers at first, else the machine's cores but one. */
   workers?: string
+  /** Live mode: the scene of the demo, `slab3d` or `slab3d150` (a 3D slab); else the 2D lobule. */
+  scene?: string
 }>()
 
 const host = useHost() as (HTMLElement & { liveRun?: LiveRun }) | null
@@ -47,6 +55,12 @@ const emit = defineEmits<{
   vars: [vars: string]
   /** The user changed the pinned points: as `pins` takes them. */
   pins: [pins: string]
+  /** The user moved the slice: as `slice` takes it. */
+  slice: [slice: string]
+  /** The user moved the time: as `time` takes it. */
+  time: [time: string]
+  /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */
+  scene: [scene: string]
 }>()
 
 // looping, the edges and each variable's colormap and range mode, kept as stores open and runs
@@ -75,6 +89,28 @@ function onPins(next: string): void {
   emit('pins', next)
 }
 
+/** The slice now: kept when another store opens (clamped to its mesh). */
+const slice = ref(props.slice)
+watch(
+  () => props.slice,
+  (next) => (slice.value = next),
+)
+function onSlice(next: string): void {
+  slice.value = next
+  emit('slice', next)
+}
+
+/** The time now, s: kept when another store opens (snapped to its output times). */
+const time = ref(props.time)
+watch(
+  () => props.time,
+  (next) => (time.value = next),
+)
+function onTime(next: string): void {
+  time.value = next
+  emit('time', next)
+}
+
 const url = ref(props.result ?? '')
 /** The text of the form's URL field. */
 const typed = ref(props.result ?? '')
@@ -93,7 +129,7 @@ type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
 const error = ref('')
-const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', busy: false })
+const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 
 watch(
   generation,
@@ -101,7 +137,7 @@ watch(
     const next = url.value
     source.value = undefined
     error.value = ''
-    status.value = { drawn: '', drawnRange: '', busy: false }
+    status.value = { drawn: '', drawnRange: '', drawnSlice: '', busy: false }
     if (!next) {
       phase.value = 'empty'
       return
@@ -153,16 +189,21 @@ const state = computed(() => (isLive ? 'live' : phase.value))
     :data-state="state"
     :data-drawn="status.drawn"
     :data-drawn-range="status.drawnRange"
+    :data-drawn-slice="status.drawnSlice"
     :data-busy="busy"
   >
     <LiveViewer
       v-if="isLive"
       :base="props.live ?? ''"
       :workers="props.workers"
+      :scene="props.scene"
       :vars="vars"
       :pins="pins"
+      :slice="slice"
+      @scene="(next) => emit('scene', next)"
       @vars="onVars"
       @pins="onPins"
+      @slice="onSlice"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />
@@ -173,8 +214,12 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :slide="props.slide"
       :vars="vars"
       :pins="pins"
+      :slice="slice"
+      :time="time"
       @vars="onVars"
       @pins="onPins"
+      @slice="onSlice"
+      @time="onTime"
       @status="(s) => (status = s)"
       @error="fail"
     />

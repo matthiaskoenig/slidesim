@@ -35,7 +35,7 @@ function fakeSource(): { source: ResultSource; reads: Read[] } {
 function at(v: 0 | 1 | 2, n: number): PinnedHit {
   const weights: [number, number, number] = [0, 0, 0]
   weights[v] = 1
-  const hit: Hit = { triangle: 0, corners: [0, 1, 2], weights }
+  const hit: Hit = { cell: 0, corners: [0, 1, 2], weights }
   return { key: `${String(n)}@${String(v)}`, hit }
 }
 
@@ -62,6 +62,7 @@ function setup(written: number) {
     cellIndex: Int32Array.of(0),
     written: ref(written),
     t: ref(0),
+    slice: ref(''),
     hoverHit: ref<Hit>(),
     pins,
     fail: (e) => {

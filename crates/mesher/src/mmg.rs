@@ -137,6 +137,36 @@ fn remeshed(step: &'static str, ret: i32, load: Load) -> Result<(), MesherError>
     }
 }
 
+/// The memory Mmg allows itself, in bytes, unless `MMG3D_IPARAM_mem` sets it (its `memMax` of a
+/// new mesh): half the physical memory natively (Mmg's own rule), the whole address space of
+/// wasm32, 4 GiB less a byte (`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`; the
+/// memory the host allows is the limit which holds there).
+///
+/// Errors: [`MesherError::Mmg`] if Mmg cannot allocate a mesh.
+pub fn mmg_memory_limit() -> Result<usize, MesherError> {
+    // Declared before the guard, so that the guard is dropped first (see `with_triangles`).
+    let mut mmg = Mmg3d {
+        mesh: ptr::null_mut(),
+        met: ptr::null_mut(),
+        ls: ptr::null_mut(),
+        sizes: None,
+    };
+    let _mmg = lock();
+    // SAFETY: Mmg allocates the three; on success they belong to `mmg`, which frees them.
+    let init = unsafe { sys::mmg_sys_init(&mut mmg.mesh, &mut mmg.met, &mut mmg.ls) };
+    if init != 1 {
+        mmg.mesh = ptr::null_mut();
+        let load = Load {
+            vertices: 0,
+            tetrahedra: 0,
+            sizes: None,
+        };
+        return Err(load.error("init", init));
+    }
+    // SAFETY: the mesh is initialized.
+    Ok(unsafe { (*mmg.mesh).memMax })
+}
+
 /// `n` as Mmg's integer, or `InvalidMesh` naming `what`.
 fn mmg_int(n: usize, what: &str) -> Result<mmg_sys_int, MesherError> {
     mmg_sys_int::try_from(n)
@@ -589,6 +619,21 @@ mod tests {
             ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
         };
         edges.iter().map(|&e| length(e)).sum::<f64>() / edges.len() as f64
+    }
+
+    /// Natively Mmg allows itself half the physical memory (the wasm32 build, the whole address
+    /// space: `wasm/host/tests/lobule3d.rs`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn memory_limit_is_half_the_physical_memory() {
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();
+        let total_kib: usize = (meminfo.lines())
+            .find_map(|line| line.strip_prefix("MemTotal:"))
+            .and_then(|kib| kib.trim().strip_suffix(" kB"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(mmg_memory_limit().unwrap(), total_kib * 1024 / 2);
     }
 
     #[test]
@@ -1048,9 +1093,10 @@ mod tests {
             err.to_string(),
             format!(
                 "Mmg failed in adapt (code {code}) on {np} vertices and {ne} tetrahedra, sizes \
-                 5.000 to 5.000 um; Mmg stops when it needs more than half the physical memory, \
-                 so a mesh too fine fails this way: a coarser size field (larger wall_um and \
-                 interior_um) gives fewer elements"
+                 5.000 to 5.000 um; Mmg stops when it needs more than half the physical memory \
+                 (in the browser build, more than the memory of the page), so a mesh too fine \
+                 fails this way: a coarser size field (larger wall_um and interior_um) gives \
+                 fewer elements"
             )
         );
     }

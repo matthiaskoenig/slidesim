@@ -1,5 +1,5 @@
 // Declarations of the live browser API of slidesim (implemented by `slidesim.mjs`).
-// The arrays are those of the `result/1` store at the current time index, see docs/contracts.md.
+// The arrays are those of the `result/2` store at the current time index, see docs/contracts.md.
 // Units: length um, time s, concentration mM.
 //
 // Errors and traps: an error of slidesim (a refused input, a failed step, an unknown array) is
@@ -52,7 +52,10 @@ export interface ResultField {
 
 export interface ResultTag {
   name: string;
-  /** 2 for an area (triangle indices), 1 for an edge (vertex index pairs). */
+  /**
+   * `dimension` for a tag of the cells (`mesh/tags/<name>`, cell indices), `dimension - 1` for a
+   * tag of the facets (`mesh/facets/<name>`, the vertex indices of each facet).
+   */
   dim: number;
 }
 
@@ -66,9 +69,11 @@ export interface RasterMeta {
 
 /** The root attributes of `result.zarr`: the JSON of the Rust `ResultMeta`. */
 export interface ResultMeta {
-  version: "result/1";
+  version: "result/2";
   study: string;
   scene: string;
+  /** The dimension of the mesh: 2 (triangles) or 3 (tetrahedra). */
+  dimension: 2 | 3;
   refinements: number;
   times: number[];
   written: number;
@@ -87,14 +92,21 @@ export interface ResultMeta {
  * and copy one before transferring its buffer to a worker (a transfer detaches it).
  */
 export interface SimulationMesh {
-  /** `[V, 2]` row-major, um. */
+  /** `meta.dimension`. */
+  dimension: 2 | 3;
+  /** `mesh/vertices`, `[V, dimension]` row-major, um. */
   vertices: Float64Array;
-  /** `[N, 3]` row-major vertex indices, counterclockwise. */
-  triangles: Uint32Array;
-  /** `[N]` coarse element id of each triangle. */
+  /** `mesh/cells`, `[N, dimension + 1]` row-major vertex indices (triangles counterclockwise). */
+  cells: Uint32Array;
+  /** `mesh/element`, `[N]` coarse element id of each cell. */
   element: BigUint64Array;
-  /** Area tags: triangle indices `[k]`; edge tags: vertex index pairs `[k, 2]` flattened. */
+  /** `mesh/tags/<name>`, the tags of the cells: their indices `[k]`. */
   tags: Record<string, Uint32Array>;
+  /**
+   * `mesh/facets/<name>`, the tags of the facets: their vertex indices `[k, dimension]`
+   * flattened.
+   */
+  facets: Record<string, Uint32Array>;
 }
 
 /** The phases of a run, as the `phases` of `summary.json` name them. */
@@ -115,7 +127,7 @@ export type SimulationPhase =
  * when there is none left, after which `meta.complete` is true and the simulation stays at the
  * last output time: `time` is the last of `times` and `field()` and `cellValues()` return the
  * values of the last index. `written` is the number of output times reached so far, as in the
- * `result/1` store where an index `t < written` is complete.
+ * `result/2` store where an index `t < written` is complete.
  */
 export interface Simulation {
   readonly mesh: SimulationMesh;
@@ -148,6 +160,11 @@ export interface Simulation {
     };
     [key: string]: unknown;
   };
+  /**
+   * The bytes of the simulation's wasm memory now (`memory.buffer.byteLength`): its peak so far,
+   * since a wasm memory never shrinks; at most `CreateOptions.memory.maximumPages` pages.
+   */
+  readonly memoryBytes: number;
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**
@@ -177,9 +194,9 @@ export interface CreateOptions {
    * 4 GiB): the maximum of the memory the host creates for it (slidesim.wasm imports its memory),
    * for a compiled module and bytes alike. Exceeding it is an `Error` naming the cap: an error of
    * slidesim when the allocation which failed was PETSc's (the simulation stays usable), a trap
-   * when it was Rust's or libCEED's (the simulation is unusable afterwards). Mmg, the remesher of
-   * the mesher, caps itself at 2 GiB in wasm (a constant of the Mmg patch of the wasi build), so
-   * a cap below that is the one which holds; without a cap the browser's limit holds.
+   * when it was Rust's or libCEED's (the simulation is unusable afterwards); it holds for Mmg, the
+   * remesher of the mesher, too, which allows itself the whole address space in wasm. Without a
+   * cap the engine's limit holds, at most 4 GiB (some browsers refuse to grow a memory that far).
    */
   memory?: { maximumPages: number };
   /**

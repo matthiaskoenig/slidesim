@@ -29,10 +29,11 @@
 //! [`ResourceLimiter`] holds every memory of the store to it (mathlib's too) and remembers a
 //! refused growth: a growth past the cap is refused (`memory.grow` gives -1, so a C `malloc`
 //! returns NULL and Rust's allocator aborts, a trap), and any failure of the run after a refused
-//! growth is reported as an error naming the cap. The host process lives on: a trap of slidesim
-//! is an error of [`run`], not a crash of the host. Every [`run`] instantiates the modules
-//! afresh, so an instance that trapped is dropped with its store, as it must be (see
-//! `crates/slidesim-wasm`: after a trap its state is that of the middle of a call).
+//! growth is reported as an error naming the cap, then what failed (slidesim's error, as Mmg's
+//! when its own allocation failed, or for a trap what slidesim wrote to stderr). The host process
+//! lives on: a trap of slidesim is an error of [`run`], not a crash of the host. Every [`run`]
+//! instantiates the modules afresh, so an instance that trapped is dropped with its store, as it
+//! must be (see `crates/slidesim-wasm`: after a trap its state is that of the middle of a call).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -54,17 +55,22 @@ pub const PAGE: u64 = 64 * 1024;
 /// The most bytes of slidesim's stdout and stderr each which [`Outputs`] keeps.
 const STDIO_CAPACITY: usize = 1 << 20;
 
-/// The arrays `mesh/*` of `result/1`.
+/// The arrays `mesh/*` of `result/2`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshArrays {
-    /// `mesh/vertices`, `[V, 2]` row by row (um).
+    /// `meta.dimension`: 2 or 3.
+    pub dimension: usize,
+    /// `mesh/vertices`, `[V, dimension]` row by row (um).
     pub vertices: Vec<f64>,
-    /// `mesh/triangles`, `[N, 3]` row by row.
-    pub triangles: Vec<u32>,
+    /// `mesh/cells`, `[N, dimension + 1]` row by row.
+    pub cells: Vec<u32>,
     /// `mesh/element`, `[N]`.
     pub element: Vec<u64>,
-    /// `mesh/tags/<name>` of each tag of `meta.tags`.
+    /// `mesh/tags/<name>` of each tag of the cells of `meta.tags` (`dim == dimension`).
     pub tags: BTreeMap<String, Vec<u32>>,
+    /// `mesh/facets/<name>` of each tag of the facets of `meta.tags` (`dim == dimension - 1`),
+    /// `[k, dimension]` row by row.
+    pub facets: BTreeMap<String, Vec<u32>>,
 }
 
 /// The arrays of one output time.
@@ -109,6 +115,9 @@ pub struct Outputs {
     /// The wall time of `slidesim_create` (s): the checks, the mesh, the maps, the flow and the
     /// setup of the fields and the cells.
     pub create_seconds: f64,
+    /// The size of slidesim's memory after the run (bytes), its peak: a wasm memory never
+    /// shrinks.
+    pub memory_bytes: u64,
 }
 
 /// Caps each linear memory of a store at a number of bytes, and remembers a refused growth.
@@ -175,6 +184,8 @@ struct Slidesim {
     destroy: TypedFunc<i32, ()>,
     /// `slidesim_cells_probe`, of `slidesim-probe.wasm` only.
     cells_probe: Option<TypedFunc<(i32, i32), i32>>,
+    /// `slidesim_mmg_memory_limit`, of `slidesim-probe.wasm` only.
+    mmg_memory_limit: Option<TypedFunc<(), i32>>,
 }
 
 /// A store with slidesim, mathlib and the kernel instantiated and linked.
@@ -218,7 +229,7 @@ pub fn run(
 }
 
 /// Runs the cells of a model alone along prescribed paths in `slidesim-probe.wasm` at `slidesim`
-/// (`slidesim_cells_probe`, the feature `cells-probe` of `crates/slidesim-wasm`): `probe` is
+/// (`slidesim_cells_probe`, the feature `probe` of `crates/slidesim-wasm`): `probe` is
 /// the JSON of a `cells::probe::Probe`, run on the kernel in `kernel_dir` (its model with the
 /// linked species driven) with `mathlib.wasm` at `mathlib`. The JSON of the cells after each
 /// advance.
@@ -244,6 +255,25 @@ pub fn probe(slidesim: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) ->
             ))
         }
     })
+}
+
+/// The memory Mmg allows itself in `slidesim-probe.wasm` at `slidesim`
+/// (`slidesim_mmg_memory_limit`, the feature `probe` of `crates/slidesim-wasm`), in bytes; the
+/// kernel in `kernel_dir` and `mathlib.wasm` at `mathlib` only link the module.
+///
+/// Errors: a module which cannot be read, compiled or linked, a module without the export and an
+/// error of slidesim (its message).
+pub fn mmg_memory_limit(slidesim: &Path, kernel_dir: &Path, mathlib: &Path) -> Result<u64> {
+    let mut host = Host::new(slidesim, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
+    let limit = (host.slidesim.mmg_memory_limit.clone())
+        .context("the module has no slidesim_mmg_memory_limit: use slidesim-probe.wasm")?
+        .call(&mut host.store, ())?;
+    // A usize of wasm32, which wasm passes as an i32.
+    let bytes = u64::from(limit as u32);
+    if bytes == 0 {
+        bail!("{}", host.error()?);
+    }
+    Ok(bytes)
 }
 
 /// The JSON object `inputs` with the key `kernel` set to the JSON `kernel`. The values pass
@@ -430,25 +460,41 @@ impl Host {
                 })
                 .collect()
         };
-        let (field_ids, cell_values, tags) = (
-            strings("fields")?,
-            strings("cell_values")?,
-            strings("tags")?,
-        );
+        let (field_ids, cell_values) = (strings("fields")?, strings("cell_values")?);
+        let dimension = meta["dimension"]
+            .as_u64()
+            .with_context(|| format!("meta.dimension is no number: {}", meta["dimension"]))?;
+        // The tags of the cells and of the facets, by their `dim`.
+        let mut tags = (BTreeMap::new(), BTreeMap::new());
+        for tag in meta["tags"]
+            .as_array()
+            .context("meta.tags is not an array")?
+        {
+            let (Some(name), Some(dim)) = (tag["name"].as_str(), tag["dim"].as_u64()) else {
+                bail!("meta.tags holds {tag}");
+            };
+            let (map, group) = if dim == dimension {
+                (&mut tags.0, "tags")
+            } else if dim + 1 == dimension {
+                (&mut tags.1, "facets")
+            } else {
+                bail!(
+                    "tag '{name}': dim must be {} or {dimension} in a {dimension}D result, got \
+                     {dim}",
+                    dimension - 1
+                );
+            };
+            let values = u32s(&self.array(handle, &format!("mesh/{group}/{name}"))?);
+            map.insert(name.to_string(), values);
+        }
         let raster_levels = meta["raster"]["levels"].as_u64();
         let mesh = MeshArrays {
+            dimension: dimension as usize,
             vertices: f64s(&self.array(handle, "mesh/vertices")?),
-            triangles: u32s(&self.array(handle, "mesh/triangles")?),
+            cells: u32s(&self.array(handle, "mesh/cells")?),
             element: u64s(&self.array(handle, "mesh/element")?),
-            tags: tags
-                .iter()
-                .map(|name| {
-                    Ok((
-                        name.clone(),
-                        u32s(&self.array(handle, &format!("mesh/tags/{name}"))?),
-                    ))
-                })
-                .collect::<Result<_>>()?,
+            tags: tags.0,
+            facets: tags.1,
         };
         let time = f64s(&self.array(handle, "time")?);
         let cell_elements = u64s(&self.array(handle, "cells/element")?);
@@ -493,6 +539,7 @@ impl Host {
         let summary = self.json(handle, "summary")?;
         let meta = self.json(handle, "meta")?;
         let log = String::from_utf8(self.array(handle, "log")?).context("the log is not UTF-8")?;
+        let memory_bytes = self.slidesim.memory.data_size(&self.store) as u64;
         self.slidesim.destroy.call(&mut self.store, handle)?;
         Ok(Outputs {
             mesh,
@@ -506,6 +553,7 @@ impl Host {
             stdout: String::new(),
             stderr: String::new(),
             create_seconds,
+            memory_bytes,
         })
     }
 
@@ -521,8 +569,22 @@ impl Host {
                 ..outputs
             }),
             Err(e) => {
-                if let Some(e) = memory_error(self.store.data(), self.max_pages) {
-                    return Err(e);
+                if let Some(cap) = memory_error(self.store.data(), self.max_pages) {
+                    // what failed: slidesim's error, or for a trap (Rust's allocator aborting)
+                    // what it wrote to stderr
+                    let trap = e
+                        .chain()
+                        .any(|c| c.downcast_ref::<wasmtime::Trap>().is_some());
+                    let what = if trap {
+                        stderr.trim_end().to_string()
+                    } else {
+                        format!("{e:#}")
+                    };
+                    return Err(if what.is_empty() {
+                        cap
+                    } else {
+                        anyhow!("{cap}; what failed: {what}")
+                    });
                 }
                 if stderr.is_empty() {
                     Err(e)
@@ -625,6 +687,9 @@ impl Slidesim {
             destroy: instance.get_typed_func(&mut *store, "slidesim_destroy")?,
             cells_probe: instance
                 .get_typed_func(&mut *store, "slidesim_cells_probe")
+                .ok(),
+            mmg_memory_limit: instance
+                .get_typed_func(&mut *store, "slidesim_mmg_memory_limit")
                 .ok(),
         })
     }

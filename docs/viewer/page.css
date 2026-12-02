@@ -1,0 +1,44 @@
+/* The viewer's pages of the site (docs/viewer/app, docs/viewer/app3d and the live page
+   docs/demo/lobule): the surface, the header and the place of the viewer, in the viewer's tokens
+   (viewer/src/theme.css). */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(rgb(255 255 255), rgb(20 23 28));
+  --fg: light-dark(rgb(27 31 36), rgb(230 233 238));
+  --fg-soft: light-dark(rgb(91 100 114), rgb(154 164 178));
+  --line: light-dark(rgb(227 230 234), rgb(42 48 56));
+  --accent: light-dark(rgb(59 91 219), rgb(116 143 252));
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  align-items: baseline;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+h1 { margin: 0; font-size: 15px; font-weight: 600; }
+header p { margin: 0; color: var(--fg-soft); }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+slidesim-viewer { flex: 1 1 auto; min-height: 0; }
+/* Until the viewer's module defines the element: a word if it never does. */
+.fallback { margin: 0; padding: 48px 16px; color: var(--fg-soft); text-align: center; }
+slidesim-viewer:not(:defined) .fallback { animation: appear 0s 3s both; }
+@keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
+/* The viewer sets its own height on a narrow screen (its controls above and below the
+   mesh): the page scrolls. */
+@media (max-width: 719px) {
+  body { height: auto; }
+}

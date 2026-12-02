@@ -1,5 +1,9 @@
 # cargo-nextest: one process per test (each initializes PETSc and MPI once).
 
+# The overrides of a profile's ancestors (the profile ci inherits the profile fast) and the
+# priorities of tests: nextest 0.9.145 or later.
+nextest-version = { required = "0.9.145" }
+
 [profile.default]
 # A test which hangs fails: reported as slow after a minute, ended after ten. Longer than the
 # timeout of a run under mpiexec or of the CLI (test-support's `timeout`, 5 min times the load
@@ -9,62 +13,142 @@
 # run may take with it.
 slow-timeout = { period = "60s", terminate-after = 10 }
 
-# Tests which start mpiexec run alone. MPI processes poll while they wait for each other (MPICH
-# never yields the CPU), so a process which loses its CPU to another test stalls all the others.
-# On 4 CPUs, a multigrid test on 3 MPICH processes took 2 s alone and 214 s beside 3 busy
-# processes; in CI it timed out beside one other test.
+# The CPUs of a test (`threads-required`, in test threads): one, unless it starts mpiexec or runs
+# on several threads; then the most processes times threads it runs at once (on_threads and the
+# runs of a test on 2 and 3 processes one after the other). Run with as many test threads as CPUs
+# (scripts/check.sh: those of PROC_CPUS), the tests together never take more CPUs than there are:
+# MPI processes poll while they wait for each other (MPICH never yields the CPU), so a process
+# which loses its CPU to another test stalls all the others. On 4 CPUs, a multigrid test on 3 MPICH
+# processes took 2 s alone and 214 s beside 3 busy processes, and in CI one timed out beside one
+# other test: on the runners of CI these tests run alone (the profile ci below). nextest lowers a
+# count above the test threads to them. Each of these tests is in one of the lists below and in
+# the list of the profile ci (scripts/tests/nextest_config.py checks that they agree).
+#
+# Every CPU: the default number of threads of the CLI is all of them.
+[[profile.default.overrides]]
+filter = "binary_id(slidesim::cli) & test(=summary_records_threads)"
+threads-required = "num-test-threads"
+priority = 100
+
+# 8: 2 processes of 4 threads.
 [[profile.default.overrides]]
 filter = """
-test(=parallel_on_2_processes) | test(=parallel_on_3_processes) \
-| test(=two_processes_match_one) | test(=abort_ends_every_process) \
-| test(=panic_ends_every_process) | test(=balanced_cells_match_unbalanced) \
-| test(=balance_evens_the_work) | test(=result_is_partition_independent) \
-| test(=process_without_points_counts_nothing) \
-| test(=write_failure_of_process_0_is_on_every_process) \
-| test(=failing_cell_block_agrees_on_2_processes) \
-| test(=panicking_cell_block_agrees_on_2_processes) \
-| (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
-| (binary_id(petsc::threads) & (test(=matrix_vecs_have_petsc_layouts) \
-                               | test(=direct_rows_bitwise_equal_coo))) \
+(binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
+| (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo))\
+"""
+threads-required = 8
+priority = 90
+
+# 4: 4 processes, 4 threads, or 2 processes of 2 threads.
+[[profile.default.overrides]]
+filter = """
+(binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
+                                | test(=transport_bitwise_across_threads))) \
+| (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \
+                               | test(=panicking_cell_block_agrees_on_2_processes) \
+                               | test(=batched_cells_bitwise_across_threads))) \
 | (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
                     | test(=vecops::tests::reductions_carry_nan_and_infinity) \
-                    | test(=agree::tests::error_agrees_on_2_processes) \
-                    | test(=components::tests::overlap_error_agrees_on_2_processes))) \
-| binary_id(slidesim::cli) | binary_id(test-support::mpiexec) \
-| (binary_id(slidesim::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
-                                  | test(=two_ranks_match_one_3d))) \
-| (binary_id(slidesim::driven) & (test(=driven_parity) | test(=cell_failure_in_pass_stops_all) \
-                                  | test(=unaccepted_step_is_an_error) \
-                                  | test(=driven_non_negative_on_2_processes) \
-                                  | test(=driven_non_negative_3d_on_2_processes) \
-                                  | test(=driven_bitwise_across_threads) \
-                                  | test(=transport_bitwise_across_threads) \
-                                  | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))\
+                    | test(=afc::tests::afc_bitwise_across_threads))) \
+| (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
+| (binary_id(parallel) & test(=tests::threads_count_includes_the_owner)) \
+| (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads))\
 """
-threads-required = "num-test-threads"
+threads-required = 4
 
-# The tests which run on several threads (`*_across_threads`, the failing cells on threads and the
-# pool of `crates/parallel`) one at a time: each takes as many CPUs as it has threads, and beside
-# another such test the threads of both would wait for CPUs.
-[test-groups]
-across-threads = { max-threads = 1 }
-
+# 3: 3 processes (the runs on 2 and then 3 among them), or 3 threads.
 [[profile.default.overrides]]
 filter = """
-test(/_across_threads$/) | (binary_id(parallel) & test(/threads_count_includes_the_owner$/)) \
-| test(=threaded_mat_mult_equals_petsc) | test(=threaded_step_keeps_petsc_on_owner) \
-| test(=vecops::tests::reductions_carry_nan_and_infinity) | test(=direct_rows_bitwise_equal_coo) \
-| test(/coo_values_bitwise_unchanged$/) \
-| test(=caught_panic_on_a_pool_thread_does_not_end_the_run) \
-| test(=failing_cell_block_names_the_cell_on_threads) \
-| test(=failing_cell_block_agrees_on_2_processes) \
-| test(=panicking_cell_block_is_the_error_on_threads) \
-| test(=panicking_cell_block_agrees_on_2_processes)\
+test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
+| (binary_id(cells::batched) & (test(=balance_evens_the_work) \
+                               | test(=process_without_points_counts_nothing) \
+                               | test(=failing_cell_block_names_the_cell_on_threads) \
+                               | test(=panicking_cell_block_is_the_error_on_threads))) \
+| (binary_id(simulation::result) & test(=result_is_partition_independent)) \
+| (binary_id(test-support::mpiexec) & test(=ranks_keep_the_cpus_of_their_launcher)) \
+| (binary_id(pde::multigrid) & test(=threaded_step_keeps_petsc_on_owner)) \
+| (binary_id(pde) & test(=operators::tests::coo_values_bitwise_unchanged)) \
+| (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
+| (binary_id(petsc::threads) & test(=threaded_mult_equals_petsc_across_threads)) \
+| (binary_id(slidesim::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
+                              | test(=compile_once_on_cold_cache) \
+                              | test(=toy_output_bytes_equal_across_threads))) \
+| (binary_id(slidesim::driven) & (test(=driven_parity) \
+                                  | test(=runs_on_three_processes_are_reproducible)))\
 """
-test-group = "across-threads"
+threads-required = 3
 
-# CI (`--profile ci`): the fast tests. The default profile, the full suite, runs locally before a
-# push (scripts/check.sh). Local only are, measured on the Open MPI leg of CI (4 CPUs):
+# 2: 2 processes, or 2 threads.
+[[profile.default.overrides]]
+filter = """
+test(=parallel_on_2_processes) \
+| (binary_id(pde::multigrid) & test(=two_processes_match_one)) \
+| (binary_id(petsc::basics) & (test(=abort_ends_every_process) \
+                              | test(=panic_ends_every_process))) \
+| (binary_id(simulation::result) & (test(=write_failure_of_process_0_is_on_every_process) \
+                                    | test(=extents_match_the_values) \
+                                    | test(=three_d_run_writes_result_2) \
+                                    | test(=three_d_refined_store_is_partition_independent))) \
+| (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
+| (binary_id(pde) & (test(=agree::tests::error_agrees_on_2_processes) \
+                    | test(=components::tests::overlap_error_agrees_on_2_processes) \
+                    | test(=vecops::tests::mdot_of_no_vectors))) \
+| (binary_id(slidesim::cli) & (test(=abort_keeps_the_monitor_output) \
+                              | test(=errors_on_every_process_end_without_abort) \
+                              | test(=mesh_command_on_two_processes_is_a_usage_error) \
+                              | test(=mesher_failure_on_process_0_stops_all) \
+                              | test(=outputs_of_an_earlier_run_are_removed) \
+                              | test(=refused_raster_leaves_the_output_untouched) \
+                              | test(=two_ranks_match_one) \
+                              | test(=two_ranks_match_one_with_perfusion) \
+                              | test(=unknown_tag_fails_cleanly))) \
+| (binary_id(slidesim::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
+                                  | test(=two_ranks_match_one_3d))) \
+| (binary_id(slidesim::driven) & (test(=cell_failure_in_pass_stops_all) \
+                                  | test(=unaccepted_step_is_an_error) \
+                                  | test(=driven_non_negative_on_2_processes) \
+                                  | test(=driven_non_negative_3d_on_2_processes)))\
+"""
+threads-required = 2
+
+# The longest tests first (30 s and more, measured on 10 test threads), so that the suite does not
+# end with one of them running alone; the others after them in the order of their binaries.
+[[profile.default.overrides]]
+filter = """
+(binary_id(pde::prism) & test(=prism_flow_matches_2d)) \
+| (binary_id(slidesim::cli) & (test(=slide_field_spt_runs) | test(=result_carries_the_slide) \
+                              | test(=lobule_spt_runs))) \
+| (binary_id(slidesim::coupled) & test(/_on_generated_lobule$/)) \
+| (binary_id(slidesim::driven) & (test(=channel_parallel_tube_high_peclet) \
+                                  | test(=driven_conservation_on_generated_lobule) \
+                                  | test(=driven_non_negative_3d) \
+                                  | test(=reference_finds_a_safe_pass) \
+                                  | test(=channel_parallel_tube) | test(=driven_non_negative))) \
+| binary_id(slidesim::prism) \
+| (binary_id(pde::flow) & test(=conservative_velocity_order)) \
+| (binary_id(mesher) & test(=mmg::tests::optimize_improves_a_cut_and_keeps_its_wall)) \
+| (binary_id(pde::multigrid) & test(=iterations_bounded)) \
+| (binary_id(pde::advection) & test(=no_advection_defect_with_conservative_velocity_3d)) \
+| (binary_id(pde::positivity) & test(=steep_front_stays_non_negative_3d)) \
+| (binary_id(simulation::simulation) & test(=mesh_override_matches_generated)) \
+| (binary_id(simulation::result) & test(=three_d_refined_store_is_partition_independent)) \
+| (binary_id(slidesim::simulation) & test(=simulation_matches_cli))\
+"""
+priority = 50
+
+# The heavy sweeps of the mesher (ignored; a release step of scripts/check.sh), the longest first:
+# the default slab of one lobule (more than 3 min), then the edge specs at each height.
+[[profile.default.overrides]]
+filter = "binary_id(mesher::volume) & test(=lobule_3d_quality_heavy)"
+priority = 50
+
+[[profile.default.overrides]]
+filter = "binary_id(mesher::volume) & test(/^edge_specs_mesh_or_refuse_at_height_/)"
+priority = 40
+
+# The fast tests (`--profile fast`, `scripts/check.sh --fast`, after each change; CI runs them in
+# the profile ci below). The default profile, the full suite, runs locally before a pull request
+# (scripts/check.sh). Local only are, measured on the Open MPI leg of CI (4 CPUs):
 # - the runs on 3 processes: every binary which has one also runs the same test on 2 processes
 #   (the MPI path of the code, the communication between ranks and their agreement);
 # - the tests which take more than 10 s there: the quality sweeps of the mesher (35 to 60 s
@@ -91,10 +175,14 @@ test-group = "across-threads"
 #   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
 #   locally; its conservation, front, outputs and errors stay, on the toy lobule and on the tiny
 #   3D lobule, 6 to 8 s each locally; its non-negativity there, 13 to 25 s, does not).
+# - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
+#   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
+#   process).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
-# local of the others, 1.18), and most of the time of the tests which run alone.
-[profile.ci]
+# local of the others, 1.18), and most of the time of the tests which start mpiexec (alone on the
+# 4 CPUs of a runner).
+[profile.fast]
 default-filter = """
 not (
     test(=parallel_on_3_processes)
@@ -117,7 +205,8 @@ not (
                                    | test(=transport_bitwise_across_threads) \
                                    | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
-  | (binary_id(simulation::result) & test(=result_is_partition_independent))
+  | (binary_id(simulation::result) & (test(=result_is_partition_independent) \
+                                     | test(/^three_d_/)))
   | (binary_id(pde::flow) & (test(=pressure_order_on_tagged_mesh) \
                              | test(=conservative_velocity_order)))
   | (binary_id(pde::multigrid) & (test(=iterations_bounded) \
@@ -127,5 +216,72 @@ not (
      & test(=parallel_on_2_processes))
 )
 """
-# Every failure of a run, not only the first.
+
+# CI: the fast tests, every failure of a run (not only the first), and on its runners (4 CPUs or
+# fewer) every test which takes more than one CPU alone: the lists of the default profile above,
+# joined, in their order (scripts/tests/nextest_config.py checks it).
+[profile.ci]
+inherits = "fast"
 fail-fast = false
+
+[[profile.ci.overrides]]
+filter = """
+(binary_id(slidesim::cli) & test(=summary_records_threads)) \
+| ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
+   | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo))) \
+| ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
+                                   | test(=transport_bitwise_across_threads))) \
+   | (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \
+                                  | test(=panicking_cell_block_agrees_on_2_processes) \
+                                  | test(=batched_cells_bitwise_across_threads))) \
+   | (binary_id(pde) & (test(=vecops::tests::vec_ops_bitwise_across_threads) \
+                       | test(=vecops::tests::reductions_carry_nan_and_infinity) \
+                       | test(=afc::tests::afc_bitwise_across_threads))) \
+   | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
+   | (binary_id(parallel) & test(=tests::threads_count_includes_the_owner)) \
+   | (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads))) \
+| (test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
+   | (binary_id(cells::batched) & (test(=balance_evens_the_work) \
+                                  | test(=process_without_points_counts_nothing) \
+                                  | test(=failing_cell_block_names_the_cell_on_threads) \
+                                  | test(=panicking_cell_block_is_the_error_on_threads))) \
+   | (binary_id(simulation::result) & test(=result_is_partition_independent)) \
+   | (binary_id(test-support::mpiexec) & test(=ranks_keep_the_cpus_of_their_launcher)) \
+   | (binary_id(pde::multigrid) & test(=threaded_step_keeps_petsc_on_owner)) \
+   | (binary_id(pde) & test(=operators::tests::coo_values_bitwise_unchanged)) \
+   | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
+   | (binary_id(petsc::threads) & test(=threaded_mult_equals_petsc_across_threads)) \
+   | (binary_id(slidesim::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
+                                 | test(=compile_once_on_cold_cache) \
+                                 | test(=toy_output_bytes_equal_across_threads))) \
+   | (binary_id(slidesim::driven) & (test(=driven_parity) \
+                                     | test(=runs_on_three_processes_are_reproducible)))) \
+| (test(=parallel_on_2_processes) \
+   | (binary_id(pde::multigrid) & test(=two_processes_match_one)) \
+   | (binary_id(petsc::basics) & (test(=abort_ends_every_process) \
+                                 | test(=panic_ends_every_process))) \
+   | (binary_id(simulation::result) & (test(=write_failure_of_process_0_is_on_every_process) \
+                                       | test(=extents_match_the_values) \
+                                       | test(=three_d_run_writes_result_2) \
+                                       | test(=three_d_refined_store_is_partition_independent))) \
+   | (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
+   | (binary_id(pde) & (test(=agree::tests::error_agrees_on_2_processes) \
+                       | test(=components::tests::overlap_error_agrees_on_2_processes) \
+                       | test(=vecops::tests::mdot_of_no_vectors))) \
+   | (binary_id(slidesim::cli) & (test(=abort_keeps_the_monitor_output) \
+                                 | test(=errors_on_every_process_end_without_abort) \
+                                 | test(=mesh_command_on_two_processes_is_a_usage_error) \
+                                 | test(=mesher_failure_on_process_0_stops_all) \
+                                 | test(=outputs_of_an_earlier_run_are_removed) \
+                                 | test(=refused_raster_leaves_the_output_untouched) \
+                                 | test(=two_ranks_match_one) \
+                                 | test(=two_ranks_match_one_with_perfusion) \
+                                 | test(=unknown_tag_fails_cleanly))) \
+   | (binary_id(slidesim::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
+                                     | test(=two_ranks_match_one_3d))) \
+   | (binary_id(slidesim::driven) & (test(=cell_failure_in_pass_stops_all) \
+                                     | test(=unaccepted_step_is_an_error) \
+                                     | test(=driven_non_negative_on_2_processes) \
+                                     | test(=driven_non_negative_3d_on_2_processes))))\
+"""
+threads-required = "num-test-threads"

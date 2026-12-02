@@ -1,4 +1,4 @@
-// The page of the renderer's end-to-end tests: a result/1 store drawn by the renderer, driven
+// The page of the renderer's end-to-end tests: a result/2 store drawn by the renderer, driven
 // by the tests through `window.harness`.
 import type { ColormapName } from '../../src/gpu/colormap'
 import { cellIndexOfTriangles, perTriangle } from '../../src/gpu/geometry'
@@ -18,6 +18,14 @@ export interface Harness {
   field(id: string, t: number, colormap: ColormapName, range: Range): Promise<[number, number]>
   /** Draws cell value `name` at time index `t`, as `field`. */
   cells(name: string, t: number, colormap: ColormapName, range: Range): Promise<[number, number]>
+  /**
+   * The slice of a 3D store at `x[axis] = position` um, drawn: the plane settled and its cut
+   * tetrahedra.
+   */
+  slice(
+    axis: 0 | 1 | 2,
+    position: number,
+  ): Promise<{ plane: { axis: number; position: number }; slots: number } | undefined>
   /** Zooms by `factor` about the canvas point `px` (CSS px), then draws. */
   zoom(px: [number, number], factor: number): Promise<void>
   /** Sets the layers, then draws. */
@@ -165,6 +173,12 @@ window.harness = {
     renderer.setColormap(colormap, lohi)
     await renderer.draw()
     return lohi
+  },
+  async slice(axis, position) {
+    const { renderer } = ready()
+    renderer.setSlice({ axis, position })
+    await renderer.draw()
+    return renderer.sliced()
   },
   async zoom(px, factor) {
     const { renderer } = ready()

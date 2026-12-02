@@ -438,7 +438,8 @@ a `wasm32-wasip1-threads` build. Results are bitwise identical for every thread 
   - `scripts/deps/build-wasi.sh`, for a second sysroot target `wasm32-wasip1-threads` with
     `-pthread` (PETSc, libCEED, Mmg, f2cblaslapack);
   - `scripts/wasm/build.sh`, for both artifacts: `slidesim.wasm` and `slidesim-threads.wasm`,
-    the latter with `--shared-memory --max-memory=2147483648` and the threads reactor
+    the latter with `--shared-memory --max-memory=4294967296` (the whole 4 GiB of wasm32, as
+    the build without threads may use) and the threads reactor
     `crt1-reactor.o`;
   - `deps/versions.env` (cache keys), the CI workflows (both builds, both cached);
   - `wasm/host`, so the wasmtime host runs the threads build with wasi-threads;

@@ -38,6 +38,5 @@ whose engine links SUNDIALS (BSD-3-Clause) and parts of SuiteSparse (KLU and BTF
 LGPL-2.1-or-later; AMD and COLAMD: BSD-3-Clause); its
 [licenses page](https://matthiaskoenig.github.io/sbmlsim-core/licenses/) has the details.
 
-The 3D octree meshes planned for a later milestone need p4est (GPL-2.0-or-later); it will be
-linked only in an optional `octree` feature build, whose binaries are GPL. The default builds
-stay MIT.
+No dependency is under the GPL. Every build of slidesim (native and in the browser, 2D and 3D)
+is MIT, with its dependencies under the licenses above. The 3D meshes are cut by the same Mmg.

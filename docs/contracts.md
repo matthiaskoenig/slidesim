@@ -3,7 +3,7 @@
 slidesim reads three versioned contracts and writes two more. Each has one Rust definition
 (serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
 and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
-`schemas/study-1.schema.json`), and writes `result/1` (`schemas/result-1.schema.json`) and
+`schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
 `summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and `polygons/1`
 against a copy of the schema, which its tests validate the files against. Unknown keys are
 errors in all of them.
@@ -40,7 +40,7 @@ the tissue.
 | Key | Meaning |
 | --- | --- |
 | `version` | exactly `scene/1` |
-| `dimension` | 2 or 3; the solvers take 2D triangle meshes until part B of the 3D work. A scene of dimension 3 takes a `gmsh`, `lobules` or `vessels` mesh (not `polygons`) and no `maps` |
+| `dimension` | 2 or 3; the solvers take triangles in 2D and tetrahedra in 3D. A scene of dimension 3 takes a `gmsh`, `lobules` or `vessels` mesh (not `polygons`) and no `maps` |
 | `units.length` | `um`, the only unit of the mesh coordinates |
 | `mesh` | where the mesh comes from, by `format`: `gmsh`, `polygons`, `lobules` or `vessels`, see below |
 | `maps` | raster maps over the tissue (optional), see below |
@@ -59,7 +59,7 @@ pixel j along an axis covers the level-0 pixels `j 2^k` to `j 2^k + 2^k - 1`, so
 `(j 2^k + (2^k - 1) / 2) * um_per_px`, and its pixel (0, 0) is centred `(2^k - 1) / 2` level-0
 pixels from the um origin. This is not the `origin_um` of a map, which is the centre of the map's
 own pixel (0, 0). A scene without `slide` has no slide frame, and neither has its result. The
-slidesim run copies `slide` verbatim into the `result/1` attributes.
+slidesim run copies `slide` verbatim into the `result/2` attributes.
 
 The three slide fields of `testdata/studies/slide_fields/` (`000mg_m1`, `281mg_m1`, `500mg_m1`)
 carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025, the
@@ -246,7 +246,7 @@ solvers.
 | `cells` | optional: a cell model on the elements, coupled to the fields |
 | `time` | `end` (s), `dt` (s, the first step if adaptive), `adaptive` (default false), `outputs` (s, required: at least one time, strictly increasing, the first >= 0 and the last equal to `end`; output index 0 is the state at the first time, the initial state when it is 0) |
 | `mesh` | `refinements`: the number of uniform refinements of the scene's mesh (default 0) |
-| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/1`](#result1): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
+| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/2`](#result2): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
 | `solver` | `linear_rtol`: the relative tolerance of the linear solves of the transport, in (0, 1), default 1e-10 (the residual of each solve reduced by it; with fixed steps the time integration has no error estimate to derive it from, so the study sets it; `-ksp_rtol` in `petsc_options` overrides it); `petsc_options`: a PETSc options string, for example `-ksp_type cg -pc_type jacobi` |
 
 ### Coefficients
@@ -339,37 +339,49 @@ before the first step otherwise), and outflow tags without a condition are free 
 The linked fields and the maps named by `parameters` must exist (checked with the study); the
 `outputs` are checked against the compiled model at the start of the run.
 
-## result/1
+## result/2
 
-What a viewer reads from a finished run: the Zarr v3 store `result.zarr` (zstd compression). Its
-root attributes are the `ResultMeta` JSON (schema `schemas/result-1.schema.json`, checked by
-`ResultMeta::check`). Units: length um, time s, concentration mM. It holds triangles: a run on a 3D
-mesh writes no `result.zarr`, only its VTU files and `summary.json`.
+What a viewer reads from a run: the Zarr v3 store `result.zarr` (zstd compression) of a 2D or a
+3D mesh. Its root attributes are the `ResultMeta` JSON (schema `schemas/result-2.schema.json`,
+checked by `ResultMeta::check`). Units: length um, time s, concentration mM. `dim` below is the
+`dimension` of the attributes: 2 (triangles) or 3 (tetrahedra). A store of `result/1` (2D only,
+written before 3D results) is refused by every reader: rerun the study.
 
 | Array | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
 | `time` | f64 | `[T]` | all | output times in s |
-| `mesh/vertices` | f64 | `[V, 2]` | all | vertex coordinates in um |
-| `mesh/triangles` | u32 | `[N, 3]` | all | vertex indices, counterclockwise |
-| `mesh/element` | u64 | `[N]` | all | coarse element id of each finest triangle |
-| `mesh/tags/<name>` | u32 | `[k]` or `[k, 2]` | all | area tag: triangle indices; edge tag: vertex index pairs |
+| `mesh/vertices` | f64 | `[V, dim]` | all | vertex coordinates in um |
+| `mesh/cells` | u32 | `[N, dim + 1]` | all | vertex indices of each triangle or tetrahedron |
+| `mesh/element` | u64 | `[N]` | all | coarse element id of each finest cell |
+| `mesh/tags/<name>` | u32 | `[k]` | all | a tag of the cells (`dim == dimension`): their indices |
+| `mesh/facets/<name>` | u32 | `[k, dim]` | all | a tag of the facets (`dim == dimension - 1`; edges in 2D, triangles in 3D): the vertex indices of each |
 | `fields/<id>` | f64 | `[T, V]` | `[1, V]` | P1 nodal values on the finest mesh |
 | `cells/element` | u64 | `[C]` | all | coarse element ids that hold cells |
 | `cells/<value>` | f64 | `[T, C]` | `[1, C]` | per-element cell value |
-| `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
+| `extents/fields/<id>` | f64 | `[T, 2]` | `[T, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
+| `extents/cells/<value>` | f64 | `[T, 2]` | `[T, 2]` | the same of `cells/<value>` |
+| `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
-undistributed mesh, the id of a finest triangle is `(coarse << (2 * level)) | child bits`. The
-canonical mesh holds the finest triangles sorted by that fine id, the vertices numbered by first
-appearance in that order, and `mesh/element` the coarse id of each triangle. A run on any number of
+undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
+canonical mesh holds the finest cells sorted by that fine id, the vertices numbered by first
+appearance in that order, and `mesh/element` the coarse id of each cell. A run on any number of
 processes writes the same arrays.
 
-Each triangle starts at its vertex with the smallest x (of two with the same x, the smaller y)
-and runs counterclockwise. An area tag holds the indices of its triangles ascending; an edge tag
-holds its edges as vertex index pairs `[min, max]`, the pairs ascending. A tag of dimension 0
-(points) is not written: no array and no entry of `tags`. `cells/element` is ascending; a study
-without cells has an empty `cells/element` (shape `[0]`) and no `cells/<value>`. The rows of
-`fields/<id>` and `cells/<value>` hold the fill value NaN until their output time is written:
+Each cell starts at its vertex with the smallest coordinates (by x, then y, then z). A triangle
+runs counterclockwise; the other three vertices of a tetrahedron follow by their coordinates, the
+last two swapped where that makes its volume `(b - a) x (c - a) . (d - a)` negative, so every
+tetrahedron `[a, b, c, d]` has a positive volume. A tag of the cells holds their indices
+ascending; a tag of the facets holds each facet as its vertex indices ascending (pairs
+`[min, max]` in 2D, triples in 3D), the facets ascending. A tag of a lower dimension (points; in 3D
+also edges) is not written: no array and no entry of `tags`. `cells/element` is ascending; a
+study without cells has an empty `cells/element` (shape `[0]`) and no `cells/<value>`. The
+extent of an output time is the smallest and the largest finite value of the row, `[NaN, NaN]`
+for a row without one: a viewer scales its colours over all times from the extents without
+reading the rows; the extents of an array are one chunk of all `T` rows, which `slidesim run`
+replaces whole at each output time (by a rename, before it raises `written`), so a viewer reads
+the range of all times of a layer in one request. The rows of `fields/<id>`, `cells/<value>` and
+their extents hold the fill value NaN until their output time is written:
 `slidesim run` writes each output time as it reaches it (the chunks first, then `written`, whose
 root attributes replace the old ones by a rename), so a viewer may read a store while the run goes
 on. That order holds against a crash of the process: a store left by a run which ended early is
@@ -397,33 +409,37 @@ pixel of level 0, the triangle it lies in (4 bytes) and each output time the pyr
 pixels more than 3 GB, so a raster near the cap needs a machine with that much memory on
 process 0.
 
-The mesh is limited to about 40 million finest triangles: the writer gathers the canonical mesh
-onto process 0 (`Mesh::canonical`, about 44 bytes per triangle with its vertices and tags), and
-MPI counts the bytes of a gather in a 32-bit integer (2 GiB). A larger mesh is an error.
+The mesh is limited to about 40 million finest cells: the writer gathers the canonical mesh onto
+process 0 (`Mesh::canonical`, about 44 bytes per triangle or tetrahedron with its vertices and
+tags), and MPI counts the bytes of a gather in a 32-bit integer (2 GiB). A larger mesh is an
+error.
 
 Attributes (`ResultMeta`):
 
 | Key | Meaning |
 | --- | --- |
-| `version` | `result/1` |
+| `version` | `result/2` |
 | `study`, `scene` | the files the run was made from: their file names, without directories (no path of the machine) |
+| `dimension` | the dimension of the mesh: 2 (triangles) or 3 (tetrahedra) |
 | `refinements` | uniform refinements beyond the coarse mesh |
 | `times` | output times in s, strictly increasing (the `time` array) |
 | `written` | time indices written so far; an index `t < written` is complete and readable alone |
 | `complete` | the run finished; implies `written == times.len()` |
 | `fields` | `{id, units}` of every `fields/<id>`, ids unique, units `mM` |
 | `cell_values` | the names of the `cells/<value>` arrays |
-| `tags` | `{name, dim}` of every `mesh/tags/<name>`: `dim` 2 area, 1 edge; sorted by name (the same on any number of processes) |
+| `tags` | `{name, dim}` of every tag: `dim == dimension` a tag of the cells (`mesh/tags/<name>`), `dim == dimension - 1` a tag of the facets (`mesh/facets/<name>`); sorted by name (the same on any number of processes) |
 | `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
-| `raster` | optional `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
+| `raster` | optional, 2D only, `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
 
 ### Live API
 
-The browser build exposes the same arrays for a running simulation; the declarations are in
+The browser build exposes the same arrays for a running simulation of a 2D or a 3D scene, but the
+extents, which a caller takes from the rows it holds; the declarations are in
 `wasm/js/slidesim.d.ts` (type check: `npm run typecheck --prefix wasm/js`, TypeScript 5.6.3 of
 its lock), implemented by `wasm/js/slidesim.mjs`. `createSimulation(options)` resolves to a
-`Simulation` whose `mesh` holds `mesh/vertices`, `mesh/triangles`, `mesh/element` and
-`mesh/tags/*`, `times` is the `time` array and `meta` the `ResultMeta`. `step()` advances to the
+`Simulation` whose `mesh` holds `dimension`, `mesh/vertices`, `mesh/cells`, `mesh/element`,
+`mesh/tags/*` (as `tags`) and `mesh/facets/*` (as `facets`), `times` is the `time` array and
+`meta` the `ResultMeta`. `step()` advances to the
 next output time and returns its index (`null` when done); `field(id)` is `fields/<id>` at the
 current time index, `cellIds` is `cells/element` and `cellValues(name)` is `cells/<name>` at the
 current time index. The arrays are copies the caller owns.
@@ -435,13 +451,16 @@ values at index 0, and `meta.written == 1`. Each `step()` advances to the next o
 returns it (the first `step()` returns 1) and `null` when there is none left; then
 `meta.complete` is true, and the simulation stays at the last output time, which `study/1` makes
 `time.end`: `time` is the last of `times`, and `field()` and `cellValues()` return the values of
-the last index. `written` is the number of output times reached so far, as in `result/1` where an
+the last index. `written` is the number of output times reached so far, as in `result/2` where an
 index `t < written` is complete. `meshQuality()` is the quality report of a generated mesh, `null`
 for a loaded mesh, and `log()` the array `log` (the lines of the steps of the mesher of 3D
 lobules and the quality line of a generated mesh).
-`lobuleScene(params, tags)` builds a lobule `scene/1`; the tag names are supplied by the caller
+`lobuleScene(params, tags)` builds a 2D lobule `scene/1`; the tag names are supplied by the caller
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
 and the map `zonation`); slidesim fixes no names.
+
+`memoryBytes` is the size of the simulation's wasm memory now, its peak so far (a wasm memory
+never shrinks).
 
 `summary()` is the `summary.json` of the run so far; its `phases` are the wall time of the run in
 each phase (`setup`, `pressure`, `transport`, `exchange`, `cells`, `output`, in s).
@@ -455,14 +474,14 @@ of a worker, which `step()` throws as an `Error` naming the worker) is refused, 
 caller makes a new one. `stats()` counts the calls of `advance` (`pooled + local`), the pooled
 points and seconds; `terminate()` ends the workers.
 
-`CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host
-creates for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error`
-naming the cap: an error of slidesim when PETSc's allocation failed (the simulation stays
-usable), a trap when Rust's or libCEED's did (the simulation is unusable). Mmg's own cap of 2 GiB
-in wasm, below, holds above it. Each simulation has its own instance of `slidesim.wasm` and its
-own memory, so a trap ends only the simulation it happened in. The getters of a `Simulation`
-throw after a trap and after `free()` like its methods; `mesh` is the simulation's own arrays,
-the same on every access (not copies).
+`CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host creates
+for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error` naming the
+cap: an error of slidesim when PETSc's allocation failed (the simulation stays usable), a trap when
+Rust's or libCEED's did (the simulation is unusable); it holds for Mmg too (below). Without it the
+engine's limit holds, at most the 4 GiB of wasm32. Each simulation has its own instance of
+`slidesim.wasm` and its own memory, so a trap ends only the simulation it happened in. The getters
+of a `Simulation` throw after a trap and after `free()` like its methods; `mesh` is the simulation's
+own arrays, the same on every access (not copies).
 
 Under the live API lies the C ABI of `slidesim.wasm` (`crates/slidesim-wasm`, a WASI reactor,
 `_initialize` first), over its memory, pointers and lengths `u32` byte offsets and counts. The
@@ -497,16 +516,16 @@ evaluates the targets of the assignment rules in `cells.outputs`). The kernel is
 `kernel/2` of sbmlsim-core (0.44.0 and later; a `kernel/1` is refused), compiled with the
 linked species of `cells.species` driven (`compileKernel(sbml, { driven })`); a kernel which
 drives other species, or none, is refused.
-The arrays are the names of `result/1`, little endian (`fields/<id>`, `cells/<value>` and
-`raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written` and `complete` as
-above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs) as JSON, and
-`log`: what the simulation reported, UTF-8, one line each (the lines of the steps of the mesher
-of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints); slidesim
-writes nothing to stdout or stderr.
+The arrays are the names of `result/2` but the extents, little endian (`fields/<id>`,
+`cells/<value>` and `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written`
+and `complete` as above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs)
+as JSON, and `log`: what the simulation reported, UTF-8, one line each (the lines of the steps of
+the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints);
+slidesim writes nothing to stdout or stderr.
 A memory growth past the host's cap fails the call (a trap or an error); Mmg, the remesher of the
-mesher, caps itself at 2 GiB in wasm (a constant of
-`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`; PETSc's adaptor sets no
-`MMG2D_IPARAM_mem`), so a lower cap of the host is the one that holds.
+mesher, allows itself the whole 4 GiB address space in wasm
+(`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`), so the host's cap is the one that
+holds for it too.
 
 After a trap of `slidesim.wasm` (a panic, an allocation past the host's cap) the instance must be
 discarded with every simulation in it: the trap leaves slidesim in the middle of a call (its state

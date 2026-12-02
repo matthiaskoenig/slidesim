@@ -6,13 +6,13 @@
 -->
 <script setup lang="ts">
 import { computed } from 'vue'
-import { formatPosition, formatQuantity } from './format'
+import { formatQuantity, formatWhere } from './format'
 import type { ProbeRow } from './types'
 
 const props = defineProps<{
   rows: ProbeRow[]
-  /** Where the pointer is, um. */
-  um: [number, number] | undefined
+  /** Where the pointer is, um (x, y, and z on a 3D result's slice). */
+  um: readonly number[] | undefined
   /** The time of the values. */
   time: string
 }>()
@@ -21,7 +21,7 @@ const shown = computed(() => props.rows.some((row) => row.value !== undefined))
 const where = computed(() => {
   if (!props.um) return 'Point at the mesh'
   if (!shown.value) return 'Off the mesh'
-  return `x ${formatPosition(props.um[0])}, y ${formatPosition(props.um[1])} µm`
+  return formatWhere(props.um)
 })
 </script>
 

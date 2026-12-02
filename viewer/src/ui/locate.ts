@@ -1,14 +1,18 @@
 // The triangle under a point of the mesh, for the probe: a uniform grid of buckets over the
 // mesh's box, each holding the triangles whose box meets it, so that a lookup tests a few
-// triangles whatever the size of the mesh.
+// triangles whatever the size of the mesh. (The tetrahedron at a point of a 3D mesh:
+// slice/locate3d.ts.)
 import type { Mesh } from '../source/types'
 
-/** A point of the mesh: its triangle, and its barycentric weights of the triangle's corners. */
+/**
+ * A point of the mesh: its cell (a triangle, or a tetrahedron in 3D), and its barycentric
+ * weights of the cell's corners.
+ */
 export interface Hit {
-  triangle: number
+  cell: number
   /** The corners' vertex indices. */
-  corners: [number, number, number]
-  weights: [number, number, number]
+  corners: readonly number[]
+  weights: readonly number[]
 }
 
 /** Relative slack of the inside test: a point on an edge belongs to both triangles. */
@@ -24,8 +28,8 @@ export class Locator {
   private readonly starts: Uint32Array
   private readonly items: Uint32Array
 
-  constructor(private readonly mesh: Pick<Mesh, 'vertices' | 'triangles'>) {
-    const { vertices, triangles } = mesh
+  constructor(private readonly mesh: Pick<Mesh, 'vertices' | 'cells'>) {
+    const { vertices, cells: triangles } = mesh
     const N = triangles.length / 3
     let minX = Infinity
     let minY = Infinity
@@ -85,7 +89,7 @@ export class Locator {
   }
 
   private test(k: number, x: number, y: number): Hit | undefined {
-    const { vertices, triangles } = this.mesh
+    const { vertices, cells: triangles } = this.mesh
     const a = triangles[3 * k] ?? 0
     const b = triangles[3 * k + 1] ?? 0
     const c = triangles[3 * k + 2] ?? 0
@@ -104,12 +108,12 @@ export class Locator {
     const wc = (bx * py - by * px) / det
     const wa = 1 - wb - wc
     if (wa < -SLACK || wb < -SLACK || wc < -SLACK) return undefined
-    return { triangle: k, corners: [a, b, c], weights: [wa, wb, wc] }
+    return { cell: k, corners: [a, b, c], weights: [wa, wb, wc] }
   }
 
   /** The buckets of triangle k's box: [c0, r0, c1, r1], inclusive. */
   private span(k: number): [number, number, number, number] {
-    const { vertices, triangles } = this.mesh
+    const { vertices, cells: triangles } = this.mesh
     let minX = Infinity
     let minY = Infinity
     let maxX = -Infinity
@@ -137,7 +141,7 @@ export class Locator {
 
 /** The P1 value of nodal `values` at `hit`. */
 export function interpolate(hit: Hit, values: Float64Array): number {
-  const [a, b, c] = hit.corners
-  const [wa, wb, wc] = hit.weights
-  return wa * (values[a] ?? NaN) + wb * (values[b] ?? NaN) + wc * (values[c] ?? NaN)
+  let sum = 0
+  hit.corners.forEach((v, k) => (sum += (hit.weights[k] ?? NaN) * (values[v] ?? NaN)))
+  return sum
 }
