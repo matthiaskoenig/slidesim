@@ -441,7 +441,7 @@
     },
     "Perfusion": {
       "additionalProperties": false,
-      "description": "Darcy perfusion: the pressure field `p` solves `div(K grad p) = 0` with the pressures of\n`boundaries`; the flow is `u = -(K / viscosity) grad p`, with `K` anisotropic: `k_along`\nalong the direction of the `direction` map, `k_across` across it.",
+      "description": "Darcy perfusion: the pressure field `p` solves `div(K grad p) = 0` with the pressures of\n`boundaries`; the flow is `u = -(K / viscosity) grad p`, with `K` anisotropic: `k_along`\nalong the direction of the `direction` map, `k_across` across it. Without a `direction`\nthere is no map to orient `K` along and it is isotropic `k_across * I`, which is what a\nscene with no maps (every scene of dimension 3 but the lobules) has to use.",
       "properties": {
         "boundaries": {
           "description": "Pressure boundary conditions by mesh tag, at least one, with unique tags.",
@@ -452,7 +452,15 @@
           "type": "array"
         },
         "direction": {
-          "$ref": "#/$defs/Direction"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Direction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The map whose gradient orients `K`. Left out, `K` is isotropic `k_across * I` and\n`k_along` is not used."
         },
         "k_across": {
           "anyOf": [
@@ -536,7 +544,7 @@
               "type": "object"
             }
           ],
-          "description": "Permeability along the flow direction in um^2, must be > 0."
+          "description": "Permeability along the flow direction in um^2, must be > 0. Required with `direction`\nand refused without it, because nothing else reads it."
         },
         "viscosity": {
           "description": "Dynamic viscosity in Pa*s, must be > 0.",
@@ -547,9 +555,7 @@
       },
       "required": [
         "viscosity",
-        "k_along",
         "k_across",
-        "direction",
         "boundaries"
       ],
       "type": "object"

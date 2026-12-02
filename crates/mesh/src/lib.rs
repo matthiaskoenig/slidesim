@@ -215,7 +215,7 @@ impl Mesh {
     ) -> Result<Mesh, MeshError> {
         let path = match &scene.mesh {
             MeshSource::Gmsh { path } => path,
-            MeshSource::Polygons { .. } | MeshSource::Lobules(_) => {
+            MeshSource::Polygons { .. } | MeshSource::Lobules(_) | MeshSource::Vessels(_) => {
                 return Mesh::generate(petsc, scene, refinements, log);
             }
         };
@@ -656,6 +656,219 @@ pub fn mesh_serial(
             Ok((
                 GeneratedMesh::Triangles(mesh),
                 MeshQuality::Triangles(quality),
+            ))
+        }
+        #[cfg(not(feature = "vessels"))]
+        MeshSource::Vessels(spec) => Err(mesher(format!(
+            "cannot mesh the vessel trees {}: this build of slidesim has no vessels support",
+            spec.path.display()
+        ))),
+        #[cfg(feature = "vessels")]
+        MeshSource::Vessels(spec) => {
+            let cannot = |e: &dyn std::fmt::Display| {
+                mesher(format!(
+                    "cannot mesh the vessel trees {}: {e}",
+                    spec.path.display()
+                ))
+            };
+            if scene.dimension != 3 {
+                return Err(mesher(format!(
+                    "the vessel trees {} are 3D, but the scene has dimension {}",
+                    spec.path.display(),
+                    scene.dimension
+                )));
+            }
+            let set = vessels::VesselTrees::load(&spec.path).map_err(|e| cannot(&e))?;
+            // Point terminals carve nothing, so they ask for no bead radius at all.
+            let bead_um = match spec.terminals {
+                contracts::TerminalKind::Beads => {
+                    Some(vessels::bead_radius(&spec.size).map_err(|e| cannot(&e))?)
+                }
+                contracts::TerminalKind::Points => None,
+            };
+            let trees = vessels::Vessels::new(&set, spec.radius_cutoff_um, bead_um)
+                .map_err(|e| cannot(&e))?;
+            let domain = trees.domain(spec).map_err(|e| cannot(&e))?;
+
+            // What the vessels cost, reported rather than compensated: the volume of the lumina
+            // the mesh does not hold, and the terminals which carry no condition of their own.
+            // Printed before the mesher's own lines, because it is what the mesher is about to
+            // spend its time on.
+            let [lo, hi] = spec.bounds_um;
+            let block_mm3 = (0..3).map(|k| (hi[k] - lo[k]) / 1e3).product::<f64>();
+            let of_tree = |tree: vessels::TreeId| {
+                let mine: Vec<usize> = (0..trees.terminals().len())
+                    .filter(|&i| trees.terminals()[i].tree == tree)
+                    .collect();
+                mesher::TerminalReport {
+                    tree: tree.letter().to_string(),
+                    listed: mine.len(),
+                    unmeshed_branch: (mine.iter())
+                        .filter(|&&i| trees.terminals()[i].unmeshed_branch)
+                        .count(),
+                    // Filled once the mesh is there, with the rows.
+                    with_face: 0,
+                    swallowed: mine.iter().filter(|&&i| trees.is_swallowed(i)).count(),
+                    clipped: (mine.iter())
+                        .filter(|&&i| trees.is_clipped(i, spec.bounds_um))
+                        .count(),
+                    coincident: mine.iter().filter(|&&i| trees.is_coincident(i)).count(),
+                }
+            };
+            let mut report = mesher::VesselReport {
+                union_mm3: trees.union_volume_um3() / 1e9,
+                beads_mm3: trees.bead_volume_um3() / 1e9,
+                unmeshed_mm3: trees.unmeshed_volume_um3() / 1e9,
+                below_cutoff: trees.dropped_below_cutoff(),
+                unreachable: trees.unreachable(),
+                // The biliary tree is closed and has no terminal, so it has no line.
+                terminals: [vessels::TreeId::A, vessels::TreeId::P, vessels::TreeId::V]
+                    .map(of_tree)
+                    .to_vec(),
+                // The anatomy the mesh does not hold: every segment of every tree, for the
+                // vessel file a viewer draws beside it.
+                segments: (trees.segments())
+                    .map(|segment| mesher::SegmentRow {
+                        tree: segment.tree.letter().to_string(),
+                        a_um: segment.capsule.a,
+                        b_um: segment.capsule.b,
+                        radius_um: segment.capsule.r,
+                        meshed: segment.meshed,
+                        pressure_pa: segment.pressure_pa,
+                    })
+                    .collect(),
+                // Filled once the mesh is there: a bead's area is the area of the faces it
+                // carries, which only the meshed boundary knows.
+                rows: Vec::new(),
+            };
+            // A bead clause only where beads are carved: with point terminals the carved volume
+            // is the lumen alone, and a "0 mm^3 of it bead" would say nothing.
+            let beads_clause = match bead_um {
+                Some(_) => format!(
+                    ", of which {:.0} mm^3 is tissue the terminal beads take",
+                    report.beads_mm3
+                ),
+                None => String::new(),
+            };
+            log(&format!(
+                "vessels: {} segments meshed, {} pruned by the cutoff ({} of them still thick \
+                 enough but cut off from the root); {:.0} mm^3 carved out{beads_clause}, and a \
+                 further {:.0} mm^3 ({:.2} % of the block) of lumen left in place below the \
+                 cutoff",
+                trees.walls().len(),
+                report.below_cutoff,
+                report.unreachable,
+                report.union_mm3,
+                report.unmeshed_mm3,
+                100.0 * report.unmeshed_mm3 / block_mm3,
+            ));
+            // A bead with no tissue outside it is swallowed by another lumen; a point with no
+            // tissue around it is inside one, its own included, and that is a different thing to
+            // say. Both are the same count: a terminal whose condition has nowhere to live.
+            let no_tissue = match bead_um {
+                Some(_) => "swallowed by another lumen",
+                None => "inside a carved lumen",
+            };
+            for tree in &report.terminals {
+                log(&format!(
+                    "vessels: tree {}: {} terminals, {} of them on a branch the cutoff dropped, \
+                     {} {no_tissue}, {} reaching outside the block, {} sharing a point with \
+                     another tree's",
+                    tree.tree,
+                    tree.listed,
+                    tree.unmeshed_branch,
+                    tree.swallowed,
+                    tree.clipped,
+                    tree.coincident
+                ));
+            }
+
+            let (mut mesh, mut quality) =
+                mesher::generate_volume(&domain, log).map_err(|e| cannot(&e))?;
+
+            // The lumina the cutoff dropped are not carved, so the tissue mesh stands in their
+            // space. The porosity carries that volume instead, and the line below is its check:
+            // what the field accounts for against the Monte Carlo estimate of the same volume.
+            let porosity = trees.porosity(&mesh.vertices, &mesh.tetrahedra);
+            let accounted_mm3: f64 = (mesh.tetrahedra.iter().zip(&porosity))
+                .map(|(t, p)| {
+                    (1.0 - p) * mesher::tetrahedron_volume(t.map(|v| mesh.vertices[v as usize]))
+                })
+                .sum::<f64>()
+                / 1e9;
+            let holes = porosity.iter().filter(|&&p| p < 1.0).count();
+            log(&format!(
+                "vessels: porosity: {holes} of {} tetrahedra hold unmeshed lumen, {:.0} mm^3 \
+                 of the {:.0} mm^3 the cutoff dropped",
+                porosity.len(),
+                accounted_mm3,
+                report.unmeshed_mm3,
+            ));
+            mesh.cell_fields.push(("porosity".to_string(), porosity));
+
+            // The terminal table, which the study needs to scale the transfer at a terminal: the
+            // true area of the terminal against the area of the bead that stands in for it.
+            let bead_areas = bead_um.map(|_| {
+                trees.bead_areas(spec.bounds_um, &mesh.vertices, &mesh.faces, &mesh.face_tags)
+            });
+            report.rows = (trees.terminals().iter().enumerate())
+                .map(|(i, terminal)| mesher::TerminalRow {
+                    tree: terminal.tree.letter().to_string(),
+                    at_um: terminal.at,
+                    radius_um: terminal.r,
+                    disc_area_mm2: std::f64::consts::PI * terminal.r * terminal.r / 1e6,
+                    bead_radius_um: bead_um.map(|_| terminal.bead_r),
+                    bead_area_mm2: bead_areas.as_ref().map(|areas| areas[i] / 1e6),
+                    unmeshed_branch: terminal.unmeshed_branch,
+                    inside_block: !trees.is_clipped(i, spec.bounds_um),
+                    pressure_pa: terminal.pressure_pa,
+                    flow_um3_per_s: terminal.flow_um3_per_s,
+                })
+                .collect();
+
+            // How many terminals of each tree are a boundary condition the run actually has.
+            // This is the number a study stands or falls on, and it is not the number of
+            // terminals: a tree whose terminals are all swallowed, clipped, or beaten to their
+            // faces by a coincident terminal of a tree earlier in the tag precedence has no
+            // boundary at all, and the mesh is made all the same.
+            let with_face: Vec<usize> = (report.terminals.iter())
+                .map(|tree| {
+                    (report.rows.iter())
+                        .filter(|row| {
+                            row.tree == tree.tree && row.bead_area_mm2.is_some_and(|a| a > 0.0)
+                        })
+                        .count()
+                })
+                .collect();
+            for (tree, with_face) in report.terminals.iter_mut().zip(with_face) {
+                tree.with_face = with_face;
+                // A point terminal carries no face of its own by design, so the count of the
+                // ones that do would read as a tree whose boundary is missing when nothing is
+                // wrong. Say what the mesh holds instead.
+                if bead_um.is_none() {
+                    log(&format!(
+                        "vessels: tree {}: {} terminals, each a point the mesh carries no face \
+                         of; a study imposes its condition there as a source",
+                        tree.tree, tree.listed,
+                    ));
+                    continue;
+                }
+                log(&format!(
+                    "vessels: tree {}: {} of its {} terminals carry a face of the mesh{}",
+                    tree.tree,
+                    tree.with_face,
+                    tree.listed,
+                    if tree.with_face == 0 && tree.listed > 0 {
+                        ", so this tree has no boundary condition at all"
+                    } else {
+                        ""
+                    },
+                ));
+            }
+            quality.vessels = Some(report);
+            Ok((
+                GeneratedMesh::Tetrahedra(mesh),
+                MeshQuality::Tetrahedra(quality),
             ))
         }
         MeshSource::Lobules(spec) => {

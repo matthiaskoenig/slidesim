@@ -13,7 +13,8 @@ use crate::{MeshTag, MesherError, VolumeDomain};
 /// (`tetrahedron_tags`);
 /// `faces` `[a, b, c]` with `a < b < c`, one entry per tagged face and tag, with the index of
 /// the tag (`face_tags`), sorted by tag and vertices. Tags of `dim` 3 are volume tags, of `dim` 2
-/// face tags.
+/// face tags. `cell_fields` carries one value per tetrahedron under a name of its own (the
+/// vessel meshes put `porosity` there), written beside the tags as a cell array.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TetMesh {
@@ -23,6 +24,8 @@ pub struct TetMesh {
     pub tetrahedron_tags: Vec<u16>,
     pub faces: Vec<[u32; 3]>,
     pub face_tags: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_fields: Vec<(String, Vec<f64>)>,
 }
 
 /// The quality of a tetrahedral mesh: the counts; the smallest and largest dihedral angle in
@@ -45,11 +48,146 @@ pub struct TetQuality {
     pub components: usize,
     pub wall_deviation: Option<f64>,
     pub edge_ratio: Option<[f64; 2]>,
+    /// The vessel numbers, for a mesh whose domain has vessels in it; `None` for any other, so
+    /// that the report of a mesh without vessels keeps its shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vessels: Option<VesselReport>,
+}
+
+/// What the vessels of a mesh cost and what they left out. The volumes are of the union of the
+/// vessels, not the sum over them, which double counts every joint; `unmeshed_mm3` is the volume
+/// of the vessels too thin to be meshed, which is reported rather than compensated.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VesselReport {
+    /// The volume of the whole carved void, in mm^3: the meshed vessel lumina and the terminal
+    /// beads together.
+    pub union_mm3: f64,
+    /// How much of `union_mm3` is tissue the terminal beads take, in mm^3: the part of the void
+    /// inside a bead and outside every vessel wall. A bead is a sphere the mesh carves so that
+    /// the element size at a terminal follows a parameter rather than the thinnest vessel of the
+    /// file, and what it takes beyond the vessel it stands on is tissue the mesh does not have.
+    pub beads_mm3: f64,
+    /// The volume of the union of the vessels dropped below the radius cutoff, in mm^3.
+    pub unmeshed_mm3: f64,
+    /// The number of vessel segments the radius cutoff dropped, those below it and those it cut
+    /// off from their tree's root together.
+    pub below_cutoff: usize,
+    /// How many of `below_cutoff` are at or above the cutoff themselves, and went only because
+    /// the root no longer reaches them through vessels which are.
+    pub unreachable: usize,
+    /// The terminals of each tree that has them, in the order of the trees.
+    pub terminals: Vec<TerminalReport>,
+    /// One row per segment of every tree, for the vessel file a mesh writes beside itself. Left
+    /// out of the serialized quality, which would otherwise carry 80,004 rows for a set of
+    /// 10000.
+    #[serde(skip)]
+    pub segments: Vec<SegmentRow>,
+    /// One row per terminal of the mesh, in the order of the terminal table. Left out of the
+    /// serialized quality, which would otherwise carry a row per terminal of a set of 10000;
+    /// `slidesim mesh` writes them to a `terminals.json` of their own.
+    #[serde(skip)]
+    pub rows: Vec<TerminalRow>,
+}
+
+/// One segment of one tree, as the files state it, for a viewer to draw beside the mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegmentRow {
+    /// The letter of the tree, the biliary one among them.
+    pub tree: String,
+    /// The segment's first node, in um.
+    pub a_um: [f64; 3],
+    /// The segment's second node, in um.
+    pub b_um: [f64; 3],
+    /// The segment's radius, in um.
+    pub radius_um: f64,
+    /// Whether the mesh carved this segment out, or the radius cutoff left it in place for the
+    /// porosity field to account for.
+    pub meshed: bool,
+    /// The pressure in Pa at `a_um` and at `b_um`, where the tree's graph states one. An end
+    /// the graph says nothing about has none.
+    pub pressure_pa: [Option<f64>; 2],
+}
+
+/// One terminal of a vessel mesh, as the file has it and as the mesh has it.
+///
+/// The bead is not the terminal: it is a sphere of a radius the scene chooses, so that the
+/// element size the mesh needs at a terminal does not follow the thinnest vessel of the file.
+/// Its area is therefore not the terminal's own area, and both are given here. A solver which
+/// prescribes a condition at a terminal scales the transfer by `disc_area_mm2 / bead_area_mm2`,
+/// the way a well index corrects a reservoir cell for a wellbore it cannot resolve.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerminalRow {
+    /// The letter of the tree.
+    pub tree: String,
+    /// The terminal node in um, where the file puts it.
+    pub at_um: [f64; 3],
+    /// The radius in um of the segment the terminal ends, which is the true terminal radius.
+    pub radius_um: f64,
+    /// The true exchange area in mm^2, `pi r^2`.
+    pub disc_area_mm2: f64,
+    /// The radius in um of the bead the mesh carves in its place, absent where the scene asks
+    /// for point terminals and nothing is carved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bead_radius_um: Option<f64>,
+    /// The area in mm^2 of the faces of the mesh this bead carries, absent where no bead is
+    /// carved. Zero for a bead another lumen swallows, which is a boundary condition the run
+    /// does not have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bead_area_mm2: Option<f64>,
+    /// Whether the radius cutoff dropped the segment this terminal ends.
+    pub unmeshed_branch: bool,
+    /// Whether the terminal lies inside the block. A terminal outside it is kept in the table
+    /// and counted, but there is no tissue there: a study has no cell to put its condition in,
+    /// and only `mesh.clip` lets a mesh be made at all with one.
+    pub inside_block: bool,
+    /// The pressure in Pa the tree's graph states at this terminal. A set that states none
+    /// leaves it out, and a study then has to supply its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure_pa: Option<f64>,
+    /// The flow in um^3/s through this terminal, as the terminal table states it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_um3_per_s: Option<f64>,
+}
+
+/// The terminals of one tree: how many there are, and how many of them carry no boundary face of
+/// their own, which is a boundary condition the run does not have. A swallowed terminal is one
+/// with no tissue where its condition belongs - with beads, one another lumen covers; with
+/// points, one whose own point is inside a lumen the mesh carved - and a clipped one is one
+/// which reaches outside the block.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerminalReport {
+    /// The letter of the tree.
+    pub tree: String,
+    /// How many terminals the tree's own table lists, which is how many beads it has: the
+    /// radius cutoff neither moves nor removes a terminal.
+    pub listed: usize,
+    /// How many of them end a segment the radius cutoff dropped, so that the bead stands in the
+    /// tissue with no lumen of its own leading to it.
+    pub unmeshed_branch: usize,
+    /// How many of them carry a face of the mesh, which is how many of them are a boundary
+    /// condition the run actually has. A terminal is missing from this count when another lumen
+    /// swallows it, when the block clips it away, or when a terminal at the same point that the
+    /// terminal table lists earlier took every face of the sphere they share.
+    pub with_face: usize,
+    /// How many of them have no tissue where their condition belongs: with beads, how many a
+    /// lumen other than their own covers; with points, how many sit inside a lumen the mesh
+    /// carved out, where there is no cell to be a source in.
+    pub swallowed: usize,
+    /// How many of them reach outside the block.
+    pub clipped: usize,
+    /// How many of them share their point with another tree's terminal, so that a face between
+    /// the two discs may take either tag and either tree's pressure.
+    pub coincident: usize,
 }
 
 /// Six times the signed volume of the tetrahedron `p`: `(p1 - p0) . ((p2 - p0) x (p3 - p0))`.
 pub(crate) fn volume6(p: [P3; 4]) -> f64 {
     dot(sub(p[1], p[0]), cross(sub(p[2], p[0]), sub(p[3], p[0])))
+}
+
+/// The volume of the tetrahedron `p`, in the cube of the unit its coordinates are in.
+pub fn tetrahedron_volume(p: [P3; 4]) -> f64 {
+    volume6(p).abs() / 6.0
 }
 
 /// `t` by an even permutation (which keeps the orientation) to start at its smallest vertex,
@@ -210,6 +348,7 @@ impl TetMesh {
             tetrahedra,
             face_tags: faces.iter().map(|&(tag, _)| tag).collect(),
             faces: faces.into_iter().map(|(_, face)| face).collect(),
+            cell_fields: Vec::new(),
         }
     }
 
@@ -362,6 +501,7 @@ impl TetMesh {
             components,
             wall_deviation,
             edge_ratio,
+            vessels: None,
         })
     }
 
@@ -495,6 +635,7 @@ impl TetMesh {
             tetrahedron_tags,
             face_tags: tagged.iter().map(|f| f.0).collect(),
             faces: tagged.into_iter().map(|f| f.1).collect(),
+            cell_fields: Vec::new(),
         })
     }
 
@@ -518,9 +659,10 @@ impl TetMesh {
             .collect()
     }
 
-    /// The largest `max_v |d_s(v)| / tol_s` over the tagged faces, each against the surface of
-    /// its tag for which it is smallest (see [`TetQuality`]); infinite for a face of a tag which
-    /// no surface has.
+    /// The largest `max_v |d_s(v)| / crease_tol_s` over the tagged faces, each against the
+    /// surface of its tag for which it is smallest (see [`TetQuality`]); infinite for a face of a
+    /// tag which no surface has. The crease tolerance is the one a face has to meet, and it is
+    /// the tolerance itself on a surface with no crease.
     fn wall_deviation(&self, domain: &VolumeDomain) -> f64 {
         let mut worst = 0.0f64;
         for (f, &tag) in self.faces.iter().zip(&self.face_tags) {
@@ -529,7 +671,7 @@ impl TetMesh {
                 .filter(|s| s.tag == tag)
                 .map(|s| {
                     (points.iter())
-                        .map(|&p| (s.distance)(p).abs() / s.tol)
+                        .map(|&p| (s.distance)(p).abs() / s.crease_tol)
                         .fold(0.0, f64::max)
                 })
                 .fold(f64::INFINITY, f64::min);

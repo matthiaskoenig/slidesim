@@ -19,7 +19,8 @@ pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
 pub use scene::{
     AxialSpec, HoleSpec, LengthUnit, LobuleSize, LobuleSpec, MAX_LOBULE_RINGS, MapSpec, MeshSource,
-    SCENE_VERSION, Scene, SizeField, Slide, Units, ZonationSpec, schema_scene,
+    SCENE_VERSION, Scene, SizeField, Slide, TerminalKind, Units, VesselSize, VesselSpec,
+    ZonationSpec, schema_scene,
 };
 pub use study::{
     BoundarySpec, CellParameter, CellSolverKind, CellsSpec, Coefficient, Condition,

@@ -6,11 +6,18 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["vessels"]
+# The `vessels` mesh source. Off for the browser build, which reads no files and has no mesher.
+vessels = ["dep:vessels"]
+
 [dependencies]
 contracts = { path = "../contracts" }
 mesher = { path = "../mesher" }
 petsc = { path = "../petsc" }
 thiserror = "2"
+vessels = { path = "../vessels", optional = true }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
+vessels = { path = "../vessels", features = ["fixture"] }

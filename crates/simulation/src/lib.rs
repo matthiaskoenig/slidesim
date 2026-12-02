@@ -703,9 +703,13 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
         }
     }
     if let Some(p) = &study.perfusion {
-        ids.extend(p.k_along.maps());
+        if let Some(k_along) = &p.k_along {
+            ids.extend(k_along.maps());
+        }
         ids.extend(p.k_across.maps());
-        ids.push(&p.direction.map);
+        if let Some(direction) = &p.direction {
+            ids.push(&direction.map);
+        }
     }
     if let Some(cells) = &study.cells {
         for p in &cells.parameters {
@@ -812,6 +816,7 @@ mod tests {
             components: 1,
             wall_deviation: Some(0.814),
             edge_ratio: Some([0.456, 1.789]),
+            vessels: None,
         };
         assert_eq!(
             quality_line(&MeshQuality::Tetrahedra(q.clone())),

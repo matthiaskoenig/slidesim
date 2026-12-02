@@ -461,6 +461,134 @@ fn raster_output_of_a_3d_run_is_refused() {
     assert!(!out.exists(), "{}", out.display());
 }
 
+/// `slidesim mesh` of a scene of vessel trees writes `terminals.json`: one row per terminal of
+/// the synthetic set, in the order of the trees, each with the place and area of the terminal
+/// itself and the radius and meshed face area of the bead which stands in for it.
+///
+/// The cutoff is above every vessel of the fixture, so the mesh is the three beads alone: the
+/// file is what this test is about, and meshing the walls as well would cost it a minute.
+#[test]
+fn mesh_writes_the_terminal_table_of_a_vessels_scene() {
+    let dir = scratch("mesh_writes_the_terminal_table_of_a_vessels_scene");
+    let set = dir.join("set");
+    vessels::fixture::write_fixture(&set, 1, vessels::fixture::FixtureSchema::Regenerated).unwrap();
+    let scene = dir.join("scene.json");
+    std::fs::write(
+        &scene,
+        serde_json::to_string(&serde_json::json!({
+            "version": "scene/1",
+            "dimension": 3,
+            "units": {"length": "um"},
+            "mesh": {
+                "format": "vessels",
+                "path": set.display().to_string(),
+                "bounds_um": [[-5000.0, -5000.0, -5000.0], [315000.0, 25000.0, 8000.0]],
+                "radius_cutoff_um": 1e6,
+                "size": {"wall_um": 400.0, "interior_um": 10000.0, "bead_um": 500.0}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let run = slidesim(&mesh_args(&scene, &out));
+    assert_success(&run);
+
+    let table = read_json(&out.join("terminals.json"));
+    let rows = table.as_array().unwrap();
+    let trees: Vec<&str> = rows.iter().map(|r| r["tree"].as_str().unwrap()).collect();
+    assert_eq!(trees, ["A", "P", "V"]);
+    for row in rows {
+        assert_eq!(row["bead_radius_um"].as_f64().unwrap(), 500.0, "{row}");
+        assert!(row["unmeshed_branch"].as_bool().unwrap(), "{row}");
+        assert_eq!(row["at_um"].as_array().unwrap().len(), 3, "{row}");
+        assert!(row["disc_area_mm2"].as_f64().unwrap() > 0.0, "{row}");
+        assert!(row["bead_area_mm2"].as_f64().unwrap() > 0.0, "{row}");
+    }
+}
+
+/// `slidesim mesh` of a scene whose terminals are points writes the anatomy the mesh no longer
+/// holds: `vessels.vtp`, the trees as polylines a viewer can draw as tubes, and `terminals.vtu`,
+/// the terminals as points with the pressure and the flow their files state.
+///
+/// The cutoff is above every vessel and the terminals are points, so nothing is carved at all
+/// and the mesh is the block: the files are what this test is about.
+#[test]
+fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
+    let dir = scratch("mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene");
+    let set = dir.join("set");
+    vessels::fixture::write_fixture(&set, 1, vessels::fixture::FixtureSchema::Regenerated).unwrap();
+    let scene = dir.join("scene.json");
+    std::fs::write(
+        &scene,
+        serde_json::to_string(&serde_json::json!({
+            "version": "scene/1",
+            "dimension": 3,
+            "units": {"length": "um"},
+            "mesh": {
+                "format": "vessels",
+                "path": set.display().to_string(),
+                "bounds_um": [[-5000.0, -5000.0, -5000.0], [315000.0, 25000.0, 8000.0]],
+                "radius_cutoff_um": 1e6,
+                "terminals": "points",
+                "size": {"wall_um": 400.0, "interior_um": 10000.0}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let run = slidesim(&mesh_args(&scene, &out));
+    assert_success(&run);
+
+    // One line per segment of all four trees, the biliary one among them.
+    let vtp = std::fs::read_to_string(out.join("vessels.vtp")).unwrap();
+    assert!(vtp.contains("NumberOfLines=\"4\""), "{}", &vtp[..400]);
+    for name in ["tree", "radius_um", "meshed", "pressure_Pa"] {
+        assert!(
+            vtp.contains(&format!("Name=\"{name}\"")),
+            "{name} missing from vessels.vtp"
+        );
+    }
+
+    // One vertex cell per row of the terminal table, which the biliary tree has no part in.
+    let rows = read_json(&out.join("terminals.json"));
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let vtu = std::fs::read_to_string(out.join("terminals.vtu")).unwrap();
+    assert!(vtu.contains("NumberOfCells=\"3\""), "{}", &vtu[..400]);
+    // On the points, not the cells: ParaView's Glyph carries point data onto the glyph it draws.
+    let (_, after) = vtu.split_once("<PointData>").expect("point data");
+    let (point_data, _) = after.split_once("</PointData>").expect("point data");
+    for name in [
+        "tree",
+        "radius_um",
+        "pressure_Pa",
+        "flow_um3_per_s",
+        "inside_block",
+    ] {
+        assert!(
+            point_data.contains(&format!("Name=\"{name}\"")),
+            "{name} is no point array of terminals.vtu"
+        );
+    }
+
+    // Points carve no bead, and the fixture states a pressure for its inflow trees only.
+    for row in rows {
+        assert!(row.get("bead_radius_um").is_none(), "{row}");
+        assert!(row.get("bead_area_mm2").is_none(), "{row}");
+        assert!(row["flow_um3_per_s"].as_f64().unwrap() > 0.0, "{row}");
+        // The block of this scene holds every terminal of the fixture.
+        assert_eq!(row["inside_block"], serde_json::json!(true), "{row}");
+    }
+    assert!(
+        rows[0]["pressure_pa"].as_f64().unwrap() > 0.0,
+        "{}",
+        rows[0]
+    );
+    assert!(rows[2].get("pressure_pa").is_none(), "{}", rows[2]);
+}
+
 /// A 3D lobule scene which the generator refuses (vessels of 20 um radius 100 um apart, 60 um
 /// between their walls, less than the 70 um of `2 wall_um`) in a study on two processes: process
 /// 0 meshes alone, and both end with exit code 1 and the error, none waiting for the other, and

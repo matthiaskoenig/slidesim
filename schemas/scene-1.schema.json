@@ -263,6 +263,61 @@
             "zonation"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.",
+          "properties": {
+            "bounds_um": {
+              "description": "Lower and upper corner of the block in um. Given here rather than read from the data,\nbecause the block is deliberately larger than the box the trees were generated in.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "clip": {
+              "description": "Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such\nbounds instead, because a clipped terminal is a missing boundary condition.",
+              "type": "boolean"
+            },
+            "format": {
+              "const": "vessels",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of the directory holding `graphs/`; relative paths resolve against the directory of\nthe scene file (`Scene::load` stores the absolute path).",
+              "type": "string"
+            },
+            "radius_cutoff_um": {
+              "default": 0.0,
+              "description": "Segments thinner than this radius in um are left out of the mesh; 0 keeps every segment.\nA segment a terminal disc sits on is kept whatever this says.",
+              "format": "double",
+              "minimum": 0,
+              "type": "number"
+            },
+            "size": {
+              "$ref": "#/$defs/VesselSize",
+              "description": "The element sizes."
+            },
+            "terminals": {
+              "$ref": "#/$defs/TerminalKind",
+              "description": "Whether a terminal is carved as a bead or is only a point. Absent: `beads`."
+            }
+          },
+          "required": [
+            "format",
+            "path",
+            "bounds_um",
+            "size"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -333,6 +388,21 @@
       ],
       "type": "object"
     },
+    "TerminalKind": {
+      "description": "Whether a terminal is carved into the mesh as a bead, or is only a point a study puts its\ncondition on.\n\nA bead is faithful but costly: it has to be larger than an element to carry a face, so the\nelement count follows the number of terminals rather than the size of the tissue. Points cost\nnothing and leave the mesh independent of the tree, at the price of a terminal that is a\nsource term rather than a boundary.",
+      "oneOf": [
+        {
+          "const": "beads",
+          "description": "A sphere carved out of the tissue, its surface tagged `A_terminal`, `P_terminal` or\n`V_terminal`. The default, so that a scene written before this field keeps its meaning.",
+          "type": "string"
+        },
+        {
+          "const": "points",
+          "description": "No geometry at all: the terminal is a row of the terminal table, and the mesh carries no\nface of it.",
+          "type": "string"
+        }
+      ]
+    },
     "Units": {
       "additionalProperties": false,
       "properties": {
@@ -343,6 +413,38 @@
       },
       "required": [
         "length"
+      ],
+      "type": "object"
+    },
+    "VesselSize": {
+      "additionalProperties": false,
+      "description": "Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from\nthem, with a graded transition that follows each vessel's own radius.",
+      "properties": {
+        "bead_um": {
+          "description": "The radius in um of the sphere each terminal is meshed as, at least the terminal's own\nvessel radius. It is what sets the element size floor of the whole mesh, in place of the\nthinnest vessel in the file. Absent: `wall_um / 0.8`, the thinnest vessel the given wall\nsize can mesh.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "interior_um": {
+          "description": "Element size away from every vessel, must be >= `wall_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "wall_um": {
+          "description": "Smallest element size, at the walls of the thinnest vessels, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "wall_um",
+        "interior_um"
       ],
       "type": "object"
     },

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use contracts::{
     AxialSpec, Coefficient, Condition, ContractError, MeshSource, Polygons, ResultMeta, Scene,
-    Study, Table, check_maps,
+    Study, Table, TerminalKind, VesselSize, VesselSpec, check_maps,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -482,9 +482,14 @@ fn example_studies_are_valid() {
             "{study}"
         );
         let scene = Scene::load(&loaded.scene).unwrap();
-        // The file of the mesh or the polygons; a lobule source has none.
+        // The file of the mesh or the polygons, or the directory of the vessel trees; a
+        // lobule source has none.
         if let Some(path) = scene.mesh.path() {
-            assert!(path.is_file(), "{}", path.display());
+            let there = match &scene.mesh {
+                MeshSource::Vessels(_) => path.join("graphs").is_dir(),
+                _ => path.is_file(),
+            };
+            assert!(there, "{}", path.display());
         }
         check_maps(&loaded, &scene).unwrap();
     }
@@ -619,7 +624,7 @@ fn study_perfusion_round_trip() {
     assert!(study.fields[0].advection);
     let p = study.perfusion.as_ref().unwrap();
     assert_eq!(p.viscosity, 0.0024);
-    assert_eq!(p.direction.g0, 0.00043);
+    assert_eq!(p.direction.as_ref().unwrap().g0, 0.00043);
     assert_eq!(p.boundaries.len(), 2);
     let back: Study = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
     assert_eq!(back, study);
@@ -674,7 +679,14 @@ fn unknown_map_lists_available() {
     let scene = Scene::load(data("scene-maps.json")).unwrap();
     let mut study = Study::load(data("study-perfusion.json")).unwrap();
     check_maps(&study, &scene).unwrap();
-    study.perfusion.as_mut().unwrap().direction.map = "zonation2".into();
+    study
+        .perfusion
+        .as_mut()
+        .unwrap()
+        .direction
+        .as_mut()
+        .unwrap()
+        .map = "zonation2".into();
     let e = check_maps(&study, &scene).unwrap_err().to_string();
     assert!(e.contains("zonation2") && e.contains("zonation"), "{e}");
 }
@@ -974,6 +986,69 @@ fn polygons_scene_resolves_its_path() {
     assert!(path.is_file());
     assert_eq!(size.walls, ["central_wall"]);
     assert!(scene.map_ids().is_empty());
+}
+
+#[test]
+fn a_vessels_scene_round_trips() {
+    let scene = Scene::load(data("scene-vessels.json")).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("{:?}", scene.mesh)
+    };
+    assert_eq!(
+        spec.bounds_um,
+        [[-5000.0, -5000.0, 0.0], [110000.0, 110000.0, 25000.0]]
+    );
+    assert_eq!(spec.radius_cutoff_um, 0.0);
+    assert_eq!(spec.size.wall_um, 300.0);
+    assert_eq!(spec.size.interior_um, 5000.0);
+    assert!(!spec.clip);
+    // `clip` is left out of the JSON again when it is false, as `no_value` is on a map.
+    let text = serde_json::to_string(&scene.mesh).unwrap();
+    assert!(!text.contains("clip"), "{text}");
+}
+
+#[test]
+fn a_vessel_size_round_trips_its_bead() {
+    let with: VesselSize =
+        serde_json::from_str(r#"{"wall_um": 30, "interior_um": 200, "bead_um": 50}"#).unwrap();
+    assert_eq!(with.bead_um, Some(50.0));
+
+    // Absent, it stays absent: the default belongs to `vessels::bead_radius`, not to the file.
+    let scene = Scene::load(data("scene-vessels.json")).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("{:?}", scene.mesh)
+    };
+    assert_eq!(spec.size.bead_um, None);
+    let text = serde_json::to_string(&scene.mesh).unwrap();
+    assert!(!text.contains("bead_um"), "{text}");
+}
+
+#[test]
+fn a_vessels_path_resolves_against_the_scene() {
+    let scene = Scene::load(data("scene-vessels.json")).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!()
+    };
+    assert!(spec.path.is_absolute());
+    assert!(spec.path.ends_with("testdata/contracts/vessels-set"));
+    assert!(spec.path.is_dir());
+    assert_eq!(scene.mesh.path(), Some(spec.path.as_path()));
+}
+
+#[test]
+fn a_vessels_scene_of_dimension_2_is_refused() {
+    let error = Scene::load(data("scene-bad-vessels-2d.json")).unwrap_err();
+    let message = format!("{error}");
+    assert!(message.contains("vessels"), "{message}");
+    assert!(message.contains('2'), "{message}");
+}
+
+#[test]
+fn vessel_bounds_um_must_be_a_box() {
+    let error = Scene::load(data("scene-bad-vessels-bounds.json")).unwrap_err();
+    let message = format!("{error}");
+    assert!(message.contains("bounds_um"), "{message}");
+    assert!(message.contains('y'), "{message}");
 }
 
 #[test]
@@ -1473,4 +1548,152 @@ fn dimension_rules_of_the_sources() {
     ] {
         assert!(!schema_accepts(contracts::schema_scene(), f), "{f}");
     }
+}
+
+#[test]
+fn the_vessels_study_validates() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/vessels");
+    let scene = Scene::load(dir.join("vessels_10.scene.json")).unwrap();
+    assert_eq!(scene.dimension, 3);
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("the vessels scene is a vessels mesh source");
+    };
+    assert!(
+        spec.path.join("graphs/A.arrow").is_file(),
+        "{:?}",
+        spec.path
+    );
+
+    let study = Study::load(dir.join("vessels_10.study.json")).unwrap();
+    // The study imposes its conditions on the terminal faces of the mesh, and only a scene that
+    // carves its terminals as beads has any: the pair has to be the beads scene. The points
+    // scene of the same set is meshed without a terminal face at all, and a study of it waits on
+    // the well model, which imposes the condition at the point instead.
+    let paired = Scene::load(&study.scene).unwrap();
+    let MeshSource::Vessels(paired) = &paired.mesh else {
+        panic!("the study of the vessels scene is a vessels mesh source");
+    };
+    assert_eq!(paired.terminals, contracts::TerminalKind::Beads);
+    assert!(paired.size.bead_um.is_some());
+
+    let perfusion = study.perfusion.as_ref().unwrap();
+    // A 3D scene takes no maps, so there is no gradient to orient the permeability along: the
+    // perfusion names no direction and K is isotropic.
+    assert!(perfusion.direction.is_none());
+    let pressures: Vec<(&str, f64)> = perfusion
+        .boundaries
+        .iter()
+        .map(|b| (b.tag.as_str(), b.pressure))
+        .collect();
+    // Each pressure is the mean of what the graphs state at the terminals of that tree: 26.02,
+    // 8.36 and 4.05 mmHg.
+    assert_eq!(
+        pressures,
+        [
+            ("A_terminal", 3468.4),
+            ("P_terminal", 1113.9),
+            ("V_terminal", 540.4)
+        ]
+    );
+
+    // The substance arrives at the two inflow trees and leaves with the flow at V, which is left
+    // out and so is free outflow.
+    let inlets: Vec<(&str, Condition)> = study.fields[0]
+        .boundaries
+        .iter()
+        .map(|b| (b.tag.as_str(), b.condition))
+        .collect();
+    assert_eq!(
+        inlets,
+        [
+            ("A_terminal", Condition::Dirichlet { value: 1.0 }),
+            ("P_terminal", Condition::Dirichlet { value: 1.0 })
+        ]
+    );
+
+    check_maps(&study, &scene).unwrap();
+    let back: Study = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
+    assert_eq!(back, study);
+}
+
+#[test]
+fn k_along_and_the_direction_travel_together() {
+    // `k_along` is the permeability along the gradient of the direction map. Without a direction
+    // nothing reads it, and a value nothing reads is a trap for whoever tunes it next.
+    let text = std::fs::read_to_string(data("study-perfusion.json")).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let perfusion = |v: &mut serde_json::Value| v["perfusion"].as_object_mut().unwrap().clone();
+    assert!(perfusion(&mut value).contains_key("k_along"));
+
+    value["perfusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    let e = Study::from_value(value.clone(), &data("x.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("k_along") && e.contains("direction"), "{e}");
+
+    // Neither of the two is the isotropic perfusion a scene with no maps has to use.
+    value["perfusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("k_along");
+    let study = Study::from_value(value.clone(), &data("x.json")).unwrap();
+    let p = study.perfusion.as_ref().unwrap();
+    assert!(p.k_along.is_none() && p.direction.is_none());
+
+    // A direction with nothing to orient along it is refused the same way.
+    let mut back: serde_json::Value = serde_json::from_str(&text).unwrap();
+    back["perfusion"].as_object_mut().unwrap().remove("k_along");
+    let e = Study::from_value(back, &data("x.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("k_along") && e.contains("direction"), "{e}");
+}
+
+/// A vessel spec that validates, to vary one field at a time.
+fn vessel_spec() -> VesselSpec {
+    VesselSpec {
+        path: std::path::PathBuf::from("set"),
+        bounds_um: [[0.0, 0.0, 0.0], [100000.0, 100000.0, 20000.0]],
+        radius_cutoff_um: 1600.0,
+        terminals: TerminalKind::Beads,
+        size: VesselSize {
+            wall_um: 1306.0,
+            interior_um: 25000.0,
+            bead_um: Some(1633.5),
+        },
+        clip: false,
+    }
+}
+
+#[test]
+fn point_terminals_refuse_a_bead_size() {
+    // A bead size means nothing when no bead is carved, so it is an error, not a silent ignore.
+    let mut spec = vessel_spec();
+    spec.terminals = TerminalKind::Points;
+    let error = spec.validate().unwrap_err().to_string();
+    assert!(error.contains("mesh.size.bead_um"), "{error}");
+    assert!(error.contains("points"), "{error}");
+}
+
+#[test]
+fn point_terminals_without_a_bead_size_are_accepted() {
+    let mut spec = vessel_spec();
+    spec.terminals = TerminalKind::Points;
+    spec.size.bead_um = None;
+    spec.validate().unwrap();
+}
+
+#[test]
+fn a_scene_that_does_not_say_still_carves_beads() {
+    // The field was added after the first vessel scenes were written, so its absence means what
+    // those scenes meant.
+    let spec: VesselSpec = serde_json::from_str(
+        r#"{"path": "set", "bounds_um": [[0, 0, 0], [1, 1, 1]],
+            "size": {"wall_um": 1.0, "interior_um": 2.0}}"#,
+    )
+    .unwrap();
+    assert_eq!(spec.terminals, TerminalKind::Beads);
 }

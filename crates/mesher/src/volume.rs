@@ -65,6 +65,16 @@ pub struct Surface<'a> {
     pub tag: u16,
     pub distance: Box<dyn Fn(P3) -> f64 + 'a>,
     pub tol: f64,
+    /// How far the vertices of a face on it may lie from it where it is kinked, at least `tol`.
+    ///
+    /// A level set cuts a smooth surface to within a chord of the element size, which is what
+    /// `tol` states. Where two surfaces of one level set meet, or one surface meets itself, the
+    /// zero set has a crease, and Mmg places the cut there up to a fraction of an element from
+    /// either smooth surface however fine the mesh is: the error does not shrink with `h^2 / r`,
+    /// because the feature is sharp. A face no surface claims within its own `tol` is therefore
+    /// offered again to the surfaces within their `crease_tol`, by the same precedence. Equal to
+    /// `tol` for a surface with no crease on it, which is the only value that changes nothing.
+    pub crease_tol: f64,
     pub precedence: u8,
     /// The lower and upper corners of a box which contains every point within `tol` of the
     /// surface, with a margin for the rounding of `distance` (for a tube of radius `r` around
@@ -78,6 +88,13 @@ pub struct Surface<'a> {
 pub struct LevelSet<'a> {
     pub value: Box<dyn Fn(P3) -> f64 + 'a>,
     pub surfaces: Vec<Surface<'a>>,
+    /// Mmg's Hausdorff distance (um) for this level set's own cut, and, as the smallest over the
+    /// level sets, for the adaptation before them (for the lobules the smallest `tol / 2 =
+    /// wall_um^2 / (8 r)` of the tubes, the same on both). It belongs to the level set and not to
+    /// the domain because it follows the surface being cut: a domain whose level sets have radii
+    /// a factor of 100 apart would otherwise have to take the finest everywhere, which costs the
+    /// whole mesh for the benefit of one surface.
+    pub hausdorff_um: f64,
 }
 
 /// A domain to mesh into tetrahedra, in um: the part of the box `bounds` where every level set
@@ -99,9 +116,6 @@ pub struct VolumeDomain<'a> {
     /// The spacing (um) of the background grid in x and y, and its largest spacing in z (for the
     /// lobules `interior_um`).
     pub background_um: f64,
-    /// Mmg's Hausdorff distance (um) for the adaptation and the cuts (for the lobules the
-    /// smallest `tol / 2 = wall_um^2 / (8 r)` of the tubes).
-    pub hausdorff_um: f64,
 }
 
 /// `Err(MesherError::InvalidDomain)` with `message`.
@@ -129,12 +143,18 @@ impl<'a> VolumeDomain<'a> {
         if self.all_surfaces().next().is_none() {
             return invalid("no surface to tag the boundary faces with".to_string());
         }
-        for (key, v) in [
-            ("background_um", self.background_um),
-            ("hausdorff_um", self.hausdorff_um),
-        ] {
+        if !(self.background_um.is_finite() && self.background_um > 0.0) {
+            return invalid(format!(
+                "background_um must be finite and > 0, got {}",
+                self.background_um
+            ));
+        }
+        for (k, level_set) in self.level_sets.iter().enumerate() {
+            let v = level_set.hausdorff_um;
             if !(v.is_finite() && v > 0.0) {
-                return invalid(format!("{key} must be finite and > 0, got {v}"));
+                return invalid(format!(
+                    "the hausdorff_um of the level set {k} must be finite and > 0, got {v}"
+                ));
             }
         }
         let dim = |t: u16| self.tags.get(usize::from(t)).map(|t| t.dim);
@@ -155,6 +175,12 @@ impl<'a> VolumeDomain<'a> {
                 return invalid(format!(
                     "the tol of surface {i} must be finite and > 0, got {}",
                     s.tol
+                ));
+            }
+            if !(s.crease_tol.is_finite() && s.crease_tol >= s.tol) {
+                return invalid(format!(
+                    "the crease_tol of surface {i} must be finite and at least its tol {}, got {}",
+                    s.tol, s.crease_tol
                 ));
             }
         }
@@ -405,7 +431,13 @@ pub fn generate_volume(
         format!("{vertices} vertices, {tetrahedra} tetrahedra")
     };
     domain.check()?;
-    let options = Mmg3dOptions::new(domain.hausdorff_um);
+    // The adaptation runs before any cut, so it takes the finest of the level sets: whatever it
+    // leaves too coarse, no later cut can recover.
+    let adaptation = Mmg3dOptions::new(
+        (domain.level_sets.iter())
+            .map(|level_set| level_set.hausdorff_um)
+            .fold(f64::INFINITY, f64::min),
+    );
     let sizes =
         |vertices: &[P3]| -> Vec<f64> { vertices.iter().map(|&v| (domain.size)(v)).collect() };
     let (vertices, tetrahedra) = background(domain)?;
@@ -415,7 +447,7 @@ pub fn generate_volume(
     );
     let mut mmg = Mmg3d::new(&vertices, &tetrahedra)?;
     mmg.set_sizes(&sizes(&vertices))?;
-    let mut mmg = mmg.adapt(&options)?;
+    let mut mmg = mmg.adapt(&adaptation)?;
     let (np, ne) = mmg.counts_now();
     step("adapted", mesh_counts(np, ne));
     check_sides(domain, &mmg.vertices())?;
@@ -427,7 +459,10 @@ pub fn generate_volume(
             .map(|&v| (domain.level_sets[k].value)(v))
             .collect();
         mmg.set_sizes(&sizes(&vertices))?;
-        let cut = mmg.cut(&level_set, &options)?;
+        let cut = mmg.cut(
+            &level_set,
+            &Mmg3dOptions::new(domain.level_sets[k].hausdorff_um),
+        )?;
         let (vertices, tetrahedra) = positive(&cut.vertices(), cut.tetrahedra());
         drop(cut);
         if tetrahedra.is_empty() {
@@ -452,7 +487,7 @@ pub fn generate_volume(
     // faces against the surfaces again.
     let triangles = box_faces(domain, &vertices, &tetrahedra)?;
     let optimized =
-        Mmg3d::with_triangles(&vertices, &tetrahedra, &triangles)?.optimize(&options)?;
+        Mmg3d::with_triangles(&vertices, &tetrahedra, &triangles)?.optimize(&adaptation)?;
     let all = (optimized.tetrahedra().into_iter())
         .map(|(t, _)| (t, MG_PLUS))
         .collect();
@@ -491,6 +526,7 @@ pub fn generate_volume(
         tetrahedra: tets,
         faces,
         face_tags,
+        cell_fields: Vec::new(),
     };
     let quality = mesh.quality(Some(domain))?;
     step(
@@ -539,8 +575,9 @@ fn tag_faces(
             .collect(),
     );
 
-    // At each vertex of the boundary, by its rank among them, the surfaces within their
-    // tolerance in the order of `surfaces`, with |d_s(v)| / tol_s (at most 1).
+    // At each vertex of the boundary, by its rank among them, the surfaces within their crease
+    // tolerance in the order of `surfaces`, with |d_s(v)| / tol_s and |d_s(v)| / crease_tol_s
+    // (the second at most 1, the first at most 1 where the surface is smooth).
     let mut rank = vec![u32::MAX; vertices.len()];
     let mut on: Vec<u32> = boundary.iter().flatten().copied().collect();
     on.sort_unstable();
@@ -549,7 +586,7 @@ fn tag_faces(
         rank[v as usize] = r as u32;
     }
     let mut starts: Vec<usize> = Vec::with_capacity(on.len() + 1);
-    let mut within: Vec<(usize, f64)> = Vec::new();
+    let mut within: Vec<(usize, f64, f64)> = Vec::new();
     let mut candidates: Vec<usize> = Vec::new();
     for &v in &on {
         let x = vertices[v as usize];
@@ -559,9 +596,10 @@ fn tag_faces(
         candidates.sort_unstable();
         starts.push(within.len());
         for &s in &candidates {
-            let scaled = (surfaces[s].distance)(x).abs() / surfaces[s].tol;
-            if scaled <= 1.0 {
-                within.push((s, scaled));
+            let distance = (surfaces[s].distance)(x).abs();
+            let creased = distance / surfaces[s].crease_tol;
+            if creased <= 1.0 {
+                within.push((s, distance / surfaces[s].tol, creased));
             }
         }
     }
@@ -571,18 +609,37 @@ fn tag_faces(
     let mut tagged: Vec<(u16, [u32; 3])> = Vec::with_capacity(boundary.len());
     for f in boundary {
         let r = f.map(|v| rank[v as usize] as usize);
-        // The surfaces within their tolerance at all three vertices, with e_s, in the order of
-        // `surfaces`.
-        let claims: Vec<(usize, f64)> = (at(r[0]).iter())
-            .filter_map(|&(s, e0)| {
+        // The surfaces within their crease tolerance at all three vertices, with e_s against the
+        // tolerance and against the crease tolerance, in the order of `surfaces`.
+        let claims: Vec<(usize, f64, f64)> = (at(r[0]).iter())
+            .filter_map(|&(s, tight0, crease0)| {
                 let other = |r: usize| {
                     let w = at(r);
-                    w.binary_search_by_key(&s, |&(s, _)| s).ok().map(|i| w[i].1)
+                    let i = w.binary_search_by_key(&s, |&(s, _, _)| s).ok()?;
+                    Some((w[i].1, w[i].2))
                 };
-                Some((s, e0.max(other(r[1])?).max(other(r[2])?)))
+                let (tight1, crease1) = other(r[1])?;
+                let (tight2, crease2) = other(r[2])?;
+                Some((
+                    s,
+                    tight0.max(tight1).max(tight2),
+                    crease0.max(crease1).max(crease2),
+                ))
             })
             .collect();
         let c = centroid(f.map(|v| vertices[v as usize]));
+        // The smooth claims first: only a face no surface holds within its own tolerance falls
+        // to the surfaces whose creases reach it.
+        let smooth: Vec<(usize, f64)> = (claims.iter())
+            .filter(|&&(_, tight, _)| tight <= 1.0)
+            .map(|&(s, tight, _)| (s, tight))
+            .collect();
+        let creased = smooth.is_empty();
+        let claims: Vec<(usize, f64)> = if creased {
+            (claims.into_iter()).map(|(s, _, e)| (s, e)).collect()
+        } else {
+            smooth
+        };
         // The claims of the lowest precedence.
         let Some(precedence) = claims.iter().map(|&(s, _)| surfaces[s].precedence).min() else {
             return Err(untagged(domain, &surfaces, f.map(|v| vertices[v as usize])));
@@ -604,7 +661,14 @@ fn tag_faces(
             ties[0]
         } else {
             let at: Vec<f64> = (ties.iter())
-                .map(|&s| (surfaces[s].distance)(c).abs() / surfaces[s].tol)
+                .map(|&s| {
+                    let scale = if creased {
+                        surfaces[s].crease_tol
+                    } else {
+                        surfaces[s].tol
+                    };
+                    (surfaces[s].distance)(c).abs() / scale
+                })
                 .collect();
             ties[(0..ties.len())
                 .min_by(|&a, &b| at[a].total_cmp(&at[b]))
@@ -617,27 +681,51 @@ fn tag_faces(
 }
 
 /// [`MesherError::UntaggedFace`] of the face with the vertices `face`: its centroid, and the
-/// surface of the smallest `e_s` of all `surfaces` (every one evaluated, its box aside; of equal
-/// ones the first).
+/// surface of the smallest `e_s` of the surfaces whose [`Surface::near`] box holds a vertex of
+/// it (of equal ones the first). A surface whose box leaves the face out was never offered it,
+/// so naming it would send the reader to a surface which could not have claimed it whatever its
+/// tolerance; only if no box reaches the face at all are they all ranked.
 fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> MesherError {
     let off = |s: &Surface| {
         face.map(|x| (s.distance)(x).abs())
             .into_iter()
             .fold(0.0, f64::max)
     };
-    let (index, distance) = (surfaces.iter().map(|s| off(s)).enumerate())
+    let reaches = |s: &Surface| match s.near {
+        None => true,
+        Some([lo, hi]) => (face.iter()).any(|x| (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k])),
+    };
+    let offered: Vec<usize> = (0..surfaces.len())
+        .filter(|&s| reaches(surfaces[s]))
+        .collect();
+    let ranked = if offered.is_empty() {
+        (0..surfaces.len()).collect()
+    } else {
+        offered
+    };
+    let (index, distance) = (ranked.into_iter().map(|s| (s, off(surfaces[s]))))
         .min_by(|&(a, da), &(b, db)| {
-            (da / surfaces[a].tol)
-                .total_cmp(&(db / surfaces[b].tol))
+            (da / surfaces[a].crease_tol)
+                .total_cmp(&(db / surfaces[b].crease_tol))
                 .then(a.cmp(&b))
         })
         .expect("a domain has surfaces");
     let surface = surfaces[index];
+    let edge_um = (0..3)
+        .map(|k| {
+            let (a, b) = (face[k], face[(k + 1) % 3]);
+            ((0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>()).sqrt()
+        })
+        .fold(0.0, f64::max);
+    let at = centroid(face);
     MesherError::UntaggedFace {
-        at: centroid(face),
+        at,
         surface: index,
         tag: domain.tags[usize::from(surface.tag)].name.clone(),
         distance,
-        tol: surface.tol,
+        // The tolerance which failed is the crease one, which is the tol of a smooth surface.
+        tol: surface.crease_tol,
+        edge_um,
+        size_um: (domain.size)(at),
     }
 }

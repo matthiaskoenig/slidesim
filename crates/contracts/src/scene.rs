@@ -117,6 +117,9 @@ pub enum MeshSource {
     /// Parametric hexagonal lobules, generated and meshed by slidesim.
     #[serde(rename = "lobules")]
     Lobules(LobuleSpec),
+    /// A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.
+    #[serde(rename = "vessels")]
+    Vessels(VesselSpec),
 }
 
 impl MeshSource {
@@ -124,9 +127,132 @@ impl MeshSource {
     pub fn path(&self) -> Option<&Path> {
         match self {
             MeshSource::Gmsh { path } | MeshSource::Polygons { path, .. } => Some(path),
+            // The directory holding `graphs/`, not a file.
+            MeshSource::Vessels(spec) => Some(&spec.path),
             MeshSource::Lobules(_) => None,
         }
     }
+}
+
+/// Whether a terminal is carved into the mesh as a bead, or is only a point a study puts its
+/// condition on.
+///
+/// A bead is faithful but costly: it has to be larger than an element to carry a face, so the
+/// element count follows the number of terminals rather than the size of the tissue. Points cost
+/// nothing and leave the mesh independent of the tree, at the price of a terminal that is a
+/// source term rather than a boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalKind {
+    /// A sphere carved out of the tissue, its surface tagged `A_terminal`, `P_terminal` or
+    /// `V_terminal`. The default, so that a scene written before this field keeps its meaning.
+    #[default]
+    Beads,
+    /// No geometry at all: the terminal is a row of the terminal table, and the mesh carries no
+    /// face of it.
+    Points,
+}
+
+impl TerminalKind {
+    /// For `skip_serializing_if`: the default is left out again.
+    fn is_beads(&self) -> bool {
+        matches!(self, TerminalKind::Beads)
+    }
+}
+
+/// A liver vessel set: four vascular trees read from their Arrow graphs, meshed as the block
+/// `bounds_um` with the vessel lumina removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VesselSpec {
+    /// Path of the directory holding `graphs/`; relative paths resolve against the directory of
+    /// the scene file (`Scene::load` stores the absolute path).
+    pub path: PathBuf,
+    /// Lower and upper corner of the block in um. Given here rather than read from the data,
+    /// because the block is deliberately larger than the box the trees were generated in.
+    pub bounds_um: [[f64; 3]; 2],
+    /// Segments thinner than this radius in um are left out of the mesh; 0 keeps every segment.
+    /// A segment a terminal disc sits on is kept whatever this says.
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    pub radius_cutoff_um: f64,
+    /// Whether a terminal is carved as a bead or is only a point. Absent: `beads`.
+    #[serde(default, skip_serializing_if = "TerminalKind::is_beads")]
+    pub terminals: TerminalKind,
+    /// The element sizes.
+    pub size: VesselSize,
+    /// Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such
+    /// bounds instead, because a clipped terminal is a missing boundary condition.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clip: bool,
+}
+
+/// For `skip_serializing_if`: a flag left at its default is left out again.
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+impl VesselSpec {
+    /// Whether the block is a box and the sizes fit together. The mesher checks what it alone can
+    /// know - that the sizes suit the vessels the file holds - when it builds the domain.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        let [lo, hi] = self.bounds_um;
+        for (k, axis) in ["x", "y", "z"].into_iter().enumerate() {
+            if !(lo[k].is_finite() && hi[k].is_finite() && lo[k] < hi[k]) {
+                return Err(ContractError::Invalid(format!(
+                    "mesh.bounds_um is no box: on {axis} it runs from {} to {}",
+                    lo[k], hi[k]
+                )));
+            }
+        }
+        if !(self.radius_cutoff_um.is_finite() && self.radius_cutoff_um >= 0.0) {
+            return Err(ContractError::Invalid(format!(
+                "mesh.radius_cutoff_um must be finite and >= 0, got {}",
+                self.radius_cutoff_um
+            )));
+        }
+        let (wall, interior) = (self.size.wall_um, self.size.interior_um);
+        if !(wall.is_finite() && wall > 0.0) {
+            return Err(ContractError::Invalid(format!(
+                "mesh.size.wall_um must be finite and > 0, got {wall}"
+            )));
+        }
+        if !(interior.is_finite() && interior >= wall) {
+            return Err(ContractError::Invalid(format!(
+                "mesh.size.interior_um must be finite and >= mesh.size.wall_um {wall}, got \
+                 {interior}"
+            )));
+        }
+        if self.terminals == TerminalKind::Points && self.size.bead_um.is_some() {
+            return Err(ContractError::Invalid(
+                "mesh.size.bead_um carves nothing with mesh.terminals \"points\", which gives a \
+                 terminal no geometry at all: leave the size out, or set mesh.terminals to \
+                 \"beads\""
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from
+/// them, with a graded transition that follows each vessel's own radius.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VesselSize {
+    /// Smallest element size, at the walls of the thinnest vessels, must be > 0.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub wall_um: f64,
+    /// Element size away from every vessel, must be >= `wall_um`.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub interior_um: f64,
+    /// The radius in um of the sphere each terminal is meshed as, at least the terminal's own
+    /// vessel radius. It is what sets the element size floor of the whole mesh, in place of the
+    /// thinnest vessel in the file. Absent: `wall_um / 0.8`, the thinnest vessel the given wall
+    /// size can mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub bead_um: Option<f64>,
 }
 
 /// Element size as a function of the distance to the nearest edge of the `walls` tags: `min_um`
@@ -594,6 +720,15 @@ impl Scene {
             MeshSource::Polygons { path, size } => {
                 *path = resolve(&base_dir(origin), path);
                 size.validate("size")?;
+            }
+            MeshSource::Vessels(_) if dimension != 3 => {
+                return Err(invalid(format!(
+                    "mesh.format vessels is 3D: this scene has dimension {dimension}"
+                )));
+            }
+            MeshSource::Vessels(spec) => {
+                spec.path = resolve(&base_dir(origin), &spec.path);
+                spec.validate()?;
             }
             MeshSource::Lobules(spec) => {
                 if spec.axial.is_some() && dimension == 2 {

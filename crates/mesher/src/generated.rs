@@ -56,6 +56,7 @@ enum Field {
     TetrahedronTags,
     Faces,
     FaceTags,
+    CellFields,
 }
 
 /// The vertices of a mesh of either dimension: of the first one's dimension, `None` if there are
@@ -174,6 +175,7 @@ impl<'de> Visitor<'de> for MeshVisitor {
         let mut tetrahedron_tags: Option<Vec<u16>> = None;
         let mut faces: Option<Vec<[u32; 3]>> = None;
         let mut face_tags: Option<Vec<u16>> = None;
+        let mut cell_fields: Option<Vec<(String, Vec<f64>)>> = None;
         while let Some(field) = map.next_key::<Field>()? {
             match field {
                 Field::Tags => once(&mut map, &mut tags, "tags")?,
@@ -188,6 +190,7 @@ impl<'de> Visitor<'de> for MeshVisitor {
                 }
                 Field::Faces => once(&mut map, &mut faces, "faces")?,
                 Field::FaceTags => once(&mut map, &mut face_tags, "face_tags")?,
+                Field::CellFields => once(&mut map, &mut cell_fields, "cell_fields")?,
             }
         }
         fn need<T, E: de::Error>(value: Option<T>, name: &'static str) -> Result<T, E> {
@@ -195,7 +198,10 @@ impl<'de> Visitor<'de> for MeshVisitor {
         }
         /// An error if one of `names` (with whether it is present) is present, in a mesh of the
         /// dimension `dim`, which does not have these fields.
-        fn foreign<E: de::Error>(names: [(&str, bool); 3], dim: usize) -> Result<(), E> {
+        fn foreign<E: de::Error, const N: usize>(
+            names: [(&str, bool); N],
+            dim: usize,
+        ) -> Result<(), E> {
             match names.iter().find(|(_, present)| *present) {
                 Some((name, _)) => Err(E::custom(format!(
                     "the field `{name}` in a mesh of dimension {dim}"
@@ -207,7 +213,7 @@ impl<'de> Visitor<'de> for MeshVisitor {
         let vertices = need(vertices, "vertices")?;
         match (triangles, tetrahedra) {
             (Some(triangles), None) => {
-                foreign::<A::Error>(
+                foreign::<A::Error, _>(
                     [
                         ("tetrahedron_tags", tetrahedron_tags.is_some()),
                         ("faces", faces.is_some()),
@@ -215,6 +221,7 @@ impl<'de> Visitor<'de> for MeshVisitor {
                     ],
                     2,
                 )?;
+                foreign::<A::Error, _>([("cell_fields", cell_fields.is_some())], 2)?;
                 let vertices = match vertices {
                     Vertices::None => Vec::new(),
                     Vertices::Two(v) => v,
@@ -234,7 +241,7 @@ impl<'de> Visitor<'de> for MeshVisitor {
                 }))
             }
             (None, Some(tetrahedra)) => {
-                foreign::<A::Error>(
+                foreign::<A::Error, _>(
                     [
                         ("triangle_tags", triangle_tags.is_some()),
                         ("edges", edges.is_some()),
@@ -258,6 +265,7 @@ impl<'de> Visitor<'de> for MeshVisitor {
                     tetrahedron_tags: need(tetrahedron_tags, "tetrahedron_tags")?,
                     faces: need(faces, "faces")?,
                     face_tags: need(face_tags, "face_tags")?,
+                    cell_fields: cell_fields.unwrap_or_default(),
                 }))
             }
             (Some(_), Some(_)) => Err(de::Error::custom(
@@ -317,5 +325,6 @@ fn empty_tetrahedra() -> TetMesh {
         tetrahedron_tags: Vec::new(),
         faces: Vec::new(),
         face_tags: Vec::new(),
+        cell_fields: Vec::new(),
     }
 }

@@ -36,7 +36,7 @@ bounded by those errors. `slidesim run --help` describes the outputs.
    process 0 first ([Meshing](methods/meshing.md)), and the run prints the quality of the mesh
    in one line; the zonation map of lobules is computed over the cells of each process.
 3. With `perfusion`: solves the steady Darcy flow once ([Perfusion](methods/perfusion.md)), on
-   triangles in 2D and on tetrahedra in 3D (3D lobules or a 3D gmsh mesh).
+   triangles in 2D and on tetrahedra in 3D (3D lobules, vessel trees or a 3D gmsh mesh).
 4. Steps the fields to each output time of `time.outputs` in turn, the last of which is
    `time.end`: each field alone, or with `cells` all fields and the cells together by the
    driven coupling ([Cell models](methods/cells.md)).
@@ -292,14 +292,75 @@ meshing: quality: 18402 tetrahedra measured (4.8 s)
 mesh: 18402 tetrahedra, 4163 vertices, dihedral angles 18.32 to 146.76 deg, 100.0 % at least 15 deg, wall deviation / tol 0.55, edge length / size 0.13 to 1.49
 ```
 
-`DIR` is created if missing; the four files in it are overwritten.
+A scene of vessel trees (`dimension: 3`, `format: vessels`) meshes the tissue of a block with the
+vessel lumina cut out of it. The example scene asks for `"terminals": "points"` and one element
+size for the whole block, so no terminal is carved and the tissue is meshed evenly around the
+trees ([Why a terminal can be a point](methods/meshing.md#why-a-terminal-can-be-a-point)). With
+`"terminals": "beads"`, the default, each terminal is instead carved as a sphere whose faces the
+mesh tags.
+
+```bash
+target/debug/slidesim mesh testdata/studies/vessels/vessels_10.scene.json --out mesh-vessels
+```
+
+Before the lines of the mesher it prints what the vessels cost: how much it carves out, how much
+lumen the radius cutoff leaves in place, and, per tree, how many terminals it has, how many of
+them sit on a branch the cutoff dropped, and how many have no tissue where their condition
+belongs: inside a carved lumen, outside the block, or at a point another tree's terminal shares.
+After the mesher it prints what the `porosity` field accounts for against an independent estimate
+of the same volume, and what the terminals of each tree are for a study.
+
+```text
+vessels: 0 segments meshed, 84 pruned by the cutoff (0 of them still thick enough but cut off from the root); 0 mm^3 carved out, and a further 13686 mm^3 (6.84 % of the block) of lumen left in place below the cutoff
+vessels: tree A: 11 terminals, 11 of them on a branch the cutoff dropped, 0 inside a carved lumen, 0 reaching outside the block, 0 sharing a point with another tree's
+vessels: tree P: 11 terminals, 11 of them on a branch the cutoff dropped, 0 inside a carved lumen, 0 reaching outside the block, 0 sharing a point with another tree's
+vessels: tree V: 11 terminals, 11 of them on a branch the cutoff dropped, 0 inside a carved lumen, 0 reaching outside the block, 0 sharing a point with another tree's
+meshing: background box: 10952 vertices, 54432 tetrahedra (0.0 s)
+meshing: adapted: 20074 vertices, 108964 tetrahedra (1.5 s)
+meshing: cut 1 of 1: 22143 vertices, 115600 tetrahedra (7.7 s)
+meshing: optimized: 22663 vertices, 117984 tetrahedra (10.7 s)
+meshing: tagged: 10844 boundary faces on 6 surfaces (10.8 s)
+meshing: quality: 117984 tetrahedra measured (10.9 s)
+vessels: porosity: 11307 of 117984 tetrahedra hold unmeshed lumen, 12213 mm^3 of the 13686 mm^3 the cutoff dropped
+vessels: tree A: 11 terminals, each a point the mesh carries no face of; a study imposes its condition there as a source
+vessels: tree P: 11 terminals, each a point the mesh carries no face of; a study imposes its condition there as a source
+vessels: tree V: 11 terminals, each a point the mesh carries no face of; a study imposes its condition there as a source
+mesh: 117984 tetrahedra, 22663 vertices, dihedral angles 20.26 to 144.85 deg, 100.0 % at least 15 deg, wall deviation / tol 0.14, edge length / size 0.07 to 1.56
+```
+
+The example scene prunes at 4500 um and meshes the block at 3000 um throughout, which costs 416 MB
+and 118 thousand tetrahedra, and writes 17 MB into `DIR`. The mesh is the same every run; the time
+is not, and repeated runs on one idle workstation took between 10 and 18 seconds with nothing but
+the load on it changing. At that cutoff nothing of the trees is cut out: all 84 segments are
+thinner than it, so the whole 13,686 mm^3 of lumen, 6.84 % of the block, is carried by the
+`porosity` field rather than meshed. That is what the element count buys. With no vessel surface
+to resolve and no bead around a terminal, the mesh is the block and the size field alone, so it
+does not depend on which set of trees the scene names, and only `porosity`, `terminals.json`,
+`terminals.vtu` and `vessels.vtp` differ between the sets. [The vessel files](methods/meshing.md#the-vessel-files) has
+the measured sizes and times from the set of 10 to the set of 10000.
+
+The porosity line and the per-tree lines are the ones to read before a study. The `porosity`
+field accounts for 12,213 mm^3 of the 13,686 mm^3 the cutoff dropped; the 1473 mm^3 missing from it
+is lumen outside the block, since the trees of `Rectangle_quad_10` reach from -5 mm to 110 mm in x
+and y while the block is 0 to 100 mm. Each tree then has 11 terminals and no face of the mesh,
+which is what `points` means: a study imposes the pressure or the flow of a terminal at its point,
+as a source in the tissue, and `terminals.json` carries the point, the pressure and the flow of
+each of the 33.
+
+`DIR` is created if missing; the files in it are overwritten. `cells.vtu` is written only
+for a mesh which carries a cell field, and `terminals.json`, `terminals.vtu` and `vessels.vtp`
+only for a mesh of vessel trees.
 
 | File | Content |
 | --- | --- |
 | `mesh.json` | 2D: `vertices` (`[x, y]` in um), `triangles` (three vertex indices, counterclockwise), `triangle_tags` (the index of the area tag of each triangle), `edges` (the tagged edges, `[a, b]` with `a < b`, one entry per edge and tag), `edge_tags` (the index of the tag of each), and `tags` (`name`, `value` and `dim`: 2 for an area tag, 1 for an edge tag). 3D: `vertices` (`[x, y, z]`), `tetrahedra` (four vertex indices, positively oriented), `tetrahedron_tags`, `faces` (the tagged boundary faces, `[a, b, c]` ascending, one entry per face and tag), `face_tags`, and `tags` (`dim` 3 for a volume tag, 2 for a face tag) |
 | `mesh.vtu` | for ParaView: one cell array per tag of the cells (area tags in 2D, volume tags in 3D), named after it, with the value of the tag in its cells and NaN elsewhere |
 | `faces.vtu` | for ParaView: the tagged edges (2D, lines) or faces (3D, triangles) of `mesh.json` on its points (z 0 in 2D), one cell per entry of `edges` or `faces`, and one cell array per edge or face tag, named after it, with the value of the tag in its cells and NaN elsewhere; ASCII. With a threshold on an array ParaView shows the walls of one tag |
-| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh). Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
+| `cells.vtu` | for ParaView: the cells of `mesh.json` with their cell fields, one array per field; a mesh of vessel trees puts `porosity` there, the share of each tetrahedron that is tissue rather than a lumen the radius cutoff left unmeshed. Written only when the mesh carries a field; ASCII |
+| `terminals.json` | for a mesh of vessel trees: one row per terminal, with `tree`, `at_um` (the terminal node from the file), `radius_um` and `disc_area_mm2` (the true terminal radius and area), `unmeshed_branch`, `inside_block` (false for a terminal the block does not hold, which only `mesh.clip` lets a mesh be made with at all: there is no tissue there for a study to put its condition in), and `pressure_pa` and `flow_um3_per_s` where the graphs state them (a row whose graph states neither has neither). With `mesh.terminals` at `beads` each row also carries `bead_radius_um` and `bead_area_mm2`, the radius of the bead the mesh carves in the terminal's place and the area of the faces it carries: a solver then scales the transfer at a terminal by `disc_area_mm2 / bead_area_mm2`, and a `bead_area_mm2` of 0 is a terminal with no boundary face at all, swallowed by another lumen or clipped away by the block. With `points` neither is written, because nothing is carved |
+| `terminals.vtu` | for ParaView: the rows of `terminals.json` as points, one vertex cell each, with the point arrays `tree` (0 arterial, 1 portal, 2 venous), `radius_um`, `pressure_Pa`, `flow_um3_per_s`, `unmeshed_branch` and `inside_block`; a value the files do not state is NaN. They are point arrays because `Glyph` carries point data onto the glyph it draws, so `Glyph` coloured by `tree` shows where each tree feeds the tissue and scaled by `radius_um` shows how wide it is there; ASCII |
+| `vessels.vtp` | for ParaView: the four trees as polylines, one two-point line per segment, with the point arrays `radius_um` and `pressure_Pa` (the pressure the tree's graph states at that node, NaN where it states none) and the cell arrays `tree` (3 is the biliary tree) and `meshed` (whether the mesh carved the segment out or the radius cutoff left it to the `porosity` field). `Tube` varying the radius by `radius_um` draws the trees at their true width, at any set size and whether or not the mesh holds them, and colouring that by `pressure_Pa` shows the gradient down the tree; ASCII |
+| `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh), and for a mesh of vessel trees `vessels` (`union_mm3`, the volume of the whole carved void, the lumina and the terminal beads together; `beads_mm3`, how much of that is tissue the beads take beyond the vessels they stand on; `unmeshed_mm3`, the volume of the vessels the radius cutoff pruned; `below_cutoff`, how many segments those are, and `unreachable`, how many of them the cutoff only cut off from their root; and `terminals`, one entry per inflow or draining tree with its `tree`, `listed` (how many terminals its table lists, which is how many beads it has), `unmeshed_branch` (how many of them end a segment the radius cutoff dropped), `with_face` (how many carry a face of the mesh, which is how many of them are a boundary condition the run actually has), `swallowed` (how many have no tissue where their condition belongs: with beads, how many another lumen covers; with points, how many sit inside a lumen the mesh carved, their own included), `clipped` and `coincident`), which is absent for every other mesh. Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
 
 ## In the browser
 

@@ -104,8 +104,9 @@ A slide passes three programs, joined by two contracts which slidesim defines
   engine (CVODE, IDA), and a libCEED QFunction with a Rosenbrock integrator for the batched path.
 - **slidesim** reads the scene and the `study/1`, which names the fields, their coefficients
   (numbers or tables over maps), the perfusion, the cell model and the times. It reads the gmsh mesh
-  of the scene, or meshes tagged polygons or ideal lobules itself, the lobules in 2D or as
-  tetrahedra in 3D ([Meshing](methods/meshing.md)).
+  of the scene, or meshes tagged polygons, ideal lobules or vascular trees itself, the lobules in 2D
+  or as tetrahedra in 3D, the block around the vascular trees as tetrahedra
+  ([Meshing](methods/meshing.md)).
   It solves the steady Darcy flow, then steps the fields and the cells, coupled by the driven
   coupling, and writes the fields, the pressure, the velocity and the cell states as VTU, the fields
   and the cell states with the mesh (2D or 3D) as the Zarr store `result/2` for viewers, and a
@@ -129,6 +130,7 @@ studies of the liver.
 | Viewer v1 | The web viewer (WebGPU): the fields and cell values of a `result/1` store (`result/2` since the 3D lobules) or a live run on the mesh over time, the slide under it; on this site with an example result and as the lobule demo | [Viewer](viewer.md), [lobule demo](demo.md) |
 | Native threads | The transport and the cells on the threads of a process beside MPI, bit for bit on every thread count | [The transport and the cells in parallel](results/2026-11-parallel.md) |
 | Lobules in 3D | Tetrahedral meshes whose vessel walls Mmg's level-set mode cuts, the solvers of 2D on tetrahedra, the `result/2` store of 2D and 3D, the viewer's slice of a 3D result, native 3D examples, the 3D example on this site and 3D slabs in the lobule demo | [Meshes](results/2026-11-lobule-3d-meshing.md), [solvers](results/2026-12-lobule-3d-solvers.md), [examples](results/2026-12-lobule-3d-examples.md), [renderer](results/2026-12-viewer-3d-benchmark.md), [viewer and browser](results/2026-12-lobule-3d-viewer.md) |
+| Vessel trees | The liver block meshed in tetrahedra around four vascular trees pruned at a radius, the terminals as carved beads or as points, the unmeshed lumina as a porosity field, the trees and their terminals written beside the mesh | [Meshing vessel trees](methods/meshing.md#vessel-trees) |
 
 Later milestones bring GPUs (libCEED's CUDA and HIP backends) and 3D meshes from stacks of serial
 sections, by the route of the 3D lobules; the cell models on the dosed slides, calibrated to their

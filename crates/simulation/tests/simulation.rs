@@ -208,6 +208,7 @@ fn input_mesh_dimension_must_match_the_scene() {
         tetrahedron_tags: vec![0],
         faces: Vec::new(),
         face_tags: Vec::new(),
+        cell_fields: Vec::new(),
     });
     let triangles = GeneratedMesh::Triangles(TaggedMesh {
         tags: vec![tag("tissue", 2)],

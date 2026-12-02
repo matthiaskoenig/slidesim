@@ -1,0 +1,11 @@
+{
+  "version": "scene/1",
+  "dimension": 2,
+  "units": {"length": "um"},
+  "mesh": {
+    "format": "vessels",
+    "path": "vessels-set",
+    "bounds_um": [[-5000, -5000, 0], [110000, 110000, 25000]],
+    "size": {"wall_um": 300, "interior_um": 5000}
+  }
+}

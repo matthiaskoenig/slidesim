@@ -222,10 +222,11 @@ impl Flow {
                 "perfusion without pressure boundaries: the pressure is not determined".into(),
             ));
         }
-        for (what, value) in [
-            ("viscosity", perfusion.viscosity),
-            ("direction g0", perfusion.direction.g0),
-        ] {
+        let mut positive = vec![("viscosity", perfusion.viscosity)];
+        if let Some(direction) = &perfusion.direction {
+            positive.push(("direction g0", direction.g0));
+        }
+        for (what, value) in positive {
             if !(value > 0.0 && value.is_finite()) {
                 return Err(PdeError::Unsupported(format!(
                     "perfusion {what} {value} (not positive and finite)"
@@ -503,13 +504,19 @@ fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<
         },
         e => e,
     };
-    let k_along =
-        coefficient_values(disc, &perfusion.k_along, maps).map_err(|e| named("k_along", e))?;
     let k_across =
         coefficient_values(disc, &perfusion.k_across, maps).map_err(|e| named("k_across", e))?;
-    let gradients =
-        map_gradients(disc, &perfusion.direction.map, maps).map_err(|e| named("direction", e))?;
-    let (g0, mu) = (perfusion.direction.g0, perfusion.viscosity);
+    let mu = perfusion.viscosity;
+    let (Some(direction), Some(along)) = (&perfusion.direction, &perfusion.k_along) else {
+        // No map to orient K along: K is the isotropic k_across, and k_along, which the contract
+        // refuses without a direction, is not there to be used.
+        return Ok((k_across.iter())
+            .map(|&k| [k / mu, 0.0, 0.0, k / mu, 0.0, k / mu])
+            .collect());
+    };
+    let k_along = coefficient_values(disc, along, maps).map_err(|e| named("k_along", e))?;
+    let gradients = map_gradients(disc, &direction.map, maps).map_err(|e| named("direction", e))?;
+    let g0 = direction.g0;
     Ok(gradients
         .iter()
         .zip(k_along.iter().zip(&k_across))

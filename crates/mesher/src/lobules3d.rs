@@ -506,6 +506,7 @@ impl Lobules3d {
             tag: outer,
             distance: Box::new(move |x: P3| x[2] - z),
             tol: 1e-6,
+            crease_tol: 1e-6,
             precedence: 0,
             near: None,
         };
@@ -519,23 +520,28 @@ impl Lobules3d {
                 tag,
                 distance: Box::new(move |x: P3| axis.nearest(x).distance - r),
                 tol,
+                crease_tol: tol,
                 precedence: 1,
                 near: Some([lo.map(|c| c - m), hi.map(|c| c + m)]),
             }
         }
         let interior = spec.size.interior_um;
+        let hausdorff_um = h * h / (8.0 * rc.max(rk));
         let border = LevelSet {
             value: Box::new(|x| self.border_distance(x)),
+            hausdorff_um,
             surfaces: vec![Surface {
                 tag: outer,
                 distance: Box::new(|x| self.border_distance(x)),
                 tol: (interior * interior / spec.lobule_radius_um).min(h),
+                crease_tol: (interior * interior / spec.lobule_radius_um).min(h),
                 precedence: 2,
                 near: None,
             }],
         };
         let vessels = LevelSet {
             value: Box::new(|x| self.vessel_distance(x).0),
+            hausdorff_um,
             surfaces: (self.centrals.iter().map(|a| tube(a, centre, rc, h)))
                 .chain(self.portals.iter().map(|a| tube(a, corner, rk, h)))
                 .collect(),
@@ -548,7 +554,6 @@ impl Lobules3d {
             size: Box::new(|x| self.size(x)),
             surfaces: vec![plane(0.0), plane(height)],
             background_um: interior,
-            hausdorff_um: h * h / (8.0 * rc.max(rk)),
         }
     }
 }

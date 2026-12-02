@@ -144,6 +144,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
             tag: 1,
             distance: Box::new(|x| radius(x) - 30.0),
             tol: 25.0 / 120.0,
+            crease_tol: 25.0 / 120.0,
             precedence: 0,
 
             near: None,
@@ -157,17 +158,20 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
         bounds: [[0.0, 0.0, 0.0], [200.0, 200.0, height]],
         level_sets: vec![
             LevelSet {
+                hausdorff_um: 25.0 / 240.0,
                 value: Box::new(|x| 90.0 - radius(x)),
                 surfaces: vec![Surface {
                     tag: 2,
                     distance: Box::new(|x| 90.0 - radius(x)),
                     tol: 20.0 * 20.0 / 360.0,
+                    crease_tol: 20.0 * 20.0 / 360.0,
                     precedence: 0,
 
                     near: None,
                 }],
             },
             LevelSet {
+                hausdorff_um: 25.0 / 240.0,
                 value: Box::new(|x| radius(x) - 30.0),
                 surfaces: tubes,
             },
@@ -185,6 +189,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 tag: 2,
                 distance: Box::new(|x| x[2]),
                 tol: 1e-6,
+                crease_tol: 1e-6,
                 precedence: 0,
 
                 near: None,
@@ -193,13 +198,13 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
                 tag: 2,
                 distance: Box::new(move |x| x[2] - height),
                 tol: 1e-6,
+                crease_tol: 1e-6,
                 precedence: 0,
 
                 near: None,
             },
         ],
         background_um: 20.0,
-        hausdorff_um: 25.0 / 240.0,
     }
 }
 
@@ -282,6 +287,7 @@ fn domain_of_two_pieces_is_an_error() {
         tag: 1,
         distance: Box::new(move |x| r(x, cx) - 20.0),
         tol,
+        crease_tol: tol,
         precedence: 0,
 
         near: None,
@@ -290,6 +296,7 @@ fn domain_of_two_pieces_is_an_error() {
         tag: 1,
         distance: Box::new(move |x: P3| x[2] - z),
         tol: 1e-6,
+        crease_tol: 1e-6,
         precedence: 0,
 
         near: None,
@@ -299,13 +306,13 @@ fn domain_of_two_pieces_is_an_error() {
         volume_tag: 0,
         bounds: [[0.0, 0.0, 0.0], [100.0, 50.0, 10.0]],
         level_sets: vec![LevelSet {
+            hausdorff_um: tol / 2.0,
             value: Box::new(move |x| (20.0 - r(x, 25.0)).max(20.0 - r(x, 75.0))),
             surfaces: vec![wall(25.0), wall(75.0)],
         }],
         size: Box::new(|_| 5.0),
         surfaces: vec![plane(0.0), plane(10.0)],
         background_um: 10.0,
-        hausdorff_um: tol / 2.0,
     };
     let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
     let MesherError::Pieces { count, at } = e else {
@@ -334,6 +341,7 @@ fn one_tetrahedron() -> TetMesh {
         tetrahedron_tags: vec![0],
         faces: vec![[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]],
         face_tags: vec![1; 4],
+        cell_fields: Vec::new(),
     }
 }
 
@@ -418,6 +426,7 @@ fn untagged_face_is_an_error() {
         ref tag,
         distance,
         tol,
+        ..
     } = e
     else {
         panic!("{e:?}")
@@ -453,6 +462,55 @@ fn untagged_face_is_an_error() {
     };
     assert!((at[0].hypot(at[1]) - 15.0).abs() <= 1.0, "{at:?}");
     assert!(tag != &spec.centre.tag && distance > tol, "{e}");
+}
+
+#[test]
+fn an_untagged_face_names_only_a_surface_whose_box_reaches_it() {
+    // A surface of a large tolerance, boxed into a corner outside the domain: the tagging never
+    // offers it the faces at the tube, so the error must not name it either, however near it
+    // looks relative to its own tolerance.
+    let mut domain = cylinder(false);
+    domain.tags.push(tag("decoy", 2));
+    domain.level_sets[0].surfaces.push(Surface {
+        tag: 3,
+        distance: Box::new(|x: P3| x[0] - 195.0),
+        tol: 1000.0,
+        crease_tol: 1000.0,
+        precedence: 0,
+        near: Some([[190.0, 190.0, 0.0], [200.0, 200.0, CYLINDER_HEIGHT]]),
+    });
+    let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace {
+        surface, ref tag, ..
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!((surface, tag.as_str()), (2, "outer"), "{e}");
+}
+
+#[test]
+fn an_untagged_face_reports_the_element_it_was_cut_in() {
+    // The tolerance a face has to meet follows the element it was cut in, so the error states
+    // that element: the longest edge of the face, and the size the domain asked for there.
+    let e = generate_volume(&cylinder(false), &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace {
+        edge_um, size_um, ..
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    // The faces at the tube lie where the size field asks for 5 um, and Mmg makes edges of a
+    // small multiple of it.
+    assert_eq!(size_um, 5.0, "{e}");
+    assert!(edge_um > 0.0 && edge_um <= 4.0 * size_um, "{e}");
+    assert!(
+        e.to_string().contains(&format!(
+            "its longest edge is {edge_um:.3} um, against the size {size_um:.3} um the domain \
+             asks for there"
+        )),
+        "{e}"
+    );
 }
 
 #[test]
@@ -833,7 +891,8 @@ fn tetrahedron_without_one_volume_tag_is_an_error() {
 
 #[test]
 fn generated_mesh_round_trips_through_json() {
-    let mesh = one_tetrahedron();
+    let mut mesh = one_tetrahedron();
+    mesh.cell_fields = vec![("porosity".to_string(), vec![0.25])];
     let generated = GeneratedMesh::Tetrahedra(mesh.clone());
     assert_eq!(generated.dimension(), 3);
     let json = serde_json::to_string(&generated).unwrap();
@@ -882,6 +941,23 @@ fn malformed_generated_mesh_is_a_precise_error() {
             .unwrap_err()
             .to_string()
     };
+    // `cell_fields` is a tetrahedral mesh's, and a triangle mesh carrying one is refused.
+    let two_d = serde_json::json!({
+        "tags": [{"name": "area", "value": 1, "dim": 2}],
+        "vertices": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        "triangles": [[0, 1, 2]],
+        "triangle_tags": [0],
+        "edges": [],
+        "edge_tags": [],
+        "cell_fields": [["porosity", [0.25]]],
+    });
+    let text = serde_json::to_string(&two_d).unwrap();
+    let e = serde_json::from_str::<GeneratedMesh>(&text).unwrap_err();
+    assert!(
+        (e.to_string()).contains("the field `cell_fields` in a mesh of dimension 2"),
+        "{e}"
+    );
+
     let cases: [(&Change, &str); 7] = [
         (
             &|d| d["tetrahedra"][0] = serde_json::json!([0, 1, 2]),
@@ -936,5 +1012,70 @@ fn malformed_generated_mesh_is_a_precise_error() {
         e.to_string()
             .contains("vertices of 3 coordinates in a mesh of triangles"),
         "{e}"
+    );
+}
+
+/// Two overlapping vertical cylinders: one solid with a concave crease down each side where the
+/// two walls meet. The cut of a level set strays at a crease by a fraction of an element size,
+/// which is far outside the chord tolerance a smooth wall needs, so a wall declares how far its
+/// own kinks reach as well.
+#[test]
+fn a_crease_between_two_walls_is_tagged_within_the_crease_tolerance() {
+    const H: f64 = 5.0;
+    const R: f64 = 20.0;
+    let centre = |x: P3, cx: f64| (x[0] - cx).hypot(x[1] - 25.0);
+    let chord = H * H / (4.0 * R);
+    // 25 um apart and 20 um in radius, so each cylinder reaches 15 um past the other's axis.
+    let domain = |crease_tol: f64| {
+        let wall = move |cx: f64| Surface {
+            tag: 1,
+            distance: Box::new(move |x| centre(x, cx) - R),
+            tol: chord,
+            crease_tol,
+            precedence: 0,
+            near: None,
+        };
+        let plane = |z: f64| Surface {
+            tag: 1,
+            distance: Box::new(move |x: P3| x[2] - z),
+            tol: 1e-6,
+            crease_tol: 1e-6,
+            precedence: 0,
+            near: None,
+        };
+        VolumeDomain {
+            tags: vec![tag("inside", 3), tag("wall", 2)],
+            volume_tag: 0,
+            bounds: [[0.0, 0.0, 0.0], [100.0, 50.0, 10.0]],
+            level_sets: vec![LevelSet {
+                hausdorff_um: chord / 2.0,
+                value: Box::new(move |x| (R - centre(x, 37.5)).max(R - centre(x, 62.5))),
+                surfaces: vec![wall(37.5), wall(62.5)],
+            }],
+            size: Box::new(|_| H),
+            surfaces: vec![plane(0.0), plane(10.0)],
+            background_um: 10.0,
+        }
+    };
+
+    // The chord tolerance alone leaves the faces at the crease untagged, and the error names the
+    // wall and how far off it is.
+    let e = generate_volume(&domain(chord), &mut |_| {}).unwrap_err();
+    let MesherError::UntaggedFace { distance, tol, .. } = &e else {
+        panic!("{e:?}")
+    };
+    assert!(*distance > *tol, "{e}");
+    assert!(
+        *distance < H,
+        "a crease strays by less than an element: {e}"
+    );
+
+    // A whole element of crease tolerance covers it, and every face is still a wall.
+    let (mesh, quality) = generate_volume(&domain(H), &mut |_| {}).unwrap();
+    assert_eq!(quality.components, 1);
+    assert_eq!(mesh.faces.len(), boundary_faces(&mesh).len());
+    assert!(
+        quality.wall_deviation.is_some_and(|d| d <= 1.0),
+        "{quality:?}"
     );
 }

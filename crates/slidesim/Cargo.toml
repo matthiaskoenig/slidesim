@@ -22,3 +22,5 @@ ceed = { path = "../ceed" }
 cells = { path = "../cells" }
 serde_json = "1"
 test-support = { path = "../test-support" }
+# The synthetic vessel trees of the terminal table test.
+vessels = { path = "../vessels", features = ["fixture"] }
