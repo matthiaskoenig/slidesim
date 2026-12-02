@@ -78,9 +78,6 @@ export function releaseDevice(): void {
 /** The samples per pixel of the renderers' frames (4x multisampling). */
 export const SAMPLES = 4
 
-/** How long a failed slice waits to tell a lost device (whose restore draws again), ms. */
-export const LOSS_WAIT_MS = 1000
-
 /** A storage buffer holding `data` (a live run's arrays may be in shared memory). */
 export function storage(
   device: GPUDevice,

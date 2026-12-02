@@ -18,8 +18,6 @@ import { colormaps, type ColormapName } from '../gpu/colormap'
 import {
   canvasFormat,
   configure,
-  currentDevice,
-  LOSS_WAIT_MS,
   releaseDevice,
   SAMPLES,
   shareDevice,
@@ -27,6 +25,7 @@ import {
   watchSize,
   WebGPUUnavailableError,
 } from '../gpu/device'
+import { FrameLoop } from '../gpu/frame-loop'
 import { hasTag } from '../gpu/geometry'
 import type { ValueKind } from '../gpu/renderer'
 import {
@@ -111,7 +110,7 @@ export async function createRenderer3d(canvas: HTMLCanvasElement): Promise<Rende
   }
   const renderer = new WebGPURenderer3d(context)
   try {
-    renderer.build(device)
+    renderer.start(device)
     await renderer.watch(canvas)
   } catch (error) {
     renderer.destroy()
@@ -169,14 +168,29 @@ class WebGPURenderer3d implements Renderer3d {
     resize: new Set(),
     sliced: new Set(),
   }
-  private waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
-  /** Set when a lost device could not be restored: draws reject with it. */
-  private failed: Error | undefined
-  private frame: number | undefined
+  /** The frames, their requests and the restore of a lost device. */
+  private readonly loop: FrameLoop = new FrameLoop({
+    build: (device) => {
+      this.build(device)
+    },
+    render: () => {
+      this.render()
+    },
+    lost: () => {
+      this.gpu = undefined
+      this.emit('lost')
+    },
+    restored: () => {
+      this.emit('restored')
+    },
+  })
   private unwatch: (() => void) | undefined
-  private destroyed = false
 
   constructor(private readonly context: GPUCanvasContext) {}
+
+  private get destroyed(): boolean {
+    return this.loop.destroyed
+  }
 
   async setMesh(mesh: Mesh): Promise<void> {
     if (mesh.dimension !== 3) throw new Error('the 3D view draws a mesh of tetrahedra')
@@ -263,11 +277,7 @@ class WebGPURenderer3d implements Renderer3d {
   }
 
   draw(): Promise<void> {
-    if (this.destroyed) return Promise.resolve()
-    if (this.failed) return Promise.reject(this.failed)
-    const done = new Promise<void>((resolve, reject) => this.waiting.push({ resolve, reject }))
-    this.schedule()
-    return done
+    return this.loop.draw()
   }
 
   on(event: Renderer3dEvent, fn: () => void): () => void {
@@ -277,10 +287,8 @@ class WebGPURenderer3d implements Renderer3d {
 
   destroy(): void {
     if (this.destroyed) return
-    this.destroyed = true
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame)
+    this.loop.destroy()
     this.unwatch?.()
-    for (const { resolve } of this.waiting.splice(0)) resolve()
     const gpu = this.gpu
     this.gpu = undefined
     this.context.unconfigure()
@@ -289,16 +297,18 @@ class WebGPURenderer3d implements Renderer3d {
     releaseDevice()
   }
 
-  /** Builds what lives on `device` from the state, and watches for its loss. */
-  build(device: GPUDevice): void {
+  /** Builds on `device` and watches for its loss (the frame loop restores a lost one). */
+  start(device: GPUDevice): void {
+    this.loop.start(device)
+  }
+
+  /** Builds what lives on `device` from the state. */
+  private build(device: GPUDevice): void {
     configure(this.context, device)
     const gpu: Gpu = { device, pass: new SurfacePass(device, canvasFormat(), SAMPLES) }
     gpu.pass.setColormap(colormaps[this.colormap])
     this.gpu = gpu
     this.uploadMesh(gpu)
-    void device.lost.then((info) => {
-      this.lost(device, info)
-    })
   }
 
   /** Follows the canvas size (its backing store in device px). */
@@ -307,14 +317,6 @@ class WebGPURenderer3d implements Renderer3d {
       this.size = { width: Math.max(deviceWidth, 1), height: Math.max(deviceHeight, 1) }
       this.emit('resize')
       void this.draw()
-    })
-  }
-
-  /** A frame on the next animation frame (calls coalesce), for the draws waiting. */
-  private schedule(): void {
-    this.frame ??= requestAnimationFrame(() => {
-      this.frame = undefined
-      this.render()
     })
   }
 
@@ -335,7 +337,7 @@ class WebGPURenderer3d implements Renderer3d {
     const slicer = shareSlicer(gpu.device, mesh)
     // a plane overtaken by a newer one is drawn while that one is sliced
     const off = slicer.onSettled(() => {
-      if (!this.destroyed && this.gpu === gpu) this.schedule()
+      if (!this.destroyed && this.gpu === gpu) this.loop.schedule()
     })
     gpu.slice = { mesh, slicer, colours: slicer.colours(), version: -1, off }
     this.uploadSurface(gpu)
@@ -398,10 +400,10 @@ class WebGPURenderer3d implements Renderer3d {
         // the frame of this plane waits for its slice to settle
         slice.slicer.sliceTo(plane).then(
           () => {
-            if (!this.destroyed && this.gpu === gpu) this.schedule()
+            if (!this.destroyed && this.gpu === gpu) this.loop.schedule()
           },
           (error: unknown) => {
-            this.sliceFailed(gpu, error)
+            this.loop.sliceFailed(gpu.device, error)
           },
         )
         at = slice.slicer.drawable()
@@ -417,7 +419,7 @@ class WebGPURenderer3d implements Renderer3d {
       }
     }
     // the draws asked for are of the plane asked for: an interim frame resolves none
-    const done = interim ? [] : this.waiting.splice(0)
+    const done = interim ? [] : this.loop.take()
     const texture = this.context.getCurrentTexture()
     const { target, depth } = attachments(gpu, texture)
     const encoder = gpu.device.createCommandEncoder({ label: '3d frame' })
@@ -447,15 +449,7 @@ class WebGPURenderer3d implements Renderer3d {
     gpu.pass.encode(pass, this.frameOf(texture.width / texture.height, at))
     pass.end()
     gpu.device.queue.submit([encoder.finish()])
-    gpu.device.queue.onSubmittedWorkDone().then(
-      () => {
-        for (const { resolve } of done) resolve()
-      },
-      () => {
-        // the device went: these draws are done by the one after the restore
-        this.waiting.push(...done)
-      },
-    )
+    this.loop.submitted(gpu.device, done)
   }
 
   /**
@@ -493,62 +487,6 @@ class WebGPURenderer3d implements Renderer3d {
       range: this.range,
       clip,
     }
-  }
-
-  /**
-   * A slice failed: by the loss of the device (the restore draws again), or else the draws asked
-   * for until then fail with the error, and it is reported.
-   */
-  private sliceFailed(gpu: Gpu, error: unknown): void {
-    const failed = this.waiting.splice(0)
-    const lost = gpu.device.lost.then(() => true)
-    const alive = new Promise<boolean>((done) => {
-      setTimeout(() => {
-        done(false)
-      }, LOSS_WAIT_MS)
-    })
-    void Promise.race([lost, alive]).then((isLost) => {
-      if (this.destroyed) {
-        for (const { resolve } of failed) resolve()
-        return
-      }
-      if (isLost || this.gpu !== gpu) {
-        this.waiting.unshift(...failed)
-        this.schedule()
-        return
-      }
-      const failure = error instanceof Error ? error : new Error(String(error))
-      console.error(`The slice of the mesh failed: ${failure.message}`)
-      for (const { reject } of failed) reject(failure)
-    })
-  }
-
-  /** The device is gone: a new one, built from the state, then drawn again. */
-  private lost(device: GPUDevice, info: GPUDeviceLostInfo): void {
-    if (this.destroyed || this.gpu?.device !== device) return
-    this.gpu = undefined
-    console.warn(`WebGPU device lost (${info.reason}): ${info.message}`)
-    this.emit('lost')
-    void this.restore()
-  }
-
-  private async restore(): Promise<void> {
-    for (const delay of [0, 250, 1000, 2000, 4000]) {
-      await new Promise((done) => setTimeout(done, delay))
-      if (this.destroyed) return
-      try {
-        this.build(await currentDevice())
-      } catch (error) {
-        console.warn('WebGPU device not restored yet:', error)
-        continue
-      }
-      this.emit('restored')
-      void this.draw()
-      return
-    }
-    this.failed = new Error('WebGPU device lost and not restored: reload the page')
-    console.error(this.failed.message)
-    for (const { reject } of this.waiting.splice(0)) reject(this.failed)
   }
 
   private emit(event: Renderer3dEvent): void {
