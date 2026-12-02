@@ -301,3 +301,126 @@ one.
 target/release/slidesim mesh testdata/studies/slide_fields/281mg_m1/scene.json --out mesh
 target/release/slidesim run testdata/studies/slide_fields/281mg_m1/spt_batched.study.json --out spt
 ```
+
+## Vessel trees
+
+`testdata/studies/vessels` holds a block of liver tissue around four vessel trees. The scenes
+name `Rectangle_quad_10`, the set of 10: an arterial (A), a portal (P), a draining (V) and a
+biliary (B) tree of a synthetic liver of 100 x 100 x 20 mm, 11 terminals per tree, with the
+radius, the pressure and the flow of every node in the Arrow files of its `graphs/`
+([the vessel files](methods/meshing.md#the-vessel-files)).
+
+| Study | Scene | What it shows |
+| --- | --- | --- |
+| `vessels/vessels_10.study.json` | `vessels/vessels_10_beads.scene.json`: the vessels carved as lumina, the terminals as beads of 1655.8 um | a tracer carried from the arterial and the portal terminals through the tissue, at the pressures the graphs state |
+| `vessels/vessels_10_ged.study.json` | `vessels/vessels_10_ged.scene.json`: no lumen carved, the terminals as beads of 1200 um | gadoxetate (Gd-EOB-DTPA) carried through the tissue and taken up by the hepatocytes, coupled to the liver model `gdeobdtpa_liver.xml` |
+
+Neither runs in the test suite: both are minutes of several processes, and the contract tests
+check the documents instead.
+
+### Gadoxetate through the tissue
+
+**The mesh.** The scene prunes at 4500 um, above the thickest vessel of the set (4070 um), so no
+lumen is carved at all: what the mesh holds of the trees is the 33 terminals, each a bead whose
+surface carries the terminal tag of its tree. The mesher measures the volume the dropped vessels
+take and writes it to the `porosity` cell field of `cells.vtu` ([Meshing](methods/meshing.md)),
+which is there to be looked at: a study reads its coefficients from the maps of the scene, and a
+vessels scene has none, so the block the solver sees is tissue throughout. Carrying the lumen
+into the physics means carrying what makes a vessel a vessel, its conductance, which is the well
+model the `points` terminals wait for; until then the trees reach the block at their terminals
+and nowhere else. `bead_um` is 1200, which is a floor and not the size: a bead is never smaller
+than the radius of the terminal it stands on, and 22 of the 33 terminals are thicker than that,
+up to 1830.1 um. The size field is 960 um at the beads (the 0.8 of the radius the wall bound
+allows) and 6000 um far from them, which gives 553,482 tetrahedra and 103,132 vertices in about
+80 s. All 33 terminals carry a face of the mesh.
+
+![The four vessel trees, tubes at the true radius](examples/vessels-ged-trees.png)
+
+![The tissue mesh around the terminal beads, cut at y = 50 mm](examples/vessels-ged-mesh.png)
+
+One pair of terminals is a fault of this set rather than of the scene. An arterial terminal of
+1166.9 um and a venous one of 1830.1 um stand 2484 um apart, so the two vessels overlap by 513 um
+and their beads are carved as one cavity which carries an arterial terminal face and a venous one
+with no tissue between them. The mesher names the pair and says that no `bead_um` opens it. What
+it costs the run is [in the runtime results](results/2026-12-vessels-ged-runtime.md); what it
+costs the model is a short cut from the artery to the drain at that one place, too local for the
+terminal flows to show.
+
+**The flow.** The graphs state both a pressure and a flow at every terminal, and a Darcy block
+takes only one of them. The pressures cannot be used as they stand: the arterial terminals sit
+within millimetres of the venous ones, so at the stated 26.02 mmHg the artery drives the whole
+flow and the portal terminals drain the tissue instead of feeding it (with `k_across` 1 um^2:
+0.0077 L/min in at A, 0.0015 L/min out at P, against the 0.35 and 1.0 L/min the graphs state).
+The arteriolar resistance between the end of the arterial tree and the tissue is below the
+resolution of the trees, and what the tissue sees is the pressure after it, so the study keeps
+the portal and the venous pressures of the graphs (8.36 and 4.05 mmHg) and takes the arterial
+one from the flows: at 939.7 Pa the arterial share of the flow is 0.26, the share the graphs
+state. `k_across` 107.4 um^2 then puts 0.20 L/min through the block, about 1 mL/min/g for its
+200 cm^3, and the flows are 0.052 L/min arterial and 0.148 L/min portal.
+
+![The Darcy pressure, with streamlines from the inflow terminals](examples/vessels-ged-flow.png)
+
+**The model.** `testdata/models/gdeobdtpa_liver.xml` is the liver model of the gadoxetate PBPK
+model of [pkdb_models](https://github.com/matthiaskoenig/pkdb_models) (`gdeobdtpa`, the
+standalone liver model of its zonation work): uptake from the plasma by OATP1B1 and OATP1B3,
+export back into the plasma by MRP3 and into the bile by MRP2, which passes on into the
+intestinal lumen, and the MRI signal of the tissue. Its `ged_ext` is driven by the field `ged`,
+its `Vext` and `Vli` follow the porosity of each element, and its `SI` (the MRI signal) is
+written per element beside the states.
+
+**The run.** The blood space starts at the concentration of the inflow (0.5 mM), so the study is
+a constant infusion and not a bolus: a front entering a block fed through beads of 1.2 mm has a
+Courant number in the hundreds at any step worth taking, and resolving it costs more than the
+picture is worth here. What the run shows is the uptake. The hepatocytes fill over minutes, the
+blood is drawn down between the terminals as they take it up, and the MRI signal follows the
+hepatocytes.
+
+```bash
+mpiexec -n 16 target/release/slidesim run testdata/studies/vessels/vessels_10_ged.study.json \
+  --out ged
+uv run scripts/render3d.py flow ged figures --mesh ged --name ged
+uv run scripts/render3d.py fields ged figures --mesh ged --name ged --cells ged,SI
+```
+
+![Gadoxetate in the blood space at t = 60 s, cut at y = 50 mm](examples/vessels-ged-field-60s.png)
+
+![Gadoxetate in the blood space at t = 300 s, cut at y = 50 mm](examples/vessels-ged-field-300s.png)
+
+The field is drawn down furthest in the tissue between the terminals, where the hepatocytes have
+taken it up and no inflow has yet replaced it, and it is held at the inflow value of 0.5 mM
+around the arterial and portal beads. Its total mass is lowest at about 60 s and climbing again
+by 300 s. The MRI signal follows the hepatocytes rather than the blood, so it keeps rising
+throughout:
+
+![The MRI signal SI of the tissue at t = 300 s, cut at y = 50 mm](examples/vessels-ged-si-300s.png)
+
+The run also writes `result.zarr`, the `result/2` store, which the
+[viewer](viewer.md) opens: the slice moves through the block, the time bar plays the seven
+output times, and a click on the mesh pins a point and plots its value over time.
+
+The study takes a fixed step of 0.5 s and a `linear_rtol` of 1e-4, both measured rather than
+assumed: a step of 0.1 s pays for more steps than it saves in recovered ones, 0.25 s recovers
+more often than 0.5 s, and 1.0 s and 2.0 s are not reliably better. The looser linear tolerance
+matters most, because `linear_rtol` sets the tolerances of the nonlinear solve and the window of
+the positivity clamp as well as the linear solve.
+
+The time integration is BDF2, which is slidesim's default and, for a study with cells, currently
+the only option. Asking for another one in `solver.petsc_options` either does nothing (an option
+there is written without the field's prefix, so `-ged_ts_bdf_order 1` arrives as
+`-ged_ged_ts_bdf_order 1` and is dropped in silence) or, written correctly as `-ts_bdf_order 1`,
+ends the run partway through the second split step: the time means handed to the cells go through
+the mass balance's own check of the time steps, which only BDF2 passes, and that call site is not
+guarded the way the mass balance itself is. Both are described in
+[what the run costs](results/2026-12-vessels-ged-runtime.md).
+
+The cost is not spread evenly over the run. Every step whose solve has to be taken
+again falls in the first 5 seconds, where the hepatocytes are empty and take up as fast as they
+ever will; after that the field is quasi-steady and a step costs a twentieth of one there.
+[What the run costs, and where the cost is](results/2026-12-vessels-ged-runtime.md) has the
+measurements and what to try next.
+
+Several processes are not optional at this size. With one, the multigrid of every solve has a
+single level whose coarse solve is a direct one, and the first step alone took 709 s and 16 GB;
+on several the coarse solve is `PCGAMG`
+([the 3D solver results](results/2026-12-lobule-3d-solvers.md)). The scaling past that is poor,
+1.34 times from 4 processes to 16 for 553,482 tetrahedra.

@@ -782,6 +782,57 @@ pub fn mesh_serial(
                     tree.coincident
                 ));
             }
+            // Beads of two trees which come close are a short cut through the tissue: the gap
+            // between them carries the whole pressure difference of the two trees over a
+            // fraction of the wall size, so the mesh fills it with elements far below the size
+            // field and the flow takes that path instead of the tissue. Where they overlap, the
+            // two lumina are carved as one cavity which carries both terminal faces with no
+            // tissue between them at all. The pair is named whether the gap is tight or not.
+            if let Some((gap, a, b)) = closest_beads(trees.terminals()) {
+                let place = |t: &vessels::Terminal| {
+                    format!(
+                        "{} at ({:.0}, {:.0}, {:.0})",
+                        t.tree.letter(),
+                        t.at[0],
+                        t.at[1],
+                        t.at[2]
+                    )
+                };
+                let apart = |gap: f64| match gap < 0.0 {
+                    true => format!("overlapping by {:.0} um", -gap),
+                    false => format!("{gap:.0} um apart"),
+                };
+                let wall = spec.size.wall_um;
+                let tight = if gap >= wall {
+                    String::new()
+                } else {
+                    // The bead which would leave them a gap of one wall size. A bead is never
+                    // smaller than the terminal's own radius, so where the two radii alone fill
+                    // the room no `bead_um` opens the gap, and the trees themselves are what
+                    // come that close.
+                    let distance = gap + a.bead_r + b.bead_r;
+                    match bead_for_gap(distance, wall, [a.r, b.r]) {
+                        None => format!(
+                            ", under the wall size {wall:.0} um, and no bead_um opens it: the \
+                             terminals' own radii of {:.0} and {:.0} um are themselves {}",
+                            a.r,
+                            b.r,
+                            apart(distance - a.r - b.r)
+                        ),
+                        Some(bead) => format!(
+                            ", under the wall size {wall:.0} um: a bead_um of at most {bead:.0} \
+                             um leaves them a gap the size field can hold"
+                        ),
+                    }
+                };
+                log(&format!(
+                    "vessels: the closest beads of two trees are {} and {}, their surfaces {}{}",
+                    place(a),
+                    place(b),
+                    apart(gap),
+                    tight
+                ));
+            }
 
             let (mut mesh, mut quality) =
                 mesher::generate_volume(&domain, log).map_err(|e| cannot(&e))?;
@@ -900,6 +951,44 @@ pub fn mesh_serial(
     }
 }
 
+/// The two terminals of different trees whose beads come closest, and the gap between their
+/// surfaces in um (negative where the beads overlap): the pair a scene's `bead_um` has to keep
+/// apart, since a tight gap between an inflow tree and the draining one is a path around the
+/// tissue. `None` where no two terminals of different trees carry a bead.
+fn closest_beads(
+    terminals: &[vessels::Terminal],
+) -> Option<(f64, &vessels::Terminal, &vessels::Terminal)> {
+    let beaded: Vec<&vessels::Terminal> =
+        terminals.iter().filter(|t| t.bead_r > 0.0).collect::<Vec<_>>();
+    (0..beaded.len())
+        .flat_map(|i| (i + 1..beaded.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| beaded[i].tree != beaded[j].tree)
+        .map(|(i, j)| {
+            let (a, b) = (beaded[i], beaded[j]);
+            let distance = (0..3)
+                .map(|k| (a.at[k] - b.at[k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            (distance - a.bead_r - b.bead_r, a, b)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The largest `bead_um` which leaves the two terminals `wall` um between their beads, where
+/// `distance` is between the terminals and `radii` are their own radii in um. A bead is never
+/// smaller than the radius of the terminal it stands on, so where the two radii alone leave
+/// less than `wall` between them no `bead_um` opens the gap and this is `None`: what comes that
+/// close is the trees, not the beads.
+fn bead_for_gap(distance: f64, wall: f64, radii: [f64; 2]) -> Option<f64> {
+    let room = distance - wall;
+    if radii[0] + radii[1] > room {
+        return None;
+    }
+    // A bead at or below both radii leaves `room` untouched; above the larger one both beads
+    // grow with it, and in between only one does.
+    Some((room / 2.0).min(room - radii[0].max(radii[1])))
+}
+
 /// The tags of the distributed mesh `dm` of dimension `dim`: its labels except PETSc's own,
 /// sorted by name, with the largest dimension of the points they mark on any process. Labels
 /// marking no point are left out. Collective.
@@ -937,4 +1026,40 @@ fn local_dim(dm: &Dm, name: &str, strata: &[Range<Point>]) -> Result<Point, Mesh
         }
     }
     Ok(dim)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bead_for_gap;
+
+    /// The gap the beads of two terminals leave at `bead_um`, where a bead is the larger of
+    /// `bead_um` and the terminal's own radius.
+    fn gap(distance: f64, bead_um: f64, radii: [f64; 2]) -> f64 {
+        distance - radii[0].max(bead_um) - radii[1].max(bead_um)
+    }
+
+    #[test]
+    fn the_bead_it_names_leaves_the_wall_size_between_two_terminals() {
+        // Terminals of equal radius: the bead grows on both sides, so it takes half the room.
+        let bead = bead_for_gap(10000.0, 1000.0, [500.0, 500.0]).unwrap();
+        assert_eq!(bead, 4500.0);
+        assert!((gap(10000.0, bead, [500.0, 500.0]) - 1000.0).abs() < 1e-9);
+
+        // One terminal thicker than the bead: only the other grows with `bead_um`, so the room
+        // the thick one leaves is what bounds it. Half the room would overlap by 400 um.
+        let radii = [200.0, 5000.0];
+        let bead = bead_for_gap(10000.0, 1000.0, radii).unwrap();
+        assert_eq!(bead, 4000.0);
+        assert!((gap(10000.0, bead, radii) - 1000.0).abs() < 1e-9);
+        assert!(gap(10000.0, 4500.0, radii) < 1000.0, "half the room is too much");
+
+        // The radii alone leave less than the wall size: no bead opens the gap, whatever it is.
+        assert_eq!(bead_for_gap(2484.0, 960.0, [1166.9, 1830.1]), None);
+        // Room for the radii and the wall size with nothing to spare: the bead it names is
+        // what the thick terminal leaves, and the thin one's radius is already under it.
+        let radii = [193.0, 1830.1];
+        let bead = bead_for_gap(2984.0, 960.0, radii).unwrap();
+        assert!((bead - 193.9).abs() < 1e-9, "{bead}");
+        assert!((gap(2984.0, bead, radii) - 960.0).abs() < 1e-9);
+    }
 }

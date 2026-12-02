@@ -88,6 +88,17 @@ are not part of CI.
   per tetrahedron and field, 1804 MiB on the 75 um slab (the default, within 2 GiB) and 3658 MiB
   on the 150 um slab (within the 4 GiB of wasm32) in wasmtime, Node, Chromium and Firefox; the
   first frame of the default slab in 10 to 12 s (the spec's 60 s).
+- **[What the gadoxetate run costs, and where the cost is](2026-12-vessels-ged-runtime.md)**:
+  the coupled run of the vessel trees, 553,482 tetrahedra with a liver cell model in every
+  element. The transport is 83 % of it, and it costs a fixed start of 178 s plus 1.661 s per
+  simulated second; the start is a transient, over once the field has spread from the inflow
+  terminals. One pair of terminals 2484 um apart, whose vessels overlap by 513 um, carries 7
+  times the fastest flow more than 2 mm away and every element of the mesh above a Courant rate
+  of 1,000 /s. 16 processes, `linear_rtol` 1e-4 and backward Euler together took the start from
+  424 to 181 s at 0.08 % in the mass of the field; of what is left, 85 % of the preconditioner's
+  arithmetic is the triangular solve on its coarse grid, which a coarser `gamg` limit cuts by a
+  factor of 9.6. The size of the elements is not a lever, and on a shared machine a single
+  timing is worth little.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.
