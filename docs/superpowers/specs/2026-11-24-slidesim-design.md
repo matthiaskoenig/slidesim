@@ -1,6 +1,9 @@
 # slidesim - design
 
-Status: draft for review, 2026-11-24.
+Status: draft for review, 2026-11-24. Amended 2026-12-02: 3D takes the tetrahedral route of
+[the 3D lobule design](2026-11-29-slidesim-lobule-3d-design.md) (tetrahedra with conforming
+vessel walls cut by Mmg's level-set mode, the operators of 2D in libCEED, `result/2`, the
+viewer's slices) instead of an octree hex mesh with p4est, which is dropped.
 
 ## Intent
 
@@ -13,9 +16,9 @@ the slide pyramid, the mesh and the simulated time courses in 2D and 3D.
 
 The scale goes from one 2D section up to a 3D stack of serial sections. A 3D stack of a
 20 x 15 mm section with 100 sections of 4 um is about 120 mm^3 of tissue: about 10^9 PDE
-unknowns at 5 um resolution (about 10^8 with octree adaptivity) and about 10^7 ODE instances
-of tens of states each. This needs GPU clusters. The same core also runs small problems on a
-plain CPU and, compiled to WebAssembly, in the browser.
+unknowns at 5 um resolution (about 10^8 on a tetrahedral mesh graded from the vessel walls to
+the bulk) and about 10^7 ODE instances of tens of states each. This needs GPU clusters. The same
+core also runs small problems on a plain CPU and, compiled to WebAssembly, in the browser.
 
 ## Goals
 
@@ -78,8 +81,8 @@ These would make slidesim a failure even if it technically works:
 | Option | Summary | Verdict |
 |---|---|---|
 | A. DOLFINx C++ through a C++ shim (`cxx`) | Mature FEM, reuses slideviz meshes, FFCx generates C kernels at build time. | Rejected. GPU assembly is experimental, fields live on the host, so GPU coupling copies every step. The shim over templated C++ must follow DOLFINx API changes. |
-| **B. PETSc (DMPlex, DMForest) + libCEED, both plain C, through `bindgen`** | Matrix-free FEM operators on CPU, CUDA, HIP, SYCL. PETSc time stepping, Krylov solvers, multigrid, GPU-resident vectors. No C++ layer. libCEED has official Rust bindings. | **Chosen.** Best GPU path and scaling, plain C ABI, one stack for all targets. |
-| C. Pure Rust structured or octree grid with own GPU stencils and multigrid | Fastest per unknown, aligned to pyramid tiles. | Rejected. Own solver stack at 10^9 unknowns is the least robust option, and vessel walls lose conforming boundaries. |
+| **B. PETSc (DMPlex) + libCEED, both plain C, through `bindgen`** | Matrix-free FEM operators on CPU, CUDA, HIP, SYCL. PETSc time stepping, Krylov solvers, multigrid, GPU-resident vectors. No C++ layer. libCEED has official Rust bindings. | **Chosen.** Best GPU path and scaling, plain C ABI, one stack for all targets. |
+| C. Pure Rust structured or block-adaptive grid with own GPU stencils and multigrid | Fastest per unknown, aligned to pyramid tiles. | Rejected. Own solver stack at 10^9 unknowns is the least robust option, and vessel walls lose conforming boundaries. |
 
 ### Small problems in the browser
 
@@ -100,7 +103,7 @@ These would make slidesim a failure even if it technically works:
 
 | Option | Verdict |
 |---|---|
-| **1. One ODE instance per mesh element at a chosen octree level (about 20 um)** | **Chosen.** Same rule in 2D and 3D, matches the position-based mapping from slideviz, maps one-to-one onto the batched kernel. |
+| **1. One ODE instance per element of the coarse mesh (about 20 um)** | **Chosen.** Same rule in 2D and 3D, matches the position-based mapping from slideviz, maps one-to-one onto the batched kernel. |
 | 2. One ODE instance per segmented cell | Rejected. Needs 3D cell reconstruction across sections. |
 | 3. Both, chosen in the study | Rejected. Two code paths. |
 
@@ -115,7 +118,8 @@ slideviz (Python)                         slidesim
   2D gmsh meshes, 3D label volumes        | study/1    PDEs, SBML models, coupling    |
                                           |                                           |
                                           | Rust core                                 |
-                                          |   mesh: DMPlex (2D gmsh), DMForest (3D)   |
+                                          |   mesh: DMPlex, triangles and tetrahedra  |
+                                          |   mesher: Mmg, 3D vessels by level sets   |
                                           |   pde:  libCEED operators, PETSc TS/KSP   |
                                           |   ode:  sbmlsim-core batched kernels      |
                                           |   coupling: Strang splitting              |
@@ -124,28 +128,32 @@ slideviz (Python)                         slidesim
                                           | targets: GPU cluster | CPU | browser wasm |
                                           | Python bindings (PyO3/maturin)            |
                                           +-------------------------------------------+
-                                                     | result/1 (Zarr v3)   | live fields (wasm)
+                                                     | result/2 (Zarr v3)   | live fields (wasm)
                                                      v                      v
                                           web viewer (WebGPU)        ParaView/VTK (offline, VTKHDF)
 ```
 
 ### Meshes
 
-- **2D**: the gmsh `.msh` meshes from slideviz, read by PETSc DMPlex with their physical tags.
-- **3D**: slideviz registration stacks the sections into one 3D label volume (tissue, vessel,
-  necrosis, ...). slidesim builds an adaptive octree hex mesh from it with PETSc `DMForest`
-  (p4est), refined at vessel walls and tissue borders, coarse in the bulk. Meshing is parallel.
-  Vessel walls are stepped at the finest level rather than conforming; at a finest size of
-  1-2 um this is below cell scale.
-- p4est is GPL-2.0-or-later. It is linked only in an optional `octree` feature build (decided:
-  MIT core, GPL feature build). The default builds (CPU, browser, GPU without `octree`) stay MIT
-  and support 2D DMPlex meshes; 3D octree meshes need the `octree` build, whose binaries are
-  GPL.
-- Octree levels align with the slide pyramid levels, which the viewer and the output use.
-- **Mesh hierarchy in 2D** (design call): the gmsh mesh from slideviz is the coarse level.
-  Uniform DMPlex refinements of it give the finer levels on which the PDE is solved and the
-  levels of `PCMG` (GAMG as fallback). Triangles use libCEED non-tensor bases, without sum
-  factorization. For `result/1` the 2D fields are resampled onto the raster of the slide pyramid.
+- **2D**: the gmsh `.msh` meshes from slideviz, read by PETSc DMPlex with their physical tags,
+  or triangle meshes that slidesim generates itself from tagged polygons or ideal lobules (a
+  constrained Delaunay triangulation adapted by Mmg).
+- **3D**: tetrahedral meshes with conforming vessel walls
+  ([the 3D lobule design](2026-11-29-slidesim-lobule-3d-design.md)). A vessel is given by its
+  signed distance. A background mesh is adapted by `mmg3d` to the size field (fine at the walls,
+  coarse in the bulk), and Mmg's level-set mode (`MMG3D_mmg3dls`) cuts the tissue border and then
+  the vessels out of it; the boundary faces are tagged by the surface they lie on. gmsh `.msh`
+  tetrahedral meshes are read too. Process 0 meshes and the mesh is distributed (no ParMmg).
+  Ideal 3D lobules come first; a 3D label volume from slideviz (registered serial sections:
+  tissue, vessel, necrosis, ...) takes the same route later, with the signed distance computed
+  from the label volume. An octree hex mesh with p4est was the earlier plan and is dropped: its
+  vessel walls are stepped, which spoils the wall fluxes, slidesim's bindings of libCEED
+  (`crates/ceed`) have simplex bases only, and p4est is GPL.
+- **Mesh hierarchy** (design call, the same in 2D and 3D): the given or generated mesh is the
+  coarse level. Uniform DMPlex refinements of it give the finer levels on which the PDE is
+  solved and the levels of `PCMG` (GAMG as fallback). Triangles and tetrahedra use libCEED's
+  non-tensor simplex bases, without sum factorization. `result/2` stores the fields on the
+  finest mesh; in 2D they may also be resampled onto a raster pyramid aligned to the slide.
 
 ### PDE solver stack
 
@@ -155,8 +163,8 @@ slideviz (Python)                         slidesim
 | PDE time step | PETSc `TS`, implicit for diffusion (ARKIMEX or BDF), adaptive dt. |
 | Nonlinear | PETSc `SNES` only where PDE terms are nonlinear. With coefficients frozen per split step each step is linear. |
 | Linear | PETSc `KSP`: CG for the symmetric problems (diffusion, Darcy pressure), GMRES for advection. |
-| Preconditioner | `PCMG` geometric multigrid on the octree levels, matrix-free Chebyshev-Jacobi smoothers (diagonal from libCEED), assembled coarse level solved by GAMG or hypre BoomerAMG (on GPU where available). Pattern of Ratel and HONEE. |
-| Operators | libCEED, matrix-free: mass, diffusion, advection with SUPG stabilization, Darcy. Backends `/gpu/cuda/gen`, `/gpu/hip/gen`, `/cpu/self/opt` (or libxsmm), `/cpu/self` in wasm. Hex elements use sum factorization. |
+| Preconditioner | `PCMG` geometric multigrid on the levels of the mesh hierarchy, matrix-free Chebyshev-Jacobi smoothers (diagonal from libCEED), assembled coarse level solved by GAMG or hypre BoomerAMG (on GPU where available). Pattern of Ratel and HONEE. |
+| Operators | libCEED, matrix-free: mass, diffusion, advection with SUPG stabilization, Darcy. Backends `/gpu/cuda/gen`, `/gpu/hip/gen`, `/cpu/self/opt` (or libxsmm), `/cpu/self` in wasm. Triangles and tetrahedra, P1, one code path with the dimension as a parameter. |
 | Data | PETSc `VECKOKKOS` on GPU (decided), covering NVIDIA and AMD; the ODE kernel reads and writes the same device buffers. |
 
 Physics milestones: diffusion and diffusion-reaction first, then Darcy perfusion (a pressure
@@ -200,10 +208,11 @@ PETSc.
 
 ### Coupling
 
-- One ODE instance per element of a chosen level of the mesh hierarchy: in 3D an octree level
-  chosen in the study (about 20 um), in 2D the coarse gmsh mesh (element size from the slideviz
-  size field). The PDE may be solved on finer levels; sources and concentrations are transferred
-  between the ODE level and the PDE level by the restriction and prolongation of the hierarchy.
+- One ODE instance per element of the coarse level of the mesh hierarchy, in 2D and 3D: the
+  given or generated mesh (element size from its size field). The 3D lobules run unrefined, so
+  that cells and fields share the tetrahedra. The PDE may be solved on finer levels; sources
+  and concentrations are transferred between the ODE level and the PDE level by the restriction
+  and prolongation of the hierarchy.
 - Cell type, and with it the SBML model, and the parameters of each instance are sampled from the
   position fields of the scene.
 - Each element runs exactly one model or none (design call). Elements without a model (lumen,
@@ -223,16 +232,20 @@ definition (serde) and a JSON Schema generated from it.
 
 slidesim owns the definitions of all three contracts; slideviz writes `scene/1` against the
 published JSON Schema. The 3D label volume (registered sections stacked into one volume) is new
-work in slideviz and a dependency of milestone 7.
+work in slideviz and a dependency of 3D from slides (milestone 7); the 3D lobules do not need it.
 
-- **`scene/1`**, from slideviz: the mesh (gmsh `.msh` for 2D, label volume for 3D), region and
-  edge tags, physical units and frame, and position fields (cell type, expression-derived values)
-  as Zarr.
+- **`scene/1`**, from slideviz: the mesh (a gmsh `.msh` of triangles or tetrahedra, a source
+  that slidesim meshes itself: tagged polygons in 2D, ideal lobules in 2D and 3D, and later a
+  label volume for 3D), region and boundary tags, physical units and frame, and position fields
+  (cell type, expression-derived values) as Zarr.
 - **`study/1`**: PDE fields with diffusion, advection and boundary conditions per tag; the SBML
-  model per cell type; the coupling map; the parameter mapping from scene fields; the ODE level
-  of the octree; time course and outputs.
-- **`result/1`**: Zarr v3, multiscale, sharded, time as an axis, aligned to the slide pyramid and
-  the octree levels. VTKHDF beside it for ParaView/VTK.
+  model per cell type; the coupling map; the parameter mapping from scene fields; the uniform
+  refinements of the mesh above the level of the cells; time course and outputs.
+- **`result/2`**: Zarr v3, time as an axis, on the finest mesh of 2D or 3D: the triangles or
+  tetrahedra, the tagged cells and boundary facets, the fields at the vertices, the values of the
+  cells per element, and the smallest and largest value of each per output time; in 2D optionally
+  a raster pyramid aligned to the slide. VTU beside it for ParaView/VTK (VTKHDF later).
+  (`result/1`, 2D only, was its predecessor.)
 
 ### Python
 
@@ -244,12 +257,13 @@ Python is never in the hot loop.
 
 - Own WebGPU viewer in TypeScript, Vue 3 shell and Vite, the stack of sbmlsim-web.
 - Two data sources behind one interface:
-  - remote: Zarr v3 chunks of the slide pyramid (OME-Zarr from slideviz) and of `result/1`;
+  - remote: Zarr v3 chunks of the slide pyramid (OME-Zarr from slideviz) and of `result/2`;
   - live: fields from the in-browser wasm simulation in memory.
 - Fetches only visible chunks at the level of detail of the view.
 - 2D: pyramid navigation, layers of slide channels, mesh and fields with opacity and colormaps.
-- 3D: arbitrary slice planes, volume ray marching with transfer functions, the mesh at zoomed-in
-  levels.
+- 3D: an axis-aligned slice of the tetrahedra (x, y or z, its position on a slider), cut in the
+  viewer's own WebGPU passes, with every 2D feature on it (built first); then arbitrary slice
+  planes, volume ray marching with transfer functions, the mesh at zoomed-in levels.
 - Time scrubbing and playback of time courses.
 - Prior art: Neuroglancer (streams multiscale chunks with 2D/3D cross sections).
 - Offline: ParaView/VTK renders from VTKHDF.
@@ -266,7 +280,10 @@ Python is never in the hot loop.
 4. `result/1` output and viewer v1: 2D pyramid, mesh, fields, time.
 5. Browser build end to end: wasm simulation feeding the viewer live.
 6. GPU: libCEED GPU backends, PETSc device vectors, the ODE GPU kernel, MPI scaling.
-7. 3D: octree from label volumes, viewer slice planes and volume rendering, cluster scaling.
+7. 3D: tetrahedral meshes with conforming vessel walls by Mmg's level-set mode, the solvers of 2D
+   on tetrahedra, `result/2` and the viewer's slices (first on ideal lobules,
+   [the 3D lobule design](2026-11-29-slidesim-lobule-3d-design.md)), then label volumes by the
+   same route, arbitrary slice planes and volume rendering, cluster scaling.
 8. Python API completed, spatial transcriptomics validation tools, VTKHDF offline renders.
 
 Acceptance (design call): each milestone is accepted by its verification tests (manufactured
@@ -277,9 +294,10 @@ benchmarks, not a gate for the earlier milestones.
 ## Constraints
 
 - Our own libraries (sbmlsim-core and others) are used at their latest release.
-- PETSc, libCEED and p4est are pinned to one version per release of slidesim, built the same way
+- PETSc, libCEED and Mmg are pinned to one version per release of slidesim, built the same way
   on all targets.
-- License: slidesim is MIT. Only the optional `octree` feature build, which links p4est, is GPL.
+- License: slidesim is MIT, in every build. No dependency is GPL (Mmg is LGPL-3.0-or-later,
+  linked statically into PETSc and relinkable through slidesim's build from source).
 - GPU CI availability is still unknown; milestone 6 needs access to a GPU machine for
   verification.
 - Documentation with Zensical, as in the other repositories.

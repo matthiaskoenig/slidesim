@@ -222,10 +222,11 @@ the times bitwise and the fields within 1e-5 of their maximum (measured: bitwise
 wasm (Mmg's `mmg3d` and its level-set mode), the native mesh bit for bit with its quality, and the
 same run. `slab_fits_the_browser` meshes the lobule demo's default slab
 (`lobules3d/slab_h75.scene.json`) in wasm, 32,035 tetrahedra, and runs the demo's study on it to
-its second output time within a memory of 2 GiB (its peak printed, 1804 MiB), which every browser
-gives a page; `tall_slab_fits_the_address_space` does so with the demo's other slab, part A's of
-150 um (`slab.scene.json`, 63,974 tetrahedra), within the 4 GiB of wasm32 (3658 MiB: two fields
-at about 24 kB per tetrahedron each). `mmg_allows_itself_the_address_space` reads the memory Mmg
+its second output time within a memory of 2 GiB (its peak printed, 1804 MiB), so that it runs in a
+browser which refuses to grow a memory to the 4 GiB of wasm32 (some phones and tablets);
+`tall_slab_fits_the_address_space` does so with the demo's other slab, part A's of 150 um
+(`slab.scene.json`, 63,974 tetrahedra), within the 4 GiB of wasm32 (3658 MiB: two fields at about
+24 kB per tetrahedron each). `mmg_allows_itself_the_address_space` reads the memory Mmg
 allows itself in wasm (`slidesim_mmg_memory_limit` of `slidesim-probe.wasm`): all of the address
 space, so that the host's cap is the limit which holds. `slab_past_the_cap_names_it` runs the
 150 um slab under a cap of 3 GiB, and under 160 MiB, where Mmg's own allocation fails in the

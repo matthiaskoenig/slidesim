@@ -22,7 +22,8 @@ distances to the vessels) and the 3D examples become part of the public showcase
   walls, the outer border `outer_tag`. A zonation map `d_p / (d_p + d_c)` is computed on a raster.
 - The mesher triangulates with `spade` and adapts with Mmg through PETSc's `DMAdaptMetric`. Mmg
   (with mmg3d and its level-set mode `MMG3D_mmg3dls(mesh, ls, met)`) is built native and for
-  wasm32 (`scripts/deps/build-*.sh`), with a 2 GiB memory cap in wasm (patch `mmg-0001`).
+  wasm32 (`scripts/deps/build-*.sh`), with a 2 GiB memory cap in wasm (patch `mmg-0001`; in
+  part C the patch gives Mmg the whole 4 GiB of wasm32).
 - libCEED in `crates/ceed` has `h1_lagrange_simplex` for dimension 1 to 3 (tetrahedra). PETSc's
   DMPlex, its distribution and `DMRefine` are dimension-generic.
 - 2D only: the geometry, mass, transport and velocity qfunctions (`crates/pde/qfunctions/*.h`),

@@ -58,6 +58,7 @@ nav = [
     { "The solvers in 3D" = "results/2026-12-lobule-3d-solvers.md" },
     { "The native 3D examples" = "results/2026-12-lobule-3d-examples.md" },
     { "The 3D renderer benchmark" = "results/2026-12-viewer-3d-benchmark.md" },
+    { "The 3D viewer and the browser slab" = "results/2026-12-lobule-3d-viewer.md" },
     { "Cells on dosed slides (deferred)" = "results/m3-dosed-slides.md" },
   ] },
   { "Development" = "development.md" },

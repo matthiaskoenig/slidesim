@@ -82,6 +82,12 @@ are not part of CI.
   compute shader) against vtk.js: a slider move in 4.9 ms with the compute shader on an integrated
   GPU, 18.3 ms with the CPU slicer, 31.8 ms with vtk.js, which cannot slice tetrahedra itself;
   the compute shader is taken, every candidate under 100 ms at 10^6 tetrahedra.
+- **[The 3D viewer and the browser slab](2026-12-lobule-3d-viewer.md)**: the viewer's slice of
+  10^6 tetrahedra in its page within 16.6 to 24.4 ms on an integrated GPU (the spec's 100 ms);
+  the browser build meshing a 3D lobule bit for bit as natively; the demo's slabs at about 24 kB
+  per tetrahedron and field, 1804 MiB on the 75 um slab (the default, within 2 GiB) and 3658 MiB
+  on the 150 um slab (within the 4 GiB of wasm32) in wasmtime, Node, Chromium and Firefox; the
+  first frame of the default slab in 10 to 12 s (the spec's 60 s).
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.

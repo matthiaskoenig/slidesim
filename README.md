@@ -4,7 +4,9 @@ slidesim simulates spatial PDE-ODE systems on real tissue geometry. The geometry
 parameters come from whole-slide scans and spatial transcriptomics, preprocessed by slideviz.
 On this geometry, PDEs describe transport (diffusion, perfusion along the sinusoids, advection),
 and every mesh element carries an SBML ODE network which supplies local sources and sinks and
-which changes coefficients of the PDEs. The results are explored in a web viewer.
+which changes coefficients of the PDEs. slidesim solves on triangles in 2D and on tetrahedra in
+3D. It meshes ideal liver lobules in 3D itself, their vessel walls cut by Mmg's level-set mode.
+The results are explored in a web viewer, which shows a 3D result on an axis-aligned slice.
 
 Documentation: https://matthiaskoenig.github.io/slidesim/ (built from `docs/` with Zensical:
 `uvx --from zensical==0.1.3 zensical build --clean --strict`), with the results of the milestones
