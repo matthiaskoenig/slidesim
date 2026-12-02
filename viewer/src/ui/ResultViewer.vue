@@ -85,6 +85,8 @@ import {
   parseMode,
   parseSide,
   parseView,
+  camNote,
+  keptBox,
   scene3d,
   type Picked,
   type Side,
@@ -178,18 +180,32 @@ watch(plane, () => {
 })
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
-const view = ref<View>(box ? parseView(props.view) : '2d')
-const mode = ref<Mode3d>(parseMode(props.mode).mode)
-/** The mode of the URL is one the view does not have: said until the user chooses one. */
-const modeNote = ref(box ? parseMode(props.mode).note : '')
-const clip = ref(parseClip(props.clip))
-const side = ref<Side>(parseSide(props.side))
-const orbit = box ? new OrbitLink(box, parseOrbit(props.cam)) : undefined
+type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side'
+const view = ref<View>(parseView(props.view).value)
+const mode = ref<Mode3d>(parseMode(props.mode).value)
+const clip = ref(parseClip(props.clip).value)
+const side = ref<Side>(parseSide(props.side).value)
+/**
+ * What the URL gave that the view does not know, by parameter: said (in either view) until the
+ * user chooses that one again.
+ */
+const urlNotes = ref<Partial<Record<Param3d, string>>>({})
+/** `name` of the URL said as `note` (none: nothing to say). */
+function noteOf(name: Param3d, note: string): void {
+  const others = Object.fromEntries(
+    Object.entries(urlNotes.value).filter(([key]) => key !== name),
+  ) as Partial<Record<Param3d, string>>
+  urlNotes.value = note ? { ...others, [name]: note } : others
+}
+/** The kept part of the mesh, which the default view of the 3D view fits. */
+const kept = () =>
+  box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
+const orbit = box ? new OrbitLink(() => kept() ?? box, parseOrbit(props.cam)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notice). */
 const notice3d = ref('')
 const is3d = computed(() => view.value === '3d' && !!plane.value)
 /** Reports a choice of the 3D view as the address holds it. */
-function report(name: 'view' | 'mode' | 'cam' | 'clip' | 'side', text: string): void {
+function report(name: Param3d, text: string): void {
   if (name === 'view') emit('view', text)
   else if (name === 'mode') emit('mode', text)
   else if (name === 'cam') emit('cam', text)
@@ -197,40 +213,64 @@ function report(name: 'view' | 'mode' | 'cam' | 'clip' | 'side', text: string): 
   else emit('side', text)
 }
 if (box) {
-  // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows it
-  const normal = [
-    ['view', props.view, view.value],
-    ['mode', props.mode, mode.value],
-    ['clip', props.clip, clip.value ? 'on' : 'off'],
-    ['side', props.side, side.value],
+  // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows
+  // it, and a note
+  const parsed = [
+    ['view', props.view, parseView(props.view)],
+    ['mode', props.mode, parseMode(props.mode)],
+    ['clip', props.clip, parseClip(props.clip)],
+    ['side', props.side, parseSide(props.side)],
   ] as const
-  for (const [name, given, shown] of normal) {
+  for (const [name, given, { value, note }] of parsed) {
+    const shown = typeof value === 'boolean' ? (value ? 'on' : 'off') : value
     if (given !== undefined && given !== shown) report(name, shown)
+    noteOf(name, note)
   }
-  if (props.cam !== undefined && !orbit?.current) report('cam', '')
+  if (props.cam !== undefined && !orbit?.current) {
+    report('cam', '')
+    if (props.cam) noteOf('cam', camNote(props.cam))
+  }
 }
+// the host's choices: shown, not reported back (the host knows them); what the view reported
+// itself comes back as it shows it, which changes nothing (nor its note)
 watch(
   () => props.view,
   (text) => {
-    if (box) view.value = parseView(text)
+    if (!box || text === view.value) return
+    const { value, note } = parseView(text)
+    view.value = value
+    noteOf('view', note)
   },
 )
 watch(
   () => props.mode,
   (text) => {
-    mode.value = parseMode(text).mode
+    if (text === mode.value) return
+    const { value, note } = parseMode(text)
+    mode.value = value
+    if (box) noteOf('mode', note)
   },
 )
 watch(
   () => props.clip,
-  (text) => (clip.value = parseClip(text)),
+  (text) => {
+    if (text === (clip.value ? 'on' : 'off')) return
+    const { value, note } = parseClip(text)
+    clip.value = value
+    if (box) noteOf('clip', note)
+  },
 )
 watch(
   () => props.side,
-  (text) => (side.value = parseSide(text)),
+  (text) => {
+    if (text === side.value) return
+    const { value, note } = parseSide(text)
+    side.value = value
+    if (box) noteOf('side', note)
+  },
 )
-/** The camera as the address holds it: the host's, or the last reported. */
-let camText = props.cam ?? ''
+/** The camera as the address holds it: the host's (none for one which is none), or the last reported. */
+let camText = parseOrbit(props.cam) ? (props.cam ?? '') : ''
 watch(
   () => props.cam,
   (text) => {
@@ -239,6 +279,7 @@ watch(
     const o = parseOrbit(text)
     if (o) orbit.set(o)
     else orbit.reset()
+    noteOf('cam', o || !text ? '' : camNote(text))
   },
 )
 /** The camera moved: reported a few times a second at most, the default view as none. */
@@ -247,6 +288,7 @@ const reportCam = throttle(() => {
   const text = !o || orbit.fitted ? '' : formatOrbit(o)
   if (text === camText) return
   camText = text
+  noteOf('cam', '')
   emit('cam', text)
 }, 250)
 const viewPanels = ref<HTMLDivElement>()
@@ -262,7 +304,7 @@ onMounted(() => {
 function chooseView(next: View): void {
   if (next === view.value) return
   view.value = next
-  modeNote.value = ''
+  noteOf('view', '')
   hover.value = undefined
   hover3d.value = undefined
   hoverPanel.value = undefined
@@ -272,15 +314,17 @@ function chooseView(next: View): void {
 }
 function chooseMode(next: Mode3d): void {
   mode.value = next
-  modeNote.value = ''
+  noteOf('mode', '')
   report('mode', next)
 }
 function chooseClip(next: boolean): void {
   clip.value = next
+  noteOf('clip', '')
   report('clip', next ? 'on' : 'off')
 }
 function chooseSide(next: Side): void {
   side.value = next
+  noteOf('side', '')
   report('side', next)
 }
 /** The fit of the tool bar: every panel's whole mesh, the default view in 3D. */
@@ -812,9 +856,12 @@ const stageErrors = computed(() => {
     ]),
   ].filter(Boolean)
 })
-/** What the view tells beside them: a mode it does not have, what the 3D view cannot draw. */
+/**
+ * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
+ * draw.
+ */
 const stageNotices = computed(() =>
-  is3d.value ? [modeNote.value, notice3d.value].filter(Boolean) : [],
+  [...Object.values(urlNotes.value), is3d.value ? notice3d.value : ''].filter(Boolean),
 )
 
 const T = source.times.length

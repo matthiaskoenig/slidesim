@@ -74,6 +74,16 @@ export function defaultOrbit(box: Box3, aspect: number): Orbit {
   return o
 }
 
+/** Whether `a` and `b` are the same orbit. */
+export function sameOrbit(a: Orbit, b: Orbit): boolean {
+  return (
+    a.yaw === b.yaw &&
+    a.pitch === b.pitch &&
+    a.distance === b.distance &&
+    a.target.every((v, k) => v === b.target[k])
+  )
+}
+
 /** Turns the orbit by a drag of the pointer: right turns the scene to the right, down tilts up. */
 export function orbitBy(o: Orbit, dxPx: number, dyPx: number): Orbit {
   const pitch = Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, o.pitch + dyPx * RADIANS_PER_PX))

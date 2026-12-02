@@ -20,6 +20,7 @@ import {
 } from '../src/gpu3d/orbit'
 import type { Box3 } from '../src/slice/plane'
 import { OrbitLink } from '../src/ui/orbit-link'
+import { keptBox, type Side } from '../src/ui/view3d'
 
 const BOX: Box3 = { min: [0, 0, 0], max: [1000, 1000, 75] }
 const ASPECT = 16 / 9
@@ -179,7 +180,7 @@ function toEyeSide(o: Orbit, k: number): [number, number, number] {
 
 describe('the orbit the panels share', () => {
   it('fits the panels until a move, and after a reset', () => {
-    const link = new OrbitLink(BOX)
+    const link = new OrbitLink(() => BOX)
     const heard: [Orbit, object | undefined][] = []
     link.on((o, from) => heard.push([o, from]))
     expect(link.current).toBeUndefined()
@@ -209,7 +210,7 @@ describe('the orbit the panels share', () => {
 
   it('keeps a copy of what it is given', () => {
     const start: Orbit = { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 900 }
-    const link = new OrbitLink(BOX, start)
+    const link = new OrbitLink(() => BOX, start)
     expect(link.fitted).toBe(false)
     start.target[0] = 99
     expect(link.current?.target).toEqual([1, 2, 3])
@@ -225,10 +226,70 @@ describe('the orbit the panels share', () => {
   })
 
   it('a reset before any canvas waits for one', () => {
-    const link = new OrbitLink(BOX, { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 900 })
+    const link = new OrbitLink(() => BOX, {
+      target: [1, 2, 3],
+      yaw: 0.5,
+      pitch: 0.25,
+      distance: 900,
+    })
     link.reset()
     expect(link.current).toBeUndefined()
     link.resize(ASPECT)
     expect(link.current).toEqual(defaultOrbit(BOX, ASPECT))
+  })
+})
+
+describe('the default view of the part the clip keeps', () => {
+  it('fits the kept half, its centre the pivot', () => {
+    const shapes: Box3[] = [
+      { min: [0, 0, 0], max: [600, 600, 75] },
+      { min: [0, 0, 0], max: [100000, 100000, 20000] },
+      { min: [0, 0, 0], max: [600, 600, 600] },
+    ]
+    for (const box of shapes) {
+      for (const side of ['below', 'above'] as Side[]) {
+        for (const aspect of [1.9, ASPECT, 1, 0.6]) {
+          const plane = { axis: 2 as const, position: box.max[2] / 2 }
+          const kept = keptBox(box, plane, true, side)
+          const link = new OrbitLink(() => kept)
+          link.resize(aspect)
+          const o = link.current
+          expect(o).toEqual(defaultOrbit(kept, aspect))
+          const z = side === 'below' ? box.max[2] / 4 : (3 * box.max[2]) / 4
+          expect(o?.target).toEqual([box.max[0] / 2, box.max[1] / 2, z])
+          // the kept part fills at least 80 % of the axis it limits
+          const ndc = corners(kept).map((c) =>
+            toNdc(o ?? defaultOrbit(kept, aspect), aspect, kept, c),
+          )
+          const span = (a: 0 | 1) =>
+            Math.max(...ndc.map((p) => p[a])) - Math.min(...ndc.map((p) => p[a]))
+          expect(Math.max(span(0), span(1)) / 2).toBeGreaterThanOrEqual(0.8)
+        }
+      }
+    }
+  })
+
+  it('a clip moved later fits at the next reset, not before', () => {
+    const box: Box3 = { min: [0, 0, 0], max: [600, 600, 600] }
+    let plane = { axis: 2 as const, position: 300 }
+    const link = new OrbitLink(() => keptBox(box, plane, true, 'below'))
+    link.resize(ASPECT)
+    const first = link.current
+    plane = { axis: 2, position: 100 }
+    expect(link.current).toEqual(first)
+    link.reset()
+    expect(link.current).toEqual(defaultOrbit(keptBox(box, plane, true, 'below'), ASPECT))
+    expect(link.current?.target[2]).toBe(50)
+  })
+
+  it('the clip off keeps the whole box', () => {
+    const box: Box3 = { min: [-5, 0, 10], max: [5, 20, 30] }
+    expect(keptBox(box, { axis: 0, position: 1 }, false, 'below')).toEqual(box)
+    expect(keptBox(box, { axis: 0, position: 1 }, true, 'above')).toEqual({
+      min: [1, 0, 10],
+      max: [5, 20, 30],
+    })
+    // a plane outside the box keeps a part of no extent at its bound
+    expect(keptBox(box, { axis: 1, position: -9 }, true, 'below').max[1]).toBe(0)
   })
 })

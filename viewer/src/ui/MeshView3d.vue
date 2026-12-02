@@ -13,11 +13,12 @@
   renderer's notices.
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import {
   eye,
   FOV_Y,
+  sameOrbit,
   formatOrbit,
   orbitBy,
   panBy,
@@ -79,6 +80,8 @@ const emit = defineEmits<{
 }>()
 
 const root = ref<HTMLDivElement>()
+/** The id of the hint of the canvas's controls, which a screen reader reads with it. */
+const hintId = useId()
 const canvas = ref<HTMLCanvasElement>()
 /** The device is lost and not back yet. */
 const lost = ref(false)
@@ -97,6 +100,11 @@ const CLICK_SLOP = 4
 /** A second click or tap within this (ms) and this near (CSS px) makes a double one. */
 const DOUBLE_MS = 300
 const DOUBLE_SLOP = { mouse: 6, touch: 24 }
+/**
+ * The probe reads the point under the mouse once it rests this long, ms: a pick per move would
+ * draw the picks of a frame at each one.
+ */
+const REST_MS = 80
 /** The px of a drag an arrow key turns or pans by, and the zoom of + and -. */
 const KEY_PX = 20
 const KEY_ZOOM = 1.1
@@ -163,6 +171,7 @@ onBeforeUnmount(() => {
   offOrbit?.()
   occlusion.cancel()
   clearTimeout(pending)
+  clearTimeout(resting)
   renderer?.destroy()
   renderer = undefined
 })
@@ -321,6 +330,7 @@ async function lookBehind(): Promise<void> {
     return
   }
   looking = true
+  let retry = false
   try {
     do {
       lookAgain = false
@@ -335,15 +345,25 @@ async function lookBehind(): Promise<void> {
         if (!q) return []
         const at = toPx(q)
         if (at[0] < 0 || at[0] >= w || at[1] < 0 || at[1] >= h) return []
-        return [{ key: pinKey(p), depth: q[2], hit: r.pick(at) }]
+        return [{ key: pinKey(p), depth: q[2], seen: r.pickSeen(at) }]
       })
       const next = new Map<string, boolean>()
+      /** A pick read under a newer orbit than the pixels were chosen by: looked at again. */
+      let stale = false
       for (const look of looks) {
-        const hit = await look.hit
+        const seen = await look.seen
+        if (seen && !sameOrbit(seen.orbit, o)) stale = true
+        const hit = seen?.point
         const depth = hit ? project(o, a, hit)?.[2] : undefined
         next.set(look.key, depth !== undefined && depth < look.depth - BEHIND_PX * pxUm(depth))
       }
       if (!isAlive()) return
+      if (stale) {
+        // the view moved before the picks' frame: what they read is of other pixels; a look
+        // again once the throttle lets it, not at every frame of a turn
+        retry = true
+        break
+      }
       behind = next
       placeMarkers()
     } while (askedAgain())
@@ -352,15 +372,17 @@ async function lookBehind(): Promise<void> {
   } finally {
     looking = false
   }
+  if (retry) occlusion()
 }
 
 /** The point read under `at` (CSS px), with the view's ray through it. */
 async function pickAt(at: [number, number]): Promise<Picked | undefined> {
   const r = renderer
   if (!r) return undefined
-  const um = await r.pick(at)
-  if (!um) return undefined
-  const o = r.orbit()
+  const seen = await r.pickSeen(at)
+  const um = seen?.point
+  if (!seen || !um) return undefined
+  const o = seen.orbit
   const e = eye(o)
   const d: Vec3 = [um[0] - e[0], um[1] - e[1], um[2] - e[2]]
   const length = Math.hypot(...d) || 1
@@ -386,10 +408,17 @@ let mouse: [number, number] | undefined
 /** The point the probe should read next, while one is read (one pick at a time). */
 let hoverWanted: [number, number] | undefined
 let hovering = false
+/** The probe reads where the mouse rests: a move restarts the wait. */
+let resting: ReturnType<typeof setTimeout> | undefined
 
+/** The probe at `at` once the mouse has rested there `REST_MS`. */
 function hoverAt(at: [number, number]): void {
-  hoverWanted = at
-  if (!hovering) void readHover()
+  clearTimeout(resting)
+  resting = setTimeout(() => {
+    resting = undefined
+    hoverWanted = at
+    if (!hovering) void readHover()
+  }, REST_MS)
 }
 
 async function readHover(): Promise<void> {
@@ -542,18 +571,21 @@ function tap(at: [number, number], touch: boolean): void {
     props.orbit.reset()
     return
   }
-  lastTap = { time: now, at }
   clearTimeout(pending)
+  pending = undefined
   const n = markerAt(at, touch ? MARKER_TOUCH : MARKER_HIT)
+  if (n !== undefined) {
+    // on a marker: no double click, which leaves a tap on it and a tap again to remove its point
+    lastTap = undefined
+    marked(n, touch)
+    return
+  }
+  lastTap = { time: now, at }
   // the point is read at once, used once no second click follows
-  const picked = n === undefined ? pickAt(at).catch(() => undefined) : undefined
+  const picked = pickAt(at).catch(() => undefined)
   pending = setTimeout(() => {
     pending = undefined
-    if (n !== undefined) {
-      marked(n, touch)
-      return
-    }
-    void picked?.then((p) => {
+    void picked.then((p) => {
       if (!alive) return
       clicked(p, touch)
     })
@@ -594,9 +626,13 @@ function onWheel(event: WheelEvent): void {
   const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
   mouse = point(event)
   move(zoomBy(r.orbit(), Math.exp((-event.deltaY * scale) / 500)))
+  hoverAgain()
 }
 
-/** The keys of the focused canvas: the arrows turn (with Shift pan), + and - zoom. */
+/**
+ * The keys of the focused canvas: the arrows turn (with Shift pan), + and - zoom, Home and 0 reset
+ * the view.
+ */
 function onKey(event: KeyboardEvent): void {
   const r = renderer
   if (!r || event.altKey || event.ctrlKey || event.metaKey) return
@@ -612,15 +648,23 @@ function onKey(event: KeyboardEvent): void {
   if (by) next = event.shiftKey ? panBy(o, by[0], by[1], size()[1]) : orbitBy(o, by[0], by[1])
   else if (event.key === '+' || event.key === '=') next = zoomBy(o, KEY_ZOOM)
   else if (event.key === '-' || event.key === '_') next = zoomBy(o, 1 / KEY_ZOOM)
+  else if (event.key === 'Home' || event.key === '0') {
+    event.preventDefault()
+    props.orbit.reset()
+    return
+  }
   if (!next) return
   event.preventDefault()
   move(next)
+  hoverAgain()
 }
 
 function onLeave(event: PointerEvent): void {
   if (event.pointerType !== 'mouse') return
   mouse = undefined
   hoverWanted = undefined
+  clearTimeout(resting)
+  resting = undefined
   emit('hover', null)
   hoverMarker(undefined)
 }
@@ -637,6 +681,8 @@ function message(error: unknown): string {
       role="img"
       tabindex="0"
       :aria-label="description"
+      :aria-describedby="hintId"
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown + - Home 0"
       :class="{ 'over-marker': overMarker !== undefined }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
@@ -648,6 +694,11 @@ function message(error: unknown): string {
       @contextmenu.prevent
     ></canvas>
     <ViewMarkers :markers="markers" :highlight="highlight" :cursor="cursorMarker" />
+    <p :id="hintId" class="hint">
+      Drag to turn, right drag or Shift and drag to pan, the wheel or a pinch to zoom, a double
+      click to reset; click to pin a point. Keys: the arrows turn, Shift and the arrows pan, + and -
+      zoom, Home resets.
+    </p>
     <p v-if="lost" class="notice">The graphics device was lost. Restoring it…</p>
   </div>
 </template>
@@ -680,6 +731,16 @@ canvas:focus-visible {
 
 canvas.over-marker {
   cursor: pointer;
+}
+
+/* the hint of the controls: for a screen reader, not on the screen */
+.hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .notice {

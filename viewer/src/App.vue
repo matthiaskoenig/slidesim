@@ -129,7 +129,10 @@ function onTime(next: string): void {
   emit('time', next)
 }
 
-/** The 3D view now: kept when another store opens (a 2D one has none). */
+/**
+ * The 3D view now: kept when another store opens (a 2D one has none), but for its camera, which
+ * is of its mesh.
+ */
 const view = ref(props.view)
 const mode = ref(props.mode)
 const cam = ref(props.cam)
@@ -184,11 +187,19 @@ const generation = ref(0)
 watch(
   () => props.result,
   (next) => {
+    if ((next ?? '') !== url.value) forgetCam()
     url.value = next ?? ''
     typed.value = next ?? ''
     generation.value++
   },
 )
+
+/** Another store: its mesh is another, the camera of the last one is not its. */
+function forgetCam(): void {
+  if (!cam.value) return
+  cam.value = undefined
+  emit('cam', '')
+}
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
@@ -237,6 +248,7 @@ function fail(message: string): void {
 function submit(): void {
   const next = typed.value.trim()
   if (!next) return
+  if (next !== url.value) forgetCam()
   url.value = next
   generation.value++
   emit('open', next)

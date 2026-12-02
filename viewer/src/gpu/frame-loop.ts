@@ -89,6 +89,11 @@ export class FrameLoop<J = never, R = never> {
     })
   }
 
+  /** Whether the requests waiting are jobs only (no draw among them), and there is one. */
+  onlyJobs(): boolean {
+    return this.waiting.length > 0 && this.waiting.every((request) => request.job !== undefined)
+  }
+
   /**
    * The requests a frame of what was asked for serves: all those waiting, but at most `jobs` of
    * those with a job; the others wait for the next frame, which is asked for.

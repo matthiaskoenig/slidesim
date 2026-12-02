@@ -129,6 +129,11 @@ export interface Renderer3d {
    */
   pick(px: [number, number]): Promise<Vec3 | undefined>
   /**
+   * `pick`, with the orbit of the frame which read it (a move between the call and the frame
+   * reads the pixel of the newer picture); undefined outside the canvas or after `destroy()`.
+   */
+  pickSeen(px: [number, number]): Promise<Seen | undefined>
+  /**
    * Draws on the next animation frame (calls coalesce); resolves once the GPU has done it. While
    * the device is lost it waits for the restore; when the device cannot be restored, it rejects
    * (and so do the draws after). After `destroy()` it resolves at once without drawing.
@@ -165,6 +170,23 @@ export async function createRenderer3d(canvas: HTMLCanvasElement): Promise<Rende
     throw error
   }
   return renderer
+}
+
+/**
+ * What the 3D renderers of the page did: the frames drawn to a canvas and the picks read, for the
+ * tests (a pick of the picture on the screen draws no frame).
+ */
+const stats = { frames: 0, picks: 0 }
+
+/** `stats`, as they are now. */
+export function renderer3dStats(): { frames: number; picks: number } {
+  return { ...stats }
+}
+
+/** What a pick read: the point (none: the page there), and the orbit of its frame. */
+export interface Seen {
+  point: Vec3 | undefined
+  orbit: Orbit
 }
 
 /** A pick: the CSS px of the canvas. */
@@ -237,7 +259,7 @@ class WebGPURenderer3d implements Renderer3d {
   /** What `notice()` says. */
   private told = ''
   /** The frames, their draws and picks, and the restore of a lost device. */
-  private readonly loop = new FrameLoop<PickJob, Vec3>({
+  private readonly loop = new FrameLoop<PickJob, Seen>({
     build: (device) => {
       this.build(device)
     },
@@ -360,6 +382,10 @@ class WebGPURenderer3d implements Renderer3d {
   }
 
   pick(px: [number, number]): Promise<Vec3 | undefined> {
+    return this.pickSeen(px).then((seen) => seen?.point)
+  }
+
+  pickSeen(px: [number, number]): Promise<Seen | undefined> {
     return this.loop.request({ px: [px[0], px[1]] })
   }
 
@@ -597,10 +623,10 @@ class WebGPURenderer3d implements Renderer3d {
         }
       }
     }
+    // picks only, of the picture on the screen: no frame drawn to the canvas, which keeps its own
+    const picksOnly = !interim && this.loop.onlyJobs()
     // the requests are of the state asked for: an interim frame serves none
     const done = interim ? [] : this.loop.take(PICKS_PER_FRAME)
-    const texture = this.context.getCurrentTexture()
-    const { target, depth } = attachments(gpu, texture)
     const encoder = gpu.device.createCommandEncoder({ label: '3d frame' })
     if (slice && at) {
       // the values at the slice's points, before the pass which draws them
@@ -608,7 +634,20 @@ class WebGPURenderer3d implements Renderer3d {
       if (slice.version !== slice.slicer.version) this.bindCut(gpu)
     }
     const centre = slice?.slicer.centre ?? [0, 0, 0]
-    const frame = this.frameOf(texture, centre, at)
+    if (picksOnly) {
+      const canvas = this.context.canvas
+      const frame = this.frameOf(canvas.width, canvas.height, centre, at)
+      gpu.pass.prepare(frame.surface)
+      const read = this.encodePicks(gpu, encoder, frame, done)
+      gpu.device.queue.submit([encoder.finish()])
+      stats.picks += read ? done.length : 0
+      this.loop.submitted(gpu.device, done, read?.())
+      return
+    }
+    const texture = this.context.getCurrentTexture()
+    const { target, depth } = attachments(gpu, texture)
+    const frame = this.frameOf(texture.width, texture.height, centre, at)
+    stats.frames++
     const pass = encoder.beginRenderPass({
       label: 'surface',
       colorAttachments: [
@@ -638,7 +677,8 @@ class WebGPURenderer3d implements Renderer3d {
       }
     }
     pass.end()
-    const read = this.encodePicks(gpu, encoder, texture, frame, done)
+    const read = this.encodePicks(gpu, encoder, frame, done)
+    stats.picks += done.filter((request) => request.job).length
     gpu.device.queue.submit([encoder.finish()])
     this.loop.submitted(gpu.device, done, read?.())
   }
@@ -651,11 +691,10 @@ class WebGPURenderer3d implements Renderer3d {
   private encodePicks(
     gpu: Gpu,
     encoder: GPUCommandEncoder,
-    texture: GPUTexture,
     frame: Frame,
-    done: FrameRequest<PickJob, Vec3>[],
-  ): (() => Promise<(Vec3 | undefined)[]>) | undefined {
-    const { width, height } = texture
+    done: FrameRequest<PickJob, Seen>[],
+  ): (() => Promise<(Seen | undefined)[]>) | undefined {
+    const { width, height } = frame
     /** The texel of the canvas of each request, and its column of the picks' target. */
     const texels: (readonly [number, number])[] = []
     const columns = done.map(({ job }) => {
@@ -700,11 +739,12 @@ class WebGPURenderer3d implements Renderer3d {
       read.mapAsync(GPUMapMode.READ).then(
         () => {
           const data = new Float32Array(read.getMappedRange())
-          const points = columns.map((k) => {
+          const points = columns.map((k, i): Seen | undefined => {
             const texel = texels[k]
-            if (!texel) return undefined
+            // a draw reads nothing; a pick outside the canvas, the page
+            if (!texel) return done[i]?.job ? { point: undefined, orbit: frame.orbit } : undefined
             const [z = 1, id = PICKED.none] = data.subarray(2 * k, 2 * k + 2)
-            return this.picked(frame, texel, z, id)
+            return { point: this.picked(frame, texel, z, id), orbit: frame.orbit }
           })
           read.destroy()
           return points
@@ -744,17 +784,18 @@ class WebGPURenderer3d implements Renderer3d {
   }
 
   /**
-   * The camera, colours, clip and lines of a frame into `texture`, clipped at `at`, all relative
-   * to the mesh's `centre` on the GPU; and what a pick of it unprojects with (in um of the mesh).
+   * The camera, colours, clip and lines of a frame of `width` x `height` device px, clipped at
+   * `at`, all relative to the mesh's `centre` on the GPU; and what a pick of it unprojects with
+   * (in um of the mesh).
    */
   private frameOf(
-    texture: GPUTexture,
+    width: number,
+    height: number,
     centre: readonly number[],
     at: SlicePlane | undefined,
   ): Frame {
     const c = [centre[0] ?? 0, centre[1] ?? 0, centre[2] ?? 0] as Vec3
     const box = this.box ?? { min: [0, 0, 0], max: [0, 0, 0] }
-    const { width, height } = texture
     const aspect = width / height
     const o: Orbit = {
       ...this.camera,

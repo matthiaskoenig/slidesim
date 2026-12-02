@@ -45,6 +45,47 @@ const keeps = computed(
     `flips to the side ${side.value === 'below' ? 'above' : 'below'}`,
 )
 
+/**
+ * The flip's icon: a cube in an oblique view (x to the right, y into it, z up), the part the clip
+ * keeps filled and the plane of the slice's axis drawn across it, as SVG points.
+ */
+const icon = computed(() => {
+  const at = (x: number, y: number, z: number) =>
+    `${String(2 + 9 * x + 4 * y)},${String(14.5 - 9 * z - 4 * y)}`
+  /** The outline of the box `lo`..`hi` (unit cube coordinates) in this view. */
+  const hull = (lo: number[], hi: number[]) => {
+    const [x0 = 0, y0 = 0, z0 = 0] = lo
+    const [x1 = 1, y1 = 1, z1 = 1] = hi
+    return [
+      at(x0, y0, z0),
+      at(x1, y0, z0),
+      at(x1, y1, z0),
+      at(x1, y1, z1),
+      at(x0, y1, z1),
+      at(x0, y0, z1),
+    ].join(' ')
+  }
+  const a = plane.value.axis
+  const lo = [0, 0, 0]
+  const hi = [1, 1, 1]
+  if (side.value === 'below') hi[a] = 0.5
+  else lo[a] = 0.5
+  // the plane: the other two axes over the cube, this one at its middle
+  const [u = 0, w = 1] = ([0, 1, 2] as const).filter((k) => k !== a)
+  const corner = (cu: number, cw: number) => {
+    const p = [0.5, 0.5, 0.5]
+    p[u] = cu
+    p[w] = cw
+    return at(p[0] ?? 0, p[1] ?? 0, p[2] ?? 0)
+  }
+  return {
+    cube: hull([0, 0, 0], [1, 1, 1]),
+    edges: `M${at(1, 0, 1)} L${at(0, 0, 1)} M${at(1, 0, 1)} L${at(1, 0, 0)} M${at(1, 0, 1)} L${at(1, 1, 1)}`,
+    kept: hull(lo, hi),
+    plane: [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)].join(' '),
+  }
+})
+
 const AXES = [0, 1, 2] as const
 /** The position each axis was left at. */
 const kept = ref<Partial<Record<Axis, number>>>({})
@@ -183,9 +224,10 @@ function onKey(event: KeyboardEvent): void {
           @click="side = side === 'below' ? 'above' : 'below'"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" class="outline" />
-            <rect x="2.5" :y="side === 'below' ? 8 : 2.5" width="11" height="5.5" />
-            <path d="M1 8 H15" class="plane" />
+            <polygon :points="icon.kept" class="kept" />
+            <polygon :points="icon.cube" class="outline" />
+            <path :d="icon.edges" class="outline" />
+            <polygon :points="icon.plane" class="plane" />
           </svg>
         </button>
         <input
@@ -320,13 +362,22 @@ function onKey(event: KeyboardEvent): void {
   color: var(--_accent);
 }
 
+.flip .kept {
+  opacity: 0.45;
+}
+
 .flip .outline {
+  fill: none;
   stroke: currentColor;
+  stroke-width: 0.8;
+  stroke-linejoin: round;
 }
 
 .flip .plane {
+  fill: none;
   stroke: currentColor;
-  stroke-dasharray: 2 1.5;
+  stroke-width: 1.3;
+  stroke-linejoin: round;
 }
 
 .slider {

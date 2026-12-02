@@ -240,15 +240,59 @@ export class SurfacePass {
 
   /** Draws the surface and, with a clip, the cut face into `pass`. */
   encode(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
+    this.prepare(frame)
     this.draw(pass, frame)
+  }
+
+  /**
+   * Writes the uniforms of `frame`, which `encode` and `encodePicks` draw with: a frame of picks
+   * only (nothing drawn to the canvas) calls it before `encodePicks`.
+   */
+  prepare(frame: SurfaceFrame): void {
+    const { surface, values, cut } = this
+    if (surface && values && surface.count > 0) {
+      const data = new ArrayBuffer(SURFACE_UNIFORM_BYTES)
+      const f = new Float32Array(data)
+      const u = new Uint32Array(data)
+      f.set(frame.viewProj, 0)
+      f.set(frame.toEye, 16)
+      f[19] = frame.opacity
+      f[20] = HEADLIGHT.ambient
+      f[21] = HEADLIGHT.diffuse
+      f[22] = frame.range[0]
+      f[23] = frame.range[1] - frame.range[0]
+      const clip = frame.clip
+      u[24] = clip?.axis ?? 0
+      f[25] = clip?.position ?? 0
+      f[26] = clip?.side ?? 0
+      f[27] = clip?.tol ?? 0
+      u[28] = this.perCell ? 1 : 0
+      u[29] = this.walls
+      f[30] = WALL_TINT
+      u[31] = surface.boundary
+      this.device.queue.writeBuffer(this.surfaceUniforms, 0, data)
+    }
+    const clip = frame.clip
+    if (clip && cut) {
+      const data = new ArrayBuffer(CUT_UNIFORM_BYTES)
+      const f = new Float32Array(data)
+      const u = new Uint32Array(data)
+      f.set(frame.viewProj, 0)
+      u[16] = clip.axis
+      f[17] = clip.position
+      f[18] = clip.sign
+      f[19] = frame.opacity
+      u[20] = cut.perTriangle ? 1 : 0
+      this.device.queue.writeBuffer(this.cutUniforms, 0, data)
+    }
   }
 
   /**
    * Draws the surface and the cut face of `frame` as `encode` does into a pass of the picks: for
    * the pick k of `pixels` (device px of the canvas of `size`), texel `(k, 0)` of a
    * `PICK_FORMAT` target gets the depth of what its pixel shows and its id (`PICKED`). At most
-   * `PICKS_PER_FRAME` pixels. Call it after `encode` of the same frame (it draws with the
-   * uniforms that wrote).
+   * `PICKS_PER_FRAME` pixels. Call it after `encode` or `prepare` of the same frame (it draws
+   * with the uniforms they wrote).
    */
   encodePicks(
     pass: GPURenderPassEncoder,
@@ -282,35 +326,13 @@ export class SurfacePass {
   /** Draws for the frame (`pick` undefined), or for the pick of that offset of its uniforms. */
   private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
     if (frame.opacity <= 0) return
-    this.encodeSurface(pass, frame, pick)
-    if (frame.clip) this.encodeCut(pass, frame, frame.clip, pick)
+    this.encodeSurface(pass, pick)
+    if (frame.clip) this.encodeCut(pass, pick)
   }
 
-  private encodeSurface(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
+  private encodeSurface(pass: GPURenderPassEncoder, pick?: number): void {
     const { surface, values } = this
     if (!surface || !values || surface.count === 0) return
-    if (pick === undefined) {
-      const data = new ArrayBuffer(SURFACE_UNIFORM_BYTES)
-      const f = new Float32Array(data)
-      const u = new Uint32Array(data)
-      f.set(frame.viewProj, 0)
-      f.set(frame.toEye, 16)
-      f[19] = frame.opacity
-      f[20] = HEADLIGHT.ambient
-      f[21] = HEADLIGHT.diffuse
-      f[22] = frame.range[0]
-      f[23] = frame.range[1] - frame.range[0]
-      const clip = frame.clip
-      u[24] = clip?.axis ?? 0
-      f[25] = clip?.position ?? 0
-      f[26] = clip?.side ?? 0
-      f[27] = clip?.tol ?? 0
-      u[28] = this.perCell ? 1 : 0
-      u[29] = this.walls
-      f[30] = WALL_TINT
-      u[31] = surface.boundary
-      this.device.queue.writeBuffer(this.surfaceUniforms, 0, data)
-    }
     this.surfaceGroup ??= this.device.createBindGroup({
       label: 'surface',
       layout: this.surfaceLayout,
@@ -332,26 +354,9 @@ export class SurfacePass {
     pass.draw(3 * surface.count)
   }
 
-  private encodeCut(
-    pass: GPURenderPassEncoder,
-    frame: SurfaceFrame,
-    clip: NonNullable<SurfaceFrame['clip']>,
-    pick?: number,
-  ): void {
+  private encodeCut(pass: GPURenderPassEncoder, pick?: number): void {
     const { cut } = this
     if (!cut) return
-    if (pick === undefined) {
-      const data = new ArrayBuffer(CUT_UNIFORM_BYTES)
-      const f = new Float32Array(data)
-      const u = new Uint32Array(data)
-      f.set(frame.viewProj, 0)
-      u[16] = clip.axis
-      f[17] = clip.position
-      f[18] = clip.sign
-      f[19] = frame.opacity
-      u[20] = cut.perTriangle ? 1 : 0
-      this.device.queue.writeBuffer(this.cutUniforms, 0, data)
-    }
     this.cutGroup ??= this.device.createBindGroup({
       label: 'cut face',
       layout: this.cutLayout,

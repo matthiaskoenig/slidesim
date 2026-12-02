@@ -1,8 +1,10 @@
 // The orbit camera the panels of the 3D view share (orbit.ts): a turn, zoom or pan in one panel
 // moves all of them, as `CameraLink` does in the 2D view. Each canvas tells the link when its user
 // moved the view and takes what the others did; a canvas made later starts from the orbit as it is.
-// Until the first move, and after a reset, the view is the default one (`defaultOrbit`) at the
-// panels' aspect, which follows the canvases' size: a fitted view fits again, a moved one stays.
+// Until the first move, and after a reset, the view is the default one (`defaultOrbit`) of the
+// part of the mesh shown (the box the clip keeps, `fit`) at the panels' aspect, which follows the
+// canvases' size: a fitted view fits again, a moved one stays. A clip moved later does not fit
+// the view again; the next reset does.
 import { defaultOrbit, type Orbit } from '../gpu3d/orbit'
 import type { Box3 } from '../slice/plane'
 
@@ -17,9 +19,12 @@ export class OrbitLink {
   private isFitted: boolean
   private readonly listeners = new Set<OrbitListener>()
 
-  /** The orbit of the mesh of `box` (its default), or `initial` (of the page's URL). */
+  /**
+   * The orbit of the part of the mesh `fit` gives (its default, fitted to it as it is at the
+   * time), or `initial` (of the page's URL).
+   */
   constructor(
-    private readonly box: Box3,
+    private readonly fit: () => Box3,
     initial?: Orbit,
   ) {
     this.orbit = initial ? copy(initial) : undefined
@@ -49,7 +54,7 @@ export class OrbitLink {
       this.orbit = undefined
       return
     }
-    this.tell(defaultOrbit(this.box, this.aspect), undefined)
+    this.tell(defaultOrbit(this.fit(), this.aspect), undefined)
   }
 
   /**
@@ -59,7 +64,7 @@ export class OrbitLink {
   resize(aspect: number, from?: object): void {
     if (!(aspect > 0) || aspect === this.aspect) return
     this.aspect = aspect
-    if (this.isFitted) this.tell(defaultOrbit(this.box, aspect), from)
+    if (this.isFitted) this.tell(defaultOrbit(this.fit(), aspect), from)
   }
 
   /** Calls `fn` on every move; returns its removal. */

@@ -31,6 +31,7 @@ import {
 import { tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
 import { tetLocator } from '../src/slice/locate3d'
+import { keptBox } from '../src/ui/view3d'
 import { box3, onPlane, planeBounds, toPicture, type Axis, type Box3 } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
 import type { Mesh } from '../src/source/types'
@@ -998,7 +999,8 @@ test.describe('the 3D view', () => {
     // a point on a side face of the default view, its course the store's there
     await open3d(page, boxUrl, '')
     const rect = await page.locator(CANVAS3D).boundingBox()
-    const o = defaultOrbit(BOX_BOUNDS, (rect?.width ?? 1) / (rect?.height ?? 1))
+    const kept = keptBox(BOX_BOUNDS, { axis: 2, position: 300 }, true, 'below')
+    const o = defaultOrbit(kept, (rect?.width ?? 1) / (rect?.height ?? 1))
     const side: Vec3 = [600, 300, 150]
     await page.mouse.click(...(await toPage(page, o, side)))
     await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,[-\d.]+(&|$)/)
@@ -1018,32 +1020,39 @@ test.describe('the 3D view', () => {
   })
 
   test('thin slab fills the panel', async ({ page }) => {
-    // Review Focus 1: a slab 75 um high and 600 um wide, at its real aspect; the default view
-    // fits it to the axis of the panel it fills first (wide panels: the height)
-    const thin = join(dir, 'thin')
-    await fixtureBox3d(thin, { n: 8, nz: 1, times: [0], written: 1 })
-    const bounds = box3(box3dMesh(8, 1).vertices)
-    for (const [width, height] of [
-      [1280, 800],
-      [390, 844],
-    ] as const) {
-      await page.setViewportSize({ width, height })
-      // the whole slab: the clip at mid-height would leave its lower half
-      await open3d(page, `${server.url}thin/result.zarr`, '&clip=off', '3d:off')
-      const rect = await page.locator(CANVAS3D).boundingBox()
-      const aspect = (rect?.width ?? 1) / (rect?.height ?? 1)
-      const o = defaultOrbit(bounds, aspect)
-      const ndc = corners(bounds).map((c): Vec3 => project(o, aspect, c) ?? [0, 0, 0])
-      const extent = (a: 0 | 1) =>
-        Math.max(...ndc.map((q) => q[a])) - Math.min(...ndc.map((q) => q[a]))
-      const limits = extent(0) >= extent(1) ? 0 : 1
-      const fill = spans(await shot3d(page))
-      expect(fill[limits], `${String(width)} px`).toBeGreaterThanOrEqual(0.8)
-      if (width === 390) expect(fill[0]).toBeGreaterThanOrEqual(0.8)
+    // Review Focus 1: a slab 75 um high and 600 um wide, and a block of the tree's shape (5:1),
+    // at their real aspect; the default view fits the part the clip keeps (the lower half) to the
+    // axis of the panel it fills first (wide panels: the height)
+    const shapes = [
+      { name: 'thin', n: 8, nz: 1, slice: 'z:37.5' },
+      { name: 'block', n: 10, nz: 2, slice: 'z:60' },
+    ]
+    for (const { name, n, nz, slice } of shapes) {
+      await fixtureBox3d(join(dir, name), { n, nz, times: [0], written: 1 })
+      const bounds = box3(box3dMesh(n, nz).vertices)
+      const kept = keptBox(bounds, { axis: 2, position: bounds.max[2] / 2 }, true, 'below')
+      for (const [width, height] of [
+        [1280, 800],
+        [390, 844],
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await open3d(page, `${server.url}${name}/result.zarr`, '', scene3d(slice))
+        const rect = await page.locator(CANVAS3D).boundingBox()
+        const aspect = (rect?.width ?? 1) / (rect?.height ?? 1)
+        const o = defaultOrbit(kept, aspect)
+        const ndc = corners(kept).map((c): Vec3 => project(o, aspect, c) ?? [0, 0, 0])
+        const extent = (a: 0 | 1) =>
+          Math.max(...ndc.map((q) => q[a])) - Math.min(...ndc.map((q) => q[a]))
+        const limits = extent(0) >= extent(1) ? 0 : 1
+        const fill = spans(await shot3d(page))
+        const what = `${name} at ${String(width)} px`
+        expect(fill[limits], what).toBeGreaterThanOrEqual(0.8)
+        if (width === 390) expect(fill[0], what).toBeGreaterThanOrEqual(0.8)
+      }
     }
-    // the clip reaches every z of it
-    await clipBox(page).check()
-    await drawn(page, ['field:S'], 0, scene3d('z:37.5'))
+    // the clip reaches every z of the slab
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await open3d(page, `${server.url}thin/result.zarr`, '', scene3d('z:37.5'))
     await sliceSlider(page).focus()
     await page.keyboard.press('Home')
     await drawn(page, ['field:S'], 0, scene3d('z:0'))
@@ -1109,6 +1118,145 @@ test.describe('the 3D view', () => {
     await axisButton(page, 'x').click()
     await drawn(page, ['field:S'], 0, scene3d('x:300'))
     expect(sliceParam(page)).toBe('x:300')
+  })
+
+  test('the probe reads where the mouse rests, by picks alone', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&slice=z:222`, scene3d('z:222'))
+    const above = orbitOf(FROM_ABOVE)
+    const target: Vec3 = [210.3, 333.3, 222]
+    const [x, y] = await toPage(page, above, target)
+    const stats = () =>
+      page.evaluate(async () => {
+        const path = '/src/gpu3d/renderer3d.ts'
+        const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+        return module.renderer3dStats()
+      })
+    const before = await stats()
+    // moves in one task: none rests, so none is read
+    const during = await page.evaluate(
+      async ({ px, py }) => {
+        const path = '/src/gpu3d/renderer3d.ts'
+        const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+        const host = document.querySelector('slidesim-viewer')
+        const canvas = host?.shadowRoot?.querySelector('.mesh-view3d canvas')
+        if (!canvas) throw new Error('no 3D canvas')
+        for (let k = 20; k >= 0; k--) {
+          canvas.dispatchEvent(
+            new PointerEvent('pointermove', {
+              clientX: px + k,
+              clientY: py,
+              pointerType: 'mouse',
+              pointerId: 1,
+              bubbles: true,
+            }),
+          )
+        }
+        return module.renderer3dStats()
+      },
+      { px: x, py: y },
+    )
+    expect(during).toEqual(before)
+    // at rest: one pick, and no frame drawn for it
+    const probe = page.locator('.probe-cursor').first()
+    await expect(probe).toHaveAttribute('data-value', /./)
+    const after = await stats()
+    expect(after.picks).toBe(before.picks + 1)
+    expect(after.frames).toBe(before.frames)
+    const value = Number(await probe.getAttribute('data-value'))
+    expect(Math.abs(value - box3dField('S', ...target, 0))).toBeLessThanOrEqual(0.01)
+  })
+
+  test('a click on a marker removes its point', async ({ page }) => {
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_ABOVE}&slice=z:222&pins=210.3,333.3,222`,
+      scene3d('z:222'),
+    )
+    const marker = page.locator('.pin-marker')
+    await expect(marker).toHaveCount(1)
+    await expect(marker).not.toHaveClass(/behind/)
+    const box = await marker.boundingBox()
+    await page.mouse.click(
+      (box?.x ?? 0) + (box?.width ?? 0) / 2,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    )
+    await expect(marker).toHaveCount(0)
+    expect(param(page, 'pins')).toBeNull()
+  })
+
+  test('the keys of the canvas reset the view', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    const fitted = await settled(page)
+    const canvas = page.locator(CANVAS3D)
+    await expect(canvas).toHaveAttribute('aria-keyshortcuts', /ArrowLeft.*Home/)
+    await expect(canvas).toHaveAccessibleDescription(/the arrows turn/)
+    // focused: its ring in the picture before as after
+    await canvas.focus()
+    const start = await shot3d(page)
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Shift+ArrowUp')
+    expect(await settled(page)).not.toBe(fitted)
+    await expect(page).toHaveURL(/[?&]cam=/)
+    await page.keyboard.press('Home')
+    expect(await settled(page)).toBe(fitted)
+    await expect(page).not.toHaveURL(/[?&]cam=/)
+    expect((await shot3d(page)).data.equals(start.data)).toBe(true)
+    await page.keyboard.press('-')
+    expect(await settled(page)).not.toBe(fitted)
+    await page.keyboard.press('0')
+    expect(await settled(page)).toBe(fitted)
+  })
+
+  test('values of the URL the view does not know are said and rewritten', async ({ page }) => {
+    await page.goto(
+      `/?result=${encodeURIComponent(boxUrl)}&view=4d&mode=volume&clip=maybe&side=left&cam=abc`,
+    )
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    await drawn(page, ['field:S'], 0, 'z:300', 20_000)
+    const notes = page.locator('.stage-errors .stage-notice')
+    for (const text of [
+      'The view 4d is not known: the 2D slice is shown.',
+      'The 3D mode volume is not known: the cutaway is shown.',
+      'The clip maybe is neither on nor off: the clip is on.',
+      'The side left is neither below nor above: the side below is kept.',
+      'The camera abc is not one: the default view is shown.',
+    ]) {
+      await expect(notes.filter({ hasText: text })).toHaveCount(1)
+    }
+    expect(param(page, 'view')).toBe('2d')
+    expect(param(page, 'mode')).toBe('cutaway')
+    expect(param(page, 'clip')).toBe('on')
+    expect(param(page, 'side')).toBe('below')
+    expect(param(page, 'cam')).toBeNull()
+    // a choice of the user ends its note
+    await viewRadio(page, '3D view').click()
+    await drawn(page, ['field:S'], 0, scene3d('z:300'))
+    await expect(notes.filter({ hasText: 'The view 4d' })).toHaveCount(0)
+    await expect(notes.filter({ hasText: 'The 3D mode volume' })).toHaveCount(1)
+    // the 2D view with a mode it does not know says so too
+    await page.goto(`/?result=${encodeURIComponent(boxUrl)}&view=2d&mode=volume`)
+    await drawn(page, ['field:S'], 0, 'z:300', 20_000)
+    await expect(notes).toHaveText(['The 3D mode volume is not known: the cutaway is shown.'])
+    expect(param(page, 'mode')).toBe('cutaway')
+  })
+
+  test('another store forgets the camera', async ({ page }) => {
+    const slab = `${server.url}slab/result.zarr`
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}`)
+    expect(param(page, 'cam')).toBe(FROM_ABOVE)
+    await page.evaluate((url) => {
+      document.querySelector('slidesim-viewer')?.setAttribute('result', url)
+    }, slab)
+    await drawn(page, ['field:S'], 0, scene3d('z:4.7'), 20_000)
+    expect(param(page, 'cam')).toBeNull()
+    expect(param(page, 'view')).toBe('3d')
+    // the default view of the slab, fitted to it
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    const kept = keptBox(SLAB_BOUNDS, { axis: 2, position: 4.7 }, true, 'below')
+    const o = defaultOrbit(kept, (rect?.width ?? 1) / (rect?.height ?? 1))
+    const cam = parseOrbit(await settled(page))
+    expect(cam?.distance).toBeCloseTo(o.distance, 0)
   })
 
   for (const [width, height] of [
