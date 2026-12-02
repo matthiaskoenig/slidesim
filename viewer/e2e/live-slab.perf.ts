@@ -117,7 +117,8 @@ test('the_first_frame_of_the_slab_within_60_s', async () => {
       `first frame of the slab (${adapter ?? 'no adapter'}): ${(ms / 1000).toFixed(1)} s` +
         (hardware ? `, gate ${String(GATE_MS / 1000)} s` : ', not gated'),
     )
-    await stopIfRunning(page)
+    // the 30 min run still goes on at its first frame: it is stopped here (a Stop not found fails)
+    expect(await stopIfRunning(page)).toBe(true)
     expect(errors).toEqual([])
     if (hardware) expect(ms).toBeLessThanOrEqual(GATE_MS)
     await context.close()
