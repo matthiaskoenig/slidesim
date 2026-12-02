@@ -26,6 +26,21 @@ export interface Harness3d {
   clip(plane: SlicePlane, clip: Clip): Promise<number>
   /** Draws again. */
   draw(): Promise<void>
+  /** The edges on or off and the tags drawn, then draws. */
+  lines(edges: boolean, tags: string[]): Promise<void>
+  /** The point the renderer picks under the CSS px `px` of the 3D canvas. */
+  pick(px: [number, number]): Promise<Vec3 | undefined>
+  /**
+   * A pick whose frame was drawn and its read-back under way when the device is lost; the pick,
+   * and the read-backs which failed (a buffer's `mapAsync` rejected) on the way.
+   */
+  pickThroughLoss(px: [number, number]): Promise<{ point: Vec3 | undefined; failed: number }>
+  /**
+   * Gives the renderer the store's mesh, then at once another copy of it, so that the first
+   * one's surface is superseded while its worker runs; the workers alive right after the second
+   * (both resolve).
+   */
+  supersede(url: string): Promise<number>
   /** The CSS px of the 3D canvas where each point (um) is drawn. */
   toPx(points: Vec3[]): [number, number][]
   /** The point of `plane` (um) under each CSS px of the 3D canvas. */
@@ -69,6 +84,33 @@ GPUAdapter.prototype.requestDevice = async function (this: GPUAdapter, descripto
   return device
 }
 const waiting: (() => void)[] = []
+
+// The read-backs which failed, and the workers alive: wrapped where the browser makes them.
+let failedReads = 0
+const mapAsync = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')?.value as (
+  this: GPUBuffer,
+  ...args: Parameters<GPUBuffer['mapAsync']>
+) => Promise<undefined>
+GPUBuffer.prototype.mapAsync = function (this: GPUBuffer, ...args) {
+  return mapAsync.apply(this, args).catch((error: unknown) => {
+    failedReads++
+    throw error
+  })
+}
+let workers = 0
+const NativeWorker = window.Worker
+window.Worker = class extends NativeWorker {
+  private alive = true
+  constructor(...args: ConstructorParameters<typeof Worker>) {
+    super(...args)
+    workers++
+  }
+  override terminate(): void {
+    if (this.alive) workers--
+    this.alive = false
+    super.terminate()
+  }
+}
 
 const canvas3d = document.querySelector<HTMLCanvasElement>('#view3d')
 const canvas2d = document.querySelector<HTMLCanvasElement>('#view2d')
@@ -128,6 +170,40 @@ window.harness3d = {
   },
   async draw() {
     await ready().renderer.draw()
+  },
+  async lines(edges, tags) {
+    const { renderer } = ready()
+    renderer.setEdges(edges)
+    renderer.setTags(tags)
+    await renderer.draw()
+  },
+  pick(px) {
+    return ready().renderer.pick(px)
+  },
+  async pickThroughLoss(px) {
+    const { renderer } = ready()
+    if (!device) throw new Error('no device yet')
+    const lost = device
+    const before = failedReads
+    const point = renderer.pick(px)
+    // after the renderer's frame (its animation frame was asked for first): the read-back is
+    // under way
+    await new Promise((done) => requestAnimationFrame(done))
+    lost.destroy()
+    return { point: await point, failed: failedReads - before }
+  },
+  async supersede(url) {
+    const { renderer } = ready()
+    const first = (await openZarrResult(url)).mesh
+    const second = (await openZarrResult(url)).mesh
+    const superseded = renderer.setMesh(first)
+    const current = renderer.setMesh(second)
+    // the worker of the first mesh ended, that of the second at work
+    const alive = workers
+    await Promise.all([superseded, current])
+    mesh = second
+    await renderer.draw()
+    return alive
   },
   toPx(points) {
     const { renderer, box } = ready()

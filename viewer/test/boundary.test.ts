@@ -1,7 +1,7 @@
 // The boundary of a tetrahedral mesh (src/gpu3d/boundary.ts) on the Kuhn box of the 3D fixture.
 import { describe, expect, it } from 'vitest'
-import { BOX3D_SIDE, box3dMesh } from '../scripts/fixture-result'
-import { boundaryFaces, facetTriangles } from '../src/gpu3d/boundary'
+import { BOX3D_SIDE, box3dMesh, box3dWall } from '../scripts/fixture-result'
+import { boundaryFaces, facetTriangles, SURFACE_TAGS, surfaceOf } from '../src/gpu3d/boundary'
 import type { Mesh } from '../src/source/types'
 
 const N = 3
@@ -92,5 +92,101 @@ describe('boundary_faces', () => {
     expect(got).not.toBe(mesh.facets[0]?.vertices)
     expect(got.length / 3).toBe(2 * N * N)
     expect(() => facetTriangles(mesh, 'nope')).toThrow(/nope/)
+  })
+})
+
+describe('surface_of', () => {
+  const { vertices, cells } = box3dMesh(N)
+  const h = SIDE / N
+  // the facet tags as the store has them: central (x = SIDE), portal (x = 0), and one inside
+  const facets = [
+    { name: 'central_wall', vertices: box3dWall(N, N) },
+    { name: 'portal_wall', vertices: box3dWall(N, 0) },
+    { name: 'inner', vertices: box3dWall(N, 1) },
+  ]
+  const surface = surfaceOf({ vertices, cells, facets })
+  const boundary = boundaryFaces({ vertices, cells })
+  const B = boundary.cell.length
+  const triangle = (k: number) => [...surface.triangles.subarray(3 * k, 3 * k + 3)]
+  const xs = (k: number) => triangle(k).map((v) => vertices[3 * v] ?? NaN)
+
+  it('is the boundary, then the inner walls from both sides', () => {
+    expect(surface.triangles.subarray(0, 3 * B)).toEqual(boundary.triangles)
+    expect(surface.cell.subarray(0, B)).toEqual(boundary.cell)
+    // the inner wall's 2 N^2 faces, twice
+    expect(surface.cell.length).toBe(B + 2 * 2 * N * N)
+    for (let k = B; k < surface.cell.length; k += 2) {
+      expect(xs(k)).toEqual([h, h, h])
+      expect([...triangle(k)].sort()).toEqual([...triangle(k + 1)].sort())
+      // wound out of each of the two tetrahedra, one on each side of x = h
+      const { n } = normalOf(vertices, surface.triangles, 3 * k)
+      const { n: m } = normalOf(vertices, surface.triangles, 3 * (k + 1))
+      expect(Math.sign(n[0] ?? 0)).toBe(-Math.sign(m[0] ?? 0))
+      for (const j of [k, k + 1]) {
+        const owner = cells.subarray(4 * (surface.cell[j] ?? 0), 4 * (surface.cell[j] ?? 0) + 4)
+        const opposite = [...owner].find((v) => !triangle(j).includes(v)) ?? 0
+        const { n: out, centroid } = normalOf(vertices, surface.triangles, 3 * j)
+        const d = [0, 1, 2].reduce(
+          (s, i) => s + (out[i] ?? 0) * ((vertices[3 * opposite + i] ?? 0) - (centroid[i] ?? 0)),
+          0,
+        )
+        expect(d).toBeLessThan(0)
+      }
+    }
+  })
+
+  it('knows the tags of its triangles', () => {
+    for (let k = 0; k < surface.cell.length; k++) {
+      const x = xs(k)
+      const on = (at: number) => x.every((v) => v === at)
+      const expected = (on(SIDE) ? 1 : 0) | (on(0) ? 2 : 0) | (on(h) ? 4 : 0)
+      expect(surface.tags[k], `triangle ${String(k)} at x ${String(x)}`).toBe(expected)
+    }
+  })
+
+  it('has the edges of its triangles once, with their faces and sizes', () => {
+    const T = surface.cell.length
+    const pairs = new Set<string>()
+    for (let k = 0; k < T; k++) {
+      const [a = 0, b = 0, c = 0] = triangle(k)
+      for (const [p, q] of [
+        [a, b],
+        [b, c],
+        [c, a],
+      ] as const) {
+        pairs.add(`${String(Math.min(p, q))},${String(Math.max(p, q))}`)
+      }
+    }
+    const E = surface.edges.length / 2
+    expect(E).toBe(pairs.size)
+    // the triangles of the box: right isosceles of legs h, 4 area / perimeter
+    const size = (4 * (h * h)) / 2 / (h * (2 + Math.SQRT2))
+    for (let e = 0; e < E; e++) {
+      const a = surface.edges[2 * e] ?? 0
+      const b = surface.edges[2 * e + 1] ?? 0
+      expect(a).toBeLessThan(b)
+      expect(pairs.has(`${String(a)},${String(b)}`)).toBe(true)
+      for (const f of [surface.edgeFaces[2 * e] ?? 0, surface.edgeFaces[2 * e + 1] ?? 0]) {
+        expect(triangle(f)).toContain(a)
+        expect(triangle(f)).toContain(b)
+      }
+      expect(surface.edgeSizes[2 * e]).toBeCloseTo(size, 4)
+      expect(surface.edgeSizes[2 * e + 1]).toBeCloseTo(size, 4)
+    }
+    // the boundary alone is closed: each of its edges between two of its triangles
+    const closed = surfaceOf({ vertices, cells, facets: [] })
+    expect(closed.edges.length / 2).toBe((3 * B) / 2)
+    for (let e = 0; e < closed.edges.length / 2; e++) {
+      expect(closed.edgeFaces[2 * e]).not.toBe(closed.edgeFaces[2 * e + 1])
+    }
+  })
+
+  it('leaves out a facet which is no face, and tags past the 32nd', () => {
+    const many = Array.from({ length: SURFACE_TAGS + 1 }, (_, k) => ({
+      vertices: k === SURFACE_TAGS ? box3dWall(N, 0) : Uint32Array.of(0, 1, 2 * (N + 1) + 5),
+    }))
+    const s = surfaceOf({ vertices, cells, facets: many })
+    expect(s.cell.length).toBe(B)
+    expect(s.tags.every((t) => t === 0)).toBe(true)
   })
 })

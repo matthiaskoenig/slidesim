@@ -12,6 +12,12 @@
 // so that only the cut face (cut.wgsl) draws there. The clip is evaluated per sample, so the edge
 // of the clipped surface is as smooth as the edges of the triangles.
 //
+// The walls: a triangle knows the facet tags it belongs to (`tags`, bit k for the mesh's facet tag
+// k); those drawn (`tint_mask`) tint it, each in its colour (`tints`) at `tint` over the field, in
+// the order of their bits, before the light, so that the field still reads through the wall.
+//
+// `fs_pick` draws the frame's surface for a pick (renderer3d.ts): its depth, and the id 1.
+//
 // The positions are relative to the mesh's centre in f32 (um), as the slicer's.
 
 struct Uniforms {
@@ -32,6 +38,9 @@ struct Uniforms {
   clip_tol: f32,
   // 1: one value per tetrahedron (`cells`: the tetrahedron of each triangle); 0: one per vertex
   per_cell: u32,
+  // the facet tags drawn (bit k: tag k), and the opacity of their tint
+  tint_mask: u32,
+  tint: f32,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -41,6 +50,9 @@ struct Uniforms {
 @group(0) @binding(4) var<storage, read> values: array<f32>;
 @group(0) @binding(5) var colormap: texture_2d<f32>;
 @group(0) @binding(6) var colormap_sampler: sampler;
+@group(0) @binding(7) var<storage, read> tags: array<u32>;
+// the colour of each facet tag, sRGB 0 to 1
+@group(0) @binding(8) var<uniform> tints: array<vec4f, 32>;
 
 // below: a missing value (gpu-slice.ts uploads NaN as -3e38, slice.wgsl `MISSING_BELOW`)
 const MISSING_BELOW: f32 = -1e37;
@@ -56,6 +68,8 @@ struct Varyings {
   @location(3) @interpolate(flat) light: f32,
   // the distance into the removed side, per sample
   @location(4) @interpolate(perspective, sample) removed: f32,
+  // the tags drawn of the triangle
+  @location(5) @interpolate(flat) walls: u32,
 }
 
 fn vertex_at(v: u32) -> vec3f {
@@ -99,6 +113,7 @@ fn vs(@builtin(vertex_index) i: u32) -> Varyings {
     d = 0.0;
   }
   out.removed = d * u.clip_side;
+  out.walls = tags[triangle] & u.tint_mask;
   return out;
 }
 
@@ -113,6 +128,20 @@ fn fs(in: Varyings) -> @location(0) vec4f {
   let t = clamp(select(in.value, in.flat_value, u.per_cell == 1u), 0.0, 1.0);
   // entry k sits at the centre of texel k: t = 0 on the first, t = 1 on the last, linear between
   let x = (t * (ENTRIES - 1.0) + 0.5) / ENTRIES;
-  let colour = textureSampleLevel(colormap, colormap_sampler, vec2f(x, 0.5), 0.0);
-  return vec4f(colour.rgb * in.light * u.opacity, u.opacity);
+  var colour = textureSampleLevel(colormap, colormap_sampler, vec2f(x, 0.5), 0.0).rgb;
+  var walls = in.walls;
+  while (walls != 0u) {
+    let k = firstTrailingBit(walls);
+    colour = mix(colour, tints[k].rgb, u.tint);
+    walls &= walls - 1u;
+  }
+  return vec4f(colour * in.light * u.opacity, u.opacity);
+}
+
+@fragment
+fn fs_pick(in: Varyings) -> @location(0) vec2f {
+  if (u.clip_side != 0.0 && in.removed >= 0.0) {
+    discard;
+  }
+  return vec2f(in.position.z, 1.0);
 }

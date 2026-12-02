@@ -6,6 +6,8 @@
 // values of the panel's colours, per point (P1, interpolated) or per triangle (cell values, flat),
 // unlit, so the colours are those of the legend. A triangle with a missing value is the page
 // (transparent), as the slice leaves it out, but it hides what lies behind it.
+//
+// `fs_pick` draws the frame's cut face for a pick (renderer3d.ts): its depth, and the id 2.
 
 struct Uniforms {
   view_proj: mat4x4f,
@@ -81,4 +83,9 @@ fn fs(in: Varyings) -> @location(0) vec4f {
   let x = (t * (ENTRIES - 1.0) + 0.5) / ENTRIES;
   let colour = textureSampleLevel(colormap, colormap_sampler, vec2f(x, 0.5), 0.0);
   return vec4f(colour.rgb * u.opacity, u.opacity);
+}
+
+@fragment
+fn fs_pick(in: Varyings) -> @location(0) vec2f {
+  return vec2f(in.position.z, 2.0);
 }
