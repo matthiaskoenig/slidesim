@@ -484,6 +484,36 @@ test.describe('the shell on a synthetic store', () => {
     await page.keyboard.press('End')
     await drawn(page, 'field:S', 4)
     await expect.poll(urlTime).toBe('240')
+    // playback leaves the URL alone, frame after frame; pausing puts the time shown into it
+    await page.evaluate(() => {
+      const w = window as unknown as { urlTimes: (string | null)[]; frames: number }
+      w.urlTimes = []
+      w.frames = 0
+      const replace = history.replaceState.bind(history)
+      history.replaceState = (data: unknown, unused: string, url?: string | URL | null) => {
+        w.urlTimes.push(url ? new URL(url, location.href).searchParams.get('time') : null)
+        replace(data, unused, url)
+      }
+      const viewer = document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+      if (!viewer) throw new Error('no viewer')
+      new MutationObserver(() => w.frames++).observe(viewer, {
+        attributes: true,
+        attributeFilter: ['data-drawn'],
+      })
+    })
+    const played = () =>
+      page.evaluate(() => {
+        const w = window as unknown as { urlTimes: (string | null)[]; frames: number }
+        return { urlTimes: w.urlTimes, frames: w.frames }
+      })
+    await page.getByRole('button', { name: 'Play' }).click()
+    // looping (the default), so playback goes on through the run's end
+    await expect.poll(async () => (await played()).frames, { timeout: 10_000 }).toBeGreaterThan(5)
+    expect((await played()).urlTimes).toEqual([])
+    expect(urlTime()).toBe('240')
+    await page.getByRole('button', { name: 'Pause' }).click()
+    const paused = Number(await timeSlider(page).inputValue())
+    await expect.poll(async () => (await played()).urlTimes).toEqual([String(TIMES[paused])])
     await page.getByRole('button', { name: 'Play' }).click()
     await page.getByRole('button', { name: 'Pause' }).click()
     const shown = Number(await timeSlider(page).inputValue())
