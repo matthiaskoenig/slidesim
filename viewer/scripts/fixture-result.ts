@@ -167,6 +167,11 @@ export interface Box3dOptions {
   times: number[]
   /** The number of times written. */
   written: number
+  /**
+   * More tags of the faces, each `box3dWall` at its plane `x = i L / n` (`i` 0 to `n`; inside
+   * the cube for 0 < i < n), with the others sorted by name.
+   */
+  walls?: { name: string; i: number }[]
 }
 
 /**
@@ -244,10 +249,11 @@ export function box3dMesh(
  * vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P`
  * (`box3dField` at the vertices), the cell value `protein` per tetrahedron (`box3dCells` at its
  * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
- * (x = 0) and `central_wall` (x = BOX3D_SIDE). `n = 70` gives 2,058,000 tetrahedra.
+ * (x = 0) and `central_wall` (x = BOX3D_SIDE), and the `walls` asked for. `n = 70` gives 2,058,000
+ * tetrahedra.
  */
 export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
-  const { n, times, written, nz = n, turn = 0 } = options
+  const { n, times, written, nz = n, turn = 0, walls = [] } = options
   if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
     throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
   }
@@ -265,7 +271,8 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       { name: 'central_wall', facets: box3dWall(n, n, nz) },
       { name: 'portal_wall', facets: box3dWall(n, 0, nz) },
       { name: 'tissue', cells: Uint32Array.from({ length: N }, (_, i) => i) },
-    ],
+      ...walls.map(({ name, i }) => ({ name, facets: box3dWall(n, i, nz) })),
+    ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
     times,
     written,
     cellElement: element,

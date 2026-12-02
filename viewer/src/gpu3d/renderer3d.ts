@@ -60,7 +60,14 @@ import {
   type Orbit,
   type Vec3,
 } from './orbit'
-import { DEPTH_FORMAT, PICK_FORMAT, PICKED, SurfacePass, type SurfaceFrame } from './surface-pass'
+import {
+  DEPTH_FORMAT,
+  PICK_FORMAT,
+  PICKED,
+  PICKS_PER_FRAME,
+  SurfacePass,
+  type SurfaceFrame,
+} from './surface-pass'
 
 /** The modes of the 3D view. */
 export type Mode3d = 'cutaway' | 'iso' | 'volume'
@@ -72,7 +79,7 @@ export interface Clip {
   flip: boolean
 }
 
-export type Renderer3dEvent = 'lost' | 'restored' | 'resize' | 'sliced'
+export type Renderer3dEvent = 'lost' | 'restored' | 'resize' | 'sliced' | 'notice'
 
 export interface Renderer3d {
   /**
@@ -105,10 +112,16 @@ export interface Renderer3d {
   /**
    * The tags drawn (names of `mesh.tags` and `mesh.facets`): the faces of a facet tag tinted in
    * its colour (style.ts `tagColour`, `WALL_TINT`), its cut outlined on the cut face as the 2D
-   * slice outlines it. The tags of the cells, and the facet tags past the first `SURFACE_TAGS`
-   * of the mesh (their faces), are not drawn in 3D.
+   * slice outlines it. A facet tag's faces inside the mesh are drawn only while it is. The tags
+   * of the cells are not drawn in 3D; nor are the faces of the facet tags past the first
+   * `SURFACE_TAGS` of the mesh (their cuts are), which `notice()` then says.
    */
   setTags(names: readonly string[]): void
+  /**
+   * What the view should tell the user about the picture, or '' (the viewer shows it in its
+   * notice line); `notice` events tell when it changed.
+   */
+  notice(): string
   /**
    * The point (um) drawn under the canvas point `px` (CSS px), read from the GPU in a frame of
    * the state now: on the surface, or exactly on the plane on the cut face; undefined on the page
@@ -125,7 +138,7 @@ export interface Renderer3d {
    * `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again;
    * `resize`: the canvas's size changed; `sliced`: with the clip on, the slice of the clip plane
    * settled at a plane other than the one told last (by value), before its frame is drawn. With
-   * the clip off nothing is sliced and nothing told.
+   * the clip off nothing is sliced and nothing told. `notice`: `notice()` changed.
    */
   on(event: Renderer3dEvent, fn: () => void): () => void
   /** Frees the device; the renderer draws no more. */
@@ -159,8 +172,8 @@ interface PickJob {
   px: [number, number]
 }
 
-/** The bytes of a pick's read-back: a row of a texture copy, its depth and id in front. */
-const PICK_BYTES = 256
+/** The bytes of the picks' read-back: their row of the target (8 bytes each), 256 aligned. */
+const PICK_ROW_BYTES = Math.ceil((8 * PICKS_PER_FRAME) / 256) * 256
 
 /** What lives on the device: rebuilt from the renderer's state after a loss. */
 interface Gpu {
@@ -172,8 +185,11 @@ interface Gpu {
   tags?: GPUBuffer | undefined
   /** The multisampled colour and depth of the frames, of the canvas's size. */
   attachments?: { target: GPUTexture; depth: GPUTexture } | undefined
-  /** The single-sampled depth buffer and depth and ids of the picks, of the canvas's size. */
-  picking?: { depth: GPUTexture; ids: GPUTexture } | undefined
+  /**
+   * The picks of a frame: a row of `PICKS_PER_FRAME` texels (the depth and id of each), and its
+   * depth buffer; the same size whatever the canvas.
+   */
+  picks: { depth: GPUTexture; target: GPUTexture }
   /** The layers of the lines drawn: the surface's edges, the cut's, and the tags' outlines. */
   edges?: Line3dLayer | undefined
   cutEdges?: Line3dLayer | undefined
@@ -216,7 +232,10 @@ class WebGPURenderer3d implements Renderer3d {
     restored: new Set(),
     resize: new Set(),
     sliced: new Set(),
+    notice: new Set(),
   }
+  /** What `notice()` says. */
+  private told = ''
   /** The frames, their draws and picks, and the restore of a lost device. */
   private readonly loop = new FrameLoop<PickJob, Vec3>({
     build: (device) => {
@@ -252,6 +271,7 @@ class WebGPURenderer3d implements Renderer3d {
     this.camera = defaultOrbit(box, this.size.deviceWidth / this.size.deviceHeight)
     this.values = undefined
     this.tags = this.tags.filter((name) => hasTag(mesh, name))
+    this.tell()
     if (this.gpu) this.uploadMesh(this.gpu)
     // the surface of an earlier mesh is not wanted any more: its worker ends
     this.finding?.abort()
@@ -331,7 +351,12 @@ class WebGPURenderer3d implements Renderer3d {
       if (!hasTag(mesh, name)) throw new Error(`the mesh has no tag ${name}`)
     }
     this.tags = [...new Set(names)]
+    this.tell()
     if (this.gpu) this.uploadLines(this.gpu)
+  }
+
+  notice(): string {
+    return this.told
   }
 
   pick(px: [number, number]): Promise<Vec3 | undefined> {
@@ -373,6 +398,7 @@ class WebGPURenderer3d implements Renderer3d {
       device,
       pass: new SurfacePass(device, format, SAMPLES),
       lines: new Line3dPass(device, format, SAMPLES),
+      picks: pickTargets(device),
       outlines: new Map(),
     }
     gpu.pass.setColormap(colormaps[this.colormap])
@@ -432,6 +458,7 @@ class WebGPURenderer3d implements Renderer3d {
         cells: gpu.cells,
         tags: gpu.tags,
         count: surface.cell.length,
+        boundary: surface.boundary,
       })
     }
     this.uploadLines(gpu)
@@ -571,7 +598,7 @@ class WebGPURenderer3d implements Renderer3d {
       }
     }
     // the requests are of the state asked for: an interim frame serves none
-    const done = interim ? [] : this.loop.take()
+    const done = interim ? [] : this.loop.take(PICKS_PER_FRAME)
     const texture = this.context.getCurrentTexture()
     const { target, depth } = attachments(gpu, texture)
     const encoder = gpu.device.createCommandEncoder({ label: '3d frame' })
@@ -629,18 +656,26 @@ class WebGPURenderer3d implements Renderer3d {
     done: FrameRequest<PickJob, Vec3>[],
   ): (() => Promise<(Vec3 | undefined)[]>) | undefined {
     const { width, height } = texture
-    const texels = done.map(({ job }) => {
-      if (!job) return undefined
+    /** The texel of the canvas of each request, and its column of the picks' target. */
+    const texels: (readonly [number, number])[] = []
+    const columns = done.map(({ job }) => {
+      if (!job) return -1
       const x = Math.floor((job.px[0] * width) / this.size.width)
       const y = Math.floor((job.px[1] * height) / this.size.height)
-      return x >= 0 && x < width && y >= 0 && y < height ? ([x, y] as const) : undefined
+      if (x < 0 || x >= width || y < 0 || y >= height) return -1
+      return texels.push([x, y]) - 1
     })
-    if (texels.every((t) => t === undefined)) return undefined
-    const { depth, ids } = pickTargets(gpu, texture)
+    if (texels.length === 0) return undefined
+    const { depth, target } = gpu.picks
     const pass = encoder.beginRenderPass({
-      label: 'pick',
+      label: 'picks',
       colorAttachments: [
-        { view: ids.createView(), clearValue: [1, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
+        {
+          view: target.createView(),
+          clearValue: [1, PICKED.none, 0, 0],
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
       ],
       depthStencilAttachment: {
         view: depth.createView(),
@@ -649,32 +684,26 @@ class WebGPURenderer3d implements Renderer3d {
         depthStoreOp: 'discard',
       },
     })
-    for (const texel of texels) {
-      if (!texel) continue
-      pass.setScissorRect(texel[0], texel[1], 1, 1)
-      gpu.pass.encodePick(pass, frame.surface)
-    }
+    gpu.pass.encodePicks(pass, frame.surface, texels, [width, height])
     pass.end()
     const read = gpu.device.createBuffer({
       label: 'pick read-back',
-      size: PICK_BYTES * texels.length,
+      size: PICK_ROW_BYTES,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
-    texels.forEach((texel, k) => {
-      if (!texel) return
-      encoder.copyTextureToBuffer(
-        { texture: ids, origin: { x: texel[0], y: texel[1] } },
-        { buffer: read, offset: PICK_BYTES * k, bytesPerRow: PICK_BYTES },
-        [1, 1],
-      )
-    })
+    encoder.copyTextureToBuffer(
+      { texture: target },
+      { buffer: read, bytesPerRow: PICK_ROW_BYTES },
+      [texels.length, 1],
+    )
     return () =>
       read.mapAsync(GPUMapMode.READ).then(
         () => {
-          const data = read.getMappedRange()
-          const points = texels.map((texel, k) => {
+          const data = new Float32Array(read.getMappedRange())
+          const points = columns.map((k) => {
+            const texel = texels[k]
             if (!texel) return undefined
-            const [z = 1, id = PICKED.none] = new Float32Array(data, PICK_BYTES * k, 2)
+            const [z = 1, id = PICKED.none] = data.subarray(2 * k, 2 * k + 2)
             return this.picked(frame, texel, z, id)
           })
           read.destroy()
@@ -771,6 +800,23 @@ class WebGPURenderer3d implements Renderer3d {
     }
   }
 
+  /** `notice()` of the tags drawn now, told when it changed. */
+  private tell(): void {
+    const facets = this.mesh?.facets ?? []
+    const past = this.tags.filter(
+      (name) => facets.findIndex((tag) => tag.name === name) >= SURFACE_TAGS,
+    )
+    const told =
+      past.length === 0
+        ? ''
+        : `The 3D view tints the walls of the first ${String(SURFACE_TAGS)} facet tags of a ` +
+          `mesh only: ${past.join(', ')} ${past.length === 1 ? 'is' : 'are'} outlined on the ` +
+          'cut, not tinted.'
+    if (told === this.told) return
+    this.told = told
+    this.emit('notice')
+  }
+
   private emit(event: Renderer3dEvent): void {
     for (const fn of this.listeners[event]) fn()
   }
@@ -824,23 +870,15 @@ function attachments(gpu: Gpu, texture: GPUTexture): { target: GPUTexture; depth
   return gpu.attachments
 }
 
-/**
- * The single-sampled depth buffer and target (depth and id) of the picks into frames of
- * `texture`, made at its size.
- */
-function pickTargets(gpu: Gpu, texture: GPUTexture): { depth: GPUTexture; ids: GPUTexture } {
-  const old = gpu.picking
-  if (old?.depth.width === texture.width && old.depth.height === texture.height) return old
-  old?.depth.destroy()
-  old?.ids.destroy()
+/** The targets of the picks of a frame (`Gpu.picks`). */
+function pickTargets(device: GPUDevice): Gpu['picks'] {
   const make = (label: string, format: GPUTextureFormat, usage: number) =>
-    gpu.device.createTexture({ label, size: [texture.width, texture.height], format, usage })
+    device.createTexture({ label, size: [PICKS_PER_FRAME, 1], format, usage })
   const target = GPUTextureUsage.RENDER_ATTACHMENT
-  gpu.picking = {
-    depth: make('pick depth', DEPTH_FORMAT, target),
-    ids: make('pick', PICK_FORMAT, target | GPUTextureUsage.COPY_SRC),
+  return {
+    depth: make('picks depth', DEPTH_FORMAT, target),
+    target: make('picks', PICK_FORMAT, target | GPUTextureUsage.COPY_SRC),
   }
-  return gpu.picking
 }
 
 /** Frees the surface's buffers and the lines on them. */
@@ -878,8 +916,8 @@ function destroyGpu(gpu: Gpu): void {
   releaseSlice(gpu)
   gpu.attachments?.target.destroy()
   gpu.attachments?.depth.destroy()
-  gpu.picking?.depth.destroy()
-  gpu.picking?.ids.destroy()
+  gpu.picks.depth.destroy()
+  gpu.picks.target.destroy()
   gpu.lines.destroy()
   gpu.pass.destroy()
 }

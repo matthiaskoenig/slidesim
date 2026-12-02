@@ -90,6 +90,7 @@ describe('surface_of', () => {
   it('is the boundary, then the inner walls from both sides', () => {
     expect(surface.triangles.subarray(0, 3 * B)).toEqual(boundary.triangles)
     expect(surface.cell.subarray(0, B)).toEqual(boundary.cell)
+    expect(surface.boundary).toBe(B)
     // the inner wall's 2 N^2 faces, twice
     expect(surface.cell.length).toBe(B + 2 * 2 * N * N)
     for (let k = B; k < surface.cell.length; k += 2) {
@@ -121,10 +122,10 @@ describe('surface_of', () => {
     }
   })
 
-  it('has the edges of its triangles once, with their faces and sizes', () => {
-    const T = surface.cell.length
+  it("has the edges of the boundary's triangles once, with their faces and sizes", () => {
+    // the inner walls have none of their own: they are drawn only while their tag is
     const pairs = new Set<string>()
-    for (let k = 0; k < T; k++) {
+    for (let k = 0; k < B; k++) {
       const [a = 0, b = 0, c = 0] = triangle(k)
       for (const [p, q] of [
         [a, b],
@@ -150,11 +151,10 @@ describe('surface_of', () => {
       expect(surface.edgeSizes[2 * e]).toBeCloseTo(size, 4)
       expect(surface.edgeSizes[2 * e + 1]).toBeCloseTo(size, 4)
     }
-    // the boundary alone is closed: each of its edges between two of its triangles
-    const closed = surfaceOf({ vertices, cells, facets: [] })
-    expect(closed.edges.length / 2).toBe((3 * B) / 2)
-    for (let e = 0; e < closed.edges.length / 2; e++) {
-      expect(closed.edgeFaces[2 * e]).not.toBe(closed.edgeFaces[2 * e + 1])
+    // the boundary is closed: each of its edges between two of its triangles
+    expect(E).toBe((3 * B) / 2)
+    for (let e = 0; e < E; e++) {
+      expect(surface.edgeFaces[2 * e]).not.toBe(surface.edgeFaces[2 * e + 1])
     }
   })
 

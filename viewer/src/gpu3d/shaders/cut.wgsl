@@ -7,7 +7,8 @@
 // unlit, so the colours are those of the legend. A triangle with a missing value is the page
 // (transparent), as the slice leaves it out, but it hides what lies behind it.
 //
-// `fs_pick` draws the frame's cut face for a pick (renderer3d.ts): its depth, and the id 2.
+// `vs_pick` and `fs_pick` draw the frame's cut face for a pick (renderer3d.ts), as surface.wgsl
+// draws the surface: the depth and the id 2, or the id 0 (the page) where the value is missing.
 
 struct Uniforms {
   view_proj: mat4x4f,
@@ -27,6 +28,13 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read> values: array<f32>;
 @group(0) @binding(4) var colormap: texture_2d<f32>;
 @group(0) @binding(5) var colormap_sampler: sampler;
+@group(1) @binding(0) var<uniform> pick: Pick;
+
+struct Pick {
+  // the picked pixel's centre in NDC, and the canvas in px
+  centre: vec2f,
+  scale: vec2f,
+}
 
 const INVALID_BELOW: f32 = -1e29;
 const ENTRIES: f32 = 256.0;
@@ -50,8 +58,7 @@ fn lift(p: vec2f) -> vec3f {
   return x;
 }
 
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> Varyings {
+fn vary(i: u32) -> Varyings {
   let triangle = i / 3u;
   let vertex = triangles[i];
   var out: Varyings;
@@ -73,6 +80,24 @@ fn vs(@builtin(vertex_index) i: u32) -> Varyings {
   return out;
 }
 
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> Varyings {
+  return vary(i);
+}
+
+// the clip position of the picks' target for `position` of the canvas (`Pick`)
+fn picked(position: vec4f) -> vec4f {
+  let xy = (position.xy - pick.centre * position.w) * pick.scale;
+  return vec4f(xy, position.zw);
+}
+
+@vertex
+fn vs_pick(@builtin(vertex_index) i: u32) -> Varyings {
+  var out = vary(i);
+  out.position = picked(out.position);
+  return out;
+}
+
 @fragment
 fn fs(in: Varyings) -> @location(0) vec4f {
   if (in.valid == 0u) {
@@ -87,5 +112,5 @@ fn fs(in: Varyings) -> @location(0) vec4f {
 
 @fragment
 fn fs_pick(in: Varyings) -> @location(0) vec2f {
-  return vec2f(in.position.z, 2.0);
+  return vec2f(in.position.z, select(0.0, 2.0, in.valid == 1u));
 }

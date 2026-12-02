@@ -89,9 +89,21 @@ export class FrameLoop<J = never, R = never> {
     })
   }
 
-  /** The requests a frame of what was asked for serves: all those waiting. */
-  take(): FrameRequest<J, R>[] {
-    return this.waiting.splice(0)
+  /**
+   * The requests a frame of what was asked for serves: all those waiting, but at most `jobs` of
+   * those with a job; the others wait for the next frame, which is asked for.
+   */
+  take(jobs = Infinity): FrameRequest<J, R>[] {
+    const taken: FrameRequest<J, R>[] = []
+    const left: FrameRequest<J, R>[] = []
+    let count = 0
+    for (const request of this.waiting) {
+      if (request.job !== undefined && count++ >= jobs) left.push(request)
+      else taken.push(request)
+    }
+    this.waiting = left
+    if (left.length > 0) this.schedule()
+    return taken
   }
 
   /**

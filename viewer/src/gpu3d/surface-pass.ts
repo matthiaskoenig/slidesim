@@ -4,15 +4,19 @@
 // near face wins) and the premultiplied blending of the 2D mesh pass. The surface's buffers are
 // the renderer's (its values those of the renderer's slice colours); the pass owns the colormap
 // texture, the tints of the walls and the uniforms. A pick draws the same surface and cut face
-// single-sampled, each pixel the depth of what it shows and its id (`encodePick`): a colour
-// target, as a depth texture is only ever copied whole.
+// into one texel of a small target per pick (`encodePick`), the projection moved so that the
+// picked pixel fills it: the depth of what it shows and its id, in a colour target, as a depth
+// texture is only ever copied whole.
 import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT, WALL_TINT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
 import { SURFACE_TAGS } from './boundary'
 import cutCode from './shaders/cut.wgsl?raw'
-import surfaceCode from './shaders/surface.wgsl?raw'
+import surfaceShader from './shaders/surface.wgsl?raw'
+
+/** shaders/surface.wgsl with its number of tags: `SURFACE_TAGS` is the one source of it. */
+const surfaceCode = `const SURFACE_TAGS: u32 = ${String(SURFACE_TAGS)}u;\n${surfaceShader}`
 
 /** The format of the depth buffer. */
 export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float'
@@ -20,10 +24,16 @@ export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float'
 /** The format of a pick: the depth of what a pixel shows, and its id (`PICKED`). */
 export const PICK_FORMAT: GPUTextureFormat = 'rg32float'
 
-/** The ids a pick reads: the page, the surface, the cut face. */
+/** The ids a pick reads: the page (or a missing value), the surface, the cut face. */
 export const PICKED = { none: 0, surface: 1, cut: 2 } as const
 
-/** The bytes of the uniforms of shaders/surface.wgsl (124, rounded up to 16). */
+/** The picks one frame serves, each a texel of the picks' target. */
+export const PICKS_PER_FRAME = 16
+
+/** The bytes between the uniforms of two picks (the alignment of a dynamic offset). */
+const PICK_STRIDE = 256
+
+/** The bytes of the uniforms of shaders/surface.wgsl (128). */
 const SURFACE_UNIFORM_BYTES = 128
 /** The bytes of the uniforms of shaders/cut.wgsl (84, rounded up to 16). */
 const CUT_UNIFORM_BYTES = 96
@@ -37,6 +47,8 @@ export interface SurfaceGeometry {
   /** The facet tags of each triangle (boundary.ts `Surface.tags`). */
   tags: GPUBuffer
   count: number
+  /** The triangles of the boundary, the first; those after are walls inside the mesh. */
+  boundary: number
 }
 
 /** The cut face on the slicer's buffers (gpu-slice.ts), coloured by a panel's colours. */
@@ -72,6 +84,10 @@ export class SurfacePass {
   private readonly cutPipeline: GPURenderPipeline
   private readonly surfacePick: GPURenderPipeline
   private readonly cutPick: GPURenderPipeline
+  private readonly pickLayout: GPUBindGroupLayout
+  /** Per pick of a frame: the picked pixel's centre in NDC and the canvas in px. */
+  private readonly pickUniforms: GPUBuffer
+  private readonly pickGroup: GPUBindGroup
   private readonly surfaceUniforms: GPUBuffer
   private readonly cutUniforms: GPUBuffer
   /** The colour of each facet tag (`SURFACE_TAGS` vec4f). */
@@ -118,6 +134,10 @@ export class SurfacePass {
         { ...sampler, binding: 5 },
       ],
     })
+    this.pickLayout = device.createBindGroupLayout({
+      label: 'pick',
+      entries: [{ binding: 0, visibility: vertex, buffer: { ...uniform, hasDynamicOffset: true } }],
+    })
     const surfaceModule = device.createShaderModule({ label: 'surface', code: surfaceCode })
     const cutModule = device.createShaderModule({ label: 'cut face', code: cutCode })
     const pipeline = (
@@ -129,8 +149,10 @@ export class SurfacePass {
     ) =>
       device.createRenderPipeline({
         label,
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
+        layout: device.createPipelineLayout({
+          bindGroupLayouts: pick ? [layout, this.pickLayout] : [layout],
+        }),
+        vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
         fragment: pick
           ? { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] }
           : { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
@@ -150,6 +172,12 @@ export class SurfacePass {
     this.surfaceUniforms = uniforms('surface uniforms', SURFACE_UNIFORM_BYTES)
     this.cutUniforms = uniforms('cut face uniforms', CUT_UNIFORM_BYTES)
     this.tints = uniforms('wall tints', 16 * SURFACE_TAGS)
+    this.pickUniforms = uniforms('pick uniforms', PICK_STRIDE * PICKS_PER_FRAME)
+    this.pickGroup = device.createBindGroup({
+      label: 'pick',
+      layout: this.pickLayout,
+      entries: [{ binding: 0, resource: { buffer: this.pickUniforms, size: 16 } }],
+    })
     // as the 2D mesh pass: linear between the entries, the sRGB bytes as they are
     this.sampler = device.createSampler({
       magFilter: 'linear',
@@ -212,35 +240,56 @@ export class SurfacePass {
 
   /** Draws the surface and, with a clip, the cut face into `pass`. */
   encode(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
-    this.draw(pass, frame, false)
+    this.draw(pass, frame)
   }
 
   /**
-   * Draws the surface and the cut face of `frame` as `encode` does, into a pass of a pick: the
-   * depth of what is drawn and its id (`PICKED`), into a `PICK_FORMAT` target. Call it after
-   * `encode` of the same frame (it draws with the uniforms that wrote).
+   * Draws the surface and the cut face of `frame` as `encode` does into a pass of the picks: for
+   * the pick k of `pixels` (device px of the canvas of `size`), texel `(k, 0)` of a
+   * `PICK_FORMAT` target gets the depth of what its pixel shows and its id (`PICKED`). At most
+   * `PICKS_PER_FRAME` pixels. Call it after `encode` of the same frame (it draws with the
+   * uniforms that wrote).
    */
-  encodePick(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
-    this.draw(pass, frame, true)
+  encodePicks(
+    pass: GPURenderPassEncoder,
+    frame: SurfaceFrame,
+    pixels: readonly (readonly [number, number])[],
+    size: readonly [number, number],
+  ): void {
+    if (pixels.length > PICKS_PER_FRAME) throw new Error('too many picks for one frame')
+    const [width, height] = size
+    const data = new Float32Array((PICK_STRIDE / 4) * Math.max(pixels.length, 1))
+    pixels.forEach(([x, y], k) => {
+      const o = (PICK_STRIDE / 4) * k
+      data.set([((x + 0.5) / width) * 2 - 1, 1 - ((y + 0.5) / height) * 2, width, height], o)
+    })
+    this.device.queue.writeBuffer(this.pickUniforms, 0, data)
+    pixels.forEach((_, k) => {
+      pass.setViewport(k, 0, 1, 1, 0, 1)
+      pass.setScissorRect(k, 0, 1, 1)
+      this.draw(pass, frame, PICK_STRIDE * k)
+    })
   }
 
   destroy(): void {
     this.surfaceUniforms.destroy()
     this.cutUniforms.destroy()
     this.tints.destroy()
+    this.pickUniforms.destroy()
     this.colormap.destroy()
   }
 
-  private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick: boolean): void {
+  /** Draws for the frame (`pick` undefined), or for the pick of that offset of its uniforms. */
+  private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
     if (frame.opacity <= 0) return
     this.encodeSurface(pass, frame, pick)
     if (frame.clip) this.encodeCut(pass, frame, frame.clip, pick)
   }
 
-  private encodeSurface(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick: boolean): void {
+  private encodeSurface(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
     const { surface, values } = this
     if (!surface || !values || surface.count === 0) return
-    if (!pick) {
+    if (pick === undefined) {
       const data = new ArrayBuffer(SURFACE_UNIFORM_BYTES)
       const f = new Float32Array(data)
       const u = new Uint32Array(data)
@@ -259,6 +308,7 @@ export class SurfacePass {
       u[28] = this.perCell ? 1 : 0
       u[29] = this.walls
       f[30] = WALL_TINT
+      u[31] = surface.boundary
       this.device.queue.writeBuffer(this.surfaceUniforms, 0, data)
     }
     this.surfaceGroup ??= this.device.createBindGroup({
@@ -276,8 +326,9 @@ export class SurfacePass {
         { binding: 8, resource: { buffer: this.tints } },
       ],
     })
-    pass.setPipeline(pick ? this.surfacePick : this.surfacePipeline)
+    pass.setPipeline(pick === undefined ? this.surfacePipeline : this.surfacePick)
     pass.setBindGroup(0, this.surfaceGroup)
+    if (pick !== undefined) pass.setBindGroup(1, this.pickGroup, [pick])
     pass.draw(3 * surface.count)
   }
 
@@ -285,11 +336,11 @@ export class SurfacePass {
     pass: GPURenderPassEncoder,
     frame: SurfaceFrame,
     clip: NonNullable<SurfaceFrame['clip']>,
-    pick: boolean,
+    pick?: number,
   ): void {
     const { cut } = this
     if (!cut) return
-    if (!pick) {
+    if (pick === undefined) {
       const data = new ArrayBuffer(CUT_UNIFORM_BYTES)
       const f = new Float32Array(data)
       const u = new Uint32Array(data)
@@ -313,8 +364,9 @@ export class SurfacePass {
         { binding: 5, resource: this.sampler },
       ],
     })
-    pass.setPipeline(pick ? this.cutPick : this.cutPipeline)
+    pass.setPipeline(pick === undefined ? this.cutPipeline : this.cutPick)
     pass.setBindGroup(0, this.cutGroup)
+    if (pick !== undefined) pass.setBindGroup(1, this.pickGroup, [pick])
     pass.drawIndirect(cut.args, 0)
   }
 }

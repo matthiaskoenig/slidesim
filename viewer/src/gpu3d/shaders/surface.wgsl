@@ -14,9 +14,15 @@
 //
 // The walls: a triangle knows the facet tags it belongs to (`tags`, bit k for the mesh's facet tag
 // k); those drawn (`tint_mask`) tint it, each in its colour (`tints`) at `tint` over the field, in
-// the order of their bits, before the light, so that the field still reads through the wall.
+// the order of their bits, before the light, so that the field still reads through the wall. The
+// triangles past the boundary (`boundary`) are walls inside the mesh: drawn only while one of
+// their tags is. `SURFACE_TAGS`, the number of tags, is declared by surface-pass.ts.
 //
-// `fs_pick` draws the frame's surface for a pick (renderer3d.ts): its depth, and the id 1.
+// `vs_pick` and `fs_pick` draw the frame's surface for a pick (renderer3d.ts), one texel of the
+// picks' target per pick: the projection is moved and scaled so that the picked pixel of the
+// canvas fills the texel (`pick`: the pixel's centre in NDC and the canvas in px), the depth
+// unchanged. A pick writes the depth and the id 1, or the id 0 (the page) where the value is
+// missing, as the page shows there.
 //
 // The positions are relative to the mesh's centre in f32 (um), as the slicer's.
 
@@ -41,6 +47,14 @@ struct Uniforms {
   // the facet tags drawn (bit k: tag k), and the opacity of their tint
   tint_mask: u32,
   tint: f32,
+  // the triangles of the boundary, the first ones; those after are walls inside the mesh
+  boundary: u32,
+}
+
+struct Pick {
+  // the picked pixel's centre in NDC, and the canvas in px
+  centre: vec2f,
+  scale: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -52,7 +66,8 @@ struct Uniforms {
 @group(0) @binding(6) var colormap_sampler: sampler;
 @group(0) @binding(7) var<storage, read> tags: array<u32>;
 // the colour of each facet tag, sRGB 0 to 1
-@group(0) @binding(8) var<uniform> tints: array<vec4f, 32>;
+@group(0) @binding(8) var<uniform> tints: array<vec4f, SURFACE_TAGS>;
+@group(1) @binding(0) var<uniform> pick: Pick;
 
 // below: a missing value (gpu-slice.ts uploads NaN as -3e38, slice.wgsl `MISSING_BELOW`)
 const MISSING_BELOW: f32 = -1e37;
@@ -84,8 +99,7 @@ fn normalised(v: f32) -> f32 {
   return clamp((v - u.lo) / u.width, -BOUND, BOUND);
 }
 
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> Varyings {
+fn vary(i: u32) -> Varyings {
   let triangle = i / 3u;
   let a = triangles[3u * triangle];
   let b = triangles[3u * triangle + 1u];
@@ -114,6 +128,28 @@ fn vs(@builtin(vertex_index) i: u32) -> Varyings {
   }
   out.removed = d * u.clip_side;
   out.walls = tags[triangle] & u.tint_mask;
+  if (triangle >= u.boundary && out.walls == 0u) {
+    // a wall inside the mesh whose tags are not drawn: a point, no fragments
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+  }
+  return out;
+}
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> Varyings {
+  return vary(i);
+}
+
+// the clip position of the picks' target for `position` of the canvas (`Pick`)
+fn picked(position: vec4f) -> vec4f {
+  let xy = (position.xy - pick.centre * position.w) * pick.scale;
+  return vec4f(xy, position.zw);
+}
+
+@vertex
+fn vs_pick(@builtin(vertex_index) i: u32) -> Varyings {
+  var out = vary(i);
+  out.position = picked(out.position);
   return out;
 }
 
@@ -143,5 +179,5 @@ fn fs_pick(in: Varyings) -> @location(0) vec2f {
   if (u.clip_side != 0.0 && in.removed >= 0.0) {
     discard;
   }
-  return vec2f(in.position.z, 1.0);
+  return vec2f(in.position.z, select(0.0, 1.0, in.valid == 1u));
 }

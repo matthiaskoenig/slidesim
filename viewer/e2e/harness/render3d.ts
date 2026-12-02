@@ -30,6 +30,14 @@ export interface Harness3d {
   lines(edges: boolean, tags: string[]): Promise<void>
   /** The point the renderer picks under the CSS px `px` of the 3D canvas. */
   pick(px: [number, number]): Promise<Vec3 | undefined>
+  /** The points of picks of all of `pxs` asked for at once. */
+  picks(pxs: [number, number][]): Promise<(Vec3 | undefined)[]>
+  /** The opacity of the surface and cut face, then draws. */
+  opacity(value: number): Promise<void>
+  /** The renderer's `notice()`, and the `notice` events so far. */
+  notice(): { text: string; events: number }
+  /** The bind groups of the 3D lines made so far (one per style of a layer). */
+  lineGroups(): number
   /**
    * A pick whose frame was drawn and its read-back under way when the device is lost; the pick,
    * and the read-backs which failed (a buffer's `mapAsync` rejected) on the way.
@@ -84,6 +92,16 @@ GPUAdapter.prototype.requestDevice = async function (this: GPUAdapter, descripto
   return device
 }
 const waiting: (() => void)[] = []
+
+// The bind groups of the 3D lines made: one per style of each layer.
+let lineGroups = 0
+const createBindGroup = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'createBindGroup')
+  ?.value as (this: GPUDevice, descriptor: GPUBindGroupDescriptor) => GPUBindGroup
+GPUDevice.prototype.createBindGroup = function (this: GPUDevice, descriptor) {
+  if (descriptor.label === 'line 3d') lineGroups++
+  return createBindGroup.call(this, descriptor)
+}
+let notices = 0
 
 // The read-backs which failed, and the workers alive: wrapped where the browser makes them.
 let failedReads = 0
@@ -140,6 +158,7 @@ window.harness3d = {
     if (!renderer) {
       renderer = await createRenderer3d(canvas3d)
       renderer.on('sliced', () => sliced++)
+      renderer.on('notice', () => notices++)
       renderer.on('lost', () => window.harness3d.events.push('lost'))
       renderer.on('restored', () => {
         window.harness3d.events.push('restored')
@@ -179,6 +198,21 @@ window.harness3d = {
   },
   pick(px) {
     return ready().renderer.pick(px)
+  },
+  picks(pxs) {
+    const { renderer } = ready()
+    return Promise.all(pxs.map((px) => renderer.pick(px)))
+  },
+  async opacity(value) {
+    const { renderer } = ready()
+    renderer.setOpacity(value)
+    await renderer.draw()
+  },
+  notice() {
+    return { text: ready().renderer.notice(), events: notices }
+  },
+  lineGroups() {
+    return lineGroups
   },
   async pickThroughLoss(px) {
     const { renderer } = ready()

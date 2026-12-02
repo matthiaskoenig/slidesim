@@ -82,12 +82,30 @@ const FLIPPED: Clip = { on: true, flip: true }
 let dir: string
 let server: Served
 let url: string
+/** The store of the cube with more walls (`INNER` inside it, and 33 more tags). */
+let wallsUrl: string
+/** The plane of the wall inside the cube of the store `walls`: x = INNER L / BOX_N. */
+const INNER = 4
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-e2e-3d-'))
   await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: [0], written: 1 })
+  // a wall inside the cube at x = 300, and more facet tags than a triangle knows
+  await fixtureBox3d(join(dir, 'walls'), {
+    n: BOX_N,
+    times: [0],
+    written: 1,
+    walls: [
+      { name: 'inner_wall', i: INNER },
+      ...Array.from({ length: 33 }, (_, k) => ({
+        name: `wall_${String(k).padStart(2, '0')}`,
+        i: k % (BOX_N + 1),
+      })),
+    ],
+  })
   server = await serve(dir)
   url = `${server.url}box/result.zarr`
+  wallsUrl = `${server.url}walls/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -110,10 +128,10 @@ test.afterEach(() => {
 
 test.use({ viewport: { width: 800, height: 1200 } })
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, store = url): Promise<void> {
   await page.goto('/e2e/harness/render3d.html')
   await page.waitForFunction(() => 'harness3d' in window)
-  const box = await page.evaluate((u) => window.harness3d.open(u), url)
+  const box = await page.evaluate((u) => window.harness3d.open(u), store)
   expect(box).toEqual(BOX)
 }
 
@@ -797,6 +815,127 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     }
     // the page: nothing
     expect(await pick(page, [3.5, 3.5])).toBeUndefined()
+    // more picks at once than a frame serves (16): the same points as one by one
+    const many = Array.from({ length: 20 }, (_, k): [number, number] => [
+      200.5 + 20 * k,
+      150.5 + 15 * k,
+    ])
+    const together = await page.evaluate((ps) => window.harness3d.picks(ps), many)
+    for (const [k, px] of many.entries()) {
+      expect(together[k], `at ${String(px)}`).toEqual(await pick(page, px))
+    }
+    expect(together.filter((p) => p !== undefined).length).toBeGreaterThan(10)
+  })
+
+  test('a pick on a missing value is none', async ({ page }) => {
+    await open(page)
+    // missing at the centre of the top face and at a vertex just above the cut at z = 500
+    const data = nodal(fx)
+    data[vertexIndex(4, 4, BOX_N)] = NaN
+    data[vertexIndex(4, 4, 7)] = NaN
+    await values(page, 'nodal', data)
+    await look(page, DOWN)
+    await clip(page, { axis: 2, position: 500 }, OFF)
+    const at = (points: Vec3[]) => page.evaluate((ps) => window.harness3d.toPx(ps), points)
+    // the page shows there, and the pick says so; around it, the surface
+    const [top = [0, 0], aside = [0, 0]] = await at([
+      [L / 2, L / 2, L],
+      [L / 2 + 150, L / 2, L],
+    ])
+    expect(await pick(page, top)).toBeUndefined()
+    expect(await pick(page, aside)).toBeDefined()
+    // on the cut face: the cuts of the tetrahedra with the missing vertex
+    await clip(page, { axis: 2, position: 500 }, ON)
+    const [cut = [0, 0], beside = [0, 0]] = await at([
+      [L / 2, L / 2, 500],
+      [L / 2 + 150, L / 2, 500],
+    ])
+    expect(await pick(page, cut)).toBeUndefined()
+    expect((await pick(page, beside))?.[2]).toBe(500)
+  })
+
+  test('a wall inside the mesh is drawn only while its tag is', async ({ page }, testInfo) => {
+    await open(page, wallsUrl)
+    await values(page, 'nodal', nodal(fx))
+    // looking down x at the cut x = 450, the wall at x = 300 behind it, all at half opacity:
+    // nothing else lies behind the cut face (the faces of the box beyond face away)
+    const plane: SlicePlane = { axis: 0, position: 450 }
+    await look(page, along(0))
+    await clip(page, plane, ON)
+    await page.evaluate(() => window.harness3d.opacity(0.5))
+    const cut = await facePixels(page, [{ plane, normal: [1, 0, 0] }], 8)
+    expect(cut.length).toBeGreaterThan(5000)
+    const over = (a: readonly number[], b: readonly number[]) =>
+      [0, 1, 2].map((c) => 0.5 * (a[c] ?? 0) + 0.5 * (b[c] ?? 0))
+    await lines(page, false, [])
+    await save(page, testInfo, 'inner-off.png')
+    let png = await shot(page)
+    for (const { px, p } of cut) {
+      expect(
+        diff(rgb(png, px[0], px[1]), over(colour(fx(p)), BACKGROUND)),
+        `off at ${String(p)}`,
+      ).toBeLessThanOrEqual(2)
+    }
+    // its tag drawn: the wall, tinted and lit (it faces the camera), shows through the cut
+    await lines(page, false, ['inner_wall'])
+    await save(page, testInfo, 'inner-on.png')
+    png = await shot(page)
+    // (smaller than the cut, being farther: around it the cut face over the page as before)
+    const behind = await facePixels(
+      page,
+      [{ plane: { axis: 0, position: (INNER * L) / BOX_N }, normal: [1, 0, 0] }],
+      8,
+    )
+    const onWall = new Set(behind.map(({ px }) => px.join()))
+    const wall = tinted((INNER * L) / BOX_N, 'inner_wall')
+    let through = 0
+    for (const { px, p } of cut) {
+      const key = px.join()
+      if (
+        !onWall.has(key) &&
+        behind.some((b) => Math.hypot(b.px[0] - px[0], b.px[1] - px[1]) < 20)
+      ) {
+        // near the wall's border
+        continue
+      }
+      const under = onWall.has(key) ? over(wall, BACKGROUND) : BACKGROUND
+      if (onWall.has(key)) through++
+      const expected = over(colour(fx(p)), under)
+      expect(diff(rgb(png, px[0], px[1]), expected), `on at ${String(p)}`).toBeLessThanOrEqual(2)
+    }
+    expect(through).toBeGreaterThan(4000)
+  })
+
+  test('a tag past the 32nd is told', async ({ page }) => {
+    await open(page, wallsUrl)
+    const notice = () => page.evaluate(() => window.harness3d.notice())
+    // central, inner, portal and wall_00 to wall_32: wall_29 is the 33rd facet tag
+    await lines(page, false, ['wall_00', 'wall_28'])
+    expect(await notice()).toEqual({ text: '', events: 0 })
+    await lines(page, false, ['portal_wall', 'wall_29', 'wall_32'])
+    const told = await notice()
+    expect(told.events).toBe(1)
+    expect(told.text).toContain('32')
+    expect(told.text).toContain('wall_29, wall_32 are')
+    expect(told.text).not.toContain('portal_wall')
+    await lines(page, false, ['portal_wall'])
+    expect(await notice()).toEqual({ text: '', events: 2 })
+  })
+
+  test('the lines are made once on a restore', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', nodal(fx))
+    await clip(page, { axis: 2, position: 500 }, ON)
+    await lines(page, true, ['portal_wall'])
+    const before = await page.evaluate(() => window.harness3d.lineGroups())
+    await page.evaluate(async () => {
+      const restored = window.harness3d.restored()
+      window.harness3d.loseDevice()
+      await restored
+      await window.harness3d.draw()
+    })
+    // the surface's edges, the cut's edges, the outline's halo and colour: one bind group each
+    expect((await page.evaluate(() => window.harness3d.lineGroups())) - before).toBe(4)
   })
 
   test('a pick survives a lost device', async ({ page }) => {

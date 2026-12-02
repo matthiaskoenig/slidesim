@@ -4,7 +4,8 @@
 // of an inner face, and what stands alone is on the boundary.
 //
 // The surface the 3D view draws (`surfaceOf`) is the boundary and the faces of the facet tags
-// (the walls) which lie inside the mesh, with the tags of each triangle and the edges of all.
+// (the walls) which lie inside the mesh, with the tags of each triangle and the edges of the
+// boundary. The faces inside are drawn only while one of their tags is (renderer3d.ts).
 import type { FacetTag, Mesh } from '../source/types'
 
 export interface Boundary {
@@ -14,19 +15,24 @@ export interface Boundary {
   cell: Uint32Array
 }
 
-/** The facet tags a triangle of the surface knows (bits of a u32): the first ones of the mesh. */
+/**
+ * The facet tags a triangle of the surface knows (the bits of a u32): the first ones of the
+ * mesh. The one source of the limit: surface-pass.ts gives it to shaders/surface.wgsl.
+ */
 export const SURFACE_TAGS = 32
 
 /** What the 3D view draws of a mesh: its boundary, the walls inside it, their tags and edges. */
 export interface Surface extends Boundary {
   /**
-   * `[T, 3]`: the boundary's triangles, then each face of a facet tag inside the mesh twice,
-   * wound out of each of its two tetrahedra (`cell` of each).
+   * `[T, 3]`: the boundary's triangles (the first `boundary`), then each face of a facet tag
+   * inside the mesh twice, wound out of each of its two tetrahedra (`cell` of each).
    */
   triangles: Uint32Array
+  /** The triangles of the boundary, the first of `triangles`. */
+  boundary: number
   /** `[T]` the facet tags of each triangle: bit k for `mesh.facets[k]` (`SURFACE_TAGS` of them). */
   tags: Uint32Array
-  /** `[E, 2]` the edges of the triangles, each once. */
+  /** `[E, 2]` the edges of the boundary's triangles, each once. */
   edges: Uint32Array
   /** `[E, 2]` two triangles on the sides of each edge (the same one twice on a border). */
   edgeFaces: Uint32Array
@@ -136,7 +142,7 @@ export function boundaryFaces(mesh: Pick<Mesh, 'vertices' | 'cells'>): Boundary 
 /**
  * The surface of the 3D view: the boundary (`boundaryFaces`), the faces of the facet tags inside
  * the mesh (a facet which is no face of a tetrahedron is left out), the tags of each triangle and
- * the edges of all.
+ * the edges of the boundary.
  */
 export function surfaceOf(
   mesh: Pick<Mesh, 'vertices' | 'cells'> & { facets: readonly Pick<FacetTag, 'vertices'>[] },
@@ -214,7 +220,13 @@ export function surfaceOf(
       count++
     }
   })
-  return { triangles, cell, tags: triangleTags, ...edgesOf(vertices, triangles) }
+  return {
+    triangles,
+    cell,
+    tags: triangleTags,
+    boundary,
+    ...edgesOf(vertices, triangles.subarray(0, 3 * boundary)),
+  }
 }
 
 /** The size of triangle `t` of `triangles`, um: 4 area / perimeter. */
