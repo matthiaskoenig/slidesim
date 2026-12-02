@@ -6,8 +6,8 @@ slidesim is built from source: a Rust workspace against PETSc, PT-Scotch, Mmg an
 ## Requirements
 
 - **Rust**: the toolchain of `rust-toolchain.toml` (1.100.0; rustup installs it on the first
-  `cargo` call in the repository), and [cargo-nextest](https://nexte.st) for the tests
-  (`cargo install cargo-nextest --locked`).
+  `cargo` call in the repository), and [cargo-nextest](https://nexte.st) 0.9.145 or later for
+  the tests (`cargo install cargo-nextest --locked`).
 - **MPI** with `mpicc` and `mpiexec`, and a C compiler behind `mpicc`: Open MPI
   (`apt install openmpi-bin libopenmpi-dev`) or MPICH (`apt install mpich libmpich-dev`); CI tests
   both. Not the MPICH package of Ubuntu 24.04, whose `mpiexec` runs every process alone.

@@ -404,22 +404,39 @@ fn quality_sweep_rings_1() {
     assert_quality_sweep(&cases);
 }
 
-/// The rest of the sweep: rings 1 at the other sizes, rings 2 at all sizes, rings 3 and 4 (the
-/// contract's largest) at the default size. Minutes in a debug build; run in release.
+/// The rest of the sweep, minutes in a debug build, in release and in three tests which run
+/// beside each other: rings 1 at the other sizes (this one), rings 2 at all sizes and rings 3
+/// and 4 at the default size (the two below).
 #[test]
-#[ignore = "large: rings 2 to 4, about 30 meshes"]
-fn quality_sweep_heavy() {
+#[ignore = "release only: scripts/check.sh runs it"]
+fn quality_sweep_heavy_rings_1() {
     let mut cases: Vec<Case> = Vec::new();
     for size in [[2.0, 20.0], [10.0, 20.0], [20.0, 20.0]] {
         for (jitter, seed) in [(0.0, 0), (0.25, 1)] {
             cases.push((1, jitter, seed, size, RADII));
         }
     }
+    assert_quality_sweep(&cases);
+}
+
+/// Rings 2 at all sizes, without jitter and at the largest jitter at two seeds.
+#[test]
+#[ignore = "release only: scripts/check.sh runs it"]
+fn quality_sweep_heavy_rings_2() {
+    let mut cases: Vec<Case> = Vec::new();
     for size in SIZES {
         for (jitter, seed) in [(0.0, 0), (0.25, 1), (0.25, 2)] {
             cases.push((2, jitter, seed, size, RADII));
         }
     }
+    assert_quality_sweep(&cases);
+}
+
+/// Rings 3 and 4, the contract's largest, at the default size.
+#[test]
+#[ignore = "release only: scripts/check.sh runs it"]
+fn quality_sweep_heavy_rings_3_4() {
+    let mut cases: Vec<Case> = Vec::new();
     for rings in [3, 4] {
         for (jitter, seed) in [(0.0, 0), (0.25, 1)] {
             cases.push((rings, jitter, seed, [5.0, 20.0], RADII));

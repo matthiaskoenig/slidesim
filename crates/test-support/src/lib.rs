@@ -21,10 +21,11 @@
 //! For other programs (a binary of the workspace, or a test expected to fail), [`Mpiexec`] makes
 //! the `mpiexec` command and [`run_with_timeout`] runs it, a hang killed after [`timeout`].
 //!
-//! A test which starts `mpiexec` needs an entry in `.config/nextest.toml` (`threads-required`,
-//! one test thread per process). [`timeout`] stays below nextest's `terminate-after` there
-//! ([`TIMEOUT_MAX`]), so that it ends a hanging `mpiexec` with all its processes; and a program
-//! which [`run_with_timeout`] started ends when its test does.
+//! A test which starts `mpiexec` or threads needs an entry in `.config/nextest.toml`
+//! (`threads-required`, one test thread per process and thread it runs at once, and the list of
+//! the profile ci, whose tests run alone). [`timeout`] stays below nextest's `terminate-after`
+//! there ([`TIMEOUT_MAX`]), so that it ends a hanging `mpiexec` with all its processes; and a
+//! program which [`run_with_timeout`] started ends when its test does.
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};

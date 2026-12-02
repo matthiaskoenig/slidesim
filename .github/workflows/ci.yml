@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 # CI runs the fast tests (the nextest profile ci of .config/nextest.toml); the full suite, the
-# heavy mesher sweep and the rest run locally before a push (scripts/check.sh).
+# heavy mesher sweeps and the rest run locally before a pull request (scripts/check.sh).
 env:
   # -O2 with PETSc's debugging checks (scripts/deps/build-native.sh), several times faster than debug.
   DEPS_MODE: check
@@ -107,9 +107,16 @@ jobs:
         run: |
           . deps/install/native-check/env.sh
           cargo clippy --workspace --all-targets -- -D warnings
+      - name: CPUs of the tests
+        # Every test which starts mpiexec or threads is in the lists of .config/nextest.toml
+        # (threads-required, alone in the profile ci). Its tomllib needs Python 3.11: Ubuntu 24.04
+        # has 3.12, 22.04 3.10.
+        if: matrix.os == 'ubuntu-24.04'
+        run: python3 scripts/tests/nextest_config.py
       - name: Test
         # .config/nextest.toml: the profile ci (the fast tests; the slow ones and the runs on 3
-        # processes are local only), tests which start mpiexec run alone, and a timeout.
+        # processes are local only), tests which start mpiexec run alone on the 4 CPUs of a
+        # runner, and a timeout.
         run: |
           . deps/install/native-check/env.sh
           cargo nextest run --workspace --profile ci --no-tests=pass
