@@ -1,7 +1,7 @@
-// The volume of the 3D view on the GPU (shaders/resample.wgsl): a panel's values resampled from
-// the slicer's tetrahedra and coordinates (slice/gpu-slice.ts: f32 relative to the mesh's centre,
-// on the device once per mesh) into a 3D texture over the mesh's box, by the rules of the CPU's
-// reference (resample.ts). Two parts:
+// The volume of the 3D view on the GPU (shaders/resample.wgsl): a panel's nodal values resampled
+// from the slicer's tetrahedra and coordinates (slice/gpu-slice.ts: f32 relative to the mesh's
+// centre, on the device once per mesh) into a 3D texture over the mesh's box, by the rules of the
+// CPU's reference (resample.ts). Two parts:
 //
 // - `VolumeGrid`, once per mesh and grid (all panels share it): the tetrahedron of each voxel, a
 //   u32 per voxel (`OWNER_BYTES`), found by one thread per tetrahedron over the voxels in its box.
@@ -17,25 +17,32 @@
 //   range needs no new resampling. r32float rather than r16float: a narrow colour range far from
 //   0 (4.95 to 5.05 mM) would be 25 steps of f16, and a compute shader cannot write r16float in
 //   core WebGPU.
+// - The values are nodal: a cell value is averaged to the vertices first (the spec settles it
+//   for the volume, and the legend says so; average.ts `vertexAverage`).
 // - A texel below `MISSING_BELOW` (resample.ts; -3e38 stored) is missing: outside the mesh, of a
-//   tetrahedron with a missing vertex (nodal) or a missing value (cells), or not filled yet (a
-//   pass's texture is missing everywhere until its first `resample`). r32float is not filterable
-//   in core WebGPU: the ray march reads texels with `textureLoad` and interpolates between them
-//   itself, leaving out the missing ones, so the marker is never blended into a value.
+//   tetrahedron with a missing vertex, or not filled yet (a pass's texture is missing everywhere
+//   until its first `resample`). r32float is not filterable in core WebGPU: the ray march reads
+//   texels with `textureLoad` and interpolates between them itself, leaving out the missing ones,
+//   so the marker is never blended into a value.
 // - Memory: `volumeBytes(grid, panels)`; within `VOLUME_BUDGET` with the ray march's
 //   `TARGET_MARGIN` when the grid is `gridFor`'s for as many panels.
 //
 // Both are made by `create`, which resolves once their memory is there and rejects with the size
-// asked for when the GPU has not enough (an out-of-memory error scope), what was made released.
+// asked for when the GPU has not enough (an out-of-memory error scope), what was made freed. A
+// grid's `destroy` destroys its passes too; a destroyed pass refuses to resample.
 import type { GpuSlicer } from '../slice/gpu-slice'
-import type { VolumeMode } from './resample'
 import code from './shaders/resample.wgsl?raw'
 
 const WORKGROUP = 256
 /** The bytes of the shader's `Params`. */
 const PARAMS_BYTES = 48
 
-type Pipeline = 'own' | 'clear' | 'fill_nodal' | 'fill_cells'
+type Pipeline = 'own' | 'clear' | 'fill'
+
+/** A GPU resource `scoped` frees when what made it failed. */
+interface Destroyable {
+  destroy(): void
+}
 
 /** The tetrahedra of the slicer on the GPU (`[N]` vec4u) and their count. */
 function tetrahedraOf(slicer: GpuSlicer): { cells: GPUBuffer; count: number } {
@@ -47,28 +54,34 @@ function tetrahedraOf(slicer: GpuSlicer): { cells: GPUBuffer; count: number } {
 }
 
 /**
- * Runs `make` in an out-of-memory and a validation error scope: its result, or (after `release`
- * of what it made) an error which says what was asked for.
+ * Runs `make` in an out-of-memory and a validation error scope, both pushed and popped before
+ * anything is awaited (so that the scopes of calls at the same time, and errors of other work,
+ * never mix): its result; or, when it threw or the GPU raised an error, an error which says what
+ * was asked for, after every resource `make` passed to `keep` was destroyed.
  */
 async function scoped<T>(
   device: GPUDevice,
   what: string,
-  make: () => T,
-  release: (made: T) => void,
+  make: (keep: <R extends Destroyable>(resource: R) => R) => T,
 ): Promise<T> {
+  const kept: Destroyable[] = []
+  const keep = <R extends Destroyable>(resource: R): R => {
+    kept.push(resource)
+    return resource
+  }
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('validation')
-  let made: T | undefined
+  let made: { value: T } | undefined
   let thrown: unknown
   try {
-    made = make()
+    made = { value: make(keep) }
   } catch (error) {
     thrown = error
   }
-  const invalid = await device.popErrorScope()
-  const memory = await device.popErrorScope()
-  if (made !== undefined && !invalid && !memory) return made
-  if (made !== undefined) release(made)
+  // the inner scope first, both before the await
+  const [invalid, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()])
+  if (made && !invalid && !memory) return made.value
+  for (const resource of kept) resource.destroy()
   if (memory) throw new Error(`not enough GPU memory for ${what}`)
   if (invalid) throw new Error(`${what}: ${invalid.message}`)
   throw thrown instanceof Error ? thrown : new Error(`${what}: ${String(thrown)}`)
@@ -88,9 +101,12 @@ export class VolumeGrid {
   readonly cells: GPUBuffer
   /** The tetrahedra. */
   readonly count: number
-  /** The vertices: the values of a nodal field. */
+  /** The vertices: the values of a field. */
   readonly vertexCount: number
+  /** The passes on the grid, destroyed with it. */
+  readonly passes = new Set<VolumePass>()
   private readonly pipelines: Record<Pipeline, GPUComputePipeline>
+  private destroyed = false
 
   private constructor(
     device: GPUDevice,
@@ -117,12 +133,7 @@ export class VolumeGrid {
         layout: 'auto',
         compute: { module, entryPoint },
       })
-    this.pipelines = {
-      own: pipeline('own'),
-      clear: pipeline('clear'),
-      fill_nodal: pipeline('fill_nodal'),
-      fill_cells: pipeline('fill_cells'),
-    }
+    this.pipelines = { own: pipeline('own'), clear: pipeline('clear'), fill: pipeline('fill') }
   }
 
   /** The grid of `grid` voxels over the box of `slicer`'s mesh, its voxels' tetrahedra found. */
@@ -139,26 +150,32 @@ export class VolumeGrid {
     return scoped(
       device,
       `the tetrahedra of ${grid.join(' x ')} voxels (${mib(4 * voxels)})`,
-      () => {
-        const owner = device.createBuffer({
-          label: 'volume owner',
-          size: 4 * voxels,
-          // created zeros: no voxel has its tetrahedron yet
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-        })
-        const params = device.createBuffer({
-          label: 'volume params',
-          size: PARAMS_BYTES,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        })
-        const made = new VolumeGrid(device, slicer, [nx, ny, nz], owner, params)
+      (keep) => {
+        const owner = keep(
+          device.createBuffer({
+            label: 'volume owner',
+            size: 4 * voxels,
+            // created zeros: no voxel has its tetrahedron yet
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+          }),
+        )
+        const params = keep(
+          device.createBuffer({
+            label: 'volume params',
+            size: PARAMS_BYTES,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          }),
+        )
+        const made = keep(new VolumeGrid(device, slicer, [nx, ny, nz], owner, params))
         made.own(slicer)
         return made
       },
-      (made) => {
-        made.destroy()
-      },
     )
+  }
+
+  /** Whether `destroy()` was called. */
+  get gone(): boolean {
+    return this.destroyed
   }
 
   /** Writes the parameters and runs `own`. */
@@ -191,6 +208,7 @@ export class VolumeGrid {
 
   /** The tetrahedron of each voxel read back (for checks): `[voxels]`, -1 for none. */
   async readOwners(): Promise<Int32Array> {
+    if (this.destroyed) throw new Error('the volume grid was destroyed')
     const target = this.device.createBuffer({
       label: 'volume owners read',
       size: this.owner.size,
@@ -238,8 +256,11 @@ export class VolumeGrid {
     pass.dispatchWorkgroups(x, Math.ceil(groups / x))
   }
 
-  /** Frees the grid's buffers (the textures of its passes are theirs to free). */
+  /** Frees the grid's buffers and destroys its passes. */
   destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    for (const pass of [...this.passes]) pass.destroy()
     this.owner.destroy()
     this.params.destroy()
   }
@@ -250,8 +271,9 @@ export class VolumePass {
   /** The field at the voxel centres (see above). */
   readonly texture: GPUTexture
   readonly volume: VolumeGrid
-  /** The bind group of the fill of the last values buffer and mode. */
-  private fillGroup: { values: GPUBuffer; mode: VolumeMode; group: GPUBindGroup } | undefined
+  /** The bind group of the fill of the last values buffer. */
+  private fillGroup: { values: GPUBuffer; group: GPUBindGroup } | undefined
+  private destroyed = false
 
   private constructor(volume: VolumeGrid, texture: GPUTexture) {
     this.volume = volume
@@ -260,22 +282,26 @@ export class VolumePass {
 
   /** A texture of `volume`'s grid, missing everywhere until the first `resample`. */
   static async create(volume: VolumeGrid): Promise<VolumePass> {
+    if (volume.gone) throw new Error('the volume grid was destroyed')
     const { device, grid, voxels } = volume
     return scoped(
       device,
       `a volume texture of ${grid.join(' x ')} voxels (${mib(4 * voxels)})`,
-      () => {
-        const texture = device.createTexture({
-          label: 'volume',
-          dimension: '3d',
-          size: [...grid],
-          format: 'r32float',
-          usage:
-            GPUTextureUsage.STORAGE_BINDING |
-            GPUTextureUsage.TEXTURE_BINDING |
-            GPUTextureUsage.COPY_SRC,
-        })
-        const made = new VolumePass(volume, texture)
+      (keep) => {
+        const texture = keep(
+          device.createTexture({
+            label: 'volume',
+            dimension: '3d',
+            size: [...grid],
+            format: 'r32float',
+            usage:
+              GPUTextureUsage.STORAGE_BINDING |
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.COPY_SRC,
+          }),
+        )
+        const made = keep(new VolumePass(volume, texture))
+        volume.passes.add(made)
         const encoder = device.createCommandEncoder({ label: 'volume clear' })
         const pass = encoder.beginComputePass({ label: 'volume clear' })
         volume.dispatch(pass, 'clear', volume.bind('clear', [[0, volume.params]], texture), voxels)
@@ -283,43 +309,49 @@ export class VolumePass {
         device.queue.submit([encoder.finish()])
         return made
       },
-      (made) => {
-        made.destroy()
-      },
     )
   }
 
   /**
-   * The field of `values` into `texture`; resolves when the GPU finished. `values`: f32, missing
-   * ones below `MISSING_BELOW` (a panel's `GpuSliceColours.inputs`), `[V]` per vertex for `nodal`
-   * or `[N]` per tetrahedron for `cells` (a panel's `GpuSliceColours.mode`).
+   * The field of `values` into `texture`; resolves when the GPU finished. `values`: `[V]` f32
+   * nodal values, missing ones below `MISSING_BELOW` (a panel's `GpuSliceColours.inputs` of nodal
+   * values, or of the cell values averaged to the vertices).
    */
-  async resample(values: GPUBuffer, mode: VolumeMode): Promise<void> {
+  async resample(values: GPUBuffer): Promise<void> {
+    if (this.destroyed) throw new Error('the volume pass was destroyed (or its grid)')
     const { volume } = this
-    const needed = 4 * (mode === 'nodal' ? volume.vertexCount : volume.count)
+    const needed = 4 * volume.vertexCount
     if (values.size < needed) {
-      throw new Error(`${String(values.size)} bytes of ${mode} values, ${String(needed)} needed`)
+      throw new Error(`${String(values.size)} bytes of nodal values, ${String(needed)} needed`)
     }
-    const pipeline = mode === 'nodal' ? 'fill_nodal' : 'fill_cells'
-    if (this.fillGroup?.values !== values || this.fillGroup.mode !== mode) {
+    if (this.fillGroup?.values !== values) {
       const buffers: [number, GPUBuffer][] = [
         [0, volume.params],
+        [1, volume.coords],
+        [2, volume.cells],
         [4, values],
         [6, volume.owner],
       ]
-      if (mode === 'nodal') buffers.push([1, volume.coords], [2, volume.cells])
-      this.fillGroup = { values, mode, group: volume.bind(pipeline, buffers, this.texture) }
+      this.fillGroup = { values, group: volume.bind('fill', buffers, this.texture) }
     }
     const { device } = volume
     const encoder = device.createCommandEncoder({ label: 'volume fill' })
     const pass = encoder.beginComputePass({ label: 'volume fill' })
-    volume.dispatch(pass, pipeline, this.fillGroup.group, volume.voxels)
+    volume.dispatch(pass, 'fill', this.fillGroup.group, volume.voxels)
     pass.end()
     device.queue.submit([encoder.finish()])
     await device.queue.onSubmittedWorkDone()
   }
 
+  /** Whether `destroy()` was called (or its grid's). */
+  get gone(): boolean {
+    return this.destroyed
+  }
+
   destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.volume.passes.delete(this)
     this.texture.destroy()
   }
 }

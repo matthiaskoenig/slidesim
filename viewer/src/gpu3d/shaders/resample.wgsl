@@ -2,16 +2,16 @@
 // grid over the mesh's box into an r32float 3D texture (volume-pass.ts), by the rules of the
 // CPU's reference (resample.ts): a tetrahedron contains a point when its 4 barycentric weights
 // are at least -CONTAIN_EPS; a voxel's tetrahedron is the smallest index of those which contain
-// its centre; a voxel no tetrahedron contains is MISSING. Nodal values: their linear
-// interpolation in the voxel's tetrahedron, MISSING when a vertex's value is missing; cell
-// values: the value of the voxel's tetrahedron.
+// its centre; a voxel no tetrahedron contains is MISSING. The values are nodal: their linear
+// interpolation in the voxel's tetrahedron, MISSING when a vertex's value is missing.
 //
 // - `own` (one thread per tetrahedron, once per mesh and grid: `VolumeGrid`):
 //   `atomicMax(owner[voxel], ~tet)` for each voxel in its box whose centre it contains; the
 //   largest `~tet` is the smallest `tet`, and 0 (the buffer as created) stays for none.
 // - `clear` (one thread per voxel, once per texture: `VolumePass`): MISSING everywhere.
-// - `fill_nodal`, `fill_cells` (one thread per voxel, per field): the voxel's value from its
-//   tetrahedron (a gather: each voxel written by its own thread, the same bits every time).
+// - `fill` (one thread per voxel, per field): the voxel's value from its tetrahedron's
+//   coordinates and values (a gather: each voxel written by its own thread, the same bits every
+//   time).
 const WORKGROUP: u32 = 256u;
 // A value below is missing (slice.wgsl `MISSING_BELOW`); what is stored for one.
 const MISSING_BELOW: f32 = -1e37;
@@ -38,7 +38,7 @@ struct Params {
 @group(0) @binding(2) var<storage, read> cells: array<vec4u>;
 // [voxels] ~tet of the voxel's tetrahedron, 0 for none: written by `own`
 @group(0) @binding(3) var<storage, read_write> owner: array<atomic<u32>>;
-// [V] nodal or [N] cell values, missing ones below MISSING_BELOW (gpu-slice.ts `sliceInputs`)
+// [V] nodal values, missing ones below MISSING_BELOW (gpu-slice.ts `sliceInputs`)
 @group(0) @binding(4) var<storage, read> values: array<f32>;
 @group(0) @binding(5) var volume: texture_storage_3d<r32float, write>;
 // the same buffer as `owner`, read by the fills
@@ -153,7 +153,7 @@ fn clear(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) gro
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn fill_nodal(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
+fn fill(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
   let v = index_of(gid, groups);
   if (v >= params.voxels) {
     return;
@@ -170,18 +170,4 @@ fn fill_nodal(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
     }
   }
   textureStore(volume, voxel, vec4f(value, 0.0, 0.0, 1.0));
-}
-
-@compute @workgroup_size(WORKGROUP)
-fn fill_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let v = index_of(gid, groups);
-  if (v >= params.voxels) {
-    return;
-  }
-  let o = owners[v];
-  var value = MISSING;
-  if (o != 0u) {
-    value = values[~o];
-  }
-  textureStore(volume, voxel_of(v), vec4f(value, 0.0, 0.0, 1.0));
 }

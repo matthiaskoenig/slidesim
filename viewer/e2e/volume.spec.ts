@@ -4,9 +4,10 @@
 // turned (so that the corners of its box lie outside the mesh) is the field at the voxel centres
 // and missing outside; on a grid whose voxel centres lie on the faces shared by the tetrahedra,
 // the voxels' tetrahedra are the CPU's, the same on a second grid, and a field with missing
-// vertices is missing in the same voxels, the same bits every time; cell values are their
-// tetrahedron's; a texture is missing until filled; panels on one grid keep their own fields; a
-// new field replaces the last; a grid beyond the device is refused with what it asked for.
+// vertices is missing in the same voxels, the same bits every time; a texture is missing until
+// filled; panels on one grid keep their own fields; a grid beyond the device is refused with what
+// it asked for, also beside another made at the same time; a grid destroyed takes its passes with
+// it; a new field replaces the last.
 import { expect, test, type Page } from '@playwright/test'
 import { box3dField, box3dMesh } from '../scripts/fixture-result'
 import { MISSING_BELOW, resample, voxelCentre, voxelOwners } from '../src/gpu3d/resample'
@@ -58,17 +59,8 @@ async function load(
   return page.evaluate(([g, p]) => window.volume.load(g, p), [grid, panels] as const)
 }
 
-function resampled(
-  page: Page,
-  values: Float64Array,
-  mode: 'nodal' | 'cells' = 'nodal',
-  panel = 0,
-): Promise<number[]> {
-  return page.evaluate(([v, m, p]) => window.volume.resample(v, m, p), [
-    [...values],
-    mode,
-    panel,
-  ] as const)
+function resampled(page: Page, nodal: Float64Array, panel = 0): Promise<number[]> {
+  return page.evaluate(([v, p]) => window.volume.resample(v, p), [[...nodal], panel] as const)
 }
 
 /** `texture` is `cpu` (NaN: missing) within `VALUE_TOL`; the missing voxels. */
@@ -162,22 +154,6 @@ test('missing values in the voxels of the CPU, on the shared faces too', async (
   for (let r = 0; r < 3; r++) expect(await resampled(page, sphere)).toEqual(first)
 })
 
-test('cell values: the value of the tetrahedron of each voxel', async ({ page }) => {
-  const mesh = box3dMesh(5, 5, 0.3)
-  const grid: Grid = [16, 15, 9]
-  await load(page, mesh, grid)
-  const N = mesh.cells.length / 4
-  const cells = Float64Array.from({ length: N }, (_, t) => (t % 7 === 3 ? NaN : 0.5 + t / 3))
-  const texture = await resampled(page, cells, 'cells')
-  const cpu = resample(mesh, cells, grid, 'cells')
-  const missing = expectCpu(texture, cpu)
-  // outside the mesh and the missing tetrahedra's
-  expect(missing).toBeGreaterThan(300)
-  // and nodal values after cell values, on the same pass
-  const P = fieldOf(mesh.vertices, (x, y, z) => box3dField('P', x, y, z, 0))
-  expectCpu(await resampled(page, P), resample(mesh, P, grid))
-})
-
 test('a texture is missing everywhere until it is filled', async ({ page }) => {
   await load(page, box3dMesh(3), [5, 6, 7])
   const texture = await page.evaluate(() => window.volume.texture())
@@ -191,22 +167,47 @@ test('panels on one grid keep their own fields', async ({ page }) => {
   await load(page, mesh, grid, 3)
   const S = fieldOf(mesh.vertices, (x, y, z) => box3dField('S', x, y, z, 0))
   const P = fieldOf(mesh.vertices, (x, y, z) => box3dField('P', x, y, z, 0))
-  const cells = Float64Array.from({ length: mesh.cells.length / 4 }, (_, t) => t)
-  await resampled(page, S, 'nodal', 0)
-  await resampled(page, P, 'nodal', 1)
-  await resampled(page, cells, 'cells', 2)
+  const Q = fieldOf(mesh.vertices, (x, y, z) => (y > 400 ? NaN : (x * y) / 1000 - z / 10))
+  await resampled(page, S, 0)
+  await resampled(page, P, 1)
+  await resampled(page, Q, 2)
   const textures = await page.evaluate(() =>
     Promise.all([0, 1, 2].map((p) => window.volume.texture(p))),
   )
   expectCpu(textures[0] ?? [], resample(mesh, S, grid))
   expectCpu(textures[1] ?? [], resample(mesh, P, grid))
-  expectCpu(textures[2] ?? [], resample(mesh, cells, grid, 'cells'))
+  expectCpu(textures[2] ?? [], resample(mesh, Q, grid))
 })
 
 test('a grid beyond the device is refused with what it asked for', async ({ page }) => {
   await load(page, box3dMesh(2), [4, 4, 4])
   const error = await page.evaluate(() => window.volume.refused([4096, 4096, 4096]))
   expect(error).toMatch(/4096 x 4096 x 4096 voxels \(262144\.0 MiB\)/)
+})
+
+test('two grids made at once: the refused one rejects, the other works', async ({ page }) => {
+  const mesh = box3dMesh(3)
+  const grid: Grid = [6, 5, 4]
+  await load(page, mesh, [2, 2, 2])
+  const S = fieldOf(mesh.vertices, (x, y, z) => box3dField('S', x, y, z, 0))
+  const { errors, texture } = await page.evaluate(
+    ([g, v]) => window.volume.together([4096, 4096, 4096], g, v),
+    [grid, [...S]] as const,
+  )
+  expect(errors[0]).toMatch(/4096 x 4096 x 4096 voxels/)
+  expect(errors[1]).toBeUndefined()
+  expectCpu(texture ?? [], resample(mesh, S, grid))
+})
+
+test('a grid destroyed destroys its passes, which refuse to resample', async ({ page }) => {
+  const mesh = box3dMesh(2)
+  await load(page, mesh, [3, 3, 3], 2)
+  const S = fieldOf(mesh.vertices, (x, y, z) => box3dField('S', x, y, z, 0))
+  await resampled(page, S, 1)
+  const { gone, errors } = await page.evaluate((v) => window.volume.destroyGrid(v), [...S])
+  expect(gone).toEqual([true, true])
+  expect(errors[0]).toMatch(/the volume pass was destroyed/)
+  expect(errors[1]).toMatch(/the volume grid was destroyed/)
 })
 
 test('a new field replaces the last', async ({ page }) => {

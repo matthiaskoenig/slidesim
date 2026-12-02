@@ -11,9 +11,9 @@
 //   whatever the rounding). Of the tetrahedra which contain a voxel's centre, the one of the
 //   smallest index is the voxel's own (whatever the order the GPU's threads run in); a voxel
 //   whose centre no tetrahedron contains is NaN (outside the mesh).
-// - Nodal values: the voxel's value is the linear interpolation of its tetrahedron's vertices'
-//   values at its centre, NaN when one of them is missing (NaN or infinite). Cell values: the
-//   value of its tetrahedron, NaN when missing.
+// - The values are nodal (a cell value averaged to the vertices first, as the spec settles for
+//   the volume): a voxel's value is the linear interpolation of its tetrahedron's vertices' values
+//   at its centre, NaN when one of them is missing (NaN or infinite).
 import type { Mesh } from '../source/types'
 import { box3, type Box3 } from '../slice/plane'
 
@@ -223,25 +223,21 @@ export function voxelOwners(
   return owners
 }
 
-/** What the values of a field are: one per vertex (`nodal`) or one per tetrahedron (`cells`). */
-export type VolumeMode = 'nodal' | 'cells'
-
 /**
- * `values` (NaN or infinite: missing) resampled at the voxel centres of `grid` over the box of
- * `mesh`'s vertices: `[nx ny nz]`, x fastest. `nodal` (`[V]`): the linear interpolation in the
- * voxel's tetrahedron, NaN where one of its vertices is missing; `cells` (`[N]`): the value of
- * the voxel's tetrahedron, NaN where it is missing. NaN outside the mesh.
+ * `nodal` (`[V]`, NaN or infinite: missing) resampled at the voxel centres of `grid` over the box
+ * of `mesh`'s vertices: `[nx ny nz]`, x fastest, the linear interpolation in the voxel's
+ * tetrahedron, NaN where one of its vertices is missing and outside the mesh. A cell value is
+ * averaged to the vertices first (the volume of the spec; average.ts `vertexAverage`).
  */
 export function resample(
   mesh: Pick<Mesh, 'vertices' | 'cells'>,
-  values: Float64Array,
+  nodal: Float64Array,
   grid: readonly [number, number, number],
-  mode: VolumeMode = 'nodal',
 ): Float32Array {
   const { vertices, cells } = mesh
-  const expected = mode === 'nodal' ? vertices.length / 3 : cells.length / 4
-  if (values.length !== expected) {
-    throw new Error(`${String(values.length)} ${mode} values on a mesh of ${String(expected)}`)
+  if (nodal.length !== vertices.length / 3) {
+    const V = vertices.length / 3
+    throw new Error(`${String(nodal.length)} nodal values on a mesh of ${String(V)} vertices`)
   }
   const [nx, ny] = grid
   const box = box3(vertices)
@@ -250,12 +246,7 @@ export function resample(
   for (let v = 0; v < owners.length; v++) {
     const t = get(owners, v)
     if (t < 0) continue
-    if (mode === 'cells') {
-      const value = get(values, t)
-      out[v] = Number.isFinite(value) ? value : NaN
-      continue
-    }
-    const f = [0, 1, 2, 3].map((c) => values[get(cells, 4 * t + c)] ?? NaN)
+    const f = [0, 1, 2, 3].map((c) => nodal[get(cells, 4 * t + c)] ?? NaN)
     const inverse = inverseOf(mesh, t)
     if (!inverse || f.some((x) => !Number.isFinite(x))) continue
     const [i, j, k] = [v % nx, Math.floor(v / nx) % ny, Math.floor(v / (nx * ny))]

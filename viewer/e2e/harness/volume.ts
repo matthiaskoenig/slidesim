@@ -3,7 +3,6 @@
 // a panel feeds them (`GpuSliceColours.inputs`), the owners and textures read back, driven
 // through `window.volume`.
 import { acquireDevice } from '../../src/gpu/device'
-import type { VolumeMode } from '../../src/gpu3d/resample'
 import { VolumeGrid, VolumePass } from '../../src/gpu3d/volume-pass'
 import { GpuSlicer, type GpuSliceColours } from '../../src/slice/gpu-slice'
 
@@ -25,10 +24,24 @@ export interface VolumeHarness {
   owners(): Promise<number[]>
   /** Pass `panel`'s texture as it is (x fastest, missing as stored). */
   texture(panel?: number): Promise<number[]>
-  /** `values` (NaN: missing) of `mode` resampled by pass `panel`, its texture read back. */
-  resample(values: readonly number[], mode?: VolumeMode, panel?: number): Promise<number[]>
-  /** The median time of `runs` resamplings of `values`, from the call until it resolved, ms. */
-  time(values: readonly number[], runs: number, mode?: VolumeMode): Promise<number>
+  /** `nodal` (NaN: missing) resampled by pass `panel`, its texture read back. */
+  resample(nodal: readonly number[], panel?: number): Promise<number[]>
+  /**
+   * Two grids made at the same time on the loaded slicer, of `refused` and of `grid`: what each
+   * rejected with, and the texture of a pass on the second (if it was made) with `nodal`.
+   */
+  together(
+    refused: [number, number, number],
+    grid: [number, number, number],
+    nodal: readonly number[],
+  ): Promise<{ errors: (string | undefined)[]; texture: number[] | undefined }>
+  /**
+   * The loaded grid destroyed: whether its passes are gone, and what a resampling of `nodal` by
+   * pass 0 and a new pass rejected with.
+   */
+  destroyGrid(nodal: readonly number[]): Promise<{ gone: boolean[]; errors: string[] }>
+  /** The median time of `runs` resamplings of `nodal`, from the call until it resolved, ms. */
+  time(nodal: readonly number[], runs: number): Promise<number>
 }
 
 declare global {
@@ -42,10 +55,10 @@ let colours: GpuSliceColours | undefined
 let volume: VolumeGrid | undefined
 let passes: VolumePass[] = []
 
-/** The values buffer of `values`, as a panel's colours hold it. */
-function inputsOf(values: readonly number[], mode: VolumeMode): GPUBuffer {
+/** The values buffer of `nodal`, as a panel's colours hold it. */
+function inputsOf(nodal: readonly number[]): GPUBuffer {
   if (!colours) throw new Error('load a mesh first')
-  colours.set(mode, Float64Array.from(values), [0, 1])
+  colours.set('nodal', Float64Array.from(nodal), [0, 1])
   const inputs = colours.inputs
   if (!inputs) throw new Error('no inputs')
   return inputs
@@ -124,19 +137,55 @@ window.volume = {
     const pass = passOf(panel)
     return [...(await readTexture(pass.volume.device, pass.texture))]
   },
-  async resample(values, mode = 'nodal', panel = 0) {
+  async resample(nodal, panel = 0) {
     const pass = passOf(panel)
-    await pass.resample(inputsOf(values, mode), mode)
+    await pass.resample(inputsOf(nodal))
     return [...(await readTexture(pass.volume.device, pass.texture))]
   },
-  async time(values, runs, mode = 'nodal') {
+  async together(refused, grid, nodal) {
+    if (!slicer) throw new Error('load a mesh first')
+    const { device } = slicer
+    const made = await Promise.allSettled([
+      VolumeGrid.create(device, slicer, refused),
+      VolumeGrid.create(device, slicer, grid),
+    ])
+    const errors = made.map((m) => (m.status === 'rejected' ? String(m.reason) : undefined))
+    const [, other] = made
+    const second = other.status === 'fulfilled' ? other.value : undefined
+    let texture: number[] | undefined
+    if (second) {
+      const pass = await VolumePass.create(second)
+      await pass.resample(inputsOf(nodal))
+      texture = [...(await readTexture(device, pass.texture))]
+    }
+    for (const m of made) if (m.status === 'fulfilled') m.value.destroy()
+    return { errors, texture }
+  },
+  async destroyGrid(nodal) {
+    if (!volume) throw new Error('load a mesh first')
+    const grid = volume
+    grid.destroy()
+    const errors: string[] = []
+    const rejected = async (run: () => Promise<unknown>) => {
+      try {
+        await run()
+        errors.push('resolved')
+      } catch (error) {
+        errors.push(String(error))
+      }
+    }
+    await rejected(() => passOf(0).resample(inputsOf(nodal)))
+    await rejected(() => VolumePass.create(grid))
+    return { gone: passes.map((p) => p.gone), errors }
+  },
+  async time(nodal, runs) {
     const pass = passOf(0)
-    const inputs = inputsOf(values, mode)
-    await pass.resample(inputs, mode)
+    const inputs = inputsOf(nodal)
+    await pass.resample(inputs)
     const times: number[] = []
     for (let r = 0; r < runs; r++) {
       const start = performance.now()
-      await pass.resample(inputs, mode)
+      await pass.resample(inputs)
       times.push(performance.now() - start)
     }
     times.sort((a, b) => a - b)

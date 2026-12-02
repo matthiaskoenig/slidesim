@@ -205,29 +205,10 @@ describe('resample', () => {
     expect(missing).toBeGreaterThan(0)
   })
 
-  it('cell values: the value of the tetrahedron of the voxel, NaN where missing', () => {
-    const grid: [number, number, number] = [9, 8, 7]
-    const N = mesh.cells.length / 4
-    const cellValues = Float64Array.from({ length: N }, (_, t) => (t % 5 === 0 ? NaN : 10 + t))
-    cellValues[1] = -Infinity
-    const out = resample(mesh, cellValues, grid, 'cells')
-    const owners = voxelOwners(mesh, grid)
-    let missing = 0
-    for (let v = 0; v < out.length; v++) {
-      const t = owners[v] ?? -1
-      const value = cellValues[t] ?? NaN
-      if (Number.isFinite(value)) {
-        expect(out[v]).toBe(Math.fround(value))
-      } else {
-        expect(out[v]).toBeNaN()
-        missing++
-      }
-    }
-    expect(missing).toBeGreaterThan(0)
-    expect(missing).toBeLessThan(out.length / 2)
-    // values of the other kind are refused
-    expect(() => resample(mesh, cellValues, grid)).toThrow(/nodal/)
-    expect(() => resample(mesh, linear, grid, 'cells')).toThrow(/cells/)
+  it('values of another length are refused', () => {
+    const grid: [number, number, number] = [3, 3, 3]
+    const cellValues = new Float64Array(mesh.cells.length / 4)
+    expect(() => resample(mesh, cellValues, grid)).toThrow(/nodal values on a mesh of 343/)
   })
 
   it('the owners: a tetrahedron which contains the centre, the smallest of them', () => {
