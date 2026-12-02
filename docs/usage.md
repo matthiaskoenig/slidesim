@@ -303,14 +303,13 @@ mesh: 18402 tetrahedra, 4163 vertices, dihedral angles 18.32 to 146.76 deg, 100.
 ## In the browser
 
 The browser build runs a study in a page, a worker or Node: `wasm/js/slidesim.mjs`, the live API
-declared in `wasm/js/slidesim.d.ts` ([Contracts](contracts.md#live-api)), over `slidesim.wasm`
-and sbmlsim-core's `compiler.wasm` and `mathlib.wasm` (`scripts/wasm/build.sh`; its
-`compile.mjs` and `kernel.mjs` beside the glue in `sbmlsim-core/`). The scene's mesh is generated
-(`lobules`, in 2D or 3D, the tetrahedra of a 3D lobule bit for bit those of the native build) or
-given as the `mesh.json` of `slidesim mesh`; the cells run on the batched path. A 3D run needs
-memory: the [lobule demo](demo.md)'s slab of 32,035 tetrahedra with two fields and the cells takes
-1.8 GiB. The
-[lobule demo](demo.md) is a page built on it.
+declared in `wasm/js/slidesim.d.ts` ([Contracts](contracts.md#live-api)), over `slidesim.wasm` and
+sbmlsim-core's `compiler.wasm` and `mathlib.wasm` (`scripts/wasm/build.sh`; its `compile.mjs` and
+`kernel.mjs` beside the glue in `sbmlsim-core/`). The scene's mesh is generated (`lobules`, in 2D or
+3D, the tetrahedra of a 3D lobule bit for bit those of the native build) or given as the `mesh.json`
+of `slidesim mesh`; the cells run on the batched path. The [lobule demo](demo.md) is a page built on
+it. A 3D run needs memory: the demo's slab of 32,035 tetrahedra takes 1.8 GiB with two fields and
+the cells.
 
 ```js
 import { createSimulation, lobuleScene } from "./slidesim.mjs";

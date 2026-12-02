@@ -470,6 +470,11 @@ class Simulation {
     return this.#cellIds.slice();
   }
 
+  /** The bytes of the simulation's wasm memory now: its peak so far (a memory never shrinks). */
+  get memoryBytes() {
+    return this.#live().memory.buffer.byteLength;
+  }
+
   step() {
     this.#live();
     if (this.#done) return null;

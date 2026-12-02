@@ -11,7 +11,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, expect, test, type Browser } from '@playwright/test'
 import { serve, type Served } from '../scripts/serve'
-import { BUNDLE_MS, bundleSite, HAS_BROWSER_BUILD, LIVE_PAGE, slabFirstFrame } from './live-site'
+import {
+  BUNDLE_MS,
+  bundleSite,
+  HAS_BROWSER_BUILD,
+  LIVE_PAGE,
+  slabFirstFrame,
+  stopIfRunning,
+} from './live-site'
 
 const GATE_MS = 60_000
 
@@ -79,12 +86,13 @@ test('the_first_frame_of_the_slab_within_60_s', async () => {
     page.on('pageerror', (error) => errors.push(String(error)))
     await page.goto(`${served.url}${LIVE_PAGE}?workers=2&scene=slab3d`)
     await expect(page.locator('#run')).toBeEnabled({ timeout: 60_000 })
-    const ms = await slabFirstFrame(page, 1)
+    // 30 min, as the page's default: the run goes on after its first frame, and stops here
+    const ms = await slabFirstFrame(page, 30)
     console.log(
       `first frame of the slab (${adapter ?? 'no adapter'}): ${(ms / 1000).toFixed(1)} s` +
         (hardware ? `, gate ${String(GATE_MS / 1000)} s` : ', not gated'),
     )
-    await page.locator('#stop').click()
+    await stopIfRunning(page)
     expect(errors).toEqual([])
     if (hardware) expect(ms).toBeLessThanOrEqual(GATE_MS)
     await context.close()

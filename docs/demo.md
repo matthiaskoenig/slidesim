@@ -4,22 +4,24 @@
 
 The demo runs slidesim in the browser: the browser build of slidesim (`slidesim.wasm`, PETSc,
 libCEED and Mmg in WebAssembly) meshes a parametric liver lobule in 2D, or a slab of one in 3D,
-solves the perfusion and steps the SPT study on it, the transport of the substrate S and the product P with the SPT cell model
-in every element. Nothing is sent to a server: the page compiles the cell model from its SBML with
-sbmlsim-core's compiler, and the mesh, the flow, the fields and the cells are computed on your
-computer, in a worker beside the page. The page is slidesim's [viewer](viewer.md) in live mode:
-every output time appears as it is computed, and the time bar reaches all of them.
+solves the perfusion and steps the SPT study on it, the transport of the substrate S and the product
+P with the SPT cell model in every element. Nothing is sent to a server: the page compiles the cell
+model from its SBML with sbmlsim-core's compiler, and the mesh, the flow, the fields and the cells
+are computed on your computer, in a worker beside the page. The page is slidesim's
+[viewer](viewer.md) in live mode: every output time appears as it is computed, and the time bar
+reaches all of them.
 
 ## What it shows
 
-- **Scene**: **Lobule (2D)**, the lobule of the parameters below in the plane, or **Slab (3D)**,
-  one lobule 75 um high in tetrahedra (`testdata/studies/lobules3d/slab_h75.scene.json`: radius
-  300 um, veins of 30 and 25 um, `jitter` 0.1, walls of 20 um and an interior of 50 um, 32,035
-  tetrahedra), which the viewer shows on a slice ([Viewer](viewer.md)) and whose parameters are
-  fixed. The 3D lobules of the native examples are taller ([Example studies](examples.md)): the
-  slab of part A, 150 um high, has 63,974 tetrahedra, and the demo's study on it takes about 3.6
-  GiB, past the 2 GiB the browser build is held to; at 75 um it takes 1.8 GiB. The page's URL
-  keeps the scene: `?scene=slab3d`.
+- **Scene**, the control beside the Lobule heading: **2D**, the lobule of the parameters below in
+  the plane, or **3D slab**, one lobule 75 um high in tetrahedra
+  (`testdata/studies/lobules3d/slab_h75.scene.json`: radius 300 um, veins of 30 and 25 um,
+  `jitter` 0.1, walls of 20 um and an interior of 50 um, 32,035 tetrahedra), which the viewer
+  shows on a slice ([Viewer](viewer.md)) and whose parameters are fixed. The 3D lobules of the
+  native examples are taller ([Example studies](examples.md)): the slab of part A, 150 um high,
+  has 63,974 tetrahedra, and the demo's study on it takes about 3.6 GiB, past the 2 GiB the
+  browser build is held to; at 75 um it takes 1.8 GiB. The page's URL keeps the scene:
+  `?scene=slab3d`.
 - **Lobule**: the radius of the hexagonal lobule, the rings of neighbouring lobules (0 to 4: 1,
   7, 19, 37 or 61 lobules), the displacement of the veins (`jitter`, a fraction of the radius,
   with its `seed`) and the radii of the central vein and of the portal veins at the corners
@@ -88,17 +90,17 @@ those of the [viewer](viewer.md) (`?vars=`, `?pins=`, `?slice=`) apply to every 
 ## The API under it
 
 The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declared in
-`wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and
-[Running a study](usage.md#in-the-browser)): `lobuleScene` builds the 2D scene of the parameters
-(the slab's scene is that of `slab_h75.scene.json`), `createSimulation` creates the simulation, and each `step()` advances to the next output time,
-whose `field(id)` and `cellValues(name)` the worker (`worker.mjs`) posts to the page, where the
-viewer keeps them as the output times of a `result/2` store
-([Development](development.md#live-mode)). On an isolated page the
-worker creates a `createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it
-to `createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which
-does not start, or cannot take the simulation (then the run is created again without it), leaves
-the run on one core with the reason in the mode, and that number of workers is not tried again
-until the page is reloaded.
+`wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and [Running a
+study](usage.md#in-the-browser)): `lobuleScene` builds the 2D scene of the parameters (the slab's
+scene is that of `slab_h75.scene.json`), `createSimulation` creates the simulation, and each
+`step()` advances to the next output time, whose `field(id)` and `cellValues(name)` the worker
+(`worker.mjs`) posts to the page, where the viewer keeps them as the output times of a `result/2`
+store ([Development](development.md#live-mode)). On an isolated page the worker creates a
+`createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it to
+`createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which does
+not start, or cannot take the simulation (then the run is created again without it), leaves the run
+on one core with the reason in the mode, and that number of workers is not tried again until the
+page is reloaded.
 
 ## Building it locally
 

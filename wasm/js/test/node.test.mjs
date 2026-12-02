@@ -160,14 +160,11 @@ test("lobule_runs_in_node", async () => {
 
 test("slab_meshes_in_node", async () => {
   // The slab of the live demo (one lobule 75 um high) meshed in Node with the demo's study (S, P
-  // and the SPT cells, its split step and time step), within the 2 GiB the browser build is held
-  // to: a 3D mesh of at most 10^5 tetrahedra, 32,035 as natively, its tags of tetrahedra and of
-  // faces, and its fields and cells finite at the second output time.
-  const study = await readJson("testdata/studies/lobules/spt_batched.study.json");
-  study.scene = "slab_h75.scene.json";
-  study.cells.split_step = 30.0;
-  study.time = { end: 60.0, dt: 15.0, adaptive: false, outputs: [0.0, 60.0] };
-  study.mesh.refinements = 0;
+  // and the SPT cells: viewer/src/live/demo.study.json, which the page runs), within the 2 GiB
+  // the browser build is held to: a 3D mesh of at most 10^5 tetrahedra, 32,035 as natively, its
+  // tags of tetrahedra and of faces, and its fields and cells finite at the second output time.
+  const study = await readJson("viewer/src/live/demo.study.json");
+  study.time = { ...study.time, end: 60.0, outputs: [0.0, 60.0] };
   const sim = await createSimulation({
     ...(await modules()),
     scene: await readJson("testdata/studies/lobules3d/slab_h75.scene.json"),
@@ -195,7 +192,10 @@ test("slab_meshes_in_node", async () => {
   assert.equal(sim.cellIds.length, tetrahedra);
   assert.ok(sim.cellValues("protein").every(Number.isFinite));
   assert.equal(sim.step(), null);
+  // the memory's peak, within the cap
+  assert.ok(sim.memoryBytes > 1 << 30 && sim.memoryBytes <= 2 ** 31, String(sim.memoryBytes));
   sim.free();
+  assert.throws(() => sim.memoryBytes, /the simulation was freed/);
 });
 
 test("summary_reports_phases", async () => {

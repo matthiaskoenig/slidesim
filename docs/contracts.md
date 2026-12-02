@@ -423,6 +423,9 @@ lobules and the quality line of a generated mesh).
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
 and the map `zonation`); slidesim fixes no names.
 
+`memoryBytes` is the size of the simulation's wasm memory now, its peak so far (a wasm memory
+never shrinks).
+
 `summary()` is the `summary.json` of the run so far; its `phases` are the wall time of the run in
 each phase (`setup`, `pressure`, `transport`, `exchange`, `cells`, `output`, in s).
 `CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of `createKernelPool({workers, spawn, chunk?,

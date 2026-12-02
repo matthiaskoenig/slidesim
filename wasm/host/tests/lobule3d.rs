@@ -179,15 +179,13 @@ fn lobule_3d_runs_in_the_browser_build() {
     }
 }
 
-/// The study of the live demo on its slab (`demoStudy` of `viewer/src/live/study.ts`): the SPT
-/// study of `testdata/studies/lobules/spt_batched.study.json` with the demo's split step and
-/// time step, on the mesh as generated, to `end` (s) with the outputs `outputs`.
+/// The study of the live demo (`demoStudy` of `viewer/src/live/study.ts`): its
+/// `viewer/src/live/demo.study.json`, which the page runs, to `end` (s) with the outputs
+/// `outputs`.
 fn demo_study(end: f64, outputs: &[f64]) -> Value {
-    let mut study = read_json(&root().join("testdata/studies/lobules/spt_batched.study.json"));
-    study["scene"] = json!("slab_h75.scene.json");
-    study["cells"]["split_step"] = json!(30.0);
-    study["time"] = json!({"end": end, "dt": 15.0, "adaptive": false, "outputs": outputs});
-    study["mesh"]["refinements"] = json!(0);
+    let mut study = read_json(&root().join("viewer/src/live/demo.study.json"));
+    study["time"]["end"] = json!(end);
+    study["time"]["outputs"] = json!(outputs);
     study
 }
 
@@ -241,4 +239,38 @@ fn slab_fits_the_browser() {
         mib(out.memory_bytes)
     );
     assert_eq!(out.mesh.cells.len() / 4, 63_974, "the tetrahedra of part A");
+}
+
+/// Past the 2 GiB of the browser build, part A's slab (150 um, 63,974 tetrahedra) with the demo's
+/// study fails with an error naming the cap, and what failed: an allocation of Rust's in the
+/// setup (a trap, slidesim's stderr), not a hang. Under a cap of 160 MiB the mesher fails
+/// first, in Mmg's own allocation (C's calloc, which Mmg reports as an error of slidesim): named
+/// as well, and quickly (the mesh's first steps).
+#[test]
+fn slab_past_the_cap_names_it() {
+    let a = Artifacts::load();
+    let inputs = json!({
+        "scene": read_json(&lobules3d().join("slab.scene.json")),
+        "study": demo_study(60.0, &[0.0, 60.0]),
+    });
+    let e = format!(
+        "{:#}",
+        a.run_wasm(&inputs, Some(CAP_BYTES / PAGE)).unwrap_err()
+    );
+    eprintln!("2 GiB: {e}");
+    assert!(
+        e.contains("needs more memory than its maximum of 32768 wasm pages (2048 MiB)"),
+        "{e}"
+    );
+    assert!(e.contains("memory allocation of"), "{e}");
+    let e = format!(
+        "{:#}",
+        a.run_wasm(&inputs, Some((160 << 20) / PAGE)).unwrap_err()
+    );
+    eprintln!("160 MiB: {e}");
+    assert!(
+        e.contains("needs more memory than its maximum of 2560 wasm pages (160 MiB)"),
+        "{e}"
+    );
+    assert!(e.contains("cannot mesh the lobules: Mmg failed"), "{e}");
 }

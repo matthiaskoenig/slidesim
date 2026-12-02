@@ -85,6 +85,7 @@ function frame(index: number): LiveMessage {
       cells: { count: 1, exchanged: { S: [0, -0.5], P: [0, 0.5] } },
       perfusion: { tag_flows: { portal_wall: 12.5, central_wall: -12.5 } },
     },
+    memory: 1 << 20,
     seconds: 1 + index,
   }
 }
@@ -153,7 +154,7 @@ describe('live source', () => {
     expect(changes).toBe(2)
 
     worker.post(frame(2))
-    worker.post({ type: 'done', mode: MODE, stats: null, seconds: 4 })
+    worker.post({ type: 'done', mode: MODE, stats: null, memory: 1 << 20, seconds: 4 })
     expect(changes).toBe(4)
     expect(source.written()).toBe(3)
     expect(source.meta.complete).toBe(true)

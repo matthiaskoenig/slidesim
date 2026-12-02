@@ -225,7 +225,9 @@ same run. `slab_fits_the_browser` meshes the slab of the lobule demo
 its second output time within a memory of 2 GiB (its peak printed, 1804 MiB); part A's slab of 150
 um (`slab.scene.json`) meshes alike, 63,974 tetrahedra, but the demo's study on it takes about
 3.6 GiB, two fields at about 24 kB per tetrahedron each, which is why the demo's slab is half as
-high. `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
+high. `slab_past_the_cap_names_it` runs that study under the cap of 2 GiB, and under 160 MiB,
+where Mmg's own allocation fails in the mesher: both errors name the cap and what failed.
+`mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
 The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
 ([Contracts](contracts.md#live-api)) over the exports of `slidesim.wasm`: WASI preview 1 over
@@ -242,13 +244,13 @@ npm run typecheck --prefix wasm/js         # tsc of slidesim.d.ts (TypeScript of
 
 `test/node.test.mjs` runs the SPT study of 30 min on the generated lobule in Node (every mass
 balance closes within 1e-8 of its largest term), the same study on the native mesher's `mesh.json`
-against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every
-array of every output time bitwise equal; the refusals of the engine path and of a file scene,
-a memory cap (an `Error` naming it, then the next simulation runs), a trap (the simulation
-unusable after it, another untouched) and an error which is not a trap. `slab_meshes_in_node`
-meshes the slab of the lobule demo in Node with the demo's study under a cap of 2 GiB: at most
-10^5 tetrahedra (32,035), its tags, and finite fields and cells at its second output time. The lobule demo, which
-runs the browser build in a page, is tested with the viewer ([live mode](#live-mode)).
+against the wasmtime host (`target/wasm/host/debug/dump`, `wasm/host/src/bin/dump.rs`): every array
+of every output time bitwise equal; the refusals of the engine path and of a file scene, a memory
+cap (an `Error` naming it, then the next simulation runs), a trap (the simulation unusable after it,
+another untouched) and an error which is not a trap. `slab_meshes_in_node` meshes the slab of the
+lobule demo in Node with the demo's study under a cap of 2 GiB: at most 10^5 tetrahedra (32,035),
+its tags, and finite fields and cells at its second output time. The lobule demo, which runs the
+browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
 The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
 `slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
@@ -394,7 +396,8 @@ until the user scrubs back). Every frame stays in memory, at most 1 GB of them
 (`LIVE_MAX_BYTES`): a run which would keep more is refused at its mesh. The panel
 (`src/ui/LivePanel.vue`) holds the scene (the 2D lobule of its parameters, or the 3D slab of
 `src/live/study.ts`, `?scene=slab3d`, which `test/live-study.test.ts` holds to
-`testdata/studies/lobules3d/slab_h75.scene.json`), the parameters, Run and Stop, the mode, the
+`testdata/studies/lobules3d/slab_h75.scene.json`; the study of `src/live/demo.study.json`, which
+the memory tests of the browser build run too), the parameters, Run and Stop, the mode, the
 timing and the totals (mM·µm² and µm²/s in 2D, mM·µm³ and µm³/s in 3D), whose terms it shows
 before the first frame (`PENDING_TOTALS`), so that it keeps its size. A 3D run opens on its slice
 (`?slice=`), as a stored 3D result does.

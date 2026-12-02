@@ -17,11 +17,12 @@ import {
   SCENES,
   SLAB_PARAMS,
   SLAB_SCENE,
+  SLAB_TETRAHEDRA,
   type LobuleParams,
   type ParamSpec,
   type SceneId,
 } from '../live/study'
-import { formatNumber } from './format'
+import { formatNumber, grouped } from './format'
 
 const props = defineProps<{ state: LiveState; scene: SceneId }>()
 const emit = defineEmits<{
@@ -55,8 +56,8 @@ const studyHint = computed(
   () =>
     'Perfusion, transport of S and P and the SPT cell model in every element' +
     (slab.value
-      ? ` of one lobule ${String(SLAB_SCENE.mesh.axial.height_um)} µm high: 32\u202f035 ` +
-        "tetrahedra, fixed to fit the browser's memory."
+      ? ` of one lobule ${String(SLAB_SCENE.mesh.axial.height_um)} µm high: ` +
+        `${grouped(SLAB_TETRAHEDRA)} tetrahedra, fixed to fit the browser's memory.`
       : '. Each ring of neighbouring lobules multiplies the mesh about seven times.') +
     ' The cell models run on the cores chosen, the transport on one.',
 )

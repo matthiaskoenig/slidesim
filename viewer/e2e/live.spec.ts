@@ -21,6 +21,8 @@ import {
 import { PNG } from 'pngjs'
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
+import { SLAB_TETRAHEDRA } from '../src/live/study'
+import { grouped } from '../src/ui/format'
 import { serve, type Served } from '../scripts/serve'
 import {
   BUNDLE_MS,
@@ -28,8 +30,8 @@ import {
   HAS_BROWSER_BUILD,
   LIVE_PAGE,
   REPO,
-  SLAB_TETRAHEDRA,
   slabFirstFrame,
+  stopIfRunning,
 } from './live-site'
 
 test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
@@ -82,10 +84,10 @@ interface Opened {
 }
 
 /**
- * A new page of the live page at `demo/lobule/index.html?<query>` in a context of its own (`options`), once
- * its Run button is enabled (the isolation settled, after the reload of the service worker's
- * first visit). `prepare(page)` runs before the page loads. The context closes when the test
- * ends, also when it fails, so that no kernel worker outlives it.
+ * A new page of the live page at `demo/lobule/index.html?<query>` in a context of its own
+ * (`options`), once its Run button is enabled (the isolation settled, after the reload of the
+ * service worker's first visit). `prepare(page)` runs before the page loads. The context closes
+ * when the test ends, also when it fails, so that no kernel worker outlives it.
  */
 async function openLive(
   browser: Browser,
@@ -871,7 +873,8 @@ test('live_slab_first_frame', async ({ browser }) => {
   // the slab chosen: the lobule's inputs show its fixed parameters, disabled
   await expect(page.locator('#scene-slab3d')).toBeChecked()
   await expect(page.locator('#study-hint')).toContainText(
-    "of one lobule 75 µm high: 32\u202f035 tetrahedra, fixed to fit the browser's memory.",
+    `of one lobule 75 µm high: ${grouped(SLAB_TETRAHEDRA)} tetrahedra, fixed to fit the ` +
+      "browser's memory.",
   )
   for (const [id, value] of [
     ['lobuleRadiusUm', '300'],
@@ -890,7 +893,7 @@ test('live_slab_first_frame', async ({ browser }) => {
   const note = `first frame of the slab ${(ms / 1000).toFixed(1)} s (SwiftShader, not gated)`
   console.log(note)
   test.info().annotations.push({ type: 'live_slab_first_frame', description: note })
-  const tetrahedra = SLAB_TETRAHEDRA.toLocaleString('en').replace(',', '\u202f')
+  const tetrahedra = grouped(SLAB_TETRAHEDRA)
   await expect(page.locator('#status')).toHaveText(
     new RegExp(
       `^Meshed in [\\d.]+ s: ${tetrahedra} tetrahedra, min dihedral angle [\\d.]+°\\. Running…$`,
@@ -904,8 +907,9 @@ test('live_slab_first_frame', async ({ browser }) => {
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn-slice', 'z:37.5')
   await expect(page.locator('.result-empty')).toHaveCount(0)
   expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d')
-  await page.locator('#stop').click()
-  await expect(page.locator('#status')).toHaveText(/^Stopped at t = /)
+  // stopped, unless it ended meanwhile (no race on a disabled Stop)
+  await stopIfRunning(page)
+  await expect(page.locator('#status')).toHaveText(/^(Stopped at t = |Done: )/)
   // back to the 2D lobule: its inputs as they were, and the address without the scene
   // the radio is the label's (hidden): a click on the label, as a user's
   await page.getByText('2D', { exact: true }).click()

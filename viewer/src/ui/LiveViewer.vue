@@ -58,8 +58,12 @@ watch(source, () => {
   emit('status', { drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 })
 
-/** The scene of the panel: that of the next run. */
+/** The scene of the panel: that of the next run; follows the element's `scene`. */
 const scene = ref<SceneId>(sceneOf(props.scene))
+watch(
+  () => props.scene,
+  (next) => (scene.value = sceneOf(next)),
+)
 function chooseScene(next: SceneId): void {
   scene.value = next
   emit('scene', next === 'slab3d' ? next : '')

@@ -29,7 +29,9 @@
 //! [`ResourceLimiter`] holds every memory of the store to it (mathlib's too) and remembers a
 //! refused growth: a growth past the cap is refused (`memory.grow` gives -1, so a C `malloc`
 //! returns NULL and Rust's allocator aborts, a trap), and any failure of the run after a refused
-//! growth is reported as an error naming the cap. The host process lives on: a trap of slidesim
+//! growth is reported as an error naming the cap, then what failed (slidesim's error, as Mmg's
+//! when its own allocation failed, or for a trap what slidesim wrote to stderr). The host process
+//! lives on: a trap of slidesim
 //! is an error of [`run`], not a crash of the host. Every [`run`] instantiates the modules
 //! afresh, so an instance that trapped is dropped with its store, as it must be (see
 //! `crates/slidesim-wasm`: after a trap its state is that of the middle of a call).
@@ -547,8 +549,22 @@ impl Host {
                 ..outputs
             }),
             Err(e) => {
-                if let Some(e) = memory_error(self.store.data(), self.max_pages) {
-                    return Err(e);
+                if let Some(cap) = memory_error(self.store.data(), self.max_pages) {
+                    // what failed: slidesim's error, or for a trap (Rust's allocator aborting)
+                    // what it wrote to stderr
+                    let trap = e
+                        .chain()
+                        .any(|c| c.downcast_ref::<wasmtime::Trap>().is_some());
+                    let what = if trap {
+                        stderr.trim_end().to_string()
+                    } else {
+                        format!("{e:#}")
+                    };
+                    return Err(if what.is_empty() {
+                        cap
+                    } else {
+                        anyhow!("{cap}; what failed: {what}")
+                    });
                 }
                 if stderr.is_empty() {
                     Err(e)

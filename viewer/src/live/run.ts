@@ -7,7 +7,14 @@
 // workers too; the next run starts a new one. An error the worker reports leaves it for the next
 // run (it remembers which pools failed).
 import { reactive, shallowRef, type ShallowRef } from 'vue'
-import { formatNumber, formatQuantity, formatTime, timeUnit, type TimeUnit } from '../ui/format'
+import {
+  formatNumber,
+  formatQuantity,
+  formatTime,
+  grouped,
+  timeUnit,
+  type TimeUnit,
+} from '../ui/format'
 import {
   createLiveSource,
   LiveBudgetError,
@@ -74,7 +81,8 @@ export interface Total {
 /**
  * What the tests (and a curious reader) can see of a run: its inputs, the newest frame (the L2
  * norm of S of slidesim's summary and the sum of the squares of S's nodal values, the page's
- * arithmetic), whether it is done, its mode and the calls of its kernel pool (`null` without one).
+ * arithmetic), whether it is done, its mode, the calls of its kernel pool (`null` without one)
+ * and the bytes of its wasm memory (the peak so far; `null` before the first frame).
  */
 export interface LiveRun {
   inputs: { scene: object; study: object } | null
@@ -82,6 +90,7 @@ export interface LiveRun {
   done: boolean
   mode: LiveMode | null
   stats: PoolStats
+  memory: number | null
 }
 
 /** What a run asks for: the scene, the lobule of the 2D scene, the simulated time, the cores. */
@@ -126,11 +135,6 @@ export function modeText({ cores, reason }: LiveMode): string {
   return `${String(cores)} ${cores === 1 ? 'core' : 'cores'}${reason ? `: ${reason}` : ''}`
 }
 
-/** An integer with its digits grouped in threes by a narrow space which does not break. */
-function count(n: number): string {
-  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')
-}
-
 const NOT_ISOLATED = 'page not cross-origin isolated'
 
 /**
@@ -150,7 +154,7 @@ export function totals(fieldIds: string[], summary: LiveSummary, dimension: 2 | 
     const exchanged = summary.cells?.exchanged?.[id]
     if (exchanged) out.push({ term: `${id} from the cells`, value: amount(exchanged.at(-1)) })
   }
-  if (summary.cells) out.push({ term: 'Cells', value: count(summary.cells.count) })
+  if (summary.cells) out.push({ term: 'Cells', value: grouped(summary.cells.count) })
   const inflow = summary.perfusion?.tag_flows?.[TAGS.corner]
   if (inflow !== undefined)
     out.push({ term: 'Portal inflow', value: formatQuantity(inflow, `µm${POWER[dimension]}/s`) })
@@ -211,7 +215,14 @@ export function useLiveRuns(
     note: 'Choose the scene, then Run: the mesh and the simulation run in your browser.',
   })
   const source = shallowRef<LiveSource>()
-  const liveRun: LiveRun = { inputs: null, frame: null, done: false, mode: null, stats: null }
+  const liveRun: LiveRun = {
+    inputs: null,
+    frame: null,
+    done: false,
+    mode: null,
+    stats: null,
+    memory: null,
+  }
   let run: Run | null = null
   let worker: Worker | null = null
   let assets: Promise<Modules> | null = null
@@ -295,6 +306,7 @@ export function useLiveRuns(
     liveRun.done = false
     liveRun.mode = null
     liveRun.stats = null
+    liveRun.memory = null
     state.error = ''
     state.timing = null
     state.totals = null
@@ -367,7 +379,10 @@ export function useLiveRuns(
         console.warn(`lobule demo: ${String(data.mode.reason)}: ${data.mode.detail}`)
       }
     }
-    if (data.type === 'frame' || data.type === 'done') liveRun.stats = data.stats
+    if (data.type === 'frame' || data.type === 'done') {
+      liveRun.stats = data.stats
+      liveRun.memory = data.memory
+    }
     if (data.type === 'mesh') {
       current.unit = timeUnit(data.times)
       current.total = data.times.length
@@ -465,7 +480,7 @@ export function useLiveRuns(
 
 /** The mesh of a run: its elements and its quality, "3 512 triangles, min angle 24.1°". */
 function meshed({ dimension, cells, quality }: MeshMessage): string {
-  const elements = count(cells.length / (dimension + 1))
+  const elements = grouped(cells.length / (dimension + 1))
   if (dimension === 2) {
     return `${elements} triangles, min angle ${number(quality.min_angle_deg).toFixed(1)}°`
   }

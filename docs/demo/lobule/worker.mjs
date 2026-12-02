@@ -1,8 +1,9 @@
 // The simulation of the lobule demo, off the page's thread: for each run the page posts the
 // compiled modules, the SBML text, the scene and study and the kernel workers it asks for; the
 // worker creates the simulation with slidesim.mjs and posts the mesh, then every output time with
-// all fields and cell values, then the end. The page keeps the worker across runs and stops a run
-// by terminating it, also in the middle of a step, which ends its kernel workers too.
+// all fields and cell values, then the end; each output time and the end with the bytes of the
+// simulation's wasm memory (its peak so far). The page keeps the worker across runs and stops a
+// run by terminating it, also in the middle of a step, which ends its kernel workers too.
 //
 // On a cross-origin isolated page the cells of each split step run on a kernel pool (pool.mjs):
 // the kernel workers and this worker together. The pool is kept across runs, made anew for
@@ -136,6 +137,7 @@ self.onmessage = async ({ data }) => {
           fields,
           cells,
           summary: sim.summary(),
+          memory: sim.memoryBytes,
           seconds: (performance.now() - started) / 1000,
         },
         transfer,
@@ -145,6 +147,7 @@ self.onmessage = async ({ data }) => {
       type: "done",
       mode,
       stats: poolStats(before),
+      memory: sim.memoryBytes,
       seconds: (performance.now() - started) / 1000,
     });
   } catch (error) {

@@ -53,9 +53,6 @@ export async function bundleSite(site: string): Promise<void> {
   }
 }
 
-/** The tetrahedra of the slab (testdata/studies/lobules3d/slab_h75.scene.json). */
-export const SLAB_TETRAHEDRA = 32_035
-
 /**
  * Runs the slab on `page`, the live page opened with `?scene=slab3d`, for `minutes`, and waits
  * for its first frame (the output time 0) to be drawn on its slice: the milliseconds from Run to
@@ -87,4 +84,19 @@ export async function slabFirstFrame(page: Page, minutes: number): Promise<numbe
   })
   await expect(viewer).toHaveAttribute('data-drawn-slice', /^z:/)
   return ms
+}
+
+/**
+ * Stops the run of `page` if it still runs: the check and the click in one task of the page, so
+ * that a run which ends meanwhile (Stop disabled) is no wait. Whether it stopped one.
+ */
+export function stopIfRunning(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const stop = document
+      .querySelector('slidesim-viewer')
+      ?.shadowRoot?.querySelector<HTMLButtonElement>('#stop')
+    if (!stop || stop.disabled) return false
+    stop.click()
+    return true
+  })
 }

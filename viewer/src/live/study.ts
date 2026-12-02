@@ -1,6 +1,7 @@
 // The inputs of the lobule demo: its scene, the 2D lobule of the panel's parameters (the `lobules`
 // source of scene/1, built by `lobuleScene` of slidesim.mjs) or the 3D slab, and the SPT study on
 // it.
+import DEMO_STUDY from './demo.study.json' with { type: 'json' }
 
 /** The tag and map names of the demo's lobules: slidesim fixes none. */
 export const TAGS = {
@@ -105,6 +106,12 @@ export const SLAB_SCENE = {
   },
 } as const
 
+/**
+ * The tetrahedra of the slab (its mesh, the same in every build: `wasm/host/tests/lobule3d.rs`
+ * and `wasm/js/test/node.test.mjs` hold them to it), which the panel tells.
+ */
+export const SLAB_TETRAHEDRA = 32_035
+
 /** The slab's parameters as the panel shows them (fixed: its inputs are disabled). */
 export const SLAB_PARAMS: LobuleParams = {
   lobuleRadiusUm: SLAB_SCENE.mesh.lobule_radius_um,
@@ -120,11 +127,8 @@ export const SLAB_PARAMS: LobuleParams = {
 /** Seconds between the output times (the frames). */
 export const OUTPUT_EVERY_S = 60
 
-/** The fields of the study, S and P, with their concentration at the portal walls (mM). */
-const PORTAL_MM: Record<string, number> = { S: 5.0, P: 0.0 }
-
-/** The ids of the study's fields, in its order. */
-export const FIELD_IDS = Object.keys(PORTAL_MM)
+/** The ids of the study's fields (S and P), in its order. */
+export const FIELD_IDS = DEMO_STUDY.fields.map((f) => f.id)
 
 /** The study by name on each scene, as the viewer's title shows it. */
 export const STUDY_NAMES: Record<SceneId, string> = {
@@ -133,75 +137,15 @@ export const STUDY_NAMES: Record<SceneId, string> = {
 }
 
 /**
- * The SPT study of the lobule on the batched path (testdata/studies/lobules/spt_batched),
- * `minutes` long with an output every minute.
+ * The SPT study of the demo on the batched path (testdata/studies/lobules/spt_batched, its split
+ * step 30 s, its time step 15 s), `minutes` long with an output every minute: `demo.study.json`
+ * (the study without its end and output times, which the tests of the browser build read too)
+ * with those.
  */
 export function demoStudy(minutes: number): object {
   const end = minutes * 60
   const outputs: number[] = []
   for (let t = 0; t < end; t += OUTPUT_EVERY_S) outputs.push(t)
   outputs.push(end)
-  const field = (id: string, dirichlet: number) => ({
-    id,
-    diffusion: 700.0,
-    decay: 0.0,
-    source: 0.0,
-    porosity: 0.15,
-    advection: true,
-    initial: 0.0,
-    boundaries: [{ tag: 'portal_wall', dirichlet }],
-  })
-  return {
-    version: 'study/1',
-    scene: 'scene.json',
-    fields: FIELD_IDS.map((id) => field(id, PORTAL_MM[id] ?? 0)),
-    perfusion: {
-      viscosity: 0.0024,
-      k_along: 0.0156,
-      k_across: 0.0175,
-      direction: { map: 'zonation', g0: 0.00043 },
-      boundaries: [
-        { tag: 'portal_wall', pressure: 390.0 },
-        { tag: 'central_wall', pressure: 0.0 },
-      ],
-    },
-    cells: {
-      model: 'spt_liver_cell.xml',
-      solver: 'batched',
-      time_unit_s: 60.0,
-      species: [
-        { species: 'S_ext', field: 'S' },
-        { species: 'P_ext', field: 'P' },
-      ],
-      volumes: { blood: 'Vext', cells: 'Vli' },
-      parameters: [
-        { id: 'pattern', value: 7 },
-        {
-          id: 'position',
-          value: {
-            map: 'zonation',
-            points: [
-              [0, 0],
-              [1, 1],
-            ],
-          },
-        },
-        {
-          id: 'protein_ext',
-          value: {
-            map: 'zonation',
-            points: [
-              [0, 0.1],
-              [1, 1],
-            ],
-          },
-        },
-      ],
-      split_step: 30.0,
-      outputs: ['protein'],
-    },
-    solver: { linear_rtol: 1e-6 },
-    time: { end, dt: 15.0, adaptive: false, outputs },
-    mesh: { refinements: 0 },
-  }
+  return { ...DEMO_STUDY, time: { end, ...DEMO_STUDY.time, outputs } }
 }

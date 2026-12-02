@@ -160,6 +160,11 @@ export interface Simulation {
     };
     [key: string]: unknown;
   };
+  /**
+   * The bytes of the simulation's wasm memory now (`memory.buffer.byteLength`): its peak so far,
+   * since a wasm memory never shrinks; at most `CreateOptions.memory.maximumPages` pages.
+   */
+  readonly memoryBytes: number;
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
   /**

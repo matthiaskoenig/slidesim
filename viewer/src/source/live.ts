@@ -71,6 +71,8 @@ export interface FrameMessage {
   fields: Record<string, Float64Array>
   cells: Record<string, Float64Array>
   summary: LiveSummary
+  /** The bytes of the simulation's wasm memory now: its peak so far. */
+  memory: number
   seconds: number
 }
 
@@ -79,6 +81,8 @@ export interface DoneMessage {
   type: 'done'
   mode: LiveMode
   stats: PoolStats
+  /** The bytes of the simulation's wasm memory at the end: its peak. */
+  memory: number
   seconds: number
 }
 

@@ -141,3 +141,8 @@ export function fileTitle(file: string): string {
   const base = file.split(/[\\/]/).pop() ?? file
   return readable(base.replace(/(\.(study|scene))?\.json$/, ''))
 }
+
+/** An integer with its digits grouped in threes by a narrow space which does not break. */
+export function grouped(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')
+}
