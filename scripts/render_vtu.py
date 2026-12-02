@@ -22,7 +22,8 @@ The reader handles what PETSc's VTK viewer writes: XML `UnstructuredGrid`, one p
 process, raw appended data with UInt64 headers, triangles (2D runs) or tetrahedra (3D runs).
 A 3D run is rendered on a plane: `--slice AXIS=POS` (AXIS one of x, y, z, POS in um, default
 `z` at mid-height of the mesh) cuts the tetrahedra (the fields are linear on each of them, so
-the cut is exact), and every picture is of that cut, in its in-plane coordinates (x, y for
+the cut is exact; a vertex within a millionth of the mesh's extent of the plane counts as on it,
+as in the viewer), and every picture is of that cut, in its in-plane coordinates (x, y for
 z; y, z for x; x, z for y) and named after it (`<field>_<index>_z150.png`). `--slice` on a 2D
 run is refused. A plane outside the bounds of the mesh is an error naming them.
 """
@@ -117,6 +118,12 @@ def interpolate(weights: np.ndarray, data: np.ndarray) -> np.ndarray:
     return (1.0 - t) * data[a] + t * data[b]
 
 
+# A vertex within this share of the mesh's extent on the axis lies on the plane, as in the
+# viewer (viewer/src/slice/slice.ts `PLANE_TOL`): the faces of a mesher's slab, whose coordinates
+# differ in the last digits, are drawn as faces.
+PLANE_TOL = 1e-6
+
+
 def _slice(points: np.ndarray, tets: np.ndarray, axis: str, pos: float):
     """`slice_tets` and the tetrahedron each triangle comes from."""
     k = "xyz".index(axis)
@@ -125,6 +132,8 @@ def _slice(points: np.ndarray, tets: np.ndarray, axis: str, pos: float):
     # connectivity) beyond 46,341 points
     tets = np.asarray(tets, np.int64)
     s = points[tets, k] - pos  # (m, 4) signed distance of the vertices to the plane
+    extent = points[:, k].max() - points[:, k].min() if len(points) else 0.0
+    s[np.abs(s) <= PLANE_TOL * extent] = 0.0
     sign = np.sign(s).astype(np.int8)
     zeros = (sign == 0).sum(axis=1)
     negatives = (sign < 0).sum(axis=1)
@@ -171,6 +180,17 @@ def _slice(points: np.ndarray, tets: np.ndarray, axis: str, pos: float):
     )
     unique, inverse = np.unique(keys, return_inverse=True)
     a, b = unique // n, unique % n
+    # each edge from its lexicographically first end (x, then y, then z), not its lower index:
+    # its point is then the same to the bit however the points are numbered (another process
+    # count), which `render_difference` relies on
+    first = points[a]
+    second = points[b]
+    flip = np.zeros(len(a), bool)
+    decided = np.zeros(len(a), bool)
+    for c in range(3):
+        flip |= ~decided & (second[:, c] < first[:, c])
+        decided |= second[:, c] != first[:, c]
+    a, b = np.where(flip, b, a), np.where(flip, a, b)
     span = points[b, k] - points[a, k]
     t = np.where(a == b, 0.0, (pos - points[a, k]) / np.where(a == b, 1.0, span))
     weights = np.stack([a.astype(float), b.astype(float), t], axis=1)
@@ -193,9 +213,12 @@ def slice_tets(points: np.ndarray, tets: np.ndarray, axis: str, pos: float) -> t
 
     Returns `(xy (p, 2), triangles (q, 3), weights (p, 3))`: the in-plane coordinates of the
     cut (x, y for z; y, z for x; x, z for y), its triangles (a plane through a vertex, an
-    edge or a face of the mesh gives no repeated or empty triangle) and for each point `(a,
-    b, t)`, the point on the edge `a-b` of the mesh at `(1 - t) a + t b` (`a = b` for a vertex
-    on the plane): a field linear on the tetrahedra is `interpolate(weights, field)`."""
+    edge or a face of the mesh gives no repeated or empty triangle) and for each point
+    `(a, b, t)`, the point on the edge `a-b` of the mesh at `(1 - t) a + t b` (`a = b` for a
+    vertex on the plane, `a` the end first in x, then y, then z): a field linear on the
+    tetrahedra is `interpolate(weights, field)`. A vertex within `PLANE_TOL` of the mesh's
+    extent on `axis` counts as on the plane. The triangles' orientation (clockwise or
+    counterclockwise in the plane) is arbitrary."""
     xy, triangles, weights, _ = _slice(points, tets, axis, pos)
     return xy, triangles, weights
 
@@ -204,7 +227,8 @@ def check_plane(points: np.ndarray, axis: str, pos: float) -> None:
     low, high = points[:, "xyz".index(axis)].min(), points[:, "xyz".index(axis)].max()
     if not low <= pos <= high:
         raise ValueError(
-            f"slice {axis}={pos:g} is outside the bounds of the mesh: {axis} in [{low:g}, {high:g}] um"
+            f"slice {axis}={pos:g} is outside the bounds of the mesh: "
+            f"{axis} in [{low:g}, {high:g}] um"
         )
 
 
@@ -405,9 +429,8 @@ def main() -> None:
         if args.reference is not None:
             reference = load(args.reference / path.name, plane)
             png = args.png_dir / f"{path.stem}{suffix}_difference.png"
-            print(
-                f"{path.name}: max |difference| {render_difference(mesh, reference, args.field, png):.3e}"
-            )
+            largest = render_difference(mesh, reference, args.field, png)
+            print(f"{path.name}: max |difference| {largest:.3e}")
     render_mesh(meshes[-1], args.field, args.png_dir / f"{args.field}_mesh{suffix}.png")
     render_ranks(meshes[-1], args.png_dir / f"{args.field}_ranks{suffix}.png")
     print(f"wrote {args.png_dir}")

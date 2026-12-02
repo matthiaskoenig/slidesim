@@ -59,36 +59,36 @@ def one(*vertices):
 def test_slice_of_one_tetrahedron():
     unit = one((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
     # no cut: above and below
-    check(*unit[:1], unit[1], 2.0, 0.0)
-    check(*unit[:1], unit[1], -1.0, 0.0)
+    check(*unit, 2.0, 0.0)
+    check(*unit, -1.0, 0.0)
     # one vertex on the plane (the apex), one only touching the other side
-    check(*unit[:1], unit[1], 1.0, 0.0)
+    check(*unit, 1.0, 0.0)
     # a triangle cut
     for h in (0.25, 0.5, 0.75):
-        xy, tri = check(*unit[:1], unit[1], h, 0.5 * (1 - h) ** 2)
+        xy, tri = check(*unit, h, 0.5 * (1 - h) ** 2)
         assert len(tri) == 1
     # a face on the plane
-    xy, tri = check(*unit[:1], unit[1], 0.0, 0.5)
+    xy, tri = check(*unit, 0.0, 0.5)
     assert len(tri) == 1
     # an edge on the plane, the rest above: no area
     edge_above = one((0, 0, 0), (1, 0, 0), (0, 1, 1), (0, -1, 1))
-    check(*edge_above[:1], edge_above[1], 0.0, 0.0)
+    check(*edge_above, 0.0, 0.0)
     # an edge on the plane, the other two vertices on either side
     edge_between = one((0, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, -1))
-    xy, tri = check(*edge_between[:1], edge_between[1], 0.0, 0.5)
+    xy, tri = check(*edge_between, 0.0, 0.5)
     assert len(tri) == 1
     # a quad cut (the midpoints of four edges: a parallelogram of area |ab x cd| / 4)
     quad = one((0, 0, -1), (1, 0, -1), (0, 1, 1), (0.3, 2, 1))
-    xy, tri = check(*quad[:1], quad[1], 0.0, 0.25)
+    xy, tri = check(*quad, 0.0, 0.25)
     assert len(tri) == 2 and len(xy) == 4
 
 
 def test_slice_axes():
     unit = one((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
     # the plane x = 0.5 gives the (y, z) coordinates of the cut
-    xy, _ = check(*unit[:1], unit[1], 0.5, 0.125, axis="x")
+    xy, _ = check(*unit, 0.5, 0.125, axis="x")
     assert xy.min() >= 0.0 and xy.max() <= 0.5
-    check(*unit[:1], unit[1], 0.5, 0.125, axis="y")
+    check(*unit, 0.5, 0.125, axis="y")
 
 
 def kuhn_cube(n: int):
@@ -136,41 +136,52 @@ def test_slice_of_int32_cells_beyond_46341_points():
 
 
 def write_vtu(path: Path, points, cells, vtk_type: int, name="oxygen.mM") -> None:
-    """A VTU as PETSc writes it: XML, raw appended data with UInt64 headers, 3D points."""
-    points = np.asarray(points, "<f8")
-    if points.shape[1] == 2:
-        points = np.hstack([points, np.zeros((len(points), 1))])
-    cells = np.asarray(cells, "<i4")
-    arrays = [
-        ("Points", "Float64", "Position", 3, points),
-        ("Cells", "Int32", "connectivity", 1, cells.ravel()),
-        (
-            "Cells",
-            "Int32",
-            "offsets",
-            1,
-            np.arange(1, len(cells) + 1, dtype="<i4") * cells.shape[1],
-        ),
-        ("Cells", "UInt8", "types", 1, np.full(len(cells), vtk_type, "u1")),
-        ("CellData", "Int32", "Rank", 1, np.zeros(len(cells), "<i4")),
-        ("PointData", "Float64", name, 1, field(points)),
-    ]
-    body, offset, sections = b"", 0, {}
-    for section, dtype, label, comps, data in arrays:
-        raw = np.ascontiguousarray(data).tobytes()
-        sections.setdefault(section, []).append(
-            f'<DataArray type="{dtype}" Name="{label}" NumberOfComponents="{comps}" '
-            f'format="appended" offset="{offset}" />'
+    """A VTU as PETSc writes it on one process: XML, raw appended data with UInt64 headers, 3D
+    points."""
+    write_pieces(path, [(points, cells)], vtk_type, name)
+
+
+def write_pieces(path: Path, pieces, vtk_type: int, name="oxygen.mM") -> None:
+    """A VTU of the pieces `(points, cells)`, as PETSc writes one piece per process."""
+    body, offset, xml = b"", 0, ""
+    for rank, (points, cells) in enumerate(pieces):
+        points = np.asarray(points, "<f8")
+        if points.shape[1] == 2:
+            points = np.hstack([points, np.zeros((len(points), 1))])
+        cells = np.asarray(cells, "<i4")
+        arrays = [
+            ("Points", "Float64", "Position", 3, points),
+            ("Cells", "Int32", "connectivity", 1, cells.ravel()),
+            (
+                "Cells",
+                "Int32",
+                "offsets",
+                1,
+                np.arange(1, len(cells) + 1, dtype="<i4") * cells.shape[1],
+            ),
+            ("Cells", "UInt8", "types", 1, np.full(len(cells), vtk_type, "u1")),
+            ("CellData", "Int32", "Rank", 1, np.full(len(cells), rank, "<i4")),
+            ("PointData", "Float64", name, 1, field(points)),
+        ]
+        sections = {}
+        for section, dtype, label, comps, data in arrays:
+            raw = np.ascontiguousarray(data).tobytes()
+            sections.setdefault(section, []).append(
+                f'<DataArray type="{dtype}" Name="{label}" NumberOfComponents="{comps}" '
+                f'format="appended" offset="{offset}" />'
+            )
+            body += np.uint64(len(raw)).tobytes() + raw
+            offset += 8 + len(raw)
+        inner = "".join(f"<{s}>{''.join(v)}</{s}>" for s, v in sections.items())
+        xml += (
+            f'<Piece NumberOfPoints="{len(points)}" NumberOfCells="{len(cells)}">{inner}'
+            "</Piece>"
         )
-        body += np.uint64(len(raw)).tobytes() + raw
-        offset += 8 + len(raw)
-    xml = "".join(f"<{s}>{''.join(v)}</{s}>" for s, v in sections.items())
     path.write_bytes(
         (
             '<?xml version="1.0"?><VTKFile type="UnstructuredGrid" version="0.1" '
-            'byte_order="LittleEndian" header_type="UInt64"><UnstructuredGrid>'
-            f'<Piece NumberOfPoints="{len(points)}" NumberOfCells="{len(cells)}">{xml}'
-            '</Piece></UnstructuredGrid><AppendedData encoding="raw">_'
+            f'byte_order="LittleEndian" header_type="UInt64"><UnstructuredGrid>{xml}'
+            '</UnstructuredGrid><AppendedData encoding="raw">_'
         ).encode()
         + body
         + b"</AppendedData></VTKFile>"
@@ -261,3 +272,86 @@ def test_time_of_a_file_is_that_of_its_index():
     assert render_vtu.output_time(Path("S_0.vtu"), times) == 0.0
     assert render_vtu.output_time(Path("S_7.vtu"), times) is None
     assert render_vtu.output_time(Path("S_1.vtu"), None) is None
+
+
+def test_cut_points_do_not_depend_on_the_numbering():
+    """The point of a cut edge is the same to the bit whichever end has the lower index, as
+    another process count numbers the points otherwise (`--reference` matches by coordinates)."""
+    points, tets = kuhn_cube(3)
+    order = np.arange(len(points))[::-1]
+    renumbered = np.empty_like(order)
+    renumbered[order] = np.arange(len(points))
+    for axis, pos in (("z", 0.37), ("x", 0.37), ("y", 0.71), ("z", 0.5)):
+        xy, _, _ = render_vtu.slice_tets(points, tets, axis, pos)
+        other, _, _ = render_vtu.slice_tets(points[order], renumbered[tets], axis, pos)
+        assert sorted(map(tuple, xy)) == sorted(map(tuple, other)), (axis, pos)
+
+
+def test_a_face_of_a_slab_within_a_millionth_of_the_extent_is_on_the_plane():
+    """A vertex within 1e-6 of the mesh's extent of the plane is on it, as in the viewer: the
+    faces of a mesher's slab, whose coordinates differ in the last digits, are drawn whole."""
+    points, tets = kuhn_cube(4)
+    jitter = 3e-9 * np.where(np.arange(len(points)) % 2 == 0, 1.0, -1.0)
+    for bound in (0.0, 1.0):
+        perturbed = points.copy()
+        face = perturbed[:, 2] == bound
+        perturbed[face, 2] += jitter[face]
+        xy, triangles, weights = render_vtu.slice_tets(perturbed, tets, "z", bound)
+        assert abs(area(xy, triangles) - 1.0) < 1e-9, bound
+        assert len(np.unique(np.sort(triangles, axis=1), axis=0)) == len(triangles)
+        # the face's vertices themselves, not cuts of the edges near them
+        assert (weights[:, 0] == weights[:, 1]).all()
+    # farther than that from the plane, a vertex is off it: 2e-6 of the extent above z = 0
+    lifted = points.copy()
+    lifted[lifted[:, 2] == 0.0, 2] = 2e-6
+    xy, triangles, _ = render_vtu.slice_tets(lifted, tets, "z", 0.0)
+    assert len(triangles) == 0
+
+
+def run_render(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "render_vtu.py"), *map(str, args)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_difference_on_a_slice_of_several_pieces(tmp_path):
+    """A run on two processes (two pieces, the shared vertices in each, numbered otherwise)
+    against a reference on one, on a slice: the points match by coordinates. The edge a-b is cut
+    at x = 5e-10 um from a, and 1 ulp above from b: a coordinate halfway between two of the 1e-9
+    um the match rounds to, so that a cut from the other end would find no partner."""
+    qx = 5e-10 / 0.3
+    a, b, c, d, f = (0, 0, 0), (qx, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)
+    points = np.array([a, b, c, d, f], float)
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    write_vtu(reference / "oxygen_0.vtu", points, [[0, 1, 2, 3], [1, 2, 3, 4]], 10)
+    run = tmp_path / "run"
+    run.mkdir()
+    # each piece numbers its points from the last: b before a
+    write_pieces(
+        run / "oxygen_0.vtu",
+        [
+            (np.array([d, c, b, a], float), [[3, 2, 1, 0]]),
+            (np.array([f, d, c, b], float), [[3, 2, 1, 0]]),
+        ],
+        render_vtu.VTK_TETRA,
+    )
+    png = tmp_path / "png"
+    out = run_render(run, png, "--reference", reference, "--slice", "z=0.3")
+    assert out.returncode == 0, out.stderr
+    assert "oxygen_0.vtu: max |difference| 0.000e+00" in out.stdout
+    assert (png / "oxygen_0_z0.3_difference.png").exists()
+
+
+def test_render_of_tetrahedra_without_a_plane_is_at_mid_height(tmp_path):
+    points, tets = kuhn_cube(2)
+    points[:, 2] *= 3.0
+    write_vtu(tmp_path / "oxygen_0.vtu", points, tets, render_vtu.VTK_TETRA)
+    png = tmp_path / "png"
+    out = run_render(tmp_path, png)
+    assert out.returncode == 0, out.stderr
+    assert (png / "oxygen_0_z1.5.png").exists()
+    assert (png / "oxygen_mesh_z1.5.png").exists()
