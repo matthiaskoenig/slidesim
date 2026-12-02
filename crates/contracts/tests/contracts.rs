@@ -1629,7 +1629,10 @@ fn the_gadoxetate_study_of_the_vessels_validates() {
     };
     assert_eq!(spec.terminals, contracts::TerminalKind::Beads);
 
-    let cells = study.cells.as_ref().expect("the study couples a cell model");
+    let cells = study
+        .cells
+        .as_ref()
+        .expect("the study couples a cell model");
     assert!(
         cells.model.ends_with("gdeobdtpa_liver.xml"),
         "{:?}",
@@ -1685,7 +1688,10 @@ fn the_gadoxetate_study_of_the_vessels_validates() {
         .1;
     for (tag, pressure) in &pressures {
         if *tag != "V_terminal" {
-            assert!(*pressure > draining, "{tag} at {pressure} against {draining}");
+            assert!(
+                *pressure > draining,
+                "{tag} at {pressure} against {draining}"
+            );
         }
     }
 

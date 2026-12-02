@@ -958,8 +958,10 @@ pub fn mesh_serial(
 fn closest_beads(
     terminals: &[vessels::Terminal],
 ) -> Option<(f64, &vessels::Terminal, &vessels::Terminal)> {
-    let beaded: Vec<&vessels::Terminal> =
-        terminals.iter().filter(|t| t.bead_r > 0.0).collect::<Vec<_>>();
+    let beaded: Vec<&vessels::Terminal> = terminals
+        .iter()
+        .filter(|t| t.bead_r > 0.0)
+        .collect::<Vec<_>>();
     (0..beaded.len())
         .flat_map(|i| (i + 1..beaded.len()).map(move |j| (i, j)))
         .filter(|&(i, j)| beaded[i].tree != beaded[j].tree)
@@ -1051,7 +1053,10 @@ mod tests {
         let bead = bead_for_gap(10000.0, 1000.0, radii).unwrap();
         assert_eq!(bead, 4000.0);
         assert!((gap(10000.0, bead, radii) - 1000.0).abs() < 1e-9);
-        assert!(gap(10000.0, 4500.0, radii) < 1000.0, "half the room is too much");
+        assert!(
+            gap(10000.0, 4500.0, radii) < 1000.0,
+            "half the room is too much"
+        );
 
         // The radii alone leave less than the wall size: no bead opens the gap, whatever it is.
         assert_eq!(bead_for_gap(2484.0, 960.0, [1166.9, 1830.1]), None);

@@ -474,10 +474,7 @@ fn bead_scene(path: &Path, bead_um: f64, wall_um: f64) -> Scene {
     let MeshSource::Vessels(spec) = &mut scene.mesh else {
         panic!("a vessels scene");
     };
-    spec.bounds_um = [
-        [-50000.0, -50000.0, -50000.0],
-        [365000.0, 75000.0, 55000.0],
-    ];
+    spec.bounds_um = [[-50000.0, -50000.0, -50000.0], [365000.0, 75000.0, 55000.0]];
     spec.radius_cutoff_um = PRUNE_ALL_UM;
     spec.size = VesselSize {
         wall_um,
@@ -508,7 +505,10 @@ fn a_beads_scene_names_the_closest_beads_of_two_trees() {
 
     // The hubs of the fixture stand 100 mm apart: beads of 5 mm leave far more than the wall
     // size between the trees, and the line says where they are without an aside about `bead_um`.
-    assert!(closest_gap(&set.0, 5000.0) > 4000.0, "the fixture is not wide");
+    assert!(
+        closest_gap(&set.0, 5000.0) > 4000.0,
+        "the fixture is not wide"
+    );
     let line = line_of(&bead_scene(&set.0, 5000.0, 4000.0));
     assert!(line.contains("their surfaces"), "{line}");
     assert!(!line.contains("under the wall size"), "{line}");
