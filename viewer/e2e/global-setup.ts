@@ -3,7 +3,8 @@
 // model (6 outputs over 10 min) and the tiny 3D lobule (testdata/studies/lobules3d/spt.study.json,
 // 3 outputs over 30 min). Their directories (holding `result.zarr`) go to the tests in
 // `LOBULE_RUN_ENV` and `LOBULE3D_RUN_ENV`; without the binary the variables stay unset and the
-// tests which need the stores are skipped.
+// tests which need the stores are skipped. The timing gates (`npm run e2e:perf`) need neither:
+// `SLIDESIM_VIEWER_NO_RUNS` set, nothing is run.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -66,7 +67,7 @@ function run(file: string, out: string): Promise<void> {
 }
 
 export default async function globalSetup(): Promise<(() => Promise<void>) | undefined> {
-  if (!existsSync(SLIDESIM)) return undefined
+  if (!existsSync(SLIDESIM) || process.env.SLIDESIM_VIEWER_NO_RUNS) return undefined
   const dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-lobule-'))
   const studies = join(REPO, 'testdata/studies')
   const flat = join(dir, 'run.study.json')

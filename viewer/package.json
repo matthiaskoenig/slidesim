@@ -12,7 +12,7 @@
     "build": "vite build",
     "test": "vitest run",
     "e2e": "playwright test --project=e2e",
-    "e2e:perf": "playwright test --project=perf",
+    "e2e:perf": "SLIDESIM_VIEWER_NO_RUNS=1 playwright test --project=perf",
     "typecheck": "vue-tsc --noEmit && vue-tsc --noEmit -p bench",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write ."
