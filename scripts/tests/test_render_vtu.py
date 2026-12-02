@@ -123,6 +123,18 @@ def test_slice_of_a_kuhn_cube_through_vertices_and_faces():
     check(points, tets, 0.5, 1.0, axis="x")
 
 
+def test_slice_of_int32_cells_beyond_46341_points():
+    """PETSc writes the connectivity as Int32: on a mesh of more than 46,341 points (the
+    examples of one 3D lobule at 600 um, 48,168 vertices and more in the pieces of several
+    processes) the keys of the cut's edges, a * n + b, exceed Int32 and must not wrap."""
+    points, tets = kuhn_cube(2)
+    unused = np.full((50_000, 3), 7.0)
+    points = np.concatenate([unused, points])
+    tets = (tets + len(unused)).astype(np.int32)
+    check(points, tets, 0.5, 1.0)
+    check(points, tets, 0.25, 1.0)
+
+
 def write_vtu(path: Path, points, cells, vtk_type: int, name="oxygen.mM") -> None:
     """A VTU as PETSc writes it: XML, raw appended data with UInt64 headers, 3D points."""
     points = np.asarray(points, "<f8")

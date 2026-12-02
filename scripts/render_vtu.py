@@ -121,6 +121,9 @@ def _slice(points: np.ndarray, tets: np.ndarray, axis: str, pos: float):
     """`slice_tets` and the tetrahedron each triangle comes from."""
     k = "xyz".index(axis)
     keep = [i for i in range(3) if i != k]
+    # 64-bit indices: the keys of the edges below, a * n + b, exceed Int32 (the type of PETSc's
+    # connectivity) beyond 46,341 points
+    tets = np.asarray(tets, np.int64)
     s = points[tets, k] - pos  # (m, 4) signed distance of the vertices to the plane
     sign = np.sign(s).astype(np.int8)
     zeros = (sign == 0).sum(axis=1)
