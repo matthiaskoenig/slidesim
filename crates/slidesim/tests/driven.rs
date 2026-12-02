@@ -549,7 +549,8 @@ fn channel_parallel_tube() {
 /// The parallel tube without dispersion: [`channel_parallel_tube`] at the diffusion 0.1 um^2/s
 /// (Peclet `v L / d` = 2e5, so that the dispersion moves the outlet by less than 1e-3 even at
 /// `k L / v` = 10), against `exp(-k L / v)` within 1 %, at split steps of 120 s. The transport
-/// takes steps of the upwinding Courant number 2 at most (`-substrate_afc_courant_limit 2`: at a
+/// takes steps of the upwinding Courant number 2 at most (`-afc_courant_limit 2`, which the
+/// field's prefix is added to: at a
 /// larger Courant number its Newton iterations need more care, and the steps agree across the
 /// processes only within about 2e-4). The run at 3 refinements, 8 times that at 2 (4 times the
 /// elements at half the step), only where the error at 2 is above 1e-4 (`k L / v` = 10; 5e-7
@@ -567,7 +568,7 @@ fn channel_parallel_tube_high_peclet() {
                 break;
             }
             let name = format!("da_{da}_refinements_{refinements}");
-            let options = Some("-substrate_afc_courant_limit 2");
+            let options = Some("-afc_courant_limit 2");
             let error = channel_error(&dir, &name, k, d, refinements, expected, options);
             eprintln!(
                 "k L / v = {da}, refinements {refinements}: outlet against exp(-k L / v) = \

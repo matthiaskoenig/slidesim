@@ -420,6 +420,25 @@ fn options_scope_sets_and_removes_prefixed_options() {
 }
 
 #[test]
+fn an_option_which_already_carries_the_prefix_is_refused() {
+    let p = Petsc::init(&[]).unwrap();
+    // The scope adds the prefix, so `-ts_bdf_order 1` is how this is written. The prefixed form
+    // would land on `-ged_ged_ts_bdf_order`, which nothing reads.
+    let e = OptionsScope::new("ged_", &["-ts_type cn", "-ged_ts_bdf_order 1"]).unwrap_err();
+    assert_eq!(e.code, sys::PETSC_ERR_ARG_WRONG, "{e}");
+    assert!(e.message.contains("ged_ts_bdf_order"), "{e}");
+    assert!(e.message.contains("without the prefix"), "{e}");
+    // Nothing of the refused text is left in the database, not even the options before it.
+    assert_eq!(p.option("-ged_ged_ts_bdf_order").unwrap(), None);
+    assert_eq!(p.option("-ged_ts_type").unwrap(), None);
+    // The prefix is free again: the refusal did not leave a scope behind, and the option is
+    // what the bare form sets.
+    let scope = OptionsScope::new("ged_", &["-ts_bdf_order 1"]).unwrap();
+    assert_eq!(p.option("-ged_ts_bdf_order").unwrap().as_deref(), Some("1"));
+    drop(scope);
+}
+
+#[test]
 fn options_already_set_survive_the_scope_and_its_drop() {
     // From the command line, and set by the caller (in another case: names are case
     // insensitive).

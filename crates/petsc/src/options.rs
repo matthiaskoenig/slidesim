@@ -130,8 +130,10 @@ impl OptionsScope {
     /// the database (the command line).
     ///
     /// Errors: `prefix` does not start with a letter or has characters other than ASCII letters,
-    /// digits and `_`, (`PETSC_ERR_ARG_WRONG`); a scope of `prefix` is alive
-    /// (`PETSC_ERR_ARG_WRONGSTATE`); PETSc cannot read a text.
+    /// digits and `_`, or a text sets an option which already carries `prefix`, which would land
+    /// under it twice where nothing reads it (`PETSC_ERR_ARG_WRONG`); a scope of `prefix` is
+    /// alive (`PETSC_ERR_ARG_WRONGSTATE`); PETSc cannot read a text. A refused text leaves the
+    /// database and the prefix as they were.
     pub fn new(prefix: &str, texts: &[&str]) -> Result<OptionsScope> {
         let valid = prefix.starts_with(|c: char| c.is_ascii_alphabetic())
             && prefix
@@ -154,6 +156,24 @@ impl OptionsScope {
             ));
         }
         let options = parse(prefix, texts)?;
+        // An option written with the prefix the scope adds lands under it twice, where nothing
+        // reads it and PETSc reports nothing. Refuse it rather than drop it in silence.
+        for (name, _) in &options {
+            let lower = name.to_ascii_lowercase();
+            let rest = lower.strip_prefix(&key).unwrap_or(&lower);
+            if let Some(bare) = rest.strip_prefix(&key) {
+                return Err(Error::new(
+                    sys::PETSC_ERR_ARG_WRONG,
+                    format!(
+                        "PETSc option '-{name}': the options of this scope are written without \
+                         the prefix {prefix:?}, which it adds, so write '-{rest}'. As given it \
+                         would be set under the prefix twice, where nothing reads it. (A field \
+                         whose id is itself an options prefix cannot set '-{key}{bare}' here; \
+                         pass it on the command line instead.)"
+                    ),
+                ));
+            }
+        }
         LIVE.with(|live| live.borrow_mut().insert(key.clone()));
         let mut scope = OptionsScope {
             key,

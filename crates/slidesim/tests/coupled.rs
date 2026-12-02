@@ -166,6 +166,36 @@ fn coupled_conservation_with_adaptive_steps() {
     conservation("coupled_conservation_with_adaptive_steps", CELLS_TOY, true);
 }
 
+/// A study with cells whose PETSc options change the time integration runs to the end. The time
+/// means the cells are driven with are taken from the same integral as the mass balance over an
+/// output interval, and that integral follows the steps of BDF of order 2 only, so the run used
+/// to end partway through the second split step with `the mass balance over an interval does not
+/// follow the time steps`. The balance itself stays `null`, as it does for any integration but
+/// BDF of order 2.
+#[test]
+fn cells_run_under_backward_euler() {
+    let dir = scratch("cells_run_under_backward_euler");
+    let study = variant(&testdata(CELLS_TOY), &dir, "be", |doc| {
+        doc["solver"] = serde_json::json!({"petsc_options": "-ts_bdf_order 1"});
+    });
+    let out = dir.join("be");
+    run(&study, &out);
+    let summary = summary(&out);
+    assert_eq!(
+        numbers(&summary["fields"]["substrate"]["times"]),
+        [0.0, 5.0, 10.0, 20.0]
+    );
+    let balance = summary["fields"]["substrate"]["mass_balance"]
+        .as_array()
+        .unwrap();
+    assert_eq!(balance.len(), 4);
+    assert!(balance.iter().all(Value::is_null), "{balance:?}");
+    // The cells were driven: they took the substance up.
+    let amounts = numbers(&summary["cells"]["amounts"]["A"]);
+    assert_eq!(amounts.len(), 4);
+    assert!(amounts[3] > amounts[0], "{amounts:?}");
+}
+
 /// The linear model on `cells_toy`.
 const CELLS_TOY: &str = "studies/cells_toy/cells.study.json";
 

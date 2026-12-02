@@ -21,7 +21,7 @@ polygons.
 | `lobules3d/spt_capacity.study.json`, `lobules3d/spt_flow.study.json` | `lobules3d/lobule.scene.json`: one 3D lobule, 600 um high | the regimes of `lobules/spt_capacity` and `lobules/spt_flow` in 3D, for 12 h and 3 h (24 h in 2D) |
 | `lobules3d/perfusion.study.json`, `lobules3d/perfusion_one.study.json` | `lobules3d/lobules7_h150.scene.json`: 7 3D lobules, 150 um high; `lobules3d/slab.scene.json`: one | Darcy perfusion and a tracer from the portal tracts for 60 s; the height cut from 600 um to fit 24 GB ([3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules)) |
 | `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
-| `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-substrate_afc_courant_limit 2` among the PETSc options ([transport](methods/transport.md)) |
+| `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-afc_courant_limit 2` in `solver.petsc_options` ([transport](methods/transport.md)) |
 | `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the convergence of the driven coupling in the split step |
 | `m2_real_slide/*.study.json` | a real slide (not in the repository) | the four perfusion studies of the [milestone 2 results](results/2026-11-m2-real-slide.md): baseline, calibrated, whole blood, radial10 |
 | `m3_real_slide/spt.study.json` | a dosed real slide (not in the repository) | the SPT model for 24 h on the 281 mg/kg slide, the coupled baseline of the [performance results](results/2026-11-m3-performance.md) |
@@ -404,13 +404,13 @@ more often than 0.5 s, and 1.0 s and 2.0 s are not reliably better. The looser l
 matters most, because `linear_rtol` sets the tolerances of the nonlinear solve and the window of
 the positivity clamp as well as the linear solve.
 
-The time integration is BDF2, which is slidesim's default and, for a study with cells, currently
-the only option. Asking for another one in `solver.petsc_options` either does nothing (an option
-there is written without the field's prefix, so `-ged_ts_bdf_order 1` arrives as
-`-ged_ged_ts_bdf_order 1` and is dropped in silence) or, written correctly as `-ts_bdf_order 1`,
-ends the run partway through the second split step: the time means handed to the cells go through
-the mass balance's own check of the time steps, which only BDF2 passes, and that call site is not
-guarded the way the mass balance itself is. Both are described in
+The time integration is BDF2, which is slidesim's default and, measured against backward Euler on
+this study, the better of the two: order 1 takes 17 % more linear solves, 3 % more applications of
+the preconditioner, 10 % more arithmetic and 60 % more preconditioner builds, and reports no mass
+balance. Backward Euler is asked for with `-ts_bdf_order 1` in `solver.petsc_options`, written
+without the field's prefix, which the solver adds itself. Until this branch neither half of that
+worked: the prefixed form was dropped in silence, and the bare form ended any study with cells
+partway through the second split step. Both defects and the measurement are in
 [what the run costs](results/2026-12-vessels-ged-runtime.md).
 
 The cost is not spread evenly over the run. Every step whose solve has to be taken

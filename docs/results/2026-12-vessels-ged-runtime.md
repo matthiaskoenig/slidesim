@@ -34,12 +34,16 @@ Verdict:
 - **Three settings together took the start from 424 to 181 s**: 16 processes instead of 4,
   `linear_rtol` 1e-4 instead of 1e-6, and a step of 0.5 s instead of 0.1 s. The cost of all three
   together is 0.08 % in the mass of the field at t = 5 s.
-- **Every run here is BDF2, and a study cannot currently ask for anything else.** Options in
-  `solver.petsc_options` are written without the field's prefix, because the problem adds it, so
-  the `-ged_ts_bdf_order 1` this study carried for weeks reached PETSc as
-  `-ged_ged_ts_bdf_order 1` and did nothing at all. Written correctly the run dies at the second
-  split step, because the time means the cells are given go through the same check as the mass
-  balance and that check is not guarded. Both are slidesim defects, below.
+- **Every run here is BDF2, and the study keeps it that way because BDF2 is better.** Two
+  slidesim defects, both fixed in this branch and described below, had hidden the question for
+  weeks: `solver.petsc_options` takes options without the field's prefix, so the
+  `-ged_ts_bdf_order 1` this study carried reached PETSc as `-ged_ged_ts_bdf_order 1` and did
+  nothing, and written correctly it made any study with cells die at the second split step. With
+  both fixed, backward Euler was measured on this study for the first time, twice, bit
+  reproducible: 503 linear solves against 430, 29,527 applications of the preconditioner against
+  28,647, 1.51e11 flop against 1.37e11, 23 shortened attempts against 17, 32 preconditioner
+  builds against 20, and no mass balance at all, which is what order 1 has always reported. BDF2
+  wins on every count, so the study carries no integration option.
 - **The rest of the cost is the coarse grid of the preconditioner, and 85 % of that is one
   triangular solve.** `gamg` stops coarsening at 5,000 equations by default and hands the result
   to an LU per block, which is 1.61e11 of the 1.89e11 flop the preconditioner spends in a 120 s
@@ -145,19 +149,23 @@ nonlinear tolerances and the positivity clamp window as well as the linear solve
 has an optimum rather than a trend: 0.1 s pays for more steps, 0.25 s and below recover more
 often than 0.5 s does, and 1.0 s and 2.0 s are not reliably better.
 
-## Two defects this study found
+## Two defects this study found, both fixed here
 
-**`solver.petsc_options` takes options without the field's prefix, and a wrong one is accepted in
+**`solver.petsc_options` took options without the field's prefix, and a wrong one was accepted in
 silence.** `Problem::new` passes the string to `OptionsScope::new(&prefix, ...)`, which prepends
 `<field id>_` itself, so a study writes `-ts_bdf_order 1` and not `-ged_ts_bdf_order 1`. This
 study carried the prefixed form, which reached PETSc as `-ged_ged_ts_bdf_order 1`. Nothing
 reported it. The run was bit identical to one with no options at all: `MatSolve` 28,647 calls,
 `KSPSolve` 430, `PCApply` 28,647, 1.37e11 flop, 11 recovered, 17 shortened, 20 builds and the
-same mass, in both. PETSc has `-options_left` for exactly this, and the study path should either
-place every option it is given or say which one it could not.
+same mass, in both. `OptionsScope::new` now refuses an option which already carries the prefix it
+adds, and names the bare form to write instead, so the mistake stops the run at the point it is
+made. A sweep for the same mistake found a third instance, the Courant limit of the high Peclet
+channel test in `crates/slidesim/tests/driven.rs`, which had been dead for as long; the two
+places which documented the prefixed form, `docs/methods/transport.md` and `docs/examples.md`,
+were wrong with it.
 
-**A study with cells cannot change its time integration at all.** Written correctly,
-`-ts_bdf_order 1` does reach the solver, and the run then dies partway through the second split
+**A study with cells could not change its time integration at all.** Written correctly,
+`-ts_bdf_order 1` does reach the solver, and the run then died partway through the second split
 step on every process:
 
 ```
@@ -165,14 +173,15 @@ error: unsupported: the mass balance over an interval does not follow the time s
 a stage at t = 1.5 s with the shift 2, where the history points give 3
 ```
 
-`Integral` reconstructs the start of a step from the stage with the two point BDF2 coefficients,
-compares the `a0` it derives against the shift the time stepper used, and marks itself broken when
-they disagree, which under BDF of order 1 they always do. `Problem::interval_balance` guards
-against that: it returns early when `without_interval_balance` is set, and the simulation turns
-that into a `null` mass balance, which is the documented behaviour. `Problem::time_means` runs the
-same `integral.check()` with no such guard, and the time means are what the cells are driven with,
-so any study with cells and any option that changes the integration fails. Both call sites are in
-`crates/pde/src/problem.rs`; only one of them is guarded.
+`Integral` reconstructed the start of a step from the stage with the two point BDF2 coefficients
+whenever two history points existed, compared the `a0` it derived against the shift the time
+stepper reported, and marked itself broken when they disagreed, which under BDF of order 1 they
+always do: the stepper keeps the same two history points and takes `a_2 = 0`. The order is the
+stepper's, not the history's. `Integral::stage` now picks the weights whose `a_0` is the shift the
+step reports, and with `a_2 = 0` every two point recurrence in it collapses exactly onto the one
+point form, so the reconstruction is right for both orders and the check passes. Guarding the
+check instead would have been wrong: `Problem::time_means` is what the cells are driven with, so
+it has to return usable numbers, not a `null` the way `Problem::interval_balance` may.
 
 The consequence for this document is that **every measurement in it is BDF2**, including every
 row once labelled backward Euler. Two rows of the old table differed only in that label and

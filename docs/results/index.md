@@ -94,11 +94,14 @@ are not part of CI.
   simulated second; the start is a transient, over once the field has spread from the inflow
   terminals. One pair of terminals 2484 um apart, whose vessels overlap by 513 um, carries 7
   times the fastest flow more than 2 mm away and every element of the mesh above a Courant rate
-  of 1,000 /s. 16 processes, `linear_rtol` 1e-4 and backward Euler together took the start from
+  of 1,000 /s. 16 processes, `linear_rtol` 1e-4 and a step of 0.5 s together took the start from
   424 to 181 s at 0.08 % in the mass of the field; of what is left, 85 % of the preconditioner's
   arithmetic is the triangular solve on its coarse grid, which a coarser `gamg` limit cuts by a
   factor of 9.6. The size of the elements is not a lever, and on a shared machine a single
-  timing is worth little.
+  timing is worth little. The study also found two defects, both fixed here: an option in
+  `solver.petsc_options` which carried the field's prefix was dropped in silence, and the mass
+  balance's reconstruction of a step followed BDF2 only, so any study with cells died under
+  backward Euler.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.
