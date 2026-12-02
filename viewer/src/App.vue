@@ -185,11 +185,15 @@ const generation = ref(0)
  * together, which the element hands over one after the other) is that store's.
  */
 let camGiven = false
+/** The camera was forgotten in this task, and the host is to be told once the task is done. */
+let forgotten = false
 watch(
   () => props.cam,
   (next) => {
     cam.value = next
     camGiven = true
+    // a camera which comes after its store is that store's: nothing forgotten to tell
+    forgotten = false
     setTimeout(() => {
       camGiven = false
     })
@@ -205,11 +209,18 @@ watch(
   },
 )
 
-/** Another store: its mesh is another, the camera of the last one is not its. */
+/**
+ * Another store: its mesh is another, the camera of the last one is not its. The host is told at
+ * the end of the task, unless a camera of its own came with the store meanwhile.
+ */
 function forgetCam(): void {
   if (!cam.value) return
   cam.value = undefined
-  emit('cam', '')
+  forgotten = true
+  queueMicrotask(() => {
+    if (forgotten) emit('cam', '')
+    forgotten = false
+  })
 }
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'

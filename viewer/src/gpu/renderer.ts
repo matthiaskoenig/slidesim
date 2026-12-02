@@ -658,7 +658,7 @@ class WebGPURenderer implements Renderer {
     }
     pass.end()
     gpu.device.queue.submit([encoder.finish()])
-    this.loop.submitted(gpu.device, done)
+    void this.loop.submitted(gpu.device, done)
   }
 
   private emit(event: RendererEvent): void {

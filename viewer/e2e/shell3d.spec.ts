@@ -54,6 +54,18 @@ let boxUrl: string
 let gridUrl: string
 let slabUrl: string
 let turnedUrl: string
+let blockUrl: string
+let solidUrl: string
+let hollowUrl: string
+
+/** A block of 100,000 x 100,000 x 20,000 um, of the tree block's size, in cubes of 20,000 um. */
+const BLOCK = { n: 5, nz: 1, side: 100_000 }
+/** The block in cubes of 2,500 um, whole, and with a cavity under its top layer of cubes. */
+const LAYERED = { n: 40, nz: 8, side: 100_000 }
+const CAVITY: { from: [number, number, number]; to: [number, number, number] } = {
+  from: [10, 10, 6],
+  to: [30, 30, 7],
+}
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell3d-'))
@@ -67,6 +79,12 @@ test.beforeAll(async () => {
   gridUrl = `${server.url}grid/result.zarr`
   slabUrl = `${server.url}slab/result.zarr`
   turnedUrl = `${server.url}turned/result.zarr`
+  await fixtureBox3d(join(dir, 'block1e5'), { ...BLOCK, times: [0, 60], written: 2 })
+  await fixtureBox3d(join(dir, 'solid1e5'), { ...LAYERED, times: [0], written: 1 })
+  await fixtureBox3d(join(dir, 'hollow1e5'), { ...LAYERED, hollow: CAVITY, times: [0], written: 1 })
+  blockUrl = `${server.url}block1e5/result.zarr`
+  solidUrl = `${server.url}solid1e5/result.zarr`
+  hollowUrl = `${server.url}hollow1e5/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -1261,8 +1279,15 @@ test.describe('the 3D view', () => {
     await page.reload()
     await drawn(page, ['field:S'], 0, scene3d('z:240'), 20_000)
     expect(await settled(page)).toBe(fitted)
-    // a resize leaves it
+    // a resize leaves it: compared once the canvas has its new size and a frame of it is drawn
+    const before = await page.locator(CANVAS3D).boundingBox()
     await page.setViewportSize({ width: 1100, height: 760 })
+    await expect
+      .poll(async () => (await page.locator(CANVAS3D).boundingBox())?.width)
+      .not.toBe(before?.width)
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    )
     await drawn(page, ['field:S'], 0, scene3d('z:240'))
     expect(await settled(page)).toBe(fitted)
   })
@@ -1349,3 +1374,113 @@ test.describe('the 3D view', () => {
     }
   }
 })
+
+// What the 3D view tells its host: a camera which comes with another store, in either order of
+// the attributes, is that store's, and the host is not told that it was forgotten.
+test.describe('the 3D view and its host', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('a camera which comes with another store is not forgotten', async ({ page }) => {
+    const slab = `${server.url}slab/result.zarr`
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}`)
+    await page.evaluate(() => {
+      const told: string[] = []
+      Object.assign(window, { told })
+      document.querySelector('slidesim-viewer')?.addEventListener('cam', (event) => {
+        told.push((event as CustomEvent<[string]>).detail[0])
+      })
+    })
+    const told = () => page.evaluate(() => (window as unknown as { told: string[] }).told.splice(0))
+    for (const [first, url, cam, scene, shown] of [
+      ['cam', slab, '32,32,4.7,-90,60,400', 'z:4.7', '32.0,32.0,4.7,-90.0,60.0,400.0'],
+      ['result', boxUrl, FROM_ABOVE, 'z:300', '300.0,300.0,300.0,-90.0,89.4,2400.0'],
+    ] as const) {
+      await page.evaluate(
+        ({ order, store, at }) => {
+          const viewer = document.querySelector('slidesim-viewer')
+          for (const name of order === 'cam' ? ['cam', 'result'] : ['result', 'cam']) {
+            viewer?.setAttribute(name, name === 'cam' ? at : store)
+          }
+        },
+        { order: first, store: url, at: cam },
+      )
+      await drawn(page, ['field:S'], 0, scene3d(scene), 20_000)
+      expect(await settled(page)).toBe(shown)
+      // the host's camera is not taken back: no default view told (at most the camera shown, in
+      // the form of the URL)
+      for (const text of await told()) expect(text).toBe(shown)
+    }
+  })
+})
+
+// The 3D view of a mesh of the size of the tree block (1e5 um), whose coordinates the GPU holds
+// relative to the mesh's centre: the cut face shows the field of the plane, a pick lands on the
+// plane, and the edges of the faces behind the front faces stay hidden at the overview.
+test.describe('the 3D view at 1e5 um', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('the cut is the slice and a pick lands on the plane', async ({ page }) => {
+    const cam = '50000,50000,12345.6,-90,89.4,200000'
+    await open3d(page, blockUrl, `&cam=${cam}&slice=z:12345.6`, scene3d('z:12345.6'))
+    const above = orbitOf(cam)
+    const S = (p: Vec3) => box3dField('S', ...p, 0)
+    // inside the Kuhn triangles of the cubes of 20,000 um, off their edges
+    const points: Vec3[] = []
+    for (let i = 1; i < 4; i++) {
+      for (let j = 1; j < 4; j++) points.push([20_000 * i + 5_333, 20_000 * j + 13_333, 12345.6])
+    }
+    expect(await worstColour(page, above, points, S)).toBeLessThanOrEqual(2)
+    // a click on the cut face pins its point: exactly on the plane, within the pixel's um
+    const target: Vec3 = [30123.4, 50321.7, 12345.6]
+    await page.mouse.click(...(await toPage(page, above, target)))
+    await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,12345\.6(&|$)/)
+    const pinned = (param(page, 'pins') ?? '').split(',').map(Number) as Vec3
+    const reach = await pixelUm(page, above, target)
+    expect(Math.abs(pinned[0] - target[0])).toBeLessThanOrEqual(reach + 0.05)
+    expect(Math.abs(pinned[1] - target[1])).toBeLessThanOrEqual(reach + 0.05)
+    const course = page.locator('.course .point')
+    await expect(course).toHaveCount(2)
+    for (let t = 0; t < 2; t++) {
+      relative1e6(
+        Number(await course.nth(t).getAttribute('data-value')),
+        box3dField('S', ...pinned, t),
+      )
+    }
+  })
+
+  test('edges behind the front faces stay hidden at the overview', async ({ page }, testInfo) => {
+    // the block with a cavity under its top layer of cubes, 2,500 um below the top face, against
+    // the whole block: the cavity's floor and walls face the eye, behind the top face, and
+    // nothing of them (their edges) may show through, with the clip off and with the cut above
+    // the cavity
+    for (const [query, scene] of [
+      ['&clip=off', '3d:off'],
+      ['&slice=z:18000', scene3d('z:18000')],
+    ] as const) {
+      await open3d(page, solidUrl, query, scene)
+      const solid = await shot3d(page)
+      const cam = await settled(page)
+      await open3d(page, hollowUrl, query, scene)
+      expect(await settled(page)).toBe(cam)
+      const hollow = await shot3d(page)
+      let differ = 0
+      for (let k = 0; k < solid.data.length; k += 4) {
+        if (diffAt(solid, hollow, k) > 2) differ++
+      }
+      if (differ > 0) {
+        const name = scene.replaceAll(':', '-')
+        await writeFile(testInfo.outputPath(`solid-${name}.png`), PNG.sync.write(solid))
+        await writeFile(testInfo.outputPath(`hollow-${name}.png`), PNG.sync.write(hollow))
+      }
+      // the cavity's lines would differ along their length (hundreds of pixels); the GPU's slice
+      // appends the segments of the cut in no fixed order, so that where its translucent edges
+      // cross, a pixel or two may blend by a few units otherwise
+      expect(differ, `pixels of the cavity through the top face, ${query}`).toBeLessThanOrEqual(8)
+    }
+  })
+})
+
+/** The largest difference of a channel of two pictures at the byte `k` of a pixel. */
+function diffAt(a: PNG, b: PNG, k: number): number {
+  return Math.max(...[0, 1, 2].map((c) => Math.abs((a.data[k + c] ?? 0) - (b.data[k + c] ?? 0))))
+}

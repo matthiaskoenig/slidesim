@@ -1018,3 +1018,29 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     })
   })
 })
+
+test.describe('the 3D renderer: what it counts', () => {
+  test('only the picks of points in the canvas are read', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', nodal(fx))
+    await look(page, DOWN)
+    await clip(page, { axis: 2, position: 500 }, OFF)
+    const stats = () =>
+      page.evaluate(async () => {
+        const path = '/src/gpu3d/renderer3d.ts'
+        const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+        return module.renderer3dStats()
+      })
+    // one frame of picks only: one point in the canvas, two outside it
+    const before = await stats()
+    const points = await page.evaluate((ps) => window.harness3d.picks(ps), [
+      [400.5, 300.5],
+      [-20, 300],
+      [400, 5000],
+    ] as [number, number][])
+    expect(points[0]).toBeDefined()
+    const after = await stats()
+    expect(after.picks - before.picks).toBe(1)
+    expect(after.frames).toBe(before.frames)
+  })
+})

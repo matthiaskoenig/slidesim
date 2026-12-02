@@ -245,7 +245,8 @@ export class Line3dLayer {
     render.setPipeline(pipeline)
     render.setBindGroup(0, bindGroup)
     if (this.indirect) render.drawIndirect(this.indirect, 0)
-    else render.draw(6, this.count)
+    // an edge: a quad on each of its sides
+    else render.draw(12, this.count)
   }
 
   destroy(): void {

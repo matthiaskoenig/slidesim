@@ -172,15 +172,26 @@ export async function createRenderer3d(canvas: HTMLCanvasElement): Promise<Rende
   return renderer
 }
 
+/** The frames whose times `stats` keeps, the newest. */
+const FRAME_TIMES = 256
+
 /**
- * What the 3D renderers of the page did: the frames drawn to a canvas and the picks read, for the
- * tests (a pick of the picture on the screen draws no frame).
+ * What the 3D renderers of the page did, for the tests and the timing gates: the frames drawn to
+ * a canvas, the picks read of points in a canvas (a pick of the picture on the screen draws no
+ * frame), and the times of the newest frames drawn to a canvas, ms from the start of the frame's
+ * work (its animation frame) to the GPU having done it.
  */
-const stats = { frames: 0, picks: 0 }
+const stats = { frames: 0, picks: 0, frameMs: [] as number[] }
 
 /** `stats`, as they are now. */
-export function renderer3dStats(): { frames: number; picks: number } {
-  return { ...stats }
+export function renderer3dStats(): { frames: number; picks: number; frameMs: number[] } {
+  return { ...stats, frameMs: [...stats.frameMs] }
+}
+
+/** A frame drawn to a canvas took `ms`. */
+function timed(ms: number): void {
+  stats.frameMs.push(ms)
+  if (stats.frameMs.length > FRAME_TIMES) stats.frameMs.shift()
 }
 
 /** What a pick read: the point (none: the page there), and the orbit of its frame. */
@@ -592,6 +603,7 @@ class WebGPURenderer3d implements Renderer3d {
   }
 
   private render(): void {
+    const started = performance.now()
     const gpu = this.gpu
     // lost: the waiting requests are served once the device is back and drawn again
     if (!gpu || this.destroyed) return
@@ -639,10 +651,10 @@ class WebGPURenderer3d implements Renderer3d {
       const canvas = this.context.canvas
       const frame = this.frameOf(canvas.width, canvas.height, centre, at)
       gpu.pass.prepare(frame.surface)
-      const read = this.encodePicks(gpu, encoder, frame, done)
+      const picks = this.encodePicks(gpu, encoder, frame, done)
       gpu.device.queue.submit([encoder.finish()])
-      stats.picks += read ? done.length : 0
-      this.loop.submitted(gpu.device, done, read?.())
+      stats.picks += picks?.count ?? 0
+      void this.loop.submitted(gpu.device, done, picks?.read())
       return
     }
     if (slice && at) {
@@ -683,23 +695,26 @@ class WebGPURenderer3d implements Renderer3d {
       }
     }
     pass.end()
-    const read = this.encodePicks(gpu, encoder, frame, done)
-    stats.picks += done.filter((request) => request.job).length
+    const picks = this.encodePicks(gpu, encoder, frame, done)
+    stats.picks += picks?.count ?? 0
     gpu.device.queue.submit([encoder.finish()])
-    this.loop.submitted(gpu.device, done, read?.())
+    void this.loop.submitted(gpu.device, done, picks?.read()).then((ok) => {
+      if (ok) timed(performance.now() - started)
+    })
   }
 
   /**
    * The picks among `done`, drawn at their pixels into the picks' target (the depth and id of
-   * what each shows) and copied to a read-back; its read, once the frame is submitted: the
-   * points, one per request (none for a draw).
+   * what each shows) and copied to a read-back: how many are of points in the canvas (none: no
+   * pass), and the read, once the frame is submitted, of the points, one per request (none for a
+   * draw).
    */
   private encodePicks(
     gpu: Gpu,
     encoder: GPUCommandEncoder,
     frame: Frame,
     done: FrameRequest<PickJob, Seen>[],
-  ): (() => Promise<(Seen | undefined)[]>) | undefined {
+  ): { count: number; read: () => Promise<(Seen | undefined)[]> } | undefined {
     const { width, height } = frame
     /** The texel of the canvas of each request, and its column of the picks' target. */
     const texels: (readonly [number, number])[] = []
@@ -741,25 +756,28 @@ class WebGPURenderer3d implements Renderer3d {
       { buffer: read, bytesPerRow: PICK_ROW_BYTES },
       [texels.length, 1],
     )
-    return () =>
-      read.mapAsync(GPUMapMode.READ).then(
-        () => {
-          const data = new Float32Array(read.getMappedRange())
-          const points = columns.map((k, i): Seen | undefined => {
-            const texel = texels[k]
-            // a draw reads nothing; a pick outside the canvas, the page
-            if (!texel) return done[i]?.job ? { point: undefined, orbit: frame.orbit } : undefined
-            const [z = 1, id = PICKED.none] = data.subarray(2 * k, 2 * k + 2)
-            return { point: this.picked(frame, texel, z, id), orbit: frame.orbit }
-          })
-          read.destroy()
-          return points
-        },
-        (error: unknown) => {
-          read.destroy()
-          throw error
-        },
-      )
+    return {
+      count: texels.length,
+      read: () =>
+        read.mapAsync(GPUMapMode.READ).then(
+          () => {
+            const data = new Float32Array(read.getMappedRange())
+            const points = columns.map((k, i): Seen | undefined => {
+              const texel = texels[k]
+              // a draw reads nothing; a pick outside the canvas, the page
+              if (!texel) return done[i]?.job ? { point: undefined, orbit: frame.orbit } : undefined
+              const [z = 1, id = PICKED.none] = data.subarray(2 * k, 2 * k + 2)
+              return { point: this.picked(frame, texel, z, id), orbit: frame.orbit }
+            })
+            read.destroy()
+            return points
+          },
+          (error: unknown) => {
+            read.destroy()
+            throw error
+          },
+        ),
+    }
   }
 
   /** The point of the frame's texel `(x, y)` of depth `z`, on what `id` says it shows. */
