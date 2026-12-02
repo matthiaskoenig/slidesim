@@ -78,8 +78,9 @@ bar** above the time bar chooses the axis (each axis keeps the position it was l
 chosen yet opens at its middle) and moves the plane: its slider over the mesh's extent on the axis
 (an arrow key moves it by a hundredth of the extent, with Shift by 0.1 um, Page Up and Down by a
 tenth, Home and End to the bounds) and a field for the exact position, um to 0.1 um. The picture's
-axes are the other two in increasing order (y and z on a slice across x), the second drawn
-downwards as y of a slide.
+axes are the other two in increasing order (y and z on a slice across x): on a slice across z, x
+to the right and y downwards as on a 2D result; across x or y, z points upwards, so that a slab
+stands as it lies.
 
 Everything of 2D is there on the slice: the fields exact (P1 on each cut tetrahedron), a cell
 value flat over the cut of its tetrahedron, the edges of the cut (where the plane crosses the

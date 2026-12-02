@@ -126,8 +126,12 @@ if (box && props.slice !== undefined && sliceText.value !== props.slice) {
 }
 /** The slice's axis: what the cells of the pinned points depend on (not its position). */
 const sliceAxis = computed(() => plane.value?.axis ?? 2)
-/** The tetrahedra a slice cut, once settled: none says so over the canvas. */
+/** The tetrahedra the slice shown cuts, once settled: none says so over the canvas. */
 const sliceSlots = ref<number>()
+// another plane: unknown until its slice settles, so that no note of the last one stays
+watch(plane, () => {
+  sliceSlots.value = undefined
+})
 
 // the cell at a point: the triangle under it, or the tetrahedron at a 3D point
 const locator = dimension === 2 ? new Locator(mesh) : undefined

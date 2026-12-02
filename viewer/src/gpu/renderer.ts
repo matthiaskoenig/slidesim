@@ -118,6 +118,8 @@ export { WebGPUUnavailableError }
 
 /** The samples per pixel. */
 const SAMPLES = 4
+/** How long a failed slice waits to tell a lost device (whose restore draws again), ms. */
+const LOSS_WAIT_MS = 1000
 /** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
 export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
 
@@ -155,8 +157,19 @@ interface Gpu {
   edges?: LineLayer | undefined
   tags: Map<string, LineLayer>
   target?: GPUTexture | undefined
-  /** A 3D mesh: its slicer (shared), this renderer's colours, the slicer's version bound. */
-  slice?: { mesh: Mesh; slicer: GpuSlicer; colours: GpuSliceColours; version: number } | undefined
+  /**
+   * A 3D mesh: its slicer (shared), this renderer's colours, the slicer's version bound, the
+   * removal of its listener.
+   */
+  slice?:
+    | {
+        mesh: Mesh
+        slicer: GpuSlicer
+        colours: GpuSliceColours
+        version: number
+        off: () => void
+      }
+    | undefined
 }
 
 class WebGPURenderer implements Renderer {
@@ -448,7 +461,11 @@ class WebGPURenderer implements Renderer {
     const mesh = this.mesh
     if (mesh?.dimension === 3) {
       const slicer = shareSlicer(gpu.device, mesh)
-      gpu.slice = { mesh, slicer, colours: slicer.colours(), version: -1 }
+      // a plane overtaken by a newer one is drawn while that one is sliced
+      const off = slicer.onSettled(() => {
+        if (!this.destroyed && this.gpu === gpu) this.schedule()
+      })
+      gpu.slice = { mesh, slicer, colours: slicer.colours(), version: -1, off }
       this.bindSlice(gpu)
     } else if (mesh) {
       gpu.positions = storage(gpu.device, 'positions', this.positions)
@@ -566,23 +583,27 @@ class WebGPURenderer implements Renderer {
     if (!gpu || this.destroyed) return
     const slice = gpu.slice
     const plane = this.plane
+    /** A frame of a plane overtaken by this one's, drawn while this one is sliced. */
+    let interim = false
     if (slice && plane && !slice.slicer.isAt(plane)) {
-      // the frame waits for the slice of its plane to settle
+      // the frame of this plane waits for its slice to settle
       slice.slicer.sliceTo(plane).then(
         () => {
           if (!this.destroyed && this.gpu === gpu) this.schedule()
         },
-        // the device went: the restore draws again
-        () => undefined,
+        (error: unknown) => {
+          this.sliceFailed(gpu, error)
+        },
       )
-      return
-    }
-    if (slice && plane && this.settled?.plane !== plane) {
+      if (!slice.slicer.drawable()) return
+      interim = true
+    } else if (slice && plane && this.settled?.plane !== plane) {
       // settled (by this renderer or another of the mesh): told before it is drawn
       this.settled = { plane, slots: slice.slicer.slots }
       this.emit('sliced')
     }
-    const done = this.waiting.splice(0)
+    // the draws asked for are of the plane asked for: an interim frame resolves none
+    const done = interim ? [] : this.waiting.splice(0)
     // far from the origin, the vertices are uploaded again relative to the view (view.ts); a
     // slice's points are relative to the plane's centre, the origin, and stay
     if (!slice && this.view.recentre() && this.mesh) {
@@ -646,6 +667,25 @@ class WebGPURenderer implements Renderer {
     )
   }
 
+  /**
+   * A slice failed: by the loss of the device (the restore draws again), or else its draws fail
+   * with the error, and it is reported.
+   */
+  private sliceFailed(gpu: Gpu, error: unknown): void {
+    const lost = gpu.device.lost.then(() => true)
+    const alive = new Promise<boolean>((done) => {
+      setTimeout(() => {
+        done(false)
+      }, LOSS_WAIT_MS)
+    })
+    void Promise.race([lost, alive]).then((isLost) => {
+      if (isLost || this.destroyed || this.gpu !== gpu) return
+      const failure = error instanceof Error ? error : new Error(String(error))
+      console.error(`The slice of the mesh failed: ${failure.message}`)
+      for (const { reject } of this.waiting.splice(0)) reject(failure)
+    })
+  }
+
   /** The device is gone: a new one, built from the state, then drawn again. */
   private lost(device: GPUDevice, info: GPUDeviceLostInfo): void {
     if (this.destroyed || this.gpu?.device !== device) return
@@ -685,6 +725,7 @@ function releaseSlice(gpu: Gpu): void {
   const slice = gpu.slice
   if (!slice) return
   gpu.slice = undefined
+  slice.off()
   slice.colours.destroy()
   releaseSlicer(gpu.device, slice.mesh)
 }

@@ -2,7 +2,8 @@
 // tags stay on the device, a slice is a few dispatches, and the mesh and line passes draw its
 // buffers with indirect draws (the counts never come back to the CPU but for the fit below). The
 // coordinates are uploaded in f32 relative to the mesh's centre, so the points come out relative
-// to the plane's centre, as the view (view.ts) wants them.
+// to the plane's centre, in the picture's coordinates (plane.ts: z upwards on x and y), as the
+// view (view.ts) wants them.
 //
 // One slicer per mesh and device serves every panel (`shareSlicer`): the mesh, the slots of the
 // cut tetrahedra, the edges of the cut and the cut of the facet tags are on the GPU once. Each
@@ -12,7 +13,7 @@
 // were asked for; when they did not fit, the buffers grow (`version` changes: the passes bind the
 // new ones) and the slice runs again, so a slice settled is never a truncated one.
 import type { FacetTag, Mesh } from '../source/types'
-import type { Axis, SlicePlane } from './plane'
+import { toPicture, type Axis, type SlicePlane } from './plane'
 import { planeAxes, planeRule } from './slice'
 import code from './slice.wgsl?raw'
 
@@ -99,10 +100,13 @@ export class GpuSlicer {
   private readonly tags: Tag[]
   /** The plane of the last dispatch. */
   private plane: SlicePlane = { axis: 2, position: 0 }
-  /** The plane `sliceTo` was asked for last, and the one it settled. */
+  /** The plane `sliceTo` was asked for last, and the one it settled (of `generation` then). */
   private wanted: SlicePlane | undefined
   private settled: SlicePlane | undefined
+  private settledGeneration = -1
   private running: Promise<number> | undefined
+  /** Told when a plane settled while a newer one waits: it is drawable until the next frame. */
+  private readonly settledListeners = new Set<() => void>()
   private destroyed = false
 
   constructor(
@@ -113,6 +117,7 @@ export class GpuSlicer {
     capacity?: number,
   ) {
     this.device = device
+    live.add(this)
     const V = vertices.length / 3
     this.count = cells.length / 4
     const lo = [Infinity, Infinity, Infinity]
@@ -232,17 +237,31 @@ export class GpuSlicer {
 
   /** Whether the slice settled at `plane` and no other is under way. */
   isAt(plane: SlicePlane): boolean {
-    const s = this.settled
-    return !this.running && s?.axis === plane.axis && s.position === plane.position
+    return !this.running && samePlane(this.drawable(), plane)
+  }
+
+  /**
+   * The plane whose fitted slice the buffers hold (none while a slice of another is dispatched
+   * and not read back): what a frame may draw while a newer plane is under way.
+   */
+  drawable(): SlicePlane | undefined {
+    return this.settledGeneration === this.generation ? this.settled : undefined
+  }
+
+  /** Calls `fn` when a plane settled while a newer one waits; returns its removal. */
+  onSettled(fn: () => void): () => void {
+    this.settledListeners.add(fn)
+    return () => this.settledListeners.delete(fn)
   }
 
   /**
    * Slices at `plane` and resolves, once the slice fitted (the buffers grown and the slice made
    * again when it did not), to its slots. A call while one is under way takes its place: both
-   * resolve once the last plane asked for has settled.
+   * resolve once the last plane asked for has settled; the planes between that fitted are drawable
+   * for a frame each (`onSettled`), so that a long drag on a slow device shows where it is.
    */
   sliceTo(plane: SlicePlane): Promise<number> {
-    this.wanted = { axis: plane.axis, position: plane.position }
+    if (!samePlane(this.wanted, plane)) this.wanted = { axis: plane.axis, position: plane.position }
     this.running ??= this.settle().finally(() => {
       this.running = undefined
     })
@@ -251,25 +270,38 @@ export class GpuSlicer {
 
   private async settle(): Promise<number> {
     for (;;) {
+      if (this.gone()) return 0
       const plane = this.wanted ?? this.plane
       this.slice(plane.axis, plane.position)
       const asked = await this.asked()
-      if (this.destroyed) return 0
+      if (this.gone()) return 0
       if (asked > this.capacity) {
         this.grow(asked)
         continue
       }
-      if (this.wanted !== plane) continue
       this.settled = plane
+      this.settledGeneration = this.generation
       this.slots = asked
-      return asked
+      if (samePlane(this.wanted, plane)) return asked
+      // a newer plane waits: the frames of the panels show this one before it is sliced (their
+      // animation frames were asked for first, so they run before this one's)
+      for (const fn of this.settledListeners) fn()
+      await new Promise((done) => {
+        requestAnimationFrame(() => {
+          done(undefined)
+        })
+      })
     }
+  }
+
+  /** Whether `destroy()` was called (a method: read again after an await). */
+  private gone(): boolean {
+    return this.destroyed
   }
 
   /** Dispatches the slice at `x[axis] = position` um (`sliceTo` waits for it to fit). */
   slice(axis: Axis, position: number): void {
     this.plane = { axis, position }
-    this.settled = undefined
     this.generation++
     const relative = position - this.centre[axis]
     const rule = planeRule(this.lowest[axis], this.highest[axis], position)
@@ -359,6 +391,7 @@ export class GpuSlicer {
 
   destroy(): void {
     this.destroyed = true
+    live.delete(this)
     this.release()
     for (const buffer of [
       this.coords,
@@ -668,6 +701,22 @@ export class GpuSliceColours {
   }
 }
 
+/** The slicers made and not destroyed. */
+const live = new Set<GpuSlicer>()
+
+/**
+ * The slicers alive on the page, and the slots each holds: for the tests (the panels of a mesh
+ * share one, which grows when a slice does not fit).
+ */
+export function liveSlicers(): { capacity: number; version: number }[] {
+  return [...live].map((s) => ({ capacity: s.capacity, version: s.version }))
+}
+
+/** Whether `a` and `b` are the same plane. */
+export function samePlane(a: SlicePlane | undefined, b: SlicePlane | undefined): boolean {
+  return !!a && !!b && a.axis === b.axis && a.position === b.position
+}
+
 /** The slicers of the meshes on each device, shared by the renderers which draw them. */
 const shared = new WeakMap<GPUDevice, Map<Mesh, { slicer: GpuSlicer; users: number }>>()
 
@@ -712,11 +761,14 @@ function params(
   return out
 }
 
-/** The in-plane axes of `axis` (slice.ts): the plane's centre is the centre at these. */
+/**
+ * The centre of the picture of the slices on `axis` (plane.ts `toPicture`): the points on the GPU
+ * are relative to it.
+ */
 export function planeCentre(
   centre: readonly [number, number, number],
   axis: 0 | 1 | 2,
 ): [number, number] {
   const [u, w] = planeAxes(axis)
-  return [centre[u] ?? 0, centre[w] ?? 0]
+  return toPicture([centre[u] ?? 0, centre[w] ?? 0], axis)
 }

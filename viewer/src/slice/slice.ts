@@ -322,9 +322,10 @@ export function sliceValues(slice: Slice, nodal: Float64Array): Float64Array {
 }
 
 /**
- * Whether the plane `x[axis] = position` cuts tetrahedron `c`: it has a vertex below and one
- * above, by `rule` (`planeRule` of the mesh's extent on `axis`). A point of the plane on a face
- * between two tetrahedra lies in the cut of the one this is true of.
+ * Whether the slice by `x[axis] = position` draws tetrahedron `c`: as `sliceTets` decides, by
+ * `rule` (`planeRule` of the mesh's extent on `axis`), its cut has three distinct points or more
+ * and an area. A point of the plane on a face between two tetrahedra lies in the cut of the one
+ * this is true of (a tetrahedron which only touches the plane, in a vertex or an edge, has none).
  */
 export function cutsTet(
   vertices: Float64Array,
@@ -334,11 +335,41 @@ export function cutsTet(
   position: number,
   rule: PlaneRule,
 ): boolean {
-  let below = 0
-  for (let k = 0; k < 4; k++) {
-    const raw = (vertices[3 * (cells[4 * c + k] ?? 0) + axis] ?? 0) - position
-    const d = Math.abs(raw) <= rule.tol ? 0 : raw
-    if (rule.mirror ? d <= 0 : d < 0) below++
+  const [u, w] = planeAxes(axis)
+  const index = [0, 1, 2, 3].map((k) => cells[4 * c + k] ?? 0)
+  const d = index.map((v) => {
+    const raw = (vertices[3 * v + axis] ?? 0) - position
+    return Math.abs(raw) <= rule.tol ? 0 : raw
+  })
+  let mask = 0
+  d.forEach((x, k) => {
+    if (rule.mirror ? x <= 0 : x < 0) mask |= 1 << k
+  })
+  // the distinct points around the cut, by their keys, and where they are
+  const keys: string[] = []
+  const xy: number[] = []
+  for (const [la, lb] of PATTERNS[mask] ?? []) {
+    const a = index[la] ?? 0
+    const b = index[lb] ?? 0
+    const da = d[la] ?? 0
+    const db = d[lb] ?? 0
+    const on = db === 0 ? b : da === 0 ? a : -1
+    const key = on >= 0 ? String(on) : `${String(a)},${String(b)}`
+    if (keys.includes(key)) continue
+    keys.push(key)
+    const s = on >= 0 ? 0 : da / (da - db)
+    const from = on >= 0 ? on : a
+    const to = on >= 0 ? on : b
+    for (const x of [u, w]) {
+      const va = vertices[3 * from + x] ?? 0
+      xy.push(va + s * ((vertices[3 * to + x] ?? 0) - va))
+    }
   }
-  return below > 0 && below < 4
+  if (keys.length < 3) return false
+  let area = 0
+  for (let k = 0; k < keys.length; k++) {
+    const j = (k + 1) % keys.length
+    area += (xy[2 * k] ?? 0) * (xy[2 * j + 1] ?? 0) - (xy[2 * j] ?? 0) * (xy[2 * k + 1] ?? 0)
+  }
+  return area !== 0
 }

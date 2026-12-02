@@ -3,10 +3,13 @@
 // `window.slicer`.
 import { acquireDevice } from '../../src/gpu/device'
 import { GpuSlicer, planeCentre, type GpuSliceColours } from '../../src/slice/gpu-slice'
-import type { Axis } from '../../src/slice/plane'
+import { pictureSign, type Axis } from '../../src/slice/plane'
 import type { FacetTag } from '../../src/source/types'
 
-/** A slice read back, in um of the plane (the plane's centre added). */
+/**
+ * A slice read back, in um of the plane's axes (`planeAxes`; the GPU's points are those of the
+ * picture relative to its centre: here the centre added and z, upwards in the picture, back).
+ */
 export interface SliceRead {
   /** The slots the slice asked for (`sliceTo`) and those the buffers hold. */
   slots: number
@@ -32,6 +35,20 @@ export interface SlicerHarness {
   ): Promise<void>
   /** Slices at `x[axis] = position`, coloured by `nodal` and `cells`, read back. */
   slice(axis: Axis, position: number, nodal: number[], cells: number[]): Promise<SliceRead>
+  /**
+   * `sliceTo` of the same plane twice, from two callers (two equal objects, as two panels ask):
+   * the slices dispatched.
+   */
+  twice(axis: Axis, position: number): Promise<number>
+  /**
+   * `sliceTo(first)` and at once `sliceTo(second)`, as a drag does: the planes drawable when the
+   * slicer told its listeners (the first, fitted, while the second waits), and the one settled.
+   */
+  overtaken(
+    axis: Axis,
+    first: number,
+    second: number,
+  ): Promise<{ told: (number | undefined)[]; settled: number | undefined }>
 }
 
 declare global {
@@ -46,9 +63,10 @@ let cellColours: GpuSliceColours | undefined
 /** The facet tags of the mesh. */
 let names: string[] = []
 
-/** `[k, 2]` points relative to the plane's centre, in um of the plane. */
-function absolute(relative: Float32Array, centre: [number, number]): number[] {
-  return Array.from(relative, (v, k) => v + (centre[k % 2] ?? 0))
+/** `[k, 2]` points of the picture relative to its centre, in um of the plane's axes. */
+function absolute(relative: Float32Array, centre: [number, number], axis: Axis): number[] {
+  const sign = pictureSign(axis)
+  return Array.from(relative, (v, k) => (k % 2 === 0 ? v + centre[0] : sign * (v + centre[1])))
 }
 
 window.slicer = {
@@ -87,18 +105,35 @@ window.slicer = {
     const outlines: Record<string, number[]> = {}
     for (const name of names) {
       const outline = s.outline(name)
-      if (outline) outlines[name] = absolute(await s.readSegments(outline), centre)
+      if (outline) outlines[name] = absolute(await s.readSegments(outline), centre, axis)
     }
     return {
       slots,
       capacity: s.capacity,
       fitted,
-      points: absolute(read.points, centre),
+      points: absolute(read.points, centre, axis),
       values: Array.from(read.values),
       cellValues: Array.from(cellRead.values.subarray(0, 2 * read.slots)),
       tets: Array.from(read.tets),
-      edges: absolute(await s.readSegments(s.edges), centre),
+      edges: absolute(await s.readSegments(s.edges), centre, axis),
       outlines,
     }
+  },
+  async twice(axis, position) {
+    if (!slicer) throw new Error('load a mesh first')
+    const before = slicer.generation
+    await Promise.all([slicer.sliceTo({ axis, position }), slicer.sliceTo({ axis, position })])
+    return slicer.generation - before
+  },
+  async overtaken(axis, first, second) {
+    const s = slicer
+    if (!s) throw new Error('load a mesh first')
+    const told: (number | undefined)[] = []
+    const off = s.onSettled(() => told.push(s.drawable()?.position))
+    const a = s.sliceTo({ axis, position: first })
+    const b = s.sliceTo({ axis, position: second })
+    await Promise.all([a, b])
+    off()
+    return { told, settled: s.drawable()?.position }
   },
 }

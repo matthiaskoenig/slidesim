@@ -19,6 +19,7 @@ import {
 } from '../scripts/fixture-result'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { EDGE_STYLE, tagColour } from '../src/gpu/style'
+import { toPicture, type Axis } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
 import { serve, type Served } from '../scripts/serve'
 import { LOBULE_RUN_ENV, LOBULE_TIMES } from './global-setup'
@@ -519,8 +520,12 @@ test.describe('a store of slidesim run', () => {
 test.describe('a 3D store on its slice', () => {
   test.use({ viewport: { width: 800, height: 600 } })
 
-  /** The canvas px of the plane's point (u, w) um. */
-  const px = (page: Page, u: number, w: number) => toPx(page, [u, w])
+  /**
+   * The canvas px of the plane's point (u, w) um, its axes' coordinates (`planeAxes`), on a slice
+   * across `axis` (z, whose picture has y downwards; on x and y z points up).
+   */
+  const px = (page: Page, u: number, w: number, axis: Axis = 2) =>
+    toPx(page, toPicture([u, w], axis))
 
   test('renders_a_slice_of_tetrahedra', async ({ page }, testInfo) => {
     await open(page, boxUrl)
@@ -639,6 +644,32 @@ test.describe('a 3D store on its slice', () => {
     expect((await shot(page)).data.equals(before.data)).toBe(false)
   })
 
+  test('a_slice_which_fails_rejects_its_draws_and_says_so', async ({ page }) => {
+    // not a lost device: the read-back of the slots fails once; the draw of that plane fails with
+    // the error, which the console tells, and the next plane slices as before
+    await open(page, boxUrl)
+    await page.evaluate(() => window.harness.slice(2, 222))
+    expectedErrors = [/The slice of the mesh failed: no read-back/]
+    const failed = await page.evaluate(async () => {
+      const map = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'mapAsync')
+        ?.value as GPUBuffer['mapAsync']
+      GPUBuffer.prototype.mapAsync = function () {
+        GPUBuffer.prototype.mapAsync = map
+        return Promise.reject(new Error('no read-back'))
+      }
+      try {
+        await window.harness.slice(2, 111)
+        return 'resolved'
+      } catch (error) {
+        return String(error)
+      }
+    })
+    expect(failed).toContain('no read-back')
+    expect(errors.some((e) => e.includes('The slice of the mesh failed: no read-back'))).toBe(true)
+    const sliced = await page.evaluate(() => window.harness.slice(2, 333))
+    expect(sliced?.plane).toEqual({ axis: 2, position: 333 })
+  })
+
   test('edges_once_and_walls_on_a_slice', async ({ page }, testInfo) => {
     await open(page, boxUrl)
     // z = 300 um holds a layer of faces: the cut is their triangles, each edge between two
@@ -679,20 +710,20 @@ test.describe('a 3D store on its slice', () => {
       [L, L / 3],
       [L / 4, L],
     ] as const) {
-      const [bx, by] = await px(page, u, w)
+      const [bx, by] = await px(page, u, w, 0)
       expect(
         near(inPlane, bx, by, 2, tagColour('central_wall')),
         `${String(u)},${String(w)}`,
       ).toBeLessThanOrEqual(3)
     }
-    const [mx, my] = await px(page, L / 2, L / 2)
+    const [mx, my] = await px(page, L / 2, L / 2, 0)
     expect(near(inPlane, mx, my, 4, tagColour('central_wall'))).toBeGreaterThan(40)
     // and portal_wall at x = 0, the lowest bound, alike
     await page.evaluate(() => window.harness.slice(0, 0))
     const low = await shot(page)
-    const [px0, py0] = await px(page, L / 2, 0)
+    const [px0, py0] = await px(page, L / 2, 0, 0)
     expect(near(low, px0, py0, 2, tagColour('portal_wall'))).toBeLessThanOrEqual(3)
-    const [qx, qy] = await px(page, L / 2, L / 2)
+    const [qx, qy] = await px(page, L / 2, L / 2, 0)
     expect(near(low, qx, qy, 4, tagColour('portal_wall'))).toBeGreaterThan(40)
   })
 })

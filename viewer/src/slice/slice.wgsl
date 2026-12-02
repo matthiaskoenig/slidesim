@@ -128,11 +128,17 @@ fn edge_point(a: u32, b: u32, da: f32, db: f32) -> vec3u {
   return vec3u(a, b, bitcast<u32>(da / (da - db)));
 }
 
-fn in_plane(p: vec3u, uv: vec2u) -> vec2f {
+/**
+ * The point `p` in the picture of the slices on `axis` (plane.ts): its in-plane axes, the second
+ * negated on x and y (z upwards).
+ */
+fn in_plane(p: vec3u, axis: u32) -> vec2f {
+  let uv = plane_axes(axis);
   let t = bitcast<f32>(p.z);
   let a = vec2f(coord(p.x, uv.x), coord(p.x, uv.y));
   let b = vec2f(coord(p.y, uv.x), coord(p.y, uv.y));
-  return a + t * (b - a);
+  let q = a + t * (b - a);
+  return vec2f(q.x, select(-q.y, q.y, axis == 2u));
 }
 
 fn cross2(a: vec2f, b: vec2f) -> f32 {
@@ -230,13 +236,14 @@ fn slice_tets(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
   if (m < 3u) {
     return;
   }
-  // in the plane; points of other edges which f32 puts at the same place count once
-  let uv = plane_axes(params.axis);
+  // in the picture. Points of different edges which f32 puts at the same place count once: on
+  // the GPU only (the CPU slice, in f64, keeps them apart). It can turn a near-degenerate quad
+  // into a triangle or drop a cut of no area in f32: never a triangle of no area drawn.
   var xy: array<vec2f, 4>;
   var kept: array<vec3u, 4>;
   var q = 0u;
   for (var k = 0u; k < m; k++) {
-    let p = in_plane(pts[k], uv);
+    let p = in_plane(pts[k], params.axis);
     var same = false;
     for (var j = 0u; j < q; j++) {
       if (all(xy[j] == p)) {
@@ -499,7 +506,6 @@ fn facet_emit(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
   if (f >= facet_params.count) {
     return;
   }
-  let uv = plane_axes(facet_params.axis);
   for (var which = 0u; which < 4u; which++) {
     let c = facet_candidate(f, which);
     if (!c.ok) {
@@ -514,7 +520,7 @@ fn facet_emit(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups
       continue;
     }
     let i = atomicAdd(&line_args[1], 1u);
-    line_points[2u * i] = in_plane(c.p, uv);
-    line_points[2u * i + 1u] = in_plane(c.q, uv);
+    line_points[2u * i] = in_plane(c.p, facet_params.axis);
+    line_points[2u * i + 1u] = in_plane(c.q, facet_params.axis);
   }
 }

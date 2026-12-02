@@ -159,6 +159,10 @@ export function box3dCells(x: number, y: number, z: number, t: number): number {
 export interface Box3dOptions {
   /** Cubes per side: `6 n^3` tetrahedra on `(n + 1)^3` vertices. */
   n: number
+  /** Cubes along z instead of `n`: a slab of `6 n^2 nz` tetrahedra, `nz BOX3D_SIDE / n` high. */
+  nz?: number
+  /** Turned about the vertical axis through the box's centre by this angle, radians. */
+  turn?: number
   /** The output times in s. */
   times: number[]
   /** The number of times written. */
@@ -167,25 +171,32 @@ export interface Box3dOptions {
 
 /**
  * The tetrahedra of `fixtureBox3d`: the cube `[0, BOX3D_SIDE]^3` um in `n^3` cubes of 6 Kuhn
- * tetrahedra each, the vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; `[V, 3]`
- * vertices, `[N, 4]` cells and the `[N, 3]` centroids of the cells.
+ * tetrahedra each (`nz` layers of them: a slab), the vertex `(i, j, k)` numbered
+ * `i + (n + 1) (j + (n + 1) k)`, turned by `turn` about the vertical axis through the centre;
+ * `[V, 3]` vertices, `[N, 4]` cells and the `[N, 3]` centroids of the cells.
  */
-export function box3dMesh(n: number): {
+export function box3dMesh(
+  n: number,
+  nz = n,
+  turn = 0,
+): {
   vertices: Float64Array
   cells: Uint32Array
   centroids: Float64Array
 } {
   const m = n + 1
   const h = BOX3D_SIDE / n
-  const V = m * m * m
-  const N = 6 * n * n * n
+  const V = m * m * (nz + 1)
+  const N = 6 * n * n * nz
   const vertices = new Float64Array(3 * V)
-  for (let k = 0; k < m; k++) {
+  const [cos, sin, c0] = [Math.cos(turn), Math.sin(turn), BOX3D_SIDE / 2]
+  for (let k = 0; k <= nz; k++) {
     for (let j = 0; j < m; j++) {
       for (let i = 0; i < m; i++) {
         const v = 3 * (i + m * (j + m * k))
-        vertices[v] = i * h
-        vertices[v + 1] = j * h
+        const [x, y] = [i * h - c0, j * h - c0]
+        vertices[v] = turn === 0 ? i * h : c0 + cos * x - sin * y
+        vertices[v + 1] = turn === 0 ? j * h : c0 + sin * x + cos * y
         vertices[v + 2] = k * h
       }
     }
@@ -204,7 +215,7 @@ export function box3dMesh(n: number): {
   const cells = new Uint32Array(4 * N)
   const centroids = new Float64Array(3 * N)
   let c = 0
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k < nz; k++) {
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < n; i++) {
         const a = i + m * (j + m * k)
@@ -236,14 +247,14 @@ export function box3dMesh(n: number): {
  * (x = 0) and `central_wall` (x = BOX3D_SIDE). `n = 70` gives 2,058,000 tetrahedra.
  */
 export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
-  const { n, times, written } = options
+  const { n, times, written, nz = n, turn = 0 } = options
   if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
     throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
   }
-  const { vertices, cells, centroids } = box3dMesh(n)
+  const { vertices, cells, centroids } = box3dMesh(n, nz, turn)
   const m = n + 1
-  const V = m * m * m
-  const N = 6 * n * n * n
+  const V = m * m * (nz + 1)
+  const N = 6 * n * n * nz
   const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
   return writeStore(dir, {
     dimension: 3,
@@ -251,8 +262,8 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
     cells,
     element,
     tags: [
-      { name: 'central_wall', facets: box3dWall(n, n) },
-      { name: 'portal_wall', facets: box3dWall(n, 0) },
+      { name: 'central_wall', facets: box3dWall(n, n, nz) },
+      { name: 'portal_wall', facets: box3dWall(n, 0, nz) },
       { name: 'tissue', cells: Uint32Array.from({ length: N }, (_, i) => i) },
     ],
     times,
@@ -279,15 +290,15 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
 }
 
 /**
- * The faces of `box3dMesh(n)` in the plane x = i L / n: the two triangles of each square, split
- * along the diagonal from its lowest corner to its highest as the tetrahedra split it; `[2 n^2, 3]`
- * vertex indices, each row ascending, the rows ascending.
+ * The faces of `box3dMesh(n, nz)` in the plane x = i L / n: the two triangles of each square,
+ * split along the diagonal from its lowest corner to its highest as the tetrahedra split it;
+ * `[2 n nz, 3]` vertex indices, each row ascending, the rows ascending.
  */
-export function box3dWall(n: number, i: number): Uint32Array {
+export function box3dWall(n: number, i: number, nz = n): Uint32Array {
   const m = n + 1
-  const out = new Uint32Array(6 * n * n)
+  const out = new Uint32Array(6 * n * nz)
   let f = 0
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k < nz; k++) {
     for (let j = 0; j < n; j++) {
       const a = i + m * (j + m * k)
       out.set([a, a + m, a + m + m * m], 3 * f++)

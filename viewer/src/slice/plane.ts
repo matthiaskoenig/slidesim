@@ -2,7 +2,10 @@
 // and the element's attribute it is `slice=z:150` (the axis by name, the position rounded to
 // 0.1 um). A position is clamped to the mesh's bounds on its axis; a 3D result opens on the
 // plane z at mid-height. The picture of a slice is 2D: its axes are the other two in increasing
-// order (slice.ts `planeAxes`), the second drawn downwards as y in the slide frame.
+// order (slice.ts `planeAxes`), drawn as the view draws a 2D mesh (its second axis downwards, as y
+// in the slide frame). On a slice across x or y that second axis is z, which reads naturally
+// upwards: the picture's coordinate there is minus z (`pictureSign`). The probe, the pins and the
+// view take points of the picture; `onPlane` and `inPlane` turn them into 3D points and back.
 import type { Bounds } from '../gpu/geometry'
 import { planeAxes } from './slice'
 
@@ -81,27 +84,49 @@ export function sliceFromUrl(text: string | null | undefined, box: Box3): SliceP
   return plane ? clampSlice(plane, box) : defaultSlice(box)
 }
 
+/**
+ * The sign of the picture's second coordinate on the slices across `axis`: -1 where it is z (on x
+ * and y: z upwards), 1 on z (y downwards, as in 2D).
+ */
+export function pictureSign(axis: Axis): 1 | -1 {
+  return axis === 2 ? 1 : -1
+}
+
+/** The point of the picture of the plane's point `uw` (its axes' coordinates, `planeAxes`). */
+export function toPicture(uw: readonly [number, number], axis: Axis): [number, number] {
+  // 0 - w: no -0
+  return [uw[0], pictureSign(axis) === 1 ? uw[1] : 0 - uw[1]]
+}
+
+/** The plane's point (its axes' coordinates) of the picture's point `xy`. */
+export function fromPicture(xy: readonly [number, number], axis: Axis): [number, number] {
+  return toPicture(xy, axis)
+}
+
 /** The box of the picture of the slices on `axis`: the box's extent on the other two axes. */
 export function planeBounds(box: Box3, axis: Axis): Bounds {
   const [u, w] = planeAxes(axis)
-  return { min: [box.min[u] ?? 0, box.min[w] ?? 0], max: [box.max[u] ?? 0, box.max[w] ?? 0] }
+  const [lo, hi] = [box.min[w] ?? 0, box.max[w] ?? 0]
+  const [y0, y1] = pictureSign(axis) === 1 ? [lo, hi] : [0 - hi, 0 - lo]
+  return { min: [box.min[u] ?? 0, y0], max: [box.max[u] ?? 0, y1] }
 }
 
-/** The point of the picture `uw` (um) on `plane`, in 3D. */
+/** The 3D point on `plane` of the picture's point `xy` (um). */
 export function onPlane(
-  uw: readonly [number, number],
+  xy: readonly [number, number],
   plane: SlicePlane,
 ): [number, number, number] {
   const [u, w] = planeAxes(plane.axis)
+  const [pu, pw] = fromPicture(xy, plane.axis)
   const out: [number, number, number] = [0, 0, 0]
   out[plane.axis] = plane.position
-  out[u] = uw[0]
-  out[w] = uw[1]
+  out[u] = pu
+  out[w] = pw
   return out
 }
 
-/** The point of the picture of `axis` where the 3D point `p` lies (projected along the axis). */
+/** The picture's point of the slices on `axis` where the 3D point `p` lies (along the axis). */
 export function inPlane(p: readonly number[], axis: Axis): [number, number] {
   const [u, w] = planeAxes(axis)
-  return [p[u] ?? 0, p[w] ?? 0]
+  return toPicture([p[u] ?? 0, p[w] ?? 0], axis)
 }

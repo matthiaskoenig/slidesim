@@ -9,7 +9,10 @@ import {
   clampSlice,
   defaultSlice,
   formatSlice,
+  inPlane,
+  onPlane,
   parseSlice,
+  planeBounds,
   sliceFromUrl,
 } from '../src/slice/plane'
 import {
@@ -235,13 +238,22 @@ describe('slice_through_vertices_edges_faces', () => {
     })
   }
 
-  it('cutsTet: the tetrahedra of the triangles, none above a face in the plane', () => {
-    const slice = sliceTets(vertices, cells, 2, 0.5 * L)
-    const drawn = new Set(slice.tet)
-    for (let c = 0; c < cells.length / 4; c++) {
-      if (drawn.has(c))
-        expect(cutsTet(vertices, cells, c, 2, 0.5 * L, planeRule(0, L, 0.5 * L))).toBe(true)
+  it('cutsTet: exactly the tetrahedra sliceTets draws, none of those which only touch the plane', () => {
+    // through faces (0.5 L), between layers (0.37 L), at the bounds (the mirror rule at 0)
+    for (const axis of [0, 1, 2] as const) {
+      for (const position of [0.5 * L, 0.37 * L, L, 0]) {
+        const drawn = new Set(sliceTets(vertices, cells, axis, position).tet)
+        const rule = planeRule(0, L, position)
+        for (let c = 0; c < cells.length / 4; c++) {
+          expect(cutsTet(vertices, cells, c, axis, position, rule), String(c)).toBe(drawn.has(c))
+        }
+      }
     }
+    // an edge in the plane, the other two vertices below: it touches the plane, is not drawn
+    const touching = Float64Array.from([0, 0, 0, 1, 0, 0, 0, 1, -1, 0, -1, -1, 0, 0, 5])
+    const tet = Uint32Array.of(0, 1, 2, 3)
+    expect(sliceTets(touching, tet, 2, 0).triangles.length).toBe(0)
+    expect(cutsTet(touching, tet, 0, 2, 0, planeRule(-1, 5, 0))).toBe(false)
   })
 })
 
@@ -257,6 +269,16 @@ describe('slice_position_is_clamped', () => {
     expect(clampSlice({ axis: 1, position: NaN }, box)).toEqual({ axis: 1, position: L / 2 })
     expect(sliceFromUrl('z:-5', box)).toEqual({ axis: 2, position: 0 })
     expect(sliceFromUrl('y:1000', box)).toEqual({ axis: 1, position: L })
+  })
+
+  it('the picture of a slice across x or y has z upwards', () => {
+    expect(planeBounds(box, 2)).toEqual({ min: [0, 0], max: [L, L] })
+    expect(planeBounds(box, 0)).toEqual({ min: [0, -L], max: [L, 0] })
+    expect(planeBounds(box, 1)).toEqual({ min: [0, -L], max: [L, 0] })
+    expect(onPlane([10, -20], { axis: 1, position: 5 })).toEqual([10, 5, 20])
+    expect(inPlane([10, 5, 20], 1)).toEqual([10, -20])
+    expect(onPlane([10, 20], { axis: 2, position: 5 })).toEqual([10, 20, 5])
+    expect(inPlane([3, 10, 20], 0)).toEqual([10, -20])
   })
 
   it('reads and writes the URL, the default z at mid-height', () => {

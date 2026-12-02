@@ -1,8 +1,9 @@
 // The shell of the viewer on 3D results in Chromium with WebGPU (SwiftShader): the app page on
 // the Kuhn box of the 3D fixture (n = 8) and on the tiny 3D lobule of `slidesim run`
 // (global-setup.ts), driven as a user does, and checked against the store's values at the points
-// of the slice, which the tests know or interpolate themselves. And a 2D result in the same
-// viewer: no slice controls, the same pixels.
+// of the slice, which the tests know or interpolate themselves; a slab whose slice outgrows the
+// slots of its slicer, shared by two panels; a turned box whose plane at a bound cuts nothing.
+// And a 2D result in the same viewer: no slice controls, the same pixels.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,9 +19,11 @@ import {
   writeFixtureResult,
 } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
+import { colormaps, sampleColormap } from '../src/gpu/colormap'
+import { tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
 import { tetLocator } from '../src/slice/locate3d'
-import { box3, onPlane, planeBounds, type Axis, type Box3 } from '../src/slice/plane'
+import { box3, onPlane, planeBounds, toPicture, type Axis, type Box3 } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
 import type { Mesh } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
@@ -31,19 +34,30 @@ const BOX_N = 8
 const TIMES = [0, 60, 120, 180]
 const BOX = box3dMesh(BOX_N)
 const BOX_BOUNDS = box3(BOX.vertices)
+/** A slab of 64 x 64 x 1 cubes: its slice between the layers cuts all 24,576 tetrahedra, more
+ * than the slots its slicer starts with (8 N^(2/3) = 6,760). */
+const SLAB = { n: 64, nz: 1 }
+const SLAB_BOUNDS = box3(box3dMesh(SLAB.n, SLAB.nz).vertices)
 
 let dir: string
 let server: Served
 let boxUrl: string
 let gridUrl: string
+let slabUrl: string
+let turnedUrl: string
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell3d-'))
   await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: TIMES, written: TIMES.length })
   await writeFixtureResult(join(dir, 'grid'), { ...fixtureGrid(), times: [0, 60], written: 2 })
+  await fixtureBox3d(join(dir, 'slab'), { ...SLAB, times: [0], written: 1 })
+  // turned by 45 degrees: the lowest x is a vertical edge
+  await fixtureBox3d(join(dir, 'turned'), { n: 4, turn: Math.PI / 4, times: [0], written: 1 })
   server = await serve(dir)
   boxUrl = `${server.url}box/result.zarr`
   gridUrl = `${server.url}grid/result.zarr`
+  slabUrl = `${server.url}slab/result.zarr`
+  turnedUrl = `${server.url}turned/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -112,7 +126,10 @@ async function shot(page: Page, panel = 0): Promise<PNG> {
   return PNG.sync.read(await page.locator(CANVAS).nth(panel).screenshot({ animations: 'disabled' }))
 }
 
-/** The page point of the plane's point `uw` (um) in panel `panel`, from the fitted view. */
+/**
+ * The page point of the plane's point `uw` (um, its axes' coordinates) in panel `panel`, from the
+ * fitted view: its picture (z upwards on x and y).
+ */
 async function pagePoint(
   page: Page,
   uw: [number, number],
@@ -125,7 +142,7 @@ async function pagePoint(
   const view = new View()
   view.setSize({ width: rect.width, height: rect.height, dpr: 1 })
   view.setBounds(planeBounds(box, axis))
-  const [x, y] = view.toPx(uw)
+  const [x, y] = view.toPx(toPicture(uw, axis))
   return [rect.x + x, rect.y + y]
 }
 
@@ -344,7 +361,7 @@ test.describe('the shell on a 3D store', () => {
     // the probe of one panel reads both, at the point of the plane
     const uw: [number, number] = [250, 400]
     await page.mouse.move(...(await pagePoint(page, uw, 0, BOX_BOUNDS, 1)))
-    const point = onPlane(uw, { axis: 0, position: 300 })
+    const point = onPlane(toPicture(uw, 0), { axis: 0, position: 300 })
     const rows = page.locator('.probe-cursor')
     await expect(rows.nth(0)).toHaveAttribute('data-value', /./)
     relative1e6(Number(await rows.nth(0).getAttribute('data-value')), box3dField('S', ...point, 0))
@@ -394,6 +411,98 @@ test.describe('the shell on a 3D store', () => {
       (await page.locator('.viewer').getAttribute('data-drawn-range'))?.split(',')[1],
     )
     expect(hi).toBeCloseTo(box3dField('S', 600, 600, 600, 3), 2)
+  })
+
+  test('the_slots_grow_for_two_panels_which_share_the_slicer', async ({ page }) => {
+    // amendments 3 and 6: one slicer for both panels, grown before the first frame, the passes
+    // of both on its new buffers
+    const layers = ['field:S', 'field:P']
+    await open(page, slabUrl, '&vars=S,P', 'z:4.7', layers)
+    const slicers = () =>
+      page.evaluate(async () => {
+        // the module of the page, as the viewer imported it (Vite's dev server)
+        const path = '/src/slice/gpu-slice.ts'
+        const module = (await import(path)) as typeof import('../src/slice/gpu-slice')
+        return module.liveSlicers()
+      })
+    const live = await slicers()
+    expect(live).toHaveLength(1)
+    expect(live[0]?.capacity).toBeGreaterThanOrEqual(6 * SLAB.n * SLAB.n * SLAB.nz)
+    expect(live[0]?.version).toBeGreaterThan(1)
+    // the fields at points of the plane, the edges off
+    await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    const ranges = ((await page.locator('.viewer').getAttribute('data-drawn-range')) ?? '')
+      .split(' ')
+      .map((r) => r.split(',').map(Number))
+    for (const [panel, id] of ['S', 'P'].entries()) {
+      const png = await shot(page, panel)
+      const rect = await page.locator(CANVAS).nth(panel).boundingBox()
+      const [lo = 0, hi = 1] = ranges[panel] ?? []
+      let worst = 0
+      for (let i = 1; i < 10; i++) {
+        for (let j = 1; j < 10; j++) {
+          const uw: [number, number] = [60 * i + 3.7, 60 * j + 1.3]
+          const [x, y] = await pagePoint(page, uw, 2, SLAB_BOUNDS, panel)
+          const v = box3dField(id, uw[0], uw[1], 4.7, 0)
+          const expected = sampleColormap(colormaps.viridis, (v - lo) / (hi - lo))
+          const k =
+            4 * (Math.floor(y - (rect?.y ?? 0)) * png.width + Math.floor(x - (rect?.x ?? 0)))
+          const got = [...png.data.subarray(k, k + 3)]
+          worst = Math.max(worst, ...got.map((c, n) => Math.abs(c - (expected[n] ?? 0))))
+        }
+      }
+      expect(worst, id).toBeLessThanOrEqual(2)
+    }
+    // the edges and the walls on the grown buffers, in both panels
+    await page.getByRole('checkbox', { name: 'Edges' }).check()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    for (const panel of [0, 1]) {
+      const png = await shot(page, panel)
+      const rect = await page.locator(CANVAS).nth(panel).boundingBox()
+      const at = async (uw: [number, number]) => {
+        const [x, y] = await pagePoint(page, uw, 2, SLAB_BOUNDS, panel)
+        const k = 4 * (Math.round(y - (rect?.y ?? 0)) * png.width + Math.round(x - (rect?.x ?? 0)))
+        return [...png.data.subarray(k, k + 3)]
+      }
+      const near = async (uw: [number, number], colour: readonly number[]) => {
+        let best = Infinity
+        for (const d of [-1.5, -0.5, 0.5, 1.5]) {
+          const c = await at([uw[0] + d, uw[1]])
+          best = Math.min(best, Math.max(...c.map((v, n) => Math.abs(v - (colour[n] ?? 0)))))
+        }
+        return best
+      }
+      expect(
+        await near([0, 300], tagColour('portal_wall')),
+        `panel ${String(panel)}`,
+      ).toBeLessThanOrEqual(3)
+      expect(
+        await near([600, 300], tagColour('central_wall')),
+        `panel ${String(panel)}`,
+      ).toBeLessThanOrEqual(3)
+    }
+    // one slicer still: a panel removed, the other draws on
+    await page.getByRole('button', { name: 'Remove P' }).click()
+    await drawn(page, ['field:S'], 0, 'z:4.7')
+    expect(await slicers()).toHaveLength(1)
+  })
+
+  test('a_plane_which_cuts_nothing_says_so', async ({ page }) => {
+    // Review Focus 3: the lowest x of the turned box is an edge: the plane there cuts nothing
+    const lowest = box3(box3dMesh(4, 4, Math.PI / 4).vertices).min[0]
+    const text = `x:${String(Math.round(lowest * 10) / 10)}`
+    await open(page, turnedUrl, '&slice=x:-9999', text)
+    const note = page.locator('.stage-note')
+    await expect(note).toContainText('cuts nothing of the mesh')
+    expect(covered(await shot(page))).toBeLessThan(0.01)
+    // another plane: the note goes with the old count, the new one draws
+    await sliceSlider(page).focus()
+    await page.keyboard.press('PageUp')
+    await expect(page.locator('.viewer')).not.toHaveAttribute('data-drawn-slice', text)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect(note).toHaveCount(0)
+    expect(covered(await shot(page))).toBeGreaterThan(0.05)
   })
 
   test('pins_of_the_other_dimension', async ({ page }) => {

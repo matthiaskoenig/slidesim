@@ -104,9 +104,10 @@ function gpuTriangles(read: SliceRead): { points: number[][]; empty: number } {
   return { points: out, empty }
 }
 
+/** The area of a triangle; the GPU's are counterclockwise in the picture, z upwards on x and y. */
 function area(t: readonly number[]): number {
   const [ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0] = t
-  return ((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
+  return Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
 }
 
 function cpuArea(s: Slice): number {
@@ -235,6 +236,21 @@ for (const capacity of [undefined, 1]) {
     }
   })
 }
+
+test('two_callers_of_one_plane_slice_once', async ({ page }) => {
+  // the panels of a mesh ask for the same plane, each with an object of its own
+  await load(page)
+  expect(await page.evaluate(() => window.slicer.twice(2, 222))).toBe(1)
+})
+
+test('a_plane_overtaken_is_drawable_before_the_next_slice', async ({ page }) => {
+  // a drag: the first plane fitted while the second waits is told (its frame drawn) before the
+  // second is sliced; the last asked for settles
+  await load(page)
+  const { told, settled } = await page.evaluate(() => window.slicer.overtaken(2, 111, 333))
+  expect(told).toEqual([111])
+  expect(settled).toBe(333)
+})
 
 test.describe('on the tiny 3D lobule of slidesim run', () => {
   const run = process.env[LOBULE3D_RUN_ENV]
