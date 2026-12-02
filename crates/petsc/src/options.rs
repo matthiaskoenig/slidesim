@@ -117,6 +117,10 @@ pub struct OptionsScope {
     /// The full names (`-prefix_name`) of the options the scope set, which were not in the
     /// database before.
     set: Vec<String>,
+    /// The names of `set` the caller read through [`OptionsScope::get`], which PETSc does not
+    /// count as used (`PetscOptionsFindPair` marks nothing), and which [`OptionsScope::unused`]
+    /// therefore counts itself.
+    read: RefCell<BTreeSet<String>>,
     _not_send: PhantomData<*const ()>,
 }
 
@@ -129,10 +133,15 @@ impl OptionsScope {
     /// So the order of precedence, lowest first, is: the texts in order, then the options in
     /// the database (the command line).
     ///
+    /// An option is set as it is written, so a name which already carries `prefix` lands under
+    /// it twice (`-u_ksp_type` under `u_` sets `-u_u_ksp_type`), where nothing reads it. So does
+    /// a misspelt name, one of another prefix, and one of a solver the options did not build.
+    /// [`OptionsScope::unused_of`] is how the caller finds all of these, once its solvers have
+    /// read their options.
+    ///
     /// Errors: `prefix` does not start with a letter or has characters other than ASCII letters,
-    /// digits and `_`, or a text sets an option which already carries `prefix`, which would land
-    /// under it twice where nothing reads it (`PETSC_ERR_ARG_WRONG`); a scope of `prefix` is
-    /// alive (`PETSC_ERR_ARG_WRONGSTATE`); PETSc cannot read a text. A refused text leaves the
+    /// digits and `_` (`PETSC_ERR_ARG_WRONG`); a scope of `prefix` is alive
+    /// (`PETSC_ERR_ARG_WRONGSTATE`); PETSc cannot read a text. A refused text leaves the
     /// database and the prefix as they were.
     pub fn new(prefix: &str, texts: &[&str]) -> Result<OptionsScope> {
         let valid = prefix.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -156,28 +165,11 @@ impl OptionsScope {
             ));
         }
         let options = parse(prefix, texts)?;
-        // An option written with the prefix the scope adds lands under it twice, where nothing
-        // reads it and PETSc reports nothing. Refuse it rather than drop it in silence.
-        for (name, _) in &options {
-            let lower = name.to_ascii_lowercase();
-            let rest = lower.strip_prefix(&key).unwrap_or(&lower);
-            if let Some(bare) = rest.strip_prefix(&key) {
-                return Err(Error::new(
-                    sys::PETSC_ERR_ARG_WRONG,
-                    format!(
-                        "PETSc option '-{name}': the options of this scope are written without \
-                         the prefix {prefix:?}, which it adds, so write '-{rest}'. As given it \
-                         would be set under the prefix twice, where nothing reads it. (A field \
-                         whose id is itself an options prefix cannot set '-{key}{bare}' here; \
-                         pass it on the command line instead.)"
-                    ),
-                ));
-            }
-        }
         LIVE.with(|live| live.borrow_mut().insert(key.clone()));
         let mut scope = OptionsScope {
             key,
             set: Vec::with_capacity(options.len()),
+            read: RefCell::new(BTreeSet::new()),
             _not_send: PhantomData,
         };
         // On an error, dropping the scope removes the options set so far.
@@ -206,7 +198,53 @@ impl OptionsScope {
                 format!("PETSc option {name:?} does not start with '-'"),
             ));
         };
-        get(&format!("-{}{name}", self.key))
+        let name = format!("-{}{name}", self.key);
+        // PETSc marks nothing as used for a `PetscOptionsFindPair`, so the scope counts the
+        // reads of its caller itself (see `OptionsScope::unused_of`).
+        self.read.borrow_mut().insert(name.clone());
+        get(&name)
+    }
+
+    /// The options of `text` which nothing has read: their full names (`-prefix_name`), in the
+    /// order the scope set them. An option lands in the database whatever its name says, so this
+    /// is what tells a misspelt name (`-ksp_tyep`), a name which already carries the prefix
+    /// (`-u_ksp_type` under `u_`, set as `-u_u_ksp_type`), a name of another prefix, and an
+    /// option of a solver the options did not build (`-mg_coarse_pc_type` under `-pc_type
+    /// jacobi`) from one which did its work.
+    ///
+    /// `text` is one of the texts the scope was made with, which is what restricts the answer to
+    /// the options of one caller: a default the scope sets for every problem may be the option
+    /// of one time integration or one preconditioner, and go unread wherever the options chose
+    /// another. The options of `text` which the database held already are not the scope's and
+    /// are left out.
+    ///
+    /// PETSc marks an option used where a solver reads it, which is in `SetFromOptions` for most
+    /// and in `SetUp` for the ones a preconditioner builds, so call this once the solvers are
+    /// set up and have taken a step; before that the options of the later readers are still
+    /// unused. The reads through [`OptionsScope::get`] count as reads here.
+    ///
+    /// Errors: PETSc cannot read `text` (`PETSC_ERR_ARG_WRONG`).
+    pub fn unused_of(&self, text: &str) -> Result<Vec<String>> {
+        let of_text: BTreeSet<String> = parse(&self.key, &[text])?
+            .into_iter()
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
+        let read = self.read.borrow();
+        let mut unused = Vec::new();
+        for name in &self.set {
+            // PETSc stores the names without the leading '-' (`PetscOptionsSetValue` strips it).
+            let bare = name.trim_start_matches('-');
+            if !of_text.contains(&bare.to_ascii_lowercase()) || read.contains(name) {
+                continue;
+            }
+            let bare = c_string(bare, "PETSc option")?;
+            let mut used = false;
+            chk!(unsafe { sys::PetscOptionsUsed(null_mut(), bare.as_ptr(), &mut used) });
+            if !used {
+                unused.push(name.clone());
+            }
+        }
+        Ok(unused)
     }
 }
 

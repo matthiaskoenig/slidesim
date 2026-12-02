@@ -1,6 +1,6 @@
 # What the gadoxetate run costs, and where the cost is
 
-Status: 2026-12-02, slidesim branch `feat/vessels`. The study
+Status: 2026-12-02, slidesim branch `feat/vessels-ged`. The study
 `testdata/studies/vessels/vessels_10_ged.study.json`: the set of 10 vessel trees in a block of
 100 x 100 x 20 mm, 553,482 tetrahedra, the transport of gadoxetate coupled to the liver model
 `gdeobdtpa_liver.xml` in every element. Measured on one workstation of 20 cores and 62 GB, with
@@ -41,9 +41,8 @@ Verdict:
   nothing, and written correctly it made any study with cells die at the second split step. With
   both fixed, backward Euler was measured on this study for the first time, twice, bit
   reproducible: 503 linear solves against 430, 29,527 applications of the preconditioner against
-  28,647, 1.51e11 flop against 1.37e11, 23 shortened attempts against 17, 32 preconditioner
-  builds against 20, and no mass balance at all, which is what order 1 has always reported. BDF2
-  wins on every count, so the study carries no integration option.
+  28,647, 1.51e11 flop against 1.37e11, 23 shortened attempts against 17 and 32 preconditioner
+  builds against 20. BDF2 wins on every count, so the study carries no integration option.
 - **The rest of the cost is the coarse grid of the preconditioner, and 85 % of that is one
   triangular solve.** `gamg` stops coarsening at 5,000 equations by default and hands the result
   to an LU per block, which is 1.61e11 of the 1.89e11 flop the preconditioner spends in a 120 s
@@ -157,12 +156,18 @@ silence.** `Problem::new` passes the string to `OptionsScope::new(&prefix, ...)`
 study carried the prefixed form, which reached PETSc as `-ged_ged_ts_bdf_order 1`. Nothing
 reported it. The run was bit identical to one with no options at all: `MatSolve` 28,647 calls,
 `KSPSolve` 430, `PCApply` 28,647, 1.37e11 flop, 11 recovered, 17 shortened, 20 builds and the
-same mass, in both. `OptionsScope::new` now refuses an option which already carries the prefix it
-adds, and names the bare form to write instead, so the mistake stops the run at the point it is
-made. A sweep for the same mistake found a third instance, the Courant limit of the high Peclet
-channel test in `crates/slidesim/tests/driven.rs`, which had been dead for as long; the two
-places which documented the prefixed form, `docs/methods/transport.md` and `docs/examples.md`,
-were wrong with it.
+same mass, in both.
+
+The fix is not a check on the shape of the name, which would catch this one mistake and refuse
+the options of a field whose own id is `ts` or `pc`. PETSc marks an option used where a solver
+reads it, so the first step now asks it which options of `solver.petsc_options` nothing read and
+fails naming them (`OptionsScope::unused_of`). That catches a name which carries the prefix
+already, a misspelt name, a name of another field, and an option of a solver these options did
+not build, such as `-mg_coarse_pc_gamg_coarse_eq_limit` under `-pc_type jacobi`. A sweep for the
+original mistake found a third instance, the Courant limit of the high Peclet channel test in
+`crates/slidesim/tests/driven.rs`, which had been dead for as long; the two places which
+documented the prefixed form, `docs/methods/transport.md` and `docs/examples.md`, were wrong
+with it.
 
 **A study with cells could not change its time integration at all.** Written correctly,
 `-ts_bdf_order 1` does reach the solver, and the run then died partway through the second split
@@ -182,6 +187,14 @@ step reports, and with `a_2 = 0` every two point recurrence in it collapses exac
 point form, so the reconstruction is right for both orders and the check passes. Guarding the
 check instead would have been wrong: `Problem::time_means` is what the cells are driven with, so
 it has to return usable numbers, not a `null` the way `Problem::interval_balance` may.
+
+The integral now follows order 1 as exactly as order 2, so the mass balance is reported for both:
+`coupled_conservation` runs under `-ts_bdf_order 1` as well, and every term of the balance closes
+to the same tolerances. That is what says the one point weights are right, where a run which
+merely reaches its end does not. A time integration the integral cannot follow (`-ts_type cn`,
+`-ts_bdf_order 3`) still gives no mass balance, and a study with cells under one of them now
+fails at its first output with a message which says so, instead of a stage whose shift does not
+match.
 
 The consequence for this document is that **every measurement in it is BDF2**, including every
 row once labelled backward Euler. Two rows of the old table differed only in that label and
@@ -312,8 +325,10 @@ halving of the iteration count that leaves the actual work where it was.
 multigrid shift went out of range, and spends 366.8 s of transport where the fixed schedule
 spends 257.2 s. Both batches reproduced it.
 
-More smoothing is worse than it looks. `-ged_mg_coarse_mg_levels_ksp_max_it 3` had to be killed
-at 3,600 s against a baseline of 335 s of wall, a factor of at least 10. On a hierarchy this
+More smoothing is worse than it looks. `mg_coarse_mg_levels_ksp_max_it 3`, passed as
+`-ged_mg_coarse_mg_levels_ksp_max_it 3` on the command line after `--` (where options carry the
+field's prefix), had to be killed at 3,600 s against a baseline of 335 s of wall, a factor of at
+least 10. On a hierarchy this
 shallow there is nothing for the extra smoothing to do.
 
 The number of processes is a memory decision, not a speed one. Peak resident memory is 1.21 GB on

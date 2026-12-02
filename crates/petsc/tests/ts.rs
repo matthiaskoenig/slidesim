@@ -419,23 +419,49 @@ fn options_scope_sets_and_removes_prefixed_options() {
     OptionsScope::new("s_", &[]).unwrap();
 }
 
+/// Every way an option of a scope can land where nothing reads it: it is set as it is written,
+/// so PETSc reports nothing, and what tells them apart from an option which did its work is that
+/// nothing marked them used.
 #[test]
-fn an_option_which_already_carries_the_prefix_is_refused() {
+fn the_options_nothing_read_are_named() {
     let p = Petsc::init(&[]).unwrap();
-    // The scope adds the prefix, so `-ts_bdf_order 1` is how this is written. The prefixed form
-    // would land on `-ged_ged_ts_bdf_order`, which nothing reads.
-    let e = OptionsScope::new("ged_", &["-ts_type cn", "-ged_ts_bdf_order 1"]).unwrap_err();
-    assert_eq!(e.code, sys::PETSC_ERR_ARG_WRONG, "{e}");
-    assert!(e.message.contains("ged_ts_bdf_order"), "{e}");
-    assert!(e.message.contains("without the prefix"), "{e}");
-    // Nothing of the refused text is left in the database, not even the options before it.
-    assert_eq!(p.option("-ged_ged_ts_bdf_order").unwrap(), None);
-    assert_eq!(p.option("-ged_ts_type").unwrap(), None);
-    // The prefix is free again: the refusal did not leave a scope behind, and the option is
-    // what the bare form sets.
-    let scope = OptionsScope::new("ged_", &["-ts_bdf_order 1"]).unwrap();
-    assert_eq!(p.option("-ged_ts_bdf_order").unwrap().as_deref(), Some("1"));
-    drop(scope);
+    // A default of every problem which only BDF reads, against the text of the caller below.
+    let default = "-ts_bdf_order 2";
+    let text = concat!(
+        // Read by `TSSetFromOptions`.
+        "-ts_type beuler ",
+        // The scope adds the prefix, so this is set as `-decay_decay_ts_bdf_order`.
+        "-decay_ts_bdf_order 1 ",
+        // A misspelt name, and a name of another prefix.
+        "-ksp_tyep cg -other_ksp_type cg ",
+        // An option of no solver: the caller's own, read through `get` below.
+        "-limit 2"
+    );
+    let scope = OptionsScope::new("decay_", &[default, text]).unwrap();
+    // Before a solver has read anything, every option of the text is unused.
+    assert_eq!(scope.unused_of(text).unwrap().len(), 5);
+    assert_eq!(scope.get("-limit").unwrap().as_deref(), Some("2"));
+    let (mut ts, mut u, _) = decay(&p, 0.1, None);
+    assert_eq!(ts.type_name().unwrap(), "beuler");
+    ts.set_max_time(0.1).unwrap();
+    ts.solve(&mut u).unwrap();
+    // The three names nothing reads, in the order the scope set them. The option the solvers
+    // read and the one the caller read itself are used.
+    assert_eq!(
+        scope.unused_of(text).unwrap(),
+        [
+            "-decay_decay_ts_bdf_order",
+            "-decay_ksp_tyep",
+            "-decay_other_ksp_type"
+        ]
+    );
+    // The default is not of the text, and goes unread under `beuler` without being named.
+    assert_eq!(scope.unused_of(default).unwrap(), ["-decay_ts_bdf_order"]);
+    // Each of them is in the database, which is why PETSc has nothing to report.
+    assert_eq!(
+        p.option("-decay_decay_ts_bdf_order").unwrap().as_deref(),
+        Some("1")
+    );
 }
 
 #[test]

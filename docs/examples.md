@@ -406,11 +406,11 @@ the positivity clamp as well as the linear solve.
 
 The time integration is BDF2, which is slidesim's default and, measured against backward Euler on
 this study, the better of the two: order 1 takes 17 % more linear solves, 3 % more applications of
-the preconditioner, 10 % more arithmetic and 60 % more preconditioner builds, and reports no mass
-balance. Backward Euler is asked for with `-ts_bdf_order 1` in `solver.petsc_options`, written
-without the field's prefix, which the solver adds itself. Until this branch neither half of that
-worked: the prefixed form was dropped in silence, and the bare form ended any study with cells
-partway through the second split step. Both defects and the measurement are in
+the preconditioner, 10 % more arithmetic and 60 % more preconditioner builds. Backward Euler is
+asked for with `-ts_bdf_order 1` in `solver.petsc_options`, written without the field's prefix,
+which the solver adds itself. Until this branch neither half of that worked: the prefixed form was
+dropped in silence, and the bare form ended any study with cells partway through the second split
+step. Both defects and the measurement are in
 [what the run costs](results/2026-12-vessels-ged-runtime.md).
 
 The cost is not spread evenly over the run. Every step whose solve has to be taken

@@ -156,44 +156,36 @@ fn driven_converges_in_the_split_step() {
 /// mass balance of the field closes with the exchange, and the cells hold what they took.
 #[test]
 fn coupled_conservation() {
-    conservation("coupled_conservation", CELLS_TOY, false);
+    conservation("coupled_conservation", CELLS_TOY, false, None);
 }
 
 /// As [`coupled_conservation`], with adaptive steps of the fields: each steps to the end of a
 /// split step, its last step shortened to end there.
 #[test]
 fn coupled_conservation_with_adaptive_steps() {
-    conservation("coupled_conservation_with_adaptive_steps", CELLS_TOY, true);
+    conservation(
+        "coupled_conservation_with_adaptive_steps",
+        CELLS_TOY,
+        true,
+        None,
+    );
 }
 
-/// A study with cells whose PETSc options change the time integration runs to the end. The time
-/// means the cells are driven with are taken from the same integral as the mass balance over an
-/// output interval, and that integral follows the steps of BDF of order 2 only, so the run used
-/// to end partway through the second split step with `the mass balance over an interval does not
-/// follow the time steps`. The balance itself stays `null`, as it does for any integration but
-/// BDF of order 2.
+/// [`coupled_conservation`] under backward Euler (`-ts_bdf_order 1`), which a study with cells
+/// could not ask for: the time means the cells are driven with come from the same integral as
+/// the mass balance of an output interval, and that integral reconstructed every step with the
+/// two point weights of BDF of order 2, so the run ended partway through the second split step
+/// with `the mass balance over an interval does not follow the time steps`. The weights are the
+/// stepper's now, so every term of the balance closes under order 1 exactly as under order 2,
+/// which is what says the one point weights are right.
 #[test]
 fn cells_run_under_backward_euler() {
-    let dir = scratch("cells_run_under_backward_euler");
-    let study = variant(&testdata(CELLS_TOY), &dir, "be", |doc| {
-        doc["solver"] = serde_json::json!({"petsc_options": "-ts_bdf_order 1"});
-    });
-    let out = dir.join("be");
-    run(&study, &out);
-    let summary = summary(&out);
-    assert_eq!(
-        numbers(&summary["fields"]["substrate"]["times"]),
-        [0.0, 5.0, 10.0, 20.0]
+    conservation(
+        "cells_run_under_backward_euler",
+        CELLS_TOY,
+        false,
+        Some("-ts_bdf_order 1"),
     );
-    let balance = summary["fields"]["substrate"]["mass_balance"]
-        .as_array()
-        .unwrap();
-    assert_eq!(balance.len(), 4);
-    assert!(balance.iter().all(Value::is_null), "{balance:?}");
-    // The cells were driven: they took the substance up.
-    let amounts = numbers(&summary["cells"]["amounts"]["A"]);
-    assert_eq!(amounts.len(), 4);
-    assert!(amounts[3] > amounts[0], "{amounts:?}");
 }
 
 /// The linear model on `cells_toy`.
@@ -205,7 +197,12 @@ const LOBULE: &str = "studies/lobules/linear.study.json";
 /// [`coupled_conservation`] on the mesh which slidesim generates for one lobule.
 #[test]
 fn coupled_conservation_on_generated_lobule() {
-    conservation("coupled_conservation_on_generated_lobule", LOBULE, false);
+    conservation(
+        "coupled_conservation_on_generated_lobule",
+        LOBULE,
+        false,
+        None,
+    );
 }
 
 /// The linear model on the generated lobule for 1 h by the driven coupling with split steps of
@@ -243,13 +240,17 @@ fn driven_converges_on_generated_lobule() {
 }
 
 /// The study `study` (of `testdata`), the linear model without decay, conserves the substance
-/// (see [`coupled_conservation`]); with adaptive steps of the fields if `adaptive`.
-fn conservation(name: &str, study: &str, adaptive: bool) {
+/// (see [`coupled_conservation`]); with adaptive steps of the fields if `adaptive`, and with
+/// `options` as the `solver.petsc_options` of the field.
+fn conservation(name: &str, study: &str, adaptive: bool, options: Option<&str>) {
     let dir = scratch(name);
     let study = variant(&testdata(study), &dir, "cells", |doc| {
         assert_eq!(doc["cells"]["parameters"][1]["id"], "d");
         assert_eq!(doc["cells"]["parameters"][1]["value"], 0.0);
         doc["time"]["adaptive"] = Value::from(adaptive);
+        if let Some(options) = options {
+            doc["solver"] = serde_json::json!({ "petsc_options": options });
+        }
     });
     let out = dir.join("out");
     run(&study, &out);

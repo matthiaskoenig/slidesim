@@ -310,8 +310,9 @@ belongs: inside a carved lumen, outside the block, or at a point another tree's 
 Where the terminals are beads it also names the closest beads of two trees and the gap between
 their surfaces, and where that gap is under `wall_um` the `bead_um` which would open it: beads
 which nearly touch are a path around the tissue rather than through it, and the mesh resolves
-the gap with elements far below the size field. After the mesher it prints what the `porosity` field accounts for against an independent estimate
-of the same volume, and what the terminals of each tree are for a study.
+the gap with elements far below the size field. After the mesher it prints what the `porosity`
+field accounts for against an independent estimate of the same volume, and what the terminals of
+each tree are for a study.
 
 ```text
 vessels: 0 segments meshed, 84 pruned by the cutoff (0 of them still thick enough but cut off from the root); 0 mm^3 carved out, and a further 13686 mm^3 (6.84 % of the block) of lumen left in place below the cutoff
@@ -388,14 +389,14 @@ Every figure goes to `FIG_DIR/<name>-<figure>.png` and the script prints each pa
 picks the mesh figures (`trees`, `pressure`, `mesh`, `cut`, `porosity`, `faces`), `--field` names
 a field of a run (every field by default) and `--cells` the cell values of `cells_<index>.vtu`
 (none by default, `all` for every one of them), `--cut` chooses the axis the block is cut on
-(`-` for no cut) and `--contours` draws isosurfaces of a field into its image. A field keeps one colour range over
-all its output times, so the images of a run can be compared; `--mesh` names the mesh directory
-of a run, whose trees and terminals are then drawn into the picture.
+(`-` for no cut) and `--contours` draws isosurfaces of a field into its image. A field keeps one
+colour range over all its output times, so the images of a run can be compared; `--mesh` names
+the mesh directory of a run, whose trees and terminals are then drawn into the picture.
 
 The script parses the VTU files itself rather than through VTK: the mesher writes ASCII, PETSc
-writes raw appended data with UInt64 headers, and VTK 9.1 reads that back for neither. The
-rendered figures are not kept in the repository; the script regenerates them from a mesh or run
-directory.
+writes raw appended data with UInt64 headers, and VTK 9.1 reads that back for neither. Apart
+from the few figures the documents embed (`docs/examples/`), the rendered figures are not kept
+in the repository; the script regenerates them from a mesh or run directory.
 
 ## In the browser
 
