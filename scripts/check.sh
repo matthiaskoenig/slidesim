@@ -8,10 +8,11 @@
 # - without an option, the checks before a pull request: what CI runs (.github/workflows/ci.yml)
 #   and what it leaves to a local run, against the native-check dependencies:
 #
-# 1. the format, the process hygiene of the scripts (scripts/tests/proc_kill.sh), the CPUs of the
-#    tests in .config/nextest.toml (scripts/tests/nextest_config.py), the lint of the workflows
-#    of CI (actionlint, with ShellCheck on their scripts), the tests of the Python scripts
-#    (pytest) and Clippy;
+# 1. the format, the width of the comments rustfmt does not rewrap
+#    (scripts/tests/comment_width.py), the process hygiene of the scripts
+#    (scripts/tests/proc_kill.sh), the CPUs of the tests in .config/nextest.toml
+#    (scripts/tests/nextest_config.py), the lint of the workflows of CI (actionlint, with
+#    ShellCheck on their scripts), the tests of the Python scripts (pytest) and Clippy;
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
 #    the fast tests, those which take several CPUs alone), the doctests and the API docs without
 #    warnings (`cargo doc`, broken or private links fail);
@@ -114,6 +115,9 @@ if [[ "$CI_ONLY" == 1 ]]; then
 fi
 
 step format cargo fmt --all --check
+# rustfmt wraps code at 100 columns and never rewraps a comment, so a comment past the limit
+# passes `cargo fmt --check` (scripts/tests/comment_width.py).
+step "comment width" python3 scripts/tests/comment_width.py
 step "process hygiene" bash scripts/tests/proc_kill.sh
 # The lists of the tests on several CPUs (scripts/tests/nextest_config.py); before the full
 # suite also every name in them a test of the built binaries.
