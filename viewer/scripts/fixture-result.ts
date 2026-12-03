@@ -6,12 +6,22 @@
 // `box3dField` and `box3dCells` in 3D, so a test knows what it should read.
 // Times from `written` on have no chunks, as in a store whose run is still going on.
 // A store has the steady perfusion (`flow/`) and the vessel trees (`vessels/`) when asked for:
-// `fixtureFlow` and `fixtureVessels` make them.
+// `fixtureFlow` and `fixtureVessels` make them; likewise the fixed properties (`properties/`),
+// the totals over time (`totals/`) and the run information (`run`): `fixtureProperties`,
+// `fixtureTotals` and `fixtureRun`.
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import FileSystemStore from '@zarrita/storage/fs'
 import * as zarr from 'zarrita'
-import type { Flow, ResultMeta, SlideMeta, Vessels } from '../src/source/types'
+import type {
+  Flow,
+  Property,
+  ResultMeta,
+  RunInfo,
+  SlideMeta,
+  Total,
+  Vessels,
+} from '../src/source/types'
 
 export interface FixtureOptions {
   /** `[V, 2]` row-major, um. */
@@ -36,6 +46,12 @@ export interface FixtureOptions {
   flow?: Flow
   /** The vessel trees `vessels/` (default: none), the tree of each segment as `treeType`. */
   vessels?: Vessels & { treeType?: 'uint8' | 'uint16' | 'uint32' }
+  /** The fixed properties `properties/` (default: none). */
+  properties?: Property[]
+  /** The totals `totals/` (default: none), each of `[T]` values. */
+  totals?: Total[]
+  /** The run information `run` (default: none). */
+  run?: RunInfo
 }
 
 /**
@@ -90,6 +106,147 @@ export function fixtureVessels(side: number = BOX3D_SIDE): Vessels {
     radius: Float64Array.from(segments.map(([, , r]) => r)),
     tree: Uint32Array.from(segments.map(([, , , t]) => t)),
     trees: ['A', 'P', 'V', 'B'],
+  }
+}
+
+/** The value of the property `zonation` of the fixture at a vertex `dx` um from the first. */
+export function fixtureZonation(dx: number, width: number): number {
+  return Math.min(Math.max(dx / width, 0), 1)
+}
+
+/**
+ * The fixed properties of a mesh (`[V, dimension]` vertices, `[N, dimension + 1]` cells), as
+ * `slidesim run` names them: `mesh.volume` (the size of each cell, um^2 or um^3), `zonation`
+ * (per vertex, 0 at the smallest x to 1 at the largest, units `1`) and `S.diffusion` (per cell,
+ * growing with the cell's index, um^2/s).
+ */
+export function fixtureProperties(
+  dimension: 2 | 3,
+  vertices: Float64Array,
+  cells: Uint32Array,
+): Property[] {
+  const V = vertices.length / dimension
+  const N = cells.length / (dimension + 1)
+  const at = (v: number) => Array.from(vertices.subarray(dimension * v, dimension * v + dimension))
+  const volume = Float64Array.from({ length: N }, (_, c) => {
+    const [a = [], b = [], d = [], e = []] = Array.from(
+      cells.subarray((dimension + 1) * c, (dimension + 1) * (c + 1)),
+      at,
+    )
+    const u = b.map((x, k) => x - (a[k] ?? 0))
+    const w = d.map((x, k) => x - (a[k] ?? 0))
+    if (dimension === 2) return Math.abs((u[0] ?? 0) * (w[1] ?? 0) - (u[1] ?? 0) * (w[0] ?? 0)) / 2
+    const z = e.map((x, k) => x - (a[k] ?? 0))
+    const [u0 = 0, u1 = 0, u2 = 0] = u
+    const [w0 = 0, w1 = 0, w2 = 0] = w
+    const [z0 = 0, z1 = 0, z2 = 0] = z
+    return (
+      Math.abs(u0 * (w1 * z2 - w2 * z1) - u1 * (w0 * z2 - w2 * z0) + u2 * (w0 * z1 - w1 * z0)) / 6
+    )
+  })
+  const xs = Array.from({ length: V }, (_, v) => vertices[dimension * v] ?? 0)
+  const x0 = Math.min(...xs)
+  const width = Math.max(...xs) - x0
+  return [
+    {
+      name: 'mesh.volume',
+      units: `um^${String(dimension)}`,
+      description: 'the volume of each cell of the mesh',
+      location: 'cell',
+      values: volume,
+    },
+    {
+      name: 'zonation',
+      units: '1',
+      description: 'the position from the portal (0) to the central (1) wall',
+      location: 'point',
+      values: Float64Array.from(xs, (x) => fixtureZonation(x - x0, width)),
+    },
+    {
+      name: 'S.diffusion',
+      units: 'um^2/s',
+      description: 'the diffusion coefficient of S, the cell mean',
+      location: 'cell',
+      values: Float64Array.from({ length: N }, (_, c) => 100 + c / 4),
+    },
+  ]
+}
+
+/** The total `name` of the fixture at time index `t` (NaN for a rate at time 0). */
+export function fixtureTotal(name: string, t: number): number {
+  switch (name) {
+    case 'S.amount':
+      return 1000 + 50 * t
+    case 'P.amount':
+      return 20 * t
+    case 'cells.protein.amount':
+      return 10 + 2 * t
+    case 'S.exchange':
+      return t === 0 ? NaN : -5 - t
+    case 'S.inflow.portal_wall':
+      return t === 0 ? NaN : 3 + 0.5 * t
+    case 'S.inflow.central_wall':
+      return t === 0 ? NaN : -1.5 - 0.25 * t
+    case 'S.residual':
+      return t === 0 ? NaN : 1e-9 * t
+    default:
+      throw new Error(`no fixture total ${name}`)
+  }
+}
+
+/** The names of the totals of the fixture, in the order of the store. */
+export const FIXTURE_TOTALS = [
+  'S.amount',
+  'S.exchange',
+  'S.inflow.portal_wall',
+  'S.inflow.central_wall',
+  'S.residual',
+  'P.amount',
+  'cells.protein.amount',
+] as const
+
+/**
+ * The totals of a run of `dimension` over `times`: `fixtureTotal` at the `written` times, NaN
+ * after them, as `slidesim run` writes them at each output time.
+ */
+export function fixtureTotals(dimension: 2 | 3, times: number[], written: number): Total[] {
+  const amount = `mM*um^${String(dimension)}`
+  return FIXTURE_TOTALS.map((name) => ({
+    name,
+    units: name.endsWith('.amount') ? amount : `${amount}/s`,
+    description: `the fixture's ${name}`,
+    values: Float64Array.from(times, (_, t) => (t < written ? fixtureTotal(name, t) : NaN)),
+  }))
+}
+
+/** The run information of a fixture run of `dimension`, `finished` when it is. */
+export function fixtureRun(dimension: 2 | 3, finished: boolean): RunInfo {
+  return {
+    study_file: 'fixture.study.json',
+    study: {
+      version: 'study/1',
+      scene: 'fixture.scene.json',
+      fields: [{ id: 'S', diffusion: 100 }],
+      time: { end: 3600, outputs: [0, 900, 1800, 3600] },
+    },
+    scene: { version: 'scene/1', dimension, units: 'um', mesh: { format: 'lobules' } },
+    slidesim: { version: '0.1.0', commit: '0123456789ab' },
+    sbmlsim_core: '0.64.0',
+    petsc_options: ['-ksp_atol', '1e-50'],
+    solver: { linear_rtol: 1e-8 },
+    processes: 2,
+    threads: { count: 4, source: 'cli' },
+    partition: { partitioner: 'parmetis', imbalance: { owned_vertices: 1.02, halo: 1.1 } },
+    phases: {
+      setup: 1.25,
+      pressure: 0.5,
+      transport: 12.75,
+      cells: 30.5,
+      exchange: 2,
+      output: 0.25,
+    },
+    started: '2026-12-03T08:00:00Z',
+    ...(finished ? { finished: '2026-12-03T08:00:48Z' } : {}),
   }
 }
 
@@ -173,6 +330,9 @@ interface StoreContent {
   slide?: SlideMeta
   flow?: Flow
   vessels?: Vessels & { treeType?: 'uint8' | 'uint16' | 'uint32' }
+  properties?: Property[]
+  totals?: Total[]
+  run?: RunInfo
 }
 
 /**
@@ -205,6 +365,9 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
     ...(options.slide ? { slide: options.slide } : {}),
     ...(options.flow ? { flow: options.flow } : {}),
     ...(options.vessels ? { vessels: options.vessels } : {}),
+    ...(options.properties ? { properties: options.properties } : {}),
+    ...(options.totals ? { totals: options.totals } : {}),
+    ...(options.run ? { run: options.run } : {}),
   })
 }
 
@@ -255,6 +418,12 @@ export interface Box3dOptions {
   flow?: boolean
   /** The vessel trees `vessels/` (default: none). */
   vessels?: Vessels
+  /** The fixed properties `fixtureProperties` of the box (default: none). */
+  properties?: boolean
+  /** The totals `fixtureTotals` of the box (default: none). */
+  totals?: boolean
+  /** The run information `fixtureRun` of the box (default: none). */
+  run?: boolean
 }
 
 /**
@@ -387,6 +556,9 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
     },
     ...(options.flow ? { flow: fixtureFlow(3, vertices, cells) } : {}),
     ...(options.vessels ? { vessels: options.vessels } : {}),
+    ...(options.properties ? { properties: fixtureProperties(3, vertices, cells) } : {}),
+    ...(options.totals ? { totals: fixtureTotals(3, times, written) } : {}),
+    ...(options.run ? { run: fixtureRun(3, written === times.length) } : {}),
   })
 }
 
@@ -490,6 +662,9 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
   // the root attributes name the groups the store has, so that a reader asks for no other
   if (content.flow) meta.flow = true
   if (content.vessels) meta.vessels = true
+  if (content.properties) meta.properties = true
+  if (content.totals) meta.totals = true
+  if (content.run) meta.run = true
   const groups = ['mesh', 'mesh/tags', 'mesh/facets', 'fields', 'cells', 'extents']
   for (const group of [...groups, 'extents/fields', 'extents/cells']) {
     await zarr.create(root.resolve(group))
@@ -532,6 +707,27 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
     await whole(root, 'vessels/radius', 'float64', [radius.length], radius, { units: 'um' })
     const typed = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[treeType]
     await whole(root, 'vessels/tree', treeType, [tree.length], typed.from(tree))
+  }
+  // the groups name their arrays (a reader over HTTP cannot list a group), in their order
+  if (content.properties) {
+    const names = content.properties.map((p) => p.name)
+    await zarr.create(root.resolve('properties'), { attributes: { names } })
+    for (const { name, units, description, location, values } of content.properties) {
+      const attributes = { units, description, location }
+      await whole(root, `properties/${name}`, 'float64', [values.length], values, attributes)
+    }
+  }
+  if (content.totals) {
+    const names = content.totals.map((p) => p.name)
+    await zarr.create(root.resolve('totals'), { attributes: { names } })
+    for (const { name, units, description, values } of content.totals) {
+      const attributes = { units, description }
+      await whole(root, `totals/${name}`, 'float64', [values.length], values, attributes)
+    }
+  }
+  if (content.run) {
+    const attributes = content.run as unknown as Record<string, unknown>
+    await zarr.create(root.resolve('run'), { attributes })
   }
 
   // The root attributes last, as `slidesim run` writes `written` after the chunks it counts.

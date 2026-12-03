@@ -1,0 +1,238 @@
+// The fixed properties, the totals over time and the run information of a result/2 store
+// (`properties/`, `totals/`, `run`), read by the store's source where the root attributes name
+// them, and nothing asked for where they do not.
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import {
+  FIXTURE_TOTALS,
+  fixtureBox3d,
+  fixtureProperties,
+  fixtureRun,
+  fixtureTotal,
+  fixtureTotals,
+  writeFixtureResult,
+} from '../scripts/fixture-result'
+import { serve, type Served } from '../scripts/serve'
+import { openZarrResult } from '../src/source/zarr'
+
+const TIMES = [0, 60, 120, 180]
+
+/** A grid of `n` x `n` vertices 10 um apart, two counterclockwise triangles per square. */
+function grid(n: number): { vertices: Float64Array; triangles: Uint32Array } {
+  const vertices: number[] = []
+  const triangles: number[] = []
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) vertices.push(10 * j, 10 * i)
+  for (let i = 0; i + 1 < n; i++) {
+    for (let j = 0; j + 1 < n; j++) {
+      const a = i * n + j
+      triangles.push(a, a + 1, a + n + 1, a, a + n + 1, a + n)
+    }
+  }
+  return { vertices: Float64Array.from(vertices), triangles: Uint32Array.from(triangles) }
+}
+
+/** Counts the requests of the source. */
+function counting(): { fetch: (request: Request) => Promise<Response>; urls: string[] } {
+  const urls: string[] = []
+  return {
+    urls,
+    fetch: (request) => {
+      urls.push(request.url)
+      return fetch(request)
+    },
+  }
+}
+
+describe('the properties, totals and run information of a result/2 store', () => {
+  let dir: string
+  let server: Served
+  const { vertices, triangles } = grid(4)
+  const V = vertices.length / 2
+  const N = triangles.length / 3
+  const properties = fixtureProperties(2, vertices, triangles)
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-info-'))
+    server = await serve(dir)
+  })
+
+  afterAll(async () => {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const write = (name: string, written: number, extra: object = {}) =>
+    writeFixtureResult(join(dir, name), {
+      vertices,
+      triangles,
+      times: TIMES,
+      written,
+      properties,
+      totals: fixtureTotals(2, TIMES, written),
+      run: fixtureRun(2, written === TIMES.length),
+      ...extra,
+    })
+  const open = (name: string, options = {}) =>
+    openZarrResult(`${server.url}${name}/result.zarr`, options)
+
+  test('zarr_source_reads_the_properties_at_the_opening', async () => {
+    await write('props', 4)
+    const source = await open('props')
+    expect(source.meta.properties).toBe(true)
+    const read = source.properties ?? []
+    expect(read.map((p) => p.name)).toEqual(['mesh.volume', 'zonation', 'S.diffusion'])
+    for (const [i, p] of read.entries()) {
+      const want = properties[i]
+      expect(p.units).toBe(want?.units)
+      expect(p.description).toBe(want?.description)
+      expect(p.location).toBe(want?.location)
+      expect(Array.from(p.values)).toEqual(Array.from(want?.values ?? []))
+      expect(p.values.length).toBe(p.location === 'cell' ? N : V)
+    }
+    // the cells of the grid are 50 um^2 each
+    expect(read[0]?.values.every((v) => v === 50)).toBe(true)
+  })
+
+  test('zarr_source_reads_the_totals_as_far_as_written', async () => {
+    await write('partial', 2)
+    const source = await open('partial')
+    const totals = (await source.totals?.()) ?? []
+    expect(totals.map((t) => t.name)).toEqual([...FIXTURE_TOTALS])
+    const amount = totals[0]
+    expect(amount?.units).toBe('mM*um^2')
+    expect(totals[1]?.units).toBe('mM*um^2/s')
+    expect(amount?.description).toBe("the fixture's S.amount")
+    expect(Array.from(amount?.values ?? [])).toEqual([1000, 1050, NaN, NaN])
+    const exchange = totals.find((t) => t.name === 'S.exchange')
+    expect(Array.from(exchange?.values ?? [])).toEqual([
+      NaN,
+      fixtureTotal('S.exchange', 1),
+      NaN,
+      NaN,
+    ])
+  })
+
+  test('zarr_source_reads_the_totals_again_once_more_times_are_written', async () => {
+    await write('growing', 1)
+    const requests = counting()
+    const source = await open('growing', { fetch: requests.fetch })
+    const first = (await source.totals?.()) ?? []
+    expect(Array.from(first[0]?.values ?? [])).toEqual([1000, NaN, NaN, NaN])
+    // asked again at the same time written: no request
+    const before = requests.urls.length
+    await source.totals?.()
+    expect(requests.urls.length).toBe(before)
+    // the run went on: the store has 3 times
+    await write('growing', 3)
+    await source.refresh()
+    expect(source.written()).toBe(3)
+    const next = (await source.totals?.()) ?? []
+    expect(Array.from(next[0]?.values ?? [])).toEqual([1000, 1050, 1100, NaN])
+  })
+
+  test('zarr_source_reads_the_run_information_and_its_end', async () => {
+    await write('running', 2)
+    const source = await open('running')
+    const run = await source.run?.()
+    expect(run).toEqual(fixtureRun(2, false))
+    expect(run?.finished).toBeUndefined()
+    // the run finished: its information says when
+    await write('running', 4)
+    await source.refresh()
+    expect((await source.run?.())?.finished).toBe('2026-12-03T08:00:48Z')
+  })
+
+  test('zarr_source_without_the_groups_has_none_and_asks_for_none', async () => {
+    await writeFixtureResult(join(dir, 'bare'), { vertices, triangles, times: TIMES, written: 4 })
+    const requests = counting()
+    const source = await open('bare', { fetch: requests.fetch })
+    expect('properties' in source).toBe(false)
+    expect('totals' in source).toBe(false)
+    expect('run' in source).toBe(false)
+    expect(requests.urls.filter((url) => /\/(properties|totals|run)\//.test(url))).toEqual([])
+  })
+
+  test('zarr_source_reads_only_the_groups_the_root_attributes_name', async () => {
+    const path = await write('named', 4)
+    const root = JSON.parse(await readFile(join(path, 'zarr.json'), 'utf8')) as {
+      attributes: Record<string, unknown>
+    }
+    expect([root.attributes.properties, root.attributes.totals, root.attributes.run]).toEqual([
+      true,
+      true,
+      true,
+    ])
+    const rewrite = (attributes: Record<string, unknown>) =>
+      writeFile(join(path, 'zarr.json'), JSON.stringify({ ...root, attributes }))
+    const KEYS = ['properties', 'totals', 'run']
+    const without = Object.fromEntries(
+      Object.entries(root.attributes).filter(([key]) => !KEYS.includes(key)),
+    )
+    await rewrite({ ...without, properties: false })
+    const requests = counting()
+    const source = await open('named', { fetch: requests.fetch })
+    expect(['properties' in source, 'totals' in source, 'run' in source]).toEqual([
+      false,
+      false,
+      false,
+    ])
+    expect(requests.urls.filter((url) => /\/(properties|totals|run)\//.test(url))).toEqual([])
+    await rewrite({ ...without, totals: 'yes' })
+    await expect(open('named')).rejects.toThrow(
+      /the root attributes properties, totals and run are not true or false/,
+    )
+    // a group named which is not there
+    await rewrite({ ...without, run: true })
+    await rm(join(path, 'run'), { recursive: true })
+    const missing = await open('named')
+    await expect(missing.run?.()).rejects.toThrow(
+      /the root attributes name run, the store has no such group/,
+    )
+  })
+
+  test('zarr_source_refuses_properties_and_totals_which_do_not_fit', async () => {
+    const short = properties.map((p) =>
+      p.name === 'zonation' ? { ...p, values: p.values.subarray(1) } : p,
+    )
+    await write('bad-property', 4, { properties: short })
+    await expect(open('bad-property')).rejects.toThrow(
+      new RegExp(`properties/zonation has ${String(V - 1)} values for ${String(V)} vertices`),
+    )
+    const where = properties.map((p) =>
+      p.name === 'zonation' ? { ...p, location: 'edge' as 'cell' } : p,
+    )
+    await write('bad-location', 4, { properties: where })
+    await expect(open('bad-location')).rejects.toThrow(
+      /properties\/zonation: location edge, not cell or point/,
+    )
+    const totals = fixtureTotals(2, TIMES, 4).map((t, i) =>
+      i === 2 ? { ...t, values: t.values.subarray(1) } : t,
+    )
+    await write('bad-total', 4, { totals })
+    const source = await open('bad-total')
+    await expect(source.totals?.()).rejects.toThrow(
+      /totals\/S.inflow.portal_wall has 3 values for 4 output times/,
+    )
+  })
+
+  test('zarr_source_reads_the_groups_of_a_3d_store', async () => {
+    await fixtureBox3d(join(dir, 'box'), {
+      n: 2,
+      times: TIMES,
+      written: 4,
+      properties: true,
+      totals: true,
+      run: true,
+    })
+    const source = await open('box')
+    const volume = source.properties?.find((p) => p.name === 'mesh.volume')
+    expect(volume?.units).toBe('um^3')
+    // the cells fill the cube of 600 um
+    const sum = Array.from(volume?.values ?? []).reduce((a, b) => a + b, 0)
+    expect(sum / 600 ** 3).toBeCloseTo(1, 12)
+    expect((await source.totals?.())?.[0]?.units).toBe('mM*um^3')
+    expect((await source.run?.())?.scene).toMatchObject({ dimension: 3 })
+  })
+})

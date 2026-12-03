@@ -5,7 +5,8 @@
 // layer another (its one chunk `[T, 2]`), and nothing else loads. The steady perfusion (`flow/`)
 // and the vessel trees (`vessels/`) are read whole at the opening where the root attributes say
 // the store has them (`flow`, `vessels`): no request asks for what may not be there, which a
-// browser would log as an error.
+// browser would log as an error. Likewise the fixed properties (read whole at the opening), the
+// totals over time and the run information (read when asked for): zarr-info.ts.
 import * as zarr from 'zarrita'
 import type {
   CellTag,
@@ -17,6 +18,7 @@ import type {
   ResultSource,
   Vessels,
 } from './types'
+import { readProperties, runReader, totalsReader, type StoreAccess } from './zarr-info'
 
 export interface ZarrSourceOptions {
   /** The fetch of every request of the store (to count, authenticate or remap them). */
@@ -54,6 +56,12 @@ export async function openZarrResult(
   const V = vertices.length / dim
   const N = cellVertices.length / (dim + 1)
   const C = cellElement.length
+  const access: StoreAccess = {
+    group: (path, fresh) => groupAttributes(store, href, path, fresh),
+    array: (path) => open(root, path, 'float64', [null]),
+    error: (message) => storeError(href, message),
+  }
+  const properties = meta.properties ? await readProperties(access, V, N) : undefined
   if (element.length !== N) {
     throw storeError(href, `mesh/element has ${String(element.length)} ids for ${String(N)} cells`)
   }
@@ -132,6 +140,9 @@ export async function openZarrResult(
     cellElement,
     ...(flow ? { flow } : {}),
     ...(vessels ? { vessels } : {}),
+    ...(properties ? { properties } : {}),
+    ...(meta.totals ? { totals: totalsReader(access, () => meta) } : {}),
+    ...(meta.run ? { run: runReader(access, () => meta) } : {}),
     written: () => meta.written,
     field: (id, t, signal) => read(fields, `fields/${id}`, `field ${id}`, t, signal),
     cells: (name, t, signal) => read(cells, `cells/${name}`, `cell value ${name}`, t, signal),
@@ -189,6 +200,9 @@ export async function openZarrResult(
       !same(next.tags, meta.tags) ||
       next.flow !== meta.flow ||
       next.vessels !== meta.vessels ||
+      next.properties !== meta.properties ||
+      next.totals !== meta.totals ||
+      next.run !== meta.run ||
       next.written < meta.written
     ) {
       throw storeError(href, 'the store was written again by another run: open it again')
@@ -255,6 +269,13 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
     throw storeError(href, 'the root attributes flow and vessels are not true or false')
   }
   if (
+    [meta.properties, meta.totals, meta.run].some(
+      (on) => on !== undefined && typeof on !== 'boolean',
+    )
+  ) {
+    throw storeError(href, 'the root attributes properties, totals and run are not true or false')
+  }
+  if (
     (dimension !== 2 && dimension !== 3) ||
     !Array.isArray(times) ||
     !Array.isArray(fields) ||
@@ -281,13 +302,14 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   return meta as ResultMeta
 }
 
-/** The attributes of the group `path` (`vessels`). */
+/** The attributes of the group `path` (`vessels`); `fresh`: read past any HTTP cache. */
 async function groupAttributes(
   store: Store,
   href: string,
   path: string,
+  fresh = false,
 ): Promise<Record<string, unknown>> {
-  const bytes = await store.get(`/${path}/zarr.json`)
+  const bytes = await store.get(`/${path}/zarr.json`, fresh ? { cache: 'no-store' } : {})
   if (!bytes)
     throw storeError(href, `the root attributes name ${path}, the store has no such group`)
   let node: { node_type?: unknown; attributes?: Record<string, unknown> }
