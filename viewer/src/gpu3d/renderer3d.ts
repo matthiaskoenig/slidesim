@@ -26,6 +26,17 @@
 // tinted, their cut outlined on the cut face; lines3d.ts).
 // A pick draws the frame's surface and cut face again into a depth and an id of one pixel, reads
 // them back and unprojects: the point on the surface, or exactly on the plane on the cut face.
+//
+// The iso mode (`setMode('iso')`) draws the iso-surfaces of the values at the levels of `setIso`
+// (iso-pass.ts, marching tetrahedra on the GPU, over the slicer's tetrahedra): opaque, each in its
+// level's colour times the light (iso-draw.ts), under the boundary surface drawn after them as a
+// see-through shell (the opacity), without the cut face; the clip cuts both. Cell values are
+// averaged to the vertices first (average-pass.ts, by the mesh's table, made on a worker once and
+// shared by the renderers of the mesh as the slicer is). A frame of the iso mode is drawn once
+// the extraction of its values and levels has settled; while the table is made, frames without
+// the iso-surfaces are drawn in its place (they serve no `draw()`). Its picks land on what the
+// pixel shows: an iso-surface seen through the shell, else the shell. An extraction or a table
+// which fails leaves the iso-surfaces out, and `notices()` says why.
 import { colormaps, type ColormapName } from '../gpu/colormap'
 import {
   canvasFormat,
@@ -51,7 +62,10 @@ import {
 import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
 import type { Mesh } from '../source/types'
+import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
+import { IsoDrawPass, type IsoFrame } from './iso-draw'
+import { IsoPass, MAX_LEVELS } from './iso-pass'
 import { Line3dPass, type Line3dFrame, type Line3dLayer } from './lines3d'
 import {
   defaultOrbit,
@@ -108,8 +122,22 @@ export interface Renderer3d {
   setValues(kind: ValueKind, values: Float64Array): void
   /** The colormap, and the range of values its ends stand for (values outside are clamped). */
   setColormap(name: ColormapName, range: readonly [number, number]): void
-  /** The opacity of the coloured surface and cut face, 0 to 1. */
+  /**
+   * The opacity of the coloured surface and cut face, 0 to 1; in the iso mode, of the boundary
+   * surface over the iso-surfaces.
+   */
   setOpacity(opacity: number): void
+  /**
+   * The mode: `cutaway` (the surface and the cut face) or `iso` (the iso-surfaces of `setIso`
+   * under the surface seen through); call `draw()` after.
+   */
+  setMode(mode: Mode3d): void
+  /**
+   * The levels of the iso-surfaces, in the values' units (at most `MAX_LEVELS`; none: no
+   * iso-surface), each coloured by its place in the colormap's range; call `draw()` after. Cell
+   * values are averaged to the vertices for them.
+   */
+  setIso(levels: readonly number[]): void
   /**
    * Whether the edges are drawn: the surface's triangles' and the cut's, faded where they get
    * small on the screen as the 2D slice's (style.ts `SLICE_EDGE_STYLE`).
@@ -120,14 +148,26 @@ export interface Renderer3d {
    * its colour (style.ts `tagColour`, `WALL_TINT`), its cut outlined on the cut face as the 2D
    * slice outlines it. A facet tag's faces inside the mesh are drawn only while it is. The tags
    * of the cells are not drawn in 3D; nor are the faces of the facet tags past the first
-   * `SURFACE_TAGS` of the mesh (their cuts are), which `notice()` then says.
+   * `SURFACE_TAGS` of the mesh (their cuts are), which `notices()` then says.
    */
   setTags(names: readonly string[]): void
   /**
-   * What the view should tell the user about the picture, or '' (the viewer shows it in its
-   * notice line); `notice` events tell when it changed.
+   * What the view should tell the user about the picture, a sentence each (the viewer shows them
+   * in its notice line); none: nothing. `notice` events tell when they changed.
    */
-  notice(): string
+  notices(): readonly string[]
+  /**
+   * The triangles of the iso-surfaces drawn now: in the iso mode, once its extraction settled and
+   * of values; else undefined.
+   */
+  isoTriangles(): number | undefined
+  /**
+   * The span of the field the iso-surfaces are of, of the values now: the lowest and the highest
+   * of the nodal values, or of the average at the vertices of cell values (read back from the
+   * GPU); none without values, or (cell values) before their first average. Found once per
+   * values set (and average of them), the same promise for each call after.
+   */
+  isoSpan(): Promise<[number, number] | undefined>
   /**
    * The point (um) drawn under the canvas point `px` (CSS px), read from the GPU in a frame of
    * the state now: on the surface, or exactly on the plane on the cut face; undefined on the page
@@ -149,25 +189,33 @@ export interface Renderer3d {
    * `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again;
    * `resize`: the canvas's size changed; `sliced`: with the clip on, the slice of the clip plane
    * settled at a plane other than the one told last (by value), before its frame is drawn. With
-   * the clip off nothing is sliced and nothing told. `notice`: `notice()` changed.
+   * the clip off nothing is sliced and nothing told. `notice`: `notices()` changed.
    */
   on(event: Renderer3dEvent, fn: () => void): () => void
   /** Frees the device; the renderer draws no more. */
   destroy(): void
 }
 
+/** What the tests may set of a renderer: the most triangles of its iso-surfaces. */
+export interface Renderer3dOptions {
+  maxIsoTriangles?: number
+}
+
 /**
  * A 3D renderer of `canvas`, on the device the renderers of the page share; rejects with
  * `WebGPUUnavailableError` without WebGPU.
  */
-export async function createRenderer3d(canvas: HTMLCanvasElement): Promise<Renderer3d> {
+export async function createRenderer3d(
+  canvas: HTMLCanvasElement,
+  options: Renderer3dOptions = {},
+): Promise<Renderer3d> {
   const device = await shareDevice()
   const context = canvas.getContext('webgpu')
   if (!context) {
     releaseDevice()
     throw new WebGPUUnavailableError('the canvas has no webgpu context')
   }
-  const renderer = new WebGPURenderer3d(context)
+  const renderer = new WebGPURenderer3d(context, options)
   try {
     renderer.start(device)
     await renderer.watch(canvas)
@@ -180,6 +228,8 @@ export async function createRenderer3d(canvas: HTMLCanvasElement): Promise<Rende
 
 /** The frames whose times `stats` keeps, the newest. */
 const FRAME_TIMES = 256
+/** A value as the GPU takes it below which is missing (slice.wgsl and average.wgsl). */
+const MISSING_BELOW = -1e37
 
 /**
  * What the 3D renderers of the page did, for the tests and the timing gates: the frames drawn to
@@ -220,8 +270,13 @@ interface PickJob {
   px: [number, number]
 }
 
-/** The bytes of the picks' read-back: their row of the target (8 bytes each), 256 aligned. */
+/** The bytes of a row of the picks' read-back: a row of the target (8 bytes each), 256 aligned. */
 const PICK_ROW_BYTES = Math.ceil((8 * PICKS_PER_FRAME) / 256) * 256
+/**
+ * The rows of the picks' target: what each picked pixel shows nearest, and the iso-surfaces alone
+ * (what a pixel shows through the see-through surface of the iso mode).
+ */
+const PICK_ROWS = 2
 
 /** What lives on the device: rebuilt from the renderer's state after a loss. */
 interface Gpu {
@@ -245,6 +300,25 @@ interface Gpu {
   innerEdges?: Line3dLayer | undefined
   cutEdges?: Line3dLayer | undefined
   outlines: Map<string, Line3dLayer>
+  /**
+   * The iso mode's passes: the extraction and its draw, the average of cell values to the
+   * vertices; the extractions asked for and the last settled of them (by count), and whether
+   * there is nothing to draw (no values).
+   */
+  iso?:
+    | {
+        pass: IsoPass
+        draw: IsoDrawPass
+        average?: GpuVertexAverage | undefined
+        /** The mesh whose table of the average this holds a share of (asked for once). */
+        tabled?: Mesh | undefined
+        /** The extraction asked for last waits for that table: frames are drawn without it. */
+        tabling?: boolean
+        asked: number
+        settled: number
+        empty: boolean
+      }
+    | undefined
   /** The mesh's slicer (shared), this renderer's colours, the slicer's version bound. */
   slice?:
     | {
@@ -255,6 +329,12 @@ interface Gpu {
         off: () => void
       }
     | undefined
+}
+
+/** The values as the GPU takes them (`sliceInputs`), per vertex or per tetrahedron. */
+interface Values {
+  kind: ValueKind
+  inputs: Float32Array
 }
 
 class WebGPURenderer3d implements Renderer3d {
@@ -269,8 +349,25 @@ class WebGPURenderer3d implements Renderer3d {
   private settled: SlicePlane | undefined
   private clip: Clip = { on: true, flip: false }
   private camera: Orbit = { target: [0, 0, 0], yaw: 0, pitch: 0, distance: 1 }
-  /** The values as the GPU takes them (`sliceInputs`), per vertex or per tetrahedron. */
-  private values: { kind: ValueKind; inputs: Float32Array } | undefined
+  private values: Values | undefined
+  private mode: Mode3d = 'cutaway'
+  /** The levels of the iso-surfaces, in the values' units. */
+  private iso: number[] = []
+  /** The extraction settled last asked for more triangles than the device holds. */
+  private isoTruncated = false
+  /** Why the iso-surfaces could not be drawn (an extraction or the average's table failed). */
+  private isoFailure = ''
+  /**
+   * The span `isoSpan` gave last, of those values and (cell values) that average of them: read
+   * once per values, not per frame.
+   */
+  private spanOf:
+    | {
+        values: Values
+        average: GpuVertexAverage | undefined
+        span: Promise<[number, number] | undefined>
+      }
+    | undefined
   private colormap: ColormapName = 'viridis'
   private range: [number, number] = [0, 1]
   private opacity = 1
@@ -285,8 +382,8 @@ class WebGPURenderer3d implements Renderer3d {
     sliced: new Set(),
     notice: new Set(),
   }
-  /** What `notice()` says. */
-  private told = ''
+  /** What `notices()` says. */
+  private told: string[] = []
   /** The frames, their draws and picks, and the restore of a lost device. */
   private readonly loop = new FrameLoop<PickJob, Seen>({
     build: (device) => {
@@ -307,7 +404,10 @@ class WebGPURenderer3d implements Renderer3d {
   })
   private unwatch: (() => void) | undefined
 
-  constructor(private readonly context: GPUCanvasContext) {}
+  constructor(
+    private readonly context: GPUCanvasContext,
+    private readonly options: Renderer3dOptions = {},
+  ) {}
 
   private get destroyed(): boolean {
     return this.loop.destroyed
@@ -323,6 +423,8 @@ class WebGPURenderer3d implements Renderer3d {
     this.settled = undefined
     this.camera = defaultOrbit(box, this.size.deviceWidth / this.size.deviceHeight)
     this.values = undefined
+    this.isoTruncated = false
+    this.isoFailure = ''
     this.tags = this.tags.filter((name) => hasTag(mesh, name))
     this.tell()
     if (this.gpu) this.uploadMesh(this.gpu)
@@ -384,13 +486,38 @@ class WebGPURenderer3d implements Renderer3d {
     this.colormap = name
     this.range = [range[0], range[1]]
     if (!this.gpu) return
-    if (newMap) this.gpu.pass.setColormap(colormaps[name])
+    if (newMap) {
+      this.gpu.pass.setColormap(colormaps[name])
+      this.gpu.iso?.draw.setColormap(colormaps[name])
+    }
     // the surface takes the range as a uniform; the cut face gathers its values in it
     if (newRange) this.gpu.slice?.colours.setRange(this.range)
   }
 
   setOpacity(opacity: number): void {
     this.opacity = Math.min(Math.max(opacity, 0), 1)
+  }
+
+  setMode(mode: Mode3d): void {
+    if (mode === this.mode) return
+    if (mode === 'volume') throw new Error('the volume mode is not drawn yet')
+    this.mode = mode
+    this.isoTruncated = false
+    this.isoFailure = ''
+    this.tell()
+    if (this.gpu) this.uploadIso(this.gpu)
+  }
+
+  setIso(levels: readonly number[]): void {
+    if (levels.length > MAX_LEVELS) {
+      throw new Error(`${String(levels.length)} iso levels, at most ${String(MAX_LEVELS)}`)
+    }
+    if (!levels.every(Number.isFinite)) {
+      throw new Error(`iso levels are finite numbers, not ${String(levels)}`)
+    }
+    if (levels.length === this.iso.length && levels.every((v, k) => v === this.iso[k])) return
+    this.iso = [...levels]
+    if (this.gpu) this.extractIso(this.gpu)
   }
 
   setEdges(on: boolean): void {
@@ -408,8 +535,32 @@ class WebGPURenderer3d implements Renderer3d {
     if (this.gpu) this.uploadLines(this.gpu)
   }
 
-  notice(): string {
-    return this.told
+  notices(): readonly string[] {
+    return [...this.told]
+  }
+
+  isoTriangles(): number | undefined {
+    const iso = this.gpu?.iso
+    if (this.mode !== 'iso' || !iso || iso.empty || iso.settled !== iso.asked) return undefined
+    return iso.pass.triangles
+  }
+
+  isoSpan(): Promise<[number, number] | undefined> {
+    const values = this.values
+    if (!values) return Promise.resolve(undefined)
+    // of cell values: of their average on the device now (another after a lost device), which
+    // the extraction of these values, asked for when they were set, wrote
+    const average = values.kind === 'element' ? this.gpu?.iso?.average : undefined
+    if (values.kind === 'element' && !average) return Promise.resolve(undefined)
+    const last = this.spanOf
+    if (last?.values === values && last.average === average) return last.span
+    const span = average ? average.readSpan() : Promise.resolve(nodalSpan(values.inputs))
+    this.spanOf = { values, average, span }
+    // a failed read (the device lost meanwhile) is read again
+    span.catch(() => {
+      if (this.spanOf?.span === span) this.spanOf = undefined
+    })
+    return span
   }
 
   pick(px: [number, number]): Promise<Vec3 | undefined> {
@@ -498,6 +649,7 @@ class WebGPURenderer3d implements Renderer3d {
     gpu.slice = { mesh, slicer, colours: slicer.colours(), version: slicer.version, off }
     this.uploadSurface(gpu)
     this.uploadValues(gpu)
+    this.uploadIso(gpu)
   }
 
   /** The mesh's surface on the device (shared), once found. */
@@ -530,6 +682,115 @@ class WebGPURenderer3d implements Renderer3d {
       gpu.pass.setValues(undefined, false)
     }
     this.bindCut(gpu)
+    this.extractIso(gpu)
+  }
+
+  /**
+   * The passes of the iso mode on the device, and an extraction of the values and levels now;
+   * freed in another mode.
+   */
+  private uploadIso(gpu: Gpu): void {
+    const slicer = gpu.slice?.slicer
+    if (this.mode !== 'iso' || !slicer) {
+      releaseIso(gpu)
+      return
+    }
+    if (!gpu.iso) {
+      const draw = new IsoDrawPass(gpu.device, canvasFormat(), SAMPLES)
+      draw.setColormap(colormaps[this.colormap])
+      const { maxIsoTriangles } = this.options
+      const pass = new IsoPass(
+        gpu.device,
+        slicer,
+        maxIsoTriangles === undefined ? {} : { maxTriangles: maxIsoTriangles },
+      )
+      gpu.iso = { pass, draw, asked: 0, settled: 0, empty: true }
+    }
+    this.extractIso(gpu)
+  }
+
+  /**
+   * Extracts the iso-surfaces of the values and levels now (in the iso mode): cell values
+   * averaged to the vertices first, once the mesh's table is on the device. The frames wait for
+   * it to settle, but not for the table.
+   */
+  private extractIso(gpu: Gpu): void {
+    const iso = gpu.iso
+    if (!iso) return
+    const key = ++iso.asked
+    iso.tabling = false
+    const inputs = gpu.slice?.colours.inputs
+    const values = this.values
+    if (!values || !inputs) {
+      // nothing to draw
+      settleEmpty(iso)
+      return
+    }
+    let nodal = inputs
+    if (values.kind === 'element') {
+      if (!iso.average) {
+        // extracted again once the table is there; the frames meanwhile are drawn without them
+        iso.tabling = true
+        this.shareTable(gpu, iso)
+        return
+      }
+      iso.average.average(inputs)
+      nodal = iso.average.nodal
+    }
+    iso.empty = false
+    iso.pass.extract(nodal, this.iso).then(
+      () => {
+        if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
+        iso.settled = Math.max(iso.settled, key)
+        if (iso.settled === iso.asked) {
+          this.isoTruncated = iso.pass.truncated
+          this.isoFailure = ''
+          this.tell()
+        }
+        this.loop.schedule()
+      },
+      (error: unknown) => {
+        this.isoFailed(gpu, iso, error)
+      },
+    )
+  }
+
+  /**
+   * The iso-surfaces of `iso` could not be made (`error`): the frames go on without them, and
+   * `notices()` says why. On a lost device the restore makes them again.
+   */
+  private isoFailed(gpu: Gpu, iso: NonNullable<Gpu['iso']>, error: unknown): void {
+    if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
+    settleEmpty(iso)
+    this.isoFailure = error instanceof Error ? error.message : String(error)
+    this.tell()
+    this.loop.schedule()
+  }
+
+  /**
+   * A share of the table of the mesh's vertex average on the device (made on a worker the first
+   * time), for `iso`; the iso-surfaces extracted again once it is there.
+   */
+  private shareTable(gpu: Gpu, iso: NonNullable<Gpu['iso']>): void {
+    const mesh = gpu.slice?.mesh
+    if (!mesh || iso.tabled) return
+    iso.tabled = mesh
+    shareVertexTable(gpu.device, mesh).then(
+      (table) => {
+        // released with the iso passes, which are gone or of another mesh
+        if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
+        iso.average = new GpuVertexAverage(gpu.device, table)
+        this.extractIso(gpu)
+      },
+      (error: unknown) => {
+        if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
+        // the frames go on without the iso-surfaces; another extraction asks again
+        iso.tabled = undefined
+        iso.tabling = false
+        releaseVertexTable(gpu.device, mesh)
+        this.isoFailed(gpu, iso, error)
+      },
+    )
   }
 
   /** The cut face and its lines on the slicer's buffers (again after they grew). */
@@ -651,7 +912,16 @@ class WebGPURenderer3d implements Renderer3d {
     /** The plane of the clip drawn: the one asked for, or the one settled before it. */
     let at: SlicePlane | undefined
     let interim = false
-    if (slice && plane && this.clip.on) {
+    const iso = this.mode === 'iso'
+    if (iso) {
+      // the frame of the iso mode waits for its extraction to settle (the extraction writes the
+      // buffer the frame draws), but not for the table of the average of cell values (made on a
+      // worker): an interim frame without the iso-surfaces then; the clip needs no slice
+      const pending = gpu.iso && gpu.iso.settled < gpu.iso.asked
+      if (pending && !gpu.iso?.tabling) return
+      interim = !!pending
+      at = this.clip.on ? plane : undefined
+    } else if (slice && plane && this.clip.on) {
       if (!slice.slicer.isAt(plane)) {
         // the frame of this plane waits for its slice to settle
         slice.slicer.sliceTo(plane).then(
@@ -683,20 +953,21 @@ class WebGPURenderer3d implements Renderer3d {
     if (picksOnly) {
       // the picture on the screen read as it is; but for a slicer which grew since (another
       // renderer of the mesh sliced): its values then gathered and the cut bound to its buffers
-      if (slice && at && slice.version !== slice.slicer.version) {
+      if (!iso && slice && at && slice.version !== slice.slicer.version) {
         slice.colours.encode(encoder)
         this.bindCut(gpu)
       }
       const canvas = this.context.canvas
       const frame = this.frameOf(canvas.width, canvas.height, centre, at)
       gpu.pass.prepare(frame.surface)
+      this.isoShown(gpu)?.draw.prepare(frame.iso)
       const picks = this.encodePicks(gpu, encoder, frame, done)
       gpu.device.queue.submit([encoder.finish()])
       stats.picks += picks?.count ?? 0
       void this.loop.submitted(gpu.device, done, picks?.read())
       return
     }
-    if (slice && at) {
+    if (!iso && slice && at) {
       // the values at the slice's points, before the pass which draws them
       slice.colours.encode(encoder)
       if (slice.version !== slice.slicer.version) this.bindCut(gpu)
@@ -723,12 +994,18 @@ class WebGPURenderer3d implements Renderer3d {
         depthStoreOp: 'discard',
       },
     })
+    const isoShown = this.isoShown(gpu)
+    if (isoShown) {
+      // the iso-surfaces, opaque, then the surface over them, see-through (no cut face then)
+      isoShown.draw.prepare(frame.iso)
+      isoShown.draw.encode(pass, isoShown.pass)
+    }
     // the surface and the lines on it, then the cut face over them, then the cut's lines on it
     gpu.pass.encode(pass, frame.surface)
     gpu.edges?.encode(pass, 0, frame.lines)
     gpu.innerEdges?.encode(pass, 0, frame.lines)
     gpu.pass.encodeCutFace(pass, frame.surface)
-    if (at) {
+    if (at && !iso) {
       gpu.cutEdges?.encode(pass, 0, frame.lines)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
       const styles = Math.max(0, ...tags.map((layer) => layer.styles))
@@ -787,16 +1064,23 @@ class WebGPURenderer3d implements Renderer3d {
       },
     })
     gpu.pass.encodePicks(pass, frame.surface, texels, [width, height])
+    const isoShown = this.isoShown(gpu)
+    if (isoShown) {
+      // nearest among the surface's, and alone in the second row
+      for (const row of [0, 1]) {
+        isoShown.draw.encodePicks(pass, isoShown.pass, texels, [width, height], row)
+      }
+    }
     pass.end()
     const read = gpu.device.createBuffer({
       label: 'pick read-back',
-      size: PICK_ROW_BYTES,
+      size: PICK_ROWS * PICK_ROW_BYTES,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
     encoder.copyTextureToBuffer(
       { texture: target },
-      { buffer: read, bytesPerRow: PICK_ROW_BYTES },
-      [texels.length, 1],
+      { buffer: read, bytesPerRow: PICK_ROW_BYTES, rowsPerImage: PICK_ROWS },
+      [texels.length, PICK_ROWS],
     )
     return {
       count: texels.length,
@@ -809,7 +1093,12 @@ class WebGPURenderer3d implements Renderer3d {
               // a draw reads nothing; a pick outside the canvas, the page
               if (!texel) return done[i]?.job ? { point: undefined, orbit: frame.orbit } : undefined
               const [z = 1, id = PICKED.none] = data.subarray(2 * k, 2 * k + 2)
-              return { point: this.picked(frame, texel, z, id), orbit: frame.orbit }
+              // an iso-surface seen through the surface: what the pixel shows
+              const row = PICK_ROW_BYTES / 4 + 2 * k
+              const [isoZ = 1, isoId = PICKED.none] = data.subarray(row, row + 2)
+              const through = isoShown && frame.surface.opacity < 1 && isoId === PICKED.iso
+              const [zSeen, idSeen] = through ? [isoZ, isoId] : [z, id]
+              return { point: this.picked(frame, texel, zSeen, idSeen), orbit: frame.orbit }
             })
             read.destroy()
             return points
@@ -889,8 +1178,10 @@ class WebGPURenderer3d implements Renderer3d {
     }
     const proj = projMatrix(o, aspect, local)
     const viewProj = multiply(proj, viewMatrix(o))
+    const shell = this.mode === 'iso'
     return {
-      surface: { viewProj, toEye, opacity: this.opacity, range: this.range, clip },
+      surface: { viewProj, toEye, opacity: this.opacity, range: this.range, clip, shell },
+      iso: { viewProj, toEye, clip, levels: this.isoPlaces() },
       lines: {
         viewProj,
         invViewProj: invertMatrix(viewProj),
@@ -912,19 +1203,50 @@ class WebGPURenderer3d implements Renderer3d {
     }
   }
 
-  /** `notice()` of the tags drawn now, told when it changed. */
+  /** The iso-surfaces a frame draws now: in the iso mode, settled, of values. */
+  private isoShown(gpu: Gpu): NonNullable<Gpu['iso']> | undefined {
+    const iso = gpu.iso
+    return this.mode === 'iso' && iso && !iso.empty && iso.settled === iso.asked ? iso : undefined
+  }
+
+  /**
+   * The place of each level of the extraction settled in the colour range, 0 to 1, as the
+   * surface's shader normalises a value (a range of no width puts its value in the middle).
+   */
+  private isoPlaces(): number[] {
+    const levels = this.gpu?.iso?.pass.levels ?? []
+    const [lo, hi] = this.range
+    const width = hi - lo
+    return levels.map((v) => {
+      if (width === 0) return v > lo ? 1 : v < lo ? 0 : 0.5
+      return Math.min(Math.max((v - lo) / width, 0), 1)
+    })
+  }
+
+  /** `notices()` of the tags drawn now and of the iso-surfaces, told when they changed. */
   private tell(): void {
     const facets = this.mesh?.facets ?? []
     const past = this.tags.filter(
       (name) => facets.findIndex((tag) => tag.name === name) >= SURFACE_TAGS,
     )
-    const told =
+    const tags =
       past.length === 0
         ? ''
         : `The 3D view tints the walls of the first ${String(SURFACE_TAGS)} facet tags of a ` +
           `mesh only: ${past.join(', ')} ${past.length === 1 ? 'is' : 'are'} outlined on the ` +
           'cut, not tinted.'
-    if (told === this.told) return
+    const limit = this.gpu?.iso?.pass.limit ?? 0
+    const iso =
+      this.mode === 'iso' && this.isoTruncated
+        ? 'The iso-surface is incomplete: it has more triangles than the graphics device holds ' +
+          `(${limit.toLocaleString('en')}); those past them are not drawn.`
+        : ''
+    const failed =
+      this.mode === 'iso' && this.isoFailure
+        ? `The iso-surfaces could not be drawn (${this.isoFailure}).`
+        : ''
+    const told = [tags, iso, failed].filter(Boolean)
+    if (told.join('\n') === this.told.join('\n')) return
     this.told = told
     this.emit('notice')
   }
@@ -937,6 +1259,7 @@ class WebGPURenderer3d implements Renderer3d {
 /** What a frame draws with, and what a pick of it unprojects with (um of the mesh). */
 interface Frame {
   surface: SurfaceFrame
+  iso: IsoFrame
   lines: Line3dFrame
   orbit: Orbit
   aspect: number
@@ -985,7 +1308,7 @@ function attachments(gpu: Gpu, texture: GPUTexture): { target: GPUTexture; depth
 /** The targets of the picks of a frame (`Gpu.picks`). */
 function pickTargets(device: GPUDevice): Gpu['picks'] {
   const make = (label: string, format: GPUTextureFormat, usage: number) =>
-    device.createTexture({ label, size: [PICKS_PER_FRAME, 1], format, usage })
+    device.createTexture({ label, size: [PICKS_PER_FRAME, PICK_ROWS], format, usage })
   const target = GPUTextureUsage.RENDER_ATTACHMENT
   return {
     depth: make('picks depth', DEPTH_FORMAT, target),
@@ -1004,8 +1327,38 @@ function dropSurface(gpu: Gpu): void {
   gpu.surface = undefined
 }
 
+/** The iso-surfaces asked for settled as none: the frames waiting for them are drawn. */
+function settleEmpty(iso: NonNullable<Gpu['iso']>): void {
+  iso.empty = true
+  iso.settled = iso.asked
+}
+
+/** The lowest and the highest of the nodal `inputs` not missing; none when all are. */
+function nodalSpan(inputs: Float32Array): [number, number] | undefined {
+  let [lo, hi] = [Infinity, -Infinity]
+  for (const v of inputs) {
+    if (v < MISSING_BELOW || !Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  return lo <= hi ? [lo, hi] : undefined
+}
+
+/** Frees the passes of the iso mode. */
+function releaseIso(gpu: Gpu): void {
+  const iso = gpu.iso
+  if (!iso) return
+  gpu.iso = undefined
+  iso.pass.destroy()
+  iso.draw.destroy()
+  iso.average?.destroy()
+  if (iso.tabled) releaseVertexTable(gpu.device, iso.tabled)
+}
+
 /** Frees the renderer's colours of the slice, the lines on it and its share of the slicer. */
 function releaseSlice(gpu: Gpu): void {
+  // the iso-surfaces are of the slicer's tetrahedra
+  releaseIso(gpu)
   const slice = gpu.slice
   gpu.cutEdges?.destroy()
   gpu.cutEdges = undefined

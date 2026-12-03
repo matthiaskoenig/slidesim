@@ -13,7 +13,10 @@
 // - a move of the clip plane on 10^6 tetrahedra (the Kuhn box of the 3D fixture, n = 55: 998,250)
 //   drawn within 100 ms, from the slider's input to the frame on the screen, as the slice's gate
 //   (slice.perf.ts);
-// - 2e6 tetrahedra (n = 70: 2,058,000): turning and the clip, printed, not gated.
+// - in the iso mode on 10^6 tetrahedra: a change of an iso level, and a new time (its values
+//   loaded once before), drawn within 200 ms, from the input to the frame of the iso-surfaces on
+//   the screen;
+// - 2e6 tetrahedra (n = 70: 2,058,000): turning, the clip and the iso mode, printed, not gated.
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -34,6 +37,9 @@ const TURN_GATE_MS = 16
 /** The clip moves measured, and the gate on their median, ms. */
 const MOVES = 21
 const CLIP_GATE_MS = 100
+/** The iso level changes and new times measured, and the gate on their medians, ms. */
+const ISO_CHANGES = 15
+const ISO_GATE_MS = 200
 /** Cubes per side of the boxes: 10^6 and 2e6 tetrahedra. */
 const MILLION = 55
 const TWO_MILLION = 70
@@ -45,7 +51,8 @@ test.beforeAll(async () => {
   test.setTimeout(600_000)
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-perf3d-'))
   for (const n of [MILLION, TWO_MILLION]) {
-    await fixtureBox3d(join(dir, `box${String(n)}`), { n, times: [0], written: 1 })
+    // two times: the iso mode's new time
+    await fixtureBox3d(join(dir, `box${String(n)}`), { n, times: [0, 60], written: 2 })
   }
   server = await serve(dir)
 })
@@ -82,10 +89,10 @@ function notGated(ms: number): void {
 }
 
 /** Opens the viewer's page on `store` in the 3D view, until its first frame is drawn. */
-async function open3d(page: Page, base: string, store: string): Promise<void> {
+async function open3d(page: Page, base: string, store: string, query = ''): Promise<void> {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
-  await page.goto(`${base}/?result=${encodeURIComponent(store)}&view=3d`)
+  await page.goto(`${base}/?result=${encodeURIComponent(store)}&view=3d${query}`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-drawn-slice', /^3d:/, { timeout: 180_000 })
   await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
@@ -194,6 +201,88 @@ function moveClip(page: Page): Promise<number[]> {
   )
 }
 
+/**
+ * Changes the first iso level of the first panel `ISO_CHANGES` times: each from its input to the
+ * frame of its iso-surfaces drawn (the panel's `data-iso`), ms.
+ */
+function changeIso(page: Page): Promise<number[]> {
+  return page.evaluate(async (changes) => {
+    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const view = root?.querySelector('.mesh-view3d')
+    const input = root?.querySelector<HTMLInputElement>('input[aria-label="Iso level 1 of S"]')
+    if (!view || !input) throw new Error('no iso level')
+    const out: number[] = []
+    for (let k = 0; k < changes; k++) {
+      // across the field's values at t = 0 (0 to 3.6), on none of the vertices'
+      const level = String(Math.round((0.3 + (3 * k) / (changes - 1)) * 1000 + 0.37) / 1000)
+      const drawn = new Promise<void>((done) => {
+        const observer = new MutationObserver(() => {
+          if (view.getAttribute('data-iso')?.startsWith(`${level},`)) {
+            observer.disconnect()
+            done()
+          }
+        })
+        observer.observe(view, { attributes: true, attributeFilter: ['data-iso'] })
+      })
+      const start = performance.now()
+      input.value = level
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await drawn
+      out.push(performance.now() - start)
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return out
+  }, ISO_CHANGES)
+}
+
+/**
+ * Moves the time between its two output times by the slider `ISO_CHANGES` times, each once loaded
+ * before: each from the input to the frame of the time's iso-surfaces drawn, ms.
+ */
+function stepTime(page: Page): Promise<number[]> {
+  return page.evaluate(async (changes) => {
+    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const viewer = root?.querySelector('.viewer')
+    const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Time"]')
+    if (!viewer || !slider) throw new Error('no time slider')
+    /** To time `t`: the ms from the input to its frame drawn. */
+    const to = async (t: number): Promise<number> => {
+      const drawn = new Promise<void>((done) => {
+        const observer = new MutationObserver(() => {
+          if (
+            viewer.getAttribute('data-drawn') === `field:S@${String(t)}` &&
+            viewer.getAttribute('data-busy') === 'false'
+          ) {
+            observer.disconnect()
+            done()
+          }
+        })
+        observer.observe(viewer, { attributes: true })
+      })
+      const start = performance.now()
+      slider.value = String(t)
+      slider.dispatchEvent(new Event('input', { bubbles: true }))
+      await drawn
+      return performance.now() - start
+    }
+    // the values of both times loaded once
+    await to(1)
+    await to(0)
+    const out: number[] = []
+    for (let k = 0; k < changes; k++) {
+      out.push(await to((k + 1) % 2))
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return out
+  }, ISO_CHANGES)
+}
+
+/** Opens the box of `n` cubes a side in the iso mode, its boundary see-through, until drawn. */
+async function openIso(page: Page, base: string, n: number): Promise<void> {
+  await open3d(page, base, `${server.url}box${String(n)}/result.zarr`, '&mode=iso')
+  await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-iso', /,/, { timeout: 60_000 })
+}
+
 test('turning the seven lobules < 16 ms per frame', async ({ baseURL }) => {
   test.skip(
     !existsSync(LOBULES7),
@@ -239,6 +328,27 @@ test('clip move at 10^6 tets < 100 ms', async ({ baseURL }) => {
   }
 })
 
+test('iso level change and new time at 10^6 tets < 200 ms', async ({ baseURL }) => {
+  test.setTimeout(300_000)
+  const base = baseURL ?? ''
+  const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await openIso(page, base, MILLION)
+    const what = `${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
+    const level = summary(await changeIso(page))
+    const time = summary(await stepTime(page))
+    console.log(`iso level change on ${what}: ${level.text}`)
+    console.log(`iso new time on ${what}: ${time.text}`)
+    if (hardware) {
+      expect(level.median).toBeLessThan(ISO_GATE_MS)
+      expect(time.median).toBeLessThan(ISO_GATE_MS)
+    } else notGated(ISO_GATE_MS)
+  } finally {
+    await browser.close()
+  }
+})
+
 test('2e6 reported', async ({ baseURL }) => {
   test.setTimeout(400_000)
   const base = baseURL ?? ''
@@ -254,6 +364,12 @@ test('2e6 reported', async ({ baseURL }) => {
         `${summary(turned.intervals).text}, not gated`,
     )
     console.log(`clip move on ${what}: ${summary(await moveClip(page)).text}, not gated`)
+    // one page of 2e6 tetrahedra at a time
+    await page.close()
+    const iso = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await openIso(iso, base, TWO_MILLION)
+    console.log(`iso level change on ${what}: ${summary(await changeIso(iso)).text}, not gated`)
+    console.log(`iso new time on ${what}: ${summary(await stepTime(iso)).text}, not gated`)
   } finally {
     await browser.close()
   }

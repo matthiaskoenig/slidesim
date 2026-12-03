@@ -24,14 +24,18 @@ import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import {
   corners,
   defaultOrbit,
+  eye,
   parseOrbit,
   project,
   type Orbit,
   type Vec3,
 } from '../src/gpu3d/orbit'
-import { tagColour } from '../src/gpu/style'
+import { HEADLIGHT, tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
+import { vertexAverage } from '../src/gpu3d/average'
 import { tetLocator } from '../src/slice/locate3d'
+import { distinctDigits, formatQuantity } from '../src/ui/format'
+import { autoLevels, DEFAULT_ISO, levelText } from '../src/ui/iso'
 import { keptBox } from '../src/ui/view3d'
 import { box3, onPlane, planeBounds, toPicture, type Axis, type Box3 } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
@@ -58,6 +62,26 @@ let turnedUrl: string
 let blockUrl: string
 let solidUrl: string
 let hollowUrl: string
+/** The box with one hot cell (10, the others 0), near its centre. */
+let hotUrl: string
+/**
+ * The box whose S is uniform at t = 0 (0.5, as a solver's: but for its last digit at x > 300),
+ * and `box3dField` after.
+ */
+let stillUrl: string
+/** S of the box of `stillUrl`. */
+const still = (id: string, x: number, y: number, z: number, t: number) =>
+  id === 'S' && t === 0 ? 0.5 + (x > 300 ? 2.5e-16 : 0) : box3dField(id, x, y, z, t)
+/** The tetrahedron of the hot cell: the one whose centroid is nearest the box's centre. */
+const HOT = (() => {
+  let [best, distance] = [0, Infinity]
+  for (let c = 0; c < BOX.centroids.length / 3; c++) {
+    const [x = 0, y = 0, z = 0] = BOX.centroids.subarray(3 * c, 3 * c + 3)
+    const d = Math.hypot(x - 300, y - 300, z - 300)
+    if (d < distance) [best, distance] = [c, d]
+  }
+  return best
+})()
 
 /** A block of 100,000 x 100,000 x 20,000 um, of the tree block's size, in cubes of 20,000 um. */
 const BLOCK = { n: 5, nz: 1, side: 100_000 }
@@ -86,6 +110,20 @@ test.beforeAll(async () => {
   blockUrl = `${server.url}block1e5/result.zarr`
   solidUrl = `${server.url}solid1e5/result.zarr`
   hollowUrl = `${server.url}hollow1e5/result.zarr`
+  await fixtureBox3d(join(dir, 'hot'), {
+    n: BOX_N,
+    times: [0],
+    written: 1,
+    cellValue: (c) => (c === HOT ? 10 : 0),
+  })
+  hotUrl = `${server.url}hot/result.zarr`
+  await fixtureBox3d(join(dir, 'still'), {
+    n: BOX_N,
+    times: TIMES,
+    written: TIMES.length,
+    field: still,
+  })
+  stillUrl = `${server.url}still/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -884,8 +922,8 @@ test.describe('the 3D view', () => {
     await drawn(page, ['field:S'], 0, scene3d('z:300'))
     expect(param(page, 'view')).toBe('3d')
     await expect(clipBox(page)).toBeChecked()
-    // one mode: no menu which offers nothing
-    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveCount(0)
+    // the menu of the modes, on the cutaway
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
     await expect(page.locator(CANVAS3D)).toHaveAttribute(
       'aria-label',
       /^S in 3D, cut at z = 300\.0 µm, at /,
@@ -1803,3 +1841,707 @@ function canvasPx(o: Orbit, width: number, height: number, p: Vec3): [number, nu
 function diffAt(a: PNG, b: PNG, k: number): number {
   return Math.max(...[0, 1, 2].map((c) => Math.abs((a.data[k + c] ?? 0) - (b.data[k + c] ?? 0))))
 }
+
+// The iso mode of the 3D view: the iso-surfaces of each panel's variable at its own levels, in
+// its legend, under the boundary seen through by the opacity slider; in the URL.
+test.describe('the iso mode', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  const modeSelect = (page: Page) => page.getByRole('combobox', { name: '3D mode' })
+  const isoInput = (page: Page, k: number, label = 'S') =>
+    page.getByLabel(`Iso level ${String(k)} of ${label}`)
+  const opacitySlider = (page: Page) => page.getByLabel('Opacity')
+  /** The edges off: the iso-surfaces alone without the boundary, its edges not over them. */
+  const noEdges = (page: Page) => page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+
+  /** The range of the legend of panel `panel`. */
+  async function legendRange(page: Page, panel = 0): Promise<[number, number]> {
+    const legend = page.locator('.legend').nth(panel)
+    return [
+      Number(await legend.getAttribute('data-lo')),
+      Number(await legend.getAttribute('data-hi')),
+    ]
+  }
+
+  /**
+   * The pixels of `a` and `b` which differ inside the mesh: those whose 3 x 3 neighbours are all
+   * covered in `b` (not the background).
+   */
+  function differInside(a: PNG, b: PNG): number {
+    const at = (x: number, y: number) => 4 * (y * b.width + x)
+    const bg = b.data.subarray(0, 3).join()
+    const isBg = (x: number, y: number) => b.data.subarray(at(x, y), at(x, y) + 3).join() === bg
+    let n = 0
+    for (let y = 1; y < b.height - 1; y++) {
+      for (let x = 1; x < b.width - 1; x++) {
+        let inside = true
+        for (let dy = -1; dy <= 1 && inside; dy++) {
+          for (let dx = -1; dx <= 1 && inside; dx++) inside = !isBg(x + dx, y + dy)
+        }
+        const k = at(x, y)
+        if (inside && !a.data.subarray(k, k + 3).equals(b.data.subarray(k, k + 3))) n++
+      }
+    }
+    return n
+  }
+
+  /**
+   * Writes `shot`, `reference`, the pixels which differ (red, over the reference in grey) and the
+   * page to the test's results as `<name>-*.png`, for a failure (on CI) to be looked at.
+   */
+  async function writeDiff(
+    page: Page,
+    testInfo: TestInfo,
+    name: string,
+    shot: PNG,
+    reference: PNG,
+  ): Promise<void> {
+    const diff = new PNG({ width: reference.width, height: reference.height })
+    for (let k = 0; k < diff.data.length; k += 4) {
+      const same = shot.data.subarray(k, k + 3).equals(reference.data.subarray(k, k + 3))
+      const [r = 0, g = 0, b = 0] = reference.data.subarray(k, k + 3)
+      const grey = Math.round((r + g + b) / 6)
+      diff.data.set(same ? [grey, grey, grey, 255] : [255, 0, 0, 255], k)
+    }
+    const write = (suffix: string, png: PNG) =>
+      writeFile(testInfo.outputPath(`${name}-${suffix}.png`), PNG.sync.write(png))
+    await write('reference', reference)
+    await write('shot', shot)
+    await write('diff', diff)
+    await review(page, testInfo, `${name}-page.png`)
+  }
+
+  /** `shot` is `reference` inside the mesh (`differInside`); else both written (`writeDiff`). */
+  async function expectSameInside(
+    page: Page,
+    testInfo: TestInfo,
+    name: string,
+    shot: PNG,
+    reference: PNG,
+  ): Promise<void> {
+    const n = differInside(shot, reference)
+    if (n > 0) await writeDiff(page, testInfo, name, shot, reference)
+    expect(n, `pixels inside the mesh unlike the reference (${name}-*.png)`).toBe(0)
+  }
+
+  /** The default levels of panel `panel`: 25, 50 and 75 % of its colour range now. */
+  async function defaultsOf(page: Page, panel = 0): Promise<number[]> {
+    return autoLevels(DEFAULT_ISO, await legendRange(page, panel)) as number[]
+  }
+
+  /** The cell value `protein` of the box at time index `t`, per tetrahedron. */
+  function protein(t: number): Float64Array {
+    const out = new Float64Array(BOX.centroids.length / 3)
+    for (let c = 0; c < out.length; c++) {
+      const [x = 0, y = 0, z = 0] = BOX.centroids.subarray(3 * c, 3 * c + 3)
+      out[c] = box3dCells(x, y, z, t)
+    }
+    return out
+  }
+
+  /** The lowest and the highest of the finite `values`. */
+  function spanOf(values: Float64Array): [number, number] {
+    const finite = [...values].filter(Number.isFinite)
+    return [Math.min(...finite), Math.max(...finite)]
+  }
+
+  /** Moves the time to index `t` by the slider, until the panels of `layers` show it. */
+  async function toTime(page: Page, t: number, layers: string[], scene: string): Promise<void> {
+    await page.getByRole('slider', { name: 'Time' }).fill(String(t))
+    await drawn(page, layers, t, scene)
+  }
+
+  /** Waits until panel `panel` shows the iso-surfaces of `levels`. */
+  async function isoDrawn(page: Page, levels: number[], panel = 0): Promise<void> {
+    await expect(page.locator('.mesh-view3d').nth(panel)).toHaveAttribute(
+      'data-iso',
+      levels.map(String).join(','),
+    )
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+  }
+
+  test('iso levels default to 25/50/75 % of the colour range, and follow it', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    await expect(isoInput(page, 1)).toHaveCount(0)
+    await modeSelect(page).selectOption('iso')
+    expect(param(page, 'mode')).toBe('iso')
+    // S of all times spans 0 to 6.6
+    expect(await legendRange(page)).toEqual([0, 6.6])
+    const levels = [1.65, 3.3, 4.95]
+    expect(await defaultsOf(page)).toEqual(levels)
+    for (const [k, text] of ['1.65', '3.30', '4.95'].entries()) {
+      await expect(isoInput(page, k + 1)).toHaveValue(text)
+      // in the soft colour of what follows the range
+      await expect(isoInput(page, k + 1)).toHaveClass(/\bauto\b/)
+    }
+    await isoDrawn(page, levels)
+    // the default levels are none in the URL
+    expect(param(page, 'iso')).toBeNull()
+    await expect(page.locator(CANVAS3D)).toHaveAttribute(
+      'aria-label',
+      /^S in 3D, cut at z = 300\.0 µm, iso-surfaces at 1\.65, 3\.30 and 4\.95\smM, at /,
+    )
+    // the range of all times: the same levels at another time
+    await toTime(page, 2, ['field:S'], scene3d('z:300'))
+    await isoDrawn(page, levels)
+    // the range of this time (S at t = 2 from 2 to 5.6): they follow it, and the time
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
+    await isoDrawn(page, [2.9, 3.8, 4.7])
+    await expect(isoInput(page, 1)).toHaveValue('2.90')
+    await toTime(page, 1, ['field:S'], scene3d('z:300'))
+    await isoDrawn(page, [1.9, 2.8, 3.7])
+    expect(param(page, 'iso')).toBeNull()
+  })
+
+  test('an edited level stays in units when the range changes', async ({ page }) => {
+    await open3d(page, boxUrl, '&mode=iso')
+    await isoDrawn(page, [1.65, 3.3, 4.95])
+    await isoInput(page, 1).fill('2')
+    await isoInput(page, 1).press('Enter')
+    expect(param(page, 'iso')).toBe('2,,')
+    await expect(isoInput(page, 1)).not.toHaveClass(/\bauto\b/)
+    // the range of this time (0 to 3.6): the others follow it, the one entered stays
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
+    await expect(page.locator('.legend').first()).toHaveAttribute('data-hi', '3.6')
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
+    await expect(isoInput(page, 2)).toHaveValue('1.80')
+    await expect(isoInput(page, 3)).toHaveValue('2.70')
+    await isoDrawn(page, [2, 1.8, 2.7])
+    // a level emptied is off
+    await isoInput(page, 2).fill('')
+    await isoInput(page, 2).press('Enter')
+    expect(param(page, 'iso')).toBe('2,off,')
+    await isoDrawn(page, [2, 2.7])
+    // under the range of all times, at another time, then a reload of the address: the same
+    // levels, the same picture (the range's mode is not in the address: all times again)
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('all')
+    await toTime(page, 2, ['field:S'], scene3d('z:300'))
+    await isoDrawn(page, [2, 4.95])
+    const before = await shot3d(page)
+    await page.reload()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    await drawn(page, ['field:S'], 2, scene3d('z:300'), 20_000)
+    await isoDrawn(page, [2, 4.95])
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
+    await expect(isoInput(page, 2)).toHaveValue('')
+    await expect(isoInput(page, 3)).toHaveValue('4.95')
+    expect(param(page, 'iso')).toBe('2,off,')
+    expect(differ(await shot3d(page), before)).toBe(false)
+  })
+
+  test('a field uniform at the first time draws its iso-surfaces at the later ones', async ({
+    page,
+  }) => {
+    // S is 0.5 everywhere at t = 0 (but for its last digit), as the GED block's fields
+    await open3d(page, stillUrl, '&clip=off', '3d:off')
+    await modeSelect(page).selectOption('iso')
+    // the range of all times, 0.5 to 6.6: levels there, which nothing at t = 0 reaches
+    const levels = await defaultsOf(page)
+    expect(await legendRange(page)).toEqual([0.5, 6.6])
+    await isoDrawn(page, levels)
+    expect(param(page, 'iso')).toBeNull()
+    await expect(page.locator('.stage-notices')).toContainText(
+      /No iso-surface of S at 0\ss: its values are uniform there \(0\.500\smM\)\./,
+    )
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    // played on: the same levels, drawn at each later time, and nothing said
+    for (const t of [1, 2, 3]) {
+      await toTime(page, t, ['field:S'], '3d:off')
+      await isoDrawn(page, levels)
+      await expect(page.locator('.stage-notice')).toHaveCount(0)
+      await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.05)
+    }
+    // the range of this time at t = 0 has no width: no default levels, which is said
+    await toTime(page, 0, ['field:S'], '3d:off')
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
+    const why = new RegExp(
+      'S is uniform at 0\\ss \\(0\\.500\\smM\\): its default iso levels, of the colour range of ' +
+        'this time, are drawn at the times where it varies\\.',
+    )
+    await expect(page.locator('.stage-notices')).toContainText(why)
+    await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', why)
+    await isoDrawn(page, [])
+    for (const k of [1, 2, 3]) await expect(isoInput(page, k)).toHaveValue('')
+    await toTime(page, 1, ['field:S'], '3d:off')
+    await isoDrawn(page, [1.9, 2.8, 3.7])
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
+  })
+
+  test('a field uniform at the times written so far says so, and draws once it varies', async ({
+    page,
+  }) => {
+    // the box of stillUrl, written up to t = 0 (S uniform there), then to its end
+    const growing = join(dir, 'still-growing')
+    await fixtureBox3d(growing, { n: BOX_N, times: TIMES, written: 1, field: still })
+    await open3d(page, `${server.url}still-growing/result.zarr`, '&clip=off&mode=iso', '3d:off')
+    await expect(page.locator('.state .status')).toHaveText('1 of 4 times written')
+    const why =
+      'S is uniform at the one time written so far (0.500\u00a0mM): ' +
+      'it has no default iso levels yet.'
+    await expect(page.locator('.stage-notices')).toHaveText(why)
+    await isoDrawn(page, [])
+    await fixtureBox3d(growing, { n: BOX_N, times: TIMES, written: 4, field: still })
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.locator('.state .status')).toHaveText('4 times')
+    // the range of all times now varies: its levels, which nothing at t = 0 reaches
+    await expect.poll(() => legendRange(page)).toEqual([0.5, 6.6])
+    await isoDrawn(page, await defaultsOf(page))
+    await expect(page.locator('.stage-notices')).not.toContainText('is uniform at')
+  })
+
+  test('the iso mode opened again keeps the levels entered', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, [1.65, 3.3, 4.95])
+    await isoInput(page, 1).fill('2')
+    await isoInput(page, 1).press('Enter')
+    await isoInput(page, 2).fill('')
+    await isoInput(page, 2).press('Enter')
+    await isoDrawn(page, [2, 4.95])
+    // the mode opened again: the entered level and the one emptied stay, the default one too
+    await modeSelect(page).selectOption('cutaway')
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, [2, 4.95])
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
+    await expect(isoInput(page, 2)).toHaveValue('')
+    await expect(isoInput(page, 3)).toHaveValue('4.95')
+    expect(param(page, 'iso')).toBe('2,off,')
+  })
+
+  test('the iso mode opened again keeps the levels of a link', async ({ page }) => {
+    // a number or off in the link was entered (a default level is empty there): as one typed
+    await open3d(page, boxUrl, '&mode=iso&iso=2,off,')
+    await isoDrawn(page, [2, 4.95])
+    await page.reload()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    await isoDrawn(page, [2, 4.95])
+    await modeSelect(page).selectOption('cutaway')
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, [2, 4.95])
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
+    await expect(isoInput(page, 2)).toHaveValue('')
+    await expect(isoInput(page, 3)).toHaveValue('4.95')
+    expect(param(page, 'iso')).toBe('2,off,')
+  })
+
+  test('another store forgets the iso levels', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    await modeSelect(page).selectOption('iso')
+    await isoInput(page, 1).fill('3.3')
+    await isoInput(page, 1).press('Enter')
+    await expect.poll(() => param(page, 'iso')).toBe('3.3,,')
+    // the slab: its own default levels, of its colour range (S up to 1.83 there)
+    await page.evaluate((url) => {
+      document.querySelector('slidesim-viewer')?.setAttribute('result', url)
+    }, slabUrl)
+    await drawn(page, ['field:S'], 0, scene3d('z:4.7'), 20_000)
+    const slab = await defaultsOf(page)
+    expect(slab[2]).toBeLessThan(1.83)
+    await isoDrawn(page, slab)
+    await expect.poll(() => param(page, 'iso')).toBeNull()
+    // levels which come with another store are that store's
+    await page.evaluate((url) => {
+      const viewer = document.querySelector('slidesim-viewer')
+      viewer?.setAttribute('result', url)
+      viewer?.setAttribute('iso', '3.3,off,off')
+    }, boxUrl)
+    await drawn(page, ['field:S'], 0, scene3d('z:300'), 20_000)
+    await isoDrawn(page, [3.3])
+    await expect(isoInput(page, 1)).toHaveValue('3.30')
+    await expect(isoInput(page, 2)).toHaveValue('')
+  })
+
+  test('a failed table of the average leaves the iso-surfaces out, and says why', async ({
+    page,
+  }) => {
+    // the worker of the average's table (and of its spans) fails each request
+    await page.route(/average\.worker/, (route) =>
+      route.fulfill({
+        contentType: 'text/javascript',
+        body: "self.onmessage = () => { throw new Error('no table here') }",
+      }),
+    )
+    await open3d(page, boxUrl, '&vars=protein&mode=iso&iso=1,off,off&clip=off', '3d:off', [
+      'cells:protein',
+    ])
+    await isoDrawn(page, [1])
+    await expect(page.locator('.stage-notices')).toContainText(
+      /The iso-surfaces could not be drawn \(.*no table here\)\./,
+    )
+    // the viewer goes on: the boundary drawn, the camera turns
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
+    await page.locator(CANVAS3D).focus()
+    await page.keyboard.press('ArrowLeft')
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await settled(page)
+  })
+
+  test('iso levels close together are labelled on the bar of the legend', async ({ page }) => {
+    await open3d(page, boxUrl, '&mode=iso&iso=2.002,2,2.001')
+    await isoDrawn(page, [2.002, 2, 2.001])
+    const legend = page.locator('.legend').first()
+    await expect(legend.locator('.iso-mark')).toHaveCount(3)
+    // one place on the bar: each mark labelled by its field's number, in their order on the bar,
+    // apart, over the bar and within it
+    const labels = legend.locator('.iso-label-tick')
+    await expect(labels).toHaveText(['2', '3', '1'])
+    const bar = await legend.locator('.bar').boundingBox()
+    const boxes = await Promise.all([0, 1, 2].map((k) => labels.nth(k).boundingBox()))
+    for (const [k, box] of boxes.entries()) {
+      expect(box).not.toBeNull()
+      if (!box || !bar) continue
+      expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
+      expect(box.x).toBeGreaterThanOrEqual(bar.x)
+      expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width)
+      const before = boxes[k - 1]
+      if (before) expect(box.x).toBeGreaterThanOrEqual(before.x + before.width)
+    }
+    await expect(labels.first()).toHaveAttribute('title', /^Iso level 2: 2\.00\smM$/)
+    // levels apart: the marks alone
+    await isoInput(page, 2).fill('5')
+    await isoInput(page, 2).press('Enter')
+    await isoInput(page, 3).fill('1')
+    await isoInput(page, 3).press('Enter')
+    await isoDrawn(page, [2.002, 5, 1])
+    await expect(legend.locator('.iso-mark')).toHaveCount(3)
+    await expect(labels).toHaveCount(0)
+  })
+
+  test('each panel has its own levels, in its units', async ({ page }) => {
+    await open3d(page, boxUrl, '&vars=S,P&mode=iso&iso=1,,off;101,off,', scene3d('z:300'), [
+      'field:S',
+      'field:P',
+    ])
+    await expect(isoInput(page, 1)).toHaveValue('1.00')
+    await expect(isoInput(page, 3)).toHaveValue('')
+    await expect(isoInput(page, 1, 'P')).toHaveValue('101')
+    await expect(isoInput(page, 2, 'P')).toHaveValue('')
+    // the default ones of each in its own range
+    const p = (await defaultsOf(page, 1))[2] ?? NaN
+    await isoDrawn(page, [1, 3.3], 0)
+    await isoDrawn(page, [101, p], 1)
+    expect(param(page, 'iso')).toBe('1,,off;101,off,')
+    // P gone: S's levels alone in the address
+    await page.getByRole('button', { name: 'Remove P' }).click()
+    await expect.poll(() => param(page, 'iso')).toBe('1,,off')
+  })
+
+  test('the boundary is see-through by the opacity slider', async ({ page }, testInfo) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off`, '3d:off')
+    const cutaway = await shot3d(page)
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, [1.65, 3.3, 4.95])
+    // opaque, the boundary hides the iso-surfaces: the picture of the cutaway, but for the
+    // pixels of its outline, which the edges of its inner side drawn under it may touch
+    await expectSameInside(page, testInfo, 'opaque', await shot3d(page), cutaway)
+    await opacitySlider(page).fill('0.5')
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect.poll(async () => differ(await shot3d(page), cutaway)).toBe(true)
+    const half = await shot3d(page)
+    await opacitySlider(page).fill('0')
+    await expect.poll(async () => differ(await shot3d(page), half)).toBe(true)
+    await noEdges(page)
+    // without the boundary: the iso-surfaces alone, in the box
+    expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
+  })
+
+  test('an opaque boundary is the cutaway at its silhouette, at any size of the canvas', async ({
+    page,
+  }, testInfo) => {
+    // the inner side meets the outer one at the silhouette, seen edge-on there: it stays behind
+    // in every sample of the pixels the silhouette crosses, wherever it crosses them (the canvas
+    // a pixel wider each time); without lines, the whole picture is the cutaway's
+    for (const width of [1280, 1281, 1282, 1283, 1284, 1285]) {
+      await page.setViewportSize({ width, height: 800 })
+      await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off`, '3d:off')
+      await noEdges(page)
+      await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+      await settled(page)
+      const cutaway = await shot3d(page)
+      await modeSelect(page).selectOption('iso')
+      await isoDrawn(page, [1.65, 3.3, 4.95])
+      const shot = await shot3d(page)
+      const name = `opaque-${String(width)}`
+      const same = shot.data.equals(cutaway.data)
+      if (!same) await writeDiff(page, testInfo, name, shot, cutaway)
+      expect(same, `the picture of the iso mode at ${String(width)} px (${name}-*.png)`).toBe(true)
+    }
+  })
+
+  test('iso colours are their levels', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off&mode=iso&iso=2,off,off`, '3d:off')
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await isoDrawn(page, [2])
+    // the plane x + 2y + 3z = 2000 at t = 0, lit by the light at the camera on its normal
+    const o = orbitOf(FROM_ABOVE)
+    const e = eye(o)
+    const normal: Vec3 = [1 / Math.sqrt(14), 2 / Math.sqrt(14), 3 / Math.sqrt(14)]
+    const toEye = e.map((v, a) => v - (o.target[a] ?? 0))
+    const cos =
+      Math.abs(toEye.reduce((s, v, a) => s + v * (normal[a] ?? 0), 0)) / Math.hypot(...toEye)
+    const lit = HEADLIGHT.ambient + HEADLIGHT.diffuse * cos
+    const [lo, hi] = await legendRange(page)
+    const expected = sampleColormap(colormaps.viridis, (2 - lo) / (hi - lo)).map((c) => c * lit)
+    const png = await shot3d(page)
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    let checked = 0
+    for (let x = 40; x <= 560; x += 40) {
+      for (let y = 40; y <= 560; y += 40) {
+        const z = (2000 - x - 2 * y) / 3
+        if (z < 30 || z > 570) continue
+        const [px, py] = await toPage(page, o, [x, y, z])
+        const k =
+          4 * (Math.floor(py - (rect?.y ?? 0)) * png.width + Math.floor(px - (rect?.x ?? 0)))
+        const got = [...png.data.subarray(k, k + 3)]
+        expect(
+          Math.max(...got.map((c, n) => Math.abs(c - (expected[n] ?? 0)))),
+          `at ${String([x, y, z])}`,
+        ).toBeLessThanOrEqual(2)
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(20)
+  })
+
+  test('a level outside the field draws nothing, and says why', async ({ page }) => {
+    await open3d(page, boxUrl, `&clip=off&mode=iso&iso=1000,off,off`, '3d:off')
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await isoDrawn(page, [1000])
+    const why = /No iso-surface of S at 0\ss: its values lie between 0\.00\smM and 3\.60\smM\./
+    await expect(page.locator('.stage-notices')).toContainText(why)
+    await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', why)
+    // the canvas below the note over it (and its shadow): the page alone
+    const note = await page.locator('.stage-notices').boundingBox()
+    const canvas = await page.locator(CANVAS3D).boundingBox()
+    const below = Math.ceil((note?.y ?? 0) + (note?.height ?? 0) - (canvas?.y ?? 0)) + 4
+    const png = await shot3d(page)
+    const rows = new PNG({ width: png.width, height: png.height - below })
+    png.data.copy(rows.data, 0, 4 * below * png.width)
+    expect(covered(rows)).toBe(0)
+    // a level within it draws, and nothing is said
+    await isoInput(page, 1).fill('2')
+    await isoInput(page, 1).press('Enter')
+    await isoDrawn(page, [2])
+    await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.05)
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
+  })
+
+  test('the note over two panels leaves their labels free', async ({ page }) => {
+    await open3d(page, boxUrl, '&vars=S,P&mode=iso&iso=1000,off,off;,,', scene3d('z:300'), [
+      'field:S',
+      'field:P',
+    ])
+    await expect(page.locator('.stage-notices')).toContainText(/No iso-surface of S at 0\ss/)
+    const note = await page.locator('.stage-notices').boundingBox()
+    const labels = page.locator('.view-panel-label')
+    await expect(labels).toHaveCount(2)
+    for (const k of [0, 1]) {
+      const label = await labels.nth(k).boundingBox()
+      expect(note && label, `label ${String(k)}`).toBeTruthy()
+      if (!note || !label) continue
+      const apart =
+        label.y + label.height <= note.y ||
+        note.y + note.height <= label.y ||
+        label.x + label.width <= note.x ||
+        note.x + note.width <= label.x
+      expect(apart, `label ${String(k)}`).toBe(true)
+    }
+  })
+
+  test('the levels of one hot cell, of its range, draw nothing; said with its average', async ({
+    page,
+  }) => {
+    // the cells span 0 to 10; their average at the vertices far less: the levels of the colour
+    // range of the cells (2.5, 5 and 7.5) draw nothing, which is said with the average's span
+    await open3d(page, hotUrl, '&vars=protein&mode=iso&clip=off', '3d:off', ['cells:protein'])
+    const cells = new Float64Array(BOX.centroids.length / 3)
+    cells[HOT] = 10
+    const average = spanOf(vertexAverage(BOX, cells))
+    expect(average[1]).toBeLessThan(2.5)
+    await isoDrawn(page, [2.5, 5, 7.5])
+    const digits = distinctDigits(average)
+    const [a, b] = average.map((v) => formatQuantity(v, '', digits))
+    await expect(page.locator('.stage-notices')).toContainText(
+      'No iso-surface of protein at 0\u00a0s: its values averaged to the vertices lie between ' +
+        `${a ?? ''} and ${b ?? ''}.`,
+    )
+    // a level within the average: drawn, nothing said
+    await isoInput(page, 1, 'protein').fill(String(average[1] / 2))
+    await isoInput(page, 1, 'protein').press('Enter')
+    await isoDrawn(page, [average[1] / 2, 5, 7.5])
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0)
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
+  })
+
+  test('playing a cells panel which draws nothing starts no worker per time', async ({ page }) => {
+    // the workers of the average (average.worker.ts) the page makes
+    await page.addInitScript(() => {
+      const Native = window.Worker
+      const made: string[] = []
+      Object.assign(window, { averageWorkers: made })
+      window.Worker = class extends Native {
+        constructor(...args: ConstructorParameters<typeof Worker>) {
+          super(...args)
+          if (String(args[0]).includes('average.worker')) made.push(String(args[0]))
+        }
+      }
+    })
+    const workers = () =>
+      page.evaluate(() => (window as unknown as { averageWorkers: string[] }).averageWorkers.length)
+    // the average of protein lies far below 100: nothing drawn at any time, which is said with
+    // the span of the average, read from the GPU
+    await open3d(page, boxUrl, '&vars=protein&mode=iso&iso=100,off,off', scene3d('z:300'), [
+      'cells:protein',
+    ])
+    const note = page.locator('.stage-notices')
+    await expect(note).toContainText(/No iso-surface of protein at 0\ss: its values averaged/)
+    // the table of the average, once
+    expect(await workers()).toBe(1)
+    for (const [t, time] of [
+      [1, '60'],
+      [2, '120'],
+      [3, '180'],
+    ] as const) {
+      await toTime(page, t, ['cells:protein'], scene3d('z:300'))
+      const span = spanOf(vertexAverage(BOX, protein(t)))
+      const digits = distinctDigits(span)
+      const [a, b] = span.map((v) => formatQuantity(v, '', digits))
+      await expect(note).toContainText(
+        `No iso-surface of protein at ${time}\u00a0s: its values averaged to the vertices lie ` +
+          `between ${a ?? ''} and ${b ?? ''}.`,
+      )
+    }
+    expect(await workers()).toBe(1)
+  })
+
+  test('turning the camera over panels which draw nothing finds their spans once', async ({
+    page,
+  }) => {
+    // the reads of an average's span from the GPU, and the calls of Number.isFinite, which the
+    // span of nodal values makes once per vertex
+    await page.addInitScript(() => {
+      const calls = { reads: 0, finite: 0 }
+      Object.assign(window, { spanCalls: calls })
+      const create = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'createBuffer')
+        ?.value as (this: GPUDevice, descriptor: GPUBufferDescriptor) => GPUBuffer
+      GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        if (descriptor.label === 'average span read') calls.reads++
+        return create.call(this, descriptor)
+      }
+      const finite = Number.isFinite
+      Number.isFinite = (v: unknown) => {
+        calls.finite++
+        return finite(v)
+      }
+    })
+    const spanCalls = () =>
+      page.evaluate(() => ({
+        ...(window as unknown as { spanCalls: { reads: number; finite: number } }).spanCalls,
+      }))
+    const layers = ['field:S', 'cells:protein']
+    await open3d(
+      page,
+      boxUrl,
+      '&vars=S,protein&mode=iso&iso=1000,off,off;100,off,off',
+      scene3d('z:300'),
+      layers,
+    )
+    const note = page.locator('.stage-notices')
+    await expect(note).toContainText(/No iso-surface of S at 0\ss: its values lie between/)
+    await expect(note).toContainText(/No iso-surface of protein at 0\ss: its values averaged/)
+    const before = await spanCalls()
+    expect(before.reads).toBe(1)
+    const cam = await settled(page)
+    const rect = await page.locator(CANVAS3D).nth(0).boundingBox()
+    const [x, y] = [(rect?.x ?? 0) + 100, (rect?.y ?? 0) + 100]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 120, y + 40, { steps: 6 })
+    await page.mouse.up()
+    expect(await settled(page)).not.toBe(cam)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect(note).toContainText(/No iso-surface of S at 0\ss/)
+    await expect(note).toContainText(/No iso-surface of protein at 0\ss/)
+    // no read again, and fewer calls than one scan of the nodal values over all frames
+    const after = await spanCalls()
+    expect(after.reads).toBe(before.reads)
+    expect(after.finite - before.finite).toBeLessThan(BOX.vertices.length / 3)
+    // values of another time: their spans, once each
+    await toTime(page, 1, layers, scene3d('z:300'))
+    await expect(note).toContainText(/No iso-surface of protein at 60\ss/)
+    expect((await spanCalls()).reads).toBe(before.reads + 1)
+  })
+
+  test('a level field being edited is not rewritten while the range moves', async ({ page }) => {
+    /** The time `t` set without the focus leaving the field, as the time playing sets it. */
+    async function playTo(t: number): Promise<void> {
+      await page.getByRole('slider', { name: 'Time' }).evaluate((slider, t) => {
+        const input = slider as HTMLInputElement
+        input.value = String(t)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      }, t)
+      await drawn(page, ['field:S'], t, scene3d('z:300'))
+    }
+    await open3d(page, boxUrl, '&mode=iso')
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
+    const shown = (levels: number[]) => levels.map(levelText)
+    const at0 = await defaultsOf(page)
+    await isoDrawn(page, at0)
+    // typed into, not entered: the text stays while the others follow the range
+    await isoInput(page, 1).fill('2.5')
+    await playTo(1)
+    const at1 = await defaultsOf(page)
+    expect(at1).not.toEqual(at0)
+    await isoDrawn(page, at1)
+    await expect(isoInput(page, 1)).toBeFocused()
+    await expect(isoInput(page, 1)).toHaveValue('2.5')
+    await expect(isoInput(page, 2)).toHaveValue(shown(at1)[1] ?? '')
+    // entered: that level, fixed
+    await isoInput(page, 1).press('Enter')
+    await isoDrawn(page, [2.5, at1[1] ?? 0, at1[2] ?? 0])
+    // focused only: its text stays until it is left
+    await isoInput(page, 2).focus()
+    await playTo(2)
+    const at2 = await defaultsOf(page)
+    await isoDrawn(page, [2.5, at2[1] ?? 0, at2[2] ?? 0])
+    await expect(isoInput(page, 2)).toHaveValue(shown(at1)[1] ?? '')
+    await expect(isoInput(page, 3)).toHaveValue(shown(at2)[2] ?? '')
+    await isoInput(page, 2).blur()
+    await expect(isoInput(page, 2)).toHaveValue(shown(at2)[1] ?? '')
+    expect(param(page, 'iso')).toBe('2.5,,')
+    // the range's minimum alike: typed into, not entered, the range of the time drawn
+    const minimum = page.getByLabel('Range minimum of S')
+    await minimum.fill('0.25')
+    await playTo(3)
+    await isoDrawn(page, [2.5, ...(await defaultsOf(page)).slice(1)])
+    expect((await legendRange(page))[0]).not.toBe(0.25)
+    await expect(minimum).toHaveValue('0.25')
+    // entered: the range fixed from it
+    await minimum.press('Enter')
+    await expect.poll(async () => (await legendRange(page))[0]).toBe(0.25)
+  })
+
+  test('the legend says averaged to the vertices for cell values', async ({ page }) => {
+    const averaged = (page: Page, panel: number) =>
+      page.locator('.legend').nth(panel).getByText('Averaged to the vertices')
+    await open3d(page, boxUrl, '&vars=S,protein', scene3d('z:300'), ['field:S', 'cells:protein'])
+    await expect(averaged(page, 1)).toHaveCount(0)
+    await modeSelect(page).selectOption('iso')
+    await expect(averaged(page, 1)).toBeVisible()
+    await expect(averaged(page, 0)).toHaveCount(0)
+    await isoDrawn(page, await defaultsOf(page, 1), 1)
+    // the iso-surfaces of the average are drawn
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await expect.poll(async () => covered(await shot3d(page, 1))).toBeGreaterThan(0.05)
+    await modeSelect(page).selectOption('cutaway')
+    await expect(averaged(page, 1)).toHaveCount(0)
+  })
+})

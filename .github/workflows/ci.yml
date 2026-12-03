@@ -176,6 +176,14 @@ jobs:
         run: |
           (cd viewer && npx playwright install --with-deps chromium)
           npm run e2e --prefix viewer
+      - name: Upload the end-to-end tests' results
+        # the pictures and contexts a failed test leaves (viewer/test-results), to be looked at
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: viewer-test-results
+          path: viewer/test-results
+          retention-days: 7
 
   wasm:
     # The browser build (scripts/wasm/build.sh): slidesim.wasm against the wasi builds of PETSc,

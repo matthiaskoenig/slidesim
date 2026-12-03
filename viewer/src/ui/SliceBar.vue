@@ -39,7 +39,10 @@ const side = defineModel<Side>('side', { default: 'below' })
  * The modes of the 3D view, by name. Their menu shows once there is a choice: a menu of one
  * option offers nothing.
  */
-const MODES: { value: Mode3d; label: string }[] = [{ value: 'cutaway', label: 'Cutaway' }]
+const MODES: { value: Mode3d; label: string }[] = [
+  { value: 'cutaway', label: 'Cutaway' },
+  { value: 'iso', label: 'Iso-surfaces' },
+]
 /** The plane's controls rest: the 3D view without its clip. */
 const resting = computed(() => view.value === '3d' && !clip.value)
 const keeps = computed(

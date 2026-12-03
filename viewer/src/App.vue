@@ -2,8 +2,8 @@
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
   slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
   `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
-  `?cam=`, `?clip=` and `?side=`). It opens the result/2 store at `result` and shows it, a 3D store
-  on its slice or in 3D; without one, or when it cannot be opened, it asks for a
+  `?cam=`, `?clip=`, `?side=` and `?iso=`). It opens the result/2 store at `result` and shows it,
+  a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
   computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points,
@@ -35,14 +35,18 @@ const props = defineProps<{
   time?: string
   /** The view of a 3D result: `3d`, else the 2D slice. */
   view?: string
-  /** The mode of the 3D view: `cutaway`. */
+  /** The mode of the 3D view: `cutaway` or `iso`. */
   mode?: string
-  /** The camera of the 3D view (`tx,ty,tz,yaw,pitch,distance`, um and degrees); else the default. */
+  /**
+   * The camera of the 3D view (`tx,ty,tz,yaw,pitch,distance`, um and degrees); else the default.
+   */
   cam?: string
   /** The clip of the 3D view by the slice's plane: `on` (else) or `off`. */
   clip?: string
   /** The side of the plane the clip of the 3D view keeps: `below` (else) or `above`. */
   side?: string
+  /** The levels of the iso-surfaces of the 3D view's panels (iso.ts: `1.5,,off;,,`). */
+  iso?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -77,6 +81,8 @@ const emit = defineEmits<{
   cam: [cam: string]
   clip: [clip: string]
   side: [side: string]
+  /** The user set the levels of the iso-surfaces, as `iso` takes them. */
+  iso: [iso: string]
   /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */
   scene: [scene: string]
 }>()
@@ -131,13 +137,14 @@ function onTime(next: string): void {
 
 /**
  * The 3D view now: kept when another store opens (a 2D one has none), but for its camera, which
- * is of its mesh.
+ * is of its mesh, and its iso levels, which are of its values.
  */
 const view = ref(props.view)
 const mode = ref(props.mode)
 const cam = ref(props.cam)
 const clip = ref(props.clip)
 const side = ref(props.side)
+const iso = ref(props.iso)
 watch(
   () => props.view,
   (next) => (view.value = next),
@@ -174,35 +181,44 @@ function onSide(next: string): void {
   side.value = next
   emit('side', next)
 }
+function onIso(next: string): void {
+  iso.value = next
+  emit('iso', next)
+}
 
 const url = ref(props.result ?? '')
 /** The text of the form's URL field. */
 const typed = ref(props.result ?? '')
 /** One more on every opening, also of the same URL again (a retry): what the viewer is keyed by. */
 const generation = ref(0)
+/** What is of a store's mesh or values: the camera and the iso levels. */
+type Own = 'cam' | 'iso'
+const own: Record<Own, typeof cam> = { cam, iso }
 /**
- * The host gave a camera in this task: one which comes with another store (the attributes set
+ * What of it the host gave in this task: what comes with another store (the attributes set
  * together, which the element hands over one after the other) is that store's.
  */
-let camGiven = false
-/** The camera was forgotten in this task, and the host is to be told once the task is done. */
-let forgotten = false
-watch(
-  () => props.cam,
-  (next) => {
-    cam.value = next
-    camGiven = true
-    // a camera which comes after its store is that store's: nothing forgotten to tell
-    forgotten = false
-    setTimeout(() => {
-      camGiven = false
-    })
-  },
-)
+const given = new Set<Own>()
+/** What of it was forgotten in this task, and the host is to be told once the task is done. */
+const forgotten = new Set<Own>()
+for (const name of ['cam', 'iso'] as const) {
+  watch(
+    () => props[name],
+    (next) => {
+      own[name].value = next
+      given.add(name)
+      // what comes after its store is that store's: nothing forgotten to tell
+      forgotten.delete(name)
+      setTimeout(() => {
+        given.delete(name)
+      })
+    },
+  )
+}
 watch(
   () => props.result,
   (next) => {
-    if ((next ?? '') !== url.value && !camGiven) forgetCam()
+    if ((next ?? '') !== url.value) forgetOwn()
     url.value = next ?? ''
     typed.value = next ?? ''
     generation.value++
@@ -210,17 +226,23 @@ watch(
 )
 
 /**
- * Another store: its mesh is another, the camera of the last one is not its. The host is told at
- * the end of the task, unless a camera of its own came with the store meanwhile.
+ * Another store: its mesh and values are others, the camera and the iso levels of the last one
+ * are not its (but for what the host gave with it). The host is told at the end of the task,
+ * unless its own came with the store meanwhile.
  */
-function forgetCam(): void {
-  if (!cam.value) return
-  cam.value = undefined
-  forgotten = true
-  queueMicrotask(() => {
-    if (forgotten) emit('cam', '')
-    forgotten = false
-  })
+function forgetOwn(): void {
+  for (const name of ['cam', 'iso'] as const) {
+    if (!own[name].value || given.has(name)) continue
+    own[name].value = undefined
+    forgotten.add(name)
+    queueMicrotask(() => {
+      if (forgotten.has(name)) {
+        if (name === 'cam') emit('cam', '')
+        else emit('iso', '')
+      }
+      forgotten.delete(name)
+    })
+  }
 }
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
@@ -270,7 +292,7 @@ function fail(message: string): void {
 function submit(): void {
   const next = typed.value.trim()
   if (!next) return
-  if (next !== url.value) forgetCam()
+  if (next !== url.value) forgetOwn()
   url.value = next
   generation.value++
   emit('open', next)
@@ -304,6 +326,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :cam="cam"
       :clip="clip"
       :side="side"
+      :iso="iso"
       @scene="(next) => emit('scene', next)"
       @vars="onVars"
       @pins="onPins"
@@ -313,6 +336,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @cam="onCam"
       @clip="onClip"
       @side="onSide"
+      @iso="onIso"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />
@@ -330,6 +354,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :cam="cam"
       :clip="clip"
       :side="side"
+      :iso="iso"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
@@ -339,6 +364,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @cam="onCam"
       @clip="onClip"
       @side="onSide"
+      @iso="onIso"
       @status="(s) => (status = s)"
       @error="fail"
     />

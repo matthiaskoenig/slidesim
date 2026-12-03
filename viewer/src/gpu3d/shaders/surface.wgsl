@@ -49,6 +49,9 @@ struct Uniforms {
   tint: f32,
   // the triangles of the boundary, the first ones; those after are walls inside the mesh
   boundary: u32,
+  // 1: the shell of the iso mode (surface-pass.ts `SurfaceFrame.shell`), seen from either side and
+  // lit on either; 0: seen from outside
+  two_sided: u32,
 }
 
 struct Pick {
@@ -76,7 +79,7 @@ const BOUND: f32 = 1e6;
 const ENTRIES: f32 = 256.0;
 
 struct Varyings {
-  @builtin(position) position: vec4f,
+  @builtin(position) @invariant position: vec4f,
   @location(0) value: f32,
   @location(1) @interpolate(flat) flat_value: f32,
   @location(2) @interpolate(flat) valid: u32,
@@ -85,6 +88,8 @@ struct Varyings {
   @location(4) @interpolate(perspective, sample) removed: f32,
   // the tags drawn of the triangle
   @location(5) @interpolate(flat) walls: u32,
+  // the depth only, no colour: the first draw of a side of the shell (instance 1, shell.ts)
+  @location(6) @interpolate(flat) depth_only: u32,
 }
 
 fn vertex_at(v: u32) -> vec3f {
@@ -120,7 +125,11 @@ fn vary(i: u32) -> Varyings {
   out.flat_value = out.value;
   let pa = vertex_at(a);
   let normal = normalize(cross(vertex_at(b) - pa, vertex_at(c) - pa));
-  out.light = u.light.x + u.light.y * max(dot(normal, u.to_eye), 0.0);
+  var facing = dot(normal, u.to_eye);
+  if (u.two_sided == 1u) {
+    facing = abs(facing);
+  }
+  out.light = u.light.x + u.light.y * max(facing, 0.0);
   var d = p[u.clip_axis] - u.clip_position;
   // on the plane: exactly, so a face in the plane is removed in every one of its samples
   if (abs(d) <= u.clip_tol) {
@@ -136,8 +145,10 @@ fn vary(i: u32) -> Varyings {
 }
 
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> Varyings {
-  return vary(i);
+fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> Varyings {
+  var out = vary(i);
+  out.depth_only = instance;
+  return out;
 }
 
 // the clip position of the picks' target for `position` of the canvas (`Pick`)
@@ -158,7 +169,8 @@ fn fs(in: Varyings) -> @location(0) vec4f {
   if (u.clip_side != 0.0 && in.removed >= 0.0) {
     discard;
   }
-  if (in.valid == 0u) {
+  // transparent: premultiplied, the colour there stays as it is
+  if (in.valid == 0u || in.depth_only != 0u) {
     return vec4f(0.0);
   }
   let t = clamp(select(in.value, in.flat_value, u.per_cell == 1u), 0.0, 1.0);

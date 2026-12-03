@@ -144,7 +144,12 @@ export class FrameLoop<J = never, R = never> {
    * failure (of a later plane) are left to their own frames.
    */
   sliceFailed(device: GPUDevice, error: unknown): void {
-    this.fail(device, this.waiting.splice(0), error, 'The slice of the mesh')
+    this.workFailed(device, error, 'The slice of the mesh')
+  }
+
+  /** The work `what` (`The iso-surfaces`) of the frames asked for failed, as `sliceFailed`. */
+  workFailed(device: GPUDevice, error: unknown, what: string): void {
+    this.fail(device, this.waiting.splice(0), error, what)
   }
 
   /**

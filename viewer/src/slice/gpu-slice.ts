@@ -117,8 +117,10 @@ export class GpuSlicer {
    * surface is drawn from.
    */
   readonly coords: GPUBuffer
-  private readonly count: number
-  private readonly cells: GPUBuffer
+  /** The tetrahedra of the mesh. */
+  readonly count: number
+  /** `[N]` vec4u, the vertices of each tetrahedron: what the iso-surfaces and the volume read. */
+  readonly cells: GPUBuffer
   private readonly params: GPUBuffer
   private readonly readback: GPUBuffer
   private readonly edgeArgs: GPUBuffer

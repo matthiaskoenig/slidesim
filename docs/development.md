@@ -399,7 +399,16 @@ The 3D view (`src/gpu3d/`, [Viewer](viewer.md#the-3d-view)) draws with its own r
 the boundary surface of the tetrahedra (`boundary.ts`, on a worker) lit, cut by the plane of the
 GPU's slice (`src/slice/gpu-slice.ts`, shared with the 2D view), whose cut face it colours as the
 2D renderer colours a slice, its edges and the walls' tints and outlines (`lines3d.ts`), and the
-picks of points (a pass of one texel per pick). The camera is an orbit (`orbit.ts`), which the
+picks of points (a pass of one texel per pick). The iso mode extracts the iso-surfaces on the GPU
+(`iso-pass.ts`, marching tetrahedra over the slicer's tetrahedra, against the CPU's `iso.ts` in
+`e2e/iso.spec.ts`), cell values averaged to the vertices first (`average-pass.ts`, by the table of
+`average.ts` made on a worker once per mesh; frames are drawn without the iso-surfaces until it
+is there; the same dispatch finds the span of the averages, read back when a panel's levels draw
+nothing, for the note which says why), and draws them (`iso-draw.ts`) under the boundary drawn
+as a see-through shell. Its vertex buffer grows with the triangles asked for and shrinks again
+after a few extractions far below it; a buffer or face table the device has not the memory for
+is not grown (the extraction told incomplete, or its faces drawn twice), and an extraction which
+fails is a notice, not an error of the viewer. The camera is an orbit (`orbit.ts`), which the
 panels share (`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
 page against the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
 app (the switch, the camera and its URL, the clip, pins, the layout at 1280 and 390 px, and a
@@ -410,7 +419,9 @@ lobules (451,779 tetrahedra) under 16 ms, the median of 60, timed from the start
 the GPU having done it (`renderer3dStats().frameMs`), on a store of
 `testdata/studies/lobules3d/perfusion.study.json` at `SLIDESIM_PERF_LOBULES7` (default
 `~/results/slidesim/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
-and a move of the clip on 10^6 tetrahedra under 100 ms; they print both at 2e6 tetrahedra.
+a move of the clip on 10^6 tetrahedra under 100 ms, and in the iso mode on 10^6 tetrahedra a
+change of a level and a new time (its values loaded before) under 200 ms each; they print all of
+them at 2e6 tetrahedra.
 
 ### Live mode
 

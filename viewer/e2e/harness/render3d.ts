@@ -4,7 +4,12 @@
 import type { ColormapName } from '../../src/gpu/colormap'
 import { createRenderer, type Renderer, type ValueKind } from '../../src/gpu/renderer'
 import { projMatrix, unproject, viewMatrix, type Orbit, type Vec3 } from '../../src/gpu3d/orbit'
-import { createRenderer3d, type Clip, type Renderer3d } from '../../src/gpu3d/renderer3d'
+import {
+  createRenderer3d,
+  type Clip,
+  type Mode3d,
+  type Renderer3d,
+} from '../../src/gpu3d/renderer3d'
 import { box3, inPlane, type Box3, type SlicePlane } from '../../src/slice/plane'
 import type { Mesh } from '../../src/source/types'
 import { openZarrResult } from '../../src/source/zarr'
@@ -34,7 +39,9 @@ export interface Harness3d {
   picks(pxs: [number, number][]): Promise<(Vec3 | undefined)[]>
   /** The opacity of the surface and cut face, then draws. */
   opacity(value: number): Promise<void>
-  /** The renderer's `notice()`, and the `notice` events so far. */
+  /** The mode and the levels of the iso-surfaces, then draws. */
+  mode(mode: Mode3d, levels: number[]): Promise<void>
+  /** The renderer's `notices()` joined, and the `notice` events so far. */
   notice(): { text: string; events: number }
   /** The bind groups of the 3D lines made so far (one per style of a layer). */
   lineGroups(): number
@@ -156,7 +163,12 @@ window.harness3d = {
     mesh = source.mesh
     box = box3(mesh.vertices)
     if (!renderer) {
-      renderer = await createRenderer3d(canvas3d)
+      // `?isoLimit=`: the most triangles of the iso-surfaces
+      const limit = new URLSearchParams(location.search).get('isoLimit')
+      renderer = await createRenderer3d(
+        canvas3d,
+        limit === null ? {} : { maxIsoTriangles: Number(limit) },
+      )
       renderer.on('sliced', () => sliced++)
       renderer.on('notice', () => notices++)
       renderer.on('lost', () => window.harness3d.events.push('lost'))
@@ -208,8 +220,14 @@ window.harness3d = {
     renderer.setOpacity(value)
     await renderer.draw()
   },
+  async mode(mode, levels) {
+    const { renderer } = ready()
+    renderer.setMode(mode)
+    renderer.setIso(levels)
+    await renderer.draw()
+  },
   notice() {
-    return { text: ready().renderer.notice(), events: notices }
+    return { text: ready().renderer.notices().join(' '), events: notices }
   },
   lineGroups() {
     return lineGroups
