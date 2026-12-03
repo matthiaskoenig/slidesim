@@ -3,10 +3,12 @@ import {
   createLiveSource,
   LiveBudgetError,
   liveBytes,
+  type FrameMessage,
   type LiveMessage,
   type LiveWorker,
   type MeshMessage,
 } from '../src/source/live'
+import type { RunInfo } from '../src/source/types'
 
 /** A worker of the protocol of docs/demo/lobule/worker.mjs whose messages the test posts. */
 class FakeWorker implements LiveWorker {
@@ -187,6 +189,64 @@ describe('live source', () => {
     const source = await opened
     expect(source.flow).toBe(flow)
     expect(source.vessels).toBe(vessels)
+  })
+
+  test('live_source_passes_the_properties_the_totals_and_the_run_information', async () => {
+    // a run which posts none has no properties, no totals and no run information
+    const without = new FakeWorker()
+    const opening = createLiveSource(without)
+    without.post(mesh())
+    const plain = await opening
+    expect(plain.properties).toBeUndefined()
+    expect(await plain.totals?.()).toEqual([])
+    expect(await plain.run?.()).toBeNull()
+    // the properties with the mesh, the totals of the last frame, the run information at the end
+    const worker = new FakeWorker()
+    const opened = createLiveSource(worker)
+    const properties = [
+      {
+        name: 'mesh.volume',
+        units: 'um^2',
+        description: 'the area of the cell',
+        location: 'cell' as const,
+        values: Float64Array.of(0.5),
+      },
+    ]
+    worker.post({ ...mesh(), properties })
+    const source = await opened
+    expect(source.properties).toBe(properties)
+    const totals = (amounts: number[]) => [
+      {
+        name: 'S.amount',
+        units: 'mM*um^2',
+        description: 'the amount of S in the domain, int phi c',
+        values: Float64Array.from(amounts),
+      },
+    ]
+    const first = totals([1, NaN, NaN])
+    worker.post({ ...(frame(0) as FrameMessage), totals: first })
+    expect(await source.totals?.()).toBe(first)
+    const second = totals([1, 2, NaN])
+    worker.post({ ...(frame(1) as FrameMessage), totals: second })
+    expect(await source.totals?.()).toBe(second)
+    expect(await source.run?.()).toBeNull()
+    const run: RunInfo = {
+      study_file: 'study.json',
+      study: { version: 'study/1', scene: 'scene.json' },
+      scene: { version: 'scene/1', dimension: 2 },
+      slidesim: { version: '0.1.0', commit: '0123456789ab' },
+      sbmlsim_core: '0.64.0',
+      petsc_options: [],
+      solver: { linear_rtol: 1e-10 },
+      processes: 1,
+      threads: { count: 1, source: 'default' },
+      partition: { partitioner: 'simple', imbalance: { owned_vertices: 1, halo: 1 } },
+      phases: { setup: 1, transport: 2 },
+      started: '2026-12-03T11:59:57Z',
+      finished: '2026-12-03T12:00:00Z',
+    }
+    worker.post({ type: 'done', mode: MODE, stats: null, run, memory: 1 << 20, seconds: 3 })
+    expect(await source.run?.()).toBe(run)
   })
 
   test('live_source_rejects_an_error_before_the_mesh', async () => {

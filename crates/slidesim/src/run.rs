@@ -16,9 +16,10 @@
 //! `<out>/<field id>_<index>.vtu`, `<out>/cells_<index>.vtu`). Beside the VTU files it writes the
 //! store `result/2`, `<out>/result.zarr`, of a 2D or a 3D mesh ([`ResultWriter`]: made before
 //! the first output time, an earlier store removed whole, each output time written as it is
-//! reached; `study` names the study by the file name given on the command line). At the end,
-//! process 0 writes the summary ([`Simulation::summary`], see [`contracts::Summary`]) as
-//! `<out>/summary.json`.
+//! reached; `study` names the study by the file name given on the command line), and after the
+//! end its run information again, with the phases of the whole run ([`ResultWriter::finish`]).
+//! At the end, process 0 writes the summary ([`Simulation::summary`], see
+//! [`contracts::Summary`]) as `<out>/summary.json`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -76,6 +77,7 @@ pub fn run(
         simulation.write_vtu(out, index)?;
         result.write(&simulation, index)?;
     }
+    result.finish(&simulation)?;
     if comm.rank() == 0 {
         let path = out.join("summary.json");
         let text = serde_json::to_string_pretty(simulation.summary())? + "\n";

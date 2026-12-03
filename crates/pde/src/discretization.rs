@@ -517,7 +517,7 @@ impl Discretization {
     }
 
     /// The number of quadrature points of each cell.
-    pub(crate) fn points_per_cell(&self) -> usize {
+    pub fn points_per_cell(&self) -> usize {
         self.shared.basis.num_quadrature_points()
     }
 

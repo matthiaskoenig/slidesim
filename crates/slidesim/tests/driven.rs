@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{
-    Files, cells_by_centroid, files_below, minima, numbers, points_by_position,
-    relative_difference, residual, summary_json, variant, vtu_array,
+    Files, cells_by_centroid, minima, numbers, points_by_position, relative_difference, residual,
+    store_files, summary_json, variant, vtu_array,
 };
 use serde_json::{Value, json};
 use test_support::{Mpiexec, Run, run_with_timeout};
@@ -138,7 +138,7 @@ fn bitwise_across_threads(
         let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
         runs.push((
             threads,
-            files_below(&out.join("result.zarr")),
+            store_files(&out.join("result.zarr")),
             test_support::without_run_details(&text),
         ));
     }

@@ -343,7 +343,8 @@ The linked fields and the maps named by `parameters` must exist (checked with th
 
 What a viewer reads from a run: the Zarr v3 store `result.zarr` (zstd compression) of a 2D or a
 3D mesh. Its root attributes are the `ResultMeta` JSON (schema `schemas/result-2.schema.json`,
-checked by `ResultMeta::check`). Units: length um, time s, concentration mM. `dim` below is the
+checked by `ResultMeta::check`). Units: length um, time s, concentration mM, pressure Pa,
+velocity um/s. `dim` below is the
 `dimension` of the attributes: 2 (triangles) or 3 (tetrahedra). A store of `result/1` (2D only,
 written before 3D results) is refused by every reader: rerun the study.
 
@@ -361,6 +362,15 @@ written before 3D results) is refused by every reader: rerun the study.
 | `extents/fields/<id>` | f64 | `[T, 2]` | `[T, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
 | `extents/cells/<value>` | f64 | `[T, 2]` | `[T, 2]` | the same of `cells/<value>` |
 | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
+| `flow/pressure` | f64 | `[V]` | all | optional: a study with `perfusion`; the steady pressure in Pa at each vertex |
+| `flow/velocity` | f64 | `[N, dim]` | all | optional, with `flow/pressure`; the mean of the conservative Darcy velocity over each cell in um/s |
+| `vessels/start` | f64 | `[n, 3]` | all | optional: a scene of the format `vessels`; the first node of each segment of the vessel trees in um |
+| `vessels/end` | f64 | `[n, 3]` | all | with `vessels/start`; the second node of each segment in um |
+| `vessels/radius` | f64 | `[n]` | all | with `vessels/start`; the radius of each segment in um |
+| `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of the group `vessels` |
+| `properties/<name>` | f64 | `[N]` or `[V]` | all | a fixed property per cell or per vertex; each name of the attribute `names` of the group `properties` |
+| `totals/<name>` | f64 | `[T]` | all | a total of the run per output time (the numbers of `summary.json`); each name of the attribute `names` of the group `totals` |
+| `run` (a group) | | | | no arrays: its attributes are the information of the run |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
 undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
@@ -387,6 +397,90 @@ root attributes replace the old ones by a rename), so a viewer may read a store 
 on. That order holds against a crash of the process: a store left by a run which ended early is
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
+
+The groups `flow`, `vessels` and `properties` hold what does not change with time; `slidesim run`
+writes each once, with the mesh, before the first output time, and leaves `flow` and `vessels` out
+when the run has none of it: a group which is absent means none (no flow, no vessel trees). The root
+attributes name every optional group the store has (`flow`, `vessels`, `properties`, `totals`,
+`run`: `true`; absent or `false` without it), so a reader asks for no `zarr.json` which is not
+there.
+
+`flow` is the steady Darcy perfusion of a study with `perfusion` (see [Perfusion](#perfusion)), in
+2D and 3D, in the order of the canonical mesh. `flow/pressure` is the P1 pressure at the
+vertices, the Dirichlet values of the pressure tags included: the values of `pressure.vtu`.
+`flow/velocity` is, per cell, the mean of the conservative velocity the transport is carried by
+(the lowest-order Raviart-Thomas field of the equilibrated facet fluxes), which is its value at
+the centroid of the cell; not the nodal projection of `velocity.vtu`. Both are gathered as the
+fields are, so a run on any number of processes writes them within the tolerance of the pressure
+solve (1e-10 relative to the largest value). Each array has the attribute `units` (`Pa` and
+`um/s`).
+
+`vessels` holds the vessel trees of a scene of the format `vessels` (see
+[Mesh sources](#mesh-sources)), the segments of `vessels.vtp` of `slidesim mesh` in the same
+order: every segment of every tree, also the parts beyond the block and the segments the radius
+cutoff left in the tissue (the mesh does not carve them), so a viewer clips them to the mesh.
+`vessels/start` and `vessels/end` are its two nodes, `vessels/radius` its radius (a cylinder;
+the radii of joined segments may differ), each with the attribute `units` `um`. The group
+`vessels` has the attribute `trees`, the letters of the trees which have segments in the order
+of their first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary);
+the values of `vessels/tree` index that list. Process 0 meshes the scene and writes the trees,
+so they are the same on any number of processes.
+
+`properties` holds the fixed properties of the run per cell (`[N]`) or per vertex (`[V]`) of the
+canonical mesh: the values the solvers used, but `mesh.volume` (the measure of the cell) and
+`mesh.porosity` (the mesher's lumen fraction, which the solvers do not use). Every store has it.
+Its attribute `names` lists them in order (a reader over HTTP cannot list a group); each array
+has the attributes `units`, `description` and `location` (`cell` or `point`). The names:
+
+| Name | Location | Units | When |
+| --- | --- | --- | --- |
+| `mesh.volume` | cell | um^2 (2D), um^3 (3D) | always: the area or volume of the cell |
+| `mesh.porosity` | cell | 1 | a `vessels` scene: the fraction of the coarse element outside the vessel lumina the radius cutoff left in the tissue (the `porosity` of `cells.vtu` of `slidesim mesh`); the solvers do not use it |
+| `<map id>` | point | the map's | each map of the scene the study uses, and the zonation map of a `lobules` scene (0 at the portal, 1 at the central walls) whether used or not; NaN where a raster map has no value |
+| `<field>.<coefficient>` | cell | of the coefficient | each `diffusion` (um^2/s), `decay` (1/s), `source` (mM/s) or `porosity` (1) of a field which is a table over a map: its mean over the cell, from its values at the quadrature points; a constant is in the study |
+| `perfusion.permeability_along`, `perfusion.permeability_across` | cell | um^2 | a study with `perfusion`: the principal permeabilities of `K`, along the direction of the direction map (`k_across + w (k_along - k_across)`) and across it (`k_across`), their means over the cell |
+
+A map id has no `.`, so a map never shadows another property. The parameters of the cells per
+element are the cell values `cells/<name>`, not repeated here.
+
+`totals` holds the time courses of the run, one value per output time aligned with `time`: the
+numbers `summary.json` reports, per output time. Every store has it. Its attribute `names` lists
+them; each array has the attributes `units` and `description`. A row holds NaN for an output time
+not reached and for a balance over no interval (output 0). The names are fixed when the run is
+set up (the tags of each balance included), so the store and the live API list the same names in
+the same order from the start. `slidesim run` writes each array whole at each output time, as the
+extents (encoded beside the store, renamed over its chunk), before it raises `written`. With `d`
+the dimension, the names, per field in the order of the study, then the species:
+
+| Name | Units | Meaning |
+| --- | --- | --- |
+| `<field>.amount` | mM*um^d | the amount of the field in the domain, `int phi c` (`total_mass`) |
+| `<field>.storage_rate`, `.source`, `.exchange`, `.positivity`, `.advection_defect` | mM*um^d/s | the terms of its mass balance over the interval up to the output time (`mass_balance`), each a mean rate; `exchange` what the cells gave to the field (negative: uptake) |
+| `<field>.inflow.<tag>` | mM*um^d/s | the inflow through the boundary tag, advective, diffusive and resupply together (negative: outflow), for each tag of the balance (`untagged` for the facets without a tag) |
+| `<field>.residual` | mM*um^d/s | `storage_rate - (source + the inflows + exchange + positivity - advection_defect)`, what the linear solves leave |
+| `<field>.from_cells` | mM*um^d | with cells: the amount the field received from the cells since t = 0 (`cells.exchanged`; negative: taken up) |
+| `cells.<species>.amount` | mM*um^d | with cells: the amount of the species in all cells (`cells.amounts`) |
+
+The group `run` holds the information of the run in its attributes (`RunInfo`, schema
+`schemas/result-2-run.schema.json`). Every store of `slidesim run` has it: written when the store is
+made, and again (by a rename) after the end, with the phases of the whole run and `finished`.
+
+| Key | Meaning |
+| --- | --- |
+| `study_file` | the file name of the study file |
+| `study`, `scene` | the study as run (`study/1`) and its scene (`scene/1`), every path cut to its file name |
+| `slidesim` | `{version, commit}` of the build (`commit` 12 hex digits, `unknown` outside a git checkout) |
+| `sbmlsim_core` | the version of sbmlsim-core (engine and kernel of the cell models) |
+| `petsc_options` | the PETSc options of the command line (after `--`), every part with a `/` cut to what follows the last `/` |
+| `solver` | the solver settings in effect (`solver` of `summary.json`) |
+| `processes` | the MPI processes |
+| `threads`, `partition` | as in `summary.json` |
+| `phases` | the wall time of process 0 in each phase, s, final once `finished` is there |
+| `started`, `finished` | UTC, `YYYY-MM-DDTHH:MM:SSZ`; `finished` absent for a run which has not finished (or ended early) |
+
+The stores are published: the information names no directory of the machine, no user and no
+host. The group differs between runs alike (the times, the threads): byte comparisons of stores
+leave out `run/zarr.json`, and `compare_results` does not compare it.
 
 The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
 pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the
@@ -430,6 +524,7 @@ Attributes (`ResultMeta`):
 | `tags` | `{name, dim}` of every tag: `dim == dimension` a tag of the cells (`mesh/tags/<name>`), `dim == dimension - 1` a tag of the facets (`mesh/facets/<name>`); sorted by name (the same on any number of processes) |
 | `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
 | `raster` | optional, 2D only, `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
+| `flow`, `vessels`, `properties`, `totals`, `run` | optional, each `true` when the store has the group of that name, absent (or `false`) without it; a store of `slidesim run` has `properties`, `totals` and `run` |
 
 ### Live API
 
@@ -442,7 +537,16 @@ its lock), implemented by `wasm/js/slidesim.mjs`. `createSimulation(options)` re
 `meta` the `ResultMeta`. `step()` advances to the
 next output time and returns its index (`null` when done); `field(id)` is `fields/<id>` at the
 current time index, `cellIds` is `cells/element` and `cellValues(name)` is `cells/<name>` at the
-current time index. The arrays are copies the caller owns.
+current time index. The arrays are copies the caller owns. What does not change with time is
+there as the store has it, where `meta` names it (`flow`, `vessels`, `properties`): `flow`
+(`{pressure, velocity}`, or `null`), `vessels` (`{start, end, radius, tree, trees}`, `tree` a
+`Uint8Array`, or `null`) and `properties` (`[{name, units, description, location, values}]`),
+each the simulation's own arrays, the same on every access (a transfer detaches them);
+`totals()` gives `[{name, units, description, values}]`, the totals over all output times so far
+(NaN beyond the current one) in one call of the wasm (`totals/values`, `[k, T]`), each `values` a
+view of one new buffer, the same names in the same order at every call; `runInfo()` the run
+information (`RunInfo`, `petsc_options` empty and `processes` 1 in the browser), its `phases`
+final and `finished` set once `step()` returned `null`.
 
 Live semantics: after `createSimulation` resolves the simulation is at output index 0, the state
 at `times[0]` (the initial state when `times[0] == 0`; a later first output time is reached by a

@@ -84,6 +84,57 @@ export interface ResultMeta {
   raster?: RasterMeta;
   /** The slide whose um frame the scene uses, copied from the scene. */
   slide?: { name: string; um_per_px: number };
+  /** The run has a steady perfusion (`Simulation.flow`); absent: none. */
+  flow?: boolean;
+  /** The scene has vessel trees (`Simulation.vessels`); absent: none. */
+  vessels?: boolean;
+  /** The run has fixed properties (`Simulation.properties`). */
+  properties?: boolean;
+  /** The run has totals over time (`Simulation.totals()`). */
+  totals?: boolean;
+  /** The run has run information (`Simulation.runInfo()`). */
+  run?: boolean;
+}
+
+/** The steady perfusion of a run, `flow/` of `result/2`. */
+export interface SimulationFlow {
+  /** `[V]` the pressure at each vertex, Pa. */
+  pressure: Float64Array;
+  /** `[N, dimension]` row-major, the mean of the conservative velocity over each cell, um/s. */
+  velocity: Float64Array;
+}
+
+/** The vessel trees of a vessels scene, `vessels/` of `result/2`: every segment, whole. */
+export interface SimulationVessels {
+  /** `[n, 3]` row-major, the first node of each segment, um. */
+  start: Float64Array;
+  /** `[n, 3]` row-major, the second node of each segment, um. */
+  end: Float64Array;
+  /** `[n]` the radius of each segment, um. */
+  radius: Float64Array;
+  /** `[n]` the tree of each segment: its index in `trees`. */
+  tree: Uint8Array;
+  /** The letters of the trees with segments, in the order of their first (`A`, `P`, `V`, `B`). */
+  trees: readonly string[];
+}
+
+/** A fixed property of a run per cell or per vertex, `properties/<name>` of `result/2`. */
+export interface SimulationProperty {
+  name: string;
+  units: string;
+  description: string;
+  /** `cell`: `[N]`, one value per cell; `point`: `[V]`, one per vertex. */
+  location: "cell" | "point";
+  values: Float64Array;
+}
+
+/** A total of a run over the output times, `totals/<name>` of `result/2`. */
+export interface SimulationTotal {
+  name: string;
+  units: string;
+  description: string;
+  /** `[T]` one value per output time, NaN for those not reached. */
+  values: Float64Array;
 }
 
 /**
@@ -167,6 +218,26 @@ export interface Simulation {
   readonly memoryBytes: number;
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
+  /**
+   * The steady perfusion, `null` without one. Like `mesh`, the simulation's own arrays, the same
+   * on every access: transferring a buffer to another thread detaches it here.
+   */
+  readonly flow: SimulationFlow | null;
+  /** The vessel trees of the scene, `null` without them; the simulation's own, as `flow`. */
+  readonly vessels: SimulationVessels | null;
+  /** The fixed properties per cell or vertex, in the order of the store; its own, as `flow`. */
+  readonly properties: readonly SimulationProperty[];
+  /**
+   * The totals of the run so far, the same names in the same order at every call: a new copy in
+   * one call, each total's `values` a view of one buffer (transfer that buffer once).
+   */
+  totals(): SimulationTotal[];
+  /**
+   * The information of the run (the attributes of the group `run` of `result/2`: the study and
+   * the scene without directories, the build, the processes and threads, the phases, when it
+   * started and finished), `finished` and final `phases` once `step()` returned `null`.
+   */
+  runInfo(): Record<string, unknown> | null;
   /**
    * What the simulation reported (the array `log`), one line each: the lines of the steps of
    * the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run`

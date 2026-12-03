@@ -12,10 +12,10 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use common::{
-    Files, assert_success, balances, c_cache, cells_by_centroid, files_below, finished,
+    Files, assert_stored_flow, assert_success, balances, c_cache, cells_by_centroid, finished,
     max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
-    relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
-    slidesim_with_env, summary, summary_json, variant, vtu_array,
+    property, relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
+    slidesim_with_env, store_files, summary, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
@@ -442,7 +442,7 @@ fn outputs_equal_across_threads(study: &Path, name: &str, threads: &[usize]) {
             assert_eq!(summary_json(&out)["threads"]["count"], threads);
             let summary = std::fs::read_to_string(out.join("summary.json")).unwrap();
             (
-                files_below(&out.join("result.zarr")),
+                store_files(&out.join("result.zarr")),
                 test_support::without_run_details(&summary),
             )
         })
@@ -1055,6 +1055,35 @@ fn two_ranks_match_one_with_perfusion() {
     assert!(total_mass < 1e-10, "{total_mass_1:?}\n{total_mass_2:?}");
     assert!(flow < 1e-10, "{flow}");
     assert!(balance < 1e-10, "{balance:e}");
+    // The stored flow, gathered from 2 processes, is that of one.
+    let one = assert_stored_flow(&serial).flow.unwrap();
+    let two = assert_stored_flow(&parallel).flow.unwrap();
+    let pressure = relative_difference(&one.pressure, &two.pressure);
+    let velocity = relative_difference(&one.velocity, &two.velocity);
+    eprintln!("stored flow, 2 processes against 1: pressure {pressure:e}, velocity {velocity:e}");
+    assert!(
+        pressure < 1e-10 && velocity < 1e-10,
+        "{pressure:e}, {velocity:e}"
+    );
+    let processes = |out: &Path| {
+        let store = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+        store.run.unwrap().processes
+    };
+    assert_eq!((processes(&serial), processes(&parallel)), (1, 2));
+    // The properties, gathered from 2 processes, are those of one.
+    let read = |out: &Path| simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let (one, two) = (read(&serial), read(&parallel));
+    assert_eq!(one.properties.len(), two.properties.len());
+    for (a, b) in one.properties.iter().zip(&two.properties) {
+        assert_eq!(a.name, b.name);
+        let d = relative_difference(&a.values, &b.values);
+        assert!(d < 1e-12, "{} on 2 processes: {d:e}", a.name);
+    }
+}
+
+/// The first-order uptake model in the straight channel of 1000 x 40 um.
+fn channel_study() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/channel/study.json")
 }
 
 fn cells_study() -> PathBuf {
@@ -1616,6 +1645,399 @@ fn run_writes_the_raster_when_asked() {
     let plain = dir.join("plain");
     assert_success(&slidesim(&args(&lobule_study(), &plain, &[])));
     assert!(!plain.join(simulation::RESULT_STORE).join("raster").exists());
+}
+
+/// `result.zarr` of a run with perfusion holds the steady flow: `flow/pressure`, the pressure of
+/// `pressure.vtu` at each canonical vertex, and `flow/velocity`, the mean of the conservative
+/// velocity over each canonical cell. In the channel (1000 x 40 um, 10 Pa at the inlet, 0 at the
+/// outlet, `k / mu` 1000 um^2/(Pa s)) the flow is uniform, which P1 and the lowest-order
+/// Raviart-Thomas field hold exactly: the pressure is `10 (1 - x / 1000)` Pa and the velocity
+/// (10, 0) um/s in every cell. A run without perfusion has no `flow` (and a scene without vessel
+/// trees no `vessels`).
+#[test]
+fn run_writes_the_steady_flow() {
+    let dir = scratch("run_writes_the_steady_flow");
+    let lobule = dir.join("lobule");
+    assert_success(&slidesim(&args(&lobule_study(), &lobule, &[])));
+    let meta = assert_stored_flow(&lobule).meta;
+    // The root attributes name the groups there, and those alone.
+    let groups = |m: &contracts::ResultMeta| [m.flow, m.vessels, m.properties, m.totals, m.run];
+    assert_eq!(groups(&meta), [true, false, true, true, true]);
+
+    let channel = variant(&channel_study(), &dir, "channel", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"] = serde_json::json!({"end": 5.0, "dt": 5.0, "adaptive": false,
+                                         "outputs": [0.0, 5.0]});
+    });
+    let out = dir.join("channel");
+    assert_success(&slidesim(&args(&channel, &out, &[])));
+    let data = assert_stored_flow(&out);
+    let flow = data.flow.unwrap();
+    for (v, p) in flow.pressure.iter().enumerate() {
+        let x = data.mesh.vertex(v)[0];
+        let exact = 10.0 * (1.0 - x / 1000.0);
+        assert!(
+            (p - exact).abs() <= 1e-10 * 10.0,
+            "at x = {x}: {p} Pa, not {exact}"
+        );
+    }
+    for (cell, u) in flow.velocity.as_chunks::<2>().0.iter().enumerate() {
+        let error = (u[0] - 10.0).abs().max(u[1].abs());
+        assert!(
+            error <= 1e-10 * 10.0,
+            "cell {cell}: {u:?} um/s, not (10, 0)"
+        );
+    }
+
+    let still = variant(&lobule_study(), &dir, "still", |doc| {
+        doc.as_object_mut().unwrap().remove("perfusion");
+        doc["fields"][0]["advection"] = Value::from(false);
+    });
+    let out = dir.join("still");
+    assert_success(&slidesim(&args(&still, &out, &[])));
+    let store = out.join(simulation::RESULT_STORE);
+    let data = simulation::read_result(&store).unwrap();
+    assert_eq!(groups(&data.meta), [false, false, true, true, true]);
+    let root: Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
+    for key in ["flow", "vessels"] {
+        assert!(root["attributes"].get(key).is_none(), "{key}");
+    }
+    assert_eq!((data.flow, data.vessels), (None, None));
+    for group in ["flow", "vessels"] {
+        assert!(!store.join(group).exists(), "{group}");
+    }
+}
+
+/// `result.zarr` holds the fixed properties the solvers used, per canonical cell or vertex: the
+/// lobule toy with a porosity which is a table over its zonation map and the tracer at 1 mM at
+/// the start: its amount at time 0, `int phi`, is the sum over the cells of `mesh.volume` times
+/// `sucrose.porosity` (the cell mean of the porosity at the quadrature points, the values the
+/// solver integrated); the map `zonation` at every vertex within its range; the principal
+/// permeabilities, across `k_across` and along between `k_along` and `k_across`. The cells of the
+/// channel add up to its 1000 x 40 um, its isotropic permeability 1 um^2 both ways.
+#[test]
+fn run_writes_the_properties() {
+    let dir = scratch("run_writes_the_properties");
+    let study = variant(&lobule_study(), &dir, "zonated", |doc| {
+        doc["fields"][0]["initial"] = Value::from(1.0);
+        doc["fields"][0]["porosity"] =
+            serde_json::json!({"map": "zonation", "points": [[0.0, 0.1], [1.0, 0.3]]});
+    });
+    let out = dir.join("out");
+    assert_success(&slidesim(&args(&study, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let names: Vec<&str> = data.properties.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "mesh.volume",
+            "zonation",
+            "sucrose.porosity",
+            "perfusion.permeability_along",
+            "perfusion.permeability_across"
+        ]
+    );
+    let (n, v) = (data.mesh.cell_count(), data.mesh.vertex_count());
+    for p in &data.properties {
+        let expected = match p.location {
+            simulation::Location::Cell => n,
+            simulation::Location::Point => v,
+        };
+        assert_eq!(p.values.len(), expected, "{}", p.name);
+        assert!(
+            !p.description.is_empty() && !p.units.is_empty(),
+            "{}",
+            p.name
+        );
+    }
+    let volume = property(&data, "mesh.volume");
+    assert_eq!(volume.units, "um^2");
+    let porosity = property(&data, "sucrose.porosity");
+    let range = simulation::extent;
+    let [low, high] = range(&porosity.values);
+    assert!(
+        low >= 0.1 - 1e-15 && high <= 0.3 + 1e-15 && high > low,
+        "{low} to {high}"
+    );
+    let amount: f64 = (volume.values.iter().zip(&porosity.values))
+        .map(|(a, p)| a * p)
+        .sum();
+    let total_mass = numbers(&summary_json(&out)["fields"]["sucrose"]["total_mass"])[0];
+    let difference = (amount - total_mass).abs() / total_mass;
+    assert!(
+        difference < 1e-12,
+        "{amount} against {total_mass}: {difference:e}"
+    );
+    let zonation = property(&data, "zonation");
+    assert_eq!(zonation.location, simulation::Location::Point);
+    let [low, high] = range(&zonation.values);
+    assert!(low >= 0.0 && high <= 1.0 && high > low, "{low} to {high}");
+    assert!(zonation.values.iter().all(|z| z.is_finite()));
+    let along = property(&data, "perfusion.permeability_along");
+    let across = property(&data, "perfusion.permeability_across");
+    assert!(across.values.iter().all(|&k| (k - 0.0175).abs() < 1e-15));
+    let [low, high] = range(&along.values);
+    assert!(
+        low >= 0.0156 - 1e-15 && high <= 0.0175 + 1e-15,
+        "{low} to {high}"
+    );
+    assert!(along.values.iter().any(|&k| k < 0.017));
+
+    let channel = variant(&channel_study(), &dir, "channel", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"] = serde_json::json!({"end": 5.0, "dt": 5.0, "adaptive": false,
+                                         "outputs": [0.0, 5.0]});
+    });
+    let out = dir.join("channel");
+    assert_success(&slidesim(&args(&channel, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let area: f64 = property(&data, "mesh.volume").values.iter().sum();
+    assert!((area - 40000.0).abs() < 1e-12 * 40000.0, "{area}");
+    for name in ["along", "across"] {
+        let k = property(&data, &format!("perfusion.permeability_{name}"));
+        assert!(k.values.iter().all(|&k| (k - 1.0).abs() < 1e-14), "{name}");
+    }
+}
+
+/// `result.zarr` holds the totals of the summary per output time: on the SPT toy study (two
+/// fields, perfusion and cells), shortened to 5 min, each field's amount, its balance terms, the
+/// inflow through each tag of its balance and what it received from the cells, and the amount of
+/// each species in the cells, at every output time the numbers of `summary.json` (NaN for the
+/// balance of output 0, over no interval); the residual of every balance closes to 1e-8 of its
+/// largest term.
+#[test]
+fn run_writes_the_totals() {
+    let dir = scratch("run_writes_the_totals");
+    let study = variant(&spt_study(), &dir, "five_minutes", |doc| {
+        doc["time"]["end"] = Value::from(300.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
+    });
+    let out = dir.join("out");
+    assert_success(&slidesim(&args(&study, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let summary = summary_json(&out);
+    let total = |name: &str| -> &simulation::Total {
+        data.totals
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no total {name}"))
+    };
+    let same = |name: &str, expected: &[f64]| {
+        let values = &total(name).values;
+        assert_eq!(values.len(), 3, "{name}");
+        for (t, (a, b)) in values.iter().zip(expected).enumerate() {
+            assert!(
+                a == b || (a.is_nan() && b.is_nan()),
+                "{name} at {t}: {a} against {b}"
+            );
+        }
+    };
+    let mut names = Vec::new();
+    for field in ["S", "P"] {
+        let fs = &summary["fields"][field];
+        same(&format!("{field}.amount"), &numbers(&fs["total_mass"]));
+        assert_eq!(total(&format!("{field}.amount")).units, "mM*um^2");
+        let balances = fs["mass_balance"].as_array().unwrap();
+        assert!(balances[0].is_null());
+        let term = |key: &str| -> Vec<f64> {
+            (balances.iter())
+                .map(|b| b.get(key).map_or(f64::NAN, |v| v.as_f64().unwrap()))
+                .collect()
+        };
+        for key in [
+            "storage_rate",
+            "source",
+            "exchange",
+            "positivity",
+            "advection_defect",
+        ] {
+            same(&format!("{field}.{key}"), &term(key));
+        }
+        let tags: Vec<&String> = balances[1]["boundary"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert!(!tags.is_empty());
+        for tag in tags {
+            let inflow: Vec<f64> = (balances.iter())
+                .map(|b| match b.get("boundary") {
+                    Some(boundary) => ["advective", "diffusive", "resupply"]
+                        .iter()
+                        .map(|k| boundary[tag][k].as_f64().unwrap())
+                        .sum(),
+                    None => f64::NAN,
+                })
+                .collect();
+            let name = match tag.as_str() {
+                "(untagged)" => format!("{field}.inflow.untagged"),
+                tag => format!("{field}.inflow.{tag}"),
+            };
+            let values = &total(&name).values;
+            for (a, b) in values.iter().zip(&inflow) {
+                assert!(
+                    (a - b).abs() <= 1e-15 * b.abs() || (a.is_nan() && b.is_nan()),
+                    "{name}"
+                );
+            }
+            names.push(name);
+        }
+        for (t, b) in balances.iter().enumerate().skip(1) {
+            let residual = total(&format!("{field}.residual")).values[t];
+            let scale = b["storage_rate"].as_f64().unwrap().abs().max(1e-300);
+            let largest = ["storage_rate", "exchange", "source"]
+                .iter()
+                .map(|k| b[k].as_f64().unwrap().abs())
+                .fold(scale, f64::max);
+            assert!(
+                residual.abs() <= 1e-8 * largest,
+                "{field} at {t}: {residual:e}"
+            );
+        }
+        same(
+            &format!("{field}.from_cells"),
+            &numbers(&summary["cells"]["exchanged"][field]),
+        );
+    }
+    for (species, amounts) in summary["cells"]["amounts"].as_object().unwrap() {
+        same(&format!("cells.{species}.amount"), &numbers(amounts));
+    }
+    // The names in a fixed order: per field its amount, the terms, the inflows, the residual and
+    // what it received from the cells, then the species in the cells; every inflow of the
+    // balances among them.
+    let groups: Vec<&str> = (data.totals.iter())
+        .map(|t| t.name.split('.').next().unwrap())
+        .collect();
+    let mut runs = groups.clone();
+    runs.dedup();
+    assert_eq!(runs, ["S", "P", "cells"], "{groups:?}");
+    for field in ["S", "P"] {
+        let of: Vec<&str> = (data.totals.iter())
+            .map(|t| t.name.as_str())
+            .filter(|n| n.starts_with(&format!("{field}.")))
+            .collect();
+        assert_eq!(of[0], format!("{field}.amount"));
+        assert_eq!(of[of.len() - 2], format!("{field}.residual"));
+        assert_eq!(of[of.len() - 1], format!("{field}.from_cells"));
+    }
+    for name in &names {
+        assert!(data.totals.iter().any(|t| t.name == *name), "{name}");
+    }
+    for t in &data.totals {
+        assert!(
+            !t.units.is_empty() && !t.description.is_empty(),
+            "{}",
+            t.name
+        );
+    }
+}
+
+/// `result.zarr` holds the information of the run, the attributes of its group `run`: the study as
+/// run and its scene, which parse as `study/1` and `scene/1` and are those of the files with
+/// their paths cut to file names, the build, the PETSc options of the command line, the
+/// processes and threads, the wall time of each phase, and when it started and finished. No
+/// attribute of the store names a directory of the machine, the user or the host: the stores are
+/// published.
+#[test]
+fn run_writes_the_run_information() {
+    let dir = scratch("run_writes_the_run_information");
+    // The SPT toy study (cells, a model file), shortened, every path of it and of its scene
+    // absolute, and PETSc options of the study and of the command line naming a file by its
+    // absolute path.
+    let toy = spt_study().parent().unwrap().to_path_buf();
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(toy.join("scene.json")).unwrap()).unwrap();
+    let absolute = |v: &Value| {
+        let path = std::path::absolute(toy.join(v.as_str().unwrap())).unwrap();
+        Value::from(path.display().to_string())
+    };
+    scene["mesh"]["path"] = absolute(&scene["mesh"]["path"]);
+    scene["maps"][0]["path"] = absolute(&scene["maps"][0]["path"]);
+    let scene_path = dir.join("scene.json");
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let reasons = dir.join("reasons.txt");
+    let study_path = variant(&spt_study(), &dir, "absolute", |doc| {
+        doc["scene"] = Value::from(scene_path.display().to_string());
+        doc["time"]["end"] = Value::from(60.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 60.0]);
+        doc["solver"]["petsc_options"] =
+            Value::from(format!("-ksp_converged_reason ascii:{}", reasons.display()));
+    });
+    let out = dir.join("out");
+    let log = dir.join("log.txt");
+    let view = format!(":{}", log.display());
+    assert_success(&slidesim(&args(
+        &study_path,
+        &out,
+        &["-ksp_atol", "1e-50", "-log_view", &view],
+    )));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let run = data.run.expect("the run information");
+    assert_eq!(run.study_file, "absolute.study.json");
+    let study = contracts::Study::load(&study_path).unwrap();
+    assert_eq!(run.study, study.without_directories());
+    let scene = contracts::Scene::load(&study.scene).unwrap();
+    assert_eq!(run.scene, scene.without_directories());
+    assert_eq!(run.study.scene, Path::new("scene.json"));
+    assert_eq!(
+        run.study.cells.as_ref().unwrap().model,
+        Path::new("spt_liver_cell.xml")
+    );
+    assert_eq!(
+        run.study.solver.petsc_options,
+        "-ksp_converged_reason reasons.txt"
+    );
+    assert_eq!(
+        run.petsc_options,
+        ["-ksp_atol", "1e-50", "-log_view", "log.txt"]
+    );
+    assert_eq!((run.processes, run.threads.count), (1, 1));
+    assert_eq!(run.slidesim.version, "0.1.0");
+    assert!(!run.slidesim.commit.is_empty() && run.sbmlsim_core != "unknown");
+    let summary = summary_json(&out);
+    assert_eq!(
+        run.solver.linear_rtol,
+        summary["solver"]["linear_rtol"].as_f64().unwrap()
+    );
+    for phase in ["setup", "pressure", "transport", "output"] {
+        assert!(run.phases.contains_key(phase), "{phase}: {:?}", run.phases);
+    }
+    let finished = run.finished.expect("a finished run");
+    assert!(
+        run.started.len() == 20 && run.started.ends_with('Z'),
+        "{}",
+        run.started
+    );
+    assert!(run.started <= finished, "{} after {finished}", run.started);
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .display()
+        .to_string();
+    let mut private = vec!["/home/".to_string(), workspace, dir.display().to_string()];
+    private.extend(std::env::var("USER").ok().filter(|u| u.len() >= 4));
+    if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
+        private.extend(Some(host.trim().to_string()).filter(|h| h.len() >= 4));
+    }
+    let store = out.join(simulation::RESULT_STORE);
+    for (path, bytes) in common::files_below(&store) {
+        if path.file_name() != Some(std::ffi::OsStr::new("zarr.json")) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for word in &private {
+            assert!(
+                !text.contains(word.as_str()),
+                "{} names {word}",
+                path.display()
+            );
+        }
+    }
 }
 
 /// The files of the directory `dir` with their contents, by name.

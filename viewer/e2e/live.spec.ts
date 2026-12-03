@@ -423,6 +423,10 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   await page.mouse.move(...(await pagePoint(page, node.vertices, at)))
   await expect(probe).toHaveAttribute('data-value', /./)
   relative1e6(Number(await probe.getAttribute('data-value')), node.S[v] ?? NaN)
+  // the steady perfusion of the run, which its worker posts with the mesh: the pressure a
+  // variable of the panel, drawn at its one time
+  const variable = page.getByLabel('Variable of panel 1')
+  await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
   // a cell value: flat over the triangles of its element
   await page.getByLabel('Variable of panel 1').selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
@@ -908,6 +912,9 @@ test('live_slab_first_frame', async ({ browser }) => {
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn-slice', '3d:z:37.5:below')
   await expect(page.locator('.result-empty')).toHaveCount(0)
   expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d')
+  // the slab's steady perfusion, posted with its mesh: the pressure a variable in 3D too
+  const variable = page.getByLabel('Variable of panel 1')
+  await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
   // stopped, unless it ended meanwhile (no race on a disabled Stop)
   await stopIfRunning(page)
   await expect(page.locator('#status')).toHaveText(/^(Stopped at t = |Done: )/)
