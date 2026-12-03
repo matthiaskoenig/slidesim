@@ -4,11 +4,12 @@
 //
 // - turning the seven lobules (testdata/studies/lobules3d/perfusion.study.json, 451,779
 //   tetrahedra, the largest example) in the viewer's page: a frame within 16 ms, the median of 60
-//   frames of a turn by the arrow key, one per animation frame as a drag gives them, each timed
-//   from the start of its work to the GPU having done it (`renderer3dStats().frameMs`). The store
-//   is a run of slidesim kept outside the repository, at `SLIDESIM_PERF_LOBULES7` (default
-//   ~/results/slidesim/lobules7-h150-174a949/result.zarr): without it the gate is skipped, saying
-//   so;
+//   frames of a turn by the arrow key, one per animation frame as a drag gives them, after 10
+//   which warm it up, each timed from the start of its work to the GPU having done it
+//   (`renderer3dStats().frameMs`); the intervals of the animation frames are printed beside.
+//   The store is a run of slidesim kept outside the repository, at `SLIDESIM_PERF_LOBULES7`
+//   (default ~/results/slidesim/lobules7-h150-174a949/result.zarr): without it the gate is
+//   skipped, saying so;
 // - a move of the clip plane on 10^6 tetrahedra (the Kuhn box of the 3D fixture, n = 55: 998,250)
 //   drawn within 100 ms, from the slider's input to the frame on the screen, as the slice's gate
 //   (slice.perf.ts);
@@ -66,6 +67,20 @@ function summary(times: number[]): { median: number; p95: number; text: string }
   }
 }
 
+/** Notes on the test that it ran on SwiftShader, whose times are not those of a GPU. */
+function swiftShader(): void {
+  test.info().annotations.push({
+    type: 'backend',
+    description: 'SwiftShader: no GPU found (or SLIDESIM_PERF_BACKEND=swiftshader), not gated',
+  })
+}
+
+/** A gate of `ms` not held on SwiftShader: said in the log and on the test. */
+function notGated(ms: number): void {
+  console.log(`not gated: the ${String(ms)} ms are those of a GPU`)
+  swiftShader()
+}
+
 /** Opens the viewer's page on `store` in the 3D view, until its first frame is drawn. */
 async function open3d(page: Page, base: string, store: string): Promise<void> {
   const errors: string[] = []
@@ -77,46 +92,67 @@ async function open3d(page: Page, base: string, store: string): Promise<void> {
   expect(errors).toEqual([])
 }
 
+/** What a turn measured: the frames' times, and the intervals of the animation frames, ms. */
+interface Turned {
+  frames: number[]
+  intervals: number[]
+}
+
 /**
  * Turns the view of the first panel by the arrow key, a step on each animation frame as a drag
- * does, for `WARM + FRAMES` frames: the times of the last `FRAMES` frames drawn, ms.
+ * does: `WARM` steps, until their frames are done, then `FRAMES` steps, whose frames' times
+ * (from the start of their work to the GPU having done them) and animation frames' intervals it
+ * gives, ms.
  */
-async function turn(page: Page): Promise<number[]> {
+async function turn(page: Page): Promise<Turned> {
   const cam = await page.locator('.view-panels').getAttribute('data-cam')
-  const times = await page.evaluate(
+  const turned = await page.evaluate(
     async ({ count, warm }) => {
       const path = '/src/gpu3d/renderer3d.ts'
       const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
       const root = document.querySelector('slidesim-viewer')?.shadowRoot
       const canvas = root?.querySelector('.mesh-view3d canvas')
       if (!canvas) throw new Error('no 3D canvas')
-      const frame = () => new Promise((done) => requestAnimationFrame(done))
+      const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
       const task = () => new Promise((done) => setTimeout(done))
-      const drawn = module.renderer3dStats().frames
-      for (let k = 0; k < warm + count; k++) {
-        // a step in a task after each frame, as the input events of a drag come: drawn in the
-        // next animation frame
-        await frame()
-        await task()
-        canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+      /** Steps one per animation frame; the times of the animation frames. */
+      const steps = async (n: number): Promise<number[]> => {
+        const at: number[] = []
+        for (let k = 0; k < n; k++) {
+          // a step in a task after each frame, as the input events of a drag come: drawn in
+          // the next animation frame
+          at.push(await frame())
+          await task()
+          canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+        }
+        return at
       }
-      // the last frames done on the GPU
-      const end = performance.now() + 5_000
-      let stats = module.renderer3dStats()
-      while (stats.frameMs.length < stats.frames - drawn && performance.now() < end) {
-        await frame()
-        stats = module.renderer3dStats()
+      /** Waits until the frames drawn are done on the GPU: the frames timed then. */
+      const done = async (): Promise<number> => {
+        const end = performance.now() + 5_000
+        let stats = module.renderer3dStats()
+        while (stats.timed < stats.frames && performance.now() < end) {
+          await frame()
+          stats = module.renderer3dStats()
+        }
+        return stats.timed
       }
-      if (stats.frames - drawn < warm + count - 2) {
-        throw new Error(`${String(stats.frames - drawn)} frames for ${String(warm + count)} turns`)
+      await steps(warm)
+      const start = await done()
+      const at = await steps(count)
+      const timed = (await done()) - start
+      if (timed < count - 1) throw new Error(`${String(timed)} frames for ${String(count)} steps`)
+      const stats = module.renderer3dStats()
+      return {
+        frames: stats.frameMs.slice(stats.frameMs.length - timed),
+        intervals: at.slice(1).map((t, k) => t - (at[k] ?? t)),
       }
-      return stats.frameMs.slice(-count)
     },
     { count: FRAMES, warm: WARM },
   )
   // it turned
   await expect(page.locator('.view-panels')).not.toHaveAttribute('data-cam', cam ?? '')
-  return times
+  return turned
 }
 
 /**
@@ -171,10 +207,14 @@ test('turning the seven lobules < 16 ms per frame', async ({ baseURL }) => {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await open3d(page, base, `${lobules.url}${basename(LOBULES7)}`)
-    const { median, text } = summary(await turn(page))
-    console.log(`turning the seven lobules (${adapter ?? 'no adapter'}): ${text}`)
+    const turned = await turn(page)
+    const { median, text } = summary(turned.frames)
+    console.log(
+      `turning the seven lobules (${adapter ?? 'no adapter'}): ${text}; ` +
+        `animation frames every ${summary(turned.intervals).text}`,
+    )
     if (hardware) expect(median).toBeLessThan(TURN_GATE_MS)
-    else console.log(`not gated: the ${String(TURN_GATE_MS)} ms are those of a GPU`)
+    else notGated(TURN_GATE_MS)
   } finally {
     await browser.close()
     await lobules.close()
@@ -193,7 +233,7 @@ test('clip move at 10^6 tets < 100 ms', async ({ baseURL }) => {
       `clip move on ${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'}): ${text}`,
     )
     if (hardware) expect(median).toBeLessThan(CLIP_GATE_MS)
-    else console.log(`not gated: the ${String(CLIP_GATE_MS)} ms are those of a GPU`)
+    else notGated(CLIP_GATE_MS)
   } finally {
     await browser.close()
   }
@@ -202,12 +242,17 @@ test('clip move at 10^6 tets < 100 ms', async ({ baseURL }) => {
 test('2e6 reported', async ({ baseURL }) => {
   test.setTimeout(400_000)
   const base = baseURL ?? ''
-  const { browser, adapter } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  if (!hardware) swiftShader()
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await open3d(page, base, `${server.url}box${String(TWO_MILLION)}/result.zarr`)
     const what = `${String(6 * TWO_MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
-    console.log(`turning ${what}: ${summary(await turn(page)).text}, not gated`)
+    const turned = await turn(page)
+    console.log(
+      `turning ${what}: ${summary(turned.frames).text}; animation frames every ` +
+        `${summary(turned.intervals).text}, not gated`,
+    )
     console.log(`clip move on ${what}: ${summary(await moveClip(page)).text}, not gated`)
   } finally {
     await browser.close()

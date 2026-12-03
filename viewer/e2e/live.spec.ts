@@ -960,8 +960,15 @@ test('3D follows a growing run', async ({ browser }) => {
   /** The index of the frame drawn: the panel's `field:S@<index>`. */
   const drawnIndex = async () =>
     Number(/@(\d+)/.exec((await viewer.getAttribute('data-drawn')) ?? '')?.[1])
-  const index = await drawnIndex()
-  const before = PNG.sync.read(await canvas.screenshot())
+  // the picture of the turned camera (its data-cam is written once a frame of it is drawn), at
+  // rest and of one output time: taken again if a newer frame came while it was taken
+  let index = NaN
+  let before: PNG | undefined
+  while (before === undefined || (await drawnIndex()) !== index) {
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    index = await drawnIndex()
+    before = PNG.sync.read(await canvas.screenshot())
+  }
   // a newer frame: drawn in the same view, its picture another
   await expect.poll(drawnIndex, { timeout: 120_000 }).toBeGreaterThan(index)
   await expect(viewer).toHaveAttribute('data-busy', 'false')
