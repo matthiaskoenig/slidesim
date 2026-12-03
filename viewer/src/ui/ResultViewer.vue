@@ -946,7 +946,10 @@ function noCloudNote(p: Panel): string {
 }
 
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)
-const labelOf = (key: string) => optionOf(key)?.id ?? ''
+const labelOf = (key: string) => {
+  const option = optionOf(key)
+  return option?.label ?? option?.id ?? ''
+}
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
 
 // the layout of the panels: by their number, and the width of their room
@@ -1166,8 +1169,10 @@ watch(
   { immediate: true },
 )
 
-/** Reading the totals or the run information failed (totals.ts, run-info.ts). */
-const infoError = ref('')
+/** Reading the totals failed (TotalsPlot), until a read succeeds again. */
+const totalsError = ref('')
+/** Reading the run information failed (RunAbout), until a read succeeds again. */
+const aboutError = ref('')
 /** What went wrong, over the canvases: loading values, looking for new times, the slide. */
 const stageErrors = computed(() => {
   const tileError = slideSource.value ? slideStateList.value.find((s) => s.error)?.error : undefined
@@ -1176,7 +1181,8 @@ const stageErrors = computed(() => {
       frameError.value,
       refreshError.value,
       slideError.value,
-      infoError.value,
+      totalsError.value,
+      aboutError.value,
       tileError ? message(tileError) : '',
     ]),
   ].filter(Boolean)
@@ -1540,6 +1546,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :iso="is3d && mode === 'iso' ? slotsOf(p.key) : undefined"
           :averaged="placementOf(p.layer, source.properties) !== 'vertex' ? averagedFor : undefined"
           :steady="isSteady(p.layer)"
+          :hint="optionOf(p.key)?.hint"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
@@ -1571,7 +1578,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         :complete="meta.complete"
         :unit="unit"
         :t="t"
-        @error="(text) => (infoError = message(text))"
+        @error="(text) => (totalsError = text && message(text))"
       />
       <RunAbout
         v-if="meta.run && source.run"
@@ -1579,7 +1586,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         :scene="meta.scene"
         :written="written"
         :complete="meta.complete"
-        @error="(text) => (infoError = message(text))"
+        @error="(text) => (aboutError = text && message(text))"
       />
     </aside>
   </div>

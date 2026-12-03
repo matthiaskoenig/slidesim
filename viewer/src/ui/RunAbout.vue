@@ -22,7 +22,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** Reading the run information failed: what to tell. */
+  /** Reading the run information failed: what to tell; `''` once a read succeeds again. */
   error: [message: string]
 }>()
 
@@ -39,10 +39,14 @@ watch(
     source
       .run(ours.signal)
       .then((next) => {
-        if (!ours.signal.aborted && next) run.value = next
+        if (ours.signal.aborted) return
+        emit('error', '')
+        if (next) run.value = next
       })
       .catch((error: unknown) => {
-        if (!isAbort(error)) emit('error', error instanceof Error ? error.message : String(error))
+        if (isAbort(error)) return
+        const why = error instanceof Error ? error.message : String(error)
+        emit('error', `the run information could not be read: ${why}`)
       })
   },
   { immediate: true },
@@ -55,7 +59,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
 
 <template>
   <details v-if="run" class="about">
-    <summary class="about-summary"><h2 class="heading">About this run</h2></summary>
+    <summary class="about-summary heading">About this run</summary>
     <dl class="facts">
       <template v-for="fact in facts" :key="fact.label">
         <dt class="label">{{ fact.label }}</dt>
@@ -79,11 +83,13 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
     </table>
     <details class="json" data-json="study">
       <summary class="label">The study as run (JSON)</summary>
-      <pre tabindex="0">{{ json(run.study) }}</pre>
+      <pre tabindex="0" role="region" aria-label="The study as run, JSON">{{
+        json(run.study)
+      }}</pre>
     </details>
     <details class="json" data-json="scene">
       <summary class="label">The scene (JSON)</summary>
-      <pre tabindex="0">{{ json(run.scene) }}</pre>
+      <pre tabindex="0" role="region" aria-label="The scene, JSON">{{ json(run.scene) }}</pre>
     </details>
   </details>
 </template>

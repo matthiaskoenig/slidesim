@@ -32,6 +32,8 @@ const props = defineProps<{
   averaged?: string | undefined
   /** The variable is the same at every time (the pressure): its range is auto or fixed. */
   steady?: boolean | undefined
+  /** What the variable is, in words (a property's description and id), under its name. */
+  hint?: string | undefined
 }>()
 
 const modes = computed(() => (props.steady ? STEADY_RANGE_MODES : RANGE_MODES))
@@ -158,6 +160,7 @@ function commit(): void {
         <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
       </select>
     </div>
+    <p v-if="hint" class="hint">{{ hint }}</p>
     <div class="bar-box">
       <canvas ref="bar" class="bar" :width="COLORMAP_SIZE" height="1"></canvas>
       <span
@@ -301,6 +304,13 @@ function commit(): void {
 
 .tick-hi {
   text-align: right;
+}
+
+.hint {
+  margin: -4px 0 0;
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+  line-height: 1.3;
 }
 
 .note {

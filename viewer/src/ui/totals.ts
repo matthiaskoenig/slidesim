@@ -1,15 +1,48 @@
 // The totals of a run over the output times (`totals/<name>`, docs/contracts.md) as the Totals
 // plot shows them: grouped by what they are (the amounts in the domain and in the cells, the
 // flows through each boundary tag, the uptake into the cells, the terms of the mass balance),
-// named in words, the ones shown each with a number of its own (its colour, the palette of the
-// pinned points, which it keeps while it is shown), plotted in a lane per units.
+// named in words, the ones shown each with a letter of its own (A to H, and its colour, the
+// palette `--_total-<n>` of theme.css, apart from the pinned points' numbers and colours), which it
+// keeps while it is shown, plotted in a lane per units. The amounts of substance (mM·µm³, which is
+// amol; mM·µm² in 2D, amol per µm of the lobule's thickness) show in mol with an SI prefix, one per
+// lane, as the live page's totals do (`formatAmount`); their rates per s.
 import type { Total } from '../source/types'
 import type { PlotLane } from './course-plot'
-import { readable } from './format'
-import { MAX_PINS } from './pins'
+import { formatAmount, formatQuantity, molePrefix, readable } from './format'
 
 /** The most totals shown at once: the size of the palette. */
-export const MAX_TOTALS = MAX_PINS
+export const MAX_TOTALS = 8
+
+/** The letters of the totals shown, by their number. */
+const LETTERS = 'ABCDEFGH'
+
+/** The letter of the total shown under number `n` (1 to MAX_TOTALS). */
+export function totalLetter(n: number): string {
+  return LETTERS[n - 1] ?? '?'
+}
+
+/** The colour of the total shown under number `n` and the ink of its letter, as CSS variables. */
+export function totalStyle(n: number): Record<string, string> {
+  return { '--pin': `var(--_total-${String(n)})`, '--pin-ink': 'var(--_total-ink)' }
+}
+
+/**
+ * What follows the mol of a total of `units`: `''` (an amount in 3D), `/µm` (in 2D), `/s` and
+ * `/(µm·s)` (their rates); undefined for units which are no amount of substance.
+ */
+export function amountSuffix(units: string): string | undefined {
+  const m = /^mM\*um\^([23])(\/s)?$/.exec(units)
+  if (!m) return undefined
+  const per = m[1] === '2'
+  if (m[2]) return per ? '/(µm·s)' : '/s'
+  return per ? '/µm' : ''
+}
+
+/** A value of a total of `units` in words: an amount in mol with its own SI prefix. */
+export function formatTotal(value: number, units: string): string {
+  const suffix = amountSuffix(units)
+  return suffix === undefined ? formatQuantity(value, units) : formatAmount(value, suffix)
+}
 
 /** A total shown: its name and its number. */
 export interface ShownTotal {
@@ -54,14 +87,31 @@ export function totalGroups(
     .filter((g) => g.totals.length > 0)
 }
 
-/** The total `name` in words: `S`, `T in the cells`, `S in through portal wall`, `S exchange`. */
+/** The terms of a field's balance in words, after the field's name. */
+const TERMS: Record<string, string> = {
+  exchange: 'exchange with the cells',
+  from_cells: 'from the cells since the start',
+  storage_rate: 'rate of change',
+  source: 'source',
+  positivity: 'positivity correction',
+  advection_defect: 'advection defect',
+  residual: 'balance residual',
+}
+
+/**
+ * The total `name` in words: `S`, `T in the cells`, `S in through portal wall`, `S in through
+ * the untagged boundary`, `S exchange with the cells`, `S balance residual`.
+ */
 export function totalLabel(name: string): string {
   const [first = '', second = '', ...rest] = name.split('.')
   if (first === 'cells' && rest.join('.') === 'amount') return `${second} in the cells`
   if (second === 'amount' && rest.length === 0) return first
-  if (second === 'inflow' && rest.length > 0)
-    return `${first} in through ${readable(rest.join('.'))}`
-  if (second === 'from_cells' && rest.length === 0) return `${first} from the cells`
+  if (second === 'inflow' && rest.length > 0) {
+    const tag = rest.join('.')
+    return `${first} in through ${tag === 'untagged' ? 'the untagged boundary' : readable(tag)}`
+  }
+  const term = rest.length === 0 ? TERMS[second] : undefined
+  if (term) return `${first} ${term}`
   if (second === '') return readable(first)
   return `${first} ${readable([second, ...rest].join(' '))}`
 }
@@ -89,7 +139,8 @@ export function toggleTotal(shown: readonly ShownTotal[], name: string): ShownTo
 
 /**
  * The lanes of the totals `shown` among `totals` at the `written` of the output `times`: a lane
- * per units (amounts and rates), in the order of the run, a line per total.
+ * per units (amounts and rates), in the order of the run, a line per total. An amount's lane is
+ * in mol with the SI prefix of its largest value written (`fmol/µm`, `pmol/s`).
  */
 export function totalLanes(
   totals: readonly Total[],
@@ -97,27 +148,46 @@ export function totalLanes(
   times: ArrayLike<number>,
   written: number,
 ): PlotLane[] {
-  const lanes = new Map<string, PlotLane>()
+  const lanes = new Map<string, { units: string; totals: [Total, ShownTotal][] }>()
   for (const total of totals) {
     const s = shown.find((x) => x.name === total.name)
     if (!s) continue
     let lane = lanes.get(total.units)
-    if (!lane) {
-      const label = total.units.endsWith('/s') ? 'Rates' : 'Amounts'
-      lane = { key: total.units, label, units: total.units, lines: [] }
-      lanes.set(total.units, lane)
-    }
-    const n = Math.min(written, total.values.length)
-    lane.lines.push({
-      n: s.n,
-      name: totalLabel(total.name),
-      data: { 'data-total': total.name },
-      points: Array.from({ length: n }, (_, t) => ({
-        t,
-        time: times[t] ?? 0,
-        value: total.values[t] ?? NaN,
-      })),
-    })
+    if (!lane) lanes.set(total.units, (lane = { units: total.units, totals: [] }))
+    lane.totals.push([total, s])
   }
-  return [...lanes.values()]
+  return [...lanes.values()].map(({ units, totals: members }) => {
+    const n = (total: Total) => Math.min(written, total.values.length)
+    const suffix = amountSuffix(units)
+    let scale = 1
+    let shownUnits = units
+    if (suffix !== undefined) {
+      const largest = Math.max(
+        0,
+        ...members.flatMap(([total]) =>
+          Array.from(total.values.subarray(0, n(total)), Math.abs).filter(Number.isFinite),
+        ),
+      )
+      const unit = molePrefix(largest)
+      scale = unit.scale
+      shownUnits = `${unit.prefix}mol${suffix}`
+    }
+    return {
+      key: units,
+      label: units.endsWith('/s') ? 'Rates' : 'Amounts',
+      units: shownUnits,
+      lines: members.map(([total, s]) => ({
+        n: s.n,
+        mark: totalLetter(s.n),
+        style: totalStyle(s.n),
+        name: totalLabel(total.name),
+        data: { 'data-total': total.name },
+        points: Array.from({ length: n(total) }, (_, t) => ({
+          t,
+          time: times[t] ?? 0,
+          value: (total.values[t] ?? NaN) / scale,
+        })),
+      })),
+    }
+  })
 }

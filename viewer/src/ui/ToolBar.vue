@@ -48,7 +48,10 @@ const fieldsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'field')
 const cellsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'cells')
 const flowOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'flow')
 const propertiesOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'property')
-const optionLabel = (l: LayerOption) => (l.units ? `${l.id} (${displayUnits(l.units)})` : l.id)
+/** A variable's name as shown. */
+const nameOf = (l: LayerOption) => l.label ?? l.id
+const optionLabel = (l: LayerOption) =>
+  l.units ? `${nameOf(l)} (${displayUnits(l.units)})` : nameOf(l)
 /** The hint of a chip: its variable, and what it is where it says. */
 const hintOf = (l: LayerOption) => (l.hint ? `${optionLabel(l)}: ${l.hint}` : optionLabel(l))
 const chips = computed(() =>
@@ -228,8 +231,8 @@ function toggleTag(name: string, on: boolean): void {
             v-if="chips.length > 1"
             type="button"
             class="chip-remove"
-            :aria-label="`Remove ${l.id}`"
-            :title="`Remove ${l.id}`"
+            :aria-label="`Remove ${nameOf(l)}`"
+            :title="`Remove ${nameOf(l)}`"
             @click="remove(index)"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
@@ -282,7 +285,7 @@ function toggleTag(name: string, on: boolean): void {
                 :title="o.hint"
                 @click="add(o.key)"
               >
-                {{ o.id
+                {{ nameOf(o)
                 }}<span v-if="o.units" class="menu-units"> ({{ displayUnits(o.units) }})</span>
               </button>
             </div>

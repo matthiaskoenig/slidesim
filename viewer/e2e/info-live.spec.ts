@@ -121,7 +121,7 @@ test('live_2d_run_has_its_properties_totals_and_run_information', async ({ brows
   const variable = page.getByLabel('Variable of panel 1')
   await expect(
     variable.locator('optgroup[label="Properties"] option[value="property:mesh.volume"]'),
-  ).toHaveText('mesh.volume (µm²)', { timeout: 120_000 })
+  ).toHaveText('element area (µm²)', { timeout: 120_000 })
   await expect(variable.locator('option[value="property:zonation"]')).toHaveCount(1)
   // no run information before the end
   await expect(page.locator('.about')).toHaveCount(0)
@@ -136,7 +136,16 @@ test('live_2d_run_has_its_properties_totals_and_run_information', async ({ brows
     .locator('.point')
     .evaluateAll((all) => all.map((p) => Number(p.getAttribute('data-value'))))
   expect(values.every((v) => Number.isFinite(v) && v > 0)).toBe(true)
-  await expect(page.locator('.totals-plot .lane-name').first()).toHaveText('Amounts (mM·µm²)')
+  // in mol per µm of the lobule's thickness, as the panel's totals: the amount of S at the last
+  // time, the time shown, in the same words in both
+  await expect(page.locator('.totals-plot .lane-name').first()).toHaveText(
+    /^Amounts \([afpnµm]?mol\/µm\)$/,
+  )
+  const plotted = await page
+    .locator('.totals-plot .total-entry[data-total="S.amount"] .total-value')
+    .textContent()
+  await expect(page.locator('#totals dd').first()).toHaveText(plotted ?? '')
+  expect(plotted).toMatch(/mol\/µm$/)
   await expectRunInformation(page)
   // the zonation drawn: the same at every time
   await variable.selectOption('property:zonation')
@@ -150,13 +159,19 @@ test('live_slab_has_its_properties_totals_and_run_information', async ({ browser
   await slabFirstFrame(page, 1)
   const variable = page.getByLabel('Variable of panel 1')
   await expect(variable.locator('option[value="property:mesh.volume"]')).toHaveText(
-    'mesh.volume (µm³)',
+    'element volume (µm³)',
   )
   await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).not.toHaveCount(0)
   await done(page)
   // the 2 output times of 1 min
   await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).toHaveCount(2)
-  await expect(page.locator('.totals-plot .lane-name').first()).toHaveText('Amounts (mM·µm³)')
+  await expect(page.locator('.totals-plot .lane-name').first()).toHaveText(
+    /^Amounts \([afpnµm]?mol\)$/,
+  )
+  const plotted = await page
+    .locator('.totals-plot .total-entry[data-total="S.amount"] .total-value')
+    .textContent()
+  await expect(page.locator('#totals dd').first()).toHaveText(plotted ?? '')
   await expectRunInformation(page)
   await expect(page.locator('.about dd[data-fact="Scene"]')).toHaveText(/3D\)$/)
   expect(errors, 'no console errors').toEqual([])

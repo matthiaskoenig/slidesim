@@ -53,6 +53,8 @@ const lanes = computed<PlotLane[]>(() =>
         units: s.units,
         lines: s.lines.map((line) => ({
           n: line.n,
+          mark: String(line.n),
+          style: pinStyle(line.n),
           name: `Point ${String(line.n)}`,
           data: { 'data-pin': String(line.n) },
           points: line.points,

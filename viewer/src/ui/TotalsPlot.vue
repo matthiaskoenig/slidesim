@@ -3,24 +3,28 @@
   the fields), plotted as the time courses are, in a lane per units with the units by its name,
   the time shown marked; a live run's grow as its times arrive. Choose opens the totals of the run
   in their groups (amounts, flows per boundary tag, uptake, balance), a box each, at most
-  MAX_TOTALS at once. Below the plot the legend of the totals shown: each with its number, its
-  name (its description as the hint) and its value at the time shown. A line or an entry hovered
-  highlights its total.
+  MAX_TOTALS at once. A total shown has a letter and a colour of its own (not the pinned points').
+  Below the plot the legend of the totals shown: each with its letter, its name and its value at
+  the time shown (amounts in mol with their SI prefix). A line or an entry hovered, or an entry
+  focused, highlights its total; a hint line says what the total highlighted (or the box hovered
+  or focused in the choice) is, its description.
 -->
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import type { ResultSource, Total } from '../source/types'
 import CoursePlot from './CoursePlot.vue'
-import { formatQuantity, type TimeUnit } from './format'
+import type { TimeUnit } from './format'
 import { isAbort } from './frames'
-import { pinStyle } from './pins'
 import {
   defaultTotals,
+  formatTotal,
   MAX_TOTALS,
   toggleTotal,
   totalGroups,
   totalLabel,
   totalLanes,
+  totalLetter,
+  totalStyle,
   type ShownTotal,
 } from './totals'
 
@@ -36,7 +40,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** Reading the totals failed: what to tell. */
+  /** Reading the totals failed: what to tell; `''` once a read succeeds again. */
   error: [message: string]
 }>()
 
@@ -58,10 +62,13 @@ watch(
       .then((next) => {
         if (ours.signal.aborted) return
         totals.value = next
+        emit('error', '')
         shown.value ??= next.length > 0 ? defaultTotals(next) : undefined
       })
       .catch((error: unknown) => {
-        if (!isAbort(error)) emit('error', error instanceof Error ? error.message : String(error))
+        if (isAbort(error)) return
+        const why = error instanceof Error ? error.message : String(error)
+        emit('error', `the totals could not be read: ${why}`)
       })
   },
   { immediate: true },
@@ -109,6 +116,22 @@ const highlight = ref<number>()
 const choosing = ref(false)
 const choiceId = useId()
 const drawn = ref(false)
+/** The total whose box in the choice is hovered or focused. */
+const pointed = ref<string>()
+const HINT = 'Point at or focus a total to read what it is.'
+/** What the total highlighted in the legend or the plot is. */
+const legendHint = computed(
+  () => entries.value.find((e) => e.n === highlight.value)?.description ?? HINT,
+)
+/** What the total pointed at in the choice is; that the choice is full, else. */
+const choiceHint = computed(() => {
+  const description = totals.value.find((t) => t.name === pointed.value)?.description
+  if (description) return description
+  return full.value ? `At most ${String(MAX_TOTALS)} at once.` : HINT
+})
+/** The id of the element of a total's description, for `aria-describedby`. */
+const describedId = useId()
+const descriptionId = (name: string) => `${describedId}-${name.replace(/[^\w-]/g, '_')}`
 
 function toggle(name: string): void {
   shown.value = toggleTotal(chosen.value, name)
@@ -139,26 +162,31 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
           v-for="total in g.totals"
           :key="total.name"
           class="check"
-          :title="total.description"
           :data-total="total.name"
+          @mouseenter="pointed = total.name"
+          @mouseleave="pointed = undefined"
+          @focusin="pointed = total.name"
+          @focusout="pointed = undefined"
         >
           <input
             type="checkbox"
             :checked="isShown(total.name) !== undefined"
             :disabled="full && isShown(total.name) === undefined"
+            :aria-describedby="descriptionId(total.name)"
             @change="toggle(total.name)"
           />
           <span class="check-name">{{ totalLabel(total.name) }}</span>
           <span
             v-if="isShown(total.name)"
             class="badge"
-            :style="pinStyle(isShown(total.name)?.n ?? 0)"
+            :style="totalStyle(isShown(total.name)?.n ?? 0)"
             aria-hidden="true"
-            >{{ isShown(total.name)?.n }}</span
+            >{{ totalLetter(isShown(total.name)?.n ?? 0) }}</span
           >
         </label>
       </fieldset>
-      <p class="label totals-full" role="status">
+      <p class="label totals-hint" aria-hidden="true">{{ choiceHint }}</p>
+      <p class="visually-hidden" role="status">
         {{ full ? `At most ${String(MAX_TOTALS)} at once.` : '' }}
       </p>
     </div>
@@ -185,25 +213,37 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
         class="total-entry"
         :class="{ highlighted: e.n === highlight }"
         :data-total="e.name"
-        :style="pinStyle(e.n)"
-        :title="e.description"
+        :style="totalStyle(e.n)"
+        tabindex="0"
+        :aria-describedby="descriptionId(e.name)"
         @mouseenter="highlight = e.n"
         @mouseleave="highlight = undefined"
+        @focus="highlight = e.n"
+        @blur="highlight = undefined"
       >
-        <span class="badge" aria-hidden="true">{{ e.n }}</span>
-        <span class="total-name">{{ e.label }}</span>
+        <span class="badge" aria-hidden="true">{{ totalLetter(e.n) }}</span>
+        <span class="total-name" :title="e.label">{{ e.label }}</span>
         <span
           class="total-value"
           :data-value="e.value === undefined ? undefined : String(e.value)"
-          >{{ e.value === undefined ? '' : formatQuantity(e.value, e.units) }}</span
+          >{{ e.value === undefined ? '' : formatTotal(e.value, e.units) }}</span
         >
       </li>
     </ul>
+    <p v-if="entries.length" class="label totals-hint" aria-hidden="true">{{ legendHint }}</p>
+    <!-- the descriptions the boxes of the choice and the entries of the legend are described by -->
+    <div class="visually-hidden">
+      <span v-for="total in totals" :id="descriptionId(total.name)" :key="total.name">{{
+        total.description
+      }}</span>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .totals-plot {
+  /* the containing block of the hidden descriptions: inside the side column, which scrolls */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -263,9 +303,23 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
   white-space: nowrap;
 }
 
-.totals-full {
-  min-height: calc(var(--_font-size-small) * 1.3);
+.totals-hint {
+  /* two lines kept, so that a description shown moves nothing below it */
+  min-height: calc(var(--_font-size-small) * 1.3 * 2);
   margin: 0;
+  white-space: normal;
+}
+
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .totals-foot {
@@ -309,6 +363,11 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
   height: 24px;
   padding: 0 4px 0 3px;
   border-radius: 5px;
+}
+
+.total-entry:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: -2px;
 }
 
 .total-entry.highlighted {

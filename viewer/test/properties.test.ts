@@ -5,7 +5,7 @@ import type { Property, ResultSource } from '../src/source/types'
 import { displayUnits } from '../src/ui/format'
 import { frameKey, FrameLoader, isSteady } from '../src/ui/frames'
 import { layerOf, sample } from '../src/ui/panel'
-import { placementOf, propertyOptions } from '../src/ui/properties'
+import { placementOf, propertyLabel, propertyOptions } from '../src/ui/properties'
 import { parseVars } from '../src/ui/vars'
 
 const PROPERTIES: Property[] = [
@@ -32,19 +32,31 @@ describe('the properties as variables', () => {
         key: 'property:mesh.volume',
         kind: 'property',
         id: 'mesh.volume',
+        label: 'element volume',
         units: 'um^3',
-        hint: 'the volume of each cell',
+        hint: 'the volume of each cell (mesh.volume)',
       },
       // a number without units: none shown
       {
         key: 'property:zonation',
         kind: 'property',
         id: 'zonation',
+        label: 'zonation',
         units: '',
-        hint: 'portal 0 to central 1',
+        hint: 'portal 0 to central 1 (zonation)',
       },
     ])
     expect(propertyOptions(undefined)).toEqual([])
+  })
+
+  test('properties_are_named_in_words', () => {
+    expect(propertyLabel('mesh.volume', 'um^2')).toBe('element area')
+    expect(propertyLabel('mesh.volume', 'um^3')).toBe('element volume')
+    expect(propertyLabel('mesh.porosity', '1')).toBe('vessel porosity')
+    expect(propertyLabel('perfusion.permeability_along', 'um^2')).toBe('permeability along')
+    expect(propertyLabel('perfusion.permeability_across', 'um^2')).toBe('permeability across')
+    expect(propertyLabel('S.diffusion', 'um^2/s')).toBe('S diffusion')
+    expect(propertyLabel('zonation', '1')).toBe('zonation')
   })
 
   test('a_property_is_steady_and_lies_where_its_location_says', () => {

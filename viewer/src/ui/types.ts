@@ -17,7 +17,9 @@ export interface LayerOption {
   kind: 'field' | 'cells' | 'flow' | 'property'
   id: string
   units: string
-  /** What the variable is, in words (a property's description), shown as its hint. */
+  /** Its name as shown, where it is not its id (`element volume` for `mesh.volume`). */
+  label?: string
+  /** What the variable is, in words (a property's description and id), shown as its hint. */
   hint?: string
 }
 

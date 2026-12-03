@@ -148,7 +148,10 @@ async function probeValue(page: Page, key: string): Promise<number> {
   return Number(await row.getAttribute('data-value'))
 }
 
-/** The values of the points of the Totals plot's line of `name`, by time index. */
+/**
+ * The values of the points of the Totals plot's line of `name`, by time index, in the units of its
+ * lane.
+ */
 async function totalPoints(page: Page, name: string): Promise<number[]> {
   const points = page.locator(`.totals-plot .line[data-total="${name}"] .point`)
   return (await points.evaluateAll((all) => all.map((p) => p.getAttribute('data-value')))).map(
@@ -166,29 +169,33 @@ test.describe('the properties in the 2D view', () => {
     await page.getByRole('button', { name: 'Add variable' }).click()
     const group = page.getByRole('group', { name: 'Properties' })
     await expect(group.getByRole('menuitem')).toHaveText([
-      'mesh.volume (µm²)',
+      'element area (µm²)',
       'zonation',
-      'S.diffusion (µm²/s)',
+      'S diffusion (µm²/s)',
     ])
-    // the description is the hint
-    await expect(group.getByRole('menuitem', { name: 'zonation' })).toHaveAttribute(
+    // the description, with the id, is the hint
+    await expect(group.getByRole('menuitem', { name: 'element area' })).toHaveAttribute(
       'title',
-      'the position from the portal (0) to the central (1) wall',
+      'the volume of each cell of the mesh (mesh.volume)',
     )
     await group.getByRole('menuitem', { name: 'zonation' }).click()
     await drawn(page, ['field:S@0', 'property:zonation'])
     expect(new URL(page.url()).searchParams.get('vars')).toBe('S,zonation')
     const chip = page.locator('.chip[data-layer="property:zonation"] select')
     await expect(chip.locator('optgroup[label="Properties"] option')).toHaveText([
-      'mesh.volume (µm²)',
+      'element area (µm²)',
       'zonation',
-      'S.diffusion (µm²/s)',
+      'S diffusion (µm²/s)',
     ])
     await expect(chip).toHaveAttribute(
       'title',
-      'zonation: the position from the portal (0) to the central (1) wall',
+      'zonation: the position from the portal (0) to the central (1) wall (zonation)',
     )
     const legend = page.locator('.legend').nth(1)
+    // visible under its name too, without hovering
+    await expect(legend.locator('.hint')).toHaveText(
+      'the position from the portal (0) to the central (1) wall (zonation)',
+    )
     await expect(legend).toContainText('Steady: the same at every time')
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-drawn-range', / 0,1$/)
@@ -296,20 +303,39 @@ test.describe('the totals', () => {
     // the amounts of S and P in one lane, its units by its name
     const lanes = totals.locator('.lane')
     await expect(lanes).toHaveCount(1)
-    await expect(lanes.locator('.lane-name')).toHaveText('Amounts (mM·µm²)')
+    // in mol, per µm of the 2D lobule: 1 mM·µm² is 1 amol/µm, the lane's largest 1.15 fmol/µm
+    await expect(lanes.locator('.lane-name')).toHaveText('Amounts (fmol/µm)')
     expect(await totalPoints(page, 'S.amount')).toEqual(
-      TIMES.map((_, t) => fixtureTotal('S.amount', t)),
+      TIMES.map((_, t) => fixtureTotal('S.amount', t) / 1000),
     )
     expect(await totalPoints(page, 'P.amount')).toEqual(
-      TIMES.map((_, t) => fixtureTotal('P.amount', t)),
+      TIMES.map((_, t) => fixtureTotal('P.amount', t) / 1000),
     )
     const entries = totals.locator('.total-entry')
     await expect(entries.locator('.total-name')).toHaveText(['S', 'P'])
+    // letters, not the numbers of the pinned points
+    await expect(entries.locator('.badge')).toHaveText(['A', 'B'])
+    await expect(totals.locator('.line[data-total="S.amount"] .end-label')).toHaveText('A')
+    // each value in mol with its own prefix, as the live page's totals
     await expect(entries.locator('.total-value')).toHaveText([
-      `1\u202f000${NBSP}mM·µm²`,
-      `0.00${NBSP}mM·µm²`,
+      `1.00${NBSP}fmol/µm`,
+      `0.00${NBSP}mol/µm`,
     ])
-    await expect(entries.first()).toHaveAttribute('title', "the fixture's S.amount")
+    // the colours of the totals, not those of the points
+    const colour = await entries
+      .first()
+      .locator('.badge')
+      .evaluate((badge) => getComputedStyle(badge).backgroundColor)
+    expect(colour).toBe('rgb(136, 34, 85)')
+    // a description shown in words, under the legend, for the entry hovered or focused
+    const hint = totals.locator('.totals-legend + .totals-hint')
+    await expect(hint).toHaveText('Point at or focus a total to read what it is.')
+    await entries.first().focus()
+    await expect(hint).toHaveText("the fixture's S.amount")
+    await expect(totals.locator('.line.highlighted')).toHaveAttribute('data-total', 'S.amount')
+    await page.keyboard.press('Tab')
+    await expect(hint).toHaveText("the fixture's P.amount")
+    await expect(totals.locator('.line.highlighted')).toHaveAttribute('data-total', 'P.amount')
     // Choose: the totals in their groups
     const choose = totals.getByRole('button', { name: 'Choose' })
     await expect(choose).toHaveAttribute('aria-expanded', 'false')
@@ -325,18 +351,27 @@ test.describe('the totals', () => {
     await expect(groups.nth(0).getByRole('checkbox', { name: 'S', exact: true })).toBeChecked()
     // the flows: a second lane, of rates, none at time 0
     await groups.nth(1).getByRole('checkbox', { name: 'S in through portal wall' }).check()
-    await groups.nth(2).getByRole('checkbox', { name: 'S exchange' }).check()
+    const exchange = groups.nth(2).getByRole('checkbox', { name: 'S exchange with the cells' })
+    // the description of a box focused, in words
+    await exchange.focus()
+    await expect(totals.locator('.totals-choice .totals-hint')).toHaveText(
+      "the fixture's S.exchange",
+    )
+    await exchange.check()
     await expect(lanes).toHaveCount(2)
-    await expect(lanes.locator('.lane-name')).toHaveText(['Amounts (mM·µm²)', 'Rates (mM·µm²/s)'])
+    await expect(lanes.locator('.lane-name')).toHaveText([
+      'Amounts (fmol/µm)',
+      'Rates (amol/(µm·s))',
+    ])
     expect(await totalPoints(page, 'S.inflow.portal_wall')).toEqual(
       [1, 2, 3].map((t) => fixtureTotal('S.inflow.portal_wall', t)),
     )
-    await expect(totals.locator('.line[data-total="S.exchange"] .end-label')).toHaveText('4')
+    await expect(totals.locator('.line[data-total="S.exchange"] .end-label')).toHaveText('D')
     // the amount of S taken away: its number is free again
     await groups.nth(0).getByRole('checkbox', { name: 'S', exact: true }).uncheck()
     await expect(totals.locator('.line[data-total="S.amount"]')).toHaveCount(0)
-    await groups.nth(3).getByRole('checkbox', { name: 'S residual' }).check()
-    await expect(totals.locator('.line[data-total="S.residual"] .end-label')).toHaveText('1')
+    await groups.nth(3).getByRole('checkbox', { name: 'S balance residual' }).check()
+    await expect(totals.locator('.line[data-total="S.residual"] .end-label')).toHaveText('A')
   })
 
   test('the time shown is marked, the legend says the values there', async ({ page }) => {
@@ -345,7 +380,7 @@ test.describe('the totals', () => {
     await expect(totals.locator('.now')).toHaveAttribute('data-t', '1')
     await expect(totals.locator('.line[data-total="S.amount"] .point.current')).toHaveAttribute(
       'data-value',
-      '1050',
+      '1.05',
     )
     await expect(totals.locator('.total-value').first()).toHaveAttribute('data-value', '1050')
     const slider = page.getByRole('slider', { name: 'Time' })
@@ -364,15 +399,47 @@ test.describe('the totals', () => {
     await writeInfo('growing', 2)
     const url = `${server.url}growing/result.zarr`
     await open(page, url, '', ['field:S@0'])
-    expect(await totalPoints(page, 'S.amount')).toEqual([1000, 1050])
+    expect(await totalPoints(page, 'S.amount')).toEqual([1, 1.05])
     const about = page.locator('.about')
     await about.locator('summary').first().click()
     await expect(about.locator('dd[data-fact="Finished"]')).toHaveText('not yet')
     await writeInfo('growing', 4)
     await page.getByRole('button', { name: 'Refresh' }).click()
     await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).toHaveCount(4)
-    expect(await totalPoints(page, 'S.amount')).toEqual([1000, 1050, 1100, 1150])
+    expect(await totalPoints(page, 'S.amount')).toEqual([1, 1.05, 1.1, 1.15])
     await expect(about.locator('dd[data-fact="Finished"]')).toHaveText('2026-12-03 08:00:48 UTC')
+  })
+})
+
+test.describe('a read which fails', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('is told until the next read of the totals and the run succeeds', async ({ page }) => {
+    await writeInfo('flaky', 2)
+    const url = `${server.url}flaky/result.zarr`
+    let failing = true
+    for (const path of ['totals/S.amount/c/0', 'run/zarr.json']) {
+      await page.route(`**/flaky/result.zarr/${path}`, (route) =>
+        failing ? route.fulfill({ status: 500, body: '' }) : route.continue(),
+      )
+    }
+    await open(page, url, '', ['field:S@0'])
+    const told = page.locator('.stage-errors p')
+    await expect(told).toHaveText([
+      /^The totals could not be read: /,
+      /^The run information could not be read: /,
+    ])
+    await expect(page.locator('.totals-plot .line')).toHaveCount(0)
+    await expect(page.locator('.about')).toHaveCount(0)
+    // the server is back and the run goes on: read again, nothing told any more
+    failing = false
+    await writeInfo('flaky', 3)
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).toHaveCount(3)
+    await expect(page.locator('.about')).toHaveCount(1)
+    await expect(told).toHaveCount(0)
+    // the browser logs each response of 500 as an error: those of this test only
+    errors = errors.filter((text) => !text.includes('status of 500'))
   })
 })
 
@@ -418,7 +485,12 @@ test.describe('about this run', () => {
     const study = about.locator('details[data-json="study"]')
     await expect(study.locator('pre')).toBeHidden()
     await study.locator('summary').click()
-    const text = await study.locator('pre').textContent()
+    // a region of its own name, which scrolls by the keyboard
+    const json = study.getByRole('region', { name: 'The study as run, JSON' })
+    await expect(json).toHaveAttribute('tabindex', '0')
+    // the disclosure's summary is its name, no heading inside it
+    await expect(about.locator('summary h2')).toHaveCount(0)
+    const text = await json.textContent()
     expect(JSON.parse(text ?? '')).toEqual(fixtureRun(2, true).study)
   })
 })
@@ -454,11 +526,13 @@ for (const size of [
         const totals = page.locator('.totals-plot')
         await totals.getByRole('button', { name: 'Choose' }).click()
         await totals.getByRole('checkbox', { name: 'S in through portal wall' }).check()
-        await totals.getByRole('checkbox', { name: 'S exchange' }).check()
+        await totals.getByRole('checkbox', { name: 'S exchange with the cells' }).check()
         await expect(totals.locator('.lane')).toHaveCount(2)
         const about = page.locator('.about')
         await about.getByText('About this run').click()
         await about.locator('details[data-json="study"] summary').click()
+        // the pointer away: nothing highlighted
+        await page.mouse.move(0, 0)
         await review(page, testInfo, `info-page-${name}.png`)
         await review(page, testInfo, `info-totals-${name}.png`, '.totals-plot')
         await review(page, testInfo, `info-about-${name}.png`, '.about')

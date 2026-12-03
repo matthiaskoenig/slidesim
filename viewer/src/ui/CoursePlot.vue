@@ -9,7 +9,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { displayUnits, formatNumber, formatTicks, formatTime, type TimeUnit } from './format'
-import { pinStyle } from './pins'
 import { laneAxis, niceTicks, spreadLabels, tickStep } from './ticks'
 import type { PlotLane } from './course-plot'
 
@@ -148,6 +147,8 @@ const plot = computed(() => {
           return {
             n: line.n,
             name: line.name,
+            mark: line.mark,
+            style: line.style,
             data: line.data,
             end: endY === undefined ? undefined : { x: left + innerW + 5, y: endY },
             path: finite
@@ -237,7 +238,7 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
           class="line"
           :class="{ highlighted: line.n === highlight, dimmed: dimmed(line.n) }"
           v-bind="line.data"
-          :style="pinStyle(line.n)"
+          :style="line.style"
           @mouseenter="emit('highlight', line.n)"
           @mouseleave="emit('highlight', undefined)"
         >
@@ -251,7 +252,7 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
             dominant-baseline="central"
             aria-hidden="true"
           >
-            {{ line.n }}
+            {{ line.mark }}
           </text>
           <circle
             v-for="p in line.circles"

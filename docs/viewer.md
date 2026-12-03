@@ -169,20 +169,25 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   and says so; to pin a point next to another, zoom in.
 - **Properties, totals and the run** (where the result has them: its `properties`, `totals` and
   `run`, [Contracts](contracts.md#result2); a live run's come with its mesh, its frames and its
-  end). The fixed properties (the cell volumes, the zonation, the coefficients over a map, the
-  permeabilities) are variables of the group **Properties**, each with its units and its
-  description as the hint: steady like the pressure, per vertex (P1, like a field) or per cell of
-  the mesh (flat over it), in 2D and 3D, read once with the mesh. Below the time course, the
-  **Totals over time** plot shows the run's totals in the same style, a lane per units with the
-  units by its name and the time shown marked: at first the amounts of the fields; **Choose**
-  lists all in their groups (Amounts, Flows through each boundary tag, Uptake into the cells,
-  Balance), at most 8 at once, each with a number and colour it keeps while it is shown. The
-  legend under it gives each total's value at the time shown. A growing run's lines grow as its
-  times arrive. **About this run**, a disclosure at the end of the column, lists the study and the
-  scene, the builds of slidesim (with its commit) and sbmlsim-core, the processes and threads,
-  the partition, the solver's settings and PETSc options, when it started and finished, the wall
-  time of each phase, and the study as run and its scene as JSON. A result without these groups
-  shows none of them.
+  end). The fixed properties (the element sizes, the zonation, the coefficients over a map, the
+  permeabilities) are variables of the group **Properties**, named in words (`element volume`,
+  `S diffusion`; in the address by their id, `?vars=mesh.volume`), each with its units, and its
+  description and id under its name in the legend: steady like the pressure, per vertex (P1, like
+  a field) or per cell of the mesh (flat over it), in 2D and 3D, read once with the mesh. Below
+  the time course, the **Totals over time** plot shows the run's totals in the same style, a
+  lane per units with the units by its name and the time shown marked; amounts of substance in
+  mol with an SI prefix per lane (per µm of the lobule's thickness in 2D; their rates per s), as
+  the live page's totals. At first it shows the amounts of the fields; **Choose** lists all in
+  their groups (Amounts, Flows through each boundary tag, Uptake into the cells, Balance), at most
+  8 at once, each with a letter and a colour of its own (apart from the pinned points' numbers
+  and colours) which it keeps while it is shown. The legend under it gives each total's value at
+  the time shown; an entry hovered or focused (Tab) highlights its line, and a line under the
+  legend (and under the choice) says what the total is. **About this run**, a disclosure at the
+  end of the column, lists the study and the scene, the builds of slidesim (with its commit) and
+  sbmlsim-core, the processes and threads, the partition, the solver's settings and PETSc
+  options, when it started and finished, the wall time of each phase, and the study as run and
+  its scene as JSON. A read of the totals or the run information which fails is told over the
+  view until one succeeds. A result without these groups shows none of them.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the

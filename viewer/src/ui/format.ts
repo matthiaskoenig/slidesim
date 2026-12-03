@@ -104,13 +104,21 @@ const MOLE_PREFIXES = ['a', 'f', 'p', 'n', 'µ', 'm', ''] as const
  * lobule, per µm of its thickness (1 mM·µm² is 1 amol/µm).
  */
 export function formatAmount(attomoles: number, per = ''): string {
-  // rounded first, so that the prefix is that of the number shown (999.6 amol is 1.00 fmol)
+  const { prefix, scale } = molePrefix(attomoles)
+  return `${formatNumber(attomoles / scale)}${NBSP}${prefix}mol${per}`
+}
+
+/**
+ * The SI prefix of the mole which `formatAmount` takes for `attomoles` (rounded to 3 significant
+ * digits first, so that it is that of the number shown: 999.6 amol is 1.00 fmol), and the
+ * attomoles in one of its unit.
+ */
+export function molePrefix(attomoles: number): { prefix: string; scale: number } {
   const r = Number(Math.abs(attomoles).toPrecision(3))
   let k = 0
   if (!Number.isFinite(r) || r === 0) k = MOLE_PREFIXES.length - 1
   else while (k < MOLE_PREFIXES.length - 1 && r >= 1000 ** (k + 1)) k++
-  const unit = `${MOLE_PREFIXES[k] ?? ''}mol${per}`
-  return `${formatNumber(attomoles / 1000 ** k)}${NBSP}${unit}`
+  return { prefix: MOLE_PREFIXES[k] ?? '', scale: 1000 ** k }
 }
 
 /** `v` to `digits` significant digits with its units (none for `''`). */
