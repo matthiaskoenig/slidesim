@@ -38,11 +38,12 @@ export function hasAuto(slots: readonly IsoSlot[]): boolean {
 
 /**
  * A span whose ends differ by less than this share of their size is of no width: the GPU holds
- * the values in f32 (a share of about 1e-7), so no level between them would draw anything but
- * noise. A solver's uniform field differs in its last bits (the GED block's SI at t = 0:
- * 0.171305983981582 and the double after it), and so does a range of it.
+ * the values in f32 (a share of about 1e-7) and averages cell values in f32, a few of those
+ * apart, so no level between them would draw anything but noise. A solver's uniform field
+ * differs in its last bits (the GED block's SI at t = 0: 0.171305983981582 and the double after
+ * it; averaged on the GPU, 0.1713059 to 0.1713061), and so does a range of it.
  */
-export const UNIFORM_SHARE = 1e-6
+export const UNIFORM_SHARE = 1e-5
 
 /** Whether the span `extent` is of no width: uniform within `UNIFORM_SHARE`. */
 export function uniformSpan(extent: readonly [number, number]): boolean {

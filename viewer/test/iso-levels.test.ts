@@ -33,6 +33,8 @@ describe('the levels of the iso-surfaces', () => {
     for (const extent of [
       [0.5, 0.5],
       [0.171305983981582, 0.171305983981582 * (1 + 2 ** -51)],
+      // the GPU's f32 average of it
+      [0.1713059, 0.1713061],
       [0, 0],
       [-2, -2.0000000001],
     ] as const) {
