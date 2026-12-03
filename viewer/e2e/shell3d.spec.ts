@@ -1846,7 +1846,7 @@ test.describe('the iso mode', () => {
   const modeSelect = (page: Page) => page.getByRole('combobox', { name: '3D mode' })
   const isoInput = (page: Page, k: number, label = 'S') =>
     page.getByLabel(`Iso level ${String(k)} of ${label}`)
-  const opacitySlider = (page: Page) => page.getByLabel('Opacity')
+  const opacitySlider = (page: Page) => page.getByLabel('Tissue opacity')
   /** The edges off: the iso-surfaces alone without the boundary, its edges not over them. */
   const noEdges = (page: Page) => page.getByRole('checkbox', { name: 'Edges' }).uncheck()
 
@@ -2191,7 +2191,7 @@ test.describe('the volume mode', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
   const modeSelect = (page: Page) => page.getByRole('combobox', { name: '3D mode' })
-  const opacitySlider = (page: Page) => page.getByLabel('Opacity')
+  const opacitySlider = (page: Page) => page.getByLabel('Tissue opacity')
 
   /** Panel `panel`'s canvas below the notes over it (and their shadow). */
   async function belowNotes(page: Page, panel = 0): Promise<PNG> {

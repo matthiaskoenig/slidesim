@@ -13,7 +13,9 @@
   the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices; the mode drawn
   last in its `data-mode`. In the iso mode (`mode`) it draws the iso-surfaces of the values at
   `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
-  values as a see-through cloud.
+  values as a see-through cloud. The vessel trees of the result (`vessels`) are drawn as tubes, of
+  the trees `trees` at the opacity `vesselOpacity`, in every mode (in its `data-vessels`: the
+  trees and the opacity drawn last); a point picked on a tube says its segment.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -33,7 +35,7 @@ import {
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Mesh } from '../source/types'
+import type { Mesh, Vessels } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { pinKey, type Pin } from './pins'
 import { throttle } from './throttle'
@@ -69,6 +71,10 @@ const props = defineProps<{
   mode: Mode3d
   /** The levels of the iso-surfaces of the iso mode, in the values' units. */
   iso: readonly number[]
+  /** The vessel trees of the result, the trees shown and their opacity. */
+  vessels?: Vessels | undefined
+  trees?: readonly string[] | undefined
+  vesselOpacity?: number | undefined
 }>()
 
 const emit = defineEmits<{
@@ -168,6 +174,7 @@ onMounted(async () => {
   meshReady = r.setMesh(props.mesh).catch((error: unknown) => {
     emit('error', message(error))
   })
+  r.setVessels(props.vessels)
   // the orbit the others show, or the default one at this canvas's aspect
   props.orbit.resize(aspect(), self)
   const now = props.orbit.current
@@ -206,6 +213,8 @@ watch(
     props.clip,
     props.side,
     props.mode,
+    props.trees,
+    props.vesselOpacity,
   ],
   apply,
 )
@@ -246,6 +255,8 @@ function apply(): void {
   r.setEdges(props.edges)
   r.setTags(props.tags)
   r.setMode(props.mode)
+  r.setTrees(props.trees ?? props.vessels?.trees ?? [])
+  r.setVesselOpacity(props.vesselOpacity ?? 1)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
   frame()
@@ -259,6 +270,12 @@ const sceneNow = () => scene3d(props.slice, props.clip, props.side)
 const lookNow = () =>
   `edges:${props.edges ? 'on' : 'off'} opacity:${String(props.opacity)} tags:${props.tags.join(',')}`
 
+/** The vessels drawn: `trees:A,V vop:0.5`; none without vessel trees. */
+const vesselsNow = () =>
+  props.vessels
+    ? `trees:${(props.trees ?? props.vessels.trees).join(',')} vop:${String(props.vesselOpacity ?? 1)}`
+    : undefined
+
 /** Draws the state now once the surface is there, and reports it on the screen. */
 function frame(): void {
   const r = renderer
@@ -269,6 +286,7 @@ function frame(): void {
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
   const mode = props.mode
   const look = lookNow()
+  const vessels = vesselsNow()
   meshReady
     .then(() => r.draw())
     .then(
@@ -279,6 +297,8 @@ function frame(): void {
         if (root.value) {
           root.value.dataset.cam = cam
           root.value.dataset.look = look
+          if (vessels === undefined) delete root.value.dataset.vessels
+          else root.value.dataset.vessels = vessels
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
@@ -443,6 +463,7 @@ async function pickAt(at: [number, number]): Promise<Picked | undefined> {
     um,
     ray: [d[0] / length, d[1] / length, d[2] / length],
     reach: 2 * pxUm(depth),
+    ...(seen.vessel ? { vessel: seen.vessel } : {}),
   }
 }
 

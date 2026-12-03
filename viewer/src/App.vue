@@ -2,7 +2,7 @@
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
   slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
   `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
-  `?cam=`, `?clip=`, `?side=` and `?iso=`). It opens the result/2 store at `result` and shows it,
+  `?cam=`, `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`). It opens the result/2 store at `result` and shows it,
   a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
@@ -47,6 +47,9 @@ const props = defineProps<{
   side?: string
   /** The levels of the iso-surfaces of the 3D view's panels (iso.ts: `1.5,,off;,,`). */
   iso?: string
+  /** The vessel trees shown in the 3D view (`A,V`; `none`), and their opacity (`0.5`). */
+  trees?: string
+  vop?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -83,6 +86,9 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces, as `iso` takes them. */
   iso: [iso: string]
+  /** The user chose the vessel trees shown or their opacity, as `trees` and `vop` take them. */
+  trees: [trees: string]
+  vop: [vop: string]
   /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */
   scene: [scene: string]
 }>()
@@ -188,6 +194,25 @@ function onSide(next: string): void {
 function onIso(next: string): void {
   iso.value = next
   emit('iso', next)
+}
+/** The vessel trees shown and their opacity: kept when another store opens. */
+const trees = ref(props.trees)
+const vop = ref(props.vop)
+watch(
+  () => props.trees,
+  (next) => (trees.value = next),
+)
+watch(
+  () => props.vop,
+  (next) => (vop.value = next),
+)
+function onTrees(next: string): void {
+  trees.value = next
+  emit('trees', next)
+}
+function onVop(next: string): void {
+  vop.value = next
+  emit('vop', next)
 }
 
 const url = ref(props.result ?? '')
@@ -348,6 +373,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :clip="clip"
       :side="side"
       :iso="iso"
+      :trees="trees"
+      :vop="vop"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
@@ -358,6 +385,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @clip="onClip"
       @side="onSide"
       @iso="onIso"
+      @trees="onTrees"
+      @vop="onVop"
       @status="(s) => (status = s)"
       @error="fail"
     />

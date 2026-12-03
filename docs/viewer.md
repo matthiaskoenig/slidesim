@@ -134,7 +134,7 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
   The range over all times is the union of the store's smallest and largest value of each
   written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
-  frame loaded. **Opacity** of the mesh's colours.
+  frame loaded. **Tissue**, the opacity of the mesh's colours (**Mesh opacity** over a slide).
 - **The session**: looping, the edges and each variable's colormap and range mode stay as they
   were set when another store opens or another live run starts (a fixed range starts again from
   the new store's first frame: its values were those of the other store's).
@@ -231,7 +231,7 @@ instead of the part below. A 2D result has no switch.
 - **The cut face** shows the field inside exactly as the 2D slice does (the P1 values of a field
   interpolated on the plane, a cell value flat over the cut of its tetrahedron), unlit, so that its
   colours are those of the legend. The boundary surface is lit by a light at the camera, so that
-  its shape reads. **Opacity** is that of the surface and the cut face.
+  its shape reads. **Tissue** is the opacity of the surface and the cut face.
 - **The lines.** The wall checkboxes tint the faces of their walls in the legend's colour over the
   field, and outline their cut on the cut face; **Edges** draws the edges of the triangles of the
   surface and of the cut, faded where they get small on the screen as on the slice, and those of
@@ -246,7 +246,7 @@ instead of the part below. A 2D result has no switch.
   being written, or a run in the browser) shows each new time in the view the user left.
 
 **Iso-surfaces**, the second mode, draws in each panel the surfaces on which its variable has a
-value, its levels, inside the boundary surface, which is drawn see-through: **Opacity** is that of
+value, its levels, inside the boundary surface, which is drawn see-through: **Tissue** is that of
 the boundary over them, both its sides, so that the part the clip opens is a box seen into (of
 each side the face nearest the eye, the far side under the near one: opaque, it is the cutaway's
 surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
@@ -282,7 +282,7 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 
 - **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and a
   density which grows with its place t in the colour range, none at the range's low end and below
-  it, t^2 times **Opacity** above it, absorbed along the line of sight from the front: the low
+  it, t^2 times **Tissue** above it, absorbed along the line of sight from the front: the low
   values are clear, the high ones dense. The density is relative to the mesh's size: at 100 %,
   light crossing the whole box (its diagonal) through the highest values keeps e^-8, through
   values half way up the range e^-2, so that the cloud reads through its whole depth, whatever the
@@ -308,6 +308,22 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   dragged) it is drawn at half the resolution with steps of 2 voxels, and in full once it rests
   for 150 ms: a frame of a turn of 10^6 or 2e6 tetrahedra takes about 11 ms on an integrated GPU
   (Intel UHD 770; the gate is 33 ms), the seven lobules about 9 ms.
+
+**Vessels.** A result with vessel trees (the vessel tree example: its `vessels`,
+[Contracts](contracts.md#result2)) draws them in the 3D view, in every mode: a lit tube along each
+segment with its radius, its ends rounded so that the segments of a tree join, narrowing along a
+segment to the widest segment of its tree which continues from its end (tapered where the radii of
+joined segments differ), in the colour of its tree's walls: arterial (A) red, portal (P) violet,
+venous (V) blue, biliary (B) green. The trees reach beyond the block: the tubes are cut by the
+mesh's box, and by the clip, the cross-section of a tube on the cut (its cap) drawn over the cut
+face. The **Vessels** group of the tool bar has a checkbox per tree with its swatch, which shows or
+hides it, and the vessels' opacity; **Tissue**, the opacity of the mesh, is the other one. The
+tubes are opaque at 100 %: under a see-through tissue they show through it, and they hide what
+lies behind them (in the volume mode the cloud is drawn in front of them only). Below 100 % the
+nearest tube under a pixel is blended over what lies behind it, the tissue over it in turn. The
+probe on a tube reads its tree and radius beside the values of the point; a click pins its point.
+Turning a box of 384,000 tetrahedra with 10^4 segments is held to the gate of 16 ms a frame
+(`e2e/vessels.perf.ts`).
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
@@ -364,6 +380,10 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
   `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
   that of `?slice=`.
+- `?trees=A,V`: the vessel trees shown in the 3D view of a result with vessel trees, by their
+  letters (`none`: none of them); without it all of them. `?vop=0.5`: their opacity, from 0 to 1;
+  without it 1. Choosing the trees or their opacity updates them; a tree the result has not, or an
+  opacity outside 0 to 1, is left out with a note. A result without vessel trees ignores them.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -371,8 +391,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=` or `?iso=` which the viewer does not
-know is said in a note over the panels and shown as the default; the URL then says what is shown.
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?trees=` or `?vop=` which
+the viewer does not know is said in a note over the panels and shown as the default; the URL then
+says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes

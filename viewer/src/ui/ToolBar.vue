@@ -3,8 +3,9 @@
   the run has a perfusion, its steady pressure): a chip's list switches its panel to another
   variable in place, its button removes it (not the last one), and the Add menu adds a
   panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
-  opacity of the mesh's colours and the lines over it
-  (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
+  opacity of the mesh's colours (the tissue's) and the lines over it
+  (edges, the outlines of the tags), the same in every panel, where the view shows vessel trees
+  the trees shown (a check box with its swatch each) and their opacity, a fit of the view, and, under a
   result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
   a row of its own. The colormap and the range of each panel are in its legend.
 -->
@@ -20,6 +21,8 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** The vessel trees of the view, their names and swatches (CSS): none, no controls of them. */
+  trees?: { name: string; label: string; colour: string }[] | undefined
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
@@ -32,6 +35,10 @@ const slideOn = defineModel<boolean>('slideOn', { default: true })
 const brightness = defineModel<number>('brightness', { default: 0 })
 const contrast = defineModel<number>('contrast', { default: 1 })
 const slideOpacity = defineModel<number>('slideOpacity', { default: 1 })
+const treesShown = defineModel<string[]>('treesShown', { default: () => [] })
+const vesselOpacity = defineModel<number>('vesselOpacity', { default: 1 })
+/** The opacity of the tissue: of the mesh's colours (beside the slide's, the mesh's). */
+const tissueLabel = computed(() => (hasSlide.value ? 'Mesh opacity' : 'Tissue'))
 
 /** A share as a percentage, signed when asked (`+20 %`). */
 const percent = (v: number, signed = false) => {
@@ -275,7 +282,7 @@ function toggleTag(name: string, on: boolean): void {
       </div>
     </div>
     <label class="control control-opacity">
-      <span class="label">{{ hasSlide ? 'Mesh opacity' : 'Opacity' }}</span>
+      <span class="label">{{ tissueLabel }}</span>
       <span class="slider-body">
         <input
           v-model.number="opacity"
@@ -283,7 +290,7 @@ function toggleTag(name: string, on: boolean): void {
           min="0"
           max="1"
           step="0.05"
-          :aria-label="hasSlide ? 'Mesh opacity' : 'Opacity'"
+          :aria-label="hasSlide ? 'Mesh opacity' : 'Tissue opacity'"
         />
         <span class="slider-value">{{ percent(opacity) }}</span>
       </span>
@@ -304,6 +311,40 @@ function toggleTag(name: string, on: boolean): void {
           <span class="swatch" :style="{ background: swatch(name) }"></span>
           <span>{{ readable(name) }}</span>
         </label>
+      </div>
+    </div>
+    <div
+      v-if="trees?.length"
+      class="control control-vessels"
+      role="group"
+      aria-labelledby="vessels-label"
+    >
+      <span id="vessels-label" class="label">Vessels</span>
+      <div class="checks">
+        <label v-for="tree in trees" :key="tree.name" class="check" :data-tree="tree.name">
+          <input
+            type="checkbox"
+            :checked="treesShown.includes(tree.name)"
+            @change="
+              treesShown = ($event.target as HTMLInputElement).checked
+                ? [...treesShown, tree.name]
+                : treesShown.filter((n) => n !== tree.name)
+            "
+          />
+          <span class="swatch" :style="{ background: tree.colour }"></span>
+          <span>{{ tree.label }}</span>
+        </label>
+        <span class="slider-body">
+          <input
+            v-model.number="vesselOpacity"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            aria-label="Vessels opacity"
+          />
+          <span class="slider-value">{{ percent(vesselOpacity) }}</span>
+        </span>
       </div>
     </div>
     <div class="control control-fit">
@@ -604,12 +645,15 @@ input[type='range']:disabled + .slider-value {
   }
 
   .control-vars,
-  .control-lines {
+  .control-lines,
+  .control-vessels {
     grid-column: 1 / -1;
   }
 
-  /* the lines after the fit: opacity and the fit share a row; the slide's controls last */
-  .control-lines {
+  /* the lines and the vessels after the fit: opacity and the fit share a row; the slide's
+     controls last */
+  .control-lines,
+  .control-vessels {
     order: 1;
   }
 

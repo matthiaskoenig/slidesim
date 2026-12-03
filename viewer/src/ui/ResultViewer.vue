@@ -14,7 +14,9 @@
   `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
   time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
   written. A result with a perfusion offers its steady pressure as a variable (the same at every
-  time: the time bar does not change it), and the probe shows the perfusion at its point.
+  time: the time bar does not change it), and the probe shows the perfusion at its point. A
+  result with vessel trees shows them in the 3D view as tubes (the trees shown, `trees`, and their
+  opacity, `vop`: vessels.ts), and the probe the tree and radius of the tube under the pointer.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -99,6 +101,8 @@ import ToolBar from './ToolBar.vue'
 import { tagColour, tagNamesOf } from '../gpu/style'
 import type { CourseSeries, LayerOption, MeshValues, ProbeRow, ViewerStatus } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
+import { vesselView } from './vessels'
+import { treeColour, treeLabel, type VesselHit } from '../gpu3d/tubes'
 import {
   parseClip,
   parseMode,
@@ -137,6 +141,10 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of each panel (iso.ts: `1.5,,off;,,`); else the default. */
   iso?: string | undefined
+  /** The vessel trees shown in the 3D view (`A,V`; `none`); else all. */
+  trees?: string | undefined
+  /** The opacity of the vessel trees, 0 to 1; else 1. */
+  vop?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -160,6 +168,9 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces: as `iso` takes them (empty: the default). */
   iso: [iso: string]
+  /** The user chose the vessel trees shown or their opacity: as `trees` and `vop` take them. */
+  trees: [trees: string]
+  vop: [vop: string]
 }>()
 
 const source = props.source
@@ -204,7 +215,7 @@ watch(plane, () => {
 })
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
-type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso'
+type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop'
 const view = ref<View>(parseView(props.view).value)
 const mode = ref<Mode3d>(parseMode(props.mode).value)
 const clip = ref(parseClip(props.clip).value)
@@ -285,8 +296,25 @@ function report(name: Param3d, text: string): void {
   else if (name === 'cam') emit('cam', text)
   else if (name === 'clip') emit('clip', text)
   else if (name === 'iso') emit('iso', text)
+  else if (name === 'trees') emit('trees', text)
+  else if (name === 'vop') emit('vop', text)
   else emit('side', text)
 }
+// the vessel trees of the 3D view: those shown and their opacity, in the address
+const vesselTrees = source.vessels?.trees ?? []
+const vessels = vesselView(
+  vesselTrees,
+  () => ({ trees: props.trees, vop: props.vop }),
+  report,
+  noteOf,
+)
+/** The trees of the tool bar: each with its name and swatch. */
+const treeChoices = vesselTrees.map((name) => {
+  const [r, g, b] = treeColour(name, vesselTrees)
+  return { name, label: treeLabel(name), colour: `rgb(${String(r)}, ${String(g)}, ${String(b)})` }
+})
+/** The vessel's segment under the pointer in the 3D view. */
+const hoverVessel = shallowRef<VesselHit>()
 if (box) {
   // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows
   // it, and a note
@@ -392,6 +420,7 @@ function chooseView(next: View): void {
   noteOf('view', '')
   hover.value = undefined
   hover3d.value = undefined
+  hoverVessel.value = undefined
   hoverPanel.value = undefined
   sliceSlots.value = undefined
   notice3d.value = {}
@@ -1131,6 +1160,7 @@ function onHover3d(key: string, picked: Picked | null): void {
   const um = picked ? pointOnMesh(picked.um, picked.ray, onMesh, picked.reach) : undefined
   hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
   hoverPanel.value = picked ? key : undefined
+  hoverVessel.value = picked?.vessel
 }
 
 function onSlide(key: string, state: SlideState): void {
@@ -1387,11 +1417,14 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       v-model:brightness="brightness"
       v-model:contrast="contrast"
       v-model:slide-opacity="slideOpacity"
+      v-model:trees-shown="vessels.shown.value"
+      v-model:vessel-opacity="vessels.opacity.value"
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
+      :trees="is3d ? treeChoices : []"
       @fit="fitView"
     />
     <div
@@ -1427,6 +1460,9 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :side="side"
             :mode="mode"
             :iso="isoOf(p.key)"
+            :vessels="source.vessels"
+            :trees="vessels.shown.value"
+            :vessel-opacity="vessels.opacity.value"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
@@ -1540,7 +1576,13 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           </li>
         </ul>
       </div>
-      <ProbeReadout :rows="probeRows" :um="hoverPoint" :time="timeShown" :flow="flowProbe" />
+      <ProbeReadout
+        :rows="probeRows"
+        :um="hoverPoint"
+        :time="timeShown"
+        :flow="flowProbe"
+        :vessel="is3d && source.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
+      />
       <TimeCourse
         :series="courseSeries"
         :unit="unit"
