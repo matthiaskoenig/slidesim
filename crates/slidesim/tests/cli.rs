@@ -1786,6 +1786,115 @@ fn run_writes_the_properties() {
     }
 }
 
+/// `result.zarr` holds the totals of the summary per output time: on the SPT toy study (two
+/// fields, perfusion and cells), shortened to 5 min, each field's amount, its balance terms, the
+/// inflow through each tag of its balance and what it received from the cells, and the amount of
+/// each species in the cells, at every output time the numbers of `summary.json` (NaN for the
+/// balance of output 0, over no interval); the residual of every balance closes to 1e-8 of its
+/// largest term.
+#[test]
+fn run_writes_the_totals() {
+    let dir = scratch("run_writes_the_totals");
+    let study = variant(&spt_study(), &dir, "five_minutes", |doc| {
+        doc["time"]["end"] = Value::from(300.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
+    });
+    let out = dir.join("out");
+    assert_success(&slidesim(&args(&study, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let summary = summary_json(&out);
+    let total = |name: &str| -> &simulation::Total {
+        data.totals
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no total {name}"))
+    };
+    let same = |name: &str, expected: &[f64]| {
+        let values = &total(name).values;
+        assert_eq!(values.len(), 3, "{name}");
+        for (t, (a, b)) in values.iter().zip(expected).enumerate() {
+            assert!(
+                a == b || (a.is_nan() && b.is_nan()),
+                "{name} at {t}: {a} against {b}"
+            );
+        }
+    };
+    let mut names = Vec::new();
+    for field in ["S", "P"] {
+        let fs = &summary["fields"][field];
+        same(&format!("{field}.amount"), &numbers(&fs["total_mass"]));
+        assert_eq!(total(&format!("{field}.amount")).units, "mM*um^2");
+        let balances = fs["mass_balance"].as_array().unwrap();
+        assert!(balances[0].is_null());
+        let term = |key: &str| -> Vec<f64> {
+            (balances.iter())
+                .map(|b| b.get(key).map_or(f64::NAN, |v| v.as_f64().unwrap()))
+                .collect()
+        };
+        for key in [
+            "storage_rate",
+            "source",
+            "exchange",
+            "positivity",
+            "advection_defect",
+        ] {
+            same(&format!("{field}.{key}"), &term(key));
+        }
+        let tags: Vec<&String> = balances[1]["boundary"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert!(!tags.is_empty());
+        for tag in tags {
+            let inflow: Vec<f64> = (balances.iter())
+                .map(|b| match b.get("boundary") {
+                    Some(boundary) => ["advective", "diffusive", "resupply"]
+                        .iter()
+                        .map(|k| boundary[tag][k].as_f64().unwrap())
+                        .sum(),
+                    None => f64::NAN,
+                })
+                .collect();
+            let name = format!("{field}.inflow.{tag}");
+            let values = &total(&name).values;
+            for (a, b) in values.iter().zip(&inflow) {
+                assert!(
+                    (a - b).abs() <= 1e-15 * b.abs() || (a.is_nan() && b.is_nan()),
+                    "{name}"
+                );
+            }
+            names.push(name);
+        }
+        for (t, b) in balances.iter().enumerate().skip(1) {
+            let residual = total(&format!("{field}.residual")).values[t];
+            let scale = b["storage_rate"].as_f64().unwrap().abs().max(1e-300);
+            let largest = ["storage_rate", "exchange", "source"]
+                .iter()
+                .map(|k| b[k].as_f64().unwrap().abs())
+                .fold(scale, f64::max);
+            assert!(
+                residual.abs() <= 1e-8 * largest,
+                "{field} at {t}: {residual:e}"
+            );
+        }
+        same(
+            &format!("{field}.from_cells"),
+            &numbers(&summary["cells"]["exchanged"][field]),
+        );
+    }
+    for (species, amounts) in summary["cells"]["amounts"].as_object().unwrap() {
+        same(&format!("cells.{species}.amount"), &numbers(amounts));
+    }
+    for t in &data.totals {
+        assert!(
+            !t.units.is_empty() && !t.description.is_empty(),
+            "{}",
+            t.name
+        );
+    }
+}
+
 /// The files of the directory `dir` with their contents, by name.
 fn tree(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();

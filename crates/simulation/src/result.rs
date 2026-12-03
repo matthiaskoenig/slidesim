@@ -32,6 +32,14 @@
 //! the group lists them in order, since a reader over HTTP cannot list a group. Every store has
 //! it (`mesh.volume` is always there).
 //!
+//! The group `totals` holds the time courses of the summary ([`Total`], see [`crate::totals`]),
+//! `totals/<name>` (f64, `[T]`, one chunk) with the attributes `units` and `description`, the
+//! attribute `names` of the group listing them. Every store has it. Each is written whole at each
+//! output time, as the extents are (encoded in the scratch directory, renamed over the chunk),
+//! NaN for the output times not reached; a name which appears later (the tags of the balances,
+//! with the first interval) gets its array then, and the names, the `zarr.json` of the group,
+//! are replaced by a rename after the arrays.
+//!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
 //!   on. The study's path is an argument of [`ResultWriter::create`] (a [`Simulation`] holds the
@@ -84,6 +92,8 @@ use zarrs::group::{Group, GroupBuilder};
 
 use crate::properties::{self, LocalProperty, Location, Property};
 use crate::raster::Raster;
+#[cfg(not(target_os = "wasi"))]
+use crate::totals::Total;
 use crate::{OnEveryProcess, Simulation};
 
 /// The name of the store in the output directory.
@@ -204,6 +214,12 @@ struct Store {
     /// The directory the chunks of the extents are encoded in before they replace those of the
     /// store (removed with the store).
     scratch: Option<Scratch>,
+    /// The storage of the store and of the scratch directory, for the arrays of `totals`, which
+    /// are made when their names appear.
+    storage: Arc<FilesystemStore>,
+    scratch_storage: Option<Arc<FilesystemStore>>,
+    /// `totals/<name>` of each total so far, in the order of `totals`'s attribute `names`.
+    totals: Vec<(String, TotalArray)>,
     /// The element ids of the cells, `cells/element`.
     cell_elements: Vec<u64>,
     /// The raster pyramid, with its arrays `raster/<field>/<level>` of each field (in the order
@@ -244,6 +260,9 @@ pub struct ResultData {
     /// `properties/<name>` of each name of the attribute `names` of the group `properties`, in
     /// its order; empty without the group.
     pub properties: Vec<Property>,
+    /// `totals/<name>` of each name of the attribute `names` of the group `totals`, in its order;
+    /// empty without the group.
+    pub totals: Vec<Total>,
 }
 
 /// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
@@ -469,8 +488,13 @@ impl ResultWriter {
         let times = simulation.study().time.outputs.clone();
         let comm = simulation.mesh().finest().comm();
         let parallel = simulation.parallel();
+        let totals = simulation.totals();
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
-            parallel.run(|| Store::create(&out.join(RESULT_STORE), layout, parallel.clone()))
+            parallel.run(|| {
+                let mut store = Store::create(&out.join(RESULT_STORE), layout, parallel.clone())?;
+                store.write_totals(&totals)?;
+                Ok(store)
+            })
         });
         let store = on_every_process(&comm, store.transpose())?;
         Ok(ResultWriter {
@@ -525,6 +549,9 @@ impl ResultWriter {
             {
                 written = store.write_cells(t, &ids, &table);
             }
+        }
+        if let (Some(store), Ok(())) = (&mut self.store, &written) {
+            written = store.write_totals(&simulation.totals());
         }
         if let (Some(store), Ok(())) = (&mut self.store, &written) {
             store.meta.written = index + 1;
@@ -632,6 +659,9 @@ impl Store {
             cells: Vec::new(),
             extents: [Vec::new(), Vec::new()],
             scratch: None,
+            storage: storage.clone(),
+            scratch_storage: None,
+            totals: Vec::new(),
             cell_elements,
             raster: None,
             parallel,
@@ -878,9 +908,63 @@ impl Store {
             cells,
             extents: [field_extents, cell_extents],
             scratch: Some(scratch),
+            scratch_storage: Some(scratch_storage),
             raster,
             ..store
         })
+    }
+
+    /// Writes the totals `totals` (all output times, see [`crate::totals`]): each `totals/<name>`
+    /// whole, an array made for a name not there before, its chunk encoded in the scratch
+    /// directory and renamed over the one of the store; then the attribute `names` of the group
+    /// `totals`, by a rename of its `zarr.json`. A reader sees each array and the names whole,
+    /// the ones before or the ones after.
+    fn write_totals(&mut self, totals: &[Total]) -> Result<()> {
+        let (Some(scratch), Some(scratch_storage)) = (&self.scratch, &self.scratch_storage) else {
+            return Err(anyhow!("the store has no scratch directory"));
+        };
+        let t = self.meta.times.len() as u64;
+        for total in totals {
+            let at = match self.totals.iter().position(|(name, _)| *name == total.name) {
+                Some(at) => at,
+                None => {
+                    let path = format!("/totals/{}", total.name);
+                    let attributes = serde_json::json!({
+                        "units": total.units,
+                        "description": total.description,
+                    });
+                    let array = described_array(
+                        &self.storage,
+                        &path,
+                        vec![t],
+                        data_type::float64(),
+                        attributes,
+                    )?;
+                    let scratch = build_array(
+                        scratch_storage,
+                        &path,
+                        vec![t],
+                        vec![t],
+                        data_type::float64(),
+                    )?;
+                    self.totals
+                        .push((total.name.clone(), TotalArray { array, scratch }));
+                    self.totals.len() - 1
+                }
+            };
+            self.totals[at]
+                .1
+                .replace(&self.dir, &scratch.0, &total.values, &self.options)?;
+        }
+        let names: Vec<&str> = self.totals.iter().map(|(name, _)| name.as_str()).collect();
+        replace_json(
+            &self.dir.join("totals"),
+            &serde_json::json!({
+                "zarr_format": 3,
+                "node_type": "group",
+                "attributes": {"names": names},
+            }),
+        )
     }
 
     /// Writes the pyramid of the field `field` at the output time `t` from its nodal `values`
@@ -938,24 +1022,66 @@ impl Store {
             .with_context(|| format!("cannot write {} at {t}", array.path()))
     }
 
-    /// Writes the root attributes, the [`ResultMeta`], atomically: into a file beside
-    /// `zarr.json`, renamed to it.
+    /// Writes the root attributes, the [`ResultMeta`], atomically ([`replace_json`]).
     fn write_meta(&self) -> Result<()> {
         self.meta.check()?;
-        let root = serde_json::json!({
-            "zarr_format": 3,
-            "node_type": "group",
-            "attributes": self.meta,
-        });
-        let path = self.dir.join("zarr.json");
-        let partial = self.dir.join(".zarr.json.partial");
-        let mut text = serde_json::to_vec_pretty(&root)?;
-        text.push(b'\n');
-        std::fs::write(&partial, text)
-            .with_context(|| format!("cannot write {}", partial.display()))?;
-        std::fs::rename(&partial, &path)
-            .with_context(|| format!("cannot write {}", path.display()))?;
-        Ok(())
+        replace_json(
+            &self.dir,
+            &serde_json::json!({
+                "zarr_format": 3,
+                "node_type": "group",
+                "attributes": self.meta,
+            }),
+        )
+    }
+}
+
+/// Writes `json` as `zarr.json` of the directory `dir` (made if missing) atomically: into a file
+/// beside it, renamed to it.
+#[cfg(not(target_os = "wasi"))]
+fn replace_json(dir: &Path, json: &Value) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let path = dir.join("zarr.json");
+    let partial = dir.join(".zarr.json.partial");
+    let mut text = serde_json::to_vec_pretty(json)?;
+    text.push(b'\n');
+    std::fs::write(&partial, text)
+        .with_context(|| format!("cannot write {}", partial.display()))?;
+    std::fs::rename(&partial, &path).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// An array `totals/<name>` of `[T]` in one chunk, rewritten whole at each output time.
+#[cfg(not(target_os = "wasi"))]
+struct TotalArray {
+    /// The array in the store (its path and metadata).
+    array: Array<FilesystemStore>,
+    /// The same array in the scratch directory, where the chunk is encoded.
+    scratch: Array<FilesystemStore>,
+}
+
+#[cfg(not(target_os = "wasi"))]
+impl TotalArray {
+    /// Replaces the chunk of the array in the store `dir` with `values`: encoded in `scratch`
+    /// (the same array there), then renamed over it.
+    fn replace(
+        &self,
+        dir: &Path,
+        scratch: &Path,
+        values: &[f64],
+        options: &CodecOptions,
+    ) -> Result<()> {
+        let path = self.array.path().to_string();
+        let path = path.trim_start_matches('/');
+        let context = || format!("cannot write {path}");
+        self.scratch
+            .store_chunk_opt(&[0], values, options)
+            .with_context(context)?;
+        let chunk = Path::new(path).join("c/0");
+        let target = dir.join(&chunk);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).with_context(context)?;
+        }
+        std::fs::rename(scratch.join(&chunk), &target).with_context(context)
     }
 }
 
@@ -1269,6 +1395,37 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         Vec::new()
     };
+    let totals = if group("totals") {
+        let names: Vec<String> = Group::open(storage.clone(), "/totals")?
+            .attributes()
+            .get("names")
+            .and_then(|names| serde_json::from_value(names.clone()).ok())
+            .ok_or_else(|| anyhow!("the group totals has no attribute names, a list"))?;
+        names
+            .into_iter()
+            .map(|name| {
+                let path = format!("/totals/{name}");
+                let array = Array::open(storage.clone(), &path)
+                    .with_context(|| format!("cannot open the array {path}"))?;
+                let text = |key: &str| {
+                    array
+                        .attributes()
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow!("the array {path} has no text attribute {key}"))
+                };
+                Ok(Total {
+                    units: text("units")?,
+                    description: text("description")?,
+                    values: read_all(&storage, &path, &[t])?,
+                    name,
+                })
+            })
+            .collect::<Result<_>>()?
+    } else {
+        Vec::new()
+    };
     Ok(ResultData {
         meta,
         time,
@@ -1287,6 +1444,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         flow,
         vessels,
         properties,
+        totals,
     })
 }
 

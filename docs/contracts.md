@@ -369,6 +369,7 @@ written before 3D results) is refused by every reader: rerun the study.
 | `vessels/radius` | f64 | `[n]` | all | with `vessels/start`; the radius of each segment in um |
 | `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of this array |
 | `properties/<name>` | f64 | `[N]` or `[V]` | all | a fixed property per cell or per vertex; each name of the attribute `names` of the group `properties` |
+| `totals/<name>` | f64 | `[T]` | all | a total of the run per output time (the numbers of `summary.json`); each name of the attribute `names` of the group `totals` |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
 undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
@@ -437,6 +438,24 @@ in order (a reader over HTTP cannot list a group); each array has the attributes
 
 A map id has no `.`, so a map never shadows another property. The parameters of the cells per
 element are the cell values `cells/<name>`, not repeated here.
+
+`totals` holds the time courses of the run, one value per output time aligned with `time`: the
+numbers `summary.json` reports, per output time. Every store has it. Its attribute `names` lists
+them; each array has the attributes `units` and `description`. A row holds NaN for an output time
+not reached and for a balance over no interval (output 0). `slidesim run` writes each array whole
+at each output time, as the extents (encoded beside the store, renamed over its chunk), before it
+raises `written`; a name which appears later (the tags of a balance, known from its first
+interval) gets its array then, and the attribute `names` (the group's `zarr.json`) is replaced
+by a rename after the arrays. With `d` the dimension, the names:
+
+| Name | Units | Meaning |
+| --- | --- | --- |
+| `<field>.amount` | mM*um^d | the amount of the field in the domain, `int phi c` (`total_mass`) |
+| `<field>.storage_rate`, `.source`, `.exchange`, `.positivity`, `.advection_defect` | mM*um^d/s | the terms of its mass balance over the interval up to the output time (`mass_balance`), each a mean rate; `exchange` what the cells gave to the field (negative: uptake) |
+| `<field>.inflow.<tag>` | mM*um^d/s | the inflow through the boundary tag, advective, diffusive and resupply together (negative: outflow), for each tag of the balance (`(untagged)` for facets without a tag) |
+| `<field>.residual` | mM*um^d/s | `storage_rate - (source + the inflows + exchange + positivity - advection_defect)`, what the linear solves leave |
+| `<field>.from_cells` | mM*um^d | with cells: the amount the field received from the cells since t = 0 (`cells.exchanged`; negative: taken up) |
+| `cells.<species>.amount` | mM*um^d | with cells: the amount of the species in all cells (`cells.amounts`) |
 
 The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
 pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the

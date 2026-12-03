@@ -19,7 +19,8 @@
 //!   over both sides, with one deviation per array, the largest, at its index. NaN (an output
 //!   time not written) must be NaN on both sides. The flow and the vessel trees must be there in
 //!   both or in neither, the vessel trees the same exactly; the properties the same names, units,
-//!   descriptions and locations, their values compared as the arrays of values.
+//!   descriptions and locations, their values compared as the arrays of values; the totals the
+//!   same names, each compared as an array of values.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -148,6 +149,17 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
     } else {
         let what = format!("{:?} against {:?}", names(a), names(b));
         out.push(mismatch("properties", &what));
+    }
+    let names =
+        |r: &ResultData| -> Vec<String> { r.totals.iter().map(|t| t.name.clone()).collect() };
+    if names(a) == names(b) {
+        for (x, y) in a.totals.iter().zip(&b.totals) {
+            let path = format!("totals/{}", x.name);
+            compare_arrays(&path, &x.values, &y.values, &[times(a)], &mut out);
+        }
+    } else {
+        let what = format!("{:?} against {:?}", names(a), names(b));
+        out.push(mismatch("totals", &what));
     }
     match (&a.vessels, &b.vessels) {
         (Some(x), Some(y)) if x == y => {}
@@ -516,6 +528,7 @@ mod tests {
             flow: None,
             vessels: None,
             properties: Vec::new(),
+            totals: Vec::new(),
         }
     }
 

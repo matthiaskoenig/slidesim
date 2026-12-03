@@ -62,6 +62,7 @@ mod result;
 mod solver_counts;
 mod summary;
 mod threads;
+pub mod totals;
 pub mod vtu;
 
 use std::fmt;
@@ -94,6 +95,7 @@ pub use crate::result::{FlowData, ResultLayout, VesselData, extent};
 #[doc(hidden)]
 pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
 pub use crate::threads::{THREADS_ENV, Threads};
+pub use crate::totals::Total;
 
 /// The wall time of process 0 in each phase so far (s), for the summary.
 fn phase_seconds(phases: &Phases<'_>) -> std::collections::BTreeMap<String, f64> {
@@ -592,6 +594,17 @@ impl<'p> Simulation<'p> {
     /// The fixed properties on this process ([`properties`]), which [`ResultLayout::new`] gathers.
     pub(crate) fn local_properties(&self) -> &[properties::LocalProperty] {
         &self.properties
+    }
+
+    /// The totals of the run so far, one value per output time of the study, NaN for those not
+    /// reached ([`totals::totals`] of [`Simulation::summary`]): `totals/<name>` of `result/2`.
+    pub fn totals(&self) -> Vec<Total> {
+        totals::totals(
+            &self.summary,
+            &self.study,
+            self.mesh.dimension(),
+            self.study.time.outputs.len(),
+        )
     }
 
     /// The ids of the fields, in the order of the study.

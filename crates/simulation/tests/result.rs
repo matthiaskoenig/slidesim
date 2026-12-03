@@ -344,6 +344,16 @@ fn unfinished_result_is_marked() {
     let (fields, _, _) = values[1].as_ref().unwrap();
     assert!(bitwise(row(&data.fields[0].1, 1, n), &fields[0]));
     assert!(row(&data.fields[0].1, 2, n).iter().all(|x| x.is_nan()));
+    // The totals of the output times reached, NaN for the others.
+    let amount = &data
+        .totals
+        .iter()
+        .find(|t| t.name == "S.amount")
+        .unwrap()
+        .values;
+    assert_eq!(amount.len(), TIMES.len());
+    assert!(amount[..2].iter().all(|x| x.is_finite()), "{amount:?}");
+    assert!(amount[2..].iter().all(|x| x.is_nan()), "{amount:?}");
 }
 
 /// The reader checks the shape of every array against the attributes: a tag of the cells of two
