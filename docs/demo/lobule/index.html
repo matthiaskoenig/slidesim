@@ -15,7 +15,8 @@
     1100 px, and the page scrolls from there. URL parameters: `?workers=N` (N kernel workers),
     `?coi=0` (not isolated), `?scene=slab3d` and `?scene=slab3d150` (the 3D slabs, 75 and 150 um
     high) and those of the viewer (docs/viewer.md). A slab opens in the 3D view (`view="3d"`; the
-    2D lobule has none), the 2D slice one click away.
+    2D lobule has none), the 2D slice one click away. The pressure lines and the flow arrows of
+    the run's perfusion are on (`plines="1" arrows="1"`).
   -->
   <script src="../../viewer/page.js"></script>
   <link rel="stylesheet" href="../../viewer/page.css">
@@ -33,7 +34,7 @@
     <h1>Lobule demo</h1>
     <p>slidesim in your browser - <a href="../">about this demo</a></p>
   </header>
-  <slidesim-viewer live="./" view="3d">
+  <slidesim-viewer live="./" view="3d" plines="1" arrows="1">
     <p class="fallback">The viewer did not load. This copy of the site has no browser build: scripts/wasm/build.sh --browser, then scripts/wasm/bundle.sh into the site.</p>
   </slidesim-viewer>
 </body>

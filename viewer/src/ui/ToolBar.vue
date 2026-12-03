@@ -6,7 +6,8 @@
   opacity of the mesh's colours and the lines over it
   (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
   result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
-  a row of its own. The colormap and the range of each panel are in its legend.
+  a row of its own. The colormap and the range of each panel are in its legend. With a perfusion
+  (`flow`), the pressure lines and the flow arrows among the lines, and the arrows' opacity.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
@@ -20,6 +21,8 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** Whether the view draws a perfusion: its lines, arrows and their opacity are shown. */
+  flow?: boolean
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
@@ -32,6 +35,9 @@ const slideOn = defineModel<boolean>('slideOn', { default: true })
 const brightness = defineModel<number>('brightness', { default: 0 })
 const contrast = defineModel<number>('contrast', { default: 1 })
 const slideOpacity = defineModel<number>('slideOpacity', { default: 1 })
+const plines = defineModel<boolean>('plines', { default: false })
+const arrows = defineModel<boolean>('arrows', { default: false })
+const aop = defineModel<number>('aop', { default: 1 })
 
 /** A share as a percentage, signed when asked (`+20 %`). */
 const percent = (v: number, signed = false) => {
@@ -304,8 +310,34 @@ function toggleTag(name: string, on: boolean): void {
           <span class="swatch" :style="{ background: swatch(name) }"></span>
           <span>{{ readable(name) }}</span>
         </label>
+        <template v-if="flow">
+          <label class="check">
+            <input v-model="plines" type="checkbox" />
+            <span class="swatch swatch-pressure"></span>
+            <span>Pressure lines</span>
+          </label>
+          <label class="check">
+            <input v-model="arrows" type="checkbox" />
+            <span>Flow arrows</span>
+          </label>
+        </template>
       </div>
     </div>
+    <label v-if="flow" class="control control-slider control-arrows">
+      <span class="label">Arrows opacity</span>
+      <span class="slider-body">
+        <input
+          v-model.number="aop"
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          aria-label="Arrows opacity"
+          :disabled="!arrows"
+        />
+        <span class="slider-value">{{ percent(aop) }}</span>
+      </span>
+    </label>
     <div class="control control-fit">
       <span class="label" aria-hidden="true">&nbsp;</span>
       <button type="button" class="button" @click="emit('fit')">Fit view</button>
@@ -587,6 +619,12 @@ function toggleTag(name: string, on: boolean): void {
 }
 
 /* the slide's controls start a row of their own */
+/* a pressure line as the canvas draws it: white on a soft dark halo */
+.swatch-pressure {
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
+}
+
 .row-break {
   flex-basis: 100%;
   height: 0;
