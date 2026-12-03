@@ -55,14 +55,15 @@ export function takeLevels(
 }
 
 /**
- * `v` with `digits` significant digits in fixed point (never an exponent): 0.900, 4.991, 1250,
- * 0.00312, 0.00.
+ * `v` rounded to `digits` significant digits, in fixed point (never an exponent): 0.900, 4.991,
+ * 1250, 12300, 0.00312, 0.00.
  */
 export function formatFixed(v: number, digits: number): string {
   if (!Number.isFinite(v)) return ''
-  if (v === 0) return (0).toFixed(Math.max(digits - 1, 0))
-  const exponent = Math.floor(Math.log10(Math.abs(v)))
-  return v.toFixed(Math.min(Math.max(digits - 1 - exponent, 0), 100))
+  const rounded = Number(v.toPrecision(digits))
+  if (rounded === 0) return (0).toFixed(Math.max(digits - 1, 0))
+  const exponent = Math.floor(Math.log10(Math.abs(rounded)))
+  return rounded.toFixed(Math.min(Math.max(digits - 1 - exponent, 0), 100))
 }
 
 /**

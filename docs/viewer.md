@@ -246,7 +246,8 @@ surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cu
   level is marked on the colour bar. A level outside the field's values at the time shown draws
   nothing; when no level of a panel draws anything, the note over the panels (and the canvas's
   description) says why: "No iso-surface of S at 16 min: its values lie between 0.20 mM and
-  0.40 mM." (for cell values: "its values averaged to the vertices lie between ...").
+  0.40 mM." (for cell values: "its values averaged to the vertices lie between ..."). Should the
+  default levels of a panel not be found, the note says so and its fields wait for values.
 - **The colours.** An iso-surface has the colour of its level in the colormap, flat, lit by the
   light at the camera on either side (so its shape reads): the legend's colour of its level, times
   the light.

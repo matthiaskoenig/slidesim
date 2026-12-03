@@ -52,6 +52,12 @@ describe('the levels of the iso-surfaces', () => {
     ])
     expect(formatFixed(1250, 3)).toBe('1250')
     expect(formatFixed(0.0123456, 3)).toBe('0.0123')
+    // rounded to its digits, as the range's fields compare (range.ts `round3`)
+    expect(formatFixed(12345, 3)).toBe('12300')
+    expect(formatFixed(-12345, 3)).toBe('-12300')
+    expect(formatFixed(0.00012345, 3)).toBe('0.000123')
+    expect(formatFixed(9.996, 3)).toBe('10.0')
+    expect([12345, -12345, 0.00012345].map(levelText)).toEqual(['12345', '-12345', '0.00012345'])
   })
 })
 

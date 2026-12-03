@@ -1880,6 +1880,39 @@ test.describe('the iso mode', () => {
     )
   })
 
+  test('playing a cells panel which draws nothing starts no worker per time', async ({ page }) => {
+    // the workers of the average (average.worker.ts) the page makes
+    await page.addInitScript(() => {
+      const Native = window.Worker
+      const made: string[] = []
+      Object.assign(window, { averageWorkers: made })
+      window.Worker = class extends Native {
+        constructor(...args: ConstructorParameters<typeof Worker>) {
+          super(...args)
+          if (String(args[0]).includes('average.worker')) made.push(String(args[0]))
+        }
+      }
+    })
+    const workers = () =>
+      page.evaluate(() => (window as unknown as { averageWorkers: string[] }).averageWorkers.length)
+    // the average of protein lies far below 100: nothing drawn at any time, which is said
+    await open3d(page, boxUrl, '&vars=protein&mode=iso&iso=100,off,off', scene3d('z:300'), [
+      'cells:protein',
+    ])
+    const note = page.locator('.stage-errors')
+    await expect(note).toContainText(/No iso-surface of protein at 0\ss: its values averaged/)
+    const first = await workers()
+    for (const [t, time] of [
+      [1, '60'],
+      [2, '120'],
+      [3, '180'],
+    ] as const) {
+      await toTime(page, t, ['cells:protein'], scene3d('z:300'))
+      await expect(note).toContainText(new RegExp(`No iso-surface of protein at ${time}\\ss:`))
+    }
+    expect(await workers()).toBe(first)
+  })
+
   test('the legend says averaged to the vertices for cell values', async ({ page }) => {
     const averaged = (page: Page, panel: number) =>
       page.locator('.legend').nth(panel).getByText('Averaged to the vertices')

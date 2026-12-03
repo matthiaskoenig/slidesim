@@ -51,7 +51,7 @@ import {
   valuesExtent,
   type IsoSlot,
 } from './iso'
-import { averageExtentInWorker } from '../gpu3d/average'
+import { AverageExtents } from '../gpu3d/average'
 import { groupNotices } from './notices'
 import {
   displayUnits,
@@ -742,6 +742,8 @@ const isoCounts = shallowRef<
 const isoSpans = shallowRef<
   Record<string, { values: Float64Array; extent: [number, number] | undefined } | undefined>
 >({})
+/** Why the default levels of a panel could not be taken, by panel: said while they are not. */
+const isoFailures = shallowRef<Record<string, string>>({})
 // another panel, or one gone: the levels of those there (a new variable's the default, taken at
 // the time shown), in the address
 watch(selected, () => {
@@ -751,20 +753,26 @@ watch(selected, () => {
   setIso(kept(isoSlots.value))
   isoCounts.value = kept(isoCounts.value)
   isoSpans.value = kept(isoSpans.value)
+  isoFailures.value = kept(isoFailures.value)
 })
-/** The spans found or being found, by the values they are of. */
+/** The spans found or being found, by the values they are of: each asked for once. */
 const spans = new WeakMap<Float64Array, Promise<[number, number] | undefined>>()
+/** The spans of the averages of cell values: one worker for the mesh, made when first asked. */
+const averages = dimension === 3 ? new AverageExtents(mesh) : undefined
 /**
  * The span of the field the iso-surfaces of `values` are of: the values' own, or for cell values
- * that of their average at the vertices (on a worker).
+ * that of their average at the vertices (on the mesh's worker).
  */
 function spanOf(values: MeshValues): Promise<[number, number] | undefined> {
   let span = spans.get(values.data)
   if (!span) {
     span =
-      values.kind === 'nodal'
+      values.kind === 'nodal' || !averages
         ? Promise.resolve(valuesExtent(values.data))
-        : averageExtentInWorker(mesh, values.data)
+        : averages.of(values.data)
+    const data = values.data
+    // a span which failed is asked for again with the next values
+    span.catch(() => spans.delete(data))
     spans.set(values.data, span)
   }
   return span
@@ -786,11 +794,18 @@ watch(
           if (taking.get(key) === values.data) taking.delete(key)
           const now = slotsOf(key)
           if (!extent || mode.value !== 'iso' || !untaken(now)) return
+          if (isoFailures.value[key]) {
+            isoFailures.value = Object.fromEntries(
+              Object.entries(isoFailures.value).filter(([k]) => k !== key),
+            )
+          }
           setIso({ ...isoSlots.value, [key]: takeLevels(now, extent) })
         },
         (error: unknown) => {
-          taking.delete(key)
-          emit('error', error instanceof Error ? error.message : String(error))
+          // the levels stay untaken (the next values try again), and the panel says why
+          if (taking.get(key) === values.data) taking.delete(key)
+          const why = error instanceof Error ? error.message : String(error)
+          isoFailures.value = { ...isoFailures.value, [key]: why }
         },
       )
     }
@@ -991,6 +1006,7 @@ poll()
 
 onBeforeUnmount(() => {
   alive = false
+  averages?.destroy()
   clearTimeout(timer)
   clearTimeout(polling)
   stageObserver?.disconnect()
@@ -1080,7 +1096,15 @@ const panelNotices = computed(() => {
   const told = groupNotices(
     panels.value.map((p) => ({ label: labelOf(p.key), sentences: notice3d.value[p.key] ?? [] })),
   )
-  return [...told, ...panels.value.map(noIsoNote).filter(Boolean)]
+  const failed = panels.value.flatMap((p) => {
+    const why = isoFailures.value[p.key]
+    if (!why || mode.value !== 'iso' || !untaken(slotsOf(p.key))) return []
+    return [
+      `The default iso levels of ${labelOf(p.key)} could not be taken (${why}): enter them in ` +
+        'its legend.',
+    ]
+  })
+  return [...told, ...panels.value.map(noIsoNote).filter(Boolean), ...failed]
 })
 
 const T = source.times.length

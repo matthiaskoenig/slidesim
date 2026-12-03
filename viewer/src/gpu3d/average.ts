@@ -14,6 +14,7 @@ import type { Mesh } from '../source/types'
 export function vertexAverage(
   mesh: Pick<Mesh, 'vertices' | 'cells'>,
   cells: Float64Array,
+  volumes: Float64Array = tetVolumes(mesh),
 ): Float64Array {
   const { vertices, cells: tets } = mesh
   const V = vertices.length / 3
@@ -21,7 +22,6 @@ export function vertexAverage(
   if (cells.length !== N) {
     throw new Error(`${String(cells.length)} cell values for ${String(N)} tetrahedra`)
   }
-  const volumes = tetVolumes(mesh)
   const sum = new Float64Array(V)
   const weight = new Float64Array(V)
   // the plain sum and count of the cells around each vertex: its mean when they have no volume
@@ -112,39 +112,82 @@ export function vertexTable(mesh: Pick<Mesh, 'vertices' | 'cells'>): VertexTable
  * it only as long as it needs it (average-pass.ts `shareVertexTable` uploads it and drops it).
  */
 export function vertexTableInWorker(mesh: Pick<Mesh, 'vertices' | 'cells'>): Promise<VertexTable> {
-  return inWorker<VertexTable>(mesh)
-}
-
-/**
- * The lowest and highest of `vertexAverage(mesh, cells)` (the finite ones; none without any), on
- * a worker: the span of the field the iso-surfaces of cell values are of.
- */
-export function averageExtentInWorker(
-  mesh: Pick<Mesh, 'vertices' | 'cells'>,
-  cells: Float64Array,
-): Promise<[number, number] | undefined> {
-  return inWorker<[number, number] | undefined>(mesh, cells)
-}
-
-/** What the worker of average.worker.ts answers for `mesh` (and `values`, the cell values). */
-function inWorker<T>(mesh: Pick<Mesh, 'vertices' | 'cells'>, values?: Float64Array): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
+  return new Promise<VertexTable>((resolve, reject) => {
     const worker = new Worker(new URL('./average.worker.ts', import.meta.url), { type: 'module' })
-    worker.onmessage = (e: MessageEvent<T>) => {
+    worker.onmessage = (e: MessageEvent<VertexTable>) => {
       worker.terminate()
       resolve(e.data)
     }
     worker.onerror = (e) => {
       worker.terminate()
-      reject(new Error(e.message || 'the worker of the vertex average failed'))
+      reject(new Error(e.message || 'the worker of the vertex table failed'))
     }
     const vertices = mesh.vertices.slice()
     const cells = mesh.cells.slice()
-    const sent = values?.slice()
-    worker.postMessage(sent ? { vertices, cells, values: sent } : { vertices, cells }, [
-      vertices.buffer,
-      cells.buffer,
-      ...(sent ? [sent.buffer] : []),
-    ])
+    worker.postMessage({ kind: 'table', vertices, cells }, [vertices.buffer, cells.buffer])
   })
+}
+
+/**
+ * The span of the average at the vertices of cell values of a mesh (the finite values' lowest and
+ * highest; none without any): the field the iso-surfaces of cell values are of. One worker for the
+ * mesh, which holds it and the volumes of its tetrahedra, made at the first request and ended by
+ * `destroy()`; each request sends only its values.
+ */
+export class AverageExtents {
+  private worker: Worker | undefined
+  private next = 0
+  private readonly waiting = new Map<
+    number,
+    { resolve: (extent: [number, number] | undefined) => void; reject: (error: Error) => void }
+  >()
+
+  constructor(private readonly mesh: Pick<Mesh, 'vertices' | 'cells'>) {}
+
+  /** The span of the average of `cells` (`[N]`, NaN or infinite missing). */
+  of(cells: Float64Array): Promise<[number, number] | undefined> {
+    const worker = this.start()
+    const id = this.next++
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject })
+      const values = cells.slice()
+      worker.postMessage({ kind: 'extent', id, values }, [values.buffer])
+    })
+  }
+
+  /** Ends the worker; the requests under way reject. */
+  destroy(): void {
+    this.worker?.terminate()
+    this.worker = undefined
+    this.fail(new Error('the average of the cell values was ended'))
+  }
+
+  private start(): Worker {
+    if (this.worker) return this.worker
+    const worker = new Worker(new URL('./average.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = (
+      e: MessageEvent<{ id: number; extent?: [number, number] | undefined; error?: string }>,
+    ) => {
+      const request = this.waiting.get(e.data.id)
+      this.waiting.delete(e.data.id)
+      if (e.data.error === undefined) request?.resolve(e.data.extent)
+      else request?.reject(new Error(e.data.error))
+    }
+    worker.onerror = (e) => {
+      // a worker which fails is made again for the next request
+      worker.terminate()
+      if (this.worker === worker) this.worker = undefined
+      this.fail(new Error(e.message || 'the worker of the vertex average failed'))
+    }
+    const vertices = this.mesh.vertices.slice()
+    const cells = this.mesh.cells.slice()
+    worker.postMessage({ kind: 'mesh', vertices, cells }, [vertices.buffer, cells.buffer])
+    this.worker = worker
+    return worker
+  }
+
+  private fail(error: Error): void {
+    for (const { reject } of this.waiting.values()) reject(error)
+    this.waiting.clear()
+  }
 }
