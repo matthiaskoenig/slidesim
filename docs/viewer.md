@@ -241,24 +241,24 @@ the boundary over them, both its sides, so that the part the clip opens is a box
 each side the face nearest the eye, the far side under the near one: opaque, it is the cutaway's
 surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
 
-- **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units:
-  at first, and whenever the mode opens or the variable is new, they are taken at 25, 50 and 75 %
-  of the span of its values at the time shown then (of their average at the vertices for cell
-  values), to the digits which tell them apart. They stay at those values as the time or the
-  colour range changes, and so does a value entered; a field emptied turns its level off. The
-  mode opened again takes the default levels anew, but keeps those entered or emptied. A field
-  which is uniform at the time shown (the first output time of many results) gives no levels: its
-  fields stay empty, the note over the panels says "S is uniform at 0 s (0.500 mM): its default
-  iso levels are taken at the first time shown where it varies.", and they are, once the time
-  moves there (playing, or the slider). Each level is marked on the colour bar; marks which would
-  touch (levels close together in a wide range, of colours alike) are labelled over the bar by
-  the number of their field. A level outside the field's values at the time shown draws nothing;
-  when no level of a panel draws anything, the note over the panels (and the canvas's description)
-  says why: "No iso-surface of S at 16 min: its values lie between 0.200 mM and 0.400 mM." (for
-  cell values: "its values averaged to the vertices lie between ..."; for a uniform field: "its
-  values are uniform there (0.500 mM)"). Should the default levels of a panel not be found, the
-  note says so and its fields wait for values. Another store forgets the levels, as it forgets
-  the camera.
+- **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units.
+  By default they lie at 25, 50 and 75 % of the panel's colour range (in the soft colour of the
+  range's own fields) and follow it: under the default range, of all times, they stay put while
+  the time moves or plays; under **Auto, this time** they move with the time. A value entered
+  stays at that value in units whatever the range or the time; a field emptied turns its level
+  off. When the mode opens again, the default levels are set anew, but those entered or emptied
+  in the view stay. A colour range of no width (a variable uniform at every time, or at the time
+  shown under the range of this time) gives no default levels, and the note over the panels says
+  so: "S is uniform at all times (0.500 mM): it has no default iso levels.". Each level is marked
+  on the colour bar; marks which would touch (levels close together in a wide range, of colours
+  alike) are labelled over the bar by the number of their field. A level outside the field's
+  values at the time shown draws nothing; when no level of a panel draws anything, the note over
+  the panels (and the canvas's description) says why: "No iso-surface of S at 16 min: its values
+  lie between 4.990 mM and 4.997 mM." (for cell values: "its values averaged to the vertices lie
+  between ..."; for a uniform field: "its values are uniform there (0.500 mM)"). This is the case
+  of S in the docs example at 16 min, whose values then lie near the top of the range of all
+  times: **Auto, this time** puts its levels within them. Another store forgets the levels, as
+  it forgets the camera.
 - **The colours.** An iso-surface has the colour of its level in the colormap, flat, lit by the
   light at the camera on either side (so its shape reads): the legend's colour of its level, times
   the light.
@@ -316,10 +316,10 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   cutaway, with a note.
 - `?iso=1.5,2.7,off;101,off,102.1`: the levels of the iso-surfaces, the panels' in their order
   (`;` between them), three each (`,` between them): a value in the variable's units, `off`, or
-  nothing for the default, taken at the time the page opens on (or, for a field uniform then, at
-  the first time shown where it varies). Once taken, the default levels are in it as values, so
-  that a link shows the same iso-surfaces at any time; setting a level updates it. What is not a
-  level is shown as the default, with a note.
+  nothing for the default, of the colour range; nothing at all while every level is the default.
+  A link shows the same iso-surfaces through its time (`?time=`) and the range's mode, which is
+  of all times when the page opens. Setting a level updates it. What is not a level is shown as
+  the default, with a note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
   its angles in degrees (the yaw, a turn about z, within (-180, 180]; the pitch, above the horizon,
   within ±89.4) and its distance from that point (um, from a thousandth of the radius of the
@@ -376,9 +376,9 @@ the mesh or no slice), and `time`, with the time in `detail[0]` as `time` takes 
 moves the time or pauses (and once at first when `time` was no output time: the one shown, or
 empty for none), and `view`, `mode`, `cam`, `clip`, `side` and `iso`, each with its value in
 `detail[0]` as its attribute takes it, when the user chooses the view, the mode, the clip or its
-side, moves the camera (`cam` empty: the default view) or sets an iso level, `iso` also when the
-default levels are taken (the mode opens, the page loads, a variable is new); `cam` and `iso`
-empty also when another store opens (unless the page gives them with it); and once at first for
+side, moves the camera (`cam` empty: the default view) or sets an iso level (`iso` also when the
+mode opening again sets levels to the default); `cam` and `iso` empty also when another store
+opens (unless the page gives them with it); and once at first for
 a value it does not know (the one shown). Points, slices, times and views the page sets are shown
 without one.
 The element holds the viewer in an open shadow root: the page's styles do not reach it and its
