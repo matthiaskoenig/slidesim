@@ -899,6 +899,32 @@ test.describe('the 3D view', () => {
     await expect(page.locator(CANVAS3D)).toHaveCount(0)
   })
 
+  test('the 2D slice bar of a 3D result is two rows on a phone', async ({ page }) => {
+    // the views, the axes and the field in one row, the slider under them; one row when wide
+    const middle = async (locator: ReturnType<typeof sliceSlider>) => {
+      const box = await locator.boundingBox()
+      return (box?.y ?? NaN) + (box?.height ?? NaN) / 2
+    }
+    for (const [width, rows] of [
+      [1280, 1],
+      [390, 2],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 })
+      await open(page, boxUrl)
+      const row = await middle(viewRadio(page, '2D slice'))
+      for (const control of [viewRadio(page, '3D view'), axisButton(page, 'z'), sliceField(page)]) {
+        expect(Math.abs((await middle(control)) - row), `${String(width)} px`).toBeLessThan(2)
+      }
+      const below = (await middle(sliceSlider(page))) - row
+      if (rows === 1) expect(Math.abs(below)).toBeLessThan(2)
+      else expect(below).toBeGreaterThan(20)
+      const bar = await page.getByRole('group', { name: 'Slice' }).boundingBox()
+      if (rows === 2) expect(bar?.height ?? Infinity).toBeLessThan(80)
+      const scroll = await page.evaluate(() => document.documentElement.scrollWidth)
+      expect(scroll).toBeLessThanOrEqual(width)
+    }
+  })
+
   test('3D view opens from the URL with camera and clip', async ({ page }) => {
     // from above, the side below the plane kept: the cut face, the field on it unlit
     await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&slice=z:222`, scene3d('z:222'))

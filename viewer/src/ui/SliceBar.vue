@@ -271,8 +271,9 @@ function onKey(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
-/* the bar lays itself out by its own width: one row where it fits, else the view's controls, the
-   plane's and the slider each a row */
+/* the bar lays itself out by its own width: one row where it fits; else in the 3D view the view's
+   controls, the plane's and the slider each a row, in the 2D view the views, the axes and the
+   field a row over the slider (as the bar of the slice was before the views) */
 .slice-bar {
   min-width: 0;
   container: slice-bar / inline-size;
@@ -418,9 +419,26 @@ function onKey(event: KeyboardEvent): void {
 
 @container slice-bar (max-width: 559px) {
   .view-2d {
-    flex-direction: column;
-    gap: 8px;
-    align-items: stretch;
+    display: grid;
+    grid-template-areas:
+      'views axes where'
+      'slider slider slider';
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+
+  .view-2d .view-controls,
+  .view-2d .plane-controls {
+    display: contents;
+  }
+
+  /* the views name the bar's row: no room for the label beside them */
+  .view-2d .slice-label {
+    display: none;
+  }
+
+  .views {
+    grid-area: views;
   }
 }
 
@@ -433,7 +451,6 @@ function onKey(event: KeyboardEvent): void {
 }
 
 @container slice-bar (max-width: 559px) {
-  .view-2d .plane-controls,
   .view-3d .plane-controls {
     display: grid;
     grid-template-areas:
@@ -441,13 +458,6 @@ function onKey(event: KeyboardEvent): void {
       'slider slider slider';
     grid-template-columns: auto auto minmax(0, 1fr);
     gap: 8px 12px;
-  }
-
-  .view-2d .plane-controls {
-    grid-template-areas:
-      'axes where'
-      'slider slider';
-    grid-template-columns: auto minmax(0, 1fr);
   }
 
   .axes {
