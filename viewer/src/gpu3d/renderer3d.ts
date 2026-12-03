@@ -242,6 +242,8 @@ export interface Renderer3d {
 export interface Renderer3dOptions {
   maxIsoTriangles?: number
   volumeBudget?: number
+  /** Every vessel's tube drawn in its box, never a quad (tubes.ts): what the quads must cover. */
+  tubeBoxes?: boolean
 }
 
 /**
@@ -710,7 +712,7 @@ class WebGPURenderer3d implements Renderer3d {
       device,
       pass: new SurfacePass(device, format, SAMPLES),
       lines: new Line3dPass(device, format, SAMPLES),
-      tubes: new TubePass(device, format, SAMPLES),
+      tubes: new TubePass(device, format, SAMPLES, this.options.tubeBoxes),
       picks: pickTargets(device),
       outlines: new Map(),
     }
@@ -1248,6 +1250,8 @@ class WebGPURenderer3d implements Renderer3d {
     if (coarse) stats.coarse++
     const volumeShown = this.volumeShown(gpu)
     const solids = this.prepareTubes(gpu, encoder, frame)
+    // see-through vessels: their nearest layer, drawn into the frame in its place
+    gpu.tubes.encodeLayer(encoder, frame.width, frame.height)
     if (volumeShown && solids) {
       volumeShown.draw.prepare(frame.volume)
       // a moving view's cloud first, in a target of its own
@@ -1586,6 +1590,8 @@ class WebGPURenderer3d implements Renderer3d {
         box: local,
         clip,
         lift: TUBE_LIFT * Math.hypot(...size),
+        invViewProj,
+        viewport: [width, height],
       },
       orbit: this.orbit(),
       aspect,

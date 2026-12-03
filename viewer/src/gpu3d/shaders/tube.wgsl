@@ -1,10 +1,12 @@
 // The vessel trees of the 3D view (gpu3d/tubes.ts): a tube per segment, the round cone of its two
 // ends (a ball of the radius of each end and the cone tangent to both: a capsule where the radii
 // are the same, tapered where they differ; the balls join a segment to the next). Each is drawn
-// as an impostor: the box around it (12 triangles, its far faces, so that an eye inside it still
-// sees it) is rasterised, and each sample of each pixel casts its own ray from the eye and
-// intersects the round cone exactly (I. Quilez's intersector), so that the outline is round and
-// smooth (multisampled) at any zoom, and the depth written is that of the tube itself.
+// as an impostor: a quad which covers it as seen (in the plane of its axis which faces the eye,
+// widened for the perspective), or, seen end-on or from near it, the box around it (12 triangles,
+// its far faces, so that an eye inside it still sees it) is rasterised, and each sample of each
+// pixel casts its own ray from the eye and intersects the round cone exactly (I. Quilez's
+// intersector), so that the outline is round and smooth (multisampled) at any zoom, and the
+// depth written is that of the tube itself.
 //
 // The tube is cut by the mesh's box and by the clip plane: the part of the ray kept is the
 // interval within the box and on the side the clip keeps; a round cone is convex, so what the ray
@@ -13,7 +15,9 @@
 // the tube's cross-section on the plane (a cap), facing the eye, lit by the plane's normal. A cap
 // is brought towards the eye by `lift` um along its ray, so that it wins over the face of the
 // tissue in the same plane (the cut face, the box's faces); `caps_only` draws the caps on the clip
-// plane alone (again, over the cut face drawn after the tubes).
+// plane alone (again, over the cut face drawn after the tubes). The depth of a cap on the clip
+// plane is that of the plane under the sample, whichever tube it is of, so that two caps which
+// overlap (where their segments join) have the same depth and a see-through one is blended once.
 //
 // Lit as the surface (surface.wgsl): Lambert on the normal towards the camera's light, plus the
 // ambient; coloured by its tree (`colours`); premultiplied at `opacity`. The trees shown are the
@@ -49,6 +53,11 @@ struct Uniforms {
   caps_only: u32,
   // how far a cap is brought towards the eye, um
   lift: f32,
+  // 1: every tube as its box, no quads (for the tests: the quads must cover what the boxes do)
+  boxes: u32,
+  // the frame's size in device px, and clip to world (`view_proj` inverted)
+  viewport: vec2f,
+  inv_view_proj: mat4x4f,
 }
 
 struct Tube {
@@ -87,6 +96,18 @@ const CORNERS = array<u32, 36>(
   4u, 5u, 7u, 4u, 7u, 6u,
 );
 
+// The quad's two triangles, clockwise seen from the eye (as the box's far faces are): x the end
+// (-1 the start, 1 the end), y the side.
+const QUAD = array<vec2f, 6>(
+  vec2f(-1.0, -1.0), vec2f(-1.0, 1.0), vec2f(1.0, 1.0),
+  vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(1.0, -1.0),
+);
+// The quad for a tube whose axis is at most this cosine to the line of sight to its middle, and
+// whose axis is farther from the eye than this many of its radii; else the box. Its margin.
+const QUAD_SLOPE: f32 = 0.8;
+const QUAD_DISTANCE: f32 = 4.0;
+const QUAD_MARGIN: f32 = 1.1;
+
 struct Varyings {
   @builtin(position) position: vec4f,
   // the point of the box, per sample: each sample casts its own ray
@@ -98,8 +119,16 @@ fn vary(i: u32, k: u32) -> Varyings {
   let t = tubes[k];
   var out: Varyings;
   out.tube = k;
-  if (((u.trees >> t.tree) & 1u) == 0u) {
-    // a tree not shown: a point, no fragments
+  let r = max(t.ra, t.rb);
+  var off = ((u.trees >> t.tree) & 1u) == 0u;
+  if (u.caps_only == 1u) {
+    // the caps on the clip plane: of the tubes which reach across it only
+    let a = u.clip_axis;
+    off = off || u.clip_side == 0.0 || min(t.a[a], t.b[a]) - r > u.clip_position ||
+      max(t.a[a], t.b[a]) + r < u.clip_position;
+  }
+  if (off) {
+    // a tree not shown, or no cap: a point, no fragments
     out.position = vec4f(2.0, 2.0, 2.0, 1.0);
     return out;
   }
@@ -113,7 +142,30 @@ fn vary(i: u32, k: u32) -> Varyings {
   let helper = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(e.x) > 0.9);
   let x = normalize(cross(e, helper));
   let y = cross(e, x);
-  let r = max(t.ra, t.rb);
+  // the quad: where the eye sees the tube from aside and not from near it
+  let toward = 0.5 * (t.a + t.b) - u.eye;
+  let along_eye = abs(dot(e, normalize(toward)));
+  // the nearest point of the axis to the eye, and the eye's distance from it
+  let s = clamp(dot(u.eye - t.a, e), 0.0, length_);
+  let near = length(t.a + e * s - u.eye);
+  if (u.boxes == 0u && length_ > 0.0 && along_eye < QUAD_SLOPE && near > QUAD_DISTANCE * r) {
+    if (i >= 6u) {
+      out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+      return out;
+    }
+    // widened for the perspective (a ball of r at the distance d spans asin(r / d)), and along
+    // the axis for its slope to the line of sight at either end
+    let k = QUAD_MARGIN / sqrt(1.0 - (r / near) * (r / near));
+    let slope_a = max(length(cross(e, normalize(t.a - u.eye))), 0.3);
+    let slope_b = max(length(cross(e, normalize(t.b - u.eye))), 0.3);
+    let n = normalize(cross(e, toward));
+    let q = QUAD[i];
+    let end = select(t.a - e * (r * k / slope_a), t.b + e * (r * k / slope_b), q.x > 0.0);
+    let p = end + n * (q.y * r * k);
+    out.world = p;
+    out.position = u.view_proj * vec4f(p, 1.0);
+    return out;
+  }
   let c = CORNERS[i];
   let side = vec2f(f32(c & 1u), f32((c >> 1u) & 1u)) * 2.0 - 1.0;
   let along = select(-t.ra, length_ + t.rb, (c & 4u) != 0u);
@@ -244,9 +296,6 @@ fn trace(world: vec3f, k: u32) -> Hit {
   if (entry.x < MISSED) {
     return out;
   }
-  // where it leaves it: the entry of the ray coming back from beyond it
-  let back = round_cone(rd * far, -rd, pa, pb, t.ra, t.rb);
-  let t_out = far - back.x;
   // the part of the ray kept: from the eye, within the box, on the side the clip keeps
   var lo = -t0;
   var lo_cap = 0u;
@@ -301,11 +350,17 @@ fn trace(world: vec3f, k: u32) -> Hit {
     if (lo_cap == 0u) {
       return out;
     }
+    // the cut within the tube: before the ray leaves it (the entry of the ray coming back from
+    // beyond it)
+    let back = round_cone(rd * far, -rd, pa, pb, t.ra, t.rb);
+    if (lo > far - back.x) {
+      return out;
+    }
     at = lo;
     out.cap = lo_cap;
     out.normal = lo_normal;
   }
-  if (at > min(t_out, hi)) {
+  if (at > hi) {
     return out;
   }
   out.seen = true;
@@ -320,6 +375,22 @@ fn trace(world: vec3f, k: u32) -> Hit {
 fn depth_of(p: vec3f) -> f32 {
   let clip = u.view_proj * vec4f(p, 1.0);
   return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+
+// The depth drawn of `hit` at the canvas position `position`: a cap on the clip plane at the
+// plane's (lifted) under the position, the same for every tube; else where the hit is drawn.
+fn drawn_depth(hit: Hit, position: vec4f) -> f32 {
+  if (hit.cap != 1u) {
+    return depth_of(hit.drawn);
+  }
+  let ndc = vec2f(position.x / u.viewport.x * 2.0 - 1.0, 1.0 - position.y / u.viewport.y * 2.0);
+  let near = u.inv_view_proj * vec4f(ndc, 0.0, 1.0);
+  let far = u.inv_view_proj * vec4f(ndc, 1.0, 1.0);
+  let a = near.xyz / near.w;
+  let b = far.xyz / far.w;
+  let k = u.clip_axis;
+  let q = a + (b - a) * ((u.clip_position - a[k]) / (b[k] - a[k]));
+  return depth_of(q - normalize(b - a) * u.lift);
 }
 
 // what a tube's sample shows, or none (`caps_only`: the caps on the clip plane only)
@@ -344,7 +415,7 @@ fn fs(in: Varyings) -> Drawn {
   }
   let light = u.ambient + u.diffuse * max(dot(hit.normal, u.to_eye), 0.0);
   let colour = colours[tubes[in.tube].tree].rgb * light;
-  return Drawn(depth_of(hit.drawn), vec4f(colour * u.opacity, u.opacity));
+  return Drawn(drawn_depth(hit, in.position), vec4f(colour * u.opacity, u.opacity));
 }
 
 // the depth alone: of the see-through tubes' nearest layer, and of the tubes in the volume
@@ -354,7 +425,7 @@ fn fs_depth(in: Varyings) -> @builtin(frag_depth) f32 {
   if (!hit.seen) {
     discard;
   }
-  return depth_of(hit.drawn);
+  return drawn_depth(hit, in.position);
 }
 
 struct Picked {

@@ -322,8 +322,8 @@ tubes are opaque at 100 %: under a see-through tissue they show through it, and 
 lies behind them (in the volume mode the cloud is drawn in front of them only). Below 100 % the
 nearest tube under a pixel is blended over what lies behind it, the tissue over it in turn. The
 probe on a tube reads its tree and radius beside the values of the point; a click pins its point.
-Turning a box of 384,000 tetrahedra with 10^4 segments is held to the gate of 16 ms a frame
-(`e2e/vessels.perf.ts`).
+Turning a box of 384,000 tetrahedra with 10^4 segments draws a frame in about 12 ms on an
+integrated GPU (Intel UHD 770; 8 ms without the trees, the gate is 16 ms, `e2e/vessels.perf.ts`).
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it

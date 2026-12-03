@@ -93,7 +93,9 @@ window.vessels = {
     const source = await openZarrResult(url)
     mesh = source.mesh
     box = box3(mesh.vertices)
-    renderer ??= await createRenderer3d(view)
+    // `?boxes=1`: every tube in its box, no quad
+    const boxes = new URLSearchParams(location.search).get('boxes') === '1'
+    renderer ??= await createRenderer3d(view, { tubeBoxes: boxes })
     await renderer.setMesh(mesh)
     renderer.setVessels(source.vessels)
     await renderer.draw()

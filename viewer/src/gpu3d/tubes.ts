@@ -4,15 +4,19 @@
 // reach into the box (the trees reach beyond it), each a round cone from its own radius at its
 // start to that of the widest segment of its tree which continues from its end (tapered where
 // the radii of joined segments differ; a cylinder otherwise), its ends rounded, so that the
-// segments of a tree join without a gap. `TubePass` draws them, instanced (one box of 12
-// triangles per tube, the tube traced in it per sample), on the mesh's centre as the surface is.
+// segments of a tree join without a gap. `TubePass` draws them, instanced (a quad facing the
+// eye per tube, or its box seen end-on or from near it; the tube traced in it per sample), on the
+// mesh's centre as the surface is.
 //
 // Opaque (the default) the tubes are drawn as any surface, before the tissue's, which a
 // see-through tissue then blends over: so they show through it at any of its opacities, and
 // hide what lies behind them. See-through (`setOpacity` < 1) only the nearest layer of the tubes
-// is blended, whatever the order of their boxes: their depth first, then their colour where the
-// depth is theirs. The caps on the clip plane are drawn again after the cut face, over it
-// (`encode` with `caps`). In the volume mode the renderer draws their depth into a texture of its
+// is blended, whatever the order of their boxes: they are drawn opaque into a target and depth of
+// their own first (`encodeLayer`, before the frame's pass), which is then drawn over the frame
+// at their opacity and depth (shaders/tube-layer.wgsl). The caps on the clip plane are drawn again
+// after the cut face, over it (`encode` with `caps`): at the opacity, at a depth which is that
+// of the plane under the sample whichever tube it is of, so that the overlap of two caps where
+// their segments join is blended once. In the volume mode the renderer draws their depth into a texture of its
 // own as well (`encodeSolids`), at which the cloud's rays end.
 //
 // A pick reads the depth of the tube under a pixel and its id, `PICKED.vessel` plus the index of
@@ -21,6 +25,7 @@ import { PREMULTIPLIED } from '../gpu/mesh-pass'
 import { HEADLIGHT, TAG_COLOURS, tagColour } from '../gpu/style'
 import type { Box3 } from '../slice/plane'
 import type { Vessels } from '../source/types'
+import layerShader from './shaders/tube-layer.wgsl?raw'
 import shader from './shaders/tube.wgsl?raw'
 import { DEPTH_FORMAT, PICK_FORMAT, PICKS_PER_FRAME, type SurfaceFrame } from './surface-pass'
 
@@ -144,10 +149,14 @@ export function tubeSet(vessels: Vessels, box: Box3): TubeSet {
 
 /** The bytes of a tube on the device (tube.wgsl `Tube`). */
 const TUBE_BYTES = 48
-/** The bytes of the uniforms of tube.wgsl (148, rounded up to 16). */
-const UNIFORM_BYTES = 160
-/** The bytes between the uniforms of the two draws of a frame (the alignment of an offset). */
+/** The bytes of the uniforms of tube.wgsl. */
+const UNIFORM_BYTES = 224
+/**
+ * The bytes between the uniforms of the draws of a frame (the alignment of an offset): all the
+ * tubes, the caps on the clip plane only, all the tubes opaque (the see-through ones' layer).
+ */
 const UNIFORM_STRIDE = 256
+const DRAWS = 3
 /** The bytes between the uniforms of two picks. */
 const PICK_STRIDE = 256
 /** The vertices of a tube's box: 12 triangles. */
@@ -167,15 +176,17 @@ export interface TubeFrame {
   clip: SurfaceFrame['clip']
   /** How far a cap is brought towards the eye, um. */
   lift: number
+  /** Clip to world, column-major (`viewProj` inverted), and the frame's size in device px. */
+  invViewProj: Float32Array
+  viewport: readonly [number, number]
 }
 
 export class TubePass {
   private readonly layout: GPUBindGroupLayout
   private readonly pickLayout: GPUBindGroupLayout
-  /** Opaque; the depth of the see-through ones, and their colour at it; picks; their depth alone. */
+  /** The tubes; the see-through ones' layer over the frame; picks; their depth alone. */
   private readonly opaque: GPURenderPipeline
-  private readonly depth: GPURenderPipeline
-  private readonly blended: GPURenderPipeline
+  private readonly composite: GPURenderPipeline
   private readonly pick: GPURenderPipeline
   private readonly solids: GPURenderPipeline
   /** The uniforms of a frame's draws: all of the tubes, and the caps on the clip plane only. */
@@ -184,13 +195,26 @@ export class TubePass {
   private readonly pickUniforms: GPUBuffer
   private readonly pickGroup: GPUBindGroup
   private tubes: { buffer: GPUBuffer; count: number; group: GPUBindGroup } | undefined
+  /** The opacity of the see-through ones' layer. */
+  private readonly layerOpacity: GPUBuffer
+  /**
+   * The layer of the see-through tubes, of the last frame's size, and its bind group; drawn this
+   * frame (`encodeLayer`), or not.
+   */
+  private layer: { colour: GPUTexture; depth: GPUTexture; group: GPUBindGroup } | undefined
+  private layered = false
   private trees = 0
   private opacity = 1
 
+  private readonly format: GPUTextureFormat
+  private readonly sampleCount: number
+
+  /** `boxes`: every tube drawn in its box, no quad (the tests: the quads cover the same). */
   constructor(
     private readonly device: GPUDevice,
     format: GPUTextureFormat,
     sampleCount: number,
+    private readonly boxes = false,
   ) {
     const vertex = GPUShaderStage.VERTEX
     const fragment = GPUShaderStage.FRAGMENT
@@ -241,18 +265,17 @@ export class TubePass {
       write,
       sampleCount,
     )
-    this.depth = pipeline(
-      'tubes depth',
-      { module, entryPoint: 'fs_depth', targets: [{ format, writeMask: 0 }] },
-      write,
-      sampleCount,
-    )
-    this.blended = pipeline(
-      'tubes see-through',
-      { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
-      { depthWriteEnabled: false, depthCompare: 'equal' },
-      sampleCount,
-    )
+    const layer = device.createShaderModule({ label: 'tube layer', code: layerShader })
+    this.composite = device.createRenderPipeline({
+      label: 'tube layer',
+      layout: 'auto',
+      vertex: { module: layer, entryPoint: 'vs' },
+      fragment: { module: layer, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
+      depthStencil: { format: DEPTH_FORMAT, ...write },
+      multisample: { count: sampleCount },
+    })
+    this.format = format
+    this.sampleCount = sampleCount
     this.pick = pipeline(
       'tubes pick',
       { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
@@ -268,7 +291,8 @@ export class TubePass {
     )
     const uniforms = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    this.uniforms = uniforms('tube uniforms', 2 * UNIFORM_STRIDE)
+    this.uniforms = uniforms('tube uniforms', DRAWS * UNIFORM_STRIDE)
+    this.layerOpacity = uniforms('tube layer opacity', 16)
     this.colours = uniforms('tree colours', 16 * MAX_TREES)
     this.pickUniforms = uniforms('tube pick uniforms', PICK_STRIDE * PICKS_PER_FRAME)
     this.pickGroup = device.createBindGroup({
@@ -346,13 +370,14 @@ export class TubePass {
   /** Writes the uniforms of `frame`, which its draws, picks and solids use. */
   prepare(frame: TubeFrame): void {
     if (!this.shown) return
-    const data = new ArrayBuffer(2 * UNIFORM_STRIDE)
-    for (const caps of [0, 1]) {
-      const f = new Float32Array(data, caps * UNIFORM_STRIDE, UNIFORM_BYTES / 4)
-      const u = new Uint32Array(data, caps * UNIFORM_STRIDE, UNIFORM_BYTES / 4)
+    const data = new ArrayBuffer(DRAWS * UNIFORM_STRIDE)
+    for (let draw = 0; draw < DRAWS; draw++) {
+      const f = new Float32Array(data, draw * UNIFORM_STRIDE, UNIFORM_BYTES / 4)
+      const u = new Uint32Array(data, draw * UNIFORM_STRIDE, UNIFORM_BYTES / 4)
+      const caps = draw === 1 ? 1 : 0
       f.set(frame.viewProj, 0)
       f.set(frame.eye, 16)
-      f[19] = this.opacity
+      f[19] = draw === 2 ? 1 : this.opacity
       f.set(frame.toEye, 20)
       f[23] = HEADLIGHT.ambient
       f.set(frame.box.min, 24)
@@ -365,24 +390,68 @@ export class TubePass {
       u[34] = this.trees
       u[35] = caps
       f[36] = frame.lift
+      u[37] = this.boxes ? 1 : 0
+      f.set(frame.viewport, 38)
+      f.set(frame.invViewProj, 40)
     }
     this.device.queue.writeBuffer(this.uniforms, 0, data)
+    this.device.queue.writeBuffer(this.layerOpacity, 0, Float32Array.of(this.opacity))
+    this.layered = false
   }
 
   /**
-   * Draws the tubes into `pass` (of the frame's colour and depth), after `prepare`; `caps`: the
-   * caps on the clip plane only, over the cut face drawn before them.
+   * Draws the see-through tubes opaque into their layer of `width` x `height` device px, in a pass
+   * of its own in `encoder`, after `prepare` and before the frame's pass, which `encode` then
+   * draws it in. Nothing for opaque tubes (or none).
+   */
+  encodeLayer(encoder: GPUCommandEncoder, width: number, height: number): void {
+    const tubes = this.tubes
+    if (!tubes || !this.shown || this.opacity >= 1) {
+      this.dropLayer()
+      return
+    }
+    const layer = this.layerOf(width, height)
+    const pass = encoder.beginRenderPass({
+      label: 'tube layer',
+      colorAttachments: [
+        {
+          view: layer.colour.createView(),
+          clearValue: [0, 0, 0, 0],
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+      depthStencilAttachment: {
+        view: layer.depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    })
+    pass.setPipeline(this.opaque)
+    pass.setBindGroup(0, tubes.group, [2 * UNIFORM_STRIDE])
+    pass.draw(BOX_VERTICES, tubes.count)
+    pass.end()
+    this.layered = true
+  }
+
+  /**
+   * Draws the tubes into `pass` (of the frame's colour and depth), after `prepare` (and, see-through,
+   * `encodeLayer`); `caps`: the caps on the clip plane only, over the cut face drawn before them.
    */
   encode(pass: GPURenderPassEncoder, caps = false): void {
     const tubes = this.tubes
     if (!tubes || !this.shown) return
-    const offset = caps ? UNIFORM_STRIDE : 0
-    pass.setBindGroup(0, tubes.group, [offset])
-    const pipelines = this.opacity < 1 ? [this.depth, this.blended] : [this.opaque]
-    for (const pipeline of pipelines) {
-      pass.setPipeline(pipeline)
-      pass.draw(BOX_VERTICES, tubes.count)
+    if (!caps && this.opacity < 1) {
+      if (!this.layered || !this.layer) return
+      pass.setPipeline(this.composite)
+      pass.setBindGroup(0, this.layer.group)
+      pass.draw(3)
+      return
     }
+    pass.setPipeline(this.opaque)
+    pass.setBindGroup(0, tubes.group, [caps ? UNIFORM_STRIDE : 0])
+    pass.draw(BOX_VERTICES, tubes.count)
   }
 
   /**
@@ -443,8 +512,49 @@ export class TubePass {
   destroy(): void {
     this.tubes?.buffer.destroy()
     this.tubes = undefined
+    this.dropLayer()
+    this.layerOpacity.destroy()
     this.uniforms.destroy()
     this.colours.destroy()
     this.pickUniforms.destroy()
+  }
+
+  /** The layer of the see-through tubes at `width` x `height`, made again at another size. */
+  private layerOf(
+    width: number,
+    height: number,
+  ): { colour: GPUTexture; depth: GPUTexture; group: GPUBindGroup } {
+    const old = this.layer
+    if (old?.colour.width === width && old.colour.height === height) return old
+    this.dropLayer()
+    const make = (label: string, format: GPUTextureFormat) =>
+      this.device.createTexture({
+        label,
+        size: [width, height],
+        format,
+        sampleCount: this.sampleCount,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+    const colour = make('tube layer', this.format)
+    const depth = make('tube layer depth', DEPTH_FORMAT)
+    const group = this.device.createBindGroup({
+      label: 'tube layer',
+      layout: this.composite.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: colour.createView() },
+        { binding: 1, resource: depth.createView() },
+        { binding: 2, resource: { buffer: this.layerOpacity } },
+      ],
+    })
+    this.layer = { colour, depth, group }
+    return this.layer
+  }
+
+  /** Frees the layer of the see-through tubes (none drawn while they are opaque). */
+  private dropLayer(): void {
+    this.layer?.colour.destroy()
+    this.layer?.depth.destroy()
+    this.layer = undefined
+    this.layered = false
   }
 }

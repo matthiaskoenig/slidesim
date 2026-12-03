@@ -106,9 +106,12 @@ test.afterEach(() => {
 
 test.use({ viewport: { width: 800, height: 700 } })
 
-/** The store opened, the tissue in grey at `opacity`, seen from above, the clip off. */
-async function open(page: Page, opacity = 0): Promise<void> {
-  await page.goto('/e2e/harness/vessels.html')
+/**
+ * The store opened, the tissue in grey at `opacity`, seen from above, the clip off; `boxes`:
+ * every tube drawn in its box (no quads).
+ */
+async function open(page: Page, opacity = 0, boxes = false): Promise<void> {
+  await page.goto(`/e2e/harness/vessels.html${boxes ? '?boxes=1' : ''}`)
   await page.waitForFunction(() => 'vessels' in window)
   await page.evaluate((u) => window.vessels.open(u), url)
   await page.evaluate(
@@ -160,6 +163,29 @@ function expectNear(
     near(actual, expected, tolerance),
     `${label} ${String(actual)} near ${String(expected)}`,
   ).toBe(true)
+}
+
+/**
+ * The pixels of `a` which show something but the page and whose 8 neighbours do too (inside
+ * what is drawn, not on its outline), which `b` shows as the page.
+ */
+function interiorLost(a: PNG, b: PNG): number {
+  const page = (png: PNG, x: number, y: number) => {
+    const k = 4 * (y * png.width + x)
+    return [0, 1, 2].every((c) => png.data[k + c] === BACKGROUND[c])
+  }
+  let lost = 0
+  for (let y = 1; y + 1 < a.height; y++) {
+    for (let x = 1; x + 1 < a.width; x++) {
+      if (!page(b, x, y)) continue
+      let inside = true
+      for (let dy = -1; dy <= 1 && inside; dy++) {
+        for (let dx = -1; dx <= 1; dx++) inside &&= !page(a, x + dx, y + dy)
+      }
+      if (inside) lost++
+    }
+  }
+  return lost
 }
 
 /** Keeps a screenshot of the canvas on the neutral background, for the review by eye. */
@@ -350,6 +376,43 @@ test.describe('the tubes of the vessel trees', () => {
     const beyond = 1 - Math.exp(-density * (H + 20))
     const under = over(A, over(GREY, BACKGROUND, beyond), 0.5)
     expectNear(rgb(await shot(page), at), over(GREY, under, before), 8)
+  })
+
+  test('the quads cover every tube as its box does, from any side', async ({ browser }) => {
+    const orbits: Orbit[] = [
+      DOWN,
+      FROM_X,
+      { target: CENTRE, yaw: 0.7, pitch: 0.5, distance: 1700 },
+      { target: CENTRE, yaw: -2.3, pitch: -0.4, distance: 1200 },
+      // near the tubes: wide in the view, seen at a slant
+      { target: [150, H, 0.8 * L], yaw: 0.3, pitch: 0.2, distance: 260 },
+      { target: [H, 450, H], yaw: 1.5, pitch: 1.2, distance: 180 },
+    ]
+    const shots: PNG[][] = []
+    for (const boxes of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: 800, height: 700 } })
+      await open(page, 0, boxes)
+      const taken: PNG[] = []
+      for (const orbit of orbits) {
+        for (const state of [OFF, ON]) {
+          await clip(page, MID_Z, state)
+          await look(page, orbit)
+          taken.push(await shot(page))
+        }
+      }
+      shots.push(taken)
+      await page.close()
+    }
+    const [quads = [], boxes = []] = shots
+    // the tubes are traced alike in both: they differ in the samples of their outlines only (the
+    // order of the samples' rays' rounding); a pixel all of whose neighbours show a tube in one
+    // shows one in the other
+    const lost = quads.map((png, k) => {
+      const other = boxes[k]
+      if (!other) return -1
+      return interiorLost(other, png) + interiorLost(png, other)
+    })
+    expect(lost).toEqual(quads.map(() => 0))
   })
 
   test('ten thousand segments are drawn', async ({ page }) => {

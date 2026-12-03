@@ -97,7 +97,9 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
   try {
+    // without the trees first: the tissue's own time, printed
     for (const [tissue, vop, mode] of [
+      ['1', 'none', 'cutaway'],
       ['1', '', 'cutaway'],
       ['0.35', '', 'cutaway'],
       ['0.35', '0.5', 'cutaway'],
@@ -107,7 +109,7 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
       const errors: string[] = []
       page.on('pageerror', (error) => errors.push(String(error)))
       const store = `${server.url}box/result.zarr`
-      const vessels = vop ? `&vop=${vop}` : ''
+      const vessels = vop === 'none' ? '&trees=none' : vop ? `&vop=${vop}` : ''
       await page.goto(`${base}/?result=${encodeURIComponent(store)}&view=3d&mode=${mode}${vessels}`)
       const viewer = page.locator('.viewer')
       await expect(viewer).toHaveAttribute('data-drawn-slice', /^3d:/, { timeout: 180_000 })
@@ -122,11 +124,12 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
       )
       const { median, text } = summary(await turn(page))
       const what = `tissue ${tissue}, vessels ${vop || '1'}, ${mode}`
+      const gated = mode === 'cutaway' && vop !== 'none'
       console.log(
         `turning with 10^4 vessel segments (${what}; ${adapter ?? 'no adapter'}): ${text}`,
       )
       expect(errors).toEqual([])
-      if (mode === 'cutaway') {
+      if (gated) {
         if (hardware) expect(median, what).toBeLessThan(TURN_GATE_MS)
         else console.log(`not gated: the ${String(TURN_GATE_MS)} ms are those of a GPU`)
       }
