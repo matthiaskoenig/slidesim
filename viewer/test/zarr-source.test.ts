@@ -15,6 +15,8 @@ import {
   fixtureBox3d,
   fixtureCells,
   fixtureField,
+  fixtureFlow,
+  fixtureVessels,
   writeFixtureResult,
 } from '../scripts/fixture-result'
 import type { LayerId, ResultMeta, ResultSource } from '../src/source/types'
@@ -355,6 +357,94 @@ describe('the source of a result/2 store', () => {
     expect(source.meta.cell_values).toEqual([])
     expectBitwise('S at 3', await source.field('S', 3), fixtureField('S', 3, V))
     await expect(source.cells(FIXTURE_CELL_VALUE, 0)).rejects.toThrow(/no cell value protein/)
+  })
+
+  test('zarr_source_reads_the_flow_and_the_vessels', async () => {
+    // 2D: the flow, no vessels
+    const flow = fixtureFlow(2, vertices, triangles)
+    await writeFixtureResult(join(dir, 'flow2d'), {
+      vertices,
+      triangles,
+      times: TIMES,
+      written: 2,
+      flow,
+    })
+    const flat = await openZarrResult(`${server.url}flow2d/result.zarr`)
+    expectBitwise('pressure', flat.flow?.pressure ?? new Float64Array(), flow.pressure)
+    expectBitwise('velocity', flat.flow?.velocity ?? new Float64Array(), flow.velocity)
+    expect(flat.flow?.pressure.length).toBe(V)
+    expect(flat.flow?.velocity.length).toBe(2 * N)
+    expect(flat.vessels).toBeUndefined()
+    // 3D: both, the trees as uint16
+    const vessels = fixtureVessels()
+    await fixtureBox3d(join(dir, 'flow3d'), { n: 2, times: TIMES, written: 1, flow: true, vessels })
+    const box = await openZarrResult(`${server.url}flow3d/result.zarr`)
+    expect(box.flow?.pressure.length).toBe(27)
+    expect(box.flow?.velocity.length).toBe(48 * 3)
+    const read = box.vessels
+    if (!read) throw new Error('no vessels')
+    expectBitwise('start', read.start, vessels.start)
+    expectBitwise('end', read.end, vessels.end)
+    expectBitwise('radius', read.radius, vessels.radius)
+    expectBitwise('tree', read.tree, vessels.tree)
+    expect(read.trees).toEqual(['A', 'P', 'V', 'B'])
+    for (const treeType of ['uint8', 'uint16', 'uint32'] as const) {
+      await writeFixtureResult(join(dir, `trees-${treeType}`), {
+        vertices,
+        triangles,
+        times: TIMES,
+        written: 1,
+        vessels: { ...vessels, treeType },
+      })
+      const of = await openZarrResult(`${server.url}trees-${treeType}/result.zarr`)
+      expectBitwise(treeType, of.vessels?.tree ?? new Uint32Array(), vessels.tree)
+      expect(of.flow).toBeUndefined()
+    }
+  })
+
+  test('zarr_source_without_flow_or_vessels_has_none', async () => {
+    const source = await openZarrResult(`${server.url}complete/result.zarr`)
+    expect(source.flow).toBeUndefined()
+    expect(source.vessels).toBeUndefined()
+    expect('flow' in source).toBe(false)
+    expect('vessels' in source).toBe(false)
+  })
+
+  test('zarr_source_refuses_flow_and_vessels_which_do_not_fit', async () => {
+    const flow = fixtureFlow(2, vertices, triangles)
+    const vessels = fixtureVessels()
+    const write = (name: string, extra: object) =>
+      writeFixtureResult(join(dir, name), {
+        vertices,
+        triangles,
+        times: TIMES,
+        written: 1,
+        ...extra,
+      })
+    const open = (name: string) => openZarrResult(`${server.url}${name}/result.zarr`)
+    await write('bad-pressure', { flow: { ...flow, pressure: flow.pressure.subarray(1) } })
+    await expect(open('bad-pressure')).rejects.toThrow(
+      new RegExp(`flow/pressure has ${String(V - 1)} values for ${String(V)} vertices`),
+    )
+    // the velocity of a 3D mesh on a 2D one: [N, 3] read as [3N/2, 2] is not [N, 2]
+    const v3 = new Float64Array(3 * N)
+    await write('bad-velocity', { flow: { ...flow, velocity: v3 } })
+    await expect(open('bad-velocity')).rejects.toThrow(
+      new RegExp(`flow/velocity has ${String((3 * N) / 2)} rows for ${String(N)} cells`),
+    )
+    const tree = Uint32Array.from(vessels.tree, (t) => (t === 3 ? 4 : t))
+    await write('bad-tree', { vessels: { ...vessels, tree } })
+    await expect(open('bad-tree')).rejects.toThrow(
+      /vessels\/tree: segment 6 is of tree 4, of 4 trees/,
+    )
+    await write('bad-radius', { vessels: { ...vessels, radius: vessels.radius.subarray(1) } })
+    await expect(open('bad-radius')).rejects.toThrow(
+      /vessels: 8 starts, 8 ends, 7 radii and 8 trees/,
+    )
+    await write('no-trees', { vessels: { ...vessels, trees: 'APVB' as unknown as string[] } })
+    await expect(open('no-trees')).rejects.toThrow(
+      /vessels has no attribute trees, the names of the trees/,
+    )
   })
 
   test('zarr_source_refuses_what_is_not_result_2', async () => {

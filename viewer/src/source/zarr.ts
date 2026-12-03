@@ -2,9 +2,20 @@
 // zarrita. Opening reads the root attributes, the times, the mesh (of 2 or 3 dimensions), the
 // cell ids and the metadata of every field and cell value and their extents; after that, one
 // output time of one field is one request (its chunk `[1, V]`), the extents of all times of a
-// layer another (its one chunk `[T, 2]`), and nothing else loads.
+// layer another (its one chunk `[T, 2]`), and nothing else loads. The steady perfusion (`flow/`)
+// and the vessel trees (`vessels/`) are read whole at the opening where the store has them; a
+// store without them has none.
 import * as zarr from 'zarrita'
-import type { CellTag, FacetTag, LayerId, Mesh, ResultMeta, ResultSource } from './types'
+import type {
+  CellTag,
+  FacetTag,
+  Flow,
+  LayerId,
+  Mesh,
+  ResultMeta,
+  ResultSource,
+  Vessels,
+} from './types'
 
 export interface ZarrSourceOptions {
   /** The fetch of every request of the store (to count, authenticate or remap them). */
@@ -13,7 +24,7 @@ export interface ZarrSourceOptions {
 
 type Store = zarr.FetchStore
 type Root = zarr.Location<Store>
-type Dtype = 'float64' | 'uint32' | 'uint64'
+type Dtype = 'float64' | 'uint8' | 'uint16' | 'uint32' | 'uint64'
 
 /**
  * Opens the result/2 store at `url` (the directory `result.zarr`; relative to the page in a
@@ -30,18 +41,28 @@ export async function openZarrResult(
   const T = meta.times.length
 
   const dim = meta.dimension
-  const [times, vertices, cellVertices, element, cellElement] = await Promise.all([
+  const [times, vertices, cellVertices, element, cellElement, flow, vessels] = await Promise.all([
     whole(root, 'time', 'float64', [T]),
     whole(root, 'mesh/vertices', 'float64', [null, dim]),
     whole(root, 'mesh/cells', 'uint32', [null, dim + 1]),
     whole(root, 'mesh/element', 'uint64', [null]),
     whole(root, 'cells/element', 'uint64', [null]),
+    readFlow(store, root, href, dim),
+    readVessels(store, root, href),
   ])
   const V = vertices.length / dim
   const N = cellVertices.length / (dim + 1)
   const C = cellElement.length
   if (element.length !== N) {
     throw storeError(href, `mesh/element has ${String(element.length)} ids for ${String(N)} cells`)
+  }
+  if (flow && flow.pressure.length !== V) {
+    const n = String(flow.pressure.length)
+    throw storeError(href, `flow/pressure has ${n} values for ${String(V)} vertices`)
+  }
+  if (flow && flow.velocity.length !== N * dim) {
+    const rows = String(flow.velocity.length / dim)
+    throw storeError(href, `flow/velocity has ${rows} rows for ${String(N)} cells`)
   }
   if (times.some((t, i) => t !== meta.times[i])) {
     throw storeError(href, 'the array time differs from the times of the root attributes')
@@ -108,6 +129,8 @@ export async function openZarrResult(
     mesh,
     times,
     cellElement,
+    ...(flow ? { flow } : {}),
+    ...(vessels ? { vessels } : {}),
     written: () => meta.written,
     field: (id, t, signal) => read(fields, `fields/${id}`, `field ${id}`, t, signal),
     cells: (name, t, signal) => read(cells, `cells/${name}`, `cell value ${name}`, t, signal),
@@ -249,6 +272,88 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   return meta as ResultMeta
 }
 
+/** The attributes of the group `path` (`flow`), undefined where the store has no such group. */
+async function groupAttributes(
+  store: Store,
+  href: string,
+  path: string,
+): Promise<Record<string, unknown> | undefined> {
+  const bytes = await store.get(`/${path}/zarr.json`)
+  if (!bytes) return undefined
+  let node: { node_type?: unknown; attributes?: Record<string, unknown> }
+  try {
+    node = JSON.parse(new TextDecoder().decode(bytes)) as typeof node
+  } catch {
+    throw storeError(href, `${path}/zarr.json is not JSON`)
+  }
+  if (node.node_type !== 'group') throw storeError(href, `${path} is not a group`)
+  return node.attributes ?? {}
+}
+
+/** The steady perfusion `flow/`, undefined without it; its shapes checked by the caller. */
+async function readFlow(
+  store: Store,
+  root: Root,
+  href: string,
+  dim: number,
+): Promise<Flow | undefined> {
+  if (!(await groupAttributes(store, href, 'flow'))) return undefined
+  const [pressure, velocity] = await Promise.all([
+    whole(root, 'flow/pressure', 'float64', [null]),
+    whole(root, 'flow/velocity', 'float64', [null, dim]),
+  ])
+  return { pressure, velocity }
+}
+
+/** The vessel trees `vessels/`, undefined without them, checked to be of one length. */
+async function readVessels(store: Store, root: Root, href: string): Promise<Vessels | undefined> {
+  const attributes = await groupAttributes(store, href, 'vessels')
+  if (!attributes) return undefined
+  const { trees } = attributes
+  if (!Array.isArray(trees) || !trees.every((name) => typeof name === 'string')) {
+    throw storeError(href, 'vessels has no attribute trees, the names of the trees')
+  }
+  const [start, end, radius, tree] = await Promise.all([
+    whole(root, 'vessels/start', 'float64', [null, 3]),
+    whole(root, 'vessels/end', 'float64', [null, 3]),
+    whole(root, 'vessels/radius', 'float64', [null]),
+    treeIndices(root, href),
+  ])
+  const n = radius.length
+  if (start.length !== 3 * n || end.length !== 3 * n || tree.length !== n) {
+    const counts = [start.length / 3, end.length / 3, n, tree.length].map(String)
+    throw storeError(
+      href,
+      `vessels: ${counts[0] ?? ''} starts, ${counts[1] ?? ''} ends, ${counts[2] ?? ''} radii ` +
+        `and ${counts[3] ?? ''} trees`,
+    )
+  }
+  const bad = tree.findIndex((t) => t >= trees.length)
+  if (bad >= 0) {
+    throw storeError(
+      href,
+      `vessels/tree: segment ${String(bad)} is of tree ${String(tree[bad])}, ` +
+        `of ${String(trees.length)} trees`,
+    )
+  }
+  return { start, end, radius, tree, trees: trees }
+}
+
+/** `vessels/tree`, of any unsigned integer type of 32 bits at most, as 32-bit indices. */
+async function treeIndices(root: Root, href: string): Promise<Uint32Array> {
+  const path = 'vessels/tree'
+  let array: zarr.Array<zarr.DataType, Store>
+  try {
+    array = await zarr.open.v3(root.resolve(path), { kind: 'array' })
+  } catch (error) {
+    throw storeError(href, `cannot open ${path}: ${String(error)}`)
+  }
+  for (const dtype of ['uint8', 'uint16', 'uint32'] as const) {
+    if (array.is(dtype)) return Uint32Array.from(await whole(root, path, dtype, [null]))
+  }
+  throw storeError(href, `${path} is ${array.dtype}, not an unsigned integer of 8 to 32 bits`)
+}
+
 /** The array `path` of type `dtype`, its shape checked against `shape` (`null`: any size). */
 async function open<D extends Dtype>(
   root: Root,
@@ -286,6 +391,8 @@ async function open<D extends Dtype>(
 
 const EMPTY = {
   float64: () => new Float64Array(0),
+  uint8: () => new Uint8Array(0),
+  uint16: () => new Uint16Array(0),
   uint32: () => new Uint32Array(0),
   uint64: () => new BigUint64Array(0),
 }

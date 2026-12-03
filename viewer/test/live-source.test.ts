@@ -164,6 +164,31 @@ describe('live source', () => {
     off()
   })
 
+  test('live_source_passes_the_flow_and_the_vessels_the_run_posts', async () => {
+    // a run which posts none has none
+    const without = new FakeWorker()
+    const opening = createLiveSource(without)
+    without.post(mesh())
+    const plain = await opening
+    expect(plain.flow).toBeUndefined()
+    expect(plain.vessels).toBeUndefined()
+    // a run which posts them: the same arrays
+    const worker = new FakeWorker()
+    const opened = createLiveSource(worker)
+    const flow = { pressure: Float64Array.of(1, 2, 3, 4), velocity: Float64Array.of(1, 0, 0, 1) }
+    const vessels = {
+      start: Float64Array.of(0, 0, 0),
+      end: Float64Array.of(10, 0, 0),
+      radius: Float64Array.of(2),
+      tree: Uint32Array.of(0),
+      trees: ['A'],
+    }
+    worker.post({ ...mesh(), flow, vessels })
+    const source = await opened
+    expect(source.flow).toBe(flow)
+    expect(source.vessels).toBe(vessels)
+  })
+
   test('live_source_rejects_an_error_before_the_mesh', async () => {
     const worker = new FakeWorker()
     const opening = createLiveSource(worker)

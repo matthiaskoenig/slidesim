@@ -5,11 +5,13 @@
 // two of its faces). The values are `fixtureField` (or the test's own) and `fixtureCells` in 2D,
 // `box3dField` and `box3dCells` in 3D, so a test knows what it should read.
 // Times from `written` on have no chunks, as in a store whose run is still going on.
+// A store has the steady perfusion (`flow/`) and the vessel trees (`vessels/`) when asked for:
+// `fixtureFlow` and `fixtureVessels` make them.
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import FileSystemStore from '@zarrita/storage/fs'
 import * as zarr from 'zarrita'
-import type { ResultMeta, SlideMeta } from '../src/source/types'
+import type { Flow, ResultMeta, SlideMeta, Vessels } from '../src/source/types'
 
 export interface FixtureOptions {
   /** `[V, 2]` row-major, um. */
@@ -30,6 +32,65 @@ export interface FixtureOptions {
   slide?: SlideMeta
   /** The cell values (default `[FIXTURE_CELL_VALUE]`), each `fixtureCells` of its name. */
   cellValues?: readonly string[]
+  /** The steady perfusion `flow/` (default: none). */
+  flow?: Flow
+  /** The vessel trees `vessels/` (default: none), the tree of each segment as `treeType`. */
+  vessels?: Vessels & { treeType?: 'uint8' | 'uint16' | 'uint32' }
+}
+
+/**
+ * The pressure of `fixtureFlow` at (`dx`, `dy`, `dz`) um from the first vertex of the mesh, Pa:
+ * linear, so that a test knows it anywhere.
+ */
+export function flowPressure(dx: number, dy: number, dz = 0): number {
+  return 2000 - 1.5 * dx + 0.75 * dy - 0.5 * dz
+}
+
+/** The velocity of `fixtureFlow` in cell `c`, um/s: its first `dimension` components. */
+export function flowVelocity(c: number, dimension: 2 | 3): number[] {
+  return [1.5 + c / 100, -0.75 + c / 200, 0.5 - c / 400].slice(0, dimension)
+}
+
+/**
+ * The steady perfusion of a mesh (`[V, dimension]` vertices, `[N, dimension + 1]` cells):
+ * `flowPressure` at the vertices and `flowVelocity` in the cells.
+ */
+export function fixtureFlow(dimension: 2 | 3, vertices: Float64Array, cells: Uint32Array): Flow {
+  const V = vertices.length / dimension
+  const N = cells.length / (dimension + 1)
+  const origin = Array.from(vertices.subarray(0, dimension))
+  const pressure = Float64Array.from({ length: V }, (_, v) => {
+    const [dx = 0, dy = 0, dz = 0] = origin.map((o, k) => (vertices[dimension * v + k] ?? 0) - o)
+    return flowPressure(dx, dy, dz)
+  })
+  const velocity = new Float64Array(N * dimension)
+  for (let c = 0; c < N; c++) velocity.set(flowVelocity(c, dimension), dimension * c)
+  return { pressure, velocity }
+}
+
+/**
+ * Vessel trees about the box `[0, side]^3`: an arterial, a portal, a venous and a biliary tree of
+ * two segments each, the venous one reaching beyond the box; their trees `A`, `P`, `V`, `B`.
+ */
+export function fixtureVessels(side: number = BOX3D_SIDE): Vessels {
+  const h = side / 2
+  const segments: [number[], number[], number, number][] = [
+    [[0, h, h], [h, h, h], 30, 0],
+    [[h, h, h], [h, side, h], 20, 0],
+    [[h, 0, 0], [h, h, 0.2 * side], 25, 1],
+    [[h, h, 0.2 * side], [side, h, 0.2 * side], 15, 1],
+    [[-h, h, 0.8 * side], [h, h, 0.8 * side], 40, 2],
+    [[h, h, 0.8 * side], [2 * side, 0.5 * h, 0.8 * side], 35, 2],
+    [[0.2 * side, 0.2 * side, h], [0.8 * side, 0.2 * side, h], 8, 3],
+    [[0.8 * side, 0.2 * side, h], [0.8 * side, 0.8 * side, h], 6, 3],
+  ]
+  return {
+    start: Float64Array.from(segments.flatMap(([a]) => a)),
+    end: Float64Array.from(segments.flatMap(([, b]) => b)),
+    radius: Float64Array.from(segments.map(([, , r]) => r)),
+    tree: Uint32Array.from(segments.map(([, , , t]) => t)),
+    trees: ['A', 'P', 'V', 'B'],
+  }
 }
 
 /** The fields of the fixture. */
@@ -110,6 +171,8 @@ interface StoreContent {
   /** `[C]` the cell value `name` at time index `t`. */
   cellRow: (name: string, t: number) => Float64Array
   slide?: SlideMeta
+  flow?: Flow
+  vessels?: Vessels & { treeType?: 'uint8' | 'uint16' | 'uint32' }
 }
 
 /**
@@ -140,6 +203,8 @@ export async function writeFixtureResult(dir: string, options: FixtureOptions): 
     field: options.field ?? ((id, t) => fixtureField(id, t, V)),
     cellRow: (name, t) => fixtureCells(name, t, N),
     ...(options.slide ? { slide: options.slide } : {}),
+    ...(options.flow ? { flow: options.flow } : {}),
+    ...(options.vessels ? { vessels: options.vessels } : {}),
   })
 }
 
@@ -186,6 +251,10 @@ export interface Box3dOptions {
   cellValue?: (c: number, x: number, y: number, z: number, t: number) => number
   /** The fields `S` and `P` at (x, y, z) um and time index `t` (`box3dField`, else). */
   field?: (id: string, x: number, y: number, z: number, t: number) => number
+  /** The steady perfusion `fixtureFlow` of the box (default: none). */
+  flow?: boolean
+  /** The vessel trees `vessels/` (default: none). */
+  vessels?: Vessels
 }
 
 /**
@@ -316,6 +385,8 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       }
       return out
     },
+    ...(options.flow ? { flow: fixtureFlow(3, vertices, cells) } : {}),
+    ...(options.vessels ? { vessels: options.vessels } : {}),
   })
 }
 
@@ -441,6 +512,24 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
   for (const name of content.cellValues) {
     await rows(root, `cells/${name}`, T, C, written, (t) => content.cellRow(name, t))
   }
+  if (content.flow) {
+    // as `slidesim run` writes it, once at the setup (docs/contracts.md)
+    const { pressure, velocity } = content.flow
+    await zarr.create(root.resolve('flow'))
+    await whole(root, 'flow/pressure', 'float64', [pressure.length], pressure, { units: 'Pa' })
+    const shape = [velocity.length / dim, dim]
+    await whole(root, 'flow/velocity', 'float64', shape, velocity, { units: 'um/s' })
+  }
+  if (content.vessels) {
+    const { start, end, radius, tree, trees, treeType = 'uint8' } = content.vessels
+    // each array of its own length, so that a test can write them of different lengths
+    await zarr.create(root.resolve('vessels'), { attributes: { trees } })
+    await whole(root, 'vessels/start', 'float64', [start.length / 3, 3], start, { units: 'um' })
+    await whole(root, 'vessels/end', 'float64', [end.length / 3, 3], end, { units: 'um' })
+    await whole(root, 'vessels/radius', 'float64', [radius.length], radius, { units: 'um' })
+    const typed = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[treeType]
+    await whole(root, 'vessels/tree', treeType, [tree.length], typed.from(tree))
+  }
 
   // The root attributes last, as `slidesim run` writes `written` after the chunks it counts.
   await zarr.create(root, { attributes: meta as unknown as Record<string, unknown> })
@@ -449,13 +538,14 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
 
 type Root = zarr.Location<FileSystemStore>
 
-/** The array `path` in one chunk, holding `data`. */
-async function whole<D extends 'float64' | 'uint32' | 'uint64'>(
+/** The array `path` in one chunk, holding `data`, with the attributes `attributes`. */
+async function whole<D extends 'float64' | 'uint8' | 'uint16' | 'uint32' | 'uint64'>(
   root: Root,
   path: string,
   dtype: D,
   shape: number[],
   data: zarr.TypedArray<D>,
+  attributes: Record<string, unknown> = {},
 ): Promise<void> {
   const array = await zarr.create(root.resolve(path), {
     shape,
@@ -463,6 +553,7 @@ async function whole<D extends 'float64' | 'uint32' | 'uint64'>(
     dtype,
     codecs: ZSTD,
     fillValue: (dtype === 'float64' ? NaN : dtype === 'uint64' ? 0n : 0) as zarr.Scalar<D>,
+    attributes,
   })
   // an array of no elements has no chunks (and zarrita cannot set one)
   if (shape.includes(0)) return

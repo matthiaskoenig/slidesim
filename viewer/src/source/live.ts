@@ -2,7 +2,8 @@
 // (docs/demo/lobule/worker.mjs) posts, kept in memory under the names of result/2. The worker
 // posts the mesh of a run, then every output time with all fields and cell values, then the end
 // (or an error); `written()` is the number of frames received, and there is nothing to refresh.
-import type { CellTag, FacetTag, ResultMeta, ResultSource } from './types'
+// The steady perfusion and the vessel trees come with the mesh where the run posts them.
+import type { CellTag, FacetTag, Flow, ResultMeta, ResultSource, Vessels } from './types'
 
 /** The mode of a run: its cores, its kernel workers and why there are none. */
 export interface LiveMode {
@@ -36,6 +37,10 @@ export interface MeshMessage {
   /** The tags of the facets: the vertex indices of each facet, flattened. */
   facets: Record<string, Uint32Array>
   cellIds: BigUint64Array
+  /** The steady perfusion of the run, if it has one and posts it. */
+  flow?: Flow
+  /** The vessel trees of the scene, if it has them and posts them. */
+  vessels?: Vessels
   /**
    * The quality report of the generated mesh: `min_angle_deg` of triangles, `min_dihedral_deg` of
    * tetrahedra, and more.
@@ -298,6 +303,8 @@ export function createLiveSource(
         },
         times: mesh.times,
         cellElement: mesh.cellIds,
+        ...(mesh.flow ? { flow: mesh.flow } : {}),
+        ...(mesh.vessels ? { vessels: mesh.vessels } : {}),
         written: () => frames.length,
         field: (id, t, signal) => read(`field ${id}`, (f) => f.fields[id], t, signal),
         cells: (name, t, signal) => read(`cell value ${name}`, (f) => f.cells[name], t, signal),
