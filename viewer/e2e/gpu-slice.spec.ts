@@ -363,6 +363,9 @@ test.describe('on the tiny 3D lobule of slidesim run', () => {
 
   test('gpu_slice_equals_cpu_slice_on_a_meshed_lobule', async ({ page }) => {
     if (run === undefined) return
+    // 15 slices of a meshed lobule, each checked against the CPU's with its walls' cuts: about
+    // a minute and a half on SwiftShader on a shared runner (over the default minute at times)
+    test.setTimeout(240_000)
     const server = await serve(run)
     try {
       const mesh = (await openZarrResult(`${server.url}result.zarr`)).mesh
