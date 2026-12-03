@@ -24,7 +24,8 @@
 // hundredth), a such that the fastest arrow is `LONGEST` (0.8) of the spacing of the arrows shown.
 // An arrow is centred on its foot and kept inside the mesh: no longer than twice the distance from
 // its foot to the mesh's border along it, forwards or backwards, whichever is nearer (its
-// `reach`: the outline, a hole, a lumen); a foot on the border has none.
+// `reach`: the outline, a hole, a lumen); a foot on the border has none, also one whose arrow
+// would run along the border.
 //
 // Colour: the speed over the fastest, linear (0 still, 1 the fastest), in `SPEED_COLORMAP`:
 // magma's share from 0.4 (red) to 1 (light yellow).
@@ -188,7 +189,7 @@ export function speedPlace(scale: ArrowScale, speed: number): number {
   return Math.min(Math.max(speed / scale.vmax, 0), 1)
 }
 
-/** A reach below this share of the spacing is a foot on the border. */
+/** A foot within this share of the spacing of the border lies on it. */
 const BORDER = 1e-9
 
 /** Collects feet with their levels, then orders them coarsest first. */
@@ -225,16 +226,48 @@ class FeetWriter {
     // as unit vectors go: `d / norm`, exact for an axis-aligned velocity
     const dir = [(d[0] ?? 0) / norm, (d[1] ?? 0) / norm, (d[2] ?? 0) / norm] as const
     const back = [-dir[0], -dir[1], -dir[2]] as const
+    const step = BORDER * this.spacing
+    // a foot on the border has none: its arrow leaves the mesh at once (its reach, below), or
+    // runs along the border: a step across it, a little before or after the foot, leaves at once
+    if (this.along(p, dir, axes.length === 2 ? axes : undefined, step)) return
     // half the longest arrow of the foot's coarsest level: no need to look further
     const cap = 0.5 * LONGEST * this.spacing * 2 ** level
     const reach = Math.min(
       this.walker.toBorder(tet, p, dir, cap),
       this.walker.toBorder(tet, p, back, cap),
     )
-    // a foot on the border has none (within the rounding of its walk)
-    if (!(reach > BORDER * this.spacing)) return
+    if (!(reach > step)) return
     this.found.push(p[0], p[1], p[2], ...dir, norm, speed, reach, level)
     this.perLevel[level] = (this.perLevel[level] ?? 0) + 1
+  }
+
+  /**
+   * Whether the arrow from `p` along the unit `dir` runs along the border: from a point `offset`
+   * before or after `p` (a thousand `step`s), a step of twice that across it (in the plane of
+   * `plane`'s two axes, or any way across in 3D) leaves the mesh.
+   */
+  private along(
+    p: readonly [number, number, number],
+    dir: readonly [number, number, number],
+    plane: readonly Axis[] | undefined,
+    step: number,
+  ): boolean {
+    const across = acrossOf(dir, plane)
+    const offset = 1e3 * step
+    for (const sign of [1, -1]) {
+      const q: [number, number, number] = [
+        p[0] + sign * offset * dir[0],
+        p[1] + sign * offset * dir[1],
+        p[2] + sign * offset * dir[2],
+      ]
+      const tet = this.walker.locate(q, this.last)
+      // off the mesh a little along the arrow: its reach is about 0, which drops it
+      if (tet === undefined) continue
+      for (const d of across) {
+        if (this.walker.toBorder(tet, q, d, 2 * offset) <= 2 * offset) return true
+      }
+    }
+    return false
   }
 
   done(): ArrowFeet {
@@ -256,6 +289,43 @@ class FeetWriter {
     }
     return { spacing: this.spacing, data, counts }
   }
+}
+
+/**
+ * The unit directions across `dir`, both ways: in the plane of the two axes `plane` (two), or
+ * in 3D (four: two perpendicular directions).
+ */
+function acrossOf(
+  dir: readonly [number, number, number],
+  plane: readonly Axis[] | undefined,
+): (readonly [number, number, number])[] {
+  let first: [number, number, number]
+  if (plane) {
+    const [u = 0, w = 1] = plane
+    first = [0, 0, 0]
+    first[u] = -dir[w]
+    first[w] = dir[u]
+  } else {
+    // a vector not along `dir`, crossed with it
+    const helper = Math.abs(dir[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]
+    const c = [
+      dir[1] * (helper[2] ?? 0) - dir[2] * (helper[1] ?? 0),
+      dir[2] * (helper[0] ?? 0) - dir[0] * (helper[2] ?? 0),
+      dir[0] * (helper[1] ?? 0) - dir[1] * (helper[0] ?? 0),
+    ]
+    const norm = Math.hypot(...c)
+    first = [(c[0] ?? 0) / norm, (c[1] ?? 0) / norm, (c[2] ?? 0) / norm]
+  }
+  const out: (readonly [number, number, number])[] = [first, [-first[0], -first[1], -first[2]]]
+  if (!plane) {
+    const second = [
+      dir[1] * first[2] - dir[2] * first[1],
+      dir[2] * first[0] - dir[0] * first[2],
+      dir[0] * first[1] - dir[1] * first[0],
+    ] as const
+    out.push(second, [-second[0], -second[1], -second[2]])
+  }
+  return out
 }
 
 /** The feet of the arrows on `plane` of the mesh of `walker` (box `box`, `[N, 3]` velocity). */

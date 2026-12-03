@@ -235,11 +235,12 @@ describe('the arrows on the cut face', () => {
     const w = new TetWalker(m)
     const velocity = velocityOf(() => [2, 0, 0.5], m)
     const all = records(cutFeet(w, velocity, box3(m.vertices), { axis: 2, position: 250 }))
-    const inHole = (x: number, y: number) => x >= 200 && x <= 400 && y > 200 && y < 400
+    // none in the hole or on its walls, also where the arrow would run along a wall
+    const inHole = (x: number, y: number) => x >= 200 && x <= 400 && y >= 200 && y <= 400
     let checked = 0
     for (const r of all) {
       const [x = 0, y = 0] = r.foot
-      expect(inHole(x, y)).toBe(false)
+      expect(inHole(x, y), `${String(x)},${String(y)} reach ${String(r.reach)}`).toBe(false)
       if (y === 200 || y === 400) continue
       const cap = 0.5 * LONGEST * 10 * 2 ** levelOfFoot([x / 10, y / 10])
       const across = y > 200 && y < 400
@@ -250,7 +251,10 @@ describe('the arrows on the cut face', () => {
       else expect(r.reach).toBeCloseTo(reach, 9)
       checked++
     }
-    expect(checked).toBeGreaterThan(3000)
+    expect(checked).toBeGreaterThan(2500)
+    // none on the outline, also where the arrow would run along it (y = 0, y = 600)
+    expect(all.some((r) => [0, 600].includes(r.foot[0] ?? 0))).toBe(false)
+    expect(all.some((r) => [0, 600].includes(r.foot[1] ?? 0))).toBe(false)
     // an arrow of a coarse level beside the hole: no longer than twice its distance to it
     const beside = all.find((r) => r.foot[0] === 160 && r.foot[1] === 320)
     if (!beside) throw new Error('no foot at (160, 320)')
@@ -327,15 +331,10 @@ describe('the arrows in the volume', () => {
     const feet = volumeFeet(new TetWalker(m), velocity, box3(m.vertices))
     const all = records(feet)
     expect(feet.spacing).toBe(10)
-    // the inner points of the grid, but those in the hole or on its walls: on its edges only
-    // those whose arrow grazes the edge, the hole on neither side of it
+    // the inner points of the grid, but those in the hole or on its walls and edges
     const square = (x: number, y: number) => x >= 40 && x <= 80 && y >= 40 && y <= 80
-    const outside = all.filter((r) => !square(r.foot[0] ?? 0, r.foot[1] ?? 0))
-    expect(outside.length).toBe(11 ** 3 - 5 * 5 * 11)
-    const edges = all
-      .filter((r) => square(r.foot[0] ?? 0, r.foot[1] ?? 0))
-      .map((r) => `${String(r.foot[0])},${String(r.foot[1])}`)
-    expect(new Set(edges)).toEqual(new Set(['40,40', '80,80']))
+    expect(all.some((r) => square(r.foot[0] ?? 0, r.foot[1] ?? 0))).toBe(false)
+    expect(all.length).toBe(11 ** 3 - 5 * 5 * 11)
     for (const r of all) {
       expect(r.dir[0]).toBeCloseTo(3 / 13, 12)
       expect(r.dir[1]).toBeCloseTo(-4 / 13, 12)
