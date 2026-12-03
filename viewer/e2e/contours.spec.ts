@@ -378,6 +378,27 @@ test('the lines are extracted again for a new slice only, the surface once', asy
   expect(moved.surface - before.surface).toBe(1)
 })
 
+test('a read of a lost device bounds the cut by the whole span; a new device reads its own', async ({
+  page,
+}) => {
+  const box = box3dMesh(4)
+  const pressure = field(box, (x, y, z) => flowPressure(x, y, z))
+  const { levels } = contourLevels(pressure) ?? { levels: [] }
+  await page.goto('/e2e/harness/contours.html')
+  await page.waitForFunction(() => 'contours' in window)
+  const plain = { vertices: [...box.vertices], cells: [...box.cells] }
+  const [lost, again] = await page.evaluate(([m, p, l]) => window.contours.widestOfTwo(m, p, l), [
+    plain,
+    [...pressure],
+    levels,
+  ] as const)
+  // the worst case, every level in every slot: the whole span of the pressure
+  expect(lost).toBe(Math.max(...pressure) - Math.min(...pressure))
+  // the same mesh and field on another device: not the lost one's failed read
+  expect(again).toBeCloseTo(widestTetSpan(box.cells, pressure), 3)
+  expect(again).toBeLessThan(lost ?? 0)
+})
+
 test.describe('in the viewer', () => {
   const N = 8
   const TIMES = [0, 60]

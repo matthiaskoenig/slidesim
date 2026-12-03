@@ -41,6 +41,16 @@ export interface ContoursHarness {
   widest(): Promise<number | undefined>
   /** The extractions dispatched on the page (`contourExtractions`). */
   extractions(): { surface: number; cut: number }
+  /**
+   * The widest span of the lines of the same mesh and field on two devices, one after the other:
+   * the first destroyed while its read is pending (its lines bound by the worst case), the second
+   * reading its own.
+   */
+  widestOfTwo(
+    mesh: { vertices: number[]; cells: number[] },
+    pressure: readonly number[],
+    levels: readonly number[],
+  ): Promise<[number | undefined, number | undefined]>
 }
 
 declare global {
@@ -119,5 +129,25 @@ window.contours = {
   async widest() {
     if (!lines) throw new Error('load a mesh first')
     return lines.widestSpan()
+  },
+  async widestOfTwo(plain, pressure, levels) {
+    const vertices = Float64Array.from(plain.vertices)
+    const cells = Uint32Array.from(plain.cells)
+    const field = { pressure: Float64Array.from(pressure), levels }
+    const linesOn = (on: GPUDevice) => {
+      const cutOnly = new GpuSlicer(on, vertices, cells, [])
+      const made = new PressureLines(
+        new Line3dPass(on, canvasFormat(), SAMPLES),
+        cutOnly,
+        { cells },
+        field,
+      )
+      return made
+    }
+    const lost = await acquireDevice()
+    const first = linesOn(lost)
+    lost.destroy()
+    const second = linesOn(await acquireDevice())
+    return [await first.widestSpan(), await second.widestSpan()]
   },
 }

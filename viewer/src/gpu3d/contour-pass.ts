@@ -94,8 +94,14 @@ function pipelinesOf(device: GPUDevice): Pipelines {
   return made
 }
 
-/** The widest span over a tetrahedron of each mesh and field, as the GPU found it (once). */
-const widestOf = new WeakMap<Uint32Array, WeakMap<Float64Array, Promise<number>>>()
+/**
+ * The widest span over a tetrahedron of each mesh and field, as the GPU found it: once per device
+ * (a read of a lost device fails, and a new device reads again).
+ */
+const widestOf = new WeakMap<
+  GPUDevice,
+  WeakMap<Uint32Array, WeakMap<Float64Array, Promise<number>>>
+>()
 
 /**
  * The entries of the table of the edges on a level of `triangles` triangles: a power of two at
@@ -211,19 +217,19 @@ export class PressureLines {
       const most = mostOnTriangles(cpu.triangles, cpu.boundary, field.pressure, field.levels, widen)
       this.surface = this.surfaceLines(gpu, cpu.boundary, most)
     }
+    const bind = (widest: number) => {
+      if (this.destroyed) return
+      this.widestFound = widest
+      this.perSlot = 2 * mostWithin(widest, field.levels, widen)
+      options.onBound?.()
+    }
+    // a read which fails (a device lost meanwhile, whose restore makes the lines again) bounds
+    // the cut by the worst case, the whole span within one tetrahedron: every level in every slot
     this.bound =
       this.levelCount > 0
-        ? this.widest(mesh.cells, field.pressure).then(
-            (widest) => {
-              if (this.destroyed) return
-              this.widestFound = widest
-              this.perSlot = 2 * mostWithin(widest, field.levels, widen)
-              options.onBound?.()
-            },
-            () => {
-              // the device went (its loss rebuilds the lines) or this did: no cut's lines
-            },
-          )
+        ? this.widest(mesh.cells, field.pressure).then(bind, () => {
+            bind(span)
+          })
         : Promise.resolve()
   }
 
@@ -570,14 +576,17 @@ export class PressureLines {
 
   /**
    * The widest span of the field over a tetrahedron of `cells` (the slicer's), found on the GPU:
-   * an atomic max over the tetrahedra and one read; once per mesh and field (`widestOf`).
+   * an atomic max over the tetrahedra and one read; once per device, mesh and field (`widestOf`;
+   * a failed read is forgotten, so that the next lines read again).
    */
   private widest(cells: Uint32Array, pressure: Float64Array): Promise<number> {
-    let byField = widestOf.get(cells)
-    if (!byField) widestOf.set(cells, (byField = new WeakMap()))
+    const { device, slicer } = this
+    let byMesh = widestOf.get(device)
+    if (!byMesh) widestOf.set(device, (byMesh = new WeakMap()))
+    let byField = byMesh.get(cells)
+    if (!byField) byMesh.set(cells, (byField = new WeakMap()))
     const known = byField.get(pressure)
     if (known) return known
-    const { device, slicer } = this
     const params = device.createBuffer({
       label: 'contour spans params',
       size: PARAMS_BYTES,
