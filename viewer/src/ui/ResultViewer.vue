@@ -14,7 +14,8 @@
   `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
   time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
   written. A result with a perfusion offers its steady pressure as a variable (the same at every
-  time: the time bar does not change it), and the probe shows the perfusion at its point.
+  time: the time bar does not change it), and the probe shows the perfusion at its point; a
+  result with fixed properties offers each as a variable the same way (properties.ts).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -71,6 +72,7 @@ import { flowAt } from './flow'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
+import { placementOf, propertyOptions } from './properties'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
@@ -448,7 +450,7 @@ function locate(um: readonly number[]): Hit | undefined {
   return { cell: hit.tet, corners, weights: hit.weights }
 }
 
-// the variables: fields, cell values and the steady pressure of a perfusion
+// the variables: fields, cell values, the steady pressure of a perfusion, the fixed properties
 const layers = computed<LayerOption[]>(() => [
   ...meta.value.fields.map((f) => ({
     key: `field:${f.id}`,
@@ -465,6 +467,7 @@ const layers = computed<LayerOption[]>(() => [
   ...(source.flow
     ? [{ key: 'flow:pressure', kind: 'flow' as const, id: 'pressure', units: PRESSURE_UNITS }]
     : []),
+  ...propertyOptions(source.properties),
 ])
 /** The keys of the variables shown, a panel each, in their order. */
 const selected = ref<string[]>(selectionOf(props.vars, layers.value))
@@ -1300,7 +1303,7 @@ function describe(p: Panel): string {
 /** The probe's rows: the pressure not among them, the probe's perfusion has it. */
 const probeRows = computed<ProbeRow[]>(() =>
   panels.value
-    .filter((p) => !isSteady(p.layer))
+    .filter((p) => p.layer.kind !== 'flow')
     .map((p) => ({
       key: p.key,
       label: labelOf(p.key),
@@ -1530,7 +1533,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :units="unitsOf(p.key)"
           :note="p.rangeNote"
           :iso="is3d && mode === 'iso' ? slotsOf(p.key) : undefined"
-          :averaged="p.layer.kind === 'cells' ? averagedFor : undefined"
+          :averaged="placementOf(p.layer, source.properties) !== 'vertex' ? averagedFor : undefined"
           :steady="isSteady(p.layer)"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />

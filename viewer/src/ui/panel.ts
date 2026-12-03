@@ -8,9 +8,10 @@
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { perTriangle } from '../gpu/geometry'
-import type { LayerId, ResultSource } from '../source/types'
+import type { LayerId, Property, ResultSource } from '../source/types'
 import { extent, frameKey as keyOfFrame, isSteady, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
+import { placementOf } from './properties'
 import { rangeOfAllTimes, resolveRange, round3, unionOf } from './range'
 import type { Scale } from './session'
 import { throttle } from './throttle'
@@ -63,22 +64,25 @@ export function frameKey(layer: Layer | undefined, t: number): string {
   return layer ? keyOfFrame(layer, t) : ''
 }
 
-/** The layer of a key (`field:S`, `cells:protein`, `flow:pressure`). */
+/** The layer of a key (`field:S`, `cells:protein`, `flow:pressure`, `property:zonation`). */
 export function layerOf(key: string): Layer | undefined {
   const [kind, ...id] = key.split(':')
-  return kind === 'field' || kind === 'cells' || kind === 'flow'
+  return kind === 'field' || kind === 'cells' || kind === 'flow' || kind === 'property'
     ? { kind, id: id.join(':') }
     : undefined
 }
 
-/** The value of `values` (of `layer`) at `hit`. */
+/** The value of `values` (of `layer`, among the run's `properties`) at `hit`. */
 export function sample(
   layer: Layer,
   values: Float64Array,
   hit: Hit,
   cellIndex: Int32Array,
+  properties?: readonly Property[],
 ): number {
-  if (layer.kind !== 'cells') return interpolate(hit, values)
+  const placement = placementOf(layer, properties)
+  if (placement === 'vertex') return interpolate(hit, values)
+  if (placement === 'cell') return values[hit.cell] ?? NaN
   const i = cellIndex[hit.cell] ?? -1
   return i < 0 ? NaN : (values[i] ?? NaN)
 }
@@ -101,6 +105,7 @@ export type Panel = ReturnType<typeof createPanel>
 
 function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const { source, loader, cellIndex, written, t } = ctx
+  const placement = placementOf(layer, source.properties)
   // as the session left them for this variable, else viridis over all times
   const kept = ctx.scales[key]
   const colormap = ref<ColormapName>(kept?.colormap ?? 'viridis')
@@ -122,12 +127,16 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const drawnRange = ref('')
   const drawnSlice = ref('')
 
-  /** The values for the canvas: nodal for a field, one per triangle for a cell value. */
+  /**
+   * The values for the canvas: nodal for a field, one per triangle (or tetrahedron) for a cell
+   * value or a property of the cells.
+   */
   const meshValues = computed<MeshValues | undefined>(() => {
     const f = frame.value
     if (!f) return undefined
     const k = frameKey(f.layer, f.t)
-    if (f.layer.kind !== 'cells') return { key: k, kind: 'nodal', data: f.values }
+    if (placement === 'vertex') return { key: k, kind: 'nodal', data: f.values }
+    if (placement === 'cell') return { key: k, kind: 'element', data: f.values }
     return { key: k, kind: 'element', data: perTriangle(cellIndex, f.values) }
   })
 
@@ -183,7 +192,9 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const allExtent = shallowRef<[number, number]>()
   /** The layer whose extents the source stores: none for a steady one. */
   const stored: LayerId | undefined =
-    layer.kind === 'flow' ? undefined : { kind: layer.kind, id: layer.id }
+    layer.kind === 'field' || layer.kind === 'cells'
+      ? { kind: layer.kind, id: layer.id }
+      : undefined
   /** The range over all times is being read. */
   const scanning = ref(false)
   let allController: AbortController | undefined
@@ -243,7 +254,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     const f = frame.value
     const hit = ctx.hoverHit.value
     if (!f || !hit) return undefined
-    const v = sample(f.layer, f.values, hit, cellIndex)
+    const v = sample(f.layer, f.values, hit, cellIndex, source.properties)
     return Number.isNaN(v) ? undefined : v
   })
 
@@ -297,7 +308,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
           let known = samples.get(p.key)
           if (!known) samples.set(p.key, (known = []))
           sampledIn.set(p.key, p.hit.cell)
-          known[k] ??= sample(layer, values, p.hit, cellIndex)
+          known[k] ??= sample(layer, values, p.hit, cellIndex, source.properties)
         }
         if (pending.size === 0) {
           publishSoon.cancel()

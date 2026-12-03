@@ -79,9 +79,18 @@ export function formatTicks(ticks: readonly number[], step: number): string[] {
   return ticks.map((v) => sign(v, group(Math.abs(v).toFixed(decimals))))
 }
 
-/** The units as shown: `um` is µm (`um/s` µm/s). */
+/** The superscripts of the powers of units. */
+const SUPERSCRIPTS: Record<string, string> = { '2': '\u00b2', '3': '\u00b3', '-1': '\u207b\u00b9' }
+
+/**
+ * The units as shown: `um` is µm, a power a superscript and a product a middle dot (`um/s`
+ * µm/s, `mM*um^3` mM·µm³).
+ */
 export function displayUnits(units: string): string {
-  return units.replace(/^um\b/, 'µm')
+  return units
+    .replace(/(^|[*/])um\b/g, '$1µm')
+    .replace(/\^(-1|2|3)\b/g, (_, power: string) => SUPERSCRIPTS[power] ?? `^${power}`)
+    .replace(/\*/g, '\u00b7')
 }
 
 /** The SI prefixes of the mole from atto up, a factor of 1000 apart. */

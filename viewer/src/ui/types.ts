@@ -12,11 +12,13 @@ export interface MeshValues {
 
 /** A variable of the toolbar's choice: a layer of the mesh. */
 export interface LayerOption {
-  /** `field:S`, `cells:protein`, `flow:pressure`. */
+  /** `field:S`, `cells:protein`, `flow:pressure`, `property:zonation`. */
   key: string
-  kind: 'field' | 'cells' | 'flow'
+  kind: 'field' | 'cells' | 'flow' | 'property'
   id: string
   units: string
+  /** What the variable is, in words (a property's description), shown as its hint. */
+  hint?: string
 }
 
 /** A point of the time course of a pinned point. */
