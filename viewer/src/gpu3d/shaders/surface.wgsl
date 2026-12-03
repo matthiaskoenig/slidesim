@@ -79,8 +79,6 @@ const BOUND: f32 = 1e6;
 const ENTRIES: f32 = 256.0;
 
 struct Varyings {
-  // the same in every pipeline of the shader: the shell's colour is drawn where its depth is
-  // that of its depth pass (shell.ts)
   @builtin(position) @invariant position: vec4f,
   @location(0) value: f32,
   @location(1) @interpolate(flat) flat_value: f32,
@@ -90,6 +88,8 @@ struct Varyings {
   @location(4) @interpolate(perspective, sample) removed: f32,
   // the tags drawn of the triangle
   @location(5) @interpolate(flat) walls: u32,
+  // the depth only, no colour: the first draw of a side of the shell (instance 1, shell.ts)
+  @location(6) @interpolate(flat) depth_only: u32,
 }
 
 fn vertex_at(v: u32) -> vec3f {
@@ -145,8 +145,10 @@ fn vary(i: u32) -> Varyings {
 }
 
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> Varyings {
-  return vary(i);
+fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> Varyings {
+  var out = vary(i);
+  out.depth_only = instance;
+  return out;
 }
 
 // the clip position of the picks' target for `position` of the canvas (`Pick`)
@@ -167,7 +169,8 @@ fn fs(in: Varyings) -> @location(0) vec4f {
   if (u.clip_side != 0.0 && in.removed >= 0.0) {
     discard;
   }
-  if (in.valid == 0u) {
+  // transparent: premultiplied, the colour there stays as it is
+  if (in.valid == 0u || in.depth_only != 0u) {
     return vec4f(0.0);
   }
   let t = clamp(select(in.value, in.flat_value, u.per_cell == 1u), 0.0, 1.0);
