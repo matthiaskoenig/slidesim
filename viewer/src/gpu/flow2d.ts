@@ -6,19 +6,25 @@
 // spaced inside the range of the pressure over the whole mesh, its ends left out (a level at the
 // lowest or the highest pressure is a point or a border, not a line), by marching triangles: a
 // vertex at or above a level counts as above, a triangle with vertices on both sides gives the
-// segment between the crossings of its two edges which change sides (linear along them). So a
-// level through a vertex gives no dot and one along an edge gives that edge once. The levels are
-// those of the whole mesh on every slice, so that a line keeps its level as the plane moves.
+// segment between the crossings of its two edges which change sides (linear along them, a
+// crossing at a vertex exactly that vertex). So a level through a vertex gives no dot. An edge
+// whose two vertices lie on a level is that level's line along it, given once for the two
+// triangles beside it (a ridge, a valley or a slope alike); a triangle all on the level gives
+// none. The levels are those of the whole mesh on every slice, so that a line keeps its level as
+// the plane moves.
 //
 // Flow arrows: their feet on a square grid in um anchored at the origin (`ARROW_SPACING`, doubled
 // while the box of the picture holds more than `ARROW_MAX_FEET` of its points), each in the
-// triangle it lies in, with that triangle's velocity (the cell's, in-plane on a slice); a foot
-// off the mesh or of a zero velocity has none. The grid is thinned by powers of two as the view
-// zooms out (`arrowLevel`): level k keeps the points whose two indices are multiples of 2^k, at
-// least `ARROW_MIN_PX` CSS px apart on the screen. The feet are sorted coarsest level first, so
-// that the arrows of a level are a prefix (`counts`), and an arrow stays where it is when the
-// level changes. An arrow's length is a·ln(1 + |v|/v0) um: v0 a share of the fastest speed of the
-// mesh, a such that the fastest arrow is a share of the spacing shown (`ARROW_LENGTH`).
+// triangle it lies in, with that triangle's velocity (the cell's; on a slice its direction in the
+// plane, its speed the cell's whole speed); a foot off the mesh or of no velocity in the picture
+// has none. The grid is thinned by powers of two as the view zooms out (`arrowLevel`): level k
+// keeps the points whose two indices are multiples of 2^k, at least `ARROW_MIN_PX` CSS px apart on
+// the screen. The feet are sorted coarsest level first, so that the arrows of a level are a prefix
+// (`counts`), and an arrow stays where it is when the level changes. An arrow's length is
+// a·ln(1 + |v|/v0) um: v0 a share of the fastest speed of the mesh, a such that the fastest arrow
+// is a share of the spacing shown (`ARROW_LENGTH`). An arrow is centred on its foot and kept
+// inside the mesh: no longer than twice the distance from its foot to the mesh's border along it,
+// forwards or backwards, whichever is nearer (`reach`); a foot on the border has none.
 import type { Flow } from '../source/types'
 import { pictureSign, type SlicePlane } from '../slice/plane'
 import { planeAxes, sliceTets, sliceValues } from '../slice/slice'
@@ -59,8 +65,17 @@ export interface ArrowScale {
 export interface ArrowFeet {
   /** The spacing of the grid at level 0, um. */
   spacing: number
-  /** `[n, 4]` x, y (um, the picture's), vx, vy (um/s): the coarsest level first. */
+  /**
+   * `[n, 4]` x, y (um, the picture's), vx, vy (um/s, the velocity in the picture): the coarsest
+   * level first.
+   */
   feet: Float64Array
+  /**
+   * `[n, 2]` of each foot: its speed (um/s, the cell's whole speed), and its reach (um): the
+   * distance from it to the mesh's border along its arrow, forwards or backwards, whichever is
+   * nearer, Infinity beyond half the longest arrow it can have.
+   */
+  extra: Float64Array
   /** `[ARROW_LEVELS + 1]` the feet of level k or coarser: the first `counts[k]`. */
   counts: Uint32Array
 }
@@ -86,6 +101,8 @@ export interface PlaneFlow {
   pressure: Float64Array
   /** `[q, 2]` the in-plane velocity of each triangle in the picture's axes, um/s. */
   velocity: Float64Array
+  /** `[q]` the whole speed of each triangle's cell, um/s. */
+  speed: Float64Array
 }
 
 /** `n` levels evenly spaced inside `lo` to `hi`, the ends left out; none without a range. */
@@ -108,6 +125,9 @@ export function contourSegments(
   const out: number[] = []
   const corner = [0, 0, 0]
   const value = [0, 0, 0]
+  const V = points.length / 2
+  /** The edges along a level given already: (level, lower vertex, higher vertex). */
+  const along = new Set<number>()
   for (let t = 0; t + 2 < triangles.length; t += 3) {
     let lo = Infinity
     let hi = -Infinity
@@ -120,8 +140,28 @@ export function contourSegments(
       hi = Math.max(hi, x)
     }
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue
-    for (const level of levels) {
+    for (let k = 0; k < levels.length; k++) {
+      const level = levels[k] ?? NaN
       if (level < lo || level > hi) continue
+      const on = value.filter((v) => v === level).length
+      // all on the level: an area, not a line
+      if (on === 3) continue
+      if (on === 2) {
+        // the edge of the two: the line along it, once for both its triangles
+        const c = value.findIndex((v) => v !== level)
+        const a = corner[(c + 1) % 3] ?? 0
+        const b = corner[(c + 2) % 3] ?? 0
+        const key = (Math.min(a, b) * V + Math.max(a, b)) * levels.length + k
+        if (along.has(key)) continue
+        along.add(key)
+        out.push(
+          points[2 * a] ?? 0,
+          points[2 * a + 1] ?? 0,
+          points[2 * b] ?? 0,
+          points[2 * b + 1] ?? 0,
+        )
+        continue
+      }
       let crossings = 0
       let x0 = 0
       let y0 = 0
@@ -133,10 +173,13 @@ export function contourSegments(
         const s = (level - a) / (b - a)
         const pa = corner[c] ?? 0
         const pb = corner[d] ?? 0
+        // a crossing at a vertex is that vertex exactly: no segment of rounding errors
         const ax = points[2 * pa] ?? 0
         const ay = points[2 * pa + 1] ?? 0
-        const x = ax + s * ((points[2 * pb] ?? 0) - ax)
-        const y = ay + s * ((points[2 * pb + 1] ?? 0) - ay)
+        const bx = points[2 * pb] ?? 0
+        const by = points[2 * pb + 1] ?? 0
+        const x = s <= 0 ? ax : s >= 1 ? bx : ax + s * (bx - ax)
+        const y = s <= 0 ? ay : s >= 1 ? by : ay + s * (by - ay)
         if (crossings === 0) {
           x0 = x
           y0 = y
@@ -192,20 +235,101 @@ function levelOf(i: number): number {
 }
 
 /**
+ * The triangle across each edge of `triangles` (`[q, 3]`): `[q, 3]`, that across the edge from
+ * corner c to corner c + 1, -1 on the border.
+ */
+export function neighbours(triangles: Uint32Array, vertices: number): Int32Array {
+  const across = new Int32Array(triangles.length).fill(-1)
+  const open = new Map<number, number>()
+  for (let e = 0; e < triangles.length; e++) {
+    const t = e - (e % 3)
+    const a = triangles[e] ?? 0
+    const b = triangles[t + ((e - t + 1) % 3)] ?? 0
+    const key = Math.min(a, b) * vertices + Math.max(a, b)
+    const other = open.get(key)
+    if (other === undefined) {
+      open.set(key, e)
+    } else {
+      across[e] = (other - (other % 3)) / 3
+      across[other] = t / 3
+      open.delete(key)
+    }
+  }
+  return across
+}
+
+/**
+ * The distance (um) from (`px`, `py`), in triangle `t`, along the unit direction (`dx`, `dy`) to
+ * the border of the triangles, walking from triangle to triangle across the edges the ray leaves
+ * by; Infinity once it passes `cap`.
+ */
+export function toBorder(
+  points: Float64Array,
+  triangles: Uint32Array,
+  across: Int32Array,
+  start: number,
+  [px, py]: readonly [number, number],
+  [dx, dy]: readonly [number, number],
+  cap: number,
+): number {
+  let t = start
+  let travelled = 0
+  // a walk crosses each triangle once; the bound only guards against a broken mesh
+  for (let step = 0; step <= triangles.length; step++) {
+    const corners = [0, 1, 2].map((c) => triangles[3 * t + c] ?? 0)
+    const xy = corners.map((v) => [points[2 * v] ?? 0, points[2 * v + 1] ?? 0] as const)
+    const [a, b, c] = xy as [
+      readonly [number, number],
+      readonly [number, number],
+      readonly [number, number],
+    ]
+    const orientation = Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    let exit = Infinity
+    let edge = -1
+    for (let k = 0; k < 3; k++) {
+      const [ax, ay] = xy[k] ?? [0, 0]
+      const [bx, by] = xy[(k + 1) % 3] ?? [0, 0]
+      const ex = bx - ax
+      const ey = by - ay
+      // the ray leaves through edges whose outward normal faces it
+      if (orientation * (ey * dx - ex * dy) <= 0) continue
+      const denominator = dx * ey - dy * ex
+      const s = ((ax - px) * ey - (ay - py) * ex) / denominator
+      if (s < exit) {
+        exit = s
+        edge = k
+      }
+    }
+    if (edge < 0) return travelled
+    travelled = Math.max(exit, travelled)
+    if (travelled >= cap) return Infinity
+    const next = across[3 * t + edge] ?? -1
+    if (next < 0) return travelled
+    t = next
+  }
+  return travelled
+}
+
+/**
  * The feet of the arrows on the grid of `spacing` over the triangles `[q, 3]` of `points`
- * `[p, 2]`, each with the velocity of its triangle (`velocity` `[q, 2]`); those off the triangles
- * or of a velocity of zero (or not finite) left out.
+ * `[p, 2]`, each with the velocity of its triangle in the picture (`velocity` `[q, 2]`) and the
+ * triangle's speed (`speed` `[q]`, by default that of the velocity), and its reach; those off the
+ * triangles or without a direction (a velocity in the picture of zero, or not finite) left out.
  */
 export function arrowFeet(
   points: Float64Array,
   triangles: Uint32Array,
   velocity: Float64Array,
   spacing: number,
+  speed?: Float64Array,
 ): ArrowFeet {
   const counts = new Uint32Array(ARROW_LEVELS + 1)
-  if (triangles.length < 3) return { spacing, feet: new Float64Array(), counts }
+  if (triangles.length < 3) {
+    return { spacing, feet: new Float64Array(), extra: new Float64Array(), counts }
+  }
   const box = bounds(points)
   const locator = new Locator({ vertices: points, cells: triangles })
+  const across = neighbours(triangles, points.length / 2)
   const [i0, i1] = gridRange(box.min[0], box.max[0], spacing)
   const [j0, j1] = gridRange(box.min[1], box.max[1], spacing)
   const found: number[] = []
@@ -221,7 +345,15 @@ export function arrowFeet(
       const vy = velocity[2 * hit.cell + 1] ?? NaN
       if (!Number.isFinite(vx) || !Number.isFinite(vy) || (vx === 0 && vy === 0)) continue
       const level = Math.min(levelOf(i), lj)
-      found.push(x, y, vx, vy, level)
+      const norm = Math.hypot(vx, vy)
+      const v = speed ? (speed[hit.cell] ?? NaN) : norm
+      if (!Number.isFinite(v)) continue
+      // half the longest arrow of the foot's coarsest level: no need to look further
+      const cap = 0.5 * ARROW_LENGTH.longest * spacing * 2 ** level
+      const dir = [vx / norm, vy / norm] as const
+      const forwards = toBorder(points, triangles, across, hit.cell, [x, y], dir, cap)
+      const back = toBorder(points, triangles, across, hit.cell, [x, y], [-dir[0], -dir[1]], cap)
+      found.push(x, y, vx, vy, v, Math.min(forwards, back), level)
       perLevel[level] = (perLevel[level] ?? 0) + 1
     }
   }
@@ -234,13 +366,15 @@ export function arrowFeet(
   // the feet of level k go after those of the coarser levels
   const next = Uint32Array.from({ length: ARROW_LEVELS + 1 }, (_, k) => counts[k + 1] ?? 0)
   const feet = new Float64Array(4 * sum)
-  for (let f = 0; f < found.length; f += 5) {
-    const level = found[f + 4] ?? 0
+  const extra = new Float64Array(2 * sum)
+  for (let f = 0; f < found.length; f += 7) {
+    const level = found[f + 6] ?? 0
     const at = next[level] ?? 0
     next[level] = at + 1
     feet.set(found.slice(f, f + 4), 4 * at)
+    extra.set(found.slice(f + 4, f + 6), 2 * at)
   }
-  return { spacing, feet, counts }
+  return { spacing, feet, extra, counts }
 }
 
 /**
@@ -275,7 +409,8 @@ export function arrowLength(speed: number, scale: ArrowScale): number {
 /**
  * The perfusion `flow` of a tetrahedral mesh on `plane`: the CPU's slice (slice.ts, the GPU's
  * oracle) in the picture's coordinates, the pressure at its points, and the velocity of each
- * triangle's tetrahedron on the plane's two axes (the second one's sign that of the picture).
+ * triangle's tetrahedron on the plane's two axes (the second one's sign that of the picture) and
+ * its whole speed.
  */
 export function sliceFlow(
   mesh: { vertices: Float64Array; cells: Uint32Array },
@@ -289,16 +424,20 @@ export function sliceFlow(
   const [u, w] = planeAxes(plane.axis)
   const q = slice.tet.length
   const velocity = new Float64Array(2 * q)
+  const speed = new Float64Array(q)
   for (let k = 0; k < q; k++) {
     const c = 3 * (slice.tet[k] ?? 0)
-    velocity[2 * k] = flow.velocity[c + u] ?? NaN
-    velocity[2 * k + 1] = sign * (flow.velocity[c + w] ?? NaN)
+    const v = [0, 1, 2].map((a) => flow.velocity[c + a] ?? NaN)
+    velocity[2 * k] = v[u] ?? NaN
+    velocity[2 * k + 1] = sign * (v[w] ?? NaN)
+    speed[k] = Math.hypot(...v)
   }
   return {
     points,
     triangles: slice.triangles,
     pressure: sliceValues(slice, flow.pressure),
     velocity,
+    speed,
   }
 }
 
@@ -332,12 +471,15 @@ export function flowGeometry(
         triangles: mesh.cells,
         pressure: flow.pressure,
         velocity: flow.velocity,
+        speed: Float64Array.from({ length: mesh.cells.length / 3 }, (_, c) =>
+          Math.hypot(flow.velocity[2 * c] ?? NaN, flow.velocity[2 * c + 1] ?? NaN),
+        ),
       }
   const spacing = arrowSpacing(bounds(picture.points))
   return {
     lines: contourSegments(picture.points, picture.triangles, picture.pressure, levels),
     levels,
-    arrows: arrowFeet(picture.points, picture.triangles, picture.velocity, spacing),
+    arrows: arrowFeet(picture.points, picture.triangles, picture.velocity, spacing, picture.speed),
     vmax: maxSpeed(flow.velocity, plane ? 3 : 2),
   }
 }

@@ -184,7 +184,8 @@ each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, i
 
 - **Pressure lines**: the contours of the pressure at 10 levels evenly spaced inside its range
   over the whole mesh (the lowest and the highest left out), white over a soft dark halo, thinner
-  than the outlines of the tags. They are those of the P1 pressure exactly (marching triangles);
+  than the outlines of the tags. They are those of the P1 pressure exactly (marching triangles: a
+  level through a vertex passes through it exactly, a level along an edge is drawn along it once);
   on a slice, of the pressure on its plane, at the same levels on every plane. The legend says the
   step between two levels ("Pressure lines every 72.7 Pa").
 - **Flow arrows**: an arrow of the velocity of the cell at each point of a square grid in µm,
@@ -192,16 +193,23 @@ each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, i
   anchored at the origin, so that the arrows stay where they are as the view moves. Zoomed out, the
   grid is thinned by powers of two: every second point in each direction, every fourth, and so on,
   the finest which keeps the arrows at least 24 CSS px apart on the screen; zooming in brings the
-  arrows between them back. On a slice, the arrows of the velocity's components in the plane. An
-  arrow's length is a·ln(1 + |v|/v₀) µm: v₀ a hundredth of the fastest speed of the mesh, a such
-  that the fastest arrow is 0.8 of the spacing of the arrows shown, both in the legend with the
-  colours of the speeds, from 0 to the fastest of the mesh (magma's red to its light yellow), each
-  arrow in a dark halo. A point of speed 0, or off the mesh, has none. **Arrows opacity** fades
-  them.
+  arrows between them back. An arrow is centred on its point. Its length is a·ln(1 + |v|/v₀) µm of
+  the cell's speed |v|: v₀ a hundredth of the fastest speed of the mesh, a such that the fastest
+  arrow is 0.8 of the spacing of the arrows shown, both in the legend with the colours of the
+  speeds, from 0 to the fastest of the mesh (magma's red to its light yellow), each arrow in a dark
+  halo. An arrow stays inside the mesh: it is at most twice as long as the distance from its point
+  to the mesh's border along it, forwards or backwards, whichever is nearer, so that a point on the
+  border has none. A point of speed 0, or off the mesh, has none. On a slice, an arrow points along
+  the velocity's components in the plane, while its colour and length are those of the cell's whole
+  speed ("Flow speed" in the legend): a flow across the plane draws a short arrow of its direction
+  in the plane, at the colour of its speed, and a flow straight across it none. **Arrows opacity**
+  fades them.
 
 Their geometry is made off the page's thread once per result (the perfusion does not change with
-time), on a slice once per plane; a draw resolves once they are on the screen. Off, nothing of
-them is drawn. They are in the URL (`?plines=1`, `?arrows=1`, `?aop=`).
+time), on a slice once per plane; a draw resolves once they are on the screen. While the slice is
+moved, a frame draws the lines and arrows of the plane it shows, never those of the plane it is
+moving to, as long as their geometry is kept (the last four planes). Off, nothing of them is drawn.
+They are in the URL (`?plines=1`, `?arrows=1`, `?aop=`).
 
 ## 3D results
 

@@ -15,7 +15,9 @@ import {
   flowGeometry,
   maxSpeed,
   pressureLevels,
+  neighbours,
   sliceFlow,
+  toBorder,
 } from '../src/gpu/flow2d'
 
 /** `a[i]`, NaN past its end. */
@@ -99,6 +101,70 @@ describe('the pressure lines (marching triangles)', () => {
     }
     // the border column and the middle one, each once
     expect(along).toBeCloseTo(2 * HEIGHT, 9)
+  })
+
+  test('a_level_through_a_vertex_crosses_it_exactly', () => {
+    // a fan about a vertex at the level, its neighbours on either side, at coordinates which do
+    // not round evenly: each line through the centre ends at it bitwise, none of a rounding error
+    const centre = [0.1 + 1 / 3, 0.7 - 1 / 7]
+    const ring = 7
+    const points = [...centre]
+    const values = [5]
+    for (let k = 0; k < ring; k++) {
+      const angle = (2 * Math.PI * k) / ring + 0.3
+      points.push(at(centre, 0) + 0.37 * Math.cos(angle), at(centre, 1) + 0.41 * Math.sin(angle))
+      values.push(k % 3 === 0 ? 5 : k % 2 === 0 ? 3.3 + k / 10 : 6.1 + k / 9)
+    }
+    const triangles: number[] = []
+    for (let k = 0; k < ring; k++) triangles.push(0, 1 + k, 1 + ((k + 1) % ring))
+    const segments = contourSegments(
+      Float64Array.from(points),
+      Uint32Array.from(triangles),
+      Float64Array.from(values),
+      [5],
+    )
+    expect(segments.length).toBeGreaterThan(0)
+    for (let s = 0; s < segments.length; s += 4) {
+      const ends = [0, 2].map((k) => [at(segments, s + k), at(segments, s + k + 1)])
+      const [a = [0, 0], b = [0, 0]] = ends
+      expect(Math.hypot(at(b, 0) - at(a, 0), at(b, 1) - at(a, 1))).toBeGreaterThan(1e-6)
+      for (const end of ends) {
+        if (Math.hypot(at(end, 0) - at(centre, 0), at(end, 1) - at(centre, 1)) < 1e-6) {
+          expect(end).toEqual(centre)
+        }
+      }
+    }
+  })
+
+  test('a_level_at_a_vertex_with_both_neighbours_below_gives_no_dot', () => {
+    // the crossing of the edge into the vertex (s = 1) and of the edge out of it (s = 0): the
+    // vertex both times, bitwise (a + (b - a) is not b in f64 here)
+    const [a, b] = [1 / 37, 24 / 41]
+    expect(a + (b - a)).not.toBe(b)
+    const points = Float64Array.of(b, b, a, 0.1, a, 0.7)
+    const segments = contourSegments(points, Uint32Array.of(0, 1, 2), Float64Array.of(5, 1, 2), [5])
+    expect(Array.from(segments)).toEqual([])
+  })
+
+  test('a_level_along_an_edge_is_drawn_once_whatever_is_beside_it', () => {
+    // a and b on the level, c and d the third vertices of the two triangles beside their edge
+    const points = Float64Array.of(0, 0, 1, 0, 0.5, 1, 0.5, -1)
+    const triangles = Uint32Array.of(0, 1, 2, 1, 0, 3)
+    for (const [c, d] of [
+      [1, 2], // a ridge: both below
+      [9, 8], // a valley: both above
+      [1, 9], // a slope
+    ] as const) {
+      const segments = contourSegments(points, triangles, Float64Array.of(5, 5, c, d), [5])
+      expect(Array.from(segments)).toHaveLength(4)
+      expect([at(segments, 1), at(segments, 3)]).toEqual([0, 0])
+      expect([
+        Math.min(at(segments, 0), at(segments, 2)),
+        Math.max(at(segments, 0), at(segments, 2)),
+      ]).toEqual([0, 1])
+    }
+    // a triangle all on the level: an area, no line
+    expect(contourSegments(points, triangles, Float64Array.of(5, 5, 5, 1), [5])).toHaveLength(4)
   })
 
   test('a_triangle_without_a_finite_value_has_no_line', () => {
@@ -192,6 +258,54 @@ describe('the feet of the flow arrows', () => {
   })
 })
 
+describe('the arrows kept inside the mesh', () => {
+  const points = Float64Array.of(0, 0, 100, 0, 0, 100, 100, 100)
+  const triangles = Uint32Array.of(0, 1, 2, 1, 3, 2)
+  const across = neighbours(triangles, 4)
+
+  test('the_neighbours_across_the_edges', () => {
+    // the diagonal 1-2 is shared, the rest is border
+    expect(Array.from(across)).toEqual([-1, 1, -1, -1, -1, 0])
+  })
+
+  test('the_distance_to_the_border_along_a_ray_across_triangles', () => {
+    const far = Infinity
+    // from (25, 25) in the first triangle, right through the diagonal into the second: 75
+    expect(toBorder(points, triangles, across, 0, [25, 25], [1, 0], far)).toBeCloseTo(75, 12)
+    expect(toBorder(points, triangles, across, 0, [25, 25], [-1, 0], far)).toBeCloseTo(25, 12)
+    const d = Math.SQRT1_2
+    expect(toBorder(points, triangles, across, 0, [25, 25], [d, d], far)).toBeCloseTo(
+      75 * Math.SQRT2,
+      9,
+    )
+    expect(toBorder(points, triangles, across, 0, [25, 25], [-d, -d], far)).toBeCloseTo(
+      25 * Math.SQRT2,
+      9,
+    )
+    // on the border, facing out: nothing
+    expect(toBorder(points, triangles, across, 0, [0, 50], [-1, 0], far)).toBe(0)
+    // beyond the cap: unbounded
+    expect(toBorder(points, triangles, across, 0, [25, 25], [1, 0], 30)).toBe(Infinity)
+  })
+
+  test('a_foot_on_the_border_has_no_reach_one_inside_its_nearer_distance', () => {
+    // 50 um apart over the square: the border's feet reach 0, the centre's (level 1 at least:
+    // its cap 0.4 * 50 * 2 = 40 um) is 50 um from the border both ways
+    const velocity = Float64Array.of(1, 0, 1, 0)
+    const { feet, extra } = arrowFeet(points, triangles, velocity, 50)
+    expect(feet.length / 4).toBe(9)
+    for (let f = 0; f < feet.length / 4; f++) {
+      const [x, y] = [at(feet, 4 * f), at(feet, 4 * f + 1)]
+      const reach = at(extra, 2 * f + 1)
+      expect(at(extra, 2 * f)).toBe(1)
+      if (x === 50 && y === 50) expect(reach).toBe(Infinity)
+      else if (x === 0 || x === 100) expect(reach).toBe(0)
+      // on the top and bottom border, along it: 50 um each way, within the cap of level 0 (20)
+      else expect(reach).toBe(Infinity)
+    }
+  })
+})
+
 describe('the length of an arrow', () => {
   test('a_log_of_the_speed_the_fastest_a_stated_share_of_the_spacing', () => {
     const scale = arrowScale(50, 40) ?? { a: NaN, v0: NaN }
@@ -241,6 +355,13 @@ describe('the perfusion on the slice of a 3D result', () => {
     // across y: (x, -z)
     const y = sliceFlow(BOX, flow, { axis: 1, position: 300 })
     expect([y.velocity[0], y.velocity[1]]).toEqual([1, -3])
+    // the speed is the cell's whole speed: the arrows' colour and length
+    for (const cut of [z, x, y]) for (const v of cut.speed) expect(v).toBe(Math.hypot(1, 2, 3))
+    const feet = flowGeometry(BOX, flow, { axis: 0, position: 300 }).arrows
+    expect(feet.extra.length).toBe((2 * feet.feet.length) / 4)
+    for (let f = 0; f < feet.extra.length / 2; f++) {
+      expect(at(feet.extra, 2 * f)).toBe(Math.hypot(1, 2, 3))
+    }
   })
 
   test('the_pressure_of_the_cut_and_its_lines_where_the_plane_has_them', () => {

@@ -29,6 +29,7 @@ self.onmessage = (e: MessageEvent<FlowRequest>) => {
         transfer: [
           geometry.lines.buffer,
           geometry.arrows.feet.buffer,
+          geometry.arrows.extra.buffer,
           geometry.arrows.counts.buffer,
         ],
       },

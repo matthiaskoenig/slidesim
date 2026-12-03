@@ -2,9 +2,11 @@
 // around the arrow in device pixels, in which the fragment stage draws the arrow by its distance
 // to it: a shaft (a box) and a head (a triangle), coloured by speed, inside a dark halo, each
 // pixel's coverage from that distance (a box filter of one pixel). One arrow is one shape, so its
-// shaft and head never blend twice where they meet. The length is a * ln(1 + |v| / v0) um,
-// turned into device px by the view; a foot of speed 0, or an arrow shorter than half a device
-// pixel, draws nothing.
+// shaft and head never blend twice where they meet. It points along the velocity in the picture,
+// its length is a * ln(1 + |v| / v0) um of the cell's speed |v| (the colour's too), at most twice
+// the foot's reach (the mesh's border: flow2d.ts), centred on the foot, turned into device px by
+// the view; a foot without a direction, or an arrow shorter than half a device pixel, draws
+// nothing.
 struct Uniforms {
   // clip = (position - offset) * scale, position relative to the scene's centre (view.ts)
   scale: vec2f,
@@ -35,7 +37,8 @@ struct Uniforms {
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
-// per foot: x, y relative to the scene's centre (um), vx, vy (um/s)
+// per foot, two: x, y relative to the scene's centre (um), vx, vy (um/s, in the picture); its
+// speed (um/s), its reach (um), two unused
 @group(0) @binding(1) var<storage, read> feet: array<vec4f>;
 @group(0) @binding(2) var colormap: texture_2d<f32>;
 @group(0) @binding(3) var colormap_sampler: sampler;
@@ -60,16 +63,19 @@ const CORNERS = array<vec2f, 6>(
 @vertex
 fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) foot_index: u32) -> Varyings {
   var out: Varyings;
-  let foot = feet[foot_index];
-  let speed = length(foot.zw);
+  let foot = feet[2u * foot_index];
+  let extra = feet[2u * foot_index + 1u];
+  let speed = extra.x;
+  let in_plane = length(foot.zw);
   let half_viewport = 0.5 * u.viewport;
-  // device px, y up (as clip space)
-  let p0 = (foot.xy - u.offset) * u.scale * half_viewport;
-  let along_um = select(vec2f(0.0), foot.zw / speed, speed > 0.0) * u.a * log(1.0 + speed / u.v0);
-  let p1 = (foot.xy + along_um - u.offset) * u.scale * half_viewport;
+  let length_um = min(u.a * log(1.0 + speed / u.v0), 2.0 * extra.y);
+  let half_um = select(vec2f(0.0), foot.zw / in_plane, in_plane > 0.0) * 0.5 * length_um;
+  // device px, y up (as clip space): from the tail to the tip, centred on the foot
+  let p0 = (foot.xy - half_um - u.offset) * u.scale * half_viewport;
+  let p1 = (foot.xy + half_um - u.offset) * u.scale * half_viewport;
   let d = p1 - p0;
   let len = length(d);
-  if (speed <= 0.0 || len < 0.5) {
+  if (speed <= 0.0 || in_plane <= 0.0 || len < 0.5) {
     // nothing to draw: a quad of no area, outside the canvas
     out.position = vec4f(2.0, 2.0, 0.0, 1.0);
     return out;

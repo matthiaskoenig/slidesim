@@ -122,8 +122,18 @@ onMounted(async () => {
   renderer.on('lost', () => (lost.value = true))
   renderer.on('restored', () => (lost.value = false))
   // the view follows the canvas's size (a fitted one fits again): so do the markers
-  renderer.on('resize', placeMarkers)
   const r = renderer
+  renderer.on('resize', () => {
+    placeMarkers()
+    // the renderer draws the new size (a fitted view at a new zoom, maybe another level of the
+    // arrows): the legend follows once it is on the screen; a failure is the draw's own to report
+    r.draw().then(
+      () => {
+        if (alive) reportFlow(r)
+      },
+      () => undefined,
+    )
+  })
   renderer.on('slide', () => {
     emit('slide', r.slideState())
   })

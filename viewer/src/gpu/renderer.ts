@@ -701,6 +701,8 @@ class WebGPURenderer implements Renderer {
     }
     gpu.mesh.encode(pass, view, this.opacity)
     gpu.edges?.encode(pass, 0, view, viewport, dpr)
+    // the lines and arrows of the picture shown: on a slice, of the plane the slicer drew
+    this.flow.setShown(slice ? slice.slicer.drawable() : undefined)
     this.flow.encodeLines(pass, this.view, viewport, dpr)
     const tags = this.tags.flatMap((name) => gpu.tags.get(name) ?? [])
     const styles = Math.max(0, ...tags.map((layer) => layer.styles))

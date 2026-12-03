@@ -2,8 +2,11 @@
 // the renderers of the page: one worker per mesh and perfusion while a renderer holds them, which
 // gets the mesh once and then makes the geometry of each picture asked for (the 2D mesh, or the
 // slice of a 3D one by a plane). A 2D result's geometry is made once (the perfusion is steady), a
-// slice's once per plane; the last few are kept. One picture is made at a time: of those asked
-// for while it is made, only the newest is made next, the others resolve to undefined.
+// slice's once per plane; the last few are kept. One picture is made at a time, the others asked
+// for wait in turn, those of one picture together. Each asker (a renderer) waits for one picture
+// at most: a newer one it asks for passes over its older one (resolved to undefined), so that a
+// slice dragged makes only the planes it rests on, while two renderers which ask for two pictures
+// are both served.
 import type { SlicePlane } from '../slice/plane'
 import type { Flow, Mesh } from '../source/types'
 import type { FlowGeometry } from './flow2d'
@@ -15,10 +18,10 @@ const KEPT = 4
 /** The geometry of a mesh's perfusion, shared. */
 export interface FlowShare {
   /**
-   * The geometry of the 2D mesh (no plane) or of the slice by `plane`; undefined when a newer
-   * picture was asked for before this one was made.
+   * The geometry of the 2D mesh (no plane) or of the slice by `plane`, for `asker`; undefined
+   * when `asker` asked for another picture before this one was made.
    */
-  geometry(plane: SlicePlane | undefined): Promise<FlowGeometry | undefined>
+  geometry(plane: SlicePlane | undefined, asker: object): Promise<FlowGeometry | undefined>
   /** The geometry of `plane` once made, without asking for it. */
   made(plane: SlicePlane | undefined): FlowGeometry | undefined
 }
@@ -30,6 +33,7 @@ export function pictureKey(plane: SlicePlane | undefined): string {
 
 interface Waiting {
   key: string
+  asker: object
   plane: SlicePlane | undefined
   resolve: (g: FlowGeometry | undefined) => void
   reject: (error: Error) => void
@@ -39,9 +43,9 @@ class Share implements FlowShare {
   holders = 0
   private worker: Worker | undefined
   private readonly kept = new Map<string, FlowGeometry>()
-  /** The picture being made, and the newest asked for since. */
+  /** The picture being made, and those asked for since, in turn, by their keys. */
   private running: { id: number; waiting: Waiting[] } | undefined
-  private next: Waiting[] = []
+  private readonly next = new Map<string, Waiting[]>()
   private ids = 0
 
   constructor(
@@ -53,20 +57,27 @@ class Share implements FlowShare {
     return this.kept.get(pictureKey(plane))
   }
 
-  geometry(plane: SlicePlane | undefined): Promise<FlowGeometry | undefined> {
+  geometry(plane: SlicePlane | undefined, asker: object): Promise<FlowGeometry | undefined> {
     const key = pictureKey(plane)
     const kept = this.kept.get(key)
     if (kept) return Promise.resolve(kept)
     return new Promise((resolve, reject) => {
-      const request = { key, plane, resolve, reject }
+      const request = { key, asker, plane, resolve, reject }
+      // the asker's older picture, not made yet, is passed over
+      for (const [other, waiting] of this.next) {
+        if (other === key) continue
+        const passed = waiting.filter((w) => w.asker === asker)
+        if (passed.length === 0) continue
+        const left = waiting.filter((w) => w.asker !== asker)
+        if (left.length > 0) this.next.set(other, left)
+        else this.next.delete(other)
+        for (const w of passed) w.resolve(undefined)
+      }
       if (this.running?.waiting[0]?.key === key) {
         this.running.waiting.push(request)
         return
       }
-      // an older picture asked for is passed over
-      const passed = this.next.filter((w) => w.key !== key)
-      this.next = [...this.next.filter((w) => w.key === key), request]
-      for (const w of passed) w.resolve(undefined)
+      this.next.set(key, [...(this.next.get(key) ?? []), request])
       if (!this.running) this.start()
     })
   }
@@ -74,14 +85,19 @@ class Share implements FlowShare {
   destroy(): void {
     this.worker?.terminate()
     this.worker = undefined
-    for (const w of [...(this.running?.waiting ?? []), ...this.next]) w.resolve(undefined)
+    for (const w of this.all()) w.resolve(undefined)
     this.running = undefined
-    this.next = []
+    this.next.clear()
+  }
+
+  /** The requests waiting, those of the picture being made first. */
+  private all(): Waiting[] {
+    return [...(this.running?.waiting ?? []), ...[...this.next.values()].flat()]
   }
 
   private start(): void {
-    const waiting = this.next
-    this.next = []
+    const [key, waiting] = this.next.entries().next().value ?? ['', []]
+    this.next.delete(key)
     const first = waiting[0]
     if (!first) return
     const id = ++this.ids
@@ -141,11 +157,11 @@ class Share implements FlowShare {
 
   /** The worker failed: what waits rejects; the next ask starts a new one. */
   private fail(error: Error): void {
-    const waiting = [...(this.running?.waiting ?? []), ...this.next]
+    const waiting = this.all()
     this.worker?.terminate()
     this.worker = undefined
     this.running = undefined
-    this.next = []
+    this.next.clear()
     for (const w of waiting) w.reject(error)
   }
 }

@@ -3,6 +3,7 @@
 // tests through `window.flowHarness`, beside the CPU's geometry (flow2d.ts), the oracle.
 import { flowGeometry } from '../../src/gpu/flow2d'
 import { createRenderer, type FlowKey, type Renderer } from '../../src/gpu/renderer'
+import { locateTet } from '../../src/slice/locate3d'
 import type { SlicePlane } from '../../src/slice/plane'
 import type { ResultSource } from '../../src/source/types'
 import { openZarrResult } from '../../src/source/zarr'
@@ -36,10 +37,17 @@ export interface FlowHarness {
     lines: number[]
     levels: number[]
     feet: number[]
+    /** Per foot: its speed and its reach. */
+    extra: number[]
     counts: number[]
     spacing: number
     vmax: number
   }
+  /**
+   * The velocity of the cell of a 3D store at `point` (um); none off it or on a face between two
+   * cells (the cells about it differ).
+   */
+  velocityAt(point: [number, number, number]): number[] | undefined
   /** Draws, and tells how the draw settled. */
   draw(): Promise<string>
   /** `sentinel` (no colormap entry has it) for the pixel checks, `neutral` for a look by eye. */
@@ -112,10 +120,28 @@ window.flowHarness = {
       lines: Array.from(g.lines),
       levels: g.levels,
       feet: Array.from(g.arrows.feet),
+      // an unbounded reach as the JSON of the page's reply takes it
+      extra: Array.from(g.arrows.extra, (v) => (Number.isFinite(v) ? v : 1e30)),
       counts: Array.from(g.arrows.counts),
       spacing: g.arrows.spacing,
       vmax: g.vmax,
     }
+  },
+  velocityAt(point) {
+    const { source } = ready()
+    const nudges = [0, 1e-3, -1e-3]
+    const cells = new Set(
+      nudges.flatMap((d) =>
+        [0, 1, 2].map((k) => {
+          const p: [number, number, number] = [...point]
+          p[k] = (p[k] ?? 0) + d
+          return locateTet(source.mesh, p)?.tet ?? -1
+        }),
+      ),
+    )
+    const [c = -1] = cells
+    if (cells.size !== 1 || c < 0) return undefined
+    return [0, 1, 2].map((k) => source.flow?.velocity[3 * c + k] ?? NaN)
   },
   draw() {
     return ready()

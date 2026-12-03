@@ -1,5 +1,6 @@
 // The flow arrows of the 2D view (shaders/arrow.wgsl): one instance per foot of a buffer of feet
-// (`[n, 4]` f32: x, y relative to the scene's centre in um, vx, vy in um/s), the first `count` of
+// (`[n, 8]` f32: x, y relative to the scene's centre in um, vx, vy in um/s in the picture, the
+// speed in um/s, the reach in um, two unused), the first `count` of
 // them drawn (the arrows of the level shown: flow2d.ts), coloured by speed through the colormap
 // of `ARROW_STYLE`, inside its halo, at an opacity.
 import { colormaps, COLORMAP_SIZE } from './colormap'

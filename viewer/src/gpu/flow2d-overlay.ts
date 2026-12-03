@@ -3,8 +3,10 @@
 // slice of a 3D one by the renderer's plane, each when switched on. Their geometry is made on a
 // worker (flow2d-share.ts) once per mesh, or once per plane of a slice; a frame asked for while
 // the geometry of its picture is made draws without it and serves no draw (`waiting`), so that a
-// draw resolves once the lines and arrows asked for are on the screen. The geometry of another
-// picture is never drawn. The points go to the GPU in f32 relative to the view's origin, again
+// draw resolves once the lines and arrows asked for are on the screen. A frame draws the geometry
+// of the picture it shows (`setShown`: on a slice, the plane the slicer has drawable, which lags
+// the plane asked for while that one is sliced), never that of another; while the slice is
+// dragged, the lines of the plane shown stay while its geometry is kept (flow2d-share.ts). The points go to the GPU in f32 relative to the view's origin, again
 // when it moves (view.ts `recentre`).
 import type { SlicePlane } from '../slice/plane'
 import type { Flow, Mesh } from '../source/types'
@@ -59,6 +61,8 @@ export class FlowOverlay {
   private asked: SlicePlane | undefined | null = null
   private failedFor: SlicePlane | undefined | null = null
   private gpu: OverlayGpu | undefined
+  /** The plane of the picture shown. */
+  private shown: SlicePlane | undefined
 
   constructor(private readonly host: FlowHost) {}
 
@@ -78,9 +82,14 @@ export class FlowOverlay {
     if (flow && this.mesh) this.share = shareFlow(this.mesh, flow)
   }
 
-  /** The plane of the slice of a 3D mesh. */
+  /** The plane of the slice of a 3D mesh: that of the geometry asked for. */
   setPlane(plane: SlicePlane | undefined): void {
     this.plane = plane ? { axis: plane.axis, position: plane.position } : undefined
+  }
+
+  /** The plane of the picture the frame shows (none in 2D): that of the geometry drawn. */
+  setShown(plane: SlicePlane | undefined): void {
+    this.shown = plane ? { axis: plane.axis, position: plane.position } : undefined
   }
 
   setPressureLines(on: boolean): void {
@@ -106,7 +115,7 @@ export class FlowOverlay {
     if (this.failedFor !== null && same(this.failedFor, plane)) return false
     if (this.asked === null || !same(this.asked, plane)) {
       this.asked = plane
-      share.geometry(plane).then(
+      share.geometry(plane, this).then(
         () => {
           if (this.asked !== null && same(this.asked, plane)) this.asked = null
           // made, or passed over for another picture asked for meanwhile (by another renderer
@@ -198,17 +207,17 @@ export class FlowOverlay {
     return this.share?.made(this.plane)
   }
 
-  /** The GPU's geometry of the picture now, its points relative to the view's origin. */
+  /** The GPU's geometry of the picture shown, its points relative to the view's origin. */
   private upload(view: View): OverlayGpu | undefined {
     const gpu = this.gpu
-    const geometry = this.current()
+    const geometry = this.share?.made(this.shown)
     if (!gpu || !geometry) return undefined
     const [ox, oy] = view.origin
     const moved = gpu.origin[0] !== ox || gpu.origin[1] !== oy
     if (gpu.built === geometry && !moved) return gpu
     const { device } = gpu
     const lines = relative(geometry.lines, 2, ox, oy)
-    const feet = relative(geometry.arrows.feet, 4, ox, oy)
+    const feet = feetOf(geometry.arrows, ox, oy)
     if (gpu.built === geometry) {
       // the same points, moved: written again in place
       if (gpu.linePoints) device.queue.writeBuffer(gpu.linePoints, 0, lines)
@@ -270,6 +279,24 @@ function relative(
   for (let k = 0; k < data.length; k++) {
     const c = k % stride
     out[k] = (data[k] ?? 0) - (c === 0 ? ox : c === 1 ? oy : 0)
+  }
+  return out
+}
+
+/**
+ * The feet of `arrows` as the GPU takes them: `[n, 8]` f32, x, y relative to (`ox`, `oy`), vx, vy,
+ * the speed, the reach (one beyond any length for an unbounded one), two unused.
+ */
+function feetOf(arrows: FlowGeometry['arrows'], ox: number, oy: number): Float32Array<ArrayBuffer> {
+  const n = arrows.feet.length / 4
+  const out = new Float32Array(8 * n)
+  for (let f = 0; f < n; f++) {
+    out[8 * f] = (arrows.feet[4 * f] ?? 0) - ox
+    out[8 * f + 1] = (arrows.feet[4 * f + 1] ?? 0) - oy
+    out[8 * f + 2] = arrows.feet[4 * f + 2] ?? 0
+    out[8 * f + 3] = arrows.feet[4 * f + 3] ?? 0
+    out[8 * f + 4] = arrows.extra[2 * f] ?? 0
+    out[8 * f + 5] = Math.min(arrows.extra[2 * f + 1] ?? 0, 1e30)
   }
   return out
 }

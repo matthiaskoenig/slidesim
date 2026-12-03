@@ -19,7 +19,16 @@ import {
 } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
-import { ARROW_LENGTH, ARROW_MIN_PX } from '../src/gpu/flow2d'
+import {
+  ARROW_LENGTH,
+  ARROW_MIN_PX,
+  ARROW_SPACING,
+  arrowLevel,
+  arrowScale,
+} from '../src/gpu/flow2d'
+import { bounds } from '../src/gpu/geometry'
+import { View } from '../src/gpu/view'
+import { formatQuantity } from '../src/ui/format'
 import { ARROW_STYLE } from '../src/gpu/flow2d-style'
 import type { Flow } from '../src/source/types'
 import { BUNDLE_MS, bundleSite, HAS_BROWSER_BUILD, LIVE_PAGE, stopIfRunning } from './live-site'
@@ -204,7 +213,8 @@ test.describe('the perfusion on the renderer', () => {
     expect(key?.spacing).toBe(80)
     expect(key?.vmax).toBe(5)
     expect(key?.scale?.v0).toBeCloseTo(ARROW_LENGTH.v0Share * 5, 12)
-    // every arrow the fastest: 0.8 of the spacing, 32 px, up and right on the screen (y down)
+    // every arrow the fastest: 0.8 of the spacing, 32 px, up and right on the screen (y down),
+    // centred on its foot
     const length = ARROW_LENGTH.longest * 80 * 0.5
     const dir = [0.6, -0.8]
     const core = sampleColormap(colormaps[ARROW_STYLE.colormap], ARROW_STYLE.span[1])
@@ -227,18 +237,22 @@ test.describe('the perfusion on the renderer', () => {
       // parallel and equal: the same pixels about every foot
       expect(diff(patch(foot), first)).toBeLessThanOrEqual(3)
       const [fx, fy] = foot
-      // along the velocity: the core colour half way, the background behind the foot and past
-      // the tip
-      // (the shaft is 1.5 px wide: its core within a pixel of the line)
-      const mid: [number, number] = [fx + 0.5 * length * at(dir, 0), fy + 0.5 * length * at(dir, 1)]
-      expect(nearest(on, mid, core)).toBeLessThanOrEqual(4)
-      expect(diff(rgb(on, fx - 5 * at(dir, 0), fy - 5 * at(dir, 1)), BACKGROUND)).toBe(0)
-      const past = length + 5
-      expect(diff(rgb(on, fx + past * at(dir, 0), fy + past * at(dir, 1)), BACKGROUND)).toBe(0)
+      // along the velocity, centred: the core colour a quarter of the way on either side of the
+      // foot (the shaft is 1.5 px wide: its core within a pixel of the line), the background past
+      // the tail and past the tip
+      const along = (t: number): [number, number] => [fx + t * at(dir, 0), fy + t * at(dir, 1)]
+      expect(nearest(on, along(0.25 * length), core)).toBeLessThanOrEqual(4)
+      expect(nearest(on, along(-0.25 * length), core)).toBeLessThanOrEqual(4)
+      expect(diff(rgb(on, ...along(-0.5 * length - 5)), BACKGROUND)).toBe(0)
+      expect(diff(rgb(on, ...along(0.5 * length + 5)), BACKGROUND)).toBe(0)
       // and nothing there without them
-      expect(
-        diff(rgb(off, fx + 0.5 * length * at(dir, 0), fy + 0.5 * length * at(dir, 1)), BACKGROUND),
-      ).toBe(0)
+      expect(diff(rgb(off, ...along(0.25 * length)), BACKGROUND)).toBe(0)
+    }
+    // a foot on the mesh's border (its left edge, x 200 px) has no arrow: none leaves the mesh
+    for (const y of [260, 300, 340]) {
+      for (const t of [-8, -4, 4, 8]) {
+        expect(diff(rgb(on, 200 + t * at(dir, 0), y + t * at(dir, 1)), BACKGROUND)).toBe(0)
+      }
     }
   })
 
@@ -286,8 +300,8 @@ test.describe('the perfusion on the renderer', () => {
     const half = await canvasShot(page)
     await layers(page, { arrowOpacity: 1 })
     const full = await canvasShot(page)
-    // half way along the arrow of the foot at the centre
-    const point: [number, number] = [400 + 0.5 * 32 * 0.6, 300 - 0.5 * 32 * 0.8]
+    // on the shaft of the arrow of the foot at the centre
+    const point: [number, number] = [400 + 0.25 * 32 * 0.6, 300 - 0.25 * 32 * 0.8]
     const [b, h, f] = [rgb(off, ...point), rgb(half, ...point), rgb(full, ...point)]
     expect(diff(f, b)).toBeGreaterThan(50)
     for (let c = 0; c < 3; c++) {
@@ -346,13 +360,91 @@ test.describe('the perfusion on the renderer', () => {
       const level = Math.round(Math.log2((key?.spacing ?? 0) / geometry.spacing))
       const count = geometry.counts[level] ?? 0
       expect(count).toBeGreaterThan(4)
+      let drawn = 0
       for (let f = 0; f < count; f++) {
         const foot: [number, number] = [at(geometry.feet, 4 * f), at(geometry.feet, 4 * f + 1)]
         const [x, y] = await page.evaluate((u) => window.flowHarness.toPx(u), foot)
-        // the halo at the foot at least
-        expect(diff(rgb(arrows, x, y), rgb(off, x, y))).toBeGreaterThan(20)
+        const reach = at(geometry.extra, 2 * f + 1)
+        // the halo at the foot at least, but on the border (no room: none)
+        if (reach > 1) {
+          expect(diff(rgb(arrows, x, y), rgb(off, x, y))).toBeGreaterThan(20)
+          drawn++
+        } else if (reach === 0) {
+          expect(diff(rgb(arrows, x, y), rgb(off, x, y))).toBe(0)
+        }
       }
+      expect(drawn).toBeGreaterThan(4)
     }
+  })
+
+  test('an_arrow_of_a_slice_points_along_the_in_plane_velocity_its_length_of_the_speed', async ({
+    page,
+  }) => {
+    await openHarness(page, boxUrl)
+    // across x: the picture is (y, -z), its second axis upwards on the screen as z goes up
+    const plane = { axis: 0, position: 410 } as const
+    await page.evaluate(([a, p]) => window.flowHarness.slice(a, p), [
+      plane.axis,
+      plane.position,
+    ] as const)
+    // 4 px per um: every foot of the 10 um grid shown
+    const scale = 4
+    const centre: [number, number] = [300, -300]
+    await page.evaluate(([c, k]) => window.flowHarness.lookAt(c, k), [centre, scale] as const)
+    await layers(page, { arrows: true })
+    const on = await canvasShot(page)
+    const key = await page.evaluate(() => window.flowHarness.key())
+    expect(key?.spacing).toBe(10)
+    const geometry = await page.evaluate((p) => window.flowHarness.geometry(p), plane)
+    const vmax = geometry.vmax
+    const a = key?.scale?.a ?? NaN
+    const v0 = key?.scale?.v0 ?? NaN
+    const px = (u: number, v: number): [number, number] => [
+      400 + (u - centre[0]) * scale,
+      300 + (v - centre[1]) * scale,
+    ]
+    // feet on the screen with an intermediate speed, far enough from the border
+    let checked = 0
+    for (let f = 0; f < geometry.feet.length / 4 && checked < 6; f++) {
+      const [x = 0, y = 0, vx = 0, vy = 0] = [0, 1, 2, 3].map((k) => at(geometry.feet, 4 * f + k))
+      const [speed, reach] = [at(geometry.extra, 2 * f), at(geometry.extra, 2 * f + 1)]
+      const length = Math.min(a * Math.log1p(speed / v0), 2 * reach)
+      const [fx, fy] = px(x, y)
+      if (fx < 40 || fx > 760 || fy < 40 || fy > 560) continue
+      if (speed < 0.3 * vmax || speed > 0.8 * vmax || 2 * reach < length + 1) continue
+      // the data: the cell's velocity at the foot, the picture's second axis minus z
+      const v = await page.evaluate(([p, q]) => window.flowHarness.velocityAt([410, p, -q]), [
+        x,
+        y,
+      ] as const)
+      if (!v) continue
+      expect(vx).toBeCloseTo(at(v, 1), 9)
+      expect(vy).toBeCloseTo(-at(v, 2), 9)
+      expect(speed).toBeCloseTo(Math.hypot(...v), 9)
+      // the screen: y down, as the picture's second axis
+      const norm = Math.hypot(vx, vy)
+      const dir: [number, number] = [vx / norm, vy / norm]
+      const half = 0.5 * length * scale
+      const along = (t: number): [number, number] => [fx + t * dir[0], fy + t * dir[1]]
+      const t = ARROW_STYLE.span[0] + (ARROW_STYLE.span[1] - ARROW_STYLE.span[0]) * (speed / vmax)
+      const core = sampleColormap(colormaps[ARROW_STYLE.colormap], t)
+      // the core colour of its speed near both ends, nothing past them
+      expect(nearest(on, along(0.5 * half), core)).toBeLessThanOrEqual(6)
+      expect(nearest(on, along(-0.7 * half), core)).toBeLessThanOrEqual(6)
+      expect(diff(rgb(on, ...along(half + 4)), BACKGROUND)).toBe(0)
+      expect(diff(rgb(on, ...along(-half - 4)), BACKGROUND)).toBe(0)
+      // the head at the end the velocity points to: far more of the core there than at the tail
+      const count = ([cx, cy]: [number, number]) => {
+        let n = 0
+        for (let dy = -5; dy <= 5; dy++) {
+          for (let dx = -5; dx <= 5; dx++) if (diff(rgb(on, cx + dx, cy + dy), core) <= 12) n++
+        }
+        return n
+      }
+      expect(count(along(half - 5))).toBeGreaterThan(1.8 * count(along(-half + 5)))
+      checked++
+    }
+    expect(checked).toBe(6)
   })
 
   test('review_flow2d_renderer', async ({ page }, testInfo) => {
@@ -439,6 +531,30 @@ test.describe('the perfusion in the 2D view', () => {
     expect(param(page, 'arrows')).toBe('0')
     await drawn(page, ['field:S@0'])
     expect(differing(await canvasShot(page, CANVAS), plain)).toBe(0)
+  })
+
+  test('the legend follows a resize of the canvas', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 800 })
+    await open(page, fixtureUrl, '&arrows=1', ['field:S@0'])
+    const legend = page.locator('.flow-legend .note')
+    // the a of the legend: that of the level the fitted view shows on this canvas
+    const expected = async () => {
+      const box = await page.locator(CANVAS).boundingBox()
+      if (!box) throw new Error('no canvas')
+      const view = new View()
+      view.setSize({ width: box.width, height: box.height, dpr: 1 })
+      view.setBounds(bounds(MESH.vertices))
+      const spacing = ARROW_SPACING * 2 ** arrowLevel(ARROW_SPACING, view.scale)
+      // (a depends on the spacing alone: v0 is a share of the fastest)
+      return { spacing, a: formatQuantity(arrowScale(1, spacing)?.a ?? NaN, 'um') }
+    }
+    const wide = await expected()
+    await expect(legend).toContainText(`a = ${wide.a}`)
+    await page.setViewportSize({ width: 760, height: 800 })
+    const narrow = await expected()
+    // another level: the legend's a with it
+    expect(narrow.spacing).toBeGreaterThan(wide.spacing)
+    await expect(legend).toContainText(`a = ${narrow.a}`)
   })
 
   test('the slice of a 3D result shows them', async ({ page }) => {
