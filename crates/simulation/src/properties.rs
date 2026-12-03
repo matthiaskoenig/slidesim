@@ -2,7 +2,8 @@
 //! change with time ([`Property`]): `properties/<name>` of `result/2`, and what the browser build
 //! serves.
 //!
-//! Each is what the solvers use, in the order of the canonical mesh:
+//! In the order of the canonical mesh; each is a value the solvers use, but `mesh.volume` (the
+//! measure of the cell) and `mesh.porosity` (the mesher's lumen fraction, which they do not use):
 //!
 //! - `mesh.volume` (cell): the measure of each cell, um^2 in 2D, um^3 in 3D, from the coordinates
 //!   of the canonical mesh.
@@ -84,7 +85,11 @@ pub(crate) struct LocalProperty {
 /// `mesh.volume` and `mesh.porosity`, which process 0 takes from the canonical and the generated
 /// mesh): the maps at the local vertices, the tables of the fields and the permeabilities per
 /// local cell. `zonation` is the zonation map of a `lobules` scene the study does not use (one it
-/// uses is in `maps`). Not collective.
+/// uses is in `maps`). Collective: the tables of the fields
+/// ([`pde::coefficient_values`]) and the coordinates of the vertices first, every process in the
+/// same order (their errors are those of every process); the rest is local and does not fail (a
+/// raster map without a value at a vertex gives NaN there), so that no process waits in a
+/// collective call after an error of its own.
 pub(crate) fn local_properties(
     study: &Study,
     scene: &Scene,
@@ -94,7 +99,32 @@ pub(crate) fn local_properties(
     problems: &[Problem],
     flow: Option<&Flow>,
 ) -> Result<Vec<LocalProperty>> {
-    let mut out = Vec::new();
+    // The collective calls.
+    let mut tables = Vec::new();
+    for (field, problem) in study.fields.iter().zip(problems) {
+        let disc = problem.discretization();
+        for (name, coefficient, units) in [
+            ("diffusion", &field.diffusion, "um^2/s"),
+            ("decay", &field.decay, "1/s"),
+            ("source", &field.source, "mM/s"),
+            ("porosity", &field.porosity, "1"),
+        ] {
+            let Coefficient::Table(table) = coefficient else {
+                continue;
+            };
+            let values = pde::coefficient_values(disc, coefficient, maps)?;
+            tables.push(LocalProperty {
+                name: format!("{}.{name}", field.id),
+                units: units.to_string(),
+                description: format!(
+                    "the {name} of the field {}, a table over the map {}: its mean over the cell",
+                    field.id, table.map
+                ),
+                location: Location::Cell,
+                values: cell_means(disc, &values),
+            });
+        }
+    }
     let dim = mesh.dimension();
     let dm = mesh.finest();
     let vertices = dm.depth_stratum(0)?;
@@ -106,17 +136,14 @@ pub(crate) fn local_properties(
             Ok(coordinates[i..i + dim].to_vec())
         })
         .collect::<petsc::Result<Vec<Vec<f64>>>>()?;
-    let mut ids: Vec<String> = maps.ids().map(str::to_string).collect();
-    if let Some(map) = zonation {
-        ids.push(map.id().to_string());
-        ids.sort();
-    }
-    for id in ids {
-        let map = match (maps.get(&id), zonation) {
-            (Ok(map), _) => map,
-            (Err(_), Some(zonation)) => MapRef::Vertices(zonation),
-            (Err(e), None) => return Err(e.into()),
-        };
+
+    // The local work, which does not fail.
+    let mut out = Vec::new();
+    let mut found: Vec<MapRef<'_>> = maps.ids().filter_map(|id| maps.get(id).ok()).collect();
+    found.extend(zonation.map(MapRef::Vertices));
+    found.sort_by(|a, b| a.id().cmp(b.id()));
+    for map in found {
+        let id = map.id();
         let units = scene
             .maps
             .iter()
@@ -138,37 +165,14 @@ pub(crate) fn local_properties(
             _ => format!("the map {id} of the scene"),
         };
         out.push(LocalProperty {
-            name: id.clone(),
+            name: id.to_string(),
             units: units.to_string(),
             description,
             location: Location::Point,
             values,
         });
     }
-    for (field, problem) in study.fields.iter().zip(problems) {
-        let disc = problem.discretization();
-        for (name, coefficient, units) in [
-            ("diffusion", &field.diffusion, "um^2/s"),
-            ("decay", &field.decay, "1/s"),
-            ("source", &field.source, "mM/s"),
-            ("porosity", &field.porosity, "1"),
-        ] {
-            let Coefficient::Table(table) = coefficient else {
-                continue;
-            };
-            let values = pde::coefficient_values(disc, coefficient, maps)?;
-            out.push(LocalProperty {
-                name: format!("{}.{name}", field.id),
-                units: units.to_string(),
-                description: format!(
-                    "the {name} of the field {}, a table over the map {}: its mean over the cell",
-                    field.id, table.map
-                ),
-                location: Location::Cell,
-                values: cell_means(disc, &values),
-            });
-        }
-    }
+    out.extend(tables);
     if let Some(flow) = flow {
         for (k, (name, which)) in [
             (

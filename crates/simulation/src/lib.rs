@@ -96,7 +96,7 @@ pub use crate::result::{FlowData, ResultLayout, VesselData, extent};
 #[doc(hidden)]
 pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
 pub use crate::threads::{THREADS_ENV, Threads};
-pub use crate::totals::Total;
+pub use crate::totals::{Total, TotalsLayout};
 
 /// The wall time of process 0 in each phase so far (s), for the summary.
 fn phase_seconds(phases: &Phases<'_>) -> std::collections::BTreeMap<String, f64> {
@@ -229,6 +229,8 @@ pub struct Simulation<'p> {
     flow: Option<Flow>,
     /// The fixed properties of the result on this process, before the gather.
     properties: Vec<properties::LocalProperty>,
+    /// The names of the totals ([`totals::TotalsLayout`]).
+    totals_layout: totals::TotalsLayout,
     mesh: Mesh,
     _model: Option<CellModel>,
     study: Study,
@@ -362,6 +364,17 @@ impl<'p> Simulation<'p> {
             }),
             "cannot evaluate the properties of the result",
         )?;
+        let totals_layout = totals::TotalsLayout {
+            fields: (study.fields.iter().zip(&problems))
+                .map(|(field, problem)| Ok((field.id.clone(), problem.balance_tags()?)))
+                .collect::<Result<_>>()?,
+            linked: coupled.as_ref().map_or_else(Vec::new, |c| {
+                (c.linked_fields().into_iter())
+                    .map(|f| study.fields[f].id.clone())
+                    .collect()
+            }),
+            species: coupled.as_ref().map_or_else(Vec::new, Coupled::amount_ids),
+        };
         phases.end("setup")?;
         // The loosest tolerance of the fields: PETSc options may set one per field.
         let mut linear_rtol = 0.0_f64;
@@ -396,6 +409,7 @@ impl<'p> Simulation<'p> {
             problems,
             flow,
             properties,
+            totals_layout,
             mesh,
             _model: model,
             study,
@@ -649,7 +663,7 @@ impl<'p> Simulation<'p> {
     pub fn totals(&self) -> Vec<Total> {
         totals::totals(
             &self.summary,
-            &self.study,
+            &self.totals_layout,
             self.mesh.dimension(),
             self.study.time.outputs.len(),
         )

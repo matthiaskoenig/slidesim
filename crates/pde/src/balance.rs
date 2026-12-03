@@ -353,6 +353,20 @@ impl Balance {
     }
 
     /// The mass balance at `state` (see [`MassBalance`]). Collective.
+    /// The tags of [`MassBalance::boundary`] of every balance, in its order: the tags of the
+    /// conditions, then the other tags of facets of the mesh which mark facets of the boundary,
+    /// then [`UNTAGGED`] if facets of the boundary have no tag. The same on every process.
+    pub(crate) fn tags(&self) -> Vec<String> {
+        let others = (self.entries.iter().enumerate().skip(self.num_conditions))
+            .filter(|(entry, _)| self.marked[entry - self.num_conditions])
+            .map(|(_, tag)| tag.clone());
+        self.entries[..self.num_conditions]
+            .iter()
+            .cloned()
+            .chain(others)
+            .collect()
+    }
+
     pub(crate) fn compute(&self, state: &State<'_>) -> Result<MassBalance> {
         let State {
             f,

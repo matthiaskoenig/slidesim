@@ -1870,7 +1870,10 @@ fn run_writes_the_totals() {
                     None => f64::NAN,
                 })
                 .collect();
-            let name = format!("{field}.inflow.{tag}");
+            let name = match tag.as_str() {
+                "(untagged)" => format!("{field}.inflow.untagged"),
+                tag => format!("{field}.inflow.{tag}"),
+            };
             let values = &total(&name).values;
             for (a, b) in values.iter().zip(&inflow) {
                 assert!(
@@ -1899,6 +1902,27 @@ fn run_writes_the_totals() {
     }
     for (species, amounts) in summary["cells"]["amounts"].as_object().unwrap() {
         same(&format!("cells.{species}.amount"), &numbers(amounts));
+    }
+    // The names in a fixed order: per field its amount, the terms, the inflows, the residual and
+    // what it received from the cells, then the species in the cells; every inflow of the
+    // balances among them.
+    let groups: Vec<&str> = (data.totals.iter())
+        .map(|t| t.name.split('.').next().unwrap())
+        .collect();
+    let mut runs = groups.clone();
+    runs.dedup();
+    assert_eq!(runs, ["S", "P", "cells"], "{groups:?}");
+    for field in ["S", "P"] {
+        let of: Vec<&str> = (data.totals.iter())
+            .map(|t| t.name.as_str())
+            .filter(|n| n.starts_with(&format!("{field}.")))
+            .collect();
+        assert_eq!(of[0], format!("{field}.amount"));
+        assert_eq!(of[of.len() - 2], format!("{field}.residual"));
+        assert_eq!(of[of.len() - 1], format!("{field}.from_cells"));
+    }
+    for name in &names {
+        assert!(data.totals.iter().any(|t| t.name == *name), "{name}");
     }
     for t in &data.totals {
         assert!(

@@ -421,13 +421,14 @@ order: every segment of every tree, also the parts beyond the block and the segm
 cutoff left in the tissue (the mesh does not carve them), so a viewer clips them to the mesh.
 `vessels/start` and `vessels/end` are its two nodes, `vessels/radius` its radius (a cylinder;
 the radii of joined segments may differ), each with the attribute `units` `um`. The group
-`vessels` has the attribute `trees`, the letters of the trees which have segments in the order of their
-first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary); its values index
-that list. Process 0 meshes the scene and writes the trees, so they are the same on any number
+`vessels` has the attribute `trees`, the letters of the trees which have segments in the order
+of their first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary);
+the values of `vessels/tree` index that list. Process 0 meshes the scene and writes the trees, so they are the same on any number
 of processes.
 
 `properties` holds the fixed properties of the run per cell (`[N]`) or per vertex (`[V]`) of the
-canonical mesh, the values the solvers used. Every store has it. Its attribute `names` lists them
+canonical mesh: the values the solvers used, but `mesh.volume` (the measure of the cell) and
+`mesh.porosity` (the mesher's lumen fraction, which the solvers do not use). Every store has it. Its attribute `names` lists them
 in order (a reader over HTTP cannot list a group); each array has the attributes `units`,
 `description` and `location` (`cell` or `point`). The names:
 
@@ -445,17 +446,17 @@ element are the cell values `cells/<name>`, not repeated here.
 `totals` holds the time courses of the run, one value per output time aligned with `time`: the
 numbers `summary.json` reports, per output time. Every store has it. Its attribute `names` lists
 them; each array has the attributes `units` and `description`. A row holds NaN for an output time
-not reached and for a balance over no interval (output 0). `slidesim run` writes each array whole
-at each output time, as the extents (encoded beside the store, renamed over its chunk), before it
-raises `written`; a name which appears later (the tags of a balance, known from its first
-interval) gets its array then, and the attribute `names` (the group's `zarr.json`) is replaced
-by a rename after the arrays. With `d` the dimension, the names:
+not reached and for a balance over no interval (output 0). The names are fixed when the run is
+set up (the tags of each balance included), so the store and the live API list the same names in
+the same order from the start. `slidesim run` writes each array whole at each output time, as the
+extents (encoded beside the store, renamed over its chunk), before it raises `written`. With `d`
+the dimension, the names, per field in the order of the study, then the species:
 
 | Name | Units | Meaning |
 | --- | --- | --- |
 | `<field>.amount` | mM*um^d | the amount of the field in the domain, `int phi c` (`total_mass`) |
 | `<field>.storage_rate`, `.source`, `.exchange`, `.positivity`, `.advection_defect` | mM*um^d/s | the terms of its mass balance over the interval up to the output time (`mass_balance`), each a mean rate; `exchange` what the cells gave to the field (negative: uptake) |
-| `<field>.inflow.<tag>` | mM*um^d/s | the inflow through the boundary tag, advective, diffusive and resupply together (negative: outflow), for each tag of the balance (`(untagged)` for facets without a tag) |
+| `<field>.inflow.<tag>` | mM*um^d/s | the inflow through the boundary tag, advective, diffusive and resupply together (negative: outflow), for each tag of the balance (`untagged` for the facets without a tag) |
 | `<field>.residual` | mM*um^d/s | `storage_rate - (source + the inflows + exchange + positivity - advection_defect)`, what the linear solves leave |
 | `<field>.from_cells` | mM*um^d | with cells: the amount the field received from the cells since t = 0 (`cells.exchanged`; negative: taken up) |
 | `cells.<species>.amount` | mM*um^d | with cells: the amount of the species in all cells (`cells.amounts`) |

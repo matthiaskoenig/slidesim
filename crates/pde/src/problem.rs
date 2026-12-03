@@ -2088,6 +2088,16 @@ impl Problem {
         Ok(balance)
     }
 
+    /// The tags of the boundary of every mass balance of the problem ([`MassBalance::boundary`]
+    /// of [`Problem::mass_balance`] and [`Problem::interval_balance`]), in their order: the tags
+    /// of the conditions, then the other tags of facets of the mesh which mark facets of the
+    /// boundary, then [`crate::UNTAGGED`] if facets of the boundary have no tag. Known before
+    /// the first step: builds the operators of the balance, which the balances keep. Collective
+    /// at the first call of this or of a balance.
+    pub fn balance_tags(&self) -> Result<Vec<String>> {
+        Ok(self.balance()?.tags())
+    }
+
     /// The operators of the mass balance, built at the first call and kept. Collective at the
     /// first call.
     fn balance(&self) -> Result<&Balance> {

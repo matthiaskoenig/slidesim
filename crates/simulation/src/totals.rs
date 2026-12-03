@@ -2,7 +2,8 @@
 //! the numbers of the summary per output time, and what the browser build serves.
 //!
 //! One value per output time, NaN where it is not reached, or where the summary has none (the
-//! balance of output 0, over no interval). Per field `<f>` of the study, in its order:
+//! balance of output 0, over no interval). The names are fixed at the setup of the run
+//! ([`TotalsLayout`]). Per field `<f>` of the study, in its order:
 //!
 //! - `<f>.amount`: the amount of substance in the domain, `int phi c` (`total_mass` of the
 //!   summary), mM*um^2 in 2D, mM*um^3 in 3D.
@@ -10,19 +11,22 @@
 //!   term a mean rate (the amount over s): `<f>.storage_rate`, `<f>.source`, `<f>.exchange` (what
 //!   the cells gave to the field: negative where they take up), `<f>.positivity`,
 //!   `<f>.advection_defect`, `<f>.inflow.<tag>` for each tag of the boundary of the balance
-//!   (advective, diffusive and resupply together, positive into the domain, negative out), and
+//!   (advective, diffusive and resupply together, positive into the domain, negative out;
+//!   `untagged` for the facets without a tag, [`UNTAGGED`]), and
 //!   `<f>.residual`, `storage_rate - (source + sum of the inflows + exchange + positivity -
 //!   advection_defect)`, which the linear solves leave.
 //! - With cells, `<f>.from_cells`: the amount the field received from the cells since t = 0
 //!   (negative: taken up), and per species `<s>` of the cell compartment `cells.<s>.amount`, its
 //!   amount in all cells.
 
-use std::collections::BTreeSet;
-
-use contracts::{BalanceSummary, Study, Summary};
+use contracts::{BalanceSummary, Summary};
 
 /// A term of a balance.
 type Term = fn(&BalanceSummary) -> f64;
+
+/// The name in the totals of the tag of the facets of the boundary without a tag,
+/// [`pde::UNTAGGED`].
+pub const UNTAGGED: &str = "untagged";
 
 /// A time course of the run (see the module): `totals/<name>`.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,35 +38,53 @@ pub struct Total {
     pub values: Vec<f64>,
 }
 
-/// The totals of the summary `summary` of a run of `study` on a mesh of dimension `dimension`,
-/// with `times` output times (see the module). Not collective.
-pub fn totals(summary: &Summary, study: &Study, dimension: usize, times: usize) -> Vec<Total> {
+/// What the totals of a run are, known at its setup, so that their names are fixed from the
+/// start: per field its id and the tags of its balance ([`pde::Problem::balance_tags`]), the
+/// fields linked to the cells, and the species of the cell compartment.
+#[derive(Debug, Clone, Default)]
+pub struct TotalsLayout {
+    /// The id of each field and the tags of its balance, in their orders.
+    pub fields: Vec<(String, Vec<String>)>,
+    /// The ids of the fields linked to the cells (none without cells).
+    pub linked: Vec<String>,
+    /// The ids of the species of the cell compartment (none without cells).
+    pub species: Vec<String>,
+}
+
+/// The totals of the summary `summary` of a run of the layout `layout` on a mesh of dimension
+/// `dimension`, with `times` output times (see the module): the same names, in the same order,
+/// at every output time. Not collective.
+pub fn totals(
+    summary: &Summary,
+    layout: &TotalsLayout,
+    dimension: usize,
+    times: usize,
+) -> Vec<Total> {
     let amount = format!("mM*um^{dimension}");
     let rate = format!("{amount}/s");
     let mut out = Vec::new();
-    let course = |values: &mut dyn Iterator<Item = f64>| -> Vec<f64> {
-        let mut row: Vec<f64> = values.take(times).collect();
+    let course = |values: Option<&Vec<f64>>| -> Vec<f64> {
+        let mut row: Vec<f64> =
+            values.map_or_else(Vec::new, |v| v.iter().copied().take(times).collect());
         row.resize(times, f64::NAN);
         row
     };
-    for field in &study.fields {
-        let f = &field.id;
-        let Some(fs) = summary.fields.get(f) else {
-            continue;
-        };
+    for (f, tags) in &layout.fields {
+        let fs = summary.fields.get(f);
         out.push(Total {
             name: format!("{f}.amount"),
             units: amount.clone(),
             description: format!("the amount of {f} in the domain, int phi c"),
-            values: course(&mut fs.total_mass.iter().copied()),
+            values: course(fs.map(|fs| &fs.total_mass)),
         });
         let balance = |term: &dyn Fn(&BalanceSummary) -> f64| -> Vec<f64> {
-            course(
-                &mut fs
-                    .mass_balance
-                    .iter()
-                    .map(|b| b.as_ref().map_or(f64::NAN, term)),
-            )
+            let mut row: Vec<f64> = (fs.iter())
+                .flat_map(|fs| fs.mass_balance.iter())
+                .take(times)
+                .map(|b| b.as_ref().map_or(f64::NAN, term))
+                .collect();
+            row.resize(times, f64::NAN);
+            row
         };
         let terms: [(&str, &str, Term); 5] = [
             ("storage_rate", "the rate of change of the amount", |b| {
@@ -95,22 +117,26 @@ pub fn totals(summary: &Summary, study: &Study, dimension: usize, times: usize) 
                 values: balance(&value),
             });
         }
-        let tags: BTreeSet<&String> = (fs.mass_balance.iter().flatten())
-            .flat_map(|b| b.boundary.keys())
-            .collect();
         for tag in tags {
+            let (name, place) = if tag == pde::UNTAGGED {
+                (
+                    UNTAGGED,
+                    "the facets of the boundary without a tag".to_string(),
+                )
+            } else {
+                (tag.as_str(), format!("the boundary tag {tag}"))
+            };
             out.push(Total {
-                name: format!("{f}.inflow.{tag}"),
+                name: format!("{f}.inflow.{name}"),
                 units: rate.clone(),
                 description: format!(
-                    "the inflow of {f} through the boundary tag {tag} (advective, diffusive and \
-                     resupply; negative: outflow), the mean over the interval up to the output \
-                     time"
+                    "the inflow of {f} through {place} (advective, diffusive and resupply; \
+                     negative: outflow), the mean over the interval up to the output time"
                 ),
                 values: balance(&|b| {
                     b.boundary
                         .get(tag)
-                        .map_or(0.0, |i| i.advective + i.diffusive + i.resupply)
+                        .map_or(f64::NAN, |i| i.advective + i.diffusive + i.resupply)
                 }),
             });
         }
@@ -129,26 +155,24 @@ pub fn totals(summary: &Summary, study: &Study, dimension: usize, times: usize) 
                     - (b.source + inflow + b.exchange + b.positivity - b.advection_defect)
             }),
         });
-        if let Some(exchanged) = summary.cells.as_ref().and_then(|c| c.exchanged.get(f)) {
+        if layout.linked.contains(f) {
             out.push(Total {
                 name: format!("{f}.from_cells"),
                 units: amount.clone(),
                 description: format!(
                     "the amount {f} received from the cells since t = 0 (negative: taken up)"
                 ),
-                values: course(&mut exchanged.iter().copied()),
+                values: course(summary.cells.as_ref().and_then(|c| c.exchanged.get(f))),
             });
         }
     }
-    if let Some(cells) = &summary.cells {
-        for (species, amounts) in &cells.amounts {
-            out.push(Total {
-                name: format!("cells.{species}.amount"),
-                units: amount.clone(),
-                description: format!("the amount of {species} in all cells"),
-                values: course(&mut amounts.iter().copied()),
-            });
-        }
+    for species in &layout.species {
+        out.push(Total {
+            name: format!("cells.{species}.amount"),
+            units: amount.clone(),
+            description: format!("the amount of {species} in all cells"),
+            values: course(summary.cells.as_ref().and_then(|c| c.amounts.get(species))),
+        });
     }
     out
 }
