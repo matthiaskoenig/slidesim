@@ -7,7 +7,9 @@
   Below the plot the legend of the totals shown: each with its letter, its name and its value at
   the time shown (amounts in mol with their SI prefix). A line or an entry hovered, or an entry
   focused, highlights its total; a hint line, empty otherwise, gives the whole name and the
-  description of the total highlighted (or of the box hovered or focused in the choice).
+  description of the total highlighted. In the choice, a hint line below the boxes does so for the
+  box last hovered or focused while the pointer or the focus is in the choice (so that it stays
+  while the pointer crosses the gaps between the boxes), and is gone otherwise.
 -->
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
@@ -21,6 +23,7 @@ import {
   MAX_TOTALS,
   toggleTotal,
   totalGroups,
+  totalHint,
   totalLabel,
   totalLanes,
   totalLetter,
@@ -116,19 +119,23 @@ const highlight = ref<number>()
 const choosing = ref(false)
 const choiceId = useId()
 const drawn = ref(false)
-/** The total whose box in the choice is hovered or focused. */
+/** The total whose box in the choice was hovered or focused last, while the choice is. */
 const pointed = ref<string>()
-/** A total in words for the hint line: its whole name (which the legend may cut) and what it is. */
-const hintOf = (name: string, description: string) => `${totalLabel(name)}: ${description}`
+const choice = ref<HTMLElement>()
+/** The focus left the choice: no box is pointed at by it any more. */
+function focusLeft(event: FocusEvent): void {
+  const to = event.relatedTarget
+  if (!(to instanceof Node && choice.value?.contains(to))) pointed.value = undefined
+}
 /** What the total highlighted in the legend or the plot is; empty while none is. */
 const legendHint = computed(() => {
   const entry = entries.value.find((e) => e.n === highlight.value)
-  return entry ? hintOf(entry.name, entry.description) : ''
+  return entry ? totalHint(entry.name, entry.description) : ''
 })
 /** What the total pointed at in the choice is; that the choice is full, else empty. */
 const choiceHint = computed(() => {
   const total = totals.value.find((t) => t.name === pointed.value)
-  if (total) return hintOf(total.name, total.description)
+  if (total) return totalHint(total.name, total.description)
   return full.value ? `At most ${String(MAX_TOTALS)} at once.` : ''
 })
 /** The id of the element of a total's description, for `aria-describedby`. */
@@ -157,7 +164,14 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
         Choose
       </button>
     </div>
-    <div v-if="choosing" :id="choiceId" class="totals-choice">
+    <div
+      v-if="choosing"
+      :id="choiceId"
+      ref="choice"
+      class="totals-choice"
+      @mouseleave="pointed = undefined"
+      @focusout="focusLeft"
+    >
       <fieldset v-for="g in groups" :key="g.group" class="totals-group" :data-group="g.group">
         <legend class="label">{{ g.label }}</legend>
         <label
@@ -166,9 +180,7 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
           class="check"
           :data-total="total.name"
           @mouseenter="pointed = total.name"
-          @mouseleave="pointed = undefined"
           @focusin="pointed = total.name"
-          @focusout="pointed = undefined"
         >
           <input
             type="checkbox"
@@ -187,7 +199,7 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
           >
         </label>
       </fieldset>
-      <p class="label totals-hint" aria-hidden="true">{{ choiceHint }}</p>
+      <p v-if="choiceHint" class="label totals-hint" aria-hidden="true">{{ choiceHint }}</p>
       <p class="visually-hidden" role="status">
         {{ full ? `At most ${String(MAX_TOTALS)} at once.` : '' }}
       </p>
@@ -232,7 +244,9 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
         >
       </li>
     </ul>
-    <p v-if="entries.length" class="label totals-hint" aria-hidden="true">{{ legendHint }}</p>
+    <p v-if="entries.length" class="label totals-hint reserved" aria-hidden="true">
+      {{ legendHint }}
+    </p>
     <!-- the descriptions the boxes of the choice and the entries of the legend are described by -->
     <div class="visually-hidden">
       <span v-for="total in totals" :id="descriptionId(total.name)" :key="total.name">{{
@@ -306,10 +320,13 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
 }
 
 .totals-hint {
-  /* two lines kept, so that a description shown moves nothing below it */
-  min-height: calc(var(--_font-size-small) * 1.3 * 2);
   margin: 0;
   white-space: normal;
+}
+
+.totals-hint.reserved {
+  /* two lines kept under the legend, so that a description shown moves nothing below it */
+  min-height: calc(var(--_font-size-small) * 1.3 * 2);
 }
 
 .visually-hidden {
