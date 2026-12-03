@@ -1,14 +1,16 @@
 // The worker of arrow-field.ts: it is sent the mesh and the velocity per cell once (`mesh`),
-// answers the fastest speed (`fastest`, found once), and the feet of the arrows of each request
-// (`arrows`: on a plane, or in the volume; arrows.ts), found by walking through the tetrahedra
-// (tet-walk.ts, built at the first request), their arrays moved back.
+// answers the reference speed (`reference`: the 99th percentile of the cells' speeds,
+// flow/reference-speed.ts, found once), and the feet of the arrows of each request (`arrows`: on
+// a plane, or in the volume; arrows.ts), found by walking through the tetrahedra (tet-walk.ts,
+// built at the first request), their arrays moved back.
 import type { Box3, SlicePlane } from '../slice/plane'
-import { cutFeet, maxSpeed, volumeFeet, type ArrowFeet } from './arrows'
+import { referenceSpeed } from '../flow/reference-speed'
+import { cutFeet, volumeFeet, type ArrowFeet } from './arrows'
 import { TetWalker } from './tet-walk'
 
 export type ArrowRequest =
   | { kind: 'mesh'; vertices: Float64Array; cells: Uint32Array; velocity: Float64Array }
-  | { kind: 'fastest'; id: number }
+  | { kind: 'reference'; id: number }
   | {
       kind: 'arrows'
       id: number
@@ -20,13 +22,13 @@ export type ArrowRequest =
 export interface ArrowReply {
   id: number
   feet?: ArrowFeet
-  fastest?: number
+  reference?: number
   error?: string
 }
 
 let mesh: { vertices: Float64Array; cells: Uint32Array; velocity: Float64Array } | undefined
 let walker: TetWalker | undefined
-let fastest: number | undefined
+let reference: number | undefined
 
 self.onmessage = (e: MessageEvent<ArrowRequest>) => {
   const message = e.data
@@ -34,15 +36,15 @@ self.onmessage = (e: MessageEvent<ArrowRequest>) => {
     const { vertices, cells, velocity } = message
     mesh = { vertices, cells, velocity }
     walker = undefined
-    fastest = undefined
+    reference = undefined
     return
   }
   const { id } = message
   try {
     if (!mesh) throw new Error('no mesh for the arrows')
-    if (message.kind === 'fastest') {
-      fastest ??= maxSpeed(mesh.velocity, 3)
-      const reply: ArrowReply = { id, fastest }
+    if (message.kind === 'reference') {
+      reference ??= referenceSpeed(mesh.velocity, 3)
+      const reply: ArrowReply = { id, reference }
       self.postMessage(reply)
       return
     }

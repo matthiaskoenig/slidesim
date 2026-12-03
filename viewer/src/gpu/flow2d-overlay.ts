@@ -24,7 +24,7 @@ export interface FlowKey {
   step: number
   /** The arrows' length a·ln(1 + |v|/v0) at the zoom of the view; none without a speed. */
   scale: ArrowScale | undefined
-  /** The speed at the end of the arrows' colours: the fastest of the mesh, um/s. */
+  /** The speed at the end of the arrows' colours and length: the reference speed, um/s. */
   vmax: number
   /** The spacing of the arrows shown at the zoom of the view, um. */
   spacing: number

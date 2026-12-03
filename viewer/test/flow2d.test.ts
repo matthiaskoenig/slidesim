@@ -12,7 +12,6 @@ import {
   arrowScale,
   arrowSpacing,
   flowGeometry,
-  maxSpeed,
   neighbours,
   sliceFlow,
   toBorder,
@@ -317,26 +316,23 @@ describe('the arrows kept inside the mesh', () => {
 })
 
 describe('the length of an arrow', () => {
-  test('a_log_of_the_speed_the_fastest_a_stated_share_of_the_spacing', () => {
-    const scale = arrowScale(50, 40) ?? { a: NaN, v0: NaN }
+  test('a_log_of_the_speed_vmax_and_faster_a_stated_share_of_the_spacing', () => {
+    const scale = arrowScale(50, 40) ?? { a: NaN, v0: NaN, vmax: NaN }
     const { a, v0 } = scale
+    expect(scale.vmax).toBe(50)
     expect(v0).toBeCloseTo(ARROW_LENGTH.v0Share * 50, 12)
     expect(arrowLength(50, scale)).toBeCloseTo(ARROW_LENGTH.longest * 40, 9)
     expect(arrowLength(0, scale)).toBe(0)
     expect(arrowLength(5, scale)).toBeCloseTo(a * Math.log(1 + 5 / v0), 12)
     // logarithmic: ten times faster is not ten times longer
     expect(arrowLength(50, scale) / arrowLength(5, scale)).toBeLessThan(2)
+    // faster than the reference speed: as long as it (ruling R20)
+    expect(arrowLength(5000, scale)).toBe(arrowLength(50, scale))
   })
 
   test('without_flow_there_is_no_scale', () => {
     expect(arrowScale(0, 40)).toBeUndefined()
     expect(arrowScale(NaN, 40)).toBeUndefined()
-  })
-
-  test('the_fastest_of_the_mesh', () => {
-    expect(maxSpeed(Float64Array.of(3, 4, -6, 8, 0, 0), 2)).toBe(10)
-    expect(maxSpeed(Float64Array.of(1, 2, 2), 3)).toBe(3)
-    expect(maxSpeed(new Float64Array(), 2)).toBe(0)
   })
 })
 
@@ -395,7 +391,7 @@ describe('the perfusion on the slice of a 3D result', () => {
 })
 
 describe('the geometry of a 2D result', () => {
-  test('the_lines_the_arrows_and_the_fastest', () => {
+  test('the_lines_the_arrows_and_the_reference_speed', () => {
     const mesh = { vertices: MESH.vertices, cells: MESH.triangles, dimension: 2 as const }
     const geometry = flowGeometry(mesh, { pressure: linearX, velocity: uniform(3, 4) })
     expect(geometry.levels).toEqual(contourLevels(linearX)?.levels)

@@ -5,21 +5,25 @@ import { arrowScale } from '../src/gpu3d/arrows'
 import { arrowLegend, flowLegends } from '../src/ui/flow-arrows'
 
 describe('the legend of the flow arrows', () => {
-  test('its_ticks_are_0_half_the_fastest_and_the_fastest', () => {
+  test('its_ticks_are_0_a_tenth_of_the_reference_speed_and_at_least_it_on_the_log_scale', () => {
     const scale = arrowScale(13, 25)
     if (!scale) throw new Error('no scale')
     const legend = arrowLegend(scale, 'cut')
-    // the colour is linear in the speed: 0, half the fastest, the fastest
+    // the colour on the length's log scale: 0, a tenth of the reference speed, it and faster (R20)
     expect(legend.ticks).toEqual([
       { at: 0, text: '0' },
-      { at: 0.5, text: '6.50' },
-      { at: 1, text: '13.0' },
+      { at: Math.log(11) / Math.log(101), text: '1.30' },
+      { at: 1, text: '≥ 13.0' },
     ])
     expect(legend.scale).toBe('a = 4.33 µm, v₀ = 0.130 µm/s')
     expect(legend.grid).toBe(
       'One every 25.0 µm on the cut: the length of the speed in its plane, the colour of the speed',
     )
     expect(arrowLegend(scale, 'volume').grid).toBe('One every 25.0 µm in the volume')
+    // a wide spacing with all its whole digits: 10 240 µm, not 10 200
+    const wide = arrowScale(13, 10240)
+    if (!wide) throw new Error('no scale')
+    expect(arrowLegend(wide, 'volume').grid).toBe('One every 10 240 µm in the volume')
   })
 })
 

@@ -1,7 +1,7 @@
 // The arrows of a mesh's velocity, found on a worker (arrows.worker.ts) off the main thread: one
 // worker per mesh and velocity, shared by the renderers which draw them (the panels of the 3D
 // view), which holds the mesh, the velocity and the walks through its tetrahedra, so that a
-// request sends only its plane. The fastest speed is found there once and kept; the feet of the
+// request sends only its plane. The reference speed is found there once and kept; the feet of the
 // latest requests are kept too: a panel asking for what another just did gets the same. A request
 // which failed is not kept: the next asks again. The worker ends with the last renderer's release.
 import type { Box3, SlicePlane } from '../slice/plane'
@@ -28,24 +28,24 @@ export class ArrowField {
     { resolve: (reply: ArrowReply) => void; reject: (error: Error) => void }
   >()
   private readonly kept = new Map<string, Promise<ArrowFeet>>()
-  private fastestSpeed: Promise<number> | undefined
+  private referenceSpeedOf: Promise<number> | undefined
 
   constructor(
     private readonly mesh: Pick<Mesh, 'vertices' | 'cells'>,
     private readonly velocity: Float64Array,
   ) {}
 
-  /** The fastest speed of the velocity, um/s (0: none), found once on the worker. */
-  fastest(): Promise<number> {
-    if (!this.fastestSpeed) {
-      const found = this.ask({ kind: 'fastest', id: 0 }).then((reply) => reply.fastest ?? 0)
-      this.fastestSpeed = found
+  /** The reference speed of the velocity, um/s (0: none), found once on the worker. */
+  reference(): Promise<number> {
+    if (!this.referenceSpeedOf) {
+      const found = this.ask({ kind: 'reference', id: 0 }).then((reply) => reply.reference ?? 0)
+      this.referenceSpeedOf = found
       // a failure is not kept: the next asks again
       found.catch(() => {
-        if (this.fastestSpeed === found) this.fastestSpeed = undefined
+        if (this.referenceSpeedOf === found) this.referenceSpeedOf = undefined
       })
     }
-    return this.fastestSpeed
+    return this.referenceSpeedOf
   }
 
   /** The feet of the arrows on the plane `plane` (none: in the volume) of the mesh of box `box`. */
@@ -104,7 +104,7 @@ export class ArrowField {
       worker.terminate()
       if (this.worker === worker) this.worker = undefined
       this.kept.clear()
-      this.fastestSpeed = undefined
+      this.referenceSpeedOf = undefined
       this.fail(new Error(e.message || 'the worker of the arrows failed'))
     }
     const vertices = this.mesh.vertices.slice()

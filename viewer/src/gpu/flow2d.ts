@@ -18,8 +18,9 @@
 // multiples of 2^k, at least `ARROW_MIN_PX` CSS px apart on the screen. The feet are sorted
 // coarsest level first, so that the arrows of a level are a prefix (`counts`), and an arrow stays
 // where it is when the level changes. An arrow's length is a·ln(1 + |v|/v0) um of its speed in
-// the picture: v0 a share of the fastest speed of the mesh, a such that the fastest arrow is a
-// share of the spacing shown (`ARROW_LENGTH`). An arrow is centred on its foot and kept inside the
+// the picture: v0 a share of the reference speed vmax of the mesh, the 99th percentile of its
+// cells' speeds (flow/reference-speed.ts, ruling R20), a such that an arrow of vmax is a share of
+// the spacing shown (`ARROW_LENGTH`); a faster one is as long, and of the top colour. An arrow is centred on its foot and kept inside the
 // mesh: no longer than twice the distance from its foot to the mesh's border along it, forwards
 // or backwards, whichever is nearer (`reach`); a foot on the border has none, nor has one whose
 // arrow would run along the border (flow/arrow-border.ts, the rule of the 3D cut too).
@@ -30,6 +31,7 @@ import { Locator } from '../ui/locate'
 import { CONTOUR_TOL, contourLevels, marchTriangles } from '../flow/pressure-levels'
 import { bounds, type Bounds } from './geometry'
 import { alongBorder, onBorder, type BorderWalk } from '../flow/arrow-border'
+import { referenceSpeed } from '../flow/reference-speed'
 
 /** The spacing of the arrows' grid, um (at the finest level). */
 export const ARROW_SPACING = 10
@@ -44,9 +46,9 @@ export const ARROW_MIN_PX = 24
 export const ARROW_LEVELS = 24
 
 /**
- * The convention of the arrows' length a·ln(1 + |v|/v0): v0 is `v0Share` of the fastest speed of
- * the mesh (below it the length grows about linearly, above it logarithmically), and a such that
- * the fastest arrow is `longest` of the spacing of the arrows shown.
+ * The convention of the arrows' length a·ln(1 + |v|/v0): v0 is `v0Share` of the reference speed
+ * vmax of the mesh (below it the length grows about linearly, above it logarithmically), and a
+ * such that an arrow of vmax, or faster, is `longest` of the spacing of the arrows shown.
  */
 export const ARROW_LENGTH = { v0Share: 0.01, longest: 0.8 } as const
 
@@ -56,6 +58,8 @@ export interface ArrowScale {
   a: number
   /** um/s */
   v0: number
+  /** um/s: the reference speed, a faster one drawn as it */
+  vmax: number
 }
 
 /** The feet of the arrows of a picture. */
@@ -85,7 +89,10 @@ export interface FlowGeometry {
   levels: number[]
   step: number
   arrows: ArrowFeet
-  /** The fastest speed of the mesh, um/s (of the whole velocity, also off the plane). */
+  /**
+   * The reference speed of the mesh, um/s: the 99th percentile of its cells' speeds (of the
+   * whole velocity, also off the plane; flow/reference-speed.ts).
+   */
   vmax: number
 }
 
@@ -101,17 +108,6 @@ export interface PlaneFlow {
   velocity: Float64Array
   /** `[q]` the whole speed of each triangle's cell, um/s. */
   speed: Float64Array
-}
-
-/** The fastest of `velocity` (`[N, dimension]`), um/s; 0 for none. */
-export function maxSpeed(velocity: Float64Array, dimension: 2 | 3): number {
-  let most = 0
-  for (let k = 0; k + dimension <= velocity.length; k += dimension) {
-    let sum = 0
-    for (let c = 0; c < dimension; c++) sum += (velocity[k + c] ?? 0) ** 2
-    if (sum > most) most = sum
-  }
-  return Math.sqrt(most)
 }
 
 /** The points of a grid of `spacing` anchored at the origin over `box`, per axis. */
@@ -311,7 +307,7 @@ export function arrowLevel(spacing: number, scale: number): number {
 }
 
 /**
- * The constants of the arrows' length for the fastest speed `vmax` (um/s) and the spacing of the
+ * The constants of the arrows' length for the reference speed `vmax` (um/s) and the spacing of the
  * arrows shown `spacing` (um): `ARROW_LENGTH`. None without a speed.
  */
 export function arrowScale(
@@ -321,12 +317,12 @@ export function arrowScale(
 ): ArrowScale | undefined {
   if (!Number.isFinite(vmax) || !(vmax > 0)) return undefined
   const v0 = convention.v0Share * vmax
-  return { a: (convention.longest * spacing) / Math.log1p(vmax / v0), v0 }
+  return { a: (convention.longest * spacing) / Math.log1p(vmax / v0), v0, vmax }
 }
 
-/** The length of the arrow of `speed` (um/s), um. */
+/** The length of the arrow of `speed` (um/s), um: that of vmax for a faster one. */
 export function arrowLength(speed: number, scale: ArrowScale): number {
-  return scale.a * Math.log1p(speed / scale.v0)
+  return scale.a * Math.log1p(Math.min(speed, scale.vmax) / scale.v0)
 }
 
 /**
@@ -412,6 +408,6 @@ export function flowGeometry(
     levels,
     step: contour?.step ?? NaN,
     arrows: arrowFeet(picture.points, picture.triangles, picture.velocity, spacing, picture.speed),
-    vmax: maxSpeed(flow.velocity, plane ? 3 : 2),
+    vmax: referenceSpeed(flow.velocity, plane ? 3 : 2),
   }
 }

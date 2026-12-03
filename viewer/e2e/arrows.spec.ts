@@ -15,7 +15,8 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import { BOX3D_SIDE, box3dMesh, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
-import { arrowScale, maxSpeed } from '../src/gpu3d/arrows'
+import { referenceSpeed } from '../src/flow/reference-speed'
+import { arrowScale } from '../src/gpu3d/arrows'
 import { parseOrbit, project, type Vec3 } from '../src/gpu3d/orbit'
 import { box3 } from '../src/slice/plane'
 
@@ -167,23 +168,30 @@ function dirOf(px: (um: Vec3) => [number, number], to: Vec3): [number, number] {
   return [(8 * (b[0] - a[0])) / d, (8 * (b[1] - a[1])) / d]
 }
 
-/** The fastest speed of `store`. */
-function fastestOf(store: keyof typeof VELOCITIES): number {
+/** The reference speed of `store`: the 99th percentile of its cells' speeds (ruling R20). */
+function referenceOf(store: keyof typeof VELOCITIES): number {
   const fn = VELOCITIES[store]
   const velocity = new Float64Array(BOX.centroids.length)
   for (let c = 0; c < velocity.length / 3; c++) {
     const [x = 0, y = 0, z = 0] = BOX.centroids.subarray(3 * c, 3 * c + 3)
     velocity.set(fn(x, y, z), 3 * c)
   }
-  return maxSpeed(velocity, 3)
+  return referenceSpeed(velocity, 3)
 }
 
 /** The legend's scale of the arrows drawn: its spacing, a and v0. */
-async function legendScale(page: Page): Promise<{ spacing: number; a: number; v0: number }> {
+async function legendScale(
+  page: Page,
+): Promise<{ spacing: number; a: number; v0: number; vmax: number }> {
   const legend = page.locator('.arrow-legend')
   await expect(legend).toHaveAttribute('data-spacing', /./)
   const read = async (name: string) => Number(await legend.getAttribute(`data-${name}`))
-  return { spacing: await read('spacing'), a: await read('a'), v0: await read('v0') }
+  return {
+    spacing: await read('spacing'),
+    a: await read('a'),
+    v0: await read('v0'),
+    vmax: await read('vmax'),
+  }
 }
 
 test.describe('the flow arrows', () => {
@@ -262,7 +270,7 @@ test.describe('the flow arrows', () => {
       expect(Math.log2(scale.spacing / 10) % 1).toBe(0)
       expect(scale.spacing * pxPerUm).toBeGreaterThanOrEqual(24 * 0.9)
       expect((scale.spacing / 2) * pxPerUm).toBeLessThan(24 * 1.1)
-      const expected = arrowScale(fastestOf(store), scale.spacing)
+      const expected = arrowScale(referenceOf(store), scale.spacing)
       expect(scale.a).toBe(expected?.a)
       expect(scale.v0).toBe(expected?.v0)
       const legend = page.locator('.arrow-legend')
@@ -291,7 +299,7 @@ test.describe('the flow arrows', () => {
     const on = await shot(page)
     const mask = differ(on, off)
     const { px, scale: pxPerUm } = await screen(page, NEAR_ABOVE)
-    const { spacing, a, v0 } = await legendScale(page)
+    const { spacing, a, v0, vmax } = await legendScale(page)
     // the arrows of a row of feet along x (x on the screen too): the longest run of the mask
     // along the rows of px about the row's middle (the arrows lie lifted over the plane, a px or
     // two off it on the screen), the length of its arrows (all alike), to the antialiased tip
@@ -311,7 +319,8 @@ test.describe('the flow arrows', () => {
           else run = 0
         }
       }
-      const expected = a * Math.log1p((G * layer(y)) / v0) * pxPerUm
+      // a layer faster than the reference speed as long as it (ruling R20)
+      const expected = a * Math.log1p(Math.min(G * layer(y), vmax) / v0) * pxPerUm
       // within the antialiased px of the tip and the tail
       const where = `y ${String(y)}: ${String(longest)} px, not ${String(expected)}`
       expect(Math.abs(longest - expected), where).toBeLessThanOrEqual(3)

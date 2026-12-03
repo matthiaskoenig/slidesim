@@ -1,8 +1,8 @@
 // The flow arrows of a 3D renderer (renderer3d.ts): what it is given (the velocity per cell, on or
-// off, the opacity), the fastest speed and the feet of the state asked for on the shared worker
+// off, the opacity), the reference speed and the feet of the state asked for on the shared worker
 // of the mesh (arrow-field.ts), and their pass on the device (arrow-pass.ts).
 //
-// A frame tells the layer its state (`settle`): the layer asks for the fastest speed and the feet
+// A frame tells the layer its state (`settle`): the layer asks for the reference speed and the feet
 // of it, once, and says whether those are had. The renderer draws its frame either way, with the
 // feet had of the plane it draws: while a newer plane is sliced, the frames of the plane settled
 // before keep its arrows; a frame without the feet of its state serves no request (renderer3d.ts:
@@ -41,7 +41,7 @@ export interface ArrowsShown {
   count: number
   /** Their layout; none: none in the mode (the cutaway without its clip). */
   layout?: ArrowLayout | undefined
-  /** The fastest speed of the mesh, um/s, once found (0: no flow). */
+  /** The reference speed of the mesh, um/s, once found (0: no flow). */
   vmax?: number | undefined
   /** The scale of the arrows drawn (none: none drawn). */
   scale?: ArrowScale | undefined
@@ -65,9 +65,9 @@ export class ArrowLayer {
   private on = false
   private opacity = 1
   private field: { mesh: Mesh; velocity: Float64Array; field: ArrowField } | undefined
-  /** The fastest speed of the velocity, once found. */
+  /** The reference speed of the velocity, once found. */
   private vmax: number | undefined
-  private askedFastest = false
+  private askedReference = false
   /** The requests of the feet asked for and not had yet, by key. */
   private readonly asked = new Map<string, Promise<ArrowFeet>>()
   /** The feet had, by key, the newest last. */
@@ -79,7 +79,7 @@ export class ArrowLayer {
   private last: ArrowsShown | undefined
 
   /**
-   * `found` is told when the fastest speed or feet asked for are had (a frame then draws them),
+   * `found` is told when the reference speed or feet asked for are had (a frame then draws them),
    * `failed` when they cannot be.
    */
   constructor(
@@ -106,7 +106,7 @@ export class ArrowLayer {
     }
     this.velocity = velocity
     this.vmax = undefined
-    this.askedFastest = false
+    this.askedReference = false
     this.asked.clear()
     this.had.clear()
     this.uploaded = undefined
@@ -133,7 +133,7 @@ export class ArrowLayer {
   }
 
   /**
-   * A frame of `mode`, the clip `clip` on `plane`: asks for the fastest speed and the feet of it
+   * A frame of `mode`, the clip `clip` on `plane`: asks for the reference speed and the feet of it
    * when they are not had nor asked for; whether they are had (or none are shown).
    */
   settle(mode: Mode3d, clip: boolean, plane: SlicePlane | undefined): boolean {
@@ -144,9 +144,9 @@ export class ArrowLayer {
     const velocity = this.velocity
     const current = () => this.velocity === velocity && this.field?.field === field
     if (this.vmax === undefined) {
-      if (!this.askedFastest) {
-        this.askedFastest = true
-        field.fastest().then(
+      if (!this.askedReference) {
+        this.askedReference = true
+        field.reference().then(
           (vmax) => {
             if (!current()) return
             this.vmax = vmax
@@ -154,7 +154,7 @@ export class ArrowLayer {
           },
           (error: unknown) => {
             if (!current()) return
-            this.askedFastest = false
+            this.askedReference = false
             this.failed(error)
           },
         )
@@ -300,7 +300,7 @@ export class ArrowLayer {
     if (!now) return
     this.field = undefined
     this.asked.clear()
-    this.askedFastest = this.vmax !== undefined
+    this.askedReference = this.vmax !== undefined
     releaseArrowField(now.mesh, now.velocity)
   }
 }

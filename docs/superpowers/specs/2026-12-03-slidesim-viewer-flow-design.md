@@ -31,7 +31,10 @@ the 10-tree set) and every lobule example, since all of them have perfusion.
   mode.
 - **Flow arrows:** arrows of the in-plane velocity on an even grid on the cut face, their length
   growing with the logarithm of the speed and coloured by speed; sparse 3D arrows on a coarse grid
-  in the volume mode. A pinned point's probe shows the pressure and the velocity vector there.
+  in the volume mode. Amended (ruling R20): the reference speed vmax of the length and the colour
+  is the 99th percentile of the cell speeds; faster cells get the full length and top colour. The
+  colour follows the length's log scale: its place is ln(1 + s/v0) / ln(1 + vmax/v0), v0 =
+  vmax/100. A pinned point's probe shows the pressure and the velocity vector there.
 - **Controls:** opacity sliders "Tissue" (today's opacity), "Vessels" and "Arrows"; a checkbox
   per tree (A, P, V, B, whichever the store has) with its swatch; "Pressure lines" and "Flow
   arrows" beside Edges and the wall checkboxes. All in the URL so a link opens the same picture.

@@ -1,7 +1,7 @@
 // What the legend of the flow arrows says in the 2D and the 3D view (FlowLegend.vue): the speeds of
 // its ticks, the constants of the length, and where the arrows stand. On or off and their opacity
 // as flow-view.ts keeps them (`arrows=1`, `aop=`).
-import type { ArrowLayout, ArrowScale } from '../gpu3d/arrows'
+import { speedPlace, type ArrowLayout, type ArrowScale } from '../gpu3d/arrows'
 import { formatNumber, formatQuantity } from './format'
 
 /** A tick of the legend: its place on the bar, 0 to 1, and its speed's text (um/s). */
@@ -12,7 +12,10 @@ export interface SpeedTick {
 
 /** What the legend of the arrows says. */
 export interface ArrowLegendText {
-  /** 0, half the fastest speed and the fastest: the colour is linear in the speed. */
+  /**
+   * 0, a tenth of the reference speed vmax and vmax, read "≥ vmax", at their places on the log
+   * scale of the colour (that of the length), a faster speed of the top colour.
+   */
   ticks: SpeedTick[]
   /** The constants of the length `a ln(1 + |v| / v0)`. */
   scale: string
@@ -33,13 +36,15 @@ export type ArrowsWhere = ArrowLayout | 'slice' | 'plane'
  * cut or a slice an arrow is the projection of the velocity on its plane (ruling R15).
  */
 export function arrowLegend(scale: ArrowScale, where: ArrowsWhere): ArrowLegendText {
-  const every = `One every ${formatQuantity(scale.spacing, 'um')}`
+  // the spacing is 10 um times a power of two: its whole digits all shown (10 240, not 10 200)
+  const digits = Math.max(3, Math.floor(Math.log10(scale.spacing)) + 1)
+  const every = `One every ${formatQuantity(scale.spacing, 'um', digits)}`
   const projection = 'the length of the speed in its plane, the colour of the speed'
   return {
     ticks: [
       { at: 0, text: '0' },
-      { at: 0.5, text: formatNumber(scale.vmax / 2) },
-      { at: 1, text: formatNumber(scale.vmax) },
+      { at: speedPlace(scale, scale.vmax / 10), text: formatNumber(scale.vmax / 10) },
+      { at: 1, text: `\u2265${NBSP}${formatNumber(scale.vmax)}` },
     ],
     scale:
       `a${NBSP}=${NBSP}${formatQuantity(scale.a, 'um')}, ` +

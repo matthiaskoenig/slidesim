@@ -218,8 +218,8 @@ test.describe('the perfusion on the renderer', () => {
     expect(key?.spacing).toBe(80)
     expect(key?.vmax).toBe(5)
     expect(key?.scale?.v0).toBeCloseTo(ARROW_LENGTH.v0Share * 5, 12)
-    // every arrow the fastest: 0.8 of the spacing, 32 px, up and right on the screen (y down),
-    // centred on its foot
+    // every arrow of the reference speed (uniform: the fastest too): 0.8 of the spacing, 32 px,
+    // up and right on the screen (y down), centred on its foot
     const length = ARROW_LENGTH.longest * 80 * 0.5
     const dir = [0.6, -0.8]
     const core = sampleColormap(colormaps[ARROW_STYLE.colormap], ARROW_STYLE.span[1])
@@ -286,7 +286,7 @@ test.describe('the perfusion on the renderer', () => {
       // never closer than the least distance; the next finer level would be
       expect(spacing * scale).toBeGreaterThanOrEqual(ARROW_MIN_PX)
       if (spacing > 10) expect((spacing / 2) * scale).toBeLessThan(ARROW_MIN_PX)
-      // the fastest arrow 0.8 of the spacing shown: a stated in the legend grows with it
+      // an arrow of the reference speed 0.8 of the spacing shown: a stated in the legend grows with it
       const a = key?.scale?.a ?? 0
       expect(a * Math.log1p(5 / (key?.scale?.v0 ?? 1))).toBeCloseTo(0.8 * spacing, 9)
     }
@@ -431,7 +431,9 @@ test.describe('the perfusion on the renderer', () => {
       const dir: [number, number] = [vx / norm, vy / norm]
       const half = 0.5 * length * scale
       const along = (t: number): [number, number] => [fx + t * dir[0], fy + t * dir[1]]
-      const t = ARROW_STYLE.span[0] + (ARROW_STYLE.span[1] - ARROW_STYLE.span[0]) * (speed / vmax)
+      // the colour on the length's log scale (ruling R20)
+      const place = Math.log1p(speed / v0) / Math.log1p(vmax / v0)
+      const t = ARROW_STYLE.span[0] + (ARROW_STYLE.span[1] - ARROW_STYLE.span[0]) * place
       const core = sampleColormap(colormaps[ARROW_STYLE.colormap], t)
       // the core colour of its speed near both ends, nothing past them
       expect(nearest(on, along(0.5 * half), core)).toBeLessThanOrEqual(6)
@@ -553,7 +555,7 @@ test.describe('the perfusion in the 2D view', () => {
       view.setSize({ width: box.width, height: box.height, dpr: 1 })
       view.setBounds(bounds(MESH.vertices))
       const spacing = ARROW_SPACING * 2 ** arrowLevel(ARROW_SPACING, view.scale)
-      // (a depends on the spacing alone: v0 is a share of the fastest)
+      // (a depends on the spacing alone: v0 is a share of the reference speed)
       return { spacing, a: formatQuantity(arrowScale(1, spacing)?.a ?? NaN, 'um') }
     }
     const wide = await expected()

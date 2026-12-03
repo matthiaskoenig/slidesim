@@ -2,14 +2,15 @@
 // fixture, by the 2D view's convention (rulings R12, R14, R15): the feet on a grid of 10 um
 // anchored at the origin, its levels (a prefix per level, coarsest first), the velocity of the
 // tetrahedron at each foot (on the cut its projection on the plane: direction and length, its
-// colour the whole speed), the length a ln(1 + |v| / v0) with v0 = 0.01 vmax and the fastest 0.8
-// of the spacing shown, at most twice
-// the reach (the distance to the mesh's border along the arrow: the outline, a hole), and the
-// place of the speed in the colormap (magma over 0.4 to 1, linear); no arrow where the velocity in
-// the picture is 0, none NaN, none longer than the longest stated.
+// colour the whole speed), the length a ln(1 + |v| / v0) with v0 = 0.01 vmax and an arrow of vmax
+// (the reference speed, ruling R20) or faster 0.8 of the spacing shown, at most twice the reach
+// (the distance to the mesh's border along the arrow: the outline, a hole), and the place of the
+// speed in the colormap (magma over 0.4 to 1, on the length's log scale); no arrow where the
+// velocity in the picture is 0, none NaN, none longer than the longest stated.
 import { describe, expect, test } from 'vitest'
 import { BOX3D_SIDE, box3dMesh } from '../scripts/fixture-result'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
+import { referenceSpeed } from '../src/flow/reference-speed'
 import {
   ARROW_FLOATS,
   ARROW_LEVELS,
@@ -20,7 +21,6 @@ import {
   cutFeet,
   gridSpacing,
   LONGEST,
-  maxSpeed,
   SPEED_COLORMAP,
   SPEED_SPAN,
   SPEED_SPAN_OF_MAP,
@@ -122,7 +122,7 @@ describe('the scale and the grid', () => {
     expect(arrowLayout('volume', false)).toBe('volume')
   })
 
-  test('v0_a_hundredth_of_the_fastest_the_fastest_0_8_of_the_spacing', () => {
+  test('v0_a_hundredth_of_vmax_vmax_and_faster_0_8_of_the_spacing', () => {
     const scale = arrowScale(13, 40)
     if (!scale) throw new Error('no scale')
     expect(LONGEST).toBe(0.8)
@@ -132,20 +132,16 @@ describe('the scale and the grid', () => {
     expect(arrowLength(scale, 13)).toBeCloseTo(0.8 * 40, 12)
     expect(arrowLength(scale, 13, 5)).toBe(10)
     expect(arrowLength(scale, 0)).toBe(0)
-    expect(speedPlace(scale, 6.5)).toBe(0.5)
+    // the colour on the length's log scale: ln(1 + |v| / v0) / ln(1 + vmax / v0)
+    expect(speedPlace(scale, 6.5)).toBeCloseTo(Math.log(51) / Math.log(101), 12)
+    expect(speedPlace(scale, 0)).toBe(0)
+    expect(speedPlace(scale, 13)).toBe(1)
+    // faster than the reference speed: its length and the top colour (ruling R20)
+    expect(arrowLength(scale, 1300)).toBe(arrowLength(scale, 13))
+    expect(speedPlace(scale, 1300)).toBe(1)
     expect(arrowScale(0, 10)).toBeUndefined()
     expect(arrowScale(NaN, 10)).toBeUndefined()
     expect(arrowScale(1, 0)).toBeUndefined()
-  })
-
-  test('the_fastest_of_the_finite_speeds', () => {
-    const v = Float64Array.of(3, 4, 0, NaN, 1, 1, 0, 5, 12, 1, Infinity, 0)
-    expect(maxSpeed(v, 3)).toBe(13)
-    expect(maxSpeed(new Float64Array(6), 3)).toBe(0)
-    expect(maxSpeed(Float64Array.of(3, 4), 2)).toBe(5)
-    // squares below or beyond the doubles
-    expect(maxSpeed(Float64Array.of(5e-324, 0, 0), 3)).toBe(5e-324)
-    expect(maxSpeed(Float64Array.of(3e200, 4e200, 0, 1, 0, 0), 3)).toBeCloseTo(5e200, -190)
   })
 
   test('the_speed_colormap_is_magma_from_0_4_to_1', () => {
@@ -259,7 +255,7 @@ describe('the arrows on the cut face', () => {
     const beside = all.find((r) => r.foot[0] === 160 && r.foot[1] === 320)
     if (!beside) throw new Error('no foot at (160, 320)')
     expect(beside.reach).toBeCloseTo(40, 9)
-    const scale = arrowScale(maxSpeed(velocity, 3), 160)
+    const scale = arrowScale(referenceSpeed(velocity, 3), 160)
     if (!scale) throw new Error('no scale')
     expect(arrowLength(scale, beside.speed, beside.reach)).toBeCloseTo(80, 9)
   })
@@ -268,7 +264,7 @@ describe('the arrows on the cut face', () => {
     const g = 0.02
     const layer = (y: number) => (Math.floor(y / h) + 0.5) * h
     const velocity = velocityOf((_x, y) => [g * layer(y), 0, 0])
-    const scale = arrowScale(maxSpeed(velocity, 3), 40)
+    const scale = arrowScale(referenceSpeed(velocity, 3), 40)
     if (!scale) throw new Error('no scale')
     let checked = 0
     for (const r of records(cutFeet(walker, velocity, box, { axis: 2, position: 250 }))) {
@@ -278,7 +274,9 @@ describe('the arrows on the cut face', () => {
       expect(r.dir).toEqual([1, 0, 0])
       expect(r.speed).toBeCloseTo(g * layer(y), 12)
       expect(r.colour).toBeCloseTo(g * layer(y), 12)
-      const expected = Math.min(scale.a * Math.log1p((g * layer(y)) / scale.v0), 2 * r.reach)
+      // the speeds above the reference speed (the 99th percentile) as long as it
+      const shown = Math.min(g * layer(y), scale.vmax)
+      const expected = Math.min(scale.a * Math.log1p(shown / scale.v0), 2 * r.reach)
       expect(arrowLength(scale, r.speed, r.reach)).toBeCloseTo(expected, 9)
       checked++
     }
@@ -287,13 +285,13 @@ describe('the arrows on the cut face', () => {
 
   test('zero_and_across_the_plane_draw_nothing_tiny_and_nan_are_finite', () => {
     const still = velocityOf(() => [0, 0, 0])
-    expect(maxSpeed(still, 3)).toBe(0)
+    expect(referenceSpeed(still, 3)).toBe(0)
     expect(cutFeet(walker, still, box, { axis: 2, position: 250 }).data.length).toBe(0)
     const across = velocityOf(() => [0, 0, 5])
     expect(cutFeet(walker, across, box, { axis: 2, position: 250 }).data.length).toBe(0)
     // nearly across: a short arrow of the speed in the plane, the colour of the whole speed
     const steep = velocityOf(() => [0.05, 0, 5])
-    const scale = arrowScale(maxSpeed(steep, 3), 40)
+    const scale = arrowScale(referenceSpeed(steep, 3), 40)
     if (!scale) throw new Error('no scale')
     for (const r of records(cutFeet(walker, steep, box, { axis: 2, position: 250 }))) {
       expect(r.speed).toBeCloseTo(0.05, 12)
@@ -310,7 +308,7 @@ describe('the arrows on the cut face', () => {
       () => [5e-324, 0, 0],
     ]) {
       const velocity = velocityOf(fn)
-      const scale = arrowScale(maxSpeed(velocity, 3), 40)
+      const scale = arrowScale(referenceSpeed(velocity, 3), 40)
       if (!scale) throw new Error('no scale')
       for (const r of records(cutFeet(walker, velocity, box, { axis: 2, position: 250 }))) {
         expect([...r.foot, ...r.dir, r.speed, r.colour].every(Number.isFinite)).toBe(true)

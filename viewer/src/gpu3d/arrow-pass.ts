@@ -8,6 +8,7 @@ import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
+import { speedPlace } from '../flow/reference-speed'
 import { ARROW_FLOATS, SPEED_COLORMAP, SPEED_SPAN, type ArrowScale } from './arrows'
 import shader from './shaders/arrow.wgsl?raw'
 import { DEPTH_FORMAT } from './surface-pass'
@@ -20,7 +21,7 @@ export const GLYPH_SIDES = 10
 export const GLYPH_FLOATS = 5
 /**
  * The numbers of a foot on the device: its point (relative to the centre), the speed of its
- * length over the fastest, its direction, the speed of its colour over the fastest, its reach.
+ * length over vmax (at most 1), its direction, its colour's place (flow/reference-speed.ts), reach.
  */
 const INSTANCE_FLOATS = 9
 /** A reach beyond any arrow: an Infinity of arrows.ts, finite for the GPU. */
@@ -198,7 +199,7 @@ export class ArrowPass {
 
   /**
    * The feet drawn from: `data` of arrows.ts's numbers, um, their points less `centre`, their
-   * speeds over the fastest `vmax`.
+   * length's speed over the reference speed `vmax` (at most 1), their colours' places.
    */
   setFeet(data: Float64Array, centre: readonly number[], vmax: number): void {
     this.instances?.destroy()
@@ -215,7 +216,7 @@ export class ArrowPass {
         out[o + 4 + a] = data[i + 3 + a] ?? 0
       }
       out[o + 3] = Math.min((data[i + 6] ?? 0) / vmax, 1)
-      out[o + 7] = Math.min((data[i + 7] ?? 0) / vmax, 1)
+      out[o + 7] = speedPlace(data[i + 7] ?? 0, vmax, SPEED_SPAN)
       out[o + 8] = Math.min(data[i + 8] ?? 0, FAR)
     }
     this.instances = this.device.createBuffer({

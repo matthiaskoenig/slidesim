@@ -1,12 +1,13 @@
 <!--
   The legend of the perfusion drawn, the same in the 2D and the 3D view: the pressure lines (their
   look and the step of their round levels, flow/pressure-levels.ts), and the flow arrows: the
-  colour bar of their speed (magma from 0.4 to 1, linear from 0 to the fastest speed of the mesh)
-  with its ticks at 0, half the fastest and the fastest, the length's formula a·ln(1 + |v|/v₀)
-  with its constants at the view's zoom, and where they stand (flow-arrows.ts `arrowLegend`: on
-  the cut or the slice the projection of the velocity, their length of the speed in the plane,
-  their colour of the whole speed). Without a scale (the speed 0 everywhere) it says there are
-  none. `panel` names the panel it is of where the panels' arrows differ.
+  colour bar of their speed (magma from 0.4 to 1, from 0 to the reference speed vmax, the 99th
+  percentile of the cells' speeds, on the length's log scale) with its ticks at 0, a tenth of vmax
+  and "≥ vmax", the length's formula a·ln(1 + |v|/v₀) with its constants at the view's zoom, and
+  where they stand (flow-arrows.ts `arrowLegend`: on the cut or the slice the projection of the
+  velocity, their length of the speed in the plane, their colour of the whole speed). Without a
+  scale (the speed 0 everywhere) it says there are none. `panel` names the panel it is of where
+  the panels' arrows differ.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -110,7 +111,7 @@ const place = (k: number, at: number) => {
         }}</span>
       </div>
       <p class="note">
-        Arrow length <span class="nowrap">a·ln(1 + |v|/v₀)</span>,
+        Arrow length and colour log, <span class="nowrap">a·ln(1 + |v|/v₀)</span>,
         <span class="nowrap">{{ legend.scale }}</span>
       </p>
       <p class="note">{{ legend.grid }}</p>

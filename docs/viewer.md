@@ -217,9 +217,13 @@ each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, i
   thinned by powers of two: every second point in each direction, every fourth, and so on, the
   finest which keeps the arrows at least 24 CSS px apart on the screen; zooming in brings the arrows
   between them back. An arrow is centred on its point. Its length is a·ln(1 + |v|/v₀) µm of its
-  speed |v|: v₀ a hundredth of the fastest speed of the mesh, a such that the fastest arrow is 0.8
-  of the spacing of the arrows shown, both in the legend with the colours of the speeds, from 0 to
-  the fastest of the mesh (magma's red to its light yellow), each arrow in a dark halo. An arrow
+  speed |v|: v₀ a hundredth of the reference speed vmax, the 99th percentile of the speeds of the
+  mesh's cells (not the fastest: a few vessel cells far faster than the tissue would leave every
+  other arrow short and dark), a such that an arrow of vmax is 0.8 of the spacing of the arrows
+  shown, both in the legend with the colours of the speeds, from 0 to vmax on the same log scale,
+  ln(1 + |v|/v₀) / ln(1 + vmax/v₀) (magma's red to its light yellow; the legend's ticks at 0, a
+  tenth of vmax and "≥ vmax"), each arrow in a dark halo. A cell faster than vmax has the length
+  and the colour of vmax. An arrow
   stays inside the mesh: it is at most twice as long as the distance from its point to the mesh's
   border along it, forwards or backwards, whichever is nearer, so that a point on the border has
   none, nor has one whose arrow would run along the border (the outline, a hole's wall), as on the
@@ -427,19 +431,22 @@ panel where the panels' arrows differ), states their scale:
 - **Which way, how long.** On the cut face an arrow is the projection of the velocity on the
   plane: its direction and its length those of the velocity in the plane (a flow nearly across
   the plane draws a short arrow, one straight across none); in the volume and the iso mode the
-  whole velocity gives both. The length is a·ln(1 + |v|/v₀): v₀ is a hundredth of the fastest
-  speed of the mesh and a makes the fastest arrow 0.8 of the spacing of the arrows shown, so that
-  a speed 100 times slower than the fastest still shows and none reaches the next arrow. An arrow
+  whole velocity gives both. The length is a·ln(1 + |v|/v₀): v₀ is a hundredth of the reference
+  speed vmax, the 99th percentile of the speeds of the mesh's cells, and a makes an arrow of vmax
+  0.8 of the spacing of the arrows shown, so that a speed 100 times slower than vmax still shows
+  and none reaches the next arrow; a faster cell has the length of vmax. An arrow
   is kept inside the mesh: no longer than twice the distance from its middle to the mesh's
   border along it (the outline, a hole, a lumen), forwards or backwards, whichever is nearer.
   The legend states a, v₀ and the spacing of the arrows shown; a tissue without flow has none,
   and its legend says so. Nothing is claimed of arrows not drawn (the cut face seen from the
   kept side, opacity 0).
-- **Colour.** As in the 2D view: the cell's whole speed from 0 to the fastest of the mesh, linear,
-  in magma's share from 0.4 (red) to 1 (light yellow); the legend's bar has its ticks at 0, half
-  the fastest and the fastest. The arrows are lit by the light at the camera, so that their shape
+- **Colour.** As in the 2D view: the cell's whole speed from 0 to vmax on the length's log
+  scale, ln(1 + |v|/v₀) / ln(1 + vmax/v₀), so that the bulk of the cells, far slower than vmax, is
+  not all at the bottom, in magma's share from 0.4 (red) to 1 (light yellow), a faster cell light
+  yellow; the legend's bar has its ticks at 0, a tenth of vmax and "≥ vmax". The arrows are lit
+  by the light at the camera, so that their shape
   reads.
-- **When.** The fastest speed and the arrows of a plane or of the volume are found on a worker,
+- **When.** The reference speed and the arrows of a plane or of the volume are found on a worker,
   which walks through the tetrahedra from each grid point to the next and along each arrow to the
   border; once per plane of the clip and layout: moving the clip finds those of its plane,
   turning or zooming the view finds none. While a newer plane is sliced, the plane drawn keeps its

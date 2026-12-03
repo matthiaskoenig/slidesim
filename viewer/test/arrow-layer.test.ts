@@ -10,7 +10,7 @@ const feetAsked: { resolve: (feet: ArrowFeet) => void }[] = []
 
 vi.mock('../src/gpu3d/arrow-field', () => ({
   shareArrowField: () => ({
-    fastest: () => Promise.resolve(1),
+    reference: () => Promise.resolve(1),
     feet: () =>
       new Promise<ArrowFeet>((resolve) => {
         feetAsked.push({ resolve })
@@ -48,12 +48,12 @@ describe('the requests of the flow arrows', () => {
     layer.setVelocity(Float64Array.of(1, 0, 0))
     layer.setOn(true)
     const settle = () => layer.settle('cutaway', true, PLANE)
-    // the fastest speed, then the feet of the plane
+    // the reference speed, then the feet of the plane
     expect(settle()).toBe(false)
     await settled()
     expect(settle()).toBe(false)
     expect(feetAsked).toHaveLength(1)
-    // another flow: its fastest speed, then its feet of the same plane
+    // another flow: its reference speed, then its feet of the same plane
     layer.setVelocity(Float64Array.of(0, 1, 0))
     expect(settle()).toBe(false)
     await settled()
