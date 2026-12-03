@@ -31,7 +31,10 @@ const WORKGROUP: u32 = 256u;
 @group(0) @binding(5) var<storage, read_write> nodal: array<f32>;
 
 @compute @workgroup_size(256)
-fn average_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) groups: vec3u) {
+fn average_cells(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(num_workgroups) groups: vec3u,
+) {
   let v = gid.x + gid.y * groups.x * WORKGROUP;
   if (v >= params.vertices) {
     return;

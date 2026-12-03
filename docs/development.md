@@ -402,10 +402,14 @@ GPU's slice (`src/slice/gpu-slice.ts`, shared with the 2D view), whose cut face 
 picks of points (a pass of one texel per pick). The iso mode extracts the iso-surfaces on the GPU
 (`iso-pass.ts`, marching tetrahedra over the slicer's tetrahedra, against the CPU's `iso.ts` in
 `e2e/iso.spec.ts`), cell values averaged to the vertices first (`average-pass.ts`, by the table of
-`average.ts` made on a worker once per mesh), and draws them (`iso-draw.ts`) under the boundary
-drawn as a see-through shell. The camera is an orbit (`orbit.ts`), which the panels share
-(`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
-page against the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
+`average.ts` made on a worker once per mesh; frames are drawn without the iso-surfaces until it
+is there), and draws them (`iso-draw.ts`) under the boundary drawn as a see-through shell. Its
+vertex buffer grows with the triangles asked for and shrinks again after a few extractions far
+below it; a buffer or face table the device has not the memory for is not grown (the extraction
+told incomplete, or its faces drawn twice), and an extraction which fails is a notice, not an
+error of the viewer. The camera is an orbit (`orbit.ts`), which the panels share
+(`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness page against
+the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
 app (the switch, the camera and its URL, the clip, pins, the layout at 1280 and 390 px, and a
 block of 1e5 um: its cut face the field of the plane, a pick on the plane, and the walls of a
 cavity under its top face hidden at the overview). The local gates `e2e/view3d.perf.ts` (the

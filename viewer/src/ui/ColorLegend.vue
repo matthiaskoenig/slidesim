@@ -132,7 +132,7 @@ const isoLabels = computed(() => {
     }
   })
 })
-/** The texts of the iso fields: a level in fixed point (`levelText`), off or not taken yet empty. */
+/** The texts of the iso fields: a level in fixed point (`levelText`); off, or not taken, empty. */
 const isoTexts = computed(() => isoValues.value.map((v) => (v === undefined ? '' : levelText(v))))
 /**
  * An iso field changed: a number is that level, empty is off; anything else (a number input with

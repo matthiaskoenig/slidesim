@@ -3,7 +3,8 @@
 //   an empty level, it is taken at 25, 50 or 75 % (its first, second or third) of the span of the
 //   variable's values at the time shown (for cell values: of their average at the vertices, which
 //   the iso-surfaces are of), rounded to the digits which tell the three apart (`takeLevels`), and
-//   is from then on a value like any other;
+//   is from then on a value like any other. A span of no width (a field uniform then) gives none:
+//   the level waits for the values of a time where the field varies;
 // - a value in the variable's units (taken, or entered by the user), which stays as the colour
 //   range or the time changes;
 // - `off`: not drawn (the user emptied its field).

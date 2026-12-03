@@ -39,8 +39,9 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
   side?: string
   /**
    * The levels of the iso-surfaces of the iso mode, per panel in their order (`;` between them),
-   * three each (`,` between them): a value, `off`, or empty for the default (25, 50 and 75 % of the
-   * colour range): `1.5,,off;,,`.
+   * three each (`,` between them): a value, `off`, or empty for the default (25, 50 and 75 % of
+   * the span of the variable's values at the time shown, taken once it varies, then a value):
+   * `1.5,,off;,,`.
    */
   iso?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
@@ -65,8 +66,9 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
  * `time`, with the time as `time` takes it, when the user moves the time or pauses, `view`,
  * `mode`, `cam`, `clip`, `side` and `iso`, as those take them, when the user chooses the view,
  * the mode, the clip or its side, moves the camera of the 3D view (`cam` empty: the default view)
- * or sets its iso levels, and in live mode `scene`, with the scene as `scene` takes it, when the
- * user chooses another.
+ * or sets its iso levels (`iso` also when the default levels are taken, and empty when another
+ * store forgets them, as `cam`), and in live mode `scene`, with the scene as `scene` takes it,
+ * when the user chooses another.
  */
 export const SlidesimViewerElement = build()
 
