@@ -73,6 +73,8 @@ import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
 import { placementOf, propertyOptions } from './properties'
+import RunAbout from './RunAbout.vue'
+import TotalsPlot from './TotalsPlot.vue'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
@@ -1164,6 +1166,8 @@ watch(
   { immediate: true },
 )
 
+/** Reading the totals or the run information failed (totals.ts, run-info.ts). */
+const infoError = ref('')
 /** What went wrong, over the canvases: loading values, looking for new times, the slide. */
 const stageErrors = computed(() => {
   const tileError = slideSource.value ? slideStateList.value.find((s) => s.error)?.error : undefined
@@ -1172,6 +1176,7 @@ const stageErrors = computed(() => {
       frameError.value,
       refreshError.value,
       slideError.value,
+      infoError.value,
       tileError ? message(tileError) : '',
     ]),
   ].filter(Boolean)
@@ -1557,6 +1562,24 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         @unpin="unpin"
         @clear="unpin()"
         @highlight="(n) => (highlight = n)"
+      />
+      <!-- the totals and the run information, where the result has them -->
+      <TotalsPlot
+        v-if="meta.totals && source.totals"
+        :source="source"
+        :written="written"
+        :complete="meta.complete"
+        :unit="unit"
+        :t="t"
+        @error="(text) => (infoError = message(text))"
+      />
+      <RunAbout
+        v-if="meta.run && source.run"
+        :source="source"
+        :scene="meta.scene"
+        :written="written"
+        :complete="meta.complete"
+        @error="(text) => (infoError = message(text))"
       />
     </aside>
   </div>

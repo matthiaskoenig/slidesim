@@ -1,0 +1,324 @@
+<!--
+  The totals of the run over time (`totals/`, totals.ts): the ones chosen (at first the amounts of
+  the fields), plotted as the time courses are, in a lane per units with the units by its name,
+  the time shown marked; a live run's grow as its times arrive. Choose opens the totals of the run
+  in their groups (amounts, flows per boundary tag, uptake, balance), a box each, at most
+  MAX_TOTALS at once. Below the plot the legend of the totals shown: each with its number, its
+  name (its description as the hint) and its value at the time shown. A line or an entry hovered
+  highlights its total.
+-->
+<script setup lang="ts">
+import { computed, ref, useId, watch } from 'vue'
+import type { ResultSource, Total } from '../source/types'
+import CoursePlot from './CoursePlot.vue'
+import { formatQuantity, type TimeUnit } from './format'
+import { isAbort } from './frames'
+import { pinStyle } from './pins'
+import {
+  defaultTotals,
+  MAX_TOTALS,
+  toggleTotal,
+  totalGroups,
+  totalLabel,
+  totalLanes,
+  type ShownTotal,
+} from './totals'
+
+const props = defineProps<{
+  source: ResultSource
+  /** The output times written: the totals are read again as they grow. */
+  written: number
+  /** The run ended (a live run's last totals arrive with its end). */
+  complete: boolean
+  unit: TimeUnit
+  /** The time index shown. */
+  t: number
+}>()
+
+const emit = defineEmits<{
+  /** Reading the totals failed: what to tell. */
+  error: [message: string]
+}>()
+
+/** The totals of the run, as last read. */
+const totals = ref<Total[]>([])
+/** The totals shown, by number; undefined until the first read chooses the default. */
+const shown = ref<ShownTotal[]>()
+let controller: AbortController | undefined
+watch(
+  () => [props.written, props.complete] as const,
+  () => {
+    const source = props.source
+    if (!source.totals) return
+    controller?.abort()
+    const ours = new AbortController()
+    controller = ours
+    source
+      .totals(ours.signal)
+      .then((next) => {
+        if (ours.signal.aborted) return
+        totals.value = next
+        shown.value ??= next.length > 0 ? defaultTotals(next) : undefined
+      })
+      .catch((error: unknown) => {
+        if (!isAbort(error)) emit('error', error instanceof Error ? error.message : String(error))
+      })
+  },
+  { immediate: true },
+)
+
+const chosen = computed(() => shown.value ?? [])
+const full = computed(() => chosen.value.length >= MAX_TOTALS)
+const groups = computed(() => totalGroups(totals.value))
+const lanes = computed(() =>
+  totalLanes(totals.value, chosen.value, props.source.times, props.written),
+)
+const span = computed<[number, number]>(() => [
+  props.source.times[0] ?? 0,
+  props.source.times[Math.max(props.written - 1, 0)] ?? 0,
+])
+/** The legend: the totals shown, in their numbers' order, each at the time shown. */
+const entries = computed(() =>
+  chosen.value.flatMap((s) => {
+    const total = totals.value.find((x) => x.name === s.name)
+    if (!total) return []
+    const value = props.t < props.written ? total.values[props.t] : undefined
+    return [
+      {
+        ...s,
+        label: totalLabel(s.name),
+        description: total.description,
+        value: value !== undefined && Number.isFinite(value) ? value : undefined,
+        units: total.units,
+      },
+    ]
+  }),
+)
+const description = computed(
+  () => `The totals ${entries.value.map((e) => e.label).join(', ')} of the run over time`,
+)
+const note = computed(() =>
+  totals.value.length === 0
+    ? 'The totals arrive with the first output time.'
+    : chosen.value.length === 0
+      ? 'Choose totals to plot them over time.'
+      : 'No output time is written yet.',
+)
+
+const highlight = ref<number>()
+const choosing = ref(false)
+const choiceId = useId()
+const drawn = ref(false)
+
+function toggle(name: string): void {
+  shown.value = toggleTotal(chosen.value, name)
+}
+const isShown = (name: string) => chosen.value.find((s) => s.name === name)
+</script>
+
+<template>
+  <section class="totals" aria-label="Totals">
+    <div class="totals-head">
+      <h2 class="heading">Totals</h2>
+      <button
+        type="button"
+        class="button small"
+        :aria-expanded="choosing"
+        :aria-controls="choiceId"
+        :disabled="totals.length === 0"
+        title="Choose the totals to plot"
+        @click="choosing = !choosing"
+      >
+        Choose
+      </button>
+    </div>
+    <div v-if="choosing" :id="choiceId" class="totals-choice">
+      <fieldset v-for="g in groups" :key="g.group" class="totals-group" :data-group="g.group">
+        <legend class="label">{{ g.label }}</legend>
+        <label
+          v-for="total in g.totals"
+          :key="total.name"
+          class="check"
+          :title="total.description"
+          :data-total="total.name"
+        >
+          <input
+            type="checkbox"
+            :checked="isShown(total.name) !== undefined"
+            :disabled="full && isShown(total.name) === undefined"
+            @change="toggle(total.name)"
+          />
+          <span class="check-name">{{ totalLabel(total.name) }}</span>
+          <span
+            v-if="isShown(total.name)"
+            class="badge"
+            :style="pinStyle(isShown(total.name)?.n ?? 0)"
+            aria-hidden="true"
+            >{{ isShown(total.name)?.n }}</span
+          >
+        </label>
+      </fieldset>
+      <p class="label totals-full" role="status">
+        {{ full ? `At most ${String(MAX_TOTALS)} at once.` : '' }}
+      </p>
+    </div>
+    <CoursePlot
+      v-model:drawn="drawn"
+      :lanes="lanes"
+      :unit="unit"
+      :highlight="highlight"
+      :t="t"
+      :time="source.times[t] ?? 0"
+      :span="span"
+      :description="description"
+      :note="note"
+      named
+      @highlight="(n) => (highlight = n)"
+    />
+    <div v-if="drawn" class="totals-foot">
+      <span class="axis-unit">time ({{ unit.name }})</span>
+    </div>
+    <ul v-if="entries.length" class="totals-legend" aria-label="Totals shown">
+      <li
+        v-for="e in entries"
+        :key="e.n"
+        class="total-entry"
+        :class="{ highlighted: e.n === highlight }"
+        :data-total="e.name"
+        :style="pinStyle(e.n)"
+        :title="e.description"
+        @mouseenter="highlight = e.n"
+        @mouseleave="highlight = undefined"
+      >
+        <span class="badge" aria-hidden="true">{{ e.n }}</span>
+        <span class="total-name">{{ e.label }}</span>
+        <span
+          class="total-value"
+          :data-value="e.value === undefined ? undefined : String(e.value)"
+          >{{ e.value === undefined ? '' : formatQuantity(e.value, e.units) }}</span
+        >
+      </li>
+    </ul>
+  </section>
+</template>
+
+<style scoped>
+.totals {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.totals-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+}
+
+.totals-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 4px;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+}
+
+.totals-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.totals-group legend {
+  margin-bottom: 2px;
+  padding: 0;
+}
+
+.check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 22px;
+}
+
+.check input {
+  margin: 0;
+}
+
+.check-name,
+.total-name {
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.totals-full {
+  min-height: calc(var(--_font-size-small) * 1.3);
+  margin: 0;
+}
+
+.totals-foot {
+  display: flex;
+  justify-content: flex-end;
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+}
+
+/* the number of a total in its colour, as a pinned point's */
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--pin);
+  color: var(--pin-ink);
+  font-size: var(--_font-size-small);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.totals-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.total-entry {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  height: 24px;
+  padding: 0 4px 0 3px;
+  border-radius: 5px;
+}
+
+.total-entry.highlighted {
+  background: var(--_bg-soft);
+}
+
+.total-value {
+  flex: none;
+  color: var(--_fg-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+</style>

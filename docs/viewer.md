@@ -167,6 +167,22 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   marker (by touch: a tap highlights the marker, a second tap removes it) or by its remove button
   (the focus then goes to the next one), **Clear** removes all. A click off the mesh pins nothing
   and says so; to pin a point next to another, zoom in.
+- **Properties, totals and the run** (where the result has them: its `properties`, `totals` and
+  `run`, [Contracts](contracts.md#result2); a live run's come with its mesh, its frames and its
+  end). The fixed properties (the cell volumes, the zonation, the coefficients over a map, the
+  permeabilities) are variables of the group **Properties**, each with its units and its
+  description as the hint: steady like the pressure, per vertex (P1, like a field) or per cell of
+  the mesh (flat over it), in 2D and 3D, read once with the mesh. Below the time course, the
+  **Totals** plot shows the run's totals over time in the same style, a lane per units with the
+  units by its name and the time shown marked: at first the amounts of the fields; **Choose**
+  lists all in their groups (Amounts, Flows through each boundary tag, Uptake into the cells,
+  Balance), at most 8 at once, each with a number and colour it keeps while it is shown. The
+  legend under it gives each total's value at the time shown. A growing run's lines grow as its
+  times arrive. **About this run**, a disclosure at the end of the column, lists the study and the
+  scene, the builds of slidesim (with its commit) and sbmlsim-core, the processes and threads,
+  the partition, the solver's settings and PETSc options, when it started and finished, the wall
+  time of each phase, and the study as run and its scene as JSON. A result without these groups
+  shows none of them.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
@@ -333,8 +349,10 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
   (`?vars=S,P,protein`, `?vars=S,pressure`); a field before a cell value of the same name, which
   is then named by its key (`cells:S`), and both before the pressure of a perfusion
-  (`flow:pressure` where a field or cell value is named `pressure`). Names the store does not have are left out; without a known one, the first
-  variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
+  (`flow:pressure` where a field or cell value is named `pressure`), and all before a fixed
+  property (`property:S`, `?vars=S,zonation`). Names the store does not have are left out;
+  without a known one, the first variable is shown. Choosing variables in the toolbar updates it,
+  so that the view can be linked.
 - `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
   scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`); on a
   3D result points of three coordinates (`?pins=120,250.5,300`). Points of the other dimension
