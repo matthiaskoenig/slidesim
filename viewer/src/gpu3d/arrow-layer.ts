@@ -9,7 +9,8 @@
 // as an interim one), so that a draw resolves with them. The feet are found again only when the
 // clip's plane, the layout (the mode and the clip) or the flow change: never for a turn or a
 // zoom, which draws another prefix of them (the level of its zoom, arrows.ts `arrowLevel`, in the
-// volume `volumeLevel`; a turn keeps the level) on the scale of that level. A request which failed is asked again by the next frame which wants it.
+// volume `volumeLevel`; a turn keeps the level) on the scale of that level. A request which
+// failed is asked again by the next frame which wants it.
 import { arrowScale, type ArrowScale } from '../flow/reference-speed'
 import type { Box3, SlicePlane } from '../slice/plane'
 import type { Mesh } from '../source/types'

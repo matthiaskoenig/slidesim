@@ -419,8 +419,8 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 **Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
 (per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
 convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
-**Arrows**, among the opacities of the toolbar, is theirs. Their legend, under the panels' (the 2D view's, one per
-panel where the panels' arrows differ), states their scale:
+**Arrows**, among the opacities of the toolbar, is theirs. Their legend, under the panels' (the
+2D view's, one per panel where the panels' arrows differ), states their scale:
 
 - **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
   large for 2^18 of its points), thinned by powers of two as the view zooms out so that the
