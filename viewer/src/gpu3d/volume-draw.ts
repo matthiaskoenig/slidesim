@@ -247,7 +247,10 @@ export class VolumeDrawPass {
     f.set(frame.grid, 40)
     f[43] = frame.opacity
     const [width, height] = frame.viewport
-    // a texel of the coarse target is 2 x 2 px: its centres on the canvas's grid of 2 px
+    // a texel of the coarse target is 2 x 2 px: its centres on the canvas's grid of 2 px. Half
+    // the canvas, not the target's size (`coarseSize`, which rounds up): the composite samples
+    // texel i at canvas px 2 i + 1, where the march must put it; on an odd canvas the target's
+    // last texel lies half outside the canvas
     f.set(frame.coarse ? [width / 2, height / 2] : [width, height], 44)
     f[46] = frame.range[0]
     f[47] = frame.range[1] - frame.range[0]
