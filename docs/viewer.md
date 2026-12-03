@@ -268,10 +268,11 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?mode=cutaway`: the mode of the 3D view; a mode it does not know is shown as the cutaway, with a
   note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
-  its angles in degrees (the yaw, a turn about z; the pitch, above the horizon, within ±89.4) and
-  its distance from that point (um), each to one decimal; without it the default view. Turning,
-  panning or zooming updates it a few times a second, a reset removes it; so does another store,
-  whose mesh is another. A link with it opens the same picture.
+  its angles in degrees (the yaw, a turn about z, within (-180, 180]; the pitch, above the horizon,
+  within ±89.4) and its distance from that point (um, from a thousandth of the radius of the
+  sphere around the mesh to 50 of them, as far as zooming goes), each to one decimal; without it
+  the default view. Turning, panning or zooming updates it a few times a second, a reset removes
+  it; so does another store, whose mesh is another. A link with it opens the same picture.
 - `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
   `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
   that of `?slice=`.

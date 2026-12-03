@@ -13,7 +13,7 @@
   renderer's notices.
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import {
   eye,
@@ -28,7 +28,7 @@ import {
   type Vec3,
 } from '../gpu3d/orbit'
 import { createRenderer3d, type Renderer3d } from '../gpu3d/renderer3d'
-import type { SlicePlane } from '../slice/plane'
+import { box3, type SlicePlane } from '../slice/plane'
 import type { Mesh } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { pinKey, type Pin } from './pins'
@@ -114,6 +114,9 @@ const BEHIND_PX = 8
 const BEHIND_MS = 200
 /** The grey of the mesh before its values: the middle of the grey colormap. */
 const NEUTRAL_RANGE: [number, number] = [0, 1]
+
+/** The mesh's box, which bounds the zoom (orbit.ts `distanceRange`). */
+const box = computed(() => box3(props.mesh.vertices))
 
 let renderer: Renderer3d | undefined
 /** The mesh's surface is found and on the device: frames show it. */
@@ -519,7 +522,7 @@ function onPointerMove(event: PointerEvent): void {
   if (pointers.size >= 2) {
     const next = pinchOf()
     if (pinch && next && pinch.distance > 0) {
-      const zoomed = zoomBy(r.orbit(), next.distance / pinch.distance)
+      const zoomed = zoomBy(r.orbit(), next.distance / pinch.distance, box.value)
       const dx = next.centre[0] - pinch.centre[0]
       const dy = next.centre[1] - pinch.centre[1]
       move(panBy(zoomed, dx, dy, size()[1]))
@@ -625,7 +628,7 @@ function onWheel(event: WheelEvent): void {
   // pixels, lines or pages of scroll alike: a notch of a wheel is about 100 px, as in the 2D view
   const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
   mouse = point(event)
-  move(zoomBy(r.orbit(), Math.exp((-event.deltaY * scale) / 500)))
+  move(zoomBy(r.orbit(), Math.exp((-event.deltaY * scale) / 500), box.value))
   hoverAgain()
 }
 
@@ -646,8 +649,8 @@ function onKey(event: KeyboardEvent): void {
   const by = arrows[event.key]
   let next: Orbit | undefined
   if (by) next = event.shiftKey ? panBy(o, by[0], by[1], size()[1]) : orbitBy(o, by[0], by[1])
-  else if (event.key === '+' || event.key === '=') next = zoomBy(o, KEY_ZOOM)
-  else if (event.key === '-' || event.key === '_') next = zoomBy(o, 1 / KEY_ZOOM)
+  else if (event.key === '+' || event.key === '=') next = zoomBy(o, KEY_ZOOM, box.value)
+  else if (event.key === '-' || event.key === '_') next = zoomBy(o, 1 / KEY_ZOOM, box.value)
   else if (event.key === 'Home' || event.key === '0') {
     event.preventDefault()
     props.orbit.reset()

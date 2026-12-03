@@ -97,15 +97,42 @@ export function sameOrbit(a: Orbit, b: Orbit): boolean {
   )
 }
 
-/** Turns the orbit by a drag of the pointer: right turns the scene to the right, down tilts up. */
+/** `angle` (radians) turned by whole turns into (-pi, pi]. */
+const wrap = (angle: number): number =>
+  angle - 2 * Math.PI * Math.ceil((angle - Math.PI) / (2 * Math.PI))
+
+/**
+ * Turns the orbit by a drag of the pointer: right turns the scene to the right, down tilts up.
+ * The yaw stays within (-pi, pi], however many turns.
+ */
 export function orbitBy(o: Orbit, dxPx: number, dyPx: number): Orbit {
   const pitch = Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, o.pitch + dyPx * RADIANS_PER_PX))
-  return { ...o, yaw: o.yaw - dxPx * RADIANS_PER_PX, pitch }
+  return { ...o, yaw: wrap(o.yaw - dxPx * RADIANS_PER_PX), pitch }
 }
 
-/** Moves the eye towards the target by `factor` (> 1 is closer). */
-export function zoomBy(o: Orbit, factor: number): Orbit {
-  return { ...o, distance: o.distance / factor }
+/**
+ * The distances of the eye from the target in a view of a mesh of the box `box`: from a
+ * thousandth of the radius of its bounding sphere (a part of the mesh close up) to 50 of them
+ * (the mesh small in the middle). Beyond them a zoom in would get stuck, as a pan moves by the
+ * distance, and a zoom out would shrink the mesh to a dot.
+ */
+export function distanceRange(box: Box3): [number, number] {
+  const r = radius(box)
+  return [Math.max(r * 1e-3, 1e-6), Math.max(r * 50, 1)]
+}
+
+/** The orbit with its distance within `distanceRange(box)`. */
+export function clampDistance(o: Orbit, box: Box3): Orbit {
+  const [near, far] = distanceRange(box)
+  return { ...o, distance: Math.min(Math.max(o.distance, near), far) }
+}
+
+/**
+ * Moves the eye towards the target by `factor` (> 1 is closer), within the distances of a view of
+ * the box `box` (`distanceRange`).
+ */
+export function zoomBy(o: Orbit, factor: number, box: Box3): Orbit {
+  return clampDistance({ ...o, distance: o.distance / factor }, box)
 }
 
 /** The camera's axes in the world: right, up and the direction it looks along. */
@@ -226,19 +253,27 @@ export function project(o: Orbit, aspect: number, p: Vec3): Vec3 | undefined {
   return [(dot(d, right) * f) / (aspect * depth), (dot(d, up) * f) / depth, depth]
 }
 
-/** `cam=tx,ty,tz,yaw_deg,pitch_deg,distance` of the page's URL: um and degrees, one decimal. */
+/**
+ * `cam=tx,ty,tz,yaw_deg,pitch_deg,distance` of the page's URL: um and degrees, one decimal; the
+ * yaw within (-180, 180].
+ */
 export function formatOrbit(o: Orbit): string {
-  const deg = (r: number) => ((r * 180) / Math.PI).toFixed(1)
+  const tenth = (r: number) => Math.round((r * 1800) / Math.PI) / 10
+  const yaw = tenth(o.yaw)
   return [
     ...o.target.map((v) => v.toFixed(1)),
-    deg(o.yaw),
-    deg(o.pitch),
+    (yaw - 360 * Math.ceil((yaw - 180) / 360)).toFixed(1),
+    tenth(o.pitch).toFixed(1),
     o.distance.toFixed(1),
   ].join(',')
 }
 
-/** The orbit of `formatOrbit`, or undefined for nothing or anything else. */
-export function parseOrbit(text: string | null | undefined): Orbit | undefined {
+/**
+ * The orbit of `formatOrbit`, or undefined for nothing or anything else: its yaw within (-pi, pi],
+ * its pitch short of straight up or down, and with the box `box` of the mesh its distance within
+ * those of a view of it (`distanceRange`).
+ */
+export function parseOrbit(text: string | null | undefined, box?: Box3): Orbit | undefined {
   if (!text) return undefined
   const parts = text.split(',')
   if (parts.length !== 6 || parts.some((p) => p.trim() === '')) return undefined
@@ -252,12 +287,13 @@ export function parseOrbit(text: string | null | undefined): Orbit | undefined {
   ]
   if (![tx, ty, tz, yaw, pitch, distance].every(Number.isFinite) || distance <= 0) return undefined
   const rad = (d: number) => (d * Math.PI) / 180
-  return {
+  const o: Orbit = {
     target: [tx, ty, tz],
-    yaw: rad(yaw),
+    yaw: wrap(rad(yaw)),
     pitch: Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, rad(pitch))),
     distance,
   }
+  return box ? clampDistance(o, box) : o
 }
 
 /** The inverse of the column-major 4x4 matrix `m` (its cofactors over its determinant), in f64. */

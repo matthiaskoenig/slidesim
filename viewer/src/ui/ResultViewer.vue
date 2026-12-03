@@ -220,7 +220,7 @@ function defaultView(aspect: number): Orbit {
   if (keptAt?.key !== key) keptAt = { key, points: keptPoints(mesh, at, clip.value, side.value) }
   return fitOrbit(centre, keptAt.points, aspect)
 }
-const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam)) : undefined
+const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notice). */
 const notice3d = ref('')
 const is3d = computed(() => view.value === '3d' && !!plane.value)
@@ -290,13 +290,13 @@ watch(
   },
 )
 /** The camera as the address holds it: the host's (none for one which is none), or the last reported. */
-let camText = parseOrbit(props.cam) ? (props.cam ?? '') : ''
+let camText = parseOrbit(props.cam, box) ? (props.cam ?? '') : ''
 watch(
   () => props.cam,
   (text) => {
     if (!orbit || (text ?? '') === camText) return
     camText = text ?? ''
-    const o = parseOrbit(text)
+    const o = parseOrbit(text, box)
     if (o) orbit.set(o)
     else orbit.reset()
     noteOf('cam', o || !text ? '' : camNote(text))
