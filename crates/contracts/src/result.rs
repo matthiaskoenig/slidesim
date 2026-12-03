@@ -94,6 +94,26 @@ pub struct ResultMeta {
     /// The slide whose um frame the scene, and so the result, uses; copied from the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slide: Option<Slide>,
+    /// The store has the group `flow`, the steady perfusion (absent: false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flow: bool,
+    /// The store has the group `vessels`, the vessel trees (absent: false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vessels: bool,
+    /// The store has the group `properties`, the fixed properties (absent: false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub properties: bool,
+    /// The store has the group `totals`, the totals over time (absent: false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub totals: bool,
+    /// The store has the group `run`, the run information (absent: false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub run: bool,
+}
+
+/// Whether `b` is false: an optional group which is not there is not named.
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A stored field.

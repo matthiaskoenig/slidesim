@@ -9,7 +9,9 @@
 //! and each cell value per output time (`cells/<value>`, one chunk `[1, C]` per time), and the
 //! range of every field and cell value per output time (`extents/fields/<id>`,
 //! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output
-//! time), zstd compressed. The root attributes are the [`ResultMeta`].
+//! time), zstd compressed. The root attributes are the [`ResultMeta`]; they name each of the
+//! optional groups `flow`, `vessels`, `properties`, `totals` and `run` the store has (`"flow":
+//! true`, ...), so that a reader never asks for one which is not there.
 //!
 //! Two groups hold what does not change with time, each written once when the store is made and
 //! absent when the run has none of it ([`FlowData`], [`VesselData`]):
@@ -20,9 +22,9 @@
 //! - `vessels`, the vessel trees of a scene of the format `vessels` whose mesh the run generated:
 //!   every segment of every tree, also those beyond the block and those the radius cutoff left in
 //!   place, as `vessels/start` and `vessels/end` (um, `[n, 3]`), `vessels/radius` (um, `[n]`) and
-//!   `vessels/tree` (u8, `[n]`), the index of its tree in the attribute `trees` of
-//!   `vessels/tree`, the letters of the trees which have segments (`A`, `P`, `V`, `B`) in the
-//!   order of their first segment.
+//!   `vessels/tree` (u8, `[n]`), the index of its tree in the attribute `trees` of the group
+//!   `vessels`, the letters of the trees which have segments (`A`, `P`, `V`, `B`) in the order
+//!   of their first segment.
 //!
 //! Each array of `flow` and `vessels` but `vessels/tree` has the attribute `units`.
 //!
@@ -316,7 +318,7 @@ pub struct VesselData {
     pub radius: Vec<f64>,
     /// `vessels/tree`: the index in `trees` of the tree of each segment, `[n]`.
     pub tree: Vec<u8>,
-    /// The attribute `trees` of `vessels/tree`: the letter of each tree which has segments, in
+    /// The attribute `trees` of the group `vessels`: the letter of each tree which has segments, in
     /// the order of their first segment.
     pub trees: Vec<String>,
 }
@@ -426,6 +428,11 @@ impl ResultLayout {
                     .transpose()
                     .context("cannot make the raster");
                 Some(raster.map(|raster| {
+                    let flow = flow.flatten();
+                    let vessels = VesselData::of(simulation.mesh());
+                    let mut properties = vec![properties::volume(&canonical)];
+                    properties.extend(properties::mesh_porosity(simulation.mesh(), &canonical));
+                    properties.extend(local.into_iter().flatten());
                     let meta = ResultMeta {
                         version: RESULT_VERSION.to_string(),
                         study: file_name(study),
@@ -455,24 +462,27 @@ impl ResultLayout {
                             .collect(),
                         raster: raster.as_ref().map(Raster::meta),
                         slide: simulation.slide().cloned(),
+                        flow: flow.is_some(),
+                        vessels: vessels.is_some(),
+                        properties: !properties.is_empty(),
+                        // The writer writes both, the browser build serves both.
+                        totals: true,
+                        run: true,
                     };
-                    if let Some(Some(flow)) = &flow {
+                    if let Some(flow) = &flow {
                         assert_eq!(
                             flow.velocity.len(),
                             canonical.cell_count() * dimension,
                             "a velocity per canonical cell"
                         );
                     }
-                    let mut properties = vec![properties::volume(&canonical)];
-                    properties.extend(properties::mesh_porosity(simulation.mesh(), &canonical));
-                    properties.extend(local.into_iter().flatten());
                     ResultLayout {
                         meta,
                         canonical,
                         cell_elements,
                         raster,
-                        flow: flow.flatten(),
-                        vessels: VesselData::of(simulation.mesh()),
+                        flow,
+                        vessels,
                         properties,
                     }
                 }))
@@ -712,7 +722,6 @@ impl Store {
             .into_iter()
             .chain(raster.is_some().then_some("/raster"))
             .chain(flow.is_some().then_some("/flow"))
-            .chain(vessels.is_some().then_some("/vessels"))
             .chain((!properties.is_empty()).then_some("/properties"))
         {
             GroupBuilder::new()
@@ -787,6 +796,11 @@ impl Store {
             .store_chunk_opt(&[0, 0], flow.velocity.as_slice(), options)?;
         }
         if let Some(vessels) = &vessels {
+            let mut group = GroupBuilder::new().build(storage.clone(), "/vessels")?;
+            group
+                .attributes_mut()
+                .insert("trees".to_string(), serde_json::json!(vessels.trees));
+            group.store_metadata()?;
             let k = vessels.radius.len() as u64;
             for (path, nodes) in [
                 ("/vessels/start", &vessels.start),
@@ -814,7 +828,7 @@ impl Store {
                 "/vessels/tree",
                 vec![k],
                 data_type::uint8(),
-                serde_json::json!({ "trees": vessels.trees }),
+                serde_json::json!({}),
             )?
             .store_chunk_opt(&[0], vessels.tree.as_slice(), options)?;
         }
@@ -1363,8 +1377,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
             .collect::<Result<_>>()?,
         None => Vec::new(),
     };
-    let group = |name: &str| path.join(name).join("zarr.json").is_file();
-    let flow = if group("flow") {
+    let flow = if meta.flow {
         let velocity = read_described(&storage, "/flow/velocity", &[n, Some(dim)], VELOCITY_UNITS)?;
         Some(FlowData {
             pressure: read_described(&storage, "/flow/pressure", &[v], PRESSURE_UNITS)?,
@@ -1373,17 +1386,17 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         None
     };
-    let vessels = if group("vessels") {
+    let vessels = if meta.vessels {
         let start = read_described(&storage, "/vessels/start", &[None, Some(3)], LENGTH_UNITS)?;
         let k = Some(start.len() as u64 / 3);
         let end = read_described(&storage, "/vessels/end", &[k, Some(3)], LENGTH_UNITS)?;
         let radius = read_described(&storage, "/vessels/radius", &[k], LENGTH_UNITS)?;
         let tree: Vec<u8> = read_all(&storage, "/vessels/tree", &[k])?;
-        let trees: Vec<String> = Array::open(storage.clone(), "/vessels/tree")?
+        let trees: Vec<String> = Group::open(storage.clone(), "/vessels")?
             .attributes()
             .get("trees")
             .and_then(|t| serde_json::from_value(t.clone()).ok())
-            .ok_or_else(|| anyhow!("vessels/tree has no attribute trees, a list of names"))?;
+            .ok_or_else(|| anyhow!("the group vessels has no attribute trees, a list of names"))?;
         ensure!(
             tree.iter().all(|&t| usize::from(t) < trees.len()),
             "vessels/tree has an index past its {} trees",
@@ -1399,7 +1412,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         None
     };
-    let properties = if group("properties") {
+    let properties = if meta.properties {
         let names: Vec<String> = Group::open(storage.clone(), "/properties")?
             .attributes()
             .get("names")
@@ -1437,7 +1450,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         Vec::new()
     };
-    let totals = if group("totals") {
+    let totals = if meta.totals {
         let names: Vec<String> = Group::open(storage.clone(), "/totals")?
             .attributes()
             .get("names")
@@ -1468,7 +1481,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         Vec::new()
     };
-    let run = if group("run") {
+    let run = if meta.run {
         let attributes = Value::Object(Group::open(storage.clone(), "/run")?.attributes().clone());
         Some(serde_json::from_value(attributes).context("the attributes of the group run")?)
     } else {

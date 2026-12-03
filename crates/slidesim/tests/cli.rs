@@ -1659,7 +1659,10 @@ fn run_writes_the_steady_flow() {
     let dir = scratch("run_writes_the_steady_flow");
     let lobule = dir.join("lobule");
     assert_success(&slidesim(&args(&lobule_study(), &lobule, &[])));
-    assert_stored_flow(&lobule);
+    let meta = assert_stored_flow(&lobule).meta;
+    // The root attributes name the groups there, and those alone.
+    let groups = |m: &contracts::ResultMeta| [m.flow, m.vessels, m.properties, m.totals, m.run];
+    assert_eq!(groups(&meta), [true, false, true, true, true]);
 
     let channel = variant(&channel_study(), &dir, "channel", |doc| {
         doc.as_object_mut().unwrap().remove("cells");
@@ -1694,6 +1697,12 @@ fn run_writes_the_steady_flow() {
     assert_success(&slidesim(&args(&still, &out, &[])));
     let store = out.join(simulation::RESULT_STORE);
     let data = simulation::read_result(&store).unwrap();
+    assert_eq!(groups(&data.meta), [false, false, true, true, true]);
+    let root: Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
+    for key in ["flow", "vessels"] {
+        assert!(root["attributes"].get(key).is_none(), "{key}");
+    }
     assert_eq!((data.flow, data.vessels), (None, None));
     for group in ["flow", "vessels"] {
         assert!(!store.join(group).exists(), "{group}");

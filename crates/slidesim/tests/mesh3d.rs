@@ -672,6 +672,17 @@ fn run_writes_the_vessel_trees_of_a_vessels_scene() {
         .vessels
         .as_ref()
         .expect("the vessel trees of a vessels scene");
+    // The root attributes name the group; its attribute `trees` names the trees, not the array
+    // `vessels/tree`.
+    assert!(data.meta.vessels && !data.meta.flow);
+    let store = out.join(simulation::RESULT_STORE);
+    let group = read_json(&store.join("vessels/zarr.json"));
+    assert_eq!(
+        group["attributes"]["trees"],
+        serde_json::json!(["A", "P", "V", "B"])
+    );
+    let array = read_json(&store.join("vessels/tree/zarr.json"));
+    assert!(array["attributes"].get("trees").is_none(), "{array}");
     let vtp = meshed.join("vessels.vtp");
     let positions = ascii_array(&vtp, "Position");
     let n = positions.len() / 6;

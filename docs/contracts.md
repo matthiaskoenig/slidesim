@@ -367,7 +367,7 @@ written before 3D results) is refused by every reader: rerun the study.
 | `vessels/start` | f64 | `[n, 3]` | all | optional: a scene of the format `vessels`; the first node of each segment of the vessel trees in um |
 | `vessels/end` | f64 | `[n, 3]` | all | with `vessels/start`; the second node of each segment in um |
 | `vessels/radius` | f64 | `[n]` | all | with `vessels/start`; the radius of each segment in um |
-| `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of this array |
+| `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of the group `vessels` |
 | `properties/<name>` | f64 | `[N]` or `[V]` | all | a fixed property per cell or per vertex; each name of the attribute `names` of the group `properties` |
 | `totals/<name>` | f64 | `[T]` | all | a total of the run per output time (the numbers of `summary.json`); each name of the attribute `names` of the group `totals` |
 | `run` (a group) | | | | no arrays: its attributes are the information of the run |
@@ -400,8 +400,10 @@ the file system may hold a `written` newer than the chunks it counts.
 
 The groups `flow`, `vessels` and `properties` hold what does not change with time; `slidesim run`
 writes each once, with the mesh, before the first output time, and leaves `flow` and `vessels` out
-when the run has none of it: a group which is absent means none (no flow, no vessel trees), and a
-reader asks for the group (its `zarr.json`) to know. No root attribute names them.
+when the run has none of it: a group which is absent means none (no flow, no vessel trees). The root
+attributes name every optional group the store has (`flow`, `vessels`, `properties`, `totals`,
+`run`: `true`; absent or `false` without it), so a reader asks for no `zarr.json` which is not
+there.
 
 `flow` is the steady Darcy perfusion of a study with `perfusion` (see [Perfusion](#perfusion)), in
 2D and 3D, in the order of the canonical mesh. `flow/pressure` is the P1 pressure at the
@@ -418,8 +420,8 @@ solve (1e-10 relative to the largest value). Each array has the attribute `units
 order: every segment of every tree, also the parts beyond the block and the segments the radius
 cutoff left in the tissue (the mesh does not carve them), so a viewer clips them to the mesh.
 `vessels/start` and `vessels/end` are its two nodes, `vessels/radius` its radius (a cylinder;
-the radii of joined segments may differ), each with the attribute `units` `um`. `vessels/tree`
-has the attribute `trees`, the letters of the trees which have segments in the order of their
+the radii of joined segments may differ), each with the attribute `units` `um`. The group
+`vessels` has the attribute `trees`, the letters of the trees which have segments in the order of their
 first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary); its values index
 that list. Process 0 meshes the scene and writes the trees, so they are the same on any number
 of processes.
@@ -521,6 +523,7 @@ Attributes (`ResultMeta`):
 | `tags` | `{name, dim}` of every tag: `dim == dimension` a tag of the cells (`mesh/tags/<name>`), `dim == dimension - 1` a tag of the facets (`mesh/facets/<name>`); sorted by name (the same on any number of processes) |
 | `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
 | `raster` | optional, 2D only, `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
+| `flow`, `vessels`, `properties`, `totals`, `run` | optional, each `true` when the store has the group of that name, absent (or `false`) without it; a store of `slidesim run` has `properties`, `totals` and `run` |
 
 ### Live API
 

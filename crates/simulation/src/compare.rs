@@ -506,6 +506,11 @@ mod tests {
             tags: Vec::new(),
             raster: None,
             slide: None,
+            flow: false,
+            vessels: false,
+            properties: false,
+            totals: false,
+            run: false,
         };
         let extents = u.chunks(3).flat_map(crate::extent).collect();
         ResultData {
