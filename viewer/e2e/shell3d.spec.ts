@@ -1874,16 +1874,22 @@ test.describe('the iso mode', () => {
    * The default levels of a variable at time index `t` of the box: 25, 50 and 75 % of the span of
    * its values then (the field at the vertices, the cell values at the centroids).
    */
-  function defaults(variable: 'S' | 'P' | 'protein', t: number, cells = protein(t)): number[] {
+  function defaults(
+    variable: 'S' | 'P' | 'protein',
+    t: number,
+    cells = protein(t),
+    field = box3dField,
+    mesh: { vertices: Float64Array; cells: Uint32Array } = BOX,
+  ): number[] {
     let values: Float64Array
     if (variable === 'protein') {
       // the iso-surfaces of cell values are of their average at the vertices
-      values = vertexAverage(BOX, cells)
+      values = vertexAverage(mesh, cells)
     } else {
-      values = new Float64Array(BOX.vertices.length / 3)
+      values = new Float64Array(mesh.vertices.length / 3)
       for (let v = 0; v < values.length; v++) {
-        const [x = 0, y = 0, z = 0] = BOX.vertices.subarray(3 * v, 3 * v + 3)
-        values[v] = box3dField(variable, x, y, z, t)
+        const [x = 0, y = 0, z = 0] = mesh.vertices.subarray(3 * v, 3 * v + 3)
+        values[v] = field(variable, x, y, z, t)
       }
     }
     const extent = valuesExtent(values)
@@ -1946,6 +1952,33 @@ test.describe('the iso mode', () => {
     await expect(isoInput(page, 1)).toHaveValue('2.90')
     await isoDrawn(page, later)
     await expect.poll(() => param(page, 'iso')).toBe('2.9,3.8,4.7')
+  })
+
+  test('another store forgets the iso levels', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    await modeSelect(page).selectOption('iso')
+    await isoInput(page, 1).fill('3.3')
+    await isoInput(page, 1).press('Enter')
+    await expect.poll(() => param(page, 'iso')).toBe('3.3,1.8,2.7')
+    // the slab: its own default levels, taken at its values (S up to 1.83 there)
+    const slab = defaults('S', 0, protein(0), box3dField, box3dMesh(SLAB.n, SLAB.nz))
+    await page.evaluate((url) => {
+      document.querySelector('slidesim-viewer')?.setAttribute('result', url)
+    }, slabUrl)
+    await drawn(page, ['field:S'], 0, scene3d('z:4.7'), 20_000)
+    await isoDrawn(page, slab)
+    await expect.poll(() => param(page, 'iso')).toBe(slab.join(','))
+    await expect(isoInput(page, 1)).toHaveValue(String(slab[0]))
+    // levels which come with another store are that store's
+    await page.evaluate((url) => {
+      const viewer = document.querySelector('slidesim-viewer')
+      viewer?.setAttribute('result', url)
+      viewer?.setAttribute('iso', '3.3,off,off')
+    }, boxUrl)
+    await drawn(page, ['field:S'], 0, scene3d('z:300'), 20_000)
+    await isoDrawn(page, [3.3])
+    await expect(isoInput(page, 1)).toHaveValue('3.30')
+    await expect(isoInput(page, 2)).toHaveValue('')
   })
 
   test('a failed table of the average leaves the iso-surfaces out, and says why', async ({

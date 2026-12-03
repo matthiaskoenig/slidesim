@@ -137,7 +137,7 @@ function onTime(next: string): void {
 
 /**
  * The 3D view now: kept when another store opens (a 2D one has none), but for its camera, which
- * is of its mesh.
+ * is of its mesh, and its iso levels, which are of its values.
  */
 const view = ref(props.view)
 const mode = ref(props.mode)
@@ -160,10 +160,6 @@ watch(
 watch(
   () => props.side,
   (next) => (side.value = next),
-)
-watch(
-  () => props.iso,
-  (next) => (iso.value = next),
 )
 function onView(next: string): void {
   view.value = next
@@ -195,29 +191,34 @@ const url = ref(props.result ?? '')
 const typed = ref(props.result ?? '')
 /** One more on every opening, also of the same URL again (a retry): what the viewer is keyed by. */
 const generation = ref(0)
+/** What is of a store's mesh or values: the camera and the iso levels. */
+type Own = 'cam' | 'iso'
+const own: Record<Own, typeof cam> = { cam, iso }
 /**
- * The host gave a camera in this task: one which comes with another store (the attributes set
+ * What of it the host gave in this task: what comes with another store (the attributes set
  * together, which the element hands over one after the other) is that store's.
  */
-let camGiven = false
-/** The camera was forgotten in this task, and the host is to be told once the task is done. */
-let forgotten = false
-watch(
-  () => props.cam,
-  (next) => {
-    cam.value = next
-    camGiven = true
-    // a camera which comes after its store is that store's: nothing forgotten to tell
-    forgotten = false
-    setTimeout(() => {
-      camGiven = false
-    })
-  },
-)
+const given = new Set<Own>()
+/** What of it was forgotten in this task, and the host is to be told once the task is done. */
+const forgotten = new Set<Own>()
+for (const name of ['cam', 'iso'] as const) {
+  watch(
+    () => props[name],
+    (next) => {
+      own[name].value = next
+      given.add(name)
+      // what comes after its store is that store's: nothing forgotten to tell
+      forgotten.delete(name)
+      setTimeout(() => {
+        given.delete(name)
+      })
+    },
+  )
+}
 watch(
   () => props.result,
   (next) => {
-    if ((next ?? '') !== url.value && !camGiven) forgetCam()
+    if ((next ?? '') !== url.value) forgetOwn()
     url.value = next ?? ''
     typed.value = next ?? ''
     generation.value++
@@ -225,17 +226,23 @@ watch(
 )
 
 /**
- * Another store: its mesh is another, the camera of the last one is not its. The host is told at
- * the end of the task, unless a camera of its own came with the store meanwhile.
+ * Another store: its mesh and values are others, the camera and the iso levels of the last one
+ * are not its (but for what the host gave with it). The host is told at the end of the task,
+ * unless its own came with the store meanwhile.
  */
-function forgetCam(): void {
-  if (!cam.value) return
-  cam.value = undefined
-  forgotten = true
-  queueMicrotask(() => {
-    if (forgotten) emit('cam', '')
-    forgotten = false
-  })
+function forgetOwn(): void {
+  for (const name of ['cam', 'iso'] as const) {
+    if (!own[name].value || given.has(name)) continue
+    own[name].value = undefined
+    forgotten.add(name)
+    queueMicrotask(() => {
+      if (forgotten.has(name)) {
+        if (name === 'cam') emit('cam', '')
+        else emit('iso', '')
+      }
+      forgotten.delete(name)
+    })
+  }
 }
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
@@ -285,7 +292,7 @@ function fail(message: string): void {
 function submit(): void {
   const next = typed.value.trim()
   if (!next) return
-  if (next !== url.value) forgetCam()
+  if (next !== url.value) forgetOwn()
   url.value = next
   generation.value++
   emit('open', next)
