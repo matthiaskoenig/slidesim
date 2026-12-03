@@ -8,7 +8,11 @@
 // (docs/viewer/app3d) opens its store in the 3D view, cut at mid-height, at the same time, and
 // on the slice at mid-height one click (or `?view=2d`) away: the 3D fixture, or the store of
 // `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json which
-// SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it.
+// SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it. The page
+// of the vessel tree example (docs/viewer/vessels) opens its store in the 3D view on SI at 300 s,
+// cut across z through the terminal beads: the store of the release which
+// SLIDESIM_VIEWER_SITE_VESSELS_STORE names (its result.zarr), else a 3D fixture of its times and
+// walls.
 // The site is served under /slidesim/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -20,6 +24,7 @@ import { PNG } from 'pngjs'
 import { fixtureBox3d, fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
 import { SLIDE_UM_PER_PX, writeFixtureSlide, type Rgb } from '../scripts/fixture-slide'
 import { serve, type Served } from '../scripts/serve'
+import { tagColour, tagNamesOf } from '../src/gpu/style'
 import { box3 } from '../src/slice/plane'
 import { openZarrResult } from '../src/source/zarr'
 
@@ -31,6 +36,19 @@ const BUNDLE_MS = 120_000
 /** The environment variable which names a store of the 3D example for its page, else the 3D
  * fixture. */
 const SITE3D_STORE_ENV = 'SLIDESIM_VIEWER_SITE3D_STORE'
+
+/** The environment variable which names the store of the vessel tree example for its page (the
+ * result.zarr of the release asset the docs workflow downloads), else a 3D fixture standing in for
+ * it, with its times and its walls. */
+const VESSELS_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VESSELS_STORE'
+/** The output times of the vessel tree example, s, and the walls of its block. */
+const VESSELS_TIMES = [0, 5, 15, 30, 60, 120, 300]
+const VESSELS_WALLS = ['A_terminal', 'P_terminal', 'V_terminal', 'block']
+/** The plane of the page of the vessel tree example, z in um: through 12 of the 33 terminal
+ * beads. */
+const VESSELS_CUT = 10_500
+/** The side of the fixture standing in for the store, um. */
+const VESSELS_SIDE = 21_000
 
 /** The output times of the example, and of the other store, s. */
 const EXAMPLE_TIMES = [0, 480, 960, 1440]
@@ -57,7 +75,7 @@ let site: string
 let server: Served
 
 test.beforeAll(async () => {
-  test.setTimeout(2 * BUNDLE_MS + 60_000)
+  test.setTimeout(3 * BUNDLE_MS + 60_000)
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-site-'))
   site = join(dir, 'pages/slidesim')
   const grid = fixtureGrid()
@@ -75,6 +93,17 @@ test.beforeAll(async () => {
       written: EXAMPLE_TIMES.length,
     }))
   await bundle(join(site, 'viewer'), 'app3d', example3d)
+  const vessels =
+    process.env[VESSELS_STORE_ENV] ??
+    (await fixtureBox3d(join(dir, 'vessels'), {
+      n: 8,
+      // a cube of the block's height and more, so that the page's plane cuts it
+      side: VESSELS_SIDE,
+      times: VESSELS_TIMES,
+      written: VESSELS_TIMES.length,
+      walls: VESSELS_WALLS.map((name, k) => ({ name, i: 2 * k + 1 })),
+    }))
+  await bundle(join(site, 'viewer'), 'vessels', vessels)
   await writeFixtureResult(join(site, 'stores/other'), {
     ...grid,
     times: OTHER_TIMES,
@@ -408,4 +437,74 @@ test('the 3D example opens in the 3D view', async ({ page }) => {
     EXAMPLE_VARS.map(() => `3d:z:${String(mid)}:below`).join(' '),
   )
   expect(new URL(page.url()).searchParams.get('view')).toBe('3d')
+})
+
+test('the vessel example opens in the 3D view', async ({ page }) => {
+  test.setTimeout(180_000)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const store = await openZarrResult(`${server.url}slidesim/viewer/vessels/example/result.zarr`)
+  expect(Array.from(store.times)).toEqual(VESSELS_TIMES)
+  await page.goto(`${server.url}slidesim/viewer/vessels/`)
+  await expect(page).toHaveTitle('Vessel tree example - Viewer - slidesim')
+  await expect(page.locator('body > header h1')).toHaveText('Viewer, vessel tree example')
+  await expect(page.getByRole('link', { name: 'about the vessel tree example' })).toHaveAttribute(
+    'href',
+    '../#the-vessel-tree-example',
+  )
+  // the MRI signal SI of the cells at 300 s (the fixture, which has none, on its first
+  // variable), in the 3D view cut by the plane of the page, the side below kept
+  const real = process.env[VESSELS_STORE_ENV] !== undefined
+  const shown = real ? 'cells:SI' : 'field:S'
+  const viewer = page.locator('.viewer')
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 60_000 })
+  await expect(viewer).toHaveAttribute(
+    'data-drawn',
+    `${shown}@${String(VESSELS_TIMES.indexOf(300))}`,
+    { timeout: 60_000 },
+  )
+  await expect(viewer).toHaveAttribute('data-drawn-slice', `3d:z:${String(VESSELS_CUT)}:below`, {
+    timeout: 60_000,
+  })
+  await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
+  await expect(page.locator('.head .status')).toHaveText(`${String(VESSELS_TIMES.length)} times`)
+  await expect(page.getByRole('slider', { name: 'Time' })).toHaveValue(
+    String(VESSELS_TIMES.indexOf(300)),
+  )
+  const views = page.getByRole('radiogroup', { name: 'View' })
+  await expect(views.getByRole('radio', { name: '3D view', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  )
+  await expect(page.getByRole('checkbox', { name: 'Clip', exact: true })).toBeChecked()
+  // the walls of the block listed among the outlines: the terminal beads and the block's faces
+  // with the colours of their outlines, no two the same: arterial, portal and venous apart
+  const outlines = page.getByRole('list', { name: 'Outlines' }).getByRole('listitem')
+  const swatches = new Map(
+    await outlines.evaluateAll((items) =>
+      items.map((item) => {
+        const swatch = item.querySelector('.swatch')
+        return [
+          item.textContent.trim(),
+          swatch ? getComputedStyle(swatch).backgroundColor : '',
+        ] as const
+      }),
+    ),
+  )
+  const tags = tagNamesOf(store.mesh)
+  if (real) expect(tags.sort()).toEqual([...VESSELS_WALLS, 'tissue'].sort())
+  for (const wall of VESSELS_WALLS) {
+    expect(swatches.get(wall.replaceAll('_', ' '))).toBe(`rgb(${tagColour(wall, tags).join(', ')})`)
+  }
+  expect(new Set(swatches.values()).size).toBe(swatches.size)
+  // the block is drawn: much of the canvas is not the background (its top left)
+  const png = PNG.sync.read(await page.locator('.mesh-view3d canvas').screenshot())
+  const bg = png.data.subarray(0, 3).join()
+  let drawn = 0
+  for (let k = 0; k < png.data.length; k += 4) {
+    if (png.data.subarray(k, k + 3).join() !== bg) drawn++
+  }
+  expect(drawn / (png.width * png.height)).toBeGreaterThan(0.2)
+  // the example's view stays out of the URL (the fixture's first variable, not the page's, in
+  // it)
+  expect(new URL(page.url()).search).toBe(real ? '' : '?vars=S')
 })

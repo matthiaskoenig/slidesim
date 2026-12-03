@@ -2,6 +2,7 @@
 
 [Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
 [Open the 3D example](viewer/app3d/index.html){ .md-button }
+[Open the vessel tree example](viewer/vessels/index.html){ .md-button }
 { .button-row }
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
@@ -65,6 +66,50 @@ the view and its camera as well:
 [app3d-cut]: viewer/app3d/index.html?slice=x:0&side=above&time=960&vars=P&cam=100,0,150,-150,30,1300
 [app3d-slice]: viewer/app3d/index.html?view=2d&slice=x:0&time=960&vars=P
 [app3d-protein]: viewer/app3d/index.html?view=2d&slice=y:0&time=1800&vars=protein
+
+## The vessel tree example
+
+[The viewer's page of the vessel tree example](viewer/vessels/index.html) (`viewer/vessels/`) opens
+the gadoxetate study of the vessel trees (`testdata/studies/vessels/vessels_10_ged.study.json`,
+[Example studies](examples.md#gadoxetate-through-the-tissue)): a block of liver tissue of 100 x 100
+x 20 mm in 553,482 tetrahedra, fed by the 33 terminals of an arterial, a portal and a draining
+vessel tree, each a bead of radius 1.2 to 1.8 mm whose surface carries the terminal tag of its tree
+(`A_terminal`, `P_terminal`, `V_terminal`; the faces of the block are `block`). It shows the field
+ged (the gadoxetate of the blood space, mM) and the cell values of the liver model at 7 output times
+over 300 s. The page opens in the 3D view on the MRI signal SI of the cells at 300 s, the block cut
+across z at 10,500 um, a plane through 12 of the beads: they are cavities in the tissue, their walls
+tinted in the colour of their tree (arterial red, portal violet, venous blue; the block's faces
+green), and the signal is highest around the arterial and portal beads, where the hepatocytes have
+taken up the most, and lower towards the draining ones.
+
+The run is about 5 min on 16 processes of a large machine and would be about an hour on a runner
+of CI, so the site does not run it: `scripts/examples/vessels_ged.sh` makes the store once and a
+maintainer publishes it as the asset of a prerelease of slidesim
+(`example-vessels-ged-<short sha>`, data only, its notes naming the study, the commit, the command
+and the sha256). The site's build downloads that asset, checks it against the sha256 pinned in
+`.github/workflows/docs.yml` (a mismatch fails the build) and publishes the store beside the page,
+`viewer/vessels/example/result.zarr` (136.3 MB of files, the tar 136.5 MB; at most 200 MB; the
+first view loads 9.2 MB: the mesh, SI at the time shown and its range over all times from the
+extents). A new store is a new release and a new pin. Its element:
+
+```html
+<slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
+</slidesim-viewer>
+```
+
+It takes the [URL parameters](#url-parameters) of the other pages:
+
+- [`viewer/vessels/?cam=14000,16000,10500,-45,50,60000`][vessels-close]: closer, on the beads
+  near a corner of the block, cavities in the cut whose walls are tinted by their tree;
+- [`viewer/vessels/?time=60&vars=ged,SI`][vessels-60]: the field ged beside SI at 60 s, the blood
+  drawn down between the terminals, where the hepatocytes have taken it up, while the signal
+  still rises;
+- [`viewer/vessels/?view=2d&slice=y:50000&vars=SI`][vessels-slice]: SI on the slice y = 50 mm, the
+  plane of the figures of [Example studies](examples.md#gadoxetate-through-the-tissue).
+
+[vessels-close]: viewer/vessels/index.html?cam=14000,16000,10500,-45,50,60000
+[vessels-60]: viewer/vessels/index.html?time=60&vars=ged,SI
+[vessels-slice]: viewer/vessels/index.html?view=2d&slice=y:50000&vars=SI
 
 ## What it shows
 
@@ -195,7 +240,7 @@ UHD 770; the gate is 16 ms), and a move of the clip on 10^6 tetrahedra is drawn 
 
 ## URL parameters
 
-The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
+The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 
 - `?result=<url>`: the store to open instead of the page's example, its `result.zarr`, absolute or
   relative to the page, which opens without the view of the example (its variables and its time),
@@ -217,8 +262,9 @@ The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
   without it z at mid-height. A position beyond the mesh is taken as its bound. Moving the slice
   updates it; a 2D result ignores it.
 - `?view=3d`: the 3D view of a 3D result ([The 3D view](#the-3d-view)); `?view=2d`, the 2D slice
-  (without the parameter the page's default: the slice, but on the page of the 3D example and on
-  the live page's slabs, which open in the 3D view). Choosing the view updates it.
+  (without the parameter the page's default: the slice, but on the pages of the 3D example and of
+  the vessel tree example and on the live page's slabs, which open in the 3D view). Choosing the
+  view updates it.
 - `?mode=cutaway`: the mode of the 3D view; a mode it does not know is shown as the cutaway, with a
   note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
@@ -403,6 +449,17 @@ mpiexec -n 2 --bind-to none target/release/slidesim run --threads 2 \
     testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d
 scripts/viewer/bundle.sh target/viewer app3d /tmp/example3d/result.zarr
 # open http://localhost:8000/app3d/
+```
+
+The page of the vessel tree example with the store of its release, checked against the sha256
+pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
+
+```bash
+curl -fLO https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-174a949/vessels-ged-174a949.result.zarr.tar
+sha256sum vessels-ged-174a949.result.zarr.tar  # as VESSELS_SHA256 of the workflow
+mkdir -p /tmp/vessels && tar -xf vessels-ged-174a949.result.zarr.tar -C /tmp/vessels
+scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr
+# open http://localhost:8000/vessels/
 ```
 
 For work on the viewer itself, its dev server (`npx vite` in `viewer/`) serves the app's page,

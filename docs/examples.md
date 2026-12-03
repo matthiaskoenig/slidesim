@@ -398,7 +398,10 @@ The run also writes `result.zarr`, the `result/2` store, which the
 [viewer](viewer.md) opens: in its [3D view](viewer.md#the-3d-view) the block turns, cut by a plane
 which moves through it with the terminals' walls tinted, or on the slice of that plane; the time
 bar plays the seven output times, and a click on the mesh pins a point and plots its value over
-time.
+time. The site carries the store of this run:
+[the viewer's page of the vessel tree example](viewer/vessels/index.html) opens it on SI at 300 s,
+the block cut across z through 12 of the terminal beads
+([The vessel tree example](viewer.md#the-vessel-tree-example)).
 
 The study takes a fixed step of 0.5 s and a `linear_rtol` of 1e-4, both measured rather than
 assumed: a step of 0.1 s pays for more steps than it saves in recovered ones, 0.25 s recovers
