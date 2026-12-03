@@ -499,11 +499,12 @@ impl<'p> Simulation<'p> {
     }
 
     /// Fails, at the first output after the start time where the fields have stepped, naming
-    /// the options of `solver.petsc_options` which no solver of any field read. PETSc sets an option whatever its name says and reports
-    /// nothing, so a name which already carries a field's prefix (these options are written
-    /// without it, since the problem of a field adds it), a misspelt name, a name of another
-    /// field and an option of a solver the options did not build would all be dropped in
-    /// silence, and the study would be measured without the setting it asks for.
+    /// the options of `solver.petsc_options` which no solver of any field read. PETSc sets an
+    /// option whatever its name says and reports nothing, so a name which already carries a
+    /// field's prefix (these options are written without it, since the problem of a field adds
+    /// it), a misspelt name, a name of another field and an option of a solver the options did
+    /// not build would all be dropped in silence, and the study would be measured without the
+    /// setting it asks for.
     ///
     /// The one options string is given to every field, and the solvers of one field need not
     /// read what another's do (the eigenvalue estimator of the smoothers is `cg` without

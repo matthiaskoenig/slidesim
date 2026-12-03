@@ -3,8 +3,8 @@
 // moved the view and takes what the others did; a canvas made later starts from the orbit as it is.
 // Until the first move, and after a reset, the view is the default one (`fit`, of the part of
 // the mesh the clip keeps) at the panels' aspect, which follows the canvases' size: a fitted view
-// fits again, a moved one stays. A clip moved later does not fit
-// the view again; the next reset does.
+// fits again, a moved one stays; so it does when the geometry it fits is found (`refit`). A clip
+// moved later does not fit the view again; the next reset does.
 import type { Orbit } from '../gpu3d/orbit'
 
 export type OrbitListener = (orbit: Orbit, from: object | undefined) => void
@@ -52,6 +52,14 @@ export class OrbitLink {
    */
   unfit(): void {
     if (this.orbit) this.isFitted = false
+  }
+
+  /**
+   * What the default view fits is known better now (the geometry of the part shown, which comes
+   * after the panels): a view which is the default one fits again, a moved one stays.
+   */
+  refit(): void {
+    if (this.isFitted && this.aspect !== undefined) this.tell(this.fit(this.aspect), undefined)
   }
 
   /** Every panel shows the default view again. */

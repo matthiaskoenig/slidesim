@@ -224,11 +224,14 @@ instead of the part below. A 2D result has no switch.
   its shape reads. **Opacity** is that of the surface and the cut face.
 - **The lines.** The wall checkboxes tint the faces of their walls in the legend's colour over the
   field, and outline their cut on the cut face; **Edges** draws the edges of the triangles of the
-  surface and of the cut, faded where they get small on the screen as on the slice.
+  surface and of the cut, faded where they get small on the screen as on the slice, and those of
+  a wall inside the mesh while its checkbox draws the wall.
 - **Points.** The probe reads the point of the surface or the cut face under the resting cursor; a
-  click pins that point, whose time course is that of the 3D point as on the slice, and whose
-  marker is drawn where it lies, hidden while the surface is in front of it. A click on a marker removes
-  its point.
+  click pins that point (also at opacity 0), whose time course is that of the 3D point as on the
+  slice, and whose marker is drawn where it lies: hidden while the surface is in front of it, and
+  faded while the point lies in the part the clip removes, as a point off the slice is on the
+  slice. A click on a marker removes its point; on a phone a tap beside it highlights it, and a
+  second tap removes it.
 - **Time** works as on the slice: playing, the time bar and `?time=`; a run which grows (a store
   being written, or a run in the browser) shows each new time in the view the user left.
 
@@ -260,13 +263,15 @@ surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cu
   default limits) is drawn as far as it fits, and a note over the panels says that it is
   incomplete.
 
-The boundary surface is found once per mesh, on a worker, and stays on the GPU with the tags of its
-faces; the cut face is the GPU's slice of the plane, shared with the 2D view. Turning the view
-draws a frame of the seven lobules (451,779 tetrahedra) in about 12 ms on an integrated GPU (Intel
-UHD 770; the gate is 16 ms), and a move of the clip on 10^6 tetrahedra is drawn in about 35 ms
-(the gate is 100 ms). The iso-surfaces are found on the GPU (marching tetrahedra, all levels in one
-pass): a change of a level, or a new time, on 10^6 tetrahedra is drawn in about 33 ms (the gate is
-200 ms). These are the gates of `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
+The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
+draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
+again at once; the GPU's copy goes with the last panel of the 3D view. The cut face is the GPU's
+slice of the plane, shared with the 2D view. Turning the view draws a frame of the seven lobules
+(451,779 tetrahedra) in about 11 ms on an integrated GPU (Intel UHD 770; the gate is 16 ms), and a
+move of the clip on 10^6 tetrahedra is drawn in about 30 ms (the gate is 100 ms). The iso-surfaces
+are found on the GPU (marching tetrahedra, all levels in one pass): a change of a level, or a new
+time, on 10^6 tetrahedra is drawn in about 33 ms (the gate is 200 ms). These are the gates of
+`e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
 
 ## URL parameters
 
@@ -303,10 +308,11 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   are in it as values, so that a link shows the same iso-surfaces at any time; setting a level
   updates it. What is not a level is shown as the default, with a note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
-  its angles in degrees (the yaw, a turn about z; the pitch, above the horizon, within ±89.4) and
-  its distance from that point (um), each to one decimal; without it the default view. Turning,
-  panning or zooming updates it a few times a second, a reset removes it; so does another store,
-  whose mesh is another. A link with it opens the same picture.
+  its angles in degrees (the yaw, a turn about z, within (-180, 180]; the pitch, above the horizon,
+  within ±89.4) and its distance from that point (um, from a thousandth of the radius of the
+  sphere around the mesh to 50 of them, as far as zooming goes), each to one decimal; without it
+  the default view. Turning, panning or zooming updates it a few times a second, a reset removes
+  it; so does another store, whose mesh is another. A link with it opens the same picture.
 - `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
   `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
   that of `?slice=`.
@@ -360,15 +366,15 @@ pauses (and once at first when `time` was no output time: the one shown, or empt
 attribute takes it, when the user chooses the view, the mode, the clip or its side, sets an iso
 level, or moves the camera (`cam`
 empty: the default view; also when another store opens), and once at first for a value it does
-not know (the one shown); points, slices, times and views the page sets are shown without one. The element holds the viewer in an open shadow
-root: the page's styles do not reach it and its styles do not leave it, but for the colours, which
-it reads from the public tokens of sbmlsim-web (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent`
-and the others of `viewer/src/theme.css`), so that a page which themes those themes the viewer too.
-It follows the page's `color-scheme`. It fills the height its page gives it; narrower than 720 px
-(its own width) it stacks the toolbar, the mesh, the slice bar of a 3D result, the time bar and the
-legend with the probe, and needs the height they take, so that a page leaves its height free there,
-as the viewer's page does. All panels of a viewer draw with one WebGPU device, which the viewers of
-a page share.
+not know (the one shown); points, slices, times and views the page sets are shown without one.
+The element holds the viewer in an open shadow root: the page's styles do not reach it and its
+styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
+(`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
+that a page which themes those themes the viewer too. It follows the page's `color-scheme`. It fills
+the height its page gives it; narrower than 720 px (its own width) it stacks the toolbar, the mesh,
+the slice bar of a 3D result, the time bar and the legend with the probe, and needs the height they
+take, so that a page leaves its height free there, as the viewer's page does. All panels of a viewer
+draw with one WebGPU device, which the viewers of a page share.
 
 ## Slides
 
@@ -448,13 +454,14 @@ control: its background jobs get the signal with it, and the trap ends what is l
 )
 ```
 
-and open
-`http://localhost:5173/?result=http://127.0.0.1:8002/result.zarr&slide=http://127.0.0.1:8001/mouse_apap_281mg_m1_he.zarr`.
-The toolbar names the slide; another slide of the data (`mouse_apap_000mg_m1_he.zarr`) is refused
-with a message. Check by eye that the portal and central veins of the mesh (the tag outlines) lie
-on the vessels of the slide, at the fitted view and zoomed in on a few vessels near the borders
-of the tissue, and that no tile borders show while zooming through the levels. Screenshots of a
-real slide stay local: the slide data is private.
+and open `http://localhost:5173/` with `?result=http://127.0.0.1:8002/result.zarr` and
+`&slide=http://127.0.0.1:8001/mouse_apap_281mg_m1_he.zarr`. The toolbar names the slide; another
+slide of the data (`mouse_apap_000mg_m1_he.zarr`) is refused with a message. Check by eye that the
+portal and central veins of the mesh (the tag outlines) lie on the vessels of the slide, at the
+fitted view and zoomed in on a few vessels near the borders of the tissue, and that no tile borders
+show while zooming through the levels. Screenshots of a real slide stay local: the slide data is
+private.
+
 
 ## Browser support
 
@@ -492,7 +499,8 @@ The page of the vessel tree example with the store of its release, checked again
 pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
 
 ```bash
-curl -fLO https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-174a949/vessels-ged-174a949.result.zarr.tar
+release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-174a949
+curl -fLO "$release/vessels-ged-174a949.result.zarr.tar"
 sha256sum vessels-ged-174a949.result.zarr.tar  # as VESSELS_SHA256 of the workflow
 mkdir -p /tmp/vessels && tar -xf vessels-ged-174a949.result.zarr.tar -C /tmp/vessels
 scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr

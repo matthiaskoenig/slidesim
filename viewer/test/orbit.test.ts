@@ -7,6 +7,7 @@ import {
   corners,
   PITCH_LIMIT,
   defaultOrbit,
+  distanceRange,
   fitOrbit,
   formatOrbit,
   invertMatrix,
@@ -25,6 +26,7 @@ import { box3, type Box3 } from '../src/slice/plane'
 import { OrbitLink } from '../src/ui/orbit-link'
 import { keptBox, keptPoints, type Side } from '../src/ui/view3d'
 import { box3dMesh } from '../scripts/fixture-result'
+import { surfaceOf } from '../src/gpu3d/boundary'
 
 const BOX: Box3 = { min: [0, 0, 0], max: [1000, 1000, 75] }
 const ASPECT = 16 / 9
@@ -104,7 +106,7 @@ describe('orbit', () => {
 
   it('zoom and pan move the camera as a drag shows', () => {
     const o = defaultOrbit(BOX, ASPECT)
-    expect(zoomBy(o, 2).distance).toBeCloseTo(o.distance / 2, 9)
+    expect(zoomBy(o, 2, BOX).distance).toBeCloseTo(o.distance / 2, 9)
     // A point at the target stays under the pointer after a pan which carries the scene by dx.
     const p = panBy(o, 100, 0, 900)
     const [x0] = toNdc(p, ASPECT, BOX, o.target)
@@ -134,6 +136,53 @@ describe('orbit', () => {
     expect(parseOrbit('1,2,3')).toBeUndefined()
     expect(parseOrbit(null)).toBeUndefined()
   })
+  it('zooms within a thousandth and 50 radii of the box', () => {
+    const r = Math.hypot(1000, 1000, 75) / 2
+    expect(distanceRange(BOX)[0]).toBeCloseTo(r / 1000, 9)
+    expect(distanceRange(BOX)[1]).toBeCloseTo(50 * r, 9)
+    // a hundred notches in stop at the nearest, and one notch out leaves it at once
+    let o = defaultOrbit(BOX, ASPECT)
+    for (let k = 0; k < 100; k++) o = zoomBy(o, 1.5, BOX)
+    expect(o.distance).toBeCloseTo(r / 1000, 9)
+    expect(zoomBy(o, 1 / 1.5, BOX).distance).toBeCloseTo((1.5 * r) / 1000, 9)
+    for (let k = 0; k < 100; k++) o = zoomBy(o, 1 / 1.5, BOX)
+    expect(o.distance).toBeCloseTo(50 * r, 6)
+    // a camera of the URL alike, with the box of the mesh
+    expect(parseOrbit('0,0,0,0,0,1e-9', BOX)?.distance).toBeCloseTo(r / 1000, 9)
+    expect(parseOrbit('0,0,0,0,0,1e12', BOX)?.distance).toBeCloseTo(50 * r, 6)
+    expect(parseOrbit('0,0,0,0,0,1e12')?.distance).toBe(1e12)
+    // a box of no extent still has a range
+    const point: Box3 = { min: [5, 5, 5], max: [5, 5, 5] }
+    const [near, far] = distanceRange(point)
+    expect(near).toBeGreaterThan(0)
+    expect(far).toBeGreaterThan(near)
+  })
+
+  it('keeps the yaw within (-180, 180] degrees, however many turns', () => {
+    let o = defaultOrbit(BOX, ASPECT)
+    // ten turns to the right, then to the left
+    for (let k = 0; k < 10 * 1300; k++) o = orbitBy(o, 1, 0)
+    expect(o.yaw).toBeGreaterThan(-Math.PI)
+    expect(o.yaw).toBeLessThanOrEqual(Math.PI)
+    const yaw = Number(formatOrbit(o).split(',')[3])
+    expect(yaw).toBeGreaterThan(-180)
+    expect(yaw).toBeLessThanOrEqual(180)
+    for (let k = 0; k < 20 * 1300; k++) o = orbitBy(o, -1, 0)
+    expect(o.yaw).toBeGreaterThan(-Math.PI)
+    expect(o.yaw).toBeLessThanOrEqual(Math.PI)
+    // the URL's form of any yaw, at the bounds and past them by turns
+    const at = (deg: number) => formatOrbit({ ...o, yaw: (deg * Math.PI) / 180 }).split(',')[3]
+    expect(at(-1845)).toBe('-45.0')
+    expect(at(180)).toBe('180.0')
+    expect(at(-180)).toBe('180.0')
+    expect(at(-179.96)).toBe('180.0')
+    expect(at(540)).toBe('180.0')
+    expect(at(359.9)).toBe('-0.1')
+    // and a camera of the URL turned past them is the same view
+    const parsed = parseOrbit('0,0,0,-1845,30,100')
+    expect(parsed?.yaw).toBeCloseTo((-45 * Math.PI) / 180, 12)
+  })
+
   it('keeps the field of view', () => {
     expect(FOV_Y).toBeCloseTo(Math.PI / 6, 12)
   })
@@ -358,12 +407,12 @@ describe('the default view of the kept geometry', () => {
     expect(fitOrbit(c, corners(box).flat(), ASPECT)).toEqual(defaultOrbit(box, ASPECT))
   })
 
-  it('keeps the vertices on the kept side and the crossings of the plane', () => {
+  it("keeps the boundary's vertices on the kept side and its crossings of the plane", () => {
     const { vertices, cells } = box3dMesh(4)
-    const mesh = { vertices, cells }
+    const { edges } = surfaceOf({ vertices, cells, facets: [] })
     const plane = { axis: 2 as const, position: 222 }
     for (const side of ['below', 'above'] as Side[]) {
-      const points = keptPoints(mesh, plane, true, side)
+      const points = keptPoints(vertices, edges.segments, plane, true, side)
       const zs = Array.from({ length: points.length / 3 }, (_, k) => points[3 * k + 2] ?? NaN)
       // the kept part's extent along the axis: up to the plane, which the crossings reach
       if (side === 'below') {
@@ -379,18 +428,27 @@ describe('the default view of the kept geometry', () => {
       const fitted = fitOrbit(centre, points, ASPECT)
       expect(fitted.distance).toBeCloseTo(defaultOrbit(kept, ASPECT).distance, 6)
     }
-    expect(keptPoints(mesh, plane, false, 'below')).toEqual(Float64Array.from(vertices))
+    // the clip off: the boundary's vertices, each once (the 5^3 grid but its 3^3 inside)
+    const all = keptPoints(vertices, edges.segments, plane, false, 'below')
+    expect(all.length / 3).toBe(5 ** 3 - 3 ** 3)
+    const keys = new Set<string>()
+    for (let k = 0; k < all.length; k += 3) {
+      const p = [all[k] ?? NaN, all[k + 1] ?? NaN, all[k + 2] ?? NaN]
+      expect(p.some((x) => x === 0 || x === 600)).toBe(true)
+      keys.add(p.join())
+    }
+    expect(keys.size).toBe(all.length / 3)
   })
 
   it('a turned block fills the axis it limits by 80 %, nearer than its box', () => {
     // turned by 45 degrees: its bounding box is half again as wide as it
     const { vertices, cells } = box3dMesh(6, 2, Math.PI / 4)
-    const mesh = { vertices, cells }
+    const { edges } = surfaceOf({ vertices, cells, facets: [] })
     const box = box3(vertices)
     for (const aspect of [1.9, ASPECT, 1, 0.6]) {
       const plane = { axis: 2 as const, position: 150 }
       const kept = keptBox(box, plane, true, 'below')
-      const points = keptPoints(mesh, plane, true, 'below')
+      const points = keptPoints(vertices, edges.segments, plane, true, 'below')
       const centre: Vec3 = [0, 1, 2].map((a) => (kept.min[a as 0] + kept.max[a as 0]) / 2) as Vec3
       const o = fitOrbit(centre, points, aspect)
       expect(o.distance).toBeLessThan(defaultOrbit(kept, aspect).distance)

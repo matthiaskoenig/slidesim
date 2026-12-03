@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { BOX3D_SIDE, box3dMesh, fixtureBox3d } from '../scripts/fixture-result'
+import { BOX3D_SIDE, BOX3D_TAGS, box3dMesh, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import type { ValueKind } from '../src/gpu/renderer'
-import { HEADLIGHT, tagColour } from '../src/gpu/style'
+import { HEADLIGHT, tagColour, tagNamesOf } from '../src/gpu/style'
 import { defaultOrbit, eye, type Orbit, type Vec3 } from '../src/gpu3d/orbit'
 import type { Clip, Mode3d } from '../src/gpu3d/renderer3d'
 import { box3, type Axis, type SlicePlane } from '../src/slice/plane'
@@ -88,6 +88,16 @@ let wallsUrl: string
 let hollowUrl: string
 /** The plane of the wall inside the cube of the store `walls`: x = INNER L / BOX_N. */
 const INNER = 4
+/** The walls of the store `walls` besides the box's: `inner_wall` and 33 more. */
+const WALLS = [
+  { name: 'inner_wall', i: INNER },
+  ...Array.from({ length: 33 }, (_, k) => ({
+    name: `wall_${String(k).padStart(2, '0')}`,
+    i: k % (BOX_N + 1),
+  })),
+]
+/** The tags of the store `walls`, whose colours they share. */
+const WALLS_TAGS = [...BOX3D_TAGS, ...WALLS.map((wall) => wall.name)]
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-e2e-3d-'))
@@ -97,13 +107,7 @@ test.beforeAll(async () => {
     n: BOX_N,
     times: [0],
     written: 1,
-    walls: [
-      { name: 'inner_wall', i: INNER },
-      ...Array.from({ length: 33 }, (_, k) => ({
-        name: `wall_${String(k).padStart(2, '0')}`,
-        i: k % (BOX_N + 1),
-      })),
-    ],
+    walls: WALLS,
   })
   server = await serve(dir)
   url = `${server.url}box/result.zarr`
@@ -660,9 +664,14 @@ test.describe('the 3D renderer: surface, clip and cut face', () => {
 const TINT = 0.5
 
 /** The colour of the field's value `f` under the tint of tag `name`, lit by `light`. */
-function tinted(f: number, name: string, light = 1): [number, number, number] {
+function tinted(
+  f: number,
+  name: string,
+  names: readonly string[],
+  light = 1,
+): [number, number, number] {
   const field = colour(f)
-  const tag = tagColour(name)
+  const tag = tagColour(name, names)
   return [0, 1, 2].map((c) => ((1 - TINT) * (field[c] ?? 0) + TINT * (tag[c] ?? 0)) * light) as [
     number,
     number,
@@ -761,7 +770,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     const onWall = pixels.filter((s) => s.face === wall && below(s.p))
     expect(onWall.length).toBeGreaterThan(500)
     for (const { px, p } of onWall) {
-      const expected = tinted(fx(p), 'portal_wall', light(orbit, wall.normal))
+      const expected = tinted(fx(p), 'portal_wall', BOX3D_TAGS, light(orbit, wall.normal))
       expect(diff(rgb(walled, px[0], px[1]), expected), `wall at ${String(p)}`).toBeLessThanOrEqual(
         2,
       )
@@ -777,7 +786,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     // the cut of the wall on the cut face: x = 0 at z = 300, in the tag's colour
     const along = Array.from({ length: 41 }, (_, k): Vec3 => [0, 60 + 12 * k, plane.position])
     const at = await page.evaluate((ps) => window.harness3d.toPx(ps), along)
-    const colourOf = tagColour('portal_wall')
+    const colourOf = tagColour('portal_wall', BOX3D_TAGS)
     const near = (png: PNG, [x, y]: [number, number]) => {
       let best = Infinity
       for (let dy = -1; dy <= 1; dy++) {
@@ -835,6 +844,26 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
       expect(together[k], `at ${String(px)}`).toEqual(await pick(page, px))
     }
     expect(together.filter((p) => p !== undefined).length).toBeGreaterThan(10)
+  })
+
+  test('a pick at opacity 0 lands as at any other', async ({ page }) => {
+    // the surface and the cut face are not drawn, but a click still pins, as in the 2D view
+    await open(page)
+    await values(page, 'nodal', nodal(fx))
+    await look(page, DOWN)
+    const plane: SlicePlane = { axis: 2, position: 500 }
+    await clip(page, plane, ON)
+    const pxs: [number, number][] = [
+      [400.5, 300.5],
+      [250.5, 200.5],
+      [3.5, 3.5],
+    ]
+    const seen = await page.evaluate((ps) => window.harness3d.picks(ps), pxs)
+    expect(seen[0]).toBeDefined()
+    await page.evaluate(() => window.harness3d.opacity(0))
+    const png = await shot(page)
+    expect(png.data.every((v, k) => k % 4 === 3 || v === (BACKGROUND[k % 4] ?? -1))).toBe(true)
+    expect(await page.evaluate((ps) => window.harness3d.picks(ps), pxs)).toEqual(seen)
   })
 
   test('a pick on a missing value is none', async ({ page }) => {
@@ -897,7 +926,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
       8,
     )
     const onWall = new Set(behind.map(({ px }) => px.join()))
-    const wall = tinted((INNER * L) / BOX_N, 'inner_wall')
+    const wall = tinted((INNER * L) / BOX_N, 'inner_wall', WALLS_TAGS)
     let through = 0
     for (const { px, p } of cut) {
       const key = px.join()
@@ -914,6 +943,84 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
       expect(diff(rgb(png, px[0], px[1]), expected), `on at ${String(p)}`).toBeLessThanOrEqual(2)
     }
     expect(through).toBeGreaterThan(4000)
+  })
+
+  test('an edge on a steep face ends where the clip cuts its face', async ({ page }) => {
+    // the top face seen at a grazing angle from the kept side, cut by the plane x = 376: its edges
+    // along y at x = 375 lie a hair before the clip line, and their lines reach across it on the
+    // face, where the face is removed. On the screen the kept top face ends there (the far edge
+    // of the body, the page beyond it): nothing of a line may show past it.
+    await open(page)
+    await values(page, 'nodal', nodal(fx))
+    // the eye a little above the top face, from the side of x = 0
+    const grazing: Orbit = {
+      target: [L / 2, L / 2, L],
+      yaw: Math.PI - 0.3,
+      pitch: 0.03,
+      distance: DISTANCE,
+    }
+    await look(page, grazing)
+    await clip(page, { axis: 0, position: 376 }, ON)
+    await lines(page, false, [])
+    const bare = await shot(page)
+    await lines(page, true, [])
+    const edged = await shot(page)
+    // the far edge of the kept top face on the screen, its middle 80 %
+    const [a = [0, 0], b = [0, 0]] = await page.evaluate((ps) => window.harness3d.toPx(ps), [
+      [376, 60, L],
+      [376, 540, L],
+    ] as Vec3[])
+    let past = 0
+    let checked = 0
+    for (let x = Math.ceil(Math.min(a[0], b[0])); x <= Math.floor(Math.max(a[0], b[0])); x++) {
+      // the edge's y at the pixel's centre (CSS px are device px here), the page above it
+      const edgeY = a[1] + ((x + 0.5 - a[0]) / (b[0] - a[0])) * (b[1] - a[1])
+      for (let y = Math.floor(edgeY - 6); y + 0.5 < edgeY; y++) {
+        if (!isBackground(rgb(bare, x, y))) continue
+        checked++
+        if (!isBackground(rgb(edged, x, y))) past++
+      }
+    }
+    expect(checked).toBeGreaterThan(1000)
+    expect(past, 'pixels of lines past the far edge of the kept face').toBe(0)
+  })
+
+  test('the edges of a wall inside are drawn while its tag is', async ({ page }) => {
+    await open(page, wallsUrl)
+    await values(page, 'nodal', nodal(fx))
+    await clip(page, { axis: 0, position: 450 }, OFF)
+    // the midpoints of the wall's edges along y, inside the box (those on its faces are the
+    // boundary's)
+    const x = (INNER * L) / BOX_N
+    const mids: Vec3[] = []
+    for (let k = 1; k < BOX_N; k++) {
+      for (let j = 0; j < BOX_N; j++) mids.push([x, ((j + 0.5) * L) / BOX_N, (k * L) / BOX_N])
+    }
+    // seen from either side with nothing drawn but the lines (opacity 0): the edges of the wall
+    // come with its tag, and the tag alone draws nothing
+    await page.evaluate(() => window.harness3d.opacity(0))
+    for (const orbit of [along(0), { ...along(0), yaw: Math.PI }]) {
+      await look(page, orbit)
+      await lines(page, true, [])
+      const without = await shot(page)
+      await lines(page, true, ['inner_wall'])
+      const tagged = await shot(page)
+      const pxs = await page.evaluate((ps) => window.harness3d.toPx(ps), mids)
+      const drawn = pxs.filter(([px, py]) => diff(rgb(tagged, px, py), rgb(without, px, py)) > 8)
+      expect(drawn.length, `seen at yaw ${String(orbit.yaw)}`).toBe(mids.length)
+      await lines(page, false, [])
+      const bare = await shot(page)
+      await lines(page, false, ['inner_wall'])
+      expect((await shot(page)).data.equals(bare.data)).toBe(true)
+    }
+    // behind the cut face, at full opacity: hidden, as the wall is
+    await page.evaluate(() => window.harness3d.opacity(1))
+    await look(page, along(0))
+    await clip(page, { axis: 0, position: 450 }, ON)
+    await lines(page, true, [])
+    const before = await shot(page)
+    await lines(page, true, ['inner_wall'])
+    expect((await shot(page)).data.equals(before.data)).toBe(true)
   })
 
   test('a tag past the 32nd is told', async ({ page }) => {
@@ -1010,7 +1117,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
       await save(page, testInfo, 'lobule-portal.png')
       const walled = await shot(page)
       const field = colour(f)
-      const wall = tagColour('portal_wall')
+      const wall = tagColour('portal_wall', tagNamesOf(mesh))
       let tint = 0
       let outline = 0
       for (let k = 0; k < plain.data.length; k += 4) {
@@ -1021,7 +1128,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
         // the light of the pixel, from the field's colour it had
         const l =
           a.reduce((s, x, c) => s + x * (field[c] ?? 0), 0) / field.reduce((s, x) => s + x * x, 0)
-        if (diff(b, tinted(f, 'portal_wall', l)) <= 3) tint++
+        if (diff(b, tinted(f, 'portal_wall', tagNamesOf(mesh), l)) <= 3) tint++
       }
       expect(tint).toBeGreaterThan(300)
       expect(outline).toBeGreaterThan(100)

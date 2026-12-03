@@ -266,6 +266,9 @@ export function box3dMesh(
  * (x = 0) and `central_wall` (x = BOX3D_SIDE), and the `walls` asked for. `n = 70` gives 2,058,000
  * tetrahedra.
  */
+/** The tags of every store of `fixtureBox3d`, besides its `walls`. */
+export const BOX3D_TAGS: readonly string[] = ['central_wall', 'portal_wall', 'tissue']
+
 export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
   const { n, times, written, nz = n, turn = 0, side = BOX3D_SIDE, walls = [], hollow } = options
   const cellValue = options.cellValue ?? ((_c, x, y, z, t) => box3dCells(x, y, z, t))

@@ -35,7 +35,9 @@ import {
   AXIS_NAMES,
   type SlicePlane,
 } from '../slice/plane'
-import { fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
+import type { Surface } from '../gpu3d/boundary'
+import { corners, fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
+import { findSurface } from '../gpu3d/shared-surface'
 import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
@@ -220,11 +222,15 @@ function noteOf(name: Param3d, note: string): void {
 /** The kept part of the mesh, which the default view of the 3D view fits. */
 const kept = () =>
   box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
+/** The boundary surface of the mesh (shared with the renderers), once found for the 3D view. */
+let surface: Surface | undefined
 /** The points of the kept part which its default view fits, of the clip they were found for. */
 let keptAt: { key: string; points: Float64Array } | undefined
 /**
  * The default view of the kept part at `aspect`: about the centre of its box, fitted to its
- * geometry (`keptPoints`, found again only when the clip changed since).
+ * geometry (`keptPoints` of the boundary surface, found again only when the clip changed since);
+ * to its box until the surface is found, which fits it again (before its first frame, which
+ * waits for the surface too).
  */
 function defaultView(aspect: number): Orbit {
   const at = plane.value
@@ -234,15 +240,42 @@ function defaultView(aspect: number): Orbit {
     (b.min[1] + b.max[1]) / 2,
     (b.min[2] + b.max[2]) / 2,
   ]
-  if (!at) return fitOrbit(centre, [...b.min, ...b.max], aspect)
+  if (!at || !surface) return fitOrbit(centre, corners(b).flat(), aspect)
   const key = `${formatSlice(at)}:${String(clip.value)}:${side.value}`
-  if (keptAt?.key !== key) keptAt = { key, points: keptPoints(mesh, at, clip.value, side.value) }
+  if (keptAt?.key !== key) {
+    const { segments } = surface.edges
+    keptAt = { key, points: keptPoints(mesh.vertices, segments, at, clip.value, side.value) }
+  }
   return fitOrbit(centre, keptAt.points, aspect)
 }
-const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam)) : undefined
-/** What the renderers of the 3D view tell about their picture (Renderer3d.notice), by panel. */
+const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : undefined
+/** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
 const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
+/** Ends the wait for the surface when the 3D view is left before it is found. */
+let surfaceWanted: AbortController | undefined
+watch(
+  is3d,
+  (on) => {
+    surfaceWanted?.abort()
+    surfaceWanted = undefined
+    if (!on || surface) return
+    const wanted = new AbortController()
+    surfaceWanted = wanted
+    findSurface(mesh, wanted.signal).then(
+      (found) => {
+        surface = found
+        keptAt = undefined
+        orbit?.refit()
+      },
+      () => {
+        // left (aborted), or failed: the renderers say why, the view fits the box meanwhile
+      },
+    )
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => surfaceWanted?.abort())
 /** Reports a choice of the 3D view as the address holds it. */
 function report(name: Param3d, text: string): void {
   if (name === 'view') emit('view', text)
@@ -313,13 +346,13 @@ watch(
  * The camera as the address holds it: the host's (none for one which is none), or the last
  * reported.
  */
-let camText = parseOrbit(props.cam) ? (props.cam ?? '') : ''
+let camText = parseOrbit(props.cam, box) ? (props.cam ?? '') : ''
 watch(
   () => props.cam,
   (text) => {
     if (!orbit || (text ?? '') === camText) return
     camText = text ?? ''
-    const o = parseOrbit(text)
+    const o = parseOrbit(text, box)
     if (o) orbit.set(o)
     else orbit.reset()
     noteOf('cam', o || !text ? '' : camNote(text))
@@ -1348,9 +1381,15 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         The plane {{ AXIS_NAMES[plane.axis] }} = {{ formatPosition(plane.position) }} µm cuts
         nothing of the mesh.
       </p>
-      <div v-if="stageErrors.length || stageNotices.length" class="stage-errors" role="alert">
-        <p v-for="text in stageErrors" :key="text">{{ text }}</p>
-        <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
+      <!-- what went wrong interrupts a screen reader; what the view tells waits its turn: a
+           region of its own, there while empty, so that what comes into it is announced -->
+      <div class="stage-messages">
+        <div v-if="stageErrors.length" class="stage-errors" role="alert">
+          <p v-for="text in stageErrors" :key="text">{{ text }}</p>
+        </div>
+        <div class="stage-notices" :class="{ shown: stageNotices.length > 0 }" role="status">
+          <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
+        </div>
       </div>
     </div>
     <SliceBar
@@ -1496,34 +1535,42 @@ h1 {
   border-bottom: 1px solid var(--_line);
 }
 
-.stage-errors {
+/* the errors over the notices, at the top of the panels; the canvas takes the pointer around them */
+.stage-messages {
   position: absolute;
   top: 10px;
   right: 10px;
   left: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   max-width: 560px;
   margin: 0 auto;
+  pointer-events: none;
+}
+
+.stage-errors,
+.stage-notices.shown {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 8px 12px;
   border: 1px solid var(--_line);
   border-radius: 6px;
   background: var(--_bg-card);
   box-shadow: var(--_shadow);
-  color: var(--_error);
+  pointer-events: auto;
   /* over the top of the canvas only: its text (a URL, a CORS message) is there to be copied */
   user-select: text;
 }
 
-.stage-errors p {
-  margin: 0;
-  overflow-wrap: anywhere;
+.stage-errors {
+  color: var(--_error);
 }
 
-/* what the view tells, not what went wrong */
-.stage-errors .stage-notice {
-  color: var(--_fg);
+.stage-messages p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .stage {

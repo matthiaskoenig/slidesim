@@ -123,7 +123,7 @@ describe('surface_of', () => {
   })
 
   it("has the edges of the boundary's triangles once, with their faces and sizes", () => {
-    // the inner walls have none of their own: they are drawn only while their tag is
+    // the inner walls' edges are apart (`innerEdges`): drawn only while their tag is
     const pairs = new Set<string>()
     for (let k = 0; k < B; k++) {
       const [a = 0, b = 0, c = 0] = triangle(k)
@@ -135,27 +135,72 @@ describe('surface_of', () => {
         pairs.add(`${String(Math.min(p, q))},${String(Math.max(p, q))}`)
       }
     }
-    const E = surface.edges.length / 2
+    const E = surface.edges.segments.length / 2
     expect(E).toBe(pairs.size)
     // the triangles of the box: right isosceles of legs h, 4 area / perimeter
     const size = (4 * (h * h)) / 2 / (h * (2 + Math.SQRT2))
     for (let e = 0; e < E; e++) {
-      const a = surface.edges[2 * e] ?? 0
-      const b = surface.edges[2 * e + 1] ?? 0
+      const a = surface.edges.segments[2 * e] ?? 0
+      const b = surface.edges.segments[2 * e + 1] ?? 0
       expect(a).toBeLessThan(b)
       expect(pairs.has(`${String(a)},${String(b)}`)).toBe(true)
-      for (const f of [surface.edgeFaces[2 * e] ?? 0, surface.edgeFaces[2 * e + 1] ?? 0]) {
+      for (const f of [surface.edges.faces[2 * e] ?? 0, surface.edges.faces[2 * e + 1] ?? 0]) {
+        expect(f).toBeLessThan(B)
         expect(triangle(f)).toContain(a)
         expect(triangle(f)).toContain(b)
       }
-      expect(surface.edgeSizes[2 * e]).toBeCloseTo(size, 4)
-      expect(surface.edgeSizes[2 * e + 1]).toBeCloseTo(size, 4)
+      expect(surface.edges.sizes[2 * e]).toBeCloseTo(size, 4)
+      expect(surface.edges.sizes[2 * e + 1]).toBeCloseTo(size, 4)
     }
     // the boundary is closed: each of its edges between two of its triangles
     expect(E).toBe((3 * B) / 2)
     for (let e = 0; e < E; e++) {
-      expect(surface.edgeFaces[2 * e]).not.toBe(surface.edgeFaces[2 * e + 1])
+      expect(surface.edges.faces[2 * e]).not.toBe(surface.edges.faces[2 * e + 1])
     }
+  })
+
+  it('has the edges of the walls inside once, but those on the boundary', () => {
+    // the wall x = h: N x N squares of two triangles; its edges inside the box, not those of its
+    // border on the box's faces (the boundary's edges)
+    const at = (v: number) => [0, 1, 2].map((a) => vertices[3 * v + a] ?? NaN)
+    /** Whether the edge `p q` lies along a face of the box (y or z at a bound at both ends). */
+    const border = (p: number, q: number) =>
+      [1, 2].some((a) => at(p)[a] === at(q)[a] && [0, SIDE].includes(at(p)[a] ?? NaN))
+    const pairs = new Set<string>()
+    for (let k = B; k < surface.cell.length; k += 2) {
+      const [a = 0, b = 0, c = 0] = triangle(k)
+      for (const [p, q] of [
+        [a, b],
+        [b, c],
+        [c, a],
+      ] as const) {
+        if (!border(p, q)) pairs.add(`${String(Math.min(p, q))},${String(Math.max(p, q))}`)
+      }
+    }
+    const { segments, faces, sizes } = surface.innerEdges
+    const E = segments.length / 2
+    // the 2 N (N + 1) edges of the squares and their N^2 diagonals, but the 4 N of the border
+    expect(E).toBe(pairs.size)
+    expect(E).toBe(3 * N * N - 2 * N)
+    const size = (4 * (h * h)) / 2 / (h * (2 + Math.SQRT2))
+    for (let e = 0; e < E; e++) {
+      const [a = 0, b = 0] = [segments[2 * e], segments[2 * e + 1]]
+      expect(pairs.has(`${String(a)},${String(b)}`)).toBe(true)
+      // between two triangles of the wall, the first of each face's two
+      expect(faces[2 * e]).not.toBe(faces[2 * e + 1])
+      for (const f of [faces[2 * e] ?? 0, faces[2 * e + 1] ?? 0]) {
+        expect(f).toBeGreaterThanOrEqual(B)
+        expect((f - B) % 2).toBe(0)
+        expect(triangle(f)).toContain(a)
+        expect(triangle(f)).toContain(b)
+      }
+      expect(sizes[2 * e]).toBeCloseTo(size, 4)
+      expect(sizes[2 * e + 1]).toBeCloseTo(size, 4)
+    }
+    // none without walls inside
+    expect(surfaceOf({ vertices, cells, facets: facets.slice(0, 2) }).innerEdges.segments).toEqual(
+      new Uint32Array(),
+    )
   })
 
   it('leaves out a facet which is no face, and tags past the 32nd', () => {

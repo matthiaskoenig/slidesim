@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import {
+  BOX3D_TAGS,
   box3dCells,
   box3dField,
   box3dMesh,
@@ -524,11 +525,11 @@ test.describe('the shell on a 3D store', () => {
         return best
       }
       expect(
-        await near([0, 300], tagColour('portal_wall')),
+        await near([0, 300], tagColour('portal_wall', BOX3D_TAGS)),
         `panel ${String(panel)}`,
       ).toBeLessThanOrEqual(3)
       expect(
-        await near([600, 300], tagColour('central_wall')),
+        await near([600, 300], tagColour('central_wall', BOX3D_TAGS)),
         `panel ${String(panel)}`,
       ).toBeLessThanOrEqual(3)
     }
@@ -906,7 +907,8 @@ test.describe('the 3D view', () => {
     await drawn(page, ['field:S'], 0, scene3d('z:300'))
     expect(param(page, 'view')).toBe('3d')
     await expect(clipBox(page)).toBeChecked()
-    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
+    // one mode: no menu which offers nothing
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveCount(0)
     await expect(page.locator(CANVAS3D)).toHaveAttribute(
       'aria-label',
       /^S in 3D, cut at z = 300\.0 µm, at /,
@@ -918,6 +920,32 @@ test.describe('the 3D view', () => {
     })
     await expect(page.getByRole('radiogroup', { name: 'View' })).toHaveCount(0)
     await expect(page.locator(CANVAS3D)).toHaveCount(0)
+  })
+
+  test('the 2D slice bar of a 3D result is two rows on a phone', async ({ page }) => {
+    // the views, the axes and the field in one row, the slider under them; one row when wide
+    const middle = async (locator: ReturnType<typeof sliceSlider>) => {
+      const box = await locator.boundingBox()
+      return (box?.y ?? NaN) + (box?.height ?? NaN) / 2
+    }
+    for (const [width, rows] of [
+      [1280, 1],
+      [390, 2],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 })
+      await open(page, boxUrl)
+      const row = await middle(viewRadio(page, '2D slice'))
+      for (const control of [viewRadio(page, '3D view'), axisButton(page, 'z'), sliceField(page)]) {
+        expect(Math.abs((await middle(control)) - row), `${String(width)} px`).toBeLessThan(2)
+      }
+      const below = (await middle(sliceSlider(page))) - row
+      if (rows === 1) expect(Math.abs(below)).toBeLessThan(2)
+      else expect(below).toBeGreaterThan(20)
+      const bar = await page.getByRole('group', { name: 'Slice' }).boundingBox()
+      if (rows === 2) expect(bar?.height ?? Infinity).toBeLessThan(80)
+      const scroll = await page.evaluate(() => document.documentElement.scrollWidth)
+      expect(scroll).toBeLessThanOrEqual(width)
+    }
   })
 
   test('3D view opens from the URL with camera and clip', async ({ page }) => {
@@ -948,8 +976,7 @@ test.describe('the 3D view', () => {
 
   test('a mode not known falls back to the cutaway', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=volume')
-    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
-    await expect(page.locator('.stage-errors')).toContainText(
+    await expect(page.locator('.stage-notices')).toContainText(
       'The 3D mode volume is not known: the cutaway is shown.',
     )
     expect(param(page, 'mode')).toBe('cutaway')
@@ -1117,26 +1144,58 @@ test.describe('the 3D view', () => {
   })
 
   test('switching views keeps pins and releases buffers', async ({ page }) => {
-    // Review Focus 5
+    // Review Focus 5, on two panels: one slicer and one surface for the mesh, whatever the panels
+    // and the switches. The surface is found once (one worker, at the first 3D view), and is on
+    // the device while the 3D view shows: the last panel to leave it frees it.
+    await page.addInitScript(() => {
+      const made = { workers: 0, surfaces: new Set<GPUBuffer>() }
+      Object.assign(window, { made })
+      const NativeWorker = window.Worker
+      window.Worker = class extends NativeWorker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options)
+          if (String(url).includes('boundary.worker')) made.workers++
+        }
+      }
+      const create = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'createBuffer')
+        ?.value as (this: GPUDevice, descriptor: GPUBufferDescriptor) => GPUBuffer
+      GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        const buffer = create.call(this, descriptor)
+        if (descriptor.label === 'surface triangles') {
+          made.surfaces.add(buffer)
+          const destroy = buffer.destroy.bind(buffer)
+          buffer.destroy = () => {
+            made.surfaces.delete(buffer)
+            destroy()
+          }
+        }
+        return buffer
+      }
+    })
     const pins = '210.3,333.3,222;100,500,40.5'
-    await open(page, boxUrl, `&pins=${pins}`)
-    const slicers = () =>
+    const layers = ['field:S', 'field:P']
+    await open(page, boxUrl, `&vars=S,P&pins=${pins}`, 'z:300', layers)
+    const counts = () =>
       page.evaluate(async () => {
         const path = '/src/slice/gpu-slice.ts'
         const module = (await import(path)) as typeof import('../src/slice/gpu-slice')
-        return module.liveSlicers().length
+        const { made } = window as unknown as { made: { workers: number; surfaces: Set<unknown> } }
+        return {
+          slicers: module.liveSlicers().length,
+          workers: made.workers,
+          surfaces: made.surfaces.size,
+        }
       })
-    const live = await slicers()
-    expect(live).toBe(1)
+    expect(await counts()).toEqual({ slicers: 1, workers: 0, surfaces: 0 })
     for (let k = 0; k < 10; k++) {
       await viewRadio(page, '3D view').click()
-      await drawn(page, ['field:S'], 0, scene3d('z:300'))
-      await expect(page.locator('.pin-marker')).toHaveCount(2)
-      expect(await slicers()).toBe(live)
+      await drawn(page, layers, 0, scene3d('z:300'))
+      await expect(page.locator('.pin-marker')).toHaveCount(4)
+      expect(await counts()).toEqual({ slicers: 1, workers: 1, surfaces: 1 })
       await viewRadio(page, '2D slice').click()
-      await drawn(page, ['field:S'], 0, 'z:300')
-      await expect(page.locator('.pin-marker')).toHaveCount(2)
-      expect(await slicers()).toBe(live)
+      await drawn(page, layers, 0, 'z:300')
+      await expect(page.locator('.pin-marker')).toHaveCount(4)
+      expect(await counts()).toEqual({ slicers: 1, workers: 1, surfaces: 0 })
       expect(param(page, 'pins')).toBe(pins)
     }
     await expect(
@@ -1232,6 +1291,35 @@ test.describe('the 3D view', () => {
     expect(Math.abs(value - box3dField('S', ...target, 0))).toBeLessThanOrEqual(0.01)
   })
 
+  test('a point in the part the clip removes is faded', async ({ page }) => {
+    // on the cut face, below it, and above the plane where the clip removes the mesh: drawn there
+    // as on the 2D slice off its plane, faded
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_ABOVE}&slice=z:222&pins=210.3,333.3,222;300,300,100;300,300,500`,
+      scene3d('z:222'),
+    )
+    const markers = page.locator('.pin-marker')
+    await expect(markers).toHaveCount(3)
+    /** Each marker faded or not, in the order of the points. */
+    const faded = async (expected: boolean[]) => {
+      for (const [k, off] of expected.entries()) {
+        if (off) await expect(markers.nth(k)).toHaveClass(/\boff\b/)
+        else await expect(markers.nth(k)).not.toHaveClass(/\boff\b/)
+      }
+    }
+    await faded([false, false, true])
+    // the other side kept: the point below is removed, the one above kept
+    await flipButton(page).click()
+    await drawn(page, ['field:S'], 0, scene3d('z:222', 'above'))
+    await faded([false, true, false])
+    // without the clip none is
+    await clipBox(page).uncheck()
+    await drawn(page, ['field:S'], 0, '3d:off')
+    await faded([false, false, false])
+  })
+
   test('a click on a marker removes its point', async ({ page }) => {
     await open3d(
       page,
@@ -1276,7 +1364,11 @@ test.describe('the 3D view', () => {
 
   test('values of the URL the view does not know are said and rewritten', async ({ page }) => {
     await open(page, boxUrl, '&view=4d&mode=volume&clip=maybe&side=left&cam=abc')
-    const notes = page.locator('.stage-errors .stage-notice')
+    // told, not alerted: in a region of the status, no alert
+    const notes = page.locator('.stage-notices .stage-notice')
+    await expect(page.locator('.stage-notices')).toHaveAttribute('role', 'status')
+    await expect(notes.first()).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
     for (const text of [
       'The view 4d is not known: the 2D slice is shown.',
       'The 3D mode volume is not known: the cutaway is shown.',
@@ -1394,7 +1486,6 @@ test.describe('the 3D view', () => {
         for (const control of [
           viewRadio(page, '2D slice'),
           viewRadio(page, '3D view'),
-          page.getByRole('combobox', { name: '3D mode' }),
           clipBox(page),
           axisButton(page, 'x'),
           axisButton(page, 'z'),
@@ -1451,6 +1542,174 @@ test.describe('the 3D view and its host', () => {
   })
 })
 
+// The 3D view on a phone, by touch: one finger turns, two pinch and pan, a lifted finger of two
+// leaves the other turning; a tap pins once no second tap follows, a double tap resets, a tap
+// beside a marker highlights it and a second removes its point.
+test.describe('the 3D view by touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  /**
+   * The fingers `from` (page px) moved to `to` in `steps` (by CDP, as a touch screen sends them),
+   * then lifted, or (`keep`) all but the first of them lifted, which then moves by `then`.
+   */
+  async function fingers(
+    page: Page,
+    from: [number, number][],
+    to: [number, number][],
+    lift?: { keep: true; then: [number, number] },
+  ): Promise<void> {
+    const cdp = await page.context().newCDPSession(page)
+    const at = (t: number) =>
+      from.map(([x, y], id) => {
+        const [tx, ty] = to[id] ?? [x, y]
+        return { x: x + t * (tx - x), y: y + t * (ty - y), id }
+      })
+    const steps = 8
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+    for (let k = 1; k <= steps; k++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(k / steps) })
+    }
+    if (lift) {
+      // the others lifted (a touch end names the points which end), the first one moving on
+      const [first = { x: 0, y: 0, id: 0 }, ...others] = at(1)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: others })
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps
+        const point = { x: first.x + t * lift.then[0], y: first.y + t * lift.then[1], id: 0 }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point] })
+      }
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+  }
+
+  /** The middle of the canvas of the first panel, page px. */
+  async function middle(page: Page): Promise<[number, number]> {
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    return [(rect?.x ?? 0) + (rect?.width ?? 0) / 2, (rect?.y ?? 0) + (rect?.height ?? 0) / 2]
+  }
+
+  test('one finger turns, two pinch and pan, one of two lifted turns', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    const fitted = orbitOf(await settled(page))
+    const [x, y] = await middle(page)
+    const deg = (r: number) => (r * 180) / Math.PI
+    // one finger, 100 px to the right: the turn of a drag (0.005 rad a px)
+    await fingers(page, [[x - 50, y]], [[x + 50, y]])
+    const turned = orbitOf(await settled(page))
+    expect(deg(turned.yaw - fitted.yaw)).toBeCloseTo(deg(-0.5), 0)
+    expect(turned.distance).toBe(fitted.distance)
+    await expect(page).toHaveURL(/[?&]cam=[-\d.,]+(&|$)/)
+    // two fingers apart, from 60 to 180 px about the same middle: 3 times nearer
+    await fingers(
+      page,
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      [
+        [x - 90, y],
+        [x + 90, y],
+      ],
+    )
+    const pinched = orbitOf(await settled(page))
+    expect(pinched.distance / turned.distance).toBeCloseTo(1 / 3, 2)
+    expect(pinched.yaw).toBe(turned.yaw)
+    expect(pinched.target).toEqual(turned.target)
+    // two fingers together 60 px to the right: the scene follows, as near as it was
+    await fingers(
+      page,
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      [
+        [x + 30, y],
+        [x + 90, y],
+      ],
+    )
+    const panned = orbitOf(await settled(page))
+    expect(panned.distance).toBeCloseTo(pinched.distance, 0)
+    expect(panned.yaw).toBe(pinched.yaw)
+    const moved = Math.hypot(...panned.target.map((v, a) => v - (pinched.target[a] ?? 0)))
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    const perPx = (2 * pinched.distance * Math.tan(Math.PI / 12)) / (rect?.height ?? 1)
+    expect(moved / perPx).toBeCloseTo(60, 0)
+    // a pinch whose second finger lifts: the first turns on, 40 px to the left
+    await fingers(
+      page,
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      { keep: true, then: [-40, 0] },
+    )
+    const handed = orbitOf(await settled(page))
+    expect(deg(handed.yaw - panned.yaw)).toBeCloseTo(deg(0.2), 0)
+    // and none of it pinned a point
+    expect(param(page, 'pins')).toBeNull()
+  })
+
+  test('a tap pins, a double tap resets', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&slice=z:222`, scene3d('z:222'))
+    const above = orbitOf(FROM_ABOVE)
+    const target: Vec3 = [210.3, 333.3, 222]
+    const [x, y] = await toPage(page, above, target)
+    await page.touchscreen.tap(x, y)
+    // once no second tap follows: the point of the cut face, on the plane
+    await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,222(&|$)/)
+    await expect(page.locator('.pin-marker')).toHaveCount(1)
+    const pinned = (param(page, 'pins') ?? '').split(',').map(Number) as Vec3
+    const reach = await pixelUm(page, above, target)
+    expect(Math.abs(pinned[0] - target[0])).toBeLessThanOrEqual(reach + 0.05)
+    expect(Math.abs(pinned[1] - target[1])).toBeLessThanOrEqual(reach + 0.05)
+    // the default view, moved by a finger, back by a double tap; which pins nothing
+    await open3d(page, boxUrl, '')
+    const fitted = await settled(page)
+    const [mx, my] = await middle(page)
+    await fingers(page, [[mx, my]], [[mx + 80, my + 30]])
+    expect(await settled(page)).not.toBe(fitted)
+    await page.touchscreen.tap(mx + 5, my + 5)
+    await page.touchscreen.tap(mx + 15, my + 10)
+    expect(await settled(page)).toBe(fitted)
+    await expect(page).not.toHaveURL(/[?&]cam=/)
+    // longer than the wait of a double tap: still no point
+    await page.waitForTimeout(400)
+    expect(param(page, 'pins')).toBeNull()
+    await expect(page.locator('.pin-marker')).toHaveCount(0)
+  })
+
+  test('a tap beside a marker highlights it, a second removes its point', async ({ page }) => {
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_ABOVE}&slice=z:222&pins=210.3,333.3,222;400,200,222`,
+      scene3d('z:222'),
+    )
+    const marker = page.locator('.pin-marker[data-pin="1"]')
+    await expect(page.locator('.pin-marker')).toHaveCount(2)
+    await expect(marker).not.toHaveClass(/behind/)
+    const box = await marker.boundingBox()
+    // a fingertip beside it, 14 px off its middle
+    const [x, y] = [
+      (box?.x ?? 0) + (box?.width ?? 0) / 2 + 12,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2 + 7,
+    ]
+    await page.touchscreen.tap(x, y)
+    await expect(page.locator('.pin-marker.highlighted')).toHaveAttribute('data-pin', '1')
+    await expect(page.locator('.pin-marker')).toHaveCount(2)
+    // again: removed, the other kept
+    await page.touchscreen.tap(x, y)
+    await expect(page.locator('.pin-marker')).toHaveCount(1)
+    await expect(page.locator('.pin-marker.highlighted')).toHaveCount(0)
+    expect(param(page, 'pins')).toBe('400,200,222')
+  })
+})
+
 // The 3D view of a mesh of the size of the tree block (1e5 um), whose coordinates the GPU holds
 // relative to the mesh's centre: the cut face shows the field of the plane, a pick lands on the
 // plane, and the edges of the faces behind the front faces stay hidden at the overview.
@@ -1488,15 +1747,17 @@ test.describe('the 3D view at 1e5 um', () => {
 
   test('edges behind the front faces stay hidden at the overview', async ({ page }, testInfo) => {
     // the block with a cavity under its top layer of cubes, 2,500 um below the top face, against
-    // the whole block: the cavity's floor and walls face the eye, behind the top face, and
-    // nothing of them (their edges) may show through where the cavity lies on the screen, with
-    // the clip off and with the cut above the cavity. Outside it the pictures may differ by a
-    // unit where the cut's translucent lines cross: the two meshes number their tetrahedra
-    // otherwise, so that the GPU's slice appends the cut's segments in another order, and the
-    // crossings blend in another order.
+    // the whole block: the cavity's floor and walls face the eye, behind the top face or the cut
+    // face, and nothing of them (their faces, their edges) may show through: with the clip off,
+    // with the cut above the cavity, and with the cut 1 um above its top, where the cavity's walls
+    // end within the lift of their lines from the cut face. The two pictures are the same, to the
+    // last bit: the two meshes number their tetrahedra otherwise, so that the GPU's slice appends
+    // the cut's segments in another order (as no two slices keep one), which the lines of the cut
+    // do not show.
     for (const [query, scene] of [
       ['&clip=off', '3d:off'],
       ['&slice=z:18000', scene3d('z:18000')],
+      ['&slice=z:17501', scene3d('z:17501')],
     ] as const) {
       await open3d(page, solidUrl, query, scene)
       const solid = await shot3d(page)
@@ -1504,21 +1765,16 @@ test.describe('the 3D view at 1e5 um', () => {
       await open3d(page, hollowUrl, query, scene)
       expect(await settled(page)).toBe(cam)
       const hollow = await shot3d(page)
-      // the cavity's box on the screen, px of the canvas
-      const o = orbitOf(cam)
-      const [x0, x1, y0, y1] = footprint(o, solid.width, solid.height, CAVITY_UM)
       let differ = 0
-      for (let y = Math.max(0, y0); y <= Math.min(solid.height - 1, y1); y++) {
-        for (let x = Math.max(0, x0); x <= Math.min(solid.width - 1, x1); x++) {
-          if (diffAt(solid, hollow, 4 * (y * solid.width + x)) > 2) differ++
-        }
+      for (let k = 0; k < solid.data.length; k += 4) {
+        if (diffAt(solid, hollow, k) > 0) differ++
       }
       if (differ > 0) {
         const name = scene.replaceAll(':', '-')
         await writeFile(testInfo.outputPath(`solid-${name}.png`), PNG.sync.write(solid))
         await writeFile(testInfo.outputPath(`hollow-${name}.png`), PNG.sync.write(hollow))
       }
-      expect(differ, `pixels of the cavity through the top face, ${query}`).toBe(0)
+      expect(differ, `pixels which differ, ${query}`).toBe(0)
     }
   })
 
@@ -1531,12 +1787,12 @@ test.describe('the 3D view at 1e5 um', () => {
     const query = `&slice=z:16250&cam=${cam}`
     await open3d(page, hollowUrl, query, scene3d('z:16250'))
     const on = await shot3d(page)
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:on /)
     await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
-    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-cam', /./)
-    await expect
-      .poll(async () => (await shot3d(page)).data.equals(on.data), { timeout: 10_000 })
-      .toBe(false)
+    // the frame without the edges drawn
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off /)
     const off = await shot3d(page)
+    expect(off.data.equals(on.data)).toBe(false)
     const o = orbitOf(cam)
     const um = await pixelUm(page, o, corner)
     // along the floor's two edges and the walls' edge out of the corner, 1 to 4 px from it
@@ -1547,49 +1803,23 @@ test.describe('the 3D view at 1e5 um', () => {
     ] as const) {
       for (let px = 1; px <= 4; px++) {
         const p: Vec3 = [0, 1, 2].map((a) => corner[a as 0] + along[a as 0] * px * um) as Vec3
+        // the pixel the edge passes through, alone: a pixel beside it could be another edge's
         const [x, y] = canvasPx(o, on.width, on.height, p)
-        let best = 0
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const k = 4 * ((Math.round(y) + dy) * on.width + Math.round(x) + dx)
-            best = Math.max(best, diffAt(on, off, k))
-          }
-        }
-        expect(best, `the edge along ${String(along)} at ${String(px)} px`).toBeGreaterThan(8)
+        const k = 4 * (Math.floor(y) * on.width + Math.floor(x))
+        expect(
+          diffAt(on, off, k),
+          `the edge along ${String(along)} at ${String(px)} px`,
+        ).toBeGreaterThan(8)
       }
     }
   })
 })
-
-/** The cavity of `CAVITY`, um. */
-const CAVITY_UM: Box3 = {
-  min: [0, 1, 2].map((a) => (CAVITY.from[a as 0] * LAYERED.side) / LAYERED.n) as Vec3,
-  max: [0, 1, 2].map((a) => (CAVITY.to[a as 0] * LAYERED.side) / LAYERED.n) as Vec3,
-}
 
 /** The px of a canvas `width` x `height` where the point `p` (um) is drawn under the orbit `o`. */
 function canvasPx(o: Orbit, width: number, height: number, p: Vec3): [number, number] {
   const q = project(o, width / height, p)
   if (!q) throw new Error('behind the eye')
   return [((q[0] + 1) / 2) * width, ((1 - q[1]) / 2) * height]
-}
-
-/** The px of the canvas the box `box` covers under the orbit `o`: x from, to, y from, to. */
-function footprint(
-  o: Orbit,
-  width: number,
-  height: number,
-  box: Box3,
-): [number, number, number, number] {
-  const px = corners(box).map((p) => canvasPx(o, width, height, p))
-  const xs = px.map(([x]) => x)
-  const ys = px.map(([, y]) => y)
-  return [
-    Math.floor(Math.min(...xs)),
-    Math.ceil(Math.max(...xs)),
-    Math.floor(Math.min(...ys)),
-    Math.ceil(Math.max(...ys)),
-  ]
 }
 
 /** The largest difference of a channel of two pictures at the byte `k` of a pixel. */
@@ -1833,10 +2063,10 @@ test.describe('the iso mode', () => {
     await noEdges(page)
     await isoDrawn(page, [1000])
     const why = /No iso-surface of S at 0\ss: its values lie between 0\.00\smM and 3\.60\smM\./
-    await expect(page.locator('.stage-errors')).toContainText(why)
+    await expect(page.locator('.stage-notices')).toContainText(why)
     await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', why)
     // the canvas below the note over it (and its shadow): the page alone
-    const note = await page.locator('.stage-errors').boundingBox()
+    const note = await page.locator('.stage-notices').boundingBox()
     const canvas = await page.locator(CANVAS3D).boundingBox()
     const below = Math.ceil((note?.y ?? 0) + (note?.height ?? 0) - (canvas?.y ?? 0)) + 4
     const png = await shot3d(page)
@@ -1848,7 +2078,7 @@ test.describe('the iso mode', () => {
     await isoInput(page, 1).press('Enter')
     await isoDrawn(page, [2])
     await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.05)
-    await expect(page.locator('.stage-errors')).toHaveCount(0)
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
   })
 
   test('the levels of one hot cell are those of its average at the vertices', async ({ page }) => {
@@ -1864,7 +2094,7 @@ test.describe('the iso mode', () => {
     await opacitySlider(page).fill('0')
     await noEdges(page)
     await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0)
-    await expect(page.locator('.stage-errors')).toHaveCount(0)
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
     // a level of the cells' span, beyond the average: nothing, said with the average's span
     await isoInput(page, 1, 'protein').fill('5')
     await isoInput(page, 1, 'protein').press('Enter')
@@ -1875,7 +2105,7 @@ test.describe('the iso mode', () => {
     await isoDrawn(page, [5])
     const digits = distinctDigits(average)
     const [a, b] = average.map((v) => formatQuantity(v, '', digits))
-    await expect(page.locator('.stage-errors')).toContainText(
+    await expect(page.locator('.stage-notices')).toContainText(
       `No iso-surface of protein at 0\u00a0s: its values averaged to the vertices lie between ${a ?? ''} and ${b ?? ''}.`,
     )
   })
@@ -1899,7 +2129,7 @@ test.describe('the iso mode', () => {
     await open3d(page, boxUrl, '&vars=protein&mode=iso&iso=100,off,off', scene3d('z:300'), [
       'cells:protein',
     ])
-    const note = page.locator('.stage-errors')
+    const note = page.locator('.stage-notices')
     await expect(note).toContainText(/No iso-surface of protein at 0\ss: its values averaged/)
     const first = await workers()
     for (const [t, time] of [
@@ -1930,7 +2160,7 @@ test.describe('the iso mode', () => {
       await isoInput(page, k, 'protein').press('Enter')
     }
     await isoDrawn(page, [100], 1)
-    await expect(page.locator('.stage-errors')).toContainText(
+    await expect(page.locator('.stage-notices')).toContainText(
       /No iso-surface of protein at 0\ss: its values averaged to the vertices lie between /,
     )
     // the iso-surfaces of the average are drawn

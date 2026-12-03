@@ -1,12 +1,13 @@
 // The passes of the 3D view's cutaway: the boundary surface of the mesh, lit and clipped
-// (shaders/surface.wgsl), and the cut face of the clip, the shared slicer's slice lifted onto the
-// plane (shaders/cut.wgsl). Both share the colormap texture, the depth buffer (depth-tested, the
-// near face wins) and the premultiplied blending of the 2D mesh pass. The surface's buffers are
-// the renderer's (its values those of the renderer's slice colours); the pass owns the colormap
-// texture, the tints of the walls and the uniforms. A pick draws the same surface and cut face
-// into one texel of a small target per pick (`encodePick`), the projection moved so that the
-// picked pixel fills it: the depth of what it shows and its id, in a colour target, as a depth
-// texture is only ever copied whole.
+// (shaders/surface.wgsl), and the cut face of the clip, the shared slicer's slice lifted onto
+// the plane (shaders/cut.wgsl). Both share the colormap texture, the depth buffer (the near
+// face of the surface wins; the cut face, seen only from the side the clip removes, is the
+// front of what is kept there and is drawn over it) and the premultiplied blending of the 2D
+// mesh pass. The surface's buffers are shared (shared-surface.ts; its values those of the
+// renderer's slice colours); the pass owns the colormap texture, the tints of the walls and the
+// uniforms. A pick draws the same surface and cut face into one texel of a small target per
+// pick (`encodePick`), the projection moved so that the picked pixel fills it: the depth of
+// what it shows and its id, in a colour target, as a depth texture is only ever copied whole.
 import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT, WALL_TINT } from '../gpu/style'
@@ -76,9 +77,13 @@ export interface SurfaceFrame {
   range: readonly [number, number]
   /**
    * The clip plane (position relative to the mesh's centre) and the side it removes (1: above,
-   * -1: below), within `tol` on the plane; none: the whole surface and no cut face.
+   * -1: below), within `tol` on the plane; none: the whole surface and no cut face. `seen`: the
+   * eye is on the removed side, from which the cut face shows (from the kept side the body hides
+   * it).
    */
-  clip?: { axis: Axis; position: number; side: 1 | -1; tol: number; sign: 1 | -1 } | undefined
+  clip?:
+    | { axis: Axis; position: number; side: 1 | -1; tol: number; sign: 1 | -1; seen: boolean }
+    | undefined
   /**
    * The surface as a see-through shell over the iso-surfaces drawn before it (shell.ts): both its
    * sides, lit on either, as a box seen into where the clip opens it, without the cut face; the
@@ -159,6 +164,7 @@ export class SurfacePass {
       layout: GPUBindGroupLayout,
       cullMode: GPUCullMode,
       pick: boolean,
+      depthCompare: GPUCompareFunction,
     ) =>
       device.createRenderPipeline({
         label,
@@ -171,19 +177,23 @@ export class SurfacePass {
           : { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
         // the boundary is wound counterclockwise from outside: its back faces are inside
         primitive: { topology: 'triangle-list', cullMode, frontFace: 'ccw' },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare },
         multisample: { count: pick ? 1 : sampleCount },
       })
     const { surfaceLayout, cutLayout } = this
-    this.surfacePipeline = pipeline('surface', surfaceModule, surfaceLayout, 'back', false)
-    this.surfacePick = pipeline('surface pick', surfaceModule, surfaceLayout, 'back', true)
+    this.surfacePipeline = pipeline('surface', surfaceModule, surfaceLayout, 'back', false, 'less')
+    this.surfacePick = pipeline('surface pick', surfaceModule, surfaceLayout, 'back', true, 'less')
     this.shell = shellPipelines(device, surfaceModule, [surfaceLayout, this.pickLayout], {
       format,
       sampleCount,
     })
-    // the cut face is seen from either side (the slicer's winding depends on the axis)
-    this.cutPipeline = pipeline('cut face', cutModule, cutLayout, 'none', false)
-    this.cutPick = pipeline('cut face pick', cutModule, cutLayout, 'none', true)
+    // the cut face, drawn only when seen from the removed side, where nothing of the kept body is
+    // in front of it (it is the kept body's front there): over the surface and the lines on it
+    // whatever their depth, so that a wall which meets the plane at a grazing angle does not show
+    // through where its depth and the plane's round alike, nor do the lines on such a wall. Its
+    // winding depends on the axis: no culling.
+    this.cutPipeline = pipeline('cut face', cutModule, cutLayout, 'none', false, 'always')
+    this.cutPick = pipeline('cut face pick', cutModule, cutLayout, 'none', true, 'always')
     const uniforms = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.surfaceUniforms = uniforms('surface uniforms', SURFACE_UNIFORM_BYTES)
@@ -255,10 +265,21 @@ export class SurfacePass {
     )
   }
 
-  /** Draws the surface and, with a clip, the cut face into `pass`. */
+  /**
+   * Draws the surface into `pass`; `encodeCutFace` then draws the cut face, over what was drawn
+   * since (the lines of the faces behind it).
+   */
   encode(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
     this.prepare(frame)
-    this.draw(pass, frame)
+    if (frame.opacity > 0) this.encodeSurface(pass, undefined, frame.shell === true)
+  }
+
+  /**
+   * Draws the cut face of `frame`'s clip into `pass`, when it is seen, after `encode` of the same
+   * frame: over whatever was drawn before it, as nothing of the kept body is in front of it.
+   */
+  encodeCutFace(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
+    if (frame.opacity > 0 && frame.clip?.seen && !frame.shell) this.encodeCut(pass)
   }
 
   /**
@@ -341,11 +362,14 @@ export class SurfacePass {
     this.colormap.destroy()
   }
 
-  /** Draws for the frame (`pick` undefined), or for the pick of that offset of its uniforms. */
-  private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
-    if (frame.opacity <= 0) return
+  /**
+   * Draws for the pick of that offset of the uniforms: the surface (as the shell, both its sides,
+   * in the iso mode) and the cut face. At opacity 0 nothing is drawn to the canvas, but a pick
+   * still reads what lies under the pixel, as a click on the 2D slice at opacity 0 still pins.
+   */
+  private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick: number): void {
     this.encodeSurface(pass, pick, frame.shell === true)
-    if (frame.clip && !frame.shell) this.encodeCut(pass, pick)
+    if (frame.clip?.seen && !frame.shell) this.encodeCut(pass, pick)
   }
 
   private encodeSurface(pass: GPURenderPassEncoder, pick?: number, shell = false): void {

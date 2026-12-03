@@ -3,8 +3,8 @@
   or z) and its position along it, by a slider over the mesh's extent on that axis and a field for
   the exact value, um to 0.1 um. Each axis keeps the position it was left at while the bar lives;
   an axis not chosen yet opens at its middle. In the 3D view the slice is the plane of the clip:
-  the bar adds the mode of the view, the clip on or off, and the side of the plane it keeps (the
-  flip); with the clip off the plane's controls rest.
+  the bar adds the mode of the view (once there are two), the clip on or off, and the side of the
+  plane it keeps (the flip); with the clip off the plane's controls rest.
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
@@ -35,7 +35,10 @@ const clip = defineModel<boolean>('clip', { default: true })
 /** The side of the plane the clip keeps. */
 const side = defineModel<Side>('side', { default: 'below' })
 
-/** The modes of the 3D view, by name. */
+/**
+ * The modes of the 3D view, by name. Their menu shows once there is a choice: a menu of one
+ * option offers nothing.
+ */
 const MODES: { value: Mode3d; label: string }[] = [
   { value: 'cutaway', label: 'Cutaway' },
   { value: 'iso', label: 'Iso-surfaces' },
@@ -187,6 +190,7 @@ function onKey(event: KeyboardEvent): void {
         <span v-if="view === '2d'" class="label slice-label">Slice</span>
         <template v-else>
           <select
+            v-if="MODES.length > 1"
             v-model="mode"
             class="input mode"
             aria-label="3D mode"
@@ -270,8 +274,9 @@ function onKey(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
-/* the bar lays itself out by its own width: one row where it fits, else the view's controls, the
-   plane's and the slider each a row */
+/* the bar lays itself out by its own width: one row where it fits; else in the 3D view the view's
+   controls, the plane's and the slider each a row, in the 2D view the views, the axes and the
+   field a row over the slider (as the bar of the slice was before the views) */
 .slice-bar {
   min-width: 0;
   container: slice-bar / inline-size;
@@ -417,9 +422,26 @@ function onKey(event: KeyboardEvent): void {
 
 @container slice-bar (max-width: 559px) {
   .view-2d {
-    flex-direction: column;
-    gap: 8px;
-    align-items: stretch;
+    display: grid;
+    grid-template-areas:
+      'views axes where'
+      'slider slider slider';
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+
+  .view-2d .view-controls,
+  .view-2d .plane-controls {
+    display: contents;
+  }
+
+  /* the views name the bar's row: no room for the label beside them */
+  .view-2d .slice-label {
+    display: none;
+  }
+
+  .views {
+    grid-area: views;
   }
 }
 
@@ -432,7 +454,6 @@ function onKey(event: KeyboardEvent): void {
 }
 
 @container slice-bar (max-width: 559px) {
-  .view-2d .plane-controls,
   .view-3d .plane-controls {
     display: grid;
     grid-template-areas:
@@ -440,13 +461,6 @@ function onKey(event: KeyboardEvent): void {
       'slider slider slider';
     grid-template-columns: auto auto minmax(0, 1fr);
     gap: 8px 12px;
-  }
-
-  .view-2d .plane-controls {
-    grid-template-areas:
-      'axes where'
-      'slider slider';
-    grid-template-columns: auto minmax(0, 1fr);
   }
 
   .axes {

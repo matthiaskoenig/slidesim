@@ -3,18 +3,18 @@
   camera the panels share (`orbit`), the mesh cut by the plane of the slice (`slice`, the clip on
   or off and the side it keeps). The pointer turns the view (a drag), pans it (a right drag, a
   drag with Shift, two fingers) and zooms it (the wheel, a pinch); a double click or a double tap
-  resets it; the keys of the focused canvas turn it (the arrows), pan it (Shift and the arrows) and
-  zoom it (+ and -). A click without moving pins the point of the surface under it, read from the
-  GPU (`pick`), a click on a point's marker removes it; the mouse probes the point under it. The
-  markers of the pinned 3D points sit where the points project, hidden behind the surface (a pick
-  at each marker, a few times a second while the view moves). A move only changes the camera and
-  asks for a frame. Before the values the mesh is drawn in a neutral grey. It applies what it is
-  given and tells when that is on the screen (`drawn`, the scene `3d:z:150:below`), and the
-  renderer's notices. In the iso mode (`mode`) it draws the iso-surfaces of the values at `iso`
-  (none before the values), the levels drawn last in its `data-iso`.
+  resets it; the keys of the focused canvas turn it (the arrows), pan it (Shift and the arrows)
+  and zoom it (+ and -). A click without moving pins the point of the surface under it, read
+  from the GPU (`pick`), a click on a point's marker removes it; the mouse probes the point
+  under it. The markers of the pinned 3D points sit where the points project, hidden behind the
+  surface (a pick at each marker, a few times a second while the view moves) and faded in the
+  part the clip removes. A move only changes the camera and asks for a frame. Before the values
+  the mesh is drawn in a neutral grey. It applies what it is given and tells when that is on
+  the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices. In the iso mode (`mode`) it draws the iso-surfaces of
+  the values at `iso` (none before the values), the levels drawn last in its `data-iso`.
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import {
   eye,
@@ -29,7 +29,8 @@ import {
   type Vec3,
 } from '../gpu3d/orbit'
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
-import type { SlicePlane } from '../slice/plane'
+import { box3, type SlicePlane } from '../slice/plane'
+import { planeRule } from '../slice/slice'
 import type { Mesh } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { pinKey, type Pin } from './pins'
@@ -124,6 +125,9 @@ const BEHIND_PX = 8
 const BEHIND_MS = 200
 /** The grey of the mesh before its values: the middle of the grey colormap. */
 const NEUTRAL_RANGE: [number, number] = [0, 1]
+
+/** The mesh's box, which bounds the zoom (orbit.ts `distanceRange`). */
+const box = computed(() => box3(props.mesh.vertices))
 
 let renderer: Renderer3d | undefined
 /** The mesh's surface is found and on the device: frames show it. */
@@ -249,6 +253,9 @@ function apply(): void {
 const keyNow = () => (shown && shown !== 'neutral' ? shown.key : '')
 const rangeNow = () => `${String(props.range[0])},${String(props.range[1])}`
 const sceneNow = () => scene3d(props.slice, props.clip, props.side)
+/** How the scene is drawn besides: `edges:on opacity:1 tags:portal_wall,central_wall`. */
+const lookNow = () =>
+  `edges:${props.edges ? 'on' : 'off'} opacity:${String(props.opacity)} tags:${props.tags.join(',')}`
 
 /** Draws the state now once the surface is there, and reports it on the screen. */
 function frame(): void {
@@ -258,15 +265,16 @@ function frame(): void {
   const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
   const cam = formatOrbit(r.orbit())
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
+  const look = lookNow()
   meshReady
     .then(() => r.draw())
     .then(
       () => {
         if (!alive) return
-        // the orbit drawn, for the tests and a curious reader
+        // the orbit drawn and how, and the iso levels drawn, for the tests and a curious reader
         if (root.value) {
           root.value.dataset.cam = cam
-          // the iso levels drawn, for the tests and a curious reader
+          root.value.dataset.look = look
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
         }
@@ -321,6 +329,18 @@ function pxUm(depth: number): number {
 /** Behind the surface, by the key of the point (`pinKey`): the last look at each marker's pixel. */
 let behind = new Map<string, boolean>()
 
+/**
+ * Whether the point `um` lies in the part of the mesh the clip removes: no geometry is drawn
+ * there, so its marker is faded (`off`), as that of a point off the 2D slice.
+ */
+function removed(um: Vec3): boolean {
+  if (!props.clip) return false
+  const { axis, position } = props.slice
+  const { tol } = planeRule(box.value.min[axis], box.value.max[axis], position)
+  const d = um[axis] - position
+  return props.side === 'below' ? d > tol : d < -tol
+}
+
 function placeMarkers(): void {
   const r = renderer
   if (!r) return
@@ -330,7 +350,8 @@ function placeMarkers(): void {
   for (const p of props.pins) {
     if (p.um.length !== 3) continue
     const q = project(o, a, p.um)
-    if (q) next.push({ n: p.n, at: toPx(q), behind: behind.get(pinKey(p)) === true })
+    if (!q) continue
+    next.push({ n: p.n, at: toPx(q), off: removed(p.um), behind: behind.get(pinKey(p)) === true })
   }
   // no new list for none: nothing to draw again
   if (next.length > 0 || markers.value.length > 0) markers.value = next
@@ -495,7 +516,12 @@ function hoverMarker(n: number | undefined): void {
 // pins), two pinch and pan; the wheel zooms.
 const pointers = new Map<number, [number, number]>()
 let press: { id: number; at: [number, number]; moved: boolean; pan: boolean } | undefined
-let pinch: { distance: number; centre: [number, number] } | undefined
+/**
+ * A pinch: the fingers' distance and centre, and the orbit, when it started (or its fingers
+ * changed). Each move takes the view from there, so that the fingers moving one after the other
+ * (a pointer event each) end where they would together.
+ */
+let pinch: { distance: number; centre: [number, number]; orbit: Orbit } | undefined
 /** The last click or tap, for a double one. */
 let lastTap: { time: number; at: [number, number] } | undefined
 /** What a click does once no second one follows. */
@@ -506,13 +532,21 @@ function point(event: PointerEvent | WheelEvent): [number, number] {
   return [event.clientX - (box?.left ?? 0), event.clientY - (box?.top ?? 0)]
 }
 
-function pinchOf(): { distance: number; centre: [number, number] } | undefined {
+/** The fingers' distance and centre now. */
+function fingers(): { distance: number; centre: [number, number] } | undefined {
   const [a, b] = [...pointers.values()]
   if (!a || !b) return undefined
   return {
     distance: Math.hypot(a[0] - b[0], a[1] - b[1]),
     centre: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
   }
+}
+
+/** A pinch which starts from the fingers and the view now. */
+function pinchOf(): typeof pinch {
+  const now = fingers()
+  const r = renderer
+  return now && r ? { ...now, orbit: r.orbit() } : undefined
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -543,14 +577,13 @@ function onPointerMove(event: PointerEvent): void {
   }
   pointers.set(event.pointerId, at)
   if (pointers.size >= 2) {
-    const next = pinchOf()
+    const next = fingers()
     if (pinch && next && pinch.distance > 0) {
-      const zoomed = zoomBy(r.orbit(), next.distance / pinch.distance)
+      const zoomed = zoomBy(pinch.orbit, next.distance / pinch.distance, box.value)
       const dx = next.centre[0] - pinch.centre[0]
       const dy = next.centre[1] - pinch.centre[1]
       move(panBy(zoomed, dx, dy, size()[1]))
     }
-    pinch = next
     return
   }
   let from = before
@@ -567,7 +600,7 @@ function onPointerMove(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   if (!pointers.delete(event.pointerId)) return
   if (press?.id === event.pointerId && !press.moved && !press.pan && event.button === 0) {
-    tap(point(event), event.pointerType !== 'mouse')
+    tap(point(event), event.pointerType !== 'mouse', event.timeStamp)
   }
   press = undefined
   pinch = pointers.size >= 2 ? pinchOf() : undefined
@@ -580,11 +613,11 @@ function onPointerCancel(event: PointerEvent): void {
 }
 
 /**
- * A click or a tap at `at`: a second one soon after and near it resets the view; else, once no
- * second one follows, it pins the point under it, or removes the point of the marker under it.
+ * A click or a tap at `at`, which happened at `now` (the event's time stamp, not the time the
+ * handler runs): a second one soon after and near it resets the view; else, once no second one
+ * follows, it pins the point under it, or removes the point of the marker under it.
  */
-function tap(at: [number, number], touch: boolean): void {
-  const now = performance.now()
+function tap(at: [number, number], touch: boolean, now: number): void {
   const near = touch ? DOUBLE_SLOP.touch : DOUBLE_SLOP.mouse
   if (
     lastTap &&
@@ -651,7 +684,7 @@ function onWheel(event: WheelEvent): void {
   // pixels, lines or pages of scroll alike: a notch of a wheel is about 100 px, as in the 2D view
   const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
   mouse = point(event)
-  move(zoomBy(r.orbit(), Math.exp((-event.deltaY * scale) / 500)))
+  move(zoomBy(r.orbit(), Math.exp((-event.deltaY * scale) / 500), box.value))
   hoverAgain()
 }
 
@@ -672,8 +705,8 @@ function onKey(event: KeyboardEvent): void {
   const by = arrows[event.key]
   let next: Orbit | undefined
   if (by) next = event.shiftKey ? panBy(o, by[0], by[1], size()[1]) : orbitBy(o, by[0], by[1])
-  else if (event.key === '+' || event.key === '=') next = zoomBy(o, KEY_ZOOM)
-  else if (event.key === '-' || event.key === '_') next = zoomBy(o, 1 / KEY_ZOOM)
+  else if (event.key === '+' || event.key === '=') next = zoomBy(o, KEY_ZOOM, box.value)
+  else if (event.key === '-' || event.key === '_') next = zoomBy(o, 1 / KEY_ZOOM, box.value)
   else if (event.key === 'Home' || event.key === '0') {
     event.preventDefault()
     props.orbit.reset()
