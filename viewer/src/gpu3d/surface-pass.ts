@@ -1,14 +1,13 @@
 // The passes of the 3D view's cutaway: the boundary surface of the mesh, lit and clipped
-// (shaders/surface.wgsl), and the cut face of the clip, the shared slicer's slice lifted onto the
-// plane (shaders/cut.wgsl). Both share the colormap texture, the depth buffer (the near face of
-// the surface wins; the cut face, seen only from the side the clip removes, is the front of what
-// is kept there and is drawn over it) and the premultiplied blending of the 2D mesh pass. The
-// surface's buffers are shared (shared-surface.ts; its values those of the renderer's slice
-// colours); the pass owns the colormap
-// texture, the tints of the walls and the uniforms. A pick draws the same surface and cut face
-// into one texel of a small target per pick (`encodePick`), the projection moved so that the
-// picked pixel fills it: the depth of what it shows and its id, in a colour target, as a depth
-// texture is only ever copied whole.
+// (shaders/surface.wgsl), and the cut face of the clip, the shared slicer's slice lifted onto
+// the plane (shaders/cut.wgsl). Both share the colormap texture, the depth buffer (the near
+// face of the surface wins; the cut face, seen only from the side the clip removes, is the
+// front of what is kept there and is drawn over it) and the premultiplied blending of the 2D
+// mesh pass. The surface's buffers are shared (shared-surface.ts; its values those of the
+// renderer's slice colours); the pass owns the colormap texture, the tints of the walls and the
+// uniforms. A pick draws the same surface and cut face into one texel of a small target per
+// pick (`encodePick`), the projection moved so that the picked pixel fills it: the depth of
+// what it shows and its id, in a colour target, as a depth texture is only ever copied whole.
 import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT, WALL_TINT } from '../gpu/style'

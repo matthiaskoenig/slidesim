@@ -1,18 +1,19 @@
 // The lines of the 3D view (lines3d.ts), as gpu/shaders/line.wgsl draws them in 2D: one instance
 // per segment, a quad of 6 vertices around its projection in device pixels, `width` wide with a
-// one-pixel margin and extended by `extend` past each end; `fs` blends a translucent style with
-// its coverage of each pixel (the edges), `fs_opaque` writes an opaque one per sample with round
-// caps (the halo and the colour of an outline), whose overlaps are the same in any order. The fades are those of the slice: segments short
-// on the screen fade out (`fade`), and so do those whose faces or cuts are small on the screen
-// (`size_fade`, by the sizes of the two sides at the segment's depth).
+// one-pixel margin and extended by `extend` past each end; `fs` blends a translucent style with its
+// coverage of each pixel (the edges), `fs_opaque` writes an opaque one per sample with round caps
+// (the halo and the colour of an outline), whose overlaps are the same in any order. The fades are
+// those of the slice: segments short on the screen fade out (`fade`), and so do those whose faces
+// or cuts are small on the screen (`size_fade`, by the sizes of the two sides at the segment's
+// depth).
 //
 // The segments are either edges of the boundary surface (3D points relative to the mesh's centre,
 // with the two triangles on their sides), or segments of the slice of the clip plane (the slicer's
 // points of the plane's picture, lifted onto the plane as cut.wgsl lifts them). The edges are depth
 // tested against the surface; the cut face is drawn over them (renderer3d.ts), and the lifted
-// segments over it. The edges of the walls inside the mesh (`inner`)
-// are seen from either side, as their faces are, and drawn while a tag of one of their two
-// triangles is (`walls`), as those faces are (surface.wgsl).
+// segments over it. The edges of the walls inside the mesh (`inner`) are seen from either side, as
+// their faces are, and drawn while a tag of one of their two triangles is (`walls`), as those faces
+// are (surface.wgsl).
 //
 // An edge's quad is two quads, one per side, each at the depth of the face it lies on: the plane
 // of the triangle on that side which faces the eye, carried to clip space by the inverse

@@ -322,7 +322,10 @@ watch(
     if (box) noteOf('side', note)
   },
 )
-/** The camera as the address holds it: the host's (none for one which is none), or the last reported. */
+/**
+ * The camera as the address holds it: the host's (none for one which is none), or the last
+ * reported.
+ */
 let camText = parseOrbit(props.cam, box) ? (props.cam ?? '') : ''
 watch(
   () => props.cam,

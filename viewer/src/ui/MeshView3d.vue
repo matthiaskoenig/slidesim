@@ -3,15 +3,14 @@
   camera the panels share (`orbit`), the mesh cut by the plane of the slice (`slice`, the clip on
   or off and the side it keeps). The pointer turns the view (a drag), pans it (a right drag, a
   drag with Shift, two fingers) and zooms it (the wheel, a pinch); a double click or a double tap
-  resets it; the keys of the focused canvas turn it (the arrows), pan it (Shift and the arrows) and
-  zoom it (+ and -). A click without moving pins the point of the surface under it, read from the
-  GPU (`pick`), a click on a point's marker removes it; the mouse probes the point under it. The
-  markers of the pinned 3D points sit where the points project, hidden behind the surface (a pick
-  at each marker, a few times a second while the view moves) and faded in the part the clip
-  removes. A move only changes the camera and
-  asks for a frame. Before the values the mesh is drawn in a neutral grey. It applies what it is
-  given and tells when that is on the screen (`drawn`, the scene `3d:z:150:below`), and the
-  renderer's notices.
+  resets it; the keys of the focused canvas turn it (the arrows), pan it (Shift and the arrows)
+  and zoom it (+ and -). A click without moving pins the point of the surface under it, read
+  from the GPU (`pick`), a click on a point's marker removes it; the mouse probes the point
+  under it. The markers of the pinned 3D points sit where the points project, hidden behind the
+  surface (a pick at each marker, a few times a second while the view moves) and faded in the
+  part the clip removes. A move only changes the camera and asks for a frame. Before the values
+  the mesh is drawn in a neutral grey. It applies what it is given and tells when that is on
+  the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -578,7 +577,7 @@ function onPointerMove(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   if (!pointers.delete(event.pointerId)) return
   if (press?.id === event.pointerId && !press.moved && !press.pan && event.button === 0) {
-    tap(point(event), event.pointerType !== 'mouse')
+    tap(point(event), event.pointerType !== 'mouse', event.timeStamp)
   }
   press = undefined
   pinch = pointers.size >= 2 ? pinchOf() : undefined
@@ -591,11 +590,11 @@ function onPointerCancel(event: PointerEvent): void {
 }
 
 /**
- * A click or a tap at `at`: a second one soon after and near it resets the view; else, once no
- * second one follows, it pins the point under it, or removes the point of the marker under it.
+ * A click or a tap at `at`, which happened at `now` (the event's time stamp, not the time the
+ * handler runs): a second one soon after and near it resets the view; else, once no second one
+ * follows, it pins the point under it, or removes the point of the marker under it.
  */
-function tap(at: [number, number], touch: boolean): void {
-  const now = performance.now()
+function tap(at: [number, number], touch: boolean, now: number): void {
   const near = touch ? DOUBLE_SLOP.touch : DOUBLE_SLOP.mouse
   if (
     lastTap &&
