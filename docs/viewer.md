@@ -293,10 +293,10 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   shape or grid, as dense through a cube as through a thin slab (a vertical line through the half
   the clip keeps, at the range's top: 89 % in a cube, 61 % in the 75 um slab). It is of the whole
   box, so that the clip does not change it. At the mesh's border the cloud fades out over a
-  voxel. When a panel's values
-  all lie at or below the low end of its range, no cloud is drawn and the note over the panels
-  says why: "No cloud of S at 0 s: its values lie at or below 0.00 mM, the low end of the colour
-  range."
+  voxel. When a panel's values all lie at or below the low end of its range, no cloud is drawn
+  and the note over the panels says why: "No cloud of S at 0 s: its values lie at or below
+  0.00 mM, the low end of the colour range." The note looks at the values of the whole mesh: a
+  clip which keeps only a part of it at or below the low end shows an empty panel without it.
 - **The clip** cuts the cloud: only the part it keeps is drawn, and moving the plane moves the cut;
   the walls' cuts on the plane and the feature edges which end at it show where it lies.
 - **Cell values** are averaged to the vertices first, as for the iso-surfaces, and the legend says
