@@ -310,8 +310,9 @@ mesh (its dimension, vertices, cells, the tags of the cells and those of the fac
 the cell ids, and reads one output time of one field or cell value as its one chunk, and its extent
 (`extent(layer, t)`, the smallest and the largest value) as another. `scripts/fixture-result.ts`
 writes the synthetic stores of the tests, `writeFixtureResult` a 2D one and `fixtureBox3d` the
-tetrahedra of a box (a cube, a slab, a block of any side, turned, with a cavity). A store still being
-written opens with the times written so far, and `refresh()` reads its root attributes again.
+tetrahedra of a box (a cube, a slab, a block of any side, turned, with a cavity). A store still
+being written opens with the times written so far, and `refresh()` reads its root attributes
+again.
 
 `createRenderer(canvas)` in `src/gpu/renderer.ts` draws a mesh with WebGPU (only: without it,
 it rejects with a message naming the browsers which have it): the fine triangles coloured by
@@ -362,28 +363,30 @@ implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
 --use-vulkan=swiftshader` (`playwright.config.ts`). Without the last three, the first frame
 presented to a canvas ends the GPU instance. A machine with a GPU needs only
 `--use-angle=swiftshader` and `--enable-features=Vulkan`; one without a GPU, such as a CI runner,
-needs `--use-vulkan=swiftshader` too. They compare the pixels of screenshots with the colormap: a
-linear field at device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell
-values, edges and tags (also across a change of store), a lost device (restored, or not),
-`destroy()`, a change of the device-pixel ratio, and a store of `slidesim run` (skipped without the
-binary). The perfusion's tests (`e2e/flow2d.spec.ts`, on `e2e/harness/flow2d.html`) hold the
-pressure lines and flow arrows of the 2D view (`src/gpu/flow2d-overlay.ts`, their geometry by
-`flow2d.ts` on a worker, `flow2d.worker.ts`) to the CPU's geometry: a linear pressure drawn as
-straight lines evenly spaced where its levels are, a uniform velocity as parallel equal arrows
-along it, none for a velocity of zero, the arrows thinned as the view zooms out, the lines and
-arrows of a slice at the CPU's, and nothing moved with them off. The slide tests
-(`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts`
-in both layouts: marks at known micrometres under mesh vertices at the corners of a slide-sized
-scene, at every level, within 0.15 device px; the pixels across tile borders equal to the source
-pixels, their means, and the apron's share; the requests of only the visible tiles; brightness,
-contrast and opacity; and the slide's controls and refusals in the app. They keep screenshots on a
-neutral background in `test-results/` for a look by eye. `e2e/site.spec.ts` bundles the viewer's
-page of the site (`scripts/viewer/bundle.sh`, below) with a synthetic store as its example and
-serves it as GitHub Pages would: the page opens its example, the store and the slide of `?result=`
-and `?slide=` (the slide's tiles drawn), takes the colour scheme of its own site's palette of the
-documentation (not another project site's of the origin), inside the element's shadow root too,
-fills the page below its header, and holds at 390 px without horizontal scroll. There are no console
-errors in any of them.
+needs `--use-vulkan=swiftshader` too. The dev server listens on port 5181, or on the one
+`SLIDESIM_VIEWER_PORT` names: worktrees that run their tests at the same time each set a port of
+their own (a taken port fails the run, it never tests another worktree's pages). The tests compare
+the pixels of screenshots with the colormap: a linear field at device-pixel ratios 1 and 2 and
+with a range narrower than its values, flat cell values, edges and tags (also across a change of
+store), a lost device (restored, or not), `destroy()`, a change of the device-pixel ratio, and a
+store of `slidesim run` (skipped without the binary). The perfusion's tests (`e2e/flow2d.spec.ts`,
+on `e2e/harness/flow2d.html`) hold the pressure lines and flow arrows of the 2D view
+(`src/gpu/flow2d-overlay.ts`, their geometry by `flow2d.ts` on a worker, `flow2d.worker.ts`) to the
+CPU's geometry: a linear pressure drawn as straight lines evenly spaced where its levels are, a
+uniform velocity as parallel equal arrows along it, none for a velocity of zero, the arrows thinned
+as the view zooms out, the lines and arrows of a slice at the CPU's, and nothing moved with them
+off. The slide tests (`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts` in
+both layouts: marks at known micrometres under mesh vertices at the corners of a slide-sized scene,
+at every level, within 0.15 device px; the pixels across tile borders equal to the source pixels,
+their means, and the apron's share; the requests of only the visible tiles; brightness, contrast and
+opacity; and the slide's controls and refusals in the app. They keep screenshots on a neutral
+background in `test-results/` for a look by eye. `e2e/site.spec.ts` bundles the viewer's page of the
+site (`scripts/viewer/bundle.sh`, below) with a synthetic store as its example and serves it as
+GitHub Pages would: the page opens its example, the store and the slide of `?result=` and `?slide=`
+(the slide's tiles drawn), takes the colour scheme of its own site's palette of the documentation
+(not another project site's of the origin), inside the element's shadow root too, fills the page
+below its header, and holds at 390 px without horizontal scroll. There are no console errors in any
+of them.
 
 The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
 result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it
@@ -395,10 +398,10 @@ the store of `testdata/studies/lobules/viewer_example.study.json` into `site/vie
 `testdata/studies/lobules3d/viewer_example.study.json`. Both load their colour scheme (the
 documentation's palette, else the system's) and their styles from the
 folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the site's build and
-`bundle.sh` put there. `the 3D example opens in the 3D view` checks that the page of the 3D example opens
-its store in the 3D view cut at mid-height, the 2D slice one click away and kept by a reload, and
-`site_3d_example_opens` that `?view=2d` opens it on the slice at mid-height: on the 3D fixture,
-or on a store of that study which `SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
+`bundle.sh` put there. `the 3D example opens in the 3D view` checks that the page of the 3D
+example opens its store in the 3D view cut at mid-height, the 2D slice one click away and kept by a
+reload, and `site_3d_example_opens` that `?view=2d` opens it on the slice at mid-height: on the 3D
+fixture, or on a store of that study which `SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
 
 The 3D view (`src/gpu3d/`, [Viewer](viewer.md#the-3d-view)) draws with its own renderer,
 `createRenderer3d` of `renderer3d.ts`, on the device and the frame loop the 2D renderer shares:

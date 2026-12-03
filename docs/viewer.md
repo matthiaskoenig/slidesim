@@ -234,7 +234,7 @@ each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, i
   projection on the plane, its direction and its length those of the components in the plane, while
   its colour is that of the cell's whole speed (the legend says so, in the words of the 3D cut's): a
   flow across the plane draws a short arrow in the colour of its speed, and a flow straight across
-  it none. **Arrows** beside them is their opacity.
+  it none. **Arrows**, among the opacities of the toolbar, is theirs.
 
 The legend of the lines and arrows is the 3D view's: the step of the lines, the bar of the speeds,
 a and v₀ and the spacing of the arrows shown, and where they stand. Where the panels' arrows
@@ -419,8 +419,8 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 **Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
 (per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
 convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
-**Arrows** beside it is their opacity. Their legend, under the panels' (the 2D view's, one per
-panel where the panels' arrows differ), states their scale:
+**Arrows**, among the opacities of the toolbar, is theirs. Their legend, under the panels' (the
+2D view's, one per panel where the panels' arrows differ), states their scale:
 
 - **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
   large for 2^18 of its points), thinned by powers of two as the view zooms out so that the
@@ -428,9 +428,12 @@ panel where the panels' arrows differ), states their scale:
   arrows, which stay where they are. In the cutaway with the clip on, on the cut face (the grid
   in its plane), drawn where the cut face shows; in the volume and the iso mode, on the 3D grid,
   cut by the clip as the picture is: over the volume's cloud, inside the iso mode's see-through
-  boundary. The cutaway without its clip has none (they would lie under its opaque surface), and
-  the note over the panels says so. Each arrow is centred on its grid point and takes the
-  velocity of the tetrahedron the point lies in; off the mesh a grid point has none.
+  boundary, hidden by an opaque vessel in front of them. In a deep box the grid's layers one
+  behind the other would crowd the picture, so there the grid is thinned further: at most one
+  arrow per 24 px square of the box's mean picture (a turn keeps them). The cutaway without its
+  clip has none (they would lie under its opaque surface), and the note over the panels says so.
+  Each arrow is centred on its grid point and takes the velocity of the tetrahedron the point
+  lies in; off the mesh a grid point has none.
 - **Which way, how long.** On the cut face an arrow is the projection of the velocity on the
   plane: its direction and its length those of the velocity in the plane (a flow nearly across
   the plane draws a short arrow, one straight across none); in the volume and the iso mode the
@@ -468,15 +471,17 @@ its tube is narrower than the lumen the mesher cut for it (a capsule of the segm
 the hole in the cut face may show a thin rim around the tube's cap. The trees reach beyond the
 block: the tubes are cut by the mesh's box, unless **Whole trees** is checked, and by the clip,
 the cross-section of a tube on the cut (its cap) drawn over the cut face and its lines; the
-default view fits the mesh either way. The **Vessels** group of the tool bar has a checkbox per
-tree with its swatch, which shows or hides it, **Whole trees**, and the vessels' opacity;
-**Tissue**, the opacity of the mesh, is the other one. The
-tubes are opaque at 100 %: under a see-through tissue they show through it, and they hide what
+default view fits the mesh either way. The **Vessel trees** group of the toolbar has a checkbox
+per tree with its swatch, which shows or hides it, and **Whole trees**; **Vessels**, among the
+opacities of the toolbar after **Tissue** (that of the mesh), is the vessels' opacity. The tubes
+are opaque at 100 %: under a see-through tissue they show through it, and they hide what
 lies behind them (in the volume mode the cloud is drawn in front of them only). Below 100 % the
 nearest tube under a pixel is blended over what lies behind it, the tissue over it in turn. The
 probe on a tube reads its tree and radius beside the values of the point; a click pins its point.
-Turning a box of 384,000 tetrahedra with 10^4 segments draws a frame in about 12 ms on an
-integrated GPU (Intel UHD 770; 8 ms without the trees, the gate is 16 ms, `e2e/vessels.perf.ts`).
+A tube is shaded once per pixel, its outline from a ray per sample where it crosses the pixel, so
+that it is as smooth as multisampled. Turning a box of 384,000 tetrahedra with 10^4 segments draws
+a frame in about 12 ms on an integrated GPU, also from near the trees, see-through (Intel UHD 770;
+10 ms without the trees, the gate is 16 ms, `e2e/vessels.perf.ts`).
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it

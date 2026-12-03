@@ -1,7 +1,8 @@
 // What the legend of the flow arrows says in the 2D and the 3D view (FlowLegend.vue): the speeds of
 // its ticks, the constants of the length, and where the arrows stand. On or off and their opacity
 // as flow-view.ts keeps them (`arrows=1`, `aop=`).
-import { speedPlace, type ArrowLayout, type ArrowScale } from '../gpu3d/arrows'
+import { speedPlace, type ArrowScale } from '../flow/reference-speed'
+import type { ArrowLayout } from '../gpu3d/arrows'
 import { formatNumber, formatQuantity } from './format'
 
 /** A tick of the legend: its place on the bar, 0 to 1, and its speed's text (um/s). */
@@ -43,7 +44,7 @@ export function arrowLegend(scale: ArrowScale, where: ArrowsWhere): ArrowLegendT
   return {
     ticks: [
       { at: 0, text: '0' },
-      { at: speedPlace(scale, scale.vmax / 10), text: formatNumber(scale.vmax / 10) },
+      { at: speedPlace(scale.vmax / 10, scale.vmax), text: formatNumber(scale.vmax / 10) },
       { at: 1, text: `\u2265${NBSP}${formatNumber(scale.vmax)}` },
     ],
     scale:

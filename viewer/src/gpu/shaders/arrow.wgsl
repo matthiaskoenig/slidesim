@@ -4,19 +4,21 @@
 // pixel's coverage from that distance (a box filter of one pixel). One arrow is one shape, so its
 // shaft and head never blend twice where they meet. It is the velocity in the picture (on a slice
 // its projection on the plane): along it, its length a * ln(1 + |v| / v0) um of its speed |v|
-// (at most vmax), at most twice the foot's reach (the mesh's border: flow2d.ts), centred on the foot, turned into
-// device px by the view; its colour is of the cell's whole speed (the same in 2D), on the same
-// log scale: ln(1 + |v| / v0) / ln(1 + vmax / v0). A foot without a direction, or an arrow
-// shorter than half a device pixel, draws nothing.
+// (at most vmax; flow/reference-speed.ts `arrowLength`, the same in 3D), at most twice the foot's
+// reach (the mesh's border: flow2d.ts), centred on the foot, turned into device px by the view;
+// its colour is of the cell's whole speed, on the same log scale: ln(1 + |v| / v0) /
+// ln(1 + vmax / v0). A foot without a direction, or an arrow shorter than half a device pixel,
+// draws nothing.
 struct Uniforms {
   // clip = (position - offset) * scale, position relative to the scene's centre (view.ts)
   scale: vec2f,
   offset: vec2f,
   // the canvas in device px
   viewport: vec2f,
-  // um and um/s: the length a * ln(1 + |v| / v0)
+  // um: the length a * ln(1 + |v| / v0), as a * ln(1 + speed_span * |v| / vmax), v0 = vmax /
+  // speed_span (flow/reference-speed.ts `arrowLength`)
   a: f32,
-  v0: f32,
+  speed_span: f32,
   // um/s: the reference speed: the end of the colours and of the length
   vmax: f32,
   // device px per CSS px
@@ -69,7 +71,7 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) foot_index: u
   let speed = extra.x;
   let in_plane = length(foot.zw);
   let half_viewport = 0.5 * u.viewport;
-  let length_um = min(u.a * log(1.0 + min(in_plane, u.vmax) / u.v0), 2.0 * extra.y);
+  let length_um = min(u.a * log(1.0 + u.speed_span * min(in_plane / u.vmax, 1.0)), 2.0 * extra.y);
   let half_um = select(vec2f(0.0), foot.zw / in_plane, in_plane > 0.0) * 0.5 * length_um;
   // device px, y up (as clip space): from the tail to the tip, centred on the foot
   let p0 = (foot.xy - half_um - u.offset) * u.scale * half_viewport;
@@ -95,7 +97,7 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) foot_index: u
   out.local = vec2f(along, across);
   out.shape = vec4f(len, head, half_head, half_shaft);
   // the place of the speed on the length's log scale (flow/reference-speed.ts `speedPlace`)
-  let place = log(1.0 + clamp(speed, 0.0, u.vmax) / u.v0) / log(1.0 + u.vmax / u.v0);
+  let place = log(1.0 + u.speed_span * clamp(speed / u.vmax, 0.0, 1.0)) / log(1.0 + u.speed_span);
   let t = u.span.x + (u.span.y - u.span.x) * clamp(place, 0.0, 1.0);
   // entry k sits at the centre of texel k: t = 0 on the first, t = 1 on the last
   let x = (t * (ENTRIES - 1.0) + 0.5) / ENTRIES;

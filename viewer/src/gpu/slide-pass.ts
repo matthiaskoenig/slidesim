@@ -11,7 +11,10 @@ import { LruBytes } from './lru'
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/slide.wgsl?raw'
 
-/** How the slide is drawn: brightness -1 to 1 (added), contrast 0 up (about the middle), opacity 0 to 1. */
+/**
+ * How the slide is drawn: brightness -1 to 1 (added), contrast 0 up (about the middle), opacity 0
+ * to 1.
+ */
 export interface SlideDisplay {
   brightness: number
   contrast: number

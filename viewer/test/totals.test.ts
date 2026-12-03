@@ -9,6 +9,7 @@ import {
   formatTotal,
   MAX_TOTALS,
   totalGroups,
+  totalHint,
   totalLabel,
   totalLanes,
   totalLetter,
@@ -67,6 +68,15 @@ describe('the totals of a run', () => {
     expect(totalLabel('S.advection_defect')).toBe('S advection defect')
     expect(totalLabel('S.residual')).toBe('S balance residual')
     expect(totalLabel('odd')).toBe('odd')
+  })
+
+  test('a_hint_names_the_total_and_says_its_description_if_any', () => {
+    expect(totalHint('S.exchange', 'the exchange of S')).toBe(
+      'S exchange with the cells: the exchange of S',
+    )
+    // no trailing colon without a description
+    expect(totalHint('S.exchange', '')).toBe('S exchange with the cells')
+    expect(totalHint('S.amount', '  ')).toBe('S')
   })
 
   test('the_amounts_of_the_fields_are_shown_at_first', () => {

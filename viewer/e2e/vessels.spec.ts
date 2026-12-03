@@ -142,6 +142,13 @@ const tissue = (page: Page, opacity: number) =>
   page.evaluate((a) => window.vessels.opacity(a), opacity)
 const shown = (page: Page, trees: string[], opacity = 1) =>
   page.evaluate(([t, a]) => window.vessels.vessels(t, a), [trees, opacity] as const)
+/** The frames at rest which ray marched their cloud so far (renderer3d.ts `renderer3dStats`). */
+const marched = (page: Page) =>
+  page.evaluate(async () => {
+    const path = '/src/gpu3d/renderer3d.ts'
+    const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+    return module.renderer3dStats().marched
+  })
 const toPx = (page: Page, points: Vec3[]) => page.evaluate((p) => window.vessels.toPx(p), points)
 const pick = (page: Page, px: [number, number]) => page.evaluate((p) => window.vessels.pick(p), px)
 
@@ -245,6 +252,36 @@ test.describe('the tubes of the vessel trees', () => {
     await save(page, testInfo, 'vessels-from-above.png')
   })
 
+  test('the outline of a tube is smooth: its pixels blend the tube and what is behind it', async ({
+    page,
+  }) => {
+    await open(page)
+    // across A's two sides (x = H -+ 20 at y = 450), from above: the pixels of the row
+    const [left = [0, 0], right = [0, 0]] = await toPx(page, [
+      [H - 30, 450, H],
+      [H + 30, 450, H],
+    ])
+    const png = await shot(page)
+    const y = Math.round(left[1])
+    /** Whether a colour is the page's or a shade of A's (A times a light from 0 to 1). */
+    const pure = (c: readonly number[]) => {
+      if (near(c, BACKGROUND, 6)) return true
+      const light = (c[0] ?? 0) / (A[0] || 1)
+      return near(
+        c,
+        A.map((a) => a * light),
+        6,
+      )
+    }
+    let mixed = 0
+    for (let x = Math.floor(left[0]); x <= Math.ceil(right[0]); x++) {
+      if (!pure(rgb(png, [x, y]))) mixed++
+    }
+    // a pixel or two on each side where the outline crosses it, covered in part
+    expect(mixed).toBeGreaterThanOrEqual(2)
+    expect(mixed).toBeLessThanOrEqual(6)
+  })
+
   test('a tree not shown is not drawn, the others as before', async ({ page }) => {
     await open(page)
     const { centres } = await tops(page)
@@ -274,6 +311,36 @@ test.describe('the tubes of the vessel trees', () => {
     expectNear(rgb(png, inside ?? [0, 0]), VEN, 40)
     expect(rgb(png, outsideLow ?? [0, 0])).toEqual([...BACKGROUND])
     expect(rgb(png, outsideHigh ?? [0, 0])).toEqual([...BACKGROUND])
+  })
+
+  test('a cap on a face of the box wins over the face of the tissue at a grazing view', async ({
+    page,
+  }) => {
+    // V crosses the face x = 0 (radius about 39 there): its cap on that face, seen at 10 degrees
+    // from it, the tissue's face in the same plane opaque around and under it
+    await open(page, 0)
+    const graze = (10 * Math.PI) / 180
+    await look(page, {
+      target: [0, H, 0.8 * L],
+      yaw: Math.PI / 2 + graze,
+      pitch: 0,
+      distance: 1700,
+    })
+    const points: Vec3[] = []
+    for (let dy = -25; dy <= 25; dy += 5) {
+      for (let dz = -25; dz <= 25; dz += 5) {
+        if (Math.hypot(dy, dz) <= 25) points.push([0, H + dy, 0.8 * L + dz])
+      }
+    }
+    const at = await toPx(page, points)
+    const cap = await shot(page)
+    // the cap alone: V's colour, not the page's
+    for (const p of at) expect(near(rgb(cap, p), BACKGROUND, 10)).toBe(false)
+    await tissue(page, 1)
+    const over = await shot(page)
+    // the same over the opaque tissue: none of its samples lost to the face
+    const lost = at.filter((p) => !near(rgb(over, p), rgb(cap, p), 2))
+    expect(lost).toEqual([])
   })
 
   test('the clip cuts a tube: the side it removes is gone, its cap is on the cut face', async ({
@@ -391,6 +458,37 @@ test.describe('the tubes of the vessel trees', () => {
     expectNear(rgb(await shot(page), at), over(GREY, under, before), 8)
   })
 
+  test('the cloud is marched again for the vessels, not for the edges over it', async ({
+    page,
+  }) => {
+    await open(page, 0.5)
+    const at = (await tops(page)).centres[0] ?? [0, 0]
+    await page.evaluate(() => window.vessels.mode('volume', []))
+    const first = await shot(page)
+    let count = await marched(page)
+    expect(count).toBeGreaterThan(0)
+    // the edges are drawn over the cloud kept
+    await page.evaluate(() => window.vessels.edges(true))
+    expect((await shot(page)).data.equals(first.data)).toBe(false)
+    expect(await marched(page)).toBe(count)
+    await page.evaluate(() => window.vessels.edges(false))
+    // A hidden: the rays over it no longer end at its top
+    await shown(page, ['P', 'V', 'B'])
+    expect(await marched(page)).toBeGreaterThan(count)
+    count = await marched(page)
+    const hidden = await shot(page)
+    expect(near(rgb(hidden, at), rgb(first, at), 8)).toBe(false)
+    // A see-through: the cloud beyond it as well
+    await shown(page, ['A', 'P', 'V', 'B'], 0.5)
+    expect(await marched(page)).toBeGreaterThan(count)
+    count = await marched(page)
+    expect(near(rgb(await shot(page), at), rgb(hidden, at), 8)).toBe(false)
+    // opaque again: marched again, the picture of the start
+    await shown(page, ['A', 'P', 'V', 'B'])
+    expect(await marched(page)).toBeGreaterThan(count)
+    expect((await shot(page)).data.equals(first.data)).toBe(true)
+  })
+
   test('the quads cover every tube as its box does, from any side', async ({ browser }) => {
     const orbits: Orbit[] = [
       DOWN,
@@ -467,7 +565,9 @@ test.describe('the tubes of the vessel trees', () => {
           H,
         ]),
       )
-    /** The most green of the pixels `at`: A's cap has little, a white line or a light arrow much. */
+    /**
+     * The most green of the pixels `at`: A's cap has little, a white line or a light arrow much.
+     */
     const greenest = (png: PNG, at: [number, number][]) =>
       Math.max(...at.map((p) => rgb(png, p)[1]))
     const plain = await shot(page)
@@ -484,6 +584,44 @@ test.describe('the tubes of the vessel trees', () => {
     expect(greenest(await shot(page), arrow)).toBeGreaterThan(150)
   })
 
+  test('the flow arrows in the volume are hidden by an opaque tube in front of them', async ({
+    page,
+  }) => {
+    await open(page, 0.5, false, flowUrl)
+    await page.evaluate(() => window.vessels.mode('volume', []))
+    // along -y, from y > L: A's end cap on the box's face y = L, a disk of radius 20 about
+    // x = z = H, in front of every foot of the flow along x behind it (inside A, or past it)
+    await look(page, { target: CENTRE, yaw: Math.PI / 2, pitch: 0, distance: 1700 })
+    const [centre = [0, 0], edge = [0, 0]] = await toPx(page, [
+      [H, L, H],
+      [H + 20, L, H],
+    ])
+    const radius = Math.hypot(edge[0] - centre[0], edge[1] - centre[1])
+    /** The pixels of the disk within `share` of its radius. */
+    const disk = (share: number) => {
+      const out: [number, number][] = []
+      const r = share * radius
+      for (let dy = -Math.ceil(r); dy <= r; dy++) {
+        for (let dx = -Math.ceil(r); dx <= r; dx++) {
+          if (Math.hypot(dx, dy) <= r) out.push([centre[0] + dx, centre[1] + dy])
+        }
+      }
+      return out
+    }
+    const plain = await shot(page)
+    await page.evaluate(() => window.vessels.flow(false, true))
+    const arrows = await shot(page)
+    // the arrows are drawn: elsewhere they change the picture
+    let changed = 0
+    for (let k = 0; k < plain.data.length; k += 4) {
+      if ([0, 1, 2].some((c) => plain.data[k + c] !== arrows.data[k + c])) changed++
+    }
+    expect(changed).toBeGreaterThan(500)
+    // but none over the cap: A's colour there as without them
+    const over = disk(0.8).filter((p) => !near(rgb(arrows, p), rgb(plain, p), 0))
+    expect(over).toEqual([])
+  })
+
   test('see-through caps over a see-through cut face are blended once', async ({ page }) => {
     await open(page, 0.5)
     await clip(page, MID_Z, ON)
@@ -491,6 +629,29 @@ test.describe('the tubes of the vessel trees', () => {
     const [cap] = await toPx(page, [[H, 450, H]])
     // A's cap over the cut face over the page: A's tube is not under its cap again
     expectNear(rgb(await shot(page), cap ?? [0, 0]), over(A, over(GREY, BACKGROUND, 0.5), 0.5))
+  })
+
+  test('two see-through caps which overlap at a joint are blended once', async ({ page }) => {
+    await open(page, 0.5)
+    // the cut z = H through A's joint (H, H, H): the caps of its two segments (along x below it,
+    // along y beyond it) overlap about it; A alone, nothing under them. The second cap where they
+    // overlap has the depth of the first, whose redraw it then skips
+    await clip(page, MID_Z, ON)
+    await shown(page, ['A'], 0.5)
+    // an oblique view, as a turn leaves it
+    await look(page, { target: CENTRE, yaw: Math.PI / 6, pitch: Math.PI / 3, distance: 1700 })
+    const points: Vec3[] = []
+    for (let dx = -15; dx <= 15; dx += 3) {
+      for (let dy = -15; dy <= 15; dy += 3) {
+        if (Math.hypot(dx, dy) <= 17) points.push([H + dx, H + dy, H])
+      }
+    }
+    const png = await shot(page)
+    // as a cap alone, away from the joint: the caps and the cut face are flat, lit alike
+    const [alone = [0, 0]] = await toPx(page, [[H, 450, H]])
+    const once = rgb(png, alone)
+    const twice = (await toPx(page, points)).filter((p) => !near(rgb(png, p), once, 2))
+    expect(twice).toEqual([])
   })
 
   test('the whole trees reach beyond the box, the default depth too', async ({ page }) => {
