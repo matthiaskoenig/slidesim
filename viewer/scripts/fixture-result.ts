@@ -184,6 +184,8 @@ export interface Box3dOptions {
    * (`box3dCells`, else).
    */
   cellValue?: (c: number, x: number, y: number, z: number, t: number) => number
+  /** The field `id` (`S`, `P`) at the vertex (x, y, z) at time index `t` (`box3dField`, else). */
+  field?: (id: string, x: number, y: number, z: number, t: number) => number
 }
 
 /**
@@ -255,23 +257,24 @@ export function box3dMesh(
   return { vertices, cells, centroids }
 }
 
-/**
- * Writes the store `<dir>/result.zarr` of a 3D result (replacing one there) and returns its
- * path: the cube `[0, BOX3D_SIDE]^3` um (`side` along x and y, `nz side / n` high) in `n^3`
- * cubes (but those of `hollow`), each 6 Kuhn tetrahedra (the paths from
- * its lowest corner to its highest along the axes in each order, of positive volume), the
- * vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P`
- * (`box3dField` at the vertices), the cell value `protein` per tetrahedron (`box3dCells` at its
- * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
- * (x = 0) and `central_wall` (x = BOX3D_SIDE), and the `walls` asked for. `n = 70` gives 2,058,000
- * tetrahedra.
- */
 /** The tags of every store of `fixtureBox3d`, besides its `walls`. */
 export const BOX3D_TAGS: readonly string[] = ['central_wall', 'portal_wall', 'tissue']
 
+/**
+ * Writes the store `<dir>/result.zarr` of a 3D result (replacing one there) and returns its
+ * path: the cube `[0, BOX3D_SIDE]^3` um (`side` along x and y, `nz side / n` high) in `n^3`
+ * cubes (but those of `hollow`), each 6 Kuhn tetrahedra (the paths from its lowest corner to its
+ * highest along the axes in each order, of positive volume), the vertex `(i, j, k)` numbered
+ * `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P` (`field`, else `box3dField`, at the
+ * vertices), the cell value `protein` per tetrahedron (`cellValue`, else `box3dCells`, at its
+ * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
+ * (x = 0) and `central_wall` (x = BOX3D_SIDE), and the `walls` asked for. `n = 70` gives
+ * 2,058,000 tetrahedra.
+ */
 export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
   const { n, times, written, nz = n, turn = 0, side = BOX3D_SIDE, walls = [], hollow } = options
   const cellValue = options.cellValue ?? ((_c, x, y, z, t) => box3dCells(x, y, z, t))
+  const fieldAt = options.field ?? box3dField
   if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
     throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
   }
@@ -301,7 +304,7 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       const out = new Float64Array(V)
       for (let v = 0; v < V; v++) {
         const [x = 0, y = 0, z = 0] = vertices.subarray(3 * v, 3 * v + 3)
-        out[v] = box3dField(id, x, y, z, t)
+        out[v] = fieldAt(id, x, y, z, t)
       }
       return out
     },

@@ -64,6 +64,11 @@ let solidUrl: string
 let hollowUrl: string
 /** The box with one hot cell (10, the others 0), near its centre. */
 let hotUrl: string
+/** The box whose S is uniform (0.5) at t = 0, and `box3dField` after. */
+let stillUrl: string
+/** S of the box of `stillUrl`. */
+const still = (id: string, x: number, y: number, z: number, t: number) =>
+  id === 'S' && t === 0 ? 0.5 : box3dField(id, x, y, z, t)
 /** The tetrahedron of the hot cell: the one whose centroid is nearest the box's centre. */
 const HOT = (() => {
   let [best, distance] = [0, Infinity]
@@ -109,6 +114,13 @@ test.beforeAll(async () => {
     cellValue: (c) => (c === HOT ? 10 : 0),
   })
   hotUrl = `${server.url}hot/result.zarr`
+  await fixtureBox3d(join(dir, 'still'), {
+    n: BOX_N,
+    times: TIMES,
+    written: TIMES.length,
+    field: still,
+  })
+  stillUrl = `${server.url}still/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -1954,6 +1966,59 @@ test.describe('the iso mode', () => {
     await expect.poll(() => param(page, 'iso')).toBe('2.9,3.8,4.7')
   })
 
+  test('a field uniform at the time shown takes its levels where it varies', async ({ page }) => {
+    // S is 0.5 everywhere at t = 0: levels of no span would draw nothing at any time
+    await open3d(page, stillUrl, '&clip=off', '3d:off')
+    await modeSelect(page).selectOption('iso')
+    const why = new RegExp(
+      'S is uniform at 0\\ss \\(0\\.500\\smM\\): its default iso levels are taken at the ' +
+        'first time shown where it varies\\.',
+    )
+    await expect(page.locator('.stage-notices')).toContainText(why)
+    await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', why)
+    await isoDrawn(page, [])
+    for (const k of [1, 2, 3]) await expect(isoInput(page, k)).toHaveValue('')
+    expect(param(page, 'iso')).toBeNull()
+    // the next time varies: the levels taken there, drawn, in the address, and nothing said
+    const levels = defaults('S', 1, protein(1), still)
+    expect(levels).toEqual([1.9, 2.8, 3.7])
+    await toTime(page, 1, ['field:S'], '3d:off')
+    await isoDrawn(page, levels)
+    await expect(isoInput(page, 1)).toHaveValue('1.90')
+    await expect.poll(() => param(page, 'iso')).toBe('1.9,2.8,3.7')
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.05)
+    // and kept back at t = 0, where they draw nothing (said as for any level outside the field)
+    await toTime(page, 0, ['field:S'], '3d:off')
+    await isoDrawn(page, levels)
+    await expect(page.locator('.stage-notices')).toContainText(
+      /No iso-surface of S at 0\ss: its values are uniform there \(0\.500\smM\)\./,
+    )
+  })
+
+  test('the iso mode opened again keeps the levels entered', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, defaults('S', 0))
+    await isoInput(page, 1).fill('2')
+    await isoInput(page, 1).press('Enter')
+    await isoInput(page, 2).fill('')
+    await isoInput(page, 2).press('Enter')
+    await isoDrawn(page, [2, 2.7])
+    // at another time, the mode opened again: the entered level and the one emptied stay, the
+    // default one is taken anew at the time shown (S at t = 2: 4.70)
+    await toTime(page, 2, ['field:S'], scene3d('z:300'))
+    await modeSelect(page).selectOption('cutaway')
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, [2, 4.7])
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
+    await expect(isoInput(page, 2)).toHaveValue('')
+    await expect(isoInput(page, 3)).toHaveValue('4.70')
+    await expect.poll(() => param(page, 'iso')).toBe('2,off,4.7')
+  })
+
   test('another store forgets the iso levels', async ({ page }) => {
     await open3d(page, boxUrl, '')
     await modeSelect(page).selectOption('iso')
@@ -2165,7 +2230,8 @@ test.describe('the iso mode', () => {
     const digits = distinctDigits(average)
     const [a, b] = average.map((v) => formatQuantity(v, '', digits))
     await expect(page.locator('.stage-notices')).toContainText(
-      `No iso-surface of protein at 0\u00a0s: its values averaged to the vertices lie between ${a ?? ''} and ${b ?? ''}.`,
+      'No iso-surface of protein at 0\u00a0s: its values averaged to the vertices lie between ' +
+        `${a ?? ''} and ${b ?? ''}.`,
     )
   })
 

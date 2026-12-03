@@ -400,7 +400,8 @@ function chooseMode(next: Mode3d): void {
   mode.value = next
   noteOf('mode', '')
   report('mode', next)
-  // the iso mode opens on the default levels of every panel, taken at the time shown
+  // the iso mode opens on the default levels of every panel, taken at the time shown, but for
+  // those the user entered
   if (opened) resetIso()
 }
 function chooseClip(next: boolean): void {
@@ -712,9 +713,15 @@ watch(
 )
 
 // the levels of the iso-surfaces, by panel (iso.ts; a panel not there has the default): from the
-// URL in panel order, set to the default when the iso mode opens, the default taken at the values
-// of the time shown once the panel has them (then in the address as values)
+// URL in panel order, set to the default when the iso mode opens (but for those the user
+// entered), the default taken at the values of the time shown once the panel has them (then in
+// the address as values), unless the field is uniform then
 const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
+/**
+ * The levels the user entered (or emptied) in this view, by panel and slot: kept when the iso
+ * mode opens again.
+ */
+let isoEntered: Record<string, readonly boolean[]> = {}
 const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
 /** The levels drawn of the panel of `key`. */
 const isoOf = (key: string) => isoLevels(slotsOf(key))
@@ -729,6 +736,7 @@ function isoFrom(text: string | undefined): void {
   const keys = panelKeys()
   const { value, note } = parseIso(text, keys.length)
   isoSlots.value = Object.fromEntries(keys.map((key, k) => [key, value[k] ?? DEFAULT_ISO]))
+  isoEntered = {}
   if (box) noteOf('iso', note)
 }
 /** The levels `next`, reported when the address changes with them. */
@@ -743,13 +751,27 @@ function setIso(next: Record<string, readonly IsoSlot[]>): void {
 function editIso(key: string, k: number, slot: IsoSlot): void {
   const slots = [...slotsOf(key)]
   slots[k] = slot
+  const entered = DEFAULT_ISO.map((_, j) => isoEntered[key]?.[j] ?? false)
+  entered[k] = true
+  isoEntered = { ...isoEntered, [key]: entered }
   noteOf('iso', '')
   setIso({ ...isoSlots.value, [key]: slots })
 }
-/** The default levels of every panel, taken anew at the time shown. */
+/**
+ * The default levels of every panel taken anew at the time shown, but for those the user entered:
+ * they stay.
+ */
 function resetIso(): void {
-  setIso({})
+  setIso(
+    Object.fromEntries(
+      panelKeys().map((key) => [
+        key,
+        slotsOf(key).map((slot, k) => (isoEntered[key]?.[k] ? slot : 'auto')),
+      ]),
+    ),
+  )
 }
+
 isoFrom(props.iso)
 // levels which are none, or of panels not there, leave the address as the view shows them
 if (box && props.iso !== undefined && isoText() !== props.iso) {
@@ -777,6 +799,11 @@ const isoSpans = shallowRef<
 >({})
 /** Why the default levels of a panel could not be taken, by panel: said while they are not. */
 const isoFailures = shallowRef<Record<string, string>>({})
+/**
+ * The panels whose field was uniform at the time shown when their default levels were to be
+ * taken, by panel: its value and the time index; said while they wait for a time where it varies.
+ */
+const isoUniform = shallowRef<Record<string, { value: number; t: number }>>({})
 // another panel, or one gone: the levels of those there (a new variable's the default, taken at
 // the time shown), in the address
 watch(selected, () => {
@@ -787,11 +814,23 @@ watch(selected, () => {
   isoCounts.value = kept(isoCounts.value)
   isoSpans.value = kept(isoSpans.value)
   isoFailures.value = kept(isoFailures.value)
+  isoUniform.value = kept(isoUniform.value)
+  isoEntered = kept(isoEntered)
 })
 /** The spans found or being found, by the values they are of: each asked for once. */
 const spans = new WeakMap<Float64Array, Promise<[number, number] | undefined>>()
 /** The spans of the averages of cell values: one worker for the mesh, made when first asked. */
 const averages = dimension === 3 ? new AverageExtents(mesh) : undefined
+// out of the iso mode (or of the 3D view): that worker ends, with the copy of the mesh it holds
+// (made again when asked); what failed is asked again
+watch(
+  () => is3d.value && mode.value === 'iso',
+  (on) => {
+    if (on) return
+    averages?.destroy()
+    isoFailures.value = {}
+  },
+)
 /**
  * The span of the field the iso-surfaces of `values` are of: the values' own, or for cell values
  * that of their average at the vertices (on the mesh's worker).
@@ -812,14 +851,19 @@ function spanOf(values: MeshValues): Promise<[number, number] | undefined> {
 }
 /** The values each panel's default levels are being taken at. */
 const taking = new Map<string, Float64Array>()
-// the default levels taken at the values of the time shown, once a panel has them
+/** `record` without the entry of `key`. */
+const without = <T,>(record: Record<string, T>, key: string): Record<string, T> =>
+  key in record ? Object.fromEntries(Object.entries(record).filter(([k]) => k !== key)) : record
+// the default levels taken at the values of the time shown, once a panel has them; of a field
+// uniform then (a span of no width, whose levels would be one value, drawing nothing at any time)
+// none: they stay untaken, and are taken at the first values shown where it varies
 watch(
   () =>
     is3d.value && mode.value === 'iso'
-      ? panels.value.map((p) => [p.key, p.meshValues, slotsOf(p.key)] as const)
+      ? panels.value.map((p) => [p.key, p.meshValues, slotsOf(p.key), p.frame?.t ?? 0] as const)
       : [],
   (wanted) => {
-    for (const [key, values, slots] of wanted) {
+    for (const [key, values, slots, t] of wanted) {
       if (!values || !untaken(slots) || taking.get(key) === values.data) continue
       taking.set(key, values.data)
       spanOf(values).then(
@@ -827,16 +871,19 @@ watch(
           if (taking.get(key) === values.data) taking.delete(key)
           const now = slotsOf(key)
           if (!extent || mode.value !== 'iso' || !untaken(now)) return
-          if (isoFailures.value[key]) {
-            isoFailures.value = Object.fromEntries(
-              Object.entries(isoFailures.value).filter(([k]) => k !== key),
-            )
+          isoFailures.value = without(isoFailures.value, key)
+          if (extent[0] === extent[1]) {
+            isoUniform.value = { ...isoUniform.value, [key]: { value: extent[0], t } }
+            return
           }
+          isoUniform.value = without(isoUniform.value, key)
           setIso({ ...isoSlots.value, [key]: takeLevels(now, extent) })
         },
         (error: unknown) => {
-          // the levels stay untaken (the next values try again), and the panel says why
+          // the levels stay untaken (the next values try again), and the panel says why; but
+          // not for the worker ended as the mode was left
           if (taking.get(key) === values.data) taking.delete(key)
+          if (mode.value !== 'iso') return
           const why = error instanceof Error ? error.message : String(error)
           isoFailures.value = { ...isoFailures.value, [key]: why }
         },
@@ -861,8 +908,8 @@ watch(isoCounts, (counts) => {
 })
 /**
  * Why panel `p` draws no iso-surface, when its levels draw none of the values it has at the time
- * shown: `No iso-surface of S at 16 min: its values lie between 0.20 and 0.40 mM.` (`averaged to
- * the vertices` for cell values); else ''.
+ * shown: `No iso-surface of S at 16 min: its values lie between 0.200 mM and 0.400 mM.` (or `are
+ * uniform there (0.500 mM)`; `averaged to the vertices` for cell values); else ''.
  */
 function noIsoNote(p: Panel): string {
   const frame = p.frame
@@ -879,7 +926,28 @@ function noIsoNote(p: Panel): string {
   const [a, b] = extent.map((v) => formatQuantity(v, unitsOf(p.key), digits))
   const at = formatTime(source.times[frame.t] ?? 0, unit)
   const which = values.kind === 'nodal' ? 'its values' : 'its values averaged to the vertices'
-  return `No iso-surface of ${labelOf(p.key)} at ${at}: ${which} lie between ${a ?? ''} and ${b ?? ''}.`
+  const where =
+    extent[0] === extent[1]
+      ? `are uniform there (${a ?? ''})`
+      : `lie between ${a ?? ''} and ${b ?? ''}`
+  return `No iso-surface of ${labelOf(p.key)} at ${at}: ${which} ${where}.`
+}
+
+/**
+ * Why the default levels of panel `p` are not taken yet, when its field was uniform at the time
+ * shown: `S is uniform at 0 s (0.500 mM): its default iso levels are taken at the first time
+ * shown where it varies.`; else ''.
+ */
+function uniformNote(p: Panel): string {
+  const uniform = isoUniform.value[p.key]
+  if (!is3d.value || mode.value !== 'iso' || !uniform || !untaken(slotsOf(p.key))) return ''
+  const value = formatQuantity(uniform.value, unitsOf(p.key))
+  const at = formatTime(source.times[uniform.t] ?? 0, unit)
+  const which = p.layer.kind === 'cells' ? ' averaged to the vertices' : ''
+  return (
+    `${labelOf(p.key)}${which} is uniform at ${at} (${value}): its default iso levels are ` +
+    'taken at the first time shown where it varies.'
+  )
 }
 
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)
@@ -1137,7 +1205,8 @@ const panelNotices = computed(() => {
         'its legend.',
     ]
   })
-  return [...told, ...panels.value.map(noIsoNote).filter(Boolean), ...failed]
+  const waiting = panels.value.map((p) => noIsoNote(p) || uniformNote(p)).filter(Boolean)
+  return [...told, ...waiting, ...failed]
 })
 
 const T = source.times.length
@@ -1206,7 +1275,7 @@ function describe(p: Panel): string {
     if (!p.frame) return `The mesh of ${title.value} ${view3dWords.value}`
     const [lo, hi] = p.range
     const u = unitsOf(p.key)
-    const none = noIsoNote(p)
+    const none = noIsoNote(p) || uniformNote(p)
     return (
       `${readable(name)} ${view3dWords.value}${isoWords(p)}, at ${timeShown.value}, ` +
       `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
