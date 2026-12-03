@@ -209,7 +209,7 @@ fn result_round_trip() {
     }
     let names: Vec<&str> = data.cells.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, meta.cell_values);
-    // The study has perfusion.
+    // The study has perfusion and no vessel trees.
     let flow = data.flow.expect("the flow");
     assert_eq!(flow.pressure.len(), n);
     assert_eq!(flow.velocity.len(), 2 * data.mesh.cell_count());
@@ -219,6 +219,7 @@ fn result_round_trip() {
             .chain(&flow.velocity)
             .all(|x| x.is_finite())
     );
+    assert_eq!(data.vessels, None);
 }
 
 /// The root attributes of the store are a valid `ResultMeta`: by the committed schema

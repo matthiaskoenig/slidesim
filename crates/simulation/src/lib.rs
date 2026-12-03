@@ -88,7 +88,7 @@ pub use crate::inputs::Inputs;
 use crate::phases::Phases;
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{Extents, RESULT_STORE, ResultData, ResultWriter, read_result};
-pub use crate::result::{FlowData, ResultLayout, extent};
+pub use crate::result::{FlowData, ResultLayout, VesselData, extent};
 #[doc(hidden)]
 pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
 pub use crate::threads::{THREADS_ENV, Threads};

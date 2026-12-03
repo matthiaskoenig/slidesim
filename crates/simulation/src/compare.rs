@@ -17,7 +17,8 @@
 //!   times, each field, each cell value, the extents of each, each level of the raster of each
 //!   field, the pressure and the velocity of the flow) relative to the largest magnitude in it,
 //!   over both sides, with one deviation per array, the largest, at its index. NaN (an output
-//!   time not written) must be NaN on both sides. The flow must be there in both or in neither.
+//!   time not written) must be NaN on both sides. The flow and the vessel trees must be there in
+//!   both or in neither, the vessel trees the same exactly.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -132,6 +133,12 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
         }
         (None, None) => {}
         _ => out.push(mismatch("flow", "in one of the results only")),
+    }
+    match (&a.vessels, &b.vessels) {
+        (Some(x), Some(y)) if x == y => {}
+        (None, None) => {}
+        (Some(_), Some(_)) => out.push(mismatch("vessels", "the vessel trees differ")),
+        _ => out.push(mismatch("vessels", "in one of the results only")),
     }
     out
 }
@@ -492,6 +499,7 @@ mod tests {
             },
             rasters: Vec::new(),
             flow: None,
+            vessels: None,
         }
     }
 
@@ -531,10 +539,10 @@ mod tests {
         );
     }
 
-    /// The flow is compared as values, relative to its largest magnitude; the flow in one result
-    /// only is a mismatch.
+    /// The flow is compared as values, relative to its largest magnitude; the flow or the vessel
+    /// trees in one result only, or other trees, are mismatches.
     #[test]
-    fn flow_is_compared() {
+    fn flow_and_vessels_are_compared() {
         let u = vec![0.5, 1.0, -2.0, 0.25, 0.75, 1.5];
         let with_flow = |dp: f64| {
             let mut r = result(u.clone(), 2);
@@ -556,6 +564,27 @@ mod tests {
             matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }] if path == "flow"),
             "{deviations:?}"
         );
+
+        let with_trees = |radius: f64| {
+            let mut r = result(u.clone(), 2);
+            r.vessels = Some(crate::VesselData {
+                start: vec![0.0; 3],
+                end: vec![1.0; 3],
+                radius: vec![radius],
+                tree: vec![0],
+                trees: vec!["A".to_string()],
+            });
+            r
+        };
+        assert_eq!(compare_results(&with_trees(1.0), &with_trees(1.0)), []);
+        for other in [with_trees(2.0), result(u.clone(), 2)] {
+            let deviations = compare_results(&with_trees(1.0), &other);
+            assert!(
+                matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }]
+                    if path == "vessels"),
+                "{deviations:?}"
+            );
+        }
     }
 
     /// The extents are compared as values: relative to their largest magnitude, at `[t, k]`; NaN

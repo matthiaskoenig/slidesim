@@ -1,8 +1,8 @@
 //! End to end tests of 3D lobules through the binary: `slidesim mesh` of a 3D scene (its
 //! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and
 //! `slidesim run` of 3D studies: a tracer carried by the Darcy flow, a tracer diffusing without
-//! perfusion, the refusal of raster output, and, on two processes, the run with perfusion (as on
-//! one) and an error of the generator.
+//! perfusion, the refusal of raster output, the vessel trees of a vessels scene in its store,
+//! and, on two processes, the run with perfusion (as on one) and an error of the generator.
 
 mod common;
 
@@ -360,8 +360,8 @@ fn two_ranks_match_one_3d() {
 }
 
 /// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
-/// perfusion: exit code 0, the field at each output time, `result.zarr` (without `flow`) and
-/// `summary.json` (no flow), the tracer not below zero, its amount growing, every
+/// perfusion: exit code 0, the field at each output time, `result.zarr` (without `flow` and
+/// `vessels`) and `summary.json` (no flow), the tracer not below zero, its amount growing, every
 /// interval balance closed to 1e-10 of its largest term.
 #[test]
 fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
@@ -392,10 +392,13 @@ fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
         assert!(!out.join(file).exists(), "{file}");
     }
     assert_result_3d(&out, number_of_cells(&out.join("tracer_2.vtu")), 3);
+    // Neither flow nor vessel trees: the group of each is absent.
     let store = out.join(simulation::RESULT_STORE);
     let data = simulation::read_result(&store).unwrap();
-    assert_eq!(data.flow, None);
-    assert!(!store.join("flow").exists());
+    assert_eq!((data.flow, data.vessels), (None, None));
+    for group in ["flow", "vessels"] {
+        assert!(!store.join(group).exists(), "{group}");
+    }
     let summary = summary_json(&out);
     assert!(summary.get("perfusion").is_none(), "{summary}");
     assert_tracer(&out, &summary, 3);
@@ -602,6 +605,92 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
         rows[0]
     );
     assert!(rows[2].get("pressure_pa").is_none(), "{}", rows[2]);
+}
+
+/// `slidesim run` of a study on the vessel trees of `vessels_10` writes the trees into
+/// `result.zarr`, the segments of `vessels.vtp` of `slidesim mesh` of the same scene: as many,
+/// each with its two nodes and its radius (um) and its tree, `trees` naming the four trees in the
+/// order of the set.
+///
+/// The cutoff is above every vessel and the terminals are points, so nothing is carved and the
+/// mesh is the block, coarse: every segment is still in the trees, which are what this test is
+/// about.
+#[test]
+fn run_writes_the_vessel_trees_of_a_vessels_scene() {
+    let dir = scratch("run_writes_the_vessel_trees_of_a_vessels_scene");
+    let original = studies("vessels/vessels_10.scene.json");
+    let mut scene = read_json(&original);
+    let mesh = &mut scene["mesh"];
+    let set = original.with_file_name(mesh["path"].as_str().unwrap());
+    mesh["path"] = Value::from(set.display().to_string());
+    mesh["radius_cutoff_um"] = Value::from(1e6);
+    mesh["terminals"] = Value::from("points");
+    mesh["size"] = serde_json::json!({"wall_um": 20000.0, "interior_um": 20000.0});
+    let scene_path = dir.join("vessels.scene.json");
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let study = dir.join("vessels.study.json");
+    std::fs::write(
+        &study,
+        serde_json::json!({
+            "version": "study/1",
+            "scene": scene_path.display().to_string(),
+            "fields": [{"id": "tracer", "diffusion": 700.0, "decay": 0.0, "source": 0.0,
+                        "porosity": 0.15, "advection": false, "initial": 1.0,
+                        "boundaries": []}],
+            "time": {"end": 1.0, "dt": 1.0, "adaptive": false, "outputs": [0.0, 1.0]},
+            "mesh": {"refinements": 0}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = dir.join("run");
+    let run = |args: Vec<String>| assert_success(&slidesim(&args));
+    run(vec![
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    let meshed = dir.join("mesh");
+    run(mesh_args(&scene_path, &meshed));
+
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let vessels = data.vessels.expect("the vessel trees of a vessels scene");
+    let vtp = meshed.join("vessels.vtp");
+    let positions = ascii_array(&vtp, "Position");
+    let n = positions.len() / 6;
+    assert!(n > 10, "{n} segments");
+    assert_eq!(vessels.trees, ["A", "P", "V", "B"]);
+    assert_eq!(vessels.radius.len(), n);
+    assert_eq!(vessels.tree.len(), n);
+    for (k, node) in positions.as_chunks::<3>().0.iter().enumerate() {
+        let stored = if k % 2 == 0 {
+            &vessels.start
+        } else {
+            &vessels.end
+        };
+        assert_eq!(
+            &stored[3 * (k / 2)..3 * (k / 2) + 3],
+            node,
+            "segment {}",
+            k / 2
+        );
+    }
+    let radius: Vec<f64> = ascii_array(&vtp, "radius_um")
+        .into_iter()
+        .step_by(2)
+        .collect();
+    assert_eq!(vessels.radius, radius);
+    // `vessels.vtp` numbers the trees A, P, V, B from 0, the order of `trees` here.
+    let tree: Vec<u8> = ascii_array(&vtp, "tree").iter().map(|&t| t as u8).collect();
+    assert_eq!(vessels.tree, tree);
+    for letter in 0..4 {
+        assert!(
+            vessels.tree.contains(&letter),
+            "no segment of {}",
+            vessels.trees[letter as usize]
+        );
+    }
 }
 
 /// A 3D lobule scene which the generator refuses (vessels of 20 um radius 100 um apart, 60 um

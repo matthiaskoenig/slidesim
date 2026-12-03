@@ -364,6 +364,10 @@ written before 3D results) is refused by every reader: rerun the study.
 | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
 | `flow/pressure` | f64 | `[V]` | all | optional: a study with `perfusion`; the steady pressure in Pa at each vertex |
 | `flow/velocity` | f64 | `[N, dim]` | all | optional, with `flow/pressure`; the mean of the conservative Darcy velocity over each cell in um/s |
+| `vessels/start` | f64 | `[n, 3]` | all | optional: a scene of the format `vessels`; the first node of each segment of the vessel trees in um |
+| `vessels/end` | f64 | `[n, 3]` | all | with `vessels/start`; the second node of each segment in um |
+| `vessels/radius` | f64 | `[n]` | all | with `vessels/start`; the radius of each segment in um |
+| `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of this array |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
 undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
@@ -391,10 +395,10 @@ on. That order holds against a crash of the process: a store left by a run which
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
 
-The group `flow` holds what does not change with time; `slidesim run` writes it once, with the
-mesh, before the first output time, and leaves it out when the run has none: a group which is
-absent means none (no flow), and a reader asks for the group (its `zarr.json`) to know. No root
-attribute names it.
+The groups `flow` and `vessels` hold what does not change with time; `slidesim run` writes each
+once, with the mesh, before the first output time, and leaves it out when the run has none of it:
+a group which is absent means none (no flow, no vessel trees), and a reader asks for the group
+(its `zarr.json`) to know. No root attribute names them.
 
 `flow` is the steady Darcy perfusion of a study with `perfusion` (see [Perfusion](#perfusion)), in
 2D and 3D, in the order of the canonical mesh. `flow/pressure` is the P1 pressure at the
@@ -405,6 +409,17 @@ the centroid of the cell; not the nodal projection of `velocity.vtu`. Both are g
 fields are, so a run on any number of processes writes them within the tolerance of the pressure
 solve (1e-10 relative to the largest value). Each array has the attribute `units` (`Pa` and
 `um/s`).
+
+`vessels` holds the vessel trees of a scene of the format `vessels` (see
+[Mesh sources](#mesh-sources)), the segments of `vessels.vtp` of `slidesim mesh` in the same
+order: every segment of every tree, also the parts beyond the block and the segments the radius
+cutoff left in the tissue (the mesh does not carve them), so a viewer clips them to the mesh.
+`vessels/start` and `vessels/end` are its two nodes, `vessels/radius` its radius (a cylinder;
+the radii of joined segments may differ), each with the attribute `units` `um`. `vessels/tree`
+has the attribute `trees`, the letters of the trees which have segments in the order of their
+first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary); its values index
+that list. Process 0 meshes the scene and writes the trees, so they are the same on any number
+of processes.
 
 The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
 pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the

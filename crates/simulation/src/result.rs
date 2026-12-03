@@ -11,11 +11,20 @@
 //! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output
 //! time), zstd compressed. The root attributes are the [`ResultMeta`].
 //!
-//! The group `flow` holds what does not change with time, written once when the store is made
-//! and absent when the run has none of it ([`FlowData`]): the steady Darcy perfusion of a study
-//! with `perfusion`, `flow/pressure` (Pa) at the canonical vertices, `[V]`, and `flow/velocity`
-//! (um/s), the mean of the conservative velocity over each canonical cell
-//! ([`pde::Flow::cell_velocity`]), `[N, dim]`. Each of its arrays has the attribute `units`.
+//! Two groups hold what does not change with time, each written once when the store is made and
+//! absent when the run has none of it ([`FlowData`], [`VesselData`]):
+//!
+//! - `flow`, the steady Darcy perfusion of a study with `perfusion`: `flow/pressure` (Pa) at the
+//!   canonical vertices, `[V]`, and `flow/velocity` (um/s), the mean of the conservative velocity
+//!   over each canonical cell ([`pde::Flow::cell_velocity`]), `[N, dim]`.
+//! - `vessels`, the vessel trees of a scene of the format `vessels` whose mesh the run generated:
+//!   every segment of every tree, also those beyond the block and those the radius cutoff left in
+//!   place, as `vessels/start` and `vessels/end` (um, `[n, 3]`), `vessels/radius` (um, `[n]`) and
+//!   `vessels/tree` (u8, `[n]`), the index of its tree in the attribute `trees` of
+//!   `vessels/tree`, the letters of the trees which have segments (`A`, `P`, `V`, `B`) in the
+//!   order of their first segment.
+//!
+//! Each array of `flow` and `vessels` but `vessels/tree` has the attribute `units`.
 //!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
@@ -52,6 +61,7 @@ use contracts::{RESULT_VERSION, ResultField, ResultMeta, ResultTag};
 #[cfg(not(target_os = "wasi"))]
 use mesh::CanonicalTag;
 use mesh::{CanonicalMesh, MeshError};
+use mesher::MeshQuality;
 #[cfg(not(target_os = "wasi"))]
 use parallel::Parallel;
 use petsc::Comm;
@@ -83,6 +93,10 @@ const PRESSURE_UNITS: &str = "Pa";
 /// The units of `flow/velocity`.
 #[cfg(not(target_os = "wasi"))]
 const VELOCITY_UNITS: &str = "um/s";
+
+/// The units of the lengths of `vessels`.
+#[cfg(not(target_os = "wasi"))]
+const LENGTH_UNITS: &str = "um";
 
 /// The zstd level of every array: fast, about as small as higher levels for these values.
 #[cfg(not(target_os = "wasi"))]
@@ -218,6 +232,8 @@ pub struct ResultData {
     pub rasters: Vec<(String, Vec<Vec<f32>>)>,
     /// `flow/*`, if the store has the group `flow`.
     pub flow: Option<FlowData>,
+    /// `vessels/*`, if the store has the group `vessels`.
+    pub vessels: Option<VesselData>,
 }
 
 /// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
@@ -249,10 +265,66 @@ pub struct FlowData {
     pub velocity: Vec<f64>,
 }
 
+/// `vessels/*`: the segments of the vessel trees of a `vessels` scene (see the module).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VesselData {
+    /// `vessels/start`: the first node of each segment (um), `[n, 3]` row by row.
+    pub start: Vec<f64>,
+    /// `vessels/end`: the second node of each segment (um), `[n, 3]` row by row.
+    pub end: Vec<f64>,
+    /// `vessels/radius`: the radius of each segment (um), `[n]`.
+    pub radius: Vec<f64>,
+    /// `vessels/tree`: the index in `trees` of the tree of each segment, `[n]`.
+    pub tree: Vec<u8>,
+    /// The attribute `trees` of `vessels/tree`: the letter of each tree which has segments, in
+    /// the order of their first segment.
+    pub trees: Vec<String>,
+}
+
+impl VesselData {
+    /// The segments of the vessel trees of `mesh`, on process 0 when it generated the mesh of a
+    /// `vessels` scene ([`mesh::Mesh::generated`], whose report lists every segment); `None`
+    /// otherwise, and for a report without segments (the mesh of a `mesh.json`, which does not
+    /// carry them). Not collective.
+    fn of(mesh: &mesh::Mesh) -> Option<VesselData> {
+        let Some((_, MeshQuality::Tetrahedra(quality))) = mesh.generated() else {
+            return None;
+        };
+        let segments = &quality.vessels.as_ref()?.segments;
+        if segments.is_empty() {
+            return None;
+        }
+        let mut trees: Vec<String> = Vec::new();
+        let mut data = VesselData {
+            start: Vec::with_capacity(3 * segments.len()),
+            end: Vec::with_capacity(3 * segments.len()),
+            radius: Vec::with_capacity(segments.len()),
+            tree: Vec::with_capacity(segments.len()),
+            trees: Vec::new(),
+        };
+        for segment in segments {
+            let index = match trees.iter().position(|t| *t == segment.tree) {
+                Some(index) => index,
+                None => {
+                    trees.push(segment.tree.clone());
+                    trees.len() - 1
+                }
+            };
+            data.start.extend(segment.a_um);
+            data.end.extend(segment.b_um);
+            data.radius.push(segment.radius_um);
+            data.tree
+                .push(u8::try_from(index).expect("at most four trees"));
+        }
+        data.trees = trees;
+        Some(data)
+    }
+}
+
 /// What `result/2` holds of a simulation apart from the values of its output times, on process 0:
 /// the root attributes before the first output time (`written` 0), the canonical finest mesh,
-/// the element ids of the cells (`cells/element`), the raster of `result.raster` (if any) and the
-/// steady flow (if the study has perfusion).
+/// the element ids of the cells (`cells/element`), the raster of `result.raster` (if any), the
+/// steady flow (if the study has perfusion) and the vessel trees (of a `vessels` scene).
 /// [`ResultWriter`] writes it into the store; the browser build serves it from memory.
 #[derive(Debug, Clone)]
 pub struct ResultLayout {
@@ -261,6 +333,7 @@ pub struct ResultLayout {
     pub cell_elements: Vec<u64>,
     pub raster: Option<Raster>,
     pub flow: Option<FlowData>,
+    pub vessels: Option<VesselData>,
 }
 
 impl ResultLayout {
@@ -353,6 +426,7 @@ impl ResultLayout {
                         cell_elements,
                         raster,
                         flow: flow.flatten(),
+                        vessels: VesselData::of(simulation.mesh()),
                     }
                 }))
             }
@@ -366,8 +440,8 @@ impl ResultLayout {
 impl ResultWriter {
     /// Makes the store `<out>/result.zarr` of `simulation`, run from the study file `study`
     /// (only its file name is kept): an earlier store there is removed whole, then the mesh, the
-    /// output times, the flow (if any) and the arrays of the fields, the cells and their extents
-    /// are written, no output time yet (`written` 0). Makes the
+    /// output times, the flow and the vessel trees (if any) and the arrays of the fields, the
+    /// cells and their extents are written, no output time yet (`written` 0). Makes the
     /// canonical mesh, which the gathers of the vertex values need first. `out` is created if
     /// missing. Collective.
     ///
@@ -478,8 +552,8 @@ fn cannot_write(message: String) -> anyhow::Error {
 #[cfg(not(target_os = "wasi"))]
 impl Store {
     /// Makes the store of `layout` in the directory `dir` (removed first, if there): the root
-    /// attributes, the mesh, the output times, the flow (if any) and the arrays of the fields and
-    /// of the cells of its elements, its chunks written on the threads
+    /// attributes, the mesh, the output times, the flow and the vessel trees (if any) and the
+    /// arrays of the fields and of the cells of its elements, its chunks written on the threads
     /// of `parallel` (in the pool: in [`Parallel::run`]).
     fn create(dir: &Path, layout: ResultLayout, parallel: Parallel) -> Result<Store> {
         let ResultLayout {
@@ -488,6 +562,7 @@ impl Store {
             cell_elements,
             raster,
             flow,
+            vessels,
         } = layout;
         let canonical = &canonical;
         if dir.is_dir() {
@@ -529,6 +604,7 @@ impl Store {
             .into_iter()
             .chain(raster.is_some().then_some("/raster"))
             .chain(flow.is_some().then_some("/flow"))
+            .chain(vessels.is_some().then_some("/vessels"))
         {
             GroupBuilder::new()
                 .build(storage.clone(), group)?
@@ -600,6 +676,38 @@ impl Store {
                 units(VELOCITY_UNITS),
             )?
             .store_chunk_opt(&[0, 0], flow.velocity.as_slice(), options)?;
+        }
+        if let Some(vessels) = &vessels {
+            let k = vessels.radius.len() as u64;
+            for (path, nodes) in [
+                ("/vessels/start", &vessels.start),
+                ("/vessels/end", &vessels.end),
+            ] {
+                described_array(
+                    &storage,
+                    path,
+                    vec![k, 3],
+                    data_type::float64(),
+                    units(LENGTH_UNITS),
+                )?
+                .store_chunk_opt(&[0, 0], nodes.as_slice(), options)?;
+            }
+            described_array(
+                &storage,
+                "/vessels/radius",
+                vec![k],
+                data_type::float64(),
+                units(LENGTH_UNITS),
+            )?
+            .store_chunk_opt(&[0], vessels.radius.as_slice(), options)?;
+            described_array(
+                &storage,
+                "/vessels/tree",
+                vec![k],
+                data_type::uint8(),
+                serde_json::json!({ "trees": vessels.trees }),
+            )?
+            .store_chunk_opt(&[0], vessels.tree.as_slice(), options)?;
         }
         let c = store.cell_elements.len() as u64;
         let elements = whole(&storage, "/cells/element", vec![c], data_type::uint64())?;
@@ -787,7 +895,7 @@ fn codec_options(parallel: &Parallel) -> CodecOptions {
 }
 
 /// The array `path` of `storage` of shape `shape`, chunks `chunks` (each at least 1) and data
-/// type `data_type` (f64, f32, u32 or u64), zstd compressed, its metadata written; floats
+/// type `data_type` (f64, f32, u32, u8 or u64), zstd compressed, its metadata written; floats
 /// filled with NaN, integers with 0.
 #[cfg(not(target_os = "wasi"))]
 fn new_array(
@@ -840,6 +948,8 @@ fn build_array(
         ArrayBuilder::new(shape, chunks, data_type, f32::NAN)
     } else if data_type == data_type::uint32() {
         ArrayBuilder::new(shape, chunks, data_type, 0u32)
+    } else if data_type == data_type::uint8() {
+        ArrayBuilder::new(shape, chunks, data_type, 0u8)
     } else {
         ArrayBuilder::new(shape, chunks, data_type, 0u64)
     };
@@ -1019,6 +1129,32 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         None
     };
+    let vessels = if group("vessels") {
+        let start = read_described(&storage, "/vessels/start", &[None, Some(3)], LENGTH_UNITS)?;
+        let k = Some(start.len() as u64 / 3);
+        let end = read_described(&storage, "/vessels/end", &[k, Some(3)], LENGTH_UNITS)?;
+        let radius = read_described(&storage, "/vessels/radius", &[k], LENGTH_UNITS)?;
+        let tree: Vec<u8> = read_all(&storage, "/vessels/tree", &[k])?;
+        let trees: Vec<String> = Array::open(storage.clone(), "/vessels/tree")?
+            .attributes()
+            .get("trees")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .ok_or_else(|| anyhow!("vessels/tree has no attribute trees, a list of names"))?;
+        ensure!(
+            tree.iter().all(|&t| usize::from(t) < trees.len()),
+            "vessels/tree has an index past its {} trees",
+            trees.len()
+        );
+        Some(VesselData {
+            start,
+            end,
+            radius,
+            tree,
+            trees,
+        })
+    } else {
+        None
+    };
     Ok(ResultData {
         meta,
         time,
@@ -1035,6 +1171,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         extents,
         rasters,
         flow,
+        vessels,
     })
 }
 

@@ -1638,7 +1638,8 @@ fn run_writes_the_raster_when_asked() {
 /// velocity over each canonical cell. In the channel (1000 x 40 um, 10 Pa at the inlet, 0 at the
 /// outlet, `k / mu` 1000 um^2/(Pa s)) the flow is uniform, which P1 and the lowest-order
 /// Raviart-Thomas field hold exactly: the pressure is `10 (1 - x / 1000)` Pa and the velocity
-/// (10, 0) um/s in every cell. A run without perfusion has no `flow`.
+/// (10, 0) um/s in every cell. A run without perfusion has no `flow` (and a scene without vessel
+/// trees no `vessels`).
 #[test]
 fn run_writes_the_steady_flow() {
     let dir = scratch("run_writes_the_steady_flow");
@@ -1679,8 +1680,10 @@ fn run_writes_the_steady_flow() {
     assert_success(&slidesim(&args(&still, &out, &[])));
     let store = out.join(simulation::RESULT_STORE);
     let data = simulation::read_result(&store).unwrap();
-    assert_eq!(data.flow, None);
-    assert!(!store.join("flow").exists());
+    assert_eq!((data.flow, data.vessels), (None, None));
+    for group in ["flow", "vessels"] {
+        assert!(!store.join(group).exists(), "{group}");
+    }
 }
 
 /// The files of the directory `dir` with their contents, by name.
