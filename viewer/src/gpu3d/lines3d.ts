@@ -62,6 +62,11 @@ export type Line3dSegments =
        * either side as the walls are.
        */
       tags?: GPUBuffer | undefined
+      /**
+       * Edges counted on the GPU (the pressure lines, contour-pass.ts): the indirect arguments
+       * `[12, edges, 0, 0]`, at most `edges.count` of them; else `edges.count` are drawn.
+       */
+      args?: GPUBuffer | undefined
     }
   | {
       kind: 'lifted'
@@ -189,7 +194,7 @@ export class Line3dLayer {
       this.lifted = false
       this.inner = segments.tags !== undefined
       this.count = edges.count
-      this.indirect = undefined
+      this.indirect = segments.args
       this.sized = true
       bindings = [
         segments.positions,
