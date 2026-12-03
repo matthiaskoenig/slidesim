@@ -55,8 +55,9 @@ const HALO: LineStyle['colour'] = [0.06, 0.06, 0.06, 1]
 
 /**
  * The outline colours of the tags of slidesim's scenes, the walls of the lobules and the
- * terminals of the vessel trees (arterial red, portal violet, venous blue) with the faces of
- * their block; other tags take one of `PALETTE`.
+ * terminals and walls of the vessel trees (arterial red, portal violet, venous blue, biliary
+ * green: the colours of their trees' tubes in the 3D view) with the faces of their block, a
+ * neutral grey (the outer box, no tree); other tags take one of `PALETTE`.
  */
 export const TAG_COLOURS: Record<string, readonly [number, number, number]> = {
   portal_wall: [255, 110, 110],
@@ -67,7 +68,8 @@ export const TAG_COLOURS: Record<string, readonly [number, number, number]> = {
   A_terminal: [230, 57, 70],
   P_terminal: [190, 70, 230],
   V_terminal: [60, 110, 250],
-  block: [126, 231, 135],
+  bile_wall: [126, 231, 135],
+  block: [128, 128, 128],
 }
 
 /**
