@@ -2,11 +2,10 @@ import { describe, expect, test } from 'vitest'
 import { nextTick, ref } from 'vue'
 import {
   formatTrees,
-  formatVesselOpacity,
   formatWholeTrees,
   parseTrees,
   parseWholeTrees,
-  parseVesselOpacity,
+  VESSEL_OPACITY,
   vesselView,
 } from '../src/ui/vessels'
 
@@ -52,18 +51,18 @@ describe('the trees shown in the address', () => {
 
 describe('the opacity of the vessels in the address', () => {
   test('none_given_opaque', () => {
-    expect(parseVesselOpacity(undefined)).toEqual({ value: 1, note: '' })
-    expect(parseVesselOpacity('')).toEqual({ value: 1, note: '' })
+    expect(VESSEL_OPACITY.parse(undefined)).toEqual({ value: 1, note: '' })
+    expect(VESSEL_OPACITY.parse('')).toEqual({ value: 1, note: '' })
   })
 
   test('a_share_from_0_to_1', () => {
-    expect(parseVesselOpacity('0.35')).toEqual({ value: 0.35, note: '' })
-    expect(parseVesselOpacity('0')).toEqual({ value: 0, note: '' })
+    expect(VESSEL_OPACITY.parse('0.35')).toEqual({ value: 0.35, note: '' })
+    expect(VESSEL_OPACITY.parse('0')).toEqual({ value: 0, note: '' })
   })
 
   test('another_value_is_opaque_and_said', () => {
     for (const text of ['1.5', '-0.1', 'half', 'NaN']) {
-      expect(parseVesselOpacity(text)).toEqual({
+      expect(VESSEL_OPACITY.parse(text)).toEqual({
         value: 1,
         note: `The vessels' opacity ${text} is not a share from 0 to 1: they are opaque.`,
       })
@@ -71,9 +70,9 @@ describe('the opacity of the vessels in the address', () => {
   })
 
   test('as_the_address_holds_it', () => {
-    expect(formatVesselOpacity(1)).toBe('')
-    expect(formatVesselOpacity(0.35)).toBe('0.35')
-    expect(formatVesselOpacity(0)).toBe('0')
+    expect(VESSEL_OPACITY.format(1)).toBe('')
+    expect(VESSEL_OPACITY.format(0.35)).toBe('0.35')
+    expect(VESSEL_OPACITY.format(0)).toBe('0')
   })
 })
 
@@ -170,6 +169,6 @@ describe('the vessels of the view and the address', () => {
   test('a_result_without_trees_says_nothing', () => {
     const { reported, notes } = made({ trees: 'A', vop: 'x' }, [])
     expect(reported).toEqual([])
-    expect(notes).toEqual({})
+    expect(Object.values(notes).filter(Boolean)).toEqual([])
   })
 })

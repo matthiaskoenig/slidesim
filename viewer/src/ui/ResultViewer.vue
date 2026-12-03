@@ -72,7 +72,7 @@ import {
 } from './format'
 import { flowAt } from './flow'
 import FlowLegend from './FlowLegend.vue'
-import { useFlowView } from './flow-view'
+import { useFlowView, type FlowParam } from './flow-view'
 import type { ArrowsShown } from '../gpu3d/arrow-layer'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
@@ -235,7 +235,8 @@ watch(plane, () => {
 })
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
-type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop' | 'wtrees'
+type Param3d =
+  'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop' | 'wtrees' | FlowParam
 const view = ref<View>(parseView(props.view).value)
 const mode = ref<Mode3d>(parseMode(props.mode).value)
 const clip = ref(parseClip(props.clip).value)
@@ -286,14 +287,14 @@ const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : und
 const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
 
-// the perfusion over the view: its pressure lines and flow arrows, the legend's key of them
+// the perfusion over the view: its pressure lines and flow arrows (of a result with a perfusion;
+// one without ignores them), the legend's key of them
 const { plines, arrows, aop } = useFlowView(
-  () => props,
+  () => (source.flow ? props : {}),
   (name, text) => {
-    if (name === 'plines') emit('plines', text)
-    else if (name === 'arrows') emit('arrows', text)
-    else emit('aop', text)
+    report(name, text)
   },
+  noteOf,
 )
 const flowShown = computed(() => source.flow !== undefined && !is3d.value)
 const flowKey = shallowRef<FlowKey>()
@@ -337,6 +338,9 @@ function report(name: Param3d, text: string): void {
   else if (name === 'trees') emit('trees', text)
   else if (name === 'vop') emit('vop', text)
   else if (name === 'wtrees') emit('wtrees', text)
+  else if (name === 'plines') emit('plines', text)
+  else if (name === 'arrows') emit('arrows', text)
+  else if (name === 'aop') emit('aop', text)
   else emit('side', text)
 }
 // the vessel trees of the 3D view: those shown and their opacity, in the address
@@ -1239,10 +1243,7 @@ const arrowsLegend = computed(() => {
   const still = shown.find((s) => s?.vmax === 0 && s.layout)
   return still?.layout ? { scale: undefined, layout: still.layout } : undefined
 })
-const stageNotices = computed(() => [
-  ...Object.values(urlNotes.value),
-  ...panelNotices.value,
-])
+const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
  * of the panels which tell it when others do not; and why a panel draws no iso-surface or no

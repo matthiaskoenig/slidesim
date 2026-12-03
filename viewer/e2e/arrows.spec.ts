@@ -189,7 +189,7 @@ async function legendScale(page: Page): Promise<{ spacing: number; a: number; v0
 test.describe('the flow arrows', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
-  test('their controls are there only in the 3D view of a result with a perfusion', async ({
+  test('their controls are there only for a result with a perfusion, in 2D and 3D', async ({
     page,
   }) => {
     const check = page.getByRole('checkbox', { name: 'Flow arrows' })
@@ -197,10 +197,11 @@ test.describe('the flow arrows', () => {
     await open(page, 'plain', '')
     await expect(check).toHaveCount(0)
     await expect(slider).toHaveCount(0)
-    // the 2D slice of a result with a perfusion: none either
+    // the 2D slice of a result with a perfusion: the same controls (its arrows: flow2d.spec.ts)
     await page.goto(`/?result=${encodeURIComponent(url('alongx'))}`)
     await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'field:S@0')
-    await expect(check).toHaveCount(0)
+    await expect(check).not.toBeChecked()
+    await expect(slider).toBeDisabled()
     await open(page, 'alongx', '')
     await expect(check).not.toBeChecked()
     await expect(slider).toBeDisabled()
@@ -218,24 +219,24 @@ test.describe('the flow arrows', () => {
     await expect(check).toBeChecked()
     await expect(slider).toHaveValue('0.5')
     await arrowsDrawn(page, 'some')
-    // off: out of the URL, no legend
+    // off: `0` in the URL (flow-view.ts), no legend
     await check.uncheck()
     await arrowsDrawn(page, undefined)
-    await expect.poll(() => new URL(page.url()).searchParams.get('arrows')).toBeNull()
+    await expect.poll(() => new URL(page.url()).searchParams.get('arrows')).toBe('0')
     await expect(page.locator('.arrow-legend')).toHaveCount(0)
   })
 
   test('a value of the URL which is none is the default, said', async ({ page }) => {
     await open(page, 'alongx', '&arrows=yes&aop=2')
     await expect(page.locator('.stage-notices')).toContainText(
-      'The arrows yes are neither 1 nor 0: the flow arrows are off.',
+      'The flow arrows yes are neither 1 nor 0: they are off.',
     )
     await expect(page.locator('.stage-notices')).toContainText(
-      "The arrows' opacity 2 is no number from 0 to 1: the flow arrows are opaque.",
+      "The arrows' opacity 2 is not a share from 0 to 1: they are opaque.",
     )
-    const params = new URL(page.url()).searchParams
-    expect(params.get('arrows')).toBeNull()
-    expect(params.get('aop')).toBeNull()
+    // the address as shown: off, opaque
+    await expect.poll(() => new URL(page.url()).searchParams.get('arrows')).toBe('0')
+    expect(new URL(page.url()).searchParams.get('aop')).toBeNull()
   })
 
   test('a uniform velocity: parallel equal arrows along it in the plane', async ({ page }) => {

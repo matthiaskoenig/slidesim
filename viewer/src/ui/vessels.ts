@@ -3,8 +3,9 @@
 // the whole trees (absent: cut by the mesh's box). A value the view does not take is shown as
 // the default, with a note which says so (view3d.ts `Parsed`): a tree the result has not is left
 // out (all of them shown when it names none the result has).
-import { computed, ref, watch, type WritableComputedRef } from 'vue'
+import { computed, type WritableComputedRef } from 'vue'
 import type { Parsed } from './view3d'
+import { opacityParam, useViewParam, type ViewParam } from './view-param'
 
 /** The word of `trees=` for no tree shown (empty is all of them). */
 export const NO_TREES = 'none'
@@ -35,23 +36,10 @@ export function formatTrees(shown: readonly string[], trees: readonly string[]):
   return kept.length === 0 ? NO_TREES : kept.join(',')
 }
 
-/** The vessels' opacity of `vop=`: a share from 0 to 1; else opaque. */
-export function parseVesselOpacity(text: string | undefined): Parsed<number> {
-  if (!text) return { value: 1, note: '' }
-  const value = Number(text)
-  if (Number.isFinite(value) && value >= 0 && value <= 1) return { value, note: '' }
-  return {
-    value: 1,
-    note: `The vessels' opacity ${text} is not a share from 0 to 1: they are opaque.`,
-  }
-}
+/** The vessels' opacity of `vop=`: a share from 0 to 1; else opaque (view-param.ts). */
+export const VESSEL_OPACITY = opacityParam("The vessels' opacity")
 
-/** The vessels' opacity as `vop=` takes it: empty for opaque. */
-export function formatVesselOpacity(opacity: number): string {
-  return opacity === 1 ? '' : String(opacity)
-}
-
-/** The whole trees of `wtrees=`: `1` on, `0` (or none) off; else off. */
+/** The whole trees of `wtrees=`: `1` on, `0` (or none) off; else off, said. */
 export function parseWholeTrees(text: string | undefined): Parsed<boolean> {
   if (!text || text === '0') return { value: false, note: '' }
   if (text === '1') return { value: true, note: '' }
@@ -65,6 +53,8 @@ export function parseWholeTrees(text: string | undefined): Parsed<boolean> {
 export function formatWholeTrees(on: boolean): string {
   return on ? '1' : ''
 }
+
+const WHOLE_TREES: ViewParam<boolean> = { parse: parseWholeTrees, format: formatWholeTrees }
 
 /** The parameters of the address of the vessels. */
 export type VesselParam = 'trees' | 'vop' | 'wtrees'
@@ -81,10 +71,11 @@ export interface VesselView {
 
 /**
  * The trees shown, the vessels' opacity and the whole trees of a result with the vessel trees
- * `trees`, from the host's `trees=`, `vop=` and `wtrees=` (`given`): what they give that the view
- * does not take is shown as the default and said (`note`, until the user chooses again), and the
- * address takes it as shown (`report`); the user's choices are reported as the address holds
- * them. The host's later values are shown, not reported back.
+ * `trees`, from the host's `trees=`, `vop=` and `wtrees=` (`given`; ignored by a result without
+ * trees), as view-param.ts keeps them: what they give that the view does not take is shown as
+ * the default and said (`note`, until the user chooses again), and the address takes it as shown
+ * (`report`); the user's choices are reported as the address holds them. The host's later values
+ * are shown, not reported back.
  */
 export function vesselView(
   trees: readonly string[],
@@ -92,78 +83,28 @@ export function vesselView(
   report: (name: VesselParam, text: string) => void,
   note: (name: VesselParam, note: string) => void,
 ): VesselView {
-  const first = given()
-  const parsedTrees = parseTrees(first.trees, trees)
-  const parsedOpacity = parseVesselOpacity(first.vop)
-  const parsedWhole = parseWholeTrees(first.wtrees)
-  const shown = ref(parsedTrees.value)
-  const opacity = ref(parsedOpacity.value)
-  const whole = ref(parsedWhole.value)
-  if (trees.length > 0) {
-    note('trees', parsedTrees.note)
-    note('vop', parsedOpacity.note)
-    note('wtrees', parsedWhole.note)
-    if (first.wtrees !== undefined && first.wtrees !== formatWholeTrees(whole.value)) {
-      report('wtrees', formatWholeTrees(whole.value))
-    }
-    if (first.trees !== undefined && first.trees !== formatTrees(shown.value, trees)) {
-      report('trees', formatTrees(shown.value, trees))
-    }
-    if (first.vop !== undefined && first.vop !== formatVesselOpacity(opacity.value)) {
-      report('vop', formatVesselOpacity(opacity.value))
-    }
-  }
-  watch(
-    () => given().trees,
-    (text) => {
-      if (trees.length === 0 || (text ?? '') === formatTrees(shown.value, trees)) return
-      const { value, note: said } = parseTrees(text, trees)
-      shown.value = value
-      note('trees', said)
-    },
-  )
-  watch(
-    () => given().vop,
-    (text) => {
-      if (trees.length === 0 || (text ?? '') === formatVesselOpacity(opacity.value)) return
-      const { value, note: said } = parseVesselOpacity(text)
-      opacity.value = value
-      note('vop', said)
-    },
-  )
-  watch(
-    () => given().wtrees,
-    (text) => {
-      if (trees.length === 0 || (text ?? '') === formatWholeTrees(whole.value)) return
-      const { value, note: said } = parseWholeTrees(text)
-      whole.value = value
-      note('wtrees', said)
-    },
-  )
-  return {
-    whole: computed({
-      get: () => whole.value,
-      set: (next) => {
-        whole.value = next
-        note('wtrees', '')
-        report('wtrees', formatWholeTrees(next))
+  const bind = <T>(name: VesselParam, param: ViewParam<T>) =>
+    useViewParam(
+      param,
+      () => (trees.length > 0 ? given()[name] : undefined),
+      (text) => {
+        report(name, text)
       },
-    }),
+      (said) => {
+        note(name, said)
+      },
+    )
+  const shown = bind('trees', {
+    parse: (text) => parseTrees(text, trees),
+    format: (names) => formatTrees(names, trees),
+  })
+  return {
     shown: computed({
       get: () => shown.value,
-      set: (next) => {
-        shown.value = trees.filter((name) => next.includes(name))
-        note('trees', '')
-        report('trees', formatTrees(shown.value, trees))
-      },
+      // in the result's order
+      set: (next) => (shown.value = trees.filter((name) => next.includes(name))),
     }),
-    opacity: computed({
-      get: () => opacity.value,
-      set: (next) => {
-        opacity.value = next
-        note('vop', '')
-        report('vop', formatVesselOpacity(next))
-      },
-    }),
+    opacity: bind('vop', VESSEL_OPACITY),
+    whole: bind('wtrees', WHOLE_TREES),
   }
 }

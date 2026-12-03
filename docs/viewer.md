@@ -512,8 +512,6 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   A link shows the same iso-surfaces through its time (`?time=`) and the range's mode, which is
   of all times when the page opens. Setting a level updates it. What is not a level is shown as
   the default, with a note.
-- `?plines=1`: the pressure lines of the 3D view on (off without it), of a result with a
-  perfusion ([The 3D view](#the-3d-view)); turning them on or off updates it.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
   its angles in degrees (the yaw, a turn about z, within (-180, 180]; the pitch, above the horizon,
   within ±89.4) and its distance from that point (um, from a thousandth of the radius of the
@@ -528,11 +526,11 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   without it 1. `?wtrees=1`: the whole trees, not cut by the mesh's box. Choosing them updates
   these; a tree the result has not, or an opacity outside 0 to 1, is left out with a note (all the
   trees shown when it names none the result has). A result without vessel trees ignores them.
-- `?plines=1` and `?arrows=1`: the pressure lines and the flow arrows of a perfusion on
-  ([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)), `0` or none off; switching
-  them updates it (`0` once switched off, so that a page whose viewer has them on keeps them off).
-  `?aop=0.5`: the opacity of the arrows, 0 to 1 (1 without it). A result without a perfusion
-  ignores them.
+- `?plines=1` and `?arrows=1`: the pressure lines and the flow arrows of a perfusion on, in the
+  2D and the 3D view ([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)), `0` or
+  none off; switching them updates it (`0` once switched off, so that a page whose viewer has them
+  on keeps them off). `?aop=0.5`: the opacity of the arrows, 0 to 1 (1 without it). A result
+  without a perfusion ignores them.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -541,9 +539,8 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   chosen with the toggle of this documentation, else the system's.
 
 A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?trees=`, `?vop=`,
-`?wtrees=`, `?plines=`, `?arrows=` or `?aop=` which the viewer does not know is said in a note over
-the panels and shown as the
-default; the URL then says what is shown.
+`?wtrees=`, `?plines=`, `?arrows=` or `?aop=` which the viewer does not know is said in a note
+over the panels and shown as the default; the URL then says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes

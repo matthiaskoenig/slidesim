@@ -573,13 +573,14 @@ test.describe('in the viewer', () => {
       expect(changed.some((p) => distance([p[0] + 0.5, p[1] + 0.5], mid, mid) < 2)).toBe(true)
     }
     await checkbox(page).uncheck()
-    await expect(page).not.toHaveURL(/plines=/)
+    // off: `0` in the address (flow-view.ts)
+    await expect(page).toHaveURL(/[?&]plines=0(&|$)/)
     await plines(page, false)
     await expect(legend).toHaveCount(0)
     expect(differing(off, await shot(page))).toEqual([])
-    // the 2D slice draws none (yet): no checkbox there
+    // the 2D slice has the same checkbox, still off (its lines: flow2d.spec.ts)
     await page.getByRole('radio', { name: '2D slice' }).click()
-    await expect(checkbox(page)).toHaveCount(0)
+    await expect(checkbox(page)).not.toBeChecked()
   })
 
   for (const mode of ['cutaway', 'iso', 'volume'] as const) {

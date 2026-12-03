@@ -13,7 +13,7 @@
   colormap and range mode) stay as stores open and runs start.
 -->
 <script setup lang="ts">
-import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'
+import { computed, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
 import type { ResultSource } from './source/types'
 import { openZarrResult } from './source/zarr'
@@ -203,62 +203,31 @@ function onIso(next: string): void {
   iso.value = next
   emit('iso', next)
 }
-/** The perfusion drawn: kept as stores open and runs start. */
-const plines = ref(props.plines)
-const arrows = ref(props.arrows)
-const aop = ref(props.aop)
-watch(
-  () => props.plines,
-  (next) => (plines.value = next),
+/**
+ * The perfusion drawn and the vessel trees shown (flow-view.ts, vessels.ts): kept as stores open
+ * and runs start, each as its attribute and its event take it.
+ */
+const KEPT = ['plines', 'arrows', 'aop', 'trees', 'vop', 'wtrees'] as const
+type Kept = (typeof KEPT)[number]
+const kept = reactive<Record<Kept, string | undefined>>(
+  Object.fromEntries(KEPT.map((name) => [name, props[name]])) as Record<Kept, string | undefined>,
 )
-watch(
-  () => props.arrows,
-  (next) => (arrows.value = next),
+for (const name of KEPT) {
+  watch(
+    () => props[name],
+    (next) => (kept[name] = next),
+  )
+}
+/** The handlers of the viewers' events of `kept`: each kept, and told the page. */
+const keep = Object.fromEntries(
+  KEPT.map((name) => [
+    name,
+    (next: string) => {
+      kept[name] = next
+      ;(emit as (event: Kept, value: string) => void)(name, next)
+    },
+  ]),
 )
-watch(
-  () => props.aop,
-  (next) => (aop.value = next),
-)
-function onPlines(next: string): void {
-  plines.value = next
-  emit('plines', next)
-}
-function onArrows(next: string): void {
-  arrows.value = next
-  emit('arrows', next)
-}
-function onAop(next: string): void {
-  aop.value = next
-  emit('aop', next)
-}
-/** The vessel trees shown and their opacity: kept when another store opens. */
-const trees = ref(props.trees)
-const vop = ref(props.vop)
-watch(
-  () => props.trees,
-  (next) => (trees.value = next),
-)
-watch(
-  () => props.vop,
-  (next) => (vop.value = next),
-)
-function onTrees(next: string): void {
-  trees.value = next
-  emit('trees', next)
-}
-function onVop(next: string): void {
-  vop.value = next
-  emit('vop', next)
-}
-const wtrees = ref(props.wtrees)
-watch(
-  () => props.wtrees,
-  (next) => (wtrees.value = next),
-)
-function onWtrees(next: string): void {
-  wtrees.value = next
-  emit('wtrees', next)
-}
 
 const url = ref(props.result ?? '')
 /** The text of the form's URL field. */
@@ -401,9 +370,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :clip="clip"
       :side="side"
       :iso="iso"
-      :plines="plines"
-      :arrows="arrows"
-      :aop="aop"
+      v-bind="kept"
       @scene="(next) => emit('scene', next)"
       @vars="onVars"
       @pins="onPins"
@@ -414,9 +381,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @clip="onClip"
       @side="onSide"
       @iso="onIso"
-      @plines="onPlines"
-      @arrows="onArrows"
-      @aop="onAop"
+      v-on="keep"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />
@@ -435,12 +400,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :clip="clip"
       :side="side"
       :iso="iso"
-      :plines="plines"
-      :arrows="arrows"
-      :aop="aop"
-      :trees="trees"
-      :vop="vop"
-      :wtrees="wtrees"
+      v-bind="kept"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
@@ -451,12 +411,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @clip="onClip"
       @side="onSide"
       @iso="onIso"
-      @plines="onPlines"
-      @arrows="onArrows"
-      @aop="onAop"
-      @trees="onTrees"
-      @vop="onVop"
-      @wtrees="onWtrees"
+      v-on="keep"
       @status="(s) => (status = s)"
       @error="fail"
     />
