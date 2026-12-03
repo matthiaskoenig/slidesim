@@ -50,6 +50,59 @@ function setup(written: number) {
 const rows = (...pairs: [number, number][]) => Float64Array.from(pairs.flat())
 const tick = () => new Promise((done) => setTimeout(done, 0))
 
+describe('a panel of the pressure', () => {
+  test('the_time_bar_does_not_change_it', async () => {
+    const { source, reads } = fakeSource()
+    const pressure = Float64Array.of(5, 2, 9)
+    const ctx: PanelContext = {
+      source: { ...source, flow: { pressure, velocity: new Float64Array(2) } },
+      loader: new FrameLoader(source),
+      cellIndex: Int32Array.of(0),
+      // a live run at its setup: no output time yet
+      written: ref(0),
+      t: ref(0),
+      slice: ref(''),
+      hoverHit: ref<Hit>({ cell: 0, corners: [0, 1, 2], weights: [0.5, 0.25, 0.25] }),
+      pins: ref([{ key: '1', hit: { cell: 0, corners: [0, 1, 2], weights: [1, 0, 0] } }]),
+      fail: (error) => {
+        throw error
+      },
+      loaded: () => undefined,
+      scales: {},
+    }
+    ctx.loader = new FrameLoader(ctx.source)
+    const panel = createPanel('flow:pressure', { kind: 'flow', id: 'pressure' }, ctx)
+    await tick()
+    const frame = panel.frame
+    expect(frame?.values).toBe(pressure)
+    expect(panel.meshValues).toEqual({ key: 'flow:pressure', kind: 'nodal', data: pressure })
+    expect(panel.range).toEqual([2, 9])
+    expect(panel.rangeNote).toBe('Steady: the same at every time')
+    expect(panel.probeValue).toBe(0.5 * 5 + 0.25 * 2 + 0.25 * 9)
+    // its range is its own: no extents are read
+    expect(reads).toHaveLength(0)
+    ctx.written.value = 3
+    await tick()
+    expect(panel.frame).toBe(frame)
+    // no time course: the same at every time
+    expect(panel.courses).toEqual({})
+    expect(panel.courseProgress).toBeUndefined()
+    // drawn once, it stays the frame of every time
+    panel.onDrawn('flow:pressure', '2,9', '')
+    for (const t of [2, 1]) {
+      ctx.t.value = t
+      await tick()
+      expect(panel.frame).toBe(frame)
+      expect(panel.current).toBe(true)
+    }
+    ctx.written.value = 4
+    await tick()
+    expect(panel.frame).toBe(frame)
+    expect(reads).toHaveLength(0)
+    panel.dispose()
+  })
+})
+
 describe('the range over all times of a panel', () => {
   test('a_growing_run_is_read_again_and_the_scan_ends', async () => {
     const { panel, reads, written } = setup(2)

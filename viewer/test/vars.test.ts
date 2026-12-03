@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { LayerOption } from '../src/ui/types'
 import { formatVars, parseVars, selectionOf } from '../src/ui/vars'
 
-const option = (kind: 'field' | 'cells', id: string): LayerOption => ({
+const option = (kind: LayerOption['kind'], id: string): LayerOption => ({
   key: `${kind}:${id}`,
   kind,
   id,
@@ -48,6 +48,18 @@ describe('the selected variables in the URL', () => {
     for (const text of ['S', 'P,S', 'protein,cells:S']) {
       expect(formatVars(parseVars(text, LAYERS), LAYERS)).toBe(text)
     }
+  })
+
+  test('the_pressure_by_its_name_after_a_field_or_cell_value_of_that_name', () => {
+    const flow = [...LAYERS, option('flow', 'pressure')]
+    expect(parseVars('pressure,S', flow)).toEqual(['flow:pressure', 'field:S'])
+    expect(formatVars(['flow:pressure'], flow)).toBe('pressure')
+    expect(parseVars('pressure', LAYERS)).toEqual([])
+    // a field named pressure takes the name; the steady pressure is then its key
+    const both = [option('field', 'pressure'), option('flow', 'pressure')]
+    expect(parseVars('pressure', both)).toEqual(['field:pressure'])
+    expect(formatVars(['flow:pressure', 'field:pressure'], both)).toBe('flow:pressure,pressure')
+    expect(parseVars('flow:pressure,pressure', both)).toEqual(['flow:pressure', 'field:pressure'])
   })
 
   test('the_selection_is_the_first_variable_without_a_known_one', () => {

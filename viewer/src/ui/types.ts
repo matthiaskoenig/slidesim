@@ -12,9 +12,9 @@ export interface MeshValues {
 
 /** A variable of the toolbar's choice: a layer of the mesh. */
 export interface LayerOption {
-  /** `field:S`, `cells:protein`. */
+  /** `field:S`, `cells:protein`, `flow:pressure`. */
   key: string
-  kind: 'field' | 'cells'
+  kind: 'field' | 'cells' | 'flow'
   id: string
   units: string
 }

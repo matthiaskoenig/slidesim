@@ -50,6 +50,10 @@ export interface ResultMeta {
   tags: ResultTag[]
   raster?: RasterMeta | null
   slide?: SlideMeta
+  /** The store has the steady perfusion `flow/` (absent: false). */
+  flow?: boolean
+  /** The store has the vessel trees `vessels/` (absent: false). */
+  vessels?: boolean
 }
 
 /** A tag of the cells: `mesh/tags/<name>`. */
@@ -81,6 +85,40 @@ export interface Mesh {
   facets: FacetTag[]
 }
 
+/**
+ * The steady perfusion of a run (`flow/`): written once, the same at every output time. The
+ * velocity is the cell mean of the conservative Darcy velocity.
+ */
+export interface Flow {
+  /** `[V]` the pressure at each vertex of the mesh, Pa. */
+  pressure: Float64Array
+  /** `[N, dimension]` row-major, the velocity in each cell of the mesh, um/s. */
+  velocity: Float64Array
+}
+
+/**
+ * The vessel trees of a vessels scene (`vessels/`): their segments, whole (also where they reach
+ * beyond the mesh), and the trees' names.
+ */
+export interface Vessels {
+  /** `[n, 3]` row-major, the start point of each segment, um. */
+  start: Float64Array
+  /** `[n, 3]` row-major, the end point of each segment, um. */
+  end: Float64Array
+  /** `[n]` the radius of each segment, um. */
+  radius: Float64Array
+  /** `[n]` the tree of each segment: its index in `trees`. */
+  tree: Uint32Array
+  /** The names of the trees (`A`, `P`, `V`, `B`). */
+  trees: string[]
+}
+
+/** The units of the pressure. */
+export const PRESSURE_UNITS = 'Pa'
+
+/** The units of the velocity. */
+export const VELOCITY_UNITS = 'um/s'
+
 /** A layer of values: a field (`fields/<id>`) or a cell value (`cells/<id>`). */
 export interface LayerId {
   kind: 'field' | 'cells'
@@ -102,6 +140,10 @@ export interface ResultSource {
   readonly times: Float64Array
   /** `[C]` the coarse element ids which hold cells (`cells/element`), ascending. */
   readonly cellElement: BigUint64Array
+  /** The steady perfusion, if the run has one. */
+  readonly flow?: Flow
+  /** The vessel trees, if the scene has them. */
+  readonly vessels?: Vessels
   /** The number of output times written: the times `0 .. written() - 1` are readable. */
   written(): number
   /** `[V]` the P1 nodal values of field `id` at time index `t`; rejects `t >= written()`. */

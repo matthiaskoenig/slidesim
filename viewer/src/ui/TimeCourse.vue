@@ -17,7 +17,7 @@ import {
   type TimeUnit,
 } from './format'
 import { pinStyle, type Pin } from './pins'
-import { domainOf, niceTicks, spreadLabels, tickStep } from './ticks'
+import { laneAxis, niceTicks, spreadLabels, tickStep } from './ticks'
 import type { CourseSeries } from './types'
 
 const props = defineProps<{
@@ -94,12 +94,15 @@ const plot = computed(() => {
   const count = 4
   const lanes = all.map((s, k) => {
     const points = s.lines.flatMap((l) => l.points)
-    const [y0, y1] = points.length > 0 ? domainOf(points.map((p) => p.value)) : [0, 1]
-    const values = points.length > 0 ? niceTicks(y0, y1, count) : []
-    const labels = formatTicks(values, tickStep(y0, y1, count))
+    const axis = laneAxis(
+      points.map((p) => p.value),
+      innerH,
+      several.value,
+      count,
+    )
     const top =
       TOP + k * ((several.value ? NAME + innerH : innerH) + GAP) + (several.value ? NAME : 0)
-    return { s, y0, y1, values, labels, top, loading: points.length === 0 }
+    return { s, ...axis, labels: axis.ticks.map((t) => t.label), top, loading: points.length === 0 }
   })
   const left =
     Math.ceil(Math.max(...lanes.flatMap((l) => l.labels.map((label) => label.length))) * DIGIT) + 10
@@ -127,7 +130,7 @@ const plot = computed(() => {
     bottom,
     xTicks: xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' })),
     now: crisp(sx(props.time)),
-    lanes: lanes.map(({ s, y0, y1, values, labels, top, loading }) => {
+    lanes: lanes.map(({ s, y0, y1, ticks, top, loading }) => {
       const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
       // each line's number at its end, where the numbers fit apart
       const ends = s.lines.flatMap((line) => {
@@ -151,7 +154,7 @@ const plot = computed(() => {
         nameY: top - 5,
         loading,
         middle: top + innerH / 2,
-        yTicks: values.map((v, i) => ({ y: crisp(sy(v)), label: labels[i] ?? '' })),
+        yTicks: ticks.map((tick) => ({ y: crisp(top + tick.y), label: tick.label })),
         lines: s.lines.map((line) => {
           const finite = line.points.filter((p) => Number.isFinite(p.value))
           const endY = endOf.get(line.n)
@@ -282,7 +285,7 @@ function remove(n: number, event: Event): void {
             <line :x1="plot.crispLeft" :x2="plot.crispLeft" :y1="lane.top" :y2="lane.bottom" />
             <line :x1="plot.left" :x2="plot.right" :y1="lane.crispBottom" :y2="lane.crispBottom" />
             <text
-              v-for="(tick, i) in lane.yTicks"
+              v-for="(tick, i) in lane.yTicks.filter((tick) => tick.label)"
               :key="`yl${String(i)}`"
               :x="plot.left - 6"
               :y="tick.y"

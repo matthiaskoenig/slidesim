@@ -13,7 +13,8 @@
   mode `mode` (`cutaway`, or `iso`: the iso-surfaces of each panel's variable at its levels,
   `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
   time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
-  written.
+  written. A result with a perfusion offers its steady pressure as a variable (the same at every
+  time: the time bar does not change it), and the probe shows the perfusion at its point.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -26,7 +27,7 @@ import {
   slideMismatch,
   type SlideSource,
 } from '../source/slide'
-import type { ResultSource } from '../source/types'
+import { PRESSURE_UNITS, type ResultSource } from '../source/types'
 import {
   box3,
   formatSlice,
@@ -66,7 +67,8 @@ import {
   readable,
   timeUnit,
 } from './format'
-import { FrameLoader, isAbort } from './frames'
+import { flowAt } from './flow'
+import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
 import MeshView from './MeshView.vue'
@@ -446,7 +448,7 @@ function locate(um: readonly number[]): Hit | undefined {
   return { cell: hit.tet, corners, weights: hit.weights }
 }
 
-// the variables: fields and cell values
+// the variables: fields, cell values and the steady pressure of a perfusion
 const layers = computed<LayerOption[]>(() => [
   ...meta.value.fields.map((f) => ({
     key: `field:${f.id}`,
@@ -460,6 +462,9 @@ const layers = computed<LayerOption[]>(() => [
     id: name,
     units: '',
   })),
+  ...(source.flow
+    ? [{ key: 'flow:pressure', kind: 'flow' as const, id: 'pressure', units: PRESSURE_UNITS }]
+    : []),
 ])
 /** The keys of the variables shown, a panel each, in their order. */
 const selected = ref<string[]>(selectionOf(props.vars, layers.value))
@@ -1274,8 +1279,9 @@ function describe(p: Panel): string {
     const u = unitsOf(p.key)
     const none = noIsoNote(p) || noCloudNote(p)
     const volume = mode.value === 'volume' ? ', as a cloud' : ''
+    const at = isSteady(p.layer) ? '' : ` at ${timeShown.value},`
     return (
-      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume}, at ${timeShown.value}, ` +
+      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume},${at} ` +
       `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
       (none ? `. ${none}` : '')
     )
@@ -1284,22 +1290,45 @@ function describe(p: Panel): string {
   if (!p.frame) return `${plane.value ? 'The slice' : 'The mesh'} of ${title.value}`
   const [lo, hi] = p.range
   const u = unitsOf(p.key)
+  const at = isSteady(p.layer) ? '' : ` at ${timeShown.value}`
   return (
-    `${readable(name)} on ${where} at ${timeShown.value}, ${p.colormap} from ` +
+    `${readable(name)} on ${where}${at}, ${p.colormap} from ` +
     `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
   )
 }
 
+/** The probe's rows: the pressure not among them, the probe's perfusion has it. */
 const probeRows = computed<ProbeRow[]>(() =>
-  panels.value.map((p) => ({
-    key: p.key,
-    label: labelOf(p.key),
-    units: unitsOf(p.key),
-    value: p.probeValue,
-  })),
+  panels.value
+    .filter((p) => !isSteady(p.layer))
+    .map((p) => ({
+      key: p.key,
+      label: labelOf(p.key),
+      units: unitsOf(p.key),
+      value: p.probeValue,
+    })),
 )
+/**
+ * The perfusion for the probe, where the result has one: at the point under the pointer, else
+ * at the pinned point highlighted.
+ */
+const flowProbe = computed(() => {
+  const flow = source.flow
+  if (!flow) return undefined
+  const under = hoverHit.value
+  if (under) return { dimension, at: flowAt(flow, dimension, under), pin: undefined }
+  const pin = points.value.find((p) => p.n === highlight.value)
+  const hit = pin && pinHits.value.find((h) => h.key === pinKey(pin))?.hit
+  return {
+    dimension,
+    at: hit && flowAt(flow, dimension, hit),
+    pin: pin?.n,
+  }
+})
+/** The panels which have a time course: not those of a steady variable (the pressure). */
+const coursePanels = computed(() => panels.value.filter((p) => !isSteady(p.layer)))
 const courseSeries = computed<CourseSeries[]>(() =>
-  panels.value.map((p) => ({
+  coursePanels.value.map((p) => ({
     key: p.key,
     label: labelOf(p.key),
     units: unitsOf(p.key),
@@ -1308,7 +1337,10 @@ const courseSeries = computed<CourseSeries[]>(() =>
 )
 /** The loading of the time courses, while it goes on. */
 const courseNote = computed(() => {
-  const progress = panels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
+  if (coursePanels.value.length === 0) {
+    return 'The variables shown are the same at every time: they have no time course.'
+  }
+  const progress = coursePanels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
   if (progress.length === 0) return ''
   const done = progress.reduce((sum, [d]) => sum + d, 0)
   const of = progress.reduce((sum, [, n]) => sum + n, 0)
@@ -1499,6 +1531,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :note="p.rangeNote"
           :iso="is3d && mode === 'iso' ? slotsOf(p.key) : undefined"
           :averaged="p.layer.kind === 'cells' ? averagedFor : undefined"
+          :steady="isSteady(p.layer)"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
@@ -1507,7 +1540,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           </li>
         </ul>
       </div>
-      <ProbeReadout :rows="probeRows" :um="hoverPoint" :time="timeShown" />
+      <ProbeReadout :rows="probeRows" :um="hoverPoint" :time="timeShown" :flow="flowProbe" />
       <TimeCourse
         :series="courseSeries"
         :unit="unit"

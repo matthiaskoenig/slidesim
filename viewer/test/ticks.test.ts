@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { formatTicks } from '../src/ui/format'
-import { domainOf, niceTicks, spreadLabels, tickStep } from '../src/ui/ticks'
+import { domainOf, laneAxis, niceTicks, spreadLabels, tickStep } from '../src/ui/ticks'
 
 describe('ticks', () => {
   test('round_steps_within_the_domain', () => {
@@ -27,6 +27,29 @@ describe('ticks', () => {
     expect(domainOf([2, 2])).toEqual([1.98, 2.02])
     expect(domainOf([0])).toEqual([-1, 1])
     expect(domainOf([NaN])).toEqual([0, 1])
+  })
+})
+
+describe('the value axis of a lane', () => {
+  test('a_flat_lane_has_one_tick_its_value_in_the_middle', () => {
+    for (const v of [1500, 2, 0, -0.25]) {
+      const axis = laneAxis([v, v, v], 72, true)
+      expect(axis.ticks).toEqual([{ value: v, label: formatTicks([v], 0)[0], y: 36 }])
+    }
+    expect(laneAxis([1500, 1500], 72, true).ticks[0]?.label).toBe('1\u202f500')
+  })
+
+  test('no_label_under_the_name_of_the_lane', () => {
+    // ticks 0, 2, 4 over [-0.2, 4.2]: the tick 4 is 3.3 px under the top of a lane of 72 px
+    const values = [0, 4]
+    const named = laneAxis(values, 72, true)
+    expect(named.ticks.map((t) => t.value)).toEqual([0, 2, 4])
+    expect(named.ticks.at(-1)?.y).toBeLessThan(11)
+    expect(named.ticks.map((t) => t.label)).toEqual(['0', '2', ''])
+    // a lane alone has no name above it: every label
+    expect(laneAxis(values, 72, false).ticks.map((t) => t.label)).toEqual(['0', '2', '4'])
+    // no values, no ticks
+    expect(laneAxis([], 72, true).ticks).toEqual([])
   })
 })
 
