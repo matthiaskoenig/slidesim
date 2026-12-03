@@ -1737,6 +1737,61 @@ test.describe('the 3D renderer: the volume', () => {
     expect(worstPixel).toBeLessThanOrEqual(1)
   })
 
+  /** The grids of the volume now and made so far (shared-volume.ts `volumeStats`). */
+  function volumeStats(page: Page): Promise<{ made: number; grids: number }> {
+    return page.evaluate(async () => {
+      const path = '/src/gpu3d/shared-volume.ts'
+      const module = (await import(path)) as typeof import('../src/gpu3d/shared-volume')
+      const stats = module.volumeStats()
+      return { made: stats.made, grids: stats.grids.length }
+    })
+  }
+
+  test('a lost device: the cloud drawn again on one grid of the new device', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', nodal(fxyz))
+    await clip(page, { axis: 2, position: 300 }, ON)
+    await look(page, defaultOrbit(BOX, 800 / 600))
+    await opacity(page, 1)
+    await mode(page, 'volume')
+    const before = await shot(page)
+    const { made } = await volumeStats(page)
+    expect(await volumeStats(page)).toEqual({ made, grids: 1 })
+    await page.evaluate(async () => {
+      const restored = window.harness3d.restored()
+      window.harness3d.loseDevice()
+      await restored
+      await window.harness3d.draw()
+    })
+    // a grid made on the new device, the old one gone with it: one grid in all, the same cloud
+    expect(await volumeStats(page)).toEqual({ made: made + 1, grids: 1 })
+    const after = await shot(page)
+    let [worstPixel, drawn] = [0, 0]
+    for (const [x, y] of grid(7)) {
+      worstPixel = Math.max(worstPixel, diff(rgb(after, x, y), rgb(before, x, y)))
+      if (!isBackground(rgb(after, x, y))) drawn++
+    }
+    expect(drawn).toBeGreaterThan(1000)
+    expect(worstPixel).toBe(0)
+  })
+
+  test('the volume makes the lines it draws alone', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', nodal(fxyz))
+    await clip(page, { axis: 2, position: 300 }, ON)
+    await lines(page, true, [])
+    await mode(page, 'volume')
+    const before = await page.evaluate(() => window.harness3d.lineGroups())
+    await page.evaluate(async () => {
+      const restored = window.harness3d.restored()
+      window.harness3d.loseDevice()
+      await restored
+      await window.harness3d.draw()
+    })
+    // the boundary's features alone, one bind group: not the cut's edges, which it does not draw
+    expect((await page.evaluate(() => window.harness3d.lineGroups())) - before).toBe(1)
+  })
+
   test('a grid the GPU refuses draws no cloud and says why', async ({ page }) => {
     // a budget below the frames' margin: no grid to be had
     await open(page, url, `?volumeBudget=${String(TARGET_MARGIN / 2)}`)

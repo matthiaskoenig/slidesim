@@ -1116,13 +1116,16 @@ class WebGPURenderer3d implements Renderer3d {
       gpu.innerEdges?.destroy()
       gpu.innerEdges = undefined
     }
-    if (this.edges && slicer && !gpu.cutEdges) {
+    // the cut's tetrahedra's edges, of the cutaway alone (the iso mode draws no cut face, the
+    // volume's cut is the cloud's)
+    const cutaway = this.mode === 'cutaway'
+    if (this.edges && cutaway && slicer && !gpu.cutEdges) {
       const { positions, args, sizes } = slicer.edges
       gpu.cutEdges = gpu.lines.layer(
         { kind: 'lifted', positions, identity: slicer.identity, args, sizes },
         [SLICE_EDGE_STYLE],
       )
-    } else if (!this.edges && gpu.cutEdges) {
+    } else if ((!this.edges || !cutaway) && gpu.cutEdges) {
       gpu.cutEdges.destroy()
       gpu.cutEdges = undefined
     }
@@ -1302,7 +1305,7 @@ class WebGPURenderer3d implements Renderer3d {
       gpu.pass.encodeCutFace(pass, frame.surface)
     }
     if (at && !iso) {
-      if (!volume) gpu.cutEdges?.encode(pass, 0, frame.lines)
+      gpu.cutEdges?.encode(pass, 0, frame.lines)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
       const styles = Math.max(0, ...tags.map((layer) => layer.styles))
       for (let index = 0; index < styles; index++) {
