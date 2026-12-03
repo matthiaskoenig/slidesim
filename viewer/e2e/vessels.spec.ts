@@ -593,6 +593,29 @@ test.describe('the tubes of the vessel trees', () => {
     expectNear(rgb(await shot(page), cap ?? [0, 0]), over(A, over(GREY, BACKGROUND, 0.5), 0.5))
   })
 
+  test('two see-through caps which overlap at a joint are blended once', async ({ page }) => {
+    await open(page, 0.5)
+    // the cut z = H through A's joint (H, H, H): the caps of its two segments (along x below it,
+    // along y beyond it) overlap about it; A alone, nothing under them. The second cap where they
+    // overlap has the depth of the first, whose redraw it then skips
+    await clip(page, MID_Z, ON)
+    await shown(page, ['A'], 0.5)
+    // an oblique view, as a turn leaves it
+    await look(page, { target: CENTRE, yaw: Math.PI / 6, pitch: Math.PI / 3, distance: 1700 })
+    const points: Vec3[] = []
+    for (let dx = -15; dx <= 15; dx += 3) {
+      for (let dy = -15; dy <= 15; dy += 3) {
+        if (Math.hypot(dx, dy) <= 17) points.push([H + dx, H + dy, H])
+      }
+    }
+    const png = await shot(page)
+    // as a cap alone, away from the joint: the caps and the cut face are flat, lit alike
+    const [alone = [0, 0]] = await toPx(page, [[H, 450, H]])
+    const once = rgb(png, alone)
+    const twice = (await toPx(page, points)).filter((p) => !near(rgb(png, p), once, 2))
+    expect(twice).toEqual([])
+  })
+
   test('the whole trees reach beyond the box, the default depth too', async ({ page }) => {
     await open(page)
     const [outsideLow, outsideHigh] = await toPx(page, [

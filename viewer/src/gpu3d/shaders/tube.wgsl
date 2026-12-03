@@ -20,9 +20,10 @@
 // the tube's cross-section on the plane (a cap), facing the eye, lit by the plane's normal. A cap
 // is brought towards the eye by `lift` um along its ray, so that it wins over the face of the
 // tissue in the same plane (the cut face, the box's faces); `caps_only` draws the caps on the clip
-// plane alone (again, over the cut face drawn after the tubes). The depth of a cap on the clip
-// plane is that of the plane under the sample, whichever tube it is of, so that two caps which
-// overlap (where their segments join) have the same depth and a see-through one is blended once.
+// plane alone (again, over the cut face drawn after the tubes). The depth of a cap is that of its
+// plane (the clip's, or the box's face), the nearest under the pixel's centre and its 4 samples
+// (`pixel_depth`), whichever tube it is of, so that two caps which overlap (where their segments
+// join) have the same depth and a see-through one is blended once.
 //
 // Lit as the surface (surface.wgsl): Lambert on the normal towards the camera's light, plus the
 // ambient; coloured by its tree (`colours`); premultiplied at `opacity`. The trees shown are the
@@ -411,13 +412,18 @@ fn drawn_depth(hit: Hit, position: vec4f) -> f32 {
   if (hit.cap != 1u) {
     return depth_of(hit.drawn);
   }
-  let ndc = vec2f(position.x / u.viewport.x * 2.0 - 1.0, 1.0 - position.y / u.viewport.y * 2.0);
+  return plane_depth(position.xy, u.clip_axis, u.clip_position);
+}
+
+// The depth of the plane x[axis] = `at` under the canvas position `xy` (device px), brought
+// towards the eye by `lift`: of the screen and the uniforms alone, the same for every tube
+fn plane_depth(xy: vec2f, axis: u32, at: f32) -> f32 {
+  let ndc = vec2f(xy.x / u.viewport.x * 2.0 - 1.0, 1.0 - xy.y / u.viewport.y * 2.0);
   let near = u.inv_view_proj * vec4f(ndc, 0.0, 1.0);
   let far = u.inv_view_proj * vec4f(ndc, 1.0, 1.0);
   let a = near.xyz / near.w;
   let b = far.xyz / far.w;
-  let k = u.clip_axis;
-  let q = a + (b - a) * ((u.clip_position - a[k]) / (b[k] - a[k]));
+  let q = a + (b - a) * ((at - a[axis]) / (b[axis] - a[axis]));
   return depth_of(q - normalize(b - a) * u.lift);
 }
 
@@ -503,25 +509,29 @@ fn outline_distance(world: vec3f, k: u32, cuts: u32) -> f32 {
   return max(round_cone_distance(p, pa, pb, t.ra, t.rb), outside);
 }
 
-// The depth of the pixel of `hit` (`dx`, `dy`: the screen derivatives of `in.world`), which every
-// sample of its mask takes: where the hit is drawn; a cap's the nearest of its plane's (lifted)
-// under the pixel's centre and its 4 samples, so that it is in front of a face in the same plane
-// (the tissue's on the box or the cut, whose depth is that of each sample) at every sample however
-// steeply the plane is seen
-fn pixel_depth(hit: Hit, in: Varyings, dx: vec3f, dy: vec3f) -> f32 {
-  var depth = drawn_depth(hit, in.position);
+// The depth of the pixel at `position` of `hit`, which every sample of its mask takes: where the
+// hit is drawn; a cap's the nearest of its plane's (lifted) under the pixel's centre and its 4
+// samples, so that it is in front of a face in the same plane (the tissue's on the box or the cut,
+// whose depth is that of each sample) at every sample however steeply the plane is seen. It is of
+// the screen position and the plane alone (the clip's, or the box's face), not of the tube: two
+// caps which overlap (where segments join) have the same depth, which the caps' redraw tells
+// (`not-equal`), so that a see-through one is blended once.
+fn pixel_depth(hit: Hit, position: vec4f) -> f32 {
   if (hit.cap == 0u) {
-    return depth;
+    return depth_of(hit.drawn);
   }
-  let n = abs(hit.normal);
-  let a = select(select(2u, 1u, n.y >= n.z), 0u, n.x >= n.y && n.x >= n.z);
+  var axis = u.clip_axis;
+  var at = u.clip_position;
+  if (hit.cap == 2u) {
+    // the face of the box the ray enters by: its normal is against the ray
+    let n = hit.normal;
+    let m = abs(n);
+    axis = select(select(2u, 1u, m.y >= m.z), 0u, m.x >= m.y && m.x >= m.z);
+    at = select(u.box_hi[axis], u.box_lo[axis], n[axis] < 0.0);
+  }
+  var depth = plane_depth(position.xy, axis, at);
   for (var s = 0u; s < 4u; s++) {
-    let o = SAMPLE_OFFSETS[s];
-    let rd = normalize(in.world + dx * o.x + dy * o.y - u.eye);
-    if (abs(rd[a]) > 1e-12) {
-      let t = (hit.point[a] - u.eye[a]) / rd[a];
-      depth = min(depth, depth_of(u.eye + rd * (t - u.lift)));
-    }
+    depth = min(depth, plane_depth(position.xy + SAMPLE_OFFSETS[s], axis, at));
   }
   return depth;
 }
@@ -577,7 +587,7 @@ fn covered(in: Varyings) -> Covered {
   }
   var depth = 1.0;
   if (mask != 0u) {
-    depth = pixel_depth(hit, in, dx, dy);
+    depth = pixel_depth(hit, in.position);
   }
   return Covered(hit, mask, depth);
 }
