@@ -1297,13 +1297,16 @@ function describe(p: Panel): string {
   )
 }
 
+/** The probe's rows: the pressure not among them, the probe's perfusion has it. */
 const probeRows = computed<ProbeRow[]>(() =>
-  panels.value.map((p) => ({
-    key: p.key,
-    label: labelOf(p.key),
-    units: unitsOf(p.key),
-    value: p.probeValue,
-  })),
+  panels.value
+    .filter((p) => !isSteady(p.layer))
+    .map((p) => ({
+      key: p.key,
+      label: labelOf(p.key),
+      units: unitsOf(p.key),
+      value: p.probeValue,
+    })),
 )
 /**
  * The perfusion for the probe, where the result has one: at the point under the pointer, else
@@ -1322,8 +1325,10 @@ const flowProbe = computed(() => {
     pin: pin?.n,
   }
 })
+/** The panels which have a time course: not those of a steady variable (the pressure). */
+const coursePanels = computed(() => panels.value.filter((p) => !isSteady(p.layer)))
 const courseSeries = computed<CourseSeries[]>(() =>
-  panels.value.map((p) => ({
+  coursePanels.value.map((p) => ({
     key: p.key,
     label: labelOf(p.key),
     units: unitsOf(p.key),
@@ -1332,7 +1337,10 @@ const courseSeries = computed<CourseSeries[]>(() =>
 )
 /** The loading of the time courses, while it goes on. */
 const courseNote = computed(() => {
-  const progress = panels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
+  if (coursePanels.value.length === 0) {
+    return 'The variables shown are the same at every time: they have no time course.'
+  }
+  const progress = coursePanels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
   if (progress.length === 0) return ''
   const done = progress.reduce((sum, [d]) => sum + d, 0)
   const of = progress.reduce((sum, [, n]) => sum + n, 0)

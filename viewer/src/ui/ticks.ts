@@ -1,5 +1,6 @@
 // The ticks of an axis of the time-course plot: about `count` round values (1, 2 or 5 times a
 // power of ten apart) within the domain, which is the data's extent padded a little.
+import { formatTicks } from './format'
 
 /** The domain of `values`: their extent padded by 5 %, or by 1 % of the value (1 if 0) if flat. */
 export function domainOf(values: readonly number[]): [number, number] {
@@ -68,4 +69,40 @@ export function spreadLabels(
   const out = new Array<number>(ys.length)
   for (const { members, top } of groups) members.forEach((i, j) => (out[i] = top + j * gap))
   return out
+}
+
+/** A tick of the value axis of a lane: its value, its label (empty: none) and its place, px. */
+export interface LaneTick {
+  value: number
+  label: string
+  /** From the lane's top down. */
+  y: number
+}
+
+/**
+ * The value axis of a lane `height` px high over `values`: its domain and about `count` ticks.
+ * Values all the same have one tick, theirs, in the middle (no ticks about them which only tell
+ * the padding). Under a lane's name (`named`), a tick within `clear` px of the lane's top has no
+ * label, which would read as one line with the name.
+ */
+export function laneAxis(
+  values: readonly number[],
+  height: number,
+  named: boolean,
+  count = 4,
+  clear = 11,
+): { y0: number; y1: number; ticks: LaneTick[] } {
+  const [y0, y1] = domainOf(values)
+  const finite = values.filter(Number.isFinite)
+  const flat = finite.length > 0 && finite.every((v) => v === finite[0])
+  const ticks = flat ? [finite[0] ?? 0] : finite.length > 0 ? niceTicks(y0, y1, count) : []
+  const labels = flat ? formatTicks(ticks, 0) : formatTicks(ticks, tickStep(y0, y1, count))
+  return {
+    y0,
+    y1,
+    ticks: ticks.map((value, i) => {
+      const y = (1 - (value - y0) / (y1 - y0)) * height
+      return { value, label: named && y < clear ? '' : (labels[i] ?? ''), y }
+    }),
+  }
 }

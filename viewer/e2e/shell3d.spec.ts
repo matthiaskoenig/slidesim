@@ -2218,13 +2218,13 @@ test.describe('the volume mode', () => {
   }
 
   /**
-   * Waits until every panel drew the volume mode, and nothing loads, within the time of a first
-   * frame (as `open3d`): the volume's first frame makes its pipelines and its grid, which takes
-   * SwiftShader 4 to 7 s on a busy machine.
+   * Waits until every panel drew the volume mode, and nothing loads. `first`: the first frame
+   * after the switch to the volume or a reload, within the time of a first frame (as `open3d`):
+   * it makes the volume's pipelines and grid, which takes SwiftShader 4 to 7 s on a busy machine.
    */
-  async function volumeDrawn(page: Page): Promise<void> {
+  async function volumeDrawn(page: Page, first = false): Promise<void> {
     const panels = page.locator('.mesh-view3d')
-    const options = { timeout: 20_000 }
+    const options = first ? { timeout: 20_000 } : {}
     for (let k = 0; k < (await panels.count()); k++) {
       await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume', options)
     }
@@ -2247,7 +2247,7 @@ test.describe('the volume mode', () => {
     await expect(page.getByRole('list', { name: 'Outlines' })).toBeVisible()
     await modeSelect(page).selectOption('volume')
     expect(param(page, 'mode')).toBe('volume')
-    await volumeDrawn(page)
+    await volumeDrawn(page, true)
     await expect(page.locator(CANVAS3D)).toHaveAttribute(
       'aria-label',
       /^S in 3D, cut at z = 300\.0 µm, as a cloud, at 0\ss, viridis from /,
@@ -2274,7 +2274,7 @@ test.describe('the volume mode', () => {
     await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
     await drawn(page, ['field:S'], 0, scene3d('z:300'), 20_000)
     await expect(modeSelect(page)).toHaveValue('volume')
-    await volumeDrawn(page)
+    await volumeDrawn(page, true)
     expect(differ(await shot3d(page), shown)).toBe(false)
   })
 
@@ -2360,7 +2360,7 @@ test.describe('the volume mode', () => {
 
   test('a turn draws coarse frames, then the picture at rest', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=volume&clip=off', '3d:off')
-    await volumeDrawn(page)
+    await volumeDrawn(page, true)
     const coarse = () =>
       page.evaluate(async () => {
         const path = '/src/gpu3d/renderer3d.ts'

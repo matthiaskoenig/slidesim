@@ -58,11 +58,12 @@ describe('a panel of the pressure', () => {
       source: { ...source, flow: { pressure, velocity: new Float64Array(2) } },
       loader: new FrameLoader(source),
       cellIndex: Int32Array.of(0),
-      written: ref(3),
+      // a live run at its setup: no output time yet
+      written: ref(0),
       t: ref(0),
       slice: ref(''),
       hoverHit: ref<Hit>({ cell: 0, corners: [0, 1, 2], weights: [0.5, 0.25, 0.25] }),
-      pins: ref([]),
+      pins: ref([{ key: '1', hit: { cell: 0, corners: [0, 1, 2], weights: [1, 0, 0] } }]),
       fail: (error) => {
         throw error
       },
@@ -80,6 +81,12 @@ describe('a panel of the pressure', () => {
     expect(panel.probeValue).toBe(0.5 * 5 + 0.25 * 2 + 0.25 * 9)
     // its range is its own: no extents are read
     expect(reads).toHaveLength(0)
+    ctx.written.value = 3
+    await tick()
+    expect(panel.frame).toBe(frame)
+    // no time course: the same at every time
+    expect(panel.courses).toEqual({})
+    expect(panel.courseProgress).toBeUndefined()
     // drawn once, it stays the frame of every time
     panel.onDrawn('flow:pressure', '2,9', '')
     for (const t of [2, 1]) {

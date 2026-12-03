@@ -122,8 +122,8 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   The first variable is shown at first. A result with a perfusion (its `flow`,
   [Contracts](contracts.md#result2)) offers its pressure too, in the group **Perfusion**: P1 at
   the vertices like a field, in Pa, and steady, the same at every time, so that the time bar does
-  not change it; its range is its own, auto (its smallest and largest value) or fixed. In the
-  time course its lines are flat. A result without a perfusion has no such variable.
+  not change it; its range is its own, auto (its smallest and largest value) or fixed. It has no
+  time course. A result without a perfusion has no such variable.
 - **Panels**: one fills the view; two sit side by side, stacked where the panels' area (the
   viewer's width less the legend column beside it, or its whole width when narrow) is narrower
   than 700 px; three and four form a 2 x 2 grid; more a grid of ceil(sqrt(n)) columns. The
@@ -150,7 +150,8 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   other panels mark the point). A result with a perfusion adds the perfusion there, under
   **Perfusion**: the pressure (Pa, interpolated in the cell), the speed and the velocity's
   components x, y (and z in 3D) in µm/s, those of the cell (the mean over it of the run's
-  conservative velocity), whatever the variables shown. With the cursor away from the mesh, it
+  conservative velocity), whatever the variables shown (the pressure as a variable has no row of
+  its own: it is there). With the cursor away from the mesh, it
   shows the perfusion at the pinned point highlighted (an entry of the points' legend hovered),
   marked "at point n".
 - **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th

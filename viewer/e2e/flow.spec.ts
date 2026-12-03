@@ -205,9 +205,9 @@ test.describe('the perfusion in the 2D view', () => {
       const p = await flowValue(page, 'pressure')
       // the point of the pointer: within a thousandth of a um of the centroid
       near(p, gridPressure(um), 0.01)
-      // the panel's pressure is the probe's
-      const panel = page.locator('.probe-cursor[data-layer="flow:pressure"]')
-      await expect(panel).toHaveAttribute('data-value', String(p))
+      // the pressure once: in the perfusion's rows, not as a variable's row too
+      await expect(page.locator('.probe-cursor')).toHaveCount(0)
+      await expect(page.locator('.probe-where')).toHaveText(/^x /)
       const [vx = 0, vy = 0] = flowVelocity(k, 2)
       expect(await flowValue(page, 'velocity-x')).toBe(vx)
       expect(await flowValue(page, 'velocity-y')).toBe(vy)
@@ -244,6 +244,24 @@ test.describe('the perfusion in the 2D view', () => {
     await page.mouse.move(0, 0)
     await expect(head).toHaveText('Perfusion')
     await expect(page.locator('.probe-flow .probe-value').first()).toHaveText('')
+  })
+
+  test('the pressure has no time course', async ({ page }) => {
+    const pin = centroid(21)
+      .map((v) => v.toFixed(3))
+      .join(',')
+    await open(page, flowUrl, `&vars=S,pressure&pins=${pin}`, ['field:S@0', 'flow:pressure'])
+    const lanes = page.locator('.course .lane')
+    await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
+    await expect(lanes).toHaveCount(1)
+    await expect(lanes.first()).toHaveAttribute('data-layer', 'field:S')
+    // the pressure alone: no plot, a note why
+    await page.getByRole('button', { name: 'Remove S' }).click()
+    await drawn(page, ['flow:pressure'])
+    await expect(lanes).toHaveCount(0)
+    await expect(page.locator('.course .plot-note')).toHaveText(
+      'The variables shown are the same at every time: they have no time course.',
+    )
   })
 
   test('a store without the perfusion has no controls of it', async ({ page }) => {
@@ -331,14 +349,50 @@ test.describe('the perfusion of a 3D result', () => {
     )
     const p = await flowValue(page, 'pressure')
     near(p, flowPressure(...target), 15)
-    await expect(page.locator('.probe-cursor[data-layer="flow:pressure"]')).toHaveAttribute(
+    // the pressure once, S as a variable's row
+    await expect(page.locator('.probe-cursor')).toHaveCount(1)
+    await expect(page.locator('.probe-cursor[data-layer="field:S"]')).toHaveAttribute(
       'data-value',
-      String(p),
+      /./,
     )
     const vz = await flowValue(page, 'velocity-z')
     const vx = await flowValue(page, 'velocity-x')
     expect(vz).toBe(flowVelocity(Math.round(vx * 100 - 150), 3)[2])
   })
+
+  for (const mode of ['iso', 'volume'] as const) {
+    test(`the pressure in the ${mode} mode, the same at every time`, async ({ page }) => {
+      const scene = '3d:z:300:below'
+      const cutaway = `&view=3d&vars=pressure&cam=${FROM_ABOVE}`
+      await open(page, boxUrl, cutaway, ['flow:pressure'], scene)
+      const cut = await shot(page, CANVAS3D)
+      await open(page, boxUrl, `${cutaway}&mode=${mode}`, ['flow:pressure'], scene)
+      const view = page.locator('.mesh-view3d')
+      // the first frame of the mode makes its pipelines: the time of a first frame
+      await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+      await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+      const pressure = fixtureFlow(3, BOX.vertices, BOX.cells).pressure
+      const [lo, hi] = [Math.min(...pressure), Math.max(...pressure)]
+      if (mode === 'iso') {
+        // three levels by default, within the pressure's range, in the legend too
+        await expect(view).toHaveAttribute('data-iso', /^[\d.]+,[\d.]+,[\d.]+$/)
+        const levels = ((await view.getAttribute('data-iso')) ?? '').split(',').map(Number)
+        for (const level of levels) {
+          expect(level).toBeGreaterThan(lo)
+          expect(level).toBeLessThan(hi)
+        }
+        await expect(page.getByLabel(/^Iso level 1 of pressure/)).toBeVisible()
+      }
+      const drawnMode = await shot(page, CANVAS3D)
+      expect(drawnMode.data.equals(cut.data)).toBe(false)
+      // the time bar does not change it
+      await page.getByRole('slider', { name: 'Time' }).focus()
+      await page.keyboard.press('ArrowRight')
+      await expect(page.locator('.time-now')).toContainText('60')
+      await drawn(page, ['flow:pressure'], scene)
+      expect((await shot(page, CANVAS3D)).data.equals(drawnMode.data)).toBe(true)
+    })
+  }
 
   test('the perfusion leaves the 3D picture as it was', async ({ page }) => {
     const scene = '3d:z:300:below'
@@ -380,7 +434,8 @@ for (const size of [
         const um = centroid(40)
         const pin = um.map((v) => v.toFixed(1)).join(',')
         await open(page, flowUrl, `&vars=S,pressure&pins=${pin}`, ['field:S@0', 'flow:pressure'])
-        await expect(page.locator('.course .point')).toHaveCount(2 * TIMES.length)
+        // the time course of S alone: the pressure is the same at every time
+        await expect(page.locator('.course .point')).toHaveCount(TIMES.length)
         await page.mouse.move(...(await gridPoint(page, centroid(57), 1)))
         await expect(page.locator('.probe-flow').first()).toHaveAttribute('data-value', /./)
         await review(page, testInfo, `flow-page-${name}.png`)

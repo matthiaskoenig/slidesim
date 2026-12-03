@@ -1,8 +1,8 @@
 <!--
   The probe: the value of each panel's variable under the pointer, in whichever panel it is, read
   from the store's values of the time shown (P1 within a triangle for a field, the cell's value
-  for a cell value), and where it is. A row per variable, there also while the pointer is away,
-  so that nothing below moves. Where the result has a perfusion, below them the steady perfusion
+  for a cell value), and where it is. A row per variable (the pressure of a perfusion is in the
+  perfusion's rows), there also while the pointer is away, so that nothing below moves. Where the result has a perfusion, below them the steady perfusion
   there (the same at every time): the pressure, the speed and the velocity's components; with
   the pointer away, at the pinned point highlighted.
 -->
@@ -44,7 +44,12 @@ const flowRows = computed(() => {
   ]
 })
 
-const shown = computed(() => props.rows.some((row) => row.value !== undefined))
+/** The probe reads the mesh under the pointer: a variable's value, or the perfusion there. */
+const shown = computed(
+  () =>
+    props.rows.some((row) => row.value !== undefined) ||
+    (props.flow?.at !== undefined && props.flow.pin === undefined),
+)
 const where = computed(() => {
   if (!props.um) return 'Point at the mesh'
   if (!shown.value) return 'Off the mesh'
@@ -56,7 +61,7 @@ const where = computed(() => {
   <section class="probe" aria-label="Probe">
     <div class="probe-head">
       <h2 class="heading">Probe</h2>
-      <span v-if="shown" class="probe-time">at {{ time }}</span>
+      <span v-if="shown && rows.length > 0" class="probe-time">at {{ time }}</span>
     </div>
     <div
       v-for="row in rows"

@@ -142,7 +142,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       frameController?.abort()
       frameController = undefined
       frameLoading.value = false
-      if (time >= w) return
+      // a steady layer is there before the first output time (a live run's setup)
+      if (time >= w && !isSteady(layer)) return
       if (frame.value && frameKey(frame.value.layer, frame.value.t) === frameKey(layer, time)) {
         return
       }
@@ -312,6 +313,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   watch(
     [ctx.pins, written],
     ([pins, w]) => {
+      // a steady layer has no time course: the same at every time
+      if (isSteady(layer)) return
       const cells = new Map(pins.map((p) => [p.key, p.hit.cell]))
       for (const key of samples.keys()) {
         if (cells.get(key) !== sampledIn.get(key)) {
