@@ -1,21 +1,21 @@
 // The local gates of the live page's 3D slabs (`npm run e2e:perf`, which scripts/check.sh runs and
 // the CI viewer job does not). The default slab's first frame, from Run to the output time 0 drawn
-// on its slice, within 60 s: the mesh (Mmg's mmg3d in wasm), the flow and the setup of 32,035
-// tetrahedra in the browser build, and the slice drawn. The 150 µm slab (63,974 tetrahedra) run to
-// its end in Chromium and in Firefox, its wasm memory past 2 GiB and within the 4 GiB of wasm32:
-// its wall time and its peak memory printed, its last frame on its slice saved as a screenshot
-// (`tall-slab-<browser>.png` in the test's output directory); `SLIDESIM_PERF_TALL_MINUTES` sets
-// its simulated minutes (default 2). Chromium on the machine's GPU (WebGPU on Vulkan) where it
-// finds one; on SwiftShader (no GPU, or `SLIDESIM_PERF_BACKEND=swiftshader`) the first frame's time
-// is printed and not gated, as e2e/live.spec.ts records it in CI. Firefox is Playwright's (`npx
-// playwright install firefox`), without it its run is skipped. The bundle of scripts/wasm/bundle.sh
-// is made here, where the browser build exists. 2 kernel workers, for the CPU rules
-// (docs/development.md).
+// in the 3D view (the live page opens a slab in it), within 60 s: the mesh (Mmg's mmg3d in wasm),
+// the flow and the setup of 32,035 tetrahedra in the browser build, and the view cut at its slice
+// drawn. The 150 µm slab (63,974 tetrahedra) run to its end in Chromium and in Firefox, its wasm
+// memory past 2 GiB and within the 4 GiB of wasm32: its wall time and its peak memory printed, its
+// last frame in the 3D view saved as a screenshot (`tall-slab-<browser>.png` in the test's output
+// directory); `SLIDESIM_PERF_TALL_MINUTES` sets its simulated minutes (default 2). Chromium on the
+// machine's GPU (e2e/gpu-browser.ts); on SwiftShader (no GPU, or
+// `SLIDESIM_PERF_BACKEND=swiftshader`) the first frame's time is printed and not gated, as
+// e2e/live.spec.ts records it in CI. Firefox is Playwright's (`npx playwright install firefox`),
+// without it its run is skipped. The bundle of scripts/wasm/bundle.sh is made here, where the
+// browser build exists. 2 kernel workers, for the CPU rules (docs/development.md).
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium, expect, firefox, test, type Browser, type TestInfo } from '@playwright/test'
+import { expect, firefox, test, type Browser, type TestInfo } from '@playwright/test'
 import { SLABS } from '../src/live/study'
 import { serve, type Served } from '../scripts/serve'
 import {
@@ -26,25 +26,12 @@ import {
   slabFirstFrame,
   stopIfRunning,
 } from './live-site'
+import { adapterOf, launchChromium } from './gpu-browser'
 
 const GATE_MS = 60_000
 
 /** The simulated minutes of the 150 µm slab's runs. */
 const TALL_MINUTES = Number(process.env.SLIDESIM_PERF_TALL_MINUTES ?? '2')
-
-const HARDWARE = [
-  '--enable-unsafe-webgpu',
-  '--enable-features=Vulkan',
-  '--use-angle=vulkan',
-  '--ignore-gpu-blocklist',
-]
-const SWIFTSHADER = [
-  '--enable-unsafe-webgpu',
-  '--use-webgpu-adapter=swiftshader',
-  '--use-angle=swiftshader',
-  '--enable-features=Vulkan',
-  '--use-vulkan=swiftshader',
-]
 
 test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
 
@@ -63,47 +50,12 @@ test.afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-/** The adapter of a browser's WebGPU on the live page: `vendor architecture`, `(fallback)`. */
-async function adapterOf(browser: Browser): Promise<string | undefined> {
-  const page = await browser.newPage()
-  await page.goto(`${served.url}${LIVE_PAGE}?coi=0`)
-  const info = await page.evaluate(async () => {
-    // Firefox without WebGPU has no navigator.gpu
-    if (!('gpu' in navigator)) return undefined
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
-    if (!adapter) return undefined
-    const { vendor, architecture } = adapter.info
-    return { vendor, architecture, fallback: adapter.info.isFallbackAdapter }
-  })
-  await page.close()
-  if (!info) return undefined
-  return `${info.vendor} ${info.architecture}${info.fallback ? ' (fallback)' : ''}`
-}
-
-/**
- * Chromium on the machine's GPU where it finds one, else on SwiftShader (and always with
- * `SLIDESIM_PERF_BACKEND=swiftshader`): the browser, its adapter and whether that is the GPU.
- */
-async function launchChromium(): Promise<{
-  browser: Browser
-  adapter: string | undefined
-  hardware: boolean
-}> {
-  const forced = process.env.SLIDESIM_PERF_BACKEND === 'swiftshader'
-  let browser = await chromium.launch({ args: forced ? SWIFTSHADER : HARDWARE })
-  let adapter = await adapterOf(browser)
-  const hardware = !forced && adapter !== undefined && !/swiftshader|fallback/.test(adapter)
-  if (!forced && !hardware) {
-    await browser.close()
-    browser = await chromium.launch({ args: SWIFTSHADER })
-    adapter = await adapterOf(browser)
-  }
-  return { browser, adapter, hardware }
-}
+/** The page the adapter of a browser is asked for on: the live page, not isolated. */
+const adapterPage = () => `${served.url}${LIVE_PAGE}?coi=0`
 
 test('the_first_frame_of_the_slab_within_60_s', async () => {
   test.setTimeout(240_000)
-  const { browser, adapter, hardware } = await launchChromium()
+  const { browser, adapter, hardware } = await launchChromium(adapterPage())
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
     const page = await context.newPage()
@@ -130,9 +82,9 @@ test('the_first_frame_of_the_slab_within_60_s', async () => {
 /**
  * Runs the 150 µm slab for `TALL_MINUTES` on the live page in `browser` (`name`, `adapter` its
  * WebGPU) to its end, at 1280 × 900 in the light scheme: done without an error, its peak wasm
- * memory past 2 GiB and within 4 GiB, its last frame on the slice at mid-height (without WebGPU
- * the viewer's note why it shows none), the page saved as `tall-slab-<name>.png`, the wall time
- * from Run and the peak printed.
+ * memory past 2 GiB and within 4 GiB, its last frame cut at mid-height in the 3D view (without
+ * WebGPU the viewer's note why it shows none), the page saved as `tall-slab-<name>.png`, the wall
+ * time from Run and the peak printed.
  */
 async function runTallSlab(
   browser: Browser,
@@ -178,7 +130,7 @@ async function runTallSlab(
       await expect(page.locator('.result-note')).toContainText('WebGPU is not available')
     } else {
       const viewer = page.locator('.viewer')
-      await expect(viewer).toHaveAttribute('data-drawn-slice', `z:${String(height / 2)}`)
+      await expect(viewer).toHaveAttribute('data-drawn-slice', `3d:z:${String(height / 2)}:below`)
       const last = new RegExp(`@${String(TALL_MINUTES)}(\\s|$)`)
       await expect(viewer).toHaveAttribute('data-drawn', last)
     }
@@ -199,7 +151,7 @@ async function runTallSlab(
 test('the_tall_slab_runs_in_chromium', async () => {
   const info = test.info()
   test.setTimeout(300_000 + TALL_MINUTES * 60_000)
-  const { browser, adapter } = await launchChromium()
+  const { browser, adapter } = await launchChromium(adapterPage())
   try {
     await runTallSlab(browser, 'chromium', adapter, info)
   } finally {
@@ -213,7 +165,7 @@ test('the_tall_slab_runs_in_firefox', async () => {
   test.setTimeout(300_000 + TALL_MINUTES * 60_000)
   const browser = await firefox.launch()
   try {
-    await runTallSlab(browser, 'firefox', await adapterOf(browser), info)
+    await runTallSlab(browser, 'firefox', await adapterOf(browser, adapterPage()), info)
   } finally {
     await browser.close()
   }

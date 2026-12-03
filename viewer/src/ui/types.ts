@@ -70,3 +70,13 @@ export interface ViewerStatus {
   /** Something is loading, or the screen is behind what is asked for. */
   busy: boolean
 }
+
+/** The marker of a pinned point over a panel's canvas, CSS px of the canvas. */
+export interface Marker {
+  n: number
+  at: [number, number]
+  /** A 3D point off the plane of the slice. */
+  off?: boolean
+  /** A 3D point hidden behind the surface of the 3D view. */
+  behind?: boolean
+}

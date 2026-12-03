@@ -55,8 +55,9 @@ export async function bundleSite(site: string): Promise<void> {
 
 /**
  * Runs the slab on `page`, the live page opened with `?scene=slab3d`, for `minutes`, and waits
- * for its first frame (the output time 0) to be drawn on its slice: the milliseconds from Run to
- * that frame on the screen, which take the mesh, the flow and the setup in the browser build.
+ * for its first frame (the output time 0) to be drawn in the 3D view, cut at its slice, as the
+ * live page opens a slab: the milliseconds from Run to that frame on the screen, which take the
+ * mesh, the flow and the setup in the browser build.
  */
 export async function slabFirstFrame(page: Page, minutes: number): Promise<number> {
   await expect(page.locator('#scene-slab3d')).toBeChecked()
@@ -82,7 +83,7 @@ export async function slabFirstFrame(page: Page, minutes: number): Promise<numbe
     await drawn
     return performance.now() - start
   })
-  await expect(viewer).toHaveAttribute('data-drawn-slice', /^z:/)
+  await expect(viewer).toHaveAttribute('data-drawn-slice', /^3d:z:/)
   return ms
 }
 

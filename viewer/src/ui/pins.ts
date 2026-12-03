@@ -119,6 +119,43 @@ export function pinsFromUrl(
   }
 }
 
+/** The steps of 0.1 um `pointOnMesh` takes at most. */
+const MOST_STEPS = 200
+
+/**
+ * The point of a 3D mesh's surface at `p` (um), seen along `ray` (a unit vector from the eye), as
+ * a pin keeps it: rounded to 0.1 um as the URL holds it, and on the mesh (`onMesh`). A point read
+ * from the GPU lies on the surface to within its depth's precision, a little outside as often as
+ * inside, and so may its rounding: it is stepped into the mesh along the ray by 0.1 um, rounded
+ * at each step, until `onMesh` takes it; undefined when none within `reach` um does.
+ */
+export function pointOnMesh(
+  p: readonly [number, number, number],
+  ray: readonly [number, number, number],
+  onMesh: (um: Point) => boolean,
+  reach: number,
+): Point | undefined {
+  const steps = Math.min(Math.ceil(reach / 0.1), MOST_STEPS)
+  const round = (v: number) => {
+    const r = Math.round(v * 10) / 10
+    return r === 0 ? 0 : r
+  }
+  let last = ''
+  for (let k = 0; k <= steps; k++) {
+    const q: Point = [
+      round(p[0] + 0.1 * k * ray[0]),
+      round(p[1] + 0.1 * k * ray[1]),
+      round(p[2] + 0.1 * k * ray[2]),
+    ]
+    // a step along an oblique ray may round to the point before it
+    const key = q.join()
+    if (key === last) continue
+    last = key
+    if (onMesh(q)) return q
+  }
+  return undefined
+}
+
 /** A point as the time courses know it: a point elsewhere under the same number is another. */
 export function pinKey(pin: Pin): string {
   return `${String(pin.n)}@${pin.um.map(String).join(',')}`

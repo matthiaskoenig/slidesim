@@ -64,6 +64,8 @@ export class SliceFrame {
     private readonly device: GPUDevice,
     private readonly context: GPUCanvasContext,
     size: { width: number; height: number },
+    /** The names of the mesh's tags (style.ts `tagNamesOf`), which their colours depend on. */
+    private readonly names: readonly string[],
   ) {
     configure(context, device)
     const format = canvasFormat()
@@ -136,7 +138,7 @@ export class SliceFrame {
         outline.layer = this.lines.layer(
           buffer,
           identity(outline.capacity),
-          tagStyles(name),
+          tagStyles(name, this.names),
           outline.args,
         )
       }
@@ -157,7 +159,14 @@ export class SliceFrame {
     this.gpuOutlines = tags.flatMap((name) => {
       const outline = slicer.outline(name)
       if (!outline) return []
-      return [this.lines.layer(outline.positions, slicer.identity, tagStyles(name), outline.args)]
+      return [
+        this.lines.layer(
+          outline.positions,
+          slicer.identity,
+          tagStyles(name, this.names),
+          outline.args,
+        ),
+      ]
     })
   }
 

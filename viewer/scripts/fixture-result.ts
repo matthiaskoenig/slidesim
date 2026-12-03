@@ -159,14 +159,26 @@ export function box3dCells(x: number, y: number, z: number, t: number): number {
 export interface Box3dOptions {
   /** Cubes per side: `6 n^3` tetrahedra on `(n + 1)^3` vertices. */
   n: number
-  /** Cubes along z instead of `n`: a slab of `6 n^2 nz` tetrahedra, `nz BOX3D_SIDE / n` high. */
+  /** Cubes along z instead of `n`: a slab of `6 n^2 nz` tetrahedra, `nz side / n` high. */
   nz?: number
   /** Turned about the vertical axis through the box's centre by this angle, radians. */
   turn?: number
+  /** The side of the box along x and y, um (`BOX3D_SIDE`, else). */
+  side?: number
+  /**
+   * The cubes left out, a cavity: those of indices `from[a] <= index < to[a]` on each axis `a`
+   * (the cube `(i, j, k)` spans `[i, i + 1] side / n` along x, and so on).
+   */
+  hollow?: { from: [number, number, number]; to: [number, number, number] }
   /** The output times in s. */
   times: number[]
   /** The number of times written. */
   written: number
+  /**
+   * More tags of the faces, each `box3dWall` at its plane `x = i L / n` (`i` 0 to `n`; inside
+   * the cube for 0 < i < n), with the others sorted by name.
+   */
+  walls?: { name: string; i: number }[]
 }
 
 /**
@@ -179,17 +191,18 @@ export function box3dMesh(
   n: number,
   nz = n,
   turn = 0,
+  side = BOX3D_SIDE,
 ): {
   vertices: Float64Array
   cells: Uint32Array
   centroids: Float64Array
 } {
   const m = n + 1
-  const h = BOX3D_SIDE / n
+  const h = side / n
   const V = m * m * (nz + 1)
   const N = 6 * n * n * nz
   const vertices = new Float64Array(3 * V)
-  const [cos, sin, c0] = [Math.cos(turn), Math.sin(turn), BOX3D_SIDE / 2]
+  const [cos, sin, c0] = [Math.cos(turn), Math.sin(turn), side / 2]
   for (let k = 0; k <= nz; k++) {
     for (let j = 0; j < m; j++) {
       for (let i = 0; i < m; i++) {
@@ -239,22 +252,29 @@ export function box3dMesh(
 
 /**
  * Writes the store `<dir>/result.zarr` of a 3D result (replacing one there) and returns its
- * path: the cube `[0, BOX3D_SIDE]^3` um in `n^3` cubes, each 6 Kuhn tetrahedra (the paths from
+ * path: the cube `[0, BOX3D_SIDE]^3` um (`side` along x and y, `nz side / n` high) in `n^3`
+ * cubes (but those of `hollow`), each 6 Kuhn tetrahedra (the paths from
  * its lowest corner to its highest along the axes in each order, of positive volume), the
  * vertex `(i, j, k)` numbered `i + (n + 1) (j + (n + 1) k)`; the fields `S` and `P`
  * (`box3dField` at the vertices), the cell value `protein` per tetrahedron (`box3dCells` at its
  * centroid), the tag of the tetrahedra `tissue` (all) and the tags of the faces `portal_wall`
- * (x = 0) and `central_wall` (x = BOX3D_SIDE). `n = 70` gives 2,058,000 tetrahedra.
+ * (x = 0) and `central_wall` (x = BOX3D_SIDE), and the `walls` asked for. `n = 70` gives 2,058,000
+ * tetrahedra.
  */
+/** The tags of every store of `fixtureBox3d`, besides its `walls`. */
+export const BOX3D_TAGS: readonly string[] = ['central_wall', 'portal_wall', 'tissue']
+
 export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
-  const { n, times, written, nz = n, turn = 0 } = options
+  const { n, times, written, nz = n, turn = 0, side = BOX3D_SIDE, walls = [], hollow } = options
   if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
     throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
   }
-  const { vertices, cells, centroids } = box3dMesh(n, nz, turn)
+  const box = box3dMesh(n, nz, turn, side)
+  const { vertices } = box
+  const { cells, centroids } = hollow ? without(box, n, hollow) : box
   const m = n + 1
   const V = m * m * (nz + 1)
-  const N = 6 * n * n * nz
+  const N = cells.length / 4
   const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
   return writeStore(dir, {
     dimension: 3,
@@ -265,7 +285,8 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       { name: 'central_wall', facets: box3dWall(n, n, nz) },
       { name: 'portal_wall', facets: box3dWall(n, 0, nz) },
       { name: 'tissue', cells: Uint32Array.from({ length: N }, (_, i) => i) },
-    ],
+      ...walls.map(({ name, i }) => ({ name, facets: box3dWall(n, i, nz) })),
+    ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
     times,
     written,
     cellElement: element,
@@ -287,6 +308,32 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       return out
     },
   })
+}
+
+/**
+ * The cells of `box3dMesh` (`n` cubes along x and y) and their centroids without those of the
+ * cubes of `hollow` (`Box3dOptions`).
+ */
+function without(
+  mesh: { cells: Uint32Array; centroids: Float64Array },
+  n: number,
+  hollow: NonNullable<Box3dOptions['hollow']>,
+): { cells: Uint32Array; centroids: Float64Array } {
+  const kept: number[] = []
+  for (let c = 0; c < mesh.cells.length / 4; c++) {
+    // six tetrahedra per cube, the cubes by i, then j, then k
+    const cube = Math.floor(c / 6)
+    const at = [cube % n, Math.floor(cube / n) % n, Math.floor(cube / (n * n))]
+    const out = at.every((x, a) => x >= (hollow.from[a] ?? 0) && x < (hollow.to[a] ?? 0))
+    if (!out) kept.push(c)
+  }
+  const cells = new Uint32Array(4 * kept.length)
+  const centroids = new Float64Array(3 * kept.length)
+  kept.forEach((c, k) => {
+    cells.set(mesh.cells.subarray(4 * c, 4 * c + 4), 4 * k)
+    centroids.set(mesh.centroids.subarray(3 * c, 3 * c + 3), 3 * k)
+  })
+  return { cells, centroids }
 }
 
 /**

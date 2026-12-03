@@ -55,6 +55,16 @@ const EDGE_BYTES = 4 * 16 + 4 * 8 + 2 * 8 * 4
 /** A value below which is missing (slice.wgsl `MISSING_BELOW`): what NaN is uploaded as. */
 const MISSING = -3e38
 
+/** The values as the GPU takes them: f32, NaN or infinite as `MISSING`. */
+export function sliceInputs(data: Float64Array): Float32Array<ArrayBuffer> {
+  const values = new Float32Array(data.length)
+  for (let k = 0; k < data.length; k++) {
+    const v = data[k] ?? NaN
+    values[k] = Number.isFinite(v) ? v : MISSING
+  }
+  return values
+}
+
 type Pipeline =
   'slice' | 'finish' | 'edges' | 'edgeSizes' | 'nodal' | 'cells' | 'facetKeys' | 'facetEmit'
 
@@ -102,8 +112,12 @@ export class GpuSlicer {
   readonly pipelines: Record<Pipeline, GPUComputePipeline>
   samples!: GPUBuffer
   tets!: GPUBuffer
+  /**
+   * The vertices, `[V, 3]` f32 relative to `centre`: what the slice cuts, and what the 3D view's
+   * surface is drawn from.
+   */
+  readonly coords: GPUBuffer
   private readonly count: number
-  private readonly coords: GPUBuffer
   private readonly cells: GPUBuffer
   private readonly params: GPUBuffer
   private readonly readback: GPUBuffer
@@ -630,7 +644,7 @@ export class GpuSliceColours {
   values: GPUBuffer
   mode: GpuSliceMode = 'nodal'
   private readonly params: GPUBuffer
-  private inputs: GPUBuffer | undefined
+  private input: GPUBuffer | undefined
   private groups: Partial<Record<GpuSliceMode, GPUBindGroup>> = {}
   /** The slicer's version and generation the values are of; dirty: values or range changed. */
   private version = -1
@@ -655,25 +669,33 @@ export class GpuSliceColours {
 
   /** The values (`[V]` nodal, or `[N]` one per tetrahedron), normalised to `range`. */
   set(mode: GpuSliceMode, data: Float64Array, range: readonly [number, number]): void {
-    const values = new Float32Array(data.length)
-    for (let k = 0; k < data.length; k++) {
-      const v = data[k] ?? NaN
-      values[k] = Number.isFinite(v) ? v : MISSING
-    }
+    this.setInputs(mode, sliceInputs(data), range)
+  }
+
+  /** The values as `sliceInputs` makes them, normalised to `range`. */
+  setInputs(mode: GpuSliceMode, values: Float32Array, range: readonly [number, number]): void {
     const { device } = this.slicer
     const bytes = Math.max(values.byteLength, 16)
-    if (!this.inputs || this.inputs.size < bytes) {
-      this.inputs?.destroy()
-      this.inputs = device.createBuffer({
+    if (!this.input || this.input.size < bytes) {
+      this.input?.destroy()
+      this.input = device.createBuffer({
         label: 'slice inputs',
         size: bytes,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       })
       this.groups = {}
     }
-    device.queue.writeBuffer(this.inputs, 0, values)
+    device.queue.writeBuffer(this.input, 0, values as Float32Array<ArrayBuffer>)
     this.mode = mode
     this.setRange(range)
+  }
+
+  /**
+   * The values as set, per vertex or per tetrahedron (f32, missing below `MISSING`): the 3D
+   * view's surface reads them as they are. A new buffer after a set of more values.
+   */
+  get inputs(): GPUBuffer | undefined {
+    return this.input
   }
 
   /** The range the values are normalised to. */
@@ -698,7 +720,7 @@ export class GpuSliceColours {
   encode(encoder: GPUCommandEncoder): boolean {
     const grew = this.version !== this.slicer.version
     if (grew) this.allocate()
-    if (!this.stale || !this.inputs) return grew
+    if (!this.stale || !this.input) return grew
     const { slicer } = this
     const gp = new ArrayBuffer(16)
     new Float32Array(gp, 0, 2).set([this.range[0], this.range[1] - this.range[0]])
@@ -709,7 +731,7 @@ export class GpuSliceColours {
       [3, slicer.args],
       nodal ? [5, slicer.samples] : [6, slicer.tets],
       [8, this.params],
-      [9, this.inputs],
+      [9, this.input],
       [10, this.values],
     ]))
     const pass = encoder.beginComputePass({ label: 'slice values' })
@@ -729,7 +751,7 @@ export class GpuSliceColours {
 
   destroy(): void {
     this.values.destroy()
-    this.inputs?.destroy()
+    this.input?.destroy()
     this.params.destroy()
   }
 

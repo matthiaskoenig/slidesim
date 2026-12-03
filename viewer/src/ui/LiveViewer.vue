@@ -1,9 +1,9 @@
 <!--
   The viewer in live mode: the live panel beside the viewer of the newest run which reached its
   mesh (its frames appear as they are computed, the time bar covering those so far; a 3D slab on
-  its slice). Before the first run, and after one which failed without a mesh, the viewer's
-  place says what is going on. The runs, the simulation worker and the isolation are those of
-  `useLiveRuns` (live/run.ts).
+  its slice or in the 3D view). Before the first run, and after one which failed without a mesh,
+  the viewer's place says what is going on. The runs, the simulation worker and the isolation are
+  those of `useLiveRuns` (live/run.ts).
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
@@ -26,6 +26,12 @@ const props = defineProps<{
   pins?: string | undefined
   /** The slice of a 3D run (`z:37.5`): the viewer of each run starts on it. */
   slice?: string | undefined
+  /** The view of a 3D run (`3d`, else the 2D slice), its mode, camera, clip and side kept. */
+  view?: string | undefined
+  mode?: string | undefined
+  cam?: string | undefined
+  clip?: string | undefined
+  side?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -36,6 +42,15 @@ const emit = defineEmits<{
   pins: [pins: string]
   /** The user moved the slice of a 3D run. */
   slice: [slice: string]
+  /**
+   * The user chose the view of a 3D run, its mode, clip or side, or moved its camera (empty: the
+   * default view; also when another scene is chosen, whose mesh is another).
+   */
+  view: [view: string]
+  mode: [mode: string]
+  cam: [cam: string]
+  clip: [clip: string]
+  side: [side: string]
   /** The user chose another scene: as `?scene=` takes it, empty for the 2D lobule. */
   scene: [scene: string]
 }>()
@@ -65,6 +80,7 @@ watch(
   (next) => (scene.value = sceneOf(next)),
 )
 function chooseScene(next: SceneId): void {
+  if (next !== scene.value && props.cam) emit('cam', '')
   scene.value = next
   emit('scene', isSlab(next) ? next : '')
 }
@@ -94,9 +110,19 @@ onBeforeUnmount(() => {
         :vars="vars"
         :pins="pins"
         :slice="slice"
+        :view="view"
+        :mode="mode"
+        :cam="cam"
+        :clip="clip"
+        :side="side"
         @vars="(v) => emit('vars', v)"
         @pins="(p) => emit('pins', p)"
         @slice="(s) => emit('slice', s)"
+        @view="(v) => emit('view', v)"
+        @mode="(m) => emit('mode', m)"
+        @cam="(c) => emit('cam', c)"
+        @clip="(c) => emit('clip', c)"
+        @side="(s) => emit('side', s)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

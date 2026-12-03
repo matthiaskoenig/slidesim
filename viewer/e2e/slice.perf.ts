@@ -9,28 +9,15 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium, expect, test, type Browser } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
+import { launchChromium } from './gpu-browser'
 
 const N = 55
 /** The slider moves measured, and the gate on their median, ms. */
 const MOVES = 21
 const GATE_MS = 100
-
-const HARDWARE = [
-  '--enable-unsafe-webgpu',
-  '--enable-features=Vulkan',
-  '--use-angle=vulkan',
-  '--ignore-gpu-blocklist',
-]
-const SWIFTSHADER = [
-  '--enable-unsafe-webgpu',
-  '--use-webgpu-adapter=swiftshader',
-  '--use-angle=swiftshader',
-  '--enable-features=Vulkan',
-  '--use-vulkan=swiftshader',
-]
 
 let dir: string
 let server: Served
@@ -47,33 +34,11 @@ test.afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-/** The adapter of a browser's WebGPU: `vendor architecture`, `fallback` when it is one. */
-async function adapterOf(browser: Browser, baseURL: string): Promise<string | undefined> {
-  const page = await browser.newPage()
-  await page.goto(`${baseURL}/e2e/harness/slice.html`)
-  const info = await page.evaluate(async () => {
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
-    if (!adapter) return undefined
-    const { vendor, architecture } = adapter.info
-    return { vendor, architecture, fallback: adapter.info.isFallbackAdapter }
-  })
-  await page.close()
-  if (!info) return undefined
-  return `${info.vendor} ${info.architecture}${info.fallback ? ' (fallback)' : ''}`
-}
-
 test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) => {
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   // the machine's GPU, else SwiftShader
-  const forced = process.env.SLIDESIM_PERF_BACKEND === 'swiftshader'
-  let browser = await chromium.launch({ args: forced ? SWIFTSHADER : HARDWARE })
-  let adapter = await adapterOf(browser, base)
-  if (!forced && (!adapter || /swiftshader|fallback/.test(adapter))) {
-    await browser.close()
-    browser = await chromium.launch({ args: SWIFTSHADER })
-    adapter = await adapterOf(browser, base)
-  }
+  const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     const errors: string[] = []
@@ -121,7 +86,7 @@ test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) 
         `median ${median.toFixed(1)} ms, p90 ${p90.toFixed(1)} ms, all ${all}`,
     )
     expect(errors).toEqual([])
-    if (adapter && !/swiftshader|fallback/.test(adapter)) expect(median).toBeLessThan(GATE_MS)
+    if (hardware) expect(median).toBeLessThan(GATE_MS)
     else console.log(`not gated: the ${String(GATE_MS)} ms are those of a GPU`)
   } finally {
     await browser.close()

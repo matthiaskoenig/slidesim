@@ -25,15 +25,17 @@ import { colormaps, type ColormapName } from './colormap'
 import {
   canvasFormat,
   configure,
-  currentDevice,
   releaseDevice,
+  SAMPLES,
   shareDevice,
+  storage,
   watchSize,
   WebGPUUnavailableError,
 } from './device'
+import { FrameLoop } from './frame-loop'
 import { bounds, hasTag, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
-import { MeshPass, source } from './mesh-pass'
+import { MeshPass } from './mesh-pass'
 import { SlideLoader, type SlideState } from './slide-loader'
 import {
   DEFAULT_SLIDE_DISPLAY,
@@ -42,7 +44,7 @@ import {
   tileKey,
   type SlideDisplay,
 } from './slide-pass'
-import { EDGE_STYLE, SLICE_EDGE_STYLE, tagStyles } from './style'
+import { EDGE_STYLE, SLICE_EDGE_STYLE, tagNamesOf, tagStyles } from './style'
 import { View } from './view'
 
 export type ValueKind = 'nodal' | 'element'
@@ -116,10 +118,6 @@ export interface Renderer {
 
 export { WebGPUUnavailableError }
 
-/** The samples per pixel. */
-const SAMPLES = 4
-/** How long a failed slice waits to tell a lost device (whose restore draws again), ms. */
-const LOSS_WAIT_MS = 1000
 /** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
 export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
 
@@ -136,7 +134,7 @@ export async function createRenderer(canvas: HTMLCanvasElement): Promise<Rendere
   }
   const renderer = new WebGPURenderer(context)
   try {
-    renderer.build(device)
+    renderer.start(device)
     await renderer.watch(canvas)
   } catch (error) {
     // what it holds goes, the shared device's count with it
@@ -207,14 +205,29 @@ class WebGPURenderer implements Renderer {
     resize: new Set(),
     sliced: new Set(),
   }
-  private waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
-  /** Set when a lost device could not be restored: draws reject with it. */
-  private failed: Error | undefined
-  private frame: number | undefined
+  /** The frames, their requests and the restore of a lost device. */
+  private readonly loop: FrameLoop = new FrameLoop({
+    build: (device) => {
+      this.build(device)
+    },
+    render: () => {
+      this.render()
+    },
+    lost: () => {
+      this.gpu = undefined
+      this.emit('lost')
+    },
+    restored: () => {
+      this.emit('restored')
+    },
+  })
   private unwatch: (() => void) | undefined
-  private destroyed = false
 
   constructor(private readonly context: GPUCanvasContext) {}
+
+  private get destroyed(): boolean {
+    return this.loop.destroyed
+  }
 
   setMesh(mesh: Mesh): void {
     this.mesh = mesh
@@ -345,19 +358,7 @@ class WebGPURenderer implements Renderer {
   }
 
   draw(): Promise<void> {
-    if (this.destroyed) return Promise.resolve()
-    if (this.failed) return Promise.reject(this.failed)
-    const done = new Promise<void>((resolve, reject) => this.waiting.push({ resolve, reject }))
-    this.schedule()
-    return done
-  }
-
-  /** A frame on the next animation frame (calls coalesce), for the draws waiting. */
-  private schedule(): void {
-    this.frame ??= requestAnimationFrame(() => {
-      this.frame = undefined
-      this.render()
-    })
+    return this.loop.draw()
   }
 
   on(event: RendererEvent, fn: () => void): () => void {
@@ -367,11 +368,9 @@ class WebGPURenderer implements Renderer {
 
   destroy(): void {
     if (this.destroyed) return
-    this.destroyed = true
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame)
+    this.loop.destroy()
     this.unwatch?.()
     this.loader?.stop()
-    for (const { resolve } of this.waiting.splice(0)) resolve()
     const gpu = this.gpu
     this.gpu = undefined
     this.context.unconfigure()
@@ -380,8 +379,13 @@ class WebGPURenderer implements Renderer {
     releaseDevice()
   }
 
-  /** Builds what lives on `device` from the state, and watches for its loss. */
-  build(device: GPUDevice): void {
+  /** Builds on `device` and watches for its loss (the frame loop restores a lost one). */
+  start(device: GPUDevice): void {
+    this.loop.start(device)
+  }
+
+  /** Builds what lives on `device` from the state. */
+  private build(device: GPUDevice): void {
     configure(this.context, device)
     const format = canvasFormat()
     const gpu: Gpu = {
@@ -397,9 +401,6 @@ class WebGPURenderer implements Renderer {
     gpu.mesh.setColormap(colormaps[this.colormap])
     this.gpu = gpu
     this.uploadMesh(gpu)
-    void device.lost.then((info) => {
-      this.lost(device, info)
-    })
   }
 
   /** Follows the canvas size: the backing store in device px, the view in CSS px. */
@@ -463,7 +464,7 @@ class WebGPURenderer implements Renderer {
       const slicer = shareSlicer(gpu.device, mesh)
       // a plane overtaken by a newer one is drawn while that one is sliced
       const off = slicer.onSettled(() => {
-        if (!this.destroyed && this.gpu === gpu) this.schedule()
+        if (!this.destroyed && this.gpu === gpu) this.loop.schedule()
       })
       gpu.slice = { mesh, slicer, colours: slicer.colours(), version: -1, off }
       this.bindSlice(gpu)
@@ -542,7 +543,7 @@ class WebGPURenderer implements Renderer {
         pairs = outline(mesh, name)
         this.outlines.set(name, pairs)
       }
-      gpu.tags.set(name, gpu.lines.layer(positions, pairs, tagStyles(name)))
+      gpu.tags.set(name, gpu.lines.layer(positions, pairs, tagStyles(name, tagNamesOf(mesh))))
     }
   }
 
@@ -570,7 +571,7 @@ class WebGPURenderer implements Renderer {
       const layer = gpu.lines.layer(
         outline.positions,
         slicer.identity,
-        tagStyles(name),
+        tagStyles(name, this.mesh ? tagNamesOf(this.mesh) : []),
         outline.args,
       )
       gpu.tags.set(name, layer)
@@ -589,10 +590,10 @@ class WebGPURenderer implements Renderer {
       // the frame of this plane waits for its slice to settle
       slice.slicer.sliceTo(plane).then(
         () => {
-          if (!this.destroyed && this.gpu === gpu) this.schedule()
+          if (!this.destroyed && this.gpu === gpu) this.loop.schedule()
         },
         (error: unknown) => {
-          this.sliceFailed(gpu, error)
+          this.loop.sliceFailed(gpu.device, error)
         },
       )
       // a frame of another axis would show its slice under this plane's picture axes
@@ -604,7 +605,7 @@ class WebGPURenderer implements Renderer {
       this.emit('sliced')
     }
     // the draws asked for are of the plane asked for: an interim frame resolves none
-    const done = interim ? [] : this.waiting.splice(0)
+    const done = interim ? [] : this.loop.take()
     // far from the origin, the vertices are uploaded again relative to the view (view.ts); a
     // slice's points are relative to the plane's centre, the origin, and stay
     if (!slice && this.view.recentre() && this.mesh) {
@@ -657,75 +658,7 @@ class WebGPURenderer implements Renderer {
     }
     pass.end()
     gpu.device.queue.submit([encoder.finish()])
-    gpu.device.queue.onSubmittedWorkDone().then(
-      () => {
-        for (const { resolve } of done) resolve()
-      },
-      () => {
-        // the device went: these draws are done by the one after the restore
-        this.waiting.push(...done)
-      },
-    )
-  }
-
-  /**
-   * A slice failed: by the loss of the device (the restore draws again), or else the draws asked
-   * for until then fail with the error, and it is reported. Draws asked for after the failure
-   * (of a later plane) are left to their own frames.
-   */
-  private sliceFailed(gpu: Gpu, error: unknown): void {
-    const failed = this.waiting.splice(0)
-    const lost = gpu.device.lost.then(() => true)
-    const alive = new Promise<boolean>((done) => {
-      setTimeout(() => {
-        done(false)
-      }, LOSS_WAIT_MS)
-    })
-    void Promise.race([lost, alive]).then((isLost) => {
-      if (this.destroyed) {
-        // as destroy() ends the draws waiting
-        for (const { resolve } of failed) resolve()
-        return
-      }
-      if (isLost || this.gpu !== gpu) {
-        // drawn again on the restored device, as the draws asked for while it is lost
-        this.waiting.unshift(...failed)
-        this.schedule()
-        return
-      }
-      const failure = error instanceof Error ? error : new Error(String(error))
-      console.error(`The slice of the mesh failed: ${failure.message}`)
-      for (const { reject } of failed) reject(failure)
-    })
-  }
-
-  /** The device is gone: a new one, built from the state, then drawn again. */
-  private lost(device: GPUDevice, info: GPUDeviceLostInfo): void {
-    if (this.destroyed || this.gpu?.device !== device) return
-    this.gpu = undefined
-    console.warn(`WebGPU device lost (${info.reason}): ${info.message}`)
-    this.emit('lost')
-    void this.restore()
-  }
-
-  private async restore(): Promise<void> {
-    for (const delay of [0, 250, 1000, 2000, 4000]) {
-      await new Promise((done) => setTimeout(done, delay))
-      if (this.destroyed) return
-      try {
-        this.build(await currentDevice())
-      } catch (error) {
-        console.warn('WebGPU device not restored yet:', error)
-        continue
-      }
-      this.emit('restored')
-      // drawn again, with the draws asked for while it was lost
-      void this.draw()
-      return
-    }
-    this.failed = new Error('WebGPU device lost and not restored: reload the page')
-    console.error(this.failed.message)
-    for (const { reject } of this.waiting.splice(0)) reject(this.failed)
+    void this.loop.submitted(gpu.device, done)
   }
 
   private emit(event: RendererEvent): void {
@@ -754,15 +687,4 @@ function destroyGpu(gpu: Gpu): void {
   gpu.triangles?.destroy()
   gpu.target?.destroy()
   gpu.mesh.destroy()
-}
-
-/** A storage buffer holding `data`. */
-function storage(device: GPUDevice, label: string, data: Float32Array | Uint32Array): GPUBuffer {
-  const buffer = device.createBuffer({
-    label,
-    size: Math.max(data.byteLength, 4),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  })
-  device.queue.writeBuffer(buffer, 0, source(data))
-  return buffer
 }
