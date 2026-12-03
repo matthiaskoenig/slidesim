@@ -2072,6 +2072,37 @@ test.describe('the iso mode', () => {
     await settled(page)
   })
 
+  test('iso levels close together are labelled on the bar of the legend', async ({ page }) => {
+    await open3d(page, boxUrl, '&mode=iso&iso=2.002,2,2.001')
+    await isoDrawn(page, [2.002, 2, 2.001])
+    const legend = page.locator('.legend').first()
+    await expect(legend.locator('.iso-mark')).toHaveCount(3)
+    // one place on the bar: each mark labelled by its field's number, in their order on the bar,
+    // apart, over the bar and within it
+    const labels = legend.locator('.iso-label-tick')
+    await expect(labels).toHaveText(['2', '3', '1'])
+    const bar = await legend.locator('.bar').boundingBox()
+    const boxes = await Promise.all([0, 1, 2].map((k) => labels.nth(k).boundingBox()))
+    for (const [k, box] of boxes.entries()) {
+      expect(box).not.toBeNull()
+      if (!box || !bar) continue
+      expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
+      expect(box.x).toBeGreaterThanOrEqual(bar.x)
+      expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width)
+      const before = boxes[k - 1]
+      if (before) expect(box.x).toBeGreaterThanOrEqual(before.x + before.width)
+    }
+    await expect(labels.first()).toHaveAttribute('title', /^Iso level 2: 2\.00\smM$/)
+    // levels apart: the marks alone
+    await isoInput(page, 2).fill('5')
+    await isoInput(page, 2).press('Enter')
+    await isoInput(page, 3).fill('1')
+    await isoInput(page, 3).press('Enter')
+    await isoDrawn(page, [2.002, 5, 1])
+    await expect(legend.locator('.iso-mark')).toHaveCount(3)
+    await expect(labels).toHaveCount(0)
+  })
+
   test('an edited level stays in units when the range changes', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=iso')
     await isoDrawn(page, [0.9, 1.8, 2.7])

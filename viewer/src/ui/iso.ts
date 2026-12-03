@@ -78,6 +78,41 @@ export function levelText(v: number): string {
   return String(v)
 }
 
+/**
+ * The places of labels `gap` apart at least for marks at `xs` (in their order), within `lo` and
+ * `hi`: each at its mark, or a run of labels which would touch centred on the mean of its marks.
+ */
+export function spreadLabels(xs: readonly number[], gap: number, lo: number, hi: number): number[] {
+  /** Runs of labels: the first one's place, how many, the sum of their marks. */
+  let runs = xs.map((x) => ({ start: x, n: 1, sum: x }))
+  for (let merged = true; merged;) {
+    merged = false
+    const out: typeof runs = []
+    for (const run of runs) {
+      const last = out.at(-1)
+      if (last && last.start + last.n * gap > run.start) {
+        const n = last.n + run.n
+        const sum = last.sum + run.sum
+        out[out.length - 1] = { start: sum / n - ((n - 1) / 2) * gap, n, sum }
+        merged = true
+      } else {
+        out.push(run)
+      }
+    }
+    runs = out
+  }
+  const places = runs.flatMap((run) => Array.from({ length: run.n }, (_, k) => run.start + k * gap))
+  // within the bounds, still apart
+  for (let k = 0; k < places.length; k++) {
+    places[k] = Math.max(places[k] ?? lo, lo, k > 0 ? (places[k - 1] ?? lo) + gap : lo)
+  }
+  for (let k = places.length - 1; k >= 0; k--) {
+    const next = places[k + 1]
+    places[k] = Math.min(places[k] ?? hi, hi, next === undefined ? hi : next - gap)
+  }
+  return places
+}
+
 /** The span of each array of values already seen. */
 const extents = new WeakMap<Float64Array, [number, number] | undefined>()
 

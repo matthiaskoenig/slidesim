@@ -10,6 +10,7 @@ import {
   isoShown,
   levelText,
   parseIso,
+  spreadLabels,
   takeLevels,
   untaken,
   valuesExtent,
@@ -58,6 +59,26 @@ describe('the levels of the iso-surfaces', () => {
     expect(formatFixed(0.00012345, 3)).toBe('0.000123')
     expect(formatFixed(9.996, 3)).toBe('10.0')
     expect([12345, -12345, 0.00012345].map(levelText)).toEqual(['12345', '-12345', '0.00012345'])
+  })
+})
+
+describe('the labels of the levels on the bar', () => {
+  it('sit at their marks when apart', () => {
+    expect(spreadLabels([10, 50, 90], 12, 6, 194)).toEqual([10, 50, 90])
+  })
+
+  it('are spread around the mean of marks which collide, apart by the gap', () => {
+    expect(spreadLabels([100, 100.5, 101], 12, 6, 194)).toEqual([88.5, 100.5, 112.5])
+    // two which touch, the third apart
+    expect(spreadLabels([20, 22, 150], 12, 6, 194)).toEqual([15, 27, 150])
+    // a run which pushes into the next mark takes it in, around the mean of the three (53.3)
+    const run = spreadLabels([50, 50, 60], 12, 0, 200)
+    for (const [k, x] of [41.33, 53.33, 65.33].entries()) expect(run[k]).toBeCloseTo(x, 2)
+  })
+
+  it('stay within the bounds, apart', () => {
+    expect(spreadLabels([195, 196, 197], 12, 6, 194)).toEqual([170, 182, 194])
+    expect(spreadLabels([0, 0.1, 0.2], 12, 6, 194)).toEqual([6, 18, 30])
   })
 })
 
