@@ -1343,7 +1343,7 @@ test.describe('the 3D renderer: iso-surfaces', () => {
 
   test('the frames go on while the table of the average is made', async ({ page }) => {
     // the worker of the average's table held until the test lets it go
-    let release = () => undefined as void
+    let release: (() => void) | undefined
     const held = new Promise<void>((done) => {
       release = done
     })
@@ -1375,7 +1375,7 @@ test.describe('the 3D renderer: iso-surfaces', () => {
     )
     await expect.poll(frames).toBeGreaterThan(before)
     // the table there: the iso-surfaces drawn
-    release()
+    release?.()
     await page.evaluate(() => (window as unknown as { isoMode: Promise<void> }).isoMode)
     await look(page, DOWN)
     await opacity(page, 0)

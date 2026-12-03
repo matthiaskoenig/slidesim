@@ -30,7 +30,7 @@ describe('the levels of the iso-surfaces', () => {
   it('none from a span of no width: a field uniform but for its last digits', () => {
     for (const extent of [
       [0.5, 0.5],
-      [0.171305983981582, 0.17130598398158204],
+      [0.171305983981582, 0.171305983981582 * (1 + 2 ** -51)],
       [0, 0],
       [-2, -2.0000000001],
     ] as const) {

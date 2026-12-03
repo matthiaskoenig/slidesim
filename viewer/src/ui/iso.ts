@@ -41,8 +41,8 @@ export function untaken(slots: readonly IsoSlot[]): boolean {
 /**
  * The span of values whose ends differ by less than this share of their size is of no width: the
  * GPU holds the values in f32 (a share of about 1e-7), so no level between them would draw
- * anything but noise. The solvers' uniform fields differ in their last digits (0.171305983981582
- * and 0.17130598398158204).
+ * anything but noise. A solver's uniform field differs in its last bits (the GED block's SI at
+ * t = 0: 0.171305983981582 and the double after it).
  */
 export const UNIFORM_SHARE = 1e-6
 
