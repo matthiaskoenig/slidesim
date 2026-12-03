@@ -236,6 +236,16 @@ instead of the part below. A 2D result has no switch.
   field, and outline their cut on the cut face; **Edges** draws the edges of the triangles of the
   surface and of the cut, faded where they get small on the screen as on the slice, and those of
   a wall inside the mesh while its checkbox draws the wall.
+- **Pressure lines.** Of a result with a perfusion, the checkbox **Pressure lines** of the Lines
+  group draws the contour lines of its steady pressure (the P1 pressure per point, in Pa) on the
+  boundary surface and on the cut face, in every mode (faint over the volume's cloud): a thin white
+  line in a dark casing, about ten of them at round levels evenly spaced over the pressure's range
+  (multiples of 1, 2, 2.5 or 5 times a power of ten, strictly inside the range, so that a wall at
+  the lowest or the highest pressure has none along it), whose spacing the legend says ("Pressure
+  lines every 200 Pa"). A line lies at its level exactly: the pressure is linear in each
+  tetrahedron, and the lines are its levels on the faces and the cut (marching triangles). A
+  region of a constant pressure draws none. The lines are found on the graphics device: those of
+  the surface once, those of the cut again whenever the clip moves, never while the view turns.
 - **Points.** The probe reads the point of the surface or the cut face under the resting cursor; a
   click pins that point (also at opacity 0), whose time course is that of the 3D point as on the
   slice, and whose marker is drawn where it lies: hidden while the surface is in front of it, and
@@ -355,6 +365,8 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   nothing for the default, taken at the time the page opens on. Once taken, the default levels
   are in it as values, so that a link shows the same iso-surfaces at any time; setting a level
   updates it. What is not a level is shown as the default, with a note.
+- `?plines=1`: the pressure lines of the 3D view on (off without it), of a result with a
+  perfusion ([The 3D view](#the-3d-view)); turning them on or off updates it.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
   its angles in degrees (the yaw, a turn about z, within (-180, 180]; the pitch, above the horizon,
   within ±89.4) and its distance from that point (um, from a thousandth of the radius of the
@@ -371,8 +383,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=` or `?iso=` which the viewer does not
-know is said in a note over the panels and shown as the default; the URL then says what is shown.
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=` or `?plines=` which the
+viewer does not know is said in a note over the panels and shown as the default; the URL then
+says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes
@@ -399,8 +412,8 @@ chunks load beside it). A page embeds it as the viewer's page does:
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
 takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view (as the
-parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule
+`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side`, `iso` and `plines`, the 3D view (as
+the parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule
 demo's bundle, puts it in live mode, with `workers`, the kernel workers at first. It fires `open`,
 with the URL in `detail[0]`, when a store is opened from its own form, `vars`, with the variables
 in `detail[0]`,
@@ -410,9 +423,9 @@ removes one (and once at first when points of `pins` are dropped), `slice`, with
 `detail[0]`, when the user moves it (and once at first when `slice` was beyond the mesh or no
 slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user moves the time or
 pauses (and once at first when `time` was no output time: the one shown, or empty for none), and
-`view`, `mode`, `cam`, `clip`, `side` and `iso`, each with its value in `detail[0]` as its
-attribute takes it, when the user chooses the view, the mode, the clip or its side, sets an iso
-level, or moves the camera (`cam`
+`view`, `mode`, `cam`, `clip`, `side`, `iso` and `plines`, each with its value in `detail[0]` as
+its attribute takes it, when the user chooses the view, the mode, the clip or its side, sets an
+iso level, turns the pressure lines on or off, or moves the camera (`cam`
 empty: the default view; also when another store opens), and once at first for a value it does
 not know (the one shown); points, slices, times and views the page sets are shown without one.
 The element holds the viewer in an open shadow root: the page's styles do not reach it and its

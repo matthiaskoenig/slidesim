@@ -30,6 +30,7 @@ import {
   type Orbit,
   type Vec3,
 } from '../gpu3d/orbit'
+import type { PressureField } from '../gpu3d/contour-pass'
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
@@ -69,6 +70,8 @@ const props = defineProps<{
   mode: Mode3d
   /** The levels of the iso-surfaces of the iso mode, in the values' units. */
   iso: readonly number[]
+  /** The pressure and the levels of its lines, drawn; none: no pressure lines. */
+  pressureLines?: PressureField | undefined
 }>()
 
 const emit = defineEmits<{
@@ -206,6 +209,7 @@ watch(
     props.clip,
     props.side,
     props.mode,
+    props.pressureLines,
   ],
   apply,
 )
@@ -248,6 +252,8 @@ function apply(): void {
   r.setMode(props.mode)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
+  r.setPressure(props.pressureLines)
+  r.setPressureLines(props.pressureLines !== undefined)
   frame()
 }
 
@@ -269,6 +275,7 @@ function frame(): void {
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
   const mode = props.mode
   const look = lookNow()
+  const plines = props.pressureLines ? 'on' : 'off'
   meshReady
     .then(() => r.draw())
     .then(
@@ -279,6 +286,7 @@ function frame(): void {
         if (root.value) {
           root.value.dataset.cam = cam
           root.value.dataset.look = look
+          root.value.dataset.plines = plines
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso

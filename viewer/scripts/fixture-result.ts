@@ -53,19 +53,24 @@ export function flowVelocity(c: number, dimension: 2 | 3): number[] {
 
 /**
  * The steady perfusion of a mesh (`[V, dimension]` vertices, `[N, dimension + 1]` cells):
- * `flowPressure` at the vertices and `flowVelocity` in the cells.
+ * `pressure` (`flowPressure`, else) at the vertices and `flowVelocity` in the cells.
  */
-export function fixtureFlow(dimension: 2 | 3, vertices: Float64Array, cells: Uint32Array): Flow {
+export function fixtureFlow(
+  dimension: 2 | 3,
+  vertices: Float64Array,
+  cells: Uint32Array,
+  pressure: (dx: number, dy: number, dz: number) => number = flowPressure,
+): Flow {
   const V = vertices.length / dimension
   const N = cells.length / (dimension + 1)
   const origin = Array.from(vertices.subarray(0, dimension))
-  const pressure = Float64Array.from({ length: V }, (_, v) => {
+  const values = Float64Array.from({ length: V }, (_, v) => {
     const [dx = 0, dy = 0, dz = 0] = origin.map((o, k) => (vertices[dimension * v + k] ?? 0) - o)
-    return flowPressure(dx, dy, dz)
+    return pressure(dx, dy, dz)
   })
   const velocity = new Float64Array(N * dimension)
   for (let c = 0; c < N; c++) velocity.set(flowVelocity(c, dimension), dimension * c)
-  return { pressure, velocity }
+  return { pressure: values, velocity }
 }
 
 /**
@@ -253,6 +258,8 @@ export interface Box3dOptions {
   field?: (id: string, x: number, y: number, z: number, t: number) => number
   /** The steady perfusion `fixtureFlow` of the box (default: none). */
   flow?: boolean
+  /** Its pressure at (dx, dy, dz) um from the first vertex (`flowPressure`, else). */
+  pressure?: (dx: number, dy: number, dz: number) => number
   /** The vessel trees `vessels/` (default: none). */
   vessels?: Vessels
 }
@@ -385,7 +392,7 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       }
       return out
     },
-    ...(options.flow ? { flow: fixtureFlow(3, vertices, cells) } : {}),
+    ...(options.flow ? { flow: fixtureFlow(3, vertices, cells, options.pressure) } : {}),
     ...(options.vessels ? { vessels: options.vessels } : {}),
   })
 }

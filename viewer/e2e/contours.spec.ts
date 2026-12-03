@@ -7,9 +7,23 @@
 // pressure constant over a region (a wall's) gives no line in it, also with a level on its value
 // (one line, along its border); the buffers hold every segment asked for; a frame on the same
 // slice extracts nothing again, the surface's lines are extracted once.
-import { expect, test, type Page } from '@playwright/test'
-import { BOX3D_SIDE, box3dMesh, flowPressure } from '../scripts/fixture-result'
+//
+// And in the viewer (the shell on the fixture stores of flow.spec.ts): the checkbox "Pressure
+// lines" in the Lines group of the 3D view of a result with a perfusion, in the address as
+// `plines=1`, the legend's spacing; on the cut face seen from above, the lines where the levels
+// of the fixture's linear pressure lie and nowhere else, the picture as before once they are off;
+// drawn in the iso and the volume mode; none over a region of a constant pressure; a turn of the
+// view extracts nothing, a move of the clip the cut's lines; a store without a perfusion as
+// before. The review screenshots at 1280 and 390 px, light and dark.
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { PNG } from 'pngjs'
+import { BOX3D_SIDE, box3dMesh, fixtureBox3d, flowPressure } from '../scripts/fixture-result'
+import { serve, type Served } from '../scripts/serve'
 import { surfaceOf } from '../src/gpu3d/boundary'
+import { parseOrbit, project, type Orbit } from '../src/gpu3d/orbit'
 import { CONTOUR_TOL, contourLevels, marchTriangles } from '../src/gpu3d/contours'
 import { sliceTets, sliceValues, planeAxes } from '../src/slice/slice'
 import type { LinesRead } from './harness/contours'
@@ -292,4 +306,309 @@ test('the lines are extracted again for a new slice only, the surface once', asy
   const moved = await page.evaluate(() => window.contours.extractions())
   expect(moved.cut - before.cut).toBe(2)
   expect(moved.surface - before.surface).toBe(1)
+})
+
+test.describe('in the viewer', () => {
+  const N = 8
+  const TIMES = [0, 60]
+  const FROM_ABOVE = '300,300,300,-90,89.4,2400'
+  const CANVAS3D = '.mesh-view3d canvas'
+  const SCENE = '3d:z:300:below'
+  /** The fixture's pressure with a region of 300 Pa (x <= 200) and one of 700 Pa (x >= 400). */
+  const walls = (x: number) => Math.min(Math.max(300 + 2 * (x - 200), 300), 700)
+  let dir: string
+  let server: Served
+  let boxUrl: string
+  let plainUrl: string
+  let wallsUrl: string
+
+  test.beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-contours-'))
+    const box = { n: N, times: TIMES, written: TIMES.length }
+    await fixtureBox3d(join(dir, 'box'), { ...box, flow: true })
+    await fixtureBox3d(join(dir, 'plain'), box)
+    await fixtureBox3d(join(dir, 'walls'), { ...box, flow: true, pressure: (x) => walls(x) })
+    server = await serve(dir)
+    boxUrl = `${server.url}box/result.zarr`
+    plainUrl = `${server.url}plain/result.zarr`
+    wallsUrl = `${server.url}walls/result.zarr`
+  })
+
+  test.afterAll(async () => {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  /** Opens the app on `store` with `query`, and waits for the panel of S on `scene`. */
+  async function open(
+    page: Page,
+    store: string,
+    query: string,
+    scene = SCENE,
+    frame = 'field:S@0',
+  ): Promise<void> {
+    await page.goto(`/?result=${encodeURIComponent(store)}${query}`)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    await drawn(page, scene, 20_000, frame)
+  }
+
+  async function drawn(
+    page: Page,
+    scene = SCENE,
+    timeout?: number,
+    frame = 'field:S@0',
+  ): Promise<void> {
+    const viewer = page.locator('.viewer')
+    const options = timeout === undefined ? {} : { timeout }
+    await expect(viewer).toHaveAttribute('data-drawn', frame, options)
+    await expect(viewer).toHaveAttribute('data-drawn-slice', scene, options)
+    await expect(viewer).toHaveAttribute('data-busy', 'false', options)
+  }
+
+  /** Waits for a frame of the pressure lines `on`. */
+  async function plines(page: Page, on: boolean): Promise<void> {
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-plines', on ? 'on' : 'off')
+    await drawn(page)
+  }
+
+  async function shot(page: Page): Promise<PNG> {
+    const canvas = page.locator(CANVAS3D).first()
+    return PNG.sync.read(await canvas.screenshot({ animations: 'disabled' }))
+  }
+
+  /** The pixels (x, y of the canvas, CSS px) where `a` and `b` differ. */
+  function differing(a: PNG, b: PNG): [number, number][] {
+    expect([a.width, a.height]).toEqual([b.width, b.height])
+    const out: [number, number][] = []
+    for (let y = 0; y < a.height; y++) {
+      for (let x = 0; x < a.width; x++) {
+        const k = 4 * (x + a.width * y)
+        if ([0, 1, 2].some((c) => a.data[k + c] !== b.data[k + c])) out.push([x, y])
+      }
+    }
+    return out
+  }
+
+  const checkbox = (page: Page) => page.getByRole('checkbox', { name: 'Pressure lines' })
+
+  /** The canvas px of `um` seen through `cam`. */
+  async function canvasPx(page: Page, cam: string, um: [number, number, number]) {
+    const rect = await page.locator(CANVAS3D).first().boundingBox()
+    if (!rect) throw new Error('no canvas')
+    const orbit: Orbit | undefined = parseOrbit(cam)
+    if (!orbit) throw new Error('no camera')
+    const q = project(orbit, rect.width / rect.height, um)
+    if (!q) throw new Error('behind the eye')
+    return [((q[0] + 1) / 2) * rect.width, ((1 - q[1]) / 2) * rect.height] as const
+  }
+
+  /** The distance of `p` from the segment `a` `b`. */
+  function distance(p: readonly number[], a: readonly number[], b: readonly number[]): number {
+    const [px = 0, py = 0] = p
+    const [ax = 0, ay = 0] = a
+    const [bx = 0, by = 0] = b
+    const [dx, dy] = [bx - ax, by - ay]
+    const t = Math.min(Math.max(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1), 0), 1)
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+  }
+
+  /**
+   * The lines of the levels of the fixture's pressure on the cut face z = `z`, um: where
+   * 1.5 x - 0.75 y = 2000 - 0.5 z - level crosses the square `[0, L]^2`.
+   */
+  function cutLines(levels: readonly number[], z: number): [number, number, number][][] {
+    return levels.flatMap((level) => {
+      const c = 2000 - 0.5 * z - level
+      const ends = [
+        ...[0, L].map((y): [number, number] => [(c + 0.75 * y) / 1.5, y]),
+        ...[0, L].map((x): [number, number] => [x, (1.5 * x - c) / 0.75]),
+      ].filter(([x, y]) => x >= -1e-9 && x <= L + 1e-9 && y >= -1e-9 && y <= L + 1e-9)
+      const [a, b] = ends
+      return a && b
+        ? [[[...a, z] as [number, number, number], [...b, z] as [number, number, number]]]
+        : []
+    })
+  }
+
+  test('the checkbox of a result with a perfusion, in the address; off, the picture as before', async ({
+    page,
+  }) => {
+    await open(page, boxUrl, `&view=3d&cam=${FROM_ABOVE}`)
+    await expect(checkbox(page)).not.toBeChecked()
+    await plines(page, false)
+    const off = await shot(page)
+    await checkbox(page).check()
+    await expect(page).toHaveURL(/[?&]plines=1(&|$)/)
+    await plines(page, true)
+    // the legend: the levels 1000 to 2400 Pa of the fixture's 800 to 2450 Pa, 200 Pa apart
+    const legend = page.locator('.pressure-lines')
+    await expect(legend).toHaveText('Pressure lines every 200 Pa')
+    await expect(legend).toHaveAttribute('data-step', '200')
+    const on = await shot(page)
+    const changed = differing(off, on)
+    expect(changed.length).toBeGreaterThan(500)
+    // where the lines of the levels cross the cut face (z = 300), and nowhere else; the box's
+    // sides, seen edge-on from above, hold the surface's lines (its outline)
+    const levels = [1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400]
+    const lines = await Promise.all(
+      cutLines(levels, 300).map(async ([a, b]) =>
+        Promise.all([
+          canvasPx(page, FROM_ABOVE, a ?? [0, 0, 0]),
+          canvasPx(page, FROM_ABOVE, b ?? [0, 0, 0]),
+        ]),
+      ),
+    )
+    expect(lines.length).toBe(7)
+    const corners = await Promise.all(
+      [
+        [0, 0],
+        [L, 0],
+        [L, L],
+        [0, L],
+      ].map(([x = 0, y = 0]) => canvasPx(page, FROM_ABOVE, [x, y, 300])),
+    )
+    const outline = corners.map((c, k) => [c, corners[(k + 1) % 4] ?? c] as const)
+    let far = 0
+    for (const p of changed) {
+      // the pixel's centre
+      const c = [p[0] + 0.5, p[1] + 0.5]
+      const near = Math.min(...[...lines, ...outline].map(([a, b]) => distance(c, a, b)))
+      if (near > 3) far++
+    }
+    expect(far).toBe(0)
+    // each line drawn: a pixel near its middle changed
+    for (const [a, b] of lines) {
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+      expect(changed.some((p) => distance([p[0] + 0.5, p[1] + 0.5], mid, mid) < 2)).toBe(true)
+    }
+    await checkbox(page).uncheck()
+    await expect(page).not.toHaveURL(/plines=/)
+    await plines(page, false)
+    await expect(legend).toHaveCount(0)
+    expect(differing(off, await shot(page))).toEqual([])
+    // the 2D slice draws none (yet): no checkbox there
+    await page.getByRole('radio', { name: '2D slice' }).click()
+    await expect(checkbox(page)).toHaveCount(0)
+  })
+
+  for (const mode of ['cutaway', 'iso', 'volume'] as const) {
+    test(`plines=1 draws them in the ${mode} mode, on the surface and the cut`, async ({
+      page,
+    }) => {
+      test.setTimeout(120_000)
+      const query = `&view=3d&mode=${mode}`
+      await open(page, boxUrl, query)
+      await plines(page, false)
+      const off = await shot(page)
+      await open(page, boxUrl, `${query}&plines=1`)
+      await expect(checkbox(page)).toBeChecked()
+      await plines(page, true)
+      const on = await shot(page)
+      expect(differing(off, on).length).toBeGreaterThan(300)
+    })
+  }
+
+  test('a store without a perfusion: no checkbox, plines=1 changes nothing', async ({ page }) => {
+    await open(page, plainUrl, `&view=3d&cam=${FROM_ABOVE}`)
+    const before = await shot(page)
+    await open(page, plainUrl, `&view=3d&cam=${FROM_ABOVE}&plines=1`)
+    await expect(checkbox(page)).toHaveCount(0)
+    await expect(page.locator('.pressure-lines')).toHaveCount(0)
+    await plines(page, false)
+    expect(differing(before, await shot(page))).toEqual([])
+  })
+
+  test('a pressure constant over a region: no line over it', async ({ page }) => {
+    await open(page, wallsUrl, `&view=3d&cam=${FROM_ABOVE}`)
+    const off = await shot(page)
+    await open(page, wallsUrl, `&view=3d&cam=${FROM_ABOVE}&plines=1`)
+    await plines(page, true)
+    // 350 to 650 Pa, 50 apart: on the slope 225 <= x <= 375 only
+    await expect(page.locator('.pressure-lines')).toHaveAttribute('data-step', '50')
+    const changed = differing(off, await shot(page))
+    expect(changed.length).toBeGreaterThan(300)
+    const [x200] = await canvasPx(page, FROM_ABOVE, [200, 300, 300])
+    const [x400] = await canvasPx(page, FROM_ABOVE, [400, 300, 300])
+    const [x0] = await canvasPx(page, FROM_ABOVE, [0, 300, 300])
+    const [xL] = await canvasPx(page, FROM_ABOVE, [L, 300, 300])
+    // x grows to the right seen from above: nothing changed over the regions of 300 and 700 Pa
+    // but the box's outline (its sides' lines, edge-on)
+    const [lo, hi] = [Math.min(x200, x400), Math.max(x200, x400)]
+    for (const [x] of changed) {
+      const c = x + 0.5
+      const inside = c > lo && c < hi
+      const outline = Math.abs(c - x0) < 3 || Math.abs(c - xL) < 3
+      expect(inside || outline, `x ${String(x)}`).toBe(true)
+    }
+  })
+
+  test("a turn extracts no line again, a move of the clip the cut's", async ({ page }) => {
+    await open(page, boxUrl, '&view=3d&plines=1')
+    await plines(page, true)
+    const extracted = () =>
+      page.evaluate(async () => {
+        const path = '/src/gpu3d/contour-pass.ts'
+        const module = (await import(path)) as typeof import('../src/gpu3d/contour-pass')
+        return module.contourExtractions()
+      })
+    const before = await extracted()
+    expect(before.surface).toBeGreaterThan(0)
+    expect(before.cut).toBeGreaterThan(0)
+    const canvas = page.locator(CANVAS3D).first()
+    await canvas.focus()
+    for (let k = 0; k < 5; k++) {
+      const cam = await page.locator('.mesh-view3d').getAttribute('data-cam')
+      await page.keyboard.press('ArrowLeft')
+      await expect(page.locator('.mesh-view3d')).not.toHaveAttribute('data-cam', cam ?? '')
+    }
+    await drawn(page)
+    expect(await extracted()).toEqual(before)
+    await page.getByLabel('Slice position, µm').fill('222')
+    await page.getByLabel('Slice position, µm').press('Enter')
+    await drawn(page, '3d:z:222:below')
+    const moved = await extracted()
+    expect(moved.surface).toBe(before.surface)
+    expect(moved.cut).toBeGreaterThan(before.cut)
+  })
+
+  /** The screenshots of the review by eye: into `VIEWER_SHOTS` when set, else the results. */
+  async function review(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+    const shots = process.env.VIEWER_SHOTS
+    const path = shots ? join(shots, name) : testInfo.outputPath(name)
+    if (shots) await mkdir(shots, { recursive: true })
+    await page.screenshot({ path, fullPage: true, animations: 'disabled' })
+  }
+
+  for (const size of [
+    { width: 1280, height: 800, scale: 1 },
+    { width: 390, height: 844, scale: 2 },
+  ] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      const name = `${String(size.width)}-${scheme}`
+      test.describe(`review pressure lines ${name}`, () => {
+        test.use({
+          viewport: { width: size.width, height: size.height },
+          deviceScaleFactor: size.scale,
+          colorScheme: scheme,
+        })
+
+        test(`review_plines_${name}`, async ({ page }, testInfo) => {
+          test.setTimeout(120_000)
+          // over the pressure's own colours: each line on the border of two of its bands
+          const frame = 'flow:pressure'
+          await open(page, boxUrl, '&view=3d&plines=1&vars=pressure', SCENE, frame)
+          await review(page, testInfo, `plines-page-${name}.png`)
+          for (const mode of ['iso', 'volume'] as const) {
+            await page.getByLabel('3D mode').selectOption(mode)
+            // the volume's first frame: its pipelines and grid made (seconds on SwiftShader)
+            await expect(page.locator('.mesh-view3d').first()).toHaveAttribute('data-mode', mode, {
+              timeout: 30_000,
+            })
+            await drawn(page, SCENE, 20_000, frame)
+            await review(page, testInfo, `plines-${mode}-${name}.png`)
+          }
+        })
+      })
+    }
+  }
 })

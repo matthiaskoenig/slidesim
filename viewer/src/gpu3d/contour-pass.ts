@@ -54,7 +54,7 @@ type Pipelines = Record<'cut' | 'surface' | 'finish', GPUComputePipeline>
 
 const compiled = new WeakMap<GPUDevice, Pipelines>()
 
-/** The extractions dispatched on the page, of the surfaces' lines and of the cuts': for the tests. */
+/** The extractions dispatched on the page, of the surfaces' lines and the cuts': for the tests. */
 const extractions = { surface: 0, cut: 0 }
 
 /** How many extractions of lines were dispatched on the page so far (`extractions`). */
@@ -133,6 +133,22 @@ export function mostAcrossTet(
   // the most within a span of that width: one which starts at a level
   let most = 0
   for (const from of levels) most = Math.max(most, levelsCrossing(from, from + widest, levels, tol))
+  return most
+}
+
+/** `mostAcrossTet` of a mesh and a field, as found before (a pass over the tetrahedra). */
+const acrossTet = new WeakMap<
+  Uint32Array,
+  WeakMap<Float64Array, { levels: readonly number[]; tol: number; most: number }>
+>()
+
+function mostAcrossTetOf(cells: Uint32Array, field: PressureField, tol: number): number {
+  let byField = acrossTet.get(cells)
+  if (!byField) acrossTet.set(cells, (byField = new WeakMap()))
+  const known = byField.get(field.pressure)
+  if (known?.tol === tol && known.levels === field.levels) return known.most
+  const most = mostAcrossTet(cells, field.pressure, field.levels, tol)
+  byField.set(field.pressure, { levels: field.levels, tol, most })
   return most
 }
 
@@ -236,8 +252,7 @@ export class PressureLines {
     this.levels = store('contour levels', levels)
     // the bounds of the CPU on f64, widened by twice the tolerance (the GPU's f32 within it)
     const widen = 2 * this.tol
-    this.perSlot =
-      this.levelCount > 0 ? 2 * mostAcrossTet(mesh.cells, field.pressure, field.levels, widen) : 0
+    this.perSlot = this.levelCount > 0 ? 2 * mostAcrossTetOf(mesh.cells, field, widen) : 0
     const uniform = (label: string) =>
       device.createBuffer({
         label,

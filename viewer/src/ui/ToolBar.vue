@@ -20,6 +20,8 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** The view draws pressure lines (a 3D view of a result with a perfusion): their checkbox. */
+  pressureLinesOffered?: boolean
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
@@ -27,6 +29,7 @@ const hasSlide = computed(() => props.slideName !== undefined)
 const selected = defineModel<string[]>('selected', { required: true })
 const opacity = defineModel<number>('opacity', { required: true })
 const edges = defineModel<boolean>('edges', { required: true })
+const pressureLines = defineModel<boolean>('pressureLines', { default: false })
 const tags = defineModel<string[]>('tags', { required: true })
 const slideOn = defineModel<boolean>('slideOn', { default: true })
 const brightness = defineModel<number>('brightness', { default: 0 })
@@ -294,6 +297,10 @@ function toggleTag(name: string, on: boolean): void {
         <label class="check">
           <input v-model="edges" type="checkbox" />
           <span>Edges</span>
+        </label>
+        <label v-if="pressureLinesOffered" class="check">
+          <input v-model="pressureLines" type="checkbox" />
+          <span>Pressure lines</span>
         </label>
         <label v-for="name in tagNames" :key="name" class="check">
           <input

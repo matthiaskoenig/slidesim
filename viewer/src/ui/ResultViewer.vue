@@ -90,6 +90,8 @@ import {
 } from './pins'
 import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
+import { usePressureLines } from './pressure-lines'
+import PressureLinesLegend from './PressureLinesLegend.vue'
 import { useSession } from './session'
 import SliceBar from './SliceBar.vue'
 import { throttle } from './throttle'
@@ -137,6 +139,8 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of each panel (iso.ts: `1.5,,off;,,`); else the default. */
   iso?: string | undefined
+  /** The pressure lines of the 3D view (pressure-lines.ts): `1` on, else off. */
+  plines?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -160,6 +164,8 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces: as `iso` takes them (empty: the default). */
   iso: [iso: string]
+  /** The user turned the pressure lines on or off: as `plines` takes them (empty: off). */
+  plines: [plines: string]
 }>()
 
 const source = props.source
@@ -254,6 +260,23 @@ const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : und
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
 const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
+// the pressure lines of the 3D view, where the result has a perfusion
+const {
+  on: pressureLines,
+  note: pressureLinesNote,
+  lines: pressureLinesOfSource,
+  choose: choosePressureLines,
+} = usePressureLines(
+  () => props.plines,
+  (text) => {
+    emit('plines', text)
+  },
+  source.flow,
+)
+/** The pressure lines drawn: in the 3D view, of the result's pressure, while on. */
+const pressureLinesDrawn = computed(() =>
+  is3d.value && pressureLines.value ? pressureLinesOfSource : undefined,
+)
 /** Ends the wait for the surface when the 3D view is left before it is found. */
 let surfaceWanted: AbortController | undefined
 watch(
@@ -1177,7 +1200,11 @@ const stageErrors = computed(() => {
  * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
  * draw.
  */
-const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
+const stageNotices = computed(() => [
+  ...Object.values(urlNotes.value),
+  ...(pressureLinesNote.value ? [pressureLinesNote.value] : []),
+  ...panelNotices.value,
+])
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
  * of the panels which tell it when others do not; and why a panel draws no iso-surface or no
@@ -1392,6 +1419,9 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :tag-names="tagNames"
       :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
+      :pressure-lines="pressureLines"
+      :pressure-lines-offered="is3d && pressureLinesOfSource !== undefined"
+      @update:pressure-lines="choosePressureLines"
       @fit="fitView"
     />
     <div
@@ -1427,6 +1457,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :side="side"
             :mode="mode"
             :iso="isoOf(p.key)"
+            :pressure-lines="pressureLinesDrawn?.field"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
@@ -1539,6 +1570,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
           </li>
         </ul>
+        <PressureLinesLegend v-if="pressureLinesDrawn" :step="pressureLinesDrawn.step" />
       </div>
       <ProbeReadout :rows="probeRows" :um="hoverPoint" :time="timeShown" :flow="flowProbe" />
       <TimeCourse
