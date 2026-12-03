@@ -49,6 +49,9 @@ struct Uniforms {
   tint: f32,
   // the triangles of the boundary, the first ones; those after are walls inside the mesh
   boundary: u32,
+  // 1: the shell of the iso mode (surface-pass.ts `SurfaceFrame.shell`), seen from either side and
+  // lit on either; 0: seen from outside
+  two_sided: u32,
 }
 
 struct Pick {
@@ -76,7 +79,9 @@ const BOUND: f32 = 1e6;
 const ENTRIES: f32 = 256.0;
 
 struct Varyings {
-  @builtin(position) position: vec4f,
+  // the same in every pipeline of the shader: the shell's colour is drawn where its depth is
+  // that of its depth pass (shell.ts)
+  @builtin(position) @invariant position: vec4f,
   @location(0) value: f32,
   @location(1) @interpolate(flat) flat_value: f32,
   @location(2) @interpolate(flat) valid: u32,
@@ -120,7 +125,11 @@ fn vary(i: u32) -> Varyings {
   out.flat_value = out.value;
   let pa = vertex_at(a);
   let normal = normalize(cross(vertex_at(b) - pa, vertex_at(c) - pa));
-  out.light = u.light.x + u.light.y * max(dot(normal, u.to_eye), 0.0);
+  var facing = dot(normal, u.to_eye);
+  if (u.two_sided == 1u) {
+    facing = abs(facing);
+  }
+  out.light = u.light.x + u.light.y * max(facing, 0.0);
   var d = p[u.clip_axis] - u.clip_position;
   // on the plane: exactly, so a face in the plane is removed in every one of its samples
   if (abs(d) <= u.clip_tol) {

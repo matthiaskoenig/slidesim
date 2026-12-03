@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Vessel tree example - Viewer - slidesim</title>
+  <meta name="description" content="slidesim's viewer on the vessel tree example: gadoxetate perfused through a block of liver tissue by a tree of vessels, the MRI signal of its cells in 3D, cut through the terminal beads of the vessels.">
+  <!--
+    The viewer's page of the site on the vessel tree example: the page of docs/viewer/app3d on the
+    store beside it, example/result.zarr, a run of `slidesim run` of
+    testdata/studies/vessels/vessels_10_ged.study.json (its processes and its commit in the notes
+    of its release), which the docs workflow downloads from a release of slidesim
+    (scripts/examples/vessels_ged.sh makes it;
+    scripts/viewer/bundle.sh assembles the folder), with the same colour scheme and styles,
+    ../page.js and ../page.css. It opens in the 3D view on the MRI signal SI at 300 s, the block
+    cut by the plane of `slice` through terminal beads of the vessels. URL parameters: those of
+    the page of docs/viewer/app3d (docs/viewer.md).
+  -->
+  <script src="../page.js"></script>
+  <link rel="stylesheet" href="../page.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpolygon points='16,2 28,9 28,23 16,30 4,23 4,9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='16' r='4' fill='white'/%3E%3C/svg%3E">
+  <script type="module" src="viewer/slidesim-viewer.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Viewer, vessel tree example</h1>
+    <p>the MRI signal of gadoxetate in a block perfused by vessel trees - <a href="../#the-vessel-tree-example">about the vessel tree example</a></p>
+  </header>
+  <slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
+    <p class="fallback">The viewer did not load. This copy of the site has no viewer build: scripts/viewer/bundle.sh, the page vessels.</p>
+  </slidesim-viewer>
+</body>
+</html>

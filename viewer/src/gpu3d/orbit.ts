@@ -48,20 +48,33 @@ export const corners = (box: Box3): Vec3[] =>
 
 /**
  * From above and the side, looking at the centre of the box (the pivot of a drag), at the distance
- * where its 8 corners fit the view of the real aspect, with a margin. A corner at `s` along the
- * view direction and `x` across it needs the eye at least `|x| / tan(half angle) - s` from the
- * target. The picture is not centred when the perspective makes the near corners larger. The pitch
- * is pi/4: at 16:9 a flat box at pi/6 fills only 75 % of the height, as the
- * target stays at the centre of the bounds.
+ * where its 8 corners fit the view of the real aspect, with a margin (`fitOrbit`). The pitch is
+ * pi/4: at 16:9 a flat box at pi/6 fills only 75 % of the height, as the target stays at the
+ * centre of the bounds.
  */
 export function defaultOrbit(box: Box3, aspect: number): Orbit {
-  const o: Orbit = { target: centre(box), yaw: -Math.PI / 4, pitch: Math.PI / 4, distance: 0 }
+  return fitOrbit(centre(box), corners(box).flat(), aspect)
+}
+
+/**
+ * From above and the side, looking at `target` (the pivot of a drag), at the distance where the
+ * points `points` (`[x, y, z, ...]`, um) fit the view of the real aspect, with a margin. A point at
+ * `s` along the view direction and `x` across it needs the eye at least `|x| / tan(half angle) -
+ * s` from the target. The picture is not centred when the perspective makes the near points
+ * larger, or the points lie off the target.
+ */
+export function fitOrbit(target: Vec3, points: ArrayLike<number>, aspect: number): Orbit {
+  const o: Orbit = { target: [...target], yaw: -Math.PI / 4, pitch: Math.PI / 4, distance: 0 }
   const { right, up, forward } = basis(o)
   const tanY = Math.tan(FOV_Y / 2)
   const tanX = tanY * aspect
   let distance = 0
-  for (const p of corners(box)) {
-    const d: Vec3 = [p[0] - o.target[0], p[1] - o.target[1], p[2] - o.target[2]]
+  for (let k = 0; k + 2 < points.length; k += 3) {
+    const d: Vec3 = [
+      (points[k] ?? 0) - target[0],
+      (points[k + 1] ?? 0) - target[1],
+      (points[k + 2] ?? 0) - target[2],
+    ]
     const s = dot(d, forward)
     distance = Math.max(
       distance,
@@ -74,15 +87,52 @@ export function defaultOrbit(box: Box3, aspect: number): Orbit {
   return o
 }
 
-/** Turns the orbit by a drag of the pointer: right turns the scene to the right, down tilts up. */
-export function orbitBy(o: Orbit, dxPx: number, dyPx: number): Orbit {
-  const pitch = Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, o.pitch + dyPx * RADIANS_PER_PX))
-  return { ...o, yaw: o.yaw - dxPx * RADIANS_PER_PX, pitch }
+/** Whether `a` and `b` are the same orbit. */
+export function sameOrbit(a: Orbit, b: Orbit): boolean {
+  return (
+    a.yaw === b.yaw &&
+    a.pitch === b.pitch &&
+    a.distance === b.distance &&
+    a.target.every((v, k) => v === b.target[k])
+  )
 }
 
-/** Moves the eye towards the target by `factor` (> 1 is closer). */
-export function zoomBy(o: Orbit, factor: number): Orbit {
-  return { ...o, distance: o.distance / factor }
+/** `angle` (radians) turned by whole turns into (-pi, pi]. */
+const wrap = (angle: number): number =>
+  angle - 2 * Math.PI * Math.ceil((angle - Math.PI) / (2 * Math.PI))
+
+/**
+ * Turns the orbit by a drag of the pointer: right turns the scene to the right, down tilts up.
+ * The yaw stays within (-pi, pi], however many turns.
+ */
+export function orbitBy(o: Orbit, dxPx: number, dyPx: number): Orbit {
+  const pitch = Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, o.pitch + dyPx * RADIANS_PER_PX))
+  return { ...o, yaw: wrap(o.yaw - dxPx * RADIANS_PER_PX), pitch }
+}
+
+/**
+ * The distances of the eye from the target in a view of a mesh of the box `box`: from a
+ * thousandth of the radius of its bounding sphere (a part of the mesh close up) to 50 of them
+ * (the mesh small in the middle). Beyond them a zoom in would get stuck, as a pan moves by the
+ * distance, and a zoom out would shrink the mesh to a dot.
+ */
+export function distanceRange(box: Box3): [number, number] {
+  const r = radius(box)
+  return [Math.max(r * 1e-3, 1e-6), Math.max(r * 50, 1)]
+}
+
+/** The orbit with its distance within `distanceRange(box)`. */
+export function clampDistance(o: Orbit, box: Box3): Orbit {
+  const [near, far] = distanceRange(box)
+  return { ...o, distance: Math.min(Math.max(o.distance, near), far) }
+}
+
+/**
+ * Moves the eye towards the target by `factor` (> 1 is closer), within the distances of a view of
+ * the box `box` (`distanceRange`).
+ */
+export function zoomBy(o: Orbit, factor: number, box: Box3): Orbit {
+  return clampDistance({ ...o, distance: o.distance / factor }, box)
 }
 
 /** The camera's axes in the world: right, up and the direction it looks along. */
@@ -203,19 +253,27 @@ export function project(o: Orbit, aspect: number, p: Vec3): Vec3 | undefined {
   return [(dot(d, right) * f) / (aspect * depth), (dot(d, up) * f) / depth, depth]
 }
 
-/** `cam=tx,ty,tz,yaw_deg,pitch_deg,distance` of the page's URL: um and degrees, one decimal. */
+/**
+ * `cam=tx,ty,tz,yaw_deg,pitch_deg,distance` of the page's URL: um and degrees, one decimal; the
+ * yaw within (-180, 180].
+ */
 export function formatOrbit(o: Orbit): string {
-  const deg = (r: number) => ((r * 180) / Math.PI).toFixed(1)
+  const tenth = (r: number) => Math.round((r * 1800) / Math.PI) / 10
+  const yaw = tenth(o.yaw)
   return [
     ...o.target.map((v) => v.toFixed(1)),
-    deg(o.yaw),
-    deg(o.pitch),
+    (yaw - 360 * Math.ceil((yaw - 180) / 360)).toFixed(1),
+    tenth(o.pitch).toFixed(1),
     o.distance.toFixed(1),
   ].join(',')
 }
 
-/** The orbit of `formatOrbit`, or undefined for nothing or anything else. */
-export function parseOrbit(text: string | null | undefined): Orbit | undefined {
+/**
+ * The orbit of `formatOrbit`, or undefined for nothing or anything else: its yaw within (-pi, pi],
+ * its pitch short of straight up or down, and with the box `box` of the mesh its distance within
+ * those of a view of it (`distanceRange`).
+ */
+export function parseOrbit(text: string | null | undefined, box?: Box3): Orbit | undefined {
   if (!text) return undefined
   const parts = text.split(',')
   if (parts.length !== 6 || parts.some((p) => p.trim() === '')) return undefined
@@ -229,10 +287,37 @@ export function parseOrbit(text: string | null | undefined): Orbit | undefined {
   ]
   if (![tx, ty, tz, yaw, pitch, distance].every(Number.isFinite) || distance <= 0) return undefined
   const rad = (d: number) => (d * Math.PI) / 180
-  return {
+  const o: Orbit = {
     target: [tx, ty, tz],
-    yaw: rad(yaw),
+    yaw: wrap(rad(yaw)),
     pitch: Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, rad(pitch))),
     distance,
   }
+  return box ? clampDistance(o, box) : o
+}
+
+/** The inverse of the column-major 4x4 matrix `m` (its cofactors over its determinant), in f64. */
+export function invertMatrix(m: Float32Array): Float32Array {
+  const a = Array.from(m)
+  const at = (c: number, r: number) => a[4 * c + r] ?? 0
+  /** The minor of the element (row `r`, column `c`): the determinant of the other 3 x 3. */
+  const minor = (r: number, c: number): number => {
+    const rows = [0, 1, 2, 3].filter((k) => k !== r)
+    const cols = [0, 1, 2, 3].filter((k) => k !== c)
+    const e = (i: number, j: number) => at(cols[j] ?? 0, rows[i] ?? 0)
+    return (
+      e(0, 0) * (e(1, 1) * e(2, 2) - e(1, 2) * e(2, 1)) -
+      e(0, 1) * (e(1, 0) * e(2, 2) - e(1, 2) * e(2, 0)) +
+      e(0, 2) * (e(1, 0) * e(2, 1) - e(1, 1) * e(2, 0))
+    )
+  }
+  const cofactor = (r: number, c: number) => ((r + c) % 2 === 0 ? 1 : -1) * minor(r, c)
+  let det = 0
+  for (let c = 0; c < 4; c++) det += at(c, 0) * cofactor(0, c)
+  const out = new Float32Array(16)
+  // the inverse's element (r, c) is the cofactor of (c, r) over the determinant
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) out[4 * c + r] = cofactor(c, r) / det
+  }
+  return out
 }

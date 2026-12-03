@@ -1,22 +1,28 @@
-// The lines of the 3D view (shaders/line3d.wgsl): the edges of the boundary surface and of the
-// clip plane's cut, and the cut outlines of the tags, in the styles of the 2D lines (gpu/style.ts,
-// gpu/line-pass.ts `LineStyle`). Depth tested against the surface and the cut face without
-// writing depth, drawn a little towards the eye so that they sit on the faces they lie on. A
-// `Line3dLayer` is one set of segments with its styles, each drawn in turn (a dark halo under a
-// coloured core); the segments of a cut are drawn indirectly from the slicer's buffers.
+// The lines of the 3D view (shaders/line3d.wgsl): the edges of the boundary surface, of the walls
+// inside the mesh (drawn while one of their tags is) and of the clip plane's cut, and the cut
+// outlines of the tags, in the styles of the 2D lines (gpu/style.ts, gpu/line-pass.ts
+// `LineStyle`). The edges are depth tested against the surface without writing depth, drawn a
+// little towards the eye so that they sit on the faces they lie on; the segments of the cut,
+// lifted onto the plane, are drawn over the cut face whatever the depth. A `Line3dLayer` is one
+// set of segments with its styles, each drawn in turn (a dark halo under a coloured core); the
+// segments of a cut are drawn indirectly from the slicer's buffers, those of the surface from its
+// buffers (shared-surface.ts), which the layer does not own.
 import { isOpaque, type LineStyle } from '../gpu/line-pass'
-import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
+import { PREMULTIPLIED } from '../gpu/mesh-pass'
 import type { Axis } from '../slice/plane'
 import code from './shaders/line3d.wgsl?raw'
+import type { GpuEdges } from './shared-surface'
 import { DEPTH_FORMAT } from './surface-pass'
 
-/** The bytes of the uniforms of shaders/line3d.wgsl (168, rounded up to 16). */
-const UNIFORM_BYTES = 176
+/** The bytes of the uniforms of shaders/line3d.wgsl: 44 numbers, then a matrix at 176. */
+const UNIFORM_BYTES = 240
 
 /** What the lines of a frame are drawn with. */
 export interface Line3dFrame {
   /** World to clip, column-major, the world relative to the mesh's centre. */
   viewProj: Float32Array
+  /** Its inverse, column-major: the planes of the faces to clip space. */
+  invViewProj: Float32Array
   /** The eye, relative to the mesh's centre. */
   eye: readonly [number, number, number]
   /** Device px per um at a view depth of 1 um. */
@@ -33,6 +39,8 @@ export interface Line3dFrame {
    * of its picture, the side the clip removes).
    */
   plane?: { axis: Axis; position: number; sign: 1 | -1; side: 1 | -1 } | undefined
+  /** The facet tags drawn (bit k: the mesh's facet tag k): the walls inside whose edges show. */
+  walls: number
 }
 
 /** The segments of a layer: the surface's edges, or a cut's segments lifted onto the plane. */
@@ -41,12 +49,19 @@ export type Line3dSegments =
       kind: 'edges'
       /** `[V, 3]` f32 points relative to the mesh's centre. */
       positions: GPUBuffer
-      /** `[E, 2]` vertex pairs, the two triangles on their sides and their sizes (`[E, 2]` um). */
-      segments: Uint32Array
-      faces: Uint32Array
-      sizes: Float32Array
+      /**
+       * The edges: `[E, 2]` vertex pairs, the two triangles on their sides and their sizes
+       * (`[E, 2]` um).
+       */
+      edges: GpuEdges
       /** The surface's triangles (the faces' vertices). */
       triangles: GPUBuffer
+      /**
+       * Of the walls inside the mesh: the facet tags of the surface's triangles, of which an edge
+       * is drawn while one of its triangles has a tag drawn (`Line3dFrame.walls`), seen from
+       * either side as the walls are.
+       */
+      tags?: GPUBuffer | undefined
     }
   | {
       kind: 'lifted'
@@ -61,10 +76,21 @@ export type Line3dSegments =
 
 export class Line3dPass {
   readonly layout: GPUBindGroupLayout
-  /** Translucent styles: blended with their coverage. */
+  /** Translucent styles of edges: blended with their coverage, depth tested. */
   readonly pipeline: GPURenderPipeline
-  /** Opaque styles: per sample, as they are. */
+  /** Opaque styles of edges: per sample, as they are, depth tested. */
   readonly opaque: GPURenderPipeline
+  /**
+   * The lifted segments, on the cut face, which is in front of whatever is drawn before them:
+   * opaque styles per sample whatever the depth; a translucent style in three draws, whose
+   * picture does not depend on the order of the segments (shaders/line3d.wgsl `fs_max`).
+   */
+  readonly lifted: {
+    opaque: GPURenderPipeline
+    reset: GPURenderPipeline
+    max: GPURenderPipeline
+    colour: GPURenderPipeline
+  }
   /** The bindings a layer has no use for (never read). */
   readonly none: GPUBuffer
 
@@ -79,7 +105,7 @@ export class Line3dPass {
       label: 'line 3d',
       entries: [
         { binding: 0, visibility: both, buffer: { type: 'uniform' } },
-        ...[1, 2, 3, 4, 5].map((binding) => ({
+        ...[1, 2, 3, 4, 5, 6].map((binding) => ({
           binding,
           visibility: GPUShaderStage.VERTEX,
           buffer: read,
@@ -88,23 +114,32 @@ export class Line3dPass {
     })
     const module = device.createShaderModule({ label: 'line 3d', code })
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
-    const make = (label: string, entryPoint: string, blend?: GPUBlendState) =>
+    const make = (
+      label: string,
+      entryPoint: string,
+      target: Omit<GPUColorTargetState, 'format'>,
+      depthCompare: GPUCompareFunction = 'less-equal',
+      depthWriteEnabled = false,
+    ) =>
       device.createRenderPipeline({
         label,
         layout,
         vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint, targets: [blend ? { format, blend } : { format }] },
+        fragment: { module, entryPoint, targets: [{ format, ...target }] },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         // on the faces, not hiding each other
-        depthStencil: {
-          format: DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'less-equal',
-        },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled, depthCompare },
         multisample: { count: sampleCount },
       })
-    this.pipeline = make('line 3d', 'fs', PREMULTIPLIED)
-    this.opaque = make('line 3d opaque', 'fs_opaque')
+    this.pipeline = make('line 3d', 'fs', { blend: PREMULTIPLIED })
+    this.opaque = make('line 3d opaque', 'fs_opaque', {})
+    const none = { writeMask: 0 }
+    this.lifted = {
+      opaque: make('line 3d lifted opaque', 'fs_opaque', {}, 'always'),
+      reset: make('line 3d lifted reset', 'fs_reset', none, 'always', true),
+      max: make('line 3d lifted max', 'fs_max', none, 'less', true),
+      colour: make('line 3d lifted', 'fs_max', { blend: PREMULTIPLIED }, 'equal'),
+    }
     this.none = device.createBuffer({
       label: 'line 3d none',
       size: 16,
@@ -123,15 +158,16 @@ export class Line3dPass {
 }
 
 export class Line3dLayer {
-  /** The buffers the layer made (and frees). */
-  private readonly owned: GPUBuffer[] = []
   private readonly lifted: boolean
+  /** Edges of the walls inside the mesh: two-sided, drawn while one of their tags is. */
+  private readonly inner: boolean
   private readonly count: number
   private readonly indirect: GPUBuffer | undefined
   private readonly sized: boolean
   private readonly draws: {
     style: LineStyle
-    pipeline: GPURenderPipeline
+    /** Drawn with each in turn. */
+    pipelines: GPURenderPipeline[]
     uniforms: GPUBuffer
     bindGroup: GPUBindGroup
   }[]
@@ -147,31 +183,25 @@ export class Line3dLayer {
     styles: readonly LineStyle[],
   ) {
     const { device } = pass
-    const upload = (label: string, data: Uint32Array | Float32Array) => {
-      const buffer = device.createBuffer({
-        label,
-        size: Math.max(data.byteLength, 16),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      })
-      device.queue.writeBuffer(buffer, 0, source(data))
-      this.owned.push(buffer)
-      return buffer
-    }
     let bindings: GPUBuffer[]
     if (segments.kind === 'edges') {
+      const { edges } = segments
       this.lifted = false
-      this.count = segments.segments.length / 2
+      this.inner = segments.tags !== undefined
+      this.count = edges.count
       this.indirect = undefined
       this.sized = true
       bindings = [
         segments.positions,
-        upload('surface edges', segments.segments),
-        upload('surface edge sizes', segments.sizes),
-        upload('surface edge faces', segments.faces),
+        edges.segments,
+        edges.sizes,
+        edges.faces,
         segments.triangles,
+        segments.tags ?? pass.none,
       ]
     } else {
       this.lifted = true
+      this.inner = false
       this.count = 0
       this.indirect = segments.args
       this.sized = segments.sizes !== undefined
@@ -179,6 +209,7 @@ export class Line3dLayer {
         segments.positions,
         segments.identity,
         segments.sizes ?? pass.none,
+        pass.none,
         pass.none,
         pass.none,
       ]
@@ -197,7 +228,12 @@ export class Line3dLayer {
           ...bindings.map((buffer, k) => ({ binding: k + 1, resource: { buffer } })),
         ],
       })
-      return { style, pipeline: isOpaque(style) ? pass.opaque : pass.pipeline, uniforms, bindGroup }
+      const pipelines = this.lifted
+        ? isOpaque(style)
+          ? [pass.lifted.opaque]
+          : [pass.lifted.reset, pass.lifted.max, pass.lifted.colour]
+        : [isOpaque(style) ? pass.opaque : pass.pipeline]
+      return { style, pipelines, uniforms, bindGroup }
     })
   }
 
@@ -208,8 +244,9 @@ export class Line3dLayer {
   encode(render: GPURenderPassEncoder, index: number, frame: Line3dFrame): void {
     const draw = this.draws[index]
     if (!draw || (!this.lifted && this.count === 0)) return
+    if (this.inner && frame.walls === 0) return
     if (this.lifted && !frame.plane) return
-    const { style, pipeline, uniforms, bindGroup } = draw
+    const { style, pipelines, uniforms, bindGroup } = draw
     const { dpr } = frame
     const data = new ArrayBuffer(UNIFORM_BYTES)
     const f = new Float32Array(data)
@@ -241,15 +278,20 @@ export class Line3dLayer {
     f[39] = clip?.side ?? 0
     f[40] = clip?.tol ?? 0
     f[41] = plane?.side ?? 1
+    u[42] = this.inner ? 1 : 0
+    u[43] = frame.walls >>> 0
+    f.set(frame.invViewProj, 44)
     this.pass.device.queue.writeBuffer(uniforms, 0, data)
-    render.setPipeline(pipeline)
-    render.setBindGroup(0, bindGroup)
-    if (this.indirect) render.drawIndirect(this.indirect, 0)
-    else render.draw(6, this.count)
+    for (const pipeline of pipelines) {
+      render.setPipeline(pipeline)
+      render.setBindGroup(0, bindGroup)
+      if (this.indirect) render.drawIndirect(this.indirect, 0)
+      // an edge: a quad on each of its sides
+      else render.draw(12, this.count)
+    }
   }
 
   destroy(): void {
-    for (const buffer of this.owned) buffer.destroy()
     for (const { uniforms } of this.draws) uniforms.destroy()
   }
 }

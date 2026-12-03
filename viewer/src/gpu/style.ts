@@ -1,6 +1,7 @@
 // The look of the line layers: the mesh edges, and the outline colours of the tags; the light and
 // the walls' tint of the 3D view. Apart from the renderers (no shaders here), so that the legend
 // and the tests can use them.
+import type { Mesh } from '../source/types'
 import type { LineStyle } from './line-pass'
 
 /** The mesh edges: a thin dark line, faded out where the triangles get small on screen. */
@@ -30,34 +31,61 @@ export const WALL_TINT = 0.5
 /** The halo of a tag outline, under its colour: it stands out on every colour of a map. */
 const HALO: LineStyle['colour'] = [0.06, 0.06, 0.06, 1]
 
-/** The outline colours of the tags of slidesim's scenes; other tags take one of `PALETTE`. */
+/**
+ * The outline colours of the tags of slidesim's scenes, the walls of the lobules and the
+ * terminals of the vessel trees (arterial red, portal violet, venous blue) with the faces of
+ * their block; other tags take one of `PALETTE`.
+ */
 export const TAG_COLOURS: Record<string, readonly [number, number, number]> = {
   portal_wall: [255, 110, 110],
   central_wall: [110, 198, 255],
   vessel_wall: [255, 209, 102],
   section_edge: [255, 255, 255],
   field_cut: [199, 146, 234],
+  A_terminal: [230, 57, 70],
+  P_terminal: [190, 70, 230],
+  V_terminal: [60, 110, 250],
+  block: [126, 231, 135],
 }
 
+/**
+ * The colours of the other tags, none of them near one of `TAG_COLOURS` or near another: a mesh's
+ * other tags take them in the order of their names (beyond 8, again from the first).
+ */
 const PALETTE: readonly (readonly [number, number, number])[] = [
-  [255, 255, 255],
-  [255, 209, 102],
-  [199, 146, 234],
-  [126, 231, 135],
-  [255, 158, 100],
+  [255, 128, 40],
+  [64, 214, 196],
+  [255, 140, 200],
+  [170, 230, 60],
+  [200, 160, 110],
+  [170, 170, 170],
+  [140, 110, 255],
+  [0, 170, 120],
 ]
 
-/** The outline colour of tag `name`, sRGB bytes: fixed per name. */
-export function tagColour(name: string): readonly [number, number, number] {
-  const known = TAG_COLOURS[name]
-  if (known) return known
-  let hash = 0
-  for (let k = 0; k < name.length; k++) hash = (hash * 31 + name.charCodeAt(k)) >>> 0
-  return PALETTE[hash % PALETTE.length] ?? [255, 255, 255]
+/** The names of the tags of `mesh`, of its cells and of its facets, each once. */
+export function tagNamesOf(mesh: Pick<Mesh, 'tags' | 'facets'>): string[] {
+  return [...new Set([...mesh.tags, ...mesh.facets].map((tag) => tag.name))]
 }
 
-export function tagStyles(name: string): LineStyle[] {
-  const [r, g, b] = tagColour(name)
+/**
+ * The outline colour of tag `name` of a mesh whose tags are `names` (`tagNamesOf`), sRGB bytes:
+ * that of `TAG_COLOURS`, else the colour of `PALETTE` of its rank among the other tags of the
+ * mesh by name, so that no two tags of a mesh share one.
+ */
+export function tagColour(
+  name: string,
+  names: readonly string[],
+): readonly [number, number, number] {
+  const known = TAG_COLOURS[name]
+  if (known) return known
+  const others = [...new Set([...names, name])].filter((n) => !(n in TAG_COLOURS)).sort()
+  return PALETTE[others.indexOf(name) % PALETTE.length] ?? [255, 255, 255]
+}
+
+/** The lines of the outline of tag `name` of a mesh whose tags are `names` (`tagColour`). */
+export function tagStyles(name: string, names: readonly string[]): LineStyle[] {
+  const [r, g, b] = tagColour(name, names)
   return [
     { colour: HALO, width: 4, extend: 2 },
     { colour: [r / 255, g / 255, b / 255, 1], width: 2, extend: 1 },

@@ -1617,6 +1617,90 @@ fn the_vessels_study_validates() {
 }
 
 #[test]
+fn the_gadoxetate_study_of_the_vessels_validates() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/vessels");
+    let study = Study::load(dir.join("vessels_10_ged.study.json")).unwrap();
+
+    // The study imposes its conditions on the terminal faces, which only a scene that carves its
+    // terminals as beads has.
+    let scene = Scene::load(&study.scene).unwrap();
+    let MeshSource::Vessels(spec) = &scene.mesh else {
+        panic!("the gadoxetate study runs on a vessels mesh source");
+    };
+    assert_eq!(spec.terminals, contracts::TerminalKind::Beads);
+
+    let cells = study
+        .cells
+        .as_ref()
+        .expect("the study couples a cell model");
+    assert!(
+        cells.model.ends_with("gdeobdtpa_liver.xml"),
+        "{:?}",
+        cells.model
+    );
+    // The model states its time in minutes, and the species it takes up from the plasma is the
+    // field the flow carries.
+    assert_eq!(cells.time_unit_s, 60.0);
+    let linked: Vec<(&str, &str)> = cells
+        .species
+        .iter()
+        .map(|s| (s.species.as_str(), s.field.as_str()))
+        .collect();
+    assert_eq!(linked, [("ged_ext", "ged")]);
+    assert_eq!(
+        (cells.volumes.blood.as_str(), cells.volumes.cells.as_str()),
+        ("Vext", "Vli")
+    );
+    assert_eq!(cells.outputs, ["SI"]);
+
+    // The blood space starts at the concentration the inflow holds it at, so the run is an
+    // infusion and not a bolus: a front entering a block fed through beads of a millimetre has
+    // a Courant number in the hundreds at the steps this study takes, and resolving such a
+    // front costs more than the picture is worth here.
+    let field = (study.fields.iter())
+        .find(|f| f.id == "ged")
+        .expect("a field ged");
+    let inflow: Vec<f64> = (field.boundaries.iter())
+        .filter_map(|b| match b.condition {
+            contracts::Condition::Dirichlet { value } => Some(value),
+            contracts::Condition::Flux { .. } => None,
+        })
+        .collect();
+    assert!(!inflow.is_empty(), "the inflow holds a concentration");
+    for value in &inflow {
+        assert_eq!(*value, field.initial, "the field starts at its inflow");
+    }
+
+    // Both inflow trees feed the tissue, so both carry the substance: their pressures are above
+    // the draining one, which the study leaves free.
+    let pressures: Vec<(&str, f64)> = study
+        .perfusion
+        .as_ref()
+        .unwrap()
+        .boundaries
+        .iter()
+        .map(|b| (b.tag.as_str(), b.pressure))
+        .collect();
+    let draining = pressures
+        .iter()
+        .find(|(tag, _)| *tag == "V_terminal")
+        .expect("a draining tree")
+        .1;
+    for (tag, pressure) in &pressures {
+        if *tag != "V_terminal" {
+            assert!(
+                *pressure > draining,
+                "{tag} at {pressure} against {draining}"
+            );
+        }
+    }
+
+    check_maps(&study, &scene).unwrap();
+    let back: Study = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
+    assert_eq!(back, study);
+}
+
+#[test]
 fn k_along_and_the_direction_travel_together() {
     // `k_along` is the permeability along the gradient of the direction map. Without a direction
     // nothing reads it, and a value nothing reads is a trap for whoever tunes it next.

@@ -10,9 +10,10 @@
   and new pins are points of it, and the pinned points are 3D points (`x,y,z`). Or in the 3D view
   (`view`: `3d`), the slice bar's switch away: every panel shows the mesh in 3D under one orbit
   camera (`cam`), cut by the plane of the slice (`clip` on or off, `side` the side kept), in the
-  mode `mode` (`cutaway`); the probe and new pins are the points of the surface under the
-  pointer. The time of `time` (s, as the URL holds it: `900`) is the output time nearest it,
-  shown once it is written.
+  mode `mode` (`cutaway`, or `iso`: the iso-surfaces of each panel's variable at its levels,
+  `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
+  time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
+  written.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -34,15 +35,31 @@ import {
   AXIS_NAMES,
   type SlicePlane,
 } from '../slice/plane'
-import { formatOrbit, parseOrbit } from '../gpu3d/orbit'
+import type { Surface } from '../gpu3d/boundary'
+import { corners, fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
+import { findSurface } from '../gpu3d/shared-surface'
 import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
 import ColorLegend from './ColorLegend.vue'
 import {
+  DEFAULT_ISO,
+  formatIso,
+  isoLevels,
+  parseIso,
+  takeLevels,
+  untaken,
+  valuesExtent,
+  type IsoSlot,
+} from './iso'
+import { AverageExtents } from '../gpu3d/average'
+import { groupNotices } from './notices'
+import {
   displayUnits,
+  distinctDigits,
   fileTitle,
+  formatNumber,
   formatPosition,
   formatQuantity,
   formatTime,
@@ -77,14 +94,17 @@ import { throttle } from './throttle'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
-import { tagColour } from '../gpu/style'
-import type { CourseSeries, LayerOption, ProbeRow, ViewerStatus } from './types'
+import { tagColour, tagNamesOf } from '../gpu/style'
+import type { CourseSeries, LayerOption, MeshValues, ProbeRow, ViewerStatus } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
 import {
   parseClip,
   parseMode,
   parseSide,
   parseView,
+  camNote,
+  keptBox,
+  keptPoints,
   scene3d,
   type Picked,
   type Side,
@@ -105,7 +125,7 @@ const props = defineProps<{
   time?: string | undefined
   /** The view of a 3D result: `3d`, else the 2D slice. */
   view?: string | undefined
-  /** The mode of the 3D view: `cutaway`. */
+  /** The mode of the 3D view: `cutaway` or `iso`. */
   mode?: string | undefined
   /** The orbit camera of the 3D view (orbit.ts `formatOrbit`); else the default view. */
   cam?: string | undefined
@@ -113,6 +133,8 @@ const props = defineProps<{
   clip?: string | undefined
   /** The side of the plane the clip keeps: `below` (else) or `above`. */
   side?: string | undefined
+  /** The levels of the iso-surfaces of each panel (iso.ts: `1.5,,off;,,`); else the default. */
+  iso?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -134,6 +156,8 @@ const emit = defineEmits<{
   cam: [cam: string]
   clip: [clip: string]
   side: [side: string]
+  /** The user set the levels of the iso-surfaces: as `iso` takes them (empty: the default). */
+  iso: [iso: string]
 }>()
 
 const source = props.source
@@ -178,67 +202,160 @@ watch(plane, () => {
 })
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
-const view = ref<View>(box ? parseView(props.view) : '2d')
-const mode = ref<Mode3d>(parseMode(props.mode).mode)
-/** The mode of the URL is one the view does not have: said until the user chooses one. */
-const modeNote = ref(box ? parseMode(props.mode).note : '')
-const clip = ref(parseClip(props.clip))
-const side = ref<Side>(parseSide(props.side))
-const orbit = box ? new OrbitLink(box, parseOrbit(props.cam)) : undefined
-/** What the renderers of the 3D view tell about their picture (Renderer3d.notice). */
-const notice3d = ref('')
+type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso'
+const view = ref<View>(parseView(props.view).value)
+const mode = ref<Mode3d>(parseMode(props.mode).value)
+const clip = ref(parseClip(props.clip).value)
+const side = ref<Side>(parseSide(props.side).value)
+/**
+ * What the URL gave that the view does not know, by parameter: said (in either view) until the
+ * user chooses that one again.
+ */
+const urlNotes = ref<Partial<Record<Param3d, string>>>({})
+/** `name` of the URL said as `note` (none: nothing to say). */
+function noteOf(name: Param3d, note: string): void {
+  const others = Object.fromEntries(
+    Object.entries(urlNotes.value).filter(([key]) => key !== name),
+  ) as Partial<Record<Param3d, string>>
+  urlNotes.value = note ? { ...others, [name]: note } : others
+}
+/** The kept part of the mesh, which the default view of the 3D view fits. */
+const kept = () =>
+  box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
+/** The boundary surface of the mesh (shared with the renderers), once found for the 3D view. */
+let surface: Surface | undefined
+/** The points of the kept part which its default view fits, of the clip they were found for. */
+let keptAt: { key: string; points: Float64Array } | undefined
+/**
+ * The default view of the kept part at `aspect`: about the centre of its box, fitted to its
+ * geometry (`keptPoints` of the boundary surface, found again only when the clip changed since);
+ * to its box until the surface is found, which fits it again (before its first frame, which
+ * waits for the surface too).
+ */
+function defaultView(aspect: number): Orbit {
+  const at = plane.value
+  const b = kept() ?? box ?? { min: [0, 0, 0], max: [0, 0, 0] }
+  const centre: Orbit['target'] = [
+    (b.min[0] + b.max[0]) / 2,
+    (b.min[1] + b.max[1]) / 2,
+    (b.min[2] + b.max[2]) / 2,
+  ]
+  if (!at || !surface) return fitOrbit(centre, corners(b).flat(), aspect)
+  const key = `${formatSlice(at)}:${String(clip.value)}:${side.value}`
+  if (keptAt?.key !== key) {
+    const { segments } = surface.edges
+    keptAt = { key, points: keptPoints(mesh.vertices, segments, at, clip.value, side.value) }
+  }
+  return fitOrbit(centre, keptAt.points, aspect)
+}
+const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : undefined
+/** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
+const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
+/** Ends the wait for the surface when the 3D view is left before it is found. */
+let surfaceWanted: AbortController | undefined
+watch(
+  is3d,
+  (on) => {
+    surfaceWanted?.abort()
+    surfaceWanted = undefined
+    if (!on || surface) return
+    const wanted = new AbortController()
+    surfaceWanted = wanted
+    findSurface(mesh, wanted.signal).then(
+      (found) => {
+        surface = found
+        keptAt = undefined
+        orbit?.refit()
+      },
+      () => {
+        // left (aborted), or failed: the renderers say why, the view fits the box meanwhile
+      },
+    )
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => surfaceWanted?.abort())
 /** Reports a choice of the 3D view as the address holds it. */
-function report(name: 'view' | 'mode' | 'cam' | 'clip' | 'side', text: string): void {
+function report(name: Param3d, text: string): void {
   if (name === 'view') emit('view', text)
   else if (name === 'mode') emit('mode', text)
   else if (name === 'cam') emit('cam', text)
   else if (name === 'clip') emit('clip', text)
+  else if (name === 'iso') emit('iso', text)
   else emit('side', text)
 }
 if (box) {
-  // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows it
-  const normal = [
-    ['view', props.view, view.value],
-    ['mode', props.mode, mode.value],
-    ['clip', props.clip, clip.value ? 'on' : 'off'],
-    ['side', props.side, side.value],
+  // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows
+  // it, and a note
+  const parsed = [
+    ['view', props.view, parseView(props.view)],
+    ['mode', props.mode, parseMode(props.mode)],
+    ['clip', props.clip, parseClip(props.clip)],
+    ['side', props.side, parseSide(props.side)],
   ] as const
-  for (const [name, given, shown] of normal) {
+  for (const [name, given, { value, note }] of parsed) {
+    const shown = typeof value === 'boolean' ? (value ? 'on' : 'off') : value
     if (given !== undefined && given !== shown) report(name, shown)
+    noteOf(name, note)
   }
-  if (props.cam !== undefined && !orbit?.current) report('cam', '')
+  if (props.cam !== undefined && !orbit?.current) {
+    report('cam', '')
+    if (props.cam) noteOf('cam', camNote(props.cam))
+  }
 }
+// the host's choices: shown, not reported back (the host knows them); what the view reported
+// itself comes back as it shows it, which changes nothing (nor its note)
 watch(
   () => props.view,
   (text) => {
-    if (box) view.value = parseView(text)
+    if (!box || text === view.value) return
+    const { value, note } = parseView(text)
+    view.value = value
+    noteOf('view', note)
   },
 )
 watch(
   () => props.mode,
   (text) => {
-    mode.value = parseMode(text).mode
+    if (text === mode.value) return
+    const { value, note } = parseMode(text)
+    mode.value = value
+    if (box) noteOf('mode', note)
   },
 )
 watch(
   () => props.clip,
-  (text) => (clip.value = parseClip(text)),
+  (text) => {
+    if (text === (clip.value ? 'on' : 'off')) return
+    const { value, note } = parseClip(text)
+    clip.value = value
+    if (box) noteOf('clip', note)
+  },
 )
 watch(
   () => props.side,
-  (text) => (side.value = parseSide(text)),
+  (text) => {
+    if (text === side.value) return
+    const { value, note } = parseSide(text)
+    side.value = value
+    if (box) noteOf('side', note)
+  },
 )
-/** The camera as the address holds it: the host's, or the last reported. */
-let camText = props.cam ?? ''
+/**
+ * The camera as the address holds it: the host's (none for one which is none), or the last
+ * reported.
+ */
+let camText = parseOrbit(props.cam, box) ? (props.cam ?? '') : ''
 watch(
   () => props.cam,
   (text) => {
     if (!orbit || (text ?? '') === camText) return
     camText = text ?? ''
-    const o = parseOrbit(text)
+    const o = parseOrbit(text, box)
     if (o) orbit.set(o)
     else orbit.reset()
+    noteOf('cam', o || !text ? '' : camNote(text))
   },
 )
 /** The camera moved: reported a few times a second at most, the default view as none. */
@@ -247,8 +364,16 @@ const reportCam = throttle(() => {
   const text = !o || orbit.fitted ? '' : formatOrbit(o)
   if (text === camText) return
   camText = text
+  noteOf('cam', '')
   emit('cam', text)
 }, 250)
+// the default view fitted the part the clip kept: once the clip moves, it is a view of its own,
+// which the address keeps and a resize leaves as it is
+watch([plane, clip, side], () => {
+  if (!orbit?.fitted || !orbit.current) return
+  orbit.unfit()
+  reportCam()
+})
 const viewPanels = ref<HTMLDivElement>()
 const offOrbit = orbit?.on((o) => {
   // the orbit the panels are to show, for the tests and a curious reader: no render of the shell
@@ -262,25 +387,30 @@ onMounted(() => {
 function chooseView(next: View): void {
   if (next === view.value) return
   view.value = next
-  modeNote.value = ''
+  noteOf('view', '')
   hover.value = undefined
   hover3d.value = undefined
   hoverPanel.value = undefined
   sliceSlots.value = undefined
-  notice3d.value = ''
+  notice3d.value = {}
   report('view', next)
 }
 function chooseMode(next: Mode3d): void {
+  const opened = next === 'iso' && mode.value !== 'iso'
   mode.value = next
-  modeNote.value = ''
+  noteOf('mode', '')
   report('mode', next)
+  // the iso mode opens on the default levels of every panel, taken at the time shown
+  if (opened) resetIso()
 }
 function chooseClip(next: boolean): void {
   clip.value = next
+  noteOf('clip', '')
   report('clip', next ? 'on' : 'off')
 }
 function chooseSide(next: Side): void {
   side.value = next
+  noteOf('side', '')
   report('side', next)
 }
 /** The fit of the tool bar: every panel's whole mesh, the default view in 3D. */
@@ -580,6 +710,178 @@ watch(
   },
   { immediate: true },
 )
+
+// the levels of the iso-surfaces, by panel (iso.ts; a panel not there has the default): from the
+// URL in panel order, set to the default when the iso mode opens, the default taken at the values
+// of the time shown once the panel has them (then in the address as values)
+const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
+const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
+/** The levels drawn of the panel of `key`. */
+const isoOf = (key: string) => isoLevels(slotsOf(key))
+/** The keys of the panels, in their order. */
+const panelKeys = () => selected.value.filter((key) => layerOf(key))
+/** The levels as the URL holds them. */
+const isoText = () => formatIso(panelKeys().map(slotsOf))
+/** The levels as the address holds them: the host's, or the last reported. */
+let isoReported = props.iso ?? ''
+/** The levels of `text` (the URL's or the host's), said when they are not all levels. */
+function isoFrom(text: string | undefined): void {
+  const keys = panelKeys()
+  const { value, note } = parseIso(text, keys.length)
+  isoSlots.value = Object.fromEntries(keys.map((key, k) => [key, value[k] ?? DEFAULT_ISO]))
+  if (box) noteOf('iso', note)
+}
+/** The levels `next`, reported when the address changes with them. */
+function setIso(next: Record<string, readonly IsoSlot[]>): void {
+  isoSlots.value = next
+  const text = isoText()
+  if (text === isoReported) return
+  isoReported = text
+  report('iso', text)
+}
+/** The user set level `k` of the panel of `key`. */
+function editIso(key: string, k: number, slot: IsoSlot): void {
+  const slots = [...slotsOf(key)]
+  slots[k] = slot
+  noteOf('iso', '')
+  setIso({ ...isoSlots.value, [key]: slots })
+}
+/** The default levels of every panel, taken anew at the time shown. */
+function resetIso(): void {
+  setIso({})
+}
+isoFrom(props.iso)
+// levels which are none, or of panels not there, leave the address as the view shows them
+if (box && props.iso !== undefined && isoText() !== props.iso) {
+  isoReported = isoText()
+  report('iso', isoReported)
+}
+watch(
+  () => props.iso,
+  (text) => {
+    if ((text ?? '') === isoText()) return
+    isoReported = text ?? ''
+    isoFrom(text)
+  },
+)
+/**
+ * The triangles of the iso-surfaces each panel drew last, of the values (their key) and levels
+ * (`1,2,3`) it drew.
+ */
+const isoCounts = shallowRef<
+  Record<string, { values: string; levels: string; triangles: number } | undefined>
+>({})
+/** The span of the field of each panel's iso-surfaces, of the values it is of. */
+const isoSpans = shallowRef<
+  Record<string, { values: Float64Array; extent: [number, number] | undefined } | undefined>
+>({})
+/** Why the default levels of a panel could not be taken, by panel: said while they are not. */
+const isoFailures = shallowRef<Record<string, string>>({})
+// another panel, or one gone: the levels of those there (a new variable's the default, taken at
+// the time shown), in the address
+watch(selected, () => {
+  const keys = new Set(panelKeys())
+  const kept = <T,>(record: Record<string, T>) =>
+    Object.fromEntries(Object.entries(record).filter(([key]) => keys.has(key)))
+  setIso(kept(isoSlots.value))
+  isoCounts.value = kept(isoCounts.value)
+  isoSpans.value = kept(isoSpans.value)
+  isoFailures.value = kept(isoFailures.value)
+})
+/** The spans found or being found, by the values they are of: each asked for once. */
+const spans = new WeakMap<Float64Array, Promise<[number, number] | undefined>>()
+/** The spans of the averages of cell values: one worker for the mesh, made when first asked. */
+const averages = dimension === 3 ? new AverageExtents(mesh) : undefined
+/**
+ * The span of the field the iso-surfaces of `values` are of: the values' own, or for cell values
+ * that of their average at the vertices (on the mesh's worker).
+ */
+function spanOf(values: MeshValues): Promise<[number, number] | undefined> {
+  let span = spans.get(values.data)
+  if (!span) {
+    span =
+      values.kind === 'nodal' || !averages
+        ? Promise.resolve(valuesExtent(values.data))
+        : averages.of(values.data)
+    const data = values.data
+    // a span which failed is asked for again with the next values
+    span.catch(() => spans.delete(data))
+    spans.set(values.data, span)
+  }
+  return span
+}
+/** The values each panel's default levels are being taken at. */
+const taking = new Map<string, Float64Array>()
+// the default levels taken at the values of the time shown, once a panel has them
+watch(
+  () =>
+    is3d.value && mode.value === 'iso'
+      ? panels.value.map((p) => [p.key, p.meshValues, slotsOf(p.key)] as const)
+      : [],
+  (wanted) => {
+    for (const [key, values, slots] of wanted) {
+      if (!values || !untaken(slots) || taking.get(key) === values.data) continue
+      taking.set(key, values.data)
+      spanOf(values).then(
+        (extent) => {
+          if (taking.get(key) === values.data) taking.delete(key)
+          const now = slotsOf(key)
+          if (!extent || mode.value !== 'iso' || !untaken(now)) return
+          if (isoFailures.value[key]) {
+            isoFailures.value = Object.fromEntries(
+              Object.entries(isoFailures.value).filter(([k]) => k !== key),
+            )
+          }
+          setIso({ ...isoSlots.value, [key]: takeLevels(now, extent) })
+        },
+        (error: unknown) => {
+          // the levels stay untaken (the next values try again), and the panel says why
+          if (taking.get(key) === values.data) taking.delete(key)
+          const why = error instanceof Error ? error.message : String(error)
+          isoFailures.value = { ...isoFailures.value, [key]: why }
+        },
+      )
+    }
+  },
+  { immediate: true },
+)
+// the span of the field of a panel whose levels draw nothing, which it then says
+watch(isoCounts, (counts) => {
+  for (const p of panels.value) {
+    const values = p.meshValues
+    if (counts[p.key]?.triangles !== 0 || !values) continue
+    if (isoSpans.value[p.key]?.values === values.data) continue
+    void spanOf(values).then(
+      (extent) => {
+        isoSpans.value = { ...isoSpans.value, [p.key]: { values: values.data, extent } }
+      },
+      () => undefined,
+    )
+  }
+})
+/**
+ * Why panel `p` draws no iso-surface, when its levels draw none of the values it has at the time
+ * shown: `No iso-surface of S at 16 min: its values lie between 0.20 and 0.40 mM.` (`averaged to
+ * the vertices` for cell values); else ''.
+ */
+function noIsoNote(p: Panel): string {
+  const frame = p.frame
+  const values = p.meshValues
+  const levels = isoOf(p.key)
+  const drawn = isoCounts.value[p.key]
+  if (!is3d.value || mode.value !== 'iso' || !frame || !values) return ''
+  if (levels.length === 0 || !drawn || drawn.triangles > 0 || drawn.values !== values.key) return ''
+  if (drawn.levels !== levels.join()) return ''
+  const span = isoSpans.value[p.key]
+  const extent = span?.values === values.data ? span.extent : undefined
+  if (!extent) return ''
+  const digits = distinctDigits(extent)
+  const [a, b] = extent.map((v) => formatQuantity(v, unitsOf(p.key), digits))
+  const at = formatTime(source.times[frame.t] ?? 0, unit)
+  const which = values.kind === 'nodal' ? 'its values' : 'its values averaged to the vertices'
+  return `No iso-surface of ${labelOf(p.key)} at ${at}: ${which} lie between ${a ?? ''} and ${b ?? ''}.`
+}
+
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)
 const labelOf = (key: string) => optionOf(key)?.id ?? ''
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
@@ -737,6 +1039,7 @@ poll()
 
 onBeforeUnmount(() => {
   alive = false
+  averages?.destroy()
   clearTimeout(timer)
   clearTimeout(polling)
   stageObserver?.disconnect()
@@ -812,10 +1115,30 @@ const stageErrors = computed(() => {
     ]),
   ].filter(Boolean)
 })
-/** What the view tells beside them: a mode it does not have, what the 3D view cannot draw. */
-const stageNotices = computed(() =>
-  is3d.value ? [modeNote.value, notice3d.value].filter(Boolean) : [],
-)
+/**
+ * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
+ * draw.
+ */
+const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
+/**
+ * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
+ * of the panels which tell it when others do not; and why a panel draws no iso-surface.
+ */
+const panelNotices = computed(() => {
+  if (!is3d.value) return []
+  const told = groupNotices(
+    panels.value.map((p) => ({ label: labelOf(p.key), sentences: notice3d.value[p.key] ?? [] })),
+  )
+  const failed = panels.value.flatMap((p) => {
+    const why = isoFailures.value[p.key]
+    if (!why || mode.value !== 'iso' || !untaken(slotsOf(p.key))) return []
+    return [
+      `The default iso levels of ${labelOf(p.key)} could not be taken (${why}): enter them in ` +
+        'its legend.',
+    ]
+  })
+  return [...told, ...panels.value.map(noIsoNote).filter(Boolean), ...failed]
+})
 
 const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
@@ -859,6 +1182,23 @@ const view3dWords = computed(() =>
     : 'in 3D',
 )
 
+/** The iso-surfaces of a panel in words, in the iso mode: `, iso-surfaces at 1, 2 and 3 mM`. */
+function isoWords(p: Panel): string {
+  if (mode.value !== 'iso') return ''
+  const levels = isoOf(p.key)
+  const last = levels.at(-1)
+  if (last === undefined) return ', no iso-surface'
+  const digits = distinctDigits(levels)
+  const shown = levels.map((v) => formatNumber(v, digits))
+  const list =
+    shown.length === 1
+      ? (shown[0] ?? '')
+      : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1) ?? ''}`
+  const units = displayUnits(unitsOf(p.key))
+  const at = `${list}${units ? `\u00a0${units}` : ''}`
+  return `, ${levels.length === 1 ? 'an iso-surface' : 'iso-surfaces'} at ${at}`
+}
+
 /** A panel's canvas in words: the variable, the time, the colormap and its range. */
 function describe(p: Panel): string {
   const name = labelOf(p.key)
@@ -866,9 +1206,11 @@ function describe(p: Panel): string {
     if (!p.frame) return `The mesh of ${title.value} ${view3dWords.value}`
     const [lo, hi] = p.range
     const u = unitsOf(p.key)
+    const none = noIsoNote(p)
     return (
-      `${readable(name)} ${view3dWords.value}, at ${timeShown.value}, ${p.colormap} from ` +
-      `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
+      `${readable(name)} ${view3dWords.value}${isoWords(p)}, at ${timeShown.value}, ` +
+      `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
+      (none ? `. ${none}` : '')
     )
   }
   const where = plane.value ? sliceWords.value : 'the mesh'
@@ -905,7 +1247,9 @@ const courseNote = computed(() => {
   const of = progress.reduce((sum, [, n]) => sum + n, 0)
   return `Loading ${String(done)} of ${String(of)} times…`
 })
-const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
+/** The colour of a tag of the mesh, as CSS: that of its outline (style.ts `tagColour`). */
+const meshTagNames = tagNamesOf(mesh)
+const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')})`
 </script>
 
 <template>
@@ -947,6 +1291,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
+      :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
       @fit="fitView"
     />
@@ -981,12 +1326,18 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
             :slice="plane"
             :clip="clip"
             :side="side"
+            :mode="mode"
+            :iso="isoOf(p.key)"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
             @highlight="(n) => (highlight = n)"
             @drawn="p.onDrawn"
-            @notice="(text) => (notice3d = text)"
+            @notice="(sentences) => (notice3d = { ...notice3d, [p.key]: sentences })"
+            @iso-drawn="
+              (values, levels, triangles) =>
+                (isoCounts = { ...isoCounts, [p.key]: { values, levels, triangles } })
+            "
             @error="(message) => emit('error', message)"
           />
           <MeshView
@@ -1030,9 +1381,15 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
         The plane {{ AXIS_NAMES[plane.axis] }} = {{ formatPosition(plane.position) }} µm cuts
         nothing of the mesh.
       </p>
-      <div v-if="stageErrors.length || stageNotices.length" class="stage-errors" role="alert">
-        <p v-for="text in stageErrors" :key="text">{{ text }}</p>
-        <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
+      <!-- what went wrong interrupts a screen reader; what the view tells waits its turn: a
+           region of its own, there while empty, so that what comes into it is announced -->
+      <div class="stage-messages">
+        <div v-if="stageErrors.length" class="stage-errors" role="alert">
+          <p v-for="text in stageErrors" :key="text">{{ text }}</p>
+        </div>
+        <div class="stage-notices" :class="{ shown: stageNotices.length > 0 }" role="status">
+          <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
+        </div>
       </div>
     </div>
     <SliceBar
@@ -1073,6 +1430,9 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
           :label="labelOf(p.key)"
           :units="unitsOf(p.key)"
           :note="p.rangeNote"
+          :iso="is3d && mode === 'iso' ? slotsOf(p.key) : undefined"
+          :averaged="p.layer.kind === 'cells'"
+          @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">
@@ -1175,34 +1535,42 @@ h1 {
   border-bottom: 1px solid var(--_line);
 }
 
-.stage-errors {
+/* the errors over the notices, at the top of the panels; the canvas takes the pointer around them */
+.stage-messages {
   position: absolute;
   top: 10px;
   right: 10px;
   left: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   max-width: 560px;
   margin: 0 auto;
+  pointer-events: none;
+}
+
+.stage-errors,
+.stage-notices.shown {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 8px 12px;
   border: 1px solid var(--_line);
   border-radius: 6px;
   background: var(--_bg-card);
   box-shadow: var(--_shadow);
-  color: var(--_error);
+  pointer-events: auto;
   /* over the top of the canvas only: its text (a URL, a CORS message) is there to be copied */
   user-select: text;
 }
 
-.stage-errors p {
-  margin: 0;
-  overflow-wrap: anywhere;
+.stage-errors {
+  color: var(--_error);
 }
 
-/* what the view tells, not what went wrong */
-.stage-errors .stage-notice {
-  color: var(--_fg);
+.stage-messages p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .stage {

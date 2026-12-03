@@ -14,8 +14,9 @@ reaches all of them.
 ## What it shows
 
 - **Scene**, the control beside the Lobule heading: **2D**, the lobule of the parameters below in
-  the plane, or a slab of one lobule in tetrahedra, which the viewer shows on a slice
-  ([Viewer](viewer.md)) and whose parameters are fixed (radius 300 um, veins of 30 and 25 um,
+  the plane, or a slab of one lobule in tetrahedra, which the viewer shows in its 3D view, cut by
+  the plane of its slice, the 2D slice one click away ([The 3D view](viewer.md#the-3d-view)), and
+  whose parameters are fixed (radius 300 um, veins of 30 and 25 um,
   `jitter` 0.1, walls of 20 um and an interior of 50 um): **3D 75 µm**, 75 um high
   (`testdata/studies/lobules3d/slab_h75.scene.json`, 32,035 tetrahedra), whose run takes about
   1.8 GiB of memory, or **3D 150 µm**, the slab of part A of the 3D examples
@@ -89,8 +90,10 @@ another origin which does not opt in.
 
 Three URL parameters of its own: `?workers=N` runs on N kernel workers (N + 1 cores), `?coi=0`
 skips the service worker, so the page is not isolated, and `?scene=slab3d` or `?scene=slab3d150`
-chooses a 3D slab; those of the [viewer](viewer.md) (`?vars=`, `?pins=`, `?slice=`) apply to
-every run.
+chooses a 3D slab; those of the [viewer](viewer.md#url-parameters) (`?vars=`, `?pins=`,
+`?slice=`, and for a slab `?view=` and those of the 3D view, `?cam=`, `?clip=` and `?side=`)
+apply to every run. A turn of the 3D view stays while the frames come in and for the next run of
+the same scene; another scene opens in its default view.
 
 ## The API under it
 

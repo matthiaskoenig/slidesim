@@ -20,6 +20,7 @@ import {
   writeFixtureSlide,
 } from '../scripts/fixture-slide'
 import { serve, type Served } from '../scripts/serve'
+import { firstFrames } from './first-load'
 
 const S = SLIDE_UM_PER_PX
 const SMALL_LEVELS = smallLevels()
@@ -562,10 +563,8 @@ async function openApp(page: Page, result: string, slide?: string): Promise<void
   if (slide) params.set('slide', `${server.url}${slide}`)
   if (slide) expectProbe(slide)
   await page.goto(`/?${params.toString()}`)
-  const viewer = page.locator('.viewer')
-  await expect(viewer).toHaveAttribute('data-state', 'ready')
-  await expect(viewer).toHaveAttribute('data-drawn', 'field:S@0')
-  await expect(viewer).toHaveAttribute('data-busy', 'false')
+  await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+  await firstFrames(page, ['field:S'])
 }
 
 async function settled(page: Page): Promise<void> {

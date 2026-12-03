@@ -2,12 +2,17 @@
   The legend of a panel: its variable, the colour bar of its colormap over the range drawn, the
   ends and middle as values with units, how the range is made; and the controls of both, the
   colormap and the range (auto over the time shown, auto over all written times, or two values
-  entered, which fix it).
+  entered, which fix it). In the iso mode of the 3D view (`iso` given) the levels of the
+  iso-surfaces too: a mark on the bar at each level drawn, and a field for each of the three
+  (iso.ts: by default taken at 25, 50 and 75 % of the values at the time shown, then values as
+  an entered one; emptied, off), in fixed point; and for cell values (`averaged`) that the
+  iso-surfaces are of their average at the vertices.
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { displayUnits, distinctDigits, formatQuantity } from './format'
+import { formatFixed, isoShown, levelText, type IsoSlot } from './iso'
 import { RANGE_MODES, round3, type RangeMode } from './range'
 
 const props = defineProps<{
@@ -18,6 +23,15 @@ const props = defineProps<{
   units: string
   /** A line under the ticks (how the range is made), or empty for none. */
   note: string
+  /** The iso levels of the panel, in the iso mode; none: not in it. */
+  iso?: readonly IsoSlot[] | undefined
+  /** The iso-surfaces are of cell values averaged to the vertices. */
+  averaged?: boolean
+}>()
+
+const emit = defineEmits<{
+  /** The user entered or emptied iso level `k` (from 0). */
+  iso: [k: number, slot: IsoSlot]
 }>()
 
 const colormap = defineModel<ColormapName>('colormap', { required: true })
@@ -57,7 +71,7 @@ const hi = computed(() => ticks.value[2])
  */
 const loText = ref<number | string>('')
 const hiText = ref<number | string>('')
-const text = (v: number) => (Number.isFinite(v) ? v.toPrecision(3) : '')
+const text = (v: number) => (Number.isFinite(v) ? formatFixed(v, 3) : '')
 watch(
   () => [rangeMode.value, fixed.value[0], fixed.value[1], props.range[0], props.range[1]],
   () => {
@@ -72,6 +86,31 @@ watch(
   },
   { immediate: true },
 )
+
+/** The value of each iso level, in the iso mode (none: off, or not taken yet). */
+const isoValues = computed(() => isoShown(props.iso ?? []))
+/** The marks of the iso levels on the bar, as a share of its width: those within the range. */
+const isoMarks = computed(() => {
+  const [a, b] = props.range
+  return isoValues.value.flatMap((v, k) => {
+    if (v === undefined || b === a || v < Math.min(a, b) || v > Math.max(a, b)) return []
+    return [{ k, at: (v - a) / (b - a) }]
+  })
+})
+/** The texts of the iso fields: a level in fixed point (`levelText`), off or not taken yet empty. */
+const isoTexts = computed(() => isoValues.value.map((v) => (v === undefined ? '' : levelText(v))))
+/**
+ * An iso field changed: a number is that level, empty is off; anything else (a number input with
+ * text which is no number reads empty) is left as it was.
+ */
+function commitIso(k: number, event: Event): void {
+  const input = event.target as HTMLInputElement
+  const t = input.value.trim()
+  if (input.validity.badInput) input.value = isoTexts.value[k] ?? ''
+  else if (t === '') emit('iso', k, 'off')
+  else if (Number.isFinite(Number(t))) emit('iso', k, Number(t))
+  else input.value = isoTexts.value[k] ?? ''
+}
 
 /** The range mode; fixed starts from the range drawn. */
 function setMode(mode: RangeMode): void {
@@ -112,13 +151,23 @@ function commit(): void {
         <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
       </select>
     </div>
-    <canvas ref="bar" class="bar" :width="COLORMAP_SIZE" height="1"></canvas>
+    <div class="bar-box">
+      <canvas ref="bar" class="bar" :width="COLORMAP_SIZE" height="1"></canvas>
+      <span
+        v-for="mark in isoMarks"
+        :key="mark.k"
+        class="iso-mark"
+        :style="{ left: `${String(100 * mark.at)}%` }"
+        aria-hidden="true"
+      ></span>
+    </div>
     <div class="ticks">
       <span class="tick-lo">{{ lo }}</span>
       <span class="tick-mid">{{ mid }}</span>
       <span class="tick-hi">{{ hi }}</span>
     </div>
     <p v-if="note" class="note">{{ note }}</p>
+    <p v-if="iso && averaged" class="note">Averaged to the vertices for the iso-surfaces</p>
     <div class="range-body">
       <select
         class="input mode"
@@ -150,6 +199,22 @@ function commit(): void {
         title="Range maximum"
         :class="{ auto: rangeMode !== 'fixed' }"
         @change="commit"
+      />
+    </div>
+    <div v-if="iso" class="iso-body">
+      <span class="iso-label" :title="`The levels of the iso-surfaces of ${label}`">Iso</span>
+      <input
+        v-for="(t, k) in isoTexts"
+        :key="k"
+        class="input number"
+        type="number"
+        step="any"
+        inputmode="decimal"
+        :placeholder="iso[k] === 'off' ? 'off' : ''"
+        :value="t"
+        :aria-label="`Iso level ${String(k + 1)} of ${label}`"
+        :title="`Iso level ${String(k + 1)}: empty for none`"
+        @change="commitIso(k, $event)"
       />
     </div>
   </section>
@@ -186,6 +251,23 @@ function commit(): void {
 .colormap {
   flex: none;
   width: 96px;
+}
+
+.bar-box {
+  position: relative;
+}
+
+/* a level of the iso-surfaces on the bar: a line across it, light and dark to show on any colour */
+.iso-mark {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--_fg);
+  box-shadow: 0 0 0 1px var(--_bg-card);
+  pointer-events: none;
 }
 
 .bar {
@@ -243,5 +325,21 @@ function commit(): void {
 
 .number.auto {
   color: var(--_fg-soft);
+}
+
+.iso-body {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.iso-label {
+  flex: none;
+  color: var(--_fg-soft);
+}
+
+/* the levels share the row: a value of small units (0.00313) needs more room than the range's */
+.iso-body .number {
+  flex: 1 1 0;
 }
 </style>

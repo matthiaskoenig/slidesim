@@ -89,6 +89,11 @@ export class FrameLoop<J = never, R = never> {
     })
   }
 
+  /** Whether the requests waiting are jobs only (no draw among them), and there is one. */
+  onlyJobs(): boolean {
+    return this.waiting.length > 0 && this.waiting.every((request) => request.job !== undefined)
+  }
+
   /**
    * The requests a frame of what was asked for serves: all those waiting, but at most `jobs` of
    * those with a job; the others wait for the next frame, which is asked for.
@@ -110,22 +115,25 @@ export class FrameLoop<J = never, R = never> {
    * The frame which serves `done` was submitted to `device`: they resolve once the GPU has done
    * it, to `results` (one per request, in their order) when the frame reads something back. When
    * the work or the read-back fails, they are served again after the restore, as `sliceFailed`.
+   * Resolves once they are: whether the frame was done (false: it failed).
    */
   submitted(
     device: GPUDevice,
     done: FrameRequest<J, R>[],
     results?: Promise<(R | undefined)[]>,
-  ): void {
+  ): Promise<boolean> {
     const work = device.queue.onSubmittedWorkDone()
     const all = results ? Promise.all([work, results]).then(([, r]) => r) : work.then(() => [])
-    all.then(
+    return all.then(
       (values) => {
         done.forEach((request, k) => {
           request.resolve(values[k])
         })
+        return true
       },
       (error: unknown) => {
         this.fail(device, done, error, 'A frame')
+        return false
       },
     )
   }
@@ -136,7 +144,12 @@ export class FrameLoop<J = never, R = never> {
    * failure (of a later plane) are left to their own frames.
    */
   sliceFailed(device: GPUDevice, error: unknown): void {
-    this.fail(device, this.waiting.splice(0), error, 'The slice of the mesh')
+    this.workFailed(device, error, 'The slice of the mesh')
+  }
+
+  /** The work `what` (`The iso-surfaces`) of the frames asked for failed, as `sliceFailed`. */
+  workFailed(device: GPUDevice, error: unknown, what: string): void {
+    this.fail(device, this.waiting.splice(0), error, what)
   }
 
   /**

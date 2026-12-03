@@ -308,9 +308,9 @@ eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/2
 `src/source/zarr.ts` gives a `ResultSource` (`src/source/types.ts`) with the root attributes, the
 mesh (its dimension, vertices, cells, the tags of the cells and those of the facets), the times and
 the cell ids, and reads one output time of one field or cell value as its one chunk, and its extent
-(`extent(layer, t)`, the smallest and the largest value) as another. A 3D store opens with a note:
-it is not shown yet. `scripts/fixture-result.ts` writes the synthetic stores of the tests,
-`writeFixtureResult` a 2D one and `fixtureBox3d` the tetrahedra of a cube. A store still being
+(`extent(layer, t)`, the smallest and the largest value) as another. `scripts/fixture-result.ts`
+writes the synthetic stores of the tests, `writeFixtureResult` a 2D one and `fixtureBox3d` the
+tetrahedra of a box (a cube, a slab, a block of any side, turned, with a cavity). A store still being
 written opens with the times written so far, and `refresh()` reads its root attributes again.
 
 `createRenderer(canvas)` in `src/gpu/renderer.ts` draws a mesh with WebGPU (only: without it,
@@ -389,9 +389,34 @@ the store of `testdata/studies/lobules/viewer_example.study.json` into `site/vie
 `testdata/studies/lobules3d/viewer_example.study.json`. Both load their colour scheme (the
 documentation's palette, else the system's) and their styles from the
 folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the site's build and
-`bundle.sh` put there. `site_3d_example_opens` checks that the page of the 3D example opens its
-store on the slice at mid-height, on the 3D fixture, or on a store of that study which
-`SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
+`bundle.sh` put there. `the 3D example opens in the 3D view` checks that the page of the 3D example opens
+its store in the 3D view cut at mid-height, the 2D slice one click away and kept by a reload, and
+`site_3d_example_opens` that `?view=2d` opens it on the slice at mid-height: on the 3D fixture,
+or on a store of that study which `SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
+
+The 3D view (`src/gpu3d/`, [Viewer](viewer.md#the-3d-view)) draws with its own renderer,
+`createRenderer3d` of `renderer3d.ts`, on the device and the frame loop the 2D renderer shares:
+the boundary surface of the tetrahedra (`boundary.ts`, on a worker) lit, cut by the plane of the
+GPU's slice (`src/slice/gpu-slice.ts`, shared with the 2D view), whose cut face it colours as the
+2D renderer colours a slice, its edges and the walls' tints and outlines (`lines3d.ts`), and the
+picks of points (a pass of one texel per pick). The iso mode extracts the iso-surfaces on the GPU
+(`iso-pass.ts`, marching tetrahedra over the slicer's tetrahedra, against the CPU's `iso.ts` in
+`e2e/iso.spec.ts`), cell values averaged to the vertices first (`average-pass.ts`, by the table of
+`average.ts` made on a worker once per mesh), and draws them (`iso-draw.ts`) under the boundary
+drawn as a see-through shell. The camera is an orbit (`orbit.ts`), which the panels share
+(`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
+page against the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
+app (the switch, the camera and its URL, the clip, pins, the layout at 1280 and 390 px, and a
+block of 1e5 um: its cut face the field of the plane, a pick on the plane, and the walls of a
+cavity under its top face hidden at the overview). The local gates `e2e/view3d.perf.ts` (the
+project `perf`, on the machine's GPU, `e2e/gpu-browser.ts`) hold a frame of a turn of the seven
+lobules (451,779 tetrahedra) under 16 ms, the median of 60, timed from the start of its work to
+the GPU having done it (`renderer3dStats().frameMs`), on a store of
+`testdata/studies/lobules3d/perfusion.study.json` at `SLIDESIM_PERF_LOBULES7` (default
+`~/results/slidesim/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
+a move of the clip on 10^6 tetrahedra under 100 ms, and in the iso mode on 10^6 tetrahedra a
+change of a level and a new time (its values loaded before) under 200 ms each; they print all of
+them at 2e6 tetrahedra.
 
 ### Live mode
 
@@ -444,14 +469,16 @@ on one core with the reason shown, bitwise as Node and not tried again; a Stop w
 and the page at 390 px without horizontal scroll and at 1280 px, with nothing of the panel (its
 totals too, from before the run through its loading, held there) nor the header's count, the time
 bar or the legend moving while the frames come in. `live_slab_first_frame` opens `?scene=slab3d`:
-the slab's fixed parameters shown and disabled, its first frame drawn on the slice at mid-height
-(the time from Run to it recorded, not gated on SwiftShader), the status naming its tetrahedra, the
-150 um slab chosen with its height, mesh and memory in the hint and its scene in the address, and
-back to the 2D lobule with its inputs as they were. The local gates `e2e/live-slab.perf.ts` (the
+the slab's fixed parameters shown and disabled, its first frame drawn in the 3D view, cut at
+mid-height (the time from Run to it recorded, not gated on SwiftShader), the status naming its
+tetrahedra, the 150 um slab chosen with its height, mesh and memory in the hint and its scene in
+the address, and back to the 2D lobule with its inputs as they were. `3D follows a growing run`
+turns the slab's view while it runs: the next frame is drawn in that view, its camera and its
+address unchanged, and the 2D slice is one click away. The local gates `e2e/live-slab.perf.ts` (the
 project `perf`, not in CI) take that first frame within 60 s on the machine's GPU, and run the
 150 um slab to its end in Chromium and in Playwright's Firefox (`npx playwright install firefox`;
-without it that run is skipped): its wasm memory past 2 GiB and within 4 GiB, its last frame on
-the slice (in Firefox without WebGPU, as on Linux, the viewer's note instead), its wall time and
+without it that run is skipped): its wasm memory past 2 GiB and within 4 GiB, its last frame in
+the 3D view (in Firefox without WebGPU, as on Linux, the viewer's note instead), its wall time and
 peak printed and a screenshot kept; `SLIDESIM_PERF_TALL_MINUTES` (default 2) sets its minutes.
 There are no console errors.
 

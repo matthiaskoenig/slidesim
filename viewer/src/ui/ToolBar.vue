@@ -9,13 +9,14 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
-import { tagColour } from '../gpu/style'
 import { displayUnits, readable } from './format'
 import type { LayerOption } from './types'
 
 const props = defineProps<{
   layers: LayerOption[]
   tagNames: string[]
+  /** The colour of a tag's swatch, as CSS (that of its outline among the tags of the mesh). */
+  swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
 }>()
@@ -175,8 +176,6 @@ onBeforeUnmount(() => {
 function toggleTag(name: string, on: boolean): void {
   tags.value = on ? [...tags.value, name] : tags.value.filter((n) => n !== name)
 }
-
-const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
 </script>
 
 <template>

@@ -307,8 +307,12 @@ Before the lines of the mesher it prints what the vessels cost: how much it carv
 lumen the radius cutoff leaves in place, and, per tree, how many terminals it has, how many of
 them sit on a branch the cutoff dropped, and how many have no tissue where their condition
 belongs: inside a carved lumen, outside the block, or at a point another tree's terminal shares.
-After the mesher it prints what the `porosity` field accounts for against an independent estimate
-of the same volume, and what the terminals of each tree are for a study.
+Where the terminals are beads it also names the closest beads of two trees and the gap between
+their surfaces, and where that gap is under `wall_um` the `bead_um` which would open it: beads
+which nearly touch are a path around the tissue rather than through it, and the mesh resolves
+the gap with elements far below the size field. After the mesher it prints what the `porosity`
+field accounts for against an independent estimate of the same volume, and what the terminals of
+each tree are for a study.
 
 ```text
 vessels: 0 segments meshed, 84 pruned by the cutoff (0 of them still thick enough but cut off from the root); 0 mm^3 carved out, and a further 13686 mm^3 (6.84 % of the block) of lumen left in place below the cutoff
@@ -361,6 +365,38 @@ only for a mesh of vessel trees.
 | `terminals.vtu` | for ParaView: the rows of `terminals.json` as points, one vertex cell each, with the point arrays `tree` (0 arterial, 1 portal, 2 venous), `radius_um`, `pressure_Pa`, `flow_um3_per_s`, `unmeshed_branch` and `inside_block`; a value the files do not state is NaN. They are point arrays because `Glyph` carries point data onto the glyph it draws, so `Glyph` coloured by `tree` shows where each tree feeds the tissue and scaled by `radius_um` shows how wide it is there; ASCII |
 | `vessels.vtp` | for ParaView: the four trees as polylines, one two-point line per segment, with the point arrays `radius_um` and `pressure_Pa` (the pressure the tree's graph states at that node, NaN where it states none) and the cell arrays `tree` (3 is the biliary tree) and `meshed` (whether the mesh carved the segment out or the radius cutoff left it to the `porosity` field). `Tube` varying the radius by `radius_um` draws the trees at their true width, at any set size and whether or not the mesh holds them, and colouring that by `pressure_Pa` shows the gradient down the tree; ASCII |
 | `quality.json` | 2D: `triangles`, `vertices`, `min_angle_deg`, `min_sicn`, `mean_sicn`. 3D: `tetrahedra`, `vertices`, `min_dihedral_deg`, `max_dihedral_deg`, `min_dihedral_at` (the centroid of the tetrahedron of the smallest dihedral angle), `dihedral_15_share` (the fraction of the dihedral angles of at least 15 degrees), `components` (the pieces of the mesh, 1 for a generated one) and `wall_deviation` (the largest distance of a vertex of a tagged face from its surface, against the surface's tolerance; null for a gmsh mesh), and for a mesh of vessel trees `vessels` (`union_mm3`, the volume of the whole carved void, the lumina and the terminal beads together; `beads_mm3`, how much of that is tissue the beads take beyond the vessels they stand on; `unmeshed_mm3`, the volume of the vessels the radius cutoff pruned; `below_cutoff`, how many segments those are, and `unreachable`, how many of them the cutoff only cut off from their root; and `terminals`, one entry per inflow or draining tree with its `tree`, `listed` (how many terminals its table lists, which is how many beads it has), `unmeshed_branch` (how many of them end a segment the radius cutoff dropped), `with_face` (how many carry a face of the mesh, which is how many of them are a boundary condition the run actually has), `swallowed` (how many have no tissue where their condition belongs: with beads, how many another lumen covers; with points, how many sit inside a lumen the mesh carved, their own included), `clipped` and `coincident`), which is absent for every other mesh. Both: `edge_ratio`, the smallest and largest ratio of an edge length to the size field (null for a gmsh mesh) |
+
+## Figures
+
+`scripts/render3d.py` renders the 3D output of a mesh or a run as PNG images with pyvista, off
+screen, so that a mesh or a result can be checked by eye without opening ParaView. It needs no
+display: it starts Xvfb itself.
+
+```bash
+# the mesh: the trees, the pressure the graphs state, the mesh cut open, the cells which hold
+# unmeshed lumen, the tagged faces
+uv run scripts/render3d.py mesh mesh-vessels figures --name set10
+
+# a run: the Darcy pressure with streamlines of the velocity from the inflow terminals
+uv run scripts/render3d.py flow out figures --mesh mesh-vessels --name ged
+
+# a run: every field at every output time on a cut through the block, with two cell values
+uv run scripts/render3d.py fields out figures --mesh mesh-vessels --name ged \
+  --cells ged,SI --contours 2
+```
+
+Every figure goes to `FIG_DIR/<name>-<figure>.png` and the script prints each path. `--only`
+picks the mesh figures (`trees`, `pressure`, `mesh`, `cut`, `porosity`, `faces`), `--field` names
+a field of a run (every field by default) and `--cells` the cell values of `cells_<index>.vtu`
+(none by default, `all` for every one of them), `--cut` chooses the axis the block is cut on
+(`-` for no cut) and `--contours` draws isosurfaces of a field into its image. A field keeps one
+colour range over all its output times, so the images of a run can be compared; `--mesh` names
+the mesh directory of a run, whose trees and terminals are then drawn into the picture.
+
+The script parses the VTU files itself rather than through VTK: the mesher writes ASCII, PETSc
+writes raw appended data with UInt64 headers, and VTK 9.1 reads that back for neither. Apart
+from the few figures the documents embed (`docs/examples/`), the rendered figures are not kept
+in the repository; the script regenerates them from a mesh or run directory.
 
 ## In the browser
 

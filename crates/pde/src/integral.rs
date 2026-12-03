@@ -35,9 +35,13 @@ const SHIFT_MATCH: f64 = 1e-8;
 /// change of the solution, [`Integral::restart`]) solves a half step of the first order from
 /// `t_s` first, then the step with the points `t_s` and the half step. A stage which an adaptive
 /// step control rejects is followed by a stage of the same step at an earlier time, which
-/// replaces it and every stage after it. Each stage checks its weight `a_0` against the shift
-/// the step took (where it took one); if they differ, the integral is broken: [`Integral::check`]
-/// says why.
+/// replaces it and every stage after it.
+///
+/// The order of a step is the stepper's and not the history's: under `-ts_bdf_order 1` the
+/// history still holds two points while every step takes `a_2 = 0`. A stage therefore takes the
+/// weights whose `a_0` is the shift the step reports, of the two history points or of one, and
+/// is broken only when neither is the shift: [`Integral::check`] says why. A step which took no
+/// Jacobian reports no shift and is left to the history, unchecked.
 ///
 /// The amounts added between steps where values within the tolerance of the solves below zero
 /// are set to zero ([`Integral::add_positivity`]) change the solution of a history point after
@@ -301,19 +305,29 @@ impl Integral {
                 .get_or_insert_with(|| format!("a stage at t = {t} s of an unknown history"));
             return Ok(());
         };
-        let (a0, a2) = match p2 {
-            None => (1.0 / (t - p1.t), 0.0),
-            Some(p2) => {
-                let (t1, t2) = (p1.t, p2.t);
-                (
-                    1.0 / (t - t1) + 1.0 / (t - t2),
-                    (t - t1) / ((t2 - t) * (t2 - t1)),
-                )
-            }
-        };
+        // The weights of the derivative at the stage. Which set the step took is the order the
+        // stepper chose, not the length of the history: BDF of order 1 keeps the same two
+        // history points and takes `a_2 = 0`. So the weights are the ones whose `a_0` is the
+        // shift the step reports, and `a_2 = 0` turns every recurrence below into its one point
+        // form.
+        let one = (1.0 / (t - p1.t), 0.0);
+        let two = p2.map(|p2| {
+            let (t1, t2) = (p1.t, p2.t);
+            (
+                1.0 / (t - t1) + 1.0 / (t - t2),
+                (t - t1) / ((t2 - t) * (t2 - t1)),
+            )
+        });
+        let matches = |a0: f64| (a0 - shift).abs() <= SHIFT_MATCH * shift.abs();
         // A stage whose step took no Jacobian (its Newton iterations converged at the first
-        // residual, after a restart) has no shift to check: unchecked, not broken.
-        let mismatch = !shift.is_nan() && (a0 - shift).abs() > SHIFT_MATCH * shift.abs();
+        // residual, after a restart) has no shift to go by: the history decides, unchecked.
+        let (a0, a2) = match (shift.is_nan(), two) {
+            (true, two) => two.unwrap_or(one),
+            (false, Some(two)) if matches(two.0) => two,
+            (false, _) if matches(one.0) => one,
+            (false, two) => two.unwrap_or(one),
+        };
+        let mismatch = !shift.is_nan() && !matches(a0);
         // X_0 = X_1 + (x_0 - a_2 (X_2 - X_1)) / a_0, with x_0 the solution, the fluxes and the
         // source.
         let Spare {

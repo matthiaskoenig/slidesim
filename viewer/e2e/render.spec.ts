@@ -7,6 +7,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import {
   BOX3D_SIDE,
+  BOX3D_TAGS,
   box3dCells,
   box3dField,
   box3dMesh,
@@ -32,6 +33,8 @@ const BACKGROUND = [240, 128, 0] as const
 const { x0: X0, y0: Y0, cols: COLS } = GRID
 const MESH = fixtureGrid()
 const V = MESH.vertices.length / 2
+/** The tags of the fixture's mesh (writeFixtureResult), whose colours they share. */
+const TAGS = ['tissue', 'wall']
 const N = MESH.triangles.length / 3
 
 /** The 3D fixture: the cube [0, L]^3 um in 8^3 cubes of 6 tetrahedra. */
@@ -316,7 +319,9 @@ test.describe('at device-pixel ratio 1', () => {
       const p = corners[c] ?? [0, 0]
       const q = corners[(c + 1) % 3] ?? [0, 0]
       const [x, y] = await toPx(page, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2])
-      expect(near(wall, x, y, 2, tagColour('wall')), `edge ${String(c)}`).toBeLessThanOrEqual(3)
+      expect(near(wall, x, y, 2, tagColour('wall', TAGS)), `edge ${String(c)}`).toBeLessThanOrEqual(
+        3,
+      )
     }
     const far = unchanged(wall).filter((_, k) => k !== 0)
     expect(Math.max(...far)).toBe(0)
@@ -326,9 +331,9 @@ test.describe('at device-pixel ratio 1', () => {
     const tissue = await shot(page)
     await save(page, testInfo, 'tissue.png')
     const [tx, ty] = await toPx(page, [X0 + 450, Y0])
-    expect(near(tissue, tx, ty, 2, tagColour('tissue'))).toBeLessThanOrEqual(3)
+    expect(near(tissue, tx, ty, 2, tagColour('tissue', TAGS))).toBeLessThanOrEqual(3)
     const [lx, ly] = await toPx(page, [X0, Y0 + 250])
-    expect(near(tissue, lx, ly, 2, tagColour('tissue'))).toBeLessThanOrEqual(3)
+    expect(near(tissue, lx, ly, 2, tagColour('tissue', TAGS))).toBeLessThanOrEqual(3)
     expect(Math.max(...unchanged(tissue))).toBe(0)
 
     // all off: the field as before
@@ -372,7 +377,7 @@ test.describe('at device-pixel ratio 1', () => {
         const q = corners[(c + 1) % 3] ?? [0, 0]
         const [x, y] = await toPx(page, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2])
         expect(
-          near(png, x, y, 2, tagColour('wall')),
+          near(png, x, y, 2, tagColour('wall', TAGS)),
           `${store} edge ${String(c)}`,
         ).toBeLessThanOrEqual(3)
       }
@@ -790,8 +795,8 @@ test.describe('a 3D store on its slice', () => {
     await save(page, testInfo, 'slice-walls.png')
     const [lx, ly] = await px(page, 0, 300)
     const [rx, ry] = await px(page, L, 300)
-    expect(near(walls, lx, ly, 2, tagColour('portal_wall'))).toBeLessThanOrEqual(3)
-    expect(near(walls, rx, ry, 2, tagColour('central_wall'))).toBeLessThanOrEqual(3)
+    expect(near(walls, lx, ly, 2, tagColour('portal_wall', BOX3D_TAGS))).toBeLessThanOrEqual(3)
+    expect(near(walls, rx, ry, 2, tagColour('central_wall', BOX3D_TAGS))).toBeLessThanOrEqual(3)
     // central_wall in the plane x = L (the highest bound): its border outlined, its inside not
     await page.evaluate((side) => window.harness.slice(0, side), L)
     const inPlane = await shot(page)
@@ -804,18 +809,18 @@ test.describe('a 3D store on its slice', () => {
     ] as const) {
       const [bx, by] = await px(page, u, w, 0)
       expect(
-        near(inPlane, bx, by, 2, tagColour('central_wall')),
+        near(inPlane, bx, by, 2, tagColour('central_wall', BOX3D_TAGS)),
         `${String(u)},${String(w)}`,
       ).toBeLessThanOrEqual(3)
     }
     const [mx, my] = await px(page, L / 2, L / 2, 0)
-    expect(near(inPlane, mx, my, 4, tagColour('central_wall'))).toBeGreaterThan(40)
+    expect(near(inPlane, mx, my, 4, tagColour('central_wall', BOX3D_TAGS))).toBeGreaterThan(40)
     // and portal_wall at x = 0, the lowest bound, alike
     await page.evaluate(() => window.harness.slice(0, 0))
     const low = await shot(page)
     const [px0, py0] = await px(page, L / 2, 0, 0)
-    expect(near(low, px0, py0, 2, tagColour('portal_wall'))).toBeLessThanOrEqual(3)
+    expect(near(low, px0, py0, 2, tagColour('portal_wall', BOX3D_TAGS))).toBeLessThanOrEqual(3)
     const [qx, qy] = await px(page, L / 2, L / 2, 0)
-    expect(near(low, qx, qy, 4, tagColour('portal_wall'))).toBeGreaterThan(40)
+    expect(near(low, qx, qy, 4, tagColour('portal_wall', BOX3D_TAGS))).toBeGreaterThan(40)
   })
 })

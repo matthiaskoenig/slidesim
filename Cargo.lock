@@ -10,6 +10,7 @@ checksum = "0fca89247609239eeb6915e6991111866b92d7b31025e69302bbf430cc4d2c38"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -359,7 +360,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1942,8 +1943,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-abi"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "serde",
  "thiserror",
@@ -1951,8 +1952,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-c"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "libloading",
  "sbmlsim-abi",
@@ -1966,8 +1967,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-codegen"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "sbmlsim-abi",
  "sbmlsim-ir",
@@ -1976,16 +1977,16 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-csolvers"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "sbmlsim-engine"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "rand_pcg",
  "sbmlsim-abi",
@@ -1994,8 +1995,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-ir"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "libm",
  "sbmlsim-abi",
@@ -2008,16 +2009,16 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-mathlib"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "sbmlsim-sbml"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "roxmltree",
  "thiserror",
@@ -2025,13 +2026,13 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-structural"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 
 [[package]]
 name = "sbmlsim-units"
-version = "0.63.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.63.0#ed0df45a19636b62b1eab683591ad2da78532394"
+version = "0.64.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.64.0#7ba83996ca1c72b7dc82e7f9ea57bcee9b6d077c"
 dependencies = [
  "libm",
  "thiserror",

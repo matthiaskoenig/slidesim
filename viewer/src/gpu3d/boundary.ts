@@ -4,8 +4,10 @@
 // of an inner face, and what stands alone is on the boundary.
 //
 // The surface the 3D view draws (`surfaceOf`) is the boundary and the faces of the facet tags
-// (the walls) which lie inside the mesh, with the tags of each triangle and the edges of the
-// boundary. The faces inside are drawn only while one of their tags is (renderer3d.ts).
+// (the walls) which lie inside the mesh, with the tags of each triangle, the edges of the boundary
+// and those of the walls inside. The faces inside and their edges are drawn only while one of
+// their tags is (renderer3d.ts). It is found on a worker (`surfaceInWorker`), once per mesh
+// (shared-surface.ts).
 import type { FacetTag, Mesh } from '../source/types'
 
 export interface Boundary {
@@ -32,15 +34,27 @@ export interface Surface extends Boundary {
   boundary: number
   /** `[T]` the facet tags of each triangle: bit k for `mesh.facets[k]` (`SURFACE_TAGS` of them). */
   tags: Uint32Array
-  /** `[E, 2]` the edges of the boundary's triangles, each once. */
-  edges: Uint32Array
-  /** `[E, 2]` two triangles on the sides of each edge (the same one twice on a border). */
-  edgeFaces: Uint32Array
+  /** The edges of the boundary's triangles, each once (`Edges`). */
+  edges: Edges
+  /**
+   * The edges of the walls inside the mesh which are none of the boundary, each once: the
+   * triangles on their sides are those of the walls (the first of each wall's two, the one wound
+   * out of its first tetrahedron).
+   */
+  innerEdges: Edges
+}
+
+/** Edges of triangles of a `Surface`, each once. */
+export interface Edges {
+  /** `[E, 2]` the vertices of each edge. */
+  segments: Uint32Array
+  /** `[E, 2]` two triangles of the surface on its sides (the same one twice on a border). */
+  faces: Uint32Array
   /**
    * `[E, 2]` um: the smaller and the larger size of the triangles on the sides of each edge
    * (4 area / perimeter, as the slicer sizes its cuts).
    */
-  edgeSizes: Float32Array
+  sizes: Float32Array
 }
 
 /** The vertices of the 4 faces of a tetrahedron `[v0 v1 v2 v3]`: face `i` lies opposite `vi`. */
@@ -220,12 +234,19 @@ export function surfaceOf(
       count++
     }
   })
+  const edges = edgesOf(vertices, triangles.subarray(0, 3 * boundary))
+  // the walls inside: one of the two triangles of each face, those after the boundary in turns
+  const walls = new Uint32Array(3 * inner.length)
+  for (let k = 0; k < inner.length; k++) {
+    walls.set(triangles.subarray(3 * (boundary + 2 * k), 3 * (boundary + 2 * k) + 3), 3 * k)
+  }
   return {
     triangles,
     cell,
     tags: triangleTags,
     boundary,
-    ...edgesOf(vertices, triangles.subarray(0, 3 * boundary)),
+    edges,
+    innerEdges: edgesOf(vertices, walls, edges.segments, (t) => boundary + 2 * t),
   }
 }
 
@@ -247,12 +268,23 @@ function sizeOf(vertices: Float64Array, triangles: Uint32Array, t: number): numb
   return perimeter > 0 ? (4 * area) / perimeter : 0
 }
 
-/** The edges of `triangles`, each once, with two triangles on their sides and their sizes. */
+/**
+ * The edges of `triangles`, each once, with two triangles on their sides and their sizes; but
+ * those of `except` (`[E, 2]` vertex pairs). The triangles are numbered by `triangle` of their
+ * index in `triangles`.
+ */
 function edgesOf(
   vertices: Float64Array,
   triangles: Uint32Array,
-): Pick<Surface, 'edges' | 'edgeFaces' | 'edgeSizes'> {
+  except: Uint32Array = new Uint32Array(),
+  triangle: (t: number) => number = (t) => t,
+): Edges {
   const nv = vertices.length / 3
+  const skip = new Set<number>()
+  for (let e = 0; e + 1 < except.length; e += 2) {
+    const [a, b] = [except[e] ?? 0, except[e + 1] ?? 0]
+    skip.add(Math.min(a, b) * nv + Math.max(a, b))
+  }
   const T = triangles.length / 3
   const keys = new Float64Array(3 * T)
   for (let t = 0; t < T; t++) {
@@ -267,13 +299,17 @@ function edgesOf(
   order.sort((x, y) => (keys[x] ?? 0) - (keys[y] ?? 0))
   const sizes = new Float64Array(T)
   for (let t = 0; t < T; t++) sizes[t] = sizeOf(vertices, triangles, t)
-  const edges: number[] = []
-  const edgeFaces: number[] = []
-  const edgeSizes: number[] = []
+  const segments: number[] = []
+  const faces: number[] = []
+  const sizes32: number[] = []
   for (let k = 0; k < order.length;) {
     const key = keys[order[k] ?? 0] ?? 0
     let end = k + 1
     while (end < order.length && keys[order[end] ?? 0] === key) end++
+    if (skip.has(key)) {
+      k = end
+      continue
+    }
     const first = Math.floor((order[k] ?? 0) / 3)
     const second = Math.floor((order[Math.min(k + 1, end - 1)] ?? 0) / 3)
     let small = Infinity
@@ -284,21 +320,21 @@ function edgesOf(
       large = Math.max(large, size)
     }
     const b = key % nv
-    edges.push((key - b) / nv, b)
-    edgeFaces.push(first, second)
-    edgeSizes.push(small, large)
+    segments.push((key - b) / nv, b)
+    faces.push(triangle(first), triangle(second))
+    sizes32.push(small, large)
     k = end
   }
   return {
-    edges: Uint32Array.from(edges),
-    edgeFaces: Uint32Array.from(edgeFaces),
-    edgeSizes: Float32Array.from(edgeSizes),
+    segments: Uint32Array.from(segments),
+    faces: Uint32Array.from(faces),
+    sizes: Float32Array.from(sizes32),
   }
 }
 
 /**
  * `surfaceOf` on a worker; the mesh's arrays are copied, not moved. An abort of `signal` ends
- * the worker and rejects with its reason.
+ * the worker and rejects with its reason; so does a reply which cannot be read, with an error.
  */
 export function surfaceInWorker(mesh: Mesh, signal?: AbortSignal): Promise<Surface> {
   return new Promise((resolve, reject) => {
@@ -323,6 +359,10 @@ export function surfaceInWorker(mesh: Mesh, signal?: AbortSignal): Promise<Surfa
     worker.onerror = (e) => {
       end()
       reject(new Error(e.message || 'surface worker failed'))
+    }
+    worker.onmessageerror = () => {
+      end()
+      reject(new Error('surface worker: its reply cannot be read'))
     }
     const vertices = mesh.vertices.slice()
     const cells = mesh.cells.slice()

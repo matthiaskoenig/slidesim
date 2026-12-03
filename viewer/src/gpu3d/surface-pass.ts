@@ -1,18 +1,20 @@
 // The passes of the 3D view's cutaway: the boundary surface of the mesh, lit and clipped
-// (shaders/surface.wgsl), and the cut face of the clip, the shared slicer's slice lifted onto the
-// plane (shaders/cut.wgsl). Both share the colormap texture, the depth buffer (depth-tested, the
-// near face wins) and the premultiplied blending of the 2D mesh pass. The surface's buffers are
-// the renderer's (its values those of the renderer's slice colours); the pass owns the colormap
-// texture, the tints of the walls and the uniforms. A pick draws the same surface and cut face
-// into one texel of a small target per pick (`encodePick`), the projection moved so that the
-// picked pixel fills it: the depth of what it shows and its id, in a colour target, as a depth
-// texture is only ever copied whole.
+// (shaders/surface.wgsl), and the cut face of the clip, the shared slicer's slice lifted onto
+// the plane (shaders/cut.wgsl). Both share the colormap texture, the depth buffer (the near
+// face of the surface wins; the cut face, seen only from the side the clip removes, is the
+// front of what is kept there and is drawn over it) and the premultiplied blending of the 2D
+// mesh pass. The surface's buffers are shared (shared-surface.ts; its values those of the
+// renderer's slice colours); the pass owns the colormap texture, the tints of the walls and the
+// uniforms. A pick draws the same surface and cut face into one texel of a small target per
+// pick (`encodePick`), the projection moved so that the picked pixel fills it: the depth of
+// what it shows and its id, in a colour target, as a depth texture is only ever copied whole.
 import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT, WALL_TINT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
 import { SURFACE_TAGS } from './boundary'
 import cutCode from './shaders/cut.wgsl?raw'
+import { encodeShell, shellPipelines, type ShellPipelines } from './shell'
 import surfaceShader from './shaders/surface.wgsl?raw'
 
 /** shaders/surface.wgsl with its number of tags: `SURFACE_TAGS` is the one source of it. */
@@ -24,8 +26,11 @@ export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float'
 /** The format of a pick: the depth of what a pixel shows, and its id (`PICKED`). */
 export const PICK_FORMAT: GPUTextureFormat = 'rg32float'
 
-/** The ids a pick reads: the page (or a missing value), the surface, the cut face. */
-export const PICKED = { none: 0, surface: 1, cut: 2 } as const
+/**
+ * The ids a pick reads: the page (or a missing value), the surface, the cut face, an iso-surface
+ * (iso-draw.ts).
+ */
+export const PICKED = { none: 0, surface: 1, cut: 2, iso: 3 } as const
 
 /** The picks one frame serves, each a texel of the picks' target. */
 export const PICKS_PER_FRAME = 16
@@ -33,8 +38,8 @@ export const PICKS_PER_FRAME = 16
 /** The bytes between the uniforms of two picks (the alignment of a dynamic offset). */
 const PICK_STRIDE = 256
 
-/** The bytes of the uniforms of shaders/surface.wgsl (128). */
-const SURFACE_UNIFORM_BYTES = 128
+/** The bytes of the uniforms of shaders/surface.wgsl (132, rounded up to 16). */
+const SURFACE_UNIFORM_BYTES = 144
 /** The bytes of the uniforms of shaders/cut.wgsl (84, rounded up to 16). */
 const CUT_UNIFORM_BYTES = 96
 
@@ -72,15 +77,28 @@ export interface SurfaceFrame {
   range: readonly [number, number]
   /**
    * The clip plane (position relative to the mesh's centre) and the side it removes (1: above,
-   * -1: below), within `tol` on the plane; none: the whole surface and no cut face.
+   * -1: below), within `tol` on the plane; none: the whole surface and no cut face. `seen`: the
+   * eye is on the removed side, from which the cut face shows (from the kept side the body hides
+   * it).
    */
-  clip?: { axis: Axis; position: number; side: 1 | -1; tol: number; sign: 1 | -1 } | undefined
+  clip?:
+    | { axis: Axis; position: number; side: 1 | -1; tol: number; sign: 1 | -1; seen: boolean }
+    | undefined
+  /**
+   * The surface as a see-through shell over the iso-surfaces drawn before it (shell.ts): both its
+   * sides, lit on either, as a box seen into where the clip opens it, without the cut face; the
+   * nearest layer of each side blended over what lies behind it, the inner side's first. Its picks
+   * see both sides.
+   */
+  shell?: boolean | undefined
 }
 
 export class SurfacePass {
   private readonly surfaceLayout: GPUBindGroupLayout
   private readonly cutLayout: GPUBindGroupLayout
   private readonly surfacePipeline: GPURenderPipeline
+  /** The pipelines of the shell (`SurfaceFrame.shell`). */
+  private readonly shell: ShellPipelines
   private readonly cutPipeline: GPURenderPipeline
   private readonly surfacePick: GPURenderPipeline
   private readonly cutPick: GPURenderPipeline
@@ -146,6 +164,7 @@ export class SurfacePass {
       layout: GPUBindGroupLayout,
       cullMode: GPUCullMode,
       pick: boolean,
+      depthCompare: GPUCompareFunction,
     ) =>
       device.createRenderPipeline({
         label,
@@ -158,15 +177,23 @@ export class SurfacePass {
           : { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
         // the boundary is wound counterclockwise from outside: its back faces are inside
         primitive: { topology: 'triangle-list', cullMode, frontFace: 'ccw' },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare },
         multisample: { count: pick ? 1 : sampleCount },
       })
     const { surfaceLayout, cutLayout } = this
-    this.surfacePipeline = pipeline('surface', surfaceModule, surfaceLayout, 'back', false)
-    this.surfacePick = pipeline('surface pick', surfaceModule, surfaceLayout, 'back', true)
-    // the cut face is seen from either side (the slicer's winding depends on the axis)
-    this.cutPipeline = pipeline('cut face', cutModule, cutLayout, 'none', false)
-    this.cutPick = pipeline('cut face pick', cutModule, cutLayout, 'none', true)
+    this.surfacePipeline = pipeline('surface', surfaceModule, surfaceLayout, 'back', false, 'less')
+    this.surfacePick = pipeline('surface pick', surfaceModule, surfaceLayout, 'back', true, 'less')
+    this.shell = shellPipelines(device, surfaceModule, [surfaceLayout, this.pickLayout], {
+      format,
+      sampleCount,
+    })
+    // the cut face, drawn only when seen from the removed side, where nothing of the kept body is
+    // in front of it (it is the kept body's front there): over the surface and the lines on it
+    // whatever their depth, so that a wall which meets the plane at a grazing angle does not show
+    // through where its depth and the plane's round alike, nor do the lines on such a wall. Its
+    // winding depends on the axis: no culling.
+    this.cutPipeline = pipeline('cut face', cutModule, cutLayout, 'none', false, 'always')
+    this.cutPick = pipeline('cut face pick', cutModule, cutLayout, 'none', true, 'always')
     const uniforms = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.surfaceUniforms = uniforms('surface uniforms', SURFACE_UNIFORM_BYTES)
@@ -238,17 +265,73 @@ export class SurfacePass {
     )
   }
 
-  /** Draws the surface and, with a clip, the cut face into `pass`. */
+  /**
+   * Draws the surface into `pass`; `encodeCutFace` then draws the cut face, over what was drawn
+   * since (the lines of the faces behind it).
+   */
   encode(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
-    this.draw(pass, frame)
+    this.prepare(frame)
+    if (frame.opacity > 0) this.encodeSurface(pass, undefined, frame.shell === true)
+  }
+
+  /**
+   * Draws the cut face of `frame`'s clip into `pass`, when it is seen, after `encode` of the same
+   * frame: over whatever was drawn before it, as nothing of the kept body is in front of it.
+   */
+  encodeCutFace(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
+    if (frame.opacity > 0 && frame.clip?.seen && !frame.shell) this.encodeCut(pass)
+  }
+
+  /**
+   * Writes the uniforms of `frame`, which `encode` and `encodePicks` draw with: a frame of picks
+   * only (nothing drawn to the canvas) calls it before `encodePicks`.
+   */
+  prepare(frame: SurfaceFrame): void {
+    const { surface, values, cut } = this
+    if (surface && values && surface.count > 0) {
+      const data = new ArrayBuffer(SURFACE_UNIFORM_BYTES)
+      const f = new Float32Array(data)
+      const u = new Uint32Array(data)
+      f.set(frame.viewProj, 0)
+      f.set(frame.toEye, 16)
+      f[19] = frame.opacity
+      f[20] = HEADLIGHT.ambient
+      f[21] = HEADLIGHT.diffuse
+      f[22] = frame.range[0]
+      f[23] = frame.range[1] - frame.range[0]
+      const clip = frame.clip
+      u[24] = clip?.axis ?? 0
+      f[25] = clip?.position ?? 0
+      f[26] = clip?.side ?? 0
+      f[27] = clip?.tol ?? 0
+      u[28] = this.perCell ? 1 : 0
+      u[29] = this.walls
+      f[30] = WALL_TINT
+      u[31] = surface.boundary
+      u[32] = frame.shell ? 1 : 0
+      this.device.queue.writeBuffer(this.surfaceUniforms, 0, data)
+    }
+    const clip = frame.clip
+    if (clip && cut) {
+      const data = new ArrayBuffer(CUT_UNIFORM_BYTES)
+      const f = new Float32Array(data)
+      const u = new Uint32Array(data)
+      f.set(frame.viewProj, 0)
+      u[16] = clip.axis
+      f[17] = clip.position
+      f[18] = clip.sign
+      f[19] = frame.opacity
+      u[20] = cut.perTriangle ? 1 : 0
+      this.device.queue.writeBuffer(this.cutUniforms, 0, data)
+    }
   }
 
   /**
    * Draws the surface and the cut face of `frame` as `encode` does into a pass of the picks: for
    * the pick k of `pixels` (device px of the canvas of `size`), texel `(k, 0)` of a
    * `PICK_FORMAT` target gets the depth of what its pixel shows and its id (`PICKED`). At most
-   * `PICKS_PER_FRAME` pixels. Call it after `encode` of the same frame (it draws with the
-   * uniforms that wrote).
+   * `PICKS_PER_FRAME` pixels. Call it after `encode` or `prepare` of the same frame (it draws
+   * with the uniforms they wrote).
    */
   encodePicks(
     pass: GPURenderPassEncoder,
@@ -279,38 +362,19 @@ export class SurfacePass {
     this.colormap.destroy()
   }
 
-  /** Draws for the frame (`pick` undefined), or for the pick of that offset of its uniforms. */
-  private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
-    if (frame.opacity <= 0) return
-    this.encodeSurface(pass, frame, pick)
-    if (frame.clip) this.encodeCut(pass, frame, frame.clip, pick)
+  /**
+   * Draws for the pick of that offset of the uniforms: the surface (as the shell, both its sides,
+   * in the iso mode) and the cut face. At opacity 0 nothing is drawn to the canvas, but a pick
+   * still reads what lies under the pixel, as a click on the 2D slice at opacity 0 still pins.
+   */
+  private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick: number): void {
+    this.encodeSurface(pass, pick, frame.shell === true)
+    if (frame.clip?.seen && !frame.shell) this.encodeCut(pass, pick)
   }
 
-  private encodeSurface(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
+  private encodeSurface(pass: GPURenderPassEncoder, pick?: number, shell = false): void {
     const { surface, values } = this
     if (!surface || !values || surface.count === 0) return
-    if (pick === undefined) {
-      const data = new ArrayBuffer(SURFACE_UNIFORM_BYTES)
-      const f = new Float32Array(data)
-      const u = new Uint32Array(data)
-      f.set(frame.viewProj, 0)
-      f.set(frame.toEye, 16)
-      f[19] = frame.opacity
-      f[20] = HEADLIGHT.ambient
-      f[21] = HEADLIGHT.diffuse
-      f[22] = frame.range[0]
-      f[23] = frame.range[1] - frame.range[0]
-      const clip = frame.clip
-      u[24] = clip?.axis ?? 0
-      f[25] = clip?.position ?? 0
-      f[26] = clip?.side ?? 0
-      f[27] = clip?.tol ?? 0
-      u[28] = this.perCell ? 1 : 0
-      u[29] = this.walls
-      f[30] = WALL_TINT
-      u[31] = surface.boundary
-      this.device.queue.writeBuffer(this.surfaceUniforms, 0, data)
-    }
     this.surfaceGroup ??= this.device.createBindGroup({
       label: 'surface',
       layout: this.surfaceLayout,
@@ -326,32 +390,23 @@ export class SurfacePass {
         { binding: 8, resource: { buffer: this.tints } },
       ],
     })
-    pass.setPipeline(pick === undefined ? this.surfacePipeline : this.surfacePick)
     pass.setBindGroup(0, this.surfaceGroup)
-    if (pick !== undefined) pass.setBindGroup(1, this.pickGroup, [pick])
-    pass.draw(3 * surface.count)
+    const count = 3 * surface.count
+    if (pick !== undefined) {
+      pass.setPipeline(shell ? this.shell.pick : this.surfacePick)
+      pass.setBindGroup(1, this.pickGroup, [pick])
+      pass.draw(count)
+    } else if (shell) {
+      encodeShell(pass, this.shell, count)
+    } else {
+      pass.setPipeline(this.surfacePipeline)
+      pass.draw(count)
+    }
   }
 
-  private encodeCut(
-    pass: GPURenderPassEncoder,
-    frame: SurfaceFrame,
-    clip: NonNullable<SurfaceFrame['clip']>,
-    pick?: number,
-  ): void {
+  private encodeCut(pass: GPURenderPassEncoder, pick?: number): void {
     const { cut } = this
     if (!cut) return
-    if (pick === undefined) {
-      const data = new ArrayBuffer(CUT_UNIFORM_BYTES)
-      const f = new Float32Array(data)
-      const u = new Uint32Array(data)
-      f.set(frame.viewProj, 0)
-      u[16] = clip.axis
-      f[17] = clip.position
-      f[18] = clip.sign
-      f[19] = frame.opacity
-      u[20] = cut.perTriangle ? 1 : 0
-      this.device.queue.writeBuffer(this.cutUniforms, 0, data)
-    }
     this.cutGroup ??= this.device.createBindGroup({
       label: 'cut face',
       layout: this.cutLayout,
