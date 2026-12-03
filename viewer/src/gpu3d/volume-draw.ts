@@ -46,7 +46,10 @@ export const COARSE_STEPS = 256
 const COARSE_FORMAT: GPUTextureFormat = 'rgba16float'
 /**
  * The format of the cloud at rest: premultiplied, drawn over the frame a texel a px, with nothing
- * interpolated between its texels, so the canvas's own 8 bits are enough.
+ * interpolated between its texels, so the canvas's own 8 bits are enough. Its colour and alpha
+ * are rounded to 8 bits before the blend as well as after: a pixel lies within about 1 of the
+ * 255 of one blended straight from the march (half a step for the colour, half for the alpha
+ * times what lies under it).
  */
 const REST_FORMAT: GPUTextureFormat = 'rgba8unorm'
 
@@ -66,11 +69,15 @@ interface MarchedFrom {
   solidsVersion: number
 }
 
-/** The target of a part of the cloud at rest, its composite's bind group, and what it holds. */
+/**
+ * The target of a part of the cloud at rest, its composite's bind group, what it holds (none:
+ * nothing known), and what a march encoded but not yet submitted draws into it (`submitted`).
+ */
 interface RestTarget {
   target: GPUTexture
   group: GPUBindGroup
   from: MarchedFrom | undefined
+  encoded: MarchedFrom | undefined
 }
 
 /** The parts of the rays: before the solids, beyond them. */
@@ -335,8 +342,9 @@ export class VolumeDrawPass {
    * canvas's size (`width` x `height` device px), in a pass of its own in `encoder`, after
    * `prepare` of a frame at rest; `beyond`: the rays' parts beyond the solids as well (none where
    * there is none), into a target of their own. `encodeComposite` draws them over the frame. A
-   * part whose target holds the cloud of the same uniforms, texels, colormap and solids is not
-   * marched again. Whether a part was marched.
+   * part whose target holds the cloud of the same uniforms, texels, colormap and solids (known
+   * once `submitted` is called after the encoder's work is) is not marched again. Whether a part
+   * was marched.
    */
   march(
     encoder: GPUCommandEncoder,
@@ -376,10 +384,24 @@ export class VolumeDrawPass {
       pass.setBindGroup(0, this.bind(field.texture, solids.texture), [part * PART_STRIDE])
       pass.draw(3)
       pass.end()
-      rest.from = from
+      // what it holds is known once the march is submitted
+      rest.from = undefined
+      rest.encoded = from
       marched = true
     }
     return marched
+  }
+
+  /**
+   * The work of `encoder` given to `march` was submitted: its targets hold what it marched. A
+   * march encoded and never submitted (the frame failed before) leaves its target marched again.
+   */
+  submitted(): void {
+    for (const rest of this.rest) {
+      if (!rest?.encoded) continue
+      rest.from = rest.encoded
+      rest.encoded = undefined
+    }
   }
 
   /**
@@ -505,6 +527,7 @@ export class VolumeDrawPass {
         entries: [{ binding: 0, resource: target.createView() }],
       }),
       from: undefined,
+      encoded: undefined,
     }
     this.rest[part] = made
     return made

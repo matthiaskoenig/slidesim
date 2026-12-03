@@ -47,11 +47,11 @@
 // vertices first, as for the iso-surfaces. The boundary surface and the cut face are drawn into
 // the depth buffer alone, not seen: the cloud is the picture, and a surface over it would tint
 // every pixel of it; the boundary's feature edges and the walls' cuts outline it, faint, hidden
-// behind them. A frame of the volume mode is drawn once the resampling of its values has settled (and, with the clip
-// on, the slice of its plane: the cut face is still picked); a grid the GPU refuses is told in
-// `notices()`, the frames drawn without the cloud. Its picks land where the cloud of the pixel
-// reaches half its opacity, else (a thin cloud, or none) where the pixel's ray enters the mesh's
-// kept part: the boundary, or the cut face.
+// behind them. A frame of the volume mode is drawn once the resampling of its values has settled
+// (and, with the clip on, the slice of its plane: the cut face is still picked); a grid the GPU
+// refuses is told in `notices()`, the frames drawn without the cloud. Its picks land where the
+// cloud of the pixel reaches half its opacity, else (a thin cloud, or none) where the pixel's ray
+// enters the mesh's kept part: the boundary, or the cut face.
 //
 // The vessel trees of a result (`setVessels`, tubes.ts) are drawn in every mode as lit tubes cut
 // by the mesh's box and the clip: before the tissue, which a see-through tissue blends over;
@@ -1443,8 +1443,8 @@ class WebGPURenderer3d implements Renderer3d {
     const solids = this.prepareTubes(gpu, encoder, frame)
     // see-through vessels: their nearest layer, drawn into the frame in its place
     gpu.tubes.encodeLayer(encoder, frame.width, frame.height)
-    // see-through vessels: the cloud beyond them as well, drawn before them
-    const beyond = !coarse && this.vessels.opacity < 1
+    // see-through vessels shown: the cloud beyond them as well, drawn before them
+    const beyond = !coarse && this.vessels.opacity < 1 && gpu.tubes.shown
     if (volumeShown && solids) {
       volumeShown.draw.prepare(frame.volume)
       // the cloud first, in a target of its own: a moving view's, or the one at rest (marched
@@ -1549,6 +1549,8 @@ class WebGPURenderer3d implements Renderer3d {
     const picks = this.encodePicks(gpu, encoder, frame, done, solids)
     stats.picks += picks?.count ?? 0
     gpu.device.queue.submit([encoder.finish()])
+    // the cloud at rest marched in it is the one its target holds now
+    volumeShown?.draw.submitted()
     void this.loop.submitted(gpu.device, done, picks?.read()).then((ok) => {
       if (ok) timed(performance.now() - started)
     })
