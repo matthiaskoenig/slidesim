@@ -10,9 +10,10 @@
   surface (a pick at each marker, a few times a second while the view moves) and faded in the
   part the clip removes. A move only changes the camera and asks for a frame. Before the values
   the mesh is drawn in a neutral grey. It applies what it is given and tells when that is on
-  the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices. In the iso mode
-  (`mode`) it draws the iso-surfaces of the values at `iso` (none before the values), the levels
-  drawn last in its `data-iso`.
+  the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices; the mode drawn
+  last in its `data-mode`. In the iso mode (`mode`) it draws the iso-surfaces of the values at
+  `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
+  values as a see-through cloud, and tells the span of their field (`cloudDrawn`).
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -86,9 +87,11 @@ const emit = defineEmits<{
   notice: [sentences: readonly string[]]
   /**
    * On the screen in the iso mode: the iso-surfaces of the values of `key` at `levels` (`1,2,3`),
-   * of `triangles` triangles; when none, the span of the field they are of (`isoSpan`).
+   * of `triangles` triangles; when none, the span of the field they are of (`fieldSpan`).
    */
   isoDrawn: [key: string, levels: string, triangles: number, span: [number, number] | undefined]
+  /** On the screen in the volume mode: the cloud of the values of `key`, of the field's span. */
+  cloudDrawn: [key: string, span: [number, number] | undefined]
 }>()
 
 const root = ref<HTMLDivElement>()
@@ -266,16 +269,19 @@ function frame(): void {
   const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
   const cam = formatOrbit(r.orbit())
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
+  const mode = props.mode
   const look = lookNow()
   meshReady
     .then(() => r.draw())
     .then(
       () => {
         if (!alive) return
-        // the orbit drawn and how, and the iso levels drawn, for the tests and a curious reader
+        // the orbit drawn and how, the mode and the iso levels drawn, for the tests and a curious
+        // reader
         if (root.value) {
           root.value.dataset.cam = cam
           root.value.dataset.look = look
+          root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
         }
@@ -284,6 +290,7 @@ function frame(): void {
           if (triangles > 0) emit('isoDrawn', key, iso, triangles, undefined)
           else void tellNone(r, key, iso)
         }
+        if (mode === 'volume' && props.values && key === keyNow()) void tellCloud(r, key)
         // only what is still asked for: a later frame reports its own
         if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {
           emit('drawn', key, range, scene)
@@ -300,12 +307,24 @@ function frame(): void {
 async function tellNone(r: Renderer3d, key: string, iso: string): Promise<void> {
   let span: [number, number] | undefined
   try {
-    span = await r.isoSpan()
+    span = await r.fieldSpan()
   } catch {
     // the device lost meanwhile: told without it
     span = undefined
   }
   if (alive && key === keyNow()) emit('isoDrawn', key, iso, 0, span)
+}
+
+/** The cloud of the values of `key` drawn: told with the span of their field. */
+async function tellCloud(r: Renderer3d, key: string): Promise<void> {
+  let span: [number, number] | undefined
+  try {
+    span = await r.fieldSpan()
+  } catch {
+    // the device lost meanwhile: told without it
+    span = undefined
+  }
+  if (alive && key === keyNow()) emit('cloudDrawn', key, span)
 }
 
 /** The canvas's size changed: a fitted view fits it, the markers follow. */

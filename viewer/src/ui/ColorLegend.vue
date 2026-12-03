@@ -7,8 +7,8 @@
   the number of its field over the bar, the labels spread apart: levels close together have
   colours alike), and a field for each of the three (iso.ts: by default at 25, 50 and 75 % of the
   colour range, following it, in the soft colour of the auto range; entered, a value which stays;
-  emptied, off), in fixed point; and for cell values (`averaged`) that the iso-surfaces are of
-  their average at the vertices.
+  emptied, off), in fixed point. For cell values drawn as iso-surfaces or as the volume
+  (`averaged`), that they are of their average at the vertices.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -32,8 +32,11 @@ const props = defineProps<{
   iso?: readonly IsoSlot[] | undefined
   /** Which of the iso levels are the default ones (`auto`), which follow the range. */
   isoAuto?: readonly boolean[] | undefined
-  /** The iso-surfaces are of cell values averaged to the vertices. */
-  averaged?: boolean
+  /**
+   * What is drawn of cell values averaged to the vertices (`the iso-surfaces`, `the volume`);
+   * none: the values as they are.
+   */
+  averaged?: string | undefined
 }>()
 
 const emit = defineEmits<{
@@ -250,7 +253,7 @@ function commit(): void {
       <span class="tick-hi">{{ hi }}</span>
     </div>
     <p v-if="note" class="note">{{ note }}</p>
-    <p v-if="iso && averaged" class="note">Averaged to the vertices for the iso-surfaces</p>
+    <p v-if="averaged" class="note">Averaged to the vertices for {{ averaged }}</p>
     <div class="range-body">
       <select
         class="input mode"

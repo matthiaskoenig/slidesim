@@ -5,7 +5,8 @@
 //
 // The surface the 3D view draws (`surfaceOf`) is the boundary and the faces of the facet tags
 // (the walls) which lie inside the mesh, with the tags of each triangle, the edges of the boundary
-// and those of the walls inside. The faces inside and their edges are drawn only while one of
+// and those of the walls inside, and the boundary's feature edges (its creases and borders, the
+// outline the volume mode draws). The faces inside and their edges are drawn only while one of
 // their tags is (renderer3d.ts). It is found on a worker (`surfaceInWorker`), once per mesh
 // (shared-surface.ts).
 import type { FacetTag, Mesh } from '../source/types'
@@ -42,7 +43,15 @@ export interface Surface extends Boundary {
    * out of its first tetrahedron).
    */
   innerEdges: Edges
+  /**
+   * Of the boundary's edges, its features: those whose two triangles meet at more than
+   * `FEATURE_ANGLE` (a crease, as the box's or a prism's edges), and its borders (one triangle).
+   */
+  features: Edges
 }
+
+/** The angle of the faces at a feature edge of the boundary, at least: 30 degrees. */
+export const FEATURE_ANGLE = Math.PI / 6
 
 /** Edges of triangles of a `Surface`, each once. */
 export interface Edges {
@@ -247,6 +256,55 @@ export function surfaceOf(
     boundary,
     edges,
     innerEdges: edgesOf(vertices, walls, edges.segments, (t) => boundary + 2 * t),
+    features: featuresOf(vertices, triangles, edges),
+  }
+}
+
+/** The unit normal of triangle `t` of `triangles` (none: a degenerate one, zero). */
+function normalOf(vertices: Float64Array, triangles: Uint32Array, t: number): number[] {
+  const p = [0, 1, 2].map((k) => {
+    const v = triangles[3 * t + k] ?? 0
+    return [vertices[3 * v] ?? 0, vertices[3 * v + 1] ?? 0, vertices[3 * v + 2] ?? 0]
+  }) as [number[], number[], number[]]
+  const d = (a: number[], b: number[]) => [0, 1, 2].map((x) => (b[x] ?? 0) - (a[x] ?? 0))
+  const [u, w] = [d(p[0], p[1]), d(p[0], p[2])]
+  const n = [
+    (u[1] ?? 0) * (w[2] ?? 0) - (u[2] ?? 0) * (w[1] ?? 0),
+    (u[2] ?? 0) * (w[0] ?? 0) - (u[0] ?? 0) * (w[2] ?? 0),
+    (u[0] ?? 0) * (w[1] ?? 0) - (u[1] ?? 0) * (w[0] ?? 0),
+  ]
+  const length = Math.hypot(...n)
+  return length > 0 ? n.map((c) => c / length) : [0, 0, 0]
+}
+
+/**
+ * The feature edges among `edges` of the boundary's `triangles` (wound outward): the borders,
+ * and those whose two triangles' normals differ by more than `FEATURE_ANGLE`.
+ */
+export function featuresOf(vertices: Float64Array, triangles: Uint32Array, edges: Edges): Edges {
+  const cos = Math.cos(FEATURE_ANGLE)
+  const kept: number[] = []
+  for (let e = 0; e < edges.faces.length / 2; e++) {
+    const [a, b] = [edges.faces[2 * e] ?? 0, edges.faces[2 * e + 1] ?? 0]
+    if (a !== b) {
+      const [n, m] = [normalOf(vertices, triangles, a), normalOf(vertices, triangles, b)]
+      const dot = (n[0] ?? 0) * (m[0] ?? 0) + (n[1] ?? 0) * (m[1] ?? 0) + (n[2] ?? 0) * (m[2] ?? 0)
+      if (dot >= cos) continue
+    }
+    kept.push(e)
+  }
+  const pick = <T extends Uint32Array | Float32Array>(from: T, make: (n: number) => T): T => {
+    const out = make(2 * kept.length)
+    kept.forEach((e, k) => {
+      out[2 * k] = from[2 * e] ?? 0
+      out[2 * k + 1] = from[2 * e + 1] ?? 0
+    })
+    return out
+  }
+  return {
+    segments: pick(edges.segments, (n) => new Uint32Array(n)),
+    faces: pick(edges.faces, (n) => new Uint32Array(n)),
+    sizes: pick(edges.sizes, (n) => new Float32Array(n)),
   }
 }
 

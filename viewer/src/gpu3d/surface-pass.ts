@@ -28,9 +28,9 @@ export const PICK_FORMAT: GPUTextureFormat = 'rg32float'
 
 /**
  * The ids a pick reads: the page (or a missing value), the surface, the cut face, an iso-surface
- * (iso-draw.ts).
+ * (iso-draw.ts), the cloud of the volume (volume-draw.ts).
  */
-export const PICKED = { none: 0, surface: 1, cut: 2, iso: 3 } as const
+export const PICKED = { none: 0, surface: 1, cut: 2, iso: 3, volume: 4 } as const
 
 /** The picks one frame serves, each a texel of the picks' target. */
 export const PICKS_PER_FRAME = 16
@@ -91,6 +91,11 @@ export interface SurfaceFrame {
    * see both sides.
    */
   shell?: boolean | undefined
+  /**
+   * The surface and the cut face drawn into the depth buffer alone, at opacity 0 (the volume
+   * mode: its lines behind them are hidden).
+   */
+  depthOnly?: boolean | undefined
 }
 
 export class SurfacePass {
@@ -271,7 +276,9 @@ export class SurfacePass {
    */
   encode(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
     this.prepare(frame)
-    if (frame.opacity > 0) this.encodeSurface(pass, undefined, frame.shell === true)
+    if (frame.opacity > 0 || frame.depthOnly) {
+      this.encodeSurface(pass, undefined, frame.shell === true)
+    }
   }
 
   /**
@@ -279,7 +286,9 @@ export class SurfacePass {
    * frame: over whatever was drawn before it, as nothing of the kept body is in front of it.
    */
   encodeCutFace(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
-    if (frame.opacity > 0 && frame.clip?.seen && !frame.shell) this.encodeCut(pass)
+    if ((frame.opacity > 0 || frame.depthOnly) && frame.clip?.seen && !frame.shell) {
+      this.encodeCut(pass)
+    }
   }
 
   /**

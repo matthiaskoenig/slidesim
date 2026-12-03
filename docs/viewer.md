@@ -208,7 +208,7 @@ The **View** switch at the start of the slice bar of a 3D result chooses between
 and the **3D** view, in which every panel shows the mesh in 3D: its boundary surface coloured by
 the panel's variable, cut by the slice's plane. The plane is the slice's, moved by the same
 controls (the axis, the slider and the field), so that a switch between the views keeps it; the
-3D view adds beside them the **mode** (Cutaway or Iso-surfaces), **Clip**, which turns the
+3D view adds beside them the **mode** (Cutaway, Iso-surfaces or Volume), **Clip**, which turns the
 cut off to show the whole surface, and the **flip** button, which keeps the part above the plane
 instead of the part below. A 2D result has no switch.
 
@@ -276,6 +276,50 @@ surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cu
   average failed) are left out, the boundary drawn as before, and the note says why ("The
   iso-surfaces could not be drawn (why).").
 
+**Volume**, the third mode, draws each panel's variable as a see-through cloud through the whole
+mesh, outlined by faint lines: the boundary's feature edges (where its faces meet at more than
+30 degrees, as a box's or a prism's edges, and its borders) with **Edges**, and the walls' cuts by
+the plane of the clip with their checkboxes, both hidden behind the boundary and the cut face. The
+boundary itself and the cut face are not drawn: the cloud is the picture, and a surface over it
+would tint every pixel of it, so that its colours would no longer be the legend's.
+
+- **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and a
+  density which grows with its place t in the colour range, none at the range's low end and below
+  it, t^2 times **Opacity** above it, absorbed along the line of sight from the front: the low
+  values are clear, the high ones dense. The density is relative to the mesh's box, per its mean
+  chord (4 V / S, its volume over its surface: the mean length of a line through it): at 100 %,
+  light crossing a mean chord through the highest values keeps e^-3, through values half way up
+  the range e^-0.75, so that the cloud reads through its whole depth whatever the mesh's size,
+  shape or grid, as dense through a cube as through a thin slab (a vertical line through the half
+  the clip keeps, at the range's top: 89 % in a cube, 61 % in the 75 um slab). It is of the whole
+  box, so that the clip does not change it. At the mesh's border the cloud fades out over a
+  voxel. When a panel's values all lie at or below the low end of its range, no cloud is drawn
+  and the note over the panels says why: "No cloud of S at 0 s: its values lie at or below
+  0.00 mM, the low end of the colour range." The note looks at the values of the whole mesh: a
+  clip which keeps only a part of it at or below the low end shows an empty panel without it.
+- **The clip** cuts the cloud: only the part it keeps is drawn, and moving the plane moves the cut;
+  the walls' cuts on the plane and the feature edges which end at it show where it lies.
+- **Cell values** are averaged to the vertices first, as for the iso-surfaces, and the legend says
+  so ("Averaged to the vertices for the volume").
+- **Points.** A click pins the point where the cloud under the pixel reaches half its opacity
+  (where its colour mostly comes from); through a cloud thinner than that, the point where the
+  line of sight enters the mesh: the boundary, or the plane of the clip.
+- **The grid.** The values are resampled into a regular grid of voxels over the mesh's box, which
+  follows the box's aspect (a thin slab is a thin grid). It has 64 voxels per tetrahedron of the
+  mesh, at least 8.4 million (203^3 for a cube, voxels of 1.4 um for the 75 um slab of the live
+  page), and at most as many as the GPU memory of the volume allows: 256 MiB in all, about 25
+  million voxels for one panel (293^3 for a cube, 2.5 um for the seven lobules, which take all of
+  it, as do the vessels' block and larger meshes), shared by the panels, each of which adds a value
+  per voxel (16.8 million voxels for two panels). So a small mesh takes a third of that memory and
+  is drawn sooner. When the GPU cannot hold the grid, the note says so and the panels are drawn
+  without the cloud.
+- **Turning.** The cloud is drawn by marching the line of sight of each pixel through the grid in
+  steps of half a voxel (at most 512 a line). While the view moves (turned, zoomed, the opacity or
+  the clip's plane dragged, its side flipped) it is drawn at half the resolution with steps of 2
+  voxels, and in full once it rests for 150 ms: a frame of a turn of 10^6 or 2e6 tetrahedra takes
+  about 11 ms on an integrated GPU (Intel UHD 770; the gate is 33 ms), the seven lobules about 9
+  ms.
+
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
 again at once; the GPU's copy goes with the last panel of the 3D view. The cut face is the GPU's
@@ -285,7 +329,8 @@ move of the clip on 10^6 tetrahedra is drawn in about 30 ms (the gate is 100 ms)
 are found on the GPU (marching tetrahedra, all levels in one pass): a change of a level, or a new
 time, on 10^6 tetrahedra is drawn in about 33 ms (the gate is 200 ms). The average of cell values
 needs a table of the tetrahedra at each vertex, made once per mesh on a worker; while it is made
-the view is drawn (and turns) without the iso-surfaces. These are the gates of
+the view is drawn (and turns) without the iso-surfaces. In the volume mode a new time on 10^6
+tetrahedra is resampled and drawn in about 65 ms (the gate is 500 ms). These are the gates of
 `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
 
 ## URL parameters
@@ -315,8 +360,8 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   (without the parameter the page's default: the slice, but on the pages of the 3D example and of
   the vessel tree example and on the live page's slabs, which open in the 3D view). Choosing the
   view updates it.
-- `?mode=cutaway` or `?mode=iso`: the mode of the 3D view; a mode it does not know is shown as the
-  cutaway, with a note.
+- `?mode=cutaway`, `?mode=iso` or `?mode=volume`: the mode of the 3D view; a mode it does not know
+  is shown as the cutaway, with a note.
 - `?iso=1.5,2.7,off;101,off,102.1`: the levels of the iso-surfaces, the panels' in their order
   (`;` between them), three each (`,` between them): a value in the variable's units, `off`, or
   nothing for the default, of the colour range; nothing at all while every level is the default.

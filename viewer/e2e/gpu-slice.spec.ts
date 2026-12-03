@@ -192,7 +192,10 @@ function cpuEdgeSizes(s: Slice): [number, number, number, number][] {
 
 /**
  * Each edge of the GPU's slice has the sizes of the CPU's edge at its midpoint, within `tol`
- * (relative to `scale`; f32 by default).
+ * (relative to `scale`; f32 by default). The CPU's edges are found by their midpoints in a grid
+ * of cells of the tolerance (the nearest among those of the 3 x 3 cells around a GPU edge's
+ * midpoint, all that lie within it), and the worst of the edges is expected: a slice has
+ * thousands of edges, which one by one (each against all, each expected) took seconds a slice.
  */
 function expectEdgeSizes(
   gpu: SliceRead,
@@ -203,24 +206,35 @@ function expectEdgeSizes(
 ): void {
   const expected = cpuEdgeSizes(cpu)
   expect(gpu.edgeSizes.length, where).toBe(2 * expected.length)
+  const within = tol * scale
+  const cell = (x: number) => Math.floor(x / within)
+  const grid = new Map<string, [number, number, number, number][]>()
+  for (const e of expected) {
+    const key = `${String(cell(e[0]))},${String(cell(e[1]))}`
+    grid.set(key, [...(grid.get(key) ?? []), e])
+  }
+  let [far, smaller, larger] = [0, 0, 0]
   for (let k = 0; 4 * k < gpu.edges.length; k++) {
     const [ax = 0, ay = 0, bx = 0, by = 0] = gpu.edges.slice(4 * k, 4 * k + 4)
     const [mx, my] = [(ax + bx) / 2, (ay + by) / 2]
     let best: [number, number, number, number] | undefined
-    for (const e of expected) {
-      if (!best || Math.hypot(e[0] - mx, e[1] - my) < Math.hypot(best[0] - mx, best[1] - my)) {
-        best = e
+    let distance = Infinity
+    for (let i = cell(mx) - 1; i <= cell(mx) + 1; i++) {
+      for (let j = cell(my) - 1; j <= cell(my) + 1; j++) {
+        for (const e of grid.get(`${String(i)},${String(j)}`) ?? []) {
+          const d = Math.hypot(e[0] - mx, e[1] - my)
+          if (d < distance) [best, distance] = [e, d]
+        }
       }
     }
-    if (!best) throw new Error(`${where}: no CPU edge`)
-    expect(Math.hypot(best[0] - mx, best[1] - my), where).toBeLessThanOrEqual(tol * scale)
-    expect(Math.abs((gpu.edgeSizes[2 * k] ?? NaN) - best[2]), where).toBeLessThanOrEqual(
-      tol * scale,
-    )
-    expect(Math.abs((gpu.edgeSizes[2 * k + 1] ?? NaN) - best[3]), where).toBeLessThanOrEqual(
-      tol * scale,
-    )
+    far = Math.max(far, distance)
+    if (!best) continue
+    smaller = Math.max(smaller, Math.abs((gpu.edgeSizes[2 * k] ?? NaN) - best[2]))
+    larger = Math.max(larger, Math.abs((gpu.edgeSizes[2 * k + 1] ?? NaN) - best[3]))
   }
+  expect(far, `${where}: the farthest GPU edge from a CPU edge`).toBeLessThanOrEqual(within)
+  expect(smaller, `${where}: the smaller sizes`).toBeLessThanOrEqual(within)
+  expect(larger, `${where}: the larger sizes`).toBeLessThanOrEqual(within)
 }
 
 function lengths(segments: readonly number[]): number[] {
@@ -236,7 +250,6 @@ const sum = (xs: readonly number[]) => xs.reduce((s, x) => s + x, 0)
 
 for (const capacity of [undefined, 1]) {
   test(`gpu_slice_equals_cpu_slice${capacity ? '_after_it_grew' : ''}`, async ({ page }) => {
-    test.setTimeout(120_000)
     await load(page, capacity)
     for (const axis of [0, 1, 2] as const) {
       for (const position of [0.5 * L, 0.37 * L, L / n, L, 0]) {
