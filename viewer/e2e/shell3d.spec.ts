@@ -2239,6 +2239,28 @@ test.describe('the iso mode', () => {
     await expect(page.locator('.stage-notice')).toHaveCount(0)
   })
 
+  test('the note over two panels leaves their labels free', async ({ page }) => {
+    await open3d(page, boxUrl, '&vars=S,P&mode=iso&iso=1000,off,off;,,', scene3d('z:300'), [
+      'field:S',
+      'field:P',
+    ])
+    await expect(page.locator('.stage-notices')).toContainText(/No iso-surface of S at 0\ss/)
+    const note = await page.locator('.stage-notices').boundingBox()
+    const labels = page.locator('.view-panel-label')
+    await expect(labels).toHaveCount(2)
+    for (const k of [0, 1]) {
+      const label = await labels.nth(k).boundingBox()
+      expect(note && label, `label ${String(k)}`).toBeTruthy()
+      if (!note || !label) continue
+      const apart =
+        label.y + label.height <= note.y ||
+        note.y + note.height <= label.y ||
+        label.x + label.width <= note.x ||
+        note.x + note.width <= label.x
+      expect(apart, `label ${String(k)}`).toBe(true)
+    }
+  })
+
   test('the levels of one hot cell, of its range, draw nothing; said with its average', async ({
     page,
   }) => {

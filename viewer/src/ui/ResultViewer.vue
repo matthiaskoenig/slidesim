@@ -1343,7 +1343,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       </p>
       <!-- what went wrong interrupts a screen reader; what the view tells waits its turn: a
            region of its own, there while empty, so that what comes into it is announced -->
-      <div class="stage-messages">
+      <div class="stage-messages" :class="{ labelled: panels.length > 1 }">
         <div v-if="stageErrors.length" class="stage-errors" role="alert">
           <p v-for="text in stageErrors" :key="text">{{ text }}</p>
         </div>
@@ -1508,6 +1508,11 @@ h1 {
   max-width: 560px;
   margin: 0 auto;
   pointer-events: none;
+}
+
+/* below the variables' labels over the panels, which they would hide */
+.stage-messages.labelled {
+  top: 34px;
 }
 
 .stage-errors,
