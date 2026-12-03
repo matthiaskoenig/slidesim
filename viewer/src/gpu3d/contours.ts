@@ -191,9 +191,10 @@ export const PRESSURE_LINE_STYLES: readonly LineStyle[] = [
 ]
 
 /**
- * Over the volume mode's see-through cloud: the white core alone, faint (as the outlines there),
- * so that the cloud reads through it.
+ * Over the volume mode's see-through cloud: the same, faint (as the outlines there), so that the
+ * cloud reads through it; the casing keeps the line on a light page where the cloud is clear.
  */
 export const FAINT_PRESSURE_LINE_STYLES: readonly LineStyle[] = [
-  { colour: [1, 1, 1, 0.6], width: 1.25, extend: 0 },
+  { colour: [0.06, 0.06, 0.06, 0.3], width: 2.75, extend: 0 },
+  { colour: [1, 1, 1, 0.7], width: 1.25, extend: 0 },
 ]
