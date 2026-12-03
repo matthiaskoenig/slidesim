@@ -725,10 +725,10 @@ The page of the vessel tree example with the store of its release, checked again
 pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
 
 ```bash
-release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-174a949
-curl -fLO "$release/vessels-ged-174a949.result.zarr.tar"
-sha256sum vessels-ged-174a949.result.zarr.tar  # as VESSELS_SHA256 of the workflow
-mkdir -p /tmp/vessels && tar -xf vessels-ged-174a949.result.zarr.tar -C /tmp/vessels
+release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-flow-ddb2cee
+curl -fLO "$release/vessels-ged-flow-ddb2cee.result.zarr.tar"
+sha256sum vessels-ged-flow-ddb2cee.result.zarr.tar  # as VESSELS_SHA256 of the workflow
+mkdir -p /tmp/vessels && tar -xf vessels-ged-flow-ddb2cee.result.zarr.tar -C /tmp/vessels
 scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr
 # open http://localhost:8000/vessels/
 ```
