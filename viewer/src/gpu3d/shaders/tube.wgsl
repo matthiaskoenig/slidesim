@@ -503,6 +503,29 @@ fn outline_distance(world: vec3f, k: u32, cuts: u32) -> f32 {
   return max(round_cone_distance(p, pa, pb, t.ra, t.rb), outside);
 }
 
+// The depth of the pixel of `hit` (`dx`, `dy`: the screen derivatives of `in.world`), which every
+// sample of its mask takes: where the hit is drawn; a cap's the nearest of its plane's (lifted)
+// under the pixel's centre and its 4 samples, so that it is in front of a face in the same plane
+// (the tissue's on the box or the cut, whose depth is that of each sample) at every sample however
+// steeply the plane is seen
+fn pixel_depth(hit: Hit, in: Varyings, dx: vec3f, dy: vec3f) -> f32 {
+  var depth = drawn_depth(hit, in.position);
+  if (hit.cap == 0u) {
+    return depth;
+  }
+  let n = abs(hit.normal);
+  let a = select(select(2u, 1u, n.y >= n.z), 0u, n.x >= n.y && n.x >= n.z);
+  for (var s = 0u; s < 4u; s++) {
+    let o = SAMPLE_OFFSETS[s];
+    let rd = normalize(in.world + dx * o.x + dy * o.y - u.eye);
+    if (abs(rd[a]) > 1e-12) {
+      let t = (hit.point[a] - u.eye[a]) / rd[a];
+      depth = min(depth, depth_of(u.eye + rd * (t - u.lift)));
+    }
+  }
+  return depth;
+}
+
 // The 4 samples of a pixel (WebGPU's standard pattern of 4 samples, gpu/device.ts `SAMPLES`), from
 // its centre, px.
 const SAMPLE_OFFSETS = array<vec2f, 4>(
@@ -519,11 +542,19 @@ struct Drawn {
   @builtin(sample_mask) mask: u32,
 }
 
-@fragment
-fn fs(in: Varyings) -> Drawn {
+// What a pixel of a tube draws: what its centre's ray sees (where it sees nothing: its first
+// sample's which sees the tube), the samples which see the tube, and its depth
+struct Covered {
+  hit: Hit,
+  mask: u32,
+  depth: f32,
+}
+
+// The pixel of `in`, by its centre's ray, and by a ray per sample where the outline may cross it.
+// Call it in uniform control flow (it takes screen derivatives).
+fn covered(in: Varyings) -> Covered {
   let centre = shown(in);
-  // in uniform control flow, for the derivatives: how near the outline is, and whether the pixels
-  // of the quad see the same
+  // how near the outline is, and whether the pixels of the quad see the same
   let distance = outline_distance(in.world, in.tube, in.cuts);
   let per_px = length(vec2f(dpdx(distance), dpdy(distance)));
   let differ = fwidth(select(0.0, 1.0, centre.seen)) + fwidth(f32(centre.cap));
@@ -544,15 +575,41 @@ fn fs(in: Varyings) -> Drawn {
       }
     }
   }
-  if (mask == 0u) {
-    discard;
+  var depth = 1.0;
+  if (mask != 0u) {
+    depth = pixel_depth(hit, in, dx, dy);
   }
-  let light = u.ambient + u.diffuse * max(dot(hit.normal, u.to_eye), 0.0);
-  let colour = colours[tubes[in.tube].tree].rgb * light;
-  return Drawn(drawn_depth(hit, in.position), vec4f(colour * u.opacity, u.opacity), mask);
+  return Covered(hit, mask, depth);
 }
 
-// the depth alone: of the see-through tubes' nearest layer, and of the tubes in the volume
+@fragment
+fn fs(in: Varyings) -> Drawn {
+  let c = covered(in);
+  if (c.mask == 0u) {
+    discard;
+  }
+  let light = u.ambient + u.diffuse * max(dot(c.hit.normal, u.to_eye), 0.0);
+  let colour = colours[tubes[in.tube].tree].rgb * light;
+  return Drawn(c.depth, vec4f(colour * u.opacity, u.opacity), c.mask);
+}
+
+struct Depth {
+  @builtin(frag_depth) depth: f32,
+  @builtin(sample_mask) mask: u32,
+}
+
+// the depth alone, of the samples `fs` draws: the opaque tubes' in the pass of the arrows over the
+// picture, which they hide (multisampled as the frame)
+@fragment
+fn fs_depth_covered(in: Varyings) -> Depth {
+  let c = covered(in);
+  if (c.mask == 0u) {
+    discard;
+  }
+  return Depth(c.depth, c.mask);
+}
+
+// the depth alone, of the pixel's centre (one sample): the tubes in the volume, where its rays end
 @fragment
 fn fs_depth(in: Varyings) -> @builtin(frag_depth) f32 {
   let hit = shown(in);

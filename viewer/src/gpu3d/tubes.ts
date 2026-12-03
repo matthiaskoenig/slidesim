@@ -5,8 +5,8 @@
 // start to that of the widest segment of its tree which continues from its end (tapered where
 // the radii of joined segments differ; a cylinder otherwise), its ends rounded, so that the
 // segments of a tree join without a gap. `TubePass` draws them, instanced (a quad facing the
-// eye per tube, or its box seen end-on or from near it; the tube traced in it per sample), on the
-// mesh's centre as the surface is.
+// eye per tube, or its box seen end-on or from near it; the tube traced in it per pixel, and per
+// sample where its outline crosses the pixel), on the mesh's centre as the surface is.
 //
 // Opaque (the default) the tubes are drawn as any surface, before the tissue's, which a
 // see-through tissue then blends over: so they show through it at any of its opacities, and
@@ -755,7 +755,7 @@ export class TubePass {
       'tubes depth',
       {
         module,
-        entryPoint: 'fs_depth',
+        entryPoint: 'fs_depth_covered',
         targets: [{ format: this.format, writeMask: 0 }],
       },
       write,

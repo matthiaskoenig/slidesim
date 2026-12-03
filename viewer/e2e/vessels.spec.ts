@@ -306,6 +306,36 @@ test.describe('the tubes of the vessel trees', () => {
     expect(rgb(png, outsideHigh ?? [0, 0])).toEqual([...BACKGROUND])
   })
 
+  test('a cap on a face of the box wins over the face of the tissue at a grazing view', async ({
+    page,
+  }) => {
+    // V crosses the face x = 0 (radius about 39 there): its cap on that face, seen at 10 degrees
+    // from it, the tissue's face in the same plane opaque around and under it
+    await open(page, 0)
+    const graze = (10 * Math.PI) / 180
+    await look(page, {
+      target: [0, H, 0.8 * L],
+      yaw: Math.PI / 2 + graze,
+      pitch: 0,
+      distance: 1700,
+    })
+    const points: Vec3[] = []
+    for (let dy = -25; dy <= 25; dy += 5) {
+      for (let dz = -25; dz <= 25; dz += 5) {
+        if (Math.hypot(dy, dz) <= 25) points.push([0, H + dy, 0.8 * L + dz])
+      }
+    }
+    const at = await toPx(page, points)
+    const cap = await shot(page)
+    // the cap alone: V's colour, not the page's
+    for (const p of at) expect(near(rgb(cap, p), BACKGROUND, 10)).toBe(false)
+    await tissue(page, 1)
+    const over = await shot(page)
+    // the same over the opaque tissue: none of its samples lost to the face
+    const lost = at.filter((p) => !near(rgb(over, p), rgb(cap, p), 2))
+    expect(lost).toEqual([])
+  })
+
   test('the clip cuts a tube: the side it removes is gone, its cap is on the cut face', async ({
     page,
   }, testInfo) => {
