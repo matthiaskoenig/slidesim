@@ -11,13 +11,13 @@
 //
 // Flow arrows: their feet on a square grid in um anchored at the origin (`ARROW_SPACING`, doubled
 // while the box of the picture holds more than `ARROW_MAX_FEET` of its points), each in the
-// triangle it lies in, with that triangle's velocity (the cell's; on a slice its direction in the
-// plane, its speed the cell's whole speed); a foot off the mesh or of no velocity in the picture
-// has none. The grid is thinned by powers of two as the view zooms out (`arrowLevel`): level k
+// triangle it lies in, with that triangle's velocity (the cell's; on a slice its projection on
+// the plane, the arrow's direction and length, while its colour is of the cell's whole speed); a
+// foot off the mesh or of no velocity in the picture has none. The grid is thinned by powers of two as the view zooms out (`arrowLevel`): level k
 // keeps the points whose two indices are multiples of 2^k, at least `ARROW_MIN_PX` CSS px apart on
 // the screen. The feet are sorted coarsest level first, so that the arrows of a level are a prefix
 // (`counts`), and an arrow stays where it is when the level changes. An arrow's length is
-// a·ln(1 + |v|/v0) um: v0 a share of the fastest speed of the mesh, a such that the fastest arrow
+// a·ln(1 + |v|/v0) um of its speed in the picture: v0 a share of the fastest speed of the mesh, a such that the fastest arrow
 // is a share of the spacing shown (`ARROW_LENGTH`). An arrow is centred on its foot and kept
 // inside the mesh: no longer than twice the distance from its foot to the mesh's border along it,
 // forwards or backwards, whichever is nearer (`reach`); a foot on the border has none.

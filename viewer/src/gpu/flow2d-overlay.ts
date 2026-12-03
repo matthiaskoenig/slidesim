@@ -28,6 +28,11 @@ export interface FlowKey {
   vmax: number
   /** The spacing of the arrows shown at the zoom of the view, um. */
   spacing: number
+  /**
+   * On a slice: an arrow's length is of the speed in the plane (the velocity's projection), its
+   * colour of the whole speed.
+   */
+  slice: boolean
 }
 
 /** What the overlay tells its renderer. */
@@ -134,18 +139,13 @@ export class FlowOverlay {
     return true
   }
 
-  /** What the legend says of what is drawn at the zoom of `view`; none without the perfusion. */
+  /**
+   * What the legend says of what is drawn at the zoom of `view` (the picture asked for); none
+   * without the perfusion.
+   */
   key(view: View): FlowKey | undefined {
     const geometry = this.current()
-    if (!geometry) return undefined
-    const spacing = geometry.arrows.spacing * 2 ** arrowLevel(geometry.arrows.spacing, view.scale)
-    return {
-      levels: geometry.levels,
-      step: geometry.step,
-      scale: arrowScale(geometry.vmax, spacing),
-      vmax: geometry.vmax,
-      spacing,
-    }
+    return geometry ? keyOf(geometry, view, this.plane !== undefined) : undefined
   }
 
   /** What lives on `device` (after a loss, again; the old is gone with its device). */
@@ -179,7 +179,8 @@ export class FlowOverlay {
     if (!this.arrows) return
     const gpu = this.upload(view)
     const geometry = gpu?.built
-    const key = this.key(view)
+    // the scale of the picture shown (on a slice dragged, maybe not yet the one asked for)
+    const key = geometry ? keyOf(geometry, view, this.shown !== undefined) : undefined
     if (!gpu?.feet || !geometry || !key?.scale) return
     const level = arrowLevel(geometry.arrows.spacing, view.scale)
     const count = geometry.arrows.counts[level] ?? 0
@@ -259,6 +260,19 @@ export class FlowOverlay {
     this.asked = null
     this.failedFor = null
     this.dropGpu()
+  }
+}
+
+/** What the legend says of `geometry` drawn at the zoom of `view`, on a slice or not. */
+function keyOf(geometry: FlowGeometry, view: View, slice: boolean): FlowKey {
+  const spacing = geometry.arrows.spacing * 2 ** arrowLevel(geometry.arrows.spacing, view.scale)
+  return {
+    levels: geometry.levels,
+    step: geometry.step,
+    scale: arrowScale(geometry.vmax, spacing),
+    vmax: geometry.vmax,
+    spacing,
+    slice,
   }
 }
 

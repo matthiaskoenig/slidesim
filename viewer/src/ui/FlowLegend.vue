@@ -1,7 +1,8 @@
 <!--
   The legend of the perfusion drawn over the 2D view: the pressure lines (their swatch and the step
   of their round levels, ui/pressure-levels.ts), and the flow arrows: the colours of their speeds from 0 to the fastest of
-  the mesh (the colormap's share of `ARROW_STYLE`), and their length a·ln(1 + |v|/v0) with its
+  the mesh (the colormap's share of `ARROW_STYLE`), and their length a·ln(1 + |v|/v0) (on a slice
+  of the speed in the plane, the colour of the whole speed) with its
   constants at the view's zoom (flow2d.ts), v₀ written as v0 in the code.
 -->
 <script setup lang="ts">
@@ -67,7 +68,8 @@ watch(bar, paint)
         <span class="tick-hi">{{ formatNumber(vmax) }}</span>
       </div>
       <p class="note">
-        Arrow length <span class="nowrap">a·ln(1 + |v|/v₀)</span>,
+        Arrow length <span class="nowrap">a·ln(1 + |v|/v₀)</span
+        ><template v-if="flowKey.slice"> of the speed in the plane, colour of the speed</template>,
         <span class="nowrap">a = {{ formatQuantity(scale.a, 'um') }}</span
         >,
         <span class="nowrap">v₀ = {{ formatQuantity(scale.v0, 'um/s') }}</span>

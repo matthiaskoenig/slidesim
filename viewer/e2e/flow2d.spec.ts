@@ -382,9 +382,7 @@ test.describe('the perfusion on the renderer', () => {
     }
   })
 
-  test('an_arrow_of_a_slice_points_along_the_in_plane_velocity_its_length_of_the_speed', async ({
-    page,
-  }) => {
+  test('an_arrow_of_a_slice_is_the_in_plane_velocity_its_colour_of_the_speed', async ({ page }) => {
     await openHarness(page, boxUrl)
     // across x: the picture is (y, -z), its second axis upwards on the screen as z goes up
     const plane = { axis: 0, position: 410 } as const
@@ -413,10 +411,12 @@ test.describe('the perfusion on the renderer', () => {
     for (let f = 0; f < geometry.feet.length / 4 && checked < 6; f++) {
       const [x = 0, y = 0, vx = 0, vy = 0] = [0, 1, 2, 3].map((k) => at(geometry.feet, 4 * f + k))
       const [speed, reach] = [at(geometry.extra, 2 * f), at(geometry.extra, 2 * f + 1)]
-      const length = Math.min(a * Math.log1p(speed / v0), 2 * reach)
+      // the length of the speed in the plane (the projection), the colour of the whole speed
+      const length = Math.min(a * Math.log1p(Math.hypot(vx, vy) / v0), 2 * reach)
       const [fx, fy] = px(x, y)
       if (fx < 40 || fx > 760 || fy < 40 || fy > 560) continue
       if (speed < 0.3 * vmax || speed > 0.8 * vmax || 2 * reach < length + 1) continue
+      if (length * scale < 16) continue
       // the data: the cell's velocity at the foot, the picture's second axis minus z
       const v = await page.evaluate(([p, q]) => window.flowHarness.velocityAt([410, p, -q]), [
         x,
@@ -521,6 +521,7 @@ test.describe('the perfusion in the 2D view', () => {
     await expect(legend).toContainText(`Pressure lines every ${String(step)}\u00a0Pa`)
     await expect(legend).toContainText('Flow speed (µm/s)')
     await expect(legend).toContainText(/a·ln\(1 \+ \|v\|\/v₀\)/)
+    await expect(legend).not.toContainText('in the plane')
     await expect(legend).toContainText(/a = \S+\s+µm, v₀ = \S+\s+µm\/s/)
     // a reload opens the same
     await page.reload()
@@ -568,6 +569,10 @@ test.describe('the perfusion in the 2D view', () => {
     await open(page, boxUrl, '&slice=z:250&plines=1&arrows=1', ['field:S@0'])
     const view = page.locator('.mesh-view')
     await expect(view).toHaveAttribute('data-flow', 'plines arrows', { timeout: 20_000 })
+    // the arrows' length of the speed in the plane, their colour of the whole speed
+    await expect(page.locator('.flow-legend .note')).toContainText(
+      'of the speed in the plane, colour of the speed',
+    )
     const on = await canvasShot(page, CANVAS)
     await page.getByRole('checkbox', { name: 'Pressure lines' }).uncheck()
     await page.getByRole('checkbox', { name: 'Flow arrows' }).uncheck()
