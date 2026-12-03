@@ -353,21 +353,31 @@ test.describe('the totals', () => {
     // the flows: a second lane, of rates, none at time 0
     await groups.nth(1).getByRole('checkbox', { name: 'S in through portal wall' }).check()
     const exchange = groups.nth(2).getByRole('checkbox', { name: 'S exchange with the cells' })
-    // no hint line while no box is pointed at: the choice ends below its last group, no gap
+    // the hint line under the boxes: empty while no box is pointed at, one line high, so that
+    // nothing below it moves when it fills
     const choice = totals.locator('.totals-choice')
     const choiceHint = choice.locator('.totals-hint')
     await page.mouse.move(0, 0)
-    await expect(choiceHint).toHaveCount(0)
-    const [box, last] = await Promise.all([choice.boundingBox(), groups.last().boundingBox()])
-    // the padding (4) and the border (1) below the last group
-    expect((box?.y ?? 0) + (box?.height ?? 0) - (last?.y ?? 0) - (last?.height ?? 0)).toBeCloseTo(
-      5,
-      0,
-    )
+    await expect(choiceHint).toHaveText('')
+    const plot = totals.locator('.plot-box')
+    const [emptyLine, plotBefore] = await Promise.all([
+      choiceHint.boundingBox(),
+      plot.boundingBox(),
+    ])
+    const lineHeight = await choiceHint.evaluate((p) => parseFloat(getComputedStyle(p).fontSize))
+    expect(emptyLine?.height ?? 0).toBeGreaterThan(lineHeight)
+    expect(emptyLine?.height ?? 0).toBeLessThan(2 * lineHeight)
     // a box hovered: its description; it stays while the pointer crosses to the next box
     const flows = groups.nth(1).locator('label.check')
     await flows.first().hover()
     await expect(choiceHint).toHaveText(
+      "S in through portal wall: the fixture's S.inflow.portal_wall",
+    )
+    expect(await choiceHint.boundingBox()).toEqual(emptyLine)
+    expect(await plot.boundingBox()).toEqual(plotBefore)
+    // whole in its box's tooltip, which a longer one is cut to the line
+    await expect(flows.first()).toHaveAttribute(
+      'title',
       "S in through portal wall: the fixture's S.inflow.portal_wall",
     )
     const [a, b] = await Promise.all([flows.nth(0).boundingBox(), flows.nth(1).boundingBox()])
@@ -380,9 +390,9 @@ test.describe('the totals', () => {
     await expect(choiceHint).toHaveText(
       "S in through central wall: the fixture's S.inflow.central_wall",
     )
-    // the pointer out of the choice: gone
+    // the pointer out of the choice: empty again
     await page.mouse.move(0, 0)
-    await expect(choiceHint).toHaveCount(0)
+    await expect(choiceHint).toHaveText('')
     // the description of a box focused, in words
     await exchange.focus()
     await expect(totals.locator('.totals-choice .totals-hint')).toHaveText(
@@ -429,7 +439,7 @@ test.describe('the totals', () => {
     await totals.getByRole('button', { name: 'Choose' }).click()
     await totals.getByRole('checkbox', { name: 'S exchange with the cells' }).check()
     await page.mouse.move(0, 0)
-    await expect(totals.locator('.totals-choice .totals-hint')).toHaveCount(0)
+    await expect(totals.locator('.totals-choice .totals-hint')).toHaveText('')
     await expect(totals.locator('.totals-legend + .totals-hint')).toHaveText('')
     const cut = totals.locator('.total-entry[data-total="S.exchange"]')
     expect(

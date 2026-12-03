@@ -7,9 +7,10 @@
   Below the plot the legend of the totals shown: each with its letter, its name and its value at
   the time shown (amounts in mol with their SI prefix). A line or an entry hovered, or an entry
   focused, highlights its total; a hint line, empty otherwise, gives the whole name and the
-  description of the total highlighted. In the choice, a hint line below the boxes does so for the
-  box last hovered or focused while the pointer or the focus is in the choice (so that it stays
-  while the pointer crosses the gaps between the boxes), and is gone otherwise.
+  description of the total highlighted. In the choice, a line below the boxes, one line high
+  (what is longer is cut, and whole in its box's tooltip) so that nothing moves when it fills,
+  does so for the box last hovered or focused while the pointer or the focus is in the choice (so
+  that it stays while the pointer crosses the gaps between the boxes), empty otherwise.
 -->
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
@@ -179,6 +180,7 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
           :key="total.name"
           class="check"
           :data-total="total.name"
+          :title="totalHint(total.name, total.description)"
           @mouseenter="pointed = total.name"
           @focusin="pointed = total.name"
         >
@@ -199,7 +201,7 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
           >
         </label>
       </fieldset>
-      <p v-if="choiceHint" class="label totals-hint" aria-hidden="true">{{ choiceHint }}</p>
+      <p class="label totals-hint one-line" aria-hidden="true">{{ choiceHint }}</p>
       <p class="visually-hidden" role="status">
         {{ full ? `At most ${String(MAX_TOTALS)} at once.` : '' }}
       </p>
@@ -322,6 +324,14 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
 .totals-hint {
   margin: 0;
   white-space: normal;
+}
+
+.totals-hint.one-line {
+  /* one line kept, whatever it says: what is longer is cut */
+  overflow: hidden;
+  min-height: calc(var(--_font-size-small) * 1.3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .totals-hint.reserved {
