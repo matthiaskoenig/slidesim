@@ -22,6 +22,11 @@
 // (premultiplied), until the cloud is opaque (0.99). The cloud is not lit: its colours are the
 // legend's.
 //
+// A ray ends at the nearest opaque thing inside the cloud (the vessels): `solids`, the depth of
+// each pixel's (the far plane: none), read at the pixel of the ray's canvas point, whatever the
+// size of the target drawn (the coarse one is half the canvas's). With `beyond` the ray starts
+// there instead: the cloud behind see-through solids, drawn before them.
+//
 // `fs_pick` marches the ray of a picked pixel the same way (renderer3d.ts): the texel of the pick
 // gets the depth where the cloud's opacity reaches one half (what the pixel's colour mostly comes
 // from) and the id 4 (`PICKED.volume`); a ray whose cloud stays thinner writes nothing.
@@ -60,6 +65,9 @@ struct Pick {
 @group(0) @binding(1) var volume: texture_3d<f32>;
 @group(0) @binding(2) var colormap: texture_2d<f32>;
 @group(0) @binding(3) var colormap_sampler: sampler;
+@group(0) @binding(4) var solids: texture_depth_2d;
+// 0: the part of each ray before the solids; 1: the part beyond them (none without them)
+@group(0) @binding(5) var<uniform> beyond: u32;
 @group(1) @binding(0) var<uniform> pick: Pick;
 
 const MISSING_BELOW: f32 = -1e37;
@@ -107,6 +115,21 @@ fn ray_of(ndc: vec2f) -> Ray {
       t0 = max(t0, min(ta, tb));
       t1 = min(t1, max(ta, tb));
     }
+  }
+  // the nearest opaque thing inside the cloud ends it
+  let size = vec2f(textureDimensions(solids));
+  let texel = clamp(floor((ndc * vec2f(0.5, -0.5) + 0.5) * size), vec2f(0.0), size - 1.0);
+  let solid = textureLoad(solids, vec2i(texel), 0);
+  if (solid < 1.0) {
+    let q = u.inv_view_proj * vec4f(ndc, solid, 1.0);
+    let at = dot(q.xyz / q.w - origin, dir);
+    if (beyond == 1u) {
+      t0 = max(t0, at);
+    } else {
+      t1 = min(t1, at);
+    }
+  } else if (beyond == 1u) {
+    t1 = -1.0;
   }
   if (u.clip_side != 0.0) {
     // kept where (x[axis] - position) side <= 0

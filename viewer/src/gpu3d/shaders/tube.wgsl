@@ -1,0 +1,373 @@
+// The vessel trees of the 3D view (gpu3d/tubes.ts): a tube per segment, the round cone of its two
+// ends (a ball of the radius of each end and the cone tangent to both: a capsule where the radii
+// are the same, tapered where they differ; the balls join a segment to the next). Each is drawn
+// as an impostor: the box around it (12 triangles, its far faces, so that an eye inside it still
+// sees it) is rasterised, and each sample of each pixel casts its own ray from the eye and
+// intersects the round cone exactly (I. Quilez's intersector), so that the outline is round and
+// smooth (multisampled) at any zoom, and the depth written is that of the tube itself.
+//
+// The tube is cut by the mesh's box and by the clip plane: the part of the ray kept is the
+// interval within the box and on the side the clip keeps; a round cone is convex, so what the ray
+// sees of it is the larger of where it enters it and where the kept interval starts, while that is
+// before it leaves either. Where the kept interval starts within the tube, the ray meets the cut:
+// the tube's cross-section on the plane (a cap), facing the eye, lit by the plane's normal. A cap
+// is brought towards the eye by `lift` um along its ray, so that it wins over the face of the
+// tissue in the same plane (the cut face, the box's faces); `caps_only` draws the caps on the clip
+// plane alone (again, over the cut face drawn after the tubes).
+//
+// Lit as the surface (surface.wgsl): Lambert on the normal towards the camera's light, plus the
+// ambient; coloured by its tree (`colours`); premultiplied at `opacity`. The trees shown are the
+// bits of `trees`: another tree's box is a point, no fragments.
+//
+// `vs_pick` and `fs_pick` draw a pick, as surface.wgsl does (renderer3d.ts): the depth of the
+// tube's point at the picked pixel (where it is, not where it is lifted to) and the id
+// `PICKED_VESSEL` plus the segment's index in the result's trees.
+//
+// The positions are relative to the mesh's centre in f32 (um); a ray is traced from a point just
+// before the tube's bounding sphere, so that its numbers are of the tube's size, not the eye's
+// distance.
+
+struct Uniforms {
+  view_proj: mat4x4f,
+  // the eye, and the opacity of the tubes
+  eye: vec3f,
+  opacity: f32,
+  // the unit vector towards the camera (the direction the light comes from), the ambient light
+  to_eye: vec3f,
+  ambient: f32,
+  // the mesh's box, and the diffuse light of a face facing the camera
+  box_lo: vec3f,
+  diffuse: f32,
+  box_hi: vec3f,
+  // the clip: x[axis] - position on the side `side` is removed (1: above, -1: below, 0: no clip)
+  clip_axis: u32,
+  clip_position: f32,
+  clip_side: f32,
+  // the trees shown, bit k for tree k
+  trees: u32,
+  // 1: the caps on the clip plane only
+  caps_only: u32,
+  // how far a cap is brought towards the eye, um
+  lift: f32,
+}
+
+struct Tube {
+  a: vec3f,
+  ra: f32,
+  b: vec3f,
+  rb: f32,
+  tree: u32,
+  // the segment's index in the result's trees
+  segment: u32,
+}
+
+struct Pick {
+  // the picked pixel's centre in NDC, and the canvas in px
+  centre: vec2f,
+  scale: vec2f,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var<storage, read> tubes: array<Tube>;
+// the colour of each tree, sRGB 0 to 1
+@group(0) @binding(2) var<uniform> colours: array<vec4f, 32>;
+@group(1) @binding(0) var<uniform> pick: Pick;
+
+// renderer3d.ts `PICKED.vessel`: the id of a tube, plus its segment
+const PICKED_VESSEL: f32 = 5.0;
+
+// The corners of the box's 12 triangles, counterclockwise seen from outside: corner bits x (1),
+// y (2) and z (4) of the tube's frame (`frame`).
+const CORNERS = array<u32, 36>(
+  0u, 4u, 6u, 0u, 6u, 2u,
+  1u, 3u, 7u, 1u, 7u, 5u,
+  0u, 1u, 5u, 0u, 5u, 4u,
+  2u, 6u, 7u, 2u, 7u, 3u,
+  0u, 2u, 3u, 0u, 3u, 1u,
+  4u, 5u, 7u, 4u, 7u, 6u,
+);
+
+struct Varyings {
+  @builtin(position) position: vec4f,
+  // the point of the box, per sample: each sample casts its own ray
+  @location(0) @interpolate(perspective, sample) world: vec3f,
+  @location(1) @interpolate(flat) tube: u32,
+}
+
+fn vary(i: u32, k: u32) -> Varyings {
+  let t = tubes[k];
+  var out: Varyings;
+  out.tube = k;
+  if (((u.trees >> t.tree) & 1u) == 0u) {
+    // a tree not shown: a point, no fragments
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+  let axis = t.b - t.a;
+  let length_ = length(axis);
+  // a right-handed frame (x, y, e) along the tube
+  var e = vec3f(0.0, 0.0, 1.0);
+  if (length_ > 0.0) {
+    e = axis / length_;
+  }
+  let helper = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(e.x) > 0.9);
+  let x = normalize(cross(e, helper));
+  let y = cross(e, x);
+  let r = max(t.ra, t.rb);
+  let c = CORNERS[i];
+  let side = vec2f(f32(c & 1u), f32((c >> 1u) & 1u)) * 2.0 - 1.0;
+  let along = select(-t.ra, length_ + t.rb, (c & 4u) != 0u);
+  let p = t.a + (x * side.x + y * side.y) * r + e * along;
+  out.world = p;
+  out.position = u.view_proj * vec4f(p, 1.0);
+  return out;
+}
+
+// The depth of a corner within the depth range: the box may reach past the near and far planes,
+// which enclose the mesh's box (the tube is cut by it); the depth written is the tube's own.
+fn kept_in_depth(position: vec4f) -> vec4f {
+  if (position.w <= 0.0) {
+    return position;
+  }
+  return vec4f(position.xy, clamp(position.z, 0.0, position.w), position.w);
+}
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Varyings {
+  var out = vary(i, k);
+  out.position = kept_in_depth(out.position);
+  return out;
+}
+
+// the clip position of the picks' target for `position` of the canvas (surface.wgsl `picked`)
+@vertex
+fn vs_pick(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Varyings {
+  var out = vary(i, k);
+  let xy = (out.position.xy - pick.centre * out.position.w) * pick.scale;
+  out.position = kept_in_depth(vec4f(xy, out.position.zw));
+  return out;
+}
+
+// Where the ray from `ro` along the unit `rd` enters the ball of `c` and `r`: x the distance,
+// yzw the outward normal there; x < -1e29: missed.
+fn ball(ro: vec3f, rd: vec3f, c: vec3f, r: f32) -> vec4f {
+  let oc = ro - c;
+  let b = dot(oc, rd);
+  let h = b * b - dot(oc, oc) + r * r;
+  if (h < 0.0) {
+    return vec4f(-1e30);
+  }
+  let t = -b - sqrt(h);
+  return vec4f(t, (oc + t * rd) / r);
+}
+
+// Where the ray from `ro` along the unit `rd` enters the round cone of the balls (`pa`, `ra`) and
+// (`pb`, `rb`): x the distance, yzw the outward normal there; x < -1e29: missed.
+// https://iquilezles.org/articles/intersectors (the rounded cone)
+fn round_cone(ro: vec3f, rd: vec3f, pa: vec3f, pb: vec3f, ra: f32, rb: f32) -> vec4f {
+  let ba = pb - pa;
+  let oa = ro - pa;
+  let ob = ro - pb;
+  let rr = ra - rb;
+  let m0 = dot(ba, ba);
+  let d2 = m0 - rr * rr;
+  if (d2 <= 0.0) {
+    // one ball holds the other: it is the shape
+    return select(ball(ro, rd, pb, rb), ball(ro, rd, pa, ra), ra >= rb);
+  }
+  let m1 = dot(ba, oa);
+  let m2 = dot(ba, rd);
+  let m3 = dot(rd, oa);
+  let m5 = dot(oa, oa);
+  let m6 = dot(ob, rd);
+  let m7 = dot(ob, ob);
+  // the body
+  let k2 = d2 - m2 * m2;
+  let k1 = d2 * m3 - m1 * m2 + m2 * rr * ra;
+  let k0 = d2 * m5 - m1 * m1 + m1 * rr * ra * 2.0 - m0 * ra * ra;
+  let h = k1 * k1 - k0 * k2;
+  if (h < 0.0) {
+    return vec4f(-1e30);
+  }
+  let t = (-sqrt(h) - k1) / k2;
+  let y = m1 - ra * rr + t * m2;
+  if (y > 0.0 && y < d2) {
+    return vec4f(t, normalize(d2 * (oa + t * rd) - ba * y));
+  }
+  // the balls
+  let h1 = m3 * m3 - m5 + ra * ra;
+  let h2 = m6 * m6 - m7 + rb * rb;
+  if (max(h1, h2) < 0.0) {
+    return vec4f(-1e30);
+  }
+  var hit = vec4f(1e30);
+  if (h1 > 0.0) {
+    let ta = -m3 - sqrt(h1);
+    hit = vec4f(ta, (oa + ta * rd) / ra);
+  }
+  if (h2 > 0.0) {
+    let tb = -m6 - sqrt(h2);
+    if (tb < hit.x) {
+      hit = vec4f(tb, (ob + tb * rd) / rb);
+    }
+  }
+  return hit;
+}
+
+struct Hit {
+  // the point seen, relative to the mesh's centre, and where its cap is drawn (lifted)
+  point: vec3f,
+  drawn: vec3f,
+  normal: vec3f,
+  // 0: the tube's side; 1: its cap on the clip plane; 2: its cap on a face of the box
+  cap: u32,
+  // false: the ray misses what is kept of the tube
+  seen: bool,
+}
+
+const MISSED: f32 = -1e29;
+
+// What the ray of the eye through `world` sees of tube `k`.
+fn trace(world: vec3f, k: u32) -> Hit {
+  var out = Hit(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u, false);
+  let t = tubes[k];
+  let rd = normalize(world - u.eye);
+  // the ray from just before the tube's bounding sphere (or the eye, within it)
+  let bound = 0.5 * length(t.b - t.a) + 2.0 * max(t.ra, t.rb);
+  let tm = dot(0.5 * (t.a + t.b) - u.eye, rd);
+  let t0 = max(tm - bound, 0.0);
+  let ro = u.eye + rd * t0;
+  let far = tm + bound - t0;
+  let pa = t.a - ro;
+  let pb = t.b - ro;
+  let entry = round_cone(vec3f(0.0), rd, pa, pb, t.ra, t.rb);
+  if (entry.x < MISSED) {
+    return out;
+  }
+  // where it leaves it: the entry of the ray coming back from beyond it
+  let back = round_cone(rd * far, -rd, pa, pb, t.ra, t.rb);
+  let t_out = far - back.x;
+  // the part of the ray kept: from the eye, within the box, on the side the clip keeps
+  var lo = -t0;
+  var lo_cap = 0u;
+  var lo_normal = vec3f(0.0);
+  var hi = far;
+  for (var a = 0u; a < 3u; a++) {
+    let below = u.box_lo[a] - ro[a];
+    let above = u.box_hi[a] - ro[a];
+    if (abs(rd[a]) < 1e-12) {
+      if (below > 0.0 || above < 0.0) {
+        return out;
+      }
+    } else {
+      let ta = below / rd[a];
+      let tb = above / rd[a];
+      let near = min(ta, tb);
+      hi = min(hi, max(ta, tb));
+      if (near > lo) {
+        lo = near;
+        lo_cap = 2u;
+        var n = vec3f(0.0);
+        n[a] = -sign(rd[a]);
+        lo_normal = n;
+      }
+    }
+  }
+  if (u.clip_side != 0.0) {
+    let a = u.clip_axis;
+    let rate = rd[a] * u.clip_side;
+    let at = (ro[a] - u.clip_position) * u.clip_side;
+    if (abs(rate) < 1e-12) {
+      if (at > 0.0) {
+        return out;
+      }
+    } else {
+      let cross = -at / rate;
+      if (rate > 0.0) {
+        hi = min(hi, cross);
+      } else if (cross > lo) {
+        lo = cross;
+        lo_cap = 1u;
+        var n = vec3f(0.0);
+        n[a] = u.clip_side;
+        lo_normal = n;
+      }
+    }
+  }
+  var at = entry.x;
+  out.normal = entry.yzw;
+  if (at < lo) {
+    // the eye within the tube: not drawn from inside
+    if (lo_cap == 0u) {
+      return out;
+    }
+    at = lo;
+    out.cap = lo_cap;
+    out.normal = lo_normal;
+  }
+  if (at > min(t_out, hi)) {
+    return out;
+  }
+  out.seen = true;
+  out.point = ro + rd * at;
+  out.drawn = out.point;
+  if (out.cap != 0u) {
+    out.drawn = ro + rd * (at - u.lift);
+  }
+  return out;
+}
+
+fn depth_of(p: vec3f) -> f32 {
+  let clip = u.view_proj * vec4f(p, 1.0);
+  return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+
+// what a tube's sample shows, or none (`caps_only`: the caps on the clip plane only)
+fn shown(in: Varyings) -> Hit {
+  var hit = trace(in.world, in.tube);
+  if (u.caps_only == 1u && hit.cap != 1u) {
+    hit.seen = false;
+  }
+  return hit;
+}
+
+struct Drawn {
+  @builtin(frag_depth) depth: f32,
+  @location(0) colour: vec4f,
+}
+
+@fragment
+fn fs(in: Varyings) -> Drawn {
+  let hit = shown(in);
+  if (!hit.seen) {
+    discard;
+  }
+  let light = u.ambient + u.diffuse * max(dot(hit.normal, u.to_eye), 0.0);
+  let colour = colours[tubes[in.tube].tree].rgb * light;
+  return Drawn(depth_of(hit.drawn), vec4f(colour * u.opacity, u.opacity));
+}
+
+// the depth alone: of the see-through tubes' nearest layer, and of the tubes in the volume
+@fragment
+fn fs_depth(in: Varyings) -> @builtin(frag_depth) f32 {
+  let hit = shown(in);
+  if (!hit.seen) {
+    discard;
+  }
+  return depth_of(hit.drawn);
+}
+
+struct Picked {
+  @builtin(frag_depth) depth: f32,
+  @location(0) texel: vec2f,
+}
+
+@fragment
+fn fs_pick(in: Varyings) -> Picked {
+  let hit = shown(in);
+  if (!hit.seen) {
+    discard;
+  }
+  let segment = f32(tubes[in.tube].segment);
+  return Picked(depth_of(hit.drawn), vec2f(depth_of(hit.point), PICKED_VESSEL + segment));
+}

@@ -11,6 +11,12 @@
 //
 // A pick marches the ray of the picked pixel into one texel of the picks' target per pick
 // (`encodePicks`), in the row it is given, as the iso-surfaces' pass does.
+//
+// The rays end at the opaque things inside the cloud: the depth of each pixel's nearest of them
+// (the vessels: tubes.ts `encodeSolids`) is a texture of the canvas's size (`solids`, the far
+// plane where there is none), so that the cloud is drawn in front of them only; see-through
+// solids are drawn between the cloud beyond them (`encode` with `beyond`) and the cloud before
+// them.
 import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import type { Axis } from '../slice/plane'
@@ -23,6 +29,8 @@ import { DEPTH_FORMAT, PICK_FORMAT, PICKS_PER_FRAME } from './surface-pass'
 const UNIFORM_BYTES = 208
 /** The bytes between the uniforms of two picks (the alignment of a dynamic offset). */
 const PICK_STRIDE = 256
+/** The bytes between the two parts of the rays (`parts`). */
+const PART_STRIDE = 256
 /** The most samples of a ray at rest, and in a frame of a moving view. */
 export const MAX_STEPS = 512
 export const COARSE_STEPS = 256
@@ -111,8 +119,10 @@ export class VolumeDrawPass {
   private readonly colormap: GPUTexture
   private readonly sampler: GPUSampler
   private readonly pickGroup: GPUBindGroup
-  /** The bind group of the texture drawn last. */
-  private group: { texture: GPUTexture; group: GPUBindGroup } | undefined
+  /** The part of the rays marched: before the solids (at 0), beyond them (at `PART_STRIDE`). */
+  private readonly parts: GPUBuffer
+  /** The bind group of the texture and the solids drawn last. */
+  private group: { texture: GPUTexture; solids: GPUTexture; group: GPUBindGroup } | undefined
   /** The target of a moving view's cloud, of the last size, and its composite's bind group. */
   private coarse: { target: GPUTexture; group: GPUBindGroup } | undefined
 
@@ -133,6 +143,8 @@ export class VolumeDrawPass {
         },
         { binding: 2, visibility: fragment, texture: {} },
         { binding: 3, visibility: fragment, sampler: {} },
+        { binding: 4, visibility: fragment, texture: { sampleType: 'depth' } },
+        { binding: 5, visibility: fragment, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     })
     this.pickLayout = device.createBindGroupLayout({
@@ -189,6 +201,8 @@ export class VolumeDrawPass {
     const uniforms = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.uniforms = uniforms('volume draw uniforms', UNIFORM_BYTES)
+    this.parts = uniforms('volume parts', 2 * PART_STRIDE)
+    device.queue.writeBuffer(this.parts, PART_STRIDE, Uint32Array.of(1, 0, 0, 0))
     this.pickUniforms = uniforms('volume pick uniforms', PICK_STRIDE * PICKS_PER_FRAME)
     this.colormap = device.createTexture({
       label: 'volume colormap',
@@ -247,10 +261,19 @@ export class VolumeDrawPass {
     this.device.queue.writeBuffer(this.uniforms, 0, data)
   }
 
-  /** Draws the cloud of `texture` (r32float, the frame's grid) into `pass`, after `prepare`. */
-  encode(pass: GPURenderPassEncoder, texture: GPUTexture): void {
+  /**
+   * Draws the cloud of `texture` (r32float, the frame's grid) into `pass`, after `prepare`, its
+   * rays ending at the depth of `solids` (`DEPTH_FORMAT`, one sample, the canvas's size);
+   * `beyond`: the rays' parts beyond the solids instead (none where there is none).
+   */
+  encode(
+    pass: GPURenderPassEncoder,
+    texture: GPUTexture,
+    solids: GPUTexture,
+    beyond = false,
+  ): void {
     pass.setPipeline(this.pipeline)
-    pass.setBindGroup(0, this.bind(texture))
+    pass.setBindGroup(0, this.bind(texture, solids), [beyond ? PART_STRIDE : 0])
     pass.draw(3)
   }
 
@@ -262,6 +285,7 @@ export class VolumeDrawPass {
   encodeCoarse(
     encoder: GPUCommandEncoder,
     texture: GPUTexture,
+    solids: GPUTexture,
     width: number,
     height: number,
   ): void {
@@ -298,7 +322,7 @@ export class VolumeDrawPass {
       ],
     })
     pass.setPipeline(this.coarsePipeline)
-    pass.setBindGroup(0, this.bind(texture))
+    pass.setBindGroup(0, this.bind(texture, solids), [0])
     pass.draw(3)
     pass.end()
   }
@@ -320,6 +344,7 @@ export class VolumeDrawPass {
   encodePicks(
     pass: GPURenderPassEncoder,
     texture: GPUTexture,
+    solids: GPUTexture,
     pixels: readonly (readonly [number, number])[],
     size: readonly [number, number],
     row: number,
@@ -332,7 +357,7 @@ export class VolumeDrawPass {
     })
     this.device.queue.writeBuffer(this.pickUniforms, 0, data)
     pass.setPipeline(this.pickPipeline)
-    pass.setBindGroup(0, this.bind(texture))
+    pass.setBindGroup(0, this.bind(texture, solids), [0])
     pixels.forEach((_, k) => {
       pass.setViewport(k, row, 1, 1, 0, 1)
       pass.setScissorRect(k, row, 1, 1)
@@ -343,16 +368,18 @@ export class VolumeDrawPass {
 
   destroy(): void {
     this.uniforms.destroy()
+    this.parts.destroy()
     this.pickUniforms.destroy()
     this.colormap.destroy()
     this.coarse?.target.destroy()
     this.coarse = undefined
   }
 
-  private bind(texture: GPUTexture): GPUBindGroup {
-    if (this.group?.texture !== texture) {
+  private bind(texture: GPUTexture, solids: GPUTexture): GPUBindGroup {
+    if (this.group?.texture !== texture || this.group.solids !== solids) {
       this.group = {
         texture,
+        solids,
         group: this.device.createBindGroup({
           label: 'volume draw',
           layout: this.layout,
@@ -361,6 +388,8 @@ export class VolumeDrawPass {
             { binding: 1, resource: texture.createView() },
             { binding: 2, resource: this.colormap.createView() },
             { binding: 3, resource: this.sampler },
+            { binding: 4, resource: solids.createView() },
+            { binding: 5, resource: { buffer: this.parts, size: 16 } },
           ],
         }),
       }
