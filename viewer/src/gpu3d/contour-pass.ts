@@ -1,9 +1,9 @@
 // The pressure lines of a renderer of the 3D view on the GPU (shaders/contour.wgsl, the steps of
-// ui/pressure-levels.ts `marchTriangles`): on the boundary surface, extracted once, and on the cut
-// face, extracted again whenever the slicer's slice is a new one (a move of the clip, or the
-// slicer's buffers grown), never for a frame which only turns the view. The extraction is a
-// compute pass in the command encoder of the frame which draws the lines, before its render pass:
-// no read-back, nothing on the main thread but a few uniforms.
+// flow/pressure-levels.ts `marchTriangles`): on the boundary surface, extracted once, and on the
+// cut face, extracted again whenever the slicer's slice is a new one (a move of the clip, or the
+// slicer's buffers grown), never for a frame which only turns the view. The extraction is a compute
+// pass in the command encoder of the frame which draws the lines, before its render pass: no
+// read-back, nothing on the main thread but a few uniforms.
 //
 // The lines are appended into buffers sized for the most segments there can be, so that they
 // never fall short: on the surface, the levels which may cross each of its triangles (counted
@@ -16,26 +16,26 @@
 // surface's on the faces they lie on (`edges`, two-sided as a border edge), the cut's lifted onto
 // the plane (`lifted`). Over the volume's cloud they are faint, in the page's ink (`setInk`).
 //
-// An edge whose two vertices lie on a level is drawn once, as ui/pressure-levels.ts draws it: a
+// An edge whose two vertices lie on a level is drawn once, as flow/pressure-levels.ts draws it: a
 // first pass claims it in a hash table (the first triangle on it whose third vertex is above, and
 // the first whose third is below), the second draws it from the triangle named.
 //
 // The values go to the GPU in f32 less the lowest, so that a level and the values about it keep
 // the digits that tell them apart; a value within the tolerance of a level is on it
-// (`CONTOUR_TOL` of the pressure's span, as ui/pressure-levels.ts takes it).
+// (`CONTOUR_TOL` of the pressure's span, as flow/pressure-levels.ts takes it).
 import { storage } from '../gpu/device'
 import type { LineStyle } from '../gpu/line-pass'
 import type { GpuSlicer } from '../slice/gpu-slice'
 import type { Mesh } from '../source/types'
 import type { Surface } from './boundary'
-import { CONTOUR_TOL } from '../ui/pressure-levels'
+import { CONTOUR_TOL } from '../flow/pressure-levels'
 import { fieldInputs, mostOnTriangles, mostWithin } from './contour-bounds'
 import { DEFAULT_INK, faintPressureLineStyle, PRESSURE_LINE_STYLES } from './contours'
 import type { Line3dFrame, Line3dLayer, Line3dPass, Line3dSegments } from './lines3d'
 import code from './shaders/contour.wgsl?raw'
 import type { GpuSurface } from './shared-surface'
 
-/** The pressure (`[V]`, Pa) and the levels of its lines (ascending, ui/pressure-levels.ts). */
+/** The pressure (`[V]`, Pa) and the levels of its lines (ascending, flow/pressure-levels.ts). */
 export interface PressureField {
   pressure: Float64Array
   levels: readonly number[]

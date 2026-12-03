@@ -1,5 +1,5 @@
 // The look of the pressure lines of the 3D view (contour-pass.ts draws them; their levels and the
-// CPU path are ui/pressure-levels.ts, shared with the 2D view).
+// CPU path are flow/pressure-levels.ts, shared with the 2D view).
 import type { LineStyle } from '../gpu/line-pass'
 
 /**

@@ -29,7 +29,7 @@ import {
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity } from '../src/ui/format'
-import { contourLevels } from '../src/ui/pressure-levels'
+import { contourLevels } from '../src/flow/pressure-levels'
 import { ARROW_STYLE } from '../src/gpu/flow2d-style'
 import type { Flow } from '../src/source/types'
 import { BUNDLE_MS, bundleSite, HAS_BROWSER_BUILD, LIVE_PAGE, stopIfRunning } from './live-site'
@@ -173,7 +173,7 @@ test.describe('the perfusion on the renderer', () => {
     await layers(page, { lines: true })
     const on = await canvasShot(page)
     const { levels, step } = await page.evaluate(() => window.flowHarness.geometry())
-    // the round levels of 200 to 1000 Pa (ui/pressure-levels.ts): about ten, a step apart
+    // the round levels of 200 to 1000 Pa (flow/pressure-levels.ts): about ten, a step apart
     expect(levels.length).toBeGreaterThan(4)
     levels.forEach((level, k) => {
       if (k > 0) expect(level - at(levels, k - 1)).toBeCloseTo(step, 9)

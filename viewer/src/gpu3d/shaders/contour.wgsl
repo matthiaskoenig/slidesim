@@ -1,4 +1,4 @@
-// The pressure lines on the GPU (contour-pass.ts): marching triangles as ui/pressure-levels.ts
+// The pressure lines on the GPU (contour-pass.ts): marching triangles as flow/pressure-levels.ts
 // `marchTriangles` does them, step by step, in f32 on the values less the lowest pressure.
 //
 // `cut_lines`: one invocation per triangle of the slicer's cut (slice/slice.wgsl), two a slot,
@@ -80,7 +80,7 @@ fn crossing(pb: vec3f, fb: f32, pa: vec3f, fa: f32, level: f32) -> vec3f {
   return pb + t * (pa - pb);
 }
 
-// the segment of `level` in the triangle of points `p` and values `f` (ui/pressure-levels.ts)
+// the segment of `level` in the triangle of points `p` and values `f` (flow/pressure-levels.ts)
 fn march(p: array<vec3f, 3>, f: array<f32, 3>, level: f32) -> Crossed {
   var none: Crossed;
   none.ok = false;
@@ -173,7 +173,7 @@ fn hash4(k: vec4u) -> u32 {
 
 // the edge on the level of triangle `t` (on edge `k`, its third vertex on side `third`) claimed:
 // the triangle drawing it is the first whose third lies above, else the first whose third lies
-// below (pressure-levels.ts `marchTriangles`)
+// below (flow/pressure-levels.ts `marchTriangles`)
 fn claim(h: u32, t: u32, third: u32) {
   if (third == 1u) {
     atomicMax(&claims[3u * h + 1u], ~t);
@@ -190,7 +190,8 @@ fn draws(h: u32, t: u32) -> bool {
 }
 
 // the segment of the edge on the level of a triangle of points `p` and values `f`: from each of
-// its two vertices on the level towards the third, as `march` takes them (pressure-levels.ts)
+// its two vertices on the level towards the third, as `march` takes them
+// (flow/pressure-levels.ts)
 fn edge_segment(p: array<vec3f, 3>, f: array<f32, 3>, e: OnEdge, level: f32) -> Crossed {
   var q = p;
   var g = f;

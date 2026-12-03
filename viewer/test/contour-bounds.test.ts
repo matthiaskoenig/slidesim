@@ -11,7 +11,7 @@ import {
   mostWithin,
   widestTetSpan,
 } from '../src/gpu3d/contour-bounds'
-import { CONTOUR_TOL, contourLevels, marchTriangles, niceLevels } from '../src/ui/pressure-levels'
+import { CONTOUR_TOL, contourLevels, marchTriangles, niceLevels } from '../src/flow/pressure-levels'
 import { sliceTets, sliceValues } from '../src/slice/slice'
 
 const box = box3dMesh(5)

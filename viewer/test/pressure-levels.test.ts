@@ -1,8 +1,8 @@
-// The pressure levels (src/ui/pressure-levels.ts, the 2D and the 3D view's): evenly spaced at round values over
-// the pressure's range, about ten of them, strictly inside it; and the CPU reference of the lines
-// (marching triangles), the oracle of the GPU's (contour-pass.ts, e2e/contours.spec.ts): a linear
-// field gives straight lines at the exact positions, a region of a constant value none, however
-// close to a level its values are.
+// The pressure levels (src/flow/pressure-levels.ts, the 2D and the 3D view's): evenly spaced at
+// round values over the pressure's range, about ten of them, strictly inside it; and the CPU
+// reference of the lines (marching triangles), the oracle of the GPU's (contour-pass.ts,
+// e2e/contours.spec.ts): a linear field gives straight lines at the exact positions, a region of a
+// constant value none, however close to a level its values are.
 import { describe, expect, it } from 'vitest'
 import {
   contourLevels,
@@ -11,7 +11,7 @@ import {
   marchTriangles,
   niceLevels,
   PRESSURE_LINE_LEVELS,
-} from '../src/ui/pressure-levels'
+} from '../src/flow/pressure-levels'
 
 /** A grid of `n x n` squares on `[0, side]^2`, two triangles each: `[V, 2]` points, triangles. */
 function grid(n: number, side: number): { points: Float64Array; triangles: Uint32Array } {

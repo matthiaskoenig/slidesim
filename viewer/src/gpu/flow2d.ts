@@ -2,12 +2,12 @@
 // on the CPU: what the renderer draws (flow2d-overlay.ts), made on a worker (flow2d.worker.ts),
 // and the oracle of the tests.
 //
-// Pressure lines: the contours of the nodal pressure (P1) at the round levels of the pressure
-// over the whole mesh, by marching triangles, both those of ui/pressure-levels.ts, which the 3D view
+// Pressure lines: the contours of the nodal pressure (P1) at the round levels of the pressure over
+// the whole mesh, by marching triangles, both those of flow/pressure-levels.ts, which the 3D view
 // shares (`contourLevels`, about ten levels at a step of 1, 2, 2.5 or 5 times a power of ten;
-// `marchTriangles`, within `CONTOUR_TOL` of the span a value is on a level, an edge on a level drawn
-// once). The levels are those of the whole mesh on every slice, so that a line keeps its level as
-// the plane moves.
+// `marchTriangles`, within `CONTOUR_TOL` of the span a value is on a level, an edge on a level
+// drawn once). The levels are those of the whole mesh on every slice, so that a line keeps its
+// level as the plane moves.
 //
 // Flow arrows: their feet on a square grid in um anchored at the origin (`ARROW_SPACING`, doubled
 // while the box of the picture holds more than `ARROW_MAX_FEET` of its points), each in the
@@ -25,7 +25,7 @@ import type { Flow } from '../source/types'
 import { pictureSign, type SlicePlane } from '../slice/plane'
 import { planeAxes, sliceTets, sliceValues } from '../slice/slice'
 import { Locator } from '../ui/locate'
-import { CONTOUR_TOL, contourLevels, marchTriangles } from '../ui/pressure-levels'
+import { CONTOUR_TOL, contourLevels, marchTriangles } from '../flow/pressure-levels'
 import { bounds, type Bounds } from './geometry'
 
 /** The spacing of the arrows' grid, um (at the finest level). */

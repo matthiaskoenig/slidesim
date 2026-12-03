@@ -17,7 +17,7 @@ import {
   sliceFlow,
   toBorder,
 } from '../src/gpu/flow2d'
-import { contourLevels, marchTriangles } from '../src/ui/pressure-levels'
+import { contourLevels, marchTriangles } from '../src/flow/pressure-levels'
 
 /** `a[i]`, NaN past its end. */
 const at = (a: ArrayLike<number>, i: number) => a[i] ?? NaN
@@ -38,7 +38,7 @@ function uniform(vx: number, vy: number, cells = N): Float64Array {
   return out
 }
 
-describe('the pressure lines (ui/pressure-levels.ts)', () => {
+describe('the pressure lines (flow/pressure-levels.ts)', () => {
   /** The segments of `marchTriangles` in 2D, `[s, 4]`. */
   const march = (
     points: Float64Array,

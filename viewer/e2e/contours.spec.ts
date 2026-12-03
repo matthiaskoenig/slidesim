@@ -25,7 +25,7 @@ import { serve, type Served } from '../scripts/serve'
 import { surfaceOf } from '../src/gpu3d/boundary'
 import { widestTetSpan } from '../src/gpu3d/contour-bounds'
 import { parseOrbit, project, type Orbit } from '../src/gpu3d/orbit'
-import { CONTOUR_TOL, contourLevels, marchTriangles } from '../src/ui/pressure-levels'
+import { CONTOUR_TOL, contourLevels, marchTriangles } from '../src/flow/pressure-levels'
 import { sliceTets, sliceValues, planeAxes } from '../src/slice/slice'
 import type { LinesRead } from './harness/contours'
 

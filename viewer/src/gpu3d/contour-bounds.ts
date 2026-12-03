@@ -2,7 +2,7 @@
 // GPU takes them, the widest span of a field over a tetrahedron (the reference of the GPU's
 // `tet_spans`), the most levels within a span and on the boundary's triangles. No GPU here, so that
 // the tests (in Node too) take them.
-import { levelsCrossing } from '../ui/pressure-levels'
+import { levelsCrossing } from '../flow/pressure-levels'
 
 /** What a missing value is uploaded as (slice.wgsl `MISSING_BELOW` and below). */
 export const MISSING = -3e38

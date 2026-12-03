@@ -5,7 +5,7 @@
 // spacing the legend says.
 import { ref, watch, type Ref } from 'vue'
 import type { PressureField } from '../gpu3d/contour-pass'
-import { contourLevels } from './pressure-levels'
+import { contourLevels } from '../flow/pressure-levels'
 import type { Flow } from '../source/types'
 import type { Parsed } from './view3d'
 

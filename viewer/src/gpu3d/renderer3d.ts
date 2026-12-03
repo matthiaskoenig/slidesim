@@ -91,7 +91,7 @@ import type { Flow, Mesh, Vessels } from '../source/types'
 import { ArrowLayer, type ArrowsShown } from './arrow-layer'
 import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
-import { contourLevels } from '../ui/pressure-levels'
+import { contourLevels } from '../flow/pressure-levels'
 import { PressureLines, type PressureField } from './contour-pass'
 import { DEFAULT_INK } from './contours'
 import { IsoDrawPass, type IsoFrame } from './iso-draw'
@@ -196,7 +196,7 @@ export interface Renderer3d {
   /**
    * Whether the pressure lines are drawn (contour-pass.ts): on the boundary surface and on the
    * cut face, in every mode (faint over the volume's cloud), of the pressure of `setFlow` at its
-   * levels (ui/pressure-levels.ts `contourLevels`).
+   * levels (flow/pressure-levels.ts `contourLevels`).
    */
   setPressureLines(on: boolean): void
   /** The page's ink (its text colour, 0 to 1), which lines drawn faint over the volume take. */
