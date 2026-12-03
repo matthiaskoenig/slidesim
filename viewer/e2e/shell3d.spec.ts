@@ -907,8 +907,8 @@ test.describe('the 3D view', () => {
     await drawn(page, ['field:S'], 0, scene3d('z:300'))
     expect(param(page, 'view')).toBe('3d')
     await expect(clipBox(page)).toBeChecked()
-    // one mode: no menu which offers nothing
-    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveCount(0)
+    // the menu of the modes, on the cutaway
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
     await expect(page.locator(CANVAS3D)).toHaveAttribute(
       'aria-label',
       /^S in 3D, cut at z = 300\.0 µm, at /,
