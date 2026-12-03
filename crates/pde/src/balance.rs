@@ -9,6 +9,7 @@ use std::sync::Arc;
 use petsc::{InsertMode, Point, Vector};
 
 use crate::afc::Edges;
+use crate::discretization::BoundaryFacet;
 use crate::operators::PointValues;
 use crate::{Discretization, PointData, Result, SourceField, Terms, Transport};
 
@@ -217,29 +218,28 @@ struct FacetFlux {
     flux: f64,
 }
 
-impl Balance {
-    /// The mass balance of the problem of `setup`. Collective.
-    pub(crate) fn new(setup: &Setup<'_>) -> Result<Balance> {
-        let Setup {
-            disc,
-            free,
-            data,
-            conditions,
-            dirichlet,
-            fluxes,
-            facet_tags,
-            boundary_fluxes,
-            edges: low_order,
-        } = *setup;
-        let comm = disc.dm().comm();
-        let mut ones = free.global_vector()?;
-        ones.set(1.0)?;
-        let load = if fluxes.is_empty() {
-            None
-        } else {
-            Some(free.boundary_load(fluxes)?)
-        };
+/// The entries of [`MassBalance::boundary`] of a field and the entry each facet of the boundary
+/// counts for (see [`MassBalance`]).
+pub(crate) struct BoundaryEntries {
+    /// The tags of the conditions, then the other tags of facets of the mesh, then [`UNTAGGED`].
+    entries: Vec<String>,
+    /// The number of entries of the conditions.
+    num_conditions: usize,
+    /// Whether an entry after those of the conditions marks a facet of the boundary (on any
+    /// process).
+    marked: Vec<bool>,
+    /// Each facet of the boundary on this process and its entry.
+    facets: Vec<(BoundaryFacet, usize)>,
+}
 
+impl BoundaryEntries {
+    /// The entries of the field of the conditions `conditions` (tags, in the order listed) on
+    /// `disc`, whose mesh has the tags of facets `facet_tags`. Collective.
+    pub(crate) fn new(
+        disc: &Discretization,
+        conditions: &[String],
+        facet_tags: &[String],
+    ) -> Result<BoundaryEntries> {
         let mut entries: Vec<String> = Vec::new();
         for tag in conditions {
             if !entries.contains(tag) {
@@ -247,38 +247,17 @@ impl Balance {
             }
         }
         let num_conditions = entries.len();
-        let mut flux_inflows = Vec::with_capacity(fluxes.len());
-        for &flux in fluxes {
-            let entry = entries
-                .iter()
-                .position(|n| n == flux.0)
-                .expect("a condition");
-            flux_inflows.push((entry, free.boundary_load(&[flux])?.dot(&ones)?));
-        }
         let others: Vec<&String> = facet_tags.iter().filter(|t| !entries.contains(t)).collect();
         let num_others = others.len();
         entries.extend(others.iter().map(|t| t.to_string()));
         entries.push(UNTAGGED.to_string());
-
-        let dm = disc.dm();
-        let marked_points = |tag: &str| -> Result<BTreeSet<Point>> {
-            let mut points = BTreeSet::new();
-            for value in dm.label_values(tag)? {
-                points.extend(dm.stratum_points(tag, value)?);
-            }
-            Ok(points)
-        };
         let condition_points = conditions
             .iter()
-            .map(|tag| marked_points(tag))
+            .map(|tag| marked_points(disc, tag))
             .collect::<Result<Vec<_>>>()?;
-        let mut fixed = BTreeSet::new();
-        for tag in dirichlet {
-            fixed.extend(marked_points(tag)?);
-        }
         let other_points = others
             .iter()
-            .map(|tag| marked_points(tag))
+            .map(|tag| marked_points(disc, tag))
             .collect::<Result<Vec<_>>>()?;
         let mut marks = vec![0; num_others + 1];
         let mut facets = Vec::new();
@@ -299,6 +278,88 @@ impl Balance {
                     num_conditions + other
                 }
             };
+            facets.push((facet, entry));
+        }
+        let comm = disc.dm().comm();
+        let marked = marks
+            .iter()
+            .map(|&m| Ok(comm.max_int(m)? > 0))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(BoundaryEntries {
+            entries,
+            num_conditions,
+            marked,
+            facets,
+        })
+    }
+
+    /// The tags of [`MassBalance::boundary`] of every balance, in its order: the tags of the
+    /// conditions, then the other tags of facets of the mesh which mark facets of the boundary,
+    /// then [`UNTAGGED`] if facets of the boundary have no tag. The same on every process.
+    pub(crate) fn tags(&self) -> Vec<String> {
+        let others = (self.entries.iter().enumerate().skip(self.num_conditions))
+            .filter(|(entry, _)| self.marked[entry - self.num_conditions])
+            .map(|(_, tag)| tag.clone());
+        self.entries[..self.num_conditions]
+            .iter()
+            .cloned()
+            .chain(others)
+            .collect()
+    }
+}
+
+/// The points the tag `tag` of the DM of `disc` marks, of any value.
+fn marked_points(disc: &Discretization, tag: &str) -> Result<BTreeSet<Point>> {
+    let dm = disc.dm();
+    let mut points = BTreeSet::new();
+    for value in dm.label_values(tag)? {
+        points.extend(dm.stratum_points(tag, value)?);
+    }
+    Ok(points)
+}
+
+impl Balance {
+    /// The mass balance of the problem of `setup`. Collective.
+    pub(crate) fn new(setup: &Setup<'_>) -> Result<Balance> {
+        let Setup {
+            disc,
+            free,
+            data,
+            conditions,
+            dirichlet,
+            fluxes,
+            facet_tags,
+            boundary_fluxes,
+            edges: low_order,
+        } = *setup;
+        let mut ones = free.global_vector()?;
+        ones.set(1.0)?;
+        let load = if fluxes.is_empty() {
+            None
+        } else {
+            Some(free.boundary_load(fluxes)?)
+        };
+
+        let BoundaryEntries {
+            entries,
+            num_conditions,
+            marked,
+            facets: entry_of,
+        } = BoundaryEntries::new(disc, conditions, facet_tags)?;
+        let mut flux_inflows = Vec::with_capacity(fluxes.len());
+        for &flux in fluxes {
+            let entry = entries
+                .iter()
+                .position(|n| n == flux.0)
+                .expect("a condition");
+            flux_inflows.push((entry, free.boundary_load(&[flux])?.dot(&ones)?));
+        }
+        let mut fixed = BTreeSet::new();
+        for tag in dirichlet {
+            fixed.extend(marked_points(disc, tag)?);
+        }
+        let mut facets = Vec::new();
+        for (facet, entry) in entry_of {
             // Without advection, no facet has a flux.
             if let Ok(k) = boundary_fluxes.binary_search_by_key(&facet.point, |(p, _)| *p) {
                 let mut vertices = [0; 3];
@@ -312,11 +373,6 @@ impl Balance {
                 });
             }
         }
-        let marked = marks
-            .iter()
-            .map(|&m| Ok(comm.max_int(m)? > 0))
-            .collect::<Result<Vec<_>>>()?;
-
         // The velocity alone, for the advection of the Galerkin form.
         let n = disc.num_quadrature_points();
         let velocity = Rc::new(
@@ -353,20 +409,6 @@ impl Balance {
     }
 
     /// The mass balance at `state` (see [`MassBalance`]). Collective.
-    /// The tags of [`MassBalance::boundary`] of every balance, in its order: the tags of the
-    /// conditions, then the other tags of facets of the mesh which mark facets of the boundary,
-    /// then [`UNTAGGED`] if facets of the boundary have no tag. The same on every process.
-    pub(crate) fn tags(&self) -> Vec<String> {
-        let others = (self.entries.iter().enumerate().skip(self.num_conditions))
-            .filter(|(entry, _)| self.marked[entry - self.num_conditions])
-            .map(|(_, tag)| tag.clone());
-        self.entries[..self.num_conditions]
-            .iter()
-            .cloned()
-            .chain(others)
-            .collect()
-    }
-
     pub(crate) fn compute(&self, state: &State<'_>) -> Result<MassBalance> {
         let State {
             f,
