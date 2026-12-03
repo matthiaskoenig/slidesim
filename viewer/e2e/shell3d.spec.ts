@@ -1886,10 +1886,32 @@ test.describe('the iso mode', () => {
   }
 
   /**
-   * `shot` is `reference` inside the mesh (`differInside`); else both, the pixels which differ
-   * (red, over the reference in grey) and the page are written to the test's results as
-   * `<name>-*.png`, for a failure on CI to be looked at.
+   * Writes `shot`, `reference`, the pixels which differ (red, over the reference in grey) and the
+   * page to the test's results as `<name>-*.png`, for a failure (on CI) to be looked at.
    */
+  async function writeDiff(
+    page: Page,
+    testInfo: TestInfo,
+    name: string,
+    shot: PNG,
+    reference: PNG,
+  ): Promise<void> {
+    const diff = new PNG({ width: reference.width, height: reference.height })
+    for (let k = 0; k < diff.data.length; k += 4) {
+      const same = shot.data.subarray(k, k + 3).equals(reference.data.subarray(k, k + 3))
+      const [r = 0, g = 0, b = 0] = reference.data.subarray(k, k + 3)
+      const grey = Math.round((r + g + b) / 6)
+      diff.data.set(same ? [grey, grey, grey, 255] : [255, 0, 0, 255], k)
+    }
+    const write = (suffix: string, png: PNG) =>
+      writeFile(testInfo.outputPath(`${name}-${suffix}.png`), PNG.sync.write(png))
+    await write('reference', reference)
+    await write('shot', shot)
+    await write('diff', diff)
+    await review(page, testInfo, `${name}-page.png`)
+  }
+
+  /** `shot` is `reference` inside the mesh (`differInside`); else both written (`writeDiff`). */
   async function expectSameInside(
     page: Page,
     testInfo: TestInfo,
@@ -1898,23 +1920,7 @@ test.describe('the iso mode', () => {
     reference: PNG,
   ): Promise<void> {
     const n = differInside(shot, reference)
-    if (n > 0) {
-      const diff = new PNG({ width: reference.width, height: reference.height })
-      for (let k = 0; k < diff.data.length; k += 4) {
-        const same = shot.data.subarray(k, k + 3).equals(reference.data.subarray(k, k + 3))
-        const grey = Math.round(
-          ((reference.data[k] ?? 0) + (reference.data[k + 1] ?? 0) + (reference.data[k + 2] ?? 0)) /
-            6,
-        )
-        diff.data.set(same ? [grey, grey, grey, 255] : [255, 0, 0, 255], k)
-      }
-      const write = (suffix: string, png: PNG) =>
-        writeFile(testInfo.outputPath(`${name}-${suffix}.png`), PNG.sync.write(png))
-      await write('reference', reference)
-      await write('shot', shot)
-      await write('diff', diff)
-      await review(page, testInfo, `${name}-page.png`)
-    }
+    if (n > 0) await writeDiff(page, testInfo, name, shot, reference)
     expect(n, `pixels inside the mesh unlike the reference (${name}-*.png)`).toBe(0)
   }
 
@@ -2239,6 +2245,29 @@ test.describe('the iso mode', () => {
     await noEdges(page)
     // without the boundary: the iso-surfaces alone, in the box
     expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
+  })
+
+  test('an opaque boundary is the cutaway at its silhouette, at any size of the canvas', async ({
+    page,
+  }, testInfo) => {
+    // the inner side meets the outer one at the silhouette, seen edge-on there: it stays behind
+    // in every sample of the pixels the silhouette crosses, wherever it crosses them (the canvas
+    // a pixel wider each time); without lines, the whole picture is the cutaway's
+    for (const width of [1280, 1281, 1282, 1283, 1284, 1285]) {
+      await page.setViewportSize({ width, height: 800 })
+      await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off`, '3d:off')
+      await noEdges(page)
+      await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+      await settled(page)
+      const cutaway = await shot3d(page)
+      await modeSelect(page).selectOption('iso')
+      await isoDrawn(page, [1.65, 3.3, 4.95])
+      const shot = await shot3d(page)
+      const name = `opaque-${String(width)}`
+      const same = shot.data.equals(cutaway.data)
+      if (!same) await writeDiff(page, testInfo, name, shot, cutaway)
+      expect(same, `the picture of the iso mode at ${String(width)} px (${name}-*.png)`).toBe(true)
+    }
   })
 
   test('iso colours are their levels', async ({ page }) => {
