@@ -42,12 +42,31 @@ export interface VolumeHarness {
   destroyGrid(nodal: readonly number[]): Promise<{ gone: boolean[]; errors: string[] }>
   /** The median time of `runs` resamplings of `nodal`, from the call until it resolved, ms. */
   time(nodal: readonly number[], runs: number): Promise<number>
+  /** The shader modules and compute pipelines of the volume made on the page so far. */
+  compiled(): number
 }
 
 declare global {
   interface Window {
     volume: VolumeHarness
   }
+}
+
+// The volume's shader modules and compute pipelines made: wrapped where the browser makes them.
+let compiled = 0
+for (const name of ['createShaderModule', 'createComputePipeline'] as const) {
+  const make = Object.getOwnPropertyDescriptor(GPUDevice.prototype, name)?.value as (
+    this: GPUDevice,
+    descriptor: { label?: string },
+  ) => unknown
+  Object.defineProperty(GPUDevice.prototype, name, {
+    configurable: true,
+    writable: true,
+    value(this: GPUDevice, descriptor: { label?: string }) {
+      if (descriptor.label?.startsWith('volume')) compiled++
+      return make.call(this, descriptor)
+    },
+  })
 }
 
 let slicer: GpuSlicer | undefined
@@ -190,5 +209,8 @@ window.volume = {
     }
     times.sort((a, b) => a - b)
     return times[Math.floor(runs / 2)] ?? NaN
+  },
+  compiled() {
+    return compiled
   },
 }

@@ -44,13 +44,27 @@ interface Destroyable {
   destroy(): void
 }
 
-/** The tetrahedra of the slicer on the GPU (`[N]` vec4u) and their count. */
-function tetrahedraOf(slicer: GpuSlicer): { cells: GPUBuffer; count: number } {
-  // The slicer keeps them to itself; they are read here rather than uploaded a second time (16
-  // bytes per tetrahedron), as iso-pass.ts does.
-  /* eslint-disable @typescript-eslint/dot-notation */
-  return { cells: slicer['cells'], count: slicer['count'] }
-  /* eslint-enable @typescript-eslint/dot-notation */
+/**
+ * The shader's pipelines on each device, compiled once for all its grids (a grid is made anew
+ * whenever the panels in the volume mode change its size).
+ */
+const compiled = new WeakMap<GPUDevice, Record<Pipeline, GPUComputePipeline>>()
+
+/** The pipelines of shaders/resample.wgsl on `device`. */
+function pipelinesOf(device: GPUDevice): Record<Pipeline, GPUComputePipeline> {
+  let pipelines = compiled.get(device)
+  if (!pipelines) {
+    const module = device.createShaderModule({ label: 'volume', code })
+    const pipeline = (entryPoint: Pipeline) =>
+      device.createComputePipeline({
+        label: `volume ${entryPoint}`,
+        layout: 'auto',
+        compute: { module, entryPoint },
+      })
+    pipelines = { own: pipeline('own'), clear: pipeline('clear'), fill: pipeline('fill') }
+    compiled.set(device, pipelines)
+  }
+  return pipelines
 }
 
 /**
@@ -120,20 +134,13 @@ export class VolumeGrid {
     this.voxels = grid[0] * grid[1] * grid[2]
     this.owner = owner
     this.params = params
-    const { cells, count } = tetrahedraOf(slicer)
-    this.cells = cells
-    this.count = count
+    // the slicer's tetrahedra (`[N]` vec4u) and coordinates, read rather than uploaded again
+    this.cells = slicer.cells
+    this.count = slicer.count
     this.coords = slicer.coords
     // the slicer's coordinates are `[V, 3]` f32 (16 bytes for none)
     this.vertexCount = Math.floor(slicer.coords.size / 12)
-    const module = device.createShaderModule({ label: 'volume', code })
-    const pipeline = (entryPoint: Pipeline) =>
-      device.createComputePipeline({
-        label: `volume ${entryPoint}`,
-        layout: 'auto',
-        compute: { module, entryPoint },
-      })
-    this.pipelines = { own: pipeline('own'), clear: pipeline('clear'), fill: pipeline('fill') }
+    this.pipelines = pipelinesOf(device)
   }
 
   /** The grid of `grid` voxels over the box of `slicer`'s mesh, its voxels' tetrahedra found. */

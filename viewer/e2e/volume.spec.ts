@@ -7,7 +7,7 @@
 // vertices is missing in the same voxels, the same bits every time; a texture is missing until
 // filled; panels on one grid keep their own fields; a grid beyond the device is refused with what
 // it asked for, also beside another made at the same time; a grid destroyed takes its passes with
-// it; a new field replaces the last.
+// it; a new field replaces the last; the grids of a device share its shader, compiled once.
 import { expect, test, type Page } from '@playwright/test'
 import { box3dField, box3dMesh } from '../scripts/fixture-result'
 import { MISSING_BELOW, resample, voxelCentre, voxelOwners } from '../src/gpu3d/resample'
@@ -188,6 +188,17 @@ test('panels on one grid keep their own fields', async ({ page }) => {
   expectCpu(textures[0] ?? [], resample(mesh, S, grid))
   expectCpu(textures[1] ?? [], resample(mesh, P, grid))
   expectCpu(textures[2] ?? [], resample(mesh, Q, grid))
+})
+
+test('the grids of a device share its shader, compiled once', async ({ page }) => {
+  const mesh = box3dMesh(4)
+  await load(page, mesh, [8, 8, 8])
+  // the module and the pipelines of own, clear and fill
+  const first = await page.evaluate(() => window.volume.compiled())
+  expect(first).toBe(4)
+  // another grid on the device (as for another number of panels): none compiled again
+  expect(await page.evaluate(() => window.volume.refused([16, 16, 16]))).toBeUndefined()
+  expect(await page.evaluate(() => window.volume.compiled())).toBe(first)
 })
 
 test('a grid beyond the device is refused with what it asked for', async ({ page }) => {
