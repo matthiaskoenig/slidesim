@@ -35,7 +35,7 @@ import { View } from '../src/gpu/view'
 import { vertexAverage } from '../src/gpu3d/average'
 import { tetLocator } from '../src/slice/locate3d'
 import { distinctDigits, formatQuantity } from '../src/ui/format'
-import { autoLevels, DEFAULT_ISO } from '../src/ui/iso'
+import { autoLevels, DEFAULT_ISO, levelText } from '../src/ui/iso'
 import { keptBox } from '../src/ui/view3d'
 import { box3, onPlane, planeBounds, toPicture, type Axis, type Box3 } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
@@ -2029,6 +2029,28 @@ test.describe('the iso mode', () => {
     await expect(page.locator('.stage-notice')).toHaveCount(0)
   })
 
+  test('a field uniform at the times written so far says so, and draws once it varies', async ({
+    page,
+  }) => {
+    // the box of stillUrl, written up to t = 0 (S uniform there), then to its end
+    const growing = join(dir, 'still-growing')
+    await fixtureBox3d(growing, { n: BOX_N, times: TIMES, written: 1, field: still })
+    await open3d(page, `${server.url}still-growing/result.zarr`, '&clip=off&mode=iso', '3d:off')
+    await expect(page.locator('.state .status')).toHaveText('1 of 4 times written')
+    const why =
+      'S is uniform at the one time written so far (0.500\u00a0mM): ' +
+      'it has no default iso levels yet.'
+    await expect(page.locator('.stage-notices')).toHaveText(why)
+    await isoDrawn(page, [])
+    await fixtureBox3d(growing, { n: BOX_N, times: TIMES, written: 4, field: still })
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.locator('.state .status')).toHaveText('4 times')
+    // the range of all times now varies: its levels, which nothing at t = 0 reaches
+    await expect.poll(() => legendRange(page)).toEqual([0.5, 6.6])
+    await isoDrawn(page, await defaultsOf(page))
+    await expect(page.locator('.stage-notices')).not.toContainText('is uniform at')
+  })
+
   test('the iso mode opened again keeps the levels entered', async ({ page }) => {
     await open3d(page, boxUrl, '')
     await modeSelect(page).selectOption('iso')
@@ -2048,13 +2070,20 @@ test.describe('the iso mode', () => {
     expect(param(page, 'iso')).toBe('2,off,')
   })
 
-  test('the iso mode opened again sets the levels of a link to the default', async ({ page }) => {
+  test('the iso mode opened again keeps the levels of a link', async ({ page }) => {
+    // a number or off in the link was entered (a default level is empty there): as one typed
     await open3d(page, boxUrl, '&mode=iso&iso=2,off,')
+    await isoDrawn(page, [2, 4.95])
+    await page.reload()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
     await isoDrawn(page, [2, 4.95])
     await modeSelect(page).selectOption('cutaway')
     await modeSelect(page).selectOption('iso')
-    await isoDrawn(page, [1.65, 3.3, 4.95])
-    await expect.poll(() => param(page, 'iso')).toBeNull()
+    await isoDrawn(page, [2, 4.95])
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
+    await expect(isoInput(page, 2)).toHaveValue('')
+    await expect(isoInput(page, 3)).toHaveValue('4.95')
+    expect(param(page, 'iso')).toBe('2,off,')
   })
 
   test('another store forgets the iso levels', async ({ page }) => {
@@ -2327,6 +2356,114 @@ test.describe('the iso mode', () => {
       )
     }
     expect(await workers()).toBe(1)
+  })
+
+  test('turning the camera over panels which draw nothing finds their spans once', async ({
+    page,
+  }) => {
+    // the reads of an average's span from the GPU, and the calls of Number.isFinite, which the
+    // span of nodal values makes once per vertex
+    await page.addInitScript(() => {
+      const calls = { reads: 0, finite: 0 }
+      Object.assign(window, { spanCalls: calls })
+      const create = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'createBuffer')
+        ?.value as (this: GPUDevice, descriptor: GPUBufferDescriptor) => GPUBuffer
+      GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        if (descriptor.label === 'average span read') calls.reads++
+        return create.call(this, descriptor)
+      }
+      const finite = Number.isFinite
+      Number.isFinite = (v: unknown) => {
+        calls.finite++
+        return finite(v)
+      }
+    })
+    const spanCalls = () =>
+      page.evaluate(() => ({
+        ...(window as unknown as { spanCalls: { reads: number; finite: number } }).spanCalls,
+      }))
+    const layers = ['field:S', 'cells:protein']
+    await open3d(
+      page,
+      boxUrl,
+      '&vars=S,protein&mode=iso&iso=1000,off,off;100,off,off',
+      scene3d('z:300'),
+      layers,
+    )
+    const note = page.locator('.stage-notices')
+    await expect(note).toContainText(/No iso-surface of S at 0\ss: its values lie between/)
+    await expect(note).toContainText(/No iso-surface of protein at 0\ss: its values averaged/)
+    const before = await spanCalls()
+    expect(before.reads).toBe(1)
+    const cam = await settled(page)
+    const rect = await page.locator(CANVAS3D).nth(0).boundingBox()
+    const [x, y] = [(rect?.x ?? 0) + 100, (rect?.y ?? 0) + 100]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 120, y + 40, { steps: 6 })
+    await page.mouse.up()
+    expect(await settled(page)).not.toBe(cam)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect(note).toContainText(/No iso-surface of S at 0\ss/)
+    await expect(note).toContainText(/No iso-surface of protein at 0\ss/)
+    // no read again, and fewer calls than one scan of the nodal values over all frames
+    const after = await spanCalls()
+    expect(after.reads).toBe(before.reads)
+    expect(after.finite - before.finite).toBeLessThan(BOX.vertices.length / 3)
+    // values of another time: their spans, once each
+    await toTime(page, 1, layers, scene3d('z:300'))
+    await expect(note).toContainText(/No iso-surface of protein at 60\ss/)
+    expect((await spanCalls()).reads).toBe(before.reads + 1)
+  })
+
+  test('a level field being edited is not rewritten while the range moves', async ({ page }) => {
+    /** The time `t` set without the focus leaving the field, as the time playing sets it. */
+    async function playTo(t: number): Promise<void> {
+      await page.getByRole('slider', { name: 'Time' }).evaluate((slider, t) => {
+        const input = slider as HTMLInputElement
+        input.value = String(t)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      }, t)
+      await drawn(page, ['field:S'], t, scene3d('z:300'))
+    }
+    await open3d(page, boxUrl, '&mode=iso')
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
+    const shown = (levels: number[]) => levels.map(levelText)
+    const at0 = await defaultsOf(page)
+    await isoDrawn(page, at0)
+    // typed into, not entered: the text stays while the others follow the range
+    await isoInput(page, 1).fill('2.5')
+    await playTo(1)
+    const at1 = await defaultsOf(page)
+    expect(at1).not.toEqual(at0)
+    await isoDrawn(page, at1)
+    await expect(isoInput(page, 1)).toBeFocused()
+    await expect(isoInput(page, 1)).toHaveValue('2.5')
+    await expect(isoInput(page, 2)).toHaveValue(shown(at1)[1] ?? '')
+    // entered: that level, fixed
+    await isoInput(page, 1).press('Enter')
+    await isoDrawn(page, [2.5, at1[1] ?? 0, at1[2] ?? 0])
+    // focused only: its text stays until it is left
+    await isoInput(page, 2).focus()
+    await playTo(2)
+    const at2 = await defaultsOf(page)
+    await isoDrawn(page, [2.5, at2[1] ?? 0, at2[2] ?? 0])
+    await expect(isoInput(page, 2)).toHaveValue(shown(at1)[1] ?? '')
+    await expect(isoInput(page, 3)).toHaveValue(shown(at2)[2] ?? '')
+    await isoInput(page, 2).blur()
+    await expect(isoInput(page, 2)).toHaveValue(shown(at2)[1] ?? '')
+    expect(param(page, 'iso')).toBe('2.5,,')
+    // the range's minimum alike: typed into, not entered, the range of the time drawn
+    const minimum = page.getByLabel('Range minimum of S')
+    await minimum.fill('0.25')
+    await playTo(3)
+    await isoDrawn(page, [2.5, ...(await defaultsOf(page)).slice(1)])
+    expect((await legendRange(page))[0]).not.toBe(0.25)
+    await expect(minimum).toHaveValue('0.25')
+    // entered: the range fixed from it
+    await minimum.press('Enter')
+    await expect.poll(async () => (await legendRange(page))[0]).toBe(0.25)
   })
 
   test('the legend says averaged to the vertices for cell values', async ({ page }) => {

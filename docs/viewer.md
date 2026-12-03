@@ -241,24 +241,27 @@ the boundary over them, both its sides, so that the part the clip opens is a box
 each side the face nearest the eye, the far side under the near one: opaque, it is the cutaway's
 surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
 
-- **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units.
-  By default they lie at 25, 50 and 75 % of the panel's colour range (in the soft colour of the
+- **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units. By
+  default they lie at 25, 50 and 75 % of the panel's colour range (in the soft colour of the
   range's own fields) and follow it: under the default range, of all times, they stay put while
   the time moves or plays; under **Auto, this time** they move with the time. A value entered
   stays at that value in units whatever the range or the time; a field emptied turns its level
   off. When the mode opens again, the default levels are set anew, but those entered or emptied
-  in the view stay. A colour range of no width (a variable uniform at every time, or at the time
-  shown under the range of this time) gives no default levels, and the note over the panels says
-  so: "S is uniform at all times (0.500 mM): it has no default iso levels.". Each level is marked
-  on the colour bar; marks which would touch (levels close together in a wide range, of colours
-  alike) are labelled over the bar by the number of their field. A level outside the field's
-  values at the time shown draws nothing; when no level of a panel draws anything, the note over
-  the panels (and the canvas's description) says why: "No iso-surface of S at 16 min: its values
-  lie between 4.990 mM and 4.997 mM." (for cell values: "its values averaged to the vertices lie
-  between ..."; for a uniform field: "its values are uniform there (0.500 mM)"). This is the case
-  of S in the docs example at 16 min, whose values then lie near the top of the range of all
-  times: **Auto, this time** puts its levels within them. Another store forgets the levels, as
-  it forgets the camera.
+  stay, in the view or in the link it opened from. A colour range of no width (a variable uniform
+  at every time, or at the time shown under the range of this time) gives no default levels, and
+  the note over the panels says so: "S is uniform at all times (0.500 mM): it has no default iso
+  levels." (while a store is still written, or a run computed: "S is uniform at the 2 times
+  written so far (0.500 mM): it has no default iso levels yet."). While the range moves, a level
+  field being edited (focused, or with text not entered yet) keeps its text, and shows the level
+  once left. Each level is marked on the colour bar; marks which would touch (levels close
+  together in a wide range, of colours alike) are labelled over the bar by the number of their
+  field. A level outside the field's values at the time shown draws nothing; when no level of a
+  panel draws anything, the note over the panels (and the canvas's description) says why: "No
+  iso-surface of S at 16 min: its values lie between 4.990 mM and 4.997 mM." (for cell values:
+  "its values averaged to the vertices lie between ..."; for a uniform field: "its values are
+  uniform there (0.500 mM)"). This is the case of S in the docs example at 16 min, whose values
+  then lie near the top of the range of all times: **Auto, this time** puts its levels within
+  them. Another store forgets the levels, as it forgets the camera.
 - **The colours.** An iso-surface has the colour of its level in the colormap, flat, lit by the
   light at the camera on either side (so its shape reads): the legend's colour of its level, times
   the light.
@@ -378,9 +381,8 @@ empty for none), and `view`, `mode`, `cam`, `clip`, `side` and `iso`, each with 
 `detail[0]` as its attribute takes it, when the user chooses the view, the mode, the clip or its
 side, moves the camera (`cam` empty: the default view) or sets an iso level (`iso` also when the
 mode opening again sets levels to the default); `cam` and `iso` empty also when another store
-opens (unless the page gives them with it); and once at first for
-a value it does not know (the one shown). Points, slices, times and views the page sets are shown
-without one.
+opens (unless the page gives them with it); and once at first for a value it does not know (the
+one shown). Points, slices, times and views the page sets are shown without one.
 The element holds the viewer in an open shadow root: the page's styles do not reach it and its
 styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
 (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so

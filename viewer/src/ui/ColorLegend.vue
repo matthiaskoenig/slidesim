@@ -73,23 +73,30 @@ const hi = computed(() => ticks.value[2])
 /**
  * The texts of the range inputs: the range drawn to 3 significant digits (`5.00`), or the fixed
  * values as entered. A text which already says the value stays as it is (a fixed range started
- * from `5.00` keeps showing `5.00`). `v-model` of a number input gives a number once the text is
- * one.
+ * from `5.00` keeps showing `5.00`), as does the text of the field being edited (focused) while
+ * the range moves (a live run, the time played under the range of this time), until it is left.
+ * `v-model` of a number input gives a number once the text is one.
  */
 const loText = ref<number | string>('')
 const hiText = ref<number | string>('')
+const rangeEdited = ref<'lo' | 'hi' | undefined>()
 const text = (v: number) => (Number.isFinite(v) ? formatFixed(v, 3) : '')
 watch(
-  () => [rangeMode.value, fixed.value[0], fixed.value[1], props.range[0], props.range[1]],
+  () => [
+    rangeMode.value,
+    fixed.value[0],
+    fixed.value[1],
+    props.range[0],
+    props.range[1],
+    rangeEdited.value,
+  ],
   () => {
     const fixedMode = rangeMode.value === 'fixed'
     const [a, b] = fixedMode ? fixed.value : props.range
-    if (Number(loText.value) !== (fixedMode ? a : round3(a)) || loText.value === '') {
-      loText.value = text(a)
-    }
-    if (Number(hiText.value) !== (fixedMode ? b : round3(b)) || hiText.value === '') {
-      hiText.value = text(b)
-    }
+    const stale = (t: number | string, v: number) =>
+      Number(t) !== (fixedMode ? v : round3(v)) || t === ''
+    if (rangeEdited.value !== 'lo' && stale(loText.value, a)) loText.value = text(a)
+    if (rangeEdited.value !== 'hi' && stale(hiText.value, b)) hiText.value = text(b)
   },
   { immediate: true },
 )
@@ -141,12 +148,30 @@ const isoLabels = computed(() => {
 /** The texts of the iso fields: a level in fixed point (`levelText`); none empty. */
 const isoTexts = computed(() => isoValues.value.map((v) => (v === undefined ? '' : levelText(v))))
 /**
+ * The texts of the iso fields being edited (focused): as the user left or typed them, not
+ * rewritten while the levels move with the range (a live run, the time played under the range
+ * of this time); the level shown again once entered or left.
+ */
+const isoHeld = ref<(string | undefined)[]>([])
+function holdIso(k: number, event: Event): void {
+  const held = [...isoHeld.value]
+  held[k] = (event.target as HTMLInputElement).value
+  isoHeld.value = held
+}
+function releaseIso(k: number): void {
+  if (isoHeld.value[k] === undefined) return
+  const held = [...isoHeld.value]
+  held[k] = undefined
+  isoHeld.value = held
+}
+/**
  * An iso field changed: a number is that level, empty is off; anything else (a number input with
  * text which is no number reads empty) is left as it was.
  */
 function commitIso(k: number, event: Event): void {
   const input = event.target as HTMLInputElement
   const t = input.value.trim()
+  releaseIso(k)
   if (input.validity.badInput) input.value = isoTexts.value[k] ?? ''
   else if (t === '') emit('iso', k, 'off')
   else if (Number.isFinite(Number(t))) emit('iso', k, Number(t))
@@ -245,7 +270,9 @@ function commit(): void {
         :aria-label="`Range minimum of ${label}`"
         title="Range minimum"
         :class="{ auto: rangeMode !== 'fixed' }"
+        @focus="rangeEdited = 'lo'"
         @change="commit"
+        @blur="rangeEdited = undefined"
       />
       <input
         v-model="hiText"
@@ -256,7 +283,9 @@ function commit(): void {
         :aria-label="`Range maximum of ${label}`"
         title="Range maximum"
         :class="{ auto: rangeMode !== 'fixed' }"
+        @focus="rangeEdited = 'hi'"
         @change="commit"
+        @blur="rangeEdited = undefined"
       />
     </div>
     <div v-if="iso" class="iso-body">
@@ -269,11 +298,14 @@ function commit(): void {
         step="any"
         inputmode="decimal"
         :placeholder="iso[k] === 'off' ? 'off' : ''"
-        :value="t"
+        :value="isoHeld[k] ?? t"
         :class="{ auto: isoAuto?.[k] }"
         :aria-label="`Iso level ${String(k + 1)} of ${label}`"
         :title="`Iso level ${String(k + 1)}: empty for none`"
+        @focus="holdIso(k, $event)"
+        @input="holdIso(k, $event)"
         @change="commitIso(k, $event)"
+        @blur="releaseIso(k)"
       />
     </div>
   </section>

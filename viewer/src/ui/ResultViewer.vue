@@ -715,8 +715,9 @@ watch(
 // entered); the default ones at 25, 50 and 75 % of the panel's colour range, following it
 const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
 /**
- * The levels the user entered (or emptied) in this view, by panel and slot: kept when the iso
- * mode opens again.
+ * The levels the user entered (or emptied), by panel and slot: in this view, or in the one a
+ * link holds (whose numbers and `off` were entered, the default ones being empty there); kept
+ * when the iso mode opens again.
  */
 let isoEntered: Record<string, readonly boolean[]> = {}
 const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
@@ -735,7 +736,9 @@ function isoFrom(text: string | undefined): void {
   const keys = panelKeys()
   const { value, note } = parseIso(text, keys.length)
   isoSlots.value = Object.fromEntries(keys.map((key, k) => [key, value[k] ?? DEFAULT_ISO]))
-  isoEntered = {}
+  isoEntered = Object.fromEntries(
+    keys.map((key) => [key, slotsOf(key).map((slot) => slot !== 'auto')]),
+  )
   if (box) noteOf('iso', note)
 }
 /** The levels `next`, reported when the address changes with them. */
@@ -828,8 +831,9 @@ function noIsoNote(p: Panel): string {
 }
 /**
  * Why panel `p` has no default levels, when its colour range has no width: `S is uniform at all
- * times (0.500 mM): it has no default iso levels.` (`at 0 s` for the range of the time shown,
- * `The colour range of S has no width` for one entered); else ''.
+ * times (0.500 mM): it has no default iso levels.` (`at the 2 times written so far` while a store
+ * is written or a run computed, `at 0 s` for the range of the time shown, `The colour range of S
+ * has no width` for one entered); else ''.
  */
 function uniformNote(p: Panel): string {
   const [lo, hi] = p.range
@@ -847,7 +851,13 @@ function uniformNote(p: Panel): string {
       'this time, are drawn at the times where it varies.'
     )
   }
-  return `${name} is uniform at all times (${value}): it has no default iso levels.`
+  if (meta.value.complete) {
+    return `${name} is uniform at all times (${value}): it has no default iso levels.`
+  }
+  const n = written.value
+  const times = n === 1 ? 'the one time' : `the ${String(n)} times`
+  const so = source.kind === 'live' ? 'computed so far' : 'written so far'
+  return `${name} is uniform at ${times} ${so} (${value}): it has no default iso levels yet.`
 }
 
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)

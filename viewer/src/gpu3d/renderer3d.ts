@@ -164,7 +164,8 @@ export interface Renderer3d {
   /**
    * The span of the field the iso-surfaces are of, of the values now: the lowest and the highest
    * of the nodal values, or of the average at the vertices of cell values (read back from the
-   * GPU); none without values, or (cell values) before their first average.
+   * GPU); none without values, or (cell values) before their first average. Found once per
+   * values set (and average of them), the same promise for each call after.
    */
   isoSpan(): Promise<[number, number] | undefined>
   /**
@@ -330,6 +331,12 @@ interface Gpu {
     | undefined
 }
 
+/** The values as the GPU takes them (`sliceInputs`), per vertex or per tetrahedron. */
+interface Values {
+  kind: ValueKind
+  inputs: Float32Array
+}
+
 class WebGPURenderer3d implements Renderer3d {
   private gpu: Gpu | undefined
   private mesh: Mesh | undefined
@@ -342,8 +349,7 @@ class WebGPURenderer3d implements Renderer3d {
   private settled: SlicePlane | undefined
   private clip: Clip = { on: true, flip: false }
   private camera: Orbit = { target: [0, 0, 0], yaw: 0, pitch: 0, distance: 1 }
-  /** The values as the GPU takes them (`sliceInputs`), per vertex or per tetrahedron. */
-  private values: { kind: ValueKind; inputs: Float32Array } | undefined
+  private values: Values | undefined
   private mode: Mode3d = 'cutaway'
   /** The levels of the iso-surfaces, in the values' units. */
   private iso: number[] = []
@@ -351,6 +357,17 @@ class WebGPURenderer3d implements Renderer3d {
   private isoTruncated = false
   /** Why the iso-surfaces could not be drawn (an extraction or the average's table failed). */
   private isoFailure = ''
+  /**
+   * The span `isoSpan` gave last, of those values and (cell values) that average of them: read
+   * once per values, not per frame.
+   */
+  private spanOf:
+    | {
+        values: Values
+        average: GpuVertexAverage | undefined
+        span: Promise<[number, number] | undefined>
+      }
+    | undefined
   private colormap: ColormapName = 'viridis'
   private range: [number, number] = [0, 1]
   private opacity = 1
@@ -528,17 +545,22 @@ class WebGPURenderer3d implements Renderer3d {
     return iso.pass.triangles
   }
 
-  async isoSpan(): Promise<[number, number] | undefined> {
+  isoSpan(): Promise<[number, number] | undefined> {
     const values = this.values
-    if (!values) return undefined
-    if (values.kind === 'element') return this.gpu?.iso?.average?.readSpan()
-    let [lo, hi] = [Infinity, -Infinity]
-    for (const v of values.inputs) {
-      if (v < MISSING_BELOW || !Number.isFinite(v)) continue
-      if (v < lo) lo = v
-      if (v > hi) hi = v
-    }
-    return lo <= hi ? [lo, hi] : undefined
+    if (!values) return Promise.resolve(undefined)
+    // of cell values: of their average on the device now (another after a lost device), which
+    // the extraction of these values, asked for when they were set, wrote
+    const average = values.kind === 'element' ? this.gpu?.iso?.average : undefined
+    if (values.kind === 'element' && !average) return Promise.resolve(undefined)
+    const last = this.spanOf
+    if (last?.values === values && last.average === average) return last.span
+    const span = average ? average.readSpan() : Promise.resolve(nodalSpan(values.inputs))
+    this.spanOf = { values, average, span }
+    // a failed read (the device lost meanwhile) is read again
+    span.catch(() => {
+      if (this.spanOf?.span === span) this.spanOf = undefined
+    })
+    return span
   }
 
   pick(px: [number, number]): Promise<Vec3 | undefined> {
@@ -1309,6 +1331,17 @@ function dropSurface(gpu: Gpu): void {
 function settleEmpty(iso: NonNullable<Gpu['iso']>): void {
   iso.empty = true
   iso.settled = iso.asked
+}
+
+/** The lowest and the highest of the nodal `inputs` not missing; none when all are. */
+function nodalSpan(inputs: Float32Array): [number, number] | undefined {
+  let [lo, hi] = [Infinity, -Infinity]
+  for (const v of inputs) {
+    if (v < MISSING_BELOW || !Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  return lo <= hi ? [lo, hi] : undefined
 }
 
 /** Frees the passes of the iso mode. */

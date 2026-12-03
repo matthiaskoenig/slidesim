@@ -984,3 +984,40 @@ test('3D follows a growing run', async ({ browser }) => {
   await stopIfRunning(page)
   expect(errors).toEqual([])
 })
+
+test('a field uniform at the times computed so far says so in the iso mode', async ({
+  browser,
+}) => {
+  // P of the slab in the iso mode, stopped once its first frame is drawn (P none yet, uniform):
+  // the run's other times not computed, its note says so instead of all times
+  const { page, errors } = await openLive(browser, 'workers=2&scene=slab3d&mode=iso&vars=P')
+  await expect(page.locator('#scene-slab3d')).toBeChecked()
+  await page.locator('#minutes').fill('30')
+  await page.evaluate(async () => {
+    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const run = root?.querySelector<HTMLButtonElement>('#run')
+    if (!root || !run) throw new Error('no live panel')
+    // stopped in the task which sees the first frame drawn: no other frame comes
+    await new Promise<void>((done) => {
+      const observer = new MutationObserver(() => {
+        const at = root.querySelector('.viewer')?.getAttribute('data-drawn') ?? ''
+        if (!/@0(\s|$)/.test(at)) return
+        observer.disconnect()
+        root.querySelector<HTMLButtonElement>('#stop')?.click()
+        done()
+      })
+      observer.observe(root, { attributes: true, subtree: true, attributeFilter: ['data-drawn'] })
+      run.click()
+    })
+  })
+  await expect(page.locator('#status')).toHaveText(/^Stopped at t = /)
+  await expect(page.locator('.status')).toHaveText('1 of 31 times computed')
+  await expect(page.locator('.stage-notices')).toHaveText(
+    new RegExp(
+      '^P is uniform at the one time computed so far \\([^)]+\\): ' +
+        'it has no default iso levels yet\\.$',
+    ),
+  )
+  await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-iso', '')
+  expect(errors).toEqual([])
+})
