@@ -119,7 +119,11 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   of the study's `cells.outputs`). The toolbar shows them as chips: a chip's list switches its
   panel to another variable in place (one variable alone: as a single choice of what is shown),
   the button of a chip removes it (the last one has none), and the **Add** menu adds a panel.
-  The first variable is shown at first.
+  The first variable is shown at first. A result with a perfusion (its `flow`,
+  [Contracts](contracts.md#result2)) offers its pressure too, in the group **Perfusion**: P1 at
+  the vertices like a field, in Pa, and steady, the same at every time, so that the time bar does
+  not change it; its range is its own, auto (its smallest and largest value) or fixed. It has no
+  time course. A result without a perfusion has no such variable.
 - **Panels**: one fills the view; two sit side by side, stacked where the panels' area (the
   viewer's width less the legend column beside it, or its whole width when narrow) is narrower
   than 700 px; three and four form a 2 x 2 grid; more a grid of ceil(sqrt(n)) columns. The
@@ -143,7 +147,13 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   output times per second, and the time shown with its unit. Moving the time, or pausing, puts it
   into the URL (`?time=`), so that the view can be linked.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
-  other panels mark the point).
+  other panels mark the point). A result with a perfusion adds the perfusion there, under
+  **Perfusion**: the pressure (Pa, interpolated in the cell), the speed and the velocity's
+  components x, y (and z in 3D) in µm/s, those of the cell (the mean over it of the run's
+  conservative velocity), whatever the variables shown (the pressure as a variable has no row of
+  its own: it is there). With the cursor away from the mesh, it
+  shows the perfusion at the pinned point highlighted (an entry of the points' legend hovered),
+  marked "at point n".
 - **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
   click says so instead). Each point has a number, which it keeps while it is pinned, also when
   another store opens or another live run starts (a new one takes the lowest free; a reload or a
@@ -157,6 +167,27 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   marker (by touch: a tap highlights the marker, a second tap removes it) or by its remove button
   (the focus then goes to the next one), **Clear** removes all. A click off the mesh pins nothing
   and says so; to pin a point next to another, zoom in.
+- **Properties, totals and the run** (where the result has them: its `properties`, `totals` and
+  `run`, [Contracts](contracts.md#result2); a live run's come with its mesh, its frames and its
+  end). The fixed properties (the element sizes, the zonation, the coefficients over a map, the
+  permeabilities) are variables of the group **Properties**, named in words (`element volume`,
+  `S diffusion`; in the address by their id, `?vars=mesh.volume`), each with its units, and its
+  description and id under its name in the legend: steady like the pressure, per vertex (P1, like
+  a field) or per cell of the mesh (flat over it), in 2D and 3D, read once with the mesh. Below
+  the time course, the **Totals over time** plot shows the run's totals in the same style, a
+  lane per units with the units by its name and the time shown marked; amounts of substance in
+  mol with an SI prefix per lane (per µm of the lobule's thickness in 2D; their rates per s), as
+  the live page's totals. At first it shows the amounts of the fields; **Choose** lists all in
+  their groups (Amounts, Flows through each boundary tag, Uptake into the cells, Balance), at most
+  8 at once, each with a letter and a colour of its own (apart from the pinned points' numbers
+  and colours) which it keeps while it is shown. The legend under it gives each total's value at
+  the time shown; an entry hovered or focused (Tab) highlights its line, and a line under the
+  legend (and under the choice) says what the total is. **About this run**, a disclosure at the
+  end of the column, lists the study and the scene, the builds of slidesim (with its commit) and
+  sbmlsim-core, the processes and threads, the partition, the solver's settings and PETSc
+  options, when it started and finished, the wall time of each phase, and the study as run and
+  its scene as JSON. A read of the totals or the run information which fails is told over the
+  view until one succeeds. A result without these groups shows none of them.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
@@ -344,9 +375,12 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   slide, locally](#a-real-slide-locally)).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
-  (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
-  key (`cells:S`). Names the store does not have are left out; without a known one, the first
-  variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
+  (`?vars=S,P,protein`, `?vars=S,pressure`); a field before a cell value of the same name, which
+  is then named by its key (`cells:S`), and both before the pressure of a perfusion
+  (`flow:pressure` where a field or cell value is named `pressure`), and all before a fixed
+  property (`property:S`, `?vars=S,zonation`). Names the store does not have are left out;
+  without a known one, the first variable is shown. Choosing variables in the toolbar updates it,
+  so that the view can be linked.
 - `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
   scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`); on a
   3D result points of three coordinates (`?pins=120,250.5,300`). Points of the other dimension

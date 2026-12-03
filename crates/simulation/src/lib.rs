@@ -56,23 +56,26 @@ pub mod compare;
 mod coupled;
 mod inputs;
 mod phases;
+pub mod properties;
 pub mod raster;
 mod result;
 mod solver_counts;
 mod summary;
 mod threads;
+pub mod totals;
 pub mod vtu;
 
 use std::fmt;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use ceed::Ceed;
 use cells::CellModel;
 use contracts::{
-    CellsSummary, FieldSummary, IslandsSummary, LobuleSpec, MeshSource, PerfusionSummary, Scene,
-    Slide, SolverSummary, Study, Summary,
+    BuildInfo, CellsSummary, FieldSummary, IslandsSummary, LobuleSpec, MeshSource,
+    PerfusionSummary, RunInfo, Scene, Slide, SolverSummary, Study, Summary, utc_text,
+    without_directories,
 };
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
@@ -86,12 +89,14 @@ use crate::coupled::Coupled;
 pub use crate::coupled::{Limits as DrivenLimits, set_limits as set_driven_limits};
 pub use crate::inputs::Inputs;
 use crate::phases::Phases;
+pub use crate::properties::{Location, Property};
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{Extents, RESULT_STORE, ResultData, ResultWriter, read_result};
-pub use crate::result::{ResultLayout, extent};
+pub use crate::result::{FlowData, ResultLayout, VesselData, extent};
 #[doc(hidden)]
 pub use crate::solver_counts::{PassCount, PassCounters, SolverCounts};
 pub use crate::threads::{THREADS_ENV, Threads};
+pub use crate::totals::{Total, TotalsLayout};
 
 /// The wall time of process 0 in each phase so far (s), for the summary.
 fn phase_seconds(phases: &Phases<'_>) -> std::collections::BTreeMap<String, f64> {
@@ -222,10 +227,19 @@ pub struct Simulation<'p> {
     coupled: Option<Coupled>,
     problems: Vec<Problem>,
     flow: Option<Flow>,
+    /// The fixed properties of the result on this process, before the gather.
+    properties: Vec<properties::LocalProperty>,
+    /// The names of the totals ([`totals::TotalsLayout`]).
+    totals_layout: totals::TotalsLayout,
     mesh: Mesh,
     _model: Option<CellModel>,
     study: Study,
-    slide: Option<Slide>,
+    /// The scene of the study.
+    scene: Scene,
+    /// The options PETSc was initialized with (the command line after `--` of `slidesim run`).
+    petsc_options: Vec<String>,
+    /// When the run started (the `started` of [`Simulation::new`]), on the clock of the system.
+    started_at: SystemTime,
     comm: Comm<'p>,
     threads: Threads,
     phases: Phases<'p>,
@@ -288,7 +302,9 @@ impl<'p> Simulation<'p> {
         }
         let ceed = Ceed::new(ceed::DEFAULT_RESOURCE).context("cannot initialize libCEED")?;
         let mut phases = Phases::new(comm, started);
-        let slide = scene.slide.clone();
+        let started_at = SystemTime::now()
+            .checked_sub(started.elapsed())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         let maps = read_maps(&comm, &study, &scene, &mesh)?;
         phases.end("setup")?;
         let flow = study
@@ -333,6 +349,32 @@ impl<'p> Simulation<'p> {
             )?),
             _ => None,
         };
+        let properties = gather_errors(
+            &comm,
+            lobule_zonation(&scene, &maps).and_then(|zonation| {
+                properties::local_properties(
+                    &study,
+                    &scene,
+                    &mesh,
+                    &maps,
+                    zonation.as_ref(),
+                    &problems,
+                    flow.as_ref(),
+                )
+            }),
+            "cannot evaluate the properties of the result",
+        )?;
+        let totals_layout = totals::TotalsLayout {
+            fields: (study.fields.iter().zip(&problems))
+                .map(|(field, problem)| Ok((field.id.clone(), problem.balance_tags()?)))
+                .collect::<Result<_>>()?,
+            linked: coupled.as_ref().map_or_else(Vec::new, |c| {
+                (c.linked_fields().into_iter())
+                    .map(|f| study.fields[f].id.clone())
+                    .collect()
+            }),
+            species: coupled.as_ref().map_or_else(Vec::new, Coupled::amount_ids),
+        };
         phases.end("setup")?;
         // The loosest tolerance of the fields: PETSc options may set one per field.
         let mut linear_rtol = 0.0_f64;
@@ -366,10 +408,14 @@ impl<'p> Simulation<'p> {
             coupled,
             problems,
             flow,
+            properties,
+            totals_layout,
             mesh,
             _model: model,
             study,
-            slide,
+            scene,
+            petsc_options: petsc.options(),
+            started_at,
             comm,
             threads,
             phases,
@@ -551,7 +597,45 @@ impl<'p> Simulation<'p> {
 
     /// The slide whose um frame the scene uses, if it names one.
     pub fn slide(&self) -> Option<&Slide> {
-        self.slide.as_ref()
+        self.scene.slide.as_ref()
+    }
+
+    /// The information of the run so far, of the study file `study` (only its file name is
+    /// kept): the attributes of the group `run` of `result/2` ([`RunInfo`]). Its `phases` are
+    /// final, and `finished` is set, after [`Simulation::next_output`] returned `None`. Names no
+    /// directory of the machine, no user and no host (see [`RunInfo`]). Not collective.
+    pub fn run_info(&self, study: &Path) -> RunInfo {
+        let utc = |time: SystemTime| {
+            utc_text(
+                time.duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+            )
+        };
+        RunInfo {
+            study_file: study.file_name().map_or_else(
+                || study.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            study: self.study.without_directories(),
+            scene: self.scene.without_directories(),
+            slidesim: BuildInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                commit: env!("SLIDESIM_COMMIT").to_string(),
+            },
+            sbmlsim_core: env!("SBMLSIM_CORE_VERSION").to_string(),
+            petsc_options: self
+                .petsc_options
+                .iter()
+                .map(|o| without_directories(o))
+                .collect(),
+            solver: self.summary.solver,
+            processes: self.comm.size(),
+            threads: self.summary.threads,
+            partition: self.summary.partition.clone(),
+            phases: self.summary.phases.clone(),
+            started: utc(self.started_at),
+            finished: self.finished.then(|| utc(SystemTime::now())),
+        }
     }
 
     /// The study.
@@ -562,6 +646,27 @@ impl<'p> Simulation<'p> {
     /// The mesh: distributed over the processes, its finest level that of the fields.
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// The steady Darcy flow of the study's `perfusion`; `None` without one.
+    pub fn flow(&self) -> Option<&Flow> {
+        self.flow.as_ref()
+    }
+
+    /// The fixed properties on this process ([`properties`]), which [`ResultLayout::new`] gathers.
+    pub(crate) fn local_properties(&self) -> &[properties::LocalProperty] {
+        &self.properties
+    }
+
+    /// The totals of the run so far, one value per output time of the study, NaN for those not
+    /// reached ([`totals::totals`] of [`Simulation::summary`]): `totals/<name>` of `result/2`.
+    pub fn totals(&self) -> Vec<Total> {
+        totals::totals(
+            &self.summary,
+            &self.totals_layout,
+            self.mesh.dimension(),
+            self.study.time.outputs.len(),
+        )
     }
 
     /// The ids of the fields, in the order of the study.
@@ -808,6 +913,28 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
         Ok(_) => Err(anyhow::anyhow!("another process cannot read a map")
             .context(OnEveryProcess("cannot read the maps"))),
         Err(e) => Err(e.context(OnEveryProcess("cannot read the maps"))),
+    }
+}
+
+/// The zonation map of a `lobules` scene which `maps` does not hold (the study does not use it),
+/// for the properties of the result; `None` for another scene or one whose map `maps` holds.
+fn lobule_zonation(scene: &Scene, maps: &Maps) -> Result<Option<VertexMap>> {
+    match &scene.mesh {
+        MeshSource::Lobules(spec) if maps.get(&spec.zonation.map).is_err() => {
+            zonation_map(spec, scene.dimension).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `local` on every process: its value, or an error of every process with the context
+/// [`OnEveryProcess`] `what` if it failed on any. Collective.
+fn gather_errors<T>(comm: &Comm, local: Result<T>, what: &'static str) -> Result<T> {
+    let failed = comm.max_int(local.is_err().into())?;
+    match local {
+        Ok(value) if failed == 0 => Ok(value),
+        Ok(_) => Err(anyhow::anyhow!("another process failed").context(OnEveryProcess(what))),
+        Err(e) => Err(e.context(OnEveryProcess(what))),
     }
 }
 

@@ -1,13 +1,17 @@
 <!--
   The probe: the value of each panel's variable under the pointer, in whichever panel it is, read
   from the store's values of the time shown (P1 within a triangle for a field, the cell's value
-  for a cell value), and where it is. A row per variable, there also while the pointer is away,
-  so that nothing below moves.
+  for a cell value), and where it is. A row per variable (the pressure of a perfusion is in the
+  perfusion's rows), there also while the pointer is away, so that nothing below moves. Where the result has a perfusion, below them the steady perfusion
+  there (the same at every time): the pressure, the speed and the velocity's components; with
+  the pointer away, at the pinned point highlighted.
 -->
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { FlowAt } from './flow'
 import { formatQuantity, formatWhere } from './format'
 import type { ProbeRow } from './types'
+import { PRESSURE_UNITS, VELOCITY_UNITS } from '../source/types'
 
 const props = defineProps<{
   rows: ProbeRow[]
@@ -15,9 +19,37 @@ const props = defineProps<{
   um: readonly number[] | undefined
   /** The time of the values. */
   time: string
+  /**
+   * The perfusion, where the result has one: its dimension, its values at the probe (none off
+   * the mesh) and the pinned point they are of (none: under the pointer).
+   */
+  flow?: { dimension: 2 | 3; at: FlowAt | undefined; pin: number | undefined } | undefined
 }>()
 
-const shown = computed(() => props.rows.some((row) => row.value !== undefined))
+/** The rows of the perfusion, there also without values. */
+const flowRows = computed(() => {
+  const flow = props.flow
+  if (!flow) return []
+  const { at } = flow
+  const axes = ['x', 'y', 'z'].slice(0, flow.dimension)
+  return [
+    { key: 'pressure', label: 'pressure', units: PRESSURE_UNITS, value: at?.pressure },
+    { key: 'speed', label: 'speed', units: VELOCITY_UNITS, value: at?.speed },
+    ...axes.map((axis, k) => ({
+      key: `velocity-${axis}`,
+      label: `velocity ${axis}`,
+      units: VELOCITY_UNITS,
+      value: at?.velocity[k],
+    })),
+  ]
+})
+
+/** The probe reads the mesh under the pointer: a variable's value, or the perfusion there. */
+const shown = computed(
+  () =>
+    props.rows.some((row) => row.value !== undefined) ||
+    (props.flow?.at !== undefined && props.flow.pin === undefined),
+)
 const where = computed(() => {
   if (!props.um) return 'Point at the mesh'
   if (!shown.value) return 'Off the mesh'
@@ -29,7 +61,7 @@ const where = computed(() => {
   <section class="probe" aria-label="Probe">
     <div class="probe-head">
       <h2 class="heading">Probe</h2>
-      <span v-if="shown" class="probe-time">at {{ time }}</span>
+      <span v-if="shown && rows.length > 0" class="probe-time">at {{ time }}</span>
     </div>
     <div
       v-for="row in rows"
@@ -45,6 +77,27 @@ const where = computed(() => {
       }}</span>
     </div>
     <div class="probe-where">{{ where }}</div>
+    <template v-if="flow">
+      <div class="probe-head probe-flow-head">
+        <h3 class="label probe-flow-heading">Perfusion</h3>
+        <span v-if="flow.at && flow.pin !== undefined" class="probe-time"
+          >at point {{ flow.pin }}</span
+        >
+      </div>
+      <div
+        v-for="row in flowRows"
+        :key="row.key"
+        class="probe-flow"
+        :data-flow="row.key"
+        :data-value="row.value === undefined ? undefined : String(row.value)"
+        :title="row.value === undefined ? undefined : String(row.value)"
+      >
+        <span class="probe-name">{{ row.label }}</span>
+        <span class="probe-value">{{
+          row.value === undefined ? '' : formatQuantity(row.value, row.units)
+        }}</span>
+      </div>
+    </template>
   </section>
 </template>
 
@@ -62,7 +115,17 @@ const where = computed(() => {
   justify-content: space-between;
 }
 
-.probe-cursor {
+.probe-flow-head {
+  margin-top: 8px;
+}
+
+.probe-flow-heading {
+  margin: 0;
+  font-weight: inherit;
+}
+
+.probe-cursor,
+.probe-flow {
   display: flex;
   gap: 8px;
   align-items: baseline;

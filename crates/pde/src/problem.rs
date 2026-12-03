@@ -18,7 +18,7 @@ use petsc::{
 };
 
 use crate::afc::{Correction, Edges, Limiter};
-use crate::balance::{Balance, Setup, State};
+use crate::balance::{Balance, BoundaryEntries, Setup, State};
 use crate::exchange::Cells;
 use crate::integral::Integral;
 use crate::operators::PointValues;
@@ -2086,6 +2086,15 @@ impl Problem {
             inflow.resupply /= duration;
         }
         Ok(balance)
+    }
+
+    /// The tags of the boundary of every mass balance of the problem ([`MassBalance::boundary`]
+    /// of [`Problem::mass_balance`] and [`Problem::interval_balance`]), in their order: the tags
+    /// of the conditions, then the other tags of facets of the mesh which mark facets of the
+    /// boundary, then [`crate::UNTAGGED`] if facets of the boundary have no tag. Known before
+    /// the first step, without the operators of the balance. Collective.
+    pub fn balance_tags(&self) -> Result<Vec<String>> {
+        Ok(BoundaryEntries::new(&self.disc, &self.conditions, &self.facet_tags)?.tags())
     }
 
     /// The operators of the mass balance, built at the first call and kept. Collective at the

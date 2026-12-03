@@ -50,6 +50,16 @@ export interface ResultMeta {
   tags: ResultTag[]
   raster?: RasterMeta | null
   slide?: SlideMeta
+  /** The store has the steady perfusion `flow/` (absent: false). */
+  flow?: boolean
+  /** The store has the vessel trees `vessels/` (absent: false). */
+  vessels?: boolean
+  /** The store has the fixed properties `properties/` (absent: false). */
+  properties?: boolean
+  /** The store has the totals over time `totals/` (absent: false). */
+  totals?: boolean
+  /** The store has the run information `run` (absent: false). */
+  run?: boolean
 }
 
 /** A tag of the cells: `mesh/tags/<name>`. */
@@ -81,6 +91,95 @@ export interface Mesh {
   facets: FacetTag[]
 }
 
+/**
+ * The steady perfusion of a run (`flow/`): written once, the same at every output time. The
+ * velocity is the cell mean of the conservative Darcy velocity.
+ */
+export interface Flow {
+  /** `[V]` the pressure at each vertex of the mesh, Pa. */
+  pressure: Float64Array
+  /** `[N, dimension]` row-major, the velocity in each cell of the mesh, um/s. */
+  velocity: Float64Array
+}
+
+/**
+ * The vessel trees of a vessels scene (`vessels/`): their segments, whole (also where they reach
+ * beyond the mesh), and the trees' names.
+ */
+export interface Vessels {
+  /** `[n, 3]` row-major, the start point of each segment, um. */
+  start: Float64Array
+  /** `[n, 3]` row-major, the end point of each segment, um. */
+  end: Float64Array
+  /** `[n]` the radius of each segment, um. */
+  radius: Float64Array
+  /** `[n]` the tree of each segment: its index in `trees`. */
+  tree: Uint32Array
+  /** The names of the trees (`A`, `P`, `V`, `B`). */
+  trees: string[]
+}
+
+/** A fixed property of the run per cell or per vertex of the mesh (`properties/<name>`). */
+export interface Property {
+  name: string
+  units: string
+  description: string
+  /** `cell`: `[N]`, one value per cell; `point`: `[V]`, one per vertex. */
+  location: 'cell' | 'point'
+  values: Float64Array
+}
+
+/** A total of the run over the output times (`totals/<name>`). */
+export interface Total {
+  name: string
+  units: string
+  description: string
+  /** `[T]` one value per output time, NaN for those not reached. */
+  values: Float64Array
+}
+
+/**
+ * The information of the run, the attributes of the group `run`
+ * (`schemas/result-2-run.schema.json`): no directory of the machine, no user and no host.
+ */
+export interface RunInfo {
+  /** The file name of the study file. */
+  study_file: string
+  /** The study as run (`study/1`), every path cut to its file name. */
+  study: Record<string, unknown>
+  /** The scene of the study (`scene/1`), every path cut to its file name. */
+  scene: Record<string, unknown>
+  /** The build of slidesim: its version and git commit (12 hex digits, or `unknown`). */
+  slidesim: { version: string; commit: string }
+  /** The version of sbmlsim-core, whose engine or kernel runs the cell models. */
+  sbmlsim_core: string
+  /** The PETSc options of the command line, a part with a `/` cut to its file name. */
+  petsc_options: string[]
+  /** The solver settings in effect: the relative tolerance of the linear solves. */
+  solver: { linear_rtol: number }
+  /** The MPI processes (1 in the browser). */
+  processes: number
+  /** The threads of process 0 and where their number came from. */
+  threads: { count: number; source: 'cli' | 'env' | 'default' }
+  /** How the mesh is split over the processes. */
+  partition: {
+    partitioner: string
+    imbalance: { owned_vertices: number | null; halo: number | null }
+  }
+  /** The wall time of process 0 in each phase so far, s; final once `finished` is there. */
+  phases: Record<string, number>
+  /** When the run started, UTC, `YYYY-MM-DDTHH:MM:SSZ`. */
+  started: string
+  /** When it finished, UTC; absent for a run which has not (or ended early). */
+  finished?: string | null
+}
+
+/** The units of the pressure. */
+export const PRESSURE_UNITS = 'Pa'
+
+/** The units of the velocity. */
+export const VELOCITY_UNITS = 'um/s'
+
 /** A layer of values: a field (`fields/<id>`) or a cell value (`cells/<id>`). */
 export interface LayerId {
   kind: 'field' | 'cells'
@@ -102,6 +201,16 @@ export interface ResultSource {
   readonly times: Float64Array
   /** `[C]` the coarse element ids which hold cells (`cells/element`), ascending. */
   readonly cellElement: BigUint64Array
+  /** The steady perfusion, if the run has one. */
+  readonly flow?: Flow
+  /** The vessel trees, if the scene has them. */
+  readonly vessels?: Vessels
+  /** The fixed properties per cell or vertex, in the order of the run, if it has them. */
+  readonly properties?: readonly Property[]
+  /** The totals of the run over the output times so far, in a fixed order, if it has them. */
+  totals?(signal?: AbortSignal): Promise<Total[]>
+  /** The information of the run, `null` while a live run has not finished. */
+  run?(signal?: AbortSignal): Promise<RunInfo | null>
   /** The number of output times written: the times `0 .. written() - 1` are readable. */
   written(): number
   /** `[V]` the P1 nodal values of field `id` at time index `t`; rejects `t >= written()`. */

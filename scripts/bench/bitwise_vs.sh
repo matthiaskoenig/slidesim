@@ -149,7 +149,8 @@ for name in lobule ring1; do
     done
     old=$OUT/${name}_old
     new=$OUT/${name}_new
-    if differs=$(diff -rq "$old/result.zarr" "$new/result.zarr"); then
+    # The run information (run/zarr.json: when, on how many threads, how long) differs alike.
+    if differs=$(diff -rq -x run "$old/result.zarr" "$new/result.zarr"); then
         files=$(find "$new/result.zarr" -type f | wc -l)
         echo "$name: result.zarr identical ($files files)"
     elif [[ -n $RTOL ]]; then

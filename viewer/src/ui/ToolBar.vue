@@ -1,6 +1,8 @@
 <!--
-  The toolbar: the variables shown, a panel each, as chips: a chip's list switches its panel to
-  another variable in place, its button removes it (not the last one), and the Add menu adds a
+  The toolbar: the variables shown, a panel each, as chips (the fields, the cell values and, where
+  the run has them, its steady pressure and its fixed properties, each with its description as
+  its hint): a chip's list switches its panel to another
+  variable in place, its button removes it (not the last one), and the Add menu adds a
   panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
   opacity of the mesh's colours and the lines over it
   (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
@@ -44,7 +46,14 @@ const emit = defineEmits<{ fit: [] }>()
 const others = computed(() => props.layers.filter((l) => !selected.value.includes(l.key)))
 const fieldsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'field')
 const cellsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'cells')
-const optionLabel = (l: LayerOption) => (l.units ? `${l.id} (${displayUnits(l.units)})` : l.id)
+const flowOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'flow')
+const propertiesOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'property')
+/** A variable's name as shown. */
+const nameOf = (l: LayerOption) => l.label ?? l.id
+const optionLabel = (l: LayerOption) =>
+  l.units ? `${nameOf(l)} (${displayUnits(l.units)})` : nameOf(l)
+/** The hint of a chip: its variable, and what it is where it says. */
+const hintOf = (l: LayerOption) => (l.hint ? `${optionLabel(l)}: ${l.hint}` : optionLabel(l))
 const chips = computed(() =>
   selected.value.flatMap((key) => props.layers.filter((l) => l.key === key)),
 )
@@ -56,6 +65,8 @@ const groups = computed(() =>
   [
     { label: 'Fields', items: fieldsOf(others.value) },
     { label: 'Cell values', items: cellsOf(others.value) },
+    { label: 'Perfusion', items: flowOf(others.value) },
+    { label: 'Properties', items: propertiesOf(others.value) },
   ].filter((g) => g.items.length > 0),
 )
 
@@ -188,7 +199,7 @@ function toggleTag(name: string, on: boolean): void {
             class="chip-select"
             :value="l.key"
             :aria-label="`Variable of panel ${String(index + 1)}`"
-            :title="optionLabel(l)"
+            :title="hintOf(l)"
             @change="switchTo(index, ($event.target as HTMLSelectElement).value)"
           >
             <optgroup v-if="fieldsOf(choicesOf(l.key)).length" label="Fields">
@@ -200,13 +211,28 @@ function toggleTag(name: string, on: boolean): void {
               <option v-for="o in cellsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
                 {{ optionLabel(o) }}
               </option>
+            </optgroup>
+            <optgroup v-if="flowOf(choicesOf(l.key)).length" label="Perfusion">
+              <option v-for="o in flowOf(choicesOf(l.key))" :key="o.key" :value="o.key">
+                {{ optionLabel(o) }}
+              </option>
+            </optgroup>
+            <optgroup v-if="propertiesOf(choicesOf(l.key)).length" label="Properties">
+              <option
+                v-for="o in propertiesOf(choicesOf(l.key))"
+                :key="o.key"
+                :value="o.key"
+                :title="o.hint"
+              >
+                {{ optionLabel(o) }}
+              </option>
             </optgroup></select
           ><button
             v-if="chips.length > 1"
             type="button"
             class="chip-remove"
-            :aria-label="`Remove ${l.id}`"
-            :title="`Remove ${l.id}`"
+            :aria-label="`Remove ${nameOf(l)}`"
+            :title="`Remove ${nameOf(l)}`"
             @click="remove(index)"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
@@ -256,9 +282,10 @@ function toggleTag(name: string, on: boolean): void {
                 role="menuitem"
                 tabindex="-1"
                 :data-layer="o.key"
+                :title="o.hint"
                 @click="add(o.key)"
               >
-                {{ o.id
+                {{ nameOf(o)
                 }}<span v-if="o.units" class="menu-units"> ({{ displayUnits(o.units) }})</span>
               </button>
             </div>

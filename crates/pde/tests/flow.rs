@@ -143,6 +143,35 @@ fn assert_uniform_velocity(mesh: &Mesh, flow: &Flow, expected: [f64; 3]) {
     }
 }
 
+/// Asserts what the store of a run takes of the uniform flow `flow` on `mesh`: the pressure at
+/// each local vertex of the finest level ([`Flow::vertex_pressure`]), gathered in the order of the
+/// canonical mesh, is `1 - x` there, and the mean of the conservative velocity over each local
+/// cell of the finest level ([`Flow::cell_velocity`]) is `expected`, within `1e-10`. Collective.
+fn assert_uniform_store_view(mesh: &Mesh, flow: &Flow, expected: [f64; 3]) {
+    let canonical = mesh.canonical().unwrap();
+    let pressure = mesh
+        .gather_vertex_values(&flow.vertex_pressure().unwrap())
+        .unwrap();
+    if let (Some(canonical), Some(pressure)) = (canonical, pressure) {
+        assert_eq!(pressure.len(), canonical.vertex_count());
+        for (v, p) in pressure.iter().enumerate() {
+            let x = canonical.vertex(v)[0];
+            assert!((p - (1.0 - x)).abs() < 1e-10, "at {x}: {p}");
+        }
+    }
+    let cells = mesh.finest().height_stratum(0).unwrap().len();
+    let velocity = flow.cell_velocity();
+    assert_eq!(velocity.len(), cells);
+    for u in velocity {
+        for c in 0..3 {
+            assert!(
+                (u[c] - expected[c]).abs() < 1e-10,
+                "{u:?}, expected {expected:?}"
+            );
+        }
+    }
+}
+
 /// The facets of one level of a mesh (edges in 2D, triangles in 3D), to read the fluxes of a
 /// flow: out of each local cell through the facets of its cone ([`Flow::cell_fluxes`]) and out of
 /// the domain through each facet of the boundary ([`Flow::boundary_fluxes`]).
@@ -181,6 +210,51 @@ impl Facets {
             assert_eq!(dm.support(*facet).unwrap().len(), 1, "facet {facet}");
         }
         fluxes
+    }
+
+    /// The mean of the conservative velocity of `flow` over each local cell from its fluxes alone,
+    /// by the identity of the lowest-order Raviart-Thomas field (its normal component constant on
+    /// each facet, its divergence constant in the cell): `|K| mean(u) = sum_f F_f (x_f - x_K)`,
+    /// `F_f` the flux out through the facet `f` of the cone, `x_f` its centroid, `x_K` the
+    /// centroid of the cell, `|K|` its measure (the sum of its quadrature weights).
+    fn rt0_means(&self, flow: &Flow) -> Vec<[f64; 3]> {
+        let dm = self.disc.dm();
+        let dim = self.disc.dimension();
+        let vertices = dm.depth_stratum(0).unwrap();
+        let coordinate_dm = dm.coordinate_dm().unwrap();
+        let coordinates = dm.local_coordinates().unwrap();
+        let centroid = |point: Point| -> [f64; 3] {
+            let corners: Vec<Point> = (dm.closure(point).unwrap().into_iter())
+                .filter(|p| vertices.contains(p))
+                .collect();
+            let mut x = [0.0; 3];
+            for &v in &corners {
+                let i = coordinate_dm.local_dofs(v).unwrap().start;
+                for c in 0..dim {
+                    x[c] += coordinates[i + c] / corners.len() as f64;
+                }
+            }
+            x
+        };
+        let q = self.disc.points_per_cell();
+        let measures: Vec<f64> = (self.disc.quadrature_weights().chunks_exact(q))
+            .map(|w| w.iter().sum())
+            .collect();
+        (dm.height_stratum(0).unwrap())
+            .zip(self.cell_fluxes(flow))
+            .zip(measures)
+            .map(|((cell, fluxes), measure)| {
+                let x_k = centroid(cell);
+                let mut u = [0.0; 3];
+                for (facet, flux) in dm.cone(cell).unwrap().into_iter().zip(fluxes) {
+                    let x_f = centroid(facet);
+                    for c in 0..3 {
+                        u[c] += flux * (x_f[c] - x_k[c]) / measure;
+                    }
+                }
+                u
+            })
+            .collect()
     }
 
     /// The largest absolute sum of the fluxes out of a local cell, and the largest absolute cell
@@ -324,6 +398,7 @@ fn uniform_flow() {
     let p = Petsc::init(&[]).unwrap();
     let (mesh, flow) = uniform(&p);
     assert_uniform_velocity(&mesh, &flow, [2.0, 0.0, 0.0]);
+    assert_uniform_store_view(&mesh, &flow, [2.0, 0.0, 0.0]);
 
     // Through the left side 2 um^2/s flow in, through the right side out.
     let flows = flow.tag_flows();
@@ -1393,6 +1468,7 @@ fn uniform_flow_3d() {
     let p = Petsc::init(&[]).unwrap();
     let (mesh, flow) = uniform_3d(&p);
     assert_uniform_velocity(&mesh, &flow, [4.0, 0.0, 0.0]);
+    assert_uniform_store_view(&mesh, &flow, [4.0, 0.0, 0.0]);
     for ((tag, q), expected) in flow.tag_flows().iter().zip([4.0, -4.0]) {
         assert!((q - expected).abs() <= 1e-10 * 4.0, "{tag}: {q}");
     }
@@ -1425,6 +1501,70 @@ fn cell_fluxes_sum_to_zero_3d() {
     let p = Petsc::init(&[]).unwrap();
     let (mesh, flow) = anisotropic_flow_3d(&p, &LEFT_TO_RIGHT);
     assert_cells_conserve(&mesh, &flow);
+}
+
+/// The principal permeabilities of the anisotropic flow on tetrahedra in every cell
+/// ([`Flow::cell_permeability`]): along the constant gradient `g = (1, 0.5, 0.25)` of its direction
+/// map `k_across + (k_along - k_across) |g|^2 / (|g|^2 + g0^2)`, across it `k_across`; those of
+/// the isotropic uniform flow both `k`.
+#[test]
+fn principal_permeabilities_per_cell() {
+    let p = Petsc::init(&[]).unwrap();
+    let (mesh, flow) = anisotropic_flow_3d(&p, &LEFT_TO_RIGHT);
+    let g2: f64 = 1.0 + 0.25 + 0.0625;
+    let along = 1.0 + 2.0 * g2 / (g2 + G0_3D * G0_3D);
+    let cells = mesh.finest().height_stratum(0).unwrap().len();
+    assert_eq!(flow.cell_permeability().len(), cells);
+    for k in flow.cell_permeability() {
+        assert!(
+            (k[0] - along).abs() < 1e-12 && (k[1] - 1.0).abs() < 1e-12,
+            "{k:?}"
+        );
+    }
+    let (_, flow) = uniform(&p);
+    for k in flow.cell_permeability() {
+        assert!(
+            (k[0] - 2.0).abs() < 1e-12 && (k[1] - 2.0).abs() < 1e-12,
+            "{k:?}"
+        );
+    }
+}
+
+/// The mean of the conservative velocity over each cell ([`Flow::cell_velocity`], what the store
+/// of a run holds) is that of the Raviart-Thomas identity from the cell's fluxes
+/// ([`Facets::rt0_means`]), in flows which vary from cell to cell: on the tagged mesh with holes
+/// (2D) and the anisotropic flow between two adjacent sides of the unit cube (3D); within 1e-10 of
+/// the largest velocity. Also on 2 processes (`parallel_on_2_processes`).
+#[test]
+fn cell_velocity_is_the_rt0_cell_mean() {
+    let p = Petsc::init(&[]).unwrap();
+    for (mesh, flow) in [
+        lobule_flow(&p, "cell_velocity_is_the_rt0_cell_mean", 1),
+        anisotropic_flow_3d(&p, &[("left", 1.0), ("bottom", 0.0)]),
+    ] {
+        let finest = mesh.levels().len() - 1;
+        let expected = Facets::new(&mesh, finest).rt0_means(&flow);
+        let means = flow.cell_velocity();
+        assert_eq!(means.len(), expected.len());
+        let scale = expected
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, u| m.max(u.abs()));
+        let spread = expected.iter().map(|u| u[0]).fold(f64::NAN, f64::max)
+            - expected.iter().map(|u| u[0]).fold(f64::NAN, f64::min);
+        assert!(
+            spread > 0.1 * scale,
+            "a flow which varies: {spread} of {scale}"
+        );
+        for (cell, (u, e)) in means.iter().zip(&expected).enumerate() {
+            for c in 0..3 {
+                assert!(
+                    (u[c] - e[c]).abs() <= 1e-10 * scale,
+                    "cell {cell}: {u:?} against {e:?}"
+                );
+            }
+        }
+    }
 }
 
 /// The facet fluxes through each pressure tag of the anisotropic flow on tetrahedra add up to its
@@ -1640,6 +1780,7 @@ fn parity(ranks: usize, test: &str) {
                     "divergence_is_error",
                     "unknown_pressure_tag_lists_tags",
                     "uniform_flow_3d",
+                    "cell_velocity_is_the_rt0_cell_mean",
                     "cell_fluxes_sum_to_zero_3d",
                     "tag_flows_equal_facet_flux_sums_3d",
                     "pinched_vertex_3d_is_error",

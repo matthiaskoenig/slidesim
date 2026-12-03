@@ -316,6 +316,19 @@ impl Coupled {
             .zip(self.exchanged.iter().copied())
     }
 
+    /// The fields linked to the cells, by their index, in the order of [`Coupled::exchanged`].
+    pub(crate) fn linked_fields(&self) -> Vec<usize> {
+        self.links.iter().map(|(f, _)| *f).collect()
+    }
+
+    /// The ids of the species of the cell compartment, in the order of [`Coupled::amounts`].
+    pub(crate) fn amount_ids(&self) -> Vec<String> {
+        (self.solver.output_values().iter())
+            .filter(|v| v.compartment.as_deref() == Some(self.cells_compartment.as_str()))
+            .map(|v| v.id.clone())
+            .collect()
+    }
+
     /// The amount of every species of the cell compartment in every cell, in the units of the
     /// fields (mM*um^2; mM*um^3 in 3D): its concentration times the cell volume of the model,
     /// times the factor of the cell from the model's volumes to um^2 (um^3 in 3D). Collective.

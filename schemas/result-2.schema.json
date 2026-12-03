@@ -141,6 +141,14 @@
       },
       "type": "array"
     },
+    "flow": {
+      "description": "The store has the group `flow`, the steady perfusion (absent: false).",
+      "type": "boolean"
+    },
+    "properties": {
+      "description": "The store has the group `properties`, the fixed properties (absent: false).",
+      "type": "boolean"
+    },
     "raster": {
       "anyOf": [
         {
@@ -157,6 +165,10 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "run": {
+      "description": "The store has the group `run`, the run information (absent: false).",
+      "type": "boolean"
     },
     "scene": {
       "description": "The scene file of the study.",
@@ -192,10 +204,18 @@
       },
       "type": "array"
     },
+    "totals": {
+      "description": "The store has the group `totals`, the totals over time (absent: false).",
+      "type": "boolean"
+    },
     "version": {
       "const": "result/2",
       "description": "Contract version, exactly `result/2`.",
       "type": "string"
+    },
+    "vessels": {
+      "description": "The store has the group `vessels`, the vessel trees (absent: false).",
+      "type": "boolean"
     },
     "written": {
       "description": "Number of time indices written so far; indices below it are complete.",

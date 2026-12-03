@@ -9,7 +9,42 @@
 //! and each cell value per output time (`cells/<value>`, one chunk `[1, C]` per time), and the
 //! range of every field and cell value per output time (`extents/fields/<id>`,
 //! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output
-//! time), zstd compressed. The root attributes are the [`ResultMeta`].
+//! time), zstd compressed. The root attributes are the [`ResultMeta`]; they name each of the
+//! optional groups `flow`, `vessels`, `properties`, `totals` and `run` the store has (`"flow":
+//! true`, ...), so that a reader never asks for one which is not there.
+//!
+//! Two groups hold what does not change with time, each written once when the store is made and
+//! absent when the run has none of it ([`FlowData`], [`VesselData`]):
+//!
+//! - `flow`, the steady Darcy perfusion of a study with `perfusion`: `flow/pressure` (Pa) at the
+//!   canonical vertices, `[V]`, and `flow/velocity` (um/s), the mean of the conservative velocity
+//!   over each canonical cell ([`pde::Flow::cell_velocity`]), `[N, dim]`.
+//! - `vessels`, the vessel trees of a scene of the format `vessels` whose mesh the run generated:
+//!   every segment of every tree, also those beyond the block and those the radius cutoff left in
+//!   place, as `vessels/start` and `vessels/end` (um, `[n, 3]`), `vessels/radius` (um, `[n]`) and
+//!   `vessels/tree` (u8, `[n]`), the index of its tree in the attribute `trees` of the group
+//!   `vessels`, the letters of the trees which have segments (`A`, `P`, `V`, `B`) in the order
+//!   of their first segment.
+//!
+//! Each array of `flow` and `vessels` but `vessels/tree` has the attribute `units`.
+//!
+//! The group `properties` holds the fixed properties per canonical cell or vertex
+//! ([`Property`], see [`crate::properties`]), `properties/<name>` (f64, `[N]` or `[V]`) with the
+//! attributes `units`, `description` and `location` (`cell` or `point`); the attribute `names` of
+//! the group lists them in order, since a reader over HTTP cannot list a group. Every store has
+//! it (`mesh.volume` is always there).
+//!
+//! The group `totals` holds the time courses of the summary ([`Total`], see [`crate::totals`]),
+//! `totals/<name>` (f64, `[T]`, one chunk) with the attributes `units` and `description`, the
+//! attribute `names` of the group listing them. Every store has it. Each is written whole at each
+//! output time, as the extents are (encoded in the scratch directory, renamed over the chunk),
+//! NaN for the output times not reached. Their names are fixed at the setup of the run (the
+//! tags of the balances included), so the store has every array from the start.
+//!
+//! The group `run` has no arrays: its attributes are the information of the run
+//! ([`contracts::RunInfo`], [`Simulation::run_info`]), written when the store is made and again
+//! by [`ResultWriter::finish`] after the end, each time by a rename. It names no directory of the
+//! machine, no user and no host.
 //!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
@@ -42,10 +77,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, ensure};
+#[cfg(not(target_os = "wasi"))]
+use contracts::RunInfo;
 use contracts::{RESULT_VERSION, ResultField, ResultMeta, ResultTag};
 #[cfg(not(target_os = "wasi"))]
 use mesh::CanonicalTag;
 use mesh::{CanonicalMesh, MeshError};
+use mesher::MeshQuality;
 #[cfg(not(target_os = "wasi"))]
 use parallel::Parallel;
 use petsc::Comm;
@@ -60,7 +98,10 @@ use zarrs::filesystem::FilesystemStore;
 #[cfg(not(target_os = "wasi"))]
 use zarrs::group::{Group, GroupBuilder};
 
+use crate::properties::{self, LocalProperty, Location, Property};
 use crate::raster::Raster;
+#[cfg(not(target_os = "wasi"))]
+use crate::totals::Total;
 use crate::{OnEveryProcess, Simulation};
 
 /// The name of the store in the output directory.
@@ -69,6 +110,18 @@ pub const RESULT_STORE: &str = "result.zarr";
 
 /// The units of every field.
 const FIELD_UNITS: &str = "mM";
+
+/// The units of `flow/pressure`.
+#[cfg(not(target_os = "wasi"))]
+const PRESSURE_UNITS: &str = "Pa";
+
+/// The units of `flow/velocity`.
+#[cfg(not(target_os = "wasi"))]
+const VELOCITY_UNITS: &str = "um/s";
+
+/// The units of the lengths of `vessels`.
+#[cfg(not(target_os = "wasi"))]
+const LENGTH_UNITS: &str = "um";
 
 /// The zstd level of every array: fast, about as small as higher levels for these values.
 #[cfg(not(target_os = "wasi"))]
@@ -94,6 +147,8 @@ pub struct ResultWriter {
     times: Vec<f64>,
     /// The index of the output time written next.
     next: usize,
+    /// The study file of the run, which the run information names.
+    study: std::path::PathBuf,
 }
 
 /// An extents array `[T, 2]`, one chunk: the rows are kept here and the chunk is replaced whole
@@ -134,19 +189,46 @@ impl ExtentArray {
     ) -> Result<()> {
         let t = t as usize;
         self.rows[2 * t..2 * t + 2].copy_from_slice(&extent(values));
-        let path = self.array.path().to_string();
-        let path = path.trim_start_matches('/');
-        let context = || format!("cannot write {path} at {t}");
-        self.scratch
-            .store_chunk_opt(&[0, 0], self.rows.as_slice(), options)
-            .with_context(context)?;
-        let chunk = Path::new(path).join("c/0/0");
-        let target = dir.join(&chunk);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).with_context(context)?;
-        }
-        std::fs::rename(scratch.join(&chunk), &target).with_context(context)
+        replace_whole(
+            &self.array,
+            &self.scratch,
+            dir,
+            scratch,
+            &self.rows,
+            options,
+        )
+        .with_context(|| format!("at {t}"))
     }
+}
+
+/// Replaces the one chunk of the array `array` of the store `dir` with `values`: encoded in
+/// `scratch_array`, the same array in the scratch directory `scratch`, then renamed over the
+/// chunk of the store, which a reader sees whole, the one before or the one after.
+#[cfg(not(target_os = "wasi"))]
+fn replace_whole(
+    array: &Array<FilesystemStore>,
+    scratch_array: &Array<FilesystemStore>,
+    dir: &Path,
+    scratch: &Path,
+    values: &[f64],
+    options: &CodecOptions,
+) -> Result<()> {
+    let path = array.path().to_string();
+    let path = path.trim_start_matches('/');
+    let context = || format!("cannot write {path}");
+    let origin = vec![0; array.shape().len()];
+    scratch_array
+        .store_chunk_opt(&origin, values, options)
+        .with_context(context)?;
+    let mut chunk = Path::new(path).join("c");
+    for _ in &origin {
+        chunk.push("0");
+    }
+    let target = dir.join(&chunk);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).with_context(context)?;
+    }
+    std::fs::rename(scratch.join(&chunk), &target).with_context(context)
 }
 
 /// The scratch directory in the store directory, for the chunks of the extents.
@@ -169,6 +251,11 @@ struct Store {
     /// The directory the chunks of the extents are encoded in before they replace those of the
     /// store (removed with the store).
     scratch: Option<Scratch>,
+    /// The storage of the store and of the scratch directory, for the arrays of `totals`.
+    storage: Arc<FilesystemStore>,
+    scratch_storage: Option<Arc<FilesystemStore>>,
+    /// `totals/<name>` of each total, in the order of the attribute `names` of `totals`.
+    totals: Vec<TotalArray>,
     /// The element ids of the cells, `cells/element`.
     cell_elements: Vec<u64>,
     /// The raster pyramid, with its arrays `raster/<field>/<level>` of each field (in the order
@@ -202,6 +289,18 @@ pub struct ResultData {
     /// `raster/<field>/<level>` of each field of `meta.fields` when `meta.raster` is set (else
     /// empty): the id and, per level, the `[T, rows, cols]` values, row by row.
     pub rasters: Vec<(String, Vec<Vec<f32>>)>,
+    /// `flow/*`, if the store has the group `flow`.
+    pub flow: Option<FlowData>,
+    /// `vessels/*`, if the store has the group `vessels`.
+    pub vessels: Option<VesselData>,
+    /// `properties/<name>` of each name of the attribute `names` of the group `properties`, in
+    /// its order; empty without the group.
+    pub properties: Vec<Property>,
+    /// `totals/<name>` of each name of the attribute `names` of the group `totals`, in its order;
+    /// empty without the group.
+    pub totals: Vec<Total>,
+    /// The attributes of the group `run`, if the store has it.
+    pub run: Option<RunInfo>,
 }
 
 /// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
@@ -223,9 +322,77 @@ pub fn extent(values: &[f64]) -> [f64; 2] {
         .fold([f64::NAN, f64::NAN], |[lo, hi], &v| [lo.min(v), hi.max(v)])
 }
 
+/// `flow/*`: the steady Darcy perfusion in the order of the canonical mesh (see the module).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowData {
+    /// `flow/pressure`: the pressure (Pa) at each canonical vertex, `[V]`.
+    pub pressure: Vec<f64>,
+    /// `flow/velocity`: the mean of the conservative velocity (um/s) over each canonical cell,
+    /// `[N, dim]` row by row.
+    pub velocity: Vec<f64>,
+}
+
+/// `vessels/*`: the segments of the vessel trees of a `vessels` scene (see the module).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VesselData {
+    /// `vessels/start`: the first node of each segment (um), `[n, 3]` row by row.
+    pub start: Vec<f64>,
+    /// `vessels/end`: the second node of each segment (um), `[n, 3]` row by row.
+    pub end: Vec<f64>,
+    /// `vessels/radius`: the radius of each segment (um), `[n]`.
+    pub radius: Vec<f64>,
+    /// `vessels/tree`: the index in `trees` of the tree of each segment, `[n]`.
+    pub tree: Vec<u8>,
+    /// The attribute `trees` of the group `vessels`: the letter of each tree which has segments, in
+    /// the order of their first segment.
+    pub trees: Vec<String>,
+}
+
+impl VesselData {
+    /// The segments of the vessel trees of `mesh`, on process 0 when it generated the mesh of a
+    /// `vessels` scene ([`mesh::Mesh::generated`], whose report lists every segment); `None`
+    /// otherwise, and for a report without segments (the mesh of a `mesh.json`, which does not
+    /// carry them). Not collective.
+    fn of(mesh: &mesh::Mesh) -> Option<VesselData> {
+        let Some((_, MeshQuality::Tetrahedra(quality))) = mesh.generated() else {
+            return None;
+        };
+        let segments = &quality.vessels.as_ref()?.segments;
+        if segments.is_empty() {
+            return None;
+        }
+        let mut trees: Vec<String> = Vec::new();
+        let mut data = VesselData {
+            start: Vec::with_capacity(3 * segments.len()),
+            end: Vec::with_capacity(3 * segments.len()),
+            radius: Vec::with_capacity(segments.len()),
+            tree: Vec::with_capacity(segments.len()),
+            trees: Vec::new(),
+        };
+        for segment in segments {
+            let index = match trees.iter().position(|t| *t == segment.tree) {
+                Some(index) => index,
+                None => {
+                    trees.push(segment.tree.clone());
+                    trees.len() - 1
+                }
+            };
+            data.start.extend(segment.a_um);
+            data.end.extend(segment.b_um);
+            data.radius.push(segment.radius_um);
+            data.tree
+                .push(u8::try_from(index).expect("at most four trees"));
+        }
+        data.trees = trees;
+        Some(data)
+    }
+}
+
 /// What `result/2` holds of a simulation apart from the values of its output times, on process 0:
 /// the root attributes before the first output time (`written` 0), the canonical finest mesh,
-/// the element ids of the cells (`cells/element`) and the raster of `result.raster` (if any).
+/// the element ids of the cells (`cells/element`), the raster of `result.raster` (if any), the
+/// steady flow (if the study has perfusion), the vessel trees (of a `vessels` scene) and the fixed
+/// properties.
 /// [`ResultWriter`] writes it into the store; the browser build serves it from memory.
 #[derive(Debug, Clone)]
 pub struct ResultLayout {
@@ -233,12 +400,15 @@ pub struct ResultLayout {
     pub canonical: CanonicalMesh,
     pub cell_elements: Vec<u64>,
     pub raster: Option<Raster>,
+    pub flow: Option<FlowData>,
+    pub vessels: Option<VesselData>,
+    pub properties: Vec<Property>,
 }
 
 impl ResultLayout {
     /// The layout of `simulation`, run from the study file `study` (only its file name is kept,
     /// see the module): `Some` on process 0, `None` on the others. Makes the canonical mesh,
-    /// which the gathers of the vertex values need first. Collective.
+    /// which the gathers of the vertex values need first, and gathers the flow. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, a
@@ -259,6 +429,12 @@ impl ResultLayout {
                 .map(|(ids, _)| ids),
             None => Some(Vec::new()),
         };
+        // `Some(None)` on the processes but 0 with a flow.
+        let flow = match simulation.flow() {
+            Some(flow) => Some(gather_flow(simulation.mesh(), flow)?),
+            None => None,
+        };
+        let local = gather_properties(simulation.mesh(), simulation.local_properties())?;
         let file_name = |path: &Path| {
             path.file_name().map_or_else(
                 || path.display().to_string(),
@@ -277,6 +453,11 @@ impl ResultLayout {
                     .transpose()
                     .context("cannot make the raster");
                 Some(raster.map(|raster| {
+                    let flow = flow.flatten();
+                    let vessels = VesselData::of(simulation.mesh());
+                    let mut properties = vec![properties::volume(&canonical)];
+                    properties.extend(properties::mesh_porosity(simulation.mesh(), &canonical));
+                    properties.extend(local.into_iter().flatten());
                     let meta = ResultMeta {
                         version: RESULT_VERSION.to_string(),
                         study: file_name(study),
@@ -306,12 +487,28 @@ impl ResultLayout {
                             .collect(),
                         raster: raster.as_ref().map(Raster::meta),
                         slide: simulation.slide().cloned(),
+                        flow: flow.is_some(),
+                        vessels: vessels.is_some(),
+                        properties: !properties.is_empty(),
+                        // The writer writes both, the browser build serves both.
+                        totals: true,
+                        run: true,
                     };
+                    if let Some(flow) = &flow {
+                        assert_eq!(
+                            flow.velocity.len(),
+                            canonical.cell_count() * dimension,
+                            "a velocity per canonical cell"
+                        );
+                    }
                     ResultLayout {
                         meta,
                         canonical,
                         cell_elements,
                         raster,
+                        flow,
+                        vessels,
+                        properties,
                     }
                 }))
             }
@@ -325,9 +522,10 @@ impl ResultLayout {
 impl ResultWriter {
     /// Makes the store `<out>/result.zarr` of `simulation`, run from the study file `study`
     /// (only its file name is kept): an earlier store there is removed whole, then the mesh, the
-    /// output times and the arrays of the fields, the cells and their extents are written, no
-    /// output time yet (`written` 0). Makes the canonical mesh, which the gathers of the vertex
-    /// values need first. `out` is created if missing. Collective.
+    /// output times, the flow and the vessel trees (if any) and the arrays of the fields, the
+    /// cells and their extents are written, no output time yet (`written` 0). Makes the
+    /// canonical mesh, which the gathers of the vertex values need first. `out` is created if
+    /// missing. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, the
@@ -336,16 +534,14 @@ impl ResultWriter {
         let times = simulation.study().time.outputs.clone();
         let comm = simulation.mesh().finest().comm();
         let parallel = simulation.parallel();
+        let totals = simulation.totals();
+        let run = simulation.run_info(study);
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
             parallel.run(|| {
-                Store::create(
-                    &out.join(RESULT_STORE),
-                    layout.meta,
-                    &layout.canonical,
-                    layout.cell_elements,
-                    layout.raster,
-                    parallel.clone(),
-                )
+                let mut store = Store::create(&out.join(RESULT_STORE), layout, parallel.clone())?;
+                store.create_totals(&totals)?;
+                store.write_run(&run)?;
+                Ok(store)
             })
         });
         let store = on_every_process(&comm, store.transpose())?;
@@ -353,7 +549,23 @@ impl ResultWriter {
             store,
             times,
             next: 0,
+            study: study.to_path_buf(),
         })
+    }
+
+    /// Writes the run information of `simulation` after its end ([`Simulation::next_output`]
+    /// returned `None`) into the group `run`: the phases of the whole run and when it finished.
+    /// A run which ends early keeps the information of its start. Collective.
+    ///
+    /// Errors (on every process): the store cannot be written.
+    pub fn finish(&mut self, simulation: &Simulation) -> Result<()> {
+        let comm = simulation.mesh().finest().comm();
+        let written = match &self.store {
+            Some(store) => store.write_run(&simulation.run_info(&self.study)),
+            None => Ok(()),
+        };
+        on_every_process(&comm, written.map(|()| None::<()>))?;
+        Ok(())
     }
 
     /// Writes the output time `index` of `simulation`, which is there (the index
@@ -403,6 +615,9 @@ impl ResultWriter {
             }
         }
         if let (Some(store), Ok(())) = (&mut self.store, &written) {
+            written = store.write_totals(&simulation.totals());
+        }
+        if let (Some(store), Ok(())) = (&mut self.store, &written) {
             store.meta.written = index + 1;
             store.meta.complete = store.meta.written == store.meta.times.len();
             written = store.write_meta();
@@ -413,6 +628,60 @@ impl ResultWriter {
     }
 }
 
+/// The pressure of `flow` at the vertices and the mean of its conservative velocity over the
+/// cells of the finest level of `mesh`, gathered on process 0 in the order of the canonical mesh
+/// ([`mesh::Mesh::canonical`] first): `Some` on process 0, `None` on the others. The cells are
+/// gathered by their fine element ids, which order the canonical cells. Collective.
+fn gather_flow(mesh: &mesh::Mesh, flow: &pde::Flow) -> Result<Option<FlowData>> {
+    let dim = mesh.dimension();
+    let pressure = mesh
+        .gather_vertex_values(&flow.vertex_pressure()?)
+        .map_err(mesh_error)?;
+    let level = mesh.levels().len() - 1;
+    let means = flow.cell_velocity();
+    let ids: Vec<u64> = (0..means.len())
+        .map(|cell| mesh.fine_element_id(level, cell))
+        .collect();
+    let values: Vec<f64> = means.iter().flat_map(|u| u[..dim].to_vec()).collect();
+    let rows = mesh
+        .gather_element_values(&ids, &values, dim)
+        .map_err(mesh_error)?;
+    Ok(pressure
+        .zip(rows)
+        .map(|(pressure, (_, velocity))| FlowData { pressure, velocity }))
+}
+
+/// The local properties `local` of the finest level of `mesh` gathered on process 0 in the order
+/// of the canonical mesh, the cells by their fine element ids: `Some` on process 0, `None` on the
+/// others. Collective.
+fn gather_properties(mesh: &mesh::Mesh, local: &[LocalProperty]) -> Result<Option<Vec<Property>>> {
+    let level = mesh.levels().len() - 1;
+    let mut gathered = Vec::with_capacity(local.len());
+    for property in local {
+        let values = match property.location {
+            Location::Point => mesh
+                .gather_vertex_values(&property.values)
+                .map_err(mesh_error)?,
+            Location::Cell => {
+                let ids: Vec<u64> = (0..property.values.len())
+                    .map(|cell| mesh.fine_element_id(level, cell))
+                    .collect();
+                mesh.gather_element_values(&ids, &property.values, 1)
+                    .map_err(mesh_error)?
+                    .map(|(_, values)| values)
+            }
+        };
+        gathered.push(values.map(|values| Property {
+            name: property.name.clone(),
+            units: property.units.clone(),
+            description: property.description.clone(),
+            location: property.location,
+            values,
+        }));
+    }
+    Ok(gathered.into_iter().collect())
+}
+
 /// An error of the writer of the message `message`, which every process has.
 #[cfg(not(target_os = "wasi"))]
 fn cannot_write(message: String) -> anyhow::Error {
@@ -421,18 +690,21 @@ fn cannot_write(message: String) -> anyhow::Error {
 
 #[cfg(not(target_os = "wasi"))]
 impl Store {
-    /// Makes the store in the directory `dir` (removed first, if there): the root attributes
-    /// `meta`, the mesh `canonical`, the output times and the arrays of the fields and of the
-    /// cells of the elements `cell_elements`, its chunks written on the threads of `parallel`
-    /// (in the pool: in [`Parallel::run`]).
-    fn create(
-        dir: &Path,
-        meta: ResultMeta,
-        canonical: &CanonicalMesh,
-        cell_elements: Vec<u64>,
-        raster: Option<Raster>,
-        parallel: Parallel,
-    ) -> Result<Store> {
+    /// Makes the store of `layout` in the directory `dir` (removed first, if there): the root
+    /// attributes, the mesh, the output times, the flow and the vessel trees (if any) and the
+    /// arrays of the fields and of the cells of its elements, its chunks written on the threads
+    /// of `parallel` (in the pool: in [`Parallel::run`]).
+    fn create(dir: &Path, layout: ResultLayout, parallel: Parallel) -> Result<Store> {
+        let ResultLayout {
+            meta,
+            canonical,
+            cell_elements,
+            raster,
+            flow,
+            vessels,
+            properties,
+        } = layout;
+        let canonical = &canonical;
         if dir.is_dir() {
             std::fs::remove_dir_all(dir)
         } else if dir.exists() {
@@ -451,6 +723,9 @@ impl Store {
             cells: Vec::new(),
             extents: [Vec::new(), Vec::new()],
             scratch: None,
+            storage: storage.clone(),
+            scratch_storage: None,
+            totals: Vec::new(),
             cell_elements,
             raster: None,
             parallel,
@@ -471,6 +746,7 @@ impl Store {
         for group in groups
             .into_iter()
             .chain(raster.is_some().then_some("/raster"))
+            .chain(flow.is_some().then_some("/flow"))
         {
             GroupBuilder::new()
                 .build(storage.clone(), group)?
@@ -522,6 +798,88 @@ impl Store {
                 if k > 0 {
                     array.store_chunk_opt(&[0, 0], tag.facets.as_slice(), options)?;
                 }
+            }
+        }
+        let units = |units: &str| serde_json::json!({ "units": units });
+        if let Some(flow) = &flow {
+            described_array(
+                &storage,
+                "/flow/pressure",
+                vec![v],
+                data_type::float64(),
+                units(PRESSURE_UNITS),
+            )?
+            .store_chunk_opt(&[0], flow.pressure.as_slice(), options)?;
+            described_array(
+                &storage,
+                "/flow/velocity",
+                vec![n, dim],
+                data_type::float64(),
+                units(VELOCITY_UNITS),
+            )?
+            .store_chunk_opt(&[0, 0], flow.velocity.as_slice(), options)?;
+        }
+        if let Some(vessels) = &vessels {
+            let mut group = GroupBuilder::new().build(storage.clone(), "/vessels")?;
+            group
+                .attributes_mut()
+                .insert("trees".to_string(), serde_json::json!(vessels.trees));
+            group.store_metadata()?;
+            let k = vessels.radius.len() as u64;
+            for (path, nodes) in [
+                ("/vessels/start", &vessels.start),
+                ("/vessels/end", &vessels.end),
+            ] {
+                described_array(
+                    &storage,
+                    path,
+                    vec![k, 3],
+                    data_type::float64(),
+                    units(LENGTH_UNITS),
+                )?
+                .store_chunk_opt(&[0, 0], nodes.as_slice(), options)?;
+            }
+            described_array(
+                &storage,
+                "/vessels/radius",
+                vec![k],
+                data_type::float64(),
+                units(LENGTH_UNITS),
+            )?
+            .store_chunk_opt(&[0], vessels.radius.as_slice(), options)?;
+            described_array(
+                &storage,
+                "/vessels/tree",
+                vec![k],
+                data_type::uint8(),
+                serde_json::json!({}),
+            )?
+            .store_chunk_opt(&[0], vessels.tree.as_slice(), options)?;
+        }
+        if !properties.is_empty() {
+            let names: Vec<&str> = properties.iter().map(|p| p.name.as_str()).collect();
+            let mut group = GroupBuilder::new().build(storage.clone(), "/properties")?;
+            group
+                .attributes_mut()
+                .insert("names".to_string(), serde_json::json!(names));
+            group.store_metadata()?;
+            for property in &properties {
+                let length = match property.location {
+                    Location::Cell => n,
+                    Location::Point => v,
+                };
+                described_array(
+                    &storage,
+                    &format!("/properties/{}", property.name),
+                    vec![length],
+                    data_type::float64(),
+                    serde_json::json!({
+                        "units": property.units,
+                        "description": property.description,
+                        "location": property.location.as_str(),
+                    }),
+                )?
+                .store_chunk_opt(&[0], property.values.as_slice(), options)?;
             }
         }
         let c = store.cell_elements.len() as u64;
@@ -617,9 +975,80 @@ impl Store {
             cells,
             extents: [field_extents, cell_extents],
             scratch: Some(scratch),
+            scratch_storage: Some(scratch_storage),
             raster,
             ..store
         })
+    }
+
+    /// Makes the group `totals` with the arrays of `totals` (their names, fixed at the setup of
+    /// the run, the attribute `names` of the group) and writes their values
+    /// ([`Store::write_totals`]).
+    fn create_totals(&mut self, totals: &[Total]) -> Result<()> {
+        let Some(scratch_storage) = &self.scratch_storage else {
+            return Err(anyhow!("the store has no scratch directory"));
+        };
+        let t = self.meta.times.len() as u64;
+        let names: Vec<&str> = totals.iter().map(|total| total.name.as_str()).collect();
+        let mut group = GroupBuilder::new().build(self.storage.clone(), "/totals")?;
+        group
+            .attributes_mut()
+            .insert("names".to_string(), serde_json::json!(names));
+        group.store_metadata()?;
+        for total in totals {
+            let path = format!("/totals/{}", total.name);
+            let attributes = serde_json::json!({
+                "units": total.units,
+                "description": total.description,
+            });
+            let array = described_array(
+                &self.storage,
+                &path,
+                vec![t],
+                data_type::float64(),
+                attributes,
+            )?;
+            let scratch = build_array(
+                scratch_storage,
+                &path,
+                vec![t],
+                vec![t],
+                data_type::float64(),
+            )?;
+            self.totals.push(TotalArray { array, scratch });
+        }
+        self.write_totals(totals)
+    }
+
+    /// Writes the totals `totals` (all output times, see [`crate::totals`]), the ones the group
+    /// `totals` was made with in their order: each `totals/<name>` whole ([`replace_whole`]).
+    fn write_totals(&self, totals: &[Total]) -> Result<()> {
+        let Some(scratch) = &self.scratch else {
+            return Err(anyhow!("the store has no scratch directory"));
+        };
+        ensure!(
+            totals.len() == self.totals.len(),
+            "{} totals, the store has {}",
+            totals.len(),
+            self.totals.len()
+        );
+        for (total, array) in totals.iter().zip(&self.totals) {
+            ensure!(
+                array.array.path().as_str() == format!("/totals/{}", total.name),
+                "the total {} is not that of {}",
+                total.name,
+                array.array.path()
+            );
+            replace_whole(
+                &array.array,
+                &array.scratch,
+                &self.dir,
+                &scratch.0,
+                &total.values,
+                &self.options,
+            )?;
+        }
+        Ok(())
     }
 
     /// Writes the pyramid of the field `field` at the output time `t` from its nodal `values`
@@ -677,25 +1106,55 @@ impl Store {
             .with_context(|| format!("cannot write {} at {t}", array.path()))
     }
 
-    /// Writes the root attributes, the [`ResultMeta`], atomically: into a file beside
-    /// `zarr.json`, renamed to it.
+    /// Writes the run information `run` as the attributes of the group `run`, atomically
+    /// ([`replace_json`]).
+    fn write_run(&self, run: &RunInfo) -> Result<()> {
+        replace_json(
+            &self.dir.join("run"),
+            &serde_json::json!({
+                "zarr_format": 3,
+                "node_type": "group",
+                "attributes": run,
+            }),
+        )
+    }
+
+    /// Writes the root attributes, the [`ResultMeta`], atomically ([`replace_json`]).
     fn write_meta(&self) -> Result<()> {
         self.meta.check()?;
-        let root = serde_json::json!({
-            "zarr_format": 3,
-            "node_type": "group",
-            "attributes": self.meta,
-        });
-        let path = self.dir.join("zarr.json");
-        let partial = self.dir.join(".zarr.json.partial");
-        let mut text = serde_json::to_vec_pretty(&root)?;
-        text.push(b'\n');
-        std::fs::write(&partial, text)
-            .with_context(|| format!("cannot write {}", partial.display()))?;
-        std::fs::rename(&partial, &path)
-            .with_context(|| format!("cannot write {}", path.display()))?;
-        Ok(())
+        replace_json(
+            &self.dir,
+            &serde_json::json!({
+                "zarr_format": 3,
+                "node_type": "group",
+                "attributes": self.meta,
+            }),
+        )
     }
+}
+
+/// Writes `json` as `zarr.json` of the directory `dir` (made if missing) atomically: into a file
+/// beside it, renamed to it.
+#[cfg(not(target_os = "wasi"))]
+fn replace_json(dir: &Path, json: &Value) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let path = dir.join("zarr.json");
+    let partial = dir.join(".zarr.json.partial");
+    let mut text = serde_json::to_vec_pretty(json)?;
+    text.push(b'\n');
+    std::fs::write(&partial, text)
+        .with_context(|| format!("cannot write {}", partial.display()))?;
+    std::fs::rename(&partial, &path).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// An array `totals/<name>` of `[T]` in one chunk, rewritten whole at each output time
+/// ([`replace_whole`]).
+#[cfg(not(target_os = "wasi"))]
+struct TotalArray {
+    /// The array in the store (its path and metadata).
+    array: Array<FilesystemStore>,
+    /// The same array in the scratch directory, where the chunk is encoded.
+    scratch: Array<FilesystemStore>,
 }
 
 /// The codec options of the writer: as many threads as `parallel` has, beside the threads of the
@@ -710,8 +1169,8 @@ fn codec_options(parallel: &Parallel) -> CodecOptions {
 }
 
 /// The array `path` of `storage` of shape `shape`, chunks `chunks` (each at least 1) and data
-/// type `data_type`, zstd compressed, its metadata written; floats filled with NaN, integers
-/// with 0.
+/// type `data_type` (f64, f32, u32, u8 or u64), zstd compressed, its metadata written; floats
+/// filled with NaN, integers with 0.
 #[cfg(not(target_os = "wasi"))]
 fn new_array(
     storage: &Arc<FilesystemStore>,
@@ -721,6 +1180,26 @@ fn new_array(
     data_type: DataType,
 ) -> Result<Array<FilesystemStore>> {
     let array = build_array(storage, path, shape, chunks, data_type)?;
+    array
+        .store_metadata()
+        .with_context(|| format!("cannot write the array {path}"))?;
+    Ok(array)
+}
+
+/// The array `path` of `storage` of shape `shape` in one chunk, as [`new_array`] makes it, with
+/// the attributes `attributes` (a JSON object), its metadata written.
+#[cfg(not(target_os = "wasi"))]
+fn described_array(
+    storage: &Arc<FilesystemStore>,
+    path: &str,
+    shape: Vec<u64>,
+    data_type: DataType,
+    attributes: Value,
+) -> Result<Array<FilesystemStore>> {
+    let mut array = build_array(storage, path, shape.clone(), shape, data_type)?;
+    if let Value::Object(attributes) = attributes {
+        *array.attributes_mut() = attributes;
+    }
     array
         .store_metadata()
         .with_context(|| format!("cannot write the array {path}"))?;
@@ -743,6 +1222,8 @@ fn build_array(
         ArrayBuilder::new(shape, chunks, data_type, f32::NAN)
     } else if data_type == data_type::uint32() {
         ArrayBuilder::new(shape, chunks, data_type, 0u32)
+    } else if data_type == data_type::uint8() {
+        ArrayBuilder::new(shape, chunks, data_type, 0u8)
     } else {
         ArrayBuilder::new(shape, chunks, data_type, 0u64)
     };
@@ -912,6 +1393,116 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
             .collect::<Result<_>>()?,
         None => Vec::new(),
     };
+    let flow = if meta.flow {
+        let velocity = read_described(&storage, "/flow/velocity", &[n, Some(dim)], VELOCITY_UNITS)?;
+        Some(FlowData {
+            pressure: read_described(&storage, "/flow/pressure", &[v], PRESSURE_UNITS)?,
+            velocity,
+        })
+    } else {
+        None
+    };
+    let vessels = if meta.vessels {
+        let start = read_described(&storage, "/vessels/start", &[None, Some(3)], LENGTH_UNITS)?;
+        let k = Some(start.len() as u64 / 3);
+        let end = read_described(&storage, "/vessels/end", &[k, Some(3)], LENGTH_UNITS)?;
+        let radius = read_described(&storage, "/vessels/radius", &[k], LENGTH_UNITS)?;
+        let tree: Vec<u8> = read_all(&storage, "/vessels/tree", &[k])?;
+        let trees: Vec<String> = Group::open(storage.clone(), "/vessels")?
+            .attributes()
+            .get("trees")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .ok_or_else(|| anyhow!("the group vessels has no attribute trees, a list of names"))?;
+        ensure!(
+            tree.iter().all(|&t| usize::from(t) < trees.len()),
+            "vessels/tree has an index past its {} trees",
+            trees.len()
+        );
+        Some(VesselData {
+            start,
+            end,
+            radius,
+            tree,
+            trees,
+        })
+    } else {
+        None
+    };
+    let properties = if meta.properties {
+        let names: Vec<String> = Group::open(storage.clone(), "/properties")?
+            .attributes()
+            .get("names")
+            .and_then(|names| serde_json::from_value(names.clone()).ok())
+            .ok_or_else(|| anyhow!("the group properties has no attribute names, a list"))?;
+        names
+            .into_iter()
+            .map(|name| {
+                let path = format!("/properties/{name}");
+                let array = Array::open(storage.clone(), &path)
+                    .with_context(|| format!("cannot open the array {path}"))?;
+                let text = |key: &str| {
+                    array
+                        .attributes()
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow!("the array {path} has no text attribute {key}"))
+                };
+                let location = Location::from_name(&text("location")?)
+                    .ok_or_else(|| anyhow!("the array {path} is neither at a cell nor a point"))?;
+                let length = match location {
+                    Location::Cell => n,
+                    Location::Point => v,
+                };
+                Ok(Property {
+                    units: text("units")?,
+                    description: text("description")?,
+                    values: read_all(&storage, &path, &[length])?,
+                    location,
+                    name,
+                })
+            })
+            .collect::<Result<_>>()?
+    } else {
+        Vec::new()
+    };
+    let totals = if meta.totals {
+        let names: Vec<String> = Group::open(storage.clone(), "/totals")?
+            .attributes()
+            .get("names")
+            .and_then(|names| serde_json::from_value(names.clone()).ok())
+            .ok_or_else(|| anyhow!("the group totals has no attribute names, a list"))?;
+        names
+            .into_iter()
+            .map(|name| {
+                let path = format!("/totals/{name}");
+                let array = Array::open(storage.clone(), &path)
+                    .with_context(|| format!("cannot open the array {path}"))?;
+                let text = |key: &str| {
+                    array
+                        .attributes()
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow!("the array {path} has no text attribute {key}"))
+                };
+                Ok(Total {
+                    units: text("units")?,
+                    description: text("description")?,
+                    values: read_all(&storage, &path, &[t])?,
+                    name,
+                })
+            })
+            .collect::<Result<_>>()?
+    } else {
+        Vec::new()
+    };
+    let run = if meta.run {
+        let attributes = Value::Object(Group::open(storage.clone(), "/run")?.attributes().clone());
+        Some(serde_json::from_value(attributes).context("the attributes of the group run")?)
+    } else {
+        None
+    };
     Ok(ResultData {
         meta,
         time,
@@ -927,7 +1518,32 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         cells: cell_values,
         extents,
         rasters,
+        flow,
+        vessels,
+        properties,
+        totals,
+        run,
     })
+}
+
+/// [`read_all`] of an array of f64 whose attribute `units` is `units`.
+#[cfg(not(target_os = "wasi"))]
+fn read_described(
+    storage: &Arc<FilesystemStore>,
+    path: &str,
+    shape: &[Option<u64>],
+    units: &str,
+) -> Result<Vec<f64>> {
+    let found = Array::open(storage.clone(), path)
+        .with_context(|| format!("cannot open the array {path}"))?
+        .attributes()
+        .get("units")
+        .cloned();
+    ensure!(
+        found.as_ref().and_then(Value::as_str) == Some(units),
+        "the array {path} has the units {found:?}, not {units}"
+    );
+    read_all(storage, path, shape)
 }
 
 /// The values of the whole array `path` of `storage`, row by row; its shape is `shape`, an extent

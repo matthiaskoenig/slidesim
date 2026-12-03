@@ -2,18 +2,47 @@
 // cell value) is one request, at most `concurrency` of them in flight, the urgent ones (the time
 // the slider shows) before the others (a time course, playback ahead).
 // A frame asked for twice is loaded once; a load is cancelled when every caller has given it up.
-// Loaded frames stay in a cache bounded by bytes.
+// Loaded frames stay in a cache bounded by bytes. A steady layer (the pressure of the perfusion,
+// a fixed property of the run) is one frame for all times, in the source's memory: no read.
 import type { ResultSource } from '../source/types'
 
-/** What the mesh is coloured by: a field (nodal) or a cell value (per cell). */
+/**
+ * What the mesh is coloured by: a field (nodal), a cell value (per cell), the steady pressure
+ * of the perfusion (`flow`, `pressure`: nodal) or a fixed property of the run (`property`, per
+ * vertex or per cell of the mesh), the last two the same at every time.
+ */
 export interface Layer {
-  kind: 'field' | 'cells'
+  kind: 'field' | 'cells' | 'flow' | 'property'
   id: string
 }
 
-/** `field:S`, `cells:protein`: a layer as a string. */
+/** `field:S`, `cells:protein`, `flow:pressure`, `property:zonation`: a layer as a string. */
 export function layerKey(layer: Layer): string {
   return `${layer.kind}:${layer.id}`
+}
+
+/** Whether `layer` is the same at every time: the steady perfusion, a fixed property. */
+export function isSteady(layer: Layer): boolean {
+  return layer.kind === 'flow' || layer.kind === 'property'
+}
+
+/** `field:S@3`: the frame of `layer` at time index `t`; `flow:pressure` for all times. */
+export function frameKey(layer: Layer, t: number): string {
+  return isSteady(layer) ? layerKey(layer) : `${layerKey(layer)}@${String(t)}`
+}
+
+/** The values of the steady layer `layer` of `source`. */
+function steadyValues(source: ResultSource, layer: Layer): Promise<Float64Array> {
+  if (layer.kind === 'property') {
+    const property = source.properties?.find((p) => p.name === layer.id)
+    return property
+      ? Promise.resolve(property.values)
+      : Promise.reject(new Error(`the result has no property ${layer.id}`))
+  }
+  const pressure = layer.id === 'pressure' ? source.flow?.pressure : undefined
+  return pressure
+    ? Promise.resolve(pressure)
+    : Promise.reject(new Error(`the result has no steady ${layer.id}`))
 }
 
 export interface LoadOptions {
@@ -150,7 +179,9 @@ export class FrameLoader {
         const read =
           layer.kind === 'field'
             ? this.source.field(layer.id, t, signal)
-            : this.source.cells(layer.id, t, signal)
+            : layer.kind === 'cells'
+              ? this.source.cells(layer.id, t, signal)
+              : steadyValues(this.source, layer)
         read
           .then((values) => {
             this.store(key, values, entry.keep)
@@ -236,10 +267,6 @@ export class FrameLoader {
   private changed(): void {
     for (const fn of [...this.listeners]) fn()
   }
-}
-
-function frameKey(layer: Layer, t: number): string {
-  return `${layerKey(layer)}@${String(t)}`
 }
 
 /** Whether `error` is the abort of a load (which callers ignore). */

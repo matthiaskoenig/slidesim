@@ -402,6 +402,11 @@ impl Maps {
         self.maps.insert(map.id.clone(), Entry::Vertices(map));
     }
 
+    /// The ids of the maps, sorted.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.maps.keys().map(String::as_str)
+    }
+
     /// The map `id`.
     pub fn get(&self, id: &str) -> Result<MapRef<'_>, MapError> {
         match self.maps.get(id) {

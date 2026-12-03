@@ -15,9 +15,13 @@
 //!   its keys as top-level keys); the mesh (vertices, cells, element ids, the tags of the cells and
 //!   of the facets) and the element ids of the cells exactly; each array of values (the output
 //!   times, each field, each cell value, the extents of each, each level of the raster of each
-//!   field) relative to the largest magnitude in it, over both sides, with one deviation per
-//!   array, the largest, at its index. NaN (an output time not written) must be NaN on both
-//!   sides.
+//!   field, the pressure and the velocity of the flow) relative to the largest magnitude in it,
+//!   over both sides, with one deviation per array, the largest, at its index. NaN (an output
+//!   time not written) must be NaN on both sides. The flow and the vessel trees must be there in
+//!   both or in neither, the vessel trees the same exactly; the properties the same names, units,
+//!   descriptions and locations, their values compared as the arrays of values; the totals the
+//!   same names, each compared as an array of values. The run information (the group `run`:
+//!   when, on how many processes and threads, how long) is not compared.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -116,6 +120,53 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
             };
             compare_arrays(&format!("{path}/{level}"), &x, &y, &shape, &mut out);
         }
+    }
+    match (&a.flow, &b.flow) {
+        (Some(x), Some(y)) => {
+            let dim = a.mesh.dimension;
+            compare_arrays(
+                "flow/pressure",
+                &x.pressure,
+                &y.pressure,
+                &[vertices],
+                &mut out,
+            );
+            let shape = [a.mesh.cell_count(), dim];
+            compare_arrays("flow/velocity", &x.velocity, &y.velocity, &shape, &mut out);
+        }
+        (None, None) => {}
+        _ => out.push(mismatch("flow", "in one of the results only")),
+    }
+    let names =
+        |r: &ResultData| -> Vec<String> { r.properties.iter().map(|p| p.name.clone()).collect() };
+    if names(a) == names(b) {
+        for (x, y) in a.properties.iter().zip(&b.properties) {
+            let path = format!("properties/{}", x.name);
+            if (&x.units, &x.description, x.location) != (&y.units, &y.description, y.location) {
+                out.push(mismatch(&path, "other units, description or location"));
+            }
+            compare_arrays(&path, &x.values, &y.values, &[x.values.len()], &mut out);
+        }
+    } else {
+        let what = format!("{:?} against {:?}", names(a), names(b));
+        out.push(mismatch("properties", &what));
+    }
+    let names =
+        |r: &ResultData| -> Vec<String> { r.totals.iter().map(|t| t.name.clone()).collect() };
+    if names(a) == names(b) {
+        for (x, y) in a.totals.iter().zip(&b.totals) {
+            let path = format!("totals/{}", x.name);
+            compare_arrays(&path, &x.values, &y.values, &[times(a)], &mut out);
+        }
+    } else {
+        let what = format!("{:?} against {:?}", names(a), names(b));
+        out.push(mismatch("totals", &what));
+    }
+    match (&a.vessels, &b.vessels) {
+        (Some(x), Some(y)) if x == y => {}
+        (None, None) => {}
+        (Some(_), Some(_)) => out.push(mismatch("vessels", "the vessel trees differ")),
+        _ => out.push(mismatch("vessels", "in one of the results only")),
     }
     out
 }
@@ -455,6 +506,11 @@ mod tests {
             tags: Vec::new(),
             raster: None,
             slide: None,
+            flow: false,
+            vessels: false,
+            properties: false,
+            totals: false,
+            run: false,
         };
         let extents = u.chunks(3).flat_map(crate::extent).collect();
         ResultData {
@@ -475,6 +531,11 @@ mod tests {
                 cells: Vec::new(),
             },
             rasters: Vec::new(),
+            flow: None,
+            vessels: None,
+            properties: Vec::new(),
+            totals: Vec::new(),
+            run: None,
         }
     }
 
@@ -512,6 +573,54 @@ mod tests {
                 .any(|d| matches!(d, Deviation::Mismatch { path, .. } if path == "time")),
             "{deviations:?}"
         );
+    }
+
+    /// The flow is compared as values, relative to its largest magnitude; the flow or the vessel
+    /// trees in one result only, or other trees, are mismatches.
+    #[test]
+    fn flow_and_vessels_are_compared() {
+        let u = vec![0.5, 1.0, -2.0, 0.25, 0.75, 1.5];
+        let with_flow = |dp: f64| {
+            let mut r = result(u.clone(), 2);
+            r.flow = Some(crate::FlowData {
+                pressure: vec![2.0, 1.0 + dp, 0.0],
+                velocity: vec![3.0, -1.0],
+            });
+            r
+        };
+        assert_eq!(compare_results(&with_flow(0.0), &with_flow(0.0)), []);
+        let deviations = compare_results(&with_flow(0.0), &with_flow(2e-13));
+        let [Deviation::Relative { path, value }] = deviations.as_slice() else {
+            panic!("{deviations:?}");
+        };
+        assert_eq!(path, "flow/pressure[1]");
+        assert!((value / 1e-13 - 1.0).abs() < 1e-3, "{value}");
+        let deviations = compare_results(&with_flow(0.0), &result(u.clone(), 2));
+        assert!(
+            matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }] if path == "flow"),
+            "{deviations:?}"
+        );
+
+        let with_trees = |radius: f64| {
+            let mut r = result(u.clone(), 2);
+            r.vessels = Some(crate::VesselData {
+                start: vec![0.0; 3],
+                end: vec![1.0; 3],
+                radius: vec![radius],
+                tree: vec![0],
+                trees: vec!["A".to_string()],
+            });
+            r
+        };
+        assert_eq!(compare_results(&with_trees(1.0), &with_trees(1.0)), []);
+        for other in [with_trees(2.0), result(u.clone(), 2)] {
+            let deviations = compare_results(&with_trees(1.0), &other);
+            assert!(
+                matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }]
+                    if path == "vessels"),
+                "{deviations:?}"
+            );
+        }
     }
 
     /// The extents are compared as values: relative to their largest magnitude, at `[t, k]`; NaN

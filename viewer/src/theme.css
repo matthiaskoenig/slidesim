@@ -69,6 +69,22 @@
   --_pin-ink-6: light-dark(rgb(255 255 255), rgb(11 11 11));
   --_pin-ink-7: light-dark(rgb(255 255 255), rgb(11 11 11));
   --_pin-ink-8: rgb(11 11 11);
+
+  /*
+   * The totals shown, by letter: a categorical palette of its own, apart from the points' (deep
+   * hues on the light background, pale ones on the dark, each at least 7 apart in OKLab from every
+   * point's colour), with the same rules (3:1 on the background, told apart with protanopia and
+   * deuteranopia; the tests of totals.test.ts), and the ink of the letter written on each.
+   */
+  --_total-1: light-dark(rgb(136 34 85), rgb(240 160 170)); /* wine */
+  --_total-2: light-dark(rgb(70 110 170), rgb(136 204 238)); /* slate blue */
+  --_total-3: light-dark(rgb(170 90 70), rgb(221 204 119)); /* brown */
+  --_total-4: light-dark(rgb(51 34 136), rgb(185 185 250)); /* indigo */
+  --_total-5: light-dark(rgb(25 85 45), rgb(100 175 95)); /* green */
+  --_total-6: light-dark(rgb(150 60 140), rgb(215 125 200)); /* plum */
+  --_total-7: light-dark(rgb(115 115 30), rgb(185 180 60)); /* olive */
+  --_total-8: light-dark(rgb(20 95 105), rgb(110 205 190)); /* teal */
+  --_total-ink: light-dark(rgb(255 255 255), rgb(11 11 11));
 }
 
 /*
@@ -97,6 +113,15 @@
     --_pin-ink-5: rgb(255 255 255);
     --_pin-ink-6: rgb(255 255 255);
     --_pin-ink-7: rgb(255 255 255);
+    --_total-1: rgb(136 34 85);
+    --_total-2: rgb(70 110 170);
+    --_total-3: rgb(170 90 70);
+    --_total-4: rgb(51 34 136);
+    --_total-5: rgb(25 85 45);
+    --_total-6: rgb(150 60 140);
+    --_total-7: rgb(115 115 30);
+    --_total-8: rgb(20 95 105);
+    --_total-ink: rgb(255 255 255);
   }
 
   /* the dark steps of the points, which have no public token, for a dark scheme by name */
@@ -112,6 +137,15 @@
     --_pin-ink-5: rgb(11 11 11);
     --_pin-ink-6: rgb(11 11 11);
     --_pin-ink-7: rgb(11 11 11);
+    --_total-1: rgb(240 160 170);
+    --_total-2: rgb(136 204 238);
+    --_total-3: rgb(221 204 119);
+    --_total-4: rgb(185 185 250);
+    --_total-5: rgb(100 175 95);
+    --_total-6: rgb(215 125 200);
+    --_total-7: rgb(185 180 60);
+    --_total-8: rgb(110 205 190);
+    --_total-ink: rgb(11 11 11);
   }
 }
 

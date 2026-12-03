@@ -176,6 +176,24 @@ describe('frame loader', () => {
     expect(reads).toHaveLength(3)
   })
 
+  test('the_pressure_is_one_frame_for_all_times', async () => {
+    const pressure = Float64Array.of(3, 1, 2)
+    const { source, reads } = fakeSource()
+    const loader = new FrameLoader({
+      ...source,
+      flow: { pressure, velocity: new Float64Array(2) },
+    })
+    const P: Layer = { kind: 'flow', id: 'pressure' }
+    expect(await loader.load(P, 0)).toBe(pressure)
+    expect(await loader.load(P, 3, { urgent: true })).toBe(pressure)
+    expect(loader.peek(P, 7)).toBe(pressure)
+    expect(loader.cachedBytes).toBe(pressure.byteLength)
+    expect(reads).toHaveLength(0)
+    expect(loader.busy).toBe(0)
+    // a source without the flow has no pressure
+    await expect(new FrameLoader(source).load(P, 0)).rejects.toThrow(/no steady pressure/)
+  })
+
   test('extent_of_finite_values', () => {
     expect(extent(Float64Array.of(NaN, 2, -Infinity, -3))).toEqual([-3, 2])
     expect(extent(Float64Array.of(NaN))).toBeUndefined()

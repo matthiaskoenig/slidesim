@@ -1,8 +1,8 @@
 //! End to end tests of 3D lobules through the binary: `slidesim mesh` of a 3D scene (its
 //! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and
 //! `slidesim run` of 3D studies: a tracer carried by the Darcy flow, a tracer diffusing without
-//! perfusion, the refusal of raster output, and, on two processes, the run with perfusion (as on
-//! one) and an error of the generator.
+//! perfusion, the refusal of raster output, the vessel trees of a vessels scene in its store,
+//! and, on two processes, the run with perfusion (as on one) and an error of the generator.
 
 mod common;
 
@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use common::{
-    assert_success, balances, max_balance_difference, max_relative_difference, mesh_args, minima,
-    numbers, residual, slidesim, slidesim_parallel, summary, summary_json, variant, vtu_array,
-    vtu_names,
+    assert_stored_flow, assert_success, balances, max_balance_difference, max_relative_difference,
+    mesh_args, minima, numbers, property, relative_difference, residual, slidesim,
+    slidesim_parallel, summary, summary_json, variant, vtu_array, vtu_names,
 };
 use serde_json::Value;
 
@@ -263,6 +263,20 @@ fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     }
     assert_eq!(number_of_cells(&out.join("tracer_2.vtu")), tetrahedra);
     assert_result_3d(&out, tetrahedra, 3);
+    let data = assert_stored_flow(&out);
+    // The zonation of the generated lobules at the vertices: 0 on the portal walls, 1 on the
+    // central walls.
+    let zonation = property(&data, "zonation");
+    for (wall, value) in [("portal_wall", 0.0), ("central_wall", 1.0)] {
+        let tag = data.mesh.tags.iter().find(|t| t.name == wall).unwrap();
+        let largest = (tag.facets.iter())
+            .map(|&v| (zonation.values[v as usize] - value).abs())
+            .fold(0.0, f64::max);
+        eprintln!("zonation on {wall}: at most {largest:e} from {value}");
+        // The walls of the mesh lie within the mesher's tolerance of the analytic ones.
+        assert!(largest < 0.01, "{wall}: {largest}");
+    }
+    assert_eq!(property(&data, "mesh.volume").units, "um^3");
     let header = String::from_utf8_lossy(&std::fs::read(out.join("velocity.vtu")).unwrap())
         .split("<AppendedData")
         .next()
@@ -346,12 +360,22 @@ fn two_ranks_match_one_3d() {
     assert!(total_mass < 1e-10, "{total_mass_1:?}\n{total_mass_2:?}");
     assert!(flow < 1e-10, "{flow}");
     assert!(balance < 1e-10, "{balance:e}");
+    // The stored flow, gathered from 2 processes, is that of one.
+    let one = assert_stored_flow(&serial).flow.unwrap();
+    let two = assert_stored_flow(&parallel).flow.unwrap();
+    let pressure = relative_difference(&one.pressure, &two.pressure);
+    let velocity = relative_difference(&one.velocity, &two.velocity);
+    eprintln!("stored flow, 2 processes against 1: pressure {pressure:e}, velocity {velocity:e}");
+    assert!(
+        pressure < 1e-10 && velocity < 1e-10,
+        "{pressure:e}, {velocity:e}"
+    );
 }
 
 /// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
-/// perfusion: exit code 0, the field at each output time, `result.zarr` and `summary.json` (no
-/// flow), the tracer not below zero, its amount growing, every interval
-/// balance closed to 1e-10 of its largest term.
+/// perfusion: exit code 0, the field at each output time, `result.zarr` (without `flow` and
+/// `vessels`) and `summary.json` (no flow), the tracer not below zero, its amount growing, every
+/// interval balance closed to 1e-10 of its largest term.
 #[test]
 fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
     let dir = scratch("run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary");
@@ -381,6 +405,13 @@ fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
         assert!(!out.join(file).exists(), "{file}");
     }
     assert_result_3d(&out, number_of_cells(&out.join("tracer_2.vtu")), 3);
+    // Neither flow nor vessel trees: the group of each is absent.
+    let store = out.join(simulation::RESULT_STORE);
+    let data = simulation::read_result(&store).unwrap();
+    assert_eq!((data.flow, data.vessels), (None, None));
+    for group in ["flow", "vessels"] {
+        assert!(!store.join(group).exists(), "{group}");
+    }
     let summary = summary_json(&out);
     assert!(summary.get("perfusion").is_none(), "{summary}");
     assert_tracer(&out, &summary, 3);
@@ -587,6 +618,177 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
         rows[0]
     );
     assert!(rows[2].get("pressure_pa").is_none(), "{}", rows[2]);
+}
+
+/// A study of a tracer without perfusion in `dir` on the vessel trees of `vessels_10`, the cutoff
+/// above every vessel and the terminals points, so that the mesh is the block, coarse, and every
+/// segment still in the trees: the study file and its scene.
+fn vessels_study(dir: &Path) -> (PathBuf, PathBuf) {
+    let original = studies("vessels/vessels_10.scene.json");
+    let mut scene = read_json(&original);
+    let mesh = &mut scene["mesh"];
+    let set = original.with_file_name(mesh["path"].as_str().unwrap());
+    mesh["path"] = Value::from(set.display().to_string());
+    mesh["radius_cutoff_um"] = Value::from(1e6);
+    mesh["terminals"] = Value::from("points");
+    mesh["size"] = serde_json::json!({"wall_um": 20000.0, "interior_um": 20000.0});
+    let scene_path = dir.join("vessels.scene.json");
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let study = dir.join("vessels.study.json");
+    std::fs::write(
+        &study,
+        serde_json::json!({
+            "version": "study/1",
+            "scene": scene_path.display().to_string(),
+            "fields": [{"id": "tracer", "diffusion": 700.0, "decay": 0.0, "source": 0.0,
+                        "porosity": 0.15, "advection": false, "initial": 1.0,
+                        "boundaries": []}],
+            "time": {"end": 1.0, "dt": 1.0, "adaptive": false, "outputs": [0.0, 1.0]},
+            "mesh": {"refinements": 0}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    (study, scene_path)
+}
+
+/// `slidesim run` of the study of [`vessels_study`] on 2 processes writes the vessel trees of 1,
+/// byte for byte (process 0 meshes the scene and writes them).
+#[test]
+fn vessels_alike_on_two_processes() {
+    let dir = scratch("vessels_alike_on_two_processes");
+    let (study, _) = vessels_study(&dir);
+    let args = |out: &Path| {
+        [
+            "run".to_string(),
+            study.display().to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+        ]
+    };
+    let (one, two) = (dir.join("one"), dir.join("two"));
+    assert_success(&slidesim(&args(&one)));
+    let Some(run) = slidesim_parallel(2, &args(&two)) else {
+        return;
+    };
+    assert_success(&run);
+    let vessels =
+        |out: &Path| common::files_below(&out.join(simulation::RESULT_STORE).join("vessels"));
+    let (a, b) = (vessels(&one), vessels(&two));
+    assert!(a.len() >= 5, "{} files", a.len());
+    assert!(
+        a == b,
+        "the vessel trees of 2 processes differ from those of 1"
+    );
+}
+
+/// `slidesim run` of a study on the vessel trees of `vessels_10` writes the trees into
+/// `result.zarr`, the segments of `vessels.vtp` of `slidesim mesh` of the same scene: as many,
+/// each with its two nodes and its radius (um) and its tree, `trees` naming the four trees in the
+/// order of the set.
+///
+/// The cutoff is above every vessel and the terminals are points, so nothing is carved and the
+/// mesh is the block, coarse: every segment is still in the trees, which are what this test is
+/// about.
+#[test]
+fn run_writes_the_vessel_trees_of_a_vessels_scene() {
+    let dir = scratch("run_writes_the_vessel_trees_of_a_vessels_scene");
+    let (study, scene_path) = vessels_study(&dir);
+    let out = dir.join("run");
+    let run = |args: Vec<String>| assert_success(&slidesim(&args));
+    run(vec![
+        "run".to_string(),
+        study.display().to_string(),
+        "--out".to_string(),
+        out.display().to_string(),
+    ]);
+    let meshed = dir.join("mesh");
+    run(mesh_args(&scene_path, &meshed));
+
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let vessels = data
+        .vessels
+        .as_ref()
+        .expect("the vessel trees of a vessels scene");
+    // The root attributes name the group; its attribute `trees` names the trees, not the array
+    // `vessels/tree`.
+    assert!(data.meta.vessels && !data.meta.flow);
+    let store = out.join(simulation::RESULT_STORE);
+    let group = read_json(&store.join("vessels/zarr.json"));
+    assert_eq!(
+        group["attributes"]["trees"],
+        serde_json::json!(["A", "P", "V", "B"])
+    );
+    let array = read_json(&store.join("vessels/tree/zarr.json"));
+    assert!(array["attributes"].get("trees").is_none(), "{array}");
+    let vtp = meshed.join("vessels.vtp");
+    let positions = ascii_array(&vtp, "Position");
+    let n = positions.len() / 6;
+    assert!(n > 10, "{n} segments");
+    assert_eq!(vessels.trees, ["A", "P", "V", "B"]);
+    assert_eq!(vessels.radius.len(), n);
+    assert_eq!(vessels.tree.len(), n);
+    for (k, node) in positions.as_chunks::<3>().0.iter().enumerate() {
+        let stored = if k % 2 == 0 {
+            &vessels.start
+        } else {
+            &vessels.end
+        };
+        assert_eq!(
+            &stored[3 * (k / 2)..3 * (k / 2) + 3],
+            node,
+            "segment {}",
+            k / 2
+        );
+    }
+    let radius: Vec<f64> = ascii_array(&vtp, "radius_um")
+        .into_iter()
+        .step_by(2)
+        .collect();
+    assert_eq!(vessels.radius, radius);
+    // `vessels.vtp` numbers the trees A, P, V, B from 0, the order of `trees` here.
+    let tree: Vec<u8> = ascii_array(&vtp, "tree").iter().map(|&t| t as u8).collect();
+    assert_eq!(vessels.tree, tree);
+    // The porosity of the lumina the cutoff left in the tissue, per coarse element as the mesh's
+    // cells.vtu has it, and the cells filling the block.
+    let porosity = ascii_array(&meshed.join("cells.vtu"), "porosity");
+    assert_eq!(property(&data, "mesh.porosity").values, porosity);
+    assert!(porosity.iter().any(|&p| p < 1.0));
+    // The volume of each tetrahedron of the mesh of `slidesim mesh`, in the order of the coarse
+    // elements (no refinement), as the run has it.
+    let mesh_json = read_json(&meshed.join("mesh.json"));
+    let point = |v: &Value| -> [f64; 3] { std::array::from_fn(|k| v[k].as_f64().unwrap()) };
+    let vertices: Vec<[f64; 3]> = mesh_json["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(point)
+        .collect();
+    let volumes: Vec<f64> = (mesh_json["tetrahedra"].as_array().unwrap().iter())
+        .map(|t| {
+            let [a, b, c, d] = std::array::from_fn(|k| vertices[t[k].as_u64().unwrap() as usize]);
+            let e = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v, w) = (e(b), e(c), e(d));
+            let cross = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            (cross[0] * w[0] + cross[1] * w[1] + cross[2] * w[2]).abs() / 6.0
+        })
+        .collect();
+    let d = relative_difference(&property(&data, "mesh.volume").values, &volumes);
+    assert!(
+        d < 1e-12,
+        "mesh.volume against the tetrahedra of mesh.json: {d:e}"
+    );
+    for letter in 0..4 {
+        assert!(
+            vessels.tree.contains(&letter),
+            "no segment of {}",
+            vessels.trees[letter as usize]
+        );
+    }
 }
 
 /// A 3D lobule scene which the generator refuses (vessels of 20 um radius 100 um apart, 60 um
