@@ -153,9 +153,14 @@ function onSlider(event: Event): void {
   white-space: nowrap;
 }
 
-/* the slot keeps the width of the widest time: the text does not move the slider */
+/* the slot keeps the width of the widest time: the text does not move the slider; each time
+   against the separator, the end's slack after it */
 .time-slot {
   display: inline-grid;
+  justify-items: start;
+}
+
+.time-slot-now {
   justify-items: end;
 }
 
