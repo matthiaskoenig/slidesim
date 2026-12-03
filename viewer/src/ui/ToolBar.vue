@@ -686,10 +686,11 @@ function toggleTag(name: string, on: boolean): void {
   white-space: nowrap;
 }
 
-/* what a resampled slide is, kept short so the row does not wrap: the whole of it is the title */
+/* what a resampled slide is, kept short so the row does not wrap: the whole of it is the title.
+   The cap holds a three-digit median with its unit; past that the title carries the rest. */
 .slide-note {
   overflow: hidden;
-  max-width: 24ch;
+  max-width: 30ch;
   color: var(--_fg-soft);
   font-size: 0.9em;
   text-overflow: ellipsis;

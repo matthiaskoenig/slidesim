@@ -15,14 +15,18 @@ import {
   chooseLevel,
   openSlide,
   registeredNote,
+  registrationOf,
   shownSlideName,
   slideMismatch,
   tilesInBox,
+  type SlideSource,
   type SlideTile,
 } from '../src/source/slide'
 import { serve, type Served } from '../scripts/serve'
 
 const S = SLIDE_UM_PER_PX
+/** The no-break space the viewer puts between a number and its unit. */
+const NBSP = '\u00a0'
 const LEVELS = smallLevels()
 
 let dir: string
@@ -64,6 +68,12 @@ beforeAll(async () => {
     ...smallSlide('0.5'),
     name: 'sibling',
     registered: { registered_to: 'other' },
+  })
+  // a registered sibling whose store is named after the frame, as a careless copy would be
+  await writeFixtureSlide(dir, 'small.zarr', {
+    ...smallSlide('0.5'),
+    name: 'sibling',
+    registered: { registered_to: 'small' },
   })
   // the same on Zarr v2, where the root carries it and the series carries the image
   await writeFixtureSlide(dir, 'sibling_v2.zarr', {
@@ -309,6 +319,45 @@ describe('SlideSource', () => {
     const small = await openSlide(`${server.url}v2.zarr`)
     expect([small.name, small.storeName]).toEqual(['small', 'v2'])
     expect(shownSlideName({ slide: { name: 'small', um_per_px: S } }, small)).toBe('small')
+  })
+
+  test('what_a_registration_says_and_what_is_left_out', () => {
+    const parse = (fields: unknown) => registrationOf({ slidesim: fields })
+    const note = (fields: unknown) =>
+      registeredNote({ registered: parse(fields) } as unknown as SlideSource)
+    // the frame is trimmed, and anything which is not a non-empty name is no registration at all
+    expect(parse({ registered_to: '  he  ' })).toEqual({ to: 'he' })
+    for (const bad of [5, '', '   ', null, undefined, ['he']]) {
+      expect(parse({ registered_to: bad }), String(bad)).toBeUndefined()
+    }
+    expect(parse(undefined)).toBeUndefined()
+    // the residuals are shown to a tenth of a um, rounded half up
+    expect(note({ registered_to: 'he', nonrigid_median_um: 23.35 })?.short).toBe(
+      `registered, median 23.4${NBSP}µm`,
+    )
+    expect(note({ registered_to: 'he', nonrigid_median_um: 0.04 })?.short).toBe(
+      `registered, median 0${NBSP}µm`,
+    )
+    // a residual is a distance: what is not one is left out, and the frame is still read
+    for (const bad of [-1, Number.NaN, Infinity, '23.3', null]) {
+      expect(parse({ registered_to: 'he', nonrigid_median_um: bad }), String(bad)).toEqual({
+        to: 'he',
+      })
+    }
+    expect(note({ registered_to: 'he' })).toEqual({
+      short: 'registered',
+      full: 'registered to he',
+    })
+  })
+
+  test('a_registered_sibling_keeps_its_name_even_in_a_store_named_after_the_frame', async () => {
+    // the store is `small.zarr`, which is the result's slide; its pixels are the sibling's, so
+    // naming it after the frame would label a stain as the one the result was meshed from
+    const sibling = await openSlide(`${server.url}small.zarr`)
+    expect(sibling.storeName).toBe('small')
+    const mine = { slide: { name: 'small', um_per_px: S } }
+    expect(slideMismatch(mine, sibling)).toBeUndefined()
+    expect(shownSlideName(mine, sibling)).toBe('sibling')
   })
 
   test('the_registration_is_read_off_the_root_of_a_bioformats2raw_store', async () => {

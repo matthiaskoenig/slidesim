@@ -73,6 +73,12 @@ test.beforeAll(async () => {
     name: 'sibling',
     registered: { registered_to: 'tissue', nonrigid_median_um: 23.3, nonrigid_p95_um: 50.4 },
   })
+  // one named as long as a real stain is, to see the row hold at either width
+  await writeFixtureSlide(dir, 'sibling_long.zarr', {
+    ...tissueSlide('0.4'),
+    name: 'mouse_apap_281mg_m1_cyp2e1',
+    registered: { registered_to: 'tissue', nonrigid_median_um: 123.4, nonrigid_p95_um: 250.8 },
+  })
   const once = { times: [0], written: 1, field: () => new Float64Array(4) }
   await writeFixtureResult(join(dir, 'small'), {
     ...square([0, 0], [1024 * S, 1024 * S]),
@@ -720,13 +726,29 @@ for (const size of SIZES) {
         for (let k = 0; k < 6; k++) await page.mouse.wheel(0, -200)
         await settled(page)
         await review(page, testInfo, `slide-zoomed-${String(size.width)}-${scheme}.png`)
-        // a registered sibling: its note on the toolbar row, which must not wrap at any width
-        await openApp(page, 'grid', 'sibling.zarr')
+        // a registered sibling named as long as a real stain, with a three-digit median: the
+        // note beside the name where the toolbar is one row, and inside the group at either width
+        await openApp(page, 'grid', 'sibling_long.zarr')
         await settled(page)
-        const row = page.locator('.slide-note').locator('..')
-        await expect(page.locator('.slide-note')).toBeVisible()
-        const fits = await row.evaluate((e) => e.scrollWidth <= e.clientWidth)
-        expect(fits, 'the slide row wraps or overflows').toBe(true)
+        const name = await page.locator('.slide-name').boundingBox()
+        const note = await page.locator('.slide-note').boundingBox()
+        const checks = await page.locator('.control-slide .checks').boundingBox()
+        if (!name || !note || !checks) throw new Error('no slide row')
+        if (size.width >= 720) {
+          expect(Math.abs(note.y - name.y), 'the note left the name line').toBeLessThanOrEqual(2)
+        }
+        // the whole of the short text is shown: the cap must not cut the unit off the number
+        const clipped = await page
+          .locator('.slide-note')
+          .evaluate((e) => e.scrollWidth > e.clientWidth)
+        expect(clipped, 'the note is cut by its cap').toBe(false)
+        expect(note.x + note.width, 'the note runs past the group').toBeLessThanOrEqual(
+          checks.x + checks.width + 1,
+        )
+        const over = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        )
+        expect(over, 'the page scrolls sideways').toBeLessThanOrEqual(0)
         await review(page, testInfo, `slide-registered-${String(size.width)}-${scheme}.png`)
       })
     })

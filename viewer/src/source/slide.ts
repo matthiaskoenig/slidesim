@@ -367,18 +367,24 @@ export function tilesInBox(
 }
 
 /** The frame a pyramid says it was resampled onto (the root `slidesim`), or `undefined`. */
-function registrationOf(attrs: Record<string, unknown>): Registered | undefined {
+export function registrationOf(attrs: Record<string, unknown>): Registered | undefined {
   const own = attrs.slidesim
   if (!own || typeof own !== 'object') return undefined
   const fields = own as Record<string, unknown>
-  const to = fields.registered_to
-  if (typeof to !== 'string' || to === '') return undefined
-  const median = fields.nonrigid_median_um
-  const p95 = fields.nonrigid_p95_um
+  const named = fields.registered_to
+  // the frame is matched against a name, so a stray space around it would refuse the slide
+  const to = typeof named === 'string' ? named.trim() : ''
+  if (to === '') return undefined
+  // a residual is a distance: anything negative, infinite or NaN is not one, and is left out
+  // rather than shown (a writer must omit what it could not measure, see docs/contracts.md)
+  const um = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  const median = um(fields.nonrigid_median_um)
+  const p95 = um(fields.nonrigid_p95_um)
   return {
     to,
-    ...(typeof median === 'number' && Number.isFinite(median) ? { median_um: median } : {}),
-    ...(typeof p95 === 'number' && Number.isFinite(p95) ? { p95_um: p95 } : {}),
+    ...(median === undefined ? {} : { median_um: median }),
+    ...(p95 === undefined ? {} : { p95_um: p95 }),
   }
 }
 
@@ -450,10 +456,12 @@ export function registeredNote(slide: SlideSource): { short: string; full: strin
 
 /**
  * The name of `slide` under a result it is shown under: the store's name where the store is the
- * result's slide, otherwise the name the pyramid gives itself, so that a registered sibling is
- * named as the stain it is and not as the frame it was put on.
+ * result's slide, otherwise the name the pyramid gives itself. A registered sibling always keeps
+ * its own name, whatever its store is called, so that it is named as the stain it is and never as
+ * the frame it was put on.
  */
 export function shownSlideName(meta: { slide?: SlideMeta }, slide: SlideSource): string {
+  if (slide.registered) return slide.name
   const frame = meta.slide?.name
   return frame !== undefined && slide.storeName === frame ? slide.storeName : slide.name
 }

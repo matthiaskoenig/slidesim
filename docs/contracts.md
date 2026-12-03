@@ -83,6 +83,12 @@ whose pixels are the other slide's. A writer of one records what it did in the r
 | `nonrigid_median_um` | the median of the non-rigid residual, um; optional |
 | `nonrigid_p95_um` | its 95th percentile, um; optional |
 
+A writer which could not measure a residual leaves the field out. It never writes a non-finite
+one: JSON has no `NaN` or `Infinity`, and a `json.dump` of them (Python writes them bare by
+default, so pass `allow_nan=False`) makes the whole root unreadable and the slide is then refused
+altogether, not just its residual. A negative residual is not a distance either; a reader drops
+both rather than showing them.
+
 Everything else under `slidesim` is the writer's own (the method, the level it resampled from, a
 note) and is not read. A pyramid with `registered_to` is on the named slide's frame, so
 `um_per_px` of its level 0 is that slide's and the alignment rules above hold unchanged: a

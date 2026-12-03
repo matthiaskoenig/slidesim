@@ -193,8 +193,9 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   options, when it started and finished, the wall time of each phase, and the study as run and
   its scene as JSON. A slide drawn under the mesh is named there too, with the whole of what a
   registered one is (see [Slides](#slides)); that row is the viewer's, not the run's, so it comes
-  after the run's own. A read of the totals or the run information which fails is told over the
-  view until one succeeds. A result without these groups shows none of them.
+  after the run's own, and a store without the run information has no About panel to carry it.
+  A read of the totals or the run information which fails is told over the view until one
+  succeeds. A result without these groups shows none of them.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
@@ -648,10 +649,12 @@ that way says so in its root attribute `slidesim`
 the frame its pixels now lie on, with the median and the 95th percentile of the non-rigid
 residual where the writer recorded them. The viewer accepts such a slide under a result of that
 frame, although its own name is another, and the pixel size of its level 0 must still be the
-scene's. It keeps its own name on the toolbar, with `registered, median <n> um` beside it and
-the whole of it (`registered to <frame>, median <n> um, p95 <n> um`) in the title of that text
-and in the About panel, so that nobody reads a figure as the stain the result was meshed from.
-A pyramid registered to some other frame is refused like any other mismatch.
+scene's. It keeps its own name on the toolbar, whatever its store is called, with `registered,
+median <n> µm` beside it and the whole of it (`registered to <frame>, median <n> µm, p95 <n> µm`)
+in the title of that text, and in the About panel where the store has the run information that
+panel is drawn from. So nobody reads a figure as the stain the result was meshed from. A pyramid
+registered to some other frame is refused like any other mismatch, and a residual which is not a
+finite distance is left out rather than shown.
 
 **Loading.** The viewer draws the level whose pixel is the coarsest not coarser than a screen
 pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
