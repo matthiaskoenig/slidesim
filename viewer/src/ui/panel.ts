@@ -8,8 +8,8 @@
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { perTriangle } from '../gpu/geometry'
-import type { ResultSource } from '../source/types'
-import { extent, layerKey, type FrameLoader, type Layer } from './frames'
+import type { LayerId, ResultSource } from '../source/types'
+import { extent, frameKey as keyOfFrame, isSteady, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
 import { rangeOfAllTimes, resolveRange, round3, unionOf } from './range'
 import type { Scale } from './session'
@@ -55,15 +55,20 @@ export interface Frame {
   extent: [number, number] | undefined
 }
 
-/** `field:S@3`: a frame as a string, what the canvas reports once it is on the screen. */
+/**
+ * `field:S@3`: a frame as a string, what the canvas reports once it is on the screen;
+ * `flow:pressure` for the steady pressure, the same frame at every time.
+ */
 export function frameKey(layer: Layer | undefined, t: number): string {
-  return layer ? `${layerKey(layer)}@${String(t)}` : ''
+  return layer ? keyOfFrame(layer, t) : ''
 }
 
-/** The layer of a key (`field:S`, `cells:protein`). */
+/** The layer of a key (`field:S`, `cells:protein`, `flow:pressure`). */
 export function layerOf(key: string): Layer | undefined {
   const [kind, ...id] = key.split(':')
-  return kind === 'field' || kind === 'cells' ? { kind, id: id.join(':') } : undefined
+  return kind === 'field' || kind === 'cells' || kind === 'flow'
+    ? { kind, id: id.join(':') }
+    : undefined
 }
 
 /** The value of `values` (of `layer`) at `hit`. */
@@ -73,7 +78,7 @@ export function sample(
   hit: Hit,
   cellIndex: Int32Array,
 ): number {
-  if (layer.kind === 'field') return interpolate(hit, values)
+  if (layer.kind !== 'cells') return interpolate(hit, values)
   const i = cellIndex[hit.cell] ?? -1
   return i < 0 ? NaN : (values[i] ?? NaN)
 }
@@ -122,7 +127,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     const f = frame.value
     if (!f) return undefined
     const k = frameKey(f.layer, f.t)
-    if (f.layer.kind === 'field') return { key: k, kind: 'nodal', data: f.values }
+    if (f.layer.kind !== 'cells') return { key: k, kind: 'nodal', data: f.values }
     return { key: k, kind: 'element', data: perTriangle(cellIndex, f.values) }
   })
 
@@ -175,6 +180,9 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   // More times written: the read is made again (and a read still going on is given up), so the
   // range covers every time written when it settles.
   const allExtent = shallowRef<[number, number]>()
+  /** The layer whose extents the source stores: none for a steady one. */
+  const stored: LayerId | undefined =
+    layer.kind === 'flow' ? undefined : { kind: layer.kind, id: layer.id }
   /** The range over all times is being read. */
   const scanning = ref(false)
   let allController: AbortController | undefined
@@ -189,11 +197,12 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       allController?.abort()
       allController = undefined
       scanning.value = false
-      if (mode !== 'all') return
+      // a steady layer's range over all times is that of its one frame
+      if (mode !== 'all' || !stored) return
       const controller = new AbortController()
       allController = controller
       scanning.value = true
-      rangeOfAllTimes(source, layer, w, controller.signal)
+      rangeOfAllTimes(source, stored, w, controller.signal)
         .then((e) => {
           if (controller.signal.aborted) return
           const next = unionOf([allExtent.value ?? null, e ?? null])
@@ -222,6 +231,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
 
   const rangeNote = computed(() => {
     if (rangeMode.value === 'fixed') return 'Fixed range'
+    if (isSteady(layer)) return 'Steady: the same at every time'
     if (rangeMode.value === 'time') return 'Range of this time'
     if (scanning.value) return 'Range of all times: reading'
     return `Range of all ${String(written.value)} times`

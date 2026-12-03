@@ -402,12 +402,54 @@ describe('the source of a result/2 store', () => {
     }
   })
 
-  test('zarr_source_without_flow_or_vessels_has_none', async () => {
-    const source = await openZarrResult(`${server.url}complete/result.zarr`)
+  test('zarr_source_without_flow_or_vessels_has_none_and_asks_for_none', async () => {
+    const requests = counting()
+    const source = await openZarrResult(`${server.url}complete/result.zarr`, {
+      fetch: requests.fetch,
+    })
     expect(source.flow).toBeUndefined()
     expect(source.vessels).toBeUndefined()
     expect('flow' in source).toBe(false)
     expect('vessels' in source).toBe(false)
+    // no request for what is not there: a browser logs each 404 as an error
+    expect(requests.urls.filter((url) => /\/(flow|vessels)\//.test(url))).toEqual([])
+  })
+
+  test('zarr_source_reads_the_groups_the_root_attributes_name', async () => {
+    const flow = fixtureFlow(2, vertices, triangles)
+    const path = await writeFixtureResult(join(dir, 'named'), {
+      vertices,
+      triangles,
+      times: TIMES,
+      written: 1,
+      flow,
+      vessels: fixtureVessels(),
+    })
+    const root = JSON.parse(await readFile(join(path, 'zarr.json'), 'utf8')) as {
+      attributes: Record<string, unknown>
+    }
+    expect([root.attributes.flow, root.attributes.vessels]).toEqual([true, true])
+    const write = (attributes: Record<string, unknown>) =>
+      writeFile(join(path, 'zarr.json'), JSON.stringify({ ...root, attributes }))
+    const open = () => openZarrResult(`${server.url}named/result.zarr`)
+    // groups the attributes do not name are not read
+    const without = Object.fromEntries(
+      Object.entries(root.attributes).filter(([key]) => key !== 'flow' && key !== 'vessels'),
+    )
+    await write(without)
+    const source = await open()
+    expect([source.flow, source.vessels]).toEqual([undefined, undefined])
+    await write({ ...without, flow: false, vessels: true })
+    expect((await open()).flow).toBeUndefined()
+    // a group named which is not there
+    await rm(join(path, 'vessels'), { recursive: true })
+    await expect(open()).rejects.toThrow(
+      /the root attributes name vessels, the store has no such group/,
+    )
+    await write({ ...without, flow: 'yes' })
+    await expect(open()).rejects.toThrow(
+      /the root attributes flow and vessels are not true or false/,
+    )
   })
 
   test('zarr_source_refuses_flow_and_vessels_which_do_not_fit', async () => {

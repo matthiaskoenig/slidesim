@@ -3,8 +3,9 @@
 // cell ids and the metadata of every field and cell value and their extents; after that, one
 // output time of one field is one request (its chunk `[1, V]`), the extents of all times of a
 // layer another (its one chunk `[T, 2]`), and nothing else loads. The steady perfusion (`flow/`)
-// and the vessel trees (`vessels/`) are read whole at the opening where the store has them; a
-// store without them has none.
+// and the vessel trees (`vessels/`) are read whole at the opening where the root attributes say
+// the store has them (`flow`, `vessels`): no request asks for what may not be there, which a
+// browser would log as an error.
 import * as zarr from 'zarrita'
 import type {
   CellTag,
@@ -47,8 +48,8 @@ export async function openZarrResult(
     whole(root, 'mesh/cells', 'uint32', [null, dim + 1]),
     whole(root, 'mesh/element', 'uint64', [null]),
     whole(root, 'cells/element', 'uint64', [null]),
-    readFlow(store, root, href, dim),
-    readVessels(store, root, href),
+    meta.flow ? readFlow(root, dim) : undefined,
+    meta.vessels ? readVessels(store, root, href) : undefined,
   ])
   const V = vertices.length / dim
   const N = cellVertices.length / (dim + 1)
@@ -186,6 +187,8 @@ export async function openZarrResult(
       !same(next.fields, meta.fields) ||
       !same(next.cell_values, meta.cell_values) ||
       !same(next.tags, meta.tags) ||
+      next.flow !== meta.flow ||
+      next.vessels !== meta.vessels ||
       next.written < meta.written
     ) {
       throw storeError(href, 'the store was written again by another run: open it again')
@@ -244,7 +247,13 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   if (meta.version !== 'result/2') {
     throw storeError(href, `version ${String(meta.version)}, not result/2`)
   }
-  const { dimension, times, written, fields, cell_values, tags } = meta
+  const { dimension, times, written, fields, cell_values, tags, flow, vessels } = meta
+  if (
+    (flow !== undefined && typeof flow !== 'boolean') ||
+    (vessels !== undefined && typeof vessels !== 'boolean')
+  ) {
+    throw storeError(href, 'the root attributes flow and vessels are not true or false')
+  }
   if (
     (dimension !== 2 && dimension !== 3) ||
     !Array.isArray(times) ||
@@ -272,14 +281,15 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   return meta as ResultMeta
 }
 
-/** The attributes of the group `path` (`flow`), undefined where the store has no such group. */
+/** The attributes of the group `path` (`vessels`). */
 async function groupAttributes(
   store: Store,
   href: string,
   path: string,
-): Promise<Record<string, unknown> | undefined> {
+): Promise<Record<string, unknown>> {
   const bytes = await store.get(`/${path}/zarr.json`)
-  if (!bytes) return undefined
+  if (!bytes)
+    throw storeError(href, `the root attributes name ${path}, the store has no such group`)
   let node: { node_type?: unknown; attributes?: Record<string, unknown> }
   try {
     node = JSON.parse(new TextDecoder().decode(bytes)) as typeof node
@@ -290,14 +300,8 @@ async function groupAttributes(
   return node.attributes ?? {}
 }
 
-/** The steady perfusion `flow/`, undefined without it; its shapes checked by the caller. */
-async function readFlow(
-  store: Store,
-  root: Root,
-  href: string,
-  dim: number,
-): Promise<Flow | undefined> {
-  if (!(await groupAttributes(store, href, 'flow'))) return undefined
+/** The steady perfusion `flow/`; its shapes checked by the caller. */
+async function readFlow(root: Root, dim: number): Promise<Flow> {
   const [pressure, velocity] = await Promise.all([
     whole(root, 'flow/pressure', 'float64', [null]),
     whole(root, 'flow/velocity', 'float64', [null, dim]),
@@ -305,11 +309,9 @@ async function readFlow(
   return { pressure, velocity }
 }
 
-/** The vessel trees `vessels/`, undefined without them, checked to be of one length. */
-async function readVessels(store: Store, root: Root, href: string): Promise<Vessels | undefined> {
-  const attributes = await groupAttributes(store, href, 'vessels')
-  if (!attributes) return undefined
-  const { trees } = attributes
+/** The vessel trees `vessels/`, checked to be of one length. */
+async function readVessels(store: Store, root: Root, href: string): Promise<Vessels> {
+  const { trees } = await groupAttributes(store, href, 'vessels')
   if (!Array.isArray(trees) || !trees.every((name) => typeof name === 'string')) {
     throw storeError(href, 'vessels has no attribute trees, the names of the trees')
   }

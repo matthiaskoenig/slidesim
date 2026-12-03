@@ -487,6 +487,9 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
     })),
   }
   if (content.slide) meta.slide = content.slide
+  // the root attributes name the groups the store has, so that a reader asks for no other
+  if (content.flow) meta.flow = true
+  if (content.vessels) meta.vessels = true
   const groups = ['mesh', 'mesh/tags', 'mesh/facets', 'fields', 'cells', 'extents']
   for (const group of [...groups, 'extents/fields', 'extents/cells']) {
     await zarr.create(root.resolve(group))

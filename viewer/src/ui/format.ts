@@ -79,9 +79,9 @@ export function formatTicks(ticks: readonly number[], step: number): string[] {
   return ticks.map((v) => sign(v, group(Math.abs(v).toFixed(decimals))))
 }
 
-/** The units as shown: `um` is µm. */
+/** The units as shown: `um` is µm (`um/s` µm/s). */
 export function displayUnits(units: string): string {
-  return units === 'um' ? 'µm' : units
+  return units.replace(/^um\b/, 'µm')
 }
 
 /** The SI prefixes of the mole from atto up, a factor of 1000 apart. */

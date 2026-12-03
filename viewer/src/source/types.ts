@@ -50,6 +50,10 @@ export interface ResultMeta {
   tags: ResultTag[]
   raster?: RasterMeta | null
   slide?: SlideMeta
+  /** The store has the steady perfusion `flow/` (absent: false). */
+  flow?: boolean
+  /** The store has the vessel trees `vessels/` (absent: false). */
+  vessels?: boolean
 }
 
 /** A tag of the cells: `mesh/tags/<name>`. */

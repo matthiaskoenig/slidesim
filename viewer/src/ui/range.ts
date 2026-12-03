@@ -10,6 +10,12 @@ export const RANGE_MODES: readonly { mode: RangeMode; label: string }[] = [
   { mode: 'fixed', label: 'Fixed' },
 ]
 
+/** The modes of a steady layer (the pressure), the same at every time: auto or fixed. */
+export const STEADY_RANGE_MODES: readonly { mode: RangeMode; label: string }[] = [
+  { mode: 'all', label: 'Auto' },
+  { mode: 'fixed', label: 'Fixed' },
+]
+
 export interface RangeInputs {
   mode: RangeMode
   /** The extent of the frame shown. */
