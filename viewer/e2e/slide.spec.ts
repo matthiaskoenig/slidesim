@@ -592,7 +592,7 @@ test.describe('the slide in the shell at 1280 px', () => {
     // the slide by its name, on its row
     await expect(page.locator('.slide-name')).toHaveText('tissue')
     // the mesh lets the slide through at first
-    await expect(page.getByLabel('Mesh opacity')).toHaveValue('0.6')
+    await expect(page.getByLabel('Tissue opacity')).toHaveValue('0.6')
     await settled(page)
     const stage = await page.locator('.stage').evaluate((e) => getComputedStyle(e).backgroundColor)
     const background = (stage.match(/\d+/g) ?? []).map(Number)

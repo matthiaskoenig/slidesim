@@ -282,7 +282,7 @@ test.describe('the flow arrows', () => {
     await page.emulateMedia({ colorScheme: 'dark' })
     const cam = `&cam=${NEAR_ABOVE}`
     await open(page, 'shear', cam)
-    const opacity = page.getByRole('slider', { name: 'Opacity', exact: true })
+    const opacity = page.getByRole('slider', { name: 'Tissue opacity' })
     await opacity.fill('0')
     await drawn(page)
     const off = await shot(page)
@@ -404,7 +404,7 @@ test.describe('the flow arrows', () => {
         await open(page, 'alongx', query)
         await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
         if (mode === 'iso') {
-          await page.getByRole('slider', { name: 'Opacity', exact: true }).fill('0')
+          await page.getByRole('slider', { name: 'Tissue opacity' }).fill('0')
           await expect(view).toHaveAttribute('data-look', / opacity:0 /)
         }
       }

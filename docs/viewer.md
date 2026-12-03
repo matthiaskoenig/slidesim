@@ -137,7 +137,7 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
   The range over all times is the union of the store's smallest and largest value of each
   written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
-  frame loaded. **Tissue**, the opacity of the mesh's colours (**Mesh opacity** over a slide).
+  frame loaded. **Tissue**, the opacity of the mesh's colours (over a slide too).
 - **The session**: looping, the edges and each variable's colormap and range mode stay as they
   were set when another store opens or another live run starts (a fixed range starts again from
   the new store's first frame: its values were those of the other store's).
@@ -368,7 +368,7 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 
 - **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and a
   density which grows with its place t in the colour range, none at the range's low end and below
-  it, t^2 times **Opacity** above it, absorbed along the line of sight from the front: the low
+  it, t^2 times **Tissue** above it, absorbed along the line of sight from the front: the low
   values are clear, the high ones dense. The density is relative to the mesh's box, per its mean
   chord (4 V / S, its volume over its surface: the mean length of a line through it): at 100 %,
   light crossing a mean chord through the highest values keeps e^-3, through values half way up

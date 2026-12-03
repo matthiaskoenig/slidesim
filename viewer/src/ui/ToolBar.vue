@@ -45,8 +45,6 @@ const aop = defineModel<number>('aop', { default: 1 })
 const treesShown = defineModel<string[]>('treesShown', { default: () => [] })
 const vesselOpacity = defineModel<number>('vesselOpacity', { default: 1 })
 const wholeTrees = defineModel<boolean>('wholeTrees', { default: false })
-/** The opacity of the tissue: of the mesh's colours (beside the slide's, the mesh's). */
-const tissueLabel = computed(() => (hasSlide.value ? 'Mesh opacity' : 'Tissue'))
 
 /** A share as a percentage, signed when asked (`+20 %`). */
 const percent = (v: number, signed = false) => {
@@ -308,7 +306,7 @@ function toggleTag(name: string, on: boolean): void {
       </div>
     </div>
     <label class="control control-opacity">
-      <span class="label">{{ tissueLabel }}</span>
+      <span class="label">Tissue</span>
       <span class="slider-body">
         <input
           v-model.number="opacity"
@@ -316,7 +314,7 @@ function toggleTag(name: string, on: boolean): void {
           min="0"
           max="1"
           step="0.05"
-          :aria-label="hasSlide ? 'Mesh opacity' : 'Tissue opacity'"
+          aria-label="Tissue opacity"
         />
         <span class="slider-value">{{ percent(opacity) }}</span>
       </span>
