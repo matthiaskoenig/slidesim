@@ -31,7 +31,7 @@ const TREES = fixtureVessels()
 const A = TAG_COLOURS.A_terminal ?? [0, 0, 0]
 const P = TAG_COLOURS.P_terminal ?? [0, 0, 0]
 const VEN = TAG_COLOURS.V_terminal ?? [0, 0, 0]
-const B = TAG_COLOURS.block ?? [0, 0, 0]
+const B = TAG_COLOURS.bile_wall ?? [0, 0, 0]
 
 const CENTRE: Vec3 = [H, H, H]
 /** Looking straight down -z (x to the right, y up on the screen). */
@@ -387,6 +387,10 @@ test.describe('the tubes of the vessel trees', () => {
       // near the tubes: wide in the view, seen at a slant
       { target: [150, H, 0.8 * L], yaw: 0.3, pitch: 0.2, distance: 260 },
       { target: [H, 450, H], yaw: 1.5, pitch: 1.2, distance: 180 },
+      // along A's second segment (up y) from beyond its end, a little aside: its far end seen
+      // nearly end-on
+      { target: [H, 450, H], yaw: Math.PI / 2 + 0.25, pitch: 0.2, distance: 420 },
+      { target: [H + 40, 600, H], yaw: Math.PI / 2 - 0.5, pitch: 0.35, distance: 300 },
     ]
     const shots: PNG[][] = []
     for (const boxes of [false, true]) {
@@ -413,6 +417,74 @@ test.describe('the tubes of the vessel trees', () => {
       return interiorLost(other, png) + interiorLost(png, other)
     })
     expect(lost).toEqual(quads.map(() => 0))
+  })
+
+  test('the caps on the cut face are drawn over its lines', async ({ page }) => {
+    await open(page, 1)
+    await clip(page, MID_Z, ON)
+    // a line of the cut's grid runs along A's axis (x = 300): under A's cap, not over it
+    // across the cap, over the line
+    const across = await toPx(
+      page,
+      Array.from({ length: 21 }, (_, k): Vec3 => [H - 10 + k, 450, H]),
+    )
+    const without = await shot(page)
+    await page.evaluate(() => window.vessels.edges(true))
+    const lined = await shot(page)
+    for (const at of across) {
+      expectNear(rgb(lined, at), A, 3, `the cap at ${String(at)}`)
+      expect(rgb(lined, at)).toEqual(rgb(without, at))
+    }
+    // the lines are drawn on the rest of the cut face
+    expect(lined.data.equals(without.data)).toBe(false)
+  })
+
+  test('see-through caps over a see-through cut face are blended once', async ({ page }) => {
+    await open(page, 0.5)
+    await clip(page, MID_Z, ON)
+    await shown(page, ['A', 'P', 'V', 'B'], 0.5)
+    const [cap] = await toPx(page, [[H, 450, H]])
+    // A's cap over the cut face over the page: A's tube is not under its cap again
+    expectNear(rgb(await shot(page), cap ?? [0, 0]), over(A, over(GREY, BACKGROUND, 0.5), 0.5))
+  })
+
+  test('the whole trees reach beyond the box, the default depth too', async ({ page }) => {
+    await open(page)
+    const [outsideLow, outsideHigh] = await toPx(page, [
+      [-40, H, 0.8 * L + 39],
+      [700, 250, 0.8 * L + 35],
+    ])
+    await page.evaluate(() => window.vessels.whole(true))
+    const png = await shot(page)
+    expectNear(rgb(png, outsideLow ?? [0, 0]), VEN, 40, 'V before the box')
+    expectNear(rgb(png, outsideHigh ?? [0, 0]), VEN, 40, 'V after the box')
+    // picked there: on V, beyond the box
+    const onV = await pick(page, outsideHigh ?? [0, 0])
+    expect(onV?.vessel?.tree).toBe('V')
+    expect(onV?.point?.[0]).toBeGreaterThan(L)
+    await page.evaluate(() => window.vessels.whole(false))
+    expect(rgb(await shot(page), outsideLow ?? [0, 0])).toEqual([...BACKGROUND])
+  })
+
+  test('the trees past 32 are not drawn, and said', async ({ page }) => {
+    await open(page)
+    const trees = Array.from({ length: 34 }, (_, k) => `T${String(k)}`)
+    await page.evaluate(
+      (t) =>
+        window.vessels.trees({
+          start: [100, 100, 100, 200, 200, 200],
+          end: [500, 100, 100, 500, 200, 200],
+          radius: [10, 10],
+          tree: [0, 33],
+          trees: t,
+        }),
+      trees,
+    )
+    expect(await page.evaluate(() => window.vessels.notices())).toBe(
+      'The 3D view draws the first 32 vessel trees: T32, T33 are not drawn.',
+    )
+    await page.evaluate(() => window.vessels.trees(undefined))
+    expect(await page.evaluate(() => window.vessels.notices())).toBe('')
   })
 
   test('ten thousand segments are drawn', async ({ page }) => {

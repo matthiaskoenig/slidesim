@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import { TAG_COLOURS } from '../src/gpu/style'
-import { MAX_TREES, treeColour, treeLabel, tubeSet } from '../src/gpu3d/tubes'
+import type { Vec3 } from '../src/gpu3d/orbit'
+import { PICKED } from '../src/gpu3d/surface-pass'
+import {
+  MAX_TREES,
+  seenVessel,
+  treeColour,
+  treeLabel,
+  tubeSet,
+  VesselState,
+} from '../src/gpu3d/tubes'
 import type { Box3 } from '../src/slice/plane'
 import type { Vessels } from '../src/source/types'
 
@@ -104,11 +113,45 @@ describe('the tubes of the vessel trees', () => {
     expect(Array.from(set.segment)).toEqual([3])
   })
 
-  test('no_more_trees_than_the_filter_has_bits', () => {
-    const trees = Array.from({ length: MAX_TREES + 1 }, (_, k) => `T${String(k)}`)
-    expect(() => tubeSet(vessels([[[0, 0, 0], [1, 1, 1], 1, 0]], trees), BOX)).toThrow(
-      /at most 32 trees/,
+  test('the_trees_past_those_the_filter_has_bits_for_are_left_out_and_said', () => {
+    const trees = Array.from({ length: MAX_TREES + 2 }, (_, k) => `T${String(k)}`)
+    const v = vessels(
+      [
+        [[10, 10, 10], [20, 20, 20], 1, 0],
+        [[10, 10, 10], [20, 20, 20], 1, MAX_TREES],
+        [[10, 10, 10], [20, 20, 20], 1, MAX_TREES + 1],
+      ],
+      trees,
     )
+    const set = tubeSet(v, BOX)
+    expect(Array.from(set.segment)).toEqual([0])
+    expect(set.omitted).toEqual(['T32', 'T33'])
+    const state = new VesselState()
+    state.setBox(BOX)
+    state.setVessels(v)
+    expect(state.notice()).toBe(
+      'The 3D view draws the first 32 vessel trees: T32, T33 are not drawn.',
+    )
+    state.setVessels(vessels([[[10, 10, 10], [20, 20, 20], 1, 0]]))
+    expect(state.notice()).toBe('')
+  })
+
+  test('the_whole_trees_reach_beyond_the_box_which_the_depth_then_spans', () => {
+    const v = vessels([
+      [[-50, 50, 50], [150, 50, 50], 2, 2],
+      [[200, 200, 200], [300, 200, 200], 5, 0],
+    ])
+    const state = new VesselState()
+    state.setBox(BOX)
+    state.setVessels(v)
+    expect(state.tubes?.count).toBe(1)
+    expect(state.depthBox(BOX)).toEqual(BOX)
+    state.setWhole(true)
+    expect(Array.from(state.tubes?.segment ?? [])).toEqual([0, 1])
+    expect(state.tubes?.bounds).toEqual({ min: [-52, 48, 48], max: [305, 205, 205] })
+    expect(state.depthBox(BOX)).toEqual({ min: [-52, 0, 0], max: [305, 205, 205] })
+    state.setWhole(false)
+    expect(state.tubes?.count).toBe(1)
   })
 
   test('ten_thousand_segments_in_a_few_tens_of_ms', () => {
@@ -127,13 +170,48 @@ describe('the tubes of the vessel trees', () => {
   })
 })
 
+describe('what a pick sees of the vessels', () => {
+  const eye: Vec3 = [0, 0, 100]
+  const tissue = { point: [0, 0, 10] as Vec3, id: PICKED.surface }
+  const id = PICKED.vessel + 7
+
+  test('a_tube_nearer_than_the_tissue', () => {
+    const tube = { point: [0, 0, 20] as Vec3, id }
+    expect(seenVessel(tube, tissue, eye, 1, false)).toEqual({ point: [0, 0, 20], segment: 7 })
+  })
+
+  test('a_tube_behind_the_opaque_tissue_by_less_than_the_lift_is_not_seen_a_cap_is', () => {
+    const behind: Vec3 = [0, 0, 9.5]
+    expect(seenVessel({ point: behind, id }, tissue, eye, 1, false)).toBeUndefined()
+    // a cap: drawn by the lift nearer, the same plane as the cut face
+    expect(seenVessel({ point: behind, id: -id }, tissue, eye, 1, false)).toEqual({
+      point: behind,
+      segment: 7,
+    })
+    expect(seenVessel({ point: [0, 0, 8], id: -id }, tissue, eye, 1, false)).toBeUndefined()
+  })
+
+  test('through_see_through_tissue_any_tube_none_through_an_iso_surface', () => {
+    const tube = { point: [0, 0, -50] as Vec3, id }
+    expect(seenVessel(tube, tissue, eye, 1, true)?.segment).toBe(7)
+    const iso = { point: [0, 0, 10] as Vec3, id: PICKED.iso }
+    expect(seenVessel(tube, iso, eye, 1, true)).toBeUndefined()
+  })
+
+  test('no_tube_there_or_the_page', () => {
+    expect(seenVessel({ point: [0, 0, 0], id: PICKED.none }, tissue, eye, 1, true)).toBeUndefined()
+    const page = { point: undefined, id: PICKED.none }
+    expect(seenVessel({ point: [0, 0, 0], id }, page, eye, 1, false)?.segment).toBe(7)
+  })
+})
+
 describe('the colours and names of the trees', () => {
   test('the_four_trees_take_the_colours_of_their_walls', () => {
     const trees = ['A', 'P', 'V', 'B']
     expect(treeColour('A', trees)).toEqual(TAG_COLOURS.A_terminal)
     expect(treeColour('P', trees)).toEqual(TAG_COLOURS.P_terminal)
     expect(treeColour('V', trees)).toEqual(TAG_COLOURS.V_terminal)
-    expect(treeColour('B', trees)).toEqual(TAG_COLOURS.block)
+    expect(treeColour('B', trees)).toEqual(TAG_COLOURS.bile_wall)
   })
 
   test('another_tree_takes_a_colour_of_its_own', () => {

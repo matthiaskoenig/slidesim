@@ -47,6 +47,12 @@ export interface VesselsHarness {
   opacity(value: number): Promise<void>
   /** The trees shown and the vessels' opacity, then draws. */
   vessels(shown: string[], opacity: number): Promise<void>
+  /** The edges on or off, then draws. */
+  edges(on: boolean): Promise<void>
+  /** The whole trees on or off, then draws. */
+  whole(on: boolean): Promise<void>
+  /** The renderer's notices, joined. */
+  notices(): string
   /** The mode and the levels of the iso-surfaces, then draws. */
   mode(mode: Mode3d, levels: number[]): Promise<void>
   /** What the renderer picks under the CSS px `px`: the point and the vessel there. */
@@ -133,6 +139,19 @@ window.vessels = {
     renderer.setTrees(shown)
     renderer.setVesselOpacity(opacity)
     await renderer.draw()
+  },
+  async edges(on) {
+    const { renderer } = ready()
+    renderer.setEdges(on)
+    await renderer.draw()
+  },
+  async whole(on) {
+    const { renderer } = ready()
+    renderer.setWholeTrees(on)
+    await renderer.draw()
+  },
+  notices() {
+    return ready().renderer.notices().join(' ')
   },
   async mode(mode, levels) {
     const { renderer } = ready()

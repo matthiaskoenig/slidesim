@@ -75,6 +75,8 @@ const props = defineProps<{
   vessels?: Vessels | undefined
   trees?: readonly string[] | undefined
   vesselOpacity?: number | undefined
+  /** The whole trees, else cut by the mesh's box. */
+  wholeTrees?: boolean | undefined
 }>()
 
 const emit = defineEmits<{
@@ -215,6 +217,7 @@ watch(
     props.mode,
     props.trees,
     props.vesselOpacity,
+    props.wholeTrees,
   ],
   apply,
 )
@@ -257,6 +260,7 @@ function apply(): void {
   r.setMode(props.mode)
   r.setTrees(props.trees ?? props.vessels?.trees ?? [])
   r.setVesselOpacity(props.vesselOpacity ?? 1)
+  r.setWholeTrees(props.wholeTrees)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
   frame()
@@ -270,10 +274,11 @@ const sceneNow = () => scene3d(props.slice, props.clip, props.side)
 const lookNow = () =>
   `edges:${props.edges ? 'on' : 'off'} opacity:${String(props.opacity)} tags:${props.tags.join(',')}`
 
-/** The vessels drawn: `trees:A,V vop:0.5`; none without vessel trees. */
+/** The vessels drawn: `trees:A,V vop:0.5 whole:off`; none without vessel trees. */
 const vesselsNow = () =>
   props.vessels
-    ? `trees:${(props.trees ?? props.vessels.trees).join(',')} vop:${String(props.vesselOpacity ?? 1)}`
+    ? `trees:${(props.trees ?? props.vessels.trees).join(',')} ` +
+      `vop:${String(props.vesselOpacity ?? 1)} whole:${props.wholeTrees ? 'on' : 'off'}`
     : undefined
 
 /** Draws the state now once the surface is there, and reports it on the screen. */

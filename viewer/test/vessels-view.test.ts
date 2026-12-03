@@ -3,7 +3,9 @@ import { nextTick, ref } from 'vue'
 import {
   formatTrees,
   formatVesselOpacity,
+  formatWholeTrees,
   parseTrees,
+  parseWholeTrees,
   parseVesselOpacity,
   vesselView,
 } from '../src/ui/vessels'
@@ -29,9 +31,11 @@ describe('the trees shown in the address', () => {
       value: ['A'],
       note: 'The result has no vessel tree Q (it has A, P, V, B).',
     })
-    expect(parseTrees('Q,R', TREES).note).toBe(
-      'The result has no vessel trees Q, R (it has A, P, V, B).',
-    )
+    // none it has: all of them shown, as without the parameter
+    expect(parseTrees('Q,R', TREES)).toEqual({
+      value: TREES,
+      note: 'The result has no vessel trees Q, R (it has A, P, V, B): all are shown.',
+    })
   })
 
   test('as_the_address_holds_them', () => {
@@ -73,9 +77,33 @@ describe('the opacity of the vessels in the address', () => {
   })
 })
 
+describe('the whole trees in the address', () => {
+  test('off_without_it_on_with_1', () => {
+    expect(parseWholeTrees(undefined)).toEqual({ value: false, note: '' })
+    expect(parseWholeTrees('')).toEqual({ value: false, note: '' })
+    expect(parseWholeTrees('1')).toEqual({ value: true, note: '' })
+    expect(parseWholeTrees('0')).toEqual({ value: false, note: '' })
+  })
+
+  test('another_value_is_off_and_said', () => {
+    expect(parseWholeTrees('yes')).toEqual({
+      value: false,
+      note: "The whole trees yes is neither 1 nor 0: the trees are cut by the mesh's box.",
+    })
+  })
+
+  test('as_the_address_holds_them', () => {
+    expect(formatWholeTrees(true)).toBe('1')
+    expect(formatWholeTrees(false)).toBe('')
+  })
+})
+
 describe('the vessels of the view and the address', () => {
   /** A view of the host's `given`, and what it reported and said. */
-  function made(given: { trees: string | undefined; vop: string | undefined }, trees = TREES) {
+  function made(
+    given: { trees: string | undefined; vop: string | undefined; wtrees?: string | undefined },
+    trees = TREES,
+  ) {
     const host = ref(given)
     const reported: [string, string][] = []
     const notes: Record<string, string> = {}
@@ -94,7 +122,7 @@ describe('the vessels of the view and the address', () => {
     expect(view.opacity.value).toBe(0.4)
     // the order of the result's trees is the address's
     expect(reported).toEqual([['trees', 'A,V']])
-    expect(notes).toEqual({ trees: '', vop: '' })
+    expect(notes).toEqual({ trees: '', vop: '', wtrees: '' })
   })
 
   test('what_the_view_does_not_take_is_said_and_the_address_takes_what_it_shows', () => {
@@ -118,7 +146,7 @@ describe('the vessels of the view and the address', () => {
       ['trees', 'P,B'],
       ['vop', '0.25'],
     ])
-    expect(notes).toEqual({ trees: '', vop: '' })
+    expect(notes).toEqual({ trees: '', vop: '', wtrees: '' })
     view.shown.value = []
     expect(reported.at(-1)).toEqual(['trees', 'none'])
   })
@@ -130,6 +158,13 @@ describe('the vessels of the view and the address', () => {
     expect(view.shown.value).toEqual(['P'])
     expect(view.opacity.value).toBe(0.5)
     expect(reported).toEqual([])
+  })
+
+  test('the_whole_trees_of_the_host_and_of_the_user', () => {
+    const { view, reported } = made({ trees: undefined, vop: undefined, wtrees: '1' })
+    expect(view.whole.value).toBe(true)
+    view.whole.value = false
+    expect(reported).toEqual([['wtrees', '']])
   })
 
   test('a_result_without_trees_says_nothing', () => {

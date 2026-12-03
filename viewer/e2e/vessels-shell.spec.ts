@@ -98,7 +98,7 @@ const group = (page: Page) => page.getByRole('group', { name: 'Vessels' })
 const css = ([r, g, b]: readonly number[]) => `rgb(${String(r)}, ${String(g)}, ${String(b)})`
 
 test.describe('the vessel trees in the shell', () => {
-  test('the Vessels group: a check box per tree with its swatch, their opacity, the tissue’s', async ({
+  test('the Vessels group: a check box per tree and its swatch, the opacities', async ({
     page,
   }) => {
     await open(page, boxUrl)
@@ -106,7 +106,7 @@ test.describe('the vessel trees in the shell', () => {
       ['Arterial', TAG_COLOURS.A_terminal],
       ['Portal', TAG_COLOURS.P_terminal],
       ['Venous', TAG_COLOURS.V_terminal],
-      ['Biliary', TAG_COLOURS.block],
+      ['Biliary', TAG_COLOURS.bile_wall],
     ] as const
     for (const [label, colour] of trees) {
       const box = group(page).getByRole('checkbox', { name: label })
@@ -121,7 +121,7 @@ test.describe('the vessel trees in the shell', () => {
     await expect(page.locator('.control-opacity .label')).toHaveText('Tissue')
     await expect(page.locator('.mesh-view3d')).toHaveAttribute(
       'data-vessels',
-      'trees:A,P,V,B vop:1',
+      'trees:A,P,V,B vop:1 whole:off',
     )
     // on the 2D slice no tubes: no controls of them
     await page.getByRole('radio', { name: '2D slice' }).click()
@@ -147,7 +147,10 @@ test.describe('the vessel trees in the shell', () => {
     const red = await colourAt(page, cap)
     expect(red[0] - red[2]).toBeGreaterThan(100)
     await group(page).getByRole('checkbox', { name: 'Arterial' }).uncheck()
-    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-vessels', 'trees:P,V,B vop:1')
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+      'data-vessels',
+      'trees:P,V,B vop:1 whole:off',
+    )
     expect(param(page, 'trees')).toBe('P,V,B')
     // the cut face where A's cap was
     const without = await colourAt(page, cap)
@@ -155,7 +158,7 @@ test.describe('the vessel trees in the shell', () => {
     await page.getByRole('slider', { name: 'Vessels opacity' }).fill('0.4')
     await expect(page.locator('.mesh-view3d')).toHaveAttribute(
       'data-vessels',
-      'trees:P,V,B vop:0.4',
+      'trees:P,V,B vop:0.4 whole:off',
     )
     expect(param(page, 'vop')).toBe('0.4')
     await page.reload()
@@ -166,7 +169,10 @@ test.describe('the vessel trees in the shell', () => {
     for (const label of ['Portal', 'Venous', 'Biliary']) {
       await group(page).getByRole('checkbox', { name: label }).uncheck()
     }
-    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-vessels', 'trees: vop:0.4')
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+      'data-vessels',
+      'trees: vop:0.4 whole:off',
+    )
     expect(param(page, 'trees')).toBe('none')
     for (const label of ['Arterial', 'Portal', 'Venous', 'Biliary']) {
       await group(page).getByRole('checkbox', { name: label }).check()
@@ -174,14 +180,14 @@ test.describe('the vessel trees in the shell', () => {
     await page.getByRole('slider', { name: 'Vessels opacity' }).fill('1')
     await expect(page.locator('.mesh-view3d')).toHaveAttribute(
       'data-vessels',
-      'trees:A,P,V,B vop:1',
+      'trees:A,P,V,B vop:1 whole:off',
     )
     expect(param(page, 'trees')).toBeNull()
     expect(param(page, 'vop')).toBeNull()
     expect(await colourAt(page, cap)).toEqual(red)
   })
 
-  test('what the address gives that the view does not take is said, and shown as the default', async ({
+  test('what the address gives which the view does not take: said, the default', async ({
     page,
   }) => {
     await open(page, boxUrl, '&trees=V,Q&vop=3')
@@ -189,13 +195,54 @@ test.describe('the vessel trees in the shell', () => {
       'The result has no vessel tree Q (it has A, P, V, B).',
       "The vessels' opacity 3 is not a share from 0 to 1: they are opaque.",
     ])
-    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-vessels', 'trees:V vop:1')
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+      'data-vessels',
+      'trees:V vop:1 whole:off',
+    )
     expect(param(page, 'trees')).toBe('V')
     expect(param(page, 'vop')).toBeNull()
     // chosen again: nothing more to say
     await group(page).getByRole('checkbox', { name: 'Arterial' }).check()
     await page.getByRole('slider', { name: 'Vessels opacity' }).fill('0.5')
     await expect(page.locator('.stage-notice')).toHaveCount(0)
+  })
+
+  test('the whole trees: beyond the box, in the address, the view as fitted', async ({ page }) => {
+    // no clip, the default view (from +x, -y, above): V's second segment ends at x = 1200
+    await page.goto(`/?result=${encodeURIComponent(boxUrl)}&view=3d&clip=off`)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'field:S@0', {
+      timeout: 20_000,
+    })
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    const cam = await page.locator('.view-panels').getAttribute('data-cam')
+    const orbit = parseOrbit(cam ?? '', box3(BOX.vertices))
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    if (!orbit || !rect) throw new Error('no view')
+    const q = project(orbit, rect.width / rect.height, [900, 200, 480 + 35])
+    if (!q) throw new Error('behind the eye')
+    const at: [number, number] = [
+      rect.x + ((q[0] + 1) / 2) * rect.width,
+      rect.y + ((1 - q[1]) / 2) * rect.height,
+    ]
+    const cut = await colourAt(page, at)
+    const whole = group(page).getByRole('checkbox', { name: 'Whole trees' })
+    await expect(whole).not.toBeChecked()
+    await whole.check()
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+      'data-vessels',
+      'trees:A,P,V,B vop:1 whole:on',
+    )
+    expect(param(page, 'wtrees')).toBe('1')
+    // V beyond the box, in V's blue; the view as it was
+    const blue = await colourAt(page, at)
+    expect(blue[2] - blue[0]).toBeGreaterThan(100)
+    expect(blue).not.toEqual(cut)
+    await expect(page.locator('.view-panels')).toHaveAttribute('data-cam', cam ?? '')
+    await page.reload()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false', { timeout: 20_000 })
+    await expect(group(page).getByRole('checkbox', { name: 'Whole trees' })).toBeChecked()
+    await group(page).getByRole('checkbox', { name: 'Whole trees' }).uncheck()
+    expect(param(page, 'wtrees')).toBeNull()
   })
 
   test('the probe on a tube: its tree and radius; on the tissue, none', async ({ page }) => {

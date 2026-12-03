@@ -145,6 +145,8 @@ const props = defineProps<{
   trees?: string | undefined
   /** The opacity of the vessel trees, 0 to 1; else 1. */
   vop?: string | undefined
+  /** The whole vessel trees (`1`), else cut by the mesh's box. */
+  wtrees?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -171,6 +173,7 @@ const emit = defineEmits<{
   /** The user chose the vessel trees shown or their opacity: as `trees` and `vop` take them. */
   trees: [trees: string]
   vop: [vop: string]
+  wtrees: [wtrees: string]
 }>()
 
 const source = props.source
@@ -215,7 +218,7 @@ watch(plane, () => {
 })
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
-type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop'
+type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop' | 'wtrees'
 const view = ref<View>(parseView(props.view).value)
 const mode = ref<Mode3d>(parseMode(props.mode).value)
 const clip = ref(parseClip(props.clip).value)
@@ -298,13 +301,14 @@ function report(name: Param3d, text: string): void {
   else if (name === 'iso') emit('iso', text)
   else if (name === 'trees') emit('trees', text)
   else if (name === 'vop') emit('vop', text)
+  else if (name === 'wtrees') emit('wtrees', text)
   else emit('side', text)
 }
 // the vessel trees of the 3D view: those shown and their opacity, in the address
 const vesselTrees = source.vessels?.trees ?? []
 const vessels = vesselView(
   vesselTrees,
-  () => ({ trees: props.trees, vop: props.vop }),
+  () => ({ trees: props.trees, vop: props.vop, wtrees: props.wtrees }),
   report,
   noteOf,
 )
@@ -1419,6 +1423,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       v-model:slide-opacity="slideOpacity"
       v-model:trees-shown="vessels.shown.value"
       v-model:vessel-opacity="vessels.opacity.value"
+      v-model:whole-trees="vessels.whole.value"
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
@@ -1463,6 +1468,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :vessels="source.vessels"
             :trees="vessels.shown.value"
             :vessel-opacity="vessels.opacity.value"
+            :whole-trees="vessels.whole.value"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"

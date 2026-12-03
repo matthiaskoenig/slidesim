@@ -5,7 +5,9 @@
 // seven lobules), the median of 60 frames of a turn by the arrow key after 10 which warm it up,
 // each timed from the start of its work to the GPU having done it (`renderer3dStats().frameMs`):
 // the tissue opaque (the caps on the cut face) and see-through at 35 % (every tube in the box
-// seen), the vessels opaque and see-through at 50 %. The volume mode with the trees: printed.
+// seen), the vessels opaque and see-through at 50 %, from the default view and from near the
+// middle of the trees (their tubes filling the canvas). The volume mode with the trees, and the
+// box without them: printed.
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +21,8 @@ const WARM = 10
 const TURN_GATE_MS = 16
 const SEGMENTS = 10_000
 const N = 40
+/** A camera near the middle of the trees (orbit.ts `formatOrbit`): their tubes fill the canvas. */
+const NEAR = '300,300,300,-45,30,160'
 
 let dir: string
 let server: Served
@@ -98,18 +102,23 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
   try {
     // without the trees first: the tissue's own time, printed
-    for (const [tissue, vop, mode] of [
-      ['1', 'none', 'cutaway'],
-      ['1', '', 'cutaway'],
-      ['0.35', '', 'cutaway'],
-      ['0.35', '0.5', 'cutaway'],
-      ['1', '', 'volume'],
+    for (const [tissue, vop, mode, zoom] of [
+      ['1', 'none', 'cutaway', false],
+      ['1', '', 'cutaway', false],
+      ['0.35', '', 'cutaway', false],
+      ['0.35', '0.5', 'cutaway', false],
+      // near the middle of the trees, the clip off: tubes fill the canvas
+      ['0.35', '', 'cutaway', true],
+      ['0.35', '0.5', 'cutaway', true],
+      ['1', '', 'volume', false],
     ] as const) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
       const errors: string[] = []
       page.on('pageerror', (error) => errors.push(String(error)))
       const store = `${server.url}box/result.zarr`
-      const vessels = vop === 'none' ? '&trees=none' : vop ? `&vop=${vop}` : ''
+      const vessels =
+        (vop === 'none' ? '&trees=none' : vop ? `&vop=${vop}` : '') +
+        (zoom ? `&clip=off&cam=${NEAR}` : '')
       await page.goto(`${base}/?result=${encodeURIComponent(store)}&view=3d&mode=${mode}${vessels}`)
       const viewer = page.locator('.viewer')
       await expect(viewer).toHaveAttribute('data-drawn-slice', /^3d:/, { timeout: 180_000 })
@@ -123,7 +132,7 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
         new RegExp(` opacity:${tissue} `),
       )
       const { median, text } = summary(await turn(page))
-      const what = `tissue ${tissue}, vessels ${vop || '1'}, ${mode}`
+      const what = `tissue ${tissue}, vessels ${vop || '1'}, ${mode}${zoom ? ', near' : ''}`
       const gated = mode === 'cutaway' && vop !== 'none'
       console.log(
         `turning with 10^4 vessel segments (${what}; ${adapter ?? 'no adapter'}): ${text}`,

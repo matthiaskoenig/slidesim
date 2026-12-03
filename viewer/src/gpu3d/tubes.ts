@@ -16,8 +16,8 @@
 // at their opacity and depth (shaders/tube-layer.wgsl). The caps on the clip plane are drawn again
 // after the cut face, over it (`encode` with `caps`): at the opacity, at a depth which is that
 // of the plane under the sample whichever tube it is of, so that the overlap of two caps where
-// their segments join is blended once. In the volume mode the renderer draws their depth into a texture of its
-// own as well (`encodeSolids`), at which the cloud's rays end.
+// their segments join is blended once. In the volume mode the renderer draws their depth into a
+// texture of its own as well (`encodeSolids`), at which the cloud's rays end.
 //
 // A pick reads the depth of the tube under a pixel and its id, `PICKED.vessel` plus the index of
 // its segment in the result's trees.
@@ -27,7 +27,14 @@ import type { Box3 } from '../slice/plane'
 import type { Vessels } from '../source/types'
 import layerShader from './shaders/tube-layer.wgsl?raw'
 import shader from './shaders/tube.wgsl?raw'
-import { DEPTH_FORMAT, PICK_FORMAT, PICKS_PER_FRAME, type SurfaceFrame } from './surface-pass'
+import type { Vec3 } from './orbit'
+import {
+  DEPTH_FORMAT,
+  PICK_FORMAT,
+  PICKED,
+  PICKS_PER_FRAME,
+  type SurfaceFrame,
+} from './surface-pass'
 
 /** The most trees a result may have: the filter of the trees shown is a bit per tree. */
 export const MAX_TREES = 32
@@ -37,7 +44,7 @@ const TREE_COLOURS: Record<string, readonly [number, number, number]> = {
   A: TAG_COLOURS.A_terminal ?? [230, 57, 70],
   P: TAG_COLOURS.P_terminal ?? [190, 70, 230],
   V: TAG_COLOURS.V_terminal ?? [60, 110, 250],
-  B: TAG_COLOURS.block ?? [126, 231, 135],
+  B: TAG_COLOURS.bile_wall ?? [126, 231, 135],
 }
 
 /** The names of the trees of the liver. */
@@ -79,33 +86,32 @@ export interface VesselHit {
   radius: number
 }
 
-/** The tubes of the segments of a result's trees which reach into the mesh's box. */
+/** The tubes of the segments of a result's trees which reach into the mesh's box (or all). */
 export interface TubeSet {
-  /** `[count, 8]` um: the start and its radius, the end and its radius (`ax ay az ra bx by bz rb`). */
+  /** `[count, 8]` um: the start and its radius, the end and its radius (`ax ay az ra bx ..`). */
   geometry: Float64Array
   /** `[count]` the tree of each, its index in the result's trees. */
   tree: Uint32Array
   /** `[count]` the segment of each, its index in the result's trees. */
   segment: Uint32Array
   count: number
+  /** The box of the tubes, um (none: no tube). */
+  bounds: Box3 | undefined
+  /** The trees past the first `MAX_TREES`, which are not drawn. */
+  omitted: string[]
 }
 
 /**
- * The tubes of `vessels` within `box`: the segments whose tube reaches into it (a segment whose
- * numbers are not finite, or whose radius is not above 0, is none), each from its radius at its
- * start to that of the widest segment of its tree which starts where it ends (its own where none
- * does). Throws for more than `MAX_TREES` trees.
+ * The tubes of `vessels` within `box` (none: all of them): the segments whose tube reaches into
+ * it (a segment whose numbers are not finite, or whose radius is not above 0, is none), each from
+ * its radius at its start to that of the widest segment of its tree which starts where it ends
+ * (its own where none does). The trees past the first `MAX_TREES` are left out.
  */
-export function tubeSet(vessels: Vessels, box: Box3): TubeSet {
+export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
   const { start, end, radius, tree, trees } = vessels
-  if (trees.length > MAX_TREES) {
-    throw new Error(
-      `the 3D view draws at most ${String(MAX_TREES)} trees, not ${String(trees.length)}`,
-    )
-  }
   const n = radius.length
   const key = (points: Float64Array, k: number) =>
-    `${String(tree[k])}:${String(points[3 * k])},${String(points[3 * k + 1])},${String(points[3 * k + 2])}`
+    [tree[k], points[3 * k], points[3 * k + 1], points[3 * k + 2]].map(String).join(',')
   /** The widest radius of a segment starting at each node of each tree. */
   const widest = new Map<string, number>()
   for (let k = 0; k < n; k++) {
@@ -116,21 +122,29 @@ export function tubeSet(vessels: Vessels, box: Box3): TubeSet {
   const geometry = new Float64Array(8 * n)
   const trees_ = new Uint32Array(n)
   const segment = new Uint32Array(n)
+  const lo = [Infinity, Infinity, Infinity]
+  const hi = [-Infinity, -Infinity, -Infinity]
   let count = 0
   for (let k = 0; k < n; k++) {
+    if ((tree[k] ?? 0) >= MAX_TREES) continue
     const ra = radius[k] ?? NaN
     const rb = widest.get(key(end, k)) ?? ra
     const a = [start[3 * k] ?? NaN, start[3 * k + 1] ?? NaN, start[3 * k + 2] ?? NaN]
     const b = [end[3 * k] ?? NaN, end[3 * k + 1] ?? NaN, end[3 * k + 2] ?? NaN]
     if (![...a, ...b, ra].every(Number.isFinite) || !(ra > 0)) continue
     const reach = Math.max(ra, rb)
-    let inside = true
-    for (let axis = 0; axis < 3; axis++) {
-      const lo = Math.min(a[axis] ?? 0, b[axis] ?? 0) - reach
-      const hi = Math.max(a[axis] ?? 0, b[axis] ?? 0) + reach
-      if (hi < box.min[axis as 0] || lo > box.max[axis as 0]) inside = false
+    const from = [0, 1, 2].map((axis) => Math.min(a[axis] ?? 0, b[axis] ?? 0) - reach)
+    const to = [0, 1, 2].map((axis) => Math.max(a[axis] ?? 0, b[axis] ?? 0) + reach)
+    if (
+      box &&
+      [0, 1, 2].some((x) => (to[x] ?? 0) < box.min[x as 0] || (from[x] ?? 0) > box.max[x as 0])
+    ) {
+      continue
     }
-    if (!inside) continue
+    for (let x = 0; x < 3; x++) {
+      lo[x] = Math.min(lo[x] ?? 0, from[x] ?? 0)
+      hi[x] = Math.max(hi[x] ?? 0, to[x] ?? 0)
+    }
     geometry.set(
       [a[0] ?? 0, a[1] ?? 0, a[2] ?? 0, ra, b[0] ?? 0, b[1] ?? 0, b[2] ?? 0, rb],
       8 * count,
@@ -144,19 +158,139 @@ export function tubeSet(vessels: Vessels, box: Box3): TubeSet {
     tree: trees_.slice(0, count),
     segment: segment.slice(0, count),
     count,
+    bounds:
+      count === 0
+        ? undefined
+        : { min: [lo[0] ?? 0, lo[1] ?? 0, lo[2] ?? 0], max: [hi[0] ?? 0, hi[1] ?? 0, hi[2] ?? 0] },
+    omitted: trees.slice(MAX_TREES),
   }
+}
+
+/**
+ * The vessel trees of a renderer as it draws them, kept over a lost device: the result's
+ * (`setVessels`), the trees shown (none set: all) and their opacity, whether whole or cut by the
+ * mesh's box, and their tubes.
+ */
+export class VesselState {
+  vessels: Vessels | undefined
+  /** The names of the trees shown; none: all. */
+  shown: string[] | undefined
+  opacity = 1
+  whole = false
+  tubes: TubeSet | undefined
+  private box: Box3 | undefined
+
+  setVessels(vessels: Vessels | undefined): void {
+    if (vessels === this.vessels) return
+    this.vessels = vessels
+    this.make()
+  }
+
+  /** The mesh's box (um), which cuts the trees but whole. */
+  setBox(box: Box3): void {
+    this.box = box
+    this.make()
+  }
+
+  setWhole(on: boolean): void {
+    if (on === this.whole) return
+    this.whole = on
+    this.make()
+  }
+
+  /** The trees shown, bit k for tree k of the result. */
+  mask(): number {
+    let mask = 0
+    ;(this.vessels?.trees ?? []).slice(0, MAX_TREES).forEach((name, k) => {
+      if (!this.shown || this.shown.includes(name)) mask |= 2 ** k
+    })
+    return mask >>> 0
+  }
+
+  /** The colour of each tree, by its index. */
+  colours(): (readonly [number, number, number])[] {
+    const trees = this.vessels?.trees ?? []
+    return trees.map((name) => treeColour(name, trees))
+  }
+
+  /**
+   * The box the depth of a frame spans, um: the mesh's `box`, with the whole trees' too when they
+   * are drawn whole.
+   */
+  depthBox(box: Box3): Box3 {
+    const bounds = this.whole ? this.tubes?.bounds : undefined
+    if (!bounds) return box
+    return {
+      min: [0, 1, 2].map((a) => Math.min(box.min[a as 0], bounds.min[a as 0])) as Box3['min'],
+      max: [0, 1, 2].map((a) => Math.max(box.max[a as 0], bounds.max[a as 0])) as Box3['max'],
+    }
+  }
+
+  /** What the view should say of the trees: those it does not draw (past `MAX_TREES`). */
+  notice(): string {
+    const omitted = this.tubes?.omitted ?? []
+    if (omitted.length === 0) return ''
+    return (
+      `The 3D view draws the first ${String(MAX_TREES)} vessel trees: ` +
+      `${omitted.join(', ')} ${omitted.length === 1 ? 'is' : 'are'} not drawn.`
+    )
+  }
+
+  /** Segment `segment` of the vessels. */
+  hit(segment: number): VesselHit | undefined {
+    const vessels = this.vessels
+    const tree = vessels?.trees[vessels.tree[segment] ?? -1]
+    const radius = vessels?.radius[segment]
+    if (tree === undefined || radius === undefined) return undefined
+    return { segment, tree, radius }
+  }
+
+  private make(): void {
+    const { vessels, box } = this
+    this.tubes = vessels && box ? tubeSet(vessels, this.whole ? undefined : box) : undefined
+  }
+}
+
+/**
+ * What a pick of a pixel sees of the vessels: the point and the segment of the tube there
+ * (`tube`: the point of the depth read in the tubes' row, and its id: `PICKED.vessel` plus the
+ * segment, negated on a cap), when it is what the pixel shows rather than what it shows else
+ * (`seen`, its id `PICKED`): a tube nearer than that (a cap on a face of the tissue in the same
+ * plane, which is drawn `lift` um nearer, by as much), or one seen through the tissue
+ * (`seeThrough`: the tissue's surface and cut face see-through, or the volume mode's).
+ */
+export function seenVessel(
+  tube: { point: Vec3 | undefined; id: number },
+  seen: { point: Vec3 | undefined; id: number },
+  eye: Vec3,
+  lift: number,
+  seeThrough: boolean,
+): { point: Vec3; segment: number } | undefined {
+  const id = Math.abs(tube.id)
+  if (!tube.point || id < PICKED.vessel) return undefined
+  const cap = tube.id < 0
+  const tissue = seen.id === PICKED.surface || seen.id === PICKED.cut
+  const far = (p: Vec3) => Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2])
+  const nearer = !seen.point || far(tube.point) - (cap ? lift : 0) <= far(seen.point)
+  if (!(nearer || (tissue && seeThrough))) return undefined
+  return { point: tube.point, segment: id - PICKED.vessel }
 }
 
 /** The bytes of a tube on the device (tube.wgsl `Tube`). */
 const TUBE_BYTES = 48
 /** The bytes of the uniforms of tube.wgsl. */
 const UNIFORM_BYTES = 224
-/**
- * The bytes between the uniforms of the draws of a frame (the alignment of an offset): all the
- * tubes, the caps on the clip plane only, all the tubes opaque (the see-through ones' layer).
- */
+/** The bytes between the uniforms of the draws of a frame (the alignment of an offset). */
 const UNIFORM_STRIDE = 256
-const DRAWS = 3
+/**
+ * The draws of a frame, a copy of the uniforms each: the tubes (but the caps on the clip plane
+ * where they are drawn again, `CAPS`), the caps on the clip plane only, the see-through tubes'
+ * layer (opaque, the same tubes as `TUBES`), and all of them as they are (the picks, the solids).
+ */
+const DRAW = { tubes: 0, caps: 1, layer: 2, all: 3 } as const
+const DRAWS = 4
+/** `caps_only` of tube.wgsl: all, the caps on the clip plane only, all but those. */
+const CAPS = { all: 0, only: 1, none: 2 } as const
 /** The bytes between the uniforms of two picks. */
 const PICK_STRIDE = 256
 /** The vertices of a tube's box: 12 triangles. */
@@ -179,6 +313,8 @@ export interface TubeFrame {
   /** Clip to world, column-major (`viewProj` inverted), and the frame's size in device px. */
   invViewProj: Float32Array
   viewport: readonly [number, number]
+  /** The caps on the clip plane are drawn again over the cut face (`encode` with `caps`). */
+  capsRedrawn: boolean
 }
 
 export class TubePass {
@@ -203,6 +339,8 @@ export class TubePass {
    */
   private layer: { colour: GPUTexture; depth: GPUTexture; group: GPUBindGroup } | undefined
   private layered = false
+  /** The depth of the tubes alone for the volume mode (`encodeSolids`): of the frame's size. */
+  private solidsTexture: GPUTexture | undefined
   private trees = 0
   private opacity = 1
 
@@ -252,7 +390,7 @@ export class TubePass {
   }
 
   /** The tubes of `set`, relative to the mesh's `centre`; none: nothing is drawn. */
-  setTubes(set: TubeSet | undefined, centre: readonly number[]): void {
+  private setTubes(set: TubeSet | undefined, centre: readonly number[]): void {
     this.tubes?.buffer.destroy()
     this.tubes = undefined
     if (!set || set.count === 0) return
@@ -292,8 +430,14 @@ export class TubePass {
     this.tubes = { buffer, count: set.count, group }
   }
 
+  /** The tubes of `state` on the device, relative to the mesh's `centre` (none: no tubes). */
+  upload(state: VesselState, centre: readonly number[] | undefined): void {
+    this.setTubes(centre && state.tubes, centre ?? [0, 0, 0])
+    this.setColours(state.colours())
+  }
+
   /** The colour of each tree, sRGB bytes, by its index. */
-  setColours(colours: readonly (readonly [number, number, number])[]): void {
+  private setColours(colours: readonly (readonly [number, number, number])[]): void {
     const data = new Float32Array(4 * MAX_TREES)
     colours.slice(0, MAX_TREES).forEach(([r, g, b], k) => {
       data.set([r / 255, g / 255, b / 255, 1], 4 * k)
@@ -301,43 +445,41 @@ export class TubePass {
     this.device.queue.writeBuffer(this.colours, 0, data)
   }
 
-  /** The trees shown: bit k for tree k. */
-  setTrees(mask: number): void {
-    this.trees = mask >>> 0
-  }
-
-  /** The tubes' opacity, 0 to 1. */
-  setOpacity(opacity: number): void {
-    this.opacity = opacity
-  }
-
   /** Whether a frame draws any tube (and a pick reads them): some, of a tree shown, not clear. */
   get shown(): boolean {
     return this.tubes !== undefined && this.trees !== 0 && this.opacity > 0
   }
 
-  /** Writes the uniforms of `frame`, which its draws, picks and solids use. */
-  prepare(frame: TubeFrame): void {
+  /**
+   * Writes the uniforms of `frame` and `state` (the trees shown, their opacity, whole or cut by
+   * the mesh's box), which its draws, picks and solids use.
+   */
+  prepare(frame: TubeFrame, state: VesselState): void {
+    this.trees = state.mask()
+    this.opacity = state.opacity
+    this.layered = false
     if (!this.shown) return
     const data = new ArrayBuffer(DRAWS * UNIFORM_STRIDE)
+    const box = state.whole ? EVERYWHERE : frame.box
+    const tubes = frame.capsRedrawn ? CAPS.none : CAPS.all
+    const caps = [tubes, CAPS.only, tubes, CAPS.all]
     for (let draw = 0; draw < DRAWS; draw++) {
       const f = new Float32Array(data, draw * UNIFORM_STRIDE, UNIFORM_BYTES / 4)
       const u = new Uint32Array(data, draw * UNIFORM_STRIDE, UNIFORM_BYTES / 4)
-      const caps = draw === 1 ? 1 : 0
       f.set(frame.viewProj, 0)
       f.set(frame.eye, 16)
-      f[19] = draw === 2 ? 1 : this.opacity
+      f[19] = draw === DRAW.layer ? 1 : this.opacity
       f.set(frame.toEye, 20)
       f[23] = HEADLIGHT.ambient
-      f.set(frame.box.min, 24)
+      f.set(box.min, 24)
       f[27] = HEADLIGHT.diffuse
-      f.set(frame.box.max, 28)
+      f.set(box.max, 28)
       const clip = frame.clip
       u[31] = clip?.axis ?? 0
       f[32] = clip?.position ?? 0
       f[33] = clip?.side ?? 0
       u[34] = this.trees
-      u[35] = caps
+      u[35] = caps[draw] ?? CAPS.all
       f[36] = frame.lift
       u[37] = this.boxes ? 1 : 0
       f.set(frame.viewport, 38)
@@ -345,7 +487,6 @@ export class TubePass {
     }
     this.device.queue.writeBuffer(this.uniforms, 0, data)
     this.device.queue.writeBuffer(this.layerOpacity, 0, Float32Array.of(this.opacity))
-    this.layered = false
   }
 
   /**
@@ -378,15 +519,17 @@ export class TubePass {
       },
     })
     pass.setPipeline(this.pipelines().opaque)
-    pass.setBindGroup(0, tubes.group, [2 * UNIFORM_STRIDE])
+    pass.setBindGroup(0, tubes.group, [DRAW.layer * UNIFORM_STRIDE])
     pass.draw(BOX_VERTICES, tubes.count)
     pass.end()
     this.layered = true
   }
 
   /**
-   * Draws the tubes into `pass` (of the frame's colour and depth), after `prepare` (and, see-through,
-   * `encodeLayer`); `caps`: the caps on the clip plane only, over the cut face drawn before them.
+   * Draws the tubes into `pass` (of the frame's colour and depth), after `prepare` (and,
+   * see-through, `encodeLayer`); `caps`: the caps on the clip plane only, over the cut face and
+   * its lines drawn before them (at a depth of their own, the same for every tube: drawn where it
+   * is not yet, so that the overlap of two is drawn once).
    */
   encode(pass: GPURenderPassEncoder, caps = false): void {
     const tubes = this.tubes
@@ -398,16 +541,29 @@ export class TubePass {
       pass.draw(3)
       return
     }
-    pass.setPipeline(this.pipelines().opaque)
-    pass.setBindGroup(0, tubes.group, [caps ? UNIFORM_STRIDE : 0])
+    pass.setPipeline(caps ? this.pipelines().caps : this.pipelines().opaque)
+    pass.setBindGroup(0, tubes.group, [(caps ? DRAW.caps : DRAW.tubes) * UNIFORM_STRIDE])
     pass.draw(BOX_VERTICES, tubes.count)
   }
 
   /**
-   * Draws the depth of the tubes alone into `depth` (`DEPTH_FORMAT`, one sample), in a pass of its
-   * own in `encoder`, after `prepare`: cleared to the far plane where there is none.
+   * Draws the depth of the tubes alone into a texture of `width` x `height` device px
+   * (`DEPTH_FORMAT`, one sample), in a pass of its own in `encoder`, after `prepare`: the far
+   * plane where there is none; one texel of it without tubes. Its texture, which the volume's
+   * rays end at (volume-draw.ts).
    */
-  encodeSolids(encoder: GPUCommandEncoder, depth: GPUTexture): void {
+  encodeSolids(encoder: GPUCommandEncoder, width: number, height: number): GPUTexture {
+    const [w, h] = this.tubes && this.shown ? [width, height] : [1, 1]
+    if (this.solidsTexture?.width !== w || this.solidsTexture.height !== h) {
+      this.solidsTexture?.destroy()
+      this.solidsTexture = this.device.createTexture({
+        label: 'solids',
+        size: [w, h],
+        format: DEPTH_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+    }
+    const depth = this.solidsTexture
     const pass = encoder.beginRenderPass({
       label: 'tube solids',
       colorAttachments: [],
@@ -421,16 +577,18 @@ export class TubePass {
     const tubes = this.tubes
     if (tubes && this.shown) {
       pass.setPipeline(this.pipelines().solids)
-      pass.setBindGroup(0, tubes.group, [0])
+      pass.setBindGroup(0, tubes.group, [DRAW.all * UNIFORM_STRIDE])
       pass.draw(BOX_VERTICES, tubes.count)
     }
     pass.end()
+    return depth
   }
 
   /**
    * Draws the tubes for the picks of `pixels` (device px of the canvas of `size`) into a pass of
-   * the picks: texel `(k, row)` of a `PICK_FORMAT` target gets the depth of the tube pick k's pixel
-   * shows nearest and its id, or nothing. Call it after `prepare` of the same frame.
+   * the picks: texel `(k, row)` of a `PICK_FORMAT` target gets the depth of the tube pick k's
+   * pixel shows nearest and its id (`seenVessel`), or nothing. Call it after `prepare` of the same
+   * frame.
    */
   encodePicks(
     pass: GPURenderPassEncoder,
@@ -449,7 +607,7 @@ export class TubePass {
     })
     this.device.queue.writeBuffer(this.pickUniforms, 0, data)
     pass.setPipeline(this.pipelines().pick)
-    pass.setBindGroup(0, tubes.group, [0])
+    pass.setBindGroup(0, tubes.group, [DRAW.all * UNIFORM_STRIDE])
     pixels.forEach((_, k) => {
       pass.setViewport(k, row, 1, 1, 0, 1)
       pass.setScissorRect(k, row, 1, 1)
@@ -462,6 +620,8 @@ export class TubePass {
     this.tubes?.buffer.destroy()
     this.tubes = undefined
     this.dropLayer()
+    this.solidsTexture?.destroy()
+    this.solidsTexture = undefined
     this.layerOpacity.destroy()
     this.uniforms.destroy()
     this.colours.destroy()
@@ -565,13 +725,25 @@ export class TubePass {
       write,
       1,
     )
-    this.made = { opaque, composite, pick, solids }
+    // the caps over the cut face's lines, which leave the depth under them as they please:
+    // nothing kept is in front of the plane, and a cap is drawn where its depth is not yet
+    const caps = pipeline(
+      'tube caps',
+      { module, entryPoint: 'fs', targets: [{ format: this.format, blend: PREMULTIPLIED }] },
+      { depthWriteEnabled: true, depthCompare: 'not-equal' },
+      this.sampleCount,
+    )
+    this.made = { opaque, caps, composite, pick, solids }
     return this.made
   }
 }
 
+/** A box which cuts nothing of the trees, relative to the mesh's centre (um). */
+const EVERYWHERE: Box3 = { min: [-1e30, -1e30, -1e30], max: [1e30, 1e30, 1e30] }
+
 /** The pipelines of `TubePass`. */
 interface Pipelines {
+  caps: GPURenderPipeline
   opaque: GPURenderPipeline
   composite: GPURenderPipeline
   pick: GPURenderPipeline

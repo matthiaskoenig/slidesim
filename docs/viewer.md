@@ -314,10 +314,14 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 segment with its radius, its ends rounded so that the segments of a tree join, narrowing along a
 segment to the widest segment of its tree which continues from its end (tapered where the radii of
 joined segments differ), in the colour of its tree's walls: arterial (A) red, portal (P) violet,
-venous (V) blue, biliary (B) green. The trees reach beyond the block: the tubes are cut by the
-mesh's box, and by the clip, the cross-section of a tube on the cut (its cap) drawn over the cut
-face. The **Vessels** group of the tool bar has a checkbox per tree with its swatch, which shows or
-hides it, and the vessels' opacity; **Tissue**, the opacity of the mesh, is the other one. The
+venous (V) blue, biliary (B) green (the faces of the block are grey). Where a segment narrows,
+its tube is narrower than the lumen the mesher cut for it (a capsule of the segment's radius), so
+the hole in the cut face may show a thin rim around the tube's cap. The trees reach beyond the
+block: the tubes are cut by the mesh's box, unless **Whole trees** is checked, and by the clip,
+the cross-section of a tube on the cut (its cap) drawn over the cut face and its lines; the
+default view fits the mesh either way. The **Vessels** group of the tool bar has a checkbox per
+tree with its swatch, which shows or hides it, **Whole trees**, and the vessels' opacity;
+**Tissue**, the opacity of the mesh, is the other one. The
 tubes are opaque at 100 %: under a see-through tissue they show through it, and they hide what
 lies behind them (in the volume mode the cloud is drawn in front of them only). Below 100 % the
 nearest tube under a pixel is blended over what lies behind it, the tissue over it in turn. The
@@ -382,8 +386,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   that of `?slice=`.
 - `?trees=A,V`: the vessel trees shown in the 3D view of a result with vessel trees, by their
   letters (`none`: none of them); without it all of them. `?vop=0.5`: their opacity, from 0 to 1;
-  without it 1. Choosing the trees or their opacity updates them; a tree the result has not, or an
-  opacity outside 0 to 1, is left out with a note. A result without vessel trees ignores them.
+  without it 1. `?wtrees=1`: the whole trees, not cut by the mesh's box. Choosing them updates
+  these; a tree the result has not, or an opacity outside 0 to 1, is left out with a note (all the
+  trees shown when it names none the result has). A result without vessel trees ignores them.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -391,9 +396,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?trees=` or `?vop=` which
-the viewer does not know is said in a note over the panels and shown as the default; the URL then
-says what is shown.
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?trees=`, `?vop=` or
+`?wtrees=` which the viewer does not know is said in a note over the panels and shown as the
+default; the URL then says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes

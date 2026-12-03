@@ -5,8 +5,8 @@
   panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
   opacity of the mesh's colours (the tissue's) and the lines over it
   (edges, the outlines of the tags), the same in every panel, where the view shows vessel trees
-  the trees shown (a check box with its swatch each) and their opacity, a fit of the view, and, under a
-  result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
+  the trees shown (a check box with its swatch each), whether whole, and their opacity, a fit of
+  the view, and, under a result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
   a row of its own. The colormap and the range of each panel are in its legend.
 -->
 <script setup lang="ts">
@@ -37,6 +37,7 @@ const contrast = defineModel<number>('contrast', { default: 1 })
 const slideOpacity = defineModel<number>('slideOpacity', { default: 1 })
 const treesShown = defineModel<string[]>('treesShown', { default: () => [] })
 const vesselOpacity = defineModel<number>('vesselOpacity', { default: 1 })
+const wholeTrees = defineModel<boolean>('wholeTrees', { default: false })
 /** The opacity of the tissue: of the mesh's colours (beside the slide's, the mesh's). */
 const tissueLabel = computed(() => (hasSlide.value ? 'Mesh opacity' : 'Tissue'))
 
@@ -333,6 +334,10 @@ function toggleTag(name: string, on: boolean): void {
           />
           <span class="swatch" :style="{ background: tree.colour }"></span>
           <span>{{ tree.label }}</span>
+        </label>
+        <label class="check" title="The trees beyond the mesh's box too">
+          <input v-model="wholeTrees" type="checkbox" />
+          <span>Whole trees</span>
         </label>
         <span class="slider-body">
           <input

@@ -25,7 +25,8 @@
 //
 // `vs_pick` and `fs_pick` draw a pick, as surface.wgsl does (renderer3d.ts): the depth of the
 // tube's point at the picked pixel (where it is, not where it is lifted to) and the id
-// `PICKED_VESSEL` plus the segment's index in the result's trees.
+// `PICKED_VESSEL` plus the segment's index in the result's trees, negated on a cap (tubes.ts
+// `seenVessel`).
 //
 // The positions are relative to the mesh's centre in f32 (um); a ray is traced from a point just
 // before the tube's bounding sphere, so that its numbers are of the tube's size, not the eye's
@@ -49,7 +50,7 @@ struct Uniforms {
   clip_side: f32,
   // the trees shown, bit k for tree k
   trees: u32,
-  // 1: the caps on the clip plane only
+  // 0: all; 1: the caps on the clip plane only; 2: all but those (drawn again over the cut face)
   caps_only: u32,
   // how far a cap is brought towards the eye, um
   lift: f32,
@@ -105,6 +106,8 @@ const QUAD = array<vec2f, 6>(
 // The quad for a tube whose axis is at most this cosine to the line of sight to its middle, and
 // whose axis is farther from the eye than this many of its radii; else the box. Its margin.
 const QUAD_SLOPE: f32 = 0.8;
+// the sine of the axis's angle to the line of sight at either end below which the box is drawn
+const QUAD_END_SLOPE: f32 = 0.3;
 const QUAD_DISTANCE: f32 = 4.0;
 const QUAD_MARGIN: f32 = 1.1;
 
@@ -113,6 +116,8 @@ struct Varyings {
   // the point of the box, per sample: each sample casts its own ray
   @location(0) @interpolate(perspective, sample) world: vec3f,
   @location(1) @interpolate(flat) tube: u32,
+  // what may cut the tube: bit 0 the box, bit 1 the clip plane (else its ray need not look)
+  @location(2) @interpolate(flat) cuts: u32,
 }
 
 fn vary(i: u32, k: u32) -> Varyings {
@@ -127,8 +132,24 @@ fn vary(i: u32, k: u32) -> Varyings {
     off = off || u.clip_side == 0.0 || min(t.a[a], t.b[a]) - r > u.clip_position ||
       max(t.a[a], t.b[a]) + r < u.clip_position;
   }
+  // the tube's box against the mesh's and the clip's: what may cut it; all of it removed: none
+  let lo = min(t.a, t.b) - vec3f(r);
+  let hi = max(t.a, t.b) + vec3f(r);
+  if (any(lo < u.box_lo) || any(hi > u.box_hi)) {
+    out.cuts |= 1u;
+  }
+  if (u.clip_side != 0.0) {
+    let a = u.clip_axis;
+    let near_side = select(hi[a], lo[a], u.clip_side < 0.0);
+    let far_side = select(lo[a], hi[a], u.clip_side < 0.0);
+    // (x - position) side > 0 is removed: all of it, or some
+    off = off || (far_side - u.clip_position) * u.clip_side > 0.0;
+    if ((near_side - u.clip_position) * u.clip_side > 0.0) {
+      out.cuts |= 2u;
+    }
+  }
   if (off) {
-    // a tree not shown, or no cap: a point, no fragments
+    // a tree not shown, no cap, or all of it removed: a point, no fragments
     out.position = vec4f(2.0, 2.0, 2.0, 1.0);
     return out;
   }
@@ -148,7 +169,11 @@ fn vary(i: u32, k: u32) -> Varyings {
   // the nearest point of the axis to the eye, and the eye's distance from it
   let s = clamp(dot(u.eye - t.a, e), 0.0, length_);
   let near = length(t.a + e * s - u.eye);
-  if (u.boxes == 0u && length_ > 0.0 && along_eye < QUAD_SLOPE && near > QUAD_DISTANCE * r) {
+  // the sine of the axis's angle to the line of sight at either end: an end seen end-on, the box
+  let slope_a = length(cross(e, normalize(t.a - u.eye)));
+  let slope_b = length(cross(e, normalize(t.b - u.eye)));
+  let aside = along_eye < QUAD_SLOPE && min(slope_a, slope_b) >= QUAD_END_SLOPE;
+  if (u.boxes == 0u && length_ > 0.0 && aside && near > QUAD_DISTANCE * r) {
     if (i >= 6u) {
       out.position = vec4f(2.0, 2.0, 2.0, 1.0);
       return out;
@@ -156,8 +181,6 @@ fn vary(i: u32, k: u32) -> Varyings {
     // widened for the perspective (a ball of r at the distance d spans asin(r / d)), and along
     // the axis for its slope to the line of sight at either end
     let k = QUAD_MARGIN / sqrt(1.0 - (r / near) * (r / near));
-    let slope_a = max(length(cross(e, normalize(t.a - u.eye))), 0.3);
-    let slope_b = max(length(cross(e, normalize(t.b - u.eye))), 0.3);
     let n = normalize(cross(e, toward));
     let q = QUAD[i];
     let end = select(t.a - e * (r * k / slope_a), t.b + e * (r * k / slope_b), q.x > 0.0);
@@ -279,8 +302,8 @@ struct Hit {
 
 const MISSED: f32 = -1e29;
 
-// What the ray of the eye through `world` sees of tube `k`.
-fn trace(world: vec3f, k: u32) -> Hit {
+// What the ray of the eye through `world` sees of tube `k`, which `cuts` may cut (`Varyings`).
+fn trace(world: vec3f, k: u32, cuts: u32) -> Hit {
   var out = Hit(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u, false);
   let t = tubes[k];
   let rd = normalize(world - u.eye);
@@ -301,7 +324,7 @@ fn trace(world: vec3f, k: u32) -> Hit {
   var lo_cap = 0u;
   var lo_normal = vec3f(0.0);
   var hi = far;
-  for (var a = 0u; a < 3u; a++) {
+  for (var a = 0u; a < select(0u, 3u, (cuts & 1u) != 0u); a++) {
     let below = u.box_lo[a] - ro[a];
     let above = u.box_hi[a] - ro[a];
     if (abs(rd[a]) < 1e-12) {
@@ -322,7 +345,7 @@ fn trace(world: vec3f, k: u32) -> Hit {
       }
     }
   }
-  if (u.clip_side != 0.0) {
+  if ((cuts & 2u) != 0u) {
     let a = u.clip_axis;
     let rate = rd[a] * u.clip_side;
     let at = (ro[a] - u.clip_position) * u.clip_side;
@@ -395,8 +418,8 @@ fn drawn_depth(hit: Hit, position: vec4f) -> f32 {
 
 // what a tube's sample shows, or none (`caps_only`: the caps on the clip plane only)
 fn shown(in: Varyings) -> Hit {
-  var hit = trace(in.world, in.tube);
-  if (u.caps_only == 1u && hit.cap != 1u) {
+  var hit = trace(in.world, in.tube, in.cuts);
+  if ((u.caps_only == 1u && hit.cap != 1u) || (u.caps_only == 2u && hit.cap == 1u)) {
     hit.seen = false;
   }
   return hit;
@@ -439,6 +462,7 @@ fn fs_pick(in: Varyings) -> Picked {
   if (!hit.seen) {
     discard;
   }
-  let segment = f32(tubes[in.tube].segment);
-  return Picked(depth_of(hit.drawn), vec2f(depth_of(hit.point), PICKED_VESSEL + segment));
+  // a cap's id negated: it is drawn nearer than where it is, by `lift`
+  let id = PICKED_VESSEL + f32(tubes[in.tube].segment);
+  return Picked(depth_of(hit.drawn), vec2f(depth_of(hit.point), select(id, -id, hit.cap != 0u)));
 }
