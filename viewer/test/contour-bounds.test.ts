@@ -1,15 +1,27 @@
-// The sizes of the GPU's buffers of the pressure lines (src/gpu3d/contour-pass.ts): never short
+// The sizes of the GPU's buffers of the pressure lines (src/gpu3d/contour-bounds.ts): never short
 // of the segments the reference (contours.ts `marchTriangles`) finds, on the cut (per slot, the
 // most levels across a tetrahedron, twice) and on the boundary; and the values as the GPU takes
 // them, less the lowest.
 import { describe, expect, it } from 'vitest'
 import { box3dMesh } from '../scripts/fixture-result'
 import { surfaceOf } from '../src/gpu3d/boundary'
-import { fieldInputs, mostAcrossTet, mostOnTriangles } from '../src/gpu3d/contour-pass'
+import {
+  fieldInputs,
+  mostOnTriangles,
+  mostWithin,
+  widestTetSpan,
+} from '../src/gpu3d/contour-bounds'
 import { CONTOUR_TOL, contourLevels, marchTriangles, niceLevels } from '../src/ui/pressure-levels'
 import { sliceTets, sliceValues } from '../src/slice/slice'
 
 const box = box3dMesh(5)
+/** The most levels across a tetrahedron, as the GPU's span gives it (`tet_spans`). */
+const mostAcrossTet = (
+  cells: Uint32Array,
+  values: Float64Array,
+  levels: readonly number[],
+  tol: number,
+) => mostWithin(widestTetSpan(cells, values), levels, tol)
 const valuesOf = (p: (x: number, y: number, z: number) => number) =>
   Float64Array.from({ length: box.vertices.length / 3 }, (_, v) => {
     const [x = 0, y = 0, z = 0] = box.vertices.subarray(3 * v, 3 * v + 3)
@@ -61,6 +73,7 @@ describe('the buffers of the pressure lines', () => {
   }
 
   it('the most levels across a tetrahedron: those within its widest span', () => {
+    expect(widestTetSpan(Uint32Array.of(0, 1, 2, 3), Float64Array.of(3, 9, 4, 1))).toBe(8)
     // the widest tetrahedron spans 250, which three levels 100 apart fit in (100 to 350)
     const cells = Uint32Array.of(0, 1, 2, 3, 0, 1, 2, 4)
     const values = Float64Array.of(0, 10, 20, 250, 30)

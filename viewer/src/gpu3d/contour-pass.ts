@@ -1,16 +1,24 @@
 // The pressure lines of a renderer of the 3D view on the GPU (shaders/contour.wgsl, the steps of
-// ui/pressure-levels.ts `marchTriangles`): on the boundary surface, extracted once, and on the cut face,
-// extracted again whenever the slicer's slice is a new one (a move of the clip, or the slicer's
-// buffers grown), never for a frame which only turns the view. The extraction is a compute pass
-// in the command encoder of the frame which draws the lines, before its render pass: no read-back,
-// nothing on the main thread but a few uniforms.
+// ui/pressure-levels.ts `marchTriangles`): on the boundary surface, extracted once, and on the cut
+// face, extracted again whenever the slicer's slice is a new one (a move of the clip, or the
+// slicer's buffers grown), never for a frame which only turns the view. The extraction is a
+// compute pass in the command encoder of the frame which draws the lines, before its render pass:
+// no read-back, nothing on the main thread but a few uniforms.
 //
 // The lines are appended into buffers sized for the most segments there can be, so that they
 // never fall short: on the surface, the levels which may cross each of its triangles (counted
-// once, on the CPU, by the values at their corners); on the cut, twice (a slot's two triangles)
-// the most levels which may cross a tetrahedron, per slot of the slice. The line pass draws them
-// indirectly, as many as the GPU appended (lines3d.ts): the surface's on the faces they lie on
-// (`edges`, two-sided as a border edge), the cut's lifted onto the plane (`lifted`).
+// once, on the CPU, by the values at their corners: contour-bounds.ts); on the
+// cut, twice (a slot's two triangles) the most levels within the widest span of the values over
+// one tetrahedron, per slot of the slice. That span is found on the GPU (`tet_spans`, an atomic max
+// over the tetrahedra, one read), once per mesh and field: until it is back the cut's lines are
+// not drawn (`cutPending`; the renderer's frames then serve no request) and `onBound` says when
+// they can be. The line pass draws them indirectly, as many as the GPU appended (lines3d.ts): the
+// surface's on the faces they lie on (`edges`, two-sided as a border edge), the cut's lifted onto
+// the plane (`lifted`). Over the volume's cloud they are faint, in the page's ink (`setInk`).
+//
+// An edge whose two vertices lie on a level is drawn once, as ui/pressure-levels.ts draws it: a
+// first pass claims it in a hash table (the first triangle on it whose third vertex is above, and
+// the first whose third is below), the second draws it from the triangle named.
 //
 // The values go to the GPU in f32 less the lowest, so that a level and the values about it keep
 // the digits that tell them apart; a value within the tolerance of a level is on it
@@ -20,9 +28,10 @@ import type { LineStyle } from '../gpu/line-pass'
 import type { GpuSlicer } from '../slice/gpu-slice'
 import type { Mesh } from '../source/types'
 import type { Surface } from './boundary'
-import { CONTOUR_TOL, levelsCrossing } from '../ui/pressure-levels'
-import { FAINT_PRESSURE_LINE_STYLES, PRESSURE_LINE_STYLES } from './contours'
-import type { Line3dFrame, Line3dLayer, Line3dPass } from './lines3d'
+import { CONTOUR_TOL } from '../ui/pressure-levels'
+import { fieldInputs, mostOnTriangles, mostWithin } from './contour-bounds'
+import { DEFAULT_INK, faintPressureLineStyle, PRESSURE_LINE_STYLES } from './contours'
+import type { Line3dFrame, Line3dLayer, Line3dPass, Line3dSegments } from './lines3d'
 import code from './shaders/contour.wgsl?raw'
 import type { GpuSurface } from './shared-surface'
 
@@ -33,19 +42,23 @@ export interface PressureField {
 }
 
 const WORKGROUP = 256
-/** What a missing value is uploaded as (slice.wgsl `MISSING_BELOW` and below). */
-const MISSING = -3e38
 /** The bytes of shaders/contour.wgsl's `Params`. */
-const PARAMS_BYTES = 16
+const PARAMS_BYTES = 32
 /** The fewest segments the cut's buffers are made for. */
 const CUT_LEAST = 1024
 
-/** The styles of a layer: the lines', then the faint ones of the volume mode. */
-const STYLES: readonly LineStyle[] = [...PRESSURE_LINE_STYLES, ...FAINT_PRESSURE_LINE_STYLES]
+/** The styles of a layer: the lines', then the faint one of the volume mode in the page's ink. */
+const stylesOf = (ink: readonly [number, number, number]): LineStyle[] => [
+  ...PRESSURE_LINE_STYLES,
+  faintPressureLineStyle(ink),
+]
 const SHOWN = PRESSURE_LINE_STYLES.map((_, k) => k)
-const FAINT = FAINT_PRESSURE_LINE_STYLES.map((_, k) => PRESSURE_LINE_STYLES.length + k)
+const FAINT = [PRESSURE_LINE_STYLES.length]
 
-type Pipelines = Record<'cut' | 'surface' | 'finish', GPUComputePipeline>
+type Pipelines = Record<
+  'cut' | 'cutClaims' | 'surface' | 'surfaceClaims' | 'finish' | 'spans',
+  GPUComputePipeline
+>
 
 const compiled = new WeakMap<GPUDevice, Pipelines>()
 
@@ -70,104 +83,26 @@ function pipelinesOf(device: GPUDevice): Pipelines {
       })
     made = {
       cut: pipeline('cut_lines'),
+      cutClaims: pipeline('cut_claims'),
       surface: pipeline('surface_lines'),
+      surfaceClaims: pipeline('surface_claims'),
       finish: pipeline('finish'),
+      spans: pipeline('tet_spans'),
     }
     compiled.set(device, made)
   }
   return made
 }
 
-/**
- * The lowest and highest finite value of `values`, and the values less the lowest in f32 (a
- * missing one as `MISSING`).
- */
-export function fieldInputs(values: Float64Array): {
-  lo: number
-  hi: number
-  inputs: Float32Array<ArrayBuffer>
-} {
-  let lo = Infinity
-  let hi = -Infinity
-  for (const v of values) {
-    if (!Number.isFinite(v)) continue
-    if (v < lo) lo = v
-    if (v > hi) hi = v
-  }
-  const inputs = new Float32Array(values.length)
-  for (let k = 0; k < values.length; k++) {
-    const v = values[k] ?? NaN
-    inputs[k] = Number.isFinite(v) ? v - lo : MISSING
-  }
-  return { lo, hi, inputs }
-}
+/** The widest span over a tetrahedron of each mesh and field, as the GPU found it (once). */
+const widestOf = new WeakMap<Uint32Array, WeakMap<Float64Array, Promise<number>>>()
 
 /**
- * The most of the ascending `levels` which may cross one tetrahedron of `cells` (`[N, 4]`) of
- * the values `values` (`[V]`): the most levels within any span as wide as the widest of a
- * tetrahedron (and `tol` either side).
+ * The entries of the table of the edges on a level of `triangles` triangles: a power of two at
+ * least twice their count (each has three edges, each but the border's shared by two).
  */
-export function mostAcrossTet(
-  cells: Uint32Array,
-  values: Float64Array,
-  levels: readonly number[],
-  tol: number,
-): number {
-  let widest = 0
-  for (let c = 0; c + 3 < cells.length; c += 4) {
-    const a = values[cells[c] ?? 0] ?? NaN
-    const b = values[cells[c + 1] ?? 0] ?? NaN
-    const d = values[cells[c + 2] ?? 0] ?? NaN
-    const e = values[cells[c + 3] ?? 0] ?? NaN
-    const span = Math.max(a, b, d, e) - Math.min(a, b, d, e)
-    // NaN (a missing value) draws nothing
-    if (span > widest) widest = span
-  }
-  // constant tetrahedra (all on one side of every level) cross none
-  if (levels.length === 0 || widest === 0) return 0
-  // the most within a span of that width: one which starts at a level
-  let most = 0
-  for (const from of levels) most = Math.max(most, levelsCrossing(from, from + widest, levels, tol))
-  return most
-}
-
-/** `mostAcrossTet` of a mesh and a field, as found before (a pass over the tetrahedra). */
-const acrossTet = new WeakMap<
-  Uint32Array,
-  WeakMap<Float64Array, { levels: readonly number[]; tol: number; most: number }>
->()
-
-function mostAcrossTetOf(cells: Uint32Array, field: PressureField, tol: number): number {
-  let byField = acrossTet.get(cells)
-  if (!byField) acrossTet.set(cells, (byField = new WeakMap()))
-  const known = byField.get(field.pressure)
-  if (known?.tol === tol && known.levels === field.levels) return known.most
-  const most = mostAcrossTet(cells, field.pressure, field.levels, tol)
-  byField.set(field.pressure, { levels: field.levels, tol, most })
-  return most
-}
-
-/**
- * The most segments of the ascending `levels` on the first `count` of `triangles` (`[T, 3]`):
- * per triangle, the levels its values span (and `tol` either side).
- */
-export function mostOnTriangles(
-  triangles: Uint32Array,
-  count: number,
-  values: Float64Array,
-  levels: readonly number[],
-  tol: number,
-): number {
-  let total = 0
-  for (let t = 0; t < count; t++) {
-    const a = values[triangles[3 * t] ?? 0] ?? NaN
-    const b = values[triangles[3 * t + 1] ?? 0] ?? NaN
-    const c = values[triangles[3 * t + 2] ?? 0] ?? NaN
-    const lo = Math.min(a, b, c)
-    const hi = Math.max(a, b, c)
-    if (hi > lo) total += levelsCrossing(lo, hi, levels, tol)
-  }
-  return total
+function tableOf(triangles: number): number {
+  return pow2(Math.max(64, 2 * triangles))
 }
 
 /** The smallest power of two at least `n`. */
@@ -180,21 +115,25 @@ interface CutLines {
   points: GPUBuffer
   identity: GPUBuffer
   args: GPUBuffer
+  segments: Line3dSegments
   layer: Line3dLayer
-  /** The bind group, on the slicer's buffers of `version`. */
-  group?: { version: number; bind: GPUBindGroup } | undefined
+  /** The bind groups (claims, lines), on the slicer's buffers of `version`. */
+  group?: { version: number; claim: GPUBindGroup; bind: GPUBindGroup } | undefined
   finish: GPUBindGroup
   /** The slice the lines are of: the slicer's generation and version then. */
   of?: { generation: number; version: number } | undefined
+  /** The table of the edges on a level, of `entries` entries, for the slots of its version. */
+  claims?: { buffer: GPUBuffer; entries: number } | undefined
 }
 
 interface SurfaceLines {
   buffers: GPUBuffer[]
   args: GPUBuffer
+  segments: Line3dSegments
   layer: Line3dLayer
   /** Extracted: the lines are there. */
   done: boolean
-  extract: (pass: GPUComputePassEncoder) => void
+  extract: (encoder: GPUCommandEncoder) => void
 }
 
 /** The pressure lines of a renderer: on its slicer's cut, and on the surface once it is found. */
@@ -206,8 +145,18 @@ export class PressureLines {
   private readonly levelCount: number
   /** The tolerance of a level, in the values' units. */
   private readonly tol: number
-  /** The most segments of one slot of the cut. */
-  private readonly perSlot: number
+  /**
+   * The most segments of one slot of the cut, once the widest span over a tetrahedron is back from
+   * the GPU (until then the cut's lines are not drawn).
+   */
+  private perSlot: number | undefined
+  /** The page's ink, which the faint lines take; their styles. */
+  private styles: LineStyle[]
+  private destroyed = false
+  /** The widest span of the values over a tetrahedron, as the GPU found it. */
+  private widestFound: number | undefined
+  /** Settles once the cut's lines can be drawn (the span back from the GPU, or failed). */
+  readonly bound: Promise<void>
   private readonly cutParams: GPUBuffer
   private readonly surfaceParams: GPUBuffer
   private cut: CutLines | undefined
@@ -219,9 +168,16 @@ export class PressureLines {
     mesh: Pick<Mesh, 'cells'>,
     field: PressureField,
     surface?: { cpu: Surface; gpu: GpuSurface },
+    options: {
+      /** The page's ink (0 to 1), of the faint lines. */
+      ink?: readonly [number, number, number] | undefined
+      /** Called once the cut's lines can be drawn: a frame then draws them. */
+      onBound?: (() => void) | undefined
+    } = {},
   ) {
     const { device } = lines
     this.device = device
+    this.styles = stylesOf(options.ink ?? DEFAULT_INK)
     this.pipelines = pipelinesOf(device)
     const { lo, hi, inputs } = fieldInputs(field.pressure)
     const span = hi > lo ? hi - lo : 0
@@ -240,9 +196,8 @@ export class PressureLines {
     }
     this.field = store('contour field', inputs)
     this.levels = store('contour levels', levels)
-    // the bounds of the CPU on f64, widened by twice the tolerance (the GPU's f32 within it)
+    // the bounds, widened by twice the tolerance (the GPU's f32 within it)
     const widen = 2 * this.tol
-    this.perSlot = this.levelCount > 0 ? 2 * mostAcrossTetOf(mesh.cells, field, widen) : 0
     const uniform = (label: string) =>
       device.createBuffer({
         label,
@@ -256,6 +211,46 @@ export class PressureLines {
       const most = mostOnTriangles(cpu.triangles, cpu.boundary, field.pressure, field.levels, widen)
       this.surface = this.surfaceLines(gpu, cpu.boundary, most)
     }
+    this.bound =
+      this.levelCount > 0
+        ? this.widest(mesh.cells, field.pressure).then(
+            (widest) => {
+              if (this.destroyed) return
+              this.widestFound = widest
+              this.perSlot = 2 * mostWithin(widest, field.levels, widen)
+              options.onBound?.()
+            },
+            () => {
+              // the device went (its loss rebuilds the lines) or this did: no cut's lines
+            },
+          )
+        : Promise.resolve()
+  }
+
+  /** The widest span of the values over a tetrahedron, as the GPU found it (for checks). */
+  async widestSpan(): Promise<number | undefined> {
+    await this.bound
+    return this.widestFound
+  }
+
+  /** Whether the cut's lines wait for their bound from the GPU: a frame then draws none. */
+  cutPending(): boolean {
+    return this.levelCount > 0 && this.perSlot === undefined
+  }
+
+  /** The page's ink (0 to 1), which the faint lines of the volume mode take. */
+  setInk(ink: readonly [number, number, number]): void {
+    const faint = faintPressureLineStyle(ink)
+    if (faint.colour.every((v, k) => v === this.styles[FAINT[0] ?? 0]?.colour[k])) return
+    this.styles = stylesOf(ink)
+    if (this.surface) {
+      this.surface.layer.destroy()
+      this.surface.layer = this.lines.layer(this.surface.segments, this.styles)
+    }
+    if (this.cut) {
+      this.cut.layer.destroy()
+      this.cut.layer = this.lines.layer(this.cut.segments, this.styles)
+    }
   }
 
   /**
@@ -266,18 +261,15 @@ export class PressureLines {
   extract(encoder: GPUCommandEncoder, cut: boolean): void {
     const surface = this.surface && !this.surface.done ? this.surface : undefined
     const slice = cut && this.levelCount > 0 ? this.cutToExtract() : undefined
-    if (!surface && !slice) return
-    const pass = encoder.beginComputePass({ label: 'pressure lines' })
     if (surface) {
-      surface.extract(pass)
+      surface.extract(encoder)
       surface.done = true
       extractions.surface++
     }
     if (slice) {
-      slice(pass)
+      slice(encoder)
       extractions.cut++
     }
-    pass.end()
   }
 
   /** Draws the surface's lines (faint in the volume mode), each style in turn. */
@@ -336,6 +328,7 @@ export class PressureLines {
   }
 
   destroy(): void {
+    this.destroyed = true
     this.dropCut()
     if (this.surface) {
       this.surface.layer.destroy()
@@ -369,17 +362,29 @@ export class PressureLines {
     // read by a style which fades by the faces' sizes, which these have none of
     const sizes = make('contour surface sizes', 16)
     const args = this.argsBuffer('contour surface args')
-    const layer = this.lines.layer(
-      {
-        kind: 'edges',
-        positions: points,
-        edges: { segments, faces, sizes, count: capacity },
-        triangles: corners,
-        args,
-      },
-      STYLES,
-    )
+    const drawn: Line3dSegments = {
+      kind: 'edges',
+      positions: points,
+      edges: { segments, faces, sizes, count: capacity },
+      triangles: corners,
+      args,
+    }
+    const layer = this.lines.layer(drawn, this.styles)
     const pipelines = this.pipelines
+    const entries = tableOf(count)
+    const claims = device.createBuffer({
+      label: 'contour surface claims',
+      size: 12 * entries,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+    const claim = this.bind(pipelines.surfaceClaims, [
+      [0, this.surfaceParams],
+      [1, this.field],
+      [2, this.levels],
+      [7, this.slicer.coords],
+      [8, gpu.triangles],
+      [15, claims],
+    ])
     const bind = this.bind(pipelines.surface, [
       [0, this.surfaceParams],
       [1, this.field],
@@ -388,22 +393,28 @@ export class PressureLines {
       [7, this.slicer.coords],
       [8, gpu.triangles],
       [9, points],
+      [15, claims],
     ])
     const finish = this.bind(pipelines.finish, [
       [0, this.surfaceParams],
       [3, args],
     ])
-    const extract = (pass: GPUComputePassEncoder) => {
-      this.device.queue.writeBuffer(this.surfaceParams, 0, this.params(count, capacity))
+    const extract = (encoder: GPUCommandEncoder) => {
+      this.device.queue.writeBuffer(this.surfaceParams, 0, this.params(count, capacity, entries))
       this.device.queue.writeBuffer(args, 0, Uint32Array.of(12, 0, 0, 0, 0))
+      encoder.clearBuffer(claims)
+      const pass = encoder.beginComputePass({ label: 'pressure lines of the surface' })
+      this.dispatch(pass, pipelines.surfaceClaims, claim, count)
       this.dispatch(pass, pipelines.surface, bind, count)
       pass.setPipeline(pipelines.finish)
       pass.setBindGroup(0, finish)
       pass.dispatchWorkgroups(1)
+      pass.end()
     }
     return {
-      buffers: [points, segments, faces, corners, sizes],
+      buffers: [points, segments, faces, corners, sizes, claims],
       args,
+      segments: drawn,
       layer,
       done: false,
       extract,
@@ -411,19 +422,41 @@ export class PressureLines {
   }
 
   /** The extraction of the cut's lines, when the slice they are of is not the slicer's now. */
-  private cutToExtract(): ((pass: GPUComputePassEncoder) => void) | undefined {
+  private cutToExtract(): ((encoder: GPUCommandEncoder) => void) | undefined {
     const { slicer } = this
     const { generation, version, slots } = slicer
     if (this.cut?.of?.generation === generation && this.cut.of.version === version) return
+    if (this.perSlot === undefined) return
     const need = Math.max(this.perSlot * slots, 1)
     if (!this.cut || this.cut.capacity < need) {
       this.dropCut()
       this.cut = this.cutLines(pow2(Math.max(need, CUT_LEAST)))
     }
     const cut = this.cut
+    // the table for the slots the slicer can hold (its triangles: two per slot)
+    const entries = tableOf(2 * slicer.capacity)
+    if (!cut.claims || cut.claims.entries < entries) {
+      cut.claims?.buffer.destroy()
+      const buffer = this.device.createBuffer({
+        label: 'contour cut claims',
+        size: 12 * entries,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      cut.claims = { buffer, entries }
+      cut.group = undefined
+    }
+    const claims = cut.claims
     if (cut.group?.version !== version) {
       cut.group = {
         version,
+        claim: this.bind(this.pipelines.cutClaims, [
+          [0, this.cutParams],
+          [1, this.field],
+          [2, this.levels],
+          [4, slicer.positions],
+          [5, slicer.samples],
+          [15, claims.buffer],
+        ]),
         bind: this.bind(this.pipelines.cut, [
           [0, this.cutParams],
           [1, this.field],
@@ -432,18 +465,25 @@ export class PressureLines {
           [4, slicer.positions],
           [5, slicer.samples],
           [6, cut.points],
+          [15, claims.buffer],
         ]),
       }
     }
-    const bind = cut.group.bind
+    const { bind, claim } = cut.group
     cut.of = { generation, version }
-    return (pass) => {
-      this.device.queue.writeBuffer(this.cutParams, 0, this.params(slots, cut.capacity))
+    return (encoder) => {
+      const params = this.params(slots, cut.capacity, claims.entries)
+      this.device.queue.writeBuffer(this.cutParams, 0, params)
       this.device.queue.writeBuffer(cut.args, 0, Uint32Array.of(6, 0, 0, 0, 0))
-      this.dispatch(pass, this.pipelines.cut, bind, slots)
+      encoder.clearBuffer(claims.buffer)
+      const pass = encoder.beginComputePass({ label: 'pressure lines of the cut' })
+      // a triangle each, two per slot
+      this.dispatch(pass, this.pipelines.cutClaims, claim, 2 * slots)
+      this.dispatch(pass, this.pipelines.cut, bind, 2 * slots)
       pass.setPipeline(this.pipelines.finish)
       pass.setBindGroup(0, cut.finish)
       pass.dispatchWorkgroups(1)
+      pass.end()
     }
   }
 
@@ -464,18 +504,20 @@ export class PressureLines {
     })
     device.queue.writeBuffer(identity, 0, pairs)
     const args = this.argsBuffer('contour cut args')
-    const layer = this.lines.layer({ kind: 'lifted', positions: points, identity, args }, STYLES)
+    const segments: Line3dSegments = { kind: 'lifted', positions: points, identity, args }
+    const layer = this.lines.layer(segments, this.styles)
     const finish = this.bind(this.pipelines.finish, [
       [0, this.cutParams],
       [3, args],
     ])
-    return { capacity, points, identity, args, layer, finish }
+    return { capacity, points, identity, args, segments, layer, finish }
   }
 
   private dropCut(): void {
     if (!this.cut) return
     this.cut.layer.destroy()
     for (const buffer of [this.cut.points, this.cut.identity, this.cut.args]) buffer.destroy()
+    this.cut.claims?.buffer.destroy()
     this.cut = undefined
   }
 
@@ -492,13 +534,14 @@ export class PressureLines {
     })
   }
 
-  private params(count: number, capacity: number): ArrayBuffer {
+  private params(count: number, capacity: number, table = 0): ArrayBuffer {
     const data = new ArrayBuffer(PARAMS_BYTES)
     const u = new Uint32Array(data)
     u[0] = count
     u[1] = capacity
     u[2] = this.levelCount
     new Float32Array(data)[3] = this.tol
+    u[4] = table
     return data
   }
 
@@ -523,6 +566,56 @@ export class PressureLines {
     pass.setPipeline(pipeline)
     pass.setBindGroup(0, group)
     pass.dispatchWorkgroups(x, Math.ceil(groups / x))
+  }
+
+  /**
+   * The widest span of the field over a tetrahedron of `cells` (the slicer's), found on the GPU:
+   * an atomic max over the tetrahedra and one read; once per mesh and field (`widestOf`).
+   */
+  private widest(cells: Uint32Array, pressure: Float64Array): Promise<number> {
+    let byField = widestOf.get(cells)
+    if (!byField) widestOf.set(cells, (byField = new WeakMap()))
+    const known = byField.get(pressure)
+    if (known) return known
+    const { device, slicer } = this
+    const params = device.createBuffer({
+      label: 'contour spans params',
+      size: PARAMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    const widest = device.createBuffer({
+      label: 'contour widest span',
+      size: 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    })
+    device.queue.writeBuffer(params, 0, this.params(slicer.count, 0))
+    device.queue.writeBuffer(widest, 0, Uint32Array.of(0))
+    const encoder = device.createCommandEncoder({ label: 'contour spans' })
+    const pass = encoder.beginComputePass({ label: 'contour spans' })
+    const bind = this.bind(this.pipelines.spans, [
+      [0, params],
+      [1, this.field],
+      [13, slicer.cells],
+      [14, widest],
+    ])
+    this.dispatch(pass, this.pipelines.spans, bind, slicer.count)
+    pass.end()
+    device.queue.submit([encoder.finish()])
+    const found = this.copyOut(widest, 0, 4).then(
+      (bits) => {
+        params.destroy()
+        widest.destroy()
+        return new Float32Array(bits)[0] ?? 0
+      },
+      (error: unknown) => {
+        params.destroy()
+        widest.destroy()
+        byField.delete(pressure)
+        throw error
+      },
+    )
+    byField.set(pressure, found)
+    return found
   }
 
   private async copyOut(source: GPUBuffer, offset: number, bytes: number): Promise<ArrayBuffer> {

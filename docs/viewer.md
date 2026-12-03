@@ -238,13 +238,14 @@ instead of the part below. A 2D result has no switch.
   a wall inside the mesh while its checkbox draws the wall.
 - **Pressure lines.** Of a result with a perfusion, the checkbox **Pressure lines** of the Lines
   group draws the contour lines of its steady pressure (the P1 pressure per point, in Pa) on the
-  boundary surface and on the cut face, in every mode (faint over the volume's cloud): a thin white
-  line in a dark casing, about ten of them at round levels evenly spaced over the pressure's range
+  boundary surface and on the cut face, in every mode: a thin white line in a dark casing (over
+  the volume's cloud one faint line in the colour of the page's text), about ten of them at round levels evenly spaced over the pressure's range
   (multiples of 1, 2, 2.5 or 5 times a power of ten, strictly inside the range, so that a wall at
   the lowest or the highest pressure has none along it), whose spacing the legend says ("Pressure
   lines every 200 Pa"). A line lies at its level exactly: the pressure is linear in each
   tetrahedron, and the lines are its levels on the faces and the cut (marching triangles). A
-  region of a constant pressure draws none. The lines are found on the graphics device: those of
+  region of a constant pressure draws none inside it, and an edge lying on a level (a ridge, a
+  valley, a region's border) is drawn once. The lines are found on the graphics device: those of
   the surface once, those of the cut again whenever the clip moves, never while the view turns.
 - **Points.** The probe reads the point of the surface or the cut face under the resting cursor; a
   click pins that point (also at opacity 0), whose time course is that of the 3D point as on the

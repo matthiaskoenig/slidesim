@@ -19,6 +19,9 @@ export interface LinesRead {
   asked: { cut: number; surface: number }
   /** The slots of the slice. */
   slots: number
+  /** The slice's points, `[4 slots, 2]` in um of the plane's axes, and the tetrahedron of each. */
+  points: number[]
+  tets: number[]
 }
 
 export interface ContoursHarness {
@@ -34,6 +37,8 @@ export interface ContoursHarness {
    * is the same one): the read shows the lines extracted before.
    */
   slice(axis: Axis, position: number): Promise<LinesRead>
+  /** The widest span of the pressure over a tetrahedron, as the GPU found it. */
+  widest(): Promise<number | undefined>
   /** The extractions dispatched on the page (`contourExtractions`). */
   extractions(): { surface: number; cut: number }
 }
@@ -88,12 +93,15 @@ window.contours = {
   async slice(axis, position) {
     if (!slicer || !lines || !device) throw new Error('load a mesh first')
     // as a frame: sliced when the plane is not the one settled
+    // as a frame of the cut: once the bound of its lines is back from the GPU
+    await lines.bound
     const plane = { axis, position }
     const slots = slicer.isAt(plane) ? slicer.slots : await slicer.sliceTo(plane)
     const encoder = device.createCommandEncoder({ label: 'contours harness' })
     lines.extract(encoder, true)
     device.queue.submit([encoder.finish()])
     const read = await lines.read()
+    const cut = await slicer.read()
     const centre = planeCentre(slicer.centre, axis)
     const [cx, cy, cz] = slicer.centre
     return {
@@ -101,9 +109,15 @@ window.contours = {
       surface: Array.from(read.surface, (v, k) => v + ([cx, cy, cz][k % 3] ?? 0)),
       asked: read.asked,
       slots,
+      points: absolute(cut.points, centre, axis),
+      tets: Array.from(cut.tets),
     }
   },
   extractions() {
     return contourExtractions()
+  },
+  async widest() {
+    if (!lines) throw new Error('load a mesh first')
+    return lines.widestSpan()
   },
 }

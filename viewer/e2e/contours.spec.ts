@@ -23,6 +23,7 @@ import { PNG } from 'pngjs'
 import { BOX3D_SIDE, box3dMesh, fixtureBox3d, flowPressure } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { surfaceOf } from '../src/gpu3d/boundary'
+import { widestTetSpan } from '../src/gpu3d/contour-bounds'
 import { parseOrbit, project, type Orbit } from '../src/gpu3d/orbit'
 import { CONTOUR_TOL, contourLevels, marchTriangles } from '../src/ui/pressure-levels'
 import { sliceTets, sliceValues, planeAxes } from '../src/slice/slice'
@@ -270,24 +271,93 @@ test('a pressure constant over a region: no line in it, one along its border on 
     expect(read.cut.length / 4).toBe(ref.length / 4)
     expect(read.cut.length).toBeGreaterThan(0)
   }
-  // a level on the constant regions' values: one line along the border of a region below its
-  // neighbours (on the level counts as below), not one per triangle; none on the highest value
+  // a level on the constant regions' values: one line along each border of a region (an edge on
+  // the level drawn once), not one per triangle, none inside it
   const onWalls = [300, 500, 700]
   await load(page, box, pressure, onWalls)
   const read = await slice(page, 2, 300)
   const cut = byLevel(read.cut, 2, onWalls, ([x = 0]) => p(x))
-  // x = 200 (the border of the region at 300 Pa) and x = 300 (500 Pa) across the box
+  // x = 200 (the border of the region at 300 Pa), x = 300 (500 Pa) and x = 400 (the border of
+  // the region at 700 Pa, beside values below it) across the box
   expect(cut.off).toBeLessThan(OFF_PA)
-  expect(cut.length[0]).toBeCloseTo(L, 2)
-  expect(cut.length[1]).toBeCloseTo(L, 2)
-  expect(cut.length[2]).toBe(0)
+  for (const length of cut.length) expect(length).toBeCloseTo(L, 2)
   const surface = byLevel(read.surface, 3, onWalls, ([x = 0]) => p(x))
   const sref = byLevel(cpuSurface(box, pressure, onWalls), 3, onWalls, ([x = 0]) => p(x))
   expectLengths(surface.length, sref.length, LENGTH_TOL)
-  // round the box, on its four faces across x: 4 L
-  expect(surface.length[0]).toBeCloseTo(4 * L, 1)
-  expect(surface.length[1]).toBeCloseTo(4 * L, 1)
-  expect(surface.length[2]).toBe(0)
+  // round the box, on its four faces across x: 4 L, each edge once (the reference's count)
+  for (const length of surface.length) expect(length).toBeCloseTo(4 * L, 1)
+  expect(read.surface.length / 6).toBe(cpuSurface(box, pressure, onWalls).length / 6)
+})
+
+/** The P1 value of `pressure` at `x` in tetrahedron `c` of `box` (barycentric, f64). */
+function p1At(box: Box, pressure: Float64Array, c: number, x: readonly number[]): number {
+  const v = [0, 1, 2, 3].map((k) => box.cells[4 * c + k] ?? 0)
+  const at = (i: number) => [0, 1, 2].map((a) => box.vertices[3 * (v[i] ?? 0) + a] ?? 0)
+  const [a = [], b = [], d = [], e = []] = [0, 1, 2, 3].map(at)
+  const sub = (p: number[], q: number[]) => p.map((u, k) => u - (q[k] ?? 0))
+  const det = (p: number[], q: number[], r: number[]) =>
+    (p[0] ?? 0) * ((q[1] ?? 0) * (r[2] ?? 0) - (q[2] ?? 0) * (r[1] ?? 0)) -
+    (p[1] ?? 0) * ((q[0] ?? 0) * (r[2] ?? 0) - (q[2] ?? 0) * (r[0] ?? 0)) +
+    (p[2] ?? 0) * ((q[0] ?? 0) * (r[1] ?? 0) - (q[1] ?? 0) * (r[0] ?? 0))
+  const [ab, ad, ae, ax] = [sub(b, a), sub(d, a), sub(e, a), sub([...x], a)]
+  const whole = det(ab, ad, ae)
+  const l1 = det(ax, ad, ae) / whole
+  const l2 = det(ab, ax, ae) / whole
+  const l3 = det(ab, ad, ax) / whole
+  const f = v.map((i) => pressure[i] ?? NaN)
+  return (
+    (1 - l1 - l2 - l3) * (f[0] ?? NaN) +
+    l1 * (f[1] ?? NaN) +
+    l2 * (f[2] ?? NaN) +
+    l3 * (f[3] ?? NaN)
+  )
+}
+
+test('a curved pressure: as many segments as the reference, level by level', async ({ page }) => {
+  const box = box3dMesh(6, 6, 0.2)
+  const p = (x: number, y: number, z: number) =>
+    1000 + 300 * Math.sin(x / 97) + 200 * Math.cos(y / 71) + 0.3 * z * Math.sin(z / 150)
+  const pressure = field(box, p)
+  const { levels } = contourLevels(pressure) ?? { levels: [] }
+  expect(levels.length).toBeGreaterThanOrEqual(5)
+  const tol = CONTOUR_TOL * spanOf(pressure)
+  const surface = surfaceOf({ ...box, facets: [] })
+  const boundary = surface.triangles.subarray(0, 3 * surface.boundary)
+  // the widest span over a tetrahedron, by the GPU, which sizes the cut's buffers
+  await load(page, box, pressure, levels)
+  const widest = await page.evaluate(() => window.contours.widest())
+  expect(widest).toBeCloseTo(widestTetSpan(box.cells, pressure), 3)
+  // a level at a time: the GPU's segments of each counted against the reference's
+  for (const level of levels) {
+    await load(page, box, pressure, [level])
+    for (const [axis, position] of [
+      [2, 233.3],
+      [0, 301.7],
+    ] as const) {
+      const read = await slice(page, axis, position)
+      const at = `level ${String(level)}, ${'xyz'[axis] ?? ''} = ${String(position)}`
+      // the reference on the GPU's own slots (their triangles, the P1 values at their points)
+      const values = Float64Array.from({ length: 4 * read.slots }, (_, k) => {
+        const uw = read.points.slice(2 * k, 2 * k + 2)
+        return p1At(box, pressure, read.tets[Math.floor(k / 4)] ?? 0, onPlane(axis, position, uw))
+      })
+      const triangles = Uint32Array.from({ length: 6 * read.slots }, (_, k) => {
+        const s = Math.floor(k / 6)
+        return 4 * s + ([0, 1, 2, 0, 2, 3][k % 6] ?? 0)
+      })
+      const ref = marchTriangles(Float64Array.from(read.points), 2, triangles, values, [level], tol)
+      expect(read.cut.length / 4, at).toBe(ref.level.length)
+      const gpu = byLevel(read.cut, 2, [level], (uw) => p(...onPlane(axis, position, uw)))
+      const cpu = byLevel(ref.segments, 2, [level], (uw) => p(...onPlane(axis, position, uw)))
+      expectLengths(gpu.length, cpu.length, LENGTH_TOL)
+      if (axis === 2) {
+        const sref = marchTriangles(box.vertices, 3, boundary, pressure, [level], tol)
+        expect(read.surface.length / 6, `level ${String(level)} on the surface`).toBe(
+          sref.level.length,
+        )
+      }
+    }
+  }
 })
 
 test('the lines are extracted again for a new slice only, the surface once', async ({ page }) => {
