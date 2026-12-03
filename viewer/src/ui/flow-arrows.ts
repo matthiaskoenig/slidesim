@@ -134,7 +134,8 @@ export function arrowLegend(scale: ArrowScale, layout: ArrowLayout): ArrowLegend
       `v\u2080${NBSP}=${NBSP}${formatQuantity(scale.v0, 'um/s')}`,
     grid:
       layout === 'cut'
-        ? `One every ${formatQuantity(scale.spacing, 'um')} on the cut, along the velocity in its plane`
+        ? `One every ${formatQuantity(scale.spacing, 'um')} on the cut: the length of the speed ` +
+          'in its plane, the colour of the speed'
         : `One every ${formatQuantity(scale.spacing, 'um')} in the volume`,
   }
 }

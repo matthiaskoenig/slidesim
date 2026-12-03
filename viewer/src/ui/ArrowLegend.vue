@@ -2,8 +2,9 @@
   The legend of the flow arrows of the 3D view, as the 2D view's states its own: the colour bar of
   their speed (magma from 0.4 to 1, linear from 0 to the fastest speed of the mesh) with its ticks
   at 0, half the fastest and the fastest, the length's formula a·ln(1 + |v|/v₀) with its
-  constants, and the grid of the arrows (on the cut, along the velocity in its plane; or in the
-  volume). Without a scale (the speed 0 everywhere) it says there are none.
+  constants, and the grid of the arrows shown (on the cut: their length of the speed in the plane,
+  their colour of the whole speed; or in the volume). Without a scale (the speed 0 everywhere) it
+  says there are none.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'

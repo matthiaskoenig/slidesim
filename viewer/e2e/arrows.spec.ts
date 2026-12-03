@@ -1,11 +1,13 @@
 // The flow arrows of the 3D view (Chromium with WebGPU on SwiftShader): their controls (the
 // "Flow arrows" checkbox in the Lines group, the Arrows opacity slider, only in the 3D view of a
-// result with a perfusion) and the URL (`arrows=1`, `aop=`); on the cut face, as many as the grid
-// has, along the velocity in the plane, their lengths a ln(1 + |v| / v0) as the legend states;
-// none where the speed is 0 (the picture as without them); sparse 3D arrows in the volume and the
-// iso mode; found again when the clip moves, never for a turn. The arrows are the pixels which
-// differ from the picture without them. The stores are the 3D fixture with a velocity each test
-// knows (`fixtureBox3d`'s `velocity`).
+// result with a perfusion) and the URL (`arrows=1`, `aop=`); on the cut face along the velocity in
+// the plane, their lengths a ln(1 + |v| / v0) on the scale the legend states (that of the arrows
+// drawn: the grid of 10 um thinned to 24 px apart); none where the speed is 0 (the picture as
+// without them), nothing claimed where none is drawn (the kept side, opacity 0, the cutaway
+// without its clip); 3D arrows of the whole velocity in the volume and the iso mode, none on the
+// side the clip removes; found again when the clip moves, never for a turn or a zoom. The arrows
+// are the pixels which differ from the picture without them. The stores are the 3D fixture with a
+// velocity each test knows (`fixtureBox3d`'s `velocity`).
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +15,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import { BOX3D_SIDE, box3dMesh, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
-import { arrowScale, arrowSpacing, CUT_ARROWS, maxSpeed, VOLUME_ARROWS } from '../src/gpu3d/arrows'
+import { arrowScale, maxSpeed } from '../src/gpu3d/arrows'
 import { parseOrbit, project, type Vec3 } from '../src/gpu3d/orbit'
 import { box3 } from '../src/slice/plane'
 
@@ -27,6 +29,10 @@ const CANVAS3D = '.mesh-view3d canvas'
 const FROM_ABOVE = '300,300,300,-90,89.4,2400'
 /** From above, nearer: the box fills the canvas. */
 const NEAR_ABOVE = '300,300,300,-90,89.4,1300'
+/** From the side, level, along y: z upwards on the screen. */
+const SIDE = '300,300,300,-90,0,1600'
+/** From below the plane z = 300, on the side the clip keeps. */
+const FROM_BELOW = '300,300,300,-60,-40,2000'
 const SCENE = '3d:z:300:below'
 /** The shear: v = (G y_j, 0, 0) um/s, y_j the middle of the layer of cubes j along y. */
 const G = 0.02
@@ -93,11 +99,12 @@ async function drawn(page: Page, scene = SCENE): Promise<void> {
   await expect(viewer).toHaveAttribute('data-busy', 'false')
 }
 
-/** Waits until the panel's last frame drew `count` arrows (none: the arrows off). */
-async function arrowsDrawn(page: Page, count: number | undefined): Promise<void> {
+/** Waits until the panel's last frame drew arrows: `some`, none (0), or the arrows off. */
+async function arrowsDrawn(page: Page, drawn: 'some' | 0 | undefined): Promise<void> {
   const view = page.locator('.mesh-view3d')
-  if (count === undefined) await expect(view).not.toHaveAttribute('data-arrows', /./)
-  else await expect(view).toHaveAttribute('data-arrows', String(count), { timeout: 20_000 })
+  if (drawn === undefined) await expect(view).not.toHaveAttribute('data-arrows', /./)
+  else if (drawn === 0) await expect(view).toHaveAttribute('data-arrows', '0', { timeout: 20_000 })
+  else await expect(view).toHaveAttribute('data-arrows', /^[1-9]\d*$/, { timeout: 20_000 })
 }
 
 async function shot(page: Page): Promise<PNG> {
@@ -136,7 +143,7 @@ function along(mask: Uint8Array, width: number, dx: number, dy: number): number 
   return inside > 0 ? both / inside : 0
 }
 
-/** The canvas's px of `um` in the view `cam`, from above, and its px per um. */
+/** The canvas's px of `um` in the view `cam`, and its px per um about the box's centre. */
 async function screen(
   page: Page,
   cam = FROM_ABOVE,
@@ -153,15 +160,30 @@ async function screen(
   return { px, scale: Math.hypot(b[0] - a[0], b[1] - a[1]) / 200 }
 }
 
-/** The scale of the arrows of `store` in `layout` (on the plane z). */
-function scaleOf(store: keyof typeof VELOCITIES, layout: 'cut' | 'volume') {
+/** The screen's direction of `to` from the box's centre in `px`, 8 px long. */
+function dirOf(px: (um: Vec3) => [number, number], to: Vec3): [number, number] {
+  const [a, b] = [px([300, 300, 300]), px(to)]
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1])
+  return [(8 * (b[0] - a[0])) / d, (8 * (b[1] - a[1])) / d]
+}
+
+/** The fastest speed of `store`. */
+function fastestOf(store: keyof typeof VELOCITIES): number {
   const fn = VELOCITIES[store]
   const velocity = new Float64Array(BOX.centroids.length)
   for (let c = 0; c < velocity.length / 3; c++) {
     const [x = 0, y = 0, z = 0] = BOX.centroids.subarray(3 * c, 3 * c + 3)
     velocity.set(fn(x, y, z), 3 * c)
   }
-  return arrowScale(maxSpeed(velocity, 3), arrowSpacing(BOX_BOUNDS, layout, 2))
+  return maxSpeed(velocity, 3)
+}
+
+/** The legend's scale of the arrows drawn: its spacing, a and v0. */
+async function legendScale(page: Page): Promise<{ spacing: number; a: number; v0: number }> {
+  const legend = page.locator('.arrow-legend')
+  await expect(legend).toHaveAttribute('data-spacing', /./)
+  const read = async (name: string) => Number(await legend.getAttribute(`data-${name}`))
+  return { spacing: await read('spacing'), a: await read('a'), v0: await read('v0') }
 }
 
 test.describe('the flow arrows', () => {
@@ -184,18 +206,18 @@ test.describe('the flow arrows', () => {
     await expect(slider).toBeDisabled()
     await expect(page.locator('.arrow-legend')).toHaveCount(0)
     await check.check()
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     expect(new URL(page.url()).searchParams.get('arrows')).toBe('1')
     await expect(slider).toBeEnabled()
     await slider.fill('0.5')
-    await expect(page.locator('.control-arrows .slider-value')).toHaveText('50 %')
+    await expect(page.locator('.control-arrows .slider-value')).toHaveText('50\u00a0%')
     await expect.poll(() => new URL(page.url()).searchParams.get('aop')).toBe('0.5')
     // a reload shows the same
     await page.reload()
     await drawn(page)
     await expect(check).toBeChecked()
     await expect(slider).toHaveValue('0.5')
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     // off: out of the URL, no legend
     await check.uncheck()
     await arrowsDrawn(page, undefined)
@@ -222,75 +244,79 @@ test.describe('the flow arrows', () => {
       await open(page, store, cam)
       const off = await shot(page)
       const { px } = await screen(page)
-      /** The screen's direction of +x and +y, 8 px long. */
-      const dirOf = (to: Vec3): [number, number] => {
-        const [a, b] = [px([300, 300, 300]), px(to)]
-        const d = Math.hypot(b[0] - a[0], b[1] - a[1])
-        return [(8 * (b[0] - a[0])) / d, (8 * (b[1] - a[1])) / d]
-      }
-      const [xDir, yDir] = [dirOf([400, 300, 300]), dirOf([300, 400, 300])]
+      const [xDir, yDir] = [dirOf(px, [400, 300, 300]), dirOf(px, [300, 400, 300])]
       await open(page, store, `${cam}&arrows=1`)
-      await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+      await arrowsDrawn(page, 'some')
       const on = await shot(page)
       const mask = differ(on, off)
-      expect(count(mask)).toBeGreaterThan(CUT_ARROWS * CUT_ARROWS * 20)
+      expect(count(mask)).toBeGreaterThan(2000)
       const [inX, inY] = [along(mask, on.width, ...xDir), along(mask, on.width, ...yDir)]
       const [first, second] = store === 'alongx' ? [inX, inY] : [inY, inX]
       // along the velocity, the arrows go on; across it, they end
       expect(first).toBeGreaterThan(0.5)
       expect(first).toBeGreaterThan(2 * second)
-      // the legend states the scale: on the cut, the speed in the plane
-      const scale = scaleOf(store, 'cut')
-      if (!scale) throw new Error('no scale')
+      // the legend states the scale of the arrows drawn: a grid of 10 um 2^k, 24 px apart
+      const scale = await legendScale(page)
+      const { scale: pxPerUm } = await screen(page)
+      expect(Math.log2(scale.spacing / 10) % 1).toBe(0)
+      expect(scale.spacing * pxPerUm).toBeGreaterThanOrEqual(24 * 0.9)
+      expect((scale.spacing / 2) * pxPerUm).toBeLessThan(24 * 1.1)
+      const expected = arrowScale(fastestOf(store), scale.spacing)
+      expect(scale.a).toBe(expected?.a)
+      expect(scale.v0).toBe(expected?.v0)
       const legend = page.locator('.arrow-legend')
-      await expect(legend).toHaveAttribute('data-a', String(scale.a))
-      await expect(legend).toHaveAttribute('data-v0', String(scale.v0))
       await expect(legend).toHaveAttribute('data-layout', 'cut')
       await expect(legend).toContainText(
         /a\u00a0=\u00a0[\d.]+\u00a0µm, v\u2080\u00a0=\u00a0[\d.]+\u00a0µm\/s/,
       )
       await expect(legend).toContainText(
-        `One every ${(L / CUT_ARROWS).toFixed(1)}\u00a0µm on the cut`,
+        `One every ${scale.spacing.toFixed(1)}\u00a0µm on the cut: the length of the speed in ` +
+          'its plane, the colour of the speed',
       )
     }
   })
 
   test('a known shear: the lengths a ln(1 + |v| / v0)', async ({ page }) => {
+    // on the dark page through the cut face at opacity 0: every colour of the arrows shows
+    await page.emulateMedia({ colorScheme: 'dark' })
     const cam = `&cam=${NEAR_ABOVE}`
     await open(page, 'shear', cam)
+    const opacity = page.getByRole('slider', { name: 'Opacity', exact: true })
+    await opacity.fill('0')
+    await drawn(page)
     const off = await shot(page)
-    await open(page, 'shear', `${cam}&arrows=1`)
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await page.getByRole('checkbox', { name: 'Flow arrows' }).check()
+    await arrowsDrawn(page, 'some')
     const on = await shot(page)
     const mask = differ(on, off)
     const { px, scale: pxPerUm } = await screen(page, NEAR_ABOVE)
-    const scale = scaleOf('shear', 'cut')
-    if (!scale) throw new Error('no scale')
-    const spacing = scale.spacing
+    const { spacing, a, v0 } = await legendScale(page)
     // the arrows of a row of feet along x (x on the screen too): the longest run of the mask
-    // along the row's middle, the length of its arrows (all alike), to the antialiased tip
+    // along the rows of px about the row's middle (the arrows lie lifted over the plane, a px or
+    // two off it on the screen), the length of its arrows (all alike), to the antialiased tip
     const [x0, x1] = [px([0, 0, 300])[0], px([L, 0, 300])[0]]
     expect(Math.abs(x1 - x0)).toBeGreaterThan(400)
     const step = x1 > x0 ? 1 : -1
-    const last = CUT_ARROWS - 1
-    for (const row of [
-      0,
-      Math.round(last / 4),
-      Math.round(last / 2),
-      Math.round((3 * last) / 4),
-      last,
-    ]) {
-      const y = (row + 0.5) * spacing
-      const py = Math.round(px([L / 2, y, 300])[1])
+    let rows = 0
+    for (let y = spacing; y < L; y += spacing) {
+      // the feet on a border of the layers take either layer's velocity
+      if (y % H === 0) continue
+      const middle = Math.round(px([L / 2, y, 300])[1])
       let longest = 0
-      let run = 0
-      for (let x = Math.round(x0); x !== Math.round(x1); x += step) {
-        if (mask[x + on.width * py]) longest = Math.max(longest, ++run)
-        else run = 0
+      for (let py = middle - 2; py <= middle + 2; py++) {
+        let run = 0
+        for (let x = Math.round(x0); x !== Math.round(x1); x += step) {
+          if (mask[x + on.width * py]) longest = Math.max(longest, ++run)
+          else run = 0
+        }
       }
-      const expected = scale.a * Math.log1p((G * layer(y)) / scale.v0) * pxPerUm
-      expect(Math.abs(longest - expected)).toBeLessThanOrEqual(2.5)
+      const expected = a * Math.log1p((G * layer(y)) / v0) * pxPerUm
+      // within the antialiased px of the tip and the tail
+      const where = `y ${String(y)}: ${String(longest)} px, not ${String(expected)}`
+      expect(Math.abs(longest - expected), where).toBeLessThanOrEqual(3)
+      rows++
     }
+    expect(rows).toBeGreaterThan(5)
   })
 
   test('zero velocity draws no arrow: the picture as without them', async ({ page }) => {
@@ -309,44 +335,96 @@ test.describe('the flow arrows', () => {
     await open(page, 'alongx', cam)
     const off = await shot(page)
     await open(page, 'alongx', `${cam}&arrows=1`)
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     const opaque = await shot(page)
     await open(page, 'alongx', `${cam}&arrows=1&aop=0.5`)
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     const half = await shot(page)
     expect(count(differ(half, off))).toBeGreaterThan(0)
     expect(count(differ(half, opaque))).toBeGreaterThan(0)
     await open(page, 'alongx', `${cam}&arrows=1&aop=0`)
     await arrowsDrawn(page, 0)
     expect((await shot(page)).data.equals(off.data)).toBe(true)
+    // nothing claimed of arrows not drawn
+    await expect(page.locator('.arrow-legend')).toHaveCount(0)
+  })
+
+  test('none drawn nor claimed from the kept side or without the clip', async ({ page }) => {
+    // the cut face seen from the side the clip keeps: the body hides it
+    await open(page, 'alongx', `&cam=${FROM_BELOW}`)
+    const off = await shot(page)
+    await page.getByRole('checkbox', { name: 'Flow arrows' }).check()
+    await arrowsDrawn(page, 0)
+    expect((await shot(page)).data.equals(off.data)).toBe(true)
+    await expect(page.locator('.arrow-legend')).toHaveCount(0)
+    // the cutaway without its clip: none, said
+    await open(page, 'alongx', `&cam=${FROM_ABOVE}&arrows=1&clip=off`, '3d:off')
+    await arrowsDrawn(page, 0)
+    await expect(page.locator('.arrow-legend')).toHaveCount(0)
+    await expect(page.locator('.stage-notices')).toContainText(
+      'none in the cutaway without its clip',
+    )
   })
 
   for (const mode of ['volume', 'iso'] as const) {
-    test(`the ${mode} mode: sparse 3D arrows of the whole velocity`, async ({ page }) => {
-      const query = `&cam=${FROM_ABOVE}&mode=${mode}`
-      await open(page, 'alongx', query)
+    test(`the ${mode} mode: 3D arrows of the whole velocity, none on the removed side`, async ({
+      page,
+    }) => {
+      // four pages of the mode, each its first frame (its pipelines) and its arrows of the volume
+      test.setTimeout(180_000)
+      // from above, the clip keeping z below 100: a layer or two of the grid, one over the other
+      const above = `&cam=${FROM_ABOVE}&mode=${mode}&slice=z:100`
+      const scene = '3d:z:100:below'
       const view = page.locator('.mesh-view3d')
+      await open(page, 'alongx', above, scene)
+      await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+      const flat = await shot(page)
+      const { px } = await screen(page)
+      await open(page, 'alongx', `${above}&arrows=1`, scene)
+      await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+      await arrowsDrawn(page, 'some')
+      const seen = differ(await shot(page), flat)
+      expect(count(seen)).toBeGreaterThan(200)
+      // the whole velocity (2, 0, 0.5) seen from above: along x
+      const [inX, inY] = [
+        along(seen, flat.width, ...dirOf(px, [400, 300, 300])),
+        along(seen, flat.width, ...dirOf(px, [300, 400, 300])),
+      ]
+      expect(inX).toBeGreaterThan(0.5)
+      expect(inX).toBeGreaterThan(2 * inY)
+      const legend = page.locator('.arrow-legend')
+      await expect(legend).toHaveAttribute('data-layout', 'volume')
+      await expect(legend).toContainText(/One every [\d.]+\u00a0µm in the volume/)
+
+      // from the side, level (z upwards), the clip keeping z below 300: nothing above the plane
+      const side = `&cam=${SIDE}&mode=${mode}`
+      await open(page, 'alongx', side)
       await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
       const off = await shot(page)
-      await page.getByRole('checkbox', { name: 'Flow arrows' }).check()
-      await arrowsDrawn(page, VOLUME_ARROWS ** 3)
+      await open(page, 'alongx', `${side}&arrows=1`)
+      await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+      await arrowsDrawn(page, 'some')
       const on = await shot(page)
-      expect(count(differ(on, off))).toBeGreaterThan(100)
-      const scale = scaleOf('alongx', 'volume')
-      await expect(page.locator('.arrow-legend')).toHaveAttribute('data-layout', 'volume')
-      await expect(page.locator('.arrow-legend')).toHaveAttribute(
-        'data-spacing',
-        String(scale?.spacing),
-      )
-      await expect(page.locator('.arrow-legend')).toContainText(
-        `One every ${(L / VOLUME_ARROWS).toFixed(1)}\u00a0µm in the volume`,
-      )
+      const mask = differ(on, off)
+      const sideways = await screen(page, SIDE)
+      const top = Math.min(...[0, L].flatMap((x) => [0, L].map((y) => sideways.px([x, y, 300])[1])))
+      let below = 0
+      let over = 0
+      for (let y = 0; y < on.height; y++) {
+        for (let x = 0; x < on.width; x++) {
+          const m = mask[x + on.width * y] ?? 0
+          if (y < Math.floor(top) - 1) over += m
+          else below += m
+        }
+      }
+      expect(below).toBeGreaterThan(200)
+      expect(over).toBe(0)
     })
   }
 
-  test('found again when the clip moves, not when the view turns', async ({ page }) => {
+  test('found again when the clip moves, not when the view turns or zooms', async ({ page }) => {
     await open(page, 'shear', `&cam=${FROM_ABOVE}&arrows=1`)
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     const requests = () =>
       page.evaluate(async () => {
         const path = '/src/gpu3d/arrow-field.ts'
@@ -356,25 +434,25 @@ test.describe('the flow arrows', () => {
     const before = await requests()
     const canvas = page.locator(CANVAS3D)
     await canvas.focus()
-    const cam = page.locator('.mesh-view3d')
-    for (let k = 0; k < 5; k++) {
-      const was = await cam.getAttribute('data-cam')
-      await page.keyboard.press('ArrowLeft')
-      await expect(cam).not.toHaveAttribute('data-cam', was ?? '')
+    const view = page.locator('.mesh-view3d')
+    for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowUp', '+', '+', '+', '-']) {
+      const was = await view.getAttribute('data-cam')
+      await page.keyboard.press(key)
+      await expect(view).not.toHaveAttribute('data-cam', was ?? '')
     }
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     expect(await requests()).toBe(before)
     // the clip moved: found again for the new plane
     await page.goto(
       `/?result=${encodeURIComponent(url('shear'))}&view=3d&cam=${FROM_ABOVE}&arrows=1&slice=z:150`,
     )
     await drawn(page, '3d:z:150:below')
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     const slider = page.getByRole('slider', { name: 'Slice position' })
     const at = await requests()
     await slider.fill('200')
     await drawn(page, '3d:z:200:below')
-    await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+    await arrowsDrawn(page, 'some')
     expect(await requests()).toBe(at + 1)
   })
 })
@@ -406,13 +484,13 @@ for (const size of [
 
       test(`review_arrows_${name}`, async ({ page }, testInfo) => {
         await open(page, 'shear', '&arrows=1')
-        await arrowsDrawn(page, CUT_ARROWS * CUT_ARROWS)
+        await arrowsDrawn(page, 'some')
         await review(page, testInfo, `arrows-cut-${name}.png`)
         await open(page, 'shear', '&arrows=1&mode=volume&aop=0.8')
         await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-mode', 'volume', {
           timeout: 20_000,
         })
-        await arrowsDrawn(page, VOLUME_ARROWS ** 3)
+        await arrowsDrawn(page, 'some')
         await review(page, testInfo, `arrows-volume-${name}.png`)
       })
     })

@@ -1,26 +1,32 @@
 // The pass which draws the flow arrows of the 3D view (shaders/arrow.wgsl): a glyph (a shaft and
-// a head, `arrowGlyph`) instanced once per arrow of arrows.ts, depth tested and writing depth,
+// a head, `arrowGlyph`) instanced once per foot of arrows.ts, depth tested and writing depth,
 // its back faces culled (the glyph is closed, its triangles counterclockwise seen from outside),
 // so that a see-through arrow blends its near side alone. It owns its colormap texture (the
-// speed's, arrows.ts `SPEED_COLORMAP`), its uniforms and the buffer of the arrows given last.
+// speed's, arrows.ts `SPEED_COLORMAP`), its uniforms and the buffer of the feet given last, of
+// which a frame draws a prefix (those of the level of its zoom), their length of its scale.
 import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
-import { ARROW_FLOATS, SPEED_COLORMAP } from './arrows'
+import { ARROW_FLOATS, SPEED_COLORMAP, SPEED_SPAN, type ArrowScale } from './arrows'
 import shader from './shaders/arrow.wgsl?raw'
 import { DEPTH_FORMAT } from './surface-pass'
 
 /** The bytes of the uniforms of shaders/arrow.wgsl. */
-const UNIFORM_BYTES = 128
+const UNIFORM_BYTES = 144
 /** The sides of the glyph's shaft and head. */
 export const GLYPH_SIDES = 10
 /** The glyph's numbers a vertex: the station, the ring, cos, sin; the kind of its normal. */
 export const GLYPH_FLOATS = 5
-/** The numbers of an arrow on the device: the foot (relative to the centre), length, direction, place. */
-const INSTANCE_FLOATS = 8
 /**
- * The glyph's proportions, in spacings of the arrows' grid: the radius of the shaft and of the
+ * The numbers of a foot on the device: its point (relative to the centre), the speed of its
+ * length over the fastest, its direction, the speed of its colour over the fastest, its reach.
+ */
+const INSTANCE_FLOATS = 9
+/** A reach beyond any arrow: an Infinity of arrows.ts, finite for the GPU. */
+const FAR = 1e30
+/**
+ * The glyph's proportions, in spacings of the arrows shown: the radius of the shaft and of the
  * head, and the head's length (an arrow is at most arrows.ts `LONGEST` spacings long).
  */
 export const GLYPH = { shaft: 0.06, head: 0.15, headLength: 0.35 } as const
@@ -33,8 +39,8 @@ export interface ArrowFrame {
   toEye: readonly [number, number, number]
   /** 0 to 1. */
   opacity: number
-  /** The spacing of the arrows' grid, um: the glyph's size. */
-  spacing: number
+  /** The scale of the arrows shown (its spacing the glyph's size). */
+  scale: ArrowScale
   /**
    * The arrows lie on the cut face of the plane across `axis`: lifted towards the side the clip
    * removes, `side` (1: above). None: arrows in the volume.
@@ -94,7 +100,8 @@ export class ArrowPass {
   private readonly glyphVertices: number
   private readonly group: GPUBindGroup
   private instances: GPUBuffer | undefined
-  private count = 0
+  /** The feet given. */
+  private total = 0
 
   constructor(
     private readonly device: GPUDevice,
@@ -136,6 +143,7 @@ export class ArrowPass {
               { shaderLocation: 3, offset: 12, format: 'float32' },
               { shaderLocation: 4, offset: 16, format: 'float32x3' },
               { shaderLocation: 5, offset: 28, format: 'float32' },
+              { shaderLocation: 6, offset: 32, format: 'float32' },
             ],
           },
         ],
@@ -188,11 +196,15 @@ export class ArrowPass {
     })
   }
 
-  /** The arrows drawn: `count` of arrows.ts's numbers in `data`, um, their feet less `centre`. */
-  setArrows(data: Float64Array, count: number, centre: readonly number[]): void {
+  /**
+   * The feet drawn from: `data` of arrows.ts's numbers, um, their points less `centre`, their
+   * speeds over the fastest `vmax`.
+   */
+  setFeet(data: Float64Array, centre: readonly number[], vmax: number): void {
     this.instances?.destroy()
     this.instances = undefined
-    this.count = count
+    const count = data.length / ARROW_FLOATS
+    this.total = count
     if (count === 0) return
     const out = new Float32Array(INSTANCE_FLOATS * count)
     for (let k = 0; k < count; k++) {
@@ -202,8 +214,9 @@ export class ArrowPass {
         out[o + a] = (data[i + a] ?? 0) - (centre[a] ?? 0)
         out[o + 4 + a] = data[i + 3 + a] ?? 0
       }
-      out[o + 3] = data[i + 6] ?? 0
-      out[o + 7] = data[i + 7] ?? 0
+      out[o + 3] = Math.min((data[i + 6] ?? 0) / vmax, 1)
+      out[o + 7] = Math.min((data[i + 7] ?? 0) / vmax, 1)
+      out[o + 8] = Math.min(data[i + 8] ?? 0, FAR)
     }
     this.instances = this.device.createBuffer({
       label: 'arrows',
@@ -211,11 +224,6 @@ export class ArrowPass {
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     })
     this.device.queue.writeBuffer(this.instances, 0, out)
-  }
-
-  /** The arrows drawn. */
-  get arrows(): number {
-    return this.count
   }
 
   /** Writes the uniforms of `frame`, which `encode` draws with. */
@@ -226,8 +234,9 @@ export class ArrowPass {
     f.set(frame.viewProj, 0)
     f.set(frame.toEye, 16)
     f[19] = frame.opacity
-    const { spacing, lift, clip } = frame
-    if (lift) f[20 + lift.axis] = lift.side * GLYPH.head * spacing
+    const { scale, lift, clip } = frame
+    const spacing = scale.spacing
+    if (lift) f[20 + lift.axis] = lift.side
     f[23] = GLYPH.shaft * spacing
     f[24] = GLYPH.head * spacing
     f[25] = GLYPH.headLength * spacing
@@ -236,17 +245,20 @@ export class ArrowPass {
     u[28] = clip?.axis ?? 0
     f[29] = clip?.position ?? 0
     f[30] = clip?.side ?? 0
+    f[31] = scale.a
+    f[32] = SPEED_SPAN
     this.device.queue.writeBuffer(this.uniforms, 0, data)
   }
 
-  /** Draws the arrows into `pass`, with the uniforms `prepare` wrote. */
-  encode(pass: GPURenderPassEncoder): void {
-    if (!this.instances || this.count === 0) return
+  /** Draws the first `count` feet into `pass`, with the uniforms `prepare` wrote. */
+  encode(pass: GPURenderPassEncoder, count: number): void {
+    const shown = Math.min(count, this.total)
+    if (!this.instances || shown === 0) return
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.group)
     pass.setVertexBuffer(0, this.glyph)
     pass.setVertexBuffer(1, this.instances)
-    pass.draw(this.glyphVertices, this.count)
+    pass.draw(this.glyphVertices, shown)
   }
 
   destroy(): void {

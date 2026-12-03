@@ -53,7 +53,9 @@ describe('the legend of the flow arrows', () => {
       { at: 1, text: '13.0' },
     ])
     expect(legend.scale).toBe('a = 4.33 µm, v₀ = 0.130 µm/s')
-    expect(legend.grid).toBe('One every 25.0 µm on the cut, along the velocity in its plane')
+    expect(legend.grid).toBe(
+      'One every 25.0 µm on the cut: the length of the speed in its plane, the colour of the speed',
+    )
     expect(arrowLegend(scale, 'volume').grid).toBe('One every 25.0 µm in the volume')
   })
 })

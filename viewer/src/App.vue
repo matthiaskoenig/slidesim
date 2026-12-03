@@ -2,7 +2,8 @@
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
   slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
   `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
-  `?cam=`, `?clip=`, `?side=`, `?iso=`, `?arrows=` and `?aop=`). It opens the result/2 store at `result` and shows it,
+  `?cam=`, `?clip=`, `?side=`, `?iso=`, `?arrows=` and `?aop=`). It opens the result/2 store at
+  `result` and shows it,
   a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
@@ -86,7 +87,10 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces, as `iso` takes them. */
   iso: [iso: string]
-  /** The user turned the flow arrows on or off, or set their opacity: as `arrows`, `aop` take them. */
+  /**
+   * The user turned the flow arrows on or off, or set their opacity: as `arrows`, `aop` take
+   * them.
+   */
   arrows: [arrows: string]
   aop: [aop: string]
   /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */

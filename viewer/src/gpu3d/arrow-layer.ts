@@ -1,38 +1,60 @@
 // The flow arrows of a 3D renderer (renderer3d.ts): what it is given (the velocity per cell, on or
-// off, the opacity), the arrows of the state asked for on the shared worker of the mesh
-// (arrow-field.ts), and their pass on the device (arrow-pass.ts).
+// off, the opacity), the fastest speed and the feet of the state asked for on the shared worker
+// of the mesh (arrow-field.ts), and their pass on the device (arrow-pass.ts).
 //
-// A frame tells the layer its state (`settle`): the layer asks for the arrows of it, once, and
-// says whether those are had. The renderer draws its frame either way, with the arrows had of
-// the plane it draws (none while another plane's are found); a frame without the arrows of its
-// state serves no request (renderer3d.ts: as an interim one), so that a draw resolves with them.
-// The arrows are found again only when the clip's plane, the layout (renderer3d.ts: the mode and
-// the clip) or the mesh change: never per frame, never for a turn of the view.
-import type { SlicePlane, Box3 } from '../slice/plane'
+// A frame tells the layer its state (`settle`): the layer asks for the fastest speed and the feet
+// of it, once, and says whether those are had. The renderer draws its frame either way, with the
+// feet had of the plane it draws: while a newer plane is sliced, the frames of the plane settled
+// before keep its arrows; a frame without the feet of its state serves no request (renderer3d.ts:
+// as an interim one), so that a draw resolves with them. The feet are found again only when the
+// clip's plane, the layout (the mode and the clip) or the flow change: never for a turn or a
+// zoom, which draws another prefix of them (the level of its zoom, arrows.ts `arrowLevel`) on the
+// scale of that level. A request which failed is asked again by the next frame which wants it.
+import type { Box3, SlicePlane } from '../slice/plane'
 import type { Mesh } from '../source/types'
 import { releaseArrowField, shareArrowField, type ArrowField } from './arrow-field'
 import { ArrowPass, type ArrowFrame } from './arrow-pass'
 import {
   arrowLayout,
+  arrowLevel,
   arrowScale,
-  arrowSpacing,
-  maxSpeed,
+  type ArrowFeet,
   type ArrowLayout,
-  type Arrows,
   type ArrowScale,
 } from './arrows'
-import type { SurfaceFrame } from './surface-pass'
 import type { Mode3d } from './renderer3d'
+import type { SurfaceFrame } from './surface-pass'
 
-/** What a frame shows of the arrows: their layout, scale and plane (the cut's). */
+/** The feet of the planes and the volume kept: the plane drawn and the one asked for. */
+const KEPT = 3
+
+/** What a frame shows of the arrows: their layout and the key of their feet. */
 interface Want {
   key: string
   layout: ArrowLayout
-  scale: ArrowScale
   plane?: SlicePlane | undefined
 }
 
-/** The key of the arrows of `layout` (on `plane` for the cut). */
+/** What the last frame drew of the arrows (none: the arrows off, or no flow). */
+export interface ArrowsShown {
+  /** The arrows drawn. */
+  count: number
+  /** Their layout; none: none in the mode (the cutaway without its clip). */
+  layout?: ArrowLayout | undefined
+  /** The fastest speed of the mesh, um/s, once found (0: no flow). */
+  vmax?: number | undefined
+  /** The scale of the arrows drawn (none: none drawn). */
+  scale?: ArrowScale | undefined
+}
+
+/** What a frame draws of the arrows: the layout, the feet of the level of its zoom, their scale. */
+export interface ArrowsDraw {
+  layout: ArrowLayout
+  count: number
+  scale: ArrowScale
+}
+
+/** The key of the feet of `layout` (on `plane` for the cut). */
 const keyOf = (layout: ArrowLayout, plane: SlicePlane | undefined) =>
   layout === 'cut' && plane ? `cut:${String(plane.axis)}:${String(plane.position)}` : 'volume'
 
@@ -40,24 +62,25 @@ export class ArrowLayer {
   private mesh: Mesh | undefined
   private box: Box3 | undefined
   private velocity: Float64Array | undefined
-  /** The fastest speed of the velocity, found once it is needed. */
-  private fastest: number | undefined
   private on = false
   private opacity = 1
   private field: { mesh: Mesh; velocity: Float64Array; field: ArrowField } | undefined
-  /** The arrows asked for last, by key. */
-  private asked: string | undefined
-  /** The arrows had last: their key, layout and scale. */
-  private had: { want: Want; arrows: Arrows } | undefined
+  /** The fastest speed of the velocity, once found. */
+  private vmax: number | undefined
+  private askedFastest = false
+  /** The feet asked for and not had yet, by key. */
+  private readonly asked = new Set<string>()
+  /** The feet had, by key, the newest last. */
+  private readonly had = new Map<string, ArrowFeet>()
   private pass: ArrowPass | undefined
-  /** The key of the arrows on the pass. */
+  /** The key of the feet on the pass. */
   private uploaded: string | undefined
-  /** The arrows of the last frame drawn (none: none drawn). */
-  private drawn = 0
+  /** What the last frame drew. */
+  private last: ArrowsShown | undefined
 
   /**
-   * `found` is told when arrows asked for are had (a frame then draws them), `failed` when they
-   * cannot be.
+   * `found` is told when the fastest speed or feet asked for are had (a frame then draws them),
+   * `failed` when they cannot be.
    */
   constructor(
     private readonly found: () => void,
@@ -82,11 +105,11 @@ export class ArrowLayer {
       )
     }
     this.velocity = velocity
-    this.fastest = undefined
-    this.asked = undefined
-    this.had = undefined
+    this.vmax = undefined
+    this.askedFastest = false
+    this.asked.clear()
+    this.had.clear()
     this.uploaded = undefined
-    this.pass?.setArrows(new Float64Array(), 0, [0, 0, 0])
     this.share()
   }
 
@@ -99,41 +122,67 @@ export class ArrowLayer {
     this.opacity = Math.min(Math.max(opacity, 0), 1)
   }
 
-  /** The arrows of the last frame drawn. */
-  arrows(): number {
-    return this.drawn
+  /** Whether the arrows are on and of a flow: what they show then is said by `shown()`. */
+  wanted(): boolean {
+    return this.on && this.velocity !== undefined
+  }
+
+  /** What the last frame drew of the arrows; none: the arrows off or no flow. */
+  shown(): ArrowsShown | undefined {
+    return this.last
   }
 
   /**
-   * A frame of `mode`, the clip `clip` on `plane`: asks for its arrows when they are not had nor
-   * asked for; whether they are had (or none are shown).
+   * A frame of `mode`, the clip `clip` on `plane`: asks for the fastest speed and the feet of it
+   * when they are not had nor asked for; whether they are had (or none are shown).
    */
   settle(mode: Mode3d, clip: boolean, plane: SlicePlane | undefined): boolean {
-    const want = this.want(mode, clip, plane)
-    if (!want) return true
-    if (this.had?.want.key === want.key) return true
     const field = this.field?.field
     const box = this.box
-    if (!field || !box) return true
-    if (this.asked === want.key) return false
-    this.asked = want.key
+    const want = this.want(mode, clip, plane)
+    if (!field || !box || !want) return true
     const velocity = this.velocity
-    field.arrows(box, want.scale, want.plane).then(
-      (arrows) => {
-        // of a velocity since replaced: not had
-        if (this.velocity !== velocity || this.field?.field !== field) return
-        this.had = { want, arrows }
-        this.uploaded = undefined
-        if (this.asked === want.key) this.asked = undefined
+    const current = () => this.velocity === velocity && this.field?.field === field
+    if (this.vmax === undefined) {
+      if (!this.askedFastest) {
+        this.askedFastest = true
+        field.fastest().then(
+          (vmax) => {
+            if (!current()) return
+            this.vmax = vmax
+            this.found()
+          },
+          (error: unknown) => {
+            if (!current()) return
+            this.askedFastest = false
+            this.failed(error)
+          },
+        )
+      }
+      return false
+    }
+    // no flow: nothing to find
+    if (!(this.vmax > 0)) return true
+    if (this.had.has(want.key)) return true
+    if (this.asked.has(want.key)) return false
+    this.asked.add(want.key)
+    field.feet(box, want.plane).then(
+      (feet) => {
+        this.asked.delete(want.key)
+        if (!current()) return
+        this.had.delete(want.key)
+        this.had.set(want.key, feet)
+        for (const old of this.had.keys()) {
+          if (this.had.size <= KEPT) break
+          if (old === this.uploaded) continue
+          this.had.delete(old)
+        }
         this.found()
       },
       (error: unknown) => {
-        if (this.velocity !== velocity || this.field?.field !== field) return
-        // the frames go on without them, and do not ask again for the same
-        this.had = { want, arrows: { count: 0, data: new Float64Array() } }
-        this.uploaded = undefined
-        if (this.asked === want.key) this.asked = undefined
-        this.failed(error)
+        // not kept: the next frame which wants them asks again
+        this.asked.delete(want.key)
+        if (current()) this.failed(error)
       },
     )
     return false
@@ -153,53 +202,68 @@ export class ArrowLayer {
   }
 
   /**
-   * Whether a frame of `mode`, the clip `clip` and the plane drawn `at` draws arrows now, and in
-   * which layout (`volume` of the volume mode: in a pass of their own, over its cloud).
+   * What a frame of `mode`, the clip `clip`, the plane drawn `at` draws of the arrows, at `scale`
+   * CSS px per um at the camera's target: the cut face's when it is `seen`; none at opacity 0 or
+   * without feet of the plane. Kept as what the frame drew (`shown`).
    */
-  shown(mode: Mode3d, clip: boolean, at: SlicePlane | undefined): ArrowLayout | undefined {
+  frame(
+    mode: Mode3d,
+    clip: boolean,
+    at: SlicePlane | undefined,
+    seen: boolean,
+    scale: number,
+  ): ArrowsDraw | undefined {
+    if (!this.wanted()) {
+      this.last = undefined
+      return undefined
+    }
     const want = this.want(mode, clip, at)
-    const had = this.had
-    if (!want || had?.want.key !== want.key || this.opacity === 0) return undefined
-    return had.arrows.count > 0 ? want.layout : undefined
+    const feet = want ? this.had.get(want.key) : undefined
+    const vmax = this.vmax
+    this.last = { count: 0, layout: want?.layout, vmax }
+    if (!want || !feet || vmax === undefined || this.opacity === 0) return undefined
+    if (want.layout === 'cut' && !seen) return undefined
+    const level = arrowLevel(feet.spacing, scale)
+    const count = feet.counts[level] ?? 0
+    const shownScale = arrowScale(vmax, feet.spacing * 2 ** level)
+    if (!shownScale || count === 0) return undefined
+    this.last = { count, layout: want.layout, vmax, scale: shownScale }
+    return { layout: want.layout, count, scale: shownScale }
   }
 
   /**
-   * Draws the arrows of the frame (`surface`: its camera and clip, relative to the mesh's centre
-   * `centre`) into `pass`, as `shown` says; counts them as the frame's.
+   * Draws the arrows `draw` of the frame (`surface`: its camera and clip, relative to the mesh's
+   * centre `centre`) into `pass`.
    */
   encode(
     pass: GPURenderPassEncoder,
     surface: SurfaceFrame,
     centre: readonly number[],
-    layout: ArrowLayout,
+    draw: ArrowsDraw,
+    at: SlicePlane | undefined,
   ): void {
-    const had = this.had
     const gpu = this.pass
-    if (!had || !gpu) return
-    if (this.uploaded !== had.want.key) {
-      gpu.setArrows(had.arrows.data, had.arrows.count, centre)
-      this.uploaded = had.want.key
+    const key = keyOf(draw.layout, at)
+    const feet = this.had.get(key)
+    if (!gpu || !feet) return
+    if (this.uploaded !== key) {
+      gpu.setFeet(feet.data, centre, draw.scale.vmax)
+      this.uploaded = key
     }
     const clip = surface.clip
     const frame: ArrowFrame = {
       viewProj: surface.viewProj,
       toEye: surface.toEye,
       opacity: this.opacity,
-      spacing: had.want.scale.spacing,
-      lift: layout === 'cut' && clip ? { axis: clip.axis, side: clip.side } : undefined,
+      scale: draw.scale,
+      lift: draw.layout === 'cut' && clip ? { axis: clip.axis, side: clip.side } : undefined,
       clip:
-        layout === 'volume' && clip
+        draw.layout === 'volume' && clip
           ? { axis: clip.axis, position: clip.position, side: clip.side }
           : undefined,
     }
     gpu.prepare(frame)
-    gpu.encode(pass)
-    this.drawn = had.arrows.count
-  }
-
-  /** A frame drew no arrows. */
-  none(): void {
-    this.drawn = 0
+    gpu.encode(pass, draw.count)
   }
 
   destroy(): void {
@@ -210,14 +274,10 @@ export class ArrowLayer {
 
   /** What a frame of the state shows of the arrows; none: none. */
   private want(mode: Mode3d, clip: boolean, plane: SlicePlane | undefined): Want | undefined {
-    const { box, velocity } = this
-    if (!this.on || !box || !velocity) return undefined
+    if (!this.wanted()) return undefined
     const layout = arrowLayout(mode, clip)
-    if (layout === 'cut' && !plane) return undefined
-    this.fastest ??= maxSpeed(velocity, 3)
-    const scale = arrowScale(this.fastest, arrowSpacing(box, layout, plane?.axis ?? 2))
-    if (!scale) return undefined
-    return { key: keyOf(layout, plane), layout, scale, plane: layout === 'cut' ? plane : undefined }
+    if (!layout || (layout === 'cut' && !plane)) return undefined
+    return { key: keyOf(layout, plane), layout, plane: layout === 'cut' ? plane : undefined }
   }
 
   /** A share of the mesh's field of the velocity while the arrows are on; else none. */
@@ -234,7 +294,8 @@ export class ArrowLayer {
     const now = this.field
     if (!now) return
     this.field = undefined
-    this.asked = undefined
+    this.asked.clear()
+    this.askedFastest = this.vmax !== undefined
     releaseArrowField(now.mesh, now.velocity)
   }
 }

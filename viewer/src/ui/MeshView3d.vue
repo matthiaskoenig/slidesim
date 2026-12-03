@@ -31,6 +31,7 @@ import {
   type Orbit,
   type Vec3,
 } from '../gpu3d/orbit'
+import type { ArrowsShown } from '../gpu3d/arrow-layer'
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
@@ -98,6 +99,8 @@ const emit = defineEmits<{
    * of `triangles` triangles.
    */
   isoDrawn: [key: string, levels: string, triangles: number]
+  /** What the frames draw of the flow arrows, when it changed (none: off, or no flow). */
+  arrows: [shown: ArrowsShown | undefined]
 }>()
 
 const root = ref<HTMLDivElement>()
@@ -170,6 +173,8 @@ onMounted(async () => {
   r.on('lost', () => (lost.value = true))
   r.on('restored', () => (lost.value = false))
   r.on('resize', resized)
+  // arrows found since the last frame: drawn and told
+  r.on('arrows', frame)
   r.on('notice', () => {
     emit('notice', r.notices())
   })
@@ -273,6 +278,9 @@ const sceneNow = () => scene3d(props.slice, props.clip, props.side)
 const lookNow = () =>
   `edges:${props.edges ? 'on' : 'off'} opacity:${String(props.opacity)} tags:${props.tags.join(',')}`
 
+/** What the frames drew of the flow arrows, as told last. */
+let arrowsTold = 'null'
+
 /** Draws the state now once the surface is there, and reports it on the screen. */
 function frame(): void {
   const r = renderer
@@ -297,8 +305,14 @@ function frame(): void {
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
-          if (arrowsOn) root.value.dataset.arrows = String(r.arrowsDrawn())
+          const arrows = arrowsOn ? r.arrowsDrawn() : undefined
+          if (arrows) root.value.dataset.arrows = String(arrows.count)
           else delete root.value.dataset.arrows
+          const told = JSON.stringify(arrows ?? null)
+          if (told !== arrowsTold) {
+            arrowsTold = told
+            emit('arrows', arrows)
+          }
         }
         const triangles = r.isoTriangles()
         if (iso !== undefined && triangles !== undefined && key === keyNow()) {

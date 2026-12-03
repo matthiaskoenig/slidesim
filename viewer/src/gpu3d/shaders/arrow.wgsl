@@ -3,15 +3,17 @@
 // the boundary surface is (Lambert plus ambient, on either side), coloured by the place of its
 // speed in the speed's colormap, depth tested, see-through by the opacity (premultiplied).
 //
-// An arrow is its middle (`foot`, relative to the mesh's centre), its unit direction, its length
-// and its colour's place. The glyph's vertices are stations along it (the tail, the neck where
+// An arrow is its middle (`foot`, relative to the mesh's centre), its unit direction, the speeds
+// of its length and of its colour over the fastest (0 to 1) and its reach (um): its length
+// a ln(1 + |v| / v0), as a ln(1 + span |v| / vmax), at most twice its reach (arrows.ts); its
+// colour's place its colour's speed over the fastest. The glyph's vertices are stations along it (the tail, the neck where
 // the head starts, the tip) and rings about it (the axis, the shaft's radius, the head's): the
 // shaft and the head keep their radius and the head its length whatever the arrow's length, but
 // an arrow shorter than the head is a head alone, its radius scaled down with it, so that a tiny
 // speed draws a tiny arrow.
 //
-// The arrows on the cut face lie in its plane, lifted by the head's radius towards the side the
-// clip removes (`lift`) so that they sit on the face; the arrows in the volume are clipped as the
+// The arrows on the cut face lie in its plane, lifted by their head's radius towards the side the
+// clip removes (`lift`, a unit vector) so that they sit on the face; the arrows in the volume are clipped as the
 // boundary surface is: the samples on the removed side are discarded.
 
 struct Uniforms {
@@ -19,7 +21,7 @@ struct Uniforms {
   // the unit vector towards the camera, the direction the light comes from; the opacity
   to_eye: vec3f,
   opacity: f32,
-  // the lift of the arrows on the cut face, um (none: zero)
+  // the side of the cut face the arrows on it are lifted to, a unit vector (none: zero)
   lift: vec3f,
   // the radius of the shaft, um
   shaft: f32,
@@ -30,7 +32,9 @@ struct Uniforms {
   clip_axis: u32,
   clip_position: f32,
   clip_side: f32,
-  pad: f32,
+  // the length's a (um), and the span of speeds of the length (vmax / v0)
+  a: f32,
+  span: f32,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -49,9 +53,10 @@ struct Glyph {
 
 struct Arrow {
   @location(2) foot: vec3f,
-  @location(3) length: f32,
+  @location(3) speed: f32,
   @location(4) dir: vec3f,
-  @location(5) place: f32,
+  @location(5) colour: f32,
+  @location(6) reach: f32,
 }
 
 struct Varyings {
@@ -69,15 +74,16 @@ fn vs(g: Glyph, a: Arrow) -> Varyings {
   let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(d.x) < 0.9);
   let b1 = normalize(cross(d, helper));
   let b2 = cross(d, b1);
+  let length = min(u.a * log(1.0 + u.span * a.speed), 2.0 * a.reach);
   // an arrow shorter than the head: a head alone, its radius scaled with its length
-  let head_length = min(u.head.y, a.length);
+  let head_length = min(u.head.y, length);
   let scale = head_length / max(u.head.y, 1e-30);
-  let stations = vec3f(-0.5 * a.length, 0.5 * a.length - head_length, 0.5 * a.length);
+  let stations = vec3f(-0.5 * length, 0.5 * length - head_length, 0.5 * length);
   let along = stations[u32(g.at.x)];
   let radii = vec3f(0.0, u.shaft * scale, u.head.x * scale);
   let radius = radii[u32(g.at.y)];
   let around = g.at.z * b1 + g.at.w * b2;
-  let world = a.foot + along * d + radius * around + u.lift;
+  let world = a.foot + along * d + radius * around + u.lift * (u.head.x * scale);
   var normal = around;
   if (g.kind > 1.5) {
     normal = -d;
@@ -87,7 +93,7 @@ fn vs(g: Glyph, a: Arrow) -> Varyings {
   }
   var out: Varyings;
   out.position = u.view_proj * vec4f(world, 1.0);
-  out.place = a.place;
+  out.place = a.colour;
   out.light = u.light.x + u.light.y * abs(dot(normal, u.to_eye));
   out.removed = (world[u.clip_axis] - u.clip_position) * u.clip_side;
   return out;

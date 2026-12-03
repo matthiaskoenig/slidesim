@@ -310,33 +310,42 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   (Intel UHD 770; the gate is 33 ms), the seven lobules about 9 ms.
 
 **Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
-(per cell, of `flow/velocity`) in every mode, as 3D arrows (a shaft and a head) turning with the
-view; **Arrows** beside it is their opacity. Their legend, under the panels', states their scale:
+(per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
+convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
+**Arrows** beside it is their opacity. Their legend, under the panels', states their scale:
 
-- **Where.** In the cutaway with the clip on, on the cut face: on an even grid of 20 across the
-  longer side of the plane's box (as many along the other at the same spacing), each arrow
-  centred on its grid point and pointing along the velocity in the plane there (that of the
-  tetrahedron the point lies in, its component across the plane left out). In the volume mode, the
-  iso mode and the cutaway without its clip, on a coarse grid in the volume, 10 across the
-  longest side of the box, along the whole velocity, cut by the clip as the picture is: over the
-  volume's cloud, inside the iso mode's see-through boundary. Off the mesh a grid point has none.
-- **How long.** As in the 2D view: an arrow's length is a·ln(1 + |v|/v₀) of the whole speed |v|
-  of its cell (also on the cut, where it points in the plane): v₀ is a hundredth of the fastest
-  speed of the mesh and a makes the fastest arrow 0.8 of the grid's spacing, so that a speed 100
-  times slower than the fastest still shows and none reaches the next arrow. The legend states a
-  and v₀ (and the spacing); they are the mesh's, so an arrow keeps its length as the clip moves.
-  A velocity of 0 in the picture (stagnant tissue, or a flow straight across the plane) draws no
-  arrow; a tissue without flow has none, and its legend says so.
-- **Colour.** As in the 2D view: the whole speed from 0 to the fastest of the mesh, linear, in
-  magma's share from 0.4 (red) to 1 (light yellow); the legend's bar has its ticks at 0, half the
-  fastest and the fastest. The arrows are lit by the light at the camera, so that their shape
+- **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
+  large for 2^18 of its points), thinned by powers of two as the view zooms out so that the
+  arrows drawn are at least 24 px apart on the screen; zooming draws more or fewer of the same
+  arrows, which stay where they are. In the cutaway with the clip on, on the cut face (the grid
+  in its plane), drawn where the cut face shows; in the volume and the iso mode, on the 3D grid,
+  cut by the clip as the picture is: over the volume's cloud, inside the iso mode's see-through
+  boundary. The cutaway without its clip has none (they would lie under its opaque surface), and
+  the note over the panels says so. Each arrow is centred on its grid point and takes the
+  velocity of the tetrahedron the point lies in; off the mesh a grid point has none.
+- **Which way, how long.** On the cut face an arrow is the projection of the velocity on the
+  plane: its direction and its length those of the velocity in the plane (a flow nearly across
+  the plane draws a short arrow, one straight across none); in the volume and the iso mode the
+  whole velocity gives both. The length is a·ln(1 + |v|/v₀): v₀ is a hundredth of the fastest
+  speed of the mesh and a makes the fastest arrow 0.8 of the spacing of the arrows shown, so that
+  a speed 100 times slower than the fastest still shows and none reaches the next arrow. An arrow
+  is kept inside the mesh: no longer than twice the distance from its middle to the mesh's
+  border along it (the outline, a hole, a lumen), forwards or backwards, whichever is nearer.
+  The legend states a, v₀ and the spacing of the arrows shown; a tissue without flow has none,
+  and its legend says so. Nothing is claimed of arrows not drawn (the cut face seen from the
+  kept side, opacity 0).
+- **Colour.** As in the 2D view: the cell's whole speed from 0 to the fastest of the mesh, linear,
+  in magma's share from 0.4 (red) to 1 (light yellow); the legend's bar has its ticks at 0, half
+  the fastest and the fastest. The arrows are lit by the light at the camera, so that their shape
   reads.
-- **When.** The arrows are found on a worker (the tetrahedron of each grid point) once per plane
-  of the clip and mode: moving the clip finds those of its plane, turning the view finds none. On
-  10^6 tetrahedra the first arrows of a mesh take about 0.3 s (the worker's index of its
-  tetrahedra); turning with them on keeps its frame time (about 10 ms on an integrated GPU,
-  Intel UHD 770, the same as without them; the gate is 16 ms), and a move of the clip with them is
-  drawn in about 33 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
+- **When.** The fastest speed and the arrows of a plane or of the volume are found on a worker,
+  which walks through the tetrahedra from each grid point to the next and along each arrow to the
+  border; once per plane of the clip and layout: moving the clip finds those of its plane,
+  turning or zooming the view finds none. While a newer plane is sliced, the plane drawn keeps its
+  arrows. On 10^6 tetrahedra the first arrows of a mesh take about 0.9 s (the worker's copy of
+  the mesh and its neighbours); turning with them on keeps its frame time (about 10 ms on an
+  integrated GPU, Intel UHD 770, as without them; the gate is 16 ms), and a move of the clip with
+  them is drawn in about 37 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it

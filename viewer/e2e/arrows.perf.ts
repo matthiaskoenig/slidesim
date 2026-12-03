@@ -16,7 +16,6 @@ import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
-import { CUT_ARROWS } from '../src/gpu3d/arrows'
 import { launchChromium } from './gpu-browser'
 
 const N = 55
@@ -118,7 +117,7 @@ function turn(page: Page): Promise<number[]> {
 /** Moves the clip by the slider `MOVES` times: each from its input to its frame drawn, ms. */
 function moveClip(page: Page): Promise<number[]> {
   return page.evaluate(
-    async ({ moves, side, arrows }) => {
+    async ({ moves, side }) => {
       const root = document.querySelector('slidesim-viewer')?.shadowRoot
       const viewer = root?.querySelector('.viewer')
       const view = root?.querySelector('.mesh-view3d')
@@ -130,9 +129,10 @@ function moveClip(page: Page): Promise<number[]> {
         const expected = `3d:z:${String(position)}:below`
         const drawn = new Promise<void>((done) => {
           const observer = new MutationObserver(() => {
+            // its frame is drawn once its arrows are found (renderer3d.ts)
             if (
               viewer.getAttribute('data-drawn-slice') === expected &&
-              view.getAttribute('data-arrows') === String(arrows)
+              Number(view.getAttribute('data-arrows')) > 0
             ) {
               observer.disconnect()
               done()
@@ -149,7 +149,7 @@ function moveClip(page: Page): Promise<number[]> {
       }
       return out
     },
-    { moves: MOVES, side: BOX3D_SIDE, arrows: CUT_ARROWS * CUT_ARROWS },
+    { moves: MOVES, side: BOX3D_SIDE },
   )
 }
 
@@ -169,9 +169,7 @@ test('turning and the clip at 10^6 tets with the flow arrows on', async ({ baseU
     const view = page.locator('.mesh-view3d')
     const started = Date.now()
     await page.getByRole('checkbox', { name: 'Flow arrows' }).check()
-    await expect(view).toHaveAttribute('data-arrows', String(CUT_ARROWS * CUT_ARROWS), {
-      timeout: 120_000,
-    })
+    await expect(view).toHaveAttribute('data-arrows', /^[1-9]\d*$/, { timeout: 120_000 })
     console.log(
       `the first arrows of ${String(6 * N ** 3)} tetrahedra (${on}): ${String(Date.now() - started)} ms`,
     )

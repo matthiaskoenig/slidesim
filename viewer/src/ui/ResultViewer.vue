@@ -70,7 +70,7 @@ import {
 } from './format'
 import { flowAt } from './flow'
 import { useFlowArrows } from './flow-arrows'
-import { arrowLayout, arrowScale, arrowSpacing, maxSpeed } from '../gpu3d/arrows'
+import type { ArrowsShown } from '../gpu3d/arrow-layer'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
@@ -1198,14 +1198,20 @@ const flowArrows = useFlowArrows(
 const flow3d = dimension === 3 ? source.flow : undefined
 const velocity = flow3d?.velocity
 const hasArrows = computed(() => is3d.value && velocity !== undefined)
-/** The fastest speed of the velocity, found once the legend needs it. */
-let fastest: number | undefined
+/** What each panel of the 3D view draws of the arrows (MeshView3d's `arrows`), by panel. */
+const arrowsShown = ref<Record<string, ArrowsShown | undefined>>({})
+/**
+ * The legend of the arrows drawn (that of the first panel which draws some, as the renderers
+ * scale them); no flow at all said; nothing claimed of arrows not drawn (the camera on the kept
+ * side, opacity 0, the cutaway without its clip).
+ */
 const arrowsLegend = computed(() => {
-  const at = plane.value
-  if (!hasArrows.value || !flowArrows.on.value || !velocity || !box || !at) return undefined
-  fastest ??= maxSpeed(velocity, 3)
-  const layout = arrowLayout(mode.value, clip.value)
-  return { layout, scale: arrowScale(fastest, arrowSpacing(box, layout, at.axis)) }
+  if (!hasArrows.value || !flowArrows.on.value) return undefined
+  const shown = panels.value.map((p) => arrowsShown.value[p.key])
+  const drawn = shown.find((s) => s?.scale && s.count > 0)
+  if (drawn?.scale && drawn.layout) return { scale: drawn.scale, layout: drawn.layout }
+  const still = shown.find((s) => s?.vmax === 0 && s.layout)
+  return still?.layout ? { scale: undefined, layout: still.layout } : undefined
 })
 const stageNotices = computed(() => [
   ...Object.values(urlNotes.value),
@@ -1467,6 +1473,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :flow="flow3d"
             :arrows="flowArrows.on.value"
             :arrow-opacity="flowArrows.opacity.value"
+            @arrows="(s) => (arrowsShown = { ...arrowsShown, [p.key]: s })"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
