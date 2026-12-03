@@ -1508,15 +1508,16 @@ class WebGPURenderer3d implements Renderer3d {
     }
     if (at && !iso) {
       gpu.cutEdges?.encode(pass, 0, frame.lines)
-      gpu.pressure?.lines.encodeCut(pass, frame.lines, volume)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
       const styles = Math.max(0, ...tags.map((layer) => layer.styles))
       for (let index = 0; index < styles; index++) {
         for (const layer of tags) layer.encode(pass, index, frame.lines)
       }
     }
-    // the vessels' caps on the cut face, over it and its lines
+    // the vessels' caps on the cut face, over it and its edges and outlines (the lumen); the
+    // pressure lines over them, as the flow arrows (in a pass of their own, after this one)
     if (frame.tubes.capsRedrawn) gpu.tubes.encode(pass, true)
+    if (at && !iso) gpu.pressure?.lines.encodeCut(pass, frame.lines, volume)
     pass.end()
     if (arrows && arrowsOver) {
       const over = encoder.beginRenderPass({

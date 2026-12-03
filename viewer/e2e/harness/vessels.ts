@@ -14,7 +14,7 @@ import {
 } from '../../src/gpu3d/renderer3d'
 import type { Box3, SlicePlane } from '../../src/slice/plane'
 import { box3 } from '../../src/slice/plane'
-import type { Mesh, Vessels } from '../../src/source/types'
+import type { Flow, Mesh, Vessels } from '../../src/source/types'
 import { openZarrResult } from '../../src/source/zarr'
 
 /** Vessels as a test sends them: plain arrays. */
@@ -63,6 +63,8 @@ export interface VesselsHarness {
   turn(frames: number, step: number): Promise<number[]>
   /** The page background: `sentinel` for the pixel checks, `neutral` for the screenshots. */
   background(kind: 'sentinel' | 'neutral'): void
+  /** The store's perfusion: its pressure lines and its flow arrows on or off. */
+  flow(lines: boolean, arrows: boolean): Promise<void>
 }
 
 declare global {
@@ -77,6 +79,7 @@ const view: HTMLCanvasElement = canvas
 let renderer: Renderer3d | undefined
 let mesh: Mesh | undefined
 let box: Box3 | undefined
+let flow: Flow | undefined
 
 function ready(): { renderer: Renderer3d; mesh: Mesh; box: Box3 } {
   if (!renderer || !mesh || !box) throw new Error('open a store first')
@@ -104,8 +107,16 @@ window.vessels = {
     renderer ??= await createRenderer3d(view, { tubeBoxes: boxes })
     await renderer.setMesh(mesh)
     renderer.setVessels(source.vessels)
+    flow = source.flow
     await renderer.draw()
     return box
+  },
+  async flow(lines, arrows) {
+    const { renderer } = ready()
+    renderer.setFlow(flow)
+    renderer.setPressureLines(lines)
+    renderer.setFlowArrows(arrows)
+    await renderer.draw()
   },
   async trees(vessels) {
     const { renderer } = ready()

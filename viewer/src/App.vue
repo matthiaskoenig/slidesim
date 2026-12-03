@@ -1,11 +1,10 @@
 <!--
-  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
-  slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
-  `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
-  `?cam=`, `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`, `?wtrees=`, and
-  of the perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the result/2 store at `result`
-  and shows it, a 3D store on its slice or in 3D; without one, or when it cannot be opened, it
-  asks for a
+  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y" slice="z:150"
+  time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`,
+  `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`, `?cam=`,
+  `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`, `?wtrees=`, and of the
+  perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the result/2 store at `result` and shows
+  it, a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
   computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points,

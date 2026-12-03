@@ -79,12 +79,24 @@ const TOPS = [
 let dir: string
 let server: Served
 let url: string
+let flowUrl: string
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-vessels-'))
   await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: [0], written: 1, vessels: TREES })
+  // with a perfusion: the pressure 100 + y Pa (its lines along x, 50 Pa apart), the flow along x
+  await fixtureBox3d(join(dir, 'flow'), {
+    n: BOX_N,
+    times: [0],
+    written: 1,
+    vessels: TREES,
+    flow: true,
+    pressure: (_x, y) => 100 + y,
+    velocity: () => [1, 0, 0],
+  })
   server = await serve(dir)
   url = `${server.url}box/result.zarr`
+  flowUrl = `${server.url}flow/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -110,10 +122,10 @@ test.use({ viewport: { width: 800, height: 700 } })
  * The store opened, the tissue in grey at `opacity`, seen from above, the clip off; `boxes`:
  * every tube drawn in its box (no quads).
  */
-async function open(page: Page, opacity = 0, boxes = false): Promise<void> {
+async function open(page: Page, opacity = 0, boxes = false, store = url): Promise<void> {
   await page.goto(`/e2e/harness/vessels.html${boxes ? '?boxes=1' : ''}`)
   await page.waitForFunction(() => 'vessels' in window)
-  await page.evaluate((u) => window.vessels.open(u), url)
+  await page.evaluate((u) => window.vessels.open(u), store)
   await page.evaluate(
     ([v]) => window.vessels.values('nodal', new Array<number>(v).fill(0.5), 'grey', [0, 1]),
     [V] as const,
@@ -437,6 +449,38 @@ test.describe('the tubes of the vessel trees', () => {
     }
     // the lines are drawn on the rest of the cut face
     expect(lined.data.equals(without.data)).toBe(false)
+  })
+
+  test('a pressure line and a flow arrow on the cut face stay over a cap', async ({ page }) => {
+    await open(page, 1, false, flowUrl)
+    await clip(page, MID_Z, ON)
+    const flow = (lines: boolean, arrows: boolean) =>
+      page.evaluate(([l, a]) => window.vessels.flow(l, a), [lines, arrows] as const)
+    /** The pixels of A's cap (the strip |x - 300| < 16 of the cut z = 300) about y = `y` um. */
+    const strip = (y: number) =>
+      toPx(
+        page,
+        Array.from({ length: 13 * 21 }, (_, k): Vec3 => [
+          H - 12 + 2 * (k % 13),
+          (y - 10 + k / 13) | 0,
+          H,
+        ]),
+      )
+    /** The most green of the pixels `at`: A's cap has little, a white line or a light arrow much. */
+    const greenest = (png: PNG, at: [number, number][]) =>
+      Math.max(...at.map((p) => rgb(png, p)[1]))
+    const plain = await shot(page)
+    // the level y = 450 (550 Pa) crosses the cap: its line over it
+    const line = await strip(450)
+    expect(greenest(plain, line)).toBeLessThan(A[1] + 20)
+    await flow(true, false)
+    expect(greenest(await shot(page), line)).toBeGreaterThan(150)
+    // an arrow of the flow along x crosses the cap where its foot is (y = 480 at the zoom of the
+    // view: 80 um apart) over it
+    await flow(false, true)
+    const arrow = await strip(480)
+    expect(greenest(plain, arrow)).toBeLessThan(A[1] + 20)
+    expect(greenest(await shot(page), arrow)).toBeGreaterThan(150)
   })
 
   test('see-through caps over a see-through cut face are blended once', async ({ page }) => {

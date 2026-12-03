@@ -1,15 +1,15 @@
 <!--
   The toolbar: the variables shown, a panel each, as chips (the fields, the cell values and, where
-  the run has them, its steady pressure and its fixed properties, each with its description as
-  its hint): a chip's list switches its panel to another
-  variable in place, its button removes it (not the last one), and the Add menu adds a
-  panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
-  opacity of the mesh's colours (the tissue's) and the lines over it (edges, the outlines of the
-  tags; with a perfusion, `flow`, the pressure lines and the flow arrows, and the arrows'
-  opacity), the same in every panel, where the view shows vessel trees the trees shown (a check
-  box with its swatch each), whether whole, and their opacity, a fit of the view, and, under a
-  result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity)
-  on a row of its own. The colormap and the range of each panel are in its legend.
+  the run has them, its steady pressure and its fixed properties, each with its description as its
+  hint): a chip's list switches its panel to another variable in place, its button removes it (not
+  the last one), and the Add menu adds a panel (a menu button: moving through its items adds
+  nothing, choosing one adds it). Then the opacity of the mesh's colours (the tissue's) and the
+  lines over it (edges, the outlines of the tags; with a perfusion, `flow`, the pressure lines and
+  the flow arrows, and the arrows' opacity), the same in every panel, where the view shows vessel
+  trees the trees shown (a check box with its swatch each), whether whole, and their opacity, a fit
+  of the view, and, under a result with a slide, the slide (its name, shown or not, its brightness,
+  contrast and opacity) on a row of its own. The colormap and the range of each panel are in its
+  legend.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
