@@ -396,7 +396,8 @@ test.describe('the perfusion of a 3D result', () => {
 
   test('the perfusion leaves the 3D picture as it was', async ({ page }) => {
     const scene = '3d:z:300:below'
-    const query = `&view=3d&cam=${FROM_ABOVE}`
+    // the vessel trees of the box (vessels.spec.ts) not drawn: the perfusion alone
+    const query = `&view=3d&cam=${FROM_ABOVE}&trees=none`
     await open(page, plainBoxUrl, query, ['field:S@0'], scene)
     const plain = await shot(page, CANVAS3D)
     await open(page, boxUrl, query, ['field:S@0'], scene)

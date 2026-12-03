@@ -39,6 +39,38 @@ describe('tagColour', () => {
     }
   })
 
+  it('the biliary tree green, the block a neutral grey: apart from each other and the rest', () => {
+    const bile = TAG_COLOURS.bile_wall
+    const block = TAG_COLOURS.block
+    if (!bile || !block) throw new Error('no colour of the biliary wall or the block')
+    // green; the outer box no tree's colour: a grey (r = g = b), as light on a dark page as dark
+    // on a light one
+    expect(bile[1]).toBeGreaterThan(Math.max(bile[0], bile[2]) + 60)
+    expect(block[0]).toBe(block[1])
+    expect(block[1]).toBe(block[2])
+    for (const page of [23, 246]) expect(Math.abs(block[0] - page)).toBeGreaterThanOrEqual(90)
+    const trees = ['A_terminal', 'P_terminal', 'V_terminal', 'bile_wall', 'block']
+    // apart from every other known tag, and from every colour another tag may take
+    const others = (n: string) => Object.entries(TAG_COLOURS).filter(([name]) => name !== n)
+    const palette = Array.from({ length: 8 }, (_, k) =>
+      tagColour(`other_${String(k)}`, [
+        'other_0',
+        'other_1',
+        'other_2',
+        'other_3',
+        'other_4',
+        'other_5',
+        'other_6',
+        'other_7',
+      ]),
+    )
+    for (const name of trees) {
+      const c = TAG_COLOURS[name] ?? [0, 0, 0]
+      for (const [, d] of others(name)) expect(distance(c, d)).toBeGreaterThanOrEqual(APART)
+      for (const d of palette) expect(distance(c, d)).toBeGreaterThanOrEqual(APART)
+    }
+  })
+
   it('gives every other tag of a mesh a colour no other tag of it has', () => {
     const names = [
       'portal_wall',

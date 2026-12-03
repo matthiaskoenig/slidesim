@@ -15,7 +15,10 @@
   `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
   values as a see-through cloud, and tells the span of their field (`cloudDrawn`). With the
   pressure lines on (`pressureLines`, of `flow`) it draws them; with the flow arrows on
-  (`arrows`, of `flow`) it draws them too, the number drawn last in its `data-arrows`.
+  (`arrows`, of `flow`) it draws them too, the number drawn last in its `data-arrows`. The vessel
+  trees of the result (`vessels`) are drawn as tubes, of the trees `trees` at the opacity
+  `vesselOpacity`, in every mode (in its `data-vessels`: the trees and the opacity drawn last); a
+  point picked on a tube says its segment.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -36,7 +39,7 @@ import type { ArrowsShown } from '../gpu3d/arrow-layer'
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Flow, Mesh } from '../source/types'
+import type { Flow, Mesh, Vessels } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { watchInk } from './ink'
 import { pinKey, type Pin } from './pins'
@@ -81,6 +84,12 @@ const props = defineProps<{
   pressureLines?: boolean
   arrows?: boolean | undefined
   arrowOpacity?: number | undefined
+  /** The vessel trees of the result, the trees shown and their opacity. */
+  vessels?: Vessels | undefined
+  trees?: readonly string[] | undefined
+  vesselOpacity?: number | undefined
+  /** The whole trees, else cut by the mesh's box. */
+  wholeTrees?: boolean | undefined
 }>()
 
 const emit = defineEmits<{
@@ -187,6 +196,7 @@ onMounted(async () => {
   meshReady = r.setMesh(props.mesh).catch((error: unknown) => {
     emit('error', message(error))
   })
+  r.setVessels(props.vessels)
   // the orbit the others show, or the default one at this canvas's aspect
   props.orbit.resize(aspect(), self)
   const now = props.orbit.current
@@ -235,6 +245,9 @@ watch(
     props.pressureLines,
     props.arrows,
     props.arrowOpacity,
+    props.trees,
+    props.vesselOpacity,
+    props.wholeTrees,
   ],
   apply,
 )
@@ -275,6 +288,9 @@ function apply(): void {
   r.setEdges(props.edges)
   r.setTags(props.tags)
   r.setMode(props.mode)
+  r.setTrees(props.trees ?? props.vessels?.trees ?? [])
+  r.setVesselOpacity(props.vesselOpacity ?? 1)
+  r.setWholeTrees(props.wholeTrees)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
   r.setFlow(props.flow)
@@ -294,6 +310,12 @@ const lookNow = () =>
 
 /** What the frames drew of the flow arrows, as told last. */
 let arrowsTold = 'null'
+/** The vessels drawn: `trees:A,V vop:0.5 whole:off`; none without vessel trees. */
+const vesselsNow = () =>
+  props.vessels
+    ? `trees:${(props.trees ?? props.vessels.trees).join(',')} ` +
+      `vop:${String(props.vesselOpacity ?? 1)} whole:${props.wholeTrees ? 'on' : 'off'}`
+    : undefined
 
 /** Draws the state now once the surface is there, and reports it on the screen. */
 function frame(): void {
@@ -307,6 +329,7 @@ function frame(): void {
   const look = lookNow()
   const plines = props.pressureLines && props.flow ? 'on' : 'off'
   const arrowsOn = props.arrows
+  const vessels = vesselsNow()
   meshReady
     .then(() => r.draw())
     .then(
@@ -318,6 +341,8 @@ function frame(): void {
           root.value.dataset.cam = cam
           root.value.dataset.look = look
           root.value.dataset.plines = plines
+          if (vessels === undefined) delete root.value.dataset.vessels
+          else root.value.dataset.vessels = vessels
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
@@ -516,6 +541,7 @@ async function pickAt(at: [number, number]): Promise<Picked | undefined> {
     um,
     ray: [d[0] / length, d[1] / length, d[2] / length],
     reach: 2 * pxUm(depth),
+    ...(seen.vessel ? { vessel: seen.vessel } : {}),
   }
 }
 

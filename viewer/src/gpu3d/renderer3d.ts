@@ -51,6 +51,11 @@
 // `notices()`, the frames drawn without the cloud. Its picks land where the cloud of the pixel
 // reaches half its opacity, else (a thin cloud, or none) where the pixel's ray enters the mesh's
 // kept part: the boundary, or the cut face.
+//
+// The vessel trees of a result (`setVessels`, tubes.ts) are drawn in every mode as lit tubes cut
+// by the mesh's box and the clip: before the tissue, which a see-through tissue blends over;
+// their caps on the clip plane again over the cut face; in the volume mode the cloud's rays end
+// at them. A pick of a tube reads its point and its segment (`Seen.vessel`).
 import { colormaps, type ColormapName } from '../gpu/colormap'
 import {
   canvasFormat,
@@ -82,7 +87,7 @@ import {
 } from '../slice/gpu-slice'
 import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Flow, Mesh } from '../source/types'
+import type { Flow, Mesh, Vessels } from '../source/types'
 import { ArrowLayer, type ArrowsShown } from './arrow-layer'
 import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
@@ -114,6 +119,7 @@ import {
   SurfacePass,
   type SurfaceFrame,
 } from './surface-pass'
+import { seenVessel, TubePass, VesselState, type TubeFrame, type VesselHit } from './tubes'
 import { VolumeDrawPass, type VolumeFrame } from './volume-draw'
 import { VolumePass, type VolumeGrid } from './volume-pass'
 
@@ -209,6 +215,17 @@ export interface Renderer3d {
   /** What the last frame drew of the flow arrows; none: off, or no flow. */
   arrowsDrawn(): ArrowsShown | undefined
   /**
+   * The vessel trees of the result, drawn as tubes (tubes.ts) of the trees `setTrees` names (all,
+   * until it is called), clipped to the mesh's box; none: no tubes. Call `draw()` after.
+   */
+  setVessels(vessels: Vessels | undefined): void
+  /** The whole trees (on), or cut by the mesh's box (off, the default); call `draw()` after. */
+  setWholeTrees(on: boolean): void
+  /** The trees whose tubes are drawn, by name (`A`); a name the vessels have not is none. */
+  setTrees(names: readonly string[]): void
+  /** The tubes' opacity, 0 to 1 (1: opaque, the default). */
+  setVesselOpacity(opacity: number): void
+  /**
    * What the view should tell the user about the picture, a sentence each (the viewer shows them
    * in its notice line); none: nothing. `notice` events tell when they changed.
    */
@@ -263,6 +280,8 @@ export interface Renderer3d {
 export interface Renderer3dOptions {
   maxIsoTriangles?: number
   volumeBudget?: number
+  /** Every vessel's tube drawn in its box, never a quad (tubes.ts): what the quads must cover. */
+  tubeBoxes?: boolean
 }
 
 /**
@@ -289,6 +308,12 @@ export async function createRenderer3d(
   }
   return renderer
 }
+
+/**
+ * How far the vessels' caps on the faces of the tissue are drawn towards the eye, of the mesh's
+ * diagonal: so that they win over a face in the same plane, whose depth the rasteriser rounds.
+ */
+const TUBE_LIFT = 1e-3
 
 /** The frames whose times `stats` keeps, the newest. */
 const FRAME_TIMES = 256
@@ -327,10 +352,14 @@ function timed(ms: number): void {
   if (stats.frameMs.length > FRAME_TIMES) stats.frameMs.shift()
 }
 
-/** What a pick read: the point (none: the page there), and the orbit of its frame. */
+/**
+ * What a pick read: the point (none: the page there), and the orbit of its frame; on a vessel's
+ * tube, its segment.
+ */
 export interface Seen {
   point: Vec3 | undefined
   orbit: Orbit
+  vessel?: VesselHit | undefined
 }
 
 /** A pick: the CSS px of the canvas. */
@@ -341,16 +370,17 @@ interface PickJob {
 /** The bytes of a row of the picks' read-back: a row of the target (8 bytes each), 256 aligned. */
 const PICK_ROW_BYTES = Math.ceil((8 * PICKS_PER_FRAME) / 256) * 256
 /**
- * The rows of the picks' target: what each picked pixel shows nearest, and the iso-surfaces alone
- * (what a pixel shows through the see-through surface of the iso mode).
+ * The rows of the picks' target: what each picked pixel shows nearest, the iso-surfaces alone
+ * (what a pixel shows through the see-through surface of the iso mode), and the vessels alone.
  */
-const PICK_ROWS = 2
+const PICK_ROWS = 3
 
 /** What lives on the device: rebuilt from the renderer's state after a loss. */
 interface Gpu {
   device: GPUDevice
   pass: SurfacePass
   lines: Line3dPass
+  tubes: TubePass
   /** The surface of the mesh on the device (shared). */
   surface?: { mesh: Mesh; shared: GpuSurface } | undefined
   /** The multisampled colour and depth of the frames, of the canvas's size. */
@@ -492,6 +522,8 @@ class WebGPURenderer3d implements Renderer3d {
   private flow: Flow | undefined
   private pressureLines = false
   private ink: readonly [number, number, number] = DEFAULT_INK
+  /** The vessel trees, the trees shown, their opacity, whole or not, and their tubes. */
+  private readonly vessels = new VesselState()
   /** The canvas: CSS px, and its backing store in device px. */
   private size = { width: 1, height: 1, deviceWidth: 1, deviceHeight: 1 }
   private readonly listeners: Record<Renderer3dEvent, Set<() => void>> = {
@@ -564,6 +596,7 @@ class WebGPURenderer3d implements Renderer3d {
     this.tags = this.tags.filter((name) => hasTag(mesh, name))
     this.flow = undefined
     this.flowArrows.setMesh(mesh, box)
+    this.vessels.setBox(box)
     this.tell()
     if (this.gpu) this.uploadMesh(this.gpu)
     // the surface of an earlier mesh is not wanted any more: its worker ends
@@ -727,6 +760,27 @@ class WebGPURenderer3d implements Renderer3d {
     return this.flowArrows.shown()
   }
 
+  setVessels(vessels: Vessels | undefined): void {
+    this.vessels.setVessels(vessels)
+    this.tell()
+    if (this.gpu) this.gpu.tubes.upload(this.vessels, this.gpu.slice?.slicer.centre)
+  }
+
+  setWholeTrees(on: boolean): void {
+    this.vessels.setWhole(on)
+    if (this.gpu) this.gpu.tubes.upload(this.vessels, this.gpu.slice?.slicer.centre)
+  }
+
+  setTrees(names: readonly string[]): void {
+    this.vessels.shown = [...names]
+  }
+
+  setVesselOpacity(opacity: number): void {
+    const next = Math.min(Math.max(opacity, 0), 1)
+    if (next !== this.vessels.opacity) this.moved()
+    this.vessels.opacity = next
+  }
+
   notices(): readonly string[] {
     return [...this.told]
   }
@@ -801,6 +855,7 @@ class WebGPURenderer3d implements Renderer3d {
       device,
       pass: new SurfacePass(device, format, SAMPLES),
       lines: new Line3dPass(device, format, SAMPLES),
+      tubes: new TubePass(device, format, SAMPLES, this.options.tubeBoxes),
       picks: pickTargets(device),
       outlines: new Map(),
     }
@@ -847,6 +902,7 @@ class WebGPURenderer3d implements Renderer3d {
     this.uploadValues(gpu)
     this.uploadIso(gpu)
     this.uploadVolume(gpu)
+    gpu.tubes.upload(this.vessels, gpu.slice.slicer.centre)
   }
 
   /** The mesh's surface on the device (shared), once found. */
@@ -1349,9 +1405,10 @@ class WebGPURenderer3d implements Renderer3d {
       const canvas = this.context.canvas
       const frame = this.frameOf(canvas.width, canvas.height, centre, at)
       gpu.pass.prepare(frame.surface)
+      const solids = this.prepareTubes(gpu, encoder, frame)
       this.isoShown(gpu)?.draw.prepare(frame.iso)
       this.volumeShown(gpu)?.draw.prepare(frame.volume)
-      const picks = this.encodePicks(gpu, encoder, frame, done)
+      const picks = this.encodePicks(gpu, encoder, frame, done, solids)
       gpu.device.queue.submit([encoder.finish()])
       stats.picks += picks?.count ?? 0
       void this.loop.submitted(gpu.device, done, picks?.read())
@@ -1380,11 +1437,15 @@ class WebGPURenderer3d implements Renderer3d {
     stats.frames++
     if (coarse) stats.coarse++
     const volumeShown = this.volumeShown(gpu)
-    if (volumeShown) {
+    const solids = this.prepareTubes(gpu, encoder, frame)
+    // see-through vessels: their nearest layer, drawn into the frame in its place
+    gpu.tubes.encodeLayer(encoder, frame.width, frame.height)
+    if (volumeShown && solids) {
       volumeShown.draw.prepare(frame.volume)
       // a moving view's cloud first, in a target of its own
       if (coarse) {
-        volumeShown.draw.encodeCoarse(encoder, volumeShown.pass.texture, frame.width, frame.height)
+        const { texture } = volumeShown.pass
+        volumeShown.draw.encodeCoarse(encoder, texture, solids, frame.width, frame.height)
       }
     }
     const pass = encoder.beginRenderPass({
@@ -1413,6 +1474,11 @@ class WebGPURenderer3d implements Renderer3d {
       isoShown.draw.encode(pass, isoShown.pass)
     }
     if (arrows && arrowsInside) this.flowArrows.encode(pass, frame.surface, centre, arrows, at)
+    // the vessels, under the tissue; see-through over the cloud beyond them
+    if (volumeShown && solids && !coarse && this.vessels.opacity < 1) {
+      volumeShown.draw.encode(pass, volumeShown.pass.texture, solids, true)
+    }
+    gpu.tubes.encode(pass)
     // the surface and the lines on it, then the cut face over them, then the cut's lines on it;
     // in the volume mode the surface and the cut face in the depth buffer alone, before any line,
     // then the cloud, and the faint lines in front of them: the boundary's features, the tags'
@@ -1428,9 +1494,9 @@ class WebGPURenderer3d implements Renderer3d {
       pass.setViewport(0, 0, frame.width, frame.height, 0, 0)
       gpu.pass.encodeCutFace(pass, frame.surface)
       pass.setViewport(0, 0, frame.width, frame.height, 0, 1)
-      if (volumeShown) {
+      if (volumeShown && solids) {
         if (coarse) volumeShown.draw.encodeComposite(pass)
-        else volumeShown.draw.encode(pass, volumeShown.pass.texture)
+        else volumeShown.draw.encode(pass, volumeShown.pass.texture, solids)
       }
       gpu.features?.encode(pass, 0, frame.lines)
       gpu.pressure?.lines.encodeSurface(pass, frame.lines, true)
@@ -1449,6 +1515,8 @@ class WebGPURenderer3d implements Renderer3d {
         for (const layer of tags) layer.encode(pass, index, frame.lines)
       }
     }
+    // the vessels' caps on the cut face, over it and its lines
+    if (frame.tubes.capsRedrawn) gpu.tubes.encode(pass, true)
     pass.end()
     if (arrows && arrowsOver) {
       const over = encoder.beginRenderPass({
@@ -1471,12 +1539,19 @@ class WebGPURenderer3d implements Renderer3d {
       this.flowArrows.encode(over, frame.surface, centre, arrows, at)
       over.end()
     }
-    const picks = this.encodePicks(gpu, encoder, frame, done)
+    const picks = this.encodePicks(gpu, encoder, frame, done, solids)
     stats.picks += picks?.count ?? 0
     gpu.device.queue.submit([encoder.finish()])
     void this.loop.submitted(gpu.device, done, picks?.read()).then((ok) => {
       if (ok) timed(performance.now() - started)
     })
+  }
+
+  /** The tubes' uniforms of `frame`; in the volume mode their depth, where its rays end. */
+  private prepareTubes(gpu: Gpu, encoder: GPUCommandEncoder, frame: Frame): GPUTexture | undefined {
+    gpu.tubes.prepare(frame.tubes, this.vessels)
+    if (!this.volumeShown(gpu)) return undefined
+    return gpu.tubes.encodeSolids(encoder, frame.width, frame.height)
   }
 
   /**
@@ -1490,6 +1565,7 @@ class WebGPURenderer3d implements Renderer3d {
     encoder: GPUCommandEncoder,
     frame: Frame,
     done: FrameRequest<PickJob, Seen>[],
+    solids: GPUTexture | undefined,
   ): { count: number; read: () => Promise<(Seen | undefined)[]> } | undefined {
     const { width, height } = frame
     /** The texel of the canvas of each request, and its column of the picks' target. */
@@ -1528,9 +1604,15 @@ class WebGPURenderer3d implements Renderer3d {
         isoShown.draw.encodePicks(pass, isoShown.pass, texels, [width, height], row)
       }
     }
-    // the cloud's, in the second row: inside the mesh, behind where the ray enters it
+    // the cloud's, in the second row: inside the mesh, behind where the ray enters it, before the
+    // vessels
     const volumeShown = this.volumeShown(gpu)
-    volumeShown?.draw.encodePicks(pass, volumeShown.pass.texture, texels, [width, height], 1)
+    if (volumeShown && solids) {
+      const { texture } = volumeShown.pass
+      volumeShown.draw.encodePicks(pass, texture, solids, texels, [width, height], 1)
+    }
+    // the vessels alone, in the third row
+    gpu.tubes.encodePicks(pass, texels, [width, height], 2)
     pass.end()
     const read = gpu.device.createBuffer({
       label: 'pick read-back',
@@ -1560,7 +1642,18 @@ class WebGPURenderer3d implements Renderer3d {
                 isoShown !== undefined && frame.surface.opacity < 1 && isoId === PICKED.iso
               const through = throughIso || (volumeShown !== undefined && isoId === PICKED.volume)
               const [zSeen, idSeen] = through ? [isoZ, isoId] : [z, id]
-              return { point: this.picked(frame, texel, zSeen, idSeen), orbit: frame.orbit }
+              const point = this.picked(frame, texel, zSeen, idSeen)
+              // a vessel, in the third row, where the pixel shows it (tubes.ts `seenVessel`)
+              const row3 = 2 * (PICK_ROW_BYTES / 4) + 2 * k
+              const [tubeZ = 1, tubeId = PICKED.none] = data.subarray(row3, row3 + 2)
+              const onTube = this.picked(frame, texel, tubeZ, PICKED.vessel)
+              const seeThrough = frame.surface.opacity < 1 || volumeShown !== undefined
+              const tube = { point: onTube, id: tubeId }
+              const seen = { point, id: idSeen }
+              const hit = seenVessel(tube, seen, eye(frame.orbit), frame.tubes.lift, seeThrough)
+              const vessel = hit && this.vessels.hit(hit.segment)
+              if (hit && vessel) return { point: hit.point, orbit: frame.orbit, vessel }
+              return { point, orbit: frame.orbit }
             })
             read.destroy()
             return points
@@ -1639,7 +1732,13 @@ class WebGPURenderer3d implements Renderer3d {
         seen: (eye(this.camera)[axis] - position) * side > 0,
       }
     }
-    const proj = projMatrix(o, aspect, local)
+    // the depth spans the mesh's box, and the whole trees when they are drawn
+    const reach = this.vessels.depthBox(box)
+    const depthBox: Box3 = {
+      min: [0, 1, 2].map((a) => reach.min[a as 0] - c[a as 0]) as Vec3,
+      max: [0, 1, 2].map((a) => reach.max[a as 0] - c[a as 0]) as Vec3,
+    }
+    const proj = projMatrix(o, aspect, depthBox)
     const viewProj = multiply(proj, viewMatrix(o))
     const shell = this.mode === 'iso'
     // the volume mode's surface is picked and hides the lines behind it, not drawn
@@ -1683,9 +1782,20 @@ class WebGPURenderer3d implements Renderer3d {
         plane: clip,
         walls: this.walls(),
       },
+      tubes: {
+        viewProj,
+        eye: e,
+        toEye,
+        box: local,
+        clip,
+        lift: TUBE_LIFT * Math.hypot(...size),
+        invViewProj,
+        viewport: [width, height],
+        capsRedrawn: this.mode === 'cutaway' && opacity > 0 && clip?.seen === true,
+      },
       orbit: this.orbit(),
       aspect,
-      box,
+      box: reach,
       width,
       height,
       at: clip ? at : undefined,
@@ -1749,7 +1859,7 @@ class WebGPURenderer3d implements Renderer3d {
         ? 'The flow arrows are drawn on the cut face, with the clip on, or in the volume of the ' +
           'iso and the volume mode: none in the cutaway without its clip.'
         : ''
-    const told = [tags, iso, failed, volume, arrows].filter(Boolean)
+    const told = [tags, iso, failed, volume, arrows, this.vessels.notice()].filter(Boolean)
     if (told.join('\n') === this.told.join('\n')) return
     this.told = told
     this.emit('notice')
@@ -1766,8 +1876,10 @@ interface Frame {
   iso: IsoFrame
   volume: VolumeFrame
   lines: Line3dFrame
+  tubes: TubeFrame
   orbit: Orbit
   aspect: number
+  /** The box the frame's depth spans (`VesselState.depthBox`), um. */
   box: Box3
   /** The frame's texture, device px. */
   width: number
@@ -1929,6 +2041,7 @@ function destroyGpu(gpu: Gpu): void {
   gpu.attachments?.depth.destroy()
   gpu.picks.depth.destroy()
   gpu.picks.target.destroy()
+  gpu.tubes.destroy()
   gpu.lines.destroy()
   gpu.pass.destroy()
 }

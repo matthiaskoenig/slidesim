@@ -28,9 +28,10 @@ export const PICK_FORMAT: GPUTextureFormat = 'rg32float'
 
 /**
  * The ids a pick reads: the page (or a missing value), the surface, the cut face, an iso-surface
- * (iso-draw.ts), the cloud of the volume (volume-draw.ts).
+ * (iso-draw.ts), the cloud of the volume (volume-draw.ts), a vessel's tube (tubes.ts: `vessel`
+ * plus the index of its segment).
  */
-export const PICKED = { none: 0, surface: 1, cut: 2, iso: 3, volume: 4 } as const
+export const PICKED = { none: 0, surface: 1, cut: 2, iso: 3, volume: 4, vessel: 5 } as const
 
 /** The picks one frame serves, each a texel of the picks' target. */
 export const PICKS_PER_FRAME = 16

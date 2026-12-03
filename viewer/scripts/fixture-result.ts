@@ -255,6 +255,83 @@ export function fixtureRun(dimension: 2 | 3, finished: boolean): RunInfo {
   }
 }
 
+/**
+ * Four branching trees (A, P, V, B) of `count` segments in all about the box `[0, side]^3`, the
+ * same for the same arguments: each grows from a root on a face of the box inwards, every segment
+ * splitting into two shorter and narrower ones (radii from `side / 30` down, as Murray's law
+ * gives them) until the tree has its share of the segments; a branch may leave the box. A load of
+ * many segments for the vessel trees of the 3D view.
+ */
+export function fixtureTrees(count: number, side: number = BOX3D_SIDE): Vessels {
+  let seed = 12345
+  /** A number in [0, 1), the same sequence every time. */
+  const random = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 2147483648
+  }
+  const start: number[] = []
+  const end: number[] = []
+  const radius: number[] = []
+  const tree: number[] = []
+  const roots: [number[], number[]][] = [
+    [
+      [0, side / 2, side / 2],
+      [1, 0, 0],
+    ],
+    [
+      [side / 2, 0, side / 2],
+      [0, 1, 0],
+    ],
+    [
+      [side, side / 2, side / 2],
+      [-1, 0, 0],
+    ],
+    [
+      [side / 2, side / 2, 0],
+      [0, 0, 1],
+    ],
+  ]
+  roots.forEach(([root, heading], t) => {
+    const share = Math.floor(count / 4) + (t < count % 4 ? 1 : 0)
+    // breadth first: the segments of a level before those of the next
+    let level: { at: number[]; dir: number[]; length: number; r: number }[] = [
+      { at: root, dir: heading, length: side / 4, r: side / 30 },
+    ]
+    let made = 0
+    while (made < share && level.length > 0) {
+      const next: typeof level = []
+      for (const branch of level) {
+        if (made >= share) break
+        const to = branch.at.map((x, a) => x + (branch.dir[a] ?? 0) * branch.length)
+        start.push(...branch.at)
+        end.push(...to)
+        radius.push(branch.r)
+        tree.push(t)
+        made++
+        for (const turn of [-1, 1]) {
+          // a direction turned off the branch's by about 35 degrees, about a random axis
+          const d = branch.dir.map((x) => x + turn * 0.7 * (random() - 0.5) * 2)
+          const norm = Math.hypot(...d) || 1
+          next.push({
+            at: to,
+            dir: d.map((x) => x / norm),
+            length: branch.length * (0.7 + 0.1 * random()),
+            r: branch.r * 0.79,
+          })
+        }
+      }
+      level = next
+    }
+  })
+  return {
+    start: Float64Array.from(start),
+    end: Float64Array.from(end),
+    radius: Float64Array.from(radius),
+    tree: Uint32Array.from(tree),
+    trees: ['A', 'P', 'V', 'B'],
+  }
+}
+
 /** The fields of the fixture. */
 export const FIXTURE_FIELDS = ['S', 'P'] as const
 
