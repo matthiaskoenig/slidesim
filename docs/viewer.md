@@ -313,7 +313,7 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 (per cell, of `flow/velocity`) in every mode, as 3D arrows (a shaft and a head) turning with the
 view; **Arrows** beside it is their opacity. Their legend, under the panels', states their scale:
 
-- **Where.** In the cutaway with the clip on, on the cut face: on an even grid of 24 across the
+- **Where.** In the cutaway with the clip on, on the cut face: on an even grid of 20 across the
   longer side of the plane's box (as many along the other at the same spacing), each arrow
   centred on its grid point and pointing along the velocity in the plane there (that of the
   tetrahedron the point lies in, its component across the plane left out). In the volume mode, the
@@ -331,8 +331,10 @@ view; **Arrows** beside it is their opacity. Their legend, under the panels', st
   10 v0 and the fastest speed. The arrows are lit by the light at the camera.
 - **When.** The arrows are found on a worker (the tetrahedron of each grid point) once per plane
   of the clip and mode: moving the clip finds those of its plane, turning the view finds none. On
-  10^6 tetrahedra the first arrows of a mesh take about a second (the worker's index of its
-  tetrahedra); turning with them on keeps its frame time.
+  10^6 tetrahedra the first arrows of a mesh take about 0.3 s (the worker's index of its
+  tetrahedra); turning with them on keeps its frame time (about 10 ms on an integrated GPU,
+  Intel UHD 770, the same as without them; the gate is 16 ms), and a move of the clip with them is
+  drawn in about 33 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
