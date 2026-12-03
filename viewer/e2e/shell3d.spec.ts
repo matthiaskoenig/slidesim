@@ -31,7 +31,10 @@ import {
 } from '../src/gpu3d/orbit'
 import { HEADLIGHT, tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
+import { vertexAverage } from '../src/gpu3d/average'
 import { tetLocator } from '../src/slice/locate3d'
+import { distinctDigits, formatQuantity } from '../src/ui/format'
+import { DEFAULT_ISO, takeLevels, valuesExtent } from '../src/ui/iso'
 import { keptBox } from '../src/ui/view3d'
 import { box3, onPlane, planeBounds, toPicture, type Axis, type Box3 } from '../src/slice/plane'
 import { sliceTets } from '../src/slice/slice'
@@ -58,6 +61,18 @@ let turnedUrl: string
 let blockUrl: string
 let solidUrl: string
 let hollowUrl: string
+/** The box with one hot cell (10, the others 0), near its centre. */
+let hotUrl: string
+/** The tetrahedron of the hot cell: the one whose centroid is nearest the box's centre. */
+const HOT = (() => {
+  let [best, distance] = [0, Infinity]
+  for (let c = 0; c < BOX.centroids.length / 3; c++) {
+    const [x = 0, y = 0, z = 0] = BOX.centroids.subarray(3 * c, 3 * c + 3)
+    const d = Math.hypot(x - 300, y - 300, z - 300)
+    if (d < distance) [best, distance] = [c, d]
+  }
+  return best
+})()
 
 /** A block of 100,000 x 100,000 x 20,000 um, of the tree block's size, in cubes of 20,000 um. */
 const BLOCK = { n: 5, nz: 1, side: 100_000 }
@@ -86,6 +101,13 @@ test.beforeAll(async () => {
   blockUrl = `${server.url}block1e5/result.zarr`
   solidUrl = `${server.url}solid1e5/result.zarr`
   hollowUrl = `${server.url}hollow1e5/result.zarr`
+  await fixtureBox3d(join(dir, 'hot'), {
+    n: BOX_N,
+    times: [0],
+    written: 1,
+    cellValue: (c) => (c === HOT ? 10 : 0),
+  })
+  hotUrl = `${server.url}hot/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -1622,16 +1644,31 @@ test.describe('the iso mode', () => {
    * The default levels of a variable at time index `t` of the box: 25, 50 and 75 % of the span of
    * its values then (the field at the vertices, the cell values at the centroids).
    */
-  function defaults(variable: 'S' | 'P' | 'protein', t: number): number[] {
-    const points = variable === 'protein' ? BOX.centroids : BOX.vertices
-    let [lo, hi] = [Infinity, -Infinity]
-    for (let k = 0; k < points.length; k += 3) {
-      const [x = 0, y = 0, z = 0] = points.subarray(k, k + 3)
-      const v = variable === 'protein' ? box3dCells(x, y, z, t) : box3dField(variable, x, y, z, t)
-      lo = Math.min(lo, v)
-      hi = Math.max(hi, v)
+  function defaults(variable: 'S' | 'P' | 'protein', t: number, cells = protein(t)): number[] {
+    let values: Float64Array
+    if (variable === 'protein') {
+      // the iso-surfaces of cell values are of their average at the vertices
+      values = vertexAverage(BOX, cells)
+    } else {
+      values = new Float64Array(BOX.vertices.length / 3)
+      for (let v = 0; v < values.length; v++) {
+        const [x = 0, y = 0, z = 0] = BOX.vertices.subarray(3 * v, 3 * v + 3)
+        values[v] = box3dField(variable, x, y, z, t)
+      }
     }
-    return [0.25, 0.5, 0.75].map((f) => lo + f * (hi - lo))
+    const extent = valuesExtent(values)
+    if (!extent) throw new Error('no values')
+    return takeLevels(DEFAULT_ISO, extent) as number[]
+  }
+
+  /** The cell value `protein` of the box at time index `t`, per tetrahedron. */
+  function protein(t: number): Float64Array {
+    const out = new Float64Array(BOX.centroids.length / 3)
+    for (let c = 0; c < out.length; c++) {
+      const [x = 0, y = 0, z = 0] = BOX.centroids.subarray(3 * c, 3 * c + 3)
+      out[c] = box3dCells(x, y, z, t)
+    }
+    return out
   }
 
   /** Moves the time to index `t` by the slider, until the panels of `layers` show it. */
@@ -1656,13 +1693,13 @@ test.describe('the iso mode', () => {
     expect(param(page, 'mode')).toBe('iso')
     // S at t = 0 lies between 0 and 3.6 (the colour range, of all times, up to 6.6)
     const levels = defaults('S', 0)
-    expect(levels.map((v) => v.toPrecision(3))).toEqual(['0.900', '1.80', '2.70'])
-    for (const [k, level] of levels.entries()) {
-      await expect(isoInput(page, k + 1)).toHaveValue(level.toPrecision(3))
+    expect(levels).toEqual([0.9, 1.8, 2.7])
+    for (const [k, text] of ['0.900', '1.80', '2.70'].entries()) {
+      await expect(isoInput(page, k + 1)).toHaveValue(text)
     }
     await isoDrawn(page, levels)
-    // the default levels are none in the URL
-    expect(param(page, 'iso')).toBeNull()
+    // once taken, values in the URL
+    await expect.poll(() => param(page, 'iso')).toBe('0.9,1.8,2.7')
     await expect(page.locator(CANVAS3D)).toHaveAttribute(
       'aria-label',
       /^S in 3D, cut at z = 300\.0 µm, iso-surfaces at 0\.900, 1\.80 and 2\.70\smM, at /,
@@ -1675,33 +1712,45 @@ test.describe('the iso mode', () => {
     await modeSelect(page).selectOption('cutaway')
     await modeSelect(page).selectOption('iso')
     const later = defaults('S', 2)
-    await expect(isoInput(page, 1)).toHaveValue(later[0]?.toPrecision(3) ?? '')
+    expect(later).toEqual([2.9, 3.8, 4.7])
+    await expect(isoInput(page, 1)).toHaveValue('2.90')
     await isoDrawn(page, later)
+    await expect.poll(() => param(page, 'iso')).toBe('2.9,3.8,4.7')
   })
 
   test('an edited level stays in units when the range changes', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=iso')
-    const levels = defaults('S', 0)
+    await isoDrawn(page, [0.9, 1.8, 2.7])
     await isoInput(page, 1).fill('2')
     await isoInput(page, 1).press('Enter')
-    expect(param(page, 'iso')).toBe('2,,')
+    expect(param(page, 'iso')).toBe('2,1.8,2.7')
     // the range of this time: no level moves
     await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
     await expect(page.locator('.legend').first()).toHaveAttribute('data-hi', '3.6')
-    await expect(isoInput(page, 1)).toHaveValue('2')
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
     await expect(isoInput(page, 2)).toHaveValue('1.80')
     await expect(isoInput(page, 3)).toHaveValue('2.70')
-    await isoDrawn(page, [2, levels[1] ?? NaN, levels[2] ?? NaN])
+    await isoDrawn(page, [2, 1.8, 2.7])
     // a level emptied is off
     await isoInput(page, 2).fill('')
     await isoInput(page, 2).press('Enter')
-    expect(param(page, 'iso')).toBe('2,off,')
-    await isoDrawn(page, [2, levels[2] ?? NaN])
-    // the URL opens on them, its default level taken at the time shown then
-    await page.goto(`${page.url()}&time=120`)
-    await expect(isoInput(page, 1)).toHaveValue('2')
+    expect(param(page, 'iso')).toBe('2,off,2.7')
+    await isoDrawn(page, [2, 2.7])
+    // another time, then a reload of the address: the same levels, the same picture (the range
+    // of all times again, which a reload shows: the range's mode is not in the address)
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('all')
+    await toTime(page, 2, ['field:S'], scene3d('z:300'))
+    await isoDrawn(page, [2, 2.7])
+    const before = await shot3d(page)
+    await page.reload()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    await drawn(page, ['field:S'], 2, scene3d('z:300'), 20_000)
+    await isoDrawn(page, [2, 2.7])
+    await expect(isoInput(page, 1)).toHaveValue('2.00')
     await expect(isoInput(page, 2)).toHaveValue('')
-    await expect(isoInput(page, 3)).toHaveValue(defaults('S', 2)[2]?.toPrecision(3) ?? '')
+    await expect(isoInput(page, 3)).toHaveValue('2.70')
+    expect(param(page, 'iso')).toBe('2,off,2.7')
+    expect(differ(await shot3d(page), before)).toBe(false)
   })
 
   test('each panel has its own levels, in its units', async ({ page }) => {
@@ -1709,15 +1758,18 @@ test.describe('the iso mode', () => {
       'field:S',
       'field:P',
     ])
-    await expect(isoInput(page, 1)).toHaveValue('1')
+    await expect(isoInput(page, 1)).toHaveValue('1.00')
     await expect(isoInput(page, 3)).toHaveValue('')
     await expect(isoInput(page, 1, 'P')).toHaveValue('101')
     await expect(isoInput(page, 2, 'P')).toHaveValue('')
-    await isoDrawn(page, [1, defaults('S', 0)[1] ?? NaN], 0)
-    await isoDrawn(page, [101, defaults('P', 0)[2] ?? NaN], 1)
+    // the default ones taken at the values of each
+    const p = defaults('P', 0)[2] ?? NaN
+    await isoDrawn(page, [1, 1.8], 0)
+    await isoDrawn(page, [101, p], 1)
+    await expect.poll(() => param(page, 'iso')).toBe(`1,1.8,off;101,off,${String(p)}`)
     // P gone: S's levels alone in the address
     await page.getByRole('button', { name: 'Remove P' }).click()
-    await expect.poll(() => param(page, 'iso')).toBe('1,,off')
+    await expect.poll(() => param(page, 'iso')).toBe('1,1.8,off')
   })
 
   test('the boundary is see-through by the opacity slider', async ({ page }) => {
@@ -1799,6 +1851,35 @@ test.describe('the iso mode', () => {
     await expect(page.locator('.stage-errors')).toHaveCount(0)
   })
 
+  test('the levels of one hot cell are those of its average at the vertices', async ({ page }) => {
+    // the cells span 0 to 10; their average at the vertices far less: 25/50/75 % of the cells'
+    // span would draw nothing
+    await open3d(page, hotUrl, '&vars=protein&mode=iso&clip=off', '3d:off', ['cells:protein'])
+    const cells = new Float64Array(BOX.centroids.length / 3)
+    cells[HOT] = 10
+    const average = valuesExtent(vertexAverage(BOX, cells)) ?? [NaN, NaN]
+    expect(average[1]).toBeLessThan(2.5)
+    const levels = defaults('protein', 0, cells)
+    await isoDrawn(page, levels)
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0)
+    await expect(page.locator('.stage-errors')).toHaveCount(0)
+    // a level of the cells' span, beyond the average: nothing, said with the average's span
+    await isoInput(page, 1, 'protein').fill('5')
+    await isoInput(page, 1, 'protein').press('Enter')
+    for (const k of [2, 3]) {
+      await isoInput(page, k, 'protein').fill('')
+      await isoInput(page, k, 'protein').press('Enter')
+    }
+    await isoDrawn(page, [5])
+    const digits = distinctDigits(average)
+    const [a, b] = average.map((v) => formatQuantity(v, '', digits))
+    await expect(page.locator('.stage-errors')).toContainText(
+      `No iso-surface of protein at 0\u00a0s: its values averaged to the vertices lie between ${a ?? ''} and ${b ?? ''}.`,
+    )
+  })
+
   test('the legend says averaged to the vertices for cell values', async ({ page }) => {
     const averaged = (page: Page, panel: number) =>
       page.locator('.legend').nth(panel).getByText('Averaged to the vertices')
@@ -1808,6 +1889,17 @@ test.describe('the iso mode', () => {
     await expect(averaged(page, 1)).toBeVisible()
     await expect(averaged(page, 0)).toHaveCount(0)
     await isoDrawn(page, defaults('protein', 0), 1)
+    // a level beyond the average says so
+    await isoInput(page, 1, 'protein').fill('100')
+    await isoInput(page, 1, 'protein').press('Enter')
+    for (const k of [2, 3]) {
+      await isoInput(page, k, 'protein').fill('')
+      await isoInput(page, k, 'protein').press('Enter')
+    }
+    await isoDrawn(page, [100], 1)
+    await expect(page.locator('.stage-errors')).toContainText(
+      /No iso-surface of protein at 0\ss: its values averaged to the vertices lie between /,
+    )
     // the iso-surfaces of the average are drawn
     await opacitySlider(page).fill('0')
     await noEdges(page)

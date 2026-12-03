@@ -112,18 +112,39 @@ export function vertexTable(mesh: Pick<Mesh, 'vertices' | 'cells'>): VertexTable
  * it only as long as it needs it (average-pass.ts `shareVertexTable` uploads it and drops it).
  */
 export function vertexTableInWorker(mesh: Pick<Mesh, 'vertices' | 'cells'>): Promise<VertexTable> {
-  return new Promise<VertexTable>((resolve, reject) => {
+  return inWorker<VertexTable>(mesh)
+}
+
+/**
+ * The lowest and highest of `vertexAverage(mesh, cells)` (the finite ones; none without any), on
+ * a worker: the span of the field the iso-surfaces of cell values are of.
+ */
+export function averageExtentInWorker(
+  mesh: Pick<Mesh, 'vertices' | 'cells'>,
+  cells: Float64Array,
+): Promise<[number, number] | undefined> {
+  return inWorker<[number, number] | undefined>(mesh, cells)
+}
+
+/** What the worker of average.worker.ts answers for `mesh` (and `values`, the cell values). */
+function inWorker<T>(mesh: Pick<Mesh, 'vertices' | 'cells'>, values?: Float64Array): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
     const worker = new Worker(new URL('./average.worker.ts', import.meta.url), { type: 'module' })
-    worker.onmessage = (e: MessageEvent<VertexTable>) => {
+    worker.onmessage = (e: MessageEvent<T>) => {
       worker.terminate()
       resolve(e.data)
     }
     worker.onerror = (e) => {
       worker.terminate()
-      reject(new Error(e.message || 'the worker of the vertex table failed'))
+      reject(new Error(e.message || 'the worker of the vertex average failed'))
     }
     const vertices = mesh.vertices.slice()
     const cells = mesh.cells.slice()
-    worker.postMessage({ vertices, cells }, [vertices.buffer, cells.buffer])
+    const sent = values?.slice()
+    worker.postMessage(sent ? { vertices, cells, values: sent } : { vertices, cells }, [
+      vertices.buffer,
+      cells.buffer,
+      ...(sent ? [sent.buffer] : []),
+    ])
   })
 }

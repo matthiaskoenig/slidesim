@@ -179,6 +179,11 @@ export interface Box3dOptions {
    * the cube for 0 < i < n), with the others sorted by name.
    */
   walls?: { name: string; i: number }[]
+  /**
+   * The cell value `protein` of the tetrahedron `c` of centroid (x, y, z) at time index `t`
+   * (`box3dCells`, else).
+   */
+  cellValue?: (c: number, x: number, y: number, z: number, t: number) => number
 }
 
 /**
@@ -263,6 +268,7 @@ export function box3dMesh(
  */
 export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<string> {
   const { n, times, written, nz = n, turn = 0, side = BOX3D_SIDE, walls = [], hollow } = options
+  const cellValue = options.cellValue ?? ((_c, x, y, z, t) => box3dCells(x, y, z, t))
   if (!Number.isInteger(n) || n < 1 || written < 0 || written > times.length) {
     throw new Error('fixtureBox3d needs n >= 1 cubes per side and written <= times')
   }
@@ -300,7 +306,7 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       const out = new Float64Array(N)
       for (let i = 0; i < N; i++) {
         const [x = 0, y = 0, z = 0] = centroids.subarray(3 * i, 3 * i + 3)
-        out[i] = box3dCells(x, y, z, t)
+        out[i] = cellValue(i, x, y, z, t)
       }
       return out
     },

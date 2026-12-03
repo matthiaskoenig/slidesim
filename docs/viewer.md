@@ -239,12 +239,14 @@ each side the face nearest the eye, the far side under the near one: opaque, it 
 surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
 
 - **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units:
-  at first, and whenever the mode opens or the variable is new, at 25, 50 and 75 % of the span of
-  its values at the time shown then. They stay at those values as the time or the colour range
-  changes, and so does a value entered; a field emptied turns its level off. Each level is marked
-  on the colour bar. A level outside the field's values at the time shown draws nothing; when no
-  level of a panel draws anything, the note over the panels (and the canvas's description) says
-  why: "No iso-surface of S at 16 min: its values lie between 0.20 mM and 0.40 mM."
+  at first, and whenever the mode opens or the variable is new, they are taken at 25, 50 and 75 %
+  of the span of its values at the time shown then (of their average at the vertices for cell
+  values), to the digits which tell them apart. They stay at those values as the time or the
+  colour range changes, and so does a value entered; a field emptied turns its level off. Each
+  level is marked on the colour bar. A level outside the field's values at the time shown draws
+  nothing; when no level of a panel draws anything, the note over the panels (and the canvas's
+  description) says why: "No iso-surface of S at 16 min: its values lie between 0.20 mM and
+  0.40 mM." (for cell values: "its values averaged to the vertices lie between ...").
 - **The colours.** An iso-surface has the colour of its level in the colormap, flat, lit by the
   light at the camera on either side (so its shape reads): the legend's colour of its level, times
   the light.
@@ -294,11 +296,11 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   view updates it.
 - `?mode=cutaway` or `?mode=iso`: the mode of the 3D view; a mode it does not know is shown as the
   cutaway, with a note.
-- `?iso=1.5,,off;,,`: the levels of the iso-surfaces, the panels' in their order (`;` between
-  them), three each (`,` between them): a value in the variable's units, `off`, or nothing for the
-  default (25, 50 or 75 % of the span of the variable's values at the time the page opens on).
-  Without it every level is the default; setting a level updates it, opening the mode removes it.
-  What is not a level is shown as the default, with a note.
+- `?iso=1.5,2.7,off;101,off,102.1`: the levels of the iso-surfaces, the panels' in their order
+  (`;` between them), three each (`,` between them): a value in the variable's units, `off`, or
+  nothing for the default, taken at the time the page opens on. Once taken, the default levels
+  are in it as values, so that a link shows the same iso-surfaces at any time; setting a level
+  updates it. What is not a level is shown as the default, with a note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
   its angles in degrees (the yaw, a turn about z; the pitch, above the horizon, within ±89.4) and
   its distance from that point (um), each to one decimal; without it the default view. Turning,

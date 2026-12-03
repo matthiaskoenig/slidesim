@@ -4,15 +4,15 @@
   colormap and the range (auto over the time shown, auto over all written times, or two values
   entered, which fix it). In the iso mode of the 3D view (`iso` given) the levels of the
   iso-surfaces too: a mark on the bar at each level drawn, and a field for each of the three
-  (iso.ts: by default at 25, 50 and 75 % of the values at the time shown when they were set,
-  `isoValues`; a value entered stays; emptied, off); and for cell values (`averaged`) that the
+  (iso.ts: by default taken at 25, 50 and 75 % of the values at the time shown, then values as
+  an entered one; emptied, off), in fixed point; and for cell values (`averaged`) that the
   iso-surfaces are of their average at the vertices.
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { displayUnits, distinctDigits, formatQuantity } from './format'
-import type { IsoSlot } from './iso'
+import { formatFixed, isoShown, levelText, type IsoSlot } from './iso'
 import { RANGE_MODES, round3, type RangeMode } from './range'
 
 const props = defineProps<{
@@ -25,8 +25,6 @@ const props = defineProps<{
   note: string
   /** The iso levels of the panel, in the iso mode; none: not in it. */
   iso?: readonly IsoSlot[] | undefined
-  /** The value of each iso level (none: off, or a default not taken yet). */
-  isoValues?: readonly (number | undefined)[] | undefined
   /** The iso-surfaces are of cell values averaged to the vertices. */
   averaged?: boolean
 }>()
@@ -73,7 +71,7 @@ const hi = computed(() => ticks.value[2])
  */
 const loText = ref<number | string>('')
 const hiText = ref<number | string>('')
-const text = (v: number) => (Number.isFinite(v) ? v.toPrecision(3) : '')
+const text = (v: number) => (Number.isFinite(v) ? formatFixed(v, 3) : '')
 watch(
   () => [rangeMode.value, fixed.value[0], fixed.value[1], props.range[0], props.range[1]],
   () => {
@@ -89,8 +87,8 @@ watch(
   { immediate: true },
 )
 
-/** The value of each iso level, in the iso mode. */
-const isoValues = computed(() => (props.iso ? (props.isoValues ?? []) : []))
+/** The value of each iso level, in the iso mode (none: off, or not taken yet). */
+const isoValues = computed(() => isoShown(props.iso ?? []))
 /** The marks of the iso levels on the bar, as a share of its width: those within the range. */
 const isoMarks = computed(() => {
   const [a, b] = props.range
@@ -99,29 +97,8 @@ const isoMarks = computed(() => {
     return [{ k, at: (v - a) / (b - a) }]
   })
 })
-/**
- * The texts of the iso fields: a value entered as it is, the defaults to 3 significant digits or
- * as many more as tell them apart (4.990, 4.993, 4.997), off empty.
- */
-const isoTexts = computed(() => {
-  const defaults = (props.iso ?? []).flatMap((slot, k) => {
-    const v = isoValues.value[k]
-    return slot === 'auto' && v !== undefined ? [v] : []
-  })
-  let digits = 3
-  while (
-    digits < 8 &&
-    new Set(defaults.map((v) => v.toPrecision(digits))).size < new Set(defaults).size
-  ) {
-    digits++
-  }
-  return (props.iso ?? []).map((slot, k) => {
-    if (slot === 'off') return ''
-    if (slot !== 'auto') return String(slot)
-    const v = isoValues.value[k]
-    return v === undefined || !Number.isFinite(v) ? '' : v.toPrecision(digits)
-  })
-})
+/** The texts of the iso fields: a level in fixed point (`levelText`), off or not taken yet empty. */
+const isoTexts = computed(() => isoValues.value.map((v) => (v === undefined ? '' : levelText(v))))
 /**
  * An iso field changed: a number is that level, empty is off; anything else (a number input with
  * text which is no number reads empty) is left as it was.
@@ -237,7 +214,6 @@ function commit(): void {
         :value="t"
         :aria-label="`Iso level ${String(k + 1)} of ${label}`"
         :title="`Iso level ${String(k + 1)}: empty for none`"
-        :class="{ auto: iso[k] === 'auto' }"
         @change="commitIso(k, $event)"
       />
     </div>

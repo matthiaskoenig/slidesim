@@ -1,47 +1,80 @@
 // The levels of the iso-surfaces of a panel in the 3D view's iso mode: three, each one of
-// - `auto`: at 25, 50 or 75 % (its first, second or third) of the span of the variable's values at
-//   the time shown when the levels were set (`valuesExtent`), then fixed in units: they do not
-//   move with the colour range or the time. Every level is so when the mode opens or the variable
-//   is new, taken at the time shown then;
-// - a value in the variable's units, once the user entered one, which stays;
+// - `auto`: the default, not taken yet. When the mode opens, the variable is new or a link gives
+//   an empty level, it is taken at 25, 50 or 75 % (its first, second or third) of the span of the
+//   variable's values at the time shown (for cell values: of their average at the vertices, which
+//   the iso-surfaces are of), rounded to the digits which tell the three apart (`takeLevels`), and
+//   is from then on a value like any other;
+// - a value in the variable's units (taken, or entered by the user), which stays as the colour
+//   range or the time changes;
 // - `off`: not drawn (the user emptied its field).
-// A level outside the field's values at a time draws nothing (`noIsoNote` says why).
+// A level outside the field's values at a time draws nothing (the viewer says why).
 // In the page's URL (`iso=`): the levels of each panel, `,` between them, `;` between the panels
-// in their order; an `auto` level empty (taken at the time shown when the page opens on it), a
-// value as a number, `off` as `off` (`1.5,,off;,,`). Nothing when every level is `auto`.
+// in their order; a value as a number, `off` as `off`, an `auto` level (not taken yet) empty
+// (`1.5,,off;,,`). Nothing when every level is `auto`; once taken, the levels are in it as values,
+// so that a link shows the same picture at any time.
 
 /** A level of a panel's iso-surfaces. */
 export type IsoSlot = number | 'auto' | 'off'
 
-/** Where the `auto` levels are in the span of the values, by slot. */
+/** Where the `auto` levels are taken in the span of the values, by slot. */
 export const ISO_FRACTIONS = [0.25, 0.5, 0.75] as const
 
 /** The levels of a panel by default: all `auto`. */
 export const DEFAULT_ISO: readonly IsoSlot[] = ['auto', 'auto', 'auto']
 
-/**
- * The value of each slot, the `auto` ones in the span `at` of the values they were taken at:
- * undefined for one which is off, or `auto` before its values are there (`at` none).
- */
-export function isoShown(
-  slots: readonly IsoSlot[],
-  at: readonly [number, number] | undefined,
-): (number | undefined)[] {
-  return slots.map((slot, k) => {
-    if (slot === 'off') return undefined
-    if (slot !== 'auto') return slot
-    if (!at) return undefined
-    const f = ISO_FRACTIONS[k] ?? 0.5
-    return at[0] + f * (at[1] - at[0])
-  })
+/** The value of each slot: undefined for one which is off or not taken yet. */
+export function isoShown(slots: readonly IsoSlot[]): (number | undefined)[] {
+  return slots.map((slot) => (typeof slot === 'number' ? slot : undefined))
 }
 
-/** The levels drawn of `slots` taken at `at`, in their order (those off or not yet left out). */
-export function isoLevels(
+/** The levels drawn of `slots`, in their order. */
+export function isoLevels(slots: readonly IsoSlot[]): number[] {
+  return slots.filter((slot): slot is number => typeof slot === 'number')
+}
+
+/** Whether `slots` has a level not taken yet. */
+export function untaken(slots: readonly IsoSlot[]): boolean {
+  return slots.includes('auto')
+}
+
+/**
+ * `slots` with their `auto` levels taken in the span `extent` of the values: at 25, 50 or 75 % of
+ * it, to 3 significant digits or as many more as tell them apart (0.9, 1.8, 2.7; 4.991, 4.994,
+ * 4.997).
+ */
+export function takeLevels(
   slots: readonly IsoSlot[],
-  at: readonly [number, number] | undefined,
-): number[] {
-  return isoShown(slots, at).filter((v): v is number => v !== undefined)
+  extent: readonly [number, number],
+): IsoSlot[] {
+  const at = (k: number) => extent[0] + (ISO_FRACTIONS[k] ?? 0.5) * (extent[1] - extent[0])
+  const raw = slots.flatMap((slot, k) => (slot === 'auto' ? [at(k)] : []))
+  let digits = 3
+  const apart = (d: number) => new Set(raw.map((v) => v.toPrecision(d))).size === new Set(raw).size
+  while (digits < 15 && !apart(digits)) digits++
+  return slots.map((slot, k) => (slot === 'auto' ? Number(at(k).toPrecision(digits)) : slot))
+}
+
+/**
+ * `v` with `digits` significant digits in fixed point (never an exponent): 0.900, 4.991, 1250,
+ * 0.00312, 0.00.
+ */
+export function formatFixed(v: number, digits: number): string {
+  if (!Number.isFinite(v)) return ''
+  if (v === 0) return (0).toFixed(Math.max(digits - 1, 0))
+  const exponent = Math.floor(Math.log10(Math.abs(v)))
+  return v.toFixed(Math.min(Math.max(digits - 1 - exponent, 0), 100))
+}
+
+/**
+ * The text of a level's field: `v` in fixed point with 3 significant digits, or as many more as
+ * say it exactly (2.00, 0.900, 4.991, 1250, 0.123456).
+ */
+export function levelText(v: number): string {
+  for (let digits = 3; digits <= 17; digits++) {
+    const text = formatFixed(v, digits)
+    if (Number(text) === v) return text
+  }
+  return String(v)
 }
 
 /** The span of each array of values already seen. */

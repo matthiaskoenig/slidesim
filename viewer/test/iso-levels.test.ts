@@ -1,16 +1,36 @@
-// The levels of the iso-surfaces of a panel (src/ui/iso.ts): three, each at 25, 50 and 75 % of
-// the span of the values they were taken at by default, a value in the variable's units once
-// entered, or off; drawn when on; in the page's URL per panel, in panel order.
+// The levels of the iso-surfaces of a panel (src/ui/iso.ts): three, by default taken at 25, 50 and
+// 75 % of the span of the values, then values in the variable's units as an entered one, or off;
+// drawn when values; in the page's URL per panel, in panel order; their fields in fixed point.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_ISO, formatIso, isoLevels, isoShown, parseIso, valuesExtent } from '../src/ui/iso'
+import {
+  DEFAULT_ISO,
+  formatFixed,
+  formatIso,
+  isoLevels,
+  isoShown,
+  levelText,
+  parseIso,
+  takeLevels,
+  untaken,
+  valuesExtent,
+} from '../src/ui/iso'
 
 describe('the levels of the iso-surfaces', () => {
-  it('default to 25, 50 and 75 % of the span of the values they were taken at', () => {
-    expect(isoLevels(DEFAULT_ISO, [0, 4])).toEqual([1, 2, 3])
-    expect(isoLevels(DEFAULT_ISO, [10, 30])).toEqual([15, 20, 25])
-    // before the values: none
-    expect(isoLevels(DEFAULT_ISO, undefined)).toEqual([])
-    expect(isoShown([2, 'auto', 'off'], undefined)).toEqual([2, undefined, undefined])
+  it('default to 25, 50 and 75 % of the span of the values, taken and rounded', () => {
+    expect(takeLevels(DEFAULT_ISO, [0, 3.6])).toEqual([0.9, 1.8, 2.7])
+    expect(takeLevels(DEFAULT_ISO, [10, 30])).toEqual([15, 20, 25])
+    // as many digits as tell them apart
+    expect(takeLevels(DEFAULT_ISO, [4.98765, 5.00071])).toEqual([4.991, 4.994, 4.997])
+    // only the levels not taken yet
+    expect(takeLevels([2.5, 'auto', 'off'], [0, 4])).toEqual([2.5, 2, 'off'])
+  })
+
+  it('a level not taken yet or off is not drawn', () => {
+    expect(isoLevels(DEFAULT_ISO)).toEqual([])
+    expect(isoLevels([2.5, 'auto', 'off'])).toEqual([2.5])
+    expect(isoShown([2, 'auto', 'off'])).toEqual([2, undefined, undefined])
+    expect(untaken([2, 'auto', 'off'])).toBe(true)
+    expect(untaken([2, 3, 'off'])).toBe(false)
   })
 
   it('the span of the values: the finite ones, none without any', () => {
@@ -19,11 +39,19 @@ describe('the levels of the iso-surfaces', () => {
     expect(valuesExtent(new Float64Array(0))).toBeUndefined()
   })
 
-  it('an entered level stays in units, one off is not drawn', () => {
-    const slots = [2.5, 'auto', 'off'] as const
-    expect(isoLevels(slots, [0, 4])).toEqual([2.5, 2])
-    expect(isoLevels(slots, [0, 100])).toEqual([2.5, 50])
-    expect(isoShown(slots, [0, 4])).toEqual([2.5, 2, undefined])
+  it('a level reads in fixed point, exactly, never with an exponent', () => {
+    expect([2, 0.9, 4.991, 1250, 0.00312, 0, 123456.5, 1e-7].map(levelText)).toEqual([
+      '2.00',
+      '0.900',
+      '4.991',
+      '1250',
+      '0.00312',
+      '0.00',
+      '123456.5',
+      '0.000000100',
+    ])
+    expect(formatFixed(1250, 3)).toBe('1250')
+    expect(formatFixed(0.0123456, 3)).toBe('0.0123')
   })
 })
 
