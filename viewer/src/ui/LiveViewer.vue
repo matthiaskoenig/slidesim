@@ -34,6 +34,8 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of the 3D view's panels (iso.ts). */
   iso?: string | undefined
+  /** The pressure lines of the 3D view (pressure-lines.ts: `1` on). */
+  plines?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -54,6 +56,7 @@ const emit = defineEmits<{
   clip: [clip: string]
   side: [side: string]
   iso: [iso: string]
+  plines: [plines: string]
   /** The user chose another scene: as `?scene=` takes it, empty for the 2D lobule. */
   scene: [scene: string]
 }>()
@@ -119,6 +122,7 @@ onBeforeUnmount(() => {
         :clip="clip"
         :side="side"
         :iso="iso"
+        :plines="plines"
         @vars="(v) => emit('vars', v)"
         @pins="(p) => emit('pins', p)"
         @slice="(s) => emit('slice', s)"
@@ -128,6 +132,7 @@ onBeforeUnmount(() => {
         @clip="(c) => emit('clip', c)"
         @side="(s) => emit('side', s)"
         @iso="(s) => emit('iso', s)"
+        @plines="(s) => emit('plines', s)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

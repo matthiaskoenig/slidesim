@@ -82,9 +82,12 @@ import {
 } from '../slice/gpu-slice'
 import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Mesh } from '../source/types'
+import type { Flow, Mesh } from '../source/types'
 import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
+import { contourLevels } from '../ui/pressure-levels'
+import { PressureLines, type PressureField } from './contour-pass'
+import { DEFAULT_INK } from './contours'
 import { IsoDrawPass, type IsoFrame } from './iso-draw'
 import { IsoPass, MAX_LEVELS } from './iso-pass'
 import { Line3dPass, type Line3dFrame, type Line3dLayer } from './lines3d'
@@ -177,6 +180,16 @@ export interface Renderer3d {
    * `SURFACE_TAGS` of the mesh (their cuts are), which `notices()` then says.
    */
   setTags(names: readonly string[]): void
+  /** The run's steady perfusion (its pressure and velocity), or none. */
+  setFlow(flow: Flow | undefined): void
+  /**
+   * Whether the pressure lines are drawn (contour-pass.ts): on the boundary surface and on the
+   * cut face, in every mode (faint over the volume's cloud), of the pressure of `setFlow` at its
+   * levels (ui/pressure-levels.ts `contourLevels`).
+   */
+  setPressureLines(on: boolean): void
+  /** The page's ink (its text colour, 0 to 1), which lines drawn faint over the volume take. */
+  setInk(ink: readonly [number, number, number]): void
   /**
    * What the view should tell the user about the picture, a sentence each (the viewer shows them
    * in its notice line); none: nothing. `notice` events tell when they changed.
@@ -339,6 +352,15 @@ interface Gpu {
   /** Of the volume mode: the boundary's feature edges, and whether the outlines are faint. */
   features?: Line3dLayer | undefined
   faint?: boolean | undefined
+  /** The pressure lines while they are on: of the field, slicer and surface they were made of. */
+  pressure?:
+    | {
+        lines: PressureLines
+        field: PressureField
+        slicer: GpuSlicer
+        surface: GpuSurface | undefined
+      }
+    | undefined
   /**
    * The iso mode's passes: the extraction and its draw, the average of cell values to the
    * vertices; the extractions asked for and the last settled of them (by count), and whether
@@ -448,6 +470,9 @@ class WebGPURenderer3d implements Renderer3d {
   private rest: ReturnType<typeof setTimeout> | undefined
   private edges = false
   private tags: string[] = []
+  private flow: Flow | undefined
+  private pressureLines = false
+  private ink: readonly [number, number, number] = DEFAULT_INK
   /** The canvas: CSS px, and its backing store in device px. */
   private size = { width: 1, height: 1, deviceWidth: 1, deviceHeight: 1 }
   private readonly listeners: Record<Renderer3dEvent, Set<() => void>> = {
@@ -634,6 +659,21 @@ class WebGPURenderer3d implements Renderer3d {
     this.tags = [...new Set(names)]
     this.tell()
     if (this.gpu) this.uploadLines(this.gpu)
+  }
+
+  setFlow(flow: Flow | undefined): void {
+    this.flow = flow
+    if (this.gpu) this.uploadPressureLines(this.gpu)
+  }
+
+  setInk(ink: readonly [number, number, number]): void {
+    this.ink = [ink[0], ink[1], ink[2]]
+    this.gpu?.pressure?.lines.setInk(this.ink)
+  }
+
+  setPressureLines(on: boolean): void {
+    this.pressureLines = on
+    if (this.gpu) this.uploadPressureLines(this.gpu)
   }
 
   notices(): readonly string[] {
@@ -1164,6 +1204,28 @@ class WebGPURenderer3d implements Renderer3d {
       const styles = volume ? faintTagStyles(name, names) : tagStyles(name, names)
       gpu.outlines.set(name, gpu.lines.layer(segments, styles))
     }
+    this.uploadPressureLines(gpu)
+  }
+
+  /** The pressure lines while on, of the field, slicer and surface now (made again for others). */
+  private uploadPressureLines(gpu: Gpu): void {
+    const field = this.pressureLines && this.flow ? pressureField(this.flow) : undefined
+    const slicer = gpu.slice?.slicer
+    const shared = gpu.surface?.shared
+    const now = gpu.pressure
+    if (now?.field === field && now?.slicer === slicer && now?.surface === shared) return
+    dropPressureLines(gpu)
+    const { mesh, surface } = this
+    if (!field || !slicer || !mesh) return
+    const found = surface && shared ? { cpu: surface, gpu: shared } : undefined
+    const lines = new PressureLines(gpu.lines, slicer, mesh, field, found, {
+      ink: this.ink,
+      // the cut's lines can be drawn: the frames which waited for them
+      onBound: () => {
+        if (!this.destroyed && this.gpu === gpu) this.loop.schedule()
+      },
+    })
+    gpu.pressure = { lines, field, slicer, surface: shared }
   }
 
   private render(): void {
@@ -1208,6 +1270,9 @@ class WebGPURenderer3d implements Renderer3d {
         }
       }
     }
+    // a frame of the cut whose pressure lines wait for their bound (contour-pass.ts) serves no
+    // request: it is drawn again with them once the bound is there
+    if (!iso && at && gpu.pressure?.lines.cutPending()) interim = true
     const volume = this.mode === 'volume'
     // the frame of the volume mode waits for its resampling to settle
     if (volume && !volumeReady(gpu)) return
@@ -1242,6 +1307,8 @@ class WebGPURenderer3d implements Renderer3d {
       slice.colours.encode(encoder)
       if (slice.version !== slice.slicer.version) this.bindCut(gpu)
     }
+    // the pressure lines not extracted yet (of the surface, of a new slice), before they are drawn
+    gpu.pressure?.lines.extract(encoder, !iso && at !== undefined)
     const texture = this.context.getCurrentTexture()
     const { target, depth } = attachments(gpu, texture)
     const frame = this.frameOf(texture.width, texture.height, centre, at, coarse)
@@ -1299,13 +1366,16 @@ class WebGPURenderer3d implements Renderer3d {
         else volumeShown.draw.encode(pass, volumeShown.pass.texture)
       }
       gpu.features?.encode(pass, 0, frame.lines)
+      gpu.pressure?.lines.encodeSurface(pass, frame.lines, true)
     } else {
       gpu.edges?.encode(pass, 0, frame.lines)
       gpu.innerEdges?.encode(pass, 0, frame.lines)
+      gpu.pressure?.lines.encodeSurface(pass, frame.lines, false)
       gpu.pass.encodeCutFace(pass, frame.surface)
     }
     if (at && !iso) {
       gpu.cutEdges?.encode(pass, 0, frame.lines)
+      gpu.pressure?.lines.encodeCut(pass, frame.lines, volume)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
       const styles = Math.max(0, ...tags.map((layer) => layer.styles))
       for (let index = 0; index < styles; index++) {
@@ -1658,8 +1728,27 @@ function pickTargets(device: GPUDevice): Gpu['picks'] {
   }
 }
 
+/** The pressure of `flow` and its levels: the same object for the same flow (none: no levels). */
+const fields = new WeakMap<Flow, PressureField | null>()
+function pressureField(flow: Flow): PressureField | undefined {
+  let field = fields.get(flow)
+  if (field === undefined) {
+    const levels = contourLevels(flow.pressure)?.levels ?? []
+    field = levels.length > 0 ? { pressure: flow.pressure, levels } : null
+    fields.set(flow, field)
+  }
+  return field ?? undefined
+}
+
+/** Frees the pressure lines (on the slicer's and the surface's buffers). */
+function dropPressureLines(gpu: Gpu): void {
+  gpu.pressure?.lines.destroy()
+  gpu.pressure = undefined
+}
+
 /** Frees the lines on the surface and the renderer's share of it. */
 function dropSurface(gpu: Gpu): void {
+  dropPressureLines(gpu)
   gpu.pass.setSurface(undefined)
   gpu.edges?.destroy()
   gpu.edges = undefined
@@ -1724,6 +1813,7 @@ function releaseSlice(gpu: Gpu): void {
   // the iso-surfaces and the volume are of the slicer's tetrahedra
   releaseIso(gpu)
   releaseVolume(gpu)
+  dropPressureLines(gpu)
   const slice = gpu.slice
   gpu.cutEdges?.destroy()
   gpu.cutEdges = undefined

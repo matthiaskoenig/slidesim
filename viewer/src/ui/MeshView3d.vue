@@ -33,8 +33,9 @@ import {
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Mesh } from '../source/types'
+import type { Flow, Mesh } from '../source/types'
 import type { OrbitLink } from './orbit-link'
+import { watchInk } from './ink'
 import { pinKey, type Pin } from './pins'
 import { throttle } from './throttle'
 import type { MeshValues } from './types'
@@ -69,6 +70,10 @@ const props = defineProps<{
   mode: Mode3d
   /** The levels of the iso-surfaces of the iso mode, in the values' units. */
   iso: readonly number[]
+  /** The run's steady perfusion, or none. */
+  flow?: Flow | undefined
+  /** Whether the pressure lines of `flow` are drawn. */
+  pressureLines?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -145,6 +150,7 @@ const isAlive = () => alive
 /** This canvas, as the orbit link knows it. */
 const self = {}
 let offOrbit: (() => void) | undefined
+let offInk: (() => void) | undefined
 
 onMounted(async () => {
   const element = canvas.value
@@ -181,12 +187,18 @@ onMounted(async () => {
     hoverAgain()
   })
   if (r.notices().length > 0) emit('notice', r.notices())
+  // the page's ink, of the lines over the volume's cloud
+  offInk = watchInk(root.value ?? element, (ink, first) => {
+    r.setInk(ink)
+    if (!first) frame()
+  })
   apply()
 })
 
 onBeforeUnmount(() => {
   alive = false
   offOrbit?.()
+  offInk?.()
   occlusion.cancel()
   clearTimeout(pending)
   clearTimeout(resting)
@@ -208,6 +220,8 @@ watch(
     props.clip,
     props.side,
     props.mode,
+    props.flow,
+    props.pressureLines,
   ],
   apply,
 )
@@ -250,6 +264,8 @@ function apply(): void {
   r.setMode(props.mode)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
+  r.setFlow(props.flow)
+  r.setPressureLines(props.pressureLines)
   frame()
 }
 
@@ -271,6 +287,7 @@ function frame(): void {
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
   const mode = props.mode
   const look = lookNow()
+  const plines = props.pressureLines && props.flow ? 'on' : 'off'
   meshReady
     .then(() => r.draw())
     .then(
@@ -281,6 +298,7 @@ function frame(): void {
         if (root.value) {
           root.value.dataset.cam = cam
           root.value.dataset.look = look
+          root.value.dataset.plines = plines
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
