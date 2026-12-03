@@ -467,7 +467,9 @@ test.describe('the tubes of the vessel trees', () => {
           H,
         ]),
       )
-    /** The most green of the pixels `at`: A's cap has little, a white line or a light arrow much. */
+    /**
+     * The most green of the pixels `at`: A's cap has little, a white line or a light arrow much.
+     */
     const greenest = (png: PNG, at: [number, number][]) =>
       Math.max(...at.map((p) => rgb(png, p)[1]))
     const plain = await shot(page)

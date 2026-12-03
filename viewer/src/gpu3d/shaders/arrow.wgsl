@@ -13,8 +13,8 @@
 // radius scaled down with it, so that a tiny speed draws a tiny arrow.
 //
 // The arrows on the cut face lie in its plane, lifted by their head's radius towards the side the
-// clip removes (`lift`, a unit vector) so that they sit on the face; the arrows in the volume are clipped as the
-// boundary surface is: the samples on the removed side are discarded.
+// clip removes (`lift`, a unit vector) so that they sit on the face; the arrows in the volume are
+// clipped as the boundary surface is: the samples on the removed side are discarded.
 
 struct Uniforms {
   view_proj: mat4x4f,

@@ -58,7 +58,9 @@ export const SPEED_SPAN = 100
 export const LONGEST = 0.8
 /** The share of magma the speeds from 0 to the reference speed take. */
 export const SPEED_SPAN_OF_MAP = [0.4, 1] as const
-/** The numbers of a foot: its point (3), direction (3), the speeds of its length and colour, reach. */
+/**
+ * The numbers of a foot: its point (3), direction (3), the speeds of its length and colour, reach.
+ */
 export const ARROW_FLOATS = 9
 
 /** Where the arrows stand: on the cut face, or on the grid in the volume. */

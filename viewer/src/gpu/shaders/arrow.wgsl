@@ -4,10 +4,10 @@
 // pixel's coverage from that distance (a box filter of one pixel). One arrow is one shape, so its
 // shaft and head never blend twice where they meet. It is the velocity in the picture (on a slice
 // its projection on the plane): along it, its length a * ln(1 + |v| / v0) um of its speed |v|
-// (at most vmax), at most twice the foot's reach (the mesh's border: flow2d.ts), centred on the foot, turned into
-// device px by the view; its colour is of the cell's whole speed (the same in 2D), on the same
-// log scale: ln(1 + |v| / v0) / ln(1 + vmax / v0). A foot without a direction, or an arrow
-// shorter than half a device pixel, draws nothing.
+// (at most vmax), at most twice the foot's reach (the mesh's border: flow2d.ts), centred on the
+// foot, turned into device px by the view; its colour is of the cell's whole speed (the same in
+// 2D), on the same log scale: ln(1 + |v| / v0) / ln(1 + vmax / v0). A foot without a direction, or
+// an arrow shorter than half a device pixel, draws nothing.
 struct Uniforms {
   // clip = (position - offset) * scale, position relative to the scene's centre (view.ts)
   scale: vec2f,

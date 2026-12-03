@@ -286,7 +286,8 @@ test.describe('the perfusion on the renderer', () => {
       // never closer than the least distance; the next finer level would be
       expect(spacing * scale).toBeGreaterThanOrEqual(ARROW_MIN_PX)
       if (spacing > 10) expect((spacing / 2) * scale).toBeLessThan(ARROW_MIN_PX)
-      // an arrow of the reference speed 0.8 of the spacing shown: a stated in the legend grows with it
+      // an arrow of the reference speed is 0.8 of the spacing shown: a, stated in the legend,
+      // grows with it
       const a = key?.scale?.a ?? 0
       expect(a * Math.log1p(5 / (key?.scale?.v0 ?? 1))).toBeCloseTo(0.8 * spacing, 9)
     }

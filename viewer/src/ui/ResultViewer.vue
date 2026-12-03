@@ -1328,7 +1328,9 @@ const view3dWords = computed(() =>
     : 'in 3D',
 )
 
-/** What the mode of the 3D view draws of cell values averaged to the vertices; none: as they are. */
+/**
+ * What the mode of the 3D view draws of cell values averaged to the vertices; none: as they are.
+ */
 const averagedFor = computed(() =>
   !is3d.value
     ? undefined
@@ -1779,7 +1781,7 @@ h1 {
   border-bottom: 1px solid var(--_line);
 }
 
-/* the errors over the notices, at the top of the panels; the canvas takes the pointer around them */
+/* the errors over the notices, atop the panels; the canvas takes the pointer around them */
 .stage-messages {
   position: absolute;
   top: 10px;

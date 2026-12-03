@@ -20,10 +20,11 @@
 // where it is when the level changes. An arrow's length is a·ln(1 + |v|/v0) um of its speed in
 // the picture: v0 a share of the reference speed vmax of the mesh, the 99th percentile of its
 // cells' speeds (flow/reference-speed.ts, ruling R20), a such that an arrow of vmax is a share of
-// the spacing shown (`ARROW_LENGTH`); a faster one is as long, and of the top colour. An arrow is centred on its foot and kept inside the
-// mesh: no longer than twice the distance from its foot to the mesh's border along it, forwards
-// or backwards, whichever is nearer (`reach`); a foot on the border has none, nor has one whose
-// arrow would run along the border (flow/arrow-border.ts, the rule of the 3D cut too).
+// the spacing shown (`ARROW_LENGTH`); a faster one is as long, and of the top colour. An arrow is
+// centred on its foot and kept inside the mesh: no longer than twice the distance from its foot to
+// the mesh's border along it, forwards or backwards, whichever is nearer (`reach`); a foot on the
+// border has none, nor has one whose arrow would run along the border (flow/arrow-border.ts, the
+// rule of the 3D cut too).
 import type { Flow } from '../source/types'
 import { pictureSign, type SlicePlane } from '../slice/plane'
 import { planeAxes, sliceTets, sliceValues } from '../slice/slice'

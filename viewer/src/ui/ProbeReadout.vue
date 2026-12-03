@@ -2,10 +2,11 @@
   The probe: the value of each panel's variable under the pointer, in whichever panel it is, read
   from the store's values of the time shown (P1 within a triangle for a field, the cell's value
   for a cell value), and where it is. A row per variable (the pressure of a perfusion is in the
-  perfusion's rows), there also while the pointer is away, so that nothing below moves. Where the result has a perfusion, below them the steady perfusion
-  there (the same at every time): the pressure, the speed and the velocity's components; with
-  the pointer away, at the pinned point highlighted. In the 3D view of a result with vessel trees,
-  the vessel under the pointer: its tree and its radius (empty where there is none).
+  perfusion's rows), there also while the pointer is away, so that nothing below moves. Where the
+  result has a perfusion, below them the steady perfusion there (the same at every time): the
+  pressure, the speed and the velocity's components; with the pointer away, at the pinned point
+  highlighted. In the 3D view of a result with vessel trees, the vessel under the pointer: its tree
+  and its radius (empty where there is none).
 -->
 <script setup lang="ts">
 import { computed } from 'vue'

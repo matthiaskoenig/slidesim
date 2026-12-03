@@ -1,7 +1,7 @@
 // The grid of a mesh's volume shared by its panels (shared-volume.ts): one grid for the panels in
 // the volume mode, made for their number, made anew when it changes the grid (the old one first
-// destroyed; a small mesh keeps its grid), and gone with the last. The grid itself (volume-pass.ts) needs a GPU: here a stand-in which
-// records what it was made for.
+// destroyed; a small mesh keeps its grid), and gone with the last. The grid itself (volume-pass.ts)
+// needs a GPU: here a stand-in which records what it was made for.
 import { describe, expect, it, vi } from 'vitest'
 import type { GpuSlicer } from '../src/slice/gpu-slice'
 import type { Box3 } from '../src/slice/plane'

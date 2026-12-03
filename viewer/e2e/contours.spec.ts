@@ -40,7 +40,8 @@ let errors: string[] = []
 test.beforeEach(({ page }) => {
   errors = []
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    // a warning too: the shaders compile without one (Chromium logs a WGSL warning as one)
+    if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text())
   })
   page.on('pageerror', (error) => errors.push(String(error)))
 })

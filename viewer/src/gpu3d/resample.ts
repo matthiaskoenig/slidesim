@@ -43,7 +43,9 @@ export const VOLUME_BUDGET = 256 * 2 ** 20
 export const TARGET_MARGIN = 64 * 2 ** 20
 /** The GPU memory of a voxel's tetrahedron (a u32, once per mesh: volume-pass.ts `VolumeGrid`). */
 export const OWNER_BYTES = 4
-/** The GPU memory of a voxel's value, per panel (an r32float texel: volume-pass.ts `VolumePass`). */
+/**
+ * The GPU memory of a voxel's value, per panel (an r32float texel: volume-pass.ts `VolumePass`).
+ */
 export const TEXEL_BYTES = 4
 /** The largest side of a 3D texture WebGPU guarantees (`maxTextureDimension3D`). */
 export const MAX_DIMENSION = 2048
