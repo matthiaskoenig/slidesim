@@ -6,6 +6,7 @@
 import type { Mode3d } from '../gpu3d/renderer3d'
 import type { Vec3 } from '../gpu3d/orbit'
 import { formatSlice, type Box3, type SlicePlane } from '../slice/plane'
+import type { Mesh } from '../source/types'
 
 /** The 2D slice or the 3D view. */
 export type View = '2d' | '3d'
@@ -79,6 +80,52 @@ export function keptBox(box: Box3, plane: SlicePlane, clip: boolean, side: Side)
     else min[a] = p
   }
   return { min, max }
+}
+
+/**
+ * The points of the part of `mesh` the clip keeps, which its default view fits (`fitOrbit`): the
+ * vertices on the kept side (all of them with the clip off), and where the edges of the
+ * tetrahedra cross the plane. The picture of the kept part is that of its boundary, the kept part
+ * of the boundary surface and the cut face, whose corners are among these points; the others lie
+ * inside it and move none of its extremes, so these fit the view as the boundary's would, without
+ * waiting for the boundary (found on a worker).
+ */
+export function keptPoints(
+  mesh: Pick<Mesh, 'vertices' | 'cells'>,
+  plane: SlicePlane,
+  clip: boolean,
+  side: Side,
+): Float64Array {
+  const { vertices, cells } = mesh
+  if (!clip) return Float64Array.from(vertices)
+  const a = plane.axis
+  const sign = side === 'below' ? 1 : -1
+  /** How far each vertex lies into the removed side (> 0 removed). */
+  const nv = vertices.length / 3
+  const into = new Float64Array(nv)
+  const out: number[] = []
+  for (let v = 0; v < nv; v++) {
+    into[v] = sign * ((vertices[3 * v + a] ?? 0) - plane.position)
+    if ((into[v] ?? 0) <= 0)
+      out.push(vertices[3 * v] ?? 0, vertices[3 * v + 1] ?? 0, vertices[3 * v + 2] ?? 0)
+  }
+  for (let c = 0; c + 3 < cells.length; c += 4) {
+    for (let i = 0; i < 3; i++) {
+      for (let j = i + 1; j < 4; j++) {
+        const p = cells[c + i] ?? 0
+        const q = cells[c + j] ?? 0
+        const [dp, dq] = [into[p] ?? 0, into[q] ?? 0]
+        if (dp > 0 === dq > 0 || dp === dq) continue
+        // the crossing of the edge p q with the plane
+        const t = dp / (dp - dq)
+        for (let k = 0; k < 3; k++) {
+          const x = vertices[3 * p + k] ?? 0
+          out.push(x + t * ((vertices[3 * q + k] ?? 0) - x))
+        }
+      }
+    }
+  }
+  return Float64Array.from(out)
 }
 
 /**

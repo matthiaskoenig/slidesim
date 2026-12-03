@@ -601,6 +601,21 @@ test.describe('the shell on the tiny 3D lobule of slidesim run', () => {
     )
   }
 
+  test('the hexagonal lobule fills the panel in the 3D view', async ({ page }) => {
+    // the default view fits the kept part's geometry, not its box: the hexagon, inscribed in its
+    // box, fills at least 80 % of the panel's axis it limits, at both widths
+    const mid = Math.round(((bounds.min[2] + bounds.max[2]) / 2) * 10) / 10
+    for (const [width, height] of [
+      [1280, 800],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await open3d(page, url, '', scene3d(`z:${String(mid)}`))
+      const [w, h] = spans(await shot3d(page))
+      expect(Math.max(w, h), `the lobule at ${String(width)} px`).toBeGreaterThanOrEqual(0.8)
+    }
+  })
+
   test('a_3d_run_on_its_slice', async ({ page }, testInfo) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width: 1280, height: 800 })

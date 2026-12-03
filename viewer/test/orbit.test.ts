@@ -7,7 +7,9 @@ import {
   corners,
   PITCH_LIMIT,
   defaultOrbit,
+  fitOrbit,
   formatOrbit,
+  invertMatrix,
   orbitBy,
   panBy,
   parseOrbit,
@@ -17,10 +19,12 @@ import {
   viewMatrix,
   zoomBy,
   type Orbit,
+  type Vec3,
 } from '../src/gpu3d/orbit'
-import type { Box3 } from '../src/slice/plane'
+import { box3, type Box3 } from '../src/slice/plane'
 import { OrbitLink } from '../src/ui/orbit-link'
-import { keptBox, type Side } from '../src/ui/view3d'
+import { keptBox, keptPoints, type Side } from '../src/ui/view3d'
+import { box3dMesh } from '../scripts/fixture-result'
 
 const BOX: Box3 = { min: [0, 0, 0], max: [1000, 1000, 75] }
 const ASPECT = 16 / 9
@@ -180,7 +184,7 @@ function toEyeSide(o: Orbit, k: number): [number, number, number] {
 
 describe('the orbit the panels share', () => {
   it('fits the panels until a move, and after a reset', () => {
-    const link = new OrbitLink(() => BOX)
+    const link = new OrbitLink((a) => defaultOrbit(BOX, a))
     const heard: [Orbit, object | undefined][] = []
     link.on((o, from) => heard.push([o, from]))
     expect(link.current).toBeUndefined()
@@ -210,7 +214,7 @@ describe('the orbit the panels share', () => {
 
   it('keeps a copy of what it is given', () => {
     const start: Orbit = { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 900 }
-    const link = new OrbitLink(() => BOX, start)
+    const link = new OrbitLink((a) => defaultOrbit(BOX, a), start)
     expect(link.fitted).toBe(false)
     start.target[0] = 99
     expect(link.current?.target).toEqual([1, 2, 3])
@@ -226,7 +230,7 @@ describe('the orbit the panels share', () => {
   })
 
   it('a reset before any canvas waits for one', () => {
-    const link = new OrbitLink(() => BOX, {
+    const link = new OrbitLink((a) => defaultOrbit(BOX, a), {
       target: [1, 2, 3],
       yaw: 0.5,
       pitch: 0.25,
@@ -251,7 +255,7 @@ describe('the default view of the part the clip keeps', () => {
         for (const aspect of [1.9, ASPECT, 1, 0.6]) {
           const plane = { axis: 2 as const, position: box.max[2] / 2 }
           const kept = keptBox(box, plane, true, side)
-          const link = new OrbitLink(() => kept)
+          const link = new OrbitLink((a) => defaultOrbit(kept, a))
           link.resize(aspect)
           const o = link.current
           expect(o).toEqual(defaultOrbit(kept, aspect))
@@ -272,7 +276,7 @@ describe('the default view of the part the clip keeps', () => {
   it('a clip moved later fits at the next reset, not before', () => {
     const box: Box3 = { min: [0, 0, 0], max: [600, 600, 600] }
     let plane = { axis: 2 as const, position: 300 }
-    const link = new OrbitLink(() => keptBox(box, plane, true, 'below'))
+    const link = new OrbitLink((a) => defaultOrbit(keptBox(box, plane, true, 'below'), a))
     link.resize(ASPECT)
     const first = link.current
     plane = { axis: 2, position: 100 }
@@ -298,7 +302,7 @@ describe('a default view left as it is', () => {
   it('unfit keeps the orbit through a resize and a later fit', () => {
     const box: Box3 = { min: [0, 0, 0], max: [600, 600, 600] }
     let plane = { axis: 2 as const, position: 300 }
-    const link = new OrbitLink(() => keptBox(box, plane, true, 'below'))
+    const link = new OrbitLink((a) => defaultOrbit(keptBox(box, plane, true, 'below'), a))
     // nothing shown yet: nothing to keep
     link.unfit()
     expect(link.fitted).toBe(true)
@@ -311,5 +315,93 @@ describe('a default view left as it is', () => {
     expect(link.current).toEqual(shown)
     link.reset()
     expect(link.current).toEqual(defaultOrbit(keptBox(box, plane, true, 'below'), 1))
+  })
+})
+
+describe('invertMatrix', () => {
+  it('inverts a view-projection: their product is the identity', () => {
+    const o = {
+      target: [5e4, 5e4, 1e4] as [number, number, number],
+      yaw: -0.7,
+      pitch: 0.6,
+      distance: 2e5,
+    }
+    const box = {
+      min: [-5e4, -5e4, -1e4] as [number, number, number],
+      max: [5e4, 5e4, 1e4] as [number, number, number],
+    }
+    const m = projMatrix(o, 1.5, box)
+    const v = viewMatrix(o)
+    const vp = new Float64Array(16)
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        let sum = 0
+        for (let k = 0; k < 4; k++) sum += (m[4 * k + r] ?? 0) * (v[4 * c + k] ?? 0)
+        vp[4 * c + r] = sum
+      }
+    }
+    const inv = invertMatrix(Float32Array.from(vp))
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        let sum = 0
+        for (let k = 0; k < 4; k++) sum += (vp[4 * k + r] ?? 0) * (inv[4 * c + k] ?? 0)
+        expect(sum).toBeCloseTo(r === c ? 1 : 0, 5)
+      }
+    }
+  })
+})
+
+describe('the default view of the kept geometry', () => {
+  it('fits the points as the box fits its corners', () => {
+    const box: Box3 = { min: [-10, 0, 5], max: [30, 600, 75] }
+    const c: Vec3 = [10, 300, 40]
+    expect(fitOrbit(c, corners(box).flat(), ASPECT)).toEqual(defaultOrbit(box, ASPECT))
+  })
+
+  it('keeps the vertices on the kept side and the crossings of the plane', () => {
+    const { vertices, cells } = box3dMesh(4)
+    const mesh = { vertices, cells }
+    const plane = { axis: 2 as const, position: 222 }
+    for (const side of ['below', 'above'] as Side[]) {
+      const points = keptPoints(mesh, plane, true, side)
+      const zs = Array.from({ length: points.length / 3 }, (_, k) => points[3 * k + 2] ?? NaN)
+      // the kept part's extent along the axis: up to the plane, which the crossings reach
+      if (side === 'below') {
+        expect(Math.min(...zs)).toBe(0)
+        expect(Math.max(...zs)).toBeCloseTo(222, 9)
+      } else {
+        expect(Math.min(...zs)).toBeCloseTo(222, 9)
+        expect(Math.max(...zs)).toBe(600)
+      }
+      // a box's points fit as its kept box does
+      const kept = keptBox(box3(vertices), plane, true, side)
+      const centre: Vec3 = [0, 1, 2].map((a) => (kept.min[a as 0] + kept.max[a as 0]) / 2) as Vec3
+      const fitted = fitOrbit(centre, points, ASPECT)
+      expect(fitted.distance).toBeCloseTo(defaultOrbit(kept, ASPECT).distance, 6)
+    }
+    expect(keptPoints(mesh, plane, false, 'below')).toEqual(Float64Array.from(vertices))
+  })
+
+  it('a turned block fills the axis it limits by 80 %, nearer than its box', () => {
+    // turned by 45 degrees: its bounding box is half again as wide as it
+    const { vertices, cells } = box3dMesh(6, 2, Math.PI / 4)
+    const mesh = { vertices, cells }
+    const box = box3(vertices)
+    for (const aspect of [1.9, ASPECT, 1, 0.6]) {
+      const plane = { axis: 2 as const, position: 150 }
+      const kept = keptBox(box, plane, true, 'below')
+      const points = keptPoints(mesh, plane, true, 'below')
+      const centre: Vec3 = [0, 1, 2].map((a) => (kept.min[a as 0] + kept.max[a as 0]) / 2) as Vec3
+      const o = fitOrbit(centre, points, aspect)
+      expect(o.distance).toBeLessThan(defaultOrbit(kept, aspect).distance)
+      const ndc: Vec3[] = []
+      for (let k = 0; k < points.length; k += 3) {
+        const q = project(o, aspect, [points[k] ?? 0, points[k + 1] ?? 0, points[k + 2] ?? 0])
+        if (q) ndc.push(q)
+      }
+      const span = (a: 0 | 1) =>
+        Math.max(...ndc.map((p) => p[a])) - Math.min(...ndc.map((p) => p[a]))
+      expect(Math.max(span(0), span(1)) / 2).toBeGreaterThanOrEqual(0.8)
+    }
   })
 })

@@ -34,7 +34,7 @@ import {
   AXIS_NAMES,
   type SlicePlane,
 } from '../slice/plane'
-import { formatOrbit, parseOrbit } from '../gpu3d/orbit'
+import { fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
 import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
@@ -87,6 +87,7 @@ import {
   parseView,
   camNote,
   keptBox,
+  keptPoints,
   scene3d,
   type Picked,
   type Side,
@@ -200,7 +201,26 @@ function noteOf(name: Param3d, note: string): void {
 /** The kept part of the mesh, which the default view of the 3D view fits. */
 const kept = () =>
   box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
-const orbit = box ? new OrbitLink(() => kept() ?? box, parseOrbit(props.cam)) : undefined
+/** The points of the kept part which its default view fits, of the clip they were found for. */
+let keptAt: { key: string; points: Float64Array } | undefined
+/**
+ * The default view of the kept part at `aspect`: about the centre of its box, fitted to its
+ * geometry (`keptPoints`, found again only when the clip changed since).
+ */
+function defaultView(aspect: number): Orbit {
+  const at = plane.value
+  const b = kept() ?? box ?? { min: [0, 0, 0], max: [0, 0, 0] }
+  const centre: Orbit['target'] = [
+    (b.min[0] + b.max[0]) / 2,
+    (b.min[1] + b.max[1]) / 2,
+    (b.min[2] + b.max[2]) / 2,
+  ]
+  if (!at) return fitOrbit(centre, [...b.min, ...b.max], aspect)
+  const key = `${formatSlice(at)}:${String(clip.value)}:${side.value}`
+  if (keptAt?.key !== key) keptAt = { key, points: keptPoints(mesh, at, clip.value, side.value) }
+  return fitOrbit(centre, keptAt.points, aspect)
+}
+const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notice). */
 const notice3d = ref('')
 const is3d = computed(() => view.value === '3d' && !!plane.value)

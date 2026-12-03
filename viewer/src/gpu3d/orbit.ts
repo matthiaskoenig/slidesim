@@ -48,20 +48,33 @@ export const corners = (box: Box3): Vec3[] =>
 
 /**
  * From above and the side, looking at the centre of the box (the pivot of a drag), at the distance
- * where its 8 corners fit the view of the real aspect, with a margin. A corner at `s` along the
- * view direction and `x` across it needs the eye at least `|x| / tan(half angle) - s` from the
- * target. The picture is not centred when the perspective makes the near corners larger. The pitch
- * is pi/4: at 16:9 a flat box at pi/6 fills only 75 % of the height, as the
- * target stays at the centre of the bounds.
+ * where its 8 corners fit the view of the real aspect, with a margin (`fitOrbit`). The pitch is
+ * pi/4: at 16:9 a flat box at pi/6 fills only 75 % of the height, as the target stays at the
+ * centre of the bounds.
  */
 export function defaultOrbit(box: Box3, aspect: number): Orbit {
-  const o: Orbit = { target: centre(box), yaw: -Math.PI / 4, pitch: Math.PI / 4, distance: 0 }
+  return fitOrbit(centre(box), corners(box).flat(), aspect)
+}
+
+/**
+ * From above and the side, looking at `target` (the pivot of a drag), at the distance where the
+ * points `points` (`[x, y, z, ...]`, um) fit the view of the real aspect, with a margin. A point at
+ * `s` along the view direction and `x` across it needs the eye at least `|x| / tan(half angle) -
+ * s` from the target. The picture is not centred when the perspective makes the near points
+ * larger, or the points lie off the target.
+ */
+export function fitOrbit(target: Vec3, points: ArrayLike<number>, aspect: number): Orbit {
+  const o: Orbit = { target: [...target], yaw: -Math.PI / 4, pitch: Math.PI / 4, distance: 0 }
   const { right, up, forward } = basis(o)
   const tanY = Math.tan(FOV_Y / 2)
   const tanX = tanY * aspect
   let distance = 0
-  for (const p of corners(box)) {
-    const d: Vec3 = [p[0] - o.target[0], p[1] - o.target[1], p[2] - o.target[2]]
+  for (let k = 0; k + 2 < points.length; k += 3) {
+    const d: Vec3 = [
+      (points[k] ?? 0) - target[0],
+      (points[k + 1] ?? 0) - target[1],
+      (points[k + 2] ?? 0) - target[2],
+    ]
     const s = dot(d, forward)
     distance = Math.max(
       distance,
