@@ -53,7 +53,7 @@ import {
   uniformSpan,
   type IsoSlot,
 } from './iso'
-import { groupNotices } from './notices'
+import { groupNotices, told } from './notices'
 import {
   displayUnits,
   distinctDigits,
@@ -1359,10 +1359,10 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             @notice="(sentences) => (notice3d = { ...notice3d, [p.key]: sentences })"
             @iso-drawn="
               (values, levels, triangles, span) =>
-                (isoCounts = { ...isoCounts, [p.key]: { values, levels, triangles, span } })
+                (isoCounts = told(isoCounts, p.key, { values, levels, triangles, span }))
             "
             @cloud-drawn="
-              (values, extent) => (volumeSpans = { ...volumeSpans, [p.key]: { values, extent } })
+              (values, extent) => (volumeSpans = told(volumeSpans, p.key, { values, extent }))
             "
             @error="(message) => emit('error', message)"
           />
