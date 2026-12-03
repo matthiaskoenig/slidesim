@@ -212,6 +212,51 @@ impl Facets {
         fluxes
     }
 
+    /// The mean of the conservative velocity of `flow` over each local cell from its fluxes alone,
+    /// by the identity of the lowest-order Raviart-Thomas field (its normal component constant on
+    /// each facet, its divergence constant in the cell): `|K| mean(u) = sum_f F_f (x_f - x_K)`,
+    /// `F_f` the flux out through the facet `f` of the cone, `x_f` its centroid, `x_K` the
+    /// centroid of the cell, `|K|` its measure (the sum of its quadrature weights).
+    fn rt0_means(&self, flow: &Flow) -> Vec<[f64; 3]> {
+        let dm = self.disc.dm();
+        let dim = self.disc.dimension();
+        let vertices = dm.depth_stratum(0).unwrap();
+        let coordinate_dm = dm.coordinate_dm().unwrap();
+        let coordinates = dm.local_coordinates().unwrap();
+        let centroid = |point: Point| -> [f64; 3] {
+            let corners: Vec<Point> = (dm.closure(point).unwrap().into_iter())
+                .filter(|p| vertices.contains(p))
+                .collect();
+            let mut x = [0.0; 3];
+            for &v in &corners {
+                let i = coordinate_dm.local_dofs(v).unwrap().start;
+                for c in 0..dim {
+                    x[c] += coordinates[i + c] / corners.len() as f64;
+                }
+            }
+            x
+        };
+        let q = self.disc.points_per_cell();
+        let measures: Vec<f64> = (self.disc.quadrature_weights().chunks_exact(q))
+            .map(|w| w.iter().sum())
+            .collect();
+        (dm.height_stratum(0).unwrap())
+            .zip(self.cell_fluxes(flow))
+            .zip(measures)
+            .map(|((cell, fluxes), measure)| {
+                let x_k = centroid(cell);
+                let mut u = [0.0; 3];
+                for (facet, flux) in dm.cone(cell).unwrap().into_iter().zip(fluxes) {
+                    let x_f = centroid(facet);
+                    for c in 0..3 {
+                        u[c] += flux * (x_f[c] - x_k[c]) / measure;
+                    }
+                }
+                u
+            })
+            .collect()
+    }
+
     /// The largest absolute sum of the fluxes out of a local cell, and the largest absolute cell
     /// flux, of `flow`.
     fn cell_sums(&self, flow: &Flow) -> (f64, f64) {
@@ -1485,6 +1530,43 @@ fn principal_permeabilities_per_cell() {
     }
 }
 
+/// The mean of the conservative velocity over each cell ([`Flow::cell_velocity`], what the store
+/// of a run holds) is that of the Raviart-Thomas identity from the cell's fluxes
+/// ([`Facets::rt0_means`]), in flows which vary from cell to cell: on the tagged mesh with holes
+/// (2D) and the anisotropic flow between two adjacent sides of the unit cube (3D); within 1e-10 of
+/// the largest velocity. Also on 2 processes (`parallel_on_2_processes`).
+#[test]
+fn cell_velocity_is_the_rt0_cell_mean() {
+    let p = Petsc::init(&[]).unwrap();
+    for (mesh, flow) in [
+        lobule_flow(&p, "cell_velocity_is_the_rt0_cell_mean", 1),
+        anisotropic_flow_3d(&p, &[("left", 1.0), ("bottom", 0.0)]),
+    ] {
+        let finest = mesh.levels().len() - 1;
+        let expected = Facets::new(&mesh, finest).rt0_means(&flow);
+        let means = flow.cell_velocity();
+        assert_eq!(means.len(), expected.len());
+        let scale = expected
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, u| m.max(u.abs()));
+        let spread = expected.iter().map(|u| u[0]).fold(f64::NAN, f64::max)
+            - expected.iter().map(|u| u[0]).fold(f64::NAN, f64::min);
+        assert!(
+            spread > 0.1 * scale,
+            "a flow which varies: {spread} of {scale}"
+        );
+        for (cell, (u, e)) in means.iter().zip(&expected).enumerate() {
+            for c in 0..3 {
+                assert!(
+                    (u[c] - e[c]).abs() <= 1e-10 * scale,
+                    "cell {cell}: {u:?} against {e:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The facet fluxes through each pressure tag of the anisotropic flow on tetrahedra add up to its
 /// flow from the residual ([`Flow::tag_flows`]).
 #[test]
@@ -1698,6 +1780,7 @@ fn parity(ranks: usize, test: &str) {
                     "divergence_is_error",
                     "unknown_pressure_tag_lists_tags",
                     "uniform_flow_3d",
+                    "cell_velocity_is_the_rt0_cell_mean",
                     "cell_fluxes_sum_to_zero_3d",
                     "tag_flows_equal_facet_flux_sums_3d",
                     "pinched_vertex_3d_is_error",

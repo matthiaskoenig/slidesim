@@ -620,17 +620,10 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
     assert!(rows[2].get("pressure_pa").is_none(), "{}", rows[2]);
 }
 
-/// `slidesim run` of a study on the vessel trees of `vessels_10` writes the trees into
-/// `result.zarr`, the segments of `vessels.vtp` of `slidesim mesh` of the same scene: as many,
-/// each with its two nodes and its radius (um) and its tree, `trees` naming the four trees in the
-/// order of the set.
-///
-/// The cutoff is above every vessel and the terminals are points, so nothing is carved and the
-/// mesh is the block, coarse: every segment is still in the trees, which are what this test is
-/// about.
-#[test]
-fn run_writes_the_vessel_trees_of_a_vessels_scene() {
-    let dir = scratch("run_writes_the_vessel_trees_of_a_vessels_scene");
+/// A study of a tracer without perfusion in `dir` on the vessel trees of `vessels_10`, the cutoff
+/// above every vessel and the terminals points, so that the mesh is the block, coarse, and every
+/// segment still in the trees: the study file and its scene.
+fn vessels_study(dir: &Path) -> (PathBuf, PathBuf) {
     let original = studies("vessels/vessels_10.scene.json");
     let mut scene = read_json(&original);
     let mesh = &mut scene["mesh"];
@@ -656,6 +649,51 @@ fn run_writes_the_vessel_trees_of_a_vessels_scene() {
         .to_string(),
     )
     .unwrap();
+    (study, scene_path)
+}
+
+/// `slidesim run` of the study of [`vessels_study`] on 2 processes writes the vessel trees of 1,
+/// byte for byte (process 0 meshes the scene and writes them).
+#[test]
+fn vessels_alike_on_two_processes() {
+    let dir = scratch("vessels_alike_on_two_processes");
+    let (study, _) = vessels_study(&dir);
+    let args = |out: &Path| {
+        [
+            "run".to_string(),
+            study.display().to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+        ]
+    };
+    let (one, two) = (dir.join("one"), dir.join("two"));
+    assert_success(&slidesim(&args(&one)));
+    let Some(run) = slidesim_parallel(2, &args(&two)) else {
+        return;
+    };
+    assert_success(&run);
+    let vessels =
+        |out: &Path| common::files_below(&out.join(simulation::RESULT_STORE).join("vessels"));
+    let (a, b) = (vessels(&one), vessels(&two));
+    assert!(a.len() >= 5, "{} files", a.len());
+    assert!(
+        a == b,
+        "the vessel trees of 2 processes differ from those of 1"
+    );
+}
+
+/// `slidesim run` of a study on the vessel trees of `vessels_10` writes the trees into
+/// `result.zarr`, the segments of `vessels.vtp` of `slidesim mesh` of the same scene: as many,
+/// each with its two nodes and its radius (um) and its tree, `trees` naming the four trees in the
+/// order of the set.
+///
+/// The cutoff is above every vessel and the terminals are points, so nothing is carved and the
+/// mesh is the block, coarse: every segment is still in the trees, which are what this test is
+/// about.
+#[test]
+fn run_writes_the_vessel_trees_of_a_vessels_scene() {
+    let dir = scratch("run_writes_the_vessel_trees_of_a_vessels_scene");
+    let (study, scene_path) = vessels_study(&dir);
     let out = dir.join("run");
     let run = |args: Vec<String>| assert_success(&slidesim(&args));
     run(vec![
