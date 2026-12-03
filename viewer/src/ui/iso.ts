@@ -3,8 +3,8 @@
 //   an empty level, it is taken at 25, 50 or 75 % (its first, second or third) of the span of the
 //   variable's values at the time shown (for cell values: of their average at the vertices, which
 //   the iso-surfaces are of), rounded to the digits which tell the three apart (`takeLevels`), and
-//   is from then on a value like any other. A span of no width (a field uniform then) gives none:
-//   the level waits for the values of a time where the field varies;
+//   is from then on a value like any other. A span of no width (`uniformSpan`: a field uniform
+//   then) gives none: the level waits for the values of a time where the field varies;
 // - a value in the variable's units (taken, or entered by the user), which stays as the colour
 //   range or the time changes;
 // - `off`: not drawn (the user emptied its field).
@@ -36,6 +36,20 @@ export function isoLevels(slots: readonly IsoSlot[]): number[] {
 /** Whether `slots` has a level not taken yet. */
 export function untaken(slots: readonly IsoSlot[]): boolean {
   return slots.includes('auto')
+}
+
+/**
+ * The span of values whose ends differ by less than this share of their size is of no width: the
+ * GPU holds the values in f32 (a share of about 1e-7), so no level between them would draw
+ * anything but noise. The solvers' uniform fields differ in their last digits (0.171305983981582
+ * and 0.17130598398158204).
+ */
+export const UNIFORM_SHARE = 1e-6
+
+/** Whether the span `extent` of values is of no width: a field uniform within `UNIFORM_SHARE`. */
+export function uniformSpan(extent: readonly [number, number]): boolean {
+  const [lo, hi] = extent
+  return hi - lo <= UNIFORM_SHARE * Math.max(Math.abs(lo), Math.abs(hi))
 }
 
 /**

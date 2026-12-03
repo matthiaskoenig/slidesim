@@ -12,6 +12,7 @@ import {
   parseIso,
   spreadLabels,
   takeLevels,
+  uniformSpan,
   untaken,
   valuesExtent,
 } from '../src/ui/iso'
@@ -24,6 +25,24 @@ describe('the levels of the iso-surfaces', () => {
     expect(takeLevels(DEFAULT_ISO, [4.98765, 5.00071])).toEqual([4.991, 4.994, 4.997])
     // only the levels not taken yet
     expect(takeLevels([2.5, 'auto', 'off'], [0, 4])).toEqual([2.5, 2, 'off'])
+  })
+
+  it('none from a span of no width: a field uniform but for its last digits', () => {
+    for (const extent of [
+      [0.5, 0.5],
+      [0.171305983981582, 0.17130598398158204],
+      [0, 0],
+      [-2, -2.0000000001],
+    ] as const) {
+      expect(uniformSpan([Math.min(...extent), Math.max(...extent)]), String(extent)).toBe(true)
+    }
+    for (const extent of [
+      [4.98765, 5.00071],
+      [0, 1e-300],
+      [0.1713, 0.1714],
+    ] as const) {
+      expect(uniformSpan(extent), String(extent)).toBe(false)
+    }
   })
 
   it('a level not taken yet or off is not drawn', () => {

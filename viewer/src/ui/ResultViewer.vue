@@ -49,6 +49,7 @@ import {
   isoLevels,
   parseIso,
   takeLevels,
+  uniformSpan,
   untaken,
   valuesExtent,
   type IsoSlot,
@@ -872,7 +873,7 @@ watch(
           const now = slotsOf(key)
           if (!extent || mode.value !== 'iso' || !untaken(now)) return
           isoFailures.value = without(isoFailures.value, key)
-          if (extent[0] === extent[1]) {
+          if (uniformSpan(extent)) {
             isoUniform.value = { ...isoUniform.value, [key]: { value: extent[0], t } }
             return
           }
@@ -922,14 +923,14 @@ function noIsoNote(p: Panel): string {
   const span = isoSpans.value[p.key]
   const extent = span?.values === values.data ? span.extent : undefined
   if (!extent) return ''
+  const units = unitsOf(p.key)
   const digits = distinctDigits(extent)
-  const [a, b] = extent.map((v) => formatQuantity(v, unitsOf(p.key), digits))
+  const [a, b] = extent.map((v) => formatQuantity(v, units, digits))
   const at = formatTime(source.times[frame.t] ?? 0, unit)
   const which = values.kind === 'nodal' ? 'its values' : 'its values averaged to the vertices'
-  const where =
-    extent[0] === extent[1]
-      ? `are uniform there (${a ?? ''})`
-      : `lie between ${a ?? ''} and ${b ?? ''}`
+  const where = uniformSpan(extent)
+    ? `are uniform there (${formatQuantity(extent[0], units)})`
+    : `lie between ${a ?? ''} and ${b ?? ''}`
   return `No iso-surface of ${labelOf(p.key)} at ${at}: ${which} ${where}.`
 }
 

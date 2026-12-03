@@ -64,11 +64,14 @@ let solidUrl: string
 let hollowUrl: string
 /** The box with one hot cell (10, the others 0), near its centre. */
 let hotUrl: string
-/** The box whose S is uniform (0.5) at t = 0, and `box3dField` after. */
+/**
+ * The box whose S is uniform at t = 0 (0.5, as a solver's: but for its last digit at x > 300),
+ * and `box3dField` after.
+ */
 let stillUrl: string
 /** S of the box of `stillUrl`. */
 const still = (id: string, x: number, y: number, z: number, t: number) =>
-  id === 'S' && t === 0 ? 0.5 : box3dField(id, x, y, z, t)
+  id === 'S' && t === 0 ? 0.5 + (x > 300 ? 2.5e-16 : 0) : box3dField(id, x, y, z, t)
 /** The tetrahedron of the hot cell: the one whose centroid is nearest the box's centre. */
 const HOT = (() => {
   let [best, distance] = [0, Infinity]
