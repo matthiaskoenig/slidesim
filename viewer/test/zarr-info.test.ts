@@ -217,6 +217,11 @@ describe('the properties, totals and run information of a result/2 store', () =>
     const totals = fixtureTotals(2, TIMES, 4).map((t, i) =>
       i === 2 ? { ...t, values: t.values.subarray(1) } : t,
     )
+    const run = { ...fixtureRun(2, true), threads: { count: 4, source: 'nowhere' as 'cli' } }
+    await write('bad-threads', 4, { run })
+    await expect((await open('bad-threads')).run?.()).rejects.toThrow(
+      /run: threads is not a count from cli, env, default/,
+    )
     await write('bad-total', 4, { totals })
     const source = await open('bad-total')
     await expect(source.totals?.()).rejects.toThrow(

@@ -47,14 +47,10 @@ async function chunkOf(
 }
 
 /**
- * The fixed properties of a mesh of `V` vertices and `N` cells, in the order of the group's
- * `names`; each checked to have a value per cell or per vertex as its `location` says.
+ * The fixed properties, in the order of the group's `names`, each of a `location` of the mesh
+ * (`checkProperties` checks their lengths once the mesh is read, which this reads beside).
  */
-export async function readProperties(
-  access: StoreAccess,
-  V: number,
-  N: number,
-): Promise<Property[]> {
+export async function readProperties(access: StoreAccess): Promise<Property[]> {
   const names = await namesOf(access, 'properties')
   return Promise.all(
     names.map(async (name): Promise<Property> => {
@@ -68,10 +64,6 @@ export async function readProperties(
         throw access.error(`${path} is not in one chunk`)
       }
       const values = await chunkOf(array, false)
-      const [n, of] = location === 'cell' ? [N, 'cells'] : [V, 'vertices']
-      if (values.length !== n) {
-        throw access.error(`${path} has ${String(values.length)} values for ${String(n)} ${of}`)
-      }
       return {
         name,
         units: text(array, 'units'),
@@ -81,6 +73,22 @@ export async function readProperties(
       }
     }),
   )
+}
+
+/** Each property has a value per cell or per vertex of a mesh of `V` vertices and `N` cells. */
+export function checkProperties(
+  access: StoreAccess,
+  properties: readonly Property[],
+  V: number,
+  N: number,
+): void {
+  for (const { name, location, values } of properties) {
+    const [n, of] = location === 'cell' ? [N, 'cells'] : [V, 'vertices']
+    if (values.length !== n) {
+      const has = String(values.length)
+      throw access.error(`properties/${name} has ${has} values for ${String(n)} ${of}`)
+    }
+  }
 }
 
 /**
@@ -158,6 +166,9 @@ const RUN_KEYS: Record<string, 'string' | 'object' | 'number'> = {
   started: 'string',
 }
 
+/** Where the number of threads of a run came from (`ThreadsSummary.source` of the schema). */
+const THREAD_SOURCES: readonly string[] = ['cli', 'env', 'default']
+
 /**
  * The run information (the attributes of the group `run`), read once per state of the run
  * (`written` and `complete` of `meta()`): its end and its phases change while it goes on.
@@ -174,6 +185,17 @@ export function runReader(
       if (typeof value !== type || value === null) {
         throw access.error(`run: ${key} is not a ${type}, the run information of result/2`)
       }
+    }
+    const threads = attributes.threads as Record<string, unknown>
+    if (
+      typeof threads.count !== 'number' ||
+      typeof threads.source !== 'string' ||
+      !THREAD_SOURCES.includes(threads.source)
+    ) {
+      throw access.error(
+        `run: threads is not a count from ${THREAD_SOURCES.join(', ')}, the run information of ` +
+          'result/2',
+      )
     }
     return attributes as unknown as RunInfo
   }

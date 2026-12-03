@@ -18,7 +18,13 @@ import type {
   ResultSource,
   Vessels,
 } from './types'
-import { readProperties, runReader, totalsReader, type StoreAccess } from './zarr-info'
+import {
+  checkProperties,
+  readProperties,
+  runReader,
+  totalsReader,
+  type StoreAccess,
+} from './zarr-info'
 
 export interface ZarrSourceOptions {
   /** The fetch of every request of the store (to count, authenticate or remap them). */
@@ -44,24 +50,26 @@ export async function openZarrResult(
   const T = meta.times.length
 
   const dim = meta.dimension
-  const [times, vertices, cellVertices, element, cellElement, flow, vessels] = await Promise.all([
-    whole(root, 'time', 'float64', [T]),
-    whole(root, 'mesh/vertices', 'float64', [null, dim]),
-    whole(root, 'mesh/cells', 'uint32', [null, dim + 1]),
-    whole(root, 'mesh/element', 'uint64', [null]),
-    whole(root, 'cells/element', 'uint64', [null]),
-    meta.flow ? readFlow(root, dim) : undefined,
-    meta.vessels ? readVessels(store, root, href) : undefined,
-  ])
-  const V = vertices.length / dim
-  const N = cellVertices.length / (dim + 1)
-  const C = cellElement.length
   const access: StoreAccess = {
     group: (path, fresh) => groupAttributes(store, href, path, fresh),
     array: (path) => open(root, path, 'float64', [null]),
     error: (message) => storeError(href, message),
   }
-  const properties = meta.properties ? await readProperties(access, V, N) : undefined
+  const [times, vertices, cellVertices, element, cellElement, flow, vessels, properties] =
+    await Promise.all([
+      whole(root, 'time', 'float64', [T]),
+      whole(root, 'mesh/vertices', 'float64', [null, dim]),
+      whole(root, 'mesh/cells', 'uint32', [null, dim + 1]),
+      whole(root, 'mesh/element', 'uint64', [null]),
+      whole(root, 'cells/element', 'uint64', [null]),
+      meta.flow ? readFlow(root, dim) : undefined,
+      meta.vessels ? readVessels(store, root, href) : undefined,
+      meta.properties ? readProperties(access) : undefined,
+    ])
+  const V = vertices.length / dim
+  const N = cellVertices.length / (dim + 1)
+  const C = cellElement.length
+  if (properties) checkProperties(access, properties, V, N)
   if (element.length !== N) {
     throw storeError(href, `mesh/element has ${String(element.length)} ids for ${String(N)} cells`)
   }
