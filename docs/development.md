@@ -408,17 +408,17 @@ first) into an r32float 3D texture over the mesh's box (`volume-pass.ts`, agains
 `resample.ts` in `e2e/volume.spec.ts`), on a grid of voxels shared by the panels of the mesh in the
 mode (`shared-volume.ts`, `gridFor` for their number within 256 MiB), and ray marches it per pixel
 (`volume-draw.ts`, `shaders/volume.wgsl`: trilinear by `textureLoad`, missing voxels left out,
-front to back, the clip's kept side only, its density per diagonal of the mesh's box; at half the
-resolution while the view moves), outlined by the boundary's feature edges (`boundary.ts`
+front to back, the clip's kept side only, its density per mean chord of the mesh's box; at half
+the resolution while the view moves), outlined by the boundary's feature edges (`boundary.ts`
 `featuresOf`) depth-tested against the boundary drawn into the depth buffer alone. The camera is
-an orbit (`orbit.ts`), which the panels share (`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
-page against the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
-app (the switch, the camera and its URL, the clip, pins, the layout at 1280 and 390 px, and a
-block of 1e5 um: its cut face the field of the plane, a pick on the plane, and the walls of a
-cavity under its top face hidden at the overview). The local gates `e2e/view3d.perf.ts` (the
-project `perf`, on the machine's GPU, `e2e/gpu-browser.ts`) hold a frame of a turn of the seven
-lobules (451,779 tetrahedra) under 16 ms, the median of 60, timed from the start of its work to
-the GPU having done it (`renderer3dStats().frameMs`), on a store of
+an orbit (`orbit.ts`), which the panels share (`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts`
+drives the renderer on its harness page against the 2D renderer's slice and the colormap;
+`e2e/shell3d.spec.ts` the 3D view in the app (the switch, the camera and its URL, the clip, pins,
+the layout at 1280 and 390 px, and a block of 1e5 um: its cut face the field of the plane, a pick
+on the plane, and the walls of a cavity under its top face hidden at the overview). The local
+gates `e2e/view3d.perf.ts` (the project `perf`, on the machine's GPU, `e2e/gpu-browser.ts`) hold
+a frame of a turn of the seven lobules (451,779 tetrahedra) under 16 ms, the median of 60, timed
+from the start of its work to the GPU having done it (`renderer3dStats().frameMs`), on a store of
 `testdata/studies/lobules3d/perfusion.study.json` at `SLIDESIM_PERF_LOBULES7` (default
 `~/results/slidesim/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
 a move of the clip on 10^6 tetrahedra under 100 ms, in the iso mode on 10^6 tetrahedra a change

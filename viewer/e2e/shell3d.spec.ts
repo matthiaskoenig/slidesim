@@ -2217,13 +2217,26 @@ test.describe('the volume mode', () => {
     return sum / (png.width * png.height)
   }
 
-  /** Waits until every panel drew the volume mode, and nothing loads. */
+  /**
+   * Waits until every panel drew the volume mode, and nothing loads: the first frame of the mode
+   * waits for the grid, its tetrahedra found on SwiftShader in seconds (about 4 s for 293^3
+   * voxels on an idle machine, longer on a busy one).
+   */
   async function volumeDrawn(page: Page): Promise<void> {
     const panels = page.locator('.mesh-view3d')
     for (let k = 0; k < (await panels.count()); k++) {
-      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume')
+      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume', { timeout: 30_000 })
     }
     await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+  }
+
+  /** The coarse frames of moving views drawn so far (renderer3d.ts `renderer3dStats`). */
+  function coarse(page: Page): Promise<number> {
+    return page.evaluate(async () => {
+      const path = '/src/gpu3d/renderer3d.ts'
+      const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+      return module.renderer3dStats().coarse
+    })
   }
 
   /** The grids of the volume on the GPU now (shared-volume.ts `volumeStats`). */
@@ -2356,18 +2369,12 @@ test.describe('the volume mode', () => {
   test('a turn draws coarse frames, then the picture at rest', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=volume&clip=off', '3d:off')
     await volumeDrawn(page)
-    const coarse = () =>
-      page.evaluate(async () => {
-        const path = '/src/gpu3d/renderer3d.ts'
-        const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
-        return module.renderer3dStats().coarse
-      })
-    const before = await coarse()
+    const before = await coarse(page)
     const canvas = page.locator(CANVAS3D)
     for (let k = 0; k < 6; k++) await canvas.press('ArrowLeft')
     await settled(page)
     await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
-    expect(await coarse()).toBeGreaterThan(before)
+    expect(await coarse(page)).toBeGreaterThan(before)
     // at rest: the frame of full quality, as one drawn again without a move (the canvas's focus
     // ring away)
     await canvas.blur()
@@ -2377,6 +2384,39 @@ test.describe('the volume mode', () => {
     await expect.poll(async () => differ(await shot3d(page), rest)).toBe(true)
     await edges.check()
     await expect.poll(async () => differ(await shot3d(page), rest)).toBe(false)
+  })
+
+  test('a drag of the clip plane and a flip draw coarse frames, then the picture at rest', async ({
+    page,
+  }) => {
+    await open3d(page, boxUrl, '&mode=volume')
+    await volumeDrawn(page)
+    const before = await coarse(page)
+    // the slider dragged from 300 to 200 um, a position per animation frame
+    await page.evaluate(async () => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')
+      if (!slider) throw new Error('no slice slider')
+      for (let position = 290; position >= 200; position -= 10) {
+        await new Promise((done) => requestAnimationFrame(done))
+        slider.value = String(position)
+        slider.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    })
+    await drawn(page, ['field:S'], 0, scene3d('z:200'))
+    const dragged = await coarse(page)
+    expect(dragged).toBeGreaterThan(before)
+    // the frame at rest: as one drawn again without a move
+    const rest = await shot3d(page)
+    const edges = page.getByRole('checkbox', { name: 'Edges' })
+    await edges.uncheck()
+    await expect.poll(async () => differ(await shot3d(page), rest)).toBe(true)
+    await edges.check()
+    await expect.poll(async () => differ(await shot3d(page), rest)).toBe(false)
+    // the side flipped: a move as well
+    await flipButton(page).click()
+    await drawn(page, ['field:S'], 0, scene3d('z:200', 'above'))
+    expect(await coarse(page)).toBeGreaterThan(dragged)
   })
 
   test('the cloud of cell values is that of their average at the vertices', async ({ page }) => {

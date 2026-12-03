@@ -273,10 +273,14 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 - **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and a
   density which grows with its place t in the colour range, none at the range's low end and below
   it, t^2 times **Opacity** above it, absorbed along the line of sight from the front: the low
-  values are clear, the high ones dense. The density is relative to the mesh's size: at 100 %,
-  light crossing the whole box (its diagonal) through the highest values keeps e^-8, through
-  values half way up the range e^-2, so that the cloud reads through its whole depth, whatever the
-  mesh's size or the grid. At the mesh's border it fades out over a voxel. When a panel's values
+  values are clear, the high ones dense. The density is relative to the mesh's box, per its mean
+  chord (4 V / S, its volume over its surface: the mean length of a line through it): at 100 %,
+  light crossing a mean chord through the highest values keeps e^-3, through values half way up
+  the range e^-0.75, so that the cloud reads through its whole depth whatever the mesh's size,
+  shape or grid, as dense through a cube as through a thin slab (a vertical line through the half
+  the clip keeps, at the range's top: 89 % in a cube, 61 % in the 75 um slab). It is of the whole
+  box, so that the clip does not change it. At the mesh's border the cloud fades out over a
+  voxel. When a panel's values
   all lie at or below the low end of its range, no cloud is drawn and the note over the panels
   says why: "No cloud of S at 0 s: its values lie at or below 0.00 mM, the low end of the colour
   range."
@@ -294,10 +298,11 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   value per voxel (16.8 million voxels for two panels). When the GPU cannot hold it, the note says
   so and the panels are drawn without the cloud.
 - **Turning.** The cloud is drawn by marching the line of sight of each pixel through the grid in
-  steps of half a voxel (at most 512 a line). While the view moves (turned, zoomed, or the opacity
-  dragged) it is drawn at half the resolution with steps of 2 voxels, and in full once it rests
-  for 150 ms: a frame of a turn of 10^6 or 2e6 tetrahedra takes about 11 ms on an integrated GPU
-  (Intel UHD 770; the gate is 33 ms), the seven lobules about 9 ms.
+  steps of half a voxel (at most 512 a line). While the view moves (turned, zoomed, the opacity or
+  the clip's plane dragged, its side flipped) it is drawn at half the resolution with steps of 2
+  voxels, and in full once it rests for 150 ms: a frame of a turn of 10^6 or 2e6 tetrahedra takes
+  about 11 ms on an integrated GPU (Intel UHD 770; the gate is 33 ms), the seven lobules about 9
+  ms.
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it

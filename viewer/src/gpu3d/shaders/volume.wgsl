@@ -16,8 +16,9 @@
 // Its place in the colour range, `t` (as the surface normalises a value: a range of no width
 // puts its value in the middle), gives its colour (the colormap at `t` clamped to 0..1) and its
 // density, `extinction opacity t^2` per um (none at or below the range's low end), `extinction`
-// being `k / D`, D the diagonal of the mesh's box: so the low values are clear, the high ones
-// dense, and a cloud is as dense whatever its size, grid, panels or step. Over a step of `dt` a
+// being `k / D`, D the mean chord of the mesh's whole box (4 V / S): so the low values are clear,
+// the high ones dense, and a cloud reads through its depth whatever its shape, grid, panels or
+// step. Over a step of `dt` a
 // sample's opacity is `1 - exp(-density dt)`. The samples are composited front to back
 // (premultiplied), until the cloud is opaque (0.99). The cloud is not lit: its colours are the
 // legend's.

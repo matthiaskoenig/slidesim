@@ -1433,8 +1433,8 @@ test.describe('the 3D renderer: the volume', () => {
     return page.evaluate((v) => window.harness3d.opacity(v), value)
   }
 
-  /** The density per um of the highest value at full opacity: per diagonal of the box. */
-  const DENSITY = VOLUME_EXTINCTION / Math.hypot(L, L, L)
+  /** The density per um of the highest value at full opacity: per mean chord of the box. */
+  const DENSITY = VOLUME_EXTINCTION / ((4 * L ** 3) / (6 * L ** 2))
 
   /**
    * The colour of a cloud of the uniform `value` in the range `RANGE` at `alpha` (the opacity),
@@ -1495,7 +1495,7 @@ test.describe('the 3D renderer: the volume', () => {
     await mode(page, 'volume')
     const through = await crossings(page, L, 0)
     expect(through.length).toBeGreaterThan(150)
-    // 4 t^2 = 1 per diagonal: about 0.37 over the height
+    // 3 t^2 = 3/4 per mean chord (400 um): about 0.68 over the height
     expect(worst(await shot(page), through, 500, 1)).toBeLessThanOrEqual(2)
     // seen at a slant, through the top and the bottom still
     const slant: Orbit = { ...DOWN, pitch: 1.2 }

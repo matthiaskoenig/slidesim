@@ -407,9 +407,9 @@ class WebGPURenderer3d implements Renderer3d {
   private range: [number, number] = [0, 1]
   private opacity = 1
   /**
-   * The view moves (the camera or the opacity changed within `REST_MS`) in the volume mode: its
-   * frames are coarse (volume-draw.ts) and serve no request; the frame at rest is drawn once the
-   * timer `rest` ends it.
+   * The view moves (the camera, the opacity, the clip plane or its side changed within
+   * `REST_MS`) in the volume mode: its frames are coarse (volume-draw.ts) and serve no request;
+   * the frame at rest is drawn once the timer `rest` ends it.
    */
   private moving = false
   private rest: ReturnType<typeof setTimeout> | undefined
@@ -502,10 +502,13 @@ class WebGPURenderer3d implements Renderer3d {
 
   setSlice(plane: SlicePlane): void {
     if (!this.box) throw new Error('set a mesh first')
+    // a drag of the plane moves the view: coarse frames of the volume until it rests
+    if (!samePlane(this.plane, plane)) this.moved()
     this.plane = { axis: plane.axis, position: plane.position }
   }
 
   setClip(clip: Clip): void {
+    if (clip.on !== this.clip.on || clip.flip !== this.clip.flip) this.moved()
     this.clip = { on: clip.on, flip: clip.flip }
   }
 

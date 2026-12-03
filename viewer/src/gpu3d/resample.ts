@@ -18,12 +18,16 @@ import type { Mesh } from '../source/types'
 import { box3, type Box3 } from '../slice/plane'
 
 /**
- * The density of the cloud of the highest value at full opacity, per diagonal of the mesh's box
- * (volume-draw.ts): light crossing the whole box through it keeps e^-4 (2 %), through values half
- * way up the range (t^2 = 1/4) e^-1 (37 %), so that the cloud reads through its whole depth at
- * 100 %, whatever its size, grid or step.
+ * The density of the cloud of the highest value at full opacity, per mean chord of the mesh's
+ * whole box (`4 V / S`, its volume over its surface: Cauchy's mean length of a line through it;
+ * volume-draw.ts `extinctionOf`): light crossing a mean chord through it keeps e^-3 (5 %),
+ * through values half way up the range (t^2 = 1/4) e^-0.75 (47 %). So the cloud reads through its
+ * whole depth at 100 %, whatever its grid or step, and is about as dense through a cube as
+ * through a thin slab (a vertical line through the kept half at the range's top: 89 % in a cube,
+ * 61 % in a slab of 75 um of a lobule). Of the whole box, not the part the clip keeps: the
+ * density does not change with the clip.
  */
-export const VOLUME_EXTINCTION = 8
+export const VOLUME_EXTINCTION = 3
 
 /** The GPU memory of the volume mode, all of it: the voxels of all panels and the targets. */
 export const VOLUME_BUDGET = 256 * 2 ** 20

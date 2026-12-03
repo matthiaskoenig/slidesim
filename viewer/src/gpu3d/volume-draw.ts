@@ -4,7 +4,7 @@
 //
 // Two qualities: a frame at rest marches every pixel at steps of half a voxel (at most
 // `MAX_STEPS` a ray: a longer ray takes longer steps); a frame of a view which moves (the camera
-// turned, the opacity dragged: `coarse`) marches a target of half the canvas's size in each
+// turned, the opacity or the clip plane dragged: `coarse`) marches a target of half the canvas's size in each
 // direction at steps of 2 voxels (at most `COARSE_STEPS`), which `encodeComposite` then draws
 // over the frame, upsampled linearly: about a sixteenth of the work, so that a large volume turns
 // smoothly; the picture at rest is drawn once the view stops.
@@ -68,10 +68,22 @@ export function voxelStep(
   return { voxel, step: voxel / 2 }
 }
 
-/** The density per um of the highest value at full opacity in a box of `size` um. */
+/**
+ * The density per um of the highest value at full opacity in a box of `size` um: per its mean
+ * chord, `4 V / S` (an axis without extent left out: the chord of the rectangle or the segment).
+ */
 export function extinctionOf(size: readonly number[]): number {
-  const diagonal = Math.hypot(...size)
-  return diagonal > 0 ? VOLUME_EXTINCTION / diagonal : 0
+  const sides = size.filter((s) => s > 0)
+  if (sides.length === 0) return 0
+  const [a = 0, b = 0, c = 0] = sides
+  // in 3D 4 V / S; in 2D (pi A / P, Cauchy's of the plane) and 1D the length, as limits
+  const chord =
+    sides.length === 3
+      ? (4 * a * b * c) / (2 * (a * b + b * c + c * a))
+      : sides.length === 2
+        ? (Math.PI * a * b) / (2 * (a + b))
+        : a
+  return VOLUME_EXTINCTION / chord
 }
 
 /** The size of the target of a moving view's cloud on a canvas of `width` x `height`. */
