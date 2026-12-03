@@ -100,6 +100,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --all --check
+      - name: Width of the comments
+        # rustfmt wraps code at 100 columns and never rewraps a comment, so a comment past the
+        # limit passes the format step above. Checked once: it does not depend on the image.
+        if: matrix.os == 'ubuntu-24.04'
+        run: python3 scripts/tests/comment_width.py
       - name: Process hygiene of the scripts
         # No process a script starts outlives it (scripts/lib/proc.sh); needs setpriv and setsid.
         run: bash scripts/tests/proc_kill.sh
