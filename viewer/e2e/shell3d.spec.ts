@@ -2616,6 +2616,15 @@ test.describe('the volume mode', () => {
     })
   }
 
+  /** The frames at rest which ray marched their cloud so far (renderer3d.ts `renderer3dStats`). */
+  function marched(page: Page): Promise<number> {
+    return page.evaluate(async () => {
+      const path = '/src/gpu3d/renderer3d.ts'
+      const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+      return module.renderer3dStats().marched
+    })
+  }
+
   /** The grids of the volume made so far (shared-volume.ts `volumeStats`). */
   function made(page: Page): Promise<number> {
     return page.evaluate(async () => {
@@ -2652,11 +2661,14 @@ test.describe('the volume mode', () => {
     await expect(edges).toBeChecked()
     await expect(page.getByRole('list', { name: 'Outlines' })).toBeVisible()
     const outlined = await shot3d(page)
+    const kept = await marched(page)
     for (const name of ['Edges', 'portal wall', 'central wall']) {
       await page.getByRole('checkbox', { name }).uncheck()
     }
     await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off .* tags:$/)
     await expect.poll(async () => differ(await shot3d(page), outlined)).toBe(true)
+    // drawn over the cloud kept: not marched again for them
+    expect(await marched(page)).toBe(kept)
     for (const name of ['Edges', 'portal wall', 'central wall']) {
       await page.getByRole('checkbox', { name }).check()
     }

@@ -1,13 +1,21 @@
 // The pass which draws the volume mode's cloud (shaders/volume.wgsl): a panel's texture of the
-// field (volume-pass.ts `VolumePass.texture`) ray marched per pixel, front to back, blended
-// (premultiplied) over what the frame drew before it. It owns its colormap texture and uniforms.
+// field (volume-pass.ts `VolumePass.texture`) ray marched per pixel, front to back, into a target
+// of its own, which `encodeComposite` draws (premultiplied) over what the frame drew before it.
+// It owns its colormap texture and uniforms.
 //
 // Two qualities: a frame at rest marches every pixel at steps of half a voxel (at most
-// `MAX_STEPS` a ray: a longer ray takes longer steps); a frame of a view which moves (the camera
-// turned, the opacity or the clip plane dragged: `coarse`) marches a target of half the canvas's size in each
-// direction at steps of 2 voxels (at most `COARSE_STEPS`), which `encodeComposite` then draws
-// over the frame, upsampled linearly: about a sixteenth of the work, so that a large volume turns
-// smoothly; the picture at rest is drawn once the view stops.
+// `MAX_STEPS` a ray: a longer ray takes longer steps) into a target of the canvas's size
+// (`march`); a frame of a view which moves (the camera turned, the opacity or the clip plane
+// dragged: `coarse`) marches a target of half the canvas's size in each direction at steps of 2
+// voxels (at most `COARSE_STEPS`, `encodeCoarse`), drawn over the frame upsampled linearly: about
+// a sixteenth of the work, so that a large volume turns smoothly; the picture at rest is drawn
+// once the view stops.
+//
+// The march is the frame's work: all else of a frame of the volume mode (the surface and the cut
+// face in the depth buffer, the lines, the tubes) is a small part of it. The cloud at rest is
+// therefore kept, with what it was marched from (the uniforms of `prepare`, the field's texels,
+// the colormap, the solids): a frame which changes none of them (a line or a tag's outline shown
+// or hidden, the flow arrows, the ink) draws it again without marching.
 //
 // A pick marches the ray of the picked pixel into one texel of the picks' target per pick
 // (`encodePicks`), in the row it is given, as the iso-surfaces' pass does.
@@ -15,10 +23,10 @@
 // The rays end at the opaque things inside the cloud: the depth of each pixel's nearest of them
 // (the vessels: tubes.ts `encodeSolids`) is a texture of the canvas's size (`solids`, the far
 // plane where there is none), so that the cloud is drawn in front of them only; see-through
-// solids are drawn between the cloud beyond them (`encode` with `beyond`) and the cloud before
+// solids are drawn between the cloud beyond them (`march` with `beyond`) and the cloud before
 // them.
 import { COLORMAP_SIZE } from '../gpu/colormap'
-import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
+import { PREMULTIPLIED, sameBytes, source } from '../gpu/mesh-pass'
 import type { Axis } from '../slice/plane'
 import type { Vec3 } from './orbit'
 import { VOLUME_EXTINCTION } from './resample'
@@ -36,6 +44,37 @@ export const MAX_STEPS = 512
 export const COARSE_STEPS = 256
 /** The format of the target of a moving view's cloud: premultiplied, without banding. */
 const COARSE_FORMAT: GPUTextureFormat = 'rgba16float'
+/**
+ * The format of the cloud at rest: premultiplied, drawn over the frame a texel a px, with nothing
+ * interpolated between its texels, so the canvas's own 8 bits are enough.
+ */
+const REST_FORMAT: GPUTextureFormat = 'rgba8unorm'
+
+/** A texture, and a count of the changes of what it holds: the same count, the same texels. */
+export interface Versioned {
+  texture: GPUTexture
+  version: number
+}
+
+/** What a part of the cloud at rest was marched from: all the march reads. */
+interface MarchedFrom {
+  uniforms: ArrayBuffer
+  field: GPUTexture
+  fills: number
+  colormap: number
+  solids: GPUTexture
+  solidsVersion: number
+}
+
+/** The target of a part of the cloud at rest, its composite's bind group, and what it holds. */
+interface RestTarget {
+  target: GPUTexture
+  group: GPUBindGroup
+  from: MarchedFrom | undefined
+}
+
+/** The parts of the rays: before the solids, beyond them. */
+type Part = 0 | 1
 
 /** What a frame draws the cloud with. */
 export interface VolumeFrame {
@@ -100,7 +139,10 @@ const coarseSize = (width: number, height: number): [number, number] => [
   Math.max(Math.ceil(height / 2), 1),
 ]
 
-/** Upsamples a moving view's cloud over the frame (premultiplied, linear between its texels). */
+/**
+ * Draws a cloud marched into a target over the frame (premultiplied): a moving view's upsampled
+ * (`fs`, linear between its texels), the one at rest a texel a px (`fs_rest`).
+ */
 const COMPOSITE = `
 @group(0) @binding(0) var cloud: texture_2d<f32>;
 @group(0) @binding(1) var cloud_sampler: sampler;
@@ -117,14 +159,20 @@ fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let uv = position.xy / (2.0 * vec2f(textureDimensions(cloud)));
   return textureSampleLevel(cloud, cloud_sampler, uv, 0.0);
 }
+
+@fragment
+fn fs_rest(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  return textureLoad(cloud, vec2i(position.xy), 0);
+}
 `
 
 export class VolumeDrawPass {
   private readonly layout: GPUBindGroupLayout
   private readonly pickLayout: GPUBindGroupLayout
-  private readonly pipeline: GPURenderPipeline
+  private readonly restPipeline: GPURenderPipeline
   private readonly coarsePipeline: GPURenderPipeline
   private readonly compositePipeline: GPURenderPipeline
+  private readonly restCompositePipeline: GPURenderPipeline
   private readonly pickPipeline: GPURenderPipeline
   private readonly uniforms: GPUBuffer
   private readonly pickUniforms: GPUBuffer
@@ -137,6 +185,12 @@ export class VolumeDrawPass {
   private group: { texture: GPUTexture; solids: GPUTexture; group: GPUBindGroup } | undefined
   /** The target of a moving view's cloud, of the last size, and its composite's bind group. */
   private coarse: { target: GPUTexture; group: GPUBindGroup } | undefined
+  /** The cloud at rest: the rays' parts before the solids, and beyond them (`march`). */
+  private readonly rest: [RestTarget | undefined, RestTarget | undefined] = [undefined, undefined]
+  /** The uniforms of the last `prepare`. */
+  private prepared: ArrayBuffer | undefined
+  /** The tables written to the colormap (`setColormap`). */
+  private colormaps = 0
 
   constructor(
     private readonly device: GPUDevice,
@@ -176,13 +230,11 @@ export class VolumeDrawPass {
       depthWriteEnabled: write,
       depthCompare: 'always',
     })
-    this.pipeline = device.createRenderPipeline({
-      label: 'volume draw',
+    this.restPipeline = device.createRenderPipeline({
+      label: 'volume rest',
       layout: layout(false),
       vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
-      depthStencil: depth(false),
-      multisample: { count: sampleCount },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: REST_FORMAT }] },
     })
     this.coarsePipeline = device.createRenderPipeline({
       label: 'volume coarse',
@@ -198,18 +250,17 @@ export class VolumeDrawPass {
       depthStencil: depth(true),
     })
     const composite = device.createShaderModule({ label: 'volume composite', code: COMPOSITE })
-    this.compositePipeline = device.createRenderPipeline({
-      label: 'volume composite',
-      layout: 'auto',
-      vertex: { module: composite, entryPoint: 'vs' },
-      fragment: {
-        module: composite,
-        entryPoint: 'fs',
-        targets: [{ format, blend: PREMULTIPLIED }],
-      },
-      depthStencil: depth(false),
-      multisample: { count: sampleCount },
-    })
+    const compositeOf = (entryPoint: string) =>
+      device.createRenderPipeline({
+        label: `volume composite ${entryPoint}`,
+        layout: 'auto',
+        vertex: { module: composite, entryPoint: 'vs' },
+        fragment: { module: composite, entryPoint, targets: [{ format, blend: PREMULTIPLIED }] },
+        depthStencil: depth(false),
+        multisample: { count: sampleCount },
+      })
+    this.compositePipeline = compositeOf('fs')
+    this.restCompositePipeline = compositeOf('fs_rest')
     const uniforms = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.uniforms = uniforms('volume draw uniforms', UNIFORM_BYTES)
@@ -244,6 +295,7 @@ export class VolumeDrawPass {
       { bytesPerRow: COLORMAP_SIZE * 4 },
       [COLORMAP_SIZE, 1],
     )
+    this.colormaps++
   }
 
   /** Writes the uniforms of `frame`, which the draws and picks of the frame use. */
@@ -274,22 +326,60 @@ export class VolumeDrawPass {
     f[50] = clip?.side ?? 0
     u[51] = frame.coarse ? COARSE_STEPS : MAX_STEPS
     this.device.queue.writeBuffer(this.uniforms, 0, data)
+    this.prepared = data
   }
 
   /**
-   * Draws the cloud of `texture` (r32float, the frame's grid) into `pass`, after `prepare`, its
-   * rays ending at the depth of `solids` (`DEPTH_FORMAT`, one sample, the canvas's size);
-   * `beyond`: the rays' parts beyond the solids instead (none where there is none).
+   * Marches the cloud at rest of `field` (r32float, the frame's grid), its rays ending at the
+   * depth of `solids` (`DEPTH_FORMAT`, one sample, the canvas's size), into a target of the
+   * canvas's size (`width` x `height` device px), in a pass of its own in `encoder`, after
+   * `prepare` of a frame at rest; `beyond`: the rays' parts beyond the solids as well (none where
+   * there is none), into a target of their own. `encodeComposite` draws them over the frame. A
+   * part whose target holds the cloud of the same uniforms, texels, colormap and solids is not
+   * marched again. Whether a part was marched.
    */
-  encode(
-    pass: GPURenderPassEncoder,
-    texture: GPUTexture,
-    solids: GPUTexture,
-    beyond = false,
-  ): void {
-    pass.setPipeline(this.pipeline)
-    pass.setBindGroup(0, this.bind(texture, solids), [beyond ? PART_STRIDE : 0])
-    pass.draw(3)
+  march(
+    encoder: GPUCommandEncoder,
+    field: Versioned,
+    solids: Versioned,
+    width: number,
+    height: number,
+    beyond: boolean,
+  ): boolean {
+    const uniforms = this.prepared
+    if (!uniforms) throw new Error('the cloud marched before its frame was prepared')
+    const from: MarchedFrom = {
+      uniforms,
+      field: field.texture,
+      fills: field.version,
+      colormap: this.colormaps,
+      solids: solids.texture,
+      solidsVersion: solids.version,
+    }
+    if (!beyond) this.dropRest(1)
+    let marched = false
+    for (const part of beyond ? ([0, 1] as const) : ([0] as const)) {
+      const rest = this.restTarget(part, width, height)
+      if (rest.from && sameMarch(rest.from, from)) continue
+      const pass = encoder.beginRenderPass({
+        label: 'volume rest',
+        colorAttachments: [
+          {
+            view: rest.target.createView(),
+            clearValue: [0, 0, 0, 0],
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      })
+      pass.setPipeline(this.restPipeline)
+      pass.setBindGroup(0, this.bind(field.texture, solids.texture), [part * PART_STRIDE])
+      pass.draw(3)
+      pass.end()
+      rest.from = from
+      marched = true
+    }
+    return marched
   }
 
   /**
@@ -342,11 +432,15 @@ export class VolumeDrawPass {
     pass.end()
   }
 
-  /** Draws the cloud `encodeCoarse` marched over `pass`, upsampled. */
-  encodeComposite(pass: GPURenderPassEncoder): void {
-    if (!this.coarse) return
-    pass.setPipeline(this.compositePipeline)
-    pass.setBindGroup(0, this.coarse.group)
+  /**
+   * Draws a cloud marched over `pass`: that of `encodeCoarse` upsampled (`coarse`), or a part of
+   * the one at rest of `march`, a texel a px (`front`: before the solids; `beyond` them).
+   */
+  encodeComposite(pass: GPURenderPassEncoder, cloud: 'coarse' | 'front' | 'beyond'): void {
+    const drawn = cloud === 'coarse' ? this.coarse : this.rest[cloud === 'front' ? 0 : 1]
+    if (!drawn) return
+    pass.setPipeline(cloud === 'coarse' ? this.compositePipeline : this.restCompositePipeline)
+    pass.setBindGroup(0, drawn.group)
     pass.draw(3)
   }
 
@@ -388,6 +482,37 @@ export class VolumeDrawPass {
     this.colormap.destroy()
     this.coarse?.target.destroy()
     this.coarse = undefined
+    this.dropRest(0)
+    this.dropRest(1)
+  }
+
+  /** The target of `part` of the cloud at rest, of `width` x `height` px. */
+  private restTarget(part: Part, width: number, height: number): RestTarget {
+    const now = this.rest[part]
+    if (now?.target.width === width && now.target.height === height) return now
+    this.dropRest(part)
+    const target = this.device.createTexture({
+      label: part === 0 ? 'volume rest' : 'volume rest beyond',
+      size: [width, height],
+      format: REST_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    const made: RestTarget = {
+      target,
+      group: this.device.createBindGroup({
+        label: 'volume rest composite',
+        layout: this.restCompositePipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: target.createView() }],
+      }),
+      from: undefined,
+    }
+    this.rest[part] = made
+    return made
+  }
+
+  private dropRest(part: Part): void {
+    this.rest[part]?.target.destroy()
+    this.rest[part] = undefined
   }
 
   private bind(texture: GPUTexture, solids: GPUTexture): GPUBindGroup {
@@ -411,4 +536,16 @@ export class VolumeDrawPass {
     }
     return this.group.group
   }
+}
+
+/** Whether two marches read the same: the same cloud. */
+function sameMarch(a: MarchedFrom, b: MarchedFrom): boolean {
+  return (
+    a.field === b.field &&
+    a.fills === b.fills &&
+    a.colormap === b.colormap &&
+    a.solids === b.solids &&
+    a.solidsVersion === b.solidsVersion &&
+    sameBytes(a.uniforms, b.uniforms)
+  )
 }

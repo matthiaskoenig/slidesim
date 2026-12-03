@@ -163,3 +163,11 @@ export const PREMULTIPLIED: GPUBlendState = {
 export function source(data: ArrayBufferView): GPUAllowSharedBufferSource {
   return data as ArrayBufferView<ArrayBuffer>
 }
+
+/** Whether `a` and `b` hold the same bytes (none and none alike). */
+export function sameBytes(a: ArrayBuffer | undefined, b: ArrayBuffer | undefined): boolean {
+  if (!a || !b) return a === b
+  if (a.byteLength !== b.byteLength) return false
+  const [x, y] = [new Uint8Array(a), new Uint8Array(b)]
+  return x.every((v, k) => v === y[k])
+}

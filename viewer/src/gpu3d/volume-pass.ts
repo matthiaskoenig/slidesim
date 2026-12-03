@@ -281,6 +281,7 @@ export class VolumePass {
   /** The bind group of the fill of the last values buffer. */
   private fillGroup: { values: GPUBuffer; group: GPUBindGroup } | undefined
   private destroyed = false
+  private filled = 0
 
   private constructor(volume: VolumeGrid, texture: GPUTexture) {
     this.volume = volume
@@ -347,7 +348,16 @@ export class VolumePass {
     volume.dispatch(pass, 'fill', this.fillGroup.group, volume.voxels)
     pass.end()
     device.queue.submit([encoder.finish()])
+    this.filled++
     await device.queue.onSubmittedWorkDone()
+  }
+
+  /**
+   * The fills of `texture` submitted (`resample`): the same count, the same texels, for the work
+   * submitted after it (the cloud at rest marched once for them: volume-draw.ts `march`).
+   */
+  get fills(): number {
+    return this.filled
   }
 
   /** Whether `destroy()` was called (or its grid's). */

@@ -21,7 +21,7 @@
 //
 // A pick reads the depth of the tube under a pixel and its id, `PICKED.vessel` plus the index of
 // its segment in the result's trees.
-import { PREMULTIPLIED } from '../gpu/mesh-pass'
+import { PREMULTIPLIED, sameBytes } from '../gpu/mesh-pass'
 import { HEADLIGHT, TAG_COLOURS, tagColour } from '../gpu/style'
 import type { Box3 } from '../slice/plane'
 import type { Vessels } from '../source/types'
@@ -331,6 +331,8 @@ export class TubePass {
   private readonly pickUniforms: GPUBuffer
   private readonly pickGroup: GPUBindGroup
   private tubes: { buffer: GPUBuffer; count: number; group: GPUBindGroup } | undefined
+  /** The set and centre of the tubes uploaded last (`setTubes`). */
+  private uploaded: { set: TubeSet | undefined; centre: number[] } | undefined
   /** The opacity of the see-through ones' layer. */
   private readonly layerOpacity: GPUBuffer
   /**
@@ -341,6 +343,14 @@ export class TubePass {
   private layered = false
   /** The depth of the tubes alone for the volume mode (`encodeSolids`): of the frame's size. */
   private solidsTexture: GPUTexture | undefined
+  /**
+   * What `encodeSolids` draws as of the last `prepare`: its uniforms (none: no tube shown), and
+   * `solidsVersion`, which counts their changes and those of the tubes.
+   */
+  private solids: { uniforms: ArrayBuffer | undefined; version: number } = {
+    uniforms: undefined,
+    version: 0,
+  }
   private trees = 0
   private opacity = 1
 
@@ -389,10 +399,17 @@ export class TubePass {
     })
   }
 
-  /** The tubes of `set`, relative to the mesh's `centre`; none: nothing is drawn. */
+  /**
+   * The tubes of `set`, relative to the mesh's `centre`; none: nothing is drawn. The same set
+   * about the same centre as the tubes there: they stay.
+   */
   private setTubes(set: TubeSet | undefined, centre: readonly number[]): void {
+    const now = this.uploaded
+    if (now && now.set === set && now.centre.every((c, k) => c === centre[k])) return
+    this.uploaded = { set, centre: [...centre] }
     this.tubes?.buffer.destroy()
     this.tubes = undefined
+    this.solids.version++
     if (!set || set.count === 0) return
     const data = new ArrayBuffer(TUBE_BYTES * set.count)
     const f = new Float32Array(data)
@@ -458,7 +475,10 @@ export class TubePass {
     this.trees = state.mask()
     this.opacity = state.opacity
     this.layered = false
-    if (!this.shown) return
+    if (!this.shown) {
+      this.preparedSolids(undefined)
+      return
+    }
     const data = new ArrayBuffer(DRAWS * UNIFORM_STRIDE)
     const box = state.whole ? EVERYWHERE : frame.box
     const tubes = frame.capsRedrawn ? CAPS.none : CAPS.all
@@ -487,6 +507,21 @@ export class TubePass {
     }
     this.device.queue.writeBuffer(this.uniforms, 0, data)
     this.device.queue.writeBuffer(this.layerOpacity, 0, Float32Array.of(this.opacity))
+    this.preparedSolids(data)
+  }
+
+  /**
+   * A count which changes whenever what `encodeSolids` draws may (the tubes, the trees shown, the
+   * uniforms of `prepare`): the same count, the same depth for the same size.
+   */
+  get solidsVersion(): number {
+    return this.solids.version
+  }
+
+  /** The uniforms `prepare` wrote (none: no tube shown): a change counts. */
+  private preparedSolids(uniforms: ArrayBuffer | undefined): void {
+    if (sameBytes(uniforms, this.solids.uniforms)) return
+    this.solids = { uniforms, version: this.solids.version + 1 }
   }
 
   /**
@@ -619,6 +654,7 @@ export class TubePass {
   destroy(): void {
     this.tubes?.buffer.destroy()
     this.tubes = undefined
+    this.uploaded = undefined
     this.dropLayer()
     this.solidsTexture?.destroy()
     this.solidsTexture = undefined
