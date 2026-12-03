@@ -1,10 +1,10 @@
 // The cell values averaged to the vertices (src/gpu3d/average.ts), the continuous field the
 // iso-surfaces and the volume of the 3D view take of a cell-valued variable: weighted by the
-// volume of the tetrahedra around each vertex, missing cells skipped.
-import { describe, expect, it } from 'vitest'
+// volume of the tetrahedra around each vertex, missing cells skipped; and the worker of the spans
+// of such averages (`AverageExtents`), its answers, failures and end, on a stand-in worker.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { box3dMesh } from '../scripts/fixture-result'
-import { vertexAverage } from '../src/gpu3d/average'
-import { vertexTable, vertexTets } from '../src/gpu3d/average'
+import { AverageExtents, vertexAverage, vertexTable, vertexTets } from '../src/gpu3d/average'
 
 describe('vertexAverage', () => {
   it('average of a constant is the constant', () => {
@@ -74,5 +74,99 @@ describe('vertexTable', () => {
     expect(table.volumes.length).toBe(cells.length / 4)
     // the cube of 600 um in 8 cubes of 6 tetrahedra: each of 300^3 / 6 um^3
     for (const volume of table.volumes) expect(volume).toBeCloseTo(300 ** 3 / 6, 0)
+  })
+})
+
+/** A stand-in for the browser's `Worker`: the test answers its messages itself. */
+class StubWorker {
+  static made: StubWorker[] = []
+  onmessage: ((e: { data: unknown }) => void) | null = null
+  onerror: ((e: { message: string; preventDefault: () => void }) => void) | null = null
+  posted: { kind: string; id?: number }[] = []
+  terminated = false
+  prevented = 0
+  constructor() {
+    StubWorker.made.push(this)
+  }
+  postMessage(message: { kind: string; id?: number }): void {
+    this.posted.push(message)
+  }
+  terminate(): void {
+    this.terminated = true
+  }
+  /** The worker answers a request (`id`, and its `extent` or `error`). */
+  reply(data: unknown): void {
+    this.onmessage?.({ data })
+  }
+  /** The worker fails, as a script error in it. */
+  fail(message: string): void {
+    this.onerror?.({
+      message,
+      preventDefault: () => {
+        this.prevented++
+      },
+    })
+  }
+}
+
+describe('AverageExtents', () => {
+  beforeEach(() => {
+    StubWorker.made = []
+    vi.stubGlobal('Worker', StubWorker)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const mesh = box3dMesh(1)
+
+  it('makes one worker, sends it the mesh once and each request its values', async () => {
+    const extents = new AverageExtents(mesh)
+    const a = extents.of(Float64Array.of(1, 2))
+    const b = extents.of(Float64Array.of(3, 4))
+    expect(StubWorker.made).toHaveLength(1)
+    const worker = StubWorker.made[0]
+    expect(worker?.posted.map((m) => m.kind)).toEqual(['mesh', 'extent', 'extent'])
+    worker?.reply({ id: 1, extent: [3, 4] })
+    worker?.reply({ id: 0, extent: [1, 2] })
+    expect(await a).toEqual([1, 2])
+    expect(await b).toEqual([3, 4])
+  })
+
+  it('a request the worker could not answer rejects alone', async () => {
+    const extents = new AverageExtents(mesh)
+    const a = extents.of(Float64Array.of(1))
+    const b = extents.of(Float64Array.of(2))
+    const worker = StubWorker.made[0]
+    worker?.reply({ id: 0, error: 'no values' })
+    worker?.reply({ id: 1, extent: [2, 2] })
+    await expect(a).rejects.toThrow('no values')
+    expect(await b).toEqual([2, 2])
+  })
+
+  it('a worker which fails rejects what waits, handled, and is made again', async () => {
+    const extents = new AverageExtents(mesh)
+    const a = extents.of(Float64Array.of(1))
+    const first = StubWorker.made[0]
+    first?.fail('out of memory')
+    await expect(a).rejects.toThrow('out of memory')
+    expect(first?.terminated).toBe(true)
+    // not an error of the page
+    expect(first?.prevented).toBe(1)
+    const b = extents.of(Float64Array.of(2))
+    expect(StubWorker.made).toHaveLength(2)
+    StubWorker.made[1]?.reply({ id: 1, extent: [2, 2] })
+    expect(await b).toEqual([2, 2])
+  })
+
+  it('ended, it rejects what waits; asked again, it starts anew', async () => {
+    const extents = new AverageExtents(mesh)
+    const a = extents.of(Float64Array.of(1))
+    extents.destroy()
+    await expect(a).rejects.toThrow('ended')
+    expect(StubWorker.made[0]?.terminated).toBe(true)
+    void extents.of(Float64Array.of(2))
+    expect(StubWorker.made).toHaveLength(2)
+    expect(StubWorker.made[1]?.posted.map((m) => m.kind)).toEqual(['mesh', 'extent'])
   })
 })
