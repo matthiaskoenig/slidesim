@@ -35,10 +35,11 @@ export const VOLUME_EXTINCTION = 3
  */
 export const VOLUME_BUDGET = 256 * 2 ** 20
 /**
- * Of a budget, what the voxels leave to the volume's other memory: per panel the target of a
- * moving view's cloud (volume-draw.ts, rgba16float at half the canvas's size: 8 MB for 2560 x
- * 1600 device pixels) and the cell values averaged to the vertices (4 bytes a vertex): 64 MiB,
- * room for those of 4 such panels and more.
+ * Of a budget, what the voxels leave to the volume's other memory: per panel the targets of its
+ * cloud (volume-draw.ts: a moving view's, rgba16float at half the canvas's size, and the one at
+ * rest, rgba8unorm at its size, twice with see-through vessels: 24 MB for 2560 x 1600 device
+ * pixels, 40 MB with them) and the cell values averaged to the vertices (4 bytes a vertex):
+ * 64 MiB, room for those of the panels which share such a screen.
  */
 export const TARGET_MARGIN = 64 * 2 ** 20
 /** The GPU memory of a voxel's tetrahedron (a u32, once per mesh: volume-pass.ts `VolumeGrid`). */

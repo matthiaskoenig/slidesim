@@ -42,15 +42,16 @@
 // resampled into a 3D texture over the mesh's box (volume-pass.ts, on a grid of voxels shared by
 // the panels of the mesh in the mode: shared-volume.ts), which is ray marched per pixel
 // (volume-draw.ts), clipped by the plane, its density scaled by `setOpacity`; while the view
-// moves at half the resolution, at rest in full. Cell values are averaged to the vertices first,
-// as for the iso-surfaces. The boundary surface and the cut face are drawn into the depth buffer
-// alone, not seen: the cloud is the picture, and a surface over it would tint every pixel of it;
-// the boundary's feature edges and the walls' cuts outline it, faint, hidden behind them. A frame
-// of the volume mode is drawn once the resampling of its values has settled (and, with the clip
-// on, the slice of its plane: the cut face is still picked); a grid the GPU refuses is told in
-// `notices()`, the frames drawn without the cloud. Its picks land where the cloud of the pixel
-// reaches half its opacity, else (a thin cloud, or none) where the pixel's ray enters the mesh's
-// kept part: the boundary, or the cut face.
+// moves at half the resolution, at rest in full, the cloud at rest kept until what it shows
+// changes (a line shown or hidden draws it again unmarched). Cell values are averaged to the
+// vertices first, as for the iso-surfaces. The boundary surface and the cut face are drawn into
+// the depth buffer alone, not seen: the cloud is the picture, and a surface over it would tint
+// every pixel of it; the boundary's feature edges and the walls' cuts outline it, faint, hidden
+// behind them. A frame of the volume mode is drawn once the resampling of its values has settled
+// (and, with the clip on, the slice of its plane: the cut face is still picked); a grid the GPU
+// refuses is told in `notices()`, the frames drawn without the cloud. Its picks land where the
+// cloud of the pixel reaches half its opacity, else (a thin cloud, or none) where the pixel's ray
+// enters the mesh's kept part: the boundary, or the cut face.
 //
 // The vessel trees of a result (`setVessels`, tubes.ts) are drawn in every mode as lit tubes cut
 // by the mesh's box and the clip: before the tissue, which a see-through tissue blends over;
@@ -325,12 +326,13 @@ const MISSING_BELOW = -1e37
 
 /**
  * What the 3D renderers of the page did, for the tests and the timing gates: the frames drawn to
- * a canvas (`coarse` of them those of a moving view in the volume mode), the picks read of points
+ * a canvas (`coarse` of them those of a moving view in the volume mode; `marched`, the frames at
+ * rest which ray marched their cloud rather than drawing the one kept), the picks read of points
  * in a canvas (a pick of the picture on the screen draws no frame), and the times of the newest
  * frames drawn to a canvas, ms from the start of the frame's work (its animation frame) to the
  * GPU having done it.
  */
-const stats = { frames: 0, coarse: 0, picks: 0, timed: 0, frameMs: [] as number[] }
+const stats = { frames: 0, coarse: 0, marched: 0, picks: 0, timed: 0, frameMs: [] as number[] }
 
 /**
  * `stats`, as they are now: `timed` counts the frames whose times were taken, of which `frameMs`
@@ -339,6 +341,7 @@ const stats = { frames: 0, coarse: 0, picks: 0, timed: 0, frameMs: [] as number[
 export function renderer3dStats(): {
   frames: number
   coarse: number
+  marched: number
   picks: number
   timed: number
   frameMs: number[]
@@ -1448,12 +1451,20 @@ class WebGPURenderer3d implements Renderer3d {
     const solids = this.prepareTubes(gpu, encoder, frame)
     // see-through vessels: their nearest layer, drawn into the frame in its place
     gpu.tubes.encodeLayer(encoder, frame.width, frame.height)
+    // see-through vessels shown: the cloud beyond them as well, drawn before them
+    const beyond = !coarse && this.vessels.opacity < 1 && gpu.tubes.shown
     if (volumeShown && solids) {
       volumeShown.draw.prepare(frame.volume)
-      // a moving view's cloud first, in a target of its own
+      // the cloud first, in a target of its own: a moving view's, or the one at rest (marched
+      // again only when what it shows changed)
+      const { texture } = volumeShown.pass
       if (coarse) {
-        const { texture } = volumeShown.pass
         volumeShown.draw.encodeCoarse(encoder, texture, solids, frame.width, frame.height)
+      } else {
+        const field = { texture, version: volumeShown.pass.fills }
+        const depth = { texture: solids, version: gpu.tubes.solidsVersion }
+        const { width, height } = frame
+        if (volumeShown.draw.march(encoder, field, depth, width, height, beyond)) stats.marched++
       }
     }
     const pass = encoder.beginRenderPass({
@@ -1483,9 +1494,7 @@ class WebGPURenderer3d implements Renderer3d {
     }
     if (arrows && arrowsInside) this.flowArrows.encode(pass, frame.surface, centre, arrows, at)
     // the vessels, under the tissue; see-through over the cloud beyond them
-    if (volumeShown && solids && !coarse && this.vessels.opacity < 1) {
-      volumeShown.draw.encode(pass, volumeShown.pass.texture, solids, true)
-    }
+    if (volumeShown && solids && beyond) volumeShown.draw.encodeComposite(pass, 'beyond')
     gpu.tubes.encode(pass)
     // the surface and the lines on it, then the cut face over them, then the cut's lines on it;
     // in the volume mode the surface and the cut face in the depth buffer alone, before any line,
@@ -1502,10 +1511,7 @@ class WebGPURenderer3d implements Renderer3d {
       pass.setViewport(0, 0, frame.width, frame.height, 0, 0)
       gpu.pass.encodeCutFace(pass, frame.surface)
       pass.setViewport(0, 0, frame.width, frame.height, 0, 1)
-      if (volumeShown && solids) {
-        if (coarse) volumeShown.draw.encodeComposite(pass)
-        else volumeShown.draw.encode(pass, volumeShown.pass.texture, solids)
-      }
+      if (volumeShown && solids) volumeShown.draw.encodeComposite(pass, coarse ? 'coarse' : 'front')
       gpu.features?.encode(pass, 0, frame.lines)
       gpu.pressure?.lines.encodeSurface(pass, frame.lines, true)
     } else {
@@ -1552,6 +1558,8 @@ class WebGPURenderer3d implements Renderer3d {
     const picks = this.encodePicks(gpu, encoder, frame, done, solids)
     stats.picks += picks?.count ?? 0
     gpu.device.queue.submit([encoder.finish()])
+    // the cloud at rest marched in it is the one its target holds now
+    volumeShown?.draw.submitted()
     void this.loop.submitted(gpu.device, done, picks?.read()).then((ok) => {
       if (ok) timed(performance.now() - started)
     })

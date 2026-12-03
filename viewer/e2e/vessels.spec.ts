@@ -142,6 +142,13 @@ const tissue = (page: Page, opacity: number) =>
   page.evaluate((a) => window.vessels.opacity(a), opacity)
 const shown = (page: Page, trees: string[], opacity = 1) =>
   page.evaluate(([t, a]) => window.vessels.vessels(t, a), [trees, opacity] as const)
+/** The frames at rest which ray marched their cloud so far (renderer3d.ts `renderer3dStats`). */
+const marched = (page: Page) =>
+  page.evaluate(async () => {
+    const path = '/src/gpu3d/renderer3d.ts'
+    const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+    return module.renderer3dStats().marched
+  })
 const toPx = (page: Page, points: Vec3[]) => page.evaluate((p) => window.vessels.toPx(p), points)
 const pick = (page: Page, px: [number, number]) => page.evaluate((p) => window.vessels.pick(p), px)
 
@@ -449,6 +456,37 @@ test.describe('the tubes of the vessel trees', () => {
     const beyond = 1 - Math.exp(-density * (H + 20))
     const under = over(A, over(GREY, BACKGROUND, beyond), 0.5)
     expectNear(rgb(await shot(page), at), over(GREY, under, before), 8)
+  })
+
+  test('the cloud is marched again for the vessels, not for the edges over it', async ({
+    page,
+  }) => {
+    await open(page, 0.5)
+    const at = (await tops(page)).centres[0] ?? [0, 0]
+    await page.evaluate(() => window.vessels.mode('volume', []))
+    const first = await shot(page)
+    let count = await marched(page)
+    expect(count).toBeGreaterThan(0)
+    // the edges are drawn over the cloud kept
+    await page.evaluate(() => window.vessels.edges(true))
+    expect((await shot(page)).data.equals(first.data)).toBe(false)
+    expect(await marched(page)).toBe(count)
+    await page.evaluate(() => window.vessels.edges(false))
+    // A hidden: the rays over it no longer end at its top
+    await shown(page, ['P', 'V', 'B'])
+    expect(await marched(page)).toBeGreaterThan(count)
+    count = await marched(page)
+    const hidden = await shot(page)
+    expect(near(rgb(hidden, at), rgb(first, at), 8)).toBe(false)
+    // A see-through: the cloud beyond it as well
+    await shown(page, ['A', 'P', 'V', 'B'], 0.5)
+    expect(await marched(page)).toBeGreaterThan(count)
+    count = await marched(page)
+    expect(near(rgb(await shot(page), at), rgb(hidden, at), 8)).toBe(false)
+    // opaque again: marched again, the picture of the start
+    await shown(page, ['A', 'P', 'V', 'B'])
+    expect(await marched(page)).toBeGreaterThan(count)
+    expect((await shot(page)).data.equals(first.data)).toBe(true)
   })
 
   test('the quads cover every tube as its box does, from any side', async ({ browser }) => {
