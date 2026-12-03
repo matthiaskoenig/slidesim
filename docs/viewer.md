@@ -231,7 +231,7 @@ each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, i
   projection on the plane, its direction and its length those of the components in the plane, while
   its colour is that of the cell's whole speed (the legend says so, in the words of the 3D cut's): a
   flow across the plane draws a short arrow in the colour of its speed, and a flow straight across
-  it none. **Arrows** beside them is their opacity.
+  it none. **Arrows**, among the opacities of the toolbar, is theirs.
 
 The legend of the lines and arrows is the 3D view's: the step of the lines, the bar of the speeds,
 a and v₀ and the spacing of the arrows shown, and where they stand. Where the panels' arrows
@@ -416,7 +416,7 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 **Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
 (per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
 convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
-**Arrows** beside it is their opacity. Their legend, under the panels' (the 2D view's, one per
+**Arrows**, among the opacities of the toolbar, is theirs. Their legend, under the panels' (the 2D view's, one per
 panel where the panels' arrows differ), states their scale:
 
 - **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
@@ -468,10 +468,10 @@ its tube is narrower than the lumen the mesher cut for it (a capsule of the segm
 the hole in the cut face may show a thin rim around the tube's cap. The trees reach beyond the
 block: the tubes are cut by the mesh's box, unless **Whole trees** is checked, and by the clip,
 the cross-section of a tube on the cut (its cap) drawn over the cut face and its lines; the
-default view fits the mesh either way. The **Vessels** group of the tool bar has a checkbox per
-tree with its swatch, which shows or hides it, **Whole trees**, and the vessels' opacity;
-**Tissue**, the opacity of the mesh, is the other one. The
-tubes are opaque at 100 %: under a see-through tissue they show through it, and they hide what
+default view fits the mesh either way. The **Vessel trees** group of the toolbar has a checkbox
+per tree with its swatch, which shows or hides it, and **Whole trees**; **Vessels**, among the
+opacities of the toolbar after **Tissue** (that of the mesh), is the vessels' opacity. The tubes
+are opaque at 100 %: under a see-through tissue they show through it, and they hide what
 lies behind them (in the volume mode the cloud is drawn in front of them only). Below 100 % the
 nearest tube under a pixel is blended over what lies behind it, the tissue over it in turn. The
 probe on a tube reads its tree and radius beside the values of the point; a click pins its point.
