@@ -739,21 +739,17 @@ function orbitOf(cam: string): Orbit {
 /** The scene of the 3D view as the panels report it: the clip plane and the side kept. */
 const scene3d = (slice: string, side = 'below') => `3d:${slice}:${side}`
 
-/**
- * Opens the app on `store` with `query` in the 3D view, and waits for `scene` drawn (its first
- * frame within `first` ms).
- */
+/** Opens the app on `store` with `query` in the 3D view, and waits for `scene` drawn. */
 async function open3d(
   page: Page,
   store: string,
   query: string,
   scene = scene3d('z:300'),
   layers = ['field:S'],
-  first = 20_000,
 ): Promise<void> {
   await page.goto(`/?result=${encodeURIComponent(store)}&view=3d${query}`)
   await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
-  await drawn(page, layers, 0, scene, first)
+  await drawn(page, layers, 0, scene, 20_000)
   await settled(page)
 }
 
@@ -2411,11 +2407,7 @@ test.describe('the volume mode', () => {
   })
 
   test('the panels share one grid of the volume, within its memory', async ({ page }) => {
-    // the first frame of two panels' clouds (the grid made, resampled twice): 20 s and more on
-    // SwiftShader on a shared runner (base and branch alike, 2 to 3 of 4 over 20 s there)
-    test.setTimeout(120_000)
-    const layers = ['field:S', 'field:P']
-    await open3d(page, boxUrl, '&vars=S,P&mode=volume', scene3d('z:300'), layers, 60_000)
+    await open3d(page, boxUrl, '&vars=S,P&mode=volume', scene3d('z:300'), ['field:S', 'field:P'])
     const two = gridFor(BOX_BOUNDS, VOLUME_BUDGET, 2)
     await expect
       .poll(() => grids(page))
