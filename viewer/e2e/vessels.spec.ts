@@ -245,6 +245,36 @@ test.describe('the tubes of the vessel trees', () => {
     await save(page, testInfo, 'vessels-from-above.png')
   })
 
+  test('the outline of a tube is smooth: its pixels blend the tube and what is behind it', async ({
+    page,
+  }) => {
+    await open(page)
+    // across A's two sides (x = H -+ 20 at y = 450), from above: the pixels of the row
+    const [left = [0, 0], right = [0, 0]] = await toPx(page, [
+      [H - 30, 450, H],
+      [H + 30, 450, H],
+    ])
+    const png = await shot(page)
+    const y = Math.round(left[1])
+    /** Whether a colour is the page's or a shade of A's (A times a light from 0 to 1). */
+    const pure = (c: readonly number[]) => {
+      if (near(c, BACKGROUND, 6)) return true
+      const light = (c[0] ?? 0) / (A[0] || 1)
+      return near(
+        c,
+        A.map((a) => a * light),
+        6,
+      )
+    }
+    let mixed = 0
+    for (let x = Math.floor(left[0]); x <= Math.ceil(right[0]); x++) {
+      if (!pure(rgb(png, [x, y]))) mixed++
+    }
+    // a pixel or two on each side where the outline crosses it, covered in part
+    expect(mixed).toBeGreaterThanOrEqual(2)
+    expect(mixed).toBeLessThanOrEqual(6)
+  })
+
   test('a tree not shown is not drawn, the others as before', async ({ page }) => {
     await open(page)
     const { centres } = await tops(page)

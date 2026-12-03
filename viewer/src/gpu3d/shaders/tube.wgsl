@@ -3,10 +3,15 @@
 // are the same, tapered where they differ; the balls join a segment to the next). Each is drawn
 // as an impostor: a quad which covers it as seen (in the plane of its axis which faces the eye,
 // widened for the perspective), or, seen end-on or from near it, the box around it (12 triangles,
-// its far faces, so that an eye inside it still sees it) is rasterised, and each sample of each
-// pixel casts its own ray from the eye and intersects the round cone exactly (I. Quilez's
-// intersector), so that the outline is round and smooth (multisampled) at any zoom, and the
-// depth written is that of the tube itself.
+// its far faces, so that an eye inside it still sees it) is rasterised, and a pixel casts a ray
+// from the eye through its centre and intersects the round cone exactly (I. Quilez's
+// intersector), so that the outline is round at any zoom, and the depth written is that of the
+// tube itself. It is shaded once per pixel, not once per sample: where the outline may cross the
+// pixel (`fs`: the distance of its ray from the tube, cut as it is, within `EDGE_PX` pixels by
+// its screen derivatives, or the pixels of its quad seeing different things) each of the 4
+// samples casts its own ray, and the samples whose ray sees the tube are the fragment's sample
+// mask, so that the outline is as smooth as multisampled; the pixel's colour and depth are those
+// of its centre's ray (of its first sample's that sees the tube, where the centre's does not).
 //
 // The tube is cut by the mesh's box and by the clip plane: the part of the ray kept is the
 // interval within the box and on the side the clip keeps; a round cone is convex, so what the ray
@@ -113,8 +118,8 @@ const QUAD_MARGIN: f32 = 1.1;
 
 struct Varyings {
   @builtin(position) position: vec4f,
-  // the point of the box, per sample: each sample casts its own ray
-  @location(0) @interpolate(perspective, sample) world: vec3f,
+  // the point of the box at the pixel's centre (a sample's: by its screen derivatives)
+  @location(0) world: vec3f,
   @location(1) @interpolate(flat) tube: u32,
   // what may cut the tube: bit 0 the box, bit 1 the clip plane (else its ray need not look)
   @location(2) @interpolate(flat) cuts: u32,
@@ -416,29 +421,135 @@ fn drawn_depth(hit: Hit, position: vec4f) -> f32 {
   return depth_of(q - normalize(b - a) * u.lift);
 }
 
-// what a tube's sample shows, or none (`caps_only`: the caps on the clip plane only)
-fn shown(in: Varyings) -> Hit {
-  var hit = trace(in.world, in.tube, in.cuts);
+// what the ray through `world` shows of the fragment's tube, or none (`caps_only`: the caps on the
+// clip plane only)
+fn shown_at(world: vec3f, in: Varyings) -> Hit {
+  var hit = trace(world, in.tube, in.cuts);
   if ((u.caps_only == 1u && hit.cap != 1u) || (u.caps_only == 2u && hit.cap == 1u)) {
     hit.seen = false;
   }
   return hit;
 }
 
+// what the ray through the pixel's centre shows
+fn shown(in: Varyings) -> Hit {
+  return shown_at(in.world, in);
+}
+
+// Quilez's distance of `p` from the round cone of `a`, `b` and the radii `ra`, `rb` (negative
+// inside)
+fn round_cone_distance(p: vec3f, a: vec3f, b: vec3f, ra: f32, rb: f32) -> f32 {
+  let ba = b - a;
+  let l2 = dot(ba, ba);
+  let rr = ra - rb;
+  let a2 = l2 - rr * rr;
+  let il2 = 1.0 / l2;
+  let pa = p - a;
+  let y = dot(pa, ba);
+  let z = y - l2;
+  let w = pa * l2 - ba * y;
+  let x2 = dot(w, w);
+  let y2 = y * y * l2;
+  let z2 = z * z * l2;
+  let k = sign(rr) * rr * rr * x2;
+  if (sign(z) * a2 * z2 > k) {
+    return sqrt(x2 + z2) * il2 - rb;
+  }
+  if (sign(y) * a2 * y2 < k) {
+    return sqrt(x2 + y2) * il2 - ra;
+  }
+  return (sqrt(x2 * a2 * il2) + y * rr) * il2 - ra;
+}
+
+// About how far (um, negative inside) the ray of the eye through `world` passes from what is kept
+// of tube `k`, which `cuts` may cut: the distance from the tube at the ray's point nearest to its
+// axis, moved along the ray onto the clip plane where that point is on the side the clip removes,
+// and from the box and the clip there. Only where the outline may cross a pixel is told by it, by
+// its screen derivatives (`fs`); where it is off, the pixels of a quad which see different things
+// tell it too.
+fn outline_distance(world: vec3f, k: u32, cuts: u32) -> f32 {
+  let t = tubes[k];
+  let rd = normalize(world - u.eye);
+  // relative to the ray's point nearest to the tube's middle, so that the numbers are of the
+  // tube's size
+  let tm = dot(0.5 * (t.a + t.b) - u.eye, rd);
+  let base = u.eye + rd * tm;
+  let pa = t.a - base;
+  let pb = t.b - base;
+  let ba = pb - pa;
+  let b = dot(rd, ba);
+  let c = dot(ba, ba);
+  let d = dot(rd, pa);
+  let e = dot(ba, pa);
+  let denominator = c - b * b;
+  let along = select(0.5, clamp((b * d - e) / denominator, 0.0, 1.0), denominator > 1e-6 * c);
+  var at = max(d + b * along, -tm);
+  var outside = -1e30;
+  if ((cuts & 2u) != 0u) {
+    let a = u.clip_axis;
+    let rate = rd[a] * u.clip_side;
+    let removed = (base[a] + rd[a] * at - u.clip_position) * u.clip_side;
+    if (removed > 0.0 && rate < 0.0) {
+      at = max(at - removed / rate, -tm);
+    }
+    outside = (base[a] + rd[a] * at - u.clip_position) * u.clip_side;
+  }
+  let p = rd * at;
+  if ((cuts & 1u) != 0u) {
+    let q = base + p;
+    let box = max(u.box_lo - q, q - u.box_hi);
+    outside = max(outside, max(box.x, max(box.y, box.z)));
+  }
+  return max(round_cone_distance(p, pa, pb, t.ra, t.rb), outside);
+}
+
+// The 4 samples of a pixel (WebGPU's standard pattern of 4 samples, gpu/device.ts `SAMPLES`), from
+// its centre, px.
+const SAMPLE_OFFSETS = array<vec2f, 4>(
+  vec2f(-0.125, -0.375), vec2f(0.375, -0.125), vec2f(-0.375, 0.125), vec2f(0.125, 0.375),
+);
+// How near to the outline (px, by `outline_distance` and its derivatives) a pixel's samples cast
+// rays of their own: its samples are at most 0.56 px from its centre, the rest is the margin of
+// the distance's estimate.
+const EDGE_PX: f32 = 2.0;
+
 struct Drawn {
   @builtin(frag_depth) depth: f32,
   @location(0) colour: vec4f,
+  @builtin(sample_mask) mask: u32,
 }
 
 @fragment
 fn fs(in: Varyings) -> Drawn {
-  let hit = shown(in);
-  if (!hit.seen) {
+  let centre = shown(in);
+  // in uniform control flow, for the derivatives: how near the outline is, and whether the pixels
+  // of the quad see the same
+  let distance = outline_distance(in.world, in.tube, in.cuts);
+  let per_px = length(vec2f(dpdx(distance), dpdy(distance)));
+  let differ = fwidth(select(0.0, 1.0, centre.seen)) + fwidth(f32(centre.cap));
+  let dx = dpdx(in.world);
+  let dy = dpdy(in.world);
+  var hit = centre;
+  var mask = select(0u, 0xfu, centre.seen);
+  if (abs(distance) < EDGE_PX * per_px || differ > 0.0) {
+    mask = 0u;
+    for (var s = 0u; s < 4u; s++) {
+      let o = SAMPLE_OFFSETS[s];
+      let ray = shown_at(in.world + dx * o.x + dy * o.y, in);
+      if (ray.seen) {
+        mask |= 1u << s;
+        if (!hit.seen) {
+          hit = ray;
+        }
+      }
+    }
+  }
+  if (mask == 0u) {
     discard;
   }
   let light = u.ambient + u.diffuse * max(dot(hit.normal, u.to_eye), 0.0);
   let colour = colours[tubes[in.tube].tree].rgb * light;
-  return Drawn(drawn_depth(hit, in.position), vec4f(colour * u.opacity, u.opacity));
+  return Drawn(drawn_depth(hit, in.position), vec4f(colour * u.opacity, u.opacity), mask);
 }
 
 // the depth alone: of the see-through tubes' nearest layer, and of the tubes in the volume

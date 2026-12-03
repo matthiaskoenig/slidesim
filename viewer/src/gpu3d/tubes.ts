@@ -354,6 +354,9 @@ export class TubePass {
     sampleCount: number,
     private readonly boxes = false,
   ) {
+    // tube.wgsl's `fs` places its rays at the 4 samples of WebGPU's standard pattern
+    if (sampleCount !== 4)
+      throw new Error(`the tubes are drawn with 4 samples, not ${String(sampleCount)}`)
     const vertex = GPUShaderStage.VERTEX
     const fragment = GPUShaderStage.FRAGMENT
     this.layout = device.createBindGroupLayout({
