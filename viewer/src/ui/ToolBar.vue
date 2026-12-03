@@ -23,6 +23,8 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** A slide resampled onto the result's frame, in short and in full, beside its name. */
+  slideNote?: { short: string; full: string } | undefined
   /** Whether the view draws a perfusion: its lines, arrows and their opacity are shown. */
   flow?: boolean
   /** The vessel trees of the view, their names and swatches (CSS): none, no controls of them. */
@@ -415,6 +417,9 @@ function toggleTag(name: string, on: boolean): void {
             <span>Show</span>
           </label>
           <span class="slide-name" :title="slideName">{{ slideName }}</span>
+          <span v-if="slideNote" class="slide-note" :title="slideNote.full">
+            {{ slideNote.short }}
+          </span>
         </div>
       </div>
       <label class="control control-slider">
@@ -681,13 +686,23 @@ function toggleTag(name: string, on: boolean): void {
   white-space: nowrap;
 }
 
-/* the slide's controls start a row of their own */
+/* what a resampled slide is, kept short so the row does not wrap: the whole of it is the title */
+.slide-note {
+  overflow: hidden;
+  max-width: 24ch;
+  color: var(--_fg-soft);
+  font-size: 0.9em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* a pressure line as the canvas draws it: white on a soft dark halo */
 .swatch-pressure {
   background: #fff;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
 }
 
+/* the slide's controls start a row of their own */
 .row-break {
   flex-basis: 100%;
   height: 0;

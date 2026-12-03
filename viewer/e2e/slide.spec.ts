@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
+import { fixtureGrid, fixtureRun, writeFixtureResult } from '../scripts/fixture-result'
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import {
@@ -23,6 +23,8 @@ import { serve, type Served } from '../scripts/serve'
 import { firstFrames } from './first-load'
 
 const S = SLIDE_UM_PER_PX
+/** The no-break space the viewer puts between a number and its unit. */
+const NBSP = '\u00a0'
 const SMALL_LEVELS = smallLevels()
 
 /** A square of two triangles from `min` to `max` (um). */
@@ -64,6 +66,13 @@ test.beforeAll(async () => {
   await writeFixtureSlide(dir, 'tissue.zarr', tissueSlide('0.4'))
   // another slide of the same scanner: the pixel size of the tissue's, another name
   await writeFixtureSlide(dir, 'another.zarr', { ...tissueSlide('0.4'), name: 'another' })
+  // a sibling stain resampled onto the tissue's frame, as a registered pyramid is: its own name,
+  // the tissue's pixels, and what the non-rigid warp left over
+  await writeFixtureSlide(dir, 'sibling.zarr', {
+    ...tissueSlide('0.4'),
+    name: 'sibling',
+    registered: { registered_to: 'tissue', nonrigid_median_um: 23.3, nonrigid_p95_um: 50.4 },
+  })
   const once = { times: [0], written: 1, field: () => new Float64Array(4) }
   await writeFixtureResult(join(dir, 'small'), {
     ...square([0, 0], [1024 * S, 1024 * S]),
@@ -88,6 +97,12 @@ test.beforeAll(async () => {
     slide: { name: 'other', um_per_px: 0.25 },
   })
   await writeFixtureResult(join(dir, 'grid-none'), grid)
+  // the tissue's frame with the run information: the About panel is drawn only for a run group
+  await writeFixtureResult(join(dir, 'grid-run'), {
+    ...grid,
+    slide: { name: 'tissue', um_per_px: TISSUE.um_per_px },
+    run: fixtureRun(2, true),
+  })
   server = await serve(dir, {
     before: async (path) => {
       const ms = delay(path)
@@ -616,6 +631,27 @@ test.describe('the slide in the shell at 1280 px', () => {
     expect(diff(await aboveMesh(page), tissue)).toBeLessThanOrEqual(1)
   })
 
+  test('a_registered_slide_is_shown_and_says_so', async ({ page }) => {
+    await openApp(page, 'grid', 'sibling.zarr')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(page.getByRole('checkbox', { name: 'Slide' })).toBeChecked()
+    // its own name on the row, with what it is beside it, short, and the whole of it in the title
+    await expect(page.locator('.slide-name')).toHaveText('sibling')
+    const note = page.locator('.slide-note')
+    await expect(note).toHaveText(`registered, median 23.3${NBSP}µm`)
+    await expect(note).toHaveAttribute(
+      'title',
+      `registered to tissue, median 23.3${NBSP}µm, p95 50.4${NBSP}µm`,
+    )
+    // and in full in the About panel, where there is room for it
+    await openApp(page, 'grid-run', 'sibling.zarr')
+    const about = page.locator('.about')
+    await about.getByText('About this run').click()
+    await expect(about.locator('dd[data-fact="Slide"]')).toHaveText(
+      `sibling (registered to tissue, median 23.3${NBSP}µm, p95 50.4${NBSP}µm)`,
+    )
+  })
+
   test('slide_mismatch_is_refused_in_the_shell', async ({ page }) => {
     await openApp(page, 'grid-other', 'tissue.zarr')
     await expect(page.getByRole('alert')).toHaveText(
@@ -684,6 +720,14 @@ for (const size of SIZES) {
         for (let k = 0; k < 6; k++) await page.mouse.wheel(0, -200)
         await settled(page)
         await review(page, testInfo, `slide-zoomed-${String(size.width)}-${scheme}.png`)
+        // a registered sibling: its note on the toolbar row, which must not wrap at any width
+        await openApp(page, 'grid', 'sibling.zarr')
+        await settled(page)
+        const row = page.locator('.slide-note').locator('..')
+        await expect(page.locator('.slide-note')).toBeVisible()
+        const fits = await row.evaluate((e) => e.scrollWidth <= e.clientWidth)
+        expect(fits, 'the slide row wraps or overflows').toBe(true)
+        await review(page, testInfo, `slide-registered-${String(size.width)}-${scheme}.png`)
       })
     })
   }

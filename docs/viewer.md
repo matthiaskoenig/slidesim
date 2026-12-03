@@ -191,7 +191,9 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   end of the column, lists the study and the scene, the builds of slidesim (with its commit) and
   sbmlsim-core, the processes and threads, the partition, the solver's settings and PETSc
   options, when it started and finished, the wall time of each phase, and the study as run and
-  its scene as JSON. A read of the totals or the run information which fails is told over the
+  its scene as JSON. A slide drawn under the mesh is named there too, with the whole of what a
+  registered one is (see [Slides](#slides)); that row is the viewer's, not the run's, so it comes
+  after the run's own. A read of the totals or the run information which fails is told over the
   view until one succeeds. A result without these groups shows none of them.
 
 A store which is still being written (`written` below the number of times, see
@@ -639,6 +641,18 @@ their slide (`mouse_apap_281mg_m1_he.zarr`), while their series carry the scanne
 another pixel size or name, or a slide under a result without `slide`, is refused with a message
 which names both, and the result is shown without it.
 
+**A registered sibling.** A second stain of the same block is a serial section in its own frame,
+and placing it under the mesh needs it resampled onto the scene's slide first. A pyramid written
+that way says so in its root attribute `slidesim`
+([Registered slides](contracts.md#registered-slides)): `registered_to` is the `slide.name` of
+the frame its pixels now lie on, with the median and the 95th percentile of the non-rigid
+residual where the writer recorded them. The viewer accepts such a slide under a result of that
+frame, although its own name is another, and the pixel size of its level 0 must still be the
+scene's. It keeps its own name on the toolbar, with `registered, median <n> um` beside it and
+the whole of it (`registered to <frame>, median <n> um, p95 <n> um`) in the title of that text
+and in the About panel, so that nobody reads a figure as the stain the result was meshed from.
+A pyramid registered to some other frame is refused like any other mismatch.
+
 **Loading.** The viewer draws the level whose pixel is the coarsest not coarser than a screen
 pixel, and loads only its tiles (its chunks) which the view shows, nearest the centre first, six
 at a time; a load the view no longer needs is cancelled. A tile which several panels show loads
@@ -653,6 +667,7 @@ this is expected.
 smaller than the screen's pixels, they are filtered linearly. Each tile holds its neighbours'
 edge pixels, so that there are no seams. The toolbar names the slide, shows it or not and sets
 its brightness, contrast and opacity; the mesh is drawn at 60 % opacity over a slide at first.
+A registered sibling is named there with what it is, as above.
 
 ## A real slide, locally
 

@@ -39,6 +39,15 @@ function fakeSlide(): { source: SlideSource; loads: Load[]; aborted: string[] } 
 }
 
 describe('the tiles of a slide shared by the panels', () => {
+  test('sharing_keeps_what_the_slide_is_registered_onto', () => {
+    const { source } = fakeSlide()
+    const registered = { to: 'he', median_um: 23.3, p95_um: 50.4 }
+    const shared = shareTiles({ ...source, registered })
+    // the toolbar and the About panel read it off the shared source, not off the opened one
+    expect(shared.registered).toEqual(registered)
+    expect(shareTiles(source).registered).toBeUndefined()
+  })
+
   test('the_same_tile_loads_once', async () => {
     const { source, loads } = fakeSlide()
     const shared = shareTiles(source)
