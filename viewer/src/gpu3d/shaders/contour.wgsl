@@ -69,11 +69,18 @@ struct Crossed {
 // the point of the edge from `pb` (below, of value `fb`) to `pa` (above, `fa`) on `level`: the
 // same from either triangle of the edge
 fn crossing(pb: vec3f, fb: f32, pa: vec3f, fa: f32, level: f32) -> vec3f {
+  // a vertex on the level is the crossing itself: no sliver beside it
+  if (abs(fb - level) <= params.tol) {
+    return pb;
+  }
+  if (abs(fa - level) <= params.tol) {
+    return pa;
+  }
   let t = clamp((level - fb) / (fa - fb), 0.0, 1.0);
   return pb + t * (pa - pb);
 }
 
-// the segment of `level` in the triangle of points `p` and values `f` (contours.ts)
+// the segment of `level` in the triangle of points `p` and values `f` (ui/pressure-levels.ts)
 fn march(p: array<vec3f, 3>, f: array<f32, 3>, level: f32) -> Crossed {
   var none: Crossed;
   none.ok = false;

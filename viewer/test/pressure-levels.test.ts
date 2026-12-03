@@ -244,6 +244,34 @@ describe('the lines of a field on triangles (marching triangles)', () => {
     expect(plateau.level.length).toBe(6)
   })
 
+  it('a vertex within the tolerance of the level is on it: no sliver of a segment', () => {
+    const points = Float64Array.of(0, 0, 10, 0, 0, 10)
+    const triangles = Uint32Array.of(0, 1, 2)
+    // just below and just above the level 5, within the tolerance; the others above or below
+    for (const [near, others] of [
+      [5 - 1e-7, 9],
+      [5 + 1e-7, 1],
+    ] as const) {
+      const values = Float64Array.of(near, others, others)
+      expect(marchTriangles(points, 2, triangles, values, [5], 1e-6).level).toHaveLength(0)
+    }
+    // one vertex near the level, one above, one below: the line ends exactly at that vertex
+    const lines = marchTriangles(points, 2, triangles, Float64Array.of(5 - 1e-7, 9, 1), [5], 1e-6)
+    expect(lines.level).toHaveLength(1)
+    const ends = [0, 1].map((e) => Array.from(lines.segments.subarray(2 * e, 2 * e + 2)))
+    expect(ends).toContainEqual([0, 0])
+    // an edge on the level drawn by a triangle whose third vertex is below: its very vertices
+    const edge = marchTriangles(
+      points,
+      2,
+      triangles,
+      Float64Array.of(1, 5 + 1e-7, 5 - 1e-7),
+      [5],
+      1e-6,
+    )
+    expect(Array.from(edge.segments)).toEqual([10, 0, 0, 10])
+  })
+
   it('a triangle with a point twice, or a missing value, gives none', () => {
     const points = Float64Array.of(0, 0, 10, 0, 10, 0, 0, 10)
     const values = Float64Array.of(0, 10, 10, NaN)

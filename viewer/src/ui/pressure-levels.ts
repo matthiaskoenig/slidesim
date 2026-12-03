@@ -13,13 +13,14 @@
 // by more, else on it. A triangle with vertices above and the others below or on it is crossed by
 // one segment, between the points of its two edges from the vertex apart (the one alone on its
 // side, on counting as below) to the other two, each at `t = (level - below) / (above - below)`
-// from the edge's vertex below (clamped to [0, 1]; the same point from either triangle of an
-// edge). An edge whose two vertices are on the level (a ridge, a valley, the border of a plateau
-// on the level, or a slope's line through two vertices) is drawn once: by the first triangle on it
-// whose third vertex is above, else by the first whose third is below, never by one whose third is
-// on it too. A segment of no length is dropped, and so is a triangle with a point twice (no area)
-// or a missing value. So a region of a constant value gives no line inside it, however near a
-// level its value is (within `tol`), and one along its border where the values beside it differ.
+// from the edge's vertex below (clamped to [0, 1]; the same point from either triangle of an edge),
+// at a vertex on the level itself (no sliver of a segment beside it). An edge whose two vertices
+// are on the level (a ridge, a valley, the border of a plateau on the level, or a slope's line
+// through two vertices) is drawn once: by the first triangle on it whose third vertex is above,
+// else by the first whose third is below, never by one whose third is on it too. A segment of no
+// length is dropped, and so is a triangle with a point twice (no area) or a missing value. So a
+// region of a constant value gives no line inside it, however near a level its value is (within
+// `tol`), and one along its border where the values beside it differ.
 
 /** The number of pressure levels asked for (`niceLevels`): about this many are drawn. */
 export const PRESSURE_LINE_LEVELS = 10
@@ -161,7 +162,14 @@ export function marchTriangles(
   /** The point of the edge from `b` (below) to `a` (above) on `value`. */
   const crossing = (b: number, a: number, value: number): number[] => {
     const vb = values[b] ?? NaN
-    const t = Math.min(Math.max((value - vb) / ((values[a] ?? NaN) - vb), 0), 1)
+    const va = values[a] ?? NaN
+    // a vertex on the level (within `tol`) is the crossing itself: no sliver beside it
+    const t =
+      Math.abs(vb - value) <= tol
+        ? 0
+        : Math.abs(va - value) <= tol
+          ? 1
+          : Math.min(Math.max((value - vb) / (va - vb), 0), 1)
     return Array.from({ length: dim }, (_, k) => at(b, k) + t * (at(a, k) - at(b, k)))
   }
   const V = points.length / dim
