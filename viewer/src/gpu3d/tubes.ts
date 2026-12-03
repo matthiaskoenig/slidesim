@@ -184,11 +184,11 @@ export interface TubeFrame {
 export class TubePass {
   private readonly layout: GPUBindGroupLayout
   private readonly pickLayout: GPUBindGroupLayout
-  /** The tubes; the see-through ones' layer over the frame; picks; their depth alone. */
-  private readonly opaque: GPURenderPipeline
-  private readonly composite: GPURenderPipeline
-  private readonly pick: GPURenderPipeline
-  private readonly solids: GPURenderPipeline
+  /**
+   * The pipelines, made with the first tubes (a 3D view without vessel trees compiles none): the
+   * tubes; the see-through ones' layer over the frame; picks; their depth alone.
+   */
+  private made: Pipelines | undefined
   /** The uniforms of a frame's draws: all of the tubes, and the caps on the clip plane only. */
   private readonly uniforms: GPUBuffer
   private readonly colours: GPUBuffer
@@ -236,59 +236,8 @@ export class TubePass {
         { binding: 0, visibility: vertex, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     })
-    const module = device.createShaderModule({ label: 'tubes', code: shader })
-    const layout = (pick: boolean) =>
-      device.createPipelineLayout({
-        bindGroupLayouts: pick ? [this.layout, this.pickLayout] : [this.layout],
-      })
-    const pipeline = (
-      label: string,
-      fragment: GPUFragmentState,
-      depthStencil: Omit<GPUDepthStencilState, 'format'>,
-      samples: number,
-      pick = false,
-    ) =>
-      device.createRenderPipeline({
-        label,
-        layout: layout(pick),
-        vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
-        fragment,
-        // the far faces of the boxes: an eye inside one still sees its tube
-        primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-        depthStencil: { format: DEPTH_FORMAT, ...depthStencil },
-        multisample: { count: samples },
-      })
-    const write = { depthWriteEnabled: true, depthCompare: 'less' } as const
-    this.opaque = pipeline(
-      'tubes',
-      { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
-      write,
-      sampleCount,
-    )
-    const layer = device.createShaderModule({ label: 'tube layer', code: layerShader })
-    this.composite = device.createRenderPipeline({
-      label: 'tube layer',
-      layout: 'auto',
-      vertex: { module: layer, entryPoint: 'vs' },
-      fragment: { module: layer, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
-      depthStencil: { format: DEPTH_FORMAT, ...write },
-      multisample: { count: sampleCount },
-    })
     this.format = format
     this.sampleCount = sampleCount
-    this.pick = pipeline(
-      'tubes pick',
-      { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
-      write,
-      1,
-      true,
-    )
-    this.solids = pipeline(
-      'tubes solids',
-      { module, entryPoint: 'fs_depth', targets: [] },
-      write,
-      1,
-    )
     const uniforms = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.uniforms = uniforms('tube uniforms', DRAWS * UNIFORM_STRIDE)
@@ -428,7 +377,7 @@ export class TubePass {
         depthStoreOp: 'store',
       },
     })
-    pass.setPipeline(this.opaque)
+    pass.setPipeline(this.pipelines().opaque)
     pass.setBindGroup(0, tubes.group, [2 * UNIFORM_STRIDE])
     pass.draw(BOX_VERTICES, tubes.count)
     pass.end()
@@ -444,12 +393,12 @@ export class TubePass {
     if (!tubes || !this.shown) return
     if (!caps && this.opacity < 1) {
       if (!this.layered || !this.layer) return
-      pass.setPipeline(this.composite)
+      pass.setPipeline(this.pipelines().composite)
       pass.setBindGroup(0, this.layer.group)
       pass.draw(3)
       return
     }
-    pass.setPipeline(this.opaque)
+    pass.setPipeline(this.pipelines().opaque)
     pass.setBindGroup(0, tubes.group, [caps ? UNIFORM_STRIDE : 0])
     pass.draw(BOX_VERTICES, tubes.count)
   }
@@ -471,7 +420,7 @@ export class TubePass {
     })
     const tubes = this.tubes
     if (tubes && this.shown) {
-      pass.setPipeline(this.solids)
+      pass.setPipeline(this.pipelines().solids)
       pass.setBindGroup(0, tubes.group, [0])
       pass.draw(BOX_VERTICES, tubes.count)
     }
@@ -499,7 +448,7 @@ export class TubePass {
       data.set([((x + 0.5) / width) * 2 - 1, 1 - ((y + 0.5) / height) * 2, width, height], o)
     })
     this.device.queue.writeBuffer(this.pickUniforms, 0, data)
-    pass.setPipeline(this.pick)
+    pass.setPipeline(this.pipelines().pick)
     pass.setBindGroup(0, tubes.group, [0])
     pixels.forEach((_, k) => {
       pass.setViewport(k, row, 1, 1, 0, 1)
@@ -539,7 +488,7 @@ export class TubePass {
     const depth = make('tube layer depth', DEPTH_FORMAT)
     const group = this.device.createBindGroup({
       label: 'tube layer',
-      layout: this.composite.getBindGroupLayout(0),
+      layout: this.pipelines().composite.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: colour.createView() },
         { binding: 1, resource: depth.createView() },
@@ -557,4 +506,74 @@ export class TubePass {
     this.layer = undefined
     this.layered = false
   }
+
+  /** The pipelines, made the first time they are wanted. */
+  private pipelines(): Pipelines {
+    if (this.made) return this.made
+    const module = this.device.createShaderModule({ label: 'tubes', code: shader })
+    const layout = (pick: boolean) =>
+      this.device.createPipelineLayout({
+        bindGroupLayouts: pick ? [this.layout, this.pickLayout] : [this.layout],
+      })
+    const pipeline = (
+      label: string,
+      fragment: GPUFragmentState,
+      depthStencil: Omit<GPUDepthStencilState, 'format'>,
+      samples: number,
+      pick = false,
+    ) =>
+      this.device.createRenderPipeline({
+        label,
+        layout: layout(pick),
+        vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
+        fragment,
+        // the far faces of the boxes (an eye inside one still sees its tube), the quads as those
+        primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
+        depthStencil: { format: DEPTH_FORMAT, ...depthStencil },
+        multisample: { count: samples },
+      })
+    const write = { depthWriteEnabled: true, depthCompare: 'less' } as const
+    const opaque = pipeline(
+      'tubes',
+      { module, entryPoint: 'fs', targets: [{ format: this.format, blend: PREMULTIPLIED }] },
+      write,
+      this.sampleCount,
+    )
+    const layer = this.device.createShaderModule({ label: 'tube layer', code: layerShader })
+    const composite = this.device.createRenderPipeline({
+      label: 'tube layer',
+      layout: 'auto',
+      vertex: { module: layer, entryPoint: 'vs' },
+      fragment: {
+        module: layer,
+        entryPoint: 'fs',
+        targets: [{ format: this.format, blend: PREMULTIPLIED }],
+      },
+      depthStencil: { format: DEPTH_FORMAT, ...write },
+      multisample: { count: this.sampleCount },
+    })
+    const pick = pipeline(
+      'tubes pick',
+      { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
+      write,
+      1,
+      true,
+    )
+    const solids = pipeline(
+      'tubes solids',
+      { module, entryPoint: 'fs_depth', targets: [] },
+      write,
+      1,
+    )
+    this.made = { opaque, composite, pick, solids }
+    return this.made
+  }
+}
+
+/** The pipelines of `TubePass`. */
+interface Pipelines {
+  opaque: GPURenderPipeline
+  composite: GPURenderPipeline
+  pick: GPURenderPipeline
+  solids: GPURenderPipeline
 }
