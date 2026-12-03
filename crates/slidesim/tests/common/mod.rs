@@ -361,6 +361,15 @@ pub fn files_below(dir: &Path) -> Files {
     files
 }
 
+/// Every file of the store `store` (a `result.zarr`) but the run information, `run/zarr.json`
+/// (when, on how many threads and processes, how long), by its path in `store`, with its bytes:
+/// what runs alike write alike.
+pub fn store_files(store: &Path) -> Files {
+    let mut files = files_below(store);
+    files.retain(|(path, _)| path != Path::new("run/zarr.json"));
+    files
+}
+
 /// The field `field` of `<out>/summary.json`: its arrays by name.
 pub fn summary(out: &Path, field: &str) -> [Vec<f64>; 3] {
     let text = std::fs::read_to_string(out.join("summary.json")).unwrap();

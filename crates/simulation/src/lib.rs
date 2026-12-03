@@ -67,14 +67,15 @@ pub mod vtu;
 
 use std::fmt;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use ceed::Ceed;
 use cells::CellModel;
 use contracts::{
-    CellsSummary, FieldSummary, IslandsSummary, LobuleSpec, MeshSource, PerfusionSummary, Scene,
-    Slide, SolverSummary, Study, Summary,
+    BuildInfo, CellsSummary, FieldSummary, IslandsSummary, LobuleSpec, MeshSource,
+    PerfusionSummary, RunInfo, Scene, Slide, SolverSummary, Study, Summary, utc_text,
+    without_directories,
 };
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
@@ -231,7 +232,12 @@ pub struct Simulation<'p> {
     mesh: Mesh,
     _model: Option<CellModel>,
     study: Study,
-    slide: Option<Slide>,
+    /// The scene of the study.
+    scene: Scene,
+    /// The options PETSc was initialized with (the command line after `--` of `slidesim run`).
+    petsc_options: Vec<String>,
+    /// When the run started (the `started` of [`Simulation::new`]), on the clock of the system.
+    started_at: SystemTime,
     comm: Comm<'p>,
     threads: Threads,
     phases: Phases<'p>,
@@ -294,7 +300,9 @@ impl<'p> Simulation<'p> {
         }
         let ceed = Ceed::new(ceed::DEFAULT_RESOURCE).context("cannot initialize libCEED")?;
         let mut phases = Phases::new(comm, started);
-        let slide = scene.slide.clone();
+        let started_at = SystemTime::now()
+            .checked_sub(started.elapsed())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         let maps = read_maps(&comm, &study, &scene, &mesh)?;
         phases.end("setup")?;
         let flow = study
@@ -391,7 +399,9 @@ impl<'p> Simulation<'p> {
             mesh,
             _model: model,
             study,
-            slide,
+            scene,
+            petsc_options: petsc.options(),
+            started_at,
             comm,
             threads,
             phases,
@@ -573,7 +583,45 @@ impl<'p> Simulation<'p> {
 
     /// The slide whose um frame the scene uses, if it names one.
     pub fn slide(&self) -> Option<&Slide> {
-        self.slide.as_ref()
+        self.scene.slide.as_ref()
+    }
+
+    /// The information of the run so far, of the study file `study` (only its file name is
+    /// kept): the attributes of the group `run` of `result/2` ([`RunInfo`]). Its `phases` are
+    /// final, and `finished` is set, after [`Simulation::next_output`] returned `None`. Names no
+    /// directory of the machine, no user and no host (see [`RunInfo`]). Not collective.
+    pub fn run_info(&self, study: &Path) -> RunInfo {
+        let utc = |time: SystemTime| {
+            utc_text(
+                time.duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+            )
+        };
+        RunInfo {
+            study_file: study.file_name().map_or_else(
+                || study.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            study: self.study.without_directories(),
+            scene: self.scene.without_directories(),
+            slidesim: BuildInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                commit: env!("SLIDESIM_COMMIT").to_string(),
+            },
+            sbmlsim_core: env!("SBMLSIM_CORE_VERSION").to_string(),
+            petsc_options: self
+                .petsc_options
+                .iter()
+                .map(|o| without_directories(o))
+                .collect(),
+            solver: self.summary.solver,
+            processes: self.comm.size(),
+            threads: self.summary.threads,
+            partition: self.summary.partition.clone(),
+            phases: self.summary.phases.clone(),
+            started: utc(self.started_at),
+            finished: self.finished.then(|| utc(SystemTime::now())),
+        }
     }
 
     /// The study.

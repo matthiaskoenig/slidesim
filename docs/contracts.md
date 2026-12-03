@@ -370,6 +370,7 @@ written before 3D results) is refused by every reader: rerun the study.
 | `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of this array |
 | `properties/<name>` | f64 | `[N]` or `[V]` | all | a fixed property per cell or per vertex; each name of the attribute `names` of the group `properties` |
 | `totals/<name>` | f64 | `[T]` | all | a total of the run per output time (the numbers of `summary.json`); each name of the attribute `names` of the group `totals` |
+| `run` (a group) | | | | no arrays: its attributes are the information of the run |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
 undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
@@ -456,6 +457,27 @@ by a rename after the arrays. With `d` the dimension, the names:
 | `<field>.residual` | mM*um^d/s | `storage_rate - (source + the inflows + exchange + positivity - advection_defect)`, what the linear solves leave |
 | `<field>.from_cells` | mM*um^d | with cells: the amount the field received from the cells since t = 0 (`cells.exchanged`; negative: taken up) |
 | `cells.<species>.amount` | mM*um^d | with cells: the amount of the species in all cells (`cells.amounts`) |
+
+The group `run` holds the information of the run in its attributes (`RunInfo`, schema
+`schemas/result-2-run.schema.json`). Every store of `slidesim run` has it: written when the store is
+made, and again (by a rename) after the end, with the phases of the whole run and `finished`.
+
+| Key | Meaning |
+| --- | --- |
+| `study_file` | the file name of the study file |
+| `study`, `scene` | the study as run (`study/1`) and its scene (`scene/1`), every path cut to its file name |
+| `slidesim` | `{version, commit}` of the build (`commit` 12 hex digits, `unknown` outside a git checkout) |
+| `sbmlsim_core` | the version of sbmlsim-core (engine and kernel of the cell models) |
+| `petsc_options` | the PETSc options of the command line (after `--`), every part with a `/` cut to what follows the last `/` |
+| `solver` | the solver settings in effect (`solver` of `summary.json`) |
+| `processes` | the MPI processes |
+| `threads`, `partition` | as in `summary.json` |
+| `phases` | the wall time of process 0 in each phase, s, final once `finished` is there |
+| `started`, `finished` | UTC, `YYYY-MM-DDTHH:MM:SSZ`; `finished` absent for a run which has not finished (or ended early) |
+
+The stores are published: the information names no directory of the machine, no user and no
+host. The group differs between runs alike (the times, the threads): byte comparisons of stores
+leave out `run/zarr.json`, and `compare_results` does not compare it.
 
 The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
 pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the

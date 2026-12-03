@@ -231,6 +231,7 @@ fn schemas_are_current() {
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
         ("result-2.schema.json", contracts::schema_result()),
+        ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
     ] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();

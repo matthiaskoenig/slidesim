@@ -1,0 +1,1569 @@
+{
+  "$defs": {
+    "AxialSpec": {
+      "additionalProperties": false,
+      "description": "The axial extent of 3D lobules: a filled volume of height `height_um`, whose vessels are\ncurves through control points displaced by their own jitter at heights `spacing_um` apart\n(the mesh has no planes or layers).",
+      "properties": {
+        "height_um": {
+          "default": 600.0,
+          "description": "Height of the lobules along z in um (default 600), must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "spacing_um": {
+          "default": 300.0,
+          "description": "Spacing of the control heights along z in um (default 300), must be > 0; a spacing above\n`height_um` gives one interval.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "BoundarySpec": {
+      "additionalProperties": false,
+      "description": "Boundary condition on one mesh tag, serialized as\n`{\"tag\": \"...\", \"dirichlet\": 0.1}` or `{\"tag\": \"...\", \"flux\": 1.0}`.",
+      "oneOf": [
+        {
+          "required": [
+            "dirichlet"
+          ]
+        },
+        {
+          "required": [
+            "flux"
+          ]
+        }
+      ],
+      "properties": {
+        "dirichlet": {
+          "description": "Fixed concentration in mM (exclusive with `flux`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "flux": {
+          "description": "Inward flux in mM*um/s (exclusive with `dirichlet`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tag": {
+          "description": "Name of the boundary tag in the mesh.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag"
+      ],
+      "type": "object"
+    },
+    "BuildInfo": {
+      "additionalProperties": false,
+      "description": "A build of slidesim.",
+      "properties": {
+        "commit": {
+          "description": "The git commit it was built from (12 hex digits), `unknown` outside a git checkout.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version of the crate.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "commit"
+      ],
+      "type": "object"
+    },
+    "CellParameter": {
+      "additionalProperties": false,
+      "description": "A model parameter set per element.",
+      "properties": {
+        "id": {
+          "description": "Parameter id in the model.",
+          "type": "string"
+        },
+        "replace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Replace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replace the value where a map is high."
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Value (a number or a table over a map)."
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "CellSolverKind": {
+      "description": "How the cell models are solved.",
+      "enum": [
+        "batched",
+        "engine"
+      ],
+      "type": "string"
+    },
+    "CellsSpec": {
+      "additionalProperties": false,
+      "description": "Cell models at the elements of the mesh: one model instance per element, driven by the fields\nthey are linked to over each split step, the transport carrying what they exchange.",
+      "properties": {
+        "areas": {
+          "description": "Area tags of the mesh that hold cells; default all area tags.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "atol": {
+          "default": 1e-9,
+          "description": "Absolute tolerance of the cell solver, default 1e-9.",
+          "format": "double",
+          "type": "number"
+        },
+        "balance": {
+          "description": "Spread the work of the cells evenly over the processes, default true: before each step\nof the cells, cells move from processes of more work to processes of less, by their step\nattempts in the step before (the mesh partition stays). A cell takes the same steps\nwherever it is advanced, so the results are the same either way, bit for bit. The\nengine path does not move the cells of a model with events, discontinuities or\nalgebraic rules (its integrator keeps state from one step to the next).",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "SBML model, relative to the study file (`Study::load` leaves it as written).",
+          "type": "string"
+        },
+        "outputs": {
+          "default": [],
+          "description": "Extra assignment rule targets written per cell (states and rules are checked at study\nstart against the compiled model); default none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "parameters": {
+          "description": "Model parameters set per element.",
+          "items": {
+            "$ref": "#/$defs/CellParameter"
+          },
+          "type": "array"
+        },
+        "rtol": {
+          "default": 1e-6,
+          "description": "Relative tolerance of the cell solver, default 1e-6.",
+          "format": "double",
+          "type": "number"
+        },
+        "solver": {
+          "$ref": "#/$defs/CellSolverKind",
+          "default": "batched",
+          "description": "Solver of the cell models, default `batched`."
+        },
+        "species": {
+          "description": "Model species exchanged with fields.",
+          "items": {
+            "$ref": "#/$defs/SpeciesLink"
+          },
+          "type": "array"
+        },
+        "split_step": {
+          "description": "Split step of the coupling of the cells and the fields in s (the longest advance of the\ncells along the fields), must be > 0 and >= `time.dt`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "time_unit_s": {
+          "description": "Seconds per model time unit, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "volumes": {
+          "$ref": "#/$defs/VolumeLink",
+          "description": "Compartments of the model whose volumes follow the porosity."
+        }
+      },
+      "required": [
+        "model",
+        "time_unit_s",
+        "species",
+        "volumes",
+        "parameters",
+        "split_step"
+      ],
+      "type": "object"
+    },
+    "Direction": {
+      "additionalProperties": false,
+      "description": "The flow direction: that of the gradient of a scene map (e.g. a zonation coordinate).",
+      "properties": {
+        "g0": {
+          "description": "Gradient magnitude in 1/um below which the direction fades to isotropic, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "map": {
+          "description": "Id of a map of the scene.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "map",
+        "g0"
+      ],
+      "type": "object"
+    },
+    "FieldSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "advection": {
+          "description": "Advect the field with the Darcy velocity of `Study::perfusion`.",
+          "type": "boolean"
+        },
+        "boundaries": {
+          "default": [],
+          "description": "Boundary conditions by mesh tag; tags not listed are zero flux.",
+          "items": {
+            "$ref": "#/$defs/BoundarySpec"
+          },
+          "type": "array"
+        },
+        "decay": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "minimum": 0,
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "default": 0.0,
+          "description": "First-order decay rate in 1/s, must be >= 0 (a number or a table over a map)."
+        },
+        "diffusion": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "exclusiveMinimum": 0,
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Diffusion coefficient in um^2/s, must be > 0 (a number or a table over a map)."
+        },
+        "id": {
+          "description": "Unique field id: an ASCII letter, then ASCII letters, digits and `_` (it names the\nPETSc options prefix of the field, `<id>_`).",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+          "type": "string"
+        },
+        "initial": {
+          "default": 0.0,
+          "description": "Uniform initial concentration in mM.",
+          "format": "double",
+          "type": "number"
+        },
+        "porosity": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "exclusiveMinimum": 0,
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Fraction of the volume the field lives in (dimensionless), must be > 0 (a number or a\ntable over a map)."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "default": 0.0,
+          "description": "Source term in mM/s (a number or a table over a map)."
+        }
+      },
+      "required": [
+        "id",
+        "diffusion"
+      ],
+      "type": "object"
+    },
+    "ImbalanceSummary": {
+      "additionalProperties": false,
+      "description": "The most over the fewest of a process, over the processes: 1 where all have as many, `None`\n(`null`) where a process has none and another some.",
+      "properties": {
+        "halo": {
+          "description": "Of the vertices of the halo of the finest level.",
+          "format": "double",
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "owned_vertices": {
+          "description": "Of the owned vertices of the finest level (essential ones included).",
+          "format": "double",
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LengthUnit": {
+      "enum": [
+        "um"
+      ],
+      "type": "string"
+    },
+    "LobuleSize": {
+      "additionalProperties": false,
+      "description": "Element sizes of the lobule mesh.",
+      "properties": {
+        "interior_um": {
+          "default": 20.0,
+          "description": "Element size in the interior in um (default 20).",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "wall_um": {
+          "default": 5.0,
+          "description": "Element size at the vein walls in um (default 5), must be > 0 and <= `interior_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "MapSpec": {
+      "additionalProperties": false,
+      "description": "A raster map: one float value per pixel, placed in the scene's um coordinates.",
+      "properties": {
+        "id": {
+          "description": "Unique map id: an ASCII letter, then ASCII letters, digits and `_`.",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+          "type": "string"
+        },
+        "no_value": {
+          "description": "Pixel value that marks \"no data\", if any.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "origin_um": {
+          "description": "Position `[x, y]` in um of the centre of pixel (row 0, col 0); rows run along y, columns\nalong x.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "path": {
+          "description": "Path of the raster file; relative paths resolve against the directory of the scene\nfile (`Scene::load` stores the absolute path).",
+          "type": "string"
+        },
+        "um_per_px": {
+          "description": "Pixel size in um, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "units": {
+          "description": "Units of the map values, free text (e.g. `1` for a dimensionless coordinate).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "units",
+        "um_per_px",
+        "origin_um"
+      ],
+      "type": "object"
+    },
+    "MeshOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "refinements": {
+          "default": 0,
+          "description": "Number of uniform mesh refinements.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MeshSource": {
+      "description": "Where the mesh of the scene comes from.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A gmsh `.msh` file; its physical groups are the tags.",
+          "properties": {
+            "format": {
+              "const": "gmsh",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of the mesh file; relative paths resolve against the directory of the scene\nfile (`Scene::load` stores the absolute path).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "format",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tagged polygons (`polygons/1`), meshed by slidesim with the given size field.",
+          "properties": {
+            "format": {
+              "const": "polygons",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of the `polygons/1` file; relative paths resolve against the directory of the\nscene file (`Scene::load` stores the absolute path).",
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/$defs/SizeField",
+              "description": "Target element size over the domain."
+            }
+          },
+          "required": [
+            "format",
+            "path",
+            "size"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Parametric hexagonal lobules, generated and meshed by slidesim.",
+          "properties": {
+            "area_tag": {
+              "description": "Tag of the tissue area; no default.",
+              "type": "string"
+            },
+            "axial": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AxialSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The height and the vessel control heights of 3D lobules, for scenes of dimension 3\n(default: 600 um high, control heights 300 um apart); not allowed in 2D."
+            },
+            "centre": {
+              "additionalProperties": false,
+              "description": "The central vein; no default for the tag.",
+              "properties": {
+                "radius_um": {
+                  "default": 30.0,
+                  "description": "Radius in um, must be > 0.",
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "tag": {
+                  "description": "Edge tag of the vein wall.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tag"
+              ],
+              "type": "object"
+            },
+            "corner": {
+              "additionalProperties": false,
+              "description": "The portal veins at the corners; no default for the tag.",
+              "properties": {
+                "radius_um": {
+                  "default": 25.0,
+                  "description": "Radius in um, must be > 0.",
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "tag": {
+                  "description": "Edge tag of the vein wall.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tag"
+              ],
+              "type": "object"
+            },
+            "format": {
+              "const": "lobules",
+              "type": "string"
+            },
+            "jitter": {
+              "default": 0.0,
+              "description": "Largest displacement of a vein as a fraction of `lobule_radius_um`, `0 <= jitter <= 0.25`.",
+              "format": "double",
+              "maximum": 0.25,
+              "minimum": 0,
+              "type": "number"
+            },
+            "lobule_radius_um": {
+              "default": 300.0,
+              "description": "Circumradius of the hexagonal lobule in um, must be > 0.",
+              "exclusiveMinimum": 0,
+              "format": "double",
+              "type": "number"
+            },
+            "outer_tag": {
+              "description": "Tag of the outer boundary of the domain; no default.",
+              "type": "string"
+            },
+            "rings": {
+              "default": 0,
+              "description": "Rings of neighbouring lobules around the central one (0: a single lobule), at most 4.",
+              "format": "uint32",
+              "maximum": 4,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seed": {
+              "default": 0,
+              "description": "Seed of the displacements.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "size": {
+              "$ref": "#/$defs/LobuleSize",
+              "default": {
+                "interior_um": 20.0,
+                "wall_um": 5.0
+              }
+            },
+            "zonation": {
+              "$ref": "#/$defs/ZonationSpec",
+              "description": "The zonation generated on the mesh; no default for the map id."
+            }
+          },
+          "required": [
+            "format",
+            "centre",
+            "corner",
+            "outer_tag",
+            "area_tag",
+            "zonation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.",
+          "properties": {
+            "bounds_um": {
+              "description": "Lower and upper corner of the block in um. Given here rather than read from the data,\nbecause the block is deliberately larger than the box the trees were generated in.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "clip": {
+              "description": "Whether a terminal outside `bounds_um` may be cut away. False, the default, refuses such\nbounds instead, because a clipped terminal is a missing boundary condition.",
+              "type": "boolean"
+            },
+            "format": {
+              "const": "vessels",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of the directory holding `graphs/`; relative paths resolve against the directory of\nthe scene file (`Scene::load` stores the absolute path).",
+              "type": "string"
+            },
+            "radius_cutoff_um": {
+              "default": 0.0,
+              "description": "Segments thinner than this radius in um are left out of the mesh; 0 keeps every segment.\nA segment a terminal disc sits on is kept whatever this says.",
+              "format": "double",
+              "minimum": 0,
+              "type": "number"
+            },
+            "size": {
+              "$ref": "#/$defs/VesselSize",
+              "description": "The element sizes."
+            },
+            "terminals": {
+              "$ref": "#/$defs/TerminalKind",
+              "description": "Whether a terminal is carved as a bead or is only a point. Absent: `beads`."
+            }
+          },
+          "required": [
+            "format",
+            "path",
+            "bounds_um",
+            "size"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PartitionSummary": {
+      "additionalProperties": false,
+      "description": "How the mesh is split over the processes (see the module documentation).",
+      "properties": {
+        "imbalance": {
+          "$ref": "#/$defs/ImbalanceSummary"
+        },
+        "partitioner": {
+          "description": "The type of PETSc's partitioner, for example `ptscotch` or `simple`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "partitioner",
+        "imbalance"
+      ],
+      "type": "object"
+    },
+    "Perfusion": {
+      "additionalProperties": false,
+      "description": "Darcy perfusion: the pressure field `p` solves `div(K grad p) = 0` with the pressures of\n`boundaries`; the flow is `u = -(K / viscosity) grad p`, with `K` anisotropic: `k_along`\nalong the direction of the `direction` map, `k_across` across it. Without a `direction`\nthere is no map to orient `K` along and it is isotropic `k_across * I`, which is what a\nscene with no maps (every scene of dimension 3 but the lobules) has to use.",
+      "properties": {
+        "boundaries": {
+          "description": "Pressure boundary conditions by mesh tag, at least one, with unique tags.",
+          "items": {
+            "$ref": "#/$defs/PressureBoundary"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Direction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The map whose gradient orients `K`. Left out, `K` is isotropic `k_across * I` and\n`k_along` is not used."
+        },
+        "k_across": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "exclusiveMinimum": 0,
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Permeability across the flow direction in um^2, must be > 0."
+        },
+        "k_along": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "exclusiveMinimum": 0,
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Permeability along the flow direction in um^2, must be > 0. Required with `direction`\nand refused without it, because nothing else reads it."
+        },
+        "viscosity": {
+          "description": "Dynamic viscosity in Pa*s, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "viscosity",
+        "k_across",
+        "boundaries"
+      ],
+      "type": "object"
+    },
+    "PressureBoundary": {
+      "additionalProperties": false,
+      "properties": {
+        "pressure": {
+          "description": "Fixed pressure in Pa.",
+          "format": "double",
+          "type": "number"
+        },
+        "tag": {
+          "description": "Name of the boundary tag in the mesh.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "pressure"
+      ],
+      "type": "object"
+    },
+    "RasterOptions": {
+      "additionalProperties": false,
+      "description": "The raster pyramid of the fields (`result.raster`).",
+      "properties": {
+        "levels": {
+          "description": "Number of levels, at least 1; level k+1 halves level k.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "origin_um": {
+          "description": "Coordinates in um of the corner of pixel (0, 0) of level 0; default: the lower corner of\nthe mesh's bounding box.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "um_per_px": {
+          "description": "Pixel size of level 0 in um, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "um_per_px",
+        "levels"
+      ],
+      "type": "object"
+    },
+    "Replace": {
+      "additionalProperties": false,
+      "description": "Where the element mean of `map` is above `above`, the parameter takes `value` instead.",
+      "properties": {
+        "above": {
+          "format": "double",
+          "type": "number"
+        },
+        "map": {
+          "description": "Id of a map of the scene.",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "map": {
+                  "description": "Id of a map of the scene.",
+                  "type": "string"
+                },
+                "points": {
+                  "description": "`[value, output]` points, the values strictly increasing.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "map",
+                "points"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "map",
+        "above",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ResultOptions": {
+      "additionalProperties": false,
+      "description": "Options of the result store `result/2`.",
+      "properties": {
+        "raster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RasterOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Also write the fields as a raster pyramid (`raster/<field>/<level>`), the frame of a slide\nimage a viewer overlays the results on."
+        }
+      },
+      "type": "object"
+    },
+    "Scene": {
+      "additionalProperties": false,
+      "description": "`scene/1`: the geometry description written by slideviz.",
+      "properties": {
+        "dimension": {
+          "description": "Spatial dimension of the mesh (2 or 3).",
+          "format": "uint8",
+          "maximum": 3,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "maps": {
+          "description": "Raster maps over the tissue (e.g. a zonation coordinate); studies refer to them by id.",
+          "items": {
+            "$ref": "#/$defs/MapSpec"
+          },
+          "type": "array"
+        },
+        "mesh": {
+          "$ref": "#/$defs/MeshSource"
+        },
+        "slide": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Slide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The slide whose um frame the scene uses, if it comes from one (a viewer lays the slide\nimage under the mesh with it)."
+        },
+        "units": {
+          "$ref": "#/$defs/Units"
+        },
+        "version": {
+          "const": "scene/1",
+          "description": "Contract version, exactly `scene/1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "dimension",
+        "units",
+        "mesh"
+      ],
+      "type": "object"
+    },
+    "SizeField": {
+      "additionalProperties": false,
+      "description": "Element size as a function of the distance to the nearest edge of the `walls` tags: `min_um`\nup to `dist_min_um`, linear up to `max_um` at `dist_max_um`, `max_um` beyond. Without walls\nthe size is `max_um` everywhere.",
+      "properties": {
+        "dist_max_um": {
+          "description": "Distance in um from which the size is `max_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "dist_min_um": {
+          "description": "Distance in um up to which the size is `min_um`, must be >= 0 and < `dist_max_um`.",
+          "format": "double",
+          "minimum": 0,
+          "type": "number"
+        },
+        "max_um": {
+          "description": "Element size far from the walls in um.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "min_um": {
+          "description": "Element size near the walls in um, must be > 0 and <= `max_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "walls": {
+          "default": [],
+          "description": "Edge tags the distance is measured from.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "min_um",
+        "max_um",
+        "dist_min_um",
+        "dist_max_um"
+      ],
+      "type": "object"
+    },
+    "Slide": {
+      "additionalProperties": false,
+      "description": "The slide whose um frame a scene (and the result of a run on it) uses: um is the pixel index\nof level 0 of the slide times `um_per_px`, x along the columns and y along the rows, so the\ncentre of level-0 pixel (row i, col j) is at `(j, i) * um_per_px`.",
+      "properties": {
+        "name": {
+          "description": "Name of the slide, as the slide store names it (e.g. `mouse_apap_281mg_m1_he`).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "um_per_px": {
+          "description": "Pixel size of level 0 of the slide in um, must be > 0 and finite.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "um_per_px"
+      ],
+      "type": "object"
+    },
+    "SolverOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "linear_rtol": {
+          "description": "Relative tolerance of the solves of the transport (the nonlinear solve of each step\nreduces the norm of its residual by it; its linear solves take the tolerance of Eisenstat\nand Walker), in (0, 1), default 1e-10. With fixed steps the time integration has no error\nestimate to derive it from: the study sets it. `-ksp_rtol` in `petsc_options` overrides\nit.",
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "petsc_options": {
+          "default": "",
+          "description": "PETSc options string, e.g. `-ksp_type cg -pc_type jacobi`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "SolverSummary": {
+      "additionalProperties": false,
+      "description": "The settings of the solvers the run used.",
+      "properties": {
+        "linear_rtol": {
+          "description": "The relative tolerance of the linear solves of the transport: `solver.linear_rtol` of the\nstudy, or `-ksp_rtol` of its PETSc options; the loosest of the fields if the options set\none per field.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "linear_rtol"
+      ],
+      "type": "object"
+    },
+    "SpeciesLink": {
+      "additionalProperties": false,
+      "description": "A model species exchanged with a field.",
+      "properties": {
+        "field": {
+          "description": "Id of a field of the study.",
+          "type": "string"
+        },
+        "species": {
+          "description": "Species id in the model.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "species",
+        "field"
+      ],
+      "type": "object"
+    },
+    "Study": {
+      "additionalProperties": false,
+      "description": "`study/1`: the simulation description.",
+      "properties": {
+        "cells": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CellsSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cell models coupled to the fields; their `outputs` are checked against the model's\nstates and assignment rule targets at study start, not here."
+        },
+        "fields": {
+          "description": "Diffusing fields, at least one, with unique ids.",
+          "items": {
+            "$ref": "#/$defs/FieldSpec"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "mesh": {
+          "$ref": "#/$defs/MeshOptions",
+          "default": {
+            "refinements": 0
+          }
+        },
+        "perfusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Perfusion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Darcy perfusion of the tissue; required for fields with `advection`."
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResultOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the result store holds besides the mesh values."
+        },
+        "scene": {
+          "description": "Path of the `scene/1` file; relative paths resolve against the\ndirectory of the study file (`Study::load` stores the absolute path).",
+          "type": "string"
+        },
+        "solver": {
+          "$ref": "#/$defs/SolverOptions",
+          "default": {
+            "petsc_options": ""
+          }
+        },
+        "time": {
+          "$ref": "#/$defs/TimeSpec"
+        },
+        "version": {
+          "const": "study/1",
+          "description": "Contract version, exactly `study/1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "scene",
+        "fields",
+        "time"
+      ],
+      "type": "object"
+    },
+    "TerminalKind": {
+      "description": "Whether a terminal is carved into the mesh as a bead, or is only a point a study puts its\ncondition on.\n\nA bead is faithful but costly: it has to be larger than an element to carry a face, so the\nelement count follows the number of terminals rather than the size of the tissue. Points cost\nnothing and leave the mesh independent of the tree, at the price of a terminal that is a\nsource term rather than a boundary.",
+      "oneOf": [
+        {
+          "const": "beads",
+          "description": "A sphere carved out of the tissue, its surface tagged `A_terminal`, `P_terminal` or\n`V_terminal`. The default, so that a scene written before this field keeps its meaning.",
+          "type": "string"
+        },
+        {
+          "const": "points",
+          "description": "No geometry at all: the terminal is a row of the terminal table, and the mesh carries no\nface of it.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadsSource": {
+      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
+      "enum": [
+        "cli",
+        "env",
+        "default"
+      ],
+      "type": "string"
+    },
+    "ThreadsSummary": {
+      "additionalProperties": false,
+      "description": "The threads of the run: those of the pool of process 0, its own thread included.",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/ThreadsSource"
+        }
+      },
+      "required": [
+        "count",
+        "source"
+      ],
+      "type": "object"
+    },
+    "TimeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "adaptive": {
+          "default": false,
+          "description": "Use adaptive time stepping.",
+          "type": "boolean"
+        },
+        "dt": {
+          "description": "Time step in s (initial step if adaptive), must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "end": {
+          "description": "End time in s, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "outputs": {
+          "description": "Output times in s: at least one, strictly increasing, the first >= 0 and the last equal\nto `end`. Output index 0 is the state at the first output time (the initial state when it\nis 0).",
+          "items": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "end",
+        "dt",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "Units": {
+      "additionalProperties": false,
+      "properties": {
+        "length": {
+          "$ref": "#/$defs/LengthUnit",
+          "description": "Length unit of the mesh coordinates; only `um` (micrometre) is supported."
+        }
+      },
+      "required": [
+        "length"
+      ],
+      "type": "object"
+    },
+    "VesselSize": {
+      "additionalProperties": false,
+      "description": "Element sizes of a vessel mesh in um: `wall_um` at the vessel walls, `interior_um` away from\nthem, with a graded transition that follows each vessel's own radius.",
+      "properties": {
+        "bead_um": {
+          "description": "The radius in um of the sphere each terminal is meshed as, at least the terminal's own\nvessel radius. It is what sets the element size floor of the whole mesh, in place of the\nthinnest vessel in the file. Absent: `wall_um / 0.8`, the thinnest vessel the given wall\nsize can mesh.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "interior_um": {
+          "description": "Element size away from every vessel, must be >= `wall_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "wall_um": {
+          "description": "Smallest element size, at the walls of the thinnest vessels, must be > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "wall_um",
+        "interior_um"
+      ],
+      "type": "object"
+    },
+    "VolumeLink": {
+      "additionalProperties": false,
+      "description": "Compartment ids of the model, set per element to the porosity (blood) and 1 - porosity\n(cells).",
+      "properties": {
+        "blood": {
+          "type": "string"
+        },
+        "cells": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "blood",
+        "cells"
+      ],
+      "type": "object"
+    },
+    "ZonationSpec": {
+      "additionalProperties": false,
+      "description": "The zonation map generated for the lobules: `d_p / (d_p + d_c)` (`d_p`, `d_c` the distances\nto the nearest portal and central wall) at the vertices of each mesh level, linear in its\nelements.",
+      "properties": {
+        "map": {
+          "description": "Map id a study refers to: an ASCII letter, then ASCII letters, digits and `_`; must not\nbe the id of an entry of `maps`.",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "map"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The attributes of the group `run` of `result/2`.",
+  "properties": {
+    "finished": {
+      "description": "When it finished, UTC; absent for a run which has not (or ended early).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "partition": {
+      "$ref": "#/$defs/PartitionSummary",
+      "description": "How the mesh is split over the processes (`partition` of the summary)."
+    },
+    "petsc_options": {
+      "description": "The PETSc options of the command line (after `--`), a part with a `/` its file name.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "phases": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "The wall time of process 0 in each phase so far, s (`phases` of the summary): final once\n`finished` is set.",
+      "type": "object"
+    },
+    "processes": {
+      "description": "The MPI processes.",
+      "format": "uint",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "sbmlsim_core": {
+      "description": "The version of sbmlsim-core, whose engine or kernel runs the cell models.",
+      "type": "string"
+    },
+    "scene": {
+      "$ref": "#/$defs/Scene",
+      "description": "The scene of the study, its paths their file names."
+    },
+    "slidesim": {
+      "$ref": "#/$defs/BuildInfo",
+      "description": "The build of slidesim which ran it."
+    },
+    "solver": {
+      "$ref": "#/$defs/SolverSummary",
+      "description": "The solver settings in effect (`solver` of the summary)."
+    },
+    "started": {
+      "description": "When the run started, UTC, `YYYY-MM-DDTHH:MM:SSZ`.",
+      "type": "string"
+    },
+    "study": {
+      "$ref": "#/$defs/Study",
+      "description": "The study as run, its paths their file names."
+    },
+    "study_file": {
+      "description": "The file name of the study file the run was started with.",
+      "type": "string"
+    },
+    "threads": {
+      "$ref": "#/$defs/ThreadsSummary",
+      "description": "The threads of process 0 (`threads` of the summary)."
+    }
+  },
+  "required": [
+    "study_file",
+    "study",
+    "scene",
+    "slidesim",
+    "sbmlsim_core",
+    "petsc_options",
+    "solver",
+    "processes",
+    "threads",
+    "partition",
+    "phases",
+    "started"
+  ],
+  "title": "RunInfo",
+  "type": "object"
+}

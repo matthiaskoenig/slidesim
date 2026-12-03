@@ -12,10 +12,10 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use common::{
-    Files, assert_stored_flow, assert_success, balances, c_cache, cells_by_centroid, files_below,
-    finished, max_balance_difference, max_relative_difference, mesh_args, numbers,
-    points_by_position, property, relative_difference, scale, slidesim, slidesim_parallel,
-    slidesim_parallel_with_env, slidesim_with_env, summary, summary_json, variant, vtu_array,
+    Files, assert_stored_flow, assert_success, balances, c_cache, cells_by_centroid, finished,
+    max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
+    property, relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
+    slidesim_with_env, store_files, summary, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
@@ -442,7 +442,7 @@ fn outputs_equal_across_threads(study: &Path, name: &str, threads: &[usize]) {
             assert_eq!(summary_json(&out)["threads"]["count"], threads);
             let summary = std::fs::read_to_string(out.join("summary.json")).unwrap();
             (
-                files_below(&out.join("result.zarr")),
+                store_files(&out.join("result.zarr")),
                 test_support::without_run_details(&summary),
             )
         })
@@ -1065,6 +1065,11 @@ fn two_ranks_match_one_with_perfusion() {
         pressure < 1e-10 && velocity < 1e-10,
         "{pressure:e}, {velocity:e}"
     );
+    let processes = |out: &Path| {
+        let store = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+        store.run.unwrap().processes
+    };
+    assert_eq!((processes(&serial), processes(&parallel)), (1, 2));
     // The properties, gathered from 2 processes, are those of one.
     let read = |out: &Path| simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let (one, two) = (read(&serial), read(&parallel));
@@ -1892,6 +1897,78 @@ fn run_writes_the_totals() {
             "{}",
             t.name
         );
+    }
+}
+
+/// `result.zarr` holds the information of the run, the attributes of its group `run`: the study as
+/// run and its scene, which parse as `study/1` and `scene/1` and are those of the files with
+/// their paths cut to file names, the build, the PETSc options of the command line, the
+/// processes and threads, the wall time of each phase, and when it started and finished. No
+/// attribute of the store names a directory of the machine, the user or the host: the stores are
+/// published.
+#[test]
+fn run_writes_the_run_information() {
+    let dir = scratch("run_writes_the_run_information");
+    let out = dir.join("out");
+    assert_success(&slidesim(&args(
+        &lobule_study(),
+        &out,
+        &["-ksp_atol", "1e-50"],
+    )));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let run = data.run.expect("the run information");
+    assert_eq!(run.study_file, "study.json");
+    let study = contracts::Study::load(lobule_study()).unwrap();
+    assert_eq!(run.study, study.without_directories());
+    let scene = contracts::Scene::load(&study.scene).unwrap();
+    assert_eq!(run.scene, scene.without_directories());
+    assert_eq!(run.study.scene, Path::new("scene.json"));
+    assert_eq!(run.petsc_options, ["-ksp_atol", "1e-50"]);
+    assert_eq!((run.processes, run.threads.count), (1, 1));
+    assert_eq!(run.slidesim.version, "0.1.0");
+    assert!(!run.slidesim.commit.is_empty() && run.sbmlsim_core != "unknown");
+    let summary = summary_json(&out);
+    assert_eq!(
+        run.solver.linear_rtol,
+        summary["solver"]["linear_rtol"].as_f64().unwrap()
+    );
+    for phase in ["setup", "pressure", "transport", "output"] {
+        assert!(run.phases.contains_key(phase), "{phase}: {:?}", run.phases);
+    }
+    let finished = run.finished.expect("a finished run");
+    assert!(
+        run.started.len() == 20 && run.started.ends_with('Z'),
+        "{}",
+        run.started
+    );
+    assert!(run.started <= finished, "{} after {finished}", run.started);
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .display()
+        .to_string();
+    let mut private = vec!["/home/".to_string(), workspace, dir.display().to_string()];
+    private.extend(std::env::var("USER").ok().filter(|u| u.len() >= 4));
+    if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
+        private.extend(Some(host.trim().to_string()).filter(|h| h.len() >= 4));
+    }
+    let store = out.join(simulation::RESULT_STORE);
+    for (path, bytes) in common::files_below(&store) {
+        if path.file_name() != Some(std::ffi::OsStr::new("zarr.json")) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for word in &private {
+            assert!(
+                !text.contains(word.as_str()),
+                "{} names {word}",
+                path.display()
+            );
+        }
     }
 }
 

@@ -10,6 +10,7 @@ fn main() {
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
         ("result-2.schema.json", contracts::schema_result()),
+        ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
     ];
     for entry in std::fs::read_dir(&dir).expect("read schemas dir") {

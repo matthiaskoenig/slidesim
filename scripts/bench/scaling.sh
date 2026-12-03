@@ -393,7 +393,8 @@ md=$out/scaling.md
         same="-"
         if [[ -n $k0 && $t != "$t0" ]]; then
             a=$out/r${r}_t$t0/run$k0 b=$out/r${r}_t$t/run$k
-            if diff -rq "$a/result.zarr" "$b/result.zarr" >/dev/null &&
+            # Not the run information (run/zarr.json), which names the threads and the times.
+            if diff -rq -x run "$a/result.zarr" "$b/result.zarr" >/dev/null &&
                 diff -q <(numbers "$a/summary.json") <(numbers "$b/summary.json") >/dev/null; then
                 same=same
             else

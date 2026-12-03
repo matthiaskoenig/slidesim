@@ -20,7 +20,8 @@
 //!   time not written) must be NaN on both sides. The flow and the vessel trees must be there in
 //!   both or in neither, the vessel trees the same exactly; the properties the same names, units,
 //!   descriptions and locations, their values compared as the arrays of values; the totals the
-//!   same names, each compared as an array of values.
+//!   same names, each compared as an array of values. The run information (the group `run`:
+//!   when, on how many processes and threads, how long) is not compared.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -529,6 +530,7 @@ mod tests {
             vessels: None,
             properties: Vec::new(),
             totals: Vec::new(),
+            run: None,
         }
     }
 

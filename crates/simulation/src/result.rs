@@ -40,6 +40,11 @@
 //! with the first interval) gets its array then, and the names, the `zarr.json` of the group,
 //! are replaced by a rename after the arrays.
 //!
+//! The group `run` has no arrays: its attributes are the information of the run
+//! ([`contracts::RunInfo`], [`Simulation::run_info`]), written when the store is made and again
+//! by [`ResultWriter::finish`] after the end, each time by a rename. It names no directory of the
+//! machine, no user and no host.
+//!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
 //!   on. The study's path is an argument of [`ResultWriter::create`] (a [`Simulation`] holds the
@@ -71,6 +76,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, ensure};
+#[cfg(not(target_os = "wasi"))]
+use contracts::RunInfo;
 use contracts::{RESULT_VERSION, ResultField, ResultMeta, ResultTag};
 #[cfg(not(target_os = "wasi"))]
 use mesh::CanonicalTag;
@@ -139,6 +146,8 @@ pub struct ResultWriter {
     times: Vec<f64>,
     /// The index of the output time written next.
     next: usize,
+    /// The study file of the run, which the run information names.
+    study: std::path::PathBuf,
 }
 
 /// An extents array `[T, 2]`, one chunk: the rows are kept here and the chunk is replaced whole
@@ -263,6 +272,8 @@ pub struct ResultData {
     /// `totals/<name>` of each name of the attribute `names` of the group `totals`, in its order;
     /// empty without the group.
     pub totals: Vec<Total>,
+    /// The attributes of the group `run`, if the store has it.
+    pub run: Option<RunInfo>,
 }
 
 /// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
@@ -489,10 +500,12 @@ impl ResultWriter {
         let comm = simulation.mesh().finest().comm();
         let parallel = simulation.parallel();
         let totals = simulation.totals();
+        let run = simulation.run_info(study);
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
             parallel.run(|| {
                 let mut store = Store::create(&out.join(RESULT_STORE), layout, parallel.clone())?;
                 store.write_totals(&totals)?;
+                store.write_run(&run)?;
                 Ok(store)
             })
         });
@@ -501,7 +514,23 @@ impl ResultWriter {
             store,
             times,
             next: 0,
+            study: study.to_path_buf(),
         })
+    }
+
+    /// Writes the run information of `simulation` after its end ([`Simulation::next_output`]
+    /// returned `None`) into the group `run`: the phases of the whole run and when it finished.
+    /// A run which ends early keeps the information of its start. Collective.
+    ///
+    /// Errors (on every process): the store cannot be written.
+    pub fn finish(&mut self, simulation: &Simulation) -> Result<()> {
+        let comm = simulation.mesh().finest().comm();
+        let written = match &self.store {
+            Some(store) => store.write_run(&simulation.run_info(&self.study)),
+            None => Ok(()),
+        };
+        on_every_process(&comm, written.map(|()| None::<()>))?;
+        Ok(())
     }
 
     /// Writes the output time `index` of `simulation`, which is there (the index
@@ -1022,6 +1051,19 @@ impl Store {
             .with_context(|| format!("cannot write {} at {t}", array.path()))
     }
 
+    /// Writes the run information `run` as the attributes of the group `run`, atomically
+    /// ([`replace_json`]).
+    fn write_run(&self, run: &RunInfo) -> Result<()> {
+        replace_json(
+            &self.dir.join("run"),
+            &serde_json::json!({
+                "zarr_format": 3,
+                "node_type": "group",
+                "attributes": run,
+            }),
+        )
+    }
+
     /// Writes the root attributes, the [`ResultMeta`], atomically ([`replace_json`]).
     fn write_meta(&self) -> Result<()> {
         self.meta.check()?;
@@ -1426,6 +1468,12 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         Vec::new()
     };
+    let run = if group("run") {
+        let attributes = Value::Object(Group::open(storage.clone(), "/run")?.attributes().clone());
+        Some(serde_json::from_value(attributes).context("the attributes of the group run")?)
+    } else {
+        None
+    };
     Ok(ResultData {
         meta,
         time,
@@ -1445,6 +1493,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         vessels,
         properties,
         totals,
+        run,
     })
 }
 
