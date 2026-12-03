@@ -935,6 +935,46 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     expect(through).toBeGreaterThan(4000)
   })
 
+  test('an edge on a steep face ends where the clip cuts its face', async ({ page }) => {
+    // the top face seen at a grazing angle from the kept side, cut by the plane x = 376: its edges
+    // along y at x = 375 lie a hair before the clip line, and their lines reach across it on the
+    // face, where the face is removed. On the screen the kept top face ends there (the far edge
+    // of the body, the page beyond it): nothing of a line may show past it.
+    await open(page)
+    await values(page, 'nodal', nodal(fx))
+    // the eye a little above the top face, from the side of x = 0
+    const grazing: Orbit = {
+      target: [L / 2, L / 2, L],
+      yaw: Math.PI - 0.3,
+      pitch: 0.03,
+      distance: DISTANCE,
+    }
+    await look(page, grazing)
+    await clip(page, { axis: 0, position: 376 }, ON)
+    await lines(page, false, [])
+    const bare = await shot(page)
+    await lines(page, true, [])
+    const edged = await shot(page)
+    // the far edge of the kept top face on the screen, its middle 80 %
+    const [a = [0, 0], b = [0, 0]] = await page.evaluate((ps) => window.harness3d.toPx(ps), [
+      [376, 60, L],
+      [376, 540, L],
+    ] as Vec3[])
+    let past = 0
+    let checked = 0
+    for (let x = Math.ceil(Math.min(a[0], b[0])); x <= Math.floor(Math.max(a[0], b[0])); x++) {
+      // the edge's y at the pixel's centre (CSS px are device px here), the page above it
+      const edgeY = a[1] + ((x + 0.5 - a[0]) / (b[0] - a[0])) * (b[1] - a[1])
+      for (let y = Math.floor(edgeY - 6); y + 0.5 < edgeY; y++) {
+        if (!isBackground(rgb(bare, x, y))) continue
+        checked++
+        if (!isBackground(rgb(edged, x, y))) past++
+      }
+    }
+    expect(checked).toBeGreaterThan(1000)
+    expect(past, 'pixels of lines past the far edge of the kept face').toBe(0)
+  })
+
   test('the edges of a wall inside are drawn while its tag is', async ({ page }) => {
     await open(page, wallsUrl)
     await values(page, 'nodal', nodal(fx))

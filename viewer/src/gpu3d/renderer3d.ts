@@ -6,7 +6,8 @@
 // plane, so it shows exactly what the 2D slice shows. Like the 2D renderer it keeps what it draws
 // on the CPU and runs its frames on the shared frame loop (gpu/frame-loop.ts), so that a lost
 // device is recreated and drawn again without the caller doing anything; 4x multisampling smooths
-// the edges, a depth buffer orders the faces.
+// the edges, a depth buffer orders the faces: the surface and the lines on it, then the cut face
+// over them, then the cut's lines on it.
 //
 // The surface is found once per mesh on a worker (boundary.ts `surfaceOf`): the boundary, the
 // walls of the facet tags inside the mesh, the tags of each triangle and the edges. Like the
@@ -722,9 +723,11 @@ class WebGPURenderer3d implements Renderer3d {
         depthStoreOp: 'discard',
       },
     })
+    // the surface and the lines on it, then the cut face over them, then the cut's lines on it
     gpu.pass.encode(pass, frame.surface)
     gpu.edges?.encode(pass, 0, frame.lines)
     gpu.innerEdges?.encode(pass, 0, frame.lines)
+    gpu.pass.encodeCutFace(pass, frame.surface)
     if (at) {
       gpu.cutEdges?.encode(pass, 0, frame.lines)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
@@ -873,12 +876,15 @@ class WebGPURenderer3d implements Renderer3d {
     let clip: SurfaceFrame['clip']
     if (at && this.clip.on) {
       const { axis, position } = at
+      const side = this.clip.flip ? -1 : 1
       clip = {
         axis,
         position: position - c[axis],
-        side: this.clip.flip ? -1 : 1,
+        side,
         tol: planeRule(box.min[axis], box.max[axis], position).tol,
         sign: pictureSign(axis),
+        // the eye on the side the clip removes: the cut face shows
+        seen: (eye(this.camera)[axis] - position) * side > 0,
       }
     }
     const proj = projMatrix(o, aspect, local)

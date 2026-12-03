@@ -1,11 +1,12 @@
 // The lines of the 3D view (shaders/line3d.wgsl): the edges of the boundary surface, of the walls
 // inside the mesh (drawn while one of their tags is) and of the clip plane's cut, and the cut
 // outlines of the tags, in the styles of the 2D lines (gpu/style.ts, gpu/line-pass.ts
-// `LineStyle`). Depth tested against the surface and the cut face without
-// writing depth, drawn a little towards the eye so that they sit on the faces they lie on. A
-// `Line3dLayer` is one set of segments with its styles, each drawn in turn (a dark halo under a
-// coloured core); the segments of a cut are drawn indirectly from the slicer's buffers, those of the
-// surface from its buffers (shared-surface.ts), which the layer does not own.
+// `LineStyle`). The edges are depth tested against the surface without writing depth, drawn a
+// little towards the eye so that they sit on the faces they lie on; the segments of the cut,
+// lifted onto the plane, are drawn over the cut face whatever the depth. A `Line3dLayer` is one
+// set of segments with its styles, each drawn in turn (a dark halo under a coloured core); the
+// segments of a cut are drawn indirectly from the slicer's buffers, those of the surface from its
+// buffers (shared-surface.ts), which the layer does not own.
 import { isOpaque, type LineStyle } from '../gpu/line-pass'
 import { PREMULTIPLIED } from '../gpu/mesh-pass'
 import type { Axis } from '../slice/plane'
@@ -75,10 +76,21 @@ export type Line3dSegments =
 
 export class Line3dPass {
   readonly layout: GPUBindGroupLayout
-  /** Translucent styles: blended with their coverage. */
+  /** Translucent styles of edges: blended with their coverage, depth tested. */
   readonly pipeline: GPURenderPipeline
-  /** Opaque styles: per sample, as they are. */
+  /** Opaque styles of edges: per sample, as they are, depth tested. */
   readonly opaque: GPURenderPipeline
+  /**
+   * The lifted segments, on the cut face, which is in front of whatever is drawn before them:
+   * opaque styles per sample whatever the depth; a translucent style in three draws, whose
+   * picture does not depend on the order of the segments (shaders/line3d.wgsl `fs_max`).
+   */
+  readonly lifted: {
+    opaque: GPURenderPipeline
+    reset: GPURenderPipeline
+    max: GPURenderPipeline
+    colour: GPURenderPipeline
+  }
   /** The bindings a layer has no use for (never read). */
   readonly none: GPUBuffer
 
@@ -102,23 +114,32 @@ export class Line3dPass {
     })
     const module = device.createShaderModule({ label: 'line 3d', code })
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
-    const make = (label: string, entryPoint: string, blend?: GPUBlendState) =>
+    const make = (
+      label: string,
+      entryPoint: string,
+      target: Omit<GPUColorTargetState, 'format'>,
+      depthCompare: GPUCompareFunction = 'less-equal',
+      depthWriteEnabled = false,
+    ) =>
       device.createRenderPipeline({
         label,
         layout,
         vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint, targets: [blend ? { format, blend } : { format }] },
+        fragment: { module, entryPoint, targets: [{ format, ...target }] },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         // on the faces, not hiding each other
-        depthStencil: {
-          format: DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'less-equal',
-        },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled, depthCompare },
         multisample: { count: sampleCount },
       })
-    this.pipeline = make('line 3d', 'fs', PREMULTIPLIED)
-    this.opaque = make('line 3d opaque', 'fs_opaque')
+    this.pipeline = make('line 3d', 'fs', { blend: PREMULTIPLIED })
+    this.opaque = make('line 3d opaque', 'fs_opaque', {})
+    const none = { writeMask: 0 }
+    this.lifted = {
+      opaque: make('line 3d lifted opaque', 'fs_opaque', {}, 'always'),
+      reset: make('line 3d lifted reset', 'fs_reset', none, 'always', true),
+      max: make('line 3d lifted max', 'fs_max', none, 'less', true),
+      colour: make('line 3d lifted', 'fs_max', { blend: PREMULTIPLIED }, 'equal'),
+    }
     this.none = device.createBuffer({
       label: 'line 3d none',
       size: 16,
@@ -145,7 +166,8 @@ export class Line3dLayer {
   private readonly sized: boolean
   private readonly draws: {
     style: LineStyle
-    pipeline: GPURenderPipeline
+    /** Drawn with each in turn. */
+    pipelines: GPURenderPipeline[]
     uniforms: GPUBuffer
     bindGroup: GPUBindGroup
   }[]
@@ -206,7 +228,12 @@ export class Line3dLayer {
           ...bindings.map((buffer, k) => ({ binding: k + 1, resource: { buffer } })),
         ],
       })
-      return { style, pipeline: isOpaque(style) ? pass.opaque : pass.pipeline, uniforms, bindGroup }
+      const pipelines = this.lifted
+        ? isOpaque(style)
+          ? [pass.lifted.opaque]
+          : [pass.lifted.reset, pass.lifted.max, pass.lifted.colour]
+        : [isOpaque(style) ? pass.opaque : pass.pipeline]
+      return { style, pipelines, uniforms, bindGroup }
     })
   }
 
@@ -219,7 +246,7 @@ export class Line3dLayer {
     if (!draw || (!this.lifted && this.count === 0)) return
     if (this.inner && frame.walls === 0) return
     if (this.lifted && !frame.plane) return
-    const { style, pipeline, uniforms, bindGroup } = draw
+    const { style, pipelines, uniforms, bindGroup } = draw
     const { dpr } = frame
     const data = new ArrayBuffer(UNIFORM_BYTES)
     const f = new Float32Array(data)
@@ -255,11 +282,13 @@ export class Line3dLayer {
     u[43] = frame.walls >>> 0
     f.set(frame.invViewProj, 44)
     this.pass.device.queue.writeBuffer(uniforms, 0, data)
-    render.setPipeline(pipeline)
-    render.setBindGroup(0, bindGroup)
-    if (this.indirect) render.drawIndirect(this.indirect, 0)
-    // an edge: a quad on each of its sides
-    else render.draw(12, this.count)
+    for (const pipeline of pipelines) {
+      render.setPipeline(pipeline)
+      render.setBindGroup(0, bindGroup)
+      if (this.indirect) render.drawIndirect(this.indirect, 0)
+      // an edge: a quad on each of its sides
+      else render.draw(12, this.count)
+    }
   }
 
   destroy(): void {

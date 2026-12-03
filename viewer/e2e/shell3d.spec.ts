@@ -1501,15 +1501,17 @@ test.describe('the 3D view at 1e5 um', () => {
 
   test('edges behind the front faces stay hidden at the overview', async ({ page }, testInfo) => {
     // the block with a cavity under its top layer of cubes, 2,500 um below the top face, against
-    // the whole block: the cavity's floor and walls face the eye, behind the top face, and
-    // nothing of them (their edges) may show through where the cavity lies on the screen, with
-    // the clip off and with the cut above the cavity. Outside it the pictures may differ by a
-    // unit where the cut's translucent lines cross: the two meshes number their tetrahedra
-    // otherwise, so that the GPU's slice appends the cut's segments in another order, and the
-    // crossings blend in another order.
+    // the whole block: the cavity's floor and walls face the eye, behind the top face or the cut
+    // face, and nothing of them (their faces, their edges) may show through: with the clip off,
+    // with the cut above the cavity, and with the cut 1 um above its top, where the cavity's walls
+    // end within the lift of their lines from the cut face. The two pictures are the same, to the
+    // last bit: the two meshes number their tetrahedra otherwise, so that the GPU's slice appends
+    // the cut's segments in another order (as no two slices keep one), which the lines of the cut
+    // do not show.
     for (const [query, scene] of [
       ['&clip=off', '3d:off'],
       ['&slice=z:18000', scene3d('z:18000')],
+      ['&slice=z:17501', scene3d('z:17501')],
     ] as const) {
       await open3d(page, solidUrl, query, scene)
       const solid = await shot3d(page)
@@ -1517,21 +1519,16 @@ test.describe('the 3D view at 1e5 um', () => {
       await open3d(page, hollowUrl, query, scene)
       expect(await settled(page)).toBe(cam)
       const hollow = await shot3d(page)
-      // the cavity's box on the screen, px of the canvas
-      const o = orbitOf(cam)
-      const [x0, x1, y0, y1] = footprint(o, solid.width, solid.height, CAVITY_UM)
       let differ = 0
-      for (let y = Math.max(0, y0); y <= Math.min(solid.height - 1, y1); y++) {
-        for (let x = Math.max(0, x0); x <= Math.min(solid.width - 1, x1); x++) {
-          if (diffAt(solid, hollow, 4 * (y * solid.width + x)) > 2) differ++
-        }
+      for (let k = 0; k < solid.data.length; k += 4) {
+        if (diffAt(solid, hollow, k) > 0) differ++
       }
       if (differ > 0) {
         const name = scene.replaceAll(':', '-')
         await writeFile(testInfo.outputPath(`solid-${name}.png`), PNG.sync.write(solid))
         await writeFile(testInfo.outputPath(`hollow-${name}.png`), PNG.sync.write(hollow))
       }
-      expect(differ, `pixels of the cavity through the top face, ${query}`).toBe(0)
+      expect(differ, `pixels which differ, ${query}`).toBe(0)
     }
   })
 
@@ -1574,35 +1571,11 @@ test.describe('the 3D view at 1e5 um', () => {
   })
 })
 
-/** The cavity of `CAVITY`, um. */
-const CAVITY_UM: Box3 = {
-  min: [0, 1, 2].map((a) => (CAVITY.from[a as 0] * LAYERED.side) / LAYERED.n) as Vec3,
-  max: [0, 1, 2].map((a) => (CAVITY.to[a as 0] * LAYERED.side) / LAYERED.n) as Vec3,
-}
-
 /** The px of a canvas `width` x `height` where the point `p` (um) is drawn under the orbit `o`. */
 function canvasPx(o: Orbit, width: number, height: number, p: Vec3): [number, number] {
   const q = project(o, width / height, p)
   if (!q) throw new Error('behind the eye')
   return [((q[0] + 1) / 2) * width, ((1 - q[1]) / 2) * height]
-}
-
-/** The px of the canvas the box `box` covers under the orbit `o`: x from, to, y from, to. */
-function footprint(
-  o: Orbit,
-  width: number,
-  height: number,
-  box: Box3,
-): [number, number, number, number] {
-  const px = corners(box).map((p) => canvasPx(o, width, height, p))
-  const xs = px.map(([x]) => x)
-  const ys = px.map(([, y]) => y)
-  return [
-    Math.floor(Math.min(...xs)),
-    Math.ceil(Math.max(...xs)),
-    Math.floor(Math.min(...ys)),
-    Math.ceil(Math.max(...ys)),
-  ]
 }
 
 /** The largest difference of a channel of two pictures at the byte `k` of a pixel. */
