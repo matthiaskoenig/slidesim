@@ -1860,21 +1860,19 @@ test.describe('the iso mode', () => {
   }
 
   /**
-   * The pixels of `a` and `b` which differ inside the mesh: those whose 5 x 5 neighbours are all
-   * covered in `b` (not the background). Not 3 x 3: the outline, a line of the mesh's edge, may
-   * touch a second pixel faintly (SwiftShader on hu-gpu: 234 to 245 beside a background of 246),
-   * and the pixel next to it is then of the outline, not inside.
+   * The pixels of `a` and `b` which differ inside the mesh: those whose 3 x 3 neighbours are all
+   * covered in `b` (not the background).
    */
   function differInside(a: PNG, b: PNG): number {
     const at = (x: number, y: number) => 4 * (y * b.width + x)
     const bg = b.data.subarray(0, 3).join()
     const isBg = (x: number, y: number) => b.data.subarray(at(x, y), at(x, y) + 3).join() === bg
     let n = 0
-    for (let y = 2; y < b.height - 2; y++) {
-      for (let x = 2; x < b.width - 2; x++) {
+    for (let y = 1; y < b.height - 1; y++) {
+      for (let x = 1; x < b.width - 1; x++) {
         let inside = true
-        for (let dy = -2; dy <= 2 && inside; dy++) {
-          for (let dx = -2; dx <= 2 && inside; dx++) inside = !isBg(x + dx, y + dy)
+        for (let dy = -1; dy <= 1 && inside; dy++) {
+          for (let dx = -1; dx <= 1 && inside; dx++) inside = !isBg(x + dx, y + dy)
         }
         const k = at(x, y)
         if (inside && !a.data.subarray(k, k + 3).equals(b.data.subarray(k, k + 3))) n++
