@@ -5,8 +5,8 @@
   entered, which fix it). In the iso mode of the 3D view (`iso` given) the levels of the
   iso-surfaces too: a mark on the bar at each level drawn, and a field for each of the three
   (iso.ts: by default taken at 25, 50 and 75 % of the values at the time shown, then values as
-  an entered one; emptied, off), in fixed point; and for cell values (`averaged`) that the
-  iso-surfaces are of their average at the vertices.
+  an entered one; emptied, off), in fixed point. For cell values drawn as iso-surfaces or as the
+  volume (`averaged`), that they are of their average at the vertices.
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
@@ -25,8 +25,11 @@ const props = defineProps<{
   note: string
   /** The iso levels of the panel, in the iso mode; none: not in it. */
   iso?: readonly IsoSlot[] | undefined
-  /** The iso-surfaces are of cell values averaged to the vertices. */
-  averaged?: boolean
+  /**
+   * What is drawn of cell values averaged to the vertices (`the iso-surfaces`, `the volume`);
+   * none: the values as they are.
+   */
+  averaged?: string | undefined
 }>()
 
 const emit = defineEmits<{
@@ -167,7 +170,7 @@ function commit(): void {
       <span class="tick-hi">{{ hi }}</span>
     </div>
     <p v-if="note" class="note">{{ note }}</p>
-    <p v-if="iso && averaged" class="note">Averaged to the vertices for the iso-surfaces</p>
+    <p v-if="averaged" class="note">Averaged to the vertices for {{ averaged }}</p>
     <div class="range-body">
       <select
         class="input mode"

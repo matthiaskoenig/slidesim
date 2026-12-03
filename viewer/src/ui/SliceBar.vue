@@ -42,6 +42,7 @@ const side = defineModel<Side>('side', { default: 'below' })
 const MODES: { value: Mode3d; label: string }[] = [
   { value: 'cutaway', label: 'Cutaway' },
   { value: 'iso', label: 'Iso-surfaces' },
+  { value: 'volume', label: 'Volume' },
 ]
 /** The plane's controls rest: the 3D view without its clip. */
 const resting = computed(() => view.value === '3d' && !clip.value)

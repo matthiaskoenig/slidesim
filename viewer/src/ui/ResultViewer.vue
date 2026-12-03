@@ -882,6 +882,59 @@ function noIsoNote(p: Panel): string {
   return `No iso-surface of ${labelOf(p.key)} at ${at}: ${which} lie between ${a ?? ''} and ${b ?? ''}.`
 }
 
+/** The span of the field of each panel's cloud in the volume mode, of the values it is of. */
+const volumeSpans = shallowRef<
+  Record<string, { values: Float64Array; extent: [number, number] | undefined } | undefined>
+>({})
+watch(
+  () =>
+    is3d.value && mode.value === 'volume'
+      ? panels.value.map((p) => [p.key, p.meshValues] as const)
+      : [],
+  (wanted) => {
+    for (const [key, values] of wanted) {
+      if (!values || volumeSpans.value[key]?.values === values.data) continue
+      void spanOf(values).then(
+        (extent) => {
+          volumeSpans.value = { ...volumeSpans.value, [key]: { values: values.data, extent } }
+        },
+        () => undefined,
+      )
+    }
+  },
+  { immediate: true },
+)
+watch(selected, () => {
+  const keys = new Set(panelKeys())
+  volumeSpans.value = Object.fromEntries(
+    Object.entries(volumeSpans.value).filter(([key]) => keys.has(key)),
+  )
+})
+/**
+ * Why panel `p` draws no cloud in the volume mode, when the values it has at the time shown lie
+ * at or below the low end of its colour range (where the cloud is clear): `No cloud of S at 16
+ * min: its values lie at or below 0.20 mM, the low end of the colour range.` (`averaged to the
+ * vertices` for cell values); else ''.
+ */
+function noCloudNote(p: Panel): string {
+  const frame = p.frame
+  const values = p.meshValues
+  if (!is3d.value || mode.value !== 'volume' || !frame || !values) return ''
+  const span = volumeSpans.value[p.key]
+  const extent = span?.values === values.data ? span.extent : undefined
+  if (!extent) return ''
+  const [lo, hi] = p.range
+  // a range of no width puts its value in the middle (the cloud's shader)
+  if (hi > lo ? extent[1] > lo : extent[1] >= lo) return ''
+  const at = formatTime(source.times[frame.t] ?? 0, unit)
+  const which = values.kind === 'nodal' ? 'its values' : 'its values averaged to the vertices'
+  const below = hi > lo ? 'at or below' : 'below'
+  return (
+    `No cloud of ${labelOf(p.key)} at ${at}: ${which} lie ${below} ` +
+    `${formatQuantity(lo, unitsOf(p.key))}, the low end of the colour range.`
+  )
+}
+
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)
 const labelOf = (key: string) => optionOf(key)?.id ?? ''
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
@@ -1122,7 +1175,8 @@ const stageErrors = computed(() => {
 const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
- * of the panels which tell it when others do not; and why a panel draws no iso-surface.
+ * of the panels which tell it when others do not; and why a panel draws no iso-surface or no
+ * cloud.
  */
 const panelNotices = computed(() => {
   if (!is3d.value) return []
@@ -1137,7 +1191,8 @@ const panelNotices = computed(() => {
         'its legend.',
     ]
   })
-  return [...told, ...panels.value.map(noIsoNote).filter(Boolean), ...failed]
+  const none = panels.value.flatMap((p) => [noIsoNote(p), noCloudNote(p)]).filter(Boolean)
+  return [...told, ...none, ...failed]
 })
 
 const T = source.times.length
@@ -1182,6 +1237,17 @@ const view3dWords = computed(() =>
     : 'in 3D',
 )
 
+/** What the mode of the 3D view draws of cell values averaged to the vertices; none: as they are. */
+const averagedFor = computed(() =>
+  !is3d.value
+    ? undefined
+    : mode.value === 'iso'
+      ? 'the iso-surfaces'
+      : mode.value === 'volume'
+        ? 'the volume'
+        : undefined,
+)
+
 /** The iso-surfaces of a panel in words, in the iso mode: `, iso-surfaces at 1, 2 and 3 mM`. */
 function isoWords(p: Panel): string {
   if (mode.value !== 'iso') return ''
@@ -1206,9 +1272,10 @@ function describe(p: Panel): string {
     if (!p.frame) return `The mesh of ${title.value} ${view3dWords.value}`
     const [lo, hi] = p.range
     const u = unitsOf(p.key)
-    const none = noIsoNote(p)
+    const none = noIsoNote(p) || noCloudNote(p)
+    const volume = mode.value === 'volume' ? ', as a cloud' : ''
     return (
-      `${readable(name)} ${view3dWords.value}${isoWords(p)}, at ${timeShown.value}, ` +
+      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume}, at ${timeShown.value}, ` +
       `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
       (none ? `. ${none}` : '')
     )
@@ -1292,6 +1359,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
+      :lines-off="is3d && mode === 'volume' ? 'The volume mode draws no lines.' : undefined"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
       @fit="fitView"
     />
@@ -1431,10 +1499,14 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :units="unitsOf(p.key)"
           :note="p.rangeNote"
           :iso="is3d && mode === 'iso' ? slotsOf(p.key) : undefined"
-          :averaged="p.layer.kind === 'cells'"
+          :averaged="p.layer.kind === 'cells' ? averagedFor : undefined"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
-        <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
+        <ul
+          v-if="tagsShown.length && !(is3d && mode === 'volume')"
+          class="tags"
+          aria-label="Outlines"
+        >
           <li v-for="name in tagsShown" :key="name">
             <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
           </li>

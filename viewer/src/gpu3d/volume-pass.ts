@@ -9,7 +9,7 @@
 //   thread per voxel, which reads its tetrahedron and that one's coordinates and values (a gather:
 //   no two threads write a voxel, the same bits every time).
 //
-// For the ray march (Task 9), which samples a pass's texture:
+// For the ray march (volume-draw.ts), which samples a pass's texture:
 // - `texture`: r32float, `grid` texels (`gridFor(box, maxBytes, panels)`), texel `(i, j, k)` the
 //   value at the centre of voxel `(i, j, k)` of the box `slicer.lowest` to `slicer.highest`:
 //   `lowest + (i + 0.5, j + 0.5, k + 0.5) * (highest - lowest) / grid` um (texture coordinates 0

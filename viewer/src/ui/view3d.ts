@@ -1,9 +1,9 @@
 // The view of a 3D result and its state in the page's URL: `view=3d` (the 3D view; else the 2D
-// slice), `mode=cutaway|iso` (the mode of the 3D view; another falls back to the cutaway, said),
-// the camera `cam=` (orbit.ts `formatOrbit`), `clip=on|off` and the side of the plane the clip
-// keeps, `side=below|above`. The plane of the clip is the slice's (`slice=`); the levels of the
-// iso mode, `iso=`, are iso.ts's. A value which is none of these is shown as the default, with a
-// note which says so.
+// slice), `mode=cutaway|iso|volume` (the mode of the 3D view; another falls back to the cutaway,
+// said), the camera `cam=` (orbit.ts `formatOrbit`), `clip=on|off` and the side of the plane the
+// clip keeps, `side=below|above`. The plane of the clip is the slice's (`slice=`); the levels of
+// the iso mode, `iso=`, are iso.ts's. A value which is none of these is shown as the default,
+// with a note which says so.
 import type { Mode3d } from '../gpu3d/renderer3d'
 import type { Vec3 } from '../gpu3d/orbit'
 import { formatSlice, type Box3, type SlicePlane } from '../slice/plane'
@@ -14,8 +14,8 @@ export type View = '2d' | '3d'
 /** The side of the plane the clip keeps. */
 export type Side = 'below' | 'above'
 
-/** The modes the 3D view has (the volume comes with a later view). */
-export const MODES_3D: readonly Mode3d[] = ['cutaway', 'iso']
+/** The modes the 3D view has. */
+export const MODES_3D: readonly Mode3d[] = ['cutaway', 'iso', 'volume']
 
 /** A value of the URL as the view takes it, and what to say when it is not one it knows. */
 export interface Parsed<T> {

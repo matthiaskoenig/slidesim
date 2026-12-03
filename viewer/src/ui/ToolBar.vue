@@ -3,7 +3,8 @@
   another variable in place, its button removes it (not the last one), and the Add menu adds a
   panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
   opacity of the mesh's colours and the lines over it
-  (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
+  (edges, the outlines of the tags; disabled, saying why, where the view draws none: `linesOff`),
+  the same in every panel, a fit of the view, and, under a
   result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
   a row of its own. The colormap and the range of each panel are in its legend.
 -->
@@ -19,6 +20,8 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** Why the view draws no lines now (the volume mode of the 3D view); none: it draws them. */
+  linesOff?: string | undefined
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
@@ -280,17 +283,23 @@ function toggleTag(name: string, on: boolean): void {
         <span class="slider-value">{{ percent(opacity) }}</span>
       </span>
     </label>
-    <div class="control control-lines">
+    <div
+      class="control control-lines"
+      :class="{ off: linesOff !== undefined }"
+      :title="linesOff"
+      :aria-description="linesOff"
+    >
       <span class="label">Lines</span>
       <div class="checks">
         <label class="check">
-          <input v-model="edges" type="checkbox" />
+          <input v-model="edges" type="checkbox" :disabled="linesOff !== undefined" />
           <span>Edges</span>
         </label>
         <label v-for="name in tagNames" :key="name" class="check">
           <input
             type="checkbox"
             :checked="tags.includes(name)"
+            :disabled="linesOff !== undefined"
             @change="toggleTag(name, ($event.target as HTMLInputElement).checked)"
           />
           <span class="swatch" :style="{ background: swatch(name) }"></span>
@@ -568,6 +577,12 @@ function toggleTag(name: string, on: boolean): void {
 
 .check input {
   margin: 0;
+}
+
+/* the lines of a view which draws none: their choices kept, dimmed */
+.control-lines.off .label,
+.control-lines.off .check {
+  opacity: 0.5;
 }
 
 .slide-name {

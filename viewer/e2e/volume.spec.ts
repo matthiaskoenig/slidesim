@@ -15,8 +15,15 @@ import { box3 } from '../src/slice/plane'
 
 /** Where the harness fetches the mesh (`MESH_URL` of harness/volume.ts). */
 const MESH_URL = '/volume-mesh.bin'
-/** The texture is r32float: the field within f32 of its values (up to 3600) and coordinates. */
-const VALUE_TOL = 2e-3
+/**
+ * The texture is r32float: the field within f32 of its values and coordinates, a millionth of its
+ * largest magnitude (the f32 interpolation of the barycentric weights is good to a few 1e-7).
+ */
+function tolerance(values: Float32Array | Float64Array): number {
+  let largest = 0
+  for (const v of values) if (Number.isFinite(v)) largest = Math.max(largest, Math.abs(v))
+  return 1e-6 * largest
+}
 
 type Grid = [number, number, number]
 
@@ -63,9 +70,10 @@ function resampled(page: Page, nodal: Float64Array, panel = 0): Promise<number[]
   return page.evaluate(([v, p]) => window.volume.resample(v, p), [[...nodal], panel] as const)
 }
 
-/** `texture` is `cpu` (NaN: missing) within `VALUE_TOL`; the missing voxels. */
+/** `texture` is `cpu` (NaN: missing) within the `tolerance` of its values; the missing voxels. */
 function expectCpu(texture: number[], cpu: Float32Array): number {
   expect(texture.length).toBe(cpu.length)
+  const tol = tolerance(cpu)
   let missing = 0
   for (let v = 0; v < cpu.length; v++) {
     const value = texture[v] ?? NaN
@@ -73,7 +81,7 @@ function expectCpu(texture: number[], cpu: Float32Array): number {
       expect(value, `voxel ${String(v)}`).toBeLessThan(MISSING_BELOW)
       missing++
     } else {
-      expect(Math.abs(value - (cpu[v] ?? NaN)), `voxel ${String(v)}`).toBeLessThan(VALUE_TOL)
+      expect(Math.abs(value - (cpu[v] ?? NaN)), `voxel ${String(v)}`).toBeLessThanOrEqual(tol)
     }
   }
   return missing
@@ -89,9 +97,11 @@ test('the texture of a linear field matches the field at its samples', async ({ 
   const grid: Grid = [23, 19, 11]
   await load(page, mesh, grid)
   const S = (x: number, y: number, z: number) => box3dField('S', x, y, z, 0) * 1000
-  const texture = await resampled(page, fieldOf(mesh.vertices, S))
-  const cpu = resample(mesh, fieldOf(mesh.vertices, S), grid)
+  const field = fieldOf(mesh.vertices, S)
+  const texture = await resampled(page, field)
+  const cpu = resample(mesh, field, grid)
   const box = box3(mesh.vertices)
+  const tol = tolerance(field)
   expect(texture.length).toBe(23 * 19 * 11)
   let inside = 0
   let outside = 0
@@ -105,7 +115,7 @@ test('the texture of a linear field matches the field at its samples', async ({ 
           outside++
         } else {
           const expected = S(...voxelCentre(box, grid, i, j, k))
-          expect(Math.abs(value - expected), `voxel ${String([i, j, k])}`).toBeLessThan(VALUE_TOL)
+          expect(Math.abs(value - expected), `voxel ${String([i, j, k])}`).toBeLessThanOrEqual(tol)
           inside++
         }
       }
@@ -167,7 +177,8 @@ test('panels on one grid keep their own fields', async ({ page }) => {
   await load(page, mesh, grid, 3)
   const S = fieldOf(mesh.vertices, (x, y, z) => box3dField('S', x, y, z, 0))
   const P = fieldOf(mesh.vertices, (x, y, z) => box3dField('P', x, y, z, 0))
-  const Q = fieldOf(mesh.vertices, (x, y, z) => (y > 400 ? NaN : (x * y) / 1000 - z / 10))
+  // up to 3.6e5: the tolerance follows the field
+  const Q = fieldOf(mesh.vertices, (x, y, z) => (y > 400 ? NaN : x * y - 100 * z))
   await resampled(page, S, 0)
   await resampled(page, P, 1)
   await resampled(page, Q, 2)
@@ -217,12 +228,14 @@ test('a new field replaces the last', async ({ page }) => {
   const P = (x: number, y: number, z: number) => box3dField('P', x, y, z, 0)
   const missingSlab = fieldOf(mesh.vertices, (x, y, z) => (z > 300 ? NaN : x + y + z))
   await resampled(page, missingSlab)
-  const texture = await resampled(page, fieldOf(mesh.vertices, P))
+  const field = fieldOf(mesh.vertices, P)
+  const texture = await resampled(page, field)
   const box = box3(mesh.vertices)
+  const tol = tolerance(field)
   for (let v = 0; v < texture.length; v++) {
     const [i, j, k] = [v % 7, Math.floor(v / 7) % 6, Math.floor(v / 42)]
-    expect(Math.abs((texture[v] ?? NaN) - P(...voxelCentre(box, grid, i, j, k)))).toBeLessThan(
-      VALUE_TOL,
-    )
+    expect(
+      Math.abs((texture[v] ?? NaN) - P(...voxelCentre(box, grid, i, j, k))),
+    ).toBeLessThanOrEqual(tol)
   }
 })

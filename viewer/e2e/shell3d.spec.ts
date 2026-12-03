@@ -33,6 +33,7 @@ import {
 import { HEADLIGHT, tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
 import { vertexAverage } from '../src/gpu3d/average'
+import { gridFor, TARGET_MARGIN, VOLUME_BUDGET, volumeBytes } from '../src/gpu3d/resample'
 import { tetLocator } from '../src/slice/locate3d'
 import { distinctDigits, formatQuantity } from '../src/ui/format'
 import { DEFAULT_ISO, takeLevels, valuesExtent } from '../src/ui/iso'
@@ -64,6 +65,8 @@ let solidUrl: string
 let hollowUrl: string
 /** The box with one hot cell (10, the others 0), near its centre. */
 let hotUrl: string
+/** The box whose fields are uniform at each time: 0, then 1. */
+let lowUrl: string
 /** The tetrahedron of the hot cell: the one whose centroid is nearest the box's centre. */
 const HOT = (() => {
   let [best, distance] = [0, Infinity]
@@ -109,6 +112,14 @@ test.beforeAll(async () => {
     cellValue: (c) => (c === HOT ? 10 : 0),
   })
   hotUrl = `${server.url}hot/result.zarr`
+  // uniform at each time: 0 at the first, 1 at the second
+  await fixtureBox3d(join(dir, 'low'), {
+    n: BOX_N,
+    times: [0, 60],
+    written: 2,
+    field: (_id, _x, _y, _z, t) => t,
+  })
+  lowUrl = `${server.url}low/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -975,9 +986,9 @@ test.describe('the 3D view', () => {
   })
 
   test('a mode not known falls back to the cutaway', async ({ page }) => {
-    await open3d(page, boxUrl, '&mode=volume')
+    await open3d(page, boxUrl, '&mode=cloud')
     await expect(page.locator('.stage-notices')).toContainText(
-      'The 3D mode volume is not known: the cutaway is shown.',
+      'The 3D mode cloud is not known: the cutaway is shown.',
     )
     expect(param(page, 'mode')).toBe('cutaway')
   })
@@ -1363,7 +1374,7 @@ test.describe('the 3D view', () => {
   })
 
   test('values of the URL the view does not know are said and rewritten', async ({ page }) => {
-    await open(page, boxUrl, '&view=4d&mode=volume&clip=maybe&side=left&cam=abc')
+    await open(page, boxUrl, '&view=4d&mode=cloud&clip=maybe&side=left&cam=abc')
     // told, not alerted: in a region of the status, no alert
     const notes = page.locator('.stage-notices .stage-notice')
     await expect(page.locator('.stage-notices')).toHaveAttribute('role', 'status')
@@ -1371,7 +1382,7 @@ test.describe('the 3D view', () => {
     await expect(page.getByRole('alert')).toHaveCount(0)
     for (const text of [
       'The view 4d is not known: the 2D slice is shown.',
-      'The 3D mode volume is not known: the cutaway is shown.',
+      'The 3D mode cloud is not known: the cutaway is shown.',
       'The clip maybe is neither on nor off: the clip is on.',
       'The side left is neither below nor above: the side below is kept.',
       'The camera abc is not one: the default view is shown.',
@@ -1387,10 +1398,10 @@ test.describe('the 3D view', () => {
     await viewRadio(page, '3D view').click()
     await drawn(page, ['field:S'], 0, scene3d('z:300'))
     await expect(notes.filter({ hasText: 'The view 4d' })).toHaveCount(0)
-    await expect(notes.filter({ hasText: 'The 3D mode volume' })).toHaveCount(1)
+    await expect(notes.filter({ hasText: 'The 3D mode cloud' })).toHaveCount(1)
     // the 2D view with a mode it does not know says so too
-    await open(page, boxUrl, '&view=2d&mode=volume')
-    await expect(notes).toHaveText(['The 3D mode volume is not known: the cutaway is shown.'])
+    await open(page, boxUrl, '&view=2d&mode=cloud')
+    await expect(notes).toHaveText(['The 3D mode cloud is not known: the cutaway is shown.'])
     expect(param(page, 'mode')).toBe('cutaway')
   })
 
@@ -2169,5 +2180,184 @@ test.describe('the iso mode', () => {
     await expect.poll(async () => covered(await shot3d(page, 1))).toBeGreaterThan(0.05)
     await modeSelect(page).selectOption('cutaway')
     await expect(averaged(page, 1)).toHaveCount(0)
+    // and the volume of the average
+    await modeSelect(page).selectOption('volume')
+    await expect(averaged(page, 1)).toHaveText('Averaged to the vertices for the volume')
+    await expect(averaged(page, 0)).toHaveCount(0)
+  })
+})
+
+test.describe('the volume mode', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  const modeSelect = (page: Page) => page.getByRole('combobox', { name: '3D mode' })
+  const opacitySlider = (page: Page) => page.getByLabel('Opacity')
+
+  /** Panel `panel`'s canvas below the notes over it (and their shadow). */
+  async function belowNotes(page: Page, panel = 0): Promise<PNG> {
+    const notes = await page.locator('.stage-notices').boundingBox()
+    const canvas = await page.locator(CANVAS3D).nth(panel).boundingBox()
+    const shown = (await page.locator('.stage-notice').count()) > 0
+    const below = shown
+      ? Math.ceil((notes?.y ?? 0) + (notes?.height ?? 0) - (canvas?.y ?? 0)) + 4
+      : 0
+    const png = await shot3d(page, panel)
+    const rows = new PNG({ width: png.width, height: png.height - below })
+    png.data.copy(rows.data, 0, 4 * below * png.width)
+    return rows
+  }
+
+  /** The mean of the largest difference of a pixel's channels from the background. */
+  function ink(png: PNG): number {
+    const bg = [...png.data.subarray(0, 3)]
+    let sum = 0
+    for (let k = 0; k < png.data.length; k += 4) {
+      sum += Math.max(...[0, 1, 2].map((c) => Math.abs((png.data[k + c] ?? 0) - (bg[c] ?? 0))))
+    }
+    return sum / (png.width * png.height)
+  }
+
+  /** Waits until every panel drew the volume mode, and nothing loads. */
+  async function volumeDrawn(page: Page): Promise<void> {
+    const panels = page.locator('.mesh-view3d')
+    for (let k = 0; k < (await panels.count()); k++) {
+      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume')
+    }
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+  }
+
+  /** The grids of the volume on the GPU now (shared-volume.ts `volumeStats`). */
+  function grids(page: Page): Promise<{ grid: number[]; panels: number; bytes: number }[]> {
+    return page.evaluate(async () => {
+      const path = '/src/gpu3d/shared-volume.ts'
+      const module = (await import(path)) as typeof import('../src/gpu3d/shared-volume')
+      return module.volumeStats().grids
+    })
+  }
+
+  test('the menu opens the volume, in the address, which draws no lines', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    const edges = page.getByRole('checkbox', { name: 'Edges' })
+    await expect(edges).toBeEnabled()
+    await expect(page.getByRole('list', { name: 'Outlines' })).toBeVisible()
+    await modeSelect(page).selectOption('volume')
+    expect(param(page, 'mode')).toBe('volume')
+    await volumeDrawn(page)
+    await expect(page.locator(CANVAS3D)).toHaveAttribute(
+      'aria-label',
+      /^S in 3D, cut at z = 300\.0 µm, as a cloud, at 0\ss, viridis from /,
+    )
+    expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
+    // the lines' choices kept, but not drawn: disabled, and said why
+    await expect(edges).toBeDisabled()
+    await expect(edges).toBeChecked()
+    await expect(page.getByRole('checkbox', { name: 'portal wall' })).toBeDisabled()
+    await expect(page.locator('.control-lines')).toHaveAttribute(
+      'title',
+      'The volume mode draws no lines.',
+    )
+    await expect(page.getByRole('list', { name: 'Outlines' })).toHaveCount(0)
+    // the address opens it again
+    const shown = await shot3d(page)
+    await page.reload()
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    await drawn(page, ['field:S'], 0, scene3d('z:300'), 20_000)
+    await expect(modeSelect(page)).toHaveValue('volume')
+    await volumeDrawn(page)
+    expect(differ(await shot3d(page), shown)).toBe(false)
+    await modeSelect(page).selectOption('cutaway')
+    await expect(edges).toBeEnabled()
+  })
+
+  test('a uniform low field is transparent', async ({ page }) => {
+    await open3d(page, lowUrl, '&mode=volume&clip=off', '3d:off')
+    // S is 0 everywhere at 0 s, the low end of its range (0 to 1, of both times)
+    const note = page.locator('.stage-notices')
+    await expect(note).toContainText(
+      /^No cloud of S at 0\ss: its values lie at or below 0(\.0+)?\smM, the low end of the colour range\.$/,
+    )
+    await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', /\. No cloud of S at 0\ss/)
+    expect(covered(await belowNotes(page))).toBe(0)
+    // at 60 s it is 1 everywhere, the high end: the whole box
+    await page.getByRole('slider', { name: 'Time' }).fill('1')
+    await drawn(page, ['field:S'], 1, '3d:off')
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
+    expect(covered(await belowNotes(page))).toBeGreaterThan(0.2)
+  })
+
+  test('the clip plane cuts the cloud', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&mode=volume&clip=off`, '3d:off')
+    const whole = await shot3d(page)
+    const o = orbitOf(FROM_ABOVE)
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    /** Whether the pixels of the points of the box at x are all the page, or none of them. */
+    const page0 = async (png: PNG, xs: number[]): Promise<boolean[]> => {
+      const out: boolean[] = []
+      for (const x of xs) {
+        for (const y of [100, 300, 500]) {
+          const [px, py] = await toPage(page, o, [x, y, 300])
+          const k =
+            4 * (Math.floor(py - (rect?.y ?? 0)) * png.width + Math.floor(px - (rect?.x ?? 0)))
+          out.push(png.data.subarray(k, k + 3).join() === png.data.subarray(0, 3).join())
+        }
+      }
+      return out
+    }
+    expect(await page0(whole, [100, 500])).toEqual(Array<boolean>(6).fill(false))
+    // the clip at x = 300 keeps the side below: the rays of x > 300 cross nothing
+    await clipBox(page).check()
+    await axisButton(page, 'x').click()
+    await sliceField(page).fill('300')
+    await sliceField(page).press('Enter')
+    await drawn(page, ['field:S'], 0, scene3d('x:300'))
+    const below = await shot3d(page)
+    expect(await page0(below, [100, 150])).toEqual(Array<boolean>(6).fill(false))
+    expect(await page0(below, [450, 500])).toEqual(Array<boolean>(6).fill(true))
+    // flipped: the other side
+    await flipButton(page).click()
+    await drawn(page, ['field:S'], 0, scene3d('x:300', 'above'))
+    const above = await shot3d(page)
+    expect(await page0(above, [100, 150])).toEqual(Array<boolean>(6).fill(true))
+    expect(await page0(above, [450, 500])).toEqual(Array<boolean>(6).fill(false))
+  })
+
+  test('the opacity slider scales the cloud', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&mode=volume&clip=off`, '3d:off')
+    const full = await shot3d(page)
+    let last = ink(full)
+    for (const value of ['0.3', '0.05']) {
+      const before = await shot3d(page)
+      await opacitySlider(page).fill(value)
+      await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /opacity:0\.\d+ /)
+      await expect.poll(async () => differ(await shot3d(page), before)).toBe(true)
+      const now = ink(await shot3d(page))
+      expect(now, value).toBeLessThan(last)
+      last = now
+    }
+    expect(last).toBeGreaterThan(0)
+    await opacitySlider(page).fill('0')
+    await expect.poll(async () => covered(await shot3d(page))).toBe(0)
+  })
+
+  test('the panels share one grid of the volume, within its memory', async ({ page }) => {
+    await open3d(page, boxUrl, '&vars=S,P&mode=volume', scene3d('z:300'), ['field:S', 'field:P'])
+    const two = gridFor(BOX_BOUNDS, VOLUME_BUDGET, 2)
+    await expect
+      .poll(() => grids(page))
+      .toEqual([{ grid: two, panels: 2, bytes: volumeBytes(two, 2) }])
+    expect(volumeBytes(two, 2)).toBeLessThanOrEqual(VOLUME_BUDGET - TARGET_MARGIN)
+    for (const panel of [0, 1]) expect(covered(await shot3d(page, panel))).toBeGreaterThan(0.1)
+    // P gone: a grid of more voxels for S alone, drawn again
+    await page.getByRole('button', { name: 'Remove P' }).click()
+    await drawn(page, ['field:S'], 0, scene3d('z:300'))
+    const one = gridFor(BOX_BOUNDS, VOLUME_BUDGET, 1)
+    expect(one[0]).toBeGreaterThan(two[0])
+    await expect
+      .poll(() => grids(page))
+      .toEqual([{ grid: one, panels: 1, bytes: volumeBytes(one, 1) }])
+    await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.1)
+    // another mode frees it
+    await modeSelect(page).selectOption('cutaway')
+    await expect.poll(() => grids(page)).toEqual([])
   })
 })

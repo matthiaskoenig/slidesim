@@ -13,8 +13,10 @@ import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import type { ValueKind } from '../src/gpu/renderer'
 import { HEADLIGHT, tagColour, tagNamesOf } from '../src/gpu/style'
+import { vertexAverage } from '../src/gpu3d/average'
 import { defaultOrbit, eye, type Orbit, type Vec3 } from '../src/gpu3d/orbit'
 import type { Clip, Mode3d } from '../src/gpu3d/renderer3d'
+import { gridFor, TARGET_MARGIN, VOLUME_BUDGET } from '../src/gpu3d/resample'
 import { box3, type Axis, type SlicePlane } from '../src/slice/plane'
 import { planeAxes, sliceTets } from '../src/slice/slice'
 import { openZarrResult } from '../src/source/zarr'
@@ -1418,5 +1420,255 @@ test.describe('the 3D renderer: iso-surfaces', () => {
     expect((await page.evaluate(() => window.harness3d.notice())).text).not.toBe('')
     await mode(page, 'cutaway', [555.5])
     expect((await page.evaluate(() => window.harness3d.notice())).text).toBe('')
+  })
+})
+
+test.describe('the 3D renderer: the volume', () => {
+  /** The mode, drawn. */
+  function mode(page: Page, m: Mode3d): Promise<void> {
+    return page.evaluate((a) => window.harness3d.mode(a, []), m)
+  }
+
+  function opacity(page: Page, value: number): Promise<void> {
+    return page.evaluate((v) => window.harness3d.opacity(v), value)
+  }
+
+  /** The smallest edge of a voxel of the box's grid (one panel: the renderer's alone). */
+  const VOXEL = (() => {
+    const grid = gridFor(BOX, VOLUME_BUDGET, 1)
+    return Math.min(...[0, 1, 2].map((a) => (BOX.max[a as 0] - BOX.min[a as 0]) / grid[a as 0]))
+  })()
+
+  /**
+   * The colour of a cloud of the uniform `value` in the range `RANGE` at `alpha` (the opacity),
+   * crossed over `length` um, over the page: the opacity `alpha t^2` per voxel's length (t the
+   * value's place in the range) compounded over the length, the colour the colormap's at t.
+   */
+  function cloud(
+    value: number,
+    alpha: number,
+    length: number,
+    voxel = VOXEL,
+  ): [number, number, number] {
+    const t = Math.min(Math.max((value - RANGE[0]) / (RANGE[1] - RANGE[0]), 0), 1)
+    const a = 1 - (1 - alpha * t * t) ** (length / voxel)
+    return colour(value).map((c, k) => a * c + (1 - a) * (BACKGROUND[k] ?? 0)) as [
+      number,
+      number,
+      number,
+    ]
+  }
+
+  /**
+   * The pixels of a grid over the canvas whose rays cross the planes `z = from` and `z = to`
+   * within the box's sides (`margin` um inside them), each with the length of its ray between
+   * them.
+   */
+  async function crossings(
+    page: Page,
+    from: number,
+    to: number,
+    margin = 5,
+  ): Promise<{ px: [number, number]; length: number }[]> {
+    const pxs = grid(23)
+    const a = await onPlane(page, pxs, { axis: 2, position: from })
+    const b = await onPlane(page, pxs, { axis: 2, position: to })
+    return pxs.flatMap((px, k) => {
+      const [p, q] = [a[k], b[k]]
+      if (!p || !q || !onFace(p, 2, margin) || !onFace(q, 2, margin)) return []
+      return [{ px, length: Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) }]
+    })
+  }
+
+  /** The worst difference between the pixels of `png` and the cloud of `value` they cross. */
+  function worst(
+    png: PNG,
+    pixels: { px: [number, number]; length: number }[],
+    value: number,
+    alpha: number,
+    voxel = VOXEL,
+  ): number {
+    return Math.max(
+      ...pixels.map(({ px, length }) =>
+        diff(rgb(png, px[0], px[1]), cloud(value, alpha, length, voxel)),
+      ),
+    )
+  }
+
+  const uniform = (v: number) => nodal(() => v)
+
+  test('a uniform cloud is its colour, as dense as the length it crosses', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', uniform(500))
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    await opacity(page, 0.02)
+    await mode(page, 'volume')
+    const through = await crossings(page, L, 0)
+    expect(through.length).toBeGreaterThan(150)
+    // 0.005 per voxel over about 293 voxels: 0.77
+    expect(worst(await shot(page), through, 500, 0.02)).toBeLessThanOrEqual(2)
+    // seen at a slant, through the top and the bottom still
+    const slant: Orbit = { ...DOWN, pitch: 1.2 }
+    await look(page, slant)
+    const slanted = await crossings(page, L, 0)
+    expect(slanted.length).toBeGreaterThan(100)
+    expect(worst(await shot(page), slanted, 500, 0.02)).toBeLessThanOrEqual(2)
+  })
+
+  test('values at or below the low end of the range are clear', async ({ page }) => {
+    await open(page)
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, defaultOrbit(BOX, 800 / 600))
+    await mode(page, 'volume')
+    for (const v of [RANGE[0], RANGE[0] - 100]) {
+      await values(page, 'nodal', uniform(v))
+      const png = await shot(page)
+      for (const [x, y] of grid(10)) expect(rgb(png, x, y), String(v)).toEqual([...BACKGROUND])
+    }
+    // a little above it: a faint cloud
+    await values(page, 'nodal', uniform(RANGE[0] + 100))
+    const png = await shot(page)
+    expect(grid(10).filter(([x, y]) => !isBackground(rgb(png, x, y))).length).toBeGreaterThan(100)
+  })
+
+  test('the clip cuts the cloud: only the kept side is crossed', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', uniform(500))
+    await look(page, DOWN)
+    await opacity(page, 0.02)
+    await mode(page, 'volume')
+    // the side above removed: from the plane down; flipped, from the top to the plane
+    await clip(page, { axis: 2, position: 300 }, ON)
+    expect(worst(await shot(page), await crossings(page, 300, 0), 500, 0.02)).toBeLessThanOrEqual(2)
+    await clip(page, { axis: 2, position: 300 }, FLIPPED)
+    expect(worst(await shot(page), await crossings(page, L, 300), 500, 0.02)).toBeLessThanOrEqual(2)
+    // across x: the rays of the side x > 300 cross nothing, those of the other the whole height
+    await clip(page, { axis: 0, position: 300 }, ON)
+    const png = await shot(page)
+    const through = await crossings(page, L, 0)
+    const pxs = through.map(({ px }) => px)
+    const [tops, bottoms] = [
+      await onPlane(page, pxs, { axis: 2, position: L }),
+      await onPlane(page, pxs, { axis: 2, position: 0 }),
+    ]
+    const x = (k: number) => [tops[k]?.[0] ?? NaN, bottoms[k]?.[0] ?? NaN]
+    const kept = through.filter((_, k) => x(k).every((v) => v < 290))
+    const removed = through.filter((_, k) => x(k).every((v) => v > 310))
+    expect(kept.length).toBeGreaterThan(50)
+    expect(removed.length).toBeGreaterThan(50)
+    expect(worst(png, kept, 500, 0.02)).toBeLessThanOrEqual(2)
+    for (const { px } of removed) expect(rgb(png, px[0], px[1])).toEqual([...BACKGROUND])
+  })
+
+  test('the opacity scales the cloud', async ({ page }) => {
+    await open(page)
+    await values(page, 'nodal', uniform(750))
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    await mode(page, 'volume')
+    const through = await crossings(page, L, 0)
+    for (const alpha of [0.005, 0.01, 0.02]) {
+      await opacity(page, alpha)
+      expect(worst(await shot(page), through, 750, alpha), String(alpha)).toBeLessThanOrEqual(2)
+    }
+    await opacity(page, 0)
+    const png = await shot(page)
+    for (const [x, y] of grid(10)) expect(rgb(png, x, y)).toEqual([...BACKGROUND])
+  })
+
+  test('missing values are clear', async ({ page }) => {
+    await open(page)
+    // missing above z = 300: the tetrahedra of the layers above it are missing
+    await values(
+      page,
+      'nodal',
+      nodal((p) => (p[2] > 300 ? NaN : 500)),
+    )
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    await opacity(page, 0.02)
+    await mode(page, 'volume')
+    // within half a voxel above the last values: the interpolation of those there
+    const through = await crossings(page, 300 + VOXEL / 2, 0)
+    expect(worst(await shot(page), through, 500, 0.02)).toBeLessThanOrEqual(2)
+  })
+
+  test('a missing voxel is left out of the interpolation between voxels', async ({ page }) => {
+    // a grid of 8^3 voxels of 75 um: their centres at 37.5 + 75 k
+    const budget = TARGET_MARGIN + 8 * 8 ** 3
+    expect(gridFor(BOX, budget, 1)).toEqual([8, 8, 8])
+    await open(page, url, `?volumeBudget=${String(budget)}`)
+    // missing above z = 300: the voxels of centres at z >= 337.5 are missing, those up to 262.5
+    // not; between them a sample takes the voxels below alone, up to the missing centres
+    await values(
+      page,
+      'nodal',
+      nodal((p) => (p[2] > 300 ? NaN : 500)),
+    )
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    await opacity(page, 0.3)
+    await mode(page, 'volume')
+    const through = await crossings(page, 337.5, 0)
+    expect(through.length).toBeGreaterThan(150)
+    // the cloud ends at a sample, of a step of half a voxel: within half a step of 337.5
+    const png = await shot(page)
+    for (const { px, length } of through) {
+      const [a, b] = [cloud(500, 0.3, length - 18.75, 75), cloud(500, 0.3, length + 18.75, 75)]
+      rgb(png, px[0], px[1]).forEach((c, k) => {
+        const [lo, hi] = [Math.min(a[k] ?? 0, b[k] ?? 0), Math.max(a[k] ?? 0, b[k] ?? 0)]
+        expect(c, String(px)).toBeGreaterThanOrEqual(lo - 2)
+        expect(c, String(px)).toBeLessThanOrEqual(hi + 2)
+      })
+    }
+  })
+
+  test('a pick lands where the cloud reaches half its opacity, else where it enters', async ({
+    page,
+  }) => {
+    await open(page)
+    await values(page, 'nodal', uniform(500))
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    await mode(page, 'volume')
+    const centre: [number, number] = [400.5, 300.5]
+    const reach = pixelUm(DISTANCE - L / 2)
+    // 0.005 per voxel: half way after ln 0.5 / ln 0.995 voxels down from the top
+    await opacity(page, 0.02)
+    const half = L - (VOXEL * Math.log(0.5)) / Math.log(1 - 0.005)
+    const at = await pick(page, centre)
+    // within a step (half a voxel) and a pixel
+    expect(Math.abs((at?.[2] ?? NaN) - half)).toBeLessThanOrEqual(VOXEL / 2 + reach)
+    // too thin a cloud to reach it: on the top, where the ray enters the box
+    await opacity(page, 0.002)
+    expect(Math.abs(((await pick(page, centre))?.[2] ?? NaN) - L)).toBeLessThanOrEqual(reach)
+    // the clip seen from the side it removes: exactly on the plane, on the cut face
+    await clip(page, { axis: 2, position: 300 }, ON)
+    expect((await pick(page, centre))?.[2]).toBeCloseTo(300, 6)
+    // off the mesh: none
+    expect(await pick(page, [5.5, 5.5])).toBeUndefined()
+  })
+
+  test('cell values are averaged to the vertices for the volume', async ({ page }) => {
+    await open(page)
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, defaultOrbit(BOX, 800 / 600))
+    await opacity(page, 0.05)
+    await mode(page, 'volume')
+    const cells = element(fxyz)
+    await values(page, 'nodal', Array.from(vertexAverage(MESH, Float64Array.from(cells))))
+    const averaged = await shot(page)
+    await values(page, 'element', cells)
+    const png = await shot(page)
+    let worstPixel = 0
+    let drawn = 0
+    for (const [x, y] of grid(7)) {
+      worstPixel = Math.max(worstPixel, diff(rgb(png, x, y), rgb(averaged, x, y)))
+      if (!isBackground(rgb(png, x, y))) drawn++
+    }
+    expect(drawn).toBeGreaterThan(1000)
+    // the GPU's average in f32, the CPU's in f64
+    expect(worstPixel).toBeLessThanOrEqual(1)
   })
 })

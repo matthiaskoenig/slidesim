@@ -35,6 +35,18 @@
 // shared by the renderers of the mesh as the slicer is). A
 // frame of the iso mode is drawn once the extraction of its values and levels has settled. Its
 // picks land on what the pixel shows: an iso-surface seen through the shell, else the shell.
+//
+// The volume mode (`setMode('volume')`) draws the values as a see-through cloud and nothing else:
+// they are resampled into a 3D texture over the mesh's box (volume-pass.ts, on a grid of voxels
+// shared by the panels of the mesh in the mode: shared-volume.ts), which is ray marched per pixel
+// (volume-draw.ts), clipped by the plane, its opacity scaled by `setOpacity`. Cell values are
+// averaged to the vertices first, as for the iso-surfaces. The boundary surface, the cut face and
+// the lines are not drawn: the cloud is the picture, its outer voxels the boundary's values; a
+// surface over it would tint every pixel of it and its colours would no longer be the legend's. A
+// frame of the volume mode is drawn once the resampling of its values has settled (and, with the
+// clip on, the slice of its plane: the cut face is still picked). Its picks land where the cloud
+// of the pixel reaches half its opacity, else (a thin cloud, or none) where the pixel's ray enters
+// the mesh's kept part: the boundary, or the cut face.
 import { colormaps, type ColormapName } from '../gpu/colormap'
 import {
   canvasFormat,
@@ -77,6 +89,7 @@ import {
   type Vec3,
 } from './orbit'
 import { findSurface, releaseSurface, shareSurface, type GpuSurface } from './shared-surface'
+import { joinVolume } from './shared-volume'
 import {
   DEPTH_FORMAT,
   PICK_FORMAT,
@@ -85,6 +98,8 @@ import {
   SurfacePass,
   type SurfaceFrame,
 } from './surface-pass'
+import { VolumeDrawPass, type VolumeFrame } from './volume-draw'
+import { VolumePass, type VolumeGrid } from './volume-pass'
 
 /** The modes of the 3D view. */
 export type Mode3d = 'cutaway' | 'iso' | 'volume'
@@ -122,12 +137,13 @@ export interface Renderer3d {
   setColormap(name: ColormapName, range: readonly [number, number]): void
   /**
    * The opacity of the coloured surface and cut face, 0 to 1; in the iso mode, of the boundary
-   * surface over the iso-surfaces.
+   * surface over the iso-surfaces; in the volume mode, the scale of the cloud's opacity.
    */
   setOpacity(opacity: number): void
   /**
-   * The mode: `cutaway` (the surface and the cut face) or `iso` (the iso-surfaces of `setIso`
-   * under the surface seen through); call `draw()` after.
+   * The mode: `cutaway` (the surface and the cut face), `iso` (the iso-surfaces of `setIso`
+   * under the surface seen through) or `volume` (the values as a see-through cloud); call
+   * `draw()` after.
    */
   setMode(mode: Mode3d): void
   /**
@@ -161,8 +177,10 @@ export interface Renderer3d {
   isoTriangles(): number | undefined
   /**
    * The point (um) drawn under the canvas point `px` (CSS px), read from the GPU in a frame of
-   * the state now: on the surface, or exactly on the plane on the cut face; undefined on the page
-   * or outside the canvas. Waits for the restore of a lost device, as `draw()`.
+   * the state now: on the surface, or exactly on the plane on the cut face; in the volume mode
+   * where the pixel's cloud reaches half its opacity, else on the surface or the cut face where
+   * its ray enters the mesh; undefined on the page or outside the canvas. Waits for the restore
+   * of a lost device, as `draw()`.
    */
   pick(px: [number, number]): Promise<Vec3 | undefined>
   /**
@@ -187,9 +205,13 @@ export interface Renderer3d {
   destroy(): void
 }
 
-/** What the tests may set of a renderer: the most triangles of its iso-surfaces. */
+/**
+ * What the tests may set of a renderer: the most triangles of its iso-surfaces, and the GPU
+ * memory of the volume (resample.ts `VOLUME_BUDGET`, else: a smaller one is a coarser grid).
+ */
 export interface Renderer3dOptions {
   maxIsoTriangles?: number
+  volumeBudget?: number
 }
 
 /**
@@ -295,16 +317,30 @@ interface Gpu {
    * there is nothing to draw (no values).
    */
   iso?:
-    | {
+    | (Averaging & {
         pass: IsoPass
         draw: IsoDrawPass
-        average?: GpuVertexAverage | undefined
-        /** The mesh whose table of the average this holds a share of (asked for once). */
-        tabled?: Mesh | undefined
         asked: number
         settled: number
         empty: boolean
-      }
+      })
+    | undefined
+  /**
+   * The volume mode's: its draw, its share of the mesh's grid (`leave` ends it), the grid given
+   * and this renderer's texture on it, the average of cell values to the vertices; the
+   * resamplings asked for and the last settled of them (by count), and whether there is nothing
+   * to draw (no values, or no grid to be had).
+   */
+  volume?:
+    | (Averaging & {
+        draw: VolumeDrawPass
+        leave: () => void
+        grid?: VolumeGrid | undefined
+        pass?: VolumePass | undefined
+        asked: number
+        settled: number
+        empty: boolean
+      })
     | undefined
   /** The mesh's slicer (shared), this renderer's colours, the slicer's version bound. */
   slice?:
@@ -316,6 +352,13 @@ interface Gpu {
         off: () => void
       }
     | undefined
+}
+
+/** The average of a mode's cell values to the vertices, by a share of the mesh's table. */
+interface Averaging {
+  average?: GpuVertexAverage | undefined
+  /** The mesh whose table of the average this holds a share of (asked for once). */
+  tabled?: Mesh | undefined
 }
 
 class WebGPURenderer3d implements Renderer3d {
@@ -362,8 +405,12 @@ class WebGPURenderer3d implements Renderer3d {
       this.render()
     },
     lost: () => {
-      // the surface shared on the lost device: this renderer's share ends (its buffers are gone)
-      if (this.gpu) dropSurface(this.gpu)
+      // the surface and the volume's grid shared on the lost device: this renderer's shares end
+      // (their buffers are gone)
+      if (this.gpu) {
+        dropSurface(this.gpu)
+        releaseVolume(this.gpu)
+      }
       this.gpu = undefined
       this.emit('lost')
     },
@@ -457,6 +504,7 @@ class WebGPURenderer3d implements Renderer3d {
     if (newMap) {
       this.gpu.pass.setColormap(colormaps[name])
       this.gpu.iso?.draw.setColormap(colormaps[name])
+      this.gpu.volume?.draw.setColormap(colormaps[name])
     }
     // the surface takes the range as a uniform; the cut face gathers its values in it
     if (newRange) this.gpu.slice?.colours.setRange(this.range)
@@ -468,11 +516,13 @@ class WebGPURenderer3d implements Renderer3d {
 
   setMode(mode: Mode3d): void {
     if (mode === this.mode) return
-    if (mode === 'volume') throw new Error('the volume mode is not drawn yet')
     this.mode = mode
     this.isoTruncated = false
     this.tell()
-    if (this.gpu) this.uploadIso(this.gpu)
+    if (this.gpu) {
+      this.uploadIso(this.gpu)
+      this.uploadVolume(this.gpu)
+    }
   }
 
   setIso(levels: readonly number[]): void {
@@ -599,6 +649,7 @@ class WebGPURenderer3d implements Renderer3d {
     this.uploadSurface(gpu)
     this.uploadValues(gpu)
     this.uploadIso(gpu)
+    this.uploadVolume(gpu)
   }
 
   /** The mesh's surface on the device (shared), once found. */
@@ -632,6 +683,7 @@ class WebGPURenderer3d implements Renderer3d {
     }
     this.bindCut(gpu)
     this.extractIso(gpu)
+    this.resampleVolume(gpu)
   }
 
   /**
@@ -678,7 +730,15 @@ class WebGPURenderer3d implements Renderer3d {
     if (values.kind === 'element') {
       if (!iso.average) {
         // extracted again once the table is there
-        this.shareTable(gpu, iso)
+        this.shareTable(gpu, iso, {
+          held: () => gpu.iso === iso,
+          again: () => {
+            this.extractIso(gpu)
+          },
+          failed: () => {
+            settleEmpty(iso)
+          },
+        })
         return
       }
       iso.average.average(inputs)
@@ -705,26 +765,151 @@ class WebGPURenderer3d implements Renderer3d {
 
   /**
    * A share of the table of the mesh's vertex average on the device (made on a worker the first
-   * time), for `iso`; the iso-surfaces extracted again once it is there.
+   * time), for the mode of `holder` while it is `held`; its work done `again` once it is there,
+   * or `failed`.
    */
-  private shareTable(gpu: Gpu, iso: NonNullable<Gpu['iso']>): void {
+  private shareTable(
+    gpu: Gpu,
+    holder: Averaging,
+    on: { held: () => boolean; again: () => void; failed: () => void },
+  ): void {
     const mesh = gpu.slice?.mesh
-    if (!mesh || iso.tabled) return
-    iso.tabled = mesh
+    if (!mesh || holder.tabled) return
+    holder.tabled = mesh
     shareVertexTable(gpu.device, mesh).then(
       (table) => {
-        // released with the iso passes, which are gone or of another mesh
-        if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
-        iso.average = new GpuVertexAverage(gpu.device, table)
-        this.extractIso(gpu)
+        // released with the mode's passes, which are gone or of another mesh
+        if (this.destroyed || this.gpu !== gpu || !on.held()) return
+        holder.average = new GpuVertexAverage(gpu.device, table)
+        on.again()
       },
       (error: unknown) => {
-        if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
-        // the frames go on without the iso-surfaces; another extraction asks again
-        iso.tabled = undefined
+        if (this.destroyed || this.gpu !== gpu || !on.held()) return
+        // the frames go on without the mode's picture; its next work asks again
+        holder.tabled = undefined
         releaseVertexTable(gpu.device, mesh)
-        settleEmpty(iso)
+        on.failed()
         this.loop.workFailed(gpu.device, error, 'The average of the cell values')
+      },
+    )
+  }
+
+  /**
+   * The volume mode on the device: its draw, a share of the mesh's grid (shared-volume.ts) on
+   * which a texture of this renderer's is made, and a resampling of the values now; freed in
+   * another mode.
+   */
+  private uploadVolume(gpu: Gpu): void {
+    const slice = gpu.slice
+    if (this.mode !== 'volume' || !slice) {
+      releaseVolume(gpu)
+      return
+    }
+    if (!gpu.volume) {
+      const draw = new VolumeDrawPass(gpu.device, canvasFormat(), SAMPLES)
+      draw.setColormap(colormaps[this.colormap])
+      const volume: NonNullable<Gpu['volume']> = {
+        draw,
+        leave: () => undefined,
+        asked: 0,
+        settled: 0,
+        empty: true,
+      }
+      gpu.volume = volume
+      const held = () => !this.destroyed && this.gpu === gpu && gpu.volume === volume
+      volume.leave = joinVolume(gpu.device, slice.mesh, slice.slicer, this.options.volumeBudget, {
+        grid: (grid) => {
+          if (!held()) return
+          // the texture on the grid before went with it
+          volume.pass = undefined
+          volume.grid = grid
+          if (grid) this.makeTexture(gpu, volume, grid)
+          else volume.asked++
+        },
+        failed: (error) => {
+          if (!held()) return
+          settleEmpty(volume)
+          this.loop.workFailed(gpu.device, error, 'The volume')
+          this.loop.schedule()
+        },
+      })
+    }
+    this.resampleVolume(gpu)
+  }
+
+  /** This renderer's texture on `grid`, then the values resampled into it. */
+  private makeTexture(gpu: Gpu, volume: NonNullable<Gpu['volume']>, grid: VolumeGrid): void {
+    const held = () =>
+      !this.destroyed && this.gpu === gpu && gpu.volume === volume && volume.grid === grid
+    VolumePass.create(grid).then(
+      (pass) => {
+        if (!held() || grid.gone) {
+          pass.destroy()
+          return
+        }
+        volume.pass = pass
+        this.resampleVolume(gpu)
+      },
+      (error: unknown) => {
+        if (!held()) return
+        settleEmpty(volume)
+        this.loop.workFailed(gpu.device, error, 'The volume')
+      },
+    )
+  }
+
+  /**
+   * Resamples the values now into this renderer's texture (in the volume mode, once it is
+   * there): cell values averaged to the vertices first. The frames wait for it to settle.
+   */
+  private resampleVolume(gpu: Gpu): void {
+    const volume = gpu.volume
+    if (!volume) return
+    const key = ++volume.asked
+    const colours = gpu.slice?.colours
+    const inputs = colours?.inputs
+    const values = this.values
+    if (!values || !inputs) {
+      // nothing to draw
+      settleEmpty(volume)
+      return
+    }
+    const pass = volume.pass
+    // resampled again once the texture is there
+    if (!pass) return
+    let nodal = inputs
+    if (values.kind === 'element') {
+      if (!volume.average) {
+        this.shareTable(gpu, volume, {
+          held: () => gpu.volume === volume,
+          again: () => {
+            this.resampleVolume(gpu)
+          },
+          failed: () => {
+            settleEmpty(volume)
+          },
+        })
+        return
+      }
+      volume.average.average(inputs)
+      nodal = volume.average.nodal
+    } else if (colours.mode !== 'nodal') {
+      // the texture takes nodal values: a buffer of cell values would be read as nodal ones
+      throw new Error(`the volume resamples nodal values, not ${colours.mode} ones`)
+    }
+    volume.empty = false
+    pass.resample(nodal).then(
+      () => {
+        if (this.destroyed || this.gpu !== gpu || gpu.volume !== volume) return
+        volume.settled = Math.max(volume.settled, key)
+        this.loop.schedule()
+      },
+      (error: unknown) => {
+        if (this.destroyed || this.gpu !== gpu || gpu.volume !== volume) return
+        // a texture which went with its grid: the next one resamples
+        if (pass.gone) return
+        settleEmpty(volume)
+        this.loop.workFailed(gpu.device, error, 'The volume')
       },
     )
   }
@@ -876,6 +1061,8 @@ class WebGPURenderer3d implements Renderer3d {
         }
       }
     }
+    // the frame of the volume mode waits for its resampling to settle
+    if (this.mode === 'volume' && !volumeReady(gpu)) return
     // picks only, of the picture on the screen: no frame drawn to the canvas, which keeps its own
     const picksOnly = !interim && this.loop.onlyJobs()
     // the requests are of the state asked for: an interim frame serves none
@@ -893,6 +1080,7 @@ class WebGPURenderer3d implements Renderer3d {
       const frame = this.frameOf(canvas.width, canvas.height, centre, at)
       gpu.pass.prepare(frame.surface)
       this.isoShown(gpu)?.draw.prepare(frame.iso)
+      this.volumeShown(gpu)?.draw.prepare(frame.volume)
       const picks = this.encodePicks(gpu, encoder, frame, done)
       gpu.device.queue.submit([encoder.finish()])
       stats.picks += picks?.count ?? 0
@@ -934,10 +1122,19 @@ class WebGPURenderer3d implements Renderer3d {
     }
     // the surface and the lines on it, then the cut face over them, then the cut's lines on it
     gpu.pass.encode(pass, frame.surface)
-    gpu.edges?.encode(pass, 0, frame.lines)
-    gpu.innerEdges?.encode(pass, 0, frame.lines)
+    const volumeShown = this.volumeShown(gpu)
+    const volume = this.mode === 'volume'
+    if (volumeShown) {
+      // the cloud alone (the surface at opacity 0: not drawn, but picked)
+      volumeShown.draw.prepare(frame.volume)
+      volumeShown.draw.encode(pass, volumeShown.pass.texture)
+    }
+    if (!volume) {
+      gpu.edges?.encode(pass, 0, frame.lines)
+      gpu.innerEdges?.encode(pass, 0, frame.lines)
+    }
     gpu.pass.encodeCutFace(pass, frame.surface)
-    if (at && !iso) {
+    if (at && !iso && !volume) {
       gpu.cutEdges?.encode(pass, 0, frame.lines)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
       const styles = Math.max(0, ...tags.map((layer) => layer.styles))
@@ -1003,6 +1200,9 @@ class WebGPURenderer3d implements Renderer3d {
         isoShown.draw.encodePicks(pass, isoShown.pass, texels, [width, height], row)
       }
     }
+    // the cloud's, in the second row: inside the mesh, behind where the ray enters it
+    const volumeShown = this.volumeShown(gpu)
+    volumeShown?.draw.encodePicks(pass, volumeShown.pass.texture, texels, [width, height], 1)
     pass.end()
     const read = gpu.device.createBuffer({
       label: 'pick read-back',
@@ -1025,10 +1225,12 @@ class WebGPURenderer3d implements Renderer3d {
               // a draw reads nothing; a pick outside the canvas, the page
               if (!texel) return done[i]?.job ? { point: undefined, orbit: frame.orbit } : undefined
               const [z = 1, id = PICKED.none] = data.subarray(2 * k, 2 * k + 2)
-              // an iso-surface seen through the surface: what the pixel shows
+              // an iso-surface seen through the surface, or the cloud: what the pixel shows
               const row = PICK_ROW_BYTES / 4 + 2 * k
               const [isoZ = 1, isoId = PICKED.none] = data.subarray(row, row + 2)
-              const through = isoShown && frame.surface.opacity < 1 && isoId === PICKED.iso
+              const throughIso =
+                isoShown !== undefined && frame.surface.opacity < 1 && isoId === PICKED.iso
+              const through = throughIso || (volumeShown !== undefined && isoId === PICKED.volume)
               const [zSeen, idSeen] = through ? [isoZ, isoId] : [z, id]
               return { point: this.picked(frame, texel, zSeen, idSeen), orbit: frame.orbit }
             })
@@ -1111,12 +1313,29 @@ class WebGPURenderer3d implements Renderer3d {
     const proj = projMatrix(o, aspect, local)
     const viewProj = multiply(proj, viewMatrix(o))
     const shell = this.mode === 'iso'
+    // the volume mode's surface is picked, not drawn
+    const opacity = this.mode === 'volume' ? 0 : this.opacity
+    const invViewProj = invertMatrix(viewProj)
+    const slicer = this.gpu?.slice?.slicer
+    const lo = [0, 1, 2].map((a) => (slicer?.lowest[a] ?? 0) - c[a as 0]) as Vec3
+    const size = [0, 1, 2].map((a) => (slicer?.highest[a] ?? 0) - (slicer?.lowest[a] ?? 0)) as Vec3
     return {
-      surface: { viewProj, toEye, opacity: this.opacity, range: this.range, clip, shell },
+      surface: { viewProj, toEye, opacity, range: this.range, clip, shell },
       iso: { viewProj, toEye, clip, levels: this.isoPlaces() },
+      volume: {
+        viewProj,
+        invViewProj,
+        lo,
+        size,
+        grid: this.gpu?.volume?.pass?.volume.grid ?? [1, 1, 1],
+        opacity: this.opacity,
+        range: this.range,
+        clip,
+        viewport: [width, height],
+      },
       lines: {
         viewProj,
-        invViewProj: invertMatrix(viewProj),
+        invViewProj,
         eye: e,
         pxPerUm: height / 2 / Math.tan(FOV_Y / 2),
         depthB: proj[14] ?? 0,
@@ -1133,6 +1352,13 @@ class WebGPURenderer3d implements Renderer3d {
       height,
       at: clip ? at : undefined,
     }
+  }
+
+  /** The cloud a frame draws now: in the volume mode, settled, of values. */
+  private volumeShown(gpu: Gpu): (NonNullable<Gpu['volume']> & { pass: VolumePass }) | undefined {
+    const volume = gpu.volume
+    if (this.mode !== 'volume' || !volume || volume.empty || !volume.pass) return undefined
+    return volume.settled === volume.asked ? { ...volume, pass: volume.pass } : undefined
   }
 
   /** The iso-surfaces a frame draws now: in the iso mode, settled, of values. */
@@ -1188,6 +1414,7 @@ class WebGPURenderer3d implements Renderer3d {
 interface Frame {
   surface: SurfaceFrame
   iso: IsoFrame
+  volume: VolumeFrame
   lines: Line3dFrame
   orbit: Orbit
   aspect: number
@@ -1255,10 +1482,18 @@ function dropSurface(gpu: Gpu): void {
   gpu.surface = undefined
 }
 
-/** The iso-surfaces asked for settled as none: the frames waiting for them are drawn. */
-function settleEmpty(iso: NonNullable<Gpu['iso']>): void {
-  iso.empty = true
-  iso.settled = iso.asked
+/** The work asked for settled as nothing to draw: the frames waiting for it are drawn. */
+function settleEmpty(work: { empty: boolean; settled: number; asked: number }): void {
+  work.empty = true
+  work.settled = work.asked
+}
+
+/** Whether a frame of the volume mode may be drawn: its texture resampled, or nothing to draw. */
+function volumeReady(gpu: Gpu): boolean {
+  const volume = gpu.volume
+  if (!volume) return true
+  if (volume.settled < volume.asked) return false
+  return volume.empty || volume.pass !== undefined
 }
 
 /** Frees the passes of the iso mode. */
@@ -1272,10 +1507,23 @@ function releaseIso(gpu: Gpu): void {
   if (iso.tabled) releaseVertexTable(gpu.device, iso.tabled)
 }
 
+/** Frees the volume mode's draw, texture and average, and leaves the mesh's grid. */
+function releaseVolume(gpu: Gpu): void {
+  const volume = gpu.volume
+  if (!volume) return
+  gpu.volume = undefined
+  volume.pass?.destroy()
+  volume.leave()
+  volume.draw.destroy()
+  volume.average?.destroy()
+  if (volume.tabled) releaseVertexTable(gpu.device, volume.tabled)
+}
+
 /** Frees the renderer's colours of the slice, the lines on it and its share of the slicer. */
 function releaseSlice(gpu: Gpu): void {
-  // the iso-surfaces are of the slicer's tetrahedra
+  // the iso-surfaces and the volume are of the slicer's tetrahedra
   releaseIso(gpu)
+  releaseVolume(gpu)
   const slice = gpu.slice
   gpu.cutEdges?.destroy()
   gpu.cutEdges = undefined

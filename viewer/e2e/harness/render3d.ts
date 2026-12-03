@@ -163,12 +163,15 @@ window.harness3d = {
     mesh = source.mesh
     box = box3(mesh.vertices)
     if (!renderer) {
-      // `?isoLimit=`: the most triangles of the iso-surfaces
-      const limit = new URLSearchParams(location.search).get('isoLimit')
-      renderer = await createRenderer3d(
-        canvas3d,
-        limit === null ? {} : { maxIsoTriangles: Number(limit) },
-      )
+      // `?isoLimit=`: the most triangles of the iso-surfaces; `?volumeBudget=`: the GPU memory
+      // of the volume
+      const query = new URLSearchParams(location.search)
+      const limit = query.get('isoLimit')
+      const budget = query.get('volumeBudget')
+      renderer = await createRenderer3d(canvas3d, {
+        ...(limit === null ? {} : { maxIsoTriangles: Number(limit) }),
+        ...(budget === null ? {} : { volumeBudget: Number(budget) }),
+      })
       renderer.on('sliced', () => sliced++)
       renderer.on('notice', () => notices++)
       renderer.on('lost', () => window.harness3d.events.push('lost'))

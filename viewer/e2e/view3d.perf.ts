@@ -16,7 +16,12 @@
 // - in the iso mode on 10^6 tetrahedra: a change of an iso level, and a new time (its values
 //   loaded once before), drawn within 200 ms, from the input to the frame of the iso-surfaces on
 //   the screen;
-// - 2e6 tetrahedra (n = 70: 2,058,000): turning, the clip and the iso mode, printed, not gated.
+// - in the volume mode on 10^6 tetrahedra: a new time (its values loaded once before) drawn
+//   within 500 ms, from the input to the frame of its cloud on the screen (the values resampled
+//   into the texture and ray marched); turning printed, not gated, there and on the seven
+//   lobules;
+// - 2e6 tetrahedra (n = 70: 2,058,000): turning, the clip, the iso and the volume mode, printed,
+//   not gated.
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -40,6 +45,8 @@ const CLIP_GATE_MS = 100
 /** The iso level changes and new times measured, and the gate on their medians, ms. */
 const ISO_CHANGES = 15
 const ISO_GATE_MS = 200
+/** The gate on the median of the volume mode's new times, ms. */
+const VOLUME_GATE_MS = 500
 /** Cubes per side of the boxes: 10^6 and 2e6 tetrahedra. */
 const MILLION = 55
 const TWO_MILLION = 70
@@ -237,7 +244,7 @@ function changeIso(page: Page): Promise<number[]> {
 
 /**
  * Moves the time between its two output times by the slider `ISO_CHANGES` times, each once loaded
- * before: each from the input to the frame of the time's iso-surfaces drawn, ms.
+ * before: each from the input to the frame of the time drawn (its iso-surfaces, or its cloud), ms.
  */
 function stepTime(page: Page): Promise<number[]> {
   return page.evaluate(async (changes) => {
@@ -283,6 +290,14 @@ async function openIso(page: Page, base: string, n: number): Promise<void> {
   await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-iso', /,/, { timeout: 60_000 })
 }
 
+/** Opens the box of `n` cubes a side in the volume mode, until its cloud is drawn. */
+async function openVolume(page: Page, base: string, n: number): Promise<void> {
+  await open3d(page, base, `${server.url}box${String(n)}/result.zarr`, '&mode=volume')
+  await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-mode', 'volume', {
+    timeout: 60_000,
+  })
+}
+
 test('turning the seven lobules < 16 ms per frame', async ({ baseURL }) => {
   test.skip(
     !existsSync(LOBULES7),
@@ -304,6 +319,26 @@ test('turning the seven lobules < 16 ms per frame', async ({ baseURL }) => {
     )
     if (hardware) expect(median).toBeLessThan(TURN_GATE_MS)
     else notGated(TURN_GATE_MS)
+    // the volume mode: printed
+    await page.close()
+    const volume = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await open3d(volume, base, `${lobules.url}${basename(LOBULES7)}`, '&mode=volume')
+    await expect(volume.locator('.mesh-view3d')).toHaveAttribute('data-mode', 'volume', {
+      timeout: 60_000,
+    })
+    for (const opacity of ['1', '0.05']) {
+      await volume.getByLabel('Opacity').fill(opacity)
+      await expect(volume.locator('.mesh-view3d')).toHaveAttribute(
+        'data-look',
+        new RegExp(` opacity:${opacity} `),
+      )
+      const cloud = await turn(volume)
+      console.log(
+        `turning the seven lobules in the volume mode at opacity ${opacity} ` +
+          `(${adapter ?? 'no adapter'}): ${summary(cloud.frames).text}; animation frames every ` +
+          `${summary(cloud.intervals).text}, not gated`,
+      )
+    }
   } finally {
     await browser.close()
     await lobules.close()
@@ -349,8 +384,39 @@ test('iso level change and new time at 10^6 tets < 200 ms', async ({ baseURL }) 
   }
 })
 
+test('volume new time at 10^6 tets < 500 ms', async ({ baseURL }) => {
+  test.setTimeout(300_000)
+  const base = baseURL ?? ''
+  const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await openVolume(page, base, MILLION)
+    const what = `${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
+    const time = summary(await stepTime(page))
+    console.log(`volume new time on ${what}: ${time.text}`)
+    // at full opacity, and thin (each ray through the whole box: no early end)
+    for (const opacity of ['1', '0.05']) {
+      await page.getByLabel('Opacity').fill(opacity)
+      await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+        'data-look',
+        new RegExp(` opacity:${opacity} `),
+      )
+      const turned = await turn(page)
+      console.log(
+        `turning in the volume mode at opacity ${opacity} on ${what}: ` +
+          `${summary(turned.frames).text}; animation frames every ` +
+          `${summary(turned.intervals).text}, not gated`,
+      )
+    }
+    if (hardware) expect(time.median).toBeLessThan(VOLUME_GATE_MS)
+    else notGated(VOLUME_GATE_MS)
+  } finally {
+    await browser.close()
+  }
+})
+
 test('2e6 reported', async ({ baseURL }) => {
-  test.setTimeout(400_000)
+  test.setTimeout(600_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
   if (!hardware) swiftShader()
@@ -370,6 +436,15 @@ test('2e6 reported', async ({ baseURL }) => {
     await openIso(iso, base, TWO_MILLION)
     console.log(`iso level change on ${what}: ${summary(await changeIso(iso)).text}, not gated`)
     console.log(`iso new time on ${what}: ${summary(await stepTime(iso)).text}, not gated`)
+    await iso.close()
+    const volume = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await openVolume(volume, base, TWO_MILLION)
+    console.log(`volume new time on ${what}: ${summary(await stepTime(volume)).text}, not gated`)
+    const cloud = await turn(volume)
+    console.log(
+      `turning in the volume mode on ${what}: ${summary(cloud.frames).text}; animation frames ` +
+        `every ${summary(cloud.intervals).text}, not gated`,
+    )
   } finally {
     await browser.close()
   }

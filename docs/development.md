@@ -403,7 +403,12 @@ picks of points (a pass of one texel per pick). The iso mode extracts the iso-su
 (`iso-pass.ts`, marching tetrahedra over the slicer's tetrahedra, against the CPU's `iso.ts` in
 `e2e/iso.spec.ts`), cell values averaged to the vertices first (`average-pass.ts`, by the table of
 `average.ts` made on a worker once per mesh), and draws them (`iso-draw.ts`) under the boundary
-drawn as a see-through shell. The camera is an orbit (`orbit.ts`), which the panels share
+drawn as a see-through shell. The volume mode resamples the nodal values (cell values averaged
+first) into an r32float 3D texture over the mesh's box (`volume-pass.ts`, against the CPU's
+`resample.ts` in `e2e/volume.spec.ts`), on a grid of voxels shared by the panels of the mesh in the
+mode (`shared-volume.ts`, `gridFor` for their number within 256 MiB), and ray marches it per pixel
+(`volume-draw.ts`, `shaders/volume.wgsl`: trilinear by `textureLoad`, missing voxels left out,
+front to back, the clip's kept side only). The camera is an orbit (`orbit.ts`), which the panels share
 (`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
 page against the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
 app (the switch, the camera and its URL, the clip, pins, the layout at 1280 and 390 px, and a
@@ -414,9 +419,11 @@ lobules (451,779 tetrahedra) under 16 ms, the median of 60, timed from the start
 the GPU having done it (`renderer3dStats().frameMs`), on a store of
 `testdata/studies/lobules3d/perfusion.study.json` at `SLIDESIM_PERF_LOBULES7` (default
 `~/results/slidesim/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
-a move of the clip on 10^6 tetrahedra under 100 ms, and in the iso mode on 10^6 tetrahedra a
-change of a level and a new time (its values loaded before) under 200 ms each; they print all of
-them at 2e6 tetrahedra.
+a move of the clip on 10^6 tetrahedra under 100 ms, in the iso mode on 10^6 tetrahedra a change
+of a level and a new time (its values loaded before) under 200 ms each, and in the volume mode on
+10^6 tetrahedra a new time under 500 ms (its values resampled and its cloud drawn); they print a
+turn in the volume mode (on 10^6 tetrahedra and the seven lobules), and all of them at 2e6
+tetrahedra.
 
 ### Live mode
 

@@ -20,8 +20,9 @@ import { box3, type Box3 } from '../slice/plane'
 /** The GPU memory of the volume mode, all of it: the voxels of all panels and the targets. */
 export const VOLUME_BUDGET = 256 * 2 ** 20
 /**
- * Of a budget, what the voxels leave to the ray march's render targets (Task 9): 64 MiB, room for
- * an rgba16float colour and a depth32float target of 2560 x 1600 device pixels (49 MB) and more.
+ * Of a budget, what the voxels leave to the render targets of the frames the ray march draws
+ * into (volume-draw.ts; it makes none of its own): 64 MiB, room for an rgba16float colour and a
+ * depth32float target of 2560 x 1600 device pixels (49 MB) and more.
  */
 export const TARGET_MARGIN = 64 * 2 ** 20
 /** The GPU memory of a voxel's tetrahedron (a u32, once per mesh: volume-pass.ts `VolumeGrid`). */

@@ -10,8 +10,10 @@
   surface (a pick at each marker, a few times a second while the view moves) and faded in the
   part the clip removes. A move only changes the camera and asks for a frame. Before the values
   the mesh is drawn in a neutral grey. It applies what it is given and tells when that is on
-  the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices. In the iso mode (`mode`) it draws the iso-surfaces of
-  the values at `iso` (none before the values), the levels drawn last in its `data-iso`.
+  the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices; the mode drawn
+  last in its `data-mode`. In the iso mode (`mode`) it draws the iso-surfaces of the values at
+  `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
+  values as a see-through cloud.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -265,16 +267,19 @@ function frame(): void {
   const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
   const cam = formatOrbit(r.orbit())
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
+  const mode = props.mode
   const look = lookNow()
   meshReady
     .then(() => r.draw())
     .then(
       () => {
         if (!alive) return
-        // the orbit drawn and how, and the iso levels drawn, for the tests and a curious reader
+        // the orbit drawn and how, the mode and the iso levels drawn, for the tests and a curious
+        // reader
         if (root.value) {
           root.value.dataset.cam = cam
           root.value.dataset.look = look
+          root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
         }

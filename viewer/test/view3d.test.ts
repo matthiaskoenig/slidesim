@@ -9,6 +9,7 @@ describe('the 3D view in the URL', () => {
     expect(parseView('2d')).toEqual({ value: '2d', note: '' })
     expect(parseMode('cutaway')).toEqual({ value: 'cutaway', note: '' })
     expect(parseMode('iso')).toEqual({ value: 'iso', note: '' })
+    expect(parseMode('volume')).toEqual({ value: 'volume', note: '' })
     expect(parseClip('on')).toEqual({ value: true, note: '' })
     expect(parseClip('off')).toEqual({ value: false, note: '' })
     expect(parseSide('below')).toEqual({ value: 'below', note: '' })
@@ -29,9 +30,9 @@ describe('the 3D view in the URL', () => {
       value: '2d',
       note: 'The view 3D is not known: the 2D slice is shown.',
     })
-    expect(parseMode('volume')).toEqual({
+    expect(parseMode('cloud')).toEqual({
       value: 'cutaway',
-      note: 'The 3D mode volume is not known: the cutaway is shown.',
+      note: 'The 3D mode cloud is not known: the cutaway is shown.',
     })
     expect(parseClip('yes')).toEqual({
       value: true,
