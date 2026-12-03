@@ -21,6 +21,12 @@ export function propertyLabel(name: string, units: string): string {
   return readable([first, ...rest].join(' '))
 }
 
+/** What a property is: its description, and its id where its name in words differs from it. */
+function hintOf(p: Property, label: string): string {
+  if (label === p.name) return p.description
+  return p.description ? `${p.description} (${p.name})` : p.name
+}
+
 /** The variables of `properties`, in their order; a number without units (`1`) shows none. */
 export function propertyOptions(properties: readonly Property[] | undefined): LayerOption[] {
   return (properties ?? []).map((p) => ({
@@ -29,7 +35,7 @@ export function propertyOptions(properties: readonly Property[] | undefined): La
     id: p.name,
     label: propertyLabel(p.name, p.units),
     units: p.units === '1' ? '' : p.units,
-    hint: p.description ? `${p.description} (${p.name})` : p.name,
+    hint: hintOf(p, propertyLabel(p.name, p.units)),
   }))
 }
 

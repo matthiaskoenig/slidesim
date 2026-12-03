@@ -43,7 +43,7 @@ describe('the properties as variables', () => {
         id: 'zonation',
         label: 'zonation',
         units: '',
-        hint: 'portal 0 to central 1 (zonation)',
+        hint: 'portal 0 to central 1',
       },
     ])
     expect(propertyOptions(undefined)).toEqual([])

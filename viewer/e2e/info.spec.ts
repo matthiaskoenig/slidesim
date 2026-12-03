@@ -189,12 +189,12 @@ test.describe('the properties in the 2D view', () => {
     ])
     await expect(chip).toHaveAttribute(
       'title',
-      'zonation: the position from the portal (0) to the central (1) wall (zonation)',
+      'zonation: the position from the portal (0) to the central (1) wall',
     )
     const legend = page.locator('.legend').nth(1)
     // visible under its name too, without hovering
     await expect(legend.locator('.hint')).toHaveText(
-      'the position from the portal (0) to the central (1) wall (zonation)',
+      'the position from the portal (0) to the central (1) wall',
     )
     await expect(legend).toContainText('Steady: the same at every time')
     const viewer = page.locator('.viewer')
@@ -329,12 +329,13 @@ test.describe('the totals', () => {
     expect(colour).toBe('rgb(136, 34, 85)')
     // a description shown in words, under the legend, for the entry hovered or focused
     const hint = totals.locator('.totals-legend + .totals-hint')
-    await expect(hint).toHaveText('Point at or focus a total to read what it is.')
+    // empty while no total is highlighted
+    await expect(hint).toHaveText('')
     await entries.first().focus()
-    await expect(hint).toHaveText("the fixture's S.amount")
+    await expect(hint).toHaveText("S: the fixture's S.amount")
     await expect(totals.locator('.line.highlighted')).toHaveAttribute('data-total', 'S.amount')
     await page.keyboard.press('Tab')
-    await expect(hint).toHaveText("the fixture's P.amount")
+    await expect(hint).toHaveText("P: the fixture's P.amount")
     await expect(totals.locator('.line.highlighted')).toHaveAttribute('data-total', 'P.amount')
     // Choose: the totals in their groups
     const choose = totals.getByRole('button', { name: 'Choose' })
@@ -355,7 +356,7 @@ test.describe('the totals', () => {
     // the description of a box focused, in words
     await exchange.focus()
     await expect(totals.locator('.totals-choice .totals-hint')).toHaveText(
-      "the fixture's S.exchange",
+      "S exchange with the cells: the fixture's S.exchange",
     )
     await exchange.check()
     await expect(lanes).toHaveCount(2)
@@ -393,6 +394,21 @@ test.describe('the totals', () => {
     await totals.locator('.total-entry').nth(1).hover()
     await expect(totals.locator('.line.highlighted')).toHaveAttribute('data-total', 'P.amount')
     await expect(totals.locator('.line.dimmed')).toHaveAttribute('data-total', 'S.amount')
+    // a name cut in the legend's row (beside its value): whole in the hint once its entry has
+    // the focus, as by the keyboard or a touch
+    await totals.getByRole('button', { name: 'Choose' }).click()
+    await totals.getByRole('checkbox', { name: 'S exchange with the cells' }).check()
+    await page.mouse.move(0, 0)
+    await expect(totals.locator('.totals-choice .totals-hint')).toHaveText('')
+    await expect(totals.locator('.totals-legend + .totals-hint')).toHaveText('')
+    const cut = totals.locator('.total-entry[data-total="S.exchange"]')
+    expect(
+      await cut.locator('.total-name').evaluate((name) => name.scrollWidth > name.clientWidth),
+    ).toBe(true)
+    await cut.focus()
+    await expect(totals.locator('.totals-legend + .totals-hint')).toHaveText(
+      "S exchange with the cells: the fixture's S.exchange",
+    )
   })
 
   test('the lines of a growing run grow with its times', async ({ page }) => {

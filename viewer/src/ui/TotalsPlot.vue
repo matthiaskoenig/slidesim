@@ -6,8 +6,8 @@
   MAX_TOTALS at once. A total shown has a letter and a colour of its own (not the pinned points').
   Below the plot the legend of the totals shown: each with its letter, its name and its value at
   the time shown (amounts in mol with their SI prefix). A line or an entry hovered, or an entry
-  focused, highlights its total; a hint line says what the total highlighted (or the box hovered
-  or focused in the choice) is, its description.
+  focused, highlights its total; a hint line, empty otherwise, gives the whole name and the
+  description of the total highlighted (or of the box hovered or focused in the choice).
 -->
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
@@ -118,16 +118,18 @@ const choiceId = useId()
 const drawn = ref(false)
 /** The total whose box in the choice is hovered or focused. */
 const pointed = ref<string>()
-const HINT = 'Point at or focus a total to read what it is.'
-/** What the total highlighted in the legend or the plot is. */
-const legendHint = computed(
-  () => entries.value.find((e) => e.n === highlight.value)?.description ?? HINT,
-)
-/** What the total pointed at in the choice is; that the choice is full, else. */
+/** A total in words for the hint line: its whole name (which the legend may cut) and what it is. */
+const hintOf = (name: string, description: string) => `${totalLabel(name)}: ${description}`
+/** What the total highlighted in the legend or the plot is; empty while none is. */
+const legendHint = computed(() => {
+  const entry = entries.value.find((e) => e.n === highlight.value)
+  return entry ? hintOf(entry.name, entry.description) : ''
+})
+/** What the total pointed at in the choice is; that the choice is full, else empty. */
 const choiceHint = computed(() => {
-  const description = totals.value.find((t) => t.name === pointed.value)?.description
-  if (description) return description
-  return full.value ? `At most ${String(MAX_TOTALS)} at once.` : HINT
+  const total = totals.value.find((t) => t.name === pointed.value)
+  if (total) return hintOf(total.name, total.description)
+  return full.value ? `At most ${String(MAX_TOTALS)} at once.` : ''
 })
 /** The id of the element of a total's description, for `aria-describedby`. */
 const describedId = useId()
