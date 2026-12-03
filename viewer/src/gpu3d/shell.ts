@@ -1,21 +1,26 @@
 // The boundary surface of the iso mode as a see-through shell (surface-pass.ts
 // `SurfaceFrame.shell`, shaders/surface.wgsl with `two_sided`), drawn over the opaque iso-surfaces
-// already in the colour and depth targets. Each side of it is drawn in two passes: its depth first
-// (the nearest of the side's faces and what is there, no colour), then its colour where its depth
-// is that depth (`equal`): so only the nearest face of the side is blended, whatever the order of
-// its triangles, also on a mesh with holes, and none behind an iso-surface. The inner side (the
+// already in the colour and depth targets. Each side of it is drawn twice by one pipeline (depth
+// `less-equal`, written): its depth first (instance 1: the fragment shader writes no colour), the
+// nearest of the side's faces and what is there, then its colour (instance 0) where its depth is
+// still that depth: so only the nearest face of the side is blended, whatever the order of its
+// triangles, also on a mesh with holes, and none behind an iso-surface. One pipeline, so that both
+// draws' depths are the same to the bit by construction, not by two pipelines (a depth pass and a
+// colour pass `equal`) computing them alike, which WebGPU does not promise. The inner side (the
 // faces turned away from the camera, the far walls where the clip opens the box) first, then the
-// outer side over it. An opaque shell is so exactly the nearest face, as the cutaway's surface;
-// the depth left behind is that of the nearest of all, which hides the lines behind it. The
-// vertex position is `@invariant`, so that the passes' depths are the same.
+// outer side over it.
+// The inner side is moved back by a pixel of its own depth slope (and a unit): at the silhouette
+// it meets the outer side seen edge-on, so steep that its depth in a sample of a pixel the
+// silhouette crosses (SwiftShader's, at least, not exact there) came out nearer than the outer
+// face's, and the edge-on face, lit by the ambient light alone, darkened the outline. An opaque
+// shell is so exactly the nearest face, as the cutaway's surface, to the pixels of its outline;
+// the depth left behind is that of the nearest of all, which hides the lines behind it.
 import { PREMULTIPLIED } from '../gpu/mesh-pass'
 import { DEPTH_FORMAT, PICK_FORMAT } from './surface-pass'
 
-/** The pipelines of the shell: each side's depth and colour, and its picks (both sides). */
+/** The pipelines of the shell: each side's (its depth, then its colour), its picks (both sides). */
 export interface ShellPipelines {
-  innerDepth: GPURenderPipeline
   inner: GPURenderPipeline
-  outerDepth: GPURenderPipeline
   outer: GPURenderPipeline
   pick: GPURenderPipeline
 }
@@ -32,28 +37,29 @@ export function shellPipelines(
 ): ShellPipelines {
   const [surface, picks] = layouts
   const layout = device.createPipelineLayout({ bindGroupLayouts: [surface] })
-  /** A side (`cullMode` culls the other): its depth only, or its colour at that depth. */
-  const side = (label: string, cullMode: GPUCullMode, depth: boolean) =>
+  /**
+   * A side (`cullMode` culls the other): its depth and its colour at that depth, its depth moved
+   * back by `bias`.
+   */
+  const side = (label: string, cullMode: GPUCullMode, bias: Partial<GPUDepthStencilState>) =>
     device.createRenderPipeline({
       label: `shell ${label}`,
       layout,
       vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [depth ? { format, writeMask: 0 } : { format, blend: PREMULTIPLIED }],
-      },
+      fragment: { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
       primitive: { topology: 'triangle-list', cullMode, frontFace: 'ccw' },
-      depthStencil: depth
-        ? { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' }
-        : { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
+      depthStencil: {
+        format: DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'less-equal',
+        ...bias,
+      },
       multisample: { count: sampleCount },
     })
   return {
-    innerDepth: side('inner depth', 'front', true),
-    inner: side('inner', 'front', false),
-    outerDepth: side('outer depth', 'back', true),
-    outer: side('outer', 'back', false),
+    // behind the outer side by a pixel of its own slope, where they meet at the silhouette
+    inner: side('inner', 'front', { depthBias: 1, depthBiasSlopeScale: 1 }),
+    outer: side('outer', 'back', {}),
     pick: device.createRenderPipeline({
       label: 'shell pick',
       layout: device.createPipelineLayout({ bindGroupLayouts: [surface, picks] }),
@@ -71,13 +77,10 @@ export function encodeShell(
   pipelines: ShellPipelines,
   count: number,
 ): void {
-  for (const pipeline of [
-    pipelines.innerDepth,
-    pipelines.inner,
-    pipelines.outerDepth,
-    pipelines.outer,
-  ]) {
+  for (const pipeline of [pipelines.inner, pipelines.outer]) {
     pass.setPipeline(pipeline)
-    pass.draw(count)
+    // the depth (instance 1, no colour), then the colour at it
+    pass.draw(count, 1, 0, 1)
+    pass.draw(count, 1, 0, 0)
   }
 }

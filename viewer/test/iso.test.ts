@@ -11,7 +11,7 @@ import { isoPoints, isoTriangles } from '../src/gpu3d/iso'
 
 const L = BOX3D_SIDE
 
-/** The cross product of the edges of triangle `t` of `points` (twice its area, along its normal). */
+/** The cross product of the edges of triangle `t` of `points`: twice its area, along its normal. */
 function crossOf(points: ArrayLike<number>, t: number): [number, number, number] {
   const p = (k: number, x: number) => points[9 * t + 3 * k + x] ?? NaN
   const u = [0, 1, 2].map((x) => p(1, x) - p(0, x))

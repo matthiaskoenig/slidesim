@@ -5,11 +5,12 @@
 // area, and unit normals on the side of the larger values, which the renderer's WGSL unpacks as
 // the CPU does. Levels on the grid (the plane through vertices only, along edges, along faces; a
 // ridge and a valley of the field on the level) give the CPU's triangles, all of some area, each
-// face once, also when the faces outgrow their table. The cell values averaged to the vertices on
-// the GPU equal the CPU's average, and their iso-surface the CPU's. An extraction which did not
-// fit its buffer grows into it; one beyond the limit is drawn cut short and says so, and the
-// next one works; a second extraction asked for while one runs takes its place; one under way
-// when the pass is destroyed resolves.
+// face once, also when the faces outgrow their table (or a table the device has not the memory
+// for: each drawn). The cell values averaged to the vertices on the GPU equal the CPU's average,
+// and their iso-surface the CPU's. An extraction which did not fit its buffer grows into it, and
+// a buffer far larger than a few extractions in a row asked for shrinks again; one beyond the
+// limit is drawn cut short and says so, and the next one works; a second extraction asked for
+// while one runs takes its place; one under way when the pass is destroyed resolves.
 import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, box3dCells, box3dMesh } from '../scripts/fixture-result'
 import { vertexAverage } from '../src/gpu3d/average'
@@ -37,6 +38,8 @@ const POINT_TOL = 1e-3
 const AREA_TOL = 1e-5
 /** The 14-bit octahedral normals: within a few 1e-4. */
 const NORMAL_TOL = 1e-3
+/** iso-pass.ts `SHRINK_AFTER`: the extractions in a row far below the buffer which shrink it. */
+const SHRINK_AFTER = 3
 
 let errors: string[] = []
 test.beforeEach(({ page }) => {
@@ -251,18 +254,45 @@ test('faces on the levels beyond the most entries of their table are each drawn'
   expect(read.tableLimit).toBe(4096)
   expect(read.table).toBe(4096)
   for (const [l, level] of levels.entries()) {
-    const gpu = read.points[l] ?? []
-    const once = new Map<string, number[]>()
-    for (let t = 0; t < gpu.length / 9; t++) {
-      const triangle = gpu.slice(9 * t, 9 * t + 9)
-      const key = [0, 1, 2]
-        .map((k) => triangle.slice(3 * k, 3 * k + 3).join(','))
-        .sort()
-        .join(';')
-      once.set(key, triangle)
-    }
-    const distinct = [...once.values()].flat()
-    expectSameTriangles(distinct, isoPoints(box, Float64Array.from(field), level))
+    expectSameTriangles(
+      distinctTriangles(read.points[l] ?? []),
+      isoPoints(box, Float64Array.from(field), level),
+    )
+  }
+})
+
+/** The triangles of `gpu` (`[3k, 3]`), each once: those drawn twice in the same place as one. */
+function distinctTriangles(gpu: number[]): number[] {
+  const once = new Map<string, number[]>()
+  for (let t = 0; t < gpu.length / 9; t++) {
+    const triangle = gpu.slice(9 * t, 9 * t + 9)
+    const key = [0, 1, 2]
+      .map((k) => triangle.slice(3 * k, 3 * k + 3).join(','))
+      .sort()
+      .join(';')
+    once.set(key, triangle)
+  }
+  return [...once.values()].flat()
+}
+
+test('faces beyond a table the device has not the memory for are each drawn', async ({ page }) => {
+  // as above, the table at its 4096 entries at first, and the device without the memory for a
+  // larger one: the extraction settles, every face drawn, the table's limit come down to it
+  const box = box3dMesh(24)
+  await load(page, {}, box)
+  await page.evaluate(() => {
+    window.iso.refuseTables()
+  })
+  const levels = [150, 300, 450, 525]
+  const field = fieldOf((x) => x, box)
+  const read = await extract(page, field, levels)
+  expect(read.table).toBe(4096)
+  expect(read.tableLimit).toBe(4096)
+  for (const [l, level] of levels.entries()) {
+    expectSameTriangles(
+      distinctTriangles(read.points[l] ?? []),
+      isoPoints(box, Float64Array.from(field), level),
+    )
   }
 })
 
@@ -314,6 +344,32 @@ test('an extraction which did not fit grows into its buffer', async ({ page }) =
   const again = await extract(page, SPHERE, SPHERE_LEVELS)
   expect(again.version).toBe(grown.version)
   expect(again.triangles).toBe(fitted.triangles)
+})
+
+test('a buffer grown far beyond the extractions shrinks again, after a few', async ({ page }) => {
+  await load(page, { capacity: 16 })
+  const grown = await extract(page, SPHERE, SPHERE_LEVELS)
+  expect(grown.capacity).toBeGreaterThan(16)
+  // the smallest sphere alone: less than a quarter of the buffer
+  const level = SPHERE_LEVELS[0] ?? 0
+  const cpu = isoPoints(MESH, Float64Array.from(SPHERE), level)
+  expect(4 * (cpu.length / 9)).toBeLessThan(grown.capacity)
+  const small: IsoRead[] = []
+  for (let k = 0; k < SHRINK_AFTER + 2; k++) small.push(await extract(page, SPHERE, [level]))
+  // kept while fewer than SHRINK_AFTER asked for less, then smaller at once, then kept
+  for (const [k, read] of small.entries()) {
+    const shrunk = k >= SHRINK_AFTER - 1
+    expect(read.capacity, `extraction ${String(k)}`).toBe(
+      shrunk ? Math.max(16, 2 * read.triangles) : grown.capacity,
+    )
+    expect(read.version, `extraction ${String(k)}`).toBe(grown.version + (shrunk ? 1 : 0))
+    expect(read.truncated).toBe(false)
+    expectSameTriangles(read.points[0] ?? [], cpu)
+  }
+  // and it grows again when asked
+  const again = await extract(page, SPHERE, SPHERE_LEVELS)
+  expect(again.triangles).toBe(grown.triangles)
+  expect(again.truncated).toBe(false)
 })
 
 test('an extraction beyond the limit is drawn cut short and says so', async ({ page }) => {

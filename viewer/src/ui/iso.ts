@@ -1,28 +1,27 @@
 // The levels of the iso-surfaces of a panel in the 3D view's iso mode: three, each one of
-// - `auto`: the default, not taken yet. When the mode opens, the variable is new or a link gives
-//   an empty level, it is taken at 25, 50 or 75 % (its first, second or third) of the span of the
-//   variable's values at the time shown (for cell values: of their average at the vertices, which
-//   the iso-surfaces are of), rounded to the digits which tell the three apart (`takeLevels`), and
-//   is from then on a value like any other;
-// - a value in the variable's units (taken, or entered by the user), which stays as the colour
-//   range or the time changes;
+// - `auto`: the default, at 25, 50 or 75 % (its first, second or third) of the panel's colour
+//   range now, rounded to the digits which tell the three apart (`autoLevels`); it follows the
+//   range: fixed while the range is (of all times, the default, or entered), with the time when
+//   the range is of the time shown. A range of no width (`uniformSpan`) gives none;
+// - a value in the variable's units, entered by the user, which stays as the range or the time
+//   changes;
 // - `off`: not drawn (the user emptied its field).
 // A level outside the field's values at a time draws nothing (the viewer says why).
 // In the page's URL (`iso=`): the levels of each panel, `,` between them, `;` between the panels
-// in their order; a value as a number, `off` as `off`, an `auto` level (not taken yet) empty
-// (`1.5,,off;,,`). Nothing when every level is `auto`; once taken, the levels are in it as values,
-// so that a link shows the same picture at any time.
+// in their order; a value as a number, `off` as `off`, an `auto` level empty (`1.5,,off;,,`).
+// Nothing when every level is `auto`: a link shows the same picture through its time and the
+// range's mode.
 
 /** A level of a panel's iso-surfaces. */
 export type IsoSlot = number | 'auto' | 'off'
 
-/** Where the `auto` levels are taken in the span of the values, by slot. */
+/** Where the `auto` levels lie in the colour range, by slot. */
 export const ISO_FRACTIONS = [0.25, 0.5, 0.75] as const
 
 /** The levels of a panel by default: all `auto`. */
 export const DEFAULT_ISO: readonly IsoSlot[] = ['auto', 'auto', 'auto']
 
-/** The value of each slot: undefined for one which is off or not taken yet. */
+/** The value of each slot: undefined for one which is off or `auto` (none in its range). */
 export function isoShown(slots: readonly IsoSlot[]): (number | undefined)[] {
   return slots.map((slot) => (typeof slot === 'number' ? slot : undefined))
 }
@@ -32,21 +31,34 @@ export function isoLevels(slots: readonly IsoSlot[]): number[] {
   return slots.filter((slot): slot is number => typeof slot === 'number')
 }
 
-/** Whether `slots` has a level not taken yet. */
-export function untaken(slots: readonly IsoSlot[]): boolean {
+/** Whether `slots` has an `auto` level. */
+export function hasAuto(slots: readonly IsoSlot[]): boolean {
   return slots.includes('auto')
 }
 
 /**
- * `slots` with their `auto` levels taken in the span `extent` of the values: at 25, 50 or 75 % of
- * it, to 3 significant digits or as many more as tell them apart (0.9, 1.8, 2.7; 4.991, 4.994,
- * 4.997).
+ * A span whose ends differ by less than this share of their size is of no width: the GPU holds
+ * the values in f32 (a share of about 1e-7) and averages cell values in f32, a few of those
+ * apart, so no level between them would draw anything but noise. A solver's uniform field
+ * differs in its last bits (the GED block's SI at t = 0: 0.171305983981582 and the double after
+ * it; averaged on the GPU, 0.1713059 to 0.1713061), and so does a range of it.
  */
-export function takeLevels(
-  slots: readonly IsoSlot[],
-  extent: readonly [number, number],
-): IsoSlot[] {
-  const at = (k: number) => extent[0] + (ISO_FRACTIONS[k] ?? 0.5) * (extent[1] - extent[0])
+export const UNIFORM_SHARE = 1e-5
+
+/** Whether the span `extent` is of no width: uniform within `UNIFORM_SHARE`. */
+export function uniformSpan(extent: readonly [number, number]): boolean {
+  const [lo, hi] = extent
+  return Math.abs(hi - lo) <= UNIFORM_SHARE * Math.max(Math.abs(lo), Math.abs(hi))
+}
+
+/**
+ * `slots` with their `auto` levels at 25, 50 or 75 % of the colour range `range`, to 3
+ * significant digits or as many more as tell them apart (1.65, 3.3, 4.95; 4.991, 4.994, 4.997);
+ * of a range of no width they stay `auto` (not drawn).
+ */
+export function autoLevels(slots: readonly IsoSlot[], range: readonly [number, number]): IsoSlot[] {
+  if (uniformSpan(range)) return [...slots]
+  const at = (k: number) => range[0] + (ISO_FRACTIONS[k] ?? 0.5) * (range[1] - range[0])
   const raw = slots.flatMap((slot, k) => (slot === 'auto' ? [at(k)] : []))
   let digits = 3
   const apart = (d: number) => new Set(raw.map((v) => v.toPrecision(d))).size === new Set(raw).size
@@ -78,21 +90,39 @@ export function levelText(v: number): string {
   return String(v)
 }
 
-/** The span of each array of values already seen. */
-const extents = new WeakMap<Float64Array, [number, number] | undefined>()
-
-/** The lowest and highest of the finite `values`; none without any. Once per array. */
-export function valuesExtent(values: Float64Array): [number, number] | undefined {
-  if (extents.has(values)) return extents.get(values)
-  let [lo, hi] = [Infinity, -Infinity]
-  for (const v of values) {
-    if (!Number.isFinite(v)) continue
-    if (v < lo) lo = v
-    if (v > hi) hi = v
+/**
+ * The places of labels `gap` apart at least for marks at `xs` (in their order), within `lo` and
+ * `hi`: each at its mark, or a run of labels which would touch centred on the mean of its marks.
+ */
+export function spreadLabels(xs: readonly number[], gap: number, lo: number, hi: number): number[] {
+  /** Runs of labels: the first one's place, how many, the sum of their marks. */
+  let runs = xs.map((x) => ({ start: x, n: 1, sum: x }))
+  for (let merged = true; merged;) {
+    merged = false
+    const out: typeof runs = []
+    for (const run of runs) {
+      const last = out.at(-1)
+      if (last && last.start + last.n * gap > run.start) {
+        const n = last.n + run.n
+        const sum = last.sum + run.sum
+        out[out.length - 1] = { start: sum / n - ((n - 1) / 2) * gap, n, sum }
+        merged = true
+      } else {
+        out.push(run)
+      }
+    }
+    runs = out
   }
-  const extent: [number, number] | undefined = lo <= hi ? [lo, hi] : undefined
-  extents.set(values, extent)
-  return extent
+  const places = runs.flatMap((run) => Array.from({ length: run.n }, (_, k) => run.start + k * gap))
+  // within the bounds, still apart
+  for (let k = 0; k < places.length; k++) {
+    places[k] = Math.max(places[k] ?? lo, lo, k > 0 ? (places[k - 1] ?? lo) + gap : lo)
+  }
+  for (let k = places.length - 1; k >= 0; k--) {
+    const next = places[k + 1]
+    places[k] = Math.min(places[k] ?? hi, hi, next === undefined ? hi : next - gap)
+  }
+  return places
 }
 
 /** The levels of the panels as the URL holds them (`1.5,,off;,,`); empty when all are `auto`. */
