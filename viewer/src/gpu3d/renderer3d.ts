@@ -162,6 +162,12 @@ export interface Renderer3d {
    */
   isoTriangles(): number | undefined
   /**
+   * The span of the field the iso-surfaces are of, of the values now: the lowest and the highest
+   * of the nodal values, or of the average at the vertices of cell values (read back from the
+   * GPU); none without values, or (cell values) before their first average.
+   */
+  isoSpan(): Promise<[number, number] | undefined>
+  /**
    * The point (um) drawn under the canvas point `px` (CSS px), read from the GPU in a frame of
    * the state now: on the surface, or exactly on the plane on the cut face; undefined on the page
    * or outside the canvas. Waits for the restore of a lost device, as `draw()`.
@@ -221,6 +227,8 @@ export async function createRenderer3d(
 
 /** The frames whose times `stats` keeps, the newest. */
 const FRAME_TIMES = 256
+/** A value as the GPU takes it below which is missing (slice.wgsl and average.wgsl). */
+const MISSING_BELOW = -1e37
 
 /**
  * What the 3D renderers of the page did, for the tests and the timing gates: the frames drawn to
@@ -518,6 +526,19 @@ class WebGPURenderer3d implements Renderer3d {
     const iso = this.gpu?.iso
     if (this.mode !== 'iso' || !iso || iso.empty || iso.settled !== iso.asked) return undefined
     return iso.pass.triangles
+  }
+
+  async isoSpan(): Promise<[number, number] | undefined> {
+    const values = this.values
+    if (!values) return undefined
+    if (values.kind === 'element') return this.gpu?.iso?.average?.readSpan()
+    let [lo, hi] = [Infinity, -Infinity]
+    for (const v of values.inputs) {
+      if (v < MISSING_BELOW || !Number.isFinite(v)) continue
+      if (v < lo) lo = v
+      if (v > hi) hi = v
+    }
+    return lo <= hi ? [lo, hi] : undefined
   }
 
   pick(px: [number, number]): Promise<Vec3 | undefined> {

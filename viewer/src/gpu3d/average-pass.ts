@@ -5,12 +5,15 @@
 // once per mesh and device, shared by the renderers of the mesh as the slicer is
 // (`shareVertexTable`, made on a worker and uploaded, the CPU's copy then dropped); each renderer
 // has its own `GpuVertexAverage` of it (its nodal values). Each new set of cell values is one
-// dispatch over the vertices, without atomics.
+// dispatch over the vertices, which also finds the span of the averages (one atomic per
+// workgroup), read back on demand (`readSpan`).
 //
 // For the renderer: `average(cells)` (or `encode` within a frame) takes the cell values as the
 // slicer takes them (`[N]` f32, `GpuSliceColours.inputs`: missing values below its `MISSING`)
 // and writes `nodal`, `[V]` f32 in the same encoding (`MISSING` where a vertex has only missing
 // cells): the `values` of `IsoPass.extract`.
+//
+// `readSpan()`: the lowest and the highest of `nodal` not missing, of the last average.
 import type { Mesh } from '../source/types'
 import { vertexTableInWorker, type VertexTable } from './average'
 import code from './shaders/average.wgsl?raw'
@@ -102,6 +105,8 @@ export class GpuVertexAverage {
   private readonly device: GPUDevice
   private readonly table: GpuVertexTable
   private readonly params: GPUBuffer
+  /** The keys of the lowest and the highest of `nodal` (average.wgsl `order_key`). */
+  private readonly span: GPUBuffer
   /** The bind group of the last cell values bound. */
   private group: { cells: GPUBuffer; group: GPUBindGroup } | undefined
 
@@ -120,13 +125,18 @@ export class GpuVertexAverage {
       size: Math.max(4 * table.vertices, 16),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     })
+    this.span = device.createBuffer({
+      label: 'average span',
+      size: 8,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    })
   }
 
   /** Averages `cells` (`[N]` f32 as the slicer takes them) into `nodal` in `encoder`. */
   encode(encoder: GPUCommandEncoder, cells: GPUBuffer): void {
     if (this.group?.cells !== cells) {
       const { offsets, tets, volumes } = this.table
-      const entries = [this.params, offsets, tets, volumes, cells, this.nodal].map(
+      const entries = [this.params, offsets, tets, volumes, cells, this.nodal, this.span].map(
         (buffer, binding) => ({ binding, resource: { buffer } }),
       )
       this.group = {
@@ -138,6 +148,8 @@ export class GpuVertexAverage {
         }),
       }
     }
+    // no value yet: the lowest key the highest, the highest the lowest
+    this.device.queue.writeBuffer(this.span, 0, Uint32Array.of(0xffffffff, 0))
     const groups = Math.ceil(this.table.vertices / WORKGROUP)
     if (groups === 0) return
     const x = Math.min(groups, 65535)
@@ -155,8 +167,37 @@ export class GpuVertexAverage {
     this.device.queue.submit([encoder.finish()])
   }
 
+  /**
+   * The lowest and the highest of the averages not missing, of the cell values averaged last, read
+   * back; none when every vertex is missing.
+   */
+  async readSpan(): Promise<[number, number] | undefined> {
+    const target = this.device.createBuffer({
+      label: 'average span read',
+      size: 8,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    })
+    const encoder = this.device.createCommandEncoder({ label: 'average span read' })
+    encoder.copyBufferToBuffer(this.span, 0, target, 0, 8)
+    this.device.queue.submit([encoder.finish()])
+    try {
+      await target.mapAsync(GPUMapMode.READ)
+      const [lo = 0xffffffff, hi = 0] = new Uint32Array(target.getMappedRange())
+      return lo > hi ? undefined : [fromKey(lo), fromKey(hi)]
+    } finally {
+      target.destroy()
+    }
+  }
+
   destroy(): void {
     this.params.destroy()
     this.nodal.destroy()
+    this.span.destroy()
   }
+}
+
+/** The f32 of an ordering key (average.wgsl `order_key`). */
+function fromKey(key: number): number {
+  const bits = key & 0x80000000 ? key & 0x7fffffff : ~key >>> 0
+  return new Float32Array(Uint32Array.of(bits).buffer)[0] ?? NaN
 }

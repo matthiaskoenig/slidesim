@@ -5,9 +5,10 @@
   entered, which fix it). In the iso mode of the 3D view (`iso` given) the levels of the
   iso-surfaces too: a mark on the bar at each level drawn (when two would touch, each labelled by
   the number of its field over the bar, the labels spread apart: levels close together have
-  colours alike), and a field for each of the three (iso.ts: by default taken at 25, 50 and 75 %
-  of the values at the time shown, then values as an entered one; emptied, off), in fixed point;
-  and for cell values (`averaged`) that the iso-surfaces are of their average at the vertices.
+  colours alike), and a field for each of the three (iso.ts: by default at 25, 50 and 75 % of the
+  colour range, following it, in the soft colour of the auto range; entered, a value which stays;
+  emptied, off), in fixed point; and for cell values (`averaged`) that the iso-surfaces are of
+  their average at the vertices.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -24,8 +25,13 @@ const props = defineProps<{
   units: string
   /** A line under the ticks (how the range is made), or empty for none. */
   note: string
-  /** The iso levels of the panel, in the iso mode; none: not in it. */
+  /**
+   * The iso levels of the panel, in the iso mode, the default ones at their place in the range
+   * (`autoLevels`); none: not in it.
+   */
   iso?: readonly IsoSlot[] | undefined
+  /** Which of the iso levels are the default ones (`auto`), which follow the range. */
+  isoAuto?: readonly boolean[] | undefined
   /** The iso-surfaces are of cell values averaged to the vertices. */
   averaged?: boolean
 }>()
@@ -88,7 +94,7 @@ watch(
   { immediate: true },
 )
 
-/** The value of each iso level, in the iso mode (none: off, or not taken yet). */
+/** The value of each iso level, in the iso mode (none: off, or default in a range of no width). */
 const isoValues = computed(() => isoShown(props.iso ?? []))
 /** The marks of the iso levels on the bar, as a share of its width: those within the range. */
 const isoMarks = computed(() => {
@@ -132,7 +138,7 @@ const isoLabels = computed(() => {
     }
   })
 })
-/** The texts of the iso fields: a level in fixed point (`levelText`); off, or not taken, empty. */
+/** The texts of the iso fields: a level in fixed point (`levelText`); none empty. */
 const isoTexts = computed(() => isoValues.value.map((v) => (v === undefined ? '' : levelText(v))))
 /**
  * An iso field changed: a number is that level, empty is off; anything else (a number input with
@@ -264,6 +270,7 @@ function commit(): void {
         inputmode="decimal"
         :placeholder="iso[k] === 'off' ? 'off' : ''"
         :value="t"
+        :class="{ auto: isoAuto?.[k] }"
         :aria-label="`Iso level ${String(k + 1)} of ${label}`"
         :title="`Iso level ${String(k + 1)}: empty for none`"
         @change="commitIso(k, $event)"

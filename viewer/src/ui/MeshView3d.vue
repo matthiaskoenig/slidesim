@@ -86,9 +86,9 @@ const emit = defineEmits<{
   notice: [sentences: readonly string[]]
   /**
    * On the screen in the iso mode: the iso-surfaces of the values of `key` at `levels` (`1,2,3`),
-   * of `triangles` triangles.
+   * of `triangles` triangles; when none, the span of the field they are of (`isoSpan`).
    */
-  isoDrawn: [key: string, levels: string, triangles: number]
+  isoDrawn: [key: string, levels: string, triangles: number, span: [number, number] | undefined]
 }>()
 
 const root = ref<HTMLDivElement>()
@@ -281,7 +281,8 @@ function frame(): void {
         }
         const triangles = r.isoTriangles()
         if (iso !== undefined && triangles !== undefined && key === keyNow()) {
-          emit('isoDrawn', key, iso, triangles)
+          if (triangles > 0) emit('isoDrawn', key, iso, triangles, undefined)
+          else void tellNone(r, key, iso)
         }
         // only what is still asked for: a later frame reports its own
         if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {
@@ -293,6 +294,18 @@ function frame(): void {
         emit('error', message(error))
       },
     )
+}
+
+/** No iso-surface of the values of `key` at `iso` drawn: told with the span of their field. */
+async function tellNone(r: Renderer3d, key: string, iso: string): Promise<void> {
+  let span: [number, number] | undefined
+  try {
+    span = await r.isoSpan()
+  } catch {
+    // the device lost meanwhile: told without it
+    span = undefined
+  }
+  if (alive && key === keyNow()) emit('isoDrawn', key, iso, 0, span)
 }
 
 /** The canvas's size changed: a fitted view fits it, the markers follow. */

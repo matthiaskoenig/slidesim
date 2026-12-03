@@ -1,33 +1,35 @@
-// The levels of the iso-surfaces of a panel (src/ui/iso.ts): three, by default taken at 25, 50 and
-// 75 % of the span of the values, then values in the variable's units as an entered one, or off;
-// drawn when values; in the page's URL per panel, in panel order; their fields in fixed point.
+// The levels of the iso-surfaces of a panel (src/ui/iso.ts): three, by default at 25, 50 and 75 %
+// of the colour range (none of a range of no width), else values in the variable's units as
+// entered, or off; drawn when values; in the page's URL per panel, in panel order; their fields in
+// fixed point.
 import { describe, expect, it } from 'vitest'
 import {
+  autoLevels,
   DEFAULT_ISO,
   formatFixed,
   formatIso,
+  hasAuto,
   isoLevels,
   isoShown,
   levelText,
   parseIso,
   spreadLabels,
-  takeLevels,
   uniformSpan,
-  untaken,
-  valuesExtent,
 } from '../src/ui/iso'
 
 describe('the levels of the iso-surfaces', () => {
-  it('default to 25, 50 and 75 % of the span of the values, taken and rounded', () => {
-    expect(takeLevels(DEFAULT_ISO, [0, 3.6])).toEqual([0.9, 1.8, 2.7])
-    expect(takeLevels(DEFAULT_ISO, [10, 30])).toEqual([15, 20, 25])
+  it('default to 25, 50 and 75 % of the colour range, rounded', () => {
+    expect(autoLevels(DEFAULT_ISO, [0, 6.6])).toEqual([1.65, 3.3, 4.95])
+    expect(autoLevels(DEFAULT_ISO, [10, 30])).toEqual([15, 20, 25])
     // as many digits as tell them apart
-    expect(takeLevels(DEFAULT_ISO, [4.98765, 5.00071])).toEqual([4.991, 4.994, 4.997])
-    // only the levels not taken yet
-    expect(takeLevels([2.5, 'auto', 'off'], [0, 4])).toEqual([2.5, 2, 'off'])
+    expect(autoLevels(DEFAULT_ISO, [4.98765, 5.00071])).toEqual([4.991, 4.994, 4.997])
+    // only the default ones; an entered one stays
+    expect(autoLevels([2.5, 'auto', 'off'], [0, 4])).toEqual([2.5, 2, 'off'])
+    // a range entered from high to low
+    expect(autoLevels(DEFAULT_ISO, [4, 0])).toEqual([3, 2, 1])
   })
 
-  it('none from a span of no width: a field uniform but for its last digits', () => {
+  it('none of a range of no width: a field uniform but for its last digits', () => {
     for (const extent of [
       [0.5, 0.5],
       [0.171305983981582, 0.171305983981582 * (1 + 2 ** -51)],
@@ -35,6 +37,7 @@ describe('the levels of the iso-surfaces', () => {
       [-2, -2.0000000001],
     ] as const) {
       expect(uniformSpan([Math.min(...extent), Math.max(...extent)]), String(extent)).toBe(true)
+      expect(uniformSpan([Math.max(...extent), Math.min(...extent)]), String(extent)).toBe(true)
     }
     for (const extent of [
       [4.98765, 5.00071],
@@ -43,20 +46,15 @@ describe('the levels of the iso-surfaces', () => {
     ] as const) {
       expect(uniformSpan(extent), String(extent)).toBe(false)
     }
+    expect(autoLevels([1, 'auto', 'off'], [0.5, 0.5])).toEqual([1, 'auto', 'off'])
   })
 
-  it('a level not taken yet or off is not drawn', () => {
+  it('a default level in no range, or off, is not drawn', () => {
     expect(isoLevels(DEFAULT_ISO)).toEqual([])
     expect(isoLevels([2.5, 'auto', 'off'])).toEqual([2.5])
     expect(isoShown([2, 'auto', 'off'])).toEqual([2, undefined, undefined])
-    expect(untaken([2, 'auto', 'off'])).toBe(true)
-    expect(untaken([2, 3, 'off'])).toBe(false)
-  })
-
-  it('the span of the values: the finite ones, none without any', () => {
-    expect(valuesExtent(Float64Array.of(3, NaN, -1, Infinity, 2))).toEqual([-1, 3])
-    expect(valuesExtent(Float64Array.of(NaN, -Infinity))).toBeUndefined()
-    expect(valuesExtent(new Float64Array(0))).toBeUndefined()
+    expect(hasAuto([2, 'auto', 'off'])).toBe(true)
+    expect(hasAuto([2, 3, 'off'])).toBe(false)
   })
 
   it('a level reads in fixed point, exactly, never with an exponent', () => {
