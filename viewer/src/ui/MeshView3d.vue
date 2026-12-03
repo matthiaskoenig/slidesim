@@ -7,7 +7,8 @@
   zoom it (+ and -). A click without moving pins the point of the surface under it, read from the
   GPU (`pick`), a click on a point's marker removes it; the mouse probes the point under it. The
   markers of the pinned 3D points sit where the points project, hidden behind the surface (a pick
-  at each marker, a few times a second while the view moves). A move only changes the camera and
+  at each marker, a few times a second while the view moves) and faded in the part the clip
+  removes. A move only changes the camera and
   asks for a frame. Before the values the mesh is drawn in a neutral grey. It applies what it is
   given and tells when that is on the screen (`drawn`, the scene `3d:z:150:below`), and the
   renderer's notices.
@@ -29,6 +30,7 @@ import {
 } from '../gpu3d/orbit'
 import { createRenderer3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
+import { planeRule } from '../slice/slice'
 import type { Mesh } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { pinKey, type Pin } from './pins'
@@ -298,6 +300,18 @@ function pxUm(depth: number): number {
 /** Behind the surface, by the key of the point (`pinKey`): the last look at each marker's pixel. */
 let behind = new Map<string, boolean>()
 
+/**
+ * Whether the point `um` lies in the part of the mesh the clip removes: no geometry is drawn
+ * there, so its marker is faded (`off`), as that of a point off the 2D slice.
+ */
+function removed(um: Vec3): boolean {
+  if (!props.clip) return false
+  const { axis, position } = props.slice
+  const { tol } = planeRule(box.value.min[axis], box.value.max[axis], position)
+  const d = um[axis] - position
+  return props.side === 'below' ? d > tol : d < -tol
+}
+
 function placeMarkers(): void {
   const r = renderer
   if (!r) return
@@ -307,7 +321,8 @@ function placeMarkers(): void {
   for (const p of props.pins) {
     if (p.um.length !== 3) continue
     const q = project(o, a, p.um)
-    if (q) next.push({ n: p.n, at: toPx(q), behind: behind.get(pinKey(p)) === true })
+    if (!q) continue
+    next.push({ n: p.n, at: toPx(q), off: removed(p.um), behind: behind.get(pinKey(p)) === true })
   }
   // no new list for none: nothing to draw again
   if (next.length > 0 || markers.value.length > 0) markers.value = next

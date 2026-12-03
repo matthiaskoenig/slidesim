@@ -1242,6 +1242,35 @@ test.describe('the 3D view', () => {
     expect(Math.abs(value - box3dField('S', ...target, 0))).toBeLessThanOrEqual(0.01)
   })
 
+  test('a point in the part the clip removes is faded', async ({ page }) => {
+    // on the cut face, below it, and above the plane where the clip removes the mesh: drawn there
+    // as on the 2D slice off its plane, faded
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_ABOVE}&slice=z:222&pins=210.3,333.3,222;300,300,100;300,300,500`,
+      scene3d('z:222'),
+    )
+    const markers = page.locator('.pin-marker')
+    await expect(markers).toHaveCount(3)
+    /** Each marker faded or not, in the order of the points. */
+    const faded = async (expected: boolean[]) => {
+      for (const [k, off] of expected.entries()) {
+        if (off) await expect(markers.nth(k)).toHaveClass(/\boff\b/)
+        else await expect(markers.nth(k)).not.toHaveClass(/\boff\b/)
+      }
+    }
+    await faded([false, false, true])
+    // the other side kept: the point below is removed, the one above kept
+    await flipButton(page).click()
+    await drawn(page, ['field:S'], 0, scene3d('z:222', 'above'))
+    await faded([false, true, false])
+    // without the clip none is
+    await clipBox(page).uncheck()
+    await drawn(page, ['field:S'], 0, '3d:off')
+    await faded([false, false, false])
+  })
+
   test('a click on a marker removes its point', async ({ page }) => {
     await open3d(
       page,
