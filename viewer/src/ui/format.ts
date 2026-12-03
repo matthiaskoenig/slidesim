@@ -79,9 +79,18 @@ export function formatTicks(ticks: readonly number[], step: number): string[] {
   return ticks.map((v) => sign(v, group(Math.abs(v).toFixed(decimals))))
 }
 
-/** The units as shown: `um` is µm. */
+/** The superscripts of the powers of units. */
+const SUPERSCRIPTS: Record<string, string> = { '2': '\u00b2', '3': '\u00b3', '-1': '\u207b\u00b9' }
+
+/**
+ * The units as shown: `um` is µm, a power a superscript and a product a middle dot (`um/s`
+ * µm/s, `mM*um^3` mM·µm³).
+ */
 export function displayUnits(units: string): string {
-  return units === 'um' ? 'µm' : units
+  return units
+    .replace(/(^|[*/])um\b/g, '$1µm')
+    .replace(/\^(-1|2|3)\b/g, (_, power: string) => SUPERSCRIPTS[power] ?? `^${power}`)
+    .replace(/\*/g, '\u00b7')
 }
 
 /** The SI prefixes of the mole from atto up, a factor of 1000 apart. */
@@ -95,13 +104,21 @@ const MOLE_PREFIXES = ['a', 'f', 'p', 'n', 'µ', 'm', ''] as const
  * lobule, per µm of its thickness (1 mM·µm² is 1 amol/µm).
  */
 export function formatAmount(attomoles: number, per = ''): string {
-  // rounded first, so that the prefix is that of the number shown (999.6 amol is 1.00 fmol)
+  const { prefix, scale } = molePrefix(attomoles)
+  return `${formatNumber(attomoles / scale)}${NBSP}${prefix}mol${per}`
+}
+
+/**
+ * The SI prefix of the mole which `formatAmount` takes for `attomoles` (rounded to 3 significant
+ * digits first, so that it is that of the number shown: 999.6 amol is 1.00 fmol), and the
+ * attomoles in one of its unit.
+ */
+export function molePrefix(attomoles: number): { prefix: string; scale: number } {
   const r = Number(Math.abs(attomoles).toPrecision(3))
   let k = 0
   if (!Number.isFinite(r) || r === 0) k = MOLE_PREFIXES.length - 1
   else while (k < MOLE_PREFIXES.length - 1 && r >= 1000 ** (k + 1)) k++
-  const unit = `${MOLE_PREFIXES[k] ?? ''}mol${per}`
-  return `${formatNumber(attomoles / 1000 ** k)}${NBSP}${unit}`
+  return { prefix: MOLE_PREFIXES[k] ?? '', scale: 1000 ** k }
 }
 
 /** `v` to `digits` significant digits with its units (none for `''`). */

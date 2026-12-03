@@ -331,7 +331,7 @@ test('turning the seven lobules < 16 ms per frame', async ({ baseURL }) => {
       timeout: 60_000,
     })
     for (const opacity of ['1', '0.05']) {
-      await volume.getByLabel('Opacity').fill(opacity)
+      await volume.getByLabel('Tissue opacity').fill(opacity)
       await expect(volume.locator('.mesh-view3d')).toHaveAttribute(
         'data-look',
         new RegExp(` opacity:${opacity} `),
@@ -399,7 +399,7 @@ async function volumeTimes(
   const times: number[] = []
   const turns: number[] = []
   for (const opacity of ['1', '0.05']) {
-    await page.getByLabel('Opacity').fill(opacity)
+    await page.getByLabel('Tissue opacity').fill(opacity)
     await expect(page.locator('.mesh-view3d')).toHaveAttribute(
       'data-look',
       new RegExp(` opacity:${opacity} `),

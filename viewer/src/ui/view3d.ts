@@ -6,6 +6,7 @@
 // with a note which says so.
 import type { Mode3d } from '../gpu3d/renderer3d'
 import type { Vec3 } from '../gpu3d/orbit'
+import type { VesselHit } from '../gpu3d/tubes'
 import { formatSlice, type Box3, type SlicePlane } from '../slice/plane'
 
 /** The 2D slice or the 3D view. */
@@ -141,4 +142,6 @@ export interface Picked {
   ray: Vec3
   /** Two pixels at its depth, um: how far it may lie from the surface drawn. */
   reach: number
+  /** The vessel's segment it lies on, where it is on a tube of the vessel trees. */
+  vessel?: VesselHit | undefined
 }

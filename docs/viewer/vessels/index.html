@@ -14,7 +14,8 @@
     (scripts/examples/vessels_ged.sh makes it;
     scripts/viewer/bundle.sh assembles the folder), with the same colour scheme and styles,
     ../page.js and ../page.css. It opens in the 3D view on the MRI signal SI at 300 s, the block
-    cut by the plane of `slice` through terminal beads of the vessels. URL parameters: those of
+    cut by the plane of `slice` through terminal beads of the vessels, the pressure lines of the
+    perfusion on. URL parameters: those of
     the page of docs/viewer/app3d (docs/viewer.md).
   -->
   <script src="../page.js"></script>
@@ -27,7 +28,7 @@
     <h1>Viewer, vessel tree example</h1>
     <p>the MRI signal of gadoxetate in a block perfused by vessel trees - <a href="../#the-vessel-tree-example">about the vessel tree example</a></p>
   </header>
-  <slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
+  <slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500" plines="1">
     <p class="fallback">The viewer did not load. This copy of the site has no viewer build: scripts/viewer/bundle.sh, the page vessels.</p>
   </slidesim-viewer>
 </body>

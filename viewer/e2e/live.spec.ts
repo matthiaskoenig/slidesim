@@ -116,7 +116,11 @@ async function openLive(
   const workers: string[] = []
   const live = new Set<Worker>()
   page.on('worker', (worker) => {
-    workers.push(new URL(worker.url()).pathname)
+    const path = new URL(worker.url()).pathname
+    workers.push(path)
+    // the simulation's workers: not the worker of the pressure lines and flow arrows (the page
+    // shows them, plines=1 arrows=1), which stays while the view holds the run's perfusion
+    if (workerName(path) === FLOW_WORKER) return
     live.add(worker)
     worker.on('close', () => live.delete(worker))
   })
@@ -297,10 +301,18 @@ async function expectSameAsNode(run: LiveRun, label: string): Promise<void> {
 }
 
 /** The workers of `paths` by file name: `{"worker.mjs": 1, "kernel-worker.mjs": 2}`. */
+/** The worker of the pressure lines and flow arrows of the 2D view (src/gpu/flow2d.worker.ts). */
+const FLOW_WORKER = 'flow2d.worker.js'
+
+/** The file name of a worker's script, without the hash the bundler gives a chunk. */
+function workerName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1).replace(/-[\w-]{8}\.js$/, '.js')
+}
+
 function count(paths: string[]): Record<string, number> {
   const counts: Record<string, number> = {}
   for (const path of paths) {
-    const name = path.slice(path.lastIndexOf('/') + 1)
+    const name = workerName(path)
     counts[name] = (counts[name] ?? 0) + 1
   }
   return counts
@@ -401,7 +413,11 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   expect(run.mode).toEqual({ cores: 3, workers: 2, reason: null })
   expect(run.stats?.pooled).toBeGreaterThan(0)
   expect(run.stats?.calls).toBe((run.stats?.pooled ?? 0) + (run.stats?.local ?? 0))
-  expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 2 })
+  expect(count(workers)).toEqual({
+    'worker.mjs': 1,
+    'kernel-worker.mjs': 2,
+    [FLOW_WORKER]: 1,
+  })
   // the 6 output times of 5 min, the newest drawn
   await expectTimeBar(page, 6, `300${NBSP}s`)
   await expect(page.locator('.status')).toHaveText('6 times')
@@ -423,6 +439,10 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   await page.mouse.move(...(await pagePoint(page, node.vertices, at)))
   await expect(probe).toHaveAttribute('data-value', /./)
   relative1e6(Number(await probe.getAttribute('data-value')), node.S[v] ?? NaN)
+  // the steady perfusion of the run, which its worker posts with the mesh: the pressure a
+  // variable of the panel, drawn at its one time
+  const variable = page.getByLabel('Variable of panel 1')
+  await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
   // a cell value: flat over the triangles of its element
   await page.getByLabel('Variable of panel 1').selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
@@ -500,7 +520,12 @@ test('live_stop_and_restart', async ({ browser }) => {
   await expect(page.getByRole('button', { name: 'Loop' })).toHaveAttribute('aria-pressed', 'false')
   await expect(page.getByRole('checkbox', { name: 'Edges' })).not.toBeChecked()
   expect(new URL(page.url()).searchParams.get('vars')).toBe('S,P')
-  expect(count(workers)).toEqual({ 'worker.mjs': 2, 'kernel-worker.mjs': 4 })
+  // each run's perfusion its own flow worker, the first's ended with its view
+  expect(count(workers)).toEqual({
+    'worker.mjs': 2,
+    'kernel-worker.mjs': 4,
+    [FLOW_WORKER]: 2,
+  })
   expect(errors).toEqual([])
 })
 
@@ -569,7 +594,7 @@ test('live_page_without_isolation_runs_single_threaded', async ({ browser }) => 
   await expect(page.locator('#mode')).toHaveText('1 core: page not cross-origin isolated')
   expect(run.mode).toEqual({ cores: 1, workers: 0, reason: 'page not cross-origin isolated' })
   expect(run.stats).toBeNull()
-  expect(count(workers)).toEqual({ 'worker.mjs': 1 })
+  expect(count(workers)).toEqual({ 'worker.mjs': 1, [FLOW_WORKER]: 1 })
   await expectTimeBar(page, 6, `300${NBSP}s`)
   await expectSameAsNode(run, 'live page on one thread')
   expect(loads(), 'no reload').toBe(1)
@@ -716,7 +741,11 @@ test('stop_while_loading_cancels_the_run', async ({ browser }) => {
   const run = await runLive(page, 1)
   expect(run.frame?.time).toBe(60)
   await expectTimeBar(page, 2, `60${NBSP}s`)
-  expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 2 })
+  expect(count(workers)).toEqual({
+    'worker.mjs': 1,
+    'kernel-worker.mjs': 2,
+    [FLOW_WORKER]: 1,
+  })
   expect(errors).toEqual([])
 })
 
@@ -862,7 +891,11 @@ test('live_error_then_run_again', async ({ browser }) => {
   await expectTimeBar(page, 2, `60${NBSP}s`)
   await expectSameAsNode(run, 'live page after an error')
   // the worker stayed; it made its pool anew after the error
-  expect(count(workers)).toEqual({ 'worker.mjs': 1, 'kernel-worker.mjs': 4 })
+  expect(count(workers)).toEqual({
+    'worker.mjs': 1,
+    'kernel-worker.mjs': 4,
+    [FLOW_WORKER]: 1,
+  })
   expect(errors, 'no console errors').toEqual([])
 })
 
@@ -908,6 +941,9 @@ test('live_slab_first_frame', async ({ browser }) => {
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn-slice', '3d:z:37.5:below')
   await expect(page.locator('.result-empty')).toHaveCount(0)
   expect(new URL(page.url()).searchParams.get('scene')).toBe('slab3d')
+  // the slab's steady perfusion, posted with its mesh: the pressure a variable in 3D too
+  const variable = page.getByLabel('Variable of panel 1')
+  await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
   // stopped, unless it ended meanwhile (no race on a disabled Stop)
   await stopIfRunning(page)
   await expect(page.locator('#status')).toHaveText(/^(Stopped at t = |Done: )/)

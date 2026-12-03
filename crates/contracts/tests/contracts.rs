@@ -231,6 +231,7 @@ fn schemas_are_current() {
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
         ("result-2.schema.json", contracts::schema_result()),
+        ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
     ] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
@@ -1268,6 +1269,29 @@ fn tag_dim_out_of_range_is_error() {
         read(doc),
         "raster: a 3D result has none (the raster is 2D only)"
     );
+}
+
+/// The root attributes name the optional groups the store has: absent means false, `true` is
+/// written and read back, a group which is not there is not written at all, and a value which
+/// is not a boolean is refused.
+#[test]
+fn optional_groups_are_named() {
+    let meta = result_meta("result-meta-minimal.json").unwrap();
+    let groups = |m: &ResultMeta| [m.flow, m.vessels, m.properties, m.totals, m.run];
+    assert_eq!(groups(&meta), [false; 5]);
+    let text = serde_json::to_value(&meta).unwrap();
+    for key in ["flow", "vessels", "properties", "totals", "run"] {
+        assert!(text.get(key).is_none(), "{key}");
+    }
+    let mut doc = json("result-meta-minimal.json");
+    doc["flow"] = serde_json::json!(true);
+    doc["totals"] = serde_json::json!(true);
+    let meta: ResultMeta = serde_json::from_value(doc.clone()).unwrap();
+    meta.check().unwrap();
+    assert_eq!(groups(&meta), [true, false, false, true, false]);
+    assert_eq!(serde_json::to_value(&meta).unwrap()["flow"], true);
+    doc["vessels"] = serde_json::json!("yes");
+    assert!(ResultMeta::from_value(doc).is_err());
 }
 
 /// A store of `result/1` (before 3D results, so without `dimension`) is refused with what to

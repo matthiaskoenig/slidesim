@@ -94,6 +94,27 @@ function poolStats(before) {
   return stats;
 }
 
+/**
+ * What does not change with time, where the run has it, as a result/2 store holds it: the flow,
+ * the vessel trees (the tree of each segment widened to the page's `Uint32Array`) and the
+ * properties, with the buffers to transfer. The worker does not read them again, so the
+ * simulation's own arrays are transferred, not copied (they are detached here afterwards).
+ */
+function steady(sim) {
+  const message = { properties: sim.properties.map((p) => ({ ...p })) };
+  const arrays = message.properties.map((p) => p.values);
+  if (sim.flow) {
+    message.flow = { ...sim.flow };
+    arrays.push(message.flow.pressure, message.flow.velocity);
+  }
+  if (sim.vessels) {
+    const { start, end, radius, tree, trees } = sim.vessels;
+    message.vessels = { start, end, radius, tree: Uint32Array.from(tree), trees: [...trees] };
+    arrays.push(start, end, radius, message.vessels.tree);
+  }
+  return { message, transfer: arrays.map((a) => a.buffer) };
+}
+
 self.onmessage = async ({ data }) => {
   const started = performance.now();
   let sim;
@@ -106,27 +127,35 @@ self.onmessage = async ({ data }) => {
     const mode = created.mode;
     const meta = sim.meta;
     const mesh = sim.mesh;
-    self.postMessage({
-      type: "mesh",
-      mode,
-      meta,
-      times: sim.times,
-      dimension: mesh.dimension,
-      vertices: mesh.vertices,
-      cells: mesh.cells,
-      element: mesh.element,
-      tags: mesh.tags,
-      facets: mesh.facets,
-      cellIds: sim.cellIds,
-      quality: sim.meshQuality(),
-      seconds: (performance.now() - started) / 1000,
-    });
+    const fixed = steady(sim);
+    self.postMessage(
+      {
+        type: "mesh",
+        mode,
+        meta,
+        times: sim.times,
+        dimension: mesh.dimension,
+        vertices: mesh.vertices,
+        cells: mesh.cells,
+        element: mesh.element,
+        tags: mesh.tags,
+        facets: mesh.facets,
+        cellIds: sim.cellIds,
+        quality: sim.meshQuality(),
+        ...fixed.message,
+        seconds: (performance.now() - started) / 1000,
+      },
+      fixed.transfer,
+    );
     for (let index = 0; index !== null; index = sim.step()) {
       const fields = {};
       for (const { id } of meta.fields) fields[id] = sim.field(id);
       const cells = {};
       for (const name of meta.cell_values) cells[name] = sim.cellValues(name);
+      // The totals of all output times so far: views of one buffer, transferred once.
+      const totals = sim.totals();
       const transfer = [...Object.values(fields), ...Object.values(cells)].map((a) => a.buffer);
+      if (totals.length > 0) transfer.push(totals[0].values.buffer);
       self.postMessage(
         {
           type: "frame",
@@ -137,6 +166,7 @@ self.onmessage = async ({ data }) => {
           fields,
           cells,
           summary: sim.summary(),
+          totals,
           memory: sim.memoryBytes,
           seconds: (performance.now() - started) / 1000,
         },
@@ -147,6 +177,7 @@ self.onmessage = async ({ data }) => {
       type: "done",
       mode,
       stats: poolStats(before),
+      run: sim.runInfo(),
       memory: sim.memoryBytes,
       seconds: (performance.now() - started) / 1000,
     });

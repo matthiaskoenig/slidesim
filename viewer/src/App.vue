@@ -1,9 +1,10 @@
 <!--
-  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
-  slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
-  `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
-  `?cam=`, `?clip=`, `?side=` and `?iso=`). It opens the result/2 store at `result` and shows it,
-  a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
+  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y" slice="z:150"
+  time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`,
+  `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`, `?cam=`,
+  `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`, `?wtrees=`, and of the
+  perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the result/2 store at `result` and shows
+  it, a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
   computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points,
@@ -11,7 +12,7 @@
   colormap and range mode) stay as stores open and runs start.
 -->
 <script setup lang="ts">
-import { computed, provide, ref, shallowRef, useHost, watch } from 'vue'
+import { computed, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
 import type { ResultSource } from './source/types'
 import { openZarrResult } from './source/zarr'
@@ -47,6 +48,14 @@ const props = defineProps<{
   side?: string
   /** The levels of the iso-surfaces of the 3D view's panels (iso.ts: `1.5,,off;,,`). */
   iso?: string
+  /** The perfusion: the pressure lines (`1`: on), the flow arrows (`1`), their opacity (0 to 1). */
+  plines?: string
+  arrows?: string
+  aop?: string
+  /** The vessel trees shown in the 3D view (`A,V`; `none`), and their opacity (`0.5`). */
+  trees?: string
+  vop?: string
+  wtrees?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -83,6 +92,14 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces, as `iso` takes them. */
   iso: [iso: string]
+  /** The user switched the pressure lines or the flow arrows, or set the arrows' opacity. */
+  plines: [plines: string]
+  arrows: [arrows: string]
+  aop: [aop: string]
+  /** The user chose the vessel trees shown or their opacity, as `trees` and `vop` take them. */
+  trees: [trees: string]
+  vop: [vop: string]
+  wtrees: [wtrees: string]
   /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */
   scene: [scene: string]
 }>()
@@ -185,6 +202,31 @@ function onIso(next: string): void {
   iso.value = next
   emit('iso', next)
 }
+/**
+ * The perfusion drawn and the vessel trees shown (flow-view.ts, vessels.ts): kept as stores open
+ * and runs start, each as its attribute and its event take it.
+ */
+const KEPT = ['plines', 'arrows', 'aop', 'trees', 'vop', 'wtrees'] as const
+type Kept = (typeof KEPT)[number]
+const kept = reactive<Record<Kept, string | undefined>>(
+  Object.fromEntries(KEPT.map((name) => [name, props[name]])) as Record<Kept, string | undefined>,
+)
+for (const name of KEPT) {
+  watch(
+    () => props[name],
+    (next) => (kept[name] = next),
+  )
+}
+/** The handlers of the viewers' events of `kept`: each kept, and told the page. */
+const keep = Object.fromEntries(
+  KEPT.map((name) => [
+    name,
+    (next: string) => {
+      kept[name] = next
+      ;(emit as (event: Kept, value: string) => void)(name, next)
+    },
+  ]),
+)
 
 const url = ref(props.result ?? '')
 /** The text of the form's URL field. */
@@ -327,6 +369,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :clip="clip"
       :side="side"
       :iso="iso"
+      v-bind="kept"
       @scene="(next) => emit('scene', next)"
       @vars="onVars"
       @pins="onPins"
@@ -337,6 +380,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @clip="onClip"
       @side="onSide"
       @iso="onIso"
+      v-on="keep"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />
@@ -355,6 +399,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :clip="clip"
       :side="side"
       :iso="iso"
+      v-bind="kept"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
@@ -365,6 +410,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @clip="onClip"
       @side="onSide"
       @iso="onIso"
+      v-on="keep"
       @status="(s) => (status = s)"
       @error="fail"
     />

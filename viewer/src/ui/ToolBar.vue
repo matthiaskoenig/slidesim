@@ -1,11 +1,15 @@
 <!--
-  The toolbar: the variables shown, a panel each, as chips: a chip's list switches its panel to
-  another variable in place, its button removes it (not the last one), and the Add menu adds a
-  panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
-  opacity of the mesh's colours and the lines over it
-  (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
-  result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
-  a row of its own. The colormap and the range of each panel are in its legend.
+  The toolbar: the variables shown, a panel each, as chips (the fields, the cell values and, where
+  the run has them, its steady pressure and its fixed properties, each with its description as its
+  hint): a chip's list switches its panel to another variable in place, its button removes it (not
+  the last one), and the Add menu adds a panel (a menu button: moving through its items adds
+  nothing, choosing one adds it). Then the opacity of the mesh's colours (the tissue's) and the
+  lines over it (edges, the outlines of the tags; with a perfusion, `flow`, the pressure lines and
+  the flow arrows, and the arrows' opacity), the same in every panel, where the view shows vessel
+  trees the trees shown (a check box with its swatch each), whether whole, and their opacity, a fit
+  of the view, and, under a result with a slide, the slide (its name, shown or not, its brightness,
+  contrast and opacity) on a row of its own. The colormap and the range of each panel are in its
+  legend.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
@@ -19,6 +23,10 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** Whether the view draws a perfusion: its lines, arrows and their opacity are shown. */
+  flow?: boolean
+  /** The vessel trees of the view, their names and swatches (CSS): none, no controls of them. */
+  trees?: { name: string; label: string; colour: string }[] | undefined
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
@@ -31,6 +39,12 @@ const slideOn = defineModel<boolean>('slideOn', { default: true })
 const brightness = defineModel<number>('brightness', { default: 0 })
 const contrast = defineModel<number>('contrast', { default: 1 })
 const slideOpacity = defineModel<number>('slideOpacity', { default: 1 })
+const plines = defineModel<boolean>('plines', { default: false })
+const arrows = defineModel<boolean>('arrows', { default: false })
+const aop = defineModel<number>('aop', { default: 1 })
+const treesShown = defineModel<string[]>('treesShown', { default: () => [] })
+const vesselOpacity = defineModel<number>('vesselOpacity', { default: 1 })
+const wholeTrees = defineModel<boolean>('wholeTrees', { default: false })
 
 /** A share as a percentage, signed when asked (`+20 %`). */
 const percent = (v: number, signed = false) => {
@@ -44,7 +58,14 @@ const emit = defineEmits<{ fit: [] }>()
 const others = computed(() => props.layers.filter((l) => !selected.value.includes(l.key)))
 const fieldsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'field')
 const cellsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'cells')
-const optionLabel = (l: LayerOption) => (l.units ? `${l.id} (${displayUnits(l.units)})` : l.id)
+const flowOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'flow')
+const propertiesOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'property')
+/** A variable's name as shown. */
+const nameOf = (l: LayerOption) => l.label ?? l.id
+const optionLabel = (l: LayerOption) =>
+  l.units ? `${nameOf(l)} (${displayUnits(l.units)})` : nameOf(l)
+/** The hint of a chip: its variable, and what it is where it says. */
+const hintOf = (l: LayerOption) => (l.hint ? `${optionLabel(l)}: ${l.hint}` : optionLabel(l))
 const chips = computed(() =>
   selected.value.flatMap((key) => props.layers.filter((l) => l.key === key)),
 )
@@ -56,6 +77,8 @@ const groups = computed(() =>
   [
     { label: 'Fields', items: fieldsOf(others.value) },
     { label: 'Cell values', items: cellsOf(others.value) },
+    { label: 'Perfusion', items: flowOf(others.value) },
+    { label: 'Properties', items: propertiesOf(others.value) },
   ].filter((g) => g.items.length > 0),
 )
 
@@ -188,7 +211,7 @@ function toggleTag(name: string, on: boolean): void {
             class="chip-select"
             :value="l.key"
             :aria-label="`Variable of panel ${String(index + 1)}`"
-            :title="optionLabel(l)"
+            :title="hintOf(l)"
             @change="switchTo(index, ($event.target as HTMLSelectElement).value)"
           >
             <optgroup v-if="fieldsOf(choicesOf(l.key)).length" label="Fields">
@@ -200,13 +223,28 @@ function toggleTag(name: string, on: boolean): void {
               <option v-for="o in cellsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
                 {{ optionLabel(o) }}
               </option>
+            </optgroup>
+            <optgroup v-if="flowOf(choicesOf(l.key)).length" label="Perfusion">
+              <option v-for="o in flowOf(choicesOf(l.key))" :key="o.key" :value="o.key">
+                {{ optionLabel(o) }}
+              </option>
+            </optgroup>
+            <optgroup v-if="propertiesOf(choicesOf(l.key)).length" label="Properties">
+              <option
+                v-for="o in propertiesOf(choicesOf(l.key))"
+                :key="o.key"
+                :value="o.key"
+                :title="o.hint"
+              >
+                {{ optionLabel(o) }}
+              </option>
             </optgroup></select
           ><button
             v-if="chips.length > 1"
             type="button"
             class="chip-remove"
-            :aria-label="`Remove ${l.id}`"
-            :title="`Remove ${l.id}`"
+            :aria-label="`Remove ${nameOf(l)}`"
+            :title="`Remove ${nameOf(l)}`"
             @click="remove(index)"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
@@ -256,9 +294,10 @@ function toggleTag(name: string, on: boolean): void {
                 role="menuitem"
                 tabindex="-1"
                 :data-layer="o.key"
+                :title="o.hint"
                 @click="add(o.key)"
               >
-                {{ o.id
+                {{ nameOf(o)
                 }}<span v-if="o.units" class="menu-units"> ({{ displayUnits(o.units) }})</span>
               </button>
             </div>
@@ -267,7 +306,7 @@ function toggleTag(name: string, on: boolean): void {
       </div>
     </div>
     <label class="control control-opacity">
-      <span class="label">{{ hasSlide ? 'Mesh opacity' : 'Opacity' }}</span>
+      <span class="label">Tissue</span>
       <span class="slider-body">
         <input
           v-model.number="opacity"
@@ -275,7 +314,7 @@ function toggleTag(name: string, on: boolean): void {
           min="0"
           max="1"
           step="0.05"
-          :aria-label="hasSlide ? 'Mesh opacity' : 'Opacity'"
+          aria-label="Tissue opacity"
         />
         <span class="slider-value">{{ percent(opacity) }}</span>
       </span>
@@ -296,6 +335,70 @@ function toggleTag(name: string, on: boolean): void {
           <span class="swatch" :style="{ background: swatch(name) }"></span>
           <span>{{ readable(name) }}</span>
         </label>
+        <template v-if="flow">
+          <label class="check">
+            <input v-model="plines" type="checkbox" />
+            <span class="swatch swatch-pressure"></span>
+            <span>Pressure lines</span>
+          </label>
+          <label class="check">
+            <input v-model="arrows" type="checkbox" />
+            <span>Flow arrows</span>
+          </label>
+        </template>
+      </div>
+    </div>
+    <label v-if="flow" class="control control-slider control-arrows">
+      <span class="label">Arrows</span>
+      <span class="slider-body">
+        <input
+          v-model.number="aop"
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          aria-label="Arrows opacity"
+          :disabled="!arrows"
+        />
+        <span class="slider-value">{{ percent(aop) }}</span>
+      </span>
+    </label>
+    <div
+      v-if="trees?.length"
+      class="control control-vessels"
+      role="group"
+      aria-labelledby="vessels-label"
+    >
+      <span id="vessels-label" class="label">Vessels</span>
+      <div class="checks">
+        <label v-for="tree in trees" :key="tree.name" class="check" :data-tree="tree.name">
+          <input
+            type="checkbox"
+            :checked="treesShown.includes(tree.name)"
+            @change="
+              treesShown = ($event.target as HTMLInputElement).checked
+                ? [...treesShown, tree.name]
+                : treesShown.filter((n) => n !== tree.name)
+            "
+          />
+          <span class="swatch" :style="{ background: tree.colour }"></span>
+          <span>{{ tree.label }}</span>
+        </label>
+        <label class="check" title="The trees beyond the mesh's box too">
+          <input v-model="wholeTrees" type="checkbox" />
+          <span>Whole trees</span>
+        </label>
+        <span class="slider-body">
+          <input
+            v-model.number="vesselOpacity"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            aria-label="Vessels opacity"
+          />
+          <span class="slider-value">{{ percent(vesselOpacity) }}</span>
+        </span>
       </div>
     </div>
     <div class="control control-fit">
@@ -579,6 +682,12 @@ function toggleTag(name: string, on: boolean): void {
 }
 
 /* the slide's controls start a row of their own */
+/* a pressure line as the canvas draws it: white on a soft dark halo */
+.swatch-pressure {
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
+}
+
 .row-break {
   flex-basis: 100%;
   height: 0;
@@ -596,12 +705,15 @@ input[type='range']:disabled + .slider-value {
   }
 
   .control-vars,
-  .control-lines {
+  .control-lines,
+  .control-vessels {
     grid-column: 1 / -1;
   }
 
-  /* the lines after the fit: opacity and the fit share a row; the slide's controls last */
-  .control-lines {
+  /* the lines and the vessels after the fit: opacity and the fit share a row; the slide's
+     controls last */
+  .control-lines,
+  .control-vessels {
     order: 1;
   }
 

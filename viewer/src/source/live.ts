@@ -2,7 +2,20 @@
 // (docs/demo/lobule/worker.mjs) posts, kept in memory under the names of result/2. The worker
 // posts the mesh of a run, then every output time with all fields and cell values, then the end
 // (or an error); `written()` is the number of frames received, and there is nothing to refresh.
-import type { CellTag, FacetTag, ResultMeta, ResultSource } from './types'
+// The steady perfusion, the vessel trees and the fixed properties come with the mesh where the
+// run posts them, the totals of all output times so far with each frame, the run information
+// with the end.
+import type {
+  CellTag,
+  FacetTag,
+  Flow,
+  Property,
+  ResultMeta,
+  ResultSource,
+  RunInfo,
+  Total,
+  Vessels,
+} from './types'
 
 /** The mode of a run: its cores, its kernel workers and why there are none. */
 export interface LiveMode {
@@ -36,6 +49,12 @@ export interface MeshMessage {
   /** The tags of the facets: the vertex indices of each facet, flattened. */
   facets: Record<string, Uint32Array>
   cellIds: BigUint64Array
+  /** The steady perfusion of the run, if it has one and posts it. */
+  flow?: Flow
+  /** The vessel trees of the scene, if it has them and posts them. */
+  vessels?: Vessels
+  /** The fixed properties per cell or vertex, if the run posts them. */
+  properties?: Property[]
   /**
    * The quality report of the generated mesh: `min_angle_deg` of triangles, `min_dihedral_deg` of
    * tetrahedra, and more.
@@ -71,6 +90,8 @@ export interface FrameMessage {
   fields: Record<string, Float64Array>
   cells: Record<string, Float64Array>
   summary: LiveSummary
+  /** The totals of the run over all output times so far (NaN beyond this one), if it posts them. */
+  totals?: Total[]
   /** The bytes of the simulation's wasm memory now: its peak so far. */
   memory: number
   seconds: number
@@ -81,6 +102,8 @@ export interface DoneMessage {
   type: 'done'
   mode: LiveMode
   stats: PoolStats
+  /** The information of the finished run, if it posts it. */
+  run?: RunInfo | null
   /** The bytes of the simulation's wasm memory at the end: its peak. */
   memory: number
   seconds: number
@@ -101,6 +124,15 @@ type Listener = (event: MessageEvent<LiveMessage>) => void
 export interface LiveWorker {
   addEventListener(type: 'message', listener: Listener): void
   removeEventListener(type: 'message', listener: Listener): void
+}
+
+/** What a live source keeps of its run besides the frames. */
+interface LiveState {
+  meta: ResultMeta
+  /** The totals of the last frame: of every output time so far. */
+  totals: Total[]
+  /** The run information, posted with the end. */
+  run: RunInfo | null
 }
 
 /** The source of a live run. */
@@ -177,7 +209,7 @@ export function createLiveSource(
   const maxBytes = options.maxBytes ?? LIVE_MAX_BYTES
   return new Promise((resolve, reject) => {
     /** The source once the mesh came, with its root attributes as of the newest frame. */
-    let opened: { source: LiveSource; state: { meta: ResultMeta } } | undefined
+    let opened: { source: LiveSource; state: LiveState } | undefined
     const frames: Frame[] = []
     const listeners = new Set<() => void>()
     const emit = () => {
@@ -229,11 +261,13 @@ export function createLiveSource(
         }
         frames.push({ fields: data.fields, cells: data.cells })
         state.meta = { ...state.meta, written: frames.length }
+        if (data.totals) state.totals = data.totals
         emit()
       } else if (data.type === 'done') {
         close()
         const complete = frames.length === state.meta.times.length
         state.meta = { ...state.meta, written: frames.length, complete }
+        state.run = data.run ?? null
         emit()
       } else if (data.type === 'error') {
         close()
@@ -241,13 +275,16 @@ export function createLiveSource(
     }
 
     function open(mesh: MeshMessage): NonNullable<typeof opened> {
-      const state = {
+      const state: LiveState = {
         meta: {
           ...mesh.meta,
           study: options.study ?? mesh.meta.study,
           written: 0,
           complete: false,
         },
+        // The totals of the last frame (all output times so far); the run information at the end.
+        totals: [],
+        run: null,
       }
       // The tags in the order of the root attributes, as a store has them.
       const tags: CellTag[] = []
@@ -298,6 +335,11 @@ export function createLiveSource(
         },
         times: mesh.times,
         cellElement: mesh.cellIds,
+        ...(mesh.flow ? { flow: mesh.flow } : {}),
+        ...(mesh.vessels ? { vessels: mesh.vessels } : {}),
+        ...(mesh.properties ? { properties: mesh.properties } : {}),
+        totals: () => Promise.resolve(state.totals),
+        run: () => Promise.resolve(state.run),
         written: () => frames.length,
         field: (id, t, signal) => read(`field ${id}`, (f) => f.fields[id], t, signal),
         cells: (name, t, signal) => read(`cell value ${name}`, (f) => f.cells[name], t, signal),

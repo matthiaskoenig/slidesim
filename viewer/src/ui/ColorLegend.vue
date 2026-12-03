@@ -2,20 +2,21 @@
   The legend of a panel: its variable, the colour bar of its colormap over the range drawn, the
   ends and middle as values with units, how the range is made; and the controls of both, the
   colormap and the range (auto over the time shown, auto over all written times, or two values
-  entered, which fix it). In the iso mode of the 3D view (`iso` given) the levels of the
-  iso-surfaces too: a mark on the bar at each level drawn (when two would touch, each labelled by
-  the number of its field over the bar, the labels spread apart: levels close together have
-  colours alike), and a field for each of the three (iso.ts: by default at 25, 50 and 75 % of the
-  colour range, following it, in the soft colour of the auto range; entered, a value which stays;
-  emptied, off), in fixed point. For cell values drawn as iso-surfaces or as the volume
-  (`averaged`), that they are of their average at the vertices.
+  entered, which fix it; for a steady variable, the same at every time, auto or fixed). In the
+  iso mode of the 3D view (`iso` given) the levels of the iso-surfaces too: a mark on the bar at
+  each level drawn (when two would touch, each labelled by the number of its field over the bar,
+  the labels spread apart: levels close together have colours alike), and a field for each of the
+  three (iso.ts: by default at 25, 50 and 75 % of the colour range, following it, in the soft
+  colour of the auto range; entered, a value which stays; emptied, off), in fixed point. For cell
+  values drawn as iso-surfaces or as the volume (`averaged`), that they are of their average at
+  the vertices.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { displayUnits, distinctDigits, formatQuantity } from './format'
 import { formatFixed, isoShown, levelText, spreadLabels, type IsoSlot } from './iso'
-import { RANGE_MODES, round3, type RangeMode } from './range'
+import { RANGE_MODES, round3, STEADY_RANGE_MODES, type RangeMode } from './range'
 
 const props = defineProps<{
   /** The range drawn now: what the inputs show while the range is not fixed. */
@@ -37,7 +38,13 @@ const props = defineProps<{
    * none: the values as they are.
    */
   averaged?: string | undefined
+  /** The variable is the same at every time (the pressure): its range is auto or fixed. */
+  steady?: boolean | undefined
+  /** What the variable is, in words (a property's description and id), under its name. */
+  hint?: string | undefined
 }>()
+
+const modes = computed(() => (props.steady ? STEADY_RANGE_MODES : RANGE_MODES))
 
 const emit = defineEmits<{
   /** The user entered or emptied iso level `k` (from 0). */
@@ -220,6 +227,7 @@ function commit(): void {
         <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
       </select>
     </div>
+    <p v-if="hint" class="hint">{{ hint }}</p>
     <div v-if="isoLabels.length" class="iso-labels">
       <svg class="iso-leaders" aria-hidden="true">
         <polyline
@@ -262,7 +270,7 @@ function commit(): void {
         title="Range"
         @change="setMode(($event.target as HTMLSelectElement).value as RangeMode)"
       >
-        <option v-for="m in RANGE_MODES" :key="m.mode" :value="m.mode">{{ m.label }}</option>
+        <option v-for="m in modes" :key="m.mode" :value="m.mode">{{ m.label }}</option>
       </select>
       <input
         v-model="loText"
@@ -418,6 +426,13 @@ function commit(): void {
 
 .tick-hi {
   text-align: right;
+}
+
+.hint {
+  margin: -4px 0 0;
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+  line-height: 1.3;
 }
 
 .note {

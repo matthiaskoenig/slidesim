@@ -29,9 +29,12 @@ The page's element names that view, and a link to the page with [URL
 parameters](#url-parameters) shows another one of the example:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960">
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960" plines="1" arrows="1">
 </slidesim-viewer>
 ```
+
+The example's perfusion is drawn over it: its pressure lines and flow arrows
+([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)).
 
 - [`viewer/app/?time=60&vars=S`](viewer/app/index.html?time=60&vars=S): S after one minute, still
   coming in from the portal veins;
@@ -119,7 +122,11 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   of the study's `cells.outputs`). The toolbar shows them as chips: a chip's list switches its
   panel to another variable in place (one variable alone: as a single choice of what is shown),
   the button of a chip removes it (the last one has none), and the **Add** menu adds a panel.
-  The first variable is shown at first.
+  The first variable is shown at first. A result with a perfusion (its `flow`,
+  [Contracts](contracts.md#result2)) offers its pressure too, in the group **Perfusion**: P1 at
+  the vertices like a field, in Pa, and steady, the same at every time, so that the time bar does
+  not change it; its range is its own, auto (its smallest and largest value) or fixed. It has no
+  time course. A result without a perfusion has no such variable.
 - **Panels**: one fills the view; two sit side by side, stacked where the panels' area (the
   viewer's width less the legend column beside it, or its whole width when narrow) is narrower
   than 700 px; three and four form a 2 x 2 grid; more a grid of ceil(sqrt(n)) columns. The
@@ -130,12 +137,14 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
   The range over all times is the union of the store's smallest and largest value of each
   written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
-  frame loaded. **Opacity** of the mesh's colours.
+  frame loaded. **Tissue**, the opacity of the mesh's colours (over a slide too).
 - **The session**: looping, the edges and each variable's colormap and range mode stay as they
   were set when another store opens or another live run starts (a fixed range starts again from
   the new store's first frame: its values were those of the other store's).
 - **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
-  and central veins of a lobule), each a toggle.
+  and central veins of a lobule), each a toggle; with a perfusion, the **Pressure lines** and the
+  **Flow arrows**, and the **Arrows opacity** beside them
+  ([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)).
 - **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double
   click fits the scene again. In any panel: the others follow.
 - **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
@@ -143,7 +152,13 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   output times per second, and the time shown with its unit. Moving the time, or pausing, puts it
   into the URL (`?time=`), so that the view can be linked.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
-  other panels mark the point).
+  other panels mark the point). A result with a perfusion adds the perfusion there, under
+  **Perfusion**: the pressure (Pa, interpolated in the cell), the speed and the velocity's
+  components x, y (and z in 3D) in µm/s, those of the cell (the mean over it of the run's
+  conservative velocity), whatever the variables shown (the pressure as a variable has no row of
+  its own: it is there). With the cursor away from the mesh, it
+  shows the perfusion at the pinned point highlighted (an entry of the points' legend hovered),
+  marked "at point n".
 - **Pinned points**: a click on the mesh pins a point, further clicks further points, up to 8 (a 9th
   click says so instead). Each point has a number, which it keeps while it is pinned, also when
   another store opens or another live run starts (a new one takes the lowest free; a reload or a
@@ -157,10 +172,76 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   marker (by touch: a tap highlights the marker, a second tap removes it) or by its remove button
   (the focus then goes to the next one), **Clear** removes all. A click off the mesh pins nothing
   and says so; to pin a point next to another, zoom in.
+- **Properties, totals and the run** (where the result has them: its `properties`, `totals` and
+  `run`, [Contracts](contracts.md#result2); a live run's come with its mesh, its frames and its
+  end). The fixed properties (the element sizes, the zonation, the coefficients over a map, the
+  permeabilities) are variables of the group **Properties**, named in words (`element volume`,
+  `S diffusion`; in the address by their id, `?vars=mesh.volume`), each with its units, and its
+  description and id under its name in the legend: steady like the pressure, per vertex (P1, like
+  a field) or per cell of the mesh (flat over it), in 2D and 3D, read once with the mesh. Below
+  the time course, the **Totals over time** plot shows the run's totals in the same style, a
+  lane per units with the units by its name and the time shown marked; amounts of substance in
+  mol with an SI prefix per lane (per µm of the lobule's thickness in 2D; their rates per s), as
+  the live page's totals. At first it shows the amounts of the fields; **Choose** lists all in
+  their groups (Amounts, Flows through each boundary tag, Uptake into the cells, Balance), at most
+  8 at once, each with a letter and a colour of its own (apart from the pinned points' numbers
+  and colours) which it keeps while it is shown. The legend under it gives each total's value at
+  the time shown; an entry hovered or focused (Tab) highlights its line, and a line under the
+  legend (and under the choice) says what the total is. **About this run**, a disclosure at the
+  end of the column, lists the study and the scene, the builds of slidesim (with its commit) and
+  sbmlsim-core, the processes and threads, the partition, the solver's settings and PETSc
+  options, when it started and finished, the wall time of each phase, and the study as run and
+  its scene as JSON. A read of the totals or the run information which fails is told over the
+  view until one succeeds. A result without these groups shows none of them.
 
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
 viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
+
+## Pressure lines and flow arrows
+
+A result with a perfusion (its steady `flow`: the pressure at the mesh's points, the velocity of
+each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, in every panel:
+
+- **Pressure lines**: the contours of the pressure at round levels of its range over the whole
+  mesh, about ten, a step of 1, 2, 2.5 or 5 times a power of ten apart (a level on a bound of the
+  range left out), as the 3D view draws them, white over a soft dark halo, thinner than the
+  outlines of the tags. They are those of the P1 pressure exactly (marching triangles: a value
+  within a millionth of the span of a level counts as on it, a level through a vertex passes
+  through it exactly, a level along an edge is drawn along it once, a region of one value on a
+  level has no line inside it); on a slice, of the pressure on its plane, at the same levels on
+  every plane. The legend says the step ("Pressure lines every 50 Pa").
+- **Flow arrows**: an arrow of the velocity of the cell at each point of a square grid in µm, 10 µm
+  apart (doubled for a scene so large that its box would hold more than 2^18 of them), anchored at
+  the origin, so that the arrows stay where they are as the view moves. Zoomed out, the grid is
+  thinned by powers of two: every second point in each direction, every fourth, and so on, the
+  finest which keeps the arrows at least 24 CSS px apart on the screen; zooming in brings the arrows
+  between them back. An arrow is centred on its point. Its length is a·ln(1 + |v|/v₀) µm of its
+  speed |v|: v₀ a hundredth of the reference speed vmax, the 99th percentile of the speeds of the
+  mesh's cells (not the fastest: a few vessel cells far faster than the tissue would leave every
+  other arrow short and dark), a such that an arrow of vmax is 0.8 of the spacing of the arrows
+  shown, both in the legend with the colours of the speeds, from 0 to vmax on the same log scale,
+  ln(1 + |v|/v₀) / ln(1 + vmax/v₀) (magma's red to its light yellow; the legend's ticks at 0, a
+  tenth of vmax and "≥ vmax"), each arrow in a dark halo. A cell faster than vmax has the length
+  and the colour of vmax. An arrow
+  stays inside the mesh: it is at most twice as long as the distance from its point to the mesh's
+  border along it, forwards or backwards, whichever is nearer, so that a point on the border has
+  none, nor has one whose arrow would run along the border (the outline, a hole's wall), as on the
+  3D cut. A point of speed 0, or off the mesh, has none. On a slice, an arrow is the velocity's
+  projection on the plane, its direction and its length those of the components in the plane, while
+  its colour is that of the cell's whole speed (the legend says so, in the words of the 3D cut's): a
+  flow across the plane draws a short arrow in the colour of its speed, and a flow straight across
+  it none. **Arrows** beside them is their opacity.
+
+The legend of the lines and arrows is the 3D view's: the step of the lines, the bar of the speeds,
+a and v₀ and the spacing of the arrows shown, and where they stand. Where the panels' arrows
+differ (another zoom), each panel has its own, named.
+
+Their geometry is made off the page's thread once per result (the perfusion does not change with
+time), on a slice once per plane; a draw resolves once they are on the screen. While the slice is
+moved, a frame draws the lines and arrows of the plane it shows, never those of the plane it is
+moving to, as long as their geometry is kept (the last four planes). Off, nothing of them is drawn.
+They are in the URL (`?plines=1`, `?arrows=1`, `?aop=`).
 
 ## 3D results
 
@@ -221,11 +302,23 @@ instead of the part below. A 2D result has no switch.
 - **The cut face** shows the field inside exactly as the 2D slice does (the P1 values of a field
   interpolated on the plane, a cell value flat over the cut of its tetrahedron), unlit, so that its
   colours are those of the legend. The boundary surface is lit by a light at the camera, so that
-  its shape reads. **Opacity** is that of the surface and the cut face.
+  its shape reads. **Tissue** is the opacity of the surface and the cut face.
 - **The lines.** The wall checkboxes tint the faces of their walls in the legend's colour over the
   field, and outline their cut on the cut face; **Edges** draws the edges of the triangles of the
   surface and of the cut, faded where they get small on the screen as on the slice, and those of
   a wall inside the mesh while its checkbox draws the wall.
+- **Pressure lines.** Of a result with a perfusion, the checkbox **Pressure lines** of the Lines
+  group draws the contour lines of its steady pressure (the P1 pressure per point, in Pa) on the
+  boundary surface and on the cut face, in every mode: a thin white line in a dark casing (over the
+  volume's cloud one faint line in the colour of the page's text), about ten of them at round levels
+  evenly spaced over the pressure's range (multiples of 1, 2, 2.5 or 5 times a power of ten,
+  strictly inside the range, so that a wall at the lowest or the highest pressure has none along
+  it), whose spacing the legend says ("Pressure lines every 200 Pa"). A line lies at its level
+  exactly: the pressure is linear in each tetrahedron, and the lines are its levels on the faces and
+  the cut (marching triangles). A region of a constant pressure draws none inside it, and an edge
+  lying on a level (a ridge, a valley, a region's border) is drawn once. The lines are found on the
+  graphics device: those of the surface once, those of the cut again whenever the clip moves, never
+  while the view turns.
 - **Points.** The probe reads the point of the surface or the cut face under the resting cursor; a
   click pins that point (also at opacity 0), whose time course is that of the 3D point as on the
   slice, and whose marker is drawn where it lies: hidden while the surface is in front of it, and
@@ -236,7 +329,7 @@ instead of the part below. A 2D result has no switch.
   being written, or a run in the browser) shows each new time in the view the user left.
 
 **Iso-surfaces**, the second mode, draws in each panel the surfaces on which its variable has a
-value, its levels, inside the boundary surface, which is drawn see-through: **Opacity** is that of
+value, its levels, inside the boundary surface, which is drawn see-through: **Tissue** is that of
 the boundary over them, both its sides, so that the part the clip opens is a box seen into (of
 each side the face nearest the eye, the far side under the near one: opaque, it is the cutaway's
 surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
@@ -285,7 +378,7 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 
 - **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and a
   density which grows with its place t in the colour range, none at the range's low end and below
-  it, t^2 times **Opacity** above it, absorbed along the line of sight from the front: the low
+  it, t^2 times **Tissue** above it, absorbed along the line of sight from the front: the low
   values are clear, the high ones dense. The density is relative to the mesh's box, per its mean
   chord (4 V / S, its volume over its surface: the mean length of a line through it): at 100 %,
   light crossing a mean chord through the highest values keeps e^-3, through values half way up
@@ -320,6 +413,68 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   about 11 ms on an integrated GPU (Intel UHD 770; the gate is 33 ms), the seven lobules about 9
   ms.
 
+**Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
+(per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
+convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
+**Arrows** beside it is their opacity. Their legend, under the panels' (the 2D view's, one per
+panel where the panels' arrows differ), states their scale:
+
+- **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
+  large for 2^18 of its points), thinned by powers of two as the view zooms out so that the
+  arrows drawn are at least 24 px apart on the screen; zooming draws more or fewer of the same
+  arrows, which stay where they are. In the cutaway with the clip on, on the cut face (the grid
+  in its plane), drawn where the cut face shows; in the volume and the iso mode, on the 3D grid,
+  cut by the clip as the picture is: over the volume's cloud, inside the iso mode's see-through
+  boundary. The cutaway without its clip has none (they would lie under its opaque surface), and
+  the note over the panels says so. Each arrow is centred on its grid point and takes the
+  velocity of the tetrahedron the point lies in; off the mesh a grid point has none.
+- **Which way, how long.** On the cut face an arrow is the projection of the velocity on the
+  plane: its direction and its length those of the velocity in the plane (a flow nearly across
+  the plane draws a short arrow, one straight across none); in the volume and the iso mode the
+  whole velocity gives both. The length is a·ln(1 + |v|/v₀): v₀ is a hundredth of the reference
+  speed vmax, the 99th percentile of the speeds of the mesh's cells, and a makes an arrow of vmax
+  0.8 of the spacing of the arrows shown, so that a speed 100 times slower than vmax still shows
+  and none reaches the next arrow; a faster cell has the length of vmax. An arrow
+  is kept inside the mesh: no longer than twice the distance from its middle to the mesh's
+  border along it (the outline, a hole, a lumen), forwards or backwards, whichever is nearer.
+  The legend states a, v₀ and the spacing of the arrows shown; a tissue without flow has none,
+  and its legend says so. Nothing is claimed of arrows not drawn (the cut face seen from the
+  kept side, opacity 0).
+- **Colour.** As in the 2D view: the cell's whole speed from 0 to vmax on the length's log
+  scale, ln(1 + |v|/v₀) / ln(1 + vmax/v₀), so that the bulk of the cells, far slower than vmax, is
+  not all at the bottom, in magma's share from 0.4 (red) to 1 (light yellow), a faster cell light
+  yellow; the legend's bar has its ticks at 0, a tenth of vmax and "≥ vmax". The arrows are lit
+  by the light at the camera, so that their shape
+  reads.
+- **When.** The reference speed and the arrows of a plane or of the volume are found on a worker,
+  which walks through the tetrahedra from each grid point to the next and along each arrow to the
+  border; once per plane of the clip and layout: moving the clip finds those of its plane,
+  turning or zooming the view finds none. While a newer plane is sliced, the plane drawn keeps its
+  arrows. On 10^6 tetrahedra the first arrows of a mesh take 0.4 to 0.9 s (the worker's copy of
+  the mesh and its neighbours); turning with them on keeps its frame time (about 10 ms on an
+  integrated GPU, Intel UHD 770, as without them; the gate is 16 ms), and a move of the clip with
+  them is drawn in 37 to 48 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
+
+**Vessels.** A result with vessel trees (the vessel tree example: its `vessels`,
+[Contracts](contracts.md#result2)) draws them in the 3D view, in every mode: a lit tube along each
+segment with its radius, its ends rounded so that the segments of a tree join, narrowing along a
+segment to the widest segment of its tree which continues from its end (tapered where the radii of
+joined segments differ), in the colour of its tree's walls: arterial (A) red, portal (P) violet,
+venous (V) blue, biliary (B) green (the faces of the block are grey). Where a segment narrows,
+its tube is narrower than the lumen the mesher cut for it (a capsule of the segment's radius), so
+the hole in the cut face may show a thin rim around the tube's cap. The trees reach beyond the
+block: the tubes are cut by the mesh's box, unless **Whole trees** is checked, and by the clip,
+the cross-section of a tube on the cut (its cap) drawn over the cut face and its lines; the
+default view fits the mesh either way. The **Vessels** group of the tool bar has a checkbox per
+tree with its swatch, which shows or hides it, **Whole trees**, and the vessels' opacity;
+**Tissue**, the opacity of the mesh, is the other one. The
+tubes are opaque at 100 %: under a see-through tissue they show through it, and they hide what
+lies behind them (in the volume mode the cloud is drawn in front of them only). Below 100 % the
+nearest tube under a pixel is blended over what lies behind it, the tissue over it in turn. The
+probe on a tube reads its tree and radius beside the values of the point; a click pins its point.
+Turning a box of 384,000 tetrahedra with 10^4 segments draws a frame in about 12 ms on an
+integrated GPU (Intel UHD 770; 8 ms without the trees, the gate is 16 ms, `e2e/vessels.perf.ts`).
+
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
 again at once; the GPU's copy goes with the last panel of the 3D view. The cut face is the GPU's
@@ -344,9 +499,12 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   slide, locally](#a-real-slide-locally)).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
-  (`?vars=S,P,protein`); a field before a cell value of the same name, which is then named by its
-  key (`cells:S`). Names the store does not have are left out; without a known one, the first
-  variable is shown. Choosing variables in the toolbar updates it, so that the view can be linked.
+  (`?vars=S,P,protein`, `?vars=S,pressure`); a field before a cell value of the same name, which
+  is then named by its key (`cells:S`), and both before the pressure of a perfusion
+  (`flow:pressure` where a field or cell value is named `pressure`), and all before a fixed
+  property (`property:S`, `?vars=S,zonation`). Names the store does not have are left out;
+  without a known one, the first variable is shown. Choosing variables in the toolbar updates it,
+  so that the view can be linked.
 - `?pins=x1,y1;x2,y2`: the pinned points, in um of the mesh (of the slide frame for a slide
   scene), rounded to 0.1 um, numbered in their order (`?pins=30120.5,20200;30400,20300.2`); on a
   3D result points of three coordinates (`?pins=120,250.5,300`). Points of the other dimension
@@ -377,6 +535,16 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
   `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
   that of `?slice=`.
+- `?trees=A,V`: the vessel trees shown in the 3D view of a result with vessel trees, by their
+  letters (`none`: none of them); without it all of them. `?vop=0.5`: their opacity, from 0 to 1;
+  without it 1. `?wtrees=1`: the whole trees, not cut by the mesh's box. Choosing them updates
+  these; a tree the result has not, or an opacity outside 0 to 1, is left out with a note (all the
+  trees shown when it names none the result has). A result without vessel trees ignores them.
+- `?plines=1` and `?arrows=1`: the pressure lines and the flow arrows of a perfusion on, in the
+  2D and the 3D view ([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)), `0` or
+  none off; switching them updates it (`0` once switched off, so that a page whose viewer has them
+  on keeps them off). `?aop=0.5`: the opacity of the arrows, 0 to 1 (1 without it). A result
+  without a perfusion ignores them.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -384,13 +552,15 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=` or `?iso=` which the viewer does not
-know is said in a note over the panels and shown as the default; the URL then says what is shown.
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?trees=`, `?vop=`,
+`?wtrees=`, `?plines=`, `?arrows=` or `?aop=` which the viewer does not know is said in a note
+over the panels and shown as the default; the URL then says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes
-into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=` and
-`?slice=` as well, and on a slab those of the 3D view, not `?time=` (each run starts with the
+into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=`,
+`?slice=`, `?plines=`, `?arrows=` and `?aop=` as well (its viewer has the pressure lines and the
+flow arrows on), and on a slab those of the 3D view, not `?time=` (each run starts with the
 variables chosen, the points pinned, the slice and the view, the time courses growing as the
 frames are computed), and has parameters of its own,
 `?scene=slab3d` or `?scene=slab3d150` (the 3D slab of 75 um or of 150 um, [Lobule demo](demo.md)),
@@ -412,22 +582,24 @@ chunks load beside it). A page embeds it as the viewer's page does:
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
 takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view (as the
-parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule
-demo's bundle, puts it in live mode, with `workers`, the kernel workers at first. It fires `open`,
-with the URL in `detail[0]`, when a store is opened from its own form, `vars`, with the variables
-in `detail[0]`, when the user changes them (and once at first when `vars` names variables the
-store does not have), `pins`, with the points in `detail[0]` as `pins` takes them (empty: none),
-when the user pins or removes one (and once at first when points of `pins` are dropped), `slice`,
-with the slice in `detail[0]`, when the user moves it (and once at first when `slice` was beyond
-the mesh or no slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user
-moves the time or pauses (and once at first when `time` was no output time: the one shown, or
-empty for none), and `view`, `mode`, `cam`, `clip`, `side` and `iso`, each with its value in
-`detail[0]` as its attribute takes it, when the user chooses the view, the mode, the clip or its
-side, moves the camera (`cam` empty: the default view) or sets an iso level (`iso` also when the
-mode opening again sets levels to the default); `cam` and `iso` empty also when another store
-opens (unless the page gives them with it); and once at first for a value it does not know (the
-one shown). Points, slices, times and views the page sets are shown without one.
+`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view, `plines`,
+`arrows` and `aop`, the perfusion drawn (as the parameters of the same names take them), and
+`theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live mode, with
+`workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`, when a store
+is opened from its own form, `vars`, with the variables in `detail[0]`, when the user changes them
+(and once at first when `vars` names variables the store does not have), `pins`, with the points
+in `detail[0]` as `pins` takes them (empty: none), when the user pins or removes one (and once at
+first when points of `pins` are dropped), `slice`, with the slice in `detail[0]`, when the user
+moves it (and once at first when `slice` was beyond the mesh or no slice), and `time`, with the
+time in `detail[0]` as `time` takes it, when the user moves the time or pauses (and once at first
+when `time` was no output time: the one shown, or empty for none), and `view`, `mode`, `cam`,
+`clip`, `side`, `iso`, `plines`, `arrows` and `aop`, each with its value in `detail[0]` as its
+attribute takes it, when the user chooses the view, the mode, the clip or its side, moves the
+camera (`cam` empty: the default view), sets an iso level (`iso` also when the mode opening again
+sets levels to the default), switches the pressure lines or the flow arrows or sets the arrows'
+opacity; `cam` and `iso` empty also when another store opens (unless the page gives them with
+it); and once at first for a value it does not know (the one shown). Points, slices, times and
+views the page sets are shown without one.
 The element holds the viewer in an open shadow root: the page's styles do not reach it and its
 styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
 (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
@@ -560,10 +732,10 @@ The page of the vessel tree example with the store of its release, checked again
 pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
 
 ```bash
-release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-174a949
-curl -fLO "$release/vessels-ged-174a949.result.zarr.tar"
-sha256sum vessels-ged-174a949.result.zarr.tar  # as VESSELS_SHA256 of the workflow
-mkdir -p /tmp/vessels && tar -xf vessels-ged-174a949.result.zarr.tar -C /tmp/vessels
+release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-flow-ddb2cee
+curl -fLO "$release/vessels-ged-flow-ddb2cee.result.zarr.tar"
+sha256sum vessels-ged-flow-ddb2cee.result.zarr.tar  # as VESSELS_SHA256 of the workflow
+mkdir -p /tmp/vessels && tar -xf vessels-ged-flow-ddb2cee.result.zarr.tar -C /tmp/vessels
 scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr
 # open http://localhost:8000/vessels/
 ```

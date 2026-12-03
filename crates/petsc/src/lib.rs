@@ -195,6 +195,14 @@ impl Petsc {
         Ok(petsc)
     }
 
+    /// The options PETSc was initialized with ([`Petsc::init`]), without the program name.
+    pub fn options(&self) -> Vec<String> {
+        self._args[1..]
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
     /// `PETSC_COMM_WORLD`, borrowed from `self`: valid until PETSc is finalized.
     pub fn comm(&self) -> Comm<'_> {
         Comm::new(unsafe { sys::PETSC_COMM_WORLD })

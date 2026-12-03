@@ -13,12 +13,16 @@
   mode `mode` (`cutaway`, or `iso`: the iso-surfaces of each panel's variable at its levels,
   `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
   time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
-  written.
+  written. A result with a perfusion offers its steady pressure as a variable (the same at every
+  time: the time bar does not change it), and the probe shows the perfusion at its point; a
+  result with fixed properties offers each as a variable the same way (properties.ts). A result
+  with vessel trees shows them in the 3D view as tubes (the trees shown, `trees`, and their
+  opacity, `vop`: vessels.ts), and the probe the tree and radius of the tube under the pointer.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { cellIndexOfTriangles, hasTag } from '../gpu/geometry'
-import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
+import { SLIDE_CACHE_BYTES, type FlowKey, type SlideState } from '../gpu/renderer'
 import {
   openSlide,
   shareTiles,
@@ -26,7 +30,7 @@ import {
   slideMismatch,
   type SlideSource,
 } from '../source/slide'
-import type { ResultSource } from '../source/types'
+import { PRESSURE_UNITS, type ResultSource } from '../source/types'
 import {
   box3,
   formatSlice,
@@ -65,9 +69,17 @@ import {
   readable,
   timeUnit,
 } from './format'
-import { FrameLoader, isAbort } from './frames'
+import { flowAt } from './flow'
+import FlowLegend from './FlowLegend.vue'
+import { useFlowView, type FlowParam } from './flow-view'
+import type { ArrowsShown } from '../gpu3d/arrow-layer'
+import { flowLegends, type ArrowsOfPanel } from './flow-arrows'
+import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
+import { placementOf, propertyOptions } from './properties'
+import RunAbout from './RunAbout.vue'
+import TotalsPlot from './TotalsPlot.vue'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
@@ -87,6 +99,7 @@ import {
 } from './pins'
 import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
+import { pressureLinesOf } from './pressure-lines'
 import { useSession } from './session'
 import SliceBar from './SliceBar.vue'
 import { throttle } from './throttle'
@@ -96,6 +109,8 @@ import ToolBar from './ToolBar.vue'
 import { tagColour, tagNamesOf } from '../gpu/style'
 import type { CourseSeries, LayerOption, ProbeRow, ViewerStatus } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
+import { vesselView } from './vessels'
+import { treeColour, treeLabel, type VesselHit } from '../gpu3d/tubes'
 import {
   parseClip,
   parseMode,
@@ -134,6 +149,16 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of each panel (iso.ts: `1.5,,off;,,`); else the default. */
   iso?: string | undefined
+  /** The perfusion drawn (flow-view.ts): `plines=1`, `arrows=1`, `aop=0.5`. */
+  plines?: string | undefined
+  arrows?: string | undefined
+  aop?: string | undefined
+  /** The vessel trees shown in the 3D view (`A,V`; `none`); else all. */
+  trees?: string | undefined
+  /** The opacity of the vessel trees, 0 to 1; else 1. */
+  vop?: string | undefined
+  /** The whole vessel trees (`1`), else cut by the mesh's box. */
+  wtrees?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -157,6 +182,14 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces: as `iso` takes them (empty: the default). */
   iso: [iso: string]
+  /** The user switched the pressure lines or the flow arrows, or set the arrows' opacity. */
+  plines: [plines: string]
+  arrows: [arrows: string]
+  aop: [aop: string]
+  /** The user chose the vessel trees shown or their opacity: as `trees` and `vop` take them. */
+  trees: [trees: string]
+  vop: [vop: string]
+  wtrees: [wtrees: string]
 }>()
 
 const source = props.source
@@ -201,7 +234,8 @@ watch(plane, () => {
 })
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
-type Param3d = 'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso'
+type Param3d =
+  'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop' | 'wtrees' | FlowParam
 const view = ref<View>(parseView(props.view).value)
 const mode = ref<Mode3d>(parseMode(props.mode).value)
 const clip = ref(parseClip(props.clip).value)
@@ -251,6 +285,24 @@ const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : und
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
 const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
+
+// the perfusion over the view: its pressure lines and flow arrows (of a result with a perfusion;
+// one without ignores them), the legend's key of them
+const { plines, arrows, aop } = useFlowView(
+  () => (source.flow ? props : {}),
+  (name, text) => {
+    report(name, text)
+  },
+  noteOf,
+)
+/** The controls of the perfusion: of a result with one, in the 2D and the 3D view alike. */
+const flowShown = source.flow !== undefined
+/** The pressure lines of the result's pressure (none without a perfusion). */
+const pressureLinesOfSource = pressureLinesOf(source.flow)
+/** The pressure lines drawn: in the 3D view, of the result's pressure, while on. */
+const pressureLinesDrawn = computed(() =>
+  is3d.value && plines.value ? pressureLinesOfSource : undefined,
+)
 /** Ends the wait for the surface when the 3D view is left before it is found. */
 let surfaceWanted: AbortController | undefined
 watch(
@@ -282,8 +334,29 @@ function report(name: Param3d, text: string): void {
   else if (name === 'cam') emit('cam', text)
   else if (name === 'clip') emit('clip', text)
   else if (name === 'iso') emit('iso', text)
+  else if (name === 'trees') emit('trees', text)
+  else if (name === 'vop') emit('vop', text)
+  else if (name === 'wtrees') emit('wtrees', text)
+  else if (name === 'plines') emit('plines', text)
+  else if (name === 'arrows') emit('arrows', text)
+  else if (name === 'aop') emit('aop', text)
   else emit('side', text)
 }
+// the vessel trees of the 3D view: those shown and their opacity, in the address
+const vesselTrees = source.vessels?.trees ?? []
+const vessels = vesselView(
+  vesselTrees,
+  () => ({ trees: props.trees, vop: props.vop, wtrees: props.wtrees }),
+  report,
+  noteOf,
+)
+/** The trees of the tool bar: each with its name and swatch. */
+const treeChoices = vesselTrees.map((name) => {
+  const [r, g, b] = treeColour(name, vesselTrees)
+  return { name, label: treeLabel(name), colour: `rgb(${String(r)}, ${String(g)}, ${String(b)})` }
+})
+/** The vessel's segment under the pointer in the 3D view. */
+const hoverVessel = shallowRef<VesselHit>()
 if (box) {
   // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows
   // it, and a note
@@ -389,6 +462,7 @@ function chooseView(next: View): void {
   noteOf('view', '')
   hover.value = undefined
   hover3d.value = undefined
+  hoverVessel.value = undefined
   hoverPanel.value = undefined
   sliceSlots.value = undefined
   notice3d.value = {}
@@ -445,7 +519,7 @@ function locate(um: readonly number[]): Hit | undefined {
   return { cell: hit.tet, corners, weights: hit.weights }
 }
 
-// the variables: fields and cell values
+// the variables: fields, cell values, the steady pressure of a perfusion, the fixed properties
 const layers = computed<LayerOption[]>(() => [
   ...meta.value.fields.map((f) => ({
     key: `field:${f.id}`,
@@ -459,6 +533,10 @@ const layers = computed<LayerOption[]>(() => [
     id: name,
     units: '',
   })),
+  ...(source.flow
+    ? [{ key: 'flow:pressure', kind: 'flow' as const, id: 'pressure', units: PRESSURE_UNITS }]
+    : []),
+  ...propertyOptions(source.properties),
 ])
 /** The keys of the variables shown, a panel each, in their order. */
 const selected = ref<string[]>(selectionOf(props.vars, layers.value))
@@ -899,7 +977,10 @@ function noCloudNote(p: Panel): string {
 }
 
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)
-const labelOf = (key: string) => optionOf(key)?.id ?? ''
+const labelOf = (key: string) => {
+  const option = optionOf(key)
+  return option?.label ?? option?.id ?? ''
+}
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
 
 // the layout of the panels: by their number, and the width of their room
@@ -1088,6 +1169,7 @@ function onHover3d(key: string, picked: Picked | null): void {
   const um = picked ? pointOnMesh(picked.um, picked.ray, onMesh, picked.reach) : undefined
   hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
   hoverPanel.value = picked ? key : undefined
+  hoverVessel.value = picked?.vessel
 }
 
 function onSlide(key: string, state: SlideState): void {
@@ -1118,6 +1200,10 @@ watch(
   { immediate: true },
 )
 
+/** Reading the totals failed (TotalsPlot), until a read succeeds again. */
+const totalsError = ref('')
+/** Reading the run information failed (RunAbout), until a read succeeds again. */
+const aboutError = ref('')
 /** What went wrong, over the canvases: loading values, looking for new times, the slide. */
 const stageErrors = computed(() => {
   const tileError = slideSource.value ? slideStateList.value.find((s) => s.error)?.error : undefined
@@ -1126,9 +1212,58 @@ const stageErrors = computed(() => {
       frameError.value,
       refreshError.value,
       slideError.value,
+      totalsError.value,
+      aboutError.value,
       tileError ? message(tileError) : '',
     ]),
   ].filter(Boolean)
+})
+// the flow arrows of the 3D view of a result with a perfusion: the legend of their scale (that
+// of the renderers: arrows.ts)
+const flow3d = dimension === 3 ? source.flow : undefined
+const velocity = flow3d?.velocity
+const hasArrows = computed(() => is3d.value && velocity !== undefined)
+/** What each panel of the 3D view draws of the arrows (MeshView3d's `arrows`), by panel. */
+const arrowsShown = ref<Record<string, ArrowsShown | undefined>>({})
+/** What each panel of the 2D view draws of the perfusion (MeshView's `flowKey`), by panel. */
+const flowKeys = shallowRef<Record<string, FlowKey | undefined>>({})
+/**
+ * The arrows of panel `p` as its legend says them: those it draws, as its renderer scales them;
+ * no flow at all said; nothing claimed of arrows not drawn (the camera on the kept side, opacity
+ * 0, the cutaway without its clip).
+ */
+function arrowsOf(p: Panel): ArrowsOfPanel | undefined {
+  if (!arrows.value) return undefined
+  if (!is3d.value) {
+    const key = flowKeys.value[p.key]
+    if (!key) return undefined
+    const where = key.slice ? 'slice' : 'plane'
+    const scale = key.scale && { ...key.scale, vmax: key.vmax, spacing: key.spacing }
+    return { scale, where }
+  }
+  if (!hasArrows.value) return undefined
+  const shown = arrowsShown.value[p.key]
+  if (shown?.scale && shown.count > 0 && shown.layout) {
+    return { scale: shown.scale, where: shown.layout }
+  }
+  return shown?.vmax === 0 && shown.layout ? { scale: undefined, where: shown.layout } : undefined
+}
+/**
+ * The legends of the perfusion drawn: one, or one per panel (named) where the panels' arrows
+ * differ; the pressure lines' step in the first.
+ */
+const flowLegendsShown = computed(() => {
+  const step = is3d.value
+    ? pressureLinesDrawn.value?.step
+    : plines.value
+      ? Object.values(flowKeys.value).find((key) => key && key.levels.length > 0)?.step
+      : undefined
+  const lines = step !== undefined && Number.isFinite(step) ? step : undefined
+  return flowLegends(
+    lines,
+    panels.value.map((p) => ({ key: p.key, arrows: arrowsOf(p) })),
+    labelOf,
+  )
 })
 /**
  * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
@@ -1230,8 +1365,9 @@ function describe(p: Panel): string {
     const u = unitsOf(p.key)
     const none = noIsoNote(p) || uniformNote(p) || noCloudNote(p)
     const volume = mode.value === 'volume' ? ', as a cloud' : ''
+    const at = isSteady(p.layer) ? '' : ` at ${timeShown.value},`
     return (
-      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume}, at ${timeShown.value}, ` +
+      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume},${at} ` +
       `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
       (none ? `. ${none}` : '')
     )
@@ -1240,22 +1376,45 @@ function describe(p: Panel): string {
   if (!p.frame) return `${plane.value ? 'The slice' : 'The mesh'} of ${title.value}`
   const [lo, hi] = p.range
   const u = unitsOf(p.key)
+  const at = isSteady(p.layer) ? '' : ` at ${timeShown.value}`
   return (
-    `${readable(name)} on ${where} at ${timeShown.value}, ${p.colormap} from ` +
+    `${readable(name)} on ${where}${at}, ${p.colormap} from ` +
     `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
   )
 }
 
+/** The probe's rows: the pressure not among them, the probe's perfusion has it. */
 const probeRows = computed<ProbeRow[]>(() =>
-  panels.value.map((p) => ({
-    key: p.key,
-    label: labelOf(p.key),
-    units: unitsOf(p.key),
-    value: p.probeValue,
-  })),
+  panels.value
+    .filter((p) => p.layer.kind !== 'flow')
+    .map((p) => ({
+      key: p.key,
+      label: labelOf(p.key),
+      units: unitsOf(p.key),
+      value: p.probeValue,
+    })),
 )
+/**
+ * The perfusion for the probe, where the result has one: at the point under the pointer, else
+ * at the pinned point highlighted.
+ */
+const flowProbe = computed(() => {
+  const flow = source.flow
+  if (!flow) return undefined
+  const under = hoverHit.value
+  if (under) return { dimension, at: flowAt(flow, dimension, under), pin: undefined }
+  const pin = points.value.find((p) => p.n === highlight.value)
+  const hit = pin && pinHits.value.find((h) => h.key === pinKey(pin))?.hit
+  return {
+    dimension,
+    at: hit && flowAt(flow, dimension, hit),
+    pin: pin?.n,
+  }
+})
+/** The panels which have a time course: not those of a steady variable (the pressure). */
+const coursePanels = computed(() => panels.value.filter((p) => !isSteady(p.layer)))
 const courseSeries = computed<CourseSeries[]>(() =>
-  panels.value.map((p) => ({
+  coursePanels.value.map((p) => ({
     key: p.key,
     label: labelOf(p.key),
     units: unitsOf(p.key),
@@ -1264,7 +1423,10 @@ const courseSeries = computed<CourseSeries[]>(() =>
 )
 /** The loading of the time courses, while it goes on. */
 const courseNote = computed(() => {
-  const progress = panels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
+  if (coursePanels.value.length === 0) {
+    return 'The variables shown are the same at every time: they have no time course.'
+  }
+  const progress = coursePanels.value.flatMap((p) => (p.courseProgress ? [p.courseProgress] : []))
   if (progress.length === 0) return ''
   const done = progress.reduce((sum, [d]) => sum + d, 0)
   const of = progress.reduce((sum, [, n]) => sum + n, 0)
@@ -1311,11 +1473,19 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       v-model:brightness="brightness"
       v-model:contrast="contrast"
       v-model:slide-opacity="slideOpacity"
+      v-model:plines="plines"
+      v-model:arrows="arrows"
+      v-model:aop="aop"
+      v-model:trees-shown="vessels.shown.value"
+      v-model:vessel-opacity="vessels.opacity.value"
+      v-model:whole-trees="vessels.whole.value"
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
+      :flow="flowShown"
+      :trees="is3d ? treeChoices : []"
       @fit="fitView"
     />
     <div
@@ -1351,6 +1521,15 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :side="side"
             :mode="mode"
             :iso="isoOf(p)"
+            :flow="flow3d"
+            :pressure-lines="pressureLinesDrawn !== undefined"
+            :arrows="arrows"
+            :arrow-opacity="aop"
+            :vessels="source.vessels"
+            :trees="vessels.shown.value"
+            :vessel-opacity="vessels.opacity.value"
+            :whole-trees="vessels.whole.value"
+            @arrows="(s) => (arrowsShown = { ...arrowsShown, [p.key]: s })"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
@@ -1384,6 +1563,11 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :slide-display="slideDisplay"
             :slide-cache="slideCache"
             :slice="plane"
+            :flow="source.flow"
+            :pressure-lines="plines"
+            :flow-arrows="arrows"
+            :arrow-opacity="aop"
+            @flow-key="(key) => (flowKeys = { ...flowKeys, [p.key]: key })"
             @sliced="(slots) => (sliceSlots = slots)"
             @slide="(state) => onSlide(p.key, state)"
             @hover="(um) => onHover(p.key, um)"
@@ -1458,8 +1642,17 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :note="p.rangeNote"
           :iso="is3d && mode === 'iso' ? isoSlotsOf(p) : undefined"
           :iso-auto="slotsOf(p.key).map((slot) => slot === 'auto')"
-          :averaged="p.layer.kind === 'cells' ? averagedFor : undefined"
+          :averaged="placementOf(p.layer, source.properties) !== 'vertex' ? averagedFor : undefined"
+          :steady="isSteady(p.layer)"
+          :hint="optionOf(p.key)?.hint"
           @iso="(k, slot) => editIso(p.key, k, slot)"
+        />
+        <FlowLegend
+          v-for="legend in flowLegendsShown"
+          :key="legend.key"
+          :lines="legend.lines"
+          :arrows="legend.arrows"
+          :panel="legend.panel"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">
@@ -1467,7 +1660,13 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           </li>
         </ul>
       </div>
-      <ProbeReadout :rows="probeRows" :um="hoverPoint" :time="timeShown" />
+      <ProbeReadout
+        :rows="probeRows"
+        :um="hoverPoint"
+        :time="timeShown"
+        :flow="flowProbe"
+        :vessel="is3d && source.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
+      />
       <TimeCourse
         :series="courseSeries"
         :unit="unit"
@@ -1481,6 +1680,24 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         @unpin="unpin"
         @clear="unpin()"
         @highlight="(n) => (highlight = n)"
+      />
+      <!-- the totals and the run information, where the result has them -->
+      <TotalsPlot
+        v-if="meta.totals && source.totals"
+        :source="source"
+        :written="written"
+        :complete="meta.complete"
+        :unit="unit"
+        :t="t"
+        @error="(text) => (totalsError = text && message(text))"
+      />
+      <RunAbout
+        v-if="meta.run && source.run"
+        :source="source"
+        :scene="meta.scene"
+        :written="written"
+        :complete="meta.complete"
+        @error="(text) => (aboutError = text && message(text))"
       />
     </aside>
   </div>

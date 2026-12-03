@@ -1,6 +1,7 @@
-// The selected variables as the page's URL holds them (`?vars=S,protein`): by name, a field
-// before a cell value of the same name; a cell value which shares its name with a field by its
-// key (`cells:S`). Names the store does not have are left out.
+// The selected variables as the page's URL holds them (`?vars=S,protein,pressure,zonation`): by
+// name, a field before a cell value before the steady pressure before a fixed property of the
+// same name; one which shares its name with one before it by its key (`cells:S`, `flow:pressure`,
+// `property:S`). Names the store does not have are left out.
 import type { LayerOption } from './types'
 
 /** The keys of the variables `text` names, in its order, each once. */
@@ -17,7 +18,9 @@ export function parseVars(
       ? name
       : (
           layers.find((l) => l.kind === 'field' && l.id === name) ??
-          layers.find((l) => l.kind === 'cells' && l.id === name)
+          layers.find((l) => l.kind === 'cells' && l.id === name) ??
+          layers.find((l) => l.kind === 'flow' && l.id === name) ??
+          layers.find((l) => l.kind === 'property' && l.id === name)
         )?.key
     if (key && !out.includes(key)) out.push(key)
   }

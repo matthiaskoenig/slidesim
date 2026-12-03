@@ -11,117 +11,27 @@ import {
   removePin,
   type Pin,
 } from '../src/ui/pins'
+import { contrast, deltaE, pairsOf, paletteTokens } from './palette'
 
 const pin = (n: number, x = 10 * n, y = 20 * n): Pin => ({ n, um: [x, y] })
 
-/** The colours of `--_pin-<n>` in theme.css: its light and its dark one. */
-function pinTokens(): [string, string][] {
-  const css = readFileSync(new URL('../src/theme.css', import.meta.url), 'utf8')
-  const host = css.slice(css.indexOf(':host {'), css.indexOf('}', css.indexOf(':host {')))
-  return Array.from({ length: MAX_PINS }, (_, k) => {
-    const re = new RegExp(`--_pin-${String(k + 1)}:\\s*light-dark\\(([^,]+),\\s*([^)]+\\))\\)`)
-    const match = re.exec(host)
-    if (!match) throw new Error(`no --_pin-${String(k + 1)}`)
-    return [(match[1] ?? '').trim(), (match[2] ?? '').trim()]
-  })
-}
-
-/** The relative luminance of `rgb(r g b)`. */
-function luminance(colour: string): number {
-  const [r, g, b] = (/rgb\((\d+) (\d+) (\d+)\)/.exec(colour) ?? [])
-    .slice(1)
-    .map((c) => Number(c) / 255)
-    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
-  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0)
-}
-
-function contrast(a: string, b: string): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
-  return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05)
-}
-
-type Vec = [number, number, number]
-
-/** The linear sRGB of `rgb(r g b)`. */
-function linear(colour: string): Vec {
-  const [r, g, b] = (/rgb\((\d+) (\d+) (\d+)\)/.exec(colour) ?? [])
-    .slice(1)
-    .map((c) => Number(c) / 255)
-    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
-  return [r ?? 0, g ?? 0, b ?? 0]
-}
-
-function times(m: Vec[], v: Vec): Vec {
-  return m.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]) as Vec
-}
-
-/** Protanopia and deuteranopia (Machado, Oliveira and Fernandes 2009, severity 1), linear sRGB. */
-const CVD: Record<string, Vec[]> = {
-  protan: [
-    [0.152286, 1.052583, -0.204868],
-    [0.114503, 0.786281, 0.099216],
-    [-0.003882, -0.048116, 1.051998],
-  ],
-  deutan: [
-    [0.367322, 0.860646, -0.227968],
-    [0.280085, 0.672501, 0.047413],
-    [-0.01182, 0.04294, 0.968881],
-  ],
-}
-
-/** OKLab of linear sRGB (Ottosson), its channels clamped to the gamut first. */
-function oklab(rgb: Vec): Vec {
-  const [r, g, b] = rgb.map((c) => Math.min(1, Math.max(0, c))) as Vec
-  const lms = times(
-    [
-      [0.4122214708, 0.5363325363, 0.0514459929],
-      [0.2119034982, 0.6806995451, 0.1073969566],
-      [0.0883024619, 0.2817188376, 0.6299787005],
-    ],
-    [r, g, b],
-  ).map(Math.cbrt) as Vec
-  return times(
-    [
-      [0.2104542553, 0.793617785, -0.0040720468],
-      [1.9779984951, -2.428592205, 0.4505937099],
-      [0.0259040371, 0.7827717662, -0.808675766],
-    ],
-    lms,
-  )
-}
-
-/** The distance of two colours in OKLab x 100, as a reader with `kind` of vision sees them. */
-function deltaE(a: string, b: string, kind?: string): number {
-  const see = (c: string) => oklab(kind ? times(CVD[kind] ?? [], linear(c)) : linear(c))
-  const [p, q] = [see(a), see(b)]
-  return 100 * Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])
-}
-
-/** The pairs of colours which must be told apart: neighbours in order, and all of the first 3. */
-function pairsOf(colours: string[]): [string, string][] {
-  const neighbours = colours.slice(1).map((c, k): [string, string] => [colours[k] ?? '', c])
-  const first = colours.slice(0, 3)
-  const all = first.flatMap((a, i) => first.slice(i + 1).map((b): [string, string] => [a, b]))
-  return [...neighbours, ...all]
-}
-
 describe('the palette of the pinned points', () => {
   test('eight_colours_distinct_in_light_and_dark', () => {
-    const tokens = pinTokens()
+    const tokens = paletteTokens('pin', MAX_PINS)
     expect(tokens).toHaveLength(MAX_PINS)
     expect(new Set(tokens.map(([light]) => light)).size).toBe(MAX_PINS)
     expect(new Set(tokens.map(([, dark]) => dark)).size).toBe(MAX_PINS)
   })
 
   test('each_line_reads_at_3_to_1_on_its_background', () => {
-    for (const [light, dark] of pinTokens()) {
+    for (const [light, dark] of paletteTokens('pin', MAX_PINS)) {
       expect(contrast(light, 'rgb(255 255 255)'), light).toBeGreaterThanOrEqual(3)
       expect(contrast(dark, 'rgb(20 23 28)'), dark).toBeGreaterThanOrEqual(3)
     }
   })
 
   test('told_apart_with_protanopia_and_deuteranopia', () => {
-    const tokens = pinTokens()
+    const tokens = paletteTokens('pin', MAX_PINS)
     for (const colours of [tokens.map(([light]) => light), tokens.map(([, dark]) => dark)]) {
       for (const [a, b] of pairsOf(colours)) {
         expect(deltaE(a, b), `${a} ${b}`).toBeGreaterThanOrEqual(15)
@@ -135,7 +45,7 @@ describe('the palette of the pinned points', () => {
   test('the_ink_of_a_number_reads_on_its_colour', () => {
     const css = readFileSync(new URL('../src/theme.css', import.meta.url), 'utf8')
     const host = css.slice(css.indexOf(':host {'), css.indexOf('}', css.indexOf(':host {')))
-    pinTokens().forEach(([light, dark], k) => {
+    paletteTokens('pin', MAX_PINS).forEach(([light, dark], k) => {
       const re = new RegExp(`--_pin-ink-${String(k + 1)}:\\s*([^;]+);`)
       const value = re.exec(host)?.[1] ?? ''
       const pair = /light-dark\(([^,]+),\s*([^)]+\))\)/.exec(value)

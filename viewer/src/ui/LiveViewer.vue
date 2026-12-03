@@ -34,6 +34,16 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of the 3D view's panels (iso.ts). */
   iso?: string | undefined
+  /**
+   * The perfusion drawn (flow-view.ts: the pressure lines, the flow arrows, their opacity) and the
+   * vessel trees shown (vessels.ts), as the URL holds them.
+   */
+  plines?: string | undefined
+  arrows?: string | undefined
+  aop?: string | undefined
+  trees?: string | undefined
+  vop?: string | undefined
+  wtrees?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -54,6 +64,14 @@ const emit = defineEmits<{
   clip: [clip: string]
   side: [side: string]
   iso: [iso: string]
+  /** The user switched the pressure lines or the flow arrows, or set the arrows' opacity. */
+  plines: [plines: string]
+  arrows: [arrows: string]
+  aop: [aop: string]
+  /** The user chose the vessel trees shown, their opacity or the whole trees. */
+  trees: [trees: string]
+  vop: [vop: string]
+  wtrees: [wtrees: string]
   /** The user chose another scene: as `?scene=` takes it, empty for the 2D lobule. */
   scene: [scene: string]
 }>()
@@ -119,6 +137,12 @@ onBeforeUnmount(() => {
         :clip="clip"
         :side="side"
         :iso="iso"
+        :plines="plines"
+        :arrows="arrows"
+        :aop="aop"
+        :trees="trees"
+        :vop="vop"
+        :wtrees="wtrees"
         @vars="(v) => emit('vars', v)"
         @pins="(p) => emit('pins', p)"
         @slice="(s) => emit('slice', s)"
@@ -128,6 +152,12 @@ onBeforeUnmount(() => {
         @clip="(c) => emit('clip', c)"
         @side="(s) => emit('side', s)"
         @iso="(s) => emit('iso', s)"
+        @plines="(s) => emit('plines', s)"
+        @arrows="(s) => emit('arrows', s)"
+        @aop="(s) => emit('aop', s)"
+        @trees="(s) => emit('trees', s)"
+        @vop="(s) => emit('vop', s)"
+        @wtrees="(s) => emit('wtrees', s)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

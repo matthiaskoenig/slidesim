@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vessels harness</title>
+    <style>
+      /* The page of the vessels' end-to-end tests: the 3D view with the tubes of the vessel
+         trees, of a known size, on a background no colormap entry has (the sentinel of the pixel
+         checks), or on a neutral surface for the screenshots reviewed by eye. */
+      :root {
+        --sentinel: rgb(240, 128, 0);
+        --surface: #f6f7f8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --surface: #17191c;
+        }
+      }
+      html,
+      body {
+        margin: 0;
+        background: var(--sentinel);
+      }
+      html[data-background='neutral'],
+      html[data-background='neutral'] body {
+        background: var(--surface);
+      }
+      canvas {
+        display: block;
+        width: 800px;
+        height: 600px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view3d"></canvas>
+
+    <script type="module" src="./vessels.ts"></script>
+  </body>
+</html>

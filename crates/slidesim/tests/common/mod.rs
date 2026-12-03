@@ -361,6 +361,15 @@ pub fn files_below(dir: &Path) -> Files {
     files
 }
 
+/// Every file of the store `store` (a `result.zarr`) but the run information, `run/zarr.json`
+/// (when, on how many threads and processes, how long), by its path in `store`, with its bytes:
+/// what runs alike write alike.
+pub fn store_files(store: &Path) -> Files {
+    let mut files = files_below(store);
+    files.retain(|(path, _)| path != Path::new("run/zarr.json"));
+    files
+}
+
 /// The field `field` of `<out>/summary.json`: its arrays by name.
 pub fn summary(out: &Path, field: &str) -> [Vec<f64>; 3] {
     let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
@@ -449,4 +458,44 @@ pub fn max_relative_difference(a: &[f64], b: &[f64]) -> f64 {
         .zip(b)
         .map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()))
         .fold(0.0, f64::max)
+}
+
+/// The store `result.zarr` of the run in `out`, with its steady flow, which it must have:
+/// `flow/pressure` one value per canonical vertex, the pressure of `pressure.vtu` at the same
+/// place within 1e-12 relative (the same values, gathered into the canonical order), and
+/// `flow/velocity` `dim` finite components per canonical cell.
+pub fn assert_stored_flow(out: &Path) -> simulation::ResultData {
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let flow = data
+        .flow
+        .as_ref()
+        .expect("the flow of a study with perfusion");
+    let mesh = &data.mesh;
+    let dim = mesh.dimension;
+    assert_eq!(flow.pressure.len(), mesh.vertex_count());
+    assert_eq!(flow.velocity.len(), dim * mesh.cell_count());
+    assert!(flow.velocity.iter().all(|u| u.is_finite()));
+    let vtu = points_by_position(&out.join("pressure.vtu"), "pressure.Pa");
+    let expected: Vec<f64> = (0..mesh.vertex_count())
+        .map(|v| {
+            let x = mesh.vertex(v);
+            let key = [0, 1, 2].map(|c| (x.get(c).copied().unwrap_or(0.0) * 1e6).round() as i64);
+            let at = vtu.binary_search_by_key(&key, |p| p.0);
+            vtu[at.unwrap_or_else(|_| panic!("no point of pressure.vtu at {x:?}"))].1
+        })
+        .collect();
+    let difference = relative_difference(&flow.pressure, &expected);
+    assert!(
+        difference <= 1e-12,
+        "flow/pressure against pressure.vtu: {difference:e}"
+    );
+    data
+}
+
+/// The property `name` of `data`, which it must have.
+pub fn property<'a>(data: &'a simulation::ResultData, name: &str) -> &'a simulation::Property {
+    data.properties
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("no property {name}"))
 }

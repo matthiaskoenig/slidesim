@@ -8,9 +8,10 @@
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { perTriangle } from '../gpu/geometry'
-import type { ResultSource } from '../source/types'
-import { extent, layerKey, type FrameLoader, type Layer } from './frames'
+import type { LayerId, Property, ResultSource } from '../source/types'
+import { extent, frameKey as keyOfFrame, isSteady, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
+import { placementOf } from './properties'
 import { rangeOfAllTimes, resolveRange, round3, unionOf } from './range'
 import type { Scale } from './session'
 import { throttle } from './throttle'
@@ -55,25 +56,33 @@ export interface Frame {
   extent: [number, number] | undefined
 }
 
-/** `field:S@3`: a frame as a string, what the canvas reports once it is on the screen. */
+/**
+ * `field:S@3`: a frame as a string, what the canvas reports once it is on the screen;
+ * `flow:pressure` for the steady pressure, the same frame at every time.
+ */
 export function frameKey(layer: Layer | undefined, t: number): string {
-  return layer ? `${layerKey(layer)}@${String(t)}` : ''
+  return layer ? keyOfFrame(layer, t) : ''
 }
 
-/** The layer of a key (`field:S`, `cells:protein`). */
+/** The layer of a key (`field:S`, `cells:protein`, `flow:pressure`, `property:zonation`). */
 export function layerOf(key: string): Layer | undefined {
   const [kind, ...id] = key.split(':')
-  return kind === 'field' || kind === 'cells' ? { kind, id: id.join(':') } : undefined
+  return kind === 'field' || kind === 'cells' || kind === 'flow' || kind === 'property'
+    ? { kind, id: id.join(':') }
+    : undefined
 }
 
-/** The value of `values` (of `layer`) at `hit`. */
+/** The value of `values` (of `layer`, among the run's `properties`) at `hit`. */
 export function sample(
   layer: Layer,
   values: Float64Array,
   hit: Hit,
   cellIndex: Int32Array,
+  properties?: readonly Property[],
 ): number {
-  if (layer.kind === 'field') return interpolate(hit, values)
+  const placement = placementOf(layer, properties)
+  if (placement === 'vertex') return interpolate(hit, values)
+  if (placement === 'cell') return values[hit.cell] ?? NaN
   const i = cellIndex[hit.cell] ?? -1
   return i < 0 ? NaN : (values[i] ?? NaN)
 }
@@ -96,6 +105,7 @@ export type Panel = ReturnType<typeof createPanel>
 
 function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const { source, loader, cellIndex, written, t } = ctx
+  const placement = placementOf(layer, source.properties)
   // as the session left them for this variable, else viridis over all times
   const kept = ctx.scales[key]
   const colormap = ref<ColormapName>(kept?.colormap ?? 'viridis')
@@ -117,12 +127,16 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const drawnRange = ref('')
   const drawnSlice = ref('')
 
-  /** The values for the canvas: nodal for a field, one per triangle for a cell value. */
+  /**
+   * The values for the canvas: nodal for a field, one per triangle (or tetrahedron) for a cell
+   * value or a property of the cells.
+   */
   const meshValues = computed<MeshValues | undefined>(() => {
     const f = frame.value
     if (!f) return undefined
     const k = frameKey(f.layer, f.t)
-    if (f.layer.kind === 'field') return { key: k, kind: 'nodal', data: f.values }
+    if (placement === 'vertex') return { key: k, kind: 'nodal', data: f.values }
+    if (placement === 'cell') return { key: k, kind: 'element', data: f.values }
     return { key: k, kind: 'element', data: perTriangle(cellIndex, f.values) }
   })
 
@@ -137,7 +151,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       frameController?.abort()
       frameController = undefined
       frameLoading.value = false
-      if (time >= w) return
+      // a steady layer is there before the first output time (a live run's setup)
+      if (time >= w && !isSteady(layer)) return
       if (frame.value && frameKey(frame.value.layer, frame.value.t) === frameKey(layer, time)) {
         return
       }
@@ -175,6 +190,11 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   // More times written: the read is made again (and a read still going on is given up), so the
   // range covers every time written when it settles.
   const allExtent = shallowRef<[number, number]>()
+  /** The layer whose extents the source stores: none for a steady one. */
+  const stored: LayerId | undefined =
+    layer.kind === 'field' || layer.kind === 'cells'
+      ? { kind: layer.kind, id: layer.id }
+      : undefined
   /** The range over all times is being read. */
   const scanning = ref(false)
   let allController: AbortController | undefined
@@ -189,11 +209,12 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       allController?.abort()
       allController = undefined
       scanning.value = false
-      if (mode !== 'all') return
+      // a steady layer's range over all times is that of its one frame
+      if (mode !== 'all' || !stored) return
       const controller = new AbortController()
       allController = controller
       scanning.value = true
-      rangeOfAllTimes(source, layer, w, controller.signal)
+      rangeOfAllTimes(source, stored, w, controller.signal)
         .then((e) => {
           if (controller.signal.aborted) return
           const next = unionOf([allExtent.value ?? null, e ?? null])
@@ -222,6 +243,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
 
   const rangeNote = computed(() => {
     if (rangeMode.value === 'fixed') return 'Fixed range'
+    if (isSteady(layer)) return 'Steady: the same at every time'
     if (rangeMode.value === 'time') return 'Range of this time'
     if (scanning.value) return 'Range of all times: reading'
     return `Range of all ${String(written.value)} times`
@@ -232,7 +254,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     const f = frame.value
     const hit = ctx.hoverHit.value
     if (!f || !hit) return undefined
-    const v = sample(f.layer, f.values, hit, cellIndex)
+    const v = sample(f.layer, f.values, hit, cellIndex, source.properties)
     return Number.isNaN(v) ? undefined : v
   })
 
@@ -286,7 +308,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
           let known = samples.get(p.key)
           if (!known) samples.set(p.key, (known = []))
           sampledIn.set(p.key, p.hit.cell)
-          known[k] ??= sample(layer, values, p.hit, cellIndex)
+          known[k] ??= sample(layer, values, p.hit, cellIndex, source.properties)
         }
         if (pending.size === 0) {
           publishSoon.cancel()
@@ -302,6 +324,8 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   watch(
     [ctx.pins, written],
     ([pins, w]) => {
+      // a steady layer has no time course: the same at every time
+      if (isSteady(layer)) return
       const cells = new Map(pins.map((p) => [p.key, p.hit.cell]))
       for (const key of samples.keys()) {
         if (cells.get(key) !== sampledIn.get(key)) {

@@ -141,6 +141,8 @@ pub struct Flow {
     /// level, coarse first, sorted by facet.
     boundary_fluxes: Vec<Vec<(Point, f64)>>,
     tag_flows: Vec<(String, f64)>,
+    /// The mean of the principal permeabilities over each local cell of the finest level.
+    cell_permeability: Vec<[f64; 2]>,
     /// The islands of the finest level.
     islands: Floating,
     values: PointValues,
@@ -300,7 +302,10 @@ impl Flow {
             &essential,
             manufactured,
         )?;
+        let cell_permeability =
+            cell_means(&disc, &principal_permeabilities(&disc, perfusion, maps)?);
         Ok(Flow {
+            cell_permeability,
             values: PointValues::new(&disc)?,
             islands: disc.floating(),
             disc,
@@ -405,6 +410,37 @@ impl Flow {
         Ok(local)
     }
 
+    /// The pressure (Pa) at each local vertex of the finest level, in the order of the local
+    /// vertices (depth 0 of its DM), ghosts and the pressures of the tags included: the input of
+    /// [`Mesh::gather_vertex_values`], for the store of a run. Not collective.
+    pub fn vertex_pressure(&self) -> Result<Vec<f64>> {
+        let dm = self.disc.dm();
+        let offsets = dm
+            .depth_stratum(0)?
+            .map(|v| dm.local_dofs(v).map(|dofs| dofs.start))
+            .collect::<petsc::Result<Vec<_>>>()?;
+        Ok(self
+            .pressure_local
+            .with_array(|p| offsets.iter().map(|&i| p[i]).collect())?)
+    }
+
+    /// The mean of the conservative velocity ([`Flow::velocity`], um/s) over each local cell of
+    /// the finest level, in the order of the local cells: `sum_q w_q u_q / sum_q w_q` over the
+    /// quadrature points of the cell, the value of the lowest-order Raviart-Thomas field (linear
+    /// in the cell) at its centroid. z = 0 in 2D. For the store of a run. Not collective.
+    pub fn cell_velocity(&self) -> Vec<[f64; 3]> {
+        cell_means(&self.disc, &self.velocity[self.velocity.len() - 1])
+    }
+
+    /// The mean of the principal permeabilities (um^2) of `K` over each local cell of the finest
+    /// level, in the order of the local cells, as [`Flow::cell_velocity`]: `[along, across]`, the
+    /// eigenvalue of `K` along the direction `t` of the direction map, `k_across + w (k_along -
+    /// k_across)`, and the one across it, `k_across` (see [`Flow`]; both `k_across` without a
+    /// direction). For the store of a run. Not collective.
+    pub fn cell_permeability(&self) -> &[[f64; 2]] {
+        &self.cell_permeability
+    }
+
     /// The L2 norm of the error of the pressure against `exact` on the finest level, by the
     /// quadrature of the discretization. Collective.
     pub fn pressure_l2_error(&self, exact: impl Fn([f64; 3]) -> f64) -> Result<f64> {
@@ -482,6 +518,20 @@ impl Flow {
     }
 }
 
+/// The mean of `values` (`N` per point, at the quadrature points of the local cells of `disc`)
+/// over each local cell: `sum_q w_q v_q / sum_q w_q`.
+fn cell_means<const N: usize>(disc: &Discretization, values: &[[f64; N]]) -> Vec<[f64; N]> {
+    let q = disc.points_per_cell();
+    values
+        .chunks_exact(q)
+        .zip(disc.quadrature_weights().chunks_exact(q))
+        .map(|(v, w)| {
+            let measure: f64 = w.iter().sum();
+            std::array::from_fn(|c| v.iter().zip(w).map(|(v, w)| w * v[c]).sum::<f64>() / measure)
+        })
+        .collect()
+}
+
 /// The data of the operator `-div(D grad p)` on `disc`: `D = K / mu` at the quadrature points
 /// (see [`Flow`]), mass and reaction zero. Collective.
 ///
@@ -498,31 +548,11 @@ fn permeability(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Re
 ///
 /// Errors (on every process): [`PdeError::Map`], naming the coefficient.
 fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<Vec<[f64; 6]>> {
-    let named = |what: &str, e: PdeError| match e {
-        PdeError::Map { message } => PdeError::Map {
-            message: format!("perfusion, {what}: {message}"),
-        },
-        e => e,
-    };
-    let k_across =
-        coefficient_values(disc, &perfusion.k_across, maps).map_err(|e| named("k_across", e))?;
     let mu = perfusion.viscosity;
-    let (Some(direction), Some(along)) = (&perfusion.direction, &perfusion.k_along) else {
-        // No map to orient K along: K is the isotropic k_across, and k_along, which the contract
-        // refuses without a direction, is not there to be used.
-        return Ok((k_across.iter())
-            .map(|&k| [k / mu, 0.0, 0.0, k / mu, 0.0, k / mu])
-            .collect());
-    };
-    let k_along = coefficient_values(disc, along, maps).map_err(|e| named("k_along", e))?;
-    let gradients = map_gradients(disc, &direction.map, maps).map_err(|e| named("direction", e))?;
-    let g0 = direction.g0;
-    Ok(gradients
-        .iter()
-        .zip(k_along.iter().zip(&k_across))
-        .map(|(g, (&along, &across))| {
-            // w (k_along - k_across) t t^T = (k_along - k_across) g g^T / (|g|^2 + g0^2).
-            let s = (along - across) / (g.iter().map(|c| c * c).sum::<f64>() + g0 * g0);
+    Ok(permeability_terms(disc, perfusion, maps)?
+        .into_iter()
+        .map(|(across, s, g)| {
+            // w (k_along - k_across) t t^T = s g g^T.
             let mut d = [0.0; 6];
             let mut k = 0;
             for i in 0..3 {
@@ -533,6 +563,60 @@ fn tensors(disc: &Discretization, perfusion: &Perfusion, maps: &Maps) -> Result<
                 }
             }
             d
+        })
+        .collect())
+}
+
+/// The principal permeabilities (um^2) of `K` at the quadrature points of the local cells of
+/// `disc`: `[along, across]`, its eigenvalue along `t`, `k_across + w (k_along - k_across)`, and
+/// that of the directions across it, `k_across` (both `k_across` without a direction).
+/// Collective.
+///
+/// Errors (on every process): [`PdeError::Map`], naming the coefficient.
+fn principal_permeabilities(
+    disc: &Discretization,
+    perfusion: &Perfusion,
+    maps: &Maps,
+) -> Result<Vec<[f64; 2]>> {
+    Ok(permeability_terms(disc, perfusion, maps)?
+        .into_iter()
+        .map(|(across, s, g)| [across + s * g.iter().map(|c| c * c).sum::<f64>(), across])
+        .collect())
+}
+
+/// `K = k_across I + s g g^T` at the quadrature points of the local cells of `disc` as
+/// `(k_across, s, g)`, `s = (k_along - k_across) / (|g|^2 + g0^2)` (see [`Flow`]), `g` the
+/// gradient of the direction map; `s` and `g` zero without a direction (K isotropic).
+/// Collective.
+///
+/// Errors (on every process): [`PdeError::Map`], naming the coefficient.
+fn permeability_terms(
+    disc: &Discretization,
+    perfusion: &Perfusion,
+    maps: &Maps,
+) -> Result<Vec<(f64, f64, [f64; 3])>> {
+    let named = |what: &str, e: PdeError| match e {
+        PdeError::Map { message } => PdeError::Map {
+            message: format!("perfusion, {what}: {message}"),
+        },
+        e => e,
+    };
+    let k_across =
+        coefficient_values(disc, &perfusion.k_across, maps).map_err(|e| named("k_across", e))?;
+    let (Some(direction), Some(along)) = (&perfusion.direction, &perfusion.k_along) else {
+        // No map to orient K along: K is the isotropic k_across, and k_along, which the contract
+        // refuses without a direction, is not there to be used.
+        return Ok((k_across.iter()).map(|&k| (k, 0.0, [0.0; 3])).collect());
+    };
+    let k_along = coefficient_values(disc, along, maps).map_err(|e| named("k_along", e))?;
+    let gradients = map_gradients(disc, &direction.map, maps).map_err(|e| named("direction", e))?;
+    let g0 = direction.g0;
+    Ok(gradients
+        .iter()
+        .zip(k_along.iter().zip(&k_across))
+        .map(|(g, (&along, &across))| {
+            let s = (along - across) / (g.iter().map(|c| c * c).sum::<f64>() + g0 * g0);
+            (across, s, *g)
         })
         .collect())
 }

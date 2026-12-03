@@ -1,10 +1,10 @@
 //! Tests of `result/2`, the store `result.zarr` of a run ([`ResultWriter`], [`read_result`]): the
 //! mesh is the canonical mesh (triangles or tetrahedra, the tags of the cells and of the facets),
 //! every field and cell value at every output time is the value the simulation had, bitwise,
-//! with its extent, each output time is a chunk of its own, the root attributes are a valid
-//! `ResultMeta`, a run on 2 or 3 processes writes the same store, and an unfinished run is
-//! marked as such. nextest runs each test in its own process, so every test initializes PETSc
-//! once; `result_is_partition_independent` runs itself again under `mpiexec`.
+//! with its extent, the steady flow is there, each output time is a chunk of its own, the root
+//! attributes are a valid `ResultMeta`, a run on 2 or 3 processes writes the same store, and an
+//! unfinished run is marked as such. nextest runs each test in its own process, so every test
+//! initializes PETSc once; `result_is_partition_independent` runs itself again under `mpiexec`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use mesh::CanonicalMesh;
 use petsc::Petsc;
 use simulation::raster::Raster;
 use simulation::{
-    Inputs, OnEveryProcess, RESULT_STORE, ResultData, ResultWriter, Simulation, Threads,
+    Inputs, OnEveryProcess, RESULT_STORE, ResultData, ResultWriter, Simulation, Threads, extent,
     read_result,
 };
 use zarrs::array::{Array, ArrayBuilder, data_type};
@@ -209,6 +209,17 @@ fn result_round_trip() {
     }
     let names: Vec<&str> = data.cells.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, meta.cell_values);
+    // The study has perfusion and no vessel trees.
+    let flow = data.flow.expect("the flow");
+    assert_eq!(flow.pressure.len(), n);
+    assert_eq!(flow.velocity.len(), 2 * data.mesh.cell_count());
+    assert!(
+        flow.pressure
+            .iter()
+            .chain(&flow.velocity)
+            .all(|x| x.is_finite())
+    );
+    assert_eq!(data.vessels, None);
 }
 
 /// The root attributes of the store are a valid `ResultMeta`: by the committed schema
@@ -333,6 +344,16 @@ fn unfinished_result_is_marked() {
     let (fields, _, _) = values[1].as_ref().unwrap();
     assert!(bitwise(row(&data.fields[0].1, 1, n), &fields[0]));
     assert!(row(&data.fields[0].1, 2, n).iter().all(|x| x.is_nan()));
+    // The totals of the output times reached, NaN for the others.
+    let amount = &data
+        .totals
+        .iter()
+        .find(|t| t.name == "S.amount")
+        .unwrap()
+        .values;
+    assert_eq!(amount.len(), TIMES.len());
+    assert!(amount[..2].iter().all(|x| x.is_finite()), "{amount:?}");
+    assert!(amount[2..].iter().all(|x| x.is_nan()), "{amount:?}");
 }
 
 /// The reader checks the shape of every array against the attributes: a tag of the cells of two
@@ -563,6 +584,15 @@ fn compare(one: &ResultData, many: &ResultData, ranks: usize) {
     {
         let d = relative(a, b);
         assert!(d < 1e-10, "extent of {name} on {ranks} processes: {d:e}");
+    }
+    let (a, b) = (one.flow.as_ref().unwrap(), many.flow.as_ref().unwrap());
+    for (name, a, b) in [
+        ("flow/pressure", &a.pressure, &b.pressure),
+        ("flow/velocity", &a.velocity, &b.velocity),
+    ] {
+        let d = relative(a, b);
+        assert!(d < 1e-10, "{name} on {ranks} processes: {d:e}");
+        differences.push(format!("{name} {d:.1e}"));
     }
     assert_eq!(one.rasters.len(), one.fields.len());
     for ((id, a), (_, b)) in one.rasters.iter().zip(&many.rasters) {
@@ -1216,4 +1246,171 @@ fn three_d_refined_store_is_partition_independent() {
         &["three_d_refined_store_is_partition_independent"],
         &[(REFERENCE_3D, dir.to_str().unwrap())],
     );
+}
+
+/// Set in the run of [`stored_cells_are_where_the_solver_has_them`] under `mpiexec`.
+const CELLS_RUN: &str = "SLIDESIM_TEST_STORED_CELLS";
+
+/// The centroid of each local cell of the finest level of `mesh`, in the order of the local
+/// cells.
+fn local_centroids(mesh: &mesh::Mesh) -> Vec<[f64; 3]> {
+    let dm = mesh.finest();
+    let dim = mesh.dimension();
+    let vertices = dm.depth_stratum(0).unwrap();
+    let coordinate_dm = dm.coordinate_dm().unwrap();
+    let coordinates = dm.local_coordinates().unwrap();
+    dm.height_stratum(0)
+        .unwrap()
+        .map(|cell| {
+            let corners: Vec<_> = (dm.closure(cell).unwrap().into_iter())
+                .filter(|p| vertices.contains(p))
+                .collect();
+            let mut x = [0.0; 3];
+            for &v in &corners {
+                let i = coordinate_dm.local_dofs(v).unwrap().start;
+                for c in 0..dim {
+                    x[c] += coordinates[i + c] / corners.len() as f64;
+                }
+            }
+            x
+        })
+        .collect()
+}
+
+/// Asserts that the store of `simulation` in `out`, just made, holds the flow and a property of
+/// each cell at the canonical cell where the solver has it: every process sends the centroid of
+/// each of its cells with the mean velocity of the flow there and the principal permeability
+/// along (values which vary from cell to cell), and process 0 finds the canonical cell of each
+/// by its centroid and compares, bitwise. Collective.
+fn assert_cells_where_the_solver_has_them(simulation: &Simulation, out: &Path) {
+    let mesh = simulation.mesh();
+    let flow = simulation.flow().expect("a study with perfusion");
+    let dim = mesh.dimension();
+    let mut rows = Vec::new();
+    for ((x, u), k) in local_centroids(mesh)
+        .iter()
+        .zip(flow.cell_velocity())
+        .zip(flow.cell_permeability())
+    {
+        rows.extend_from_slice(x);
+        rows.extend_from_slice(&u[..dim]);
+        rows.push(k[0]);
+    }
+    let width = 3 + dim + 1;
+    let ids = vec![0; rows.len() / width];
+    let gathered = mesh.gather_element_values(&ids, &rows, width).unwrap();
+    // Process 0 compares; every process fails with it, none waits for it in a later call.
+    let compared = gathered.map_or(Ok(()), |(_, rows)| compare_cells(&rows, width, dim, out));
+    let failed = mesh
+        .finest()
+        .comm()
+        .max_int(compared.is_err().into())
+        .unwrap();
+    if let Err(e) = compared {
+        panic!("{e}");
+    }
+    assert_eq!(
+        failed, 0,
+        "process 0 found a cell elsewhere than the solver has it"
+    );
+}
+
+/// [`assert_cells_where_the_solver_has_them`] on process 0: the rows `rows` (each the centroid,
+/// the `dim` components of the velocity and the permeability of a cell, `width` values) against
+/// the store in `out`.
+fn compare_cells(rows: &[f64], width: usize, dim: usize, out: &Path) -> Result<(), String> {
+    let data = read_result(&out.join(RESULT_STORE)).unwrap();
+    let canonical = &data.mesh;
+    let key = |x: &[f64]| -> [i64; 3] { std::array::from_fn(|c| (x[c] * 1e6).round() as i64) };
+    let mut at: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::new();
+    for c in 0..canonical.cell_count() {
+        let mut x = [0.0; 3];
+        for &v in canonical.cell(c) {
+            for (k, coordinate) in canonical.vertex(v as usize).iter().enumerate() {
+                x[k] += coordinate / (dim + 1) as f64;
+            }
+        }
+        if at.insert(key(&x), c).is_some() {
+            return Err(format!("two cells at {x:?}"));
+        }
+    }
+    let flow = data.flow.ok_or("no flow")?;
+    let along = (data.properties.iter())
+        .find(|p| p.name == "perfusion.permeability_along")
+        .ok_or("no permeability")?;
+    let spread = extent(&along.values);
+    let velocity = extent(&flow.velocity);
+    if !(spread[1] > spread[0] && velocity[1] > velocity[0]) {
+        return Err("a permeability and a velocity which do not vary".to_string());
+    }
+    if rows.len() / width != canonical.cell_count() {
+        return Err(format!(
+            "{} cells, {} canonical",
+            rows.len() / width,
+            canonical.cell_count()
+        ));
+    }
+    for row in rows.chunks_exact(width) {
+        let c = *at
+            .get(&key(&row[..3]))
+            .ok_or("a cell at no canonical centroid")?;
+        if flow.velocity[c * dim..(c + 1) * dim] != row[3..3 + dim] {
+            return Err(format!("the velocity of cell {c}"));
+        }
+        if along.values[c] != row[3 + dim] {
+            return Err(format!("the permeability of cell {c}"));
+        }
+    }
+    Ok(())
+}
+
+/// Makes the store of `inputs` of the study `study` in `out` and asserts
+/// [`assert_cells_where_the_solver_has_them`]. Collective.
+fn store_cells(petsc: &Petsc, inputs: Inputs, study: &Path, out: &Path) {
+    let simulation = Simulation::new(
+        petsc,
+        inputs,
+        one_thread(petsc),
+        Instant::now(),
+        &mut |_| {},
+    )
+    .unwrap();
+    ResultWriter::create(out, &simulation, study).unwrap();
+    assert_cells_where_the_solver_has_them(&simulation, out);
+}
+
+/// The flow and the properties per cell are where the solver has them, in the order of the
+/// canonical cells (the gather by fine element ids, which the canonical mesh is sorted by):
+/// [`assert_cells_where_the_solver_has_them`] on the SPT toy (2D, refined once) and the tiny 3D
+/// lobule refined once, on 1 process and again on 2.
+#[test]
+fn stored_cells_are_where_the_solver_has_them() {
+    c_cache();
+    let run = |petsc: &Petsc, dir: &Path| {
+        let ranks = petsc.comm().size().to_string();
+        store_cells(
+            petsc,
+            inputs(false),
+            &spt(),
+            &dir.join(format!("2d_{ranks}")),
+        );
+        let (tiny, study) = tiny_3d(1);
+        store_cells(petsc, tiny, &study, &dir.join(format!("3d_{ranks}")));
+    };
+    match std::env::var(CELLS_RUN) {
+        Ok(dir) => run(&Petsc::init(&[]).unwrap(), Path::new(&dir)),
+        Err(_) => {
+            let dir = scratch("stored_cells_are_where_the_solver_has_them", None);
+            {
+                let petsc = Petsc::init(&[]).unwrap();
+                run(&petsc, &dir);
+                // MPI is finalized before mpiexec starts.
+            }
+            test_support::parallel_with_env(
+                2,
+                &["stored_cells_are_where_the_solver_has_them"],
+                &[(CELLS_RUN, dir.to_str().unwrap())],
+            );
+        }
+    }
 }
