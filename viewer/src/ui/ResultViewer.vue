@@ -11,8 +11,9 @@
   (`view`: `3d`), the slice bar's switch away: every panel shows the mesh in 3D under one orbit
   camera (`cam`), cut by the plane of the slice (`clip` on or off, `side` the side kept), in the
   mode `mode` (`cutaway`, or `iso`: the iso-surfaces of each panel's variable at its levels,
-  `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The time of `time` (s, as the URL holds it: `900`) is the output time nearest it,
-  shown once it is written.
+  `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
+  time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
+  written.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
@@ -40,7 +41,16 @@ import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
 import ColorLegend from './ColorLegend.vue'
-import { DEFAULT_ISO, formatIso, isoLevels, parseIso, type IsoSlot } from './iso'
+import {
+  DEFAULT_ISO,
+  formatIso,
+  isoLevels,
+  isoShown,
+  parseIso,
+  valuesExtent,
+  type IsoSlot,
+} from './iso'
+import { groupNotices } from './notices'
 import {
   displayUnits,
   distinctDigits,
@@ -229,7 +239,7 @@ function defaultView(aspect: number): Orbit {
 }
 const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notice), by panel. */
-const notice3d = ref<Record<string, string>>({})
+const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
 /** Reports a choice of the 3D view as the address holds it. */
 function report(name: Param3d, text: string): void {
@@ -297,7 +307,10 @@ watch(
     if (box) noteOf('side', note)
   },
 )
-/** The camera as the address holds it: the host's (none for one which is none), or the last reported. */
+/**
+ * The camera as the address holds it: the host's (none for one which is none), or the last
+ * reported.
+ */
 let camText = parseOrbit(props.cam) ? (props.cam ?? '') : ''
 watch(
   () => props.cam,
@@ -352,8 +365,8 @@ function chooseMode(next: Mode3d): void {
   mode.value = next
   noteOf('mode', '')
   report('mode', next)
-  // the iso mode opens on the default levels of every panel
-  if (opened) setIso({})
+  // the iso mode opens on the default levels of every panel, taken at the time shown
+  if (opened) resetIso()
 }
 function chooseClip(next: boolean): void {
   clip.value = next
@@ -664,9 +677,15 @@ watch(
 )
 
 // the levels of the iso-surfaces, by panel (iso.ts; a panel not there has the default): from the
-// URL in panel order, set to the default when the iso mode opens
+// URL in panel order, set to the default when the iso mode opens; the span of the values at the
+// time shown which the default levels were taken at, by panel, once the mode has values
 const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
+const isoAt = shallowRef<Record<string, readonly [number, number]>>({})
 const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
+/** The value of each level of the panel of `key` (none: off, or not taken yet). */
+const isoValuesOf = (key: string) => isoShown(slotsOf(key), isoAt.value[key])
+/** The levels drawn of the panel of `key`. */
+const isoOf = (key: string) => isoLevels(slotsOf(key), isoAt.value[key])
 /** The keys of the panels, in their order. */
 const panelKeys = () => selected.value.filter((key) => layerOf(key))
 /** The levels as the URL holds them. */
@@ -695,6 +714,11 @@ function editIso(key: string, k: number, slot: IsoSlot): void {
   noteOf('iso', '')
   setIso({ ...isoSlots.value, [key]: slots })
 }
+/** The default levels of every panel, taken anew at the time shown. */
+function resetIso(): void {
+  isoAt.value = {}
+  setIso({})
+}
 isoFrom(props.iso)
 // levels which are none, or of panels not there, leave the address as the view shows them
 if (box && props.iso !== undefined && isoText() !== props.iso) {
@@ -709,10 +733,61 @@ watch(
     isoFrom(text)
   },
 )
-// another panel, or one gone: the levels of those there in the address
+/**
+ * The triangles of the iso-surfaces each panel drew last, of the values (their key) and levels
+ * (`1,2,3`) it drew.
+ */
+const isoCounts = shallowRef<
+  Record<string, { values: string; levels: string; triangles: number } | undefined>
+>({})
+// another panel, or one gone: the levels of those there (a new variable's the default, taken at
+// the time shown), in the address
 watch(selected, () => {
-  setIso(isoSlots.value)
+  const keys = new Set(panelKeys())
+  const kept = <T,>(record: Record<string, T>) =>
+    Object.fromEntries(Object.entries(record).filter(([key]) => keys.has(key)))
+  isoAt.value = kept(isoAt.value)
+  setIso(kept(isoSlots.value))
+  isoCounts.value = kept(isoCounts.value)
 })
+// the default levels taken at the values of the time shown, once a panel has them
+watch(
+  () =>
+    is3d.value && mode.value === 'iso' ? panels.value.map((p) => [p.key, p.frame] as const) : [],
+  (frames) => {
+    let next: Record<string, readonly [number, number]> | undefined
+    for (const [key, frame] of frames) {
+      if (isoAt.value[key] || !frame) continue
+      const extent = valuesExtent(frame.values)
+      if (!extent) continue
+      next ??= { ...isoAt.value }
+      next[key] = extent
+    }
+    if (next) isoAt.value = next
+  },
+  { immediate: true },
+)
+/**
+ * Why panel `p` draws no iso-surface, when its levels draw none of the values it has at the time
+ * shown: `No iso-surface of S at 16 min: its values lie between 0.20 and 0.40 mM.`; else ''.
+ */
+function noIsoNote(p: Panel): string {
+  const frame = p.frame
+  const levels = isoOf(p.key)
+  const drawn = isoCounts.value[p.key]
+  if (!is3d.value || mode.value !== 'iso' || !frame || levels.length === 0 || !drawn) return ''
+  if (drawn.triangles > 0 || drawn.values !== p.meshValues?.key) return ''
+  if (drawn.levels !== levels.join()) return ''
+  const extent = valuesExtent(frame.values)
+  if (!extent) return ''
+  const digits = distinctDigits(extent)
+  const [a, b] = extent.map((v) => formatQuantity(v, unitsOf(p.key), digits))
+  const at = formatTime(source.times[frame.t] ?? 0, unit)
+  return (
+    `No iso-surface of ${labelOf(p.key)} at ${at}: its values lie between ${a ?? ''} and ` +
+    `${b ?? ''}.`
+  )
+}
 
 const optionOf = (key: string) => layers.value.find((l) => l.key === key)
 const labelOf = (key: string) => optionOf(key)?.id ?? ''
@@ -952,19 +1027,15 @@ const stageErrors = computed(() => {
  */
 const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
 /**
- * What the renderers of the 3D view tell, each once: with the variables of the panels which tell
- * it when others do not.
+ * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
+ * of the panels which tell it when others do not; and why a panel draws no iso-surface.
  */
 const panelNotices = computed(() => {
   if (!is3d.value) return []
-  const by = new Map<string, string[]>()
-  for (const p of panels.value) {
-    const text = notice3d.value[p.key]
-    if (text) by.set(text, [...(by.get(text) ?? []), labelOf(p.key)])
-  }
-  return [...by].map(([text, labels]) =>
-    labels.length < panels.value.length ? `${labels.join(', ')}: ${text}` : text,
+  const told = groupNotices(
+    panels.value.map((p) => ({ label: labelOf(p.key), sentences: notice3d.value[p.key] ?? [] })),
   )
+  return [...told, ...panels.value.map(noIsoNote).filter(Boolean)]
 })
 
 const T = source.times.length
@@ -1012,7 +1083,7 @@ const view3dWords = computed(() =>
 /** The iso-surfaces of a panel in words, in the iso mode: `, iso-surfaces at 1, 2 and 3 mM`. */
 function isoWords(p: Panel): string {
   if (mode.value !== 'iso') return ''
-  const levels = isoLevels(slotsOf(p.key), p.range)
+  const levels = isoOf(p.key)
   const last = levels.at(-1)
   if (last === undefined) return ', no iso-surface'
   const digits = distinctDigits(levels)
@@ -1022,7 +1093,8 @@ function isoWords(p: Panel): string {
       ? (shown[0] ?? '')
       : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1) ?? ''}`
   const units = displayUnits(unitsOf(p.key))
-  return `, ${levels.length === 1 ? 'an iso-surface' : 'iso-surfaces'} at ${list}${units ? `\u00a0${units}` : ''}`
+  const at = `${list}${units ? `\u00a0${units}` : ''}`
+  return `, ${levels.length === 1 ? 'an iso-surface' : 'iso-surfaces'} at ${at}`
 }
 
 /** A panel's canvas in words: the variable, the time, the colormap and its range. */
@@ -1032,9 +1104,11 @@ function describe(p: Panel): string {
     if (!p.frame) return `The mesh of ${title.value} ${view3dWords.value}`
     const [lo, hi] = p.range
     const u = unitsOf(p.key)
+    const none = noIsoNote(p)
     return (
       `${readable(name)} ${view3dWords.value}${isoWords(p)}, at ${timeShown.value}, ` +
-      `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
+      `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
+      (none ? `. ${none}` : '')
     )
   }
   const where = plane.value ? sliceWords.value : 'the mesh'
@@ -1151,13 +1225,17 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :clip="clip"
             :side="side"
             :mode="mode"
-            :iso="isoLevels(slotsOf(p.key), p.range)"
+            :iso="isoOf(p.key)"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
             @highlight="(n) => (highlight = n)"
             @drawn="p.onDrawn"
-            @notice="(text) => (notice3d = { ...notice3d, [p.key]: text })"
+            @notice="(sentences) => (notice3d = { ...notice3d, [p.key]: sentences })"
+            @iso-drawn="
+              (values, levels, triangles) =>
+                (isoCounts = { ...isoCounts, [p.key]: { values, levels, triangles } })
+            "
             @error="(message) => emit('error', message)"
           />
           <MeshView
@@ -1245,6 +1323,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :units="unitsOf(p.key)"
           :note="p.rangeNote"
           :iso="is3d && mode === 'iso' ? slotsOf(p.key) : undefined"
+          :iso-values="isoValuesOf(p.key)"
           :averaged="p.layer.kind === 'cells'"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />

@@ -94,14 +94,14 @@ export class IsoDrawPass {
         },
         // seen from either side
         primitive: { topology: 'triangle-list', cullMode: 'none' },
-        // a little farther than they are: where an iso-surface meets the boundary, the boundary
-        // drawn over it wins (an opaque boundary hides it exactly as in the cutaway)
+        // drawn a little farther than they are: where an iso-surface meets the boundary, the
+        // boundary drawn over it wins (an opaque boundary hides it exactly as in the cutaway);
+        // picked where they are
         depthStencil: {
           format: DEPTH_FORMAT,
           depthWriteEnabled: true,
           depthCompare: 'less',
-          depthBias: 16,
-          depthBiasSlopeScale: 2,
+          ...(pick ? {} : { depthBias: 16, depthBiasSlopeScale: 2 }),
         },
         multisample: { count: pick ? 1 : sampleCount },
       })

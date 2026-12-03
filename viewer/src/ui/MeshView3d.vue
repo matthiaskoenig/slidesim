@@ -80,8 +80,13 @@ const emit = defineEmits<{
   /** On the screen: the values of `key` in `range` (`lo,hi`), the scene `scene`. */
   drawn: [key: string, range: string, scene: string]
   error: [message: string]
-  /** What the renderer tells about the picture (`Renderer3d.notice`), or ''. */
-  notice: [text: string]
+  /** What the renderer tells about the picture (`Renderer3d.notices`), a sentence each. */
+  notice: [sentences: readonly string[]]
+  /**
+   * On the screen in the iso mode: the iso-surfaces of the values of `key` at `levels` (`1,2,3`),
+   * of `triangles` triangles.
+   */
+  isoDrawn: [key: string, levels: string, triangles: number]
 }>()
 
 const root = ref<HTMLDivElement>()
@@ -152,7 +157,7 @@ onMounted(async () => {
   r.on('restored', () => (lost.value = false))
   r.on('resize', resized)
   r.on('notice', () => {
-    emit('notice', r.notice())
+    emit('notice', r.notices())
   })
   meshReady = r.setMesh(props.mesh).catch((error: unknown) => {
     emit('error', message(error))
@@ -167,7 +172,7 @@ onMounted(async () => {
     frame()
     hoverAgain()
   })
-  if (r.notice()) emit('notice', r.notice())
+  if (r.notices().length > 0) emit('notice', r.notices())
   apply()
 })
 
@@ -264,6 +269,10 @@ function frame(): void {
           // the iso levels drawn, for the tests and a curious reader
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
+        }
+        const triangles = r.isoTriangles()
+        if (iso !== undefined && triangles !== undefined && key === keyNow()) {
+          emit('isoDrawn', key, iso, triangles)
         }
         // only what is still asked for: a later frame reports its own
         if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {

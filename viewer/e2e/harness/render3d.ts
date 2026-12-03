@@ -41,7 +41,7 @@ export interface Harness3d {
   opacity(value: number): Promise<void>
   /** The mode and the levels of the iso-surfaces, then draws. */
   mode(mode: Mode3d, levels: number[]): Promise<void>
-  /** The renderer's `notice()`, and the `notice` events so far. */
+  /** The renderer's `notices()` joined, and the `notice` events so far. */
   notice(): { text: string; events: number }
   /** The bind groups of the 3D lines made so far (one per style of a layer). */
   lineGroups(): number
@@ -227,7 +227,7 @@ window.harness3d = {
     await renderer.draw()
   },
   notice() {
-    return { text: ready().renderer.notice(), events: notices }
+    return { text: ready().renderer.notices().join(' '), events: notices }
   },
   lineGroups() {
     return lineGroups

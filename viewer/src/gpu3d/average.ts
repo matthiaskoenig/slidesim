@@ -6,8 +6,8 @@
 // mean.
 //
 // The GPU's average (average-pass.ts) gathers each vertex's tetrahedra from a table made once per
-// mesh (`vertexTable`), on a worker (`vertexTableInWorker`): O(N) work which would block the page
-// on a large mesh.
+// mesh and device (`vertexTable`), on a worker (`vertexTableInWorker`): O(N) work which would
+// block the page on a large mesh.
 import type { Mesh } from '../source/types'
 
 /** The cell values `cells` (`[N]`) of `mesh` averaged to its vertices: `[V]`. */
@@ -107,33 +107,23 @@ export function vertexTable(mesh: Pick<Mesh, 'vertices' | 'cells'>): VertexTable
   return { ...vertexTets(mesh), volumes: Float32Array.from(tetVolumes(mesh)) }
 }
 
-/** The tables made or being made, by mesh: the panels of a mesh share one. */
-const tables = new WeakMap<Pick<Mesh, 'vertices' | 'cells'>, Promise<VertexTable>>()
-
 /**
- * `vertexTable` of `mesh` on a worker, once per mesh (the mesh's arrays are copied, not moved):
- * a second call for the same mesh shares the first one's.
+ * `vertexTable` of `mesh` on a worker (the mesh's arrays are copied, not moved); the caller keeps
+ * it only as long as it needs it (average-pass.ts `shareVertexTable` uploads it and drops it).
  */
 export function vertexTableInWorker(mesh: Pick<Mesh, 'vertices' | 'cells'>): Promise<VertexTable> {
-  let table = tables.get(mesh)
-  if (!table) {
-    table = new Promise<VertexTable>((resolve, reject) => {
-      const worker = new Worker(new URL('./average.worker.ts', import.meta.url), { type: 'module' })
-      worker.onmessage = (e: MessageEvent<VertexTable>) => {
-        worker.terminate()
-        resolve(e.data)
-      }
-      worker.onerror = (e) => {
-        worker.terminate()
-        reject(new Error(e.message || 'the worker of the vertex table failed'))
-      }
-      const vertices = mesh.vertices.slice()
-      const cells = mesh.cells.slice()
-      worker.postMessage({ vertices, cells }, [vertices.buffer, cells.buffer])
-    })
-    // a failed one is made again when asked for again
-    table.catch(() => tables.delete(mesh))
-    tables.set(mesh, table)
-  }
-  return table
+  return new Promise<VertexTable>((resolve, reject) => {
+    const worker = new Worker(new URL('./average.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = (e: MessageEvent<VertexTable>) => {
+      worker.terminate()
+      resolve(e.data)
+    }
+    worker.onerror = (e) => {
+      worker.terminate()
+      reject(new Error(e.message || 'the worker of the vertex table failed'))
+    }
+    const vertices = mesh.vertices.slice()
+    const cells = mesh.cells.slice()
+    worker.postMessage({ vertices, cells }, [vertices.buffer, cells.buffer])
+  })
 }

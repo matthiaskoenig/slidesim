@@ -1,13 +1,22 @@
 // The levels of the iso-surfaces of a panel (src/ui/iso.ts): three, each at 25, 50 and 75 % of
-// the colour range by default, a value in the variable's units once entered, or off; drawn when
-// on; in the page's URL per panel, in panel order.
+// the span of the values they were taken at by default, a value in the variable's units once
+// entered, or off; drawn when on; in the page's URL per panel, in panel order.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_ISO, formatIso, isoLevels, isoShown, parseIso } from '../src/ui/iso'
+import { DEFAULT_ISO, formatIso, isoLevels, isoShown, parseIso, valuesExtent } from '../src/ui/iso'
 
 describe('the levels of the iso-surfaces', () => {
-  it('default to 25, 50 and 75 % of the range, which they follow', () => {
+  it('default to 25, 50 and 75 % of the span of the values they were taken at', () => {
     expect(isoLevels(DEFAULT_ISO, [0, 4])).toEqual([1, 2, 3])
     expect(isoLevels(DEFAULT_ISO, [10, 30])).toEqual([15, 20, 25])
+    // before the values: none
+    expect(isoLevels(DEFAULT_ISO, undefined)).toEqual([])
+    expect(isoShown([2, 'auto', 'off'], undefined)).toEqual([2, undefined, undefined])
+  })
+
+  it('the span of the values: the finite ones, none without any', () => {
+    expect(valuesExtent(Float64Array.of(3, NaN, -1, Infinity, 2))).toEqual([-1, 3])
+    expect(valuesExtent(Float64Array.of(NaN, -Infinity))).toBeUndefined()
+    expect(valuesExtent(new Float64Array(0))).toBeUndefined()
   })
 
   it('an entered level stays in units, one off is not drawn', () => {

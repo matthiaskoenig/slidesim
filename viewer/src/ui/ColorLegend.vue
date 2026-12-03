@@ -3,15 +3,16 @@
   ends and middle as values with units, how the range is made; and the controls of both, the
   colormap and the range (auto over the time shown, auto over all written times, or two values
   entered, which fix it). In the iso mode of the 3D view (`iso` given) the levels of the
-  iso-surfaces too: a mark on the bar at each level drawn, and a field for each of the three (iso.ts:
-  at 25, 50 and 75 % of the range until a value is entered, which stays; emptied, off); and for
-  cell values (`averaged`) that the iso-surfaces are of their average at the vertices.
+  iso-surfaces too: a mark on the bar at each level drawn, and a field for each of the three
+  (iso.ts: by default at 25, 50 and 75 % of the values at the time shown when they were set,
+  `isoValues`; a value entered stays; emptied, off); and for cell values (`averaged`) that the
+  iso-surfaces are of their average at the vertices.
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { displayUnits, distinctDigits, formatQuantity } from './format'
-import { isoShown, type IsoSlot } from './iso'
+import type { IsoSlot } from './iso'
 import { RANGE_MODES, round3, type RangeMode } from './range'
 
 const props = defineProps<{
@@ -24,6 +25,8 @@ const props = defineProps<{
   note: string
   /** The iso levels of the panel, in the iso mode; none: not in it. */
   iso?: readonly IsoSlot[] | undefined
+  /** The value of each iso level (none: off, or a default not taken yet). */
+  isoValues?: readonly (number | undefined)[] | undefined
   /** The iso-surfaces are of cell values averaged to the vertices. */
   averaged?: boolean
 }>()
@@ -86,8 +89,8 @@ watch(
   { immediate: true },
 )
 
-/** The value of each iso level in the range drawn (none: off). */
-const isoValues = computed(() => (props.iso ? isoShown(props.iso, props.range) : []))
+/** The value of each iso level, in the iso mode. */
+const isoValues = computed(() => (props.iso ? (props.isoValues ?? []) : []))
 /** The marks of the iso levels on the bar, as a share of its width: those within the range. */
 const isoMarks = computed(() => {
   const [a, b] = props.range
@@ -96,19 +99,38 @@ const isoMarks = computed(() => {
     return [{ k, at: (v - a) / (b - a) }]
   })
 })
-/** The texts of the iso fields: a value entered as it is, a default to 3 digits, off empty. */
-const isoTexts = computed(() =>
-  (props.iso ?? []).map((slot, k) => {
+/**
+ * The texts of the iso fields: a value entered as it is, the defaults to 3 significant digits or
+ * as many more as tell them apart (4.990, 4.993, 4.997), off empty.
+ */
+const isoTexts = computed(() => {
+  const defaults = (props.iso ?? []).flatMap((slot, k) => {
+    const v = isoValues.value[k]
+    return slot === 'auto' && v !== undefined ? [v] : []
+  })
+  let digits = 3
+  while (
+    digits < 8 &&
+    new Set(defaults.map((v) => v.toPrecision(digits))).size < new Set(defaults).size
+  ) {
+    digits++
+  }
+  return (props.iso ?? []).map((slot, k) => {
     if (slot === 'off') return ''
     if (slot !== 'auto') return String(slot)
-    return text(isoValues.value[k] ?? NaN)
-  }),
-)
-/** An iso field changed: a number is that level, empty is off; anything else is left. */
+    const v = isoValues.value[k]
+    return v === undefined || !Number.isFinite(v) ? '' : v.toPrecision(digits)
+  })
+})
+/**
+ * An iso field changed: a number is that level, empty is off; anything else (a number input with
+ * text which is no number reads empty) is left as it was.
+ */
 function commitIso(k: number, event: Event): void {
   const input = event.target as HTMLInputElement
   const t = input.value.trim()
-  if (t === '') emit('iso', k, 'off')
+  if (input.validity.badInput) input.value = isoTexts.value[k] ?? ''
+  else if (t === '') emit('iso', k, 'off')
   else if (Number.isFinite(Number(t))) emit('iso', k, Number(t))
   else input.value = isoTexts.value[k] ?? ''
 }
@@ -211,7 +233,7 @@ function commit(): void {
         type="number"
         step="any"
         inputmode="decimal"
-        placeholder="off"
+        :placeholder="iso[k] === 'off' ? 'off' : ''"
         :value="t"
         :aria-label="`Iso level ${String(k + 1)} of ${label}`"
         :title="`Iso level ${String(k + 1)}: empty for none`"

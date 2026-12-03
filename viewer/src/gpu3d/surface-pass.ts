@@ -13,6 +13,7 @@ import { HEADLIGHT, WALL_TINT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
 import { SURFACE_TAGS } from './boundary'
 import cutCode from './shaders/cut.wgsl?raw'
+import { encodeShell, shellPipelines, type ShellPipelines } from './shell'
 import surfaceShader from './shaders/surface.wgsl?raw'
 
 /** shaders/surface.wgsl with its number of tags: `SURFACE_TAGS` is the one source of it. */
@@ -79,11 +80,10 @@ export interface SurfaceFrame {
    */
   clip?: { axis: Axis; position: number; side: 1 | -1; tol: number; sign: 1 | -1 } | undefined
   /**
-   * The surface as a see-through shell over the iso-surfaces drawn before it: both its sides, lit
-   * on either, as a box seen into where the clip opens it, without the cut face. Its colour without
-   * writing the depth (blended over all that lies behind it, drawn before), its inner side first
-   * (the far one), then its outer side; then its depth alone (the lines drawn after it are hidden
-   * behind it, as behind the surface). Its picks see both sides.
+   * The surface as a see-through shell over the iso-surfaces drawn before it (shell.ts): both its
+   * sides, lit on either, as a box seen into where the clip opens it, without the cut face; the
+   * nearest layer of each side blended over what lies behind it, the inner side's first. Its picks
+   * see both sides.
    */
   shell?: boolean | undefined
 }
@@ -92,11 +92,8 @@ export class SurfacePass {
   private readonly surfaceLayout: GPUBindGroupLayout
   private readonly cutLayout: GPUBindGroupLayout
   private readonly surfacePipeline: GPURenderPipeline
-  /** The shell: its inner side, its outer side, its depth, its picks (`SurfaceFrame.shell`). */
-  private readonly shellInner: GPURenderPipeline
-  private readonly shellOuter: GPURenderPipeline
-  private readonly shellDepth: GPURenderPipeline
-  private readonly shellPick: GPURenderPipeline
+  /** The pipelines of the shell (`SurfaceFrame.shell`). */
+  private readonly shell: ShellPipelines
   private readonly cutPipeline: GPURenderPipeline
   private readonly surfacePick: GPURenderPipeline
   private readonly cutPick: GPURenderPipeline
@@ -162,7 +159,6 @@ export class SurfacePass {
       layout: GPUBindGroupLayout,
       cullMode: GPUCullMode,
       pick: boolean,
-      shell?: 'colour' | 'depth',
     ) =>
       device.createRenderPipeline({
         label,
@@ -172,32 +168,19 @@ export class SurfacePass {
         vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
         fragment: pick
           ? { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] }
-          : {
-              module,
-              entryPoint: 'fs',
-              // the shell's depth: no colour
-              targets: [
-                shell === 'depth' ? { format, writeMask: 0 } : { format, blend: PREMULTIPLIED },
-              ],
-            },
+          : { module, entryPoint: 'fs', targets: [{ format, blend: PREMULTIPLIED }] },
         // the boundary is wound counterclockwise from outside: its back faces are inside
         primitive: { topology: 'triangle-list', cullMode, frontFace: 'ccw' },
-        depthStencil: {
-          format: DEPTH_FORMAT,
-          depthWriteEnabled: shell !== 'colour',
-          depthCompare: 'less',
-        },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
         multisample: { count: pick ? 1 : sampleCount },
       })
     const { surfaceLayout, cutLayout } = this
     this.surfacePipeline = pipeline('surface', surfaceModule, surfaceLayout, 'back', false)
     this.surfacePick = pipeline('surface pick', surfaceModule, surfaceLayout, 'back', true)
-    const shell = (label: string, cull: GPUCullMode, pick: boolean, kind?: 'colour' | 'depth') =>
-      pipeline(`shell ${label}`, surfaceModule, surfaceLayout, cull, pick, kind)
-    this.shellInner = shell('inner', 'front', false, 'colour')
-    this.shellOuter = shell('outer', 'back', false, 'colour')
-    this.shellDepth = shell('depth', 'none', false, 'depth')
-    this.shellPick = shell('pick', 'none', true)
+    this.shell = shellPipelines(device, surfaceModule, [surfaceLayout, this.pickLayout], {
+      format,
+      sampleCount,
+    })
     // the cut face is seen from either side (the slicer's winding depends on the axis)
     this.cutPipeline = pipeline('cut face', cutModule, cutLayout, 'none', false)
     this.cutPick = pipeline('cut face pick', cutModule, cutLayout, 'none', true)
@@ -386,15 +369,11 @@ export class SurfacePass {
     pass.setBindGroup(0, this.surfaceGroup)
     const count = 3 * surface.count
     if (pick !== undefined) {
-      pass.setPipeline(shell ? this.shellPick : this.surfacePick)
+      pass.setPipeline(shell ? this.shell.pick : this.surfacePick)
       pass.setBindGroup(1, this.pickGroup, [pick])
       pass.draw(count)
     } else if (shell) {
-      // the far side first, then the near; then the depth of both, for the lines after them
-      for (const pipeline of [this.shellInner, this.shellOuter, this.shellDepth]) {
-        pass.setPipeline(pipeline)
-        pass.draw(count)
-      }
+      encodeShell(pass, this.shell, count)
     } else {
       pass.setPipeline(this.surfacePipeline)
       pass.draw(count)

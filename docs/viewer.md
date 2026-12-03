@@ -234,14 +234,17 @@ instead of the part below. A 2D result has no switch.
 
 **Iso-surfaces**, the second mode, draws in each panel the surfaces on which its variable has a
 value, its levels, inside the boundary surface, which is drawn see-through: **Opacity** is that of
-the boundary over them, both its sides, so that the part the clip opens is a box seen into. The
-clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
+the boundary over them, both its sides, so that the part the clip opens is a box seen into (of
+each side the face nearest the eye, the far side under the near one: opaque, it is the cutaway's
+surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
 
 - **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units:
-  at first, and whenever the mode opens or the variable is new, at 25, 50 and 75 % of its colour
-  range, which they follow as the range changes. A value entered stays where it is in units, as
-  the range or the time changes; a field emptied turns its level off. A level outside the field's
-  values at the time shown draws nothing. Each level is marked on the colour bar.
+  at first, and whenever the mode opens or the variable is new, at 25, 50 and 75 % of the span of
+  its values at the time shown then. They stay at those values as the time or the colour range
+  changes, and so does a value entered; a field emptied turns its level off. Each level is marked
+  on the colour bar. A level outside the field's values at the time shown draws nothing; when no
+  level of a panel draws anything, the note over the panels (and the canvas's description) says
+  why: "No iso-surface of S at 16 min: its values lie between 0.20 mM and 0.40 mM."
 - **The colours.** An iso-surface has the colour of its level in the colormap, flat, lit by the
   light at the camera on either side (so its shape reads): the legend's colour of its level, times
   the light.
@@ -293,9 +296,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   cutaway, with a note.
 - `?iso=1.5,,off;,,`: the levels of the iso-surfaces, the panels' in their order (`;` between
   them), three each (`,` between them): a value in the variable's units, `off`, or nothing for the
-  default (25, 50 or 75 % of the colour range). Without it every level is the default; setting a
-  level updates it, opening the mode removes it. What is not a level is shown as the default, with
-  a note.
+  default (25, 50 or 75 % of the span of the variable's values at the time the page opens on).
+  Without it every level is the default; setting a level updates it, opening the mode removes it.
+  What is not a level is shown as the default, with a note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
   its angles in degrees (the yaw, a turn about z; the pitch, above the horizon, within ±89.4) and
   its distance from that point (um), each to one decimal; without it the default view. Turning,
@@ -340,9 +343,10 @@ Its attributes (and properties of the same names) are `result` and `slide`, URLs
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
 takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
 `?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view (as the
-parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
-live mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in
-`detail[0]`, when a store is opened from its own form, `vars`, with the variables in `detail[0]`,
+parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule
+demo's bundle, puts it in live mode, with `workers`, the kernel workers at first. It fires `open`,
+with the URL in `detail[0]`, when a store is opened from its own form, `vars`, with the variables
+in `detail[0]`,
 when the user changes them (and once at first when `vars` names variables the store does not have),
 `pins`, with the points in `detail[0]` as `pins` takes them (empty: none), when the user pins or
 removes one (and once at first when points of `pins` are dropped), `slice`, with the slice in

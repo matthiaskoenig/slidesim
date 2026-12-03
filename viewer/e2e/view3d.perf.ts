@@ -364,6 +364,8 @@ test('2e6 reported', async ({ baseURL }) => {
         `${summary(turned.intervals).text}, not gated`,
     )
     console.log(`clip move on ${what}: ${summary(await moveClip(page)).text}, not gated`)
+    // one page of 2e6 tetrahedra at a time
+    await page.close()
     const iso = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await openIso(iso, base, TWO_MILLION)
     console.log(`iso level change on ${what}: ${summary(await changeIso(iso)).text}, not gated`)

@@ -4,7 +4,7 @@
 // (average-pass.ts), its triangles read back, driven through `window.iso`.
 import { acquireDevice } from '../../src/gpu/device'
 import { vertexTableInWorker } from '../../src/gpu3d/average'
-import { GpuVertexAverage } from '../../src/gpu3d/average-pass'
+import { GpuVertexAverage, GpuVertexTable } from '../../src/gpu3d/average-pass'
 import { IsoPass, ISO_VERTEX_WGSL, isoLevel, isoNormal } from '../../src/gpu3d/iso-pass'
 import { GpuSlicer, type GpuSliceColours } from '../../src/slice/gpu-slice'
 
@@ -76,6 +76,7 @@ let slicer: GpuSlicer | undefined
 let nodalColours: GpuSliceColours | undefined
 let cellColours: GpuSliceColours | undefined
 let averager: GpuVertexAverage | undefined
+let table: GpuVertexTable | undefined
 let pass: IsoPass | undefined
 let options: { capacity?: number; maxTriangles?: number; maxTableEntries?: number } = {}
 let vertexCount = 0
@@ -166,7 +167,9 @@ window.iso = {
     nodalColours = slicer.colours()
     cellColours = slicer.colours()
     // the table made on its worker, as the renderer makes it
-    averager = new GpuVertexAverage(device, await vertexTableInWorker({ vertices, cells }))
+    table?.destroy()
+    table = new GpuVertexTable(device, await vertexTableInWorker({ vertices, cells }))
+    averager = new GpuVertexAverage(device, table)
     pass = new IsoPass(device, slicer, options)
   },
   extract(nodal, levels) {

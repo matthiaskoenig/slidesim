@@ -6,9 +6,10 @@
 // whose kernel workers `?workers=N` sets and whose scene `?scene=slab3d` or `slab3d150` (a 3D
 // slab; else the 2D lobule). All show the variables of `?vars=S,P` and the pinned points of
 // `?pins=x1,y1;x2,y2` (um; `x,y,z` on a 3D result), a 3D result on the slice of `?slice=z:150`
-// or in the 3D view of `?view=3d` (its mode `?mode=cutaway|iso`, its camera `?cam=`, the clip by the
-// slice's plane `?clip=on|off` keeping the side `?side=below|above`, the levels of its iso mode `?iso=`), and a store at the output
-// time nearest `?time=960` (s; the live page has no use for it). A store opened from the viewer's
+// or in the 3D view of `?view=3d` (its mode `?mode=cutaway|iso`, its camera `?cam=`, the clip by
+// the slice's plane `?clip=on|off` keeping the side `?side=below|above`, the levels of its iso
+// mode `?iso=`), and a store at the output time nearest `?time=960` (s; the live page has no use
+// for it). A store opened from the viewer's
 // form, the variables chosen, the points pinned, the slice, the time, the 3D view and the live
 // page's scene go into the URL, so that a reload or a link shows them again.
 import { register, VIEWER_TAG } from './element'

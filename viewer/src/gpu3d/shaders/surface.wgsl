@@ -79,7 +79,9 @@ const BOUND: f32 = 1e6;
 const ENTRIES: f32 = 256.0;
 
 struct Varyings {
-  @builtin(position) position: vec4f,
+  // the same in every pipeline of the shader: the shell's colour is drawn where its depth is
+  // that of its depth pass (shell.ts)
+  @builtin(position) @invariant position: vec4f,
   @location(0) value: f32,
   @location(1) @interpolate(flat) flat_value: f32,
   @location(2) @interpolate(flat) valid: u32,

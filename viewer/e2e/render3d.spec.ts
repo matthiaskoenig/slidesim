@@ -84,6 +84,8 @@ let server: Served
 let url: string
 /** The store of the cube with more walls (`INNER` inside it, and 33 more tags). */
 let wallsUrl: string
+/** The store of the cube with a cavity inside it: a boundary of more than one layer. */
+let hollowUrl: string
 /** The plane of the wall inside the cube of the store `walls`: x = INNER L / BOX_N. */
 const INNER = 4
 
@@ -106,6 +108,14 @@ test.beforeAll(async () => {
   server = await serve(dir)
   url = `${server.url}box/result.zarr`
   wallsUrl = `${server.url}walls/result.zarr`
+  // a cavity inside the cube: x and y from 150 to 450 um, z from 150 to 375 um
+  await fixtureBox3d(join(dir, 'hollow'), {
+    n: BOX_N,
+    times: [0],
+    written: 1,
+    hollow: { from: [2, 2, 2], to: [6, 6, 5] },
+  })
+  hollowUrl = `${server.url}hollow/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -1222,6 +1232,69 @@ test.describe('the 3D renderer: iso-surfaces', () => {
     expect(Math.abs((at?.[2] ?? NaN) - 312.5)).toBeLessThanOrEqual(pixelUm(DISTANCE))
     const png = await shot(page)
     expect(diff(rgb(png, 400.5, 300.5), colour(312.5))).toBeLessThanOrEqual(2)
+  })
+
+  /** The pixels of `a` and `b` which differ, of those whose 3 x 3 neighbours are not the page. */
+  function differInside(a: PNG, b: PNG): number {
+    let n = 0
+    for (let y = 1; y < b.height - 1; y++) {
+      for (let x = 1; x < b.width - 1; x++) {
+        let inside = true
+        for (let dy = -1; dy <= 1 && inside; dy++) {
+          for (let dx = -1; dx <= 1 && inside; dx++) inside = !isBackground(rgb(b, x + dx, y + dy))
+        }
+        if (inside && diff(rgb(a, x, y), rgb(b, x, y)) > 0) n++
+      }
+    }
+    return n
+  }
+
+  test('an opaque boundary with a cavity is the picture of the cutaway', async ({ page }) => {
+    await open(page, hollowUrl)
+    await values(page, 'nodal', nodal(fz))
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    for (const orbit of [DOWN, defaultOrbit(BOX, 800 / 600)]) {
+      await look(page, orbit)
+      await mode(page, 'cutaway', [])
+      const cutaway = await shot(page)
+      // the iso-surface under the top and in the cavity's floor: hidden
+      await mode(page, 'iso', [100, 312.5])
+      expect(differInside(await shot(page), cutaway)).toBe(0)
+    }
+  })
+
+  test('a see-through boundary with a cavity blends its nearest layers', async ({ page }) => {
+    await open(page, hollowUrl)
+    await values(page, 'nodal', nodal(fz))
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    // no iso-surface: the shell alone, each side's nearest face over the page. Straight down every
+    // face is lit by 1: over the cavity the top (600) over its ceiling (375, the inner side); away
+    // from it the top over the bottom (0)
+    await mode(page, 'iso', [5000])
+    const px = await page.evaluate((ps) => window.harness3d.toPx(ps), [
+      [300, 300, L],
+      [110, 110, L],
+    ] as Vec3[])
+    const [cavity = [0, 0], solid = [0, 0]] = px
+    for (const alpha of [1, 0.5, 0.3]) {
+      await opacity(page, alpha)
+      const png = await shot(page)
+      const over = (inner: number) =>
+        colour(L).map(
+          (c, k) =>
+            alpha * c +
+            (1 - alpha) * (alpha * (colour(inner)[k] ?? 0) + (1 - alpha) * (BACKGROUND[k] ?? 0)),
+        )
+      expect(
+        diff(rgb(png, cavity[0], cavity[1]), over(375)),
+        `${String(alpha)} cavity`,
+      ).toBeLessThanOrEqual(3)
+      expect(
+        diff(rgb(png, solid[0], solid[1]), over(0)),
+        `${String(alpha)} solid`,
+      ).toBeLessThanOrEqual(3)
+    }
   })
 
   test('an iso-surface past the device limit is told incomplete', async ({ page }) => {
