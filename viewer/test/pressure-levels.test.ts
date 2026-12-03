@@ -293,4 +293,38 @@ describe('the lines of a field on triangles (marching triangles)', () => {
       expect(lines.segments[4 * s + 2]).toBeCloseTo(5, 12)
     }
   })
+
+  it('levels in any order give the segments of the ascending ones, each with its own level', () => {
+    // a grid of 20 x 20 squares of rounded values: many vertices and edges on a level
+    const n = 20
+    const points = new Float64Array(2 * (n + 1) ** 2)
+    const values = new Float64Array((n + 1) ** 2)
+    for (let j = 0; j <= n; j++) {
+      for (let i = 0; i <= n; i++) {
+        const v = j * (n + 1) + i
+        points.set([10 * i, 10 * j], 2 * v)
+        values[v] = Math.round(10 * Math.sin(i / 3) * Math.cos(j / 4) + i)
+      }
+    }
+    const corners: number[] = []
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const a = j * (n + 1) + i
+        corners.push(a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1)
+      }
+    }
+    const triangles = Uint32Array.from(corners)
+    const ascending = [-6, -2, 0, 3, 7, 12, 16]
+    const scrambled = [12, -2, 16, 0, -6, 7, 3]
+    /** Each segment as text with its level's value, sorted. */
+    const described = (levels: number[]) => {
+      const lines = marchTriangles(points, 2, triangles, values, levels, 1e-9)
+      return Array.from(lines.level, (k, s) =>
+        [levels[k], lines.triangle[s], ...lines.segments.subarray(4 * s, 4 * s + 4)].join(','),
+      ).sort()
+    }
+    const seen = described(ascending)
+    expect(seen.length).toBeGreaterThan(100)
+    expect(described(scrambled)).toEqual(seen)
+  })
 })

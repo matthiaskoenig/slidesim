@@ -154,13 +154,29 @@ export function marchTriangles(
   levels: readonly number[],
   tol: number,
 ): ContourLines {
-  const segments: number[] = []
-  const level: number[] = []
-  const triangle: number[] = []
   const T = triangles.length / 3
-  const at = (v: number, k: number) => points[dim * v + k] ?? NaN
-  /** The point of the edge from `b` (below) to `a` (above) on `value`. */
-  const crossing = (b: number, a: number, value: number): number[] => {
+  const V = points.length / dim
+  const ascending = levels.every((value, k) => k === 0 || (levels[k - 1] ?? NaN) <= value)
+  // the segments, their levels and triangles, in buffers which double when full: no allocation
+  // per triangle (the 2D view marches every slice)
+  let segments = new Float64Array(2 * dim * 64)
+  let level = new Uint32Array(64)
+  let triangle = new Uint32Array(64)
+  let count = 0
+  const grow = () => {
+    if (count < level.length) return
+    const more = new Float64Array(2 * segments.length)
+    more.set(segments)
+    segments = more
+    const levelMore = new Uint32Array(2 * level.length)
+    levelMore.set(level)
+    level = levelMore
+    const triangleMore = new Uint32Array(2 * triangle.length)
+    triangleMore.set(triangle)
+    triangle = triangleMore
+  }
+  /** The point of the edge from `b` (below) to `a` (above) on `value`, into `segments` at `out`. */
+  const crossing = (b: number, a: number, value: number, out: number) => {
     const vb = values[b] ?? NaN
     const va = values[a] ?? NaN
     // a vertex on the level (within `tol`) is the crossing itself: no sliver beside it
@@ -170,48 +186,80 @@ export function marchTriangles(
         : Math.abs(va - value) <= tol
           ? 1
           : Math.min(Math.max((value - vb) / (va - vb), 0), 1)
-    return Array.from({ length: dim }, (_, k) => at(b, k) + t * (at(a, k) - at(b, k)))
+    for (let k = 0; k < dim; k++) {
+      const pb = points[dim * b + k] ?? NaN
+      segments[out + k] = pb + t * ((points[dim * a + k] ?? NaN) - pb)
+    }
   }
-  const V = points.length / dim
-  /** The vertices of triangle `t`, and whether it is drawn (no point twice, no missing value). */
-  const corners = (t: number) => [0, 1, 2].map((k) => triangles[3 * t + k] ?? 0)
+  /** Whether points `i` and `j` are the same. */
+  const same = (i: number, j: number) => {
+    for (let k = 0; k < dim; k++) if (points[dim * i + k] !== points[dim * j + k]) return false
+    return true
+  }
+  /** Whether triangle `t` is drawn: no point twice, no missing value. */
   const drawn = (t: number) => {
-    const v = corners(t)
-    if (!v.every((i) => Number.isFinite(values[i] ?? NaN))) return false
-    const same = (i: number, j: number) =>
-      Array.from({ length: dim }, (_, k) => at(v[i] ?? 0, k) === at(v[j] ?? 0, k)).every(Boolean)
-    return !(same(0, 1) || same(1, 2) || same(0, 2))
+    const [a = 0, b = 0, c = 0] = [triangles[3 * t], triangles[3 * t + 1], triangles[3 * t + 2]]
+    const finite =
+      Number.isFinite(values[a] ?? NaN) &&
+      Number.isFinite(values[b] ?? NaN) &&
+      Number.isFinite(values[c] ?? NaN)
+    return finite && !(same(a, b) || same(b, c) || same(a, c))
   }
   /** The side of `x` about `value`: 1 above, -1 below, 0 on it (within `tol`). */
   const side = (x: number, value: number) => (x > value + tol ? 1 : x < value - tol ? -1 : 0)
-  /** The triangles drawn on each edge (by its two vertices), made when first asked for. */
-  let edges: Map<number, number[]> | undefined
-  const edgeKey = (a: number, b: number) => Math.min(a, b) * V + Math.max(a, b)
-  const trianglesOn = (a: number, b: number): number[] => {
-    if (!edges) {
-      const made = new Map<number, number[]>()
-      for (let t = 0; t < T; t++) {
-        if (!drawn(t)) continue
-        const v = corners(t)
-        for (let k = 0; k < 3; k++) {
-          const key = edgeKey(v[k] ?? 0, v[(k + 1) % 3] ?? 0)
-          const list = made.get(key)
-          if (list) list.push(t)
-          else made.set(key, [t])
-        }
+  /**
+   * The edges of the drawn triangles (by their two vertices, `min * V + max`) and the triangle of
+   * each, sorted by edge, then triangle: made when first asked for (an edge on a level is rare).
+   */
+  let edges: { keys: Float64Array; triangles: Uint32Array } | undefined
+  const edgesNow = () => {
+    if (edges) return edges
+    const keys = new Float64Array(3 * T)
+    const of = new Uint32Array(3 * T)
+    let n = 0
+    for (let t = 0; t < T; t++) {
+      if (!drawn(t)) continue
+      for (let k = 0; k < 3; k++) {
+        const a = triangles[3 * t + k] ?? 0
+        const b = triangles[3 * t + ((k + 1) % 3)] ?? 0
+        keys[n] = Math.min(a, b) * V + Math.max(a, b)
+        of[n++] = t
       }
-      edges = made
     }
-    return edges.get(edgeKey(a, b)) ?? []
+    const order = new Uint32Array(n)
+    for (let k = 0; k < n; k++) order[k] = k
+    order.sort((x, y) => (keys[x] ?? 0) - (keys[y] ?? 0) || (of[x] ?? 0) - (of[y] ?? 0))
+    edges = { keys: new Float64Array(n), triangles: new Uint32Array(n) }
+    for (let k = 0; k < n; k++) {
+      edges.keys[k] = keys[order[k] ?? 0] ?? 0
+      edges.triangles[k] = of[order[k] ?? 0] ?? 0
+    }
+    return edges
   }
   /**
    * The triangle which draws the edge `a` `b` on `value` (both its vertices on it): of those on
    * it whose third vertex lies above, the first; else of those whose third lies below, the first.
    */
   const drawer = (a: number, b: number, value: number): number | undefined => {
+    const { keys, triangles: on } = edgesNow()
+    const key = Math.min(a, b) * V + Math.max(a, b)
+    let [lo, hi] = [0, keys.length]
+    while (lo < hi) {
+      const m = (lo + hi) >> 1
+      if ((keys[m] ?? 0) < key) lo = m + 1
+      else hi = m
+    }
     let below: number | undefined
-    for (const t of trianglesOn(a, b)) {
-      const third = corners(t).find((i) => i !== a && i !== b) ?? 0
+    for (let e = lo; e < keys.length && keys[e] === key; e++) {
+      const t = on[e] ?? 0
+      let third = 0
+      for (let k = 0; k < 3; k++) {
+        const v = triangles[3 * t + k] ?? 0
+        if (v !== a && v !== b) {
+          third = v
+          break
+        }
+      }
       const s = side(values[third] ?? NaN, value)
       if (s > 0) return t
       if (s < 0) below ??= t
@@ -220,43 +268,62 @@ export function marchTriangles(
   }
   for (let t = 0; t < T; t++) {
     if (!drawn(t)) continue
-    const v = corners(t)
-    const f = v.map((i) => values[i] ?? NaN)
-    levels.forEach((value, index) => {
-      const sides = f.map((x) => side(x, value))
-      const on = sides.filter((x) => x === 0).length
-      let ends: number[][]
-      if (on === 2) {
+    const v0 = triangles[3 * t] ?? 0
+    const v1 = triangles[3 * t + 1] ?? 0
+    const v2 = triangles[3 * t + 2] ?? 0
+    const f0 = values[v0] ?? NaN
+    const f1 = values[v1] ?? NaN
+    const f2 = values[v2] ?? NaN
+    // of ascending levels those which may cross it (the others leave all three vertices on one
+    // side, a margin of `tol` beyond the rounding of its test), else all
+    const first = ascending ? lower(levels, Math.min(f0, f1, f2) - 2 * tol) : 0
+    const last = ascending ? upper(levels, Math.max(f0, f1, f2) + 2 * tol) : levels.length
+    for (let index = first; index < last; index++) {
+      const value = levels[index] ?? NaN
+      const s0 = side(f0, value)
+      const s1 = side(f1, value)
+      const s2 = side(f2, value)
+      grow()
+      const out = 2 * dim * count
+      if ((s0 === 0 ? 1 : 0) + (s1 === 0 ? 1 : 0) + (s2 === 0 ? 1 : 0) === 2) {
         // an edge on the level: drawn once, by the triangle `drawer` names
-        const third = sides.findIndex((x) => x !== 0)
-        const [i = 0, j = 0] = [0, 1, 2].filter((k) => k !== third).map((k) => v[k] ?? 0)
-        const w = v[third] ?? 0
-        if (drawer(i, j, value) !== t) return
-        ends =
-          (sides[third] ?? 0) > 0
-            ? [crossing(i, w, value), crossing(j, w, value)]
-            : [crossing(w, i, value), crossing(w, j, value)]
+        const [i, j, w, sw] =
+          s0 !== 0 ? [v1, v2, v0, s0] : s1 !== 0 ? [v0, v2, v1, s1] : [v0, v1, v2, s2]
+        if (drawer(i, j, value) !== t) continue
+        if (sw > 0) {
+          crossing(i, w, value, out)
+          crossing(j, w, value, out + dim)
+        } else {
+          crossing(w, i, value, out)
+          crossing(w, j, value, out + dim)
+        }
       } else {
-        const above = sides.map((x) => x > 0)
-        const count = above.filter(Boolean).length
-        if (count === 0 || count === 3) return
-        // the vertex alone on its side, and the other two
-        const lone = above.findIndex((x) => x === (count === 1))
-        ends = [1, 2].map((d) => {
-          const [i, j] = [v[lone] ?? 0, v[(lone + d) % 3] ?? 0]
-          return above[lone] ? crossing(j, i, value) : crossing(i, j, value)
-        })
+        const count3 = (s0 > 0 ? 1 : 0) + (s1 > 0 ? 1 : 0) + (s2 > 0 ? 1 : 0)
+        if (count3 === 0 || count3 === 3) continue
+        // the vertex alone on its side (the first above of one above, else the first not above),
+        // and the other two after it
+        const alone = count3 === 1
+        const lone = s0 > 0 === alone ? 0 : s1 > 0 === alone ? 1 : 2
+        const vs = [v0, v1, v2] as const
+        const i = vs[lone]
+        for (let d = 1; d <= 2; d++) {
+          const j = vs[(lone + d) % 3] ?? 0
+          if (alone) crossing(j, i, value, out + (d - 1) * dim)
+          else crossing(i, j, value, out + (d - 1) * dim)
+        }
       }
-      const [p = [], q = []] = ends
-      if (p.every((x, k) => x === q[k])) return
-      segments.push(...p, ...q)
-      level.push(index)
-      triangle.push(t)
-    })
+      // a segment of no length is none
+      let point = true
+      for (let k = 0; k < dim; k++) point &&= segments[out + k] === segments[out + dim + k]
+      if (point) continue
+      level[count] = index
+      triangle[count] = t
+      count++
+    }
   }
   return {
-    segments: Float64Array.from(segments),
-    level: Uint32Array.from(level),
-    triangle: Uint32Array.from(triangle),
+    segments: segments.slice(0, 2 * dim * count),
+    level: level.slice(0, count),
+    triangle: triangle.slice(0, count),
   }
 }
