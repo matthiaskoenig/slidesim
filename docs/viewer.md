@@ -189,7 +189,7 @@ instead of the part below. A 2D result has no switch.
 
 The boundary surface is found once per mesh, on a worker, and stays on the GPU with the tags of its
 faces; the cut face is the GPU's slice of the plane, shared with the 2D view. Turning the view
-draws a frame of the seven lobules (451,779 tetrahedra) in about 11 ms on an integrated GPU (Intel
+draws a frame of the seven lobules (451,779 tetrahedra) in about 12 ms on an integrated GPU (Intel
 UHD 770; the gate is 16 ms), and a move of the clip on 10^6 tetrahedra is drawn in about 35 ms
 (the gate is 100 ms), the gates of `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
 
