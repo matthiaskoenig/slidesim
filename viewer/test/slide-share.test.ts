@@ -39,6 +39,21 @@ function fakeSlide(): { source: SlideSource; loads: Load[]; aborted: string[] } 
 }
 
 describe('the tiles of a slide shared by the panels', () => {
+  test('sharing_keeps_every_field_of_the_source', () => {
+    const { source } = fakeSlide()
+    // `later` stands for a field added to SlideSource after this: a shared source is the source
+    // with its tiles taken over, so nothing of it may be left behind by a copy made field by field
+    const grown = { ...source, registered: { to: 'he' }, later: 7 } as unknown as SlideSource
+    const shared = shareTiles(grown) as unknown as Record<string, unknown>
+    const mine = grown as unknown as Record<string, unknown>
+    for (const key of Object.keys(mine)) {
+      if (key === 'tile') continue
+      expect({ [key]: shared[key] }).toEqual({ [key]: mine[key] })
+    }
+    // the tiles alone are its own, so that the loads are shared
+    expect(shared.tile).not.toBe(mine.tile)
+  })
+
   test('sharing_keeps_what_the_slide_is_registered_onto', () => {
     const { source } = fakeSlide()
     const registered = { to: 'he', median_um: 23.3, p95_um: 50.4 }

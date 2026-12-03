@@ -599,15 +599,10 @@ export function shareTiles(source: SlideSource): SlideSource {
       recent.delete(old)
     }
   }
+  // the source itself, with its tiles taken over: a copy made field by field would leave behind
+  // whatever is added to SlideSource later, and the panels would read it as absent
   return {
-    url: source.url,
-    name: source.name,
-    storeName: source.storeName,
-    version: source.version,
-    ...(source.registered ? { registered: source.registered } : {}),
-    levels: source.levels,
-    channels: source.channels,
-    rgb: source.rgb,
+    ...source,
     tile(level, row, col, signal) {
       if (signal?.aborted) return Promise.reject(signal.reason as Error)
       const key = `${String(level)}/${String(row)}/${String(col)}`
