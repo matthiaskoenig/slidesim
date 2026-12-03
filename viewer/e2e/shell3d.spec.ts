@@ -2719,6 +2719,71 @@ test.describe('the volume mode', () => {
     expect(await page0(above, [450, 500])).toEqual(Array<boolean>(6).fill(false))
   })
 
+  test('the lines behind the cut face stay hidden', async ({ page }, testInfo) => {
+    // the block with a cavity under its top layer of cubes, cut above the cavity and seen from
+    // the removed side: the cavity's floor and walls face the eye behind the cut face, and its
+    // edges are features of the boundary, which the cut face alone hides (the boundary's back
+    // faces are culled, the cut face's depth only is drawn). So the pixels of the cut face,
+    // inside its outline and farther from it than a line's width, are the same with the edges on
+    // and off; outside it the front edges draw.
+    const { side } = LAYERED
+    const top = 18_000
+    await open3d(
+      page,
+      hollowUrl,
+      `&slice=z:${String(top)}&mode=volume`,
+      scene3d(`z:${String(top)}`),
+    )
+    await volumeDrawn(page)
+    const o = orbitOf(await settled(page))
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    const on = await shot3d(page)
+    const scale = on.width / (rect?.width ?? 1)
+    const outline: [number, number][] = []
+    for (const [x, y] of [
+      [0, 0],
+      [side, 0],
+      [side, side],
+      [0, side],
+    ] as const) {
+      const [px, py] = await toPage(page, o, [x, y, top])
+      outline.push([(px - (rect?.x ?? 0)) * scale, (py - (rect?.y ?? 0)) * scale])
+    }
+    // the signed distance of a pixel's centre from each side, inward positive (either winding)
+    const sides = outline.map((a, k) => [a, outline[(k + 1) % outline.length] ?? a] as const)
+    const area = sides.reduce((sum, [a, b]) => sum + a[0] * b[1] - b[0] * a[1], 0)
+    const inside = (x: number, y: number, margin: number) =>
+      sides.every(([a, b]) => {
+        const [dx, dy] = [b[0] - a[0], b[1] - a[1]]
+        const cross = dx * (y - a[1]) - dy * (x - a[0])
+        return (Math.sign(area) * cross) / Math.hypot(dx, dy) > margin
+      })
+    await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off /)
+    await expect.poll(async () => differ(await shot3d(page), on)).toBe(true)
+    const off = await shot3d(page)
+    let [cut, through, front] = [0, 0, 0]
+    for (let y = 0; y < on.height; y++) {
+      for (let x = 0; x < on.width; x++) {
+        const k = 4 * (y * on.width + x)
+        const changed = diffAt(on, off, k) > 0
+        if (inside(x + 0.5, y + 0.5, 6 * scale)) {
+          cut++
+          if (changed) through++
+        } else if (changed && !inside(x + 0.5, y + 0.5, -6 * scale)) {
+          front++
+        }
+      }
+    }
+    if (through > 0) {
+      await writeFile(testInfo.outputPath('edges-on.png'), PNG.sync.write(on))
+      await writeFile(testInfo.outputPath('edges-off.png'), PNG.sync.write(off))
+    }
+    expect(cut).toBeGreaterThan(0.1 * on.width * on.height)
+    expect(through, 'pixels of the cut face changed by the edges').toBe(0)
+    expect(front).toBeGreaterThan(0)
+  })
+
   test('the opacity slider scales the cloud', async ({ page }) => {
     await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&mode=volume&clip=off`, '3d:off')
     // the cloud alone, without the outline of the box

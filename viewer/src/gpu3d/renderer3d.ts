@@ -1277,20 +1277,30 @@ class WebGPURenderer3d implements Renderer3d {
       isoShown.draw.encode(pass, isoShown.pass)
     }
     // the surface and the lines on it, then the cut face over them, then the cut's lines on it;
-    // in the volume mode the surface and the cut face in the depth buffer alone, the cloud, and
-    // the faint lines in front: the boundary's features, the tags' outlines on the cut
+    // in the volume mode the surface and the cut face in the depth buffer alone, before any line,
+    // then the cloud, and the faint lines in front of them: the boundary's features, the tags'
+    // outlines on the cut
     gpu.pass.encode(pass, frame.surface)
-    if (volumeShown) {
-      if (coarse) volumeShown.draw.encodeComposite(pass)
-      else volumeShown.draw.encode(pass, volumeShown.pass.texture)
-    }
     if (volume) {
+      // The boundary's back faces are culled, so through the opening of the clip the cut face
+      // alone hides the lines behind it: at the nearest depth, as nothing of the kept body is in
+      // front of it (it is drawn only when seen from the removed side), so that no line behind
+      // it shows through however near (a line is drawn a little towards the eye). Its depth hides
+      // the features alone: the cloud is not depth tested, the cut's lifted outlines are drawn
+      // whatever the depth, and picks draw the cut face again in a pass of their own.
+      pass.setViewport(0, 0, frame.width, frame.height, 0, 0)
+      gpu.pass.encodeCutFace(pass, frame.surface)
+      pass.setViewport(0, 0, frame.width, frame.height, 0, 1)
+      if (volumeShown) {
+        if (coarse) volumeShown.draw.encodeComposite(pass)
+        else volumeShown.draw.encode(pass, volumeShown.pass.texture)
+      }
       gpu.features?.encode(pass, 0, frame.lines)
     } else {
       gpu.edges?.encode(pass, 0, frame.lines)
       gpu.innerEdges?.encode(pass, 0, frame.lines)
+      gpu.pass.encodeCutFace(pass, frame.surface)
     }
-    gpu.pass.encodeCutFace(pass, frame.surface)
     if (at && !iso) {
       if (!volume) gpu.cutEdges?.encode(pass, 0, frame.lines)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
