@@ -24,7 +24,7 @@ import { BOX3D_SIDE, box3dMesh, fixtureBox3d, flowPressure } from '../scripts/fi
 import { serve, type Served } from '../scripts/serve'
 import { surfaceOf } from '../src/gpu3d/boundary'
 import { parseOrbit, project, type Orbit } from '../src/gpu3d/orbit'
-import { CONTOUR_TOL, contourLevels, marchTriangles } from '../src/gpu3d/contours'
+import { CONTOUR_TOL, contourLevels, marchTriangles } from '../src/ui/pressure-levels'
 import { sliceTets, sliceValues, planeAxes } from '../src/slice/slice'
 import type { LinesRead } from './harness/contours'
 

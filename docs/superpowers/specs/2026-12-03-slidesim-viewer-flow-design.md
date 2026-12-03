@@ -72,5 +72,5 @@ budget.
 ## Left to the builder
 
 The tube tessellation, the arrow grid spacing (a stated number of arrows across the cut), the
-number of pressure levels (default 10, evenly spaced over the pressure's range), the log scale's
+number of pressure levels (about 10 at a round step (1, 2, 2.5 or 5 x 10^k) over the pressure's range), the log scale's
 constants, the exact control layout at 1280 and 390 px.

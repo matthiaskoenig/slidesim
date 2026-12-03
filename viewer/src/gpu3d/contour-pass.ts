@@ -1,5 +1,5 @@
 // The pressure lines of a renderer of the 3D view on the GPU (shaders/contour.wgsl, the steps of
-// contours.ts `marchTriangles`): on the boundary surface, extracted once, and on the cut face,
+// ui/pressure-levels.ts `marchTriangles`): on the boundary surface, extracted once, and on the cut face,
 // extracted again whenever the slicer's slice is a new one (a move of the clip, or the slicer's
 // buffers grown), never for a frame which only turns the view. The extraction is a compute pass
 // in the command encoder of the frame which draws the lines, before its render pass: no read-back,
@@ -14,24 +14,19 @@
 //
 // The values go to the GPU in f32 less the lowest, so that a level and the values about it keep
 // the digits that tell them apart; a value within the tolerance of a level is on it
-// (`CONTOUR_TOL` of the pressure's span, as contours.ts takes it).
+// (`CONTOUR_TOL` of the pressure's span, as ui/pressure-levels.ts takes it).
 import { storage } from '../gpu/device'
 import type { LineStyle } from '../gpu/line-pass'
 import type { GpuSlicer } from '../slice/gpu-slice'
 import type { Mesh } from '../source/types'
 import type { Surface } from './boundary'
-import {
-  CONTOUR_TOL,
-  FAINT_PRESSURE_LINE_STYLES,
-  levelsCrossing,
-  MAX_CONTOUR_LEVELS,
-  PRESSURE_LINE_STYLES,
-} from './contours'
+import { CONTOUR_TOL, levelsCrossing } from '../ui/pressure-levels'
+import { FAINT_PRESSURE_LINE_STYLES, PRESSURE_LINE_STYLES } from './contours'
 import type { Line3dFrame, Line3dLayer, Line3dPass } from './lines3d'
 import code from './shaders/contour.wgsl?raw'
 import type { GpuSurface } from './shared-surface'
 
-/** The pressure (`[V]`, Pa) and the levels of its lines (ascending, `contours.ts`). */
+/** The pressure (`[V]`, Pa) and the levels of its lines (ascending, ui/pressure-levels.ts). */
 export interface PressureField {
   pressure: Float64Array
   levels: readonly number[]
@@ -227,11 +222,6 @@ export class PressureLines {
   ) {
     const { device } = lines
     this.device = device
-    if (field.levels.length > MAX_CONTOUR_LEVELS) {
-      throw new Error(
-        `${String(field.levels.length)} levels, at most ${String(MAX_CONTOUR_LEVELS)}`,
-      )
-    }
     this.pipelines = pipelinesOf(device)
     const { lo, hi, inputs } = fieldInputs(field.pressure)
     const span = hi > lo ? hi - lo : 0

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { box3dMesh } from '../scripts/fixture-result'
 import { surfaceOf } from '../src/gpu3d/boundary'
 import { fieldInputs, mostAcrossTet, mostOnTriangles } from '../src/gpu3d/contour-pass'
-import { CONTOUR_TOL, contourLevels, marchTriangles, niceLevels } from '../src/gpu3d/contours'
+import { CONTOUR_TOL, contourLevels, marchTriangles, niceLevels } from '../src/ui/pressure-levels'
 import { sliceTets, sliceValues } from '../src/slice/slice'
 
 const box = box3dMesh(5)

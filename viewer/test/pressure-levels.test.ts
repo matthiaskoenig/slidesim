@@ -1,4 +1,4 @@
-// The pressure lines (src/gpu3d/contours.ts): their levels, evenly spaced at round values over
+// The pressure levels (src/ui/pressure-levels.ts, the 2D and the 3D view's): evenly spaced at round values over
 // the pressure's range, about ten of them, strictly inside it; and the CPU reference of the lines
 // (marching triangles), the oracle of the GPU's (contour-pass.ts, e2e/contours.spec.ts): a linear
 // field gives straight lines at the exact positions, a region of a constant value none, however
@@ -11,7 +11,7 @@ import {
   marchTriangles,
   niceLevels,
   PRESSURE_LINE_LEVELS,
-} from '../src/gpu3d/contours'
+} from '../src/ui/pressure-levels'
 
 /** A grid of `n x n` squares on `[0, side]^2`, two triangles each: `[V, 2]` points, triangles. */
 function grid(n: number, side: number): { points: Float64Array; triangles: Uint32Array } {
@@ -215,6 +215,33 @@ describe('the lines of a field on triangles (marching triangles)', () => {
       expect(lines.segments[4 * s + 2]).toBeCloseTo(30, 12)
     }
     expect(lengthOf(lines, 2, 1)).toBeCloseTo(60, 9)
+  })
+
+  it('an edge on the level is drawn once: ridge, valley, slope, plateau', () => {
+    const { points, triangles } = grid(6, 60)
+    // the grid line x = 30 on the level 10 (six edges of 10 um): a ridge (both sides below), a
+    // valley (both above), a slope (one each), the border of a plateau on the level beside
+    // values below it and beside values above it
+    for (const [name, f] of [
+      ['ridge', (x: number) => 10 - Math.abs(x - 30)],
+      ['valley', (x: number) => 10 + Math.abs(x - 30)],
+      ['slope', (x: number) => x - 20],
+      ['plateau over lower values', (x: number) => Math.min(x - 20, 10)],
+      ['plateau under higher values', (x: number) => Math.max(x - 20, 10)],
+    ] as const) {
+      const values = valuesOf(points, 2, ([x = 0]) => f(x))
+      const lines = marchTriangles(points, 2, triangles, values, [10], 1e-9)
+      expect(lines.level.length, name).toBe(6)
+      expect(lengthOf(lines, 2, 0), name).toBeCloseTo(60, 12)
+      for (let s = 0; s < lines.level.length; s++) {
+        expect(lines.segments[4 * s], name).toBe(30)
+        expect(lines.segments[4 * s + 2], name).toBe(30)
+      }
+    }
+    // inside a plateau on the level: none
+    const flat = valuesOf(points, 2, ([x = 0]) => Math.max(x, 30))
+    const plateau = marchTriangles(points, 2, triangles, flat, [30], 1e-9)
+    expect(plateau.level.length).toBe(6)
   })
 
   it('a triangle with a point twice, or a missing value, gives none', () => {
