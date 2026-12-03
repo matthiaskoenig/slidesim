@@ -836,6 +836,26 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     expect(together.filter((p) => p !== undefined).length).toBeGreaterThan(10)
   })
 
+  test('a pick at opacity 0 lands as at any other', async ({ page }) => {
+    // the surface and the cut face are not drawn, but a click still pins, as in the 2D view
+    await open(page)
+    await values(page, 'nodal', nodal(fx))
+    await look(page, DOWN)
+    const plane: SlicePlane = { axis: 2, position: 500 }
+    await clip(page, plane, ON)
+    const pxs: [number, number][] = [
+      [400.5, 300.5],
+      [250.5, 200.5],
+      [3.5, 3.5],
+    ]
+    const seen = await page.evaluate((ps) => window.harness3d.picks(ps), pxs)
+    expect(seen[0]).toBeDefined()
+    await page.evaluate(() => window.harness3d.opacity(0))
+    const png = await shot(page)
+    expect(png.data.every((v, k) => k % 4 === 3 || v === (BACKGROUND[k % 4] ?? -1))).toBe(true)
+    expect(await page.evaluate((ps) => window.harness3d.picks(ps), pxs)).toEqual(seen)
+  })
+
   test('a pick on a missing value is none', async ({ page }) => {
     await open(page)
     // missing at the centre of the top face and at a vertex just above the cut at z = 500

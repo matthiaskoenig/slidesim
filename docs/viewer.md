@@ -208,9 +208,9 @@ The **View** switch at the start of the slice bar of a 3D result chooses between
 and the **3D** view, in which every panel shows the mesh in 3D: its boundary surface coloured by
 the panel's variable, cut by the slice's plane. The plane is the slice's, moved by the same
 controls (the axis, the slider and the field), so that a switch between the views keeps it; the
-3D view adds beside them the **mode** (Cutaway, for now the only one), **Clip**, which turns the
-cut off to show the whole surface, and the **flip** button, which keeps the part above the plane
-instead of the part below. A 2D result has no switch.
+3D view adds beside them **Clip**, which turns the cut off to show the whole surface, and the
+**flip** button, which keeps the part above the plane instead of the part below. Its mode is the
+cutaway, for now the only one, so the bar has no menu of modes yet. A 2D result has no switch.
 
 - **The camera.** Drag turns the mesh about the centre of the part shown (z up), a right drag or
   Shift and drag pans, the wheel or a pinch zooms, a double click or a double tap resets the view;

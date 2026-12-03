@@ -884,7 +884,8 @@ test.describe('the 3D view', () => {
     await drawn(page, ['field:S'], 0, scene3d('z:300'))
     expect(param(page, 'view')).toBe('3d')
     await expect(clipBox(page)).toBeChecked()
-    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
+    // one mode: no menu which offers nothing
+    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveCount(0)
     await expect(page.locator(CANVAS3D)).toHaveAttribute(
       'aria-label',
       /^S in 3D, cut at z = 300\.0 µm, at /,
@@ -926,8 +927,7 @@ test.describe('the 3D view', () => {
 
   test('a mode not known falls back to the cutaway', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=volume')
-    await expect(page.getByRole('combobox', { name: '3D mode' })).toHaveValue('cutaway')
-    await expect(page.locator('.stage-errors')).toContainText(
+    await expect(page.locator('.stage-notices')).toContainText(
       'The 3D mode volume is not known: the cutaway is shown.',
     )
     expect(param(page, 'mode')).toBe('cutaway')
@@ -1254,7 +1254,11 @@ test.describe('the 3D view', () => {
 
   test('values of the URL the view does not know are said and rewritten', async ({ page }) => {
     await open(page, boxUrl, '&view=4d&mode=volume&clip=maybe&side=left&cam=abc')
-    const notes = page.locator('.stage-errors .stage-notice')
+    // told, not alerted: in a region of the status, no alert
+    const notes = page.locator('.stage-notices .stage-notice')
+    await expect(page.locator('.stage-notices')).toHaveAttribute('role', 'status')
+    await expect(notes.first()).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
     for (const text of [
       'The view 4d is not known: the 2D slice is shown.',
       'The 3D mode volume is not known: the cutaway is shown.',
@@ -1372,7 +1376,6 @@ test.describe('the 3D view', () => {
         for (const control of [
           viewRadio(page, '2D slice'),
           viewRadio(page, '3D view'),
-          page.getByRole('combobox', { name: '3D mode' }),
           clipBox(page),
           axisButton(page, 'x'),
           axisButton(page, 'z'),

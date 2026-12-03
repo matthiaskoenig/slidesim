@@ -323,9 +323,13 @@ export class SurfacePass {
     this.colormap.destroy()
   }
 
-  /** Draws for the frame (`pick` undefined), or for the pick of that offset of its uniforms. */
+  /**
+   * Draws for the frame (`pick` undefined), or for the pick of that offset of its uniforms. At
+   * opacity 0 nothing is drawn to the canvas, but a pick still reads what lies under the pixel,
+   * as a click on the 2D slice at opacity 0 still pins.
+   */
   private draw(pass: GPURenderPassEncoder, frame: SurfaceFrame, pick?: number): void {
-    if (frame.opacity <= 0) return
+    if (frame.opacity <= 0 && pick === undefined) return
     this.encodeSurface(pass, pick)
     if (frame.clip) this.encodeCut(pass, pick)
   }

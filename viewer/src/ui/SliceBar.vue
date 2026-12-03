@@ -3,8 +3,8 @@
   or z) and its position along it, by a slider over the mesh's extent on that axis and a field for
   the exact value, um to 0.1 um. Each axis keeps the position it was left at while the bar lives;
   an axis not chosen yet opens at its middle. In the 3D view the slice is the plane of the clip:
-  the bar adds the mode of the view, the clip on or off, and the side of the plane it keeps (the
-  flip); with the clip off the plane's controls rest.
+  the bar adds the mode of the view (once there are two), the clip on or off, and the side of the
+  plane it keeps (the flip); with the clip off the plane's controls rest.
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
@@ -35,7 +35,10 @@ const clip = defineModel<boolean>('clip', { default: true })
 /** The side of the plane the clip keeps. */
 const side = defineModel<Side>('side', { default: 'below' })
 
-/** The modes of the 3D view, by name. */
+/**
+ * The modes of the 3D view, by name. Their menu shows once there is a choice: a menu of one
+ * option offers nothing.
+ */
 const MODES: { value: Mode3d; label: string }[] = [{ value: 'cutaway', label: 'Cutaway' }]
 /** The plane's controls rest: the 3D view without its clip. */
 const resting = computed(() => view.value === '3d' && !clip.value)
@@ -184,6 +187,7 @@ function onKey(event: KeyboardEvent): void {
         <span v-if="view === '2d'" class="label slice-label">Slice</span>
         <template v-else>
           <select
+            v-if="MODES.length > 1"
             v-model="mode"
             class="input mode"
             aria-label="3D mode"

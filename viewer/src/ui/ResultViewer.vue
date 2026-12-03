@@ -1107,9 +1107,15 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         The plane {{ AXIS_NAMES[plane.axis] }} = {{ formatPosition(plane.position) }} µm cuts
         nothing of the mesh.
       </p>
-      <div v-if="stageErrors.length || stageNotices.length" class="stage-errors" role="alert">
-        <p v-for="text in stageErrors" :key="text">{{ text }}</p>
-        <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
+      <!-- what went wrong interrupts a screen reader; what the view tells waits its turn: a
+           region of its own, there while empty, so that what comes into it is announced -->
+      <div class="stage-messages">
+        <div v-if="stageErrors.length" class="stage-errors" role="alert">
+          <p v-for="text in stageErrors" :key="text">{{ text }}</p>
+        </div>
+        <div class="stage-notices" :class="{ shown: stageNotices.length > 0 }" role="status">
+          <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
+        </div>
       </div>
     </div>
     <SliceBar
@@ -1252,34 +1258,42 @@ h1 {
   border-bottom: 1px solid var(--_line);
 }
 
-.stage-errors {
+/* the errors over the notices, at the top of the panels; the canvas takes the pointer around them */
+.stage-messages {
   position: absolute;
   top: 10px;
   right: 10px;
   left: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   max-width: 560px;
   margin: 0 auto;
+  pointer-events: none;
+}
+
+.stage-errors,
+.stage-notices.shown {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 8px 12px;
   border: 1px solid var(--_line);
   border-radius: 6px;
   background: var(--_bg-card);
   box-shadow: var(--_shadow);
-  color: var(--_error);
+  pointer-events: auto;
   /* over the top of the canvas only: its text (a URL, a CORS message) is there to be copied */
   user-select: text;
 }
 
-.stage-errors p {
-  margin: 0;
-  overflow-wrap: anywhere;
+.stage-errors {
+  color: var(--_error);
 }
 
-/* what the view tells, not what went wrong */
-.stage-errors .stage-notice {
-  color: var(--_fg);
+.stage-messages p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .stage {
