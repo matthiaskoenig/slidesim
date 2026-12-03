@@ -63,6 +63,11 @@ export interface IsoHarness {
   timeAverage(cells: readonly number[], runs: number): Promise<number>
   /** The median time of `runs` extractions, from the call until it resolved, ms. */
   time(nodal: readonly number[], levels: readonly number[], runs: number): Promise<number>
+  /**
+   * From now on a table of the faces on a level made within an error scope fails as a device
+   * without the memory for it fails it (the scope pops an out-of-memory error).
+   */
+  refuseTables(): void
 }
 
 declare global {
@@ -78,6 +83,34 @@ let cellColours: GpuSliceColours | undefined
 let averager: GpuVertexAverage | undefined
 let table: GpuVertexTable | undefined
 let pass: IsoPass | undefined
+
+// The tables of the faces refused (`refuseTables`): the error scopes open, and whether one of
+// them is to pop an out-of-memory error, wrapped where the device has them.
+let refusing = false
+let scopes = 0
+let refused = false
+const pushErrorScope = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'pushErrorScope')
+  ?.value as (this: GPUDevice, filter: GPUErrorFilter) => undefined
+const popErrorScope = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'popErrorScope')
+  ?.value as (this: GPUDevice) => Promise<GPUError | null>
+const createBuffer = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'createBuffer')
+  ?.value as (this: GPUDevice, descriptor: GPUBufferDescriptor) => GPUBuffer
+GPUDevice.prototype.pushErrorScope = function (this: GPUDevice, filter) {
+  scopes++
+  pushErrorScope.call(this, filter)
+}
+GPUDevice.prototype.popErrorScope = async function (this: GPUDevice) {
+  scopes--
+  const error = await popErrorScope.call(this)
+  if (!refused) return error
+  refused = false
+  return new GPUOutOfMemoryError('the device has not the memory for the table (refused)')
+}
+GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+  if (refusing && scopes > 0 && descriptor.label === 'iso faces table') refused = true
+  return createBuffer.call(this, descriptor)
+}
+
 let options: { capacity?: number; maxTriangles?: number; maxTableEntries?: number } = {}
 let vertexCount = 0
 
@@ -278,5 +311,8 @@ window.iso = {
     }
     times.sort((a, b) => a - b)
     return times[Math.floor(runs / 2)] ?? NaN
+  },
+  refuseTables() {
+    refusing = true
   },
 }

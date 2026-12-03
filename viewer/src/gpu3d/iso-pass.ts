@@ -23,7 +23,10 @@
 // `extract` dispatches and reads back how many triangles were asked for; when they did not fit,
 // the buffer grows (by half again, up to the limit) and the extraction runs again, so that an
 // extraction settled is complete unless `truncated`. Until it settled, the buffers hold a partial
-// one: draw after `extract` resolved. A face lying on a level is drawn once (iso.ts): when an
+// one: draw after `extract` resolved. A buffer grown far beyond what the extractions ask for (a
+// crumpled field at one time) shrinks again: once `SHRINK_AFTER` extractions in a row asked for
+// less than a quarter of it, to twice the last one's (never below the first capacity), and the
+// last one runs again into it. A face lying on a level is drawn once (iso.ts): when an
 // extraction meets such faces, a pass enters them in a table first and the extraction runs again;
 // the next extractions do so at once as long as they meet some.
 import type { GpuSlicer } from '../slice/gpu-slice'
@@ -43,6 +46,8 @@ const TRIANGLE_BYTES = 3 * 16
 const TABLE_ENTRIES = 4096
 /** iso-vertex.wgsl `ISO_NORMAL_SCALE`. */
 const NORMAL_SCALE = 8191
+/** The extractions in a row which ask for less than a quarter of the buffer before it shrinks. */
+const SHRINK_AFTER = 3
 
 interface Wanted {
   values: GPUBuffer
@@ -100,15 +105,20 @@ export class IsoPass {
   version = 0
   /** The triangles `vertices` holds. */
   capacity: number
+  /** The triangles `vertices` holds at first: it never shrinks below. */
+  private readonly base: number
+  /** The extractions settled in a row which asked for less than a quarter of `capacity`. */
+  private small = 0
   /** The most triangles `vertices` may hold: the device's limits on a buffer. */
   limit: number
   /**
    * The most entries the table of the faces on a level may have (a power of two): the device's
    * limits on a buffer. A table which cannot grow as far as an extraction's faces ask (half
    * full at most) stays at it: the faces it misses are drawn by each of their tetrahedra, twice
-   * in the same place, which looks the same.
+   * in the same place, which looks the same. It comes down to the table there is when the device
+   * has not the memory for a larger one.
    */
-  readonly tableLimit: number
+  tableLimit: number
   /** The triangles of the extraction settled last (`extract`) which the buffer holds. */
   triangles = 0
   /** The triangles the extraction settled last asked for: more than `triangles` if truncated. */
@@ -167,6 +177,7 @@ export class IsoPass {
       options.capacity ?? Math.max(4096, Math.ceil(16 * count ** (2 / 3))),
       this.limit,
     )
+    this.base = this.capacity
     this.params = device.createBuffer({
       label: 'iso params',
       size: 32,
@@ -252,16 +263,25 @@ export class IsoPass {
       // grows to stay half full at most, as far as the device lets it
       this.faces = onLevel > 0
       const entries = this.table.size / 4
-      const grow = this.faces && 2 * onLevel > entries && entries < this.tableLimit
-      if (grow) {
-        this.table.destroy()
-        this.table = this.makeTable(Math.min(pow2(4 * onLevel), this.tableLimit))
-      }
+      const grow =
+        this.faces &&
+        2 * onLevel > entries &&
+        entries < this.tableLimit &&
+        (await this.growTable(Math.min(pow2(4 * onLevel), this.tableLimit)))
+      if (this.gone()) return 0
       if (this.faces && (!faces || grow)) continue
       if (asked > this.capacity && this.capacity < this.limit) {
+        this.small = 0
         const grown = await this.grow(Math.min(Math.ceil(1.5 * asked), this.limit))
         if (this.gone()) return 0
         if (grown) continue
+      }
+      // a buffer far larger than the extractions ask for, for a while: smaller, and again
+      this.small = 4 * asked < this.capacity && this.capacity > this.base ? this.small + 1 : 0
+      if (this.small >= SHRINK_AFTER) {
+        this.small = 0
+        this.resize(Math.max(this.base, 2 * asked))
+        continue
       }
       this.asked = asked
       this.triangles = Math.min(asked, this.capacity)
@@ -362,10 +382,37 @@ export class IsoPass {
       this.limit = this.capacity
       return false
     }
+    this.replace(vertices, capacity)
+    return true
+  }
+
+  /** `vertices` made anew at `capacity` triangles, fewer than it holds. */
+  private resize(capacity: number): void {
+    this.replace(this.makeVertices(capacity), capacity)
+  }
+
+  private replace(vertices: GPUBuffer, capacity: number): void {
     this.vertices.destroy()
     this.vertices = vertices
     this.capacity = capacity
     this.version++
+  }
+
+  /**
+   * The table of the faces on a level grown to `entries`; whether it did. When the device has not
+   * the memory, the table stays as it is and its limit comes down to it.
+   */
+  private async growTable(entries: number): Promise<boolean> {
+    this.device.pushErrorScope('out-of-memory')
+    const table = this.makeTable(entries)
+    const error = await this.device.popErrorScope()
+    if (error || this.gone()) {
+      table.destroy()
+      this.tableLimit = this.table.size / 4
+      return false
+    }
+    this.table.destroy()
+    this.table = table
     return true
   }
 
