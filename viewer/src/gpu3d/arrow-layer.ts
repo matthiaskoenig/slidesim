@@ -68,8 +68,8 @@ export class ArrowLayer {
   /** The fastest speed of the velocity, once found. */
   private vmax: number | undefined
   private askedFastest = false
-  /** The feet asked for and not had yet, by key. */
-  private readonly asked = new Set<string>()
+  /** The requests of the feet asked for and not had yet, by key. */
+  private readonly asked = new Map<string, Promise<ArrowFeet>>()
   /** The feet had, by key, the newest last. */
   private readonly had = new Map<string, ArrowFeet>()
   private pass: ArrowPass | undefined
@@ -165,9 +165,13 @@ export class ArrowLayer {
     if (!(this.vmax > 0)) return true
     if (this.had.has(want.key)) return true
     if (this.asked.has(want.key)) return false
-    this.asked.add(want.key)
-    field.feet(box, want.plane).then(
+    const request = field.feet(box, want.plane)
+    this.asked.set(want.key, request)
+    // the answer of a request asked for anew since (another flow's): none of this one's
+    const mine = () => this.asked.get(want.key) === request
+    request.then(
       (feet) => {
+        if (!mine()) return
         this.asked.delete(want.key)
         if (!current()) return
         this.had.delete(want.key)
@@ -180,6 +184,7 @@ export class ArrowLayer {
         this.found()
       },
       (error: unknown) => {
+        if (!mine()) return
         // not kept: the next frame which wants them asks again
         this.asked.delete(want.key)
         if (current()) this.failed(error)
