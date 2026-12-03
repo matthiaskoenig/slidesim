@@ -19,8 +19,9 @@ import type { View } from './view'
 
 /** What the legend says of the lines and arrows drawn. */
 export interface FlowKey {
-  /** The pressure levels, Pa (none: a pressure without a range). */
+  /** The pressure levels, Pa (none: a pressure without a range), and their step. */
   levels: number[]
+  step: number
   /** The arrows' length a·ln(1 + |v|/v0) at the zoom of the view; none without a speed. */
   scale: ArrowScale | undefined
   /** The speed at the end of the arrows' colours: the fastest of the mesh, um/s. */
@@ -140,6 +141,7 @@ export class FlowOverlay {
     const spacing = geometry.arrows.spacing * 2 ** arrowLevel(geometry.arrows.spacing, view.scale)
     return {
       levels: geometry.levels,
+      step: geometry.step,
       scale: arrowScale(geometry.vmax, spacing),
       vmax: geometry.vmax,
       spacing,

@@ -182,12 +182,14 @@ viewer looks for more every few seconds, or at once with **Refresh**, until the 
 A result with a perfusion (its steady `flow`: the pressure at the mesh's points, the velocity of
 each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, in every panel:
 
-- **Pressure lines**: the contours of the pressure at 10 levels evenly spaced inside its range
-  over the whole mesh (the lowest and the highest left out), white over a soft dark halo, thinner
-  than the outlines of the tags. They are those of the P1 pressure exactly (marching triangles: a
-  level through a vertex passes through it exactly, a level along an edge is drawn along it once);
-  on a slice, of the pressure on its plane, at the same levels on every plane. The legend says the
-  step between two levels ("Pressure lines every 72.7 Pa").
+- **Pressure lines**: the contours of the pressure at round levels of its range over the whole
+  mesh, about ten, a step of 1, 2, 2.5 or 5 times a power of ten apart (a level on a bound of the
+  range left out), as the 3D view draws them, white over a soft dark halo, thinner than the
+  outlines of the tags. They are those of the P1 pressure exactly (marching triangles: a value
+  within a millionth of the span of a level counts as on it, a level through a vertex passes
+  through it exactly, a level along an edge is drawn along it once, a region of one value on a
+  level has no line inside it); on a slice, of the pressure on its plane, at the same levels on
+  every plane. The legend says the step ("Pressure lines every 50 Pa").
 - **Flow arrows**: an arrow of the velocity of the cell at each point of a square grid in µm,
   10 µm apart (doubled for a scene so large that its box would hold more than 2^18 of them),
   anchored at the origin, so that the arrows stay where they are as the view moves. Zoomed out, the

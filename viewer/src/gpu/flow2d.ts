@@ -2,15 +2,11 @@
 // on the CPU: what the renderer draws (flow2d-overlay.ts), made on a worker (flow2d.worker.ts),
 // and the oracle of the tests.
 //
-// Pressure lines: the contours of the nodal pressure (P1) at `PRESSURE_LEVELS` levels evenly
-// spaced inside the range of the pressure over the whole mesh, its ends left out (a level at the
-// lowest or the highest pressure is a point or a border, not a line), by marching triangles: a
-// vertex at or above a level counts as above, a triangle with vertices on both sides gives the
-// segment between the crossings of its two edges which change sides (linear along them, a
-// crossing at a vertex exactly that vertex). So a level through a vertex gives no dot. An edge
-// whose two vertices lie on a level is that level's line along it, given once for the two
-// triangles beside it (a ridge, a valley or a slope alike); a triangle all on the level gives
-// none. The levels are those of the whole mesh on every slice, so that a line keeps its level as
+// Pressure lines: the contours of the nodal pressure (P1) at the round levels of the pressure
+// over the whole mesh, by marching triangles, both those of ui/pressure-levels.ts, which the 3D view
+// shares (`contourLevels`, about ten levels at a step of 1, 2, 2.5 or 5 times a power of ten;
+// `marchTriangles`, within `CONTOUR_TOL` of the span a value is on a level, an edge on a level drawn
+// once). The levels are those of the whole mesh on every slice, so that a line keeps its level as
 // the plane moves.
 //
 // Flow arrows: their feet on a square grid in um anchored at the origin (`ARROW_SPACING`, doubled
@@ -29,10 +25,8 @@ import type { Flow } from '../source/types'
 import { pictureSign, type SlicePlane } from '../slice/plane'
 import { planeAxes, sliceTets, sliceValues } from '../slice/slice'
 import { Locator } from '../ui/locate'
+import { CONTOUR_TOL, contourLevels, marchTriangles } from '../ui/pressure-levels'
 import { bounds, type Bounds } from './geometry'
-
-/** The number of pressure levels. */
-export const PRESSURE_LEVELS = 10
 
 /** The spacing of the arrows' grid, um (at the finest level). */
 export const ARROW_SPACING = 10
@@ -84,8 +78,9 @@ export interface ArrowFeet {
 export interface FlowGeometry {
   /** `[s, 4]` the segments of the pressure lines, um of the picture: x0, y0, x1, y1. */
   lines: Float64Array
-  /** The pressure levels, Pa (those of the whole mesh). */
+  /** The pressure levels, Pa (those of the whole mesh), and their step (NaN: none). */
   levels: number[]
+  step: number
   arrows: ArrowFeet
   /** The fastest speed of the mesh, um/s (of the whole velocity, also off the plane). */
   vmax: number
@@ -103,94 +98,6 @@ export interface PlaneFlow {
   velocity: Float64Array
   /** `[q]` the whole speed of each triangle's cell, um/s. */
   speed: Float64Array
-}
-
-/** `n` levels evenly spaced inside `lo` to `hi`, the ends left out; none without a range. */
-export function pressureLevels(lo: number, hi: number, n: number = PRESSURE_LEVELS): number[] {
-  if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(hi > lo)) return []
-  return Array.from({ length: n }, (_, k) => lo + ((hi - lo) * (k + 1)) / (n + 1))
-}
-
-/**
- * The segments of the contours of `values` (`[p]`, P1 on `triangles` `[q, 3]` of `points`
- * `[p, 2]`) at `levels`: `[s, 4]` x0, y0, x1, y1. A triangle with a value which is not finite has
- * none.
- */
-export function contourSegments(
-  points: Float64Array,
-  triangles: Uint32Array,
-  values: Float64Array,
-  levels: readonly number[],
-): Float64Array {
-  const out: number[] = []
-  const corner = [0, 0, 0]
-  const value = [0, 0, 0]
-  const V = points.length / 2
-  /** The edges along a level given already: (level, lower vertex, higher vertex). */
-  const along = new Set<number>()
-  for (let t = 0; t + 2 < triangles.length; t += 3) {
-    let lo = Infinity
-    let hi = -Infinity
-    for (let c = 0; c < 3; c++) {
-      const v = triangles[t + c] ?? 0
-      const x = values[v] ?? NaN
-      corner[c] = v
-      value[c] = x
-      lo = Math.min(lo, x)
-      hi = Math.max(hi, x)
-    }
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue
-    for (let k = 0; k < levels.length; k++) {
-      const level = levels[k] ?? NaN
-      if (level < lo || level > hi) continue
-      const on = value.filter((v) => v === level).length
-      // all on the level: an area, not a line
-      if (on === 3) continue
-      if (on === 2) {
-        // the edge of the two: the line along it, once for both its triangles
-        const c = value.findIndex((v) => v !== level)
-        const a = corner[(c + 1) % 3] ?? 0
-        const b = corner[(c + 2) % 3] ?? 0
-        const key = (Math.min(a, b) * V + Math.max(a, b)) * levels.length + k
-        if (along.has(key)) continue
-        along.add(key)
-        out.push(
-          points[2 * a] ?? 0,
-          points[2 * a + 1] ?? 0,
-          points[2 * b] ?? 0,
-          points[2 * b + 1] ?? 0,
-        )
-        continue
-      }
-      let crossings = 0
-      let x0 = 0
-      let y0 = 0
-      for (let c = 0; c < 3; c++) {
-        const d = (c + 1) % 3
-        const a = value[c] ?? 0
-        const b = value[d] ?? 0
-        if (a >= level === b >= level) continue
-        const s = (level - a) / (b - a)
-        const pa = corner[c] ?? 0
-        const pb = corner[d] ?? 0
-        // a crossing at a vertex is that vertex exactly: no segment of rounding errors
-        const ax = points[2 * pa] ?? 0
-        const ay = points[2 * pa + 1] ?? 0
-        const bx = points[2 * pb] ?? 0
-        const by = points[2 * pb + 1] ?? 0
-        const x = s <= 0 ? ax : s >= 1 ? bx : ax + s * (bx - ax)
-        const y = s <= 0 ? ay : s >= 1 ? by : ay + s * (by - ay)
-        if (crossings === 0) {
-          x0 = x
-          y0 = y
-        } else if (x !== x0 || y !== y0) {
-          out.push(x0, y0, x, y)
-        }
-        crossings++
-      }
-    }
-  }
-  return Float64Array.from(out)
 }
 
 /** The fastest of `velocity` (`[N, dimension]`), um/s; 0 for none. */
@@ -463,7 +370,8 @@ export function flowGeometry(
   plane?: SlicePlane,
 ): FlowGeometry {
   const [lo, hi] = extent(flow.pressure)
-  const levels = pressureLevels(lo, hi)
+  const contour = contourLevels(flow.pressure)
+  const levels = contour?.levels ?? []
   const picture: PlaneFlow = plane
     ? sliceFlow(mesh, flow, plane)
     : {
@@ -477,8 +385,16 @@ export function flowGeometry(
       }
   const spacing = arrowSpacing(bounds(picture.points))
   return {
-    lines: contourSegments(picture.points, picture.triangles, picture.pressure, levels),
+    lines: marchTriangles(
+      picture.points,
+      2,
+      picture.triangles,
+      picture.pressure,
+      levels,
+      CONTOUR_TOL * (hi - lo),
+    ).segments,
     levels,
+    step: contour?.step ?? NaN,
     arrows: arrowFeet(picture.points, picture.triangles, picture.velocity, spacing, picture.speed),
     vmax: maxSpeed(flow.velocity, plane ? 3 : 2),
   }

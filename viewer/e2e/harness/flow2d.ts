@@ -36,6 +36,7 @@ export interface FlowHarness {
   geometry(plane?: SlicePlane): {
     lines: number[]
     levels: number[]
+    step: number
     feet: number[]
     /** Per foot: its speed and its reach. */
     extra: number[]
@@ -119,6 +120,7 @@ window.flowHarness = {
     return {
       lines: Array.from(g.lines),
       levels: g.levels,
+      step: g.step,
       feet: Array.from(g.arrows.feet),
       // an unbounded reach as the JSON of the page's reply takes it
       extra: Array.from(g.arrows.extra, (v) => (Number.isFinite(v) ? v : 1e30)),

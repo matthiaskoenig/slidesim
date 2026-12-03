@@ -29,6 +29,7 @@ import {
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity } from '../src/ui/format'
+import { contourLevels } from '../src/ui/pressure-levels'
 import { ARROW_STYLE } from '../src/gpu/flow2d-style'
 import type { Flow } from '../src/source/types'
 import { BUNDLE_MS, bundleSite, HAS_BROWSER_BUILD, LIVE_PAGE, stopIfRunning } from './live-site'
@@ -171,9 +172,13 @@ test.describe('the perfusion on the renderer', () => {
     const off = await canvasShot(page)
     await layers(page, { lines: true })
     const on = await canvasShot(page)
-    const levels = await page.evaluate(() => window.flowHarness.geometry().levels)
-    expect(levels).toHaveLength(10)
-    // where the level is: x = X0 + 1000 - level, 800 / 11 um apart
+    const { levels, step } = await page.evaluate(() => window.flowHarness.geometry())
+    // the round levels of 200 to 1000 Pa (ui/pressure-levels.ts): about ten, a step apart
+    expect(levels.length).toBeGreaterThan(4)
+    levels.forEach((level, k) => {
+      if (k > 0) expect(level - at(levels, k - 1)).toBeCloseTo(step, 9)
+    })
+    // where the level is: x = X0 + 1000 - level, the step in um apart
     // left to right: the highest level first
     const expected: number[] = []
     for (const level of levels) {
@@ -192,7 +197,7 @@ test.describe('the perfusion on the renderer', () => {
         number,
       ])
       const centres = lineCentres(on, y)
-      expect(centres).toHaveLength(10)
+      expect(centres).toHaveLength(levels.length)
       centres.forEach((x, k) => {
         expect(Math.abs(x + 0.5 - at(expected, k))).toBeLessThanOrEqual(0.75)
       })
@@ -511,7 +516,9 @@ test.describe('the perfusion in the 2D view', () => {
     await expect.poll(() => param(page, 'aop')).toBe('0.6')
     // the legend: the step of the levels, the colours of the speeds, the length's constants
     const legend = page.locator('.flow-legend')
-    await expect(legend).toContainText(/Pressure lines every \S+\s+Pa/)
+    // the step of the round levels of the whole mesh's pressure
+    const step = contourLevels(fixtureFlow(2, MESH.vertices, MESH.triangles).pressure)?.step
+    await expect(legend).toContainText(`Pressure lines every ${String(step)}\u00a0Pa`)
     await expect(legend).toContainText('Flow speed (µm/s)')
     await expect(legend).toContainText(/a·ln\(1 \+ \|v\|\/v₀\)/)
     await expect(legend).toContainText(/a = \S+\s+µm, v₀ = \S+\s+µm\/s/)

@@ -1,6 +1,6 @@
 <!--
   The legend of the perfusion drawn over the 2D view: the pressure lines (their swatch and the step
-  between their levels), and the flow arrows: the colours of their speeds from 0 to the fastest of
+  of their round levels, ui/pressure-levels.ts), and the flow arrows: the colours of their speeds from 0 to the fastest of
   the mesh (the colormap's share of `ARROW_STYLE`), and their length a·ln(1 + |v|/v0) with its
   constants at the view's zoom (flow2d.ts), v₀ written as v0 in the code.
 -->
@@ -18,10 +18,19 @@ const props = defineProps<{
   arrows: boolean
 }>()
 
-const step = computed(() => {
-  const [first, second] = props.flowKey.levels
-  return first !== undefined && second !== undefined ? second - first : undefined
-})
+const step = computed(() =>
+  props.flowKey.levels.length > 0 && Number.isFinite(props.flowKey.step)
+    ? props.flowKey.step
+    : undefined,
+)
+/** The step as round as it is (`50 Pa`, `2.5 Pa`): its trailing zeros left out. */
+const stepText = computed(() =>
+  step.value === undefined
+    ? ''
+    : formatQuantity(step.value, 'Pa')
+        .replace(/(\.\d*?)0+(?=\u00a0)/, '$1')
+        .replace(/\.(?=\u00a0)/, ''),
+)
 const scale = computed(() => (props.arrows ? props.flowKey.scale : undefined))
 const vmax = computed(() => props.flowKey.vmax)
 
@@ -47,7 +56,7 @@ watch(bar, paint)
   <section class="flow-legend" aria-label="Perfusion">
     <p v-if="lines && step !== undefined" class="flow-lines">
       <span class="swatch swatch-pressure" aria-hidden="true"></span>Pressure lines every
-      {{ formatQuantity(step, 'Pa') }}
+      {{ stepText }}
     </p>
     <template v-if="scale">
       <h2 class="heading">Flow speed <span class="units">(µm/s)</span></h2>

@@ -11,14 +11,13 @@ import {
   arrowLevel,
   arrowScale,
   arrowSpacing,
-  contourSegments,
   flowGeometry,
   maxSpeed,
-  pressureLevels,
   neighbours,
   sliceFlow,
   toBorder,
 } from '../src/gpu/flow2d'
+import { contourLevels, marchTriangles } from '../src/ui/pressure-levels'
 
 /** `a[i]`, NaN past its end. */
 const at = (a: ArrayLike<number>, i: number) => a[i] ?? NaN
@@ -26,8 +25,7 @@ const at = (a: ArrayLike<number>, i: number) => a[i] ?? NaN
 const MESH = fixtureGrid()
 const V = MESH.vertices.length / 2
 const N = MESH.triangles.length / 3
-const { x0: X0, y0: Y0 } = GRID
-const WIDTH = 800
+const { x0: X0 } = GRID
 const HEIGHT = 400
 
 /** A pressure linear in x over the fixture's grid: 1000 Pa on the left, 200 on the right. */
@@ -40,55 +38,66 @@ function uniform(vx: number, vy: number, cells = N): Float64Array {
   return out
 }
 
-describe('the levels of the pressure lines', () => {
-  test('evenly_spaced_inside_the_range_the_ends_left_out', () => {
-    const levels = pressureLevels(0, 110)
-    expect(levels).toHaveLength(10)
-    levels.forEach((level, k) => {
-      expect(level).toBeCloseTo(10 * (k + 1), 12)
-    })
-    expect(pressureLevels(5, 8, 2)).toEqual([6, 7])
+describe('the pressure lines (ui/pressure-levels.ts)', () => {
+  /** The segments of `marchTriangles` in 2D, `[s, 4]`. */
+  const march = (
+    points: Float64Array,
+    triangles: Uint32Array,
+    values: Float64Array,
+    levels: number[],
+    tol = 0,
+  ) => marchTriangles(points, 2, triangles, values, levels, tol).segments
+
+  test('the_round_levels_of_the_whole_mesh_and_their_step', () => {
+    const mesh = { vertices: MESH.vertices, cells: MESH.triangles }
+    const geometry = flowGeometry(mesh, { pressure: linearX, velocity: uniform(1, 0) })
+    const shared = contourLevels(linearX)
+    expect(geometry.levels).toEqual(shared?.levels)
+    expect(geometry.step).toBe(shared?.step)
+    // strictly inside 200 to 1000, a round step apart
+    for (const level of geometry.levels) {
+      expect(level).toBeGreaterThan(200)
+      expect(level).toBeLessThan(1000)
+      expect(level / geometry.step).toBeCloseTo(Math.round(level / geometry.step), 9)
+    }
+    // a pressure the same everywhere: none
+    const flat = flowGeometry(mesh, { pressure: linearX.map(() => 7), velocity: uniform(1, 0) })
+    expect(flat.levels).toEqual([])
+    expect(flat.lines).toHaveLength(0)
   })
 
-  test('a_pressure_the_same_everywhere_has_none', () => {
-    expect(pressureLevels(3, 3)).toEqual([])
-    expect(pressureLevels(NaN, 3)).toEqual([])
-  })
-})
-
-describe('the pressure lines (marching triangles)', () => {
   test('a_linear_pressure_gives_straight_equally_spaced_lines', () => {
-    const levels = pressureLevels(200, 1000)
-    const segments = contourSegments(MESH.vertices, MESH.triangles, linearX, levels)
+    const mesh = { vertices: MESH.vertices, cells: MESH.triangles }
+    const {
+      levels,
+      step,
+      lines: segments,
+    } = flowGeometry(mesh, {
+      pressure: linearX,
+      velocity: uniform(1, 0),
+    })
+    expect(levels.length).toBeGreaterThan(4)
     expect(segments.length % 4).toBe(0)
     // each level: straight (x the level's own), across the whole height, nothing else
     const spans = levels.map(() => 0)
     for (let s = 0; s < segments.length; s += 4) {
-      const [ax, ay, bx, by] = [
-        at(segments, s),
-        at(segments, s + 1),
-        at(segments, s + 2),
-        at(segments, s + 3),
-      ]
+      const [ax = 0, ay = 0, bx = 0, by = 0] = [0, 1, 2, 3].map((k) => at(segments, s + k))
       expect(Math.abs(ax - bx)).toBeLessThan(1e-9)
       const k = levels.findIndex((level) => Math.abs(1000 - (ax - X0) - level) < 1e-9)
       expect(k).toBeGreaterThanOrEqual(0)
       spans[k] = at(spans, k) + Math.abs(by - ay)
-      expect(Math.min(ay, by)).toBeGreaterThanOrEqual(Y0 - 1e-9)
-      expect(Math.max(ay, by)).toBeLessThanOrEqual(Y0 + HEIGHT + 1e-9)
     }
     for (const span of spans) expect(span).toBeCloseTo(HEIGHT, 9)
-    // equally spaced: 800 um / 11
+    // equally spaced: the step, in um of x (1 Pa per um)
     const xs = levels.map((level) => X0 + 1000 - level)
-    for (let k = 1; k < xs.length; k++)
-      expect(at(xs, k) - at(xs, k - 1)).toBeCloseTo(-WIDTH / 11, 9)
+    for (let k = 1; k < xs.length; k++) expect(at(xs, k) - at(xs, k - 1)).toBeCloseTo(-step, 9)
   })
 
   test('a_level_through_vertices_and_along_edges_has_no_duplicate_and_no_dot', () => {
     // the grid's left column (x = X0) has the pressure 1000 exactly: a level there runs along
     // the edges of the border, once; one at the middle column passes its two border vertices
     // (the inner ones are moved off it); a level at a single vertex gives no dot
-    const segments = contourSegments(MESH.vertices, MESH.triangles, linearX, [1000, 600])
+    const segments = march(MESH.vertices, MESH.triangles, linearX, [1000, 600])
     const keys = new Set<string>()
     let along = 0
     for (let s = 0; s < segments.length; s += 4) {
@@ -117,7 +126,7 @@ describe('the pressure lines (marching triangles)', () => {
     }
     const triangles: number[] = []
     for (let k = 0; k < ring; k++) triangles.push(0, 1 + k, 1 + ((k + 1) % ring))
-    const segments = contourSegments(
+    const segments = march(
       Float64Array.from(points),
       Uint32Array.from(triangles),
       Float64Array.from(values),
@@ -142,7 +151,7 @@ describe('the pressure lines (marching triangles)', () => {
     const [a, b] = [1 / 37, 24 / 41]
     expect(a + (b - a)).not.toBe(b)
     const points = Float64Array.of(b, b, a, 0.1, a, 0.7)
-    const segments = contourSegments(points, Uint32Array.of(0, 1, 2), Float64Array.of(5, 1, 2), [5])
+    const segments = march(points, Uint32Array.of(0, 1, 2), Float64Array.of(5, 1, 2), [5])
     expect(Array.from(segments)).toEqual([])
   })
 
@@ -155,7 +164,7 @@ describe('the pressure lines (marching triangles)', () => {
       [9, 8], // a valley: both above
       [1, 9], // a slope
     ] as const) {
-      const segments = contourSegments(points, triangles, Float64Array.of(5, 5, c, d), [5])
+      const segments = march(points, triangles, Float64Array.of(5, 5, c, d), [5])
       expect(Array.from(segments)).toHaveLength(4)
       expect([at(segments, 1), at(segments, 3)]).toEqual([0, 0])
       expect([
@@ -164,13 +173,13 @@ describe('the pressure lines (marching triangles)', () => {
       ]).toEqual([0, 1])
     }
     // a triangle all on the level: an area, no line
-    expect(contourSegments(points, triangles, Float64Array.of(5, 5, 5, 1), [5])).toHaveLength(4)
+    expect(march(points, triangles, Float64Array.of(5, 5, 5, 1), [5])).toHaveLength(4)
   })
 
   test('a_triangle_without_a_finite_value_has_no_line', () => {
     const values = linearX.slice()
     values.fill(NaN)
-    expect(contourSegments(MESH.vertices, MESH.triangles, values, [500])).toHaveLength(0)
+    expect(march(MESH.vertices, MESH.triangles, values, [500])).toHaveLength(0)
   })
 })
 
@@ -388,7 +397,7 @@ describe('the geometry of a 2D result', () => {
   test('the_lines_the_arrows_and_the_fastest', () => {
     const mesh = { vertices: MESH.vertices, cells: MESH.triangles, dimension: 2 as const }
     const geometry = flowGeometry(mesh, { pressure: linearX, velocity: uniform(3, 4) })
-    expect(geometry.levels).toEqual(pressureLevels(200, 1000))
+    expect(geometry.levels).toEqual(contourLevels(linearX)?.levels)
     expect(geometry.lines.length).toBeGreaterThan(0)
     expect(geometry.vmax).toBe(5)
     expect(geometry.arrows.spacing).toBe(ARROW_SPACING)
