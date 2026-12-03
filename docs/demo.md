@@ -55,8 +55,10 @@ in 3D. Beside it the viewer shows the run as the viewer shows a stored result ([
 **Variables** selects one or more fields (P1 values at the vertices, interpolated) or values of the
 cells (one per element: the states of the model, its parameters such as `position` from the
 zonation, and `protein`), each in a synchronized panel with its own colormap and range (by default
-over all times computed), with the lines of the veins and the mesh (on at first), the probe under
-the cursor and the time course of a pinned point. While the run goes on, the time bar ends at the
+over all times computed), with the lines of the veins and the mesh (on at first), the pressure
+lines and the flow arrows of the run's perfusion (on at first, [Pressure lines and flow
+arrows](viewer.md#pressure-lines-and-flow-arrows)), the probe under the cursor and the time course
+of a pinned point. While the run goes on, the time bar ends at the
 newest output time and follows it, until you move the slider back; playback loops over the times
 computed so far (the loop toggle beside Play stops it at the last instead). All output times
 stay in the page's memory, at most 1 GB of them: a run which would keep more (many rings and a long

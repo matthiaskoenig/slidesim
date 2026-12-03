@@ -366,7 +366,13 @@ needs `--use-vulkan=swiftshader` too. They compare the pixels of screenshots wit
 linear field at device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell
 values, edges and tags (also across a change of store), a lost device (restored, or not),
 `destroy()`, a change of the device-pixel ratio, and a store of `slidesim run` (skipped without the
-binary). The slide tests (`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts`
+binary). The perfusion's tests (`e2e/flow2d.spec.ts`, on `e2e/harness/flow2d.html`) hold the
+pressure lines and flow arrows of the 2D view (`src/gpu/flow2d-overlay.ts`, their geometry by
+`flow2d.ts` on a worker, `flow2d.worker.ts`) to the CPU's geometry: a linear pressure drawn as
+straight lines evenly spaced where its levels are, a uniform velocity as parallel equal arrows
+along it, none for a velocity of zero, the arrows thinned as the view zooms out, the lines and
+arrows of a slice at the CPU's, and nothing moved with them off. The slide tests
+(`e2e/slide.spec.ts`) use synthetic pyramids of `scripts/fixture-slide.ts`
 in both layouts: marks at known micrometres under mesh vertices at the corners of a slide-sized
 scene, at every level, within 0.15 device px; the pixels across tile borders equal to the source
 pixels, their means, and the apron's share; the requests of only the visible tiles; brightness,
