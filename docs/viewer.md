@@ -342,10 +342,10 @@ convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the
   which walks through the tetrahedra from each grid point to the next and along each arrow to the
   border; once per plane of the clip and layout: moving the clip finds those of its plane,
   turning or zooming the view finds none. While a newer plane is sliced, the plane drawn keeps its
-  arrows. On 10^6 tetrahedra the first arrows of a mesh take about 0.9 s (the worker's copy of
+  arrows. On 10^6 tetrahedra the first arrows of a mesh take 0.4 to 0.9 s (the worker's copy of
   the mesh and its neighbours); turning with them on keeps its frame time (about 10 ms on an
   integrated GPU, Intel UHD 770, as without them; the gate is 16 ms), and a move of the clip with
-  them is drawn in about 37 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
+  them is drawn in 37 to 48 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it

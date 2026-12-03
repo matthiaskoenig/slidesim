@@ -396,13 +396,20 @@ test.describe('the flow arrows', () => {
       await expect(legend).toHaveAttribute('data-layout', 'volume')
       await expect(legend).toContainText(/One every [\d.]+\u00a0µm in the volume/)
 
-      // from the side, level (z upwards), the clip keeping z below 300: nothing above the plane
+      // from the side, level (z upwards), the clip keeping z below 300: nothing above the plane;
+      // the iso mode's boundary see-through at opacity 0, which hides the arrows inside it else
       const side = `&cam=${SIDE}&mode=${mode}`
-      await open(page, 'alongx', side)
-      await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+      const openSide = async (query: string) => {
+        await open(page, 'alongx', query)
+        await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+        if (mode === 'iso') {
+          await page.getByRole('slider', { name: 'Opacity', exact: true }).fill('0')
+          await expect(view).toHaveAttribute('data-look', / opacity:0 /)
+        }
+      }
+      await openSide(side)
       const off = await shot(page)
-      await open(page, 'alongx', `${side}&arrows=1`)
-      await expect(view).toHaveAttribute('data-mode', mode, { timeout: 20_000 })
+      await openSide(`${side}&arrows=1`)
       await arrowsDrawn(page, 'some')
       const on = await shot(page)
       const mask = differ(on, off)
