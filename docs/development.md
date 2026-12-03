@@ -362,9 +362,11 @@ implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
 --use-vulkan=swiftshader` (`playwright.config.ts`). Without the last three, the first frame
 presented to a canvas ends the GPU instance. A machine with a GPU needs only
 `--use-angle=swiftshader` and `--enable-features=Vulkan`; one without a GPU, such as a CI runner,
-needs `--use-vulkan=swiftshader` too. They compare the pixels of screenshots with the colormap: a
-linear field at device-pixel ratios 1 and 2 and with a range narrower than its values, flat cell
-values, edges and tags (also across a change of store), a lost device (restored, or not),
+needs `--use-vulkan=swiftshader` too. The dev server listens on port 5181, or on the one
+`SLIDESIM_VIEWER_PORT` names: worktrees that run their tests at the same time each set a port of
+their own (a taken port fails the run, it never tests another worktree's pages). The tests compare
+the pixels of screenshots with the colormap: a linear field at device-pixel ratios 1 and 2 and
+with a range narrower than its values, flat cell values, edges and tags (also across a change of store), a lost device (restored, or not),
 `destroy()`, a change of the device-pixel ratio, and a store of `slidesim run` (skipped without the
 binary). The perfusion's tests (`e2e/flow2d.spec.ts`, on `e2e/harness/flow2d.html`) hold the
 pressure lines and flow arrows of the 2D view (`src/gpu/flow2d-overlay.ts`, their geometry by
