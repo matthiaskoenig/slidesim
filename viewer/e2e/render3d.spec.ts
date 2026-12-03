@@ -1341,6 +1341,48 @@ test.describe('the 3D renderer: iso-surfaces', () => {
     expect(diff(rgb(png, 400.5, 300.5), colour(312.5))).toBeLessThanOrEqual(2)
   })
 
+  test('the frames go on while the table of the average is made', async ({ page }) => {
+    // the worker of the average's table held until the test lets it go
+    let release = () => undefined as void
+    const held = new Promise<void>((done) => {
+      release = done
+    })
+    await page.route(/average\.worker/, async (route) => {
+      await held
+      await route.continue()
+    })
+    await open(page)
+    await values(page, 'element', element(fz))
+    await clip(page, { axis: 2, position: L / 2 }, OFF)
+    await look(page, DOWN)
+    await opacity(page, 0)
+    const frames = () =>
+      page.evaluate(async () => {
+        const path = '/src/gpu3d/renderer3d.ts'
+        const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+        return module.renderer3dStats().frames
+      })
+    // the iso mode asked for: its draw waits for the table, the frames of a turn do not
+    await page.evaluate(() => {
+      Object.assign(window, { isoMode: window.harness3d.mode('iso', [312.5]) })
+    })
+    const before = await frames()
+    await page.evaluate(
+      (o) => {
+        void window.harness3d.look(o)
+      },
+      defaultOrbit(BOX, 800 / 600),
+    )
+    await expect.poll(frames).toBeGreaterThan(before)
+    // the table there: the iso-surfaces drawn
+    release()
+    await page.evaluate(() => (window as unknown as { isoMode: Promise<void> }).isoMode)
+    await look(page, DOWN)
+    await opacity(page, 0)
+    const at = await pick(page, [400.5, 300.5])
+    expect(Math.abs((at?.[2] ?? NaN) - 312.5)).toBeLessThanOrEqual(pixelUm(DISTANCE))
+  })
+
   /** The pixels of `a` and `b` which differ, of those whose 3 x 3 neighbours are not the page. */
   function differInside(a: PNG, b: PNG): number {
     let n = 0

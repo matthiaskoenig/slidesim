@@ -119,6 +119,8 @@ export function vertexTableInWorker(mesh: Pick<Mesh, 'vertices' | 'cells'>): Pro
       resolve(e.data)
     }
     worker.onerror = (e) => {
+      // handled here: not an error of the page
+      e.preventDefault()
       worker.terminate()
       reject(new Error(e.message || 'the worker of the vertex table failed'))
     }
@@ -174,7 +176,9 @@ export class AverageExtents {
       else request?.reject(new Error(e.data.error))
     }
     worker.onerror = (e) => {
-      // a worker which fails is made again for the next request
+      // a worker which fails is made again for the next request (handled: not an error of the
+      // page)
+      e.preventDefault()
       worker.terminate()
       if (this.worker === worker) this.worker = undefined
       this.fail(new Error(e.message || 'the worker of the vertex average failed'))

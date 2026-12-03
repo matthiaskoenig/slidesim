@@ -1948,6 +1948,32 @@ test.describe('the iso mode', () => {
     await expect.poll(() => param(page, 'iso')).toBe('2.9,3.8,4.7')
   })
 
+  test('a failed table of the average leaves the iso-surfaces out, and says why', async ({
+    page,
+  }) => {
+    // the worker of the average's table (and of its spans) fails each request
+    await page.route(/average\.worker/, (route) =>
+      route.fulfill({
+        contentType: 'text/javascript',
+        body: "self.onmessage = () => { throw new Error('no table here') }",
+      }),
+    )
+    await open3d(page, boxUrl, '&vars=protein&mode=iso&iso=1,off,off&clip=off', '3d:off', [
+      'cells:protein',
+    ])
+    await isoDrawn(page, [1])
+    await expect(page.locator('.stage-notices')).toContainText(
+      /The iso-surfaces could not be drawn \(.*no table here\)\./,
+    )
+    // the viewer goes on: the boundary drawn, the camera turns
+    await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'ready')
+    expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
+    await page.locator(CANVAS3D).focus()
+    await page.keyboard.press('ArrowLeft')
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await settled(page)
+  })
+
   test('an edited level stays in units when the range changes', async ({ page }) => {
     await open3d(page, boxUrl, '&mode=iso')
     await isoDrawn(page, [0.9, 1.8, 2.7])

@@ -32,9 +32,11 @@
 // level's colour times the light (iso-draw.ts), under the boundary surface drawn after them as a
 // see-through shell (the opacity), without the cut face; the clip cuts both. Cell values are
 // averaged to the vertices first (average-pass.ts, by the mesh's table, made on a worker once and
-// shared by the renderers of the mesh as the slicer is). A
-// frame of the iso mode is drawn once the extraction of its values and levels has settled. Its
-// picks land on what the pixel shows: an iso-surface seen through the shell, else the shell.
+// shared by the renderers of the mesh as the slicer is). A frame of the iso mode is drawn once
+// the extraction of its values and levels has settled; while the table is made, frames without
+// the iso-surfaces are drawn in its place (they serve no `draw()`). Its picks land on what the
+// pixel shows: an iso-surface seen through the shell, else the shell. An extraction or a table
+// which fails leaves the iso-surfaces out, and `notices()` says why.
 import { colormaps, type ColormapName } from '../gpu/colormap'
 import {
   canvasFormat,
@@ -301,6 +303,8 @@ interface Gpu {
         average?: GpuVertexAverage | undefined
         /** The mesh whose table of the average this holds a share of (asked for once). */
         tabled?: Mesh | undefined
+        /** The extraction asked for last waits for that table: frames are drawn without it. */
+        tabling?: boolean
         asked: number
         settled: number
         empty: boolean
@@ -337,6 +341,8 @@ class WebGPURenderer3d implements Renderer3d {
   private iso: number[] = []
   /** The extraction settled last asked for more triangles than the device holds. */
   private isoTruncated = false
+  /** Why the iso-surfaces could not be drawn (an extraction or the average's table failed). */
+  private isoFailure = ''
   private colormap: ColormapName = 'viridis'
   private range: [number, number] = [0, 1]
   private opacity = 1
@@ -393,6 +399,7 @@ class WebGPURenderer3d implements Renderer3d {
     this.camera = defaultOrbit(box, this.size.deviceWidth / this.size.deviceHeight)
     this.values = undefined
     this.isoTruncated = false
+    this.isoFailure = ''
     this.tags = this.tags.filter((name) => hasTag(mesh, name))
     this.tell()
     if (this.gpu) this.uploadMesh(this.gpu)
@@ -471,6 +478,7 @@ class WebGPURenderer3d implements Renderer3d {
     if (mode === 'volume') throw new Error('the volume mode is not drawn yet')
     this.mode = mode
     this.isoTruncated = false
+    this.isoFailure = ''
     this.tell()
     if (this.gpu) this.uploadIso(this.gpu)
   }
@@ -661,12 +669,13 @@ class WebGPURenderer3d implements Renderer3d {
   /**
    * Extracts the iso-surfaces of the values and levels now (in the iso mode): cell values
    * averaged to the vertices first, once the mesh's table is on the device. The frames wait for
-   * it to settle.
+   * it to settle, but not for the table.
    */
   private extractIso(gpu: Gpu): void {
     const iso = gpu.iso
     if (!iso) return
     const key = ++iso.asked
+    iso.tabling = false
     const inputs = gpu.slice?.colours.inputs
     const values = this.values
     if (!values || !inputs) {
@@ -677,7 +686,8 @@ class WebGPURenderer3d implements Renderer3d {
     let nodal = inputs
     if (values.kind === 'element') {
       if (!iso.average) {
-        // extracted again once the table is there
+        // extracted again once the table is there; the frames meanwhile are drawn without them
+        iso.tabling = true
         this.shareTable(gpu, iso)
         return
       }
@@ -689,18 +699,29 @@ class WebGPURenderer3d implements Renderer3d {
       () => {
         if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
         iso.settled = Math.max(iso.settled, key)
-        if (iso.settled === iso.asked && this.isoTruncated !== iso.pass.truncated) {
+        if (iso.settled === iso.asked) {
           this.isoTruncated = iso.pass.truncated
+          this.isoFailure = ''
           this.tell()
         }
         this.loop.schedule()
       },
       (error: unknown) => {
-        // the frames go on without them
-        if (gpu.iso === iso) settleEmpty(iso)
-        this.loop.workFailed(gpu.device, error, 'The iso-surfaces')
+        this.isoFailed(gpu, iso, error)
       },
     )
+  }
+
+  /**
+   * The iso-surfaces of `iso` could not be made (`error`): the frames go on without them, and
+   * `notices()` says why. On a lost device the restore makes them again.
+   */
+  private isoFailed(gpu: Gpu, iso: NonNullable<Gpu['iso']>, error: unknown): void {
+    if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
+    settleEmpty(iso)
+    this.isoFailure = error instanceof Error ? error.message : String(error)
+    this.tell()
+    this.loop.schedule()
   }
 
   /**
@@ -722,9 +743,9 @@ class WebGPURenderer3d implements Renderer3d {
         if (this.destroyed || this.gpu !== gpu || gpu.iso !== iso) return
         // the frames go on without the iso-surfaces; another extraction asks again
         iso.tabled = undefined
+        iso.tabling = false
         releaseVertexTable(gpu.device, mesh)
-        settleEmpty(iso)
-        this.loop.workFailed(gpu.device, error, 'The average of the cell values')
+        this.isoFailed(gpu, iso, error)
       },
     )
   }
@@ -850,8 +871,12 @@ class WebGPURenderer3d implements Renderer3d {
     let interim = false
     const iso = this.mode === 'iso'
     if (iso) {
-      // the frame of the iso mode waits for its extraction to settle; the clip needs no slice
-      if (gpu.iso && gpu.iso.settled < gpu.iso.asked) return
+      // the frame of the iso mode waits for its extraction to settle (the extraction writes the
+      // buffer the frame draws), but not for the table of the average of cell values (made on a
+      // worker): an interim frame without the iso-surfaces then; the clip needs no slice
+      const pending = gpu.iso && gpu.iso.settled < gpu.iso.asked
+      if (pending && !gpu.iso?.tabling) return
+      interim = !!pending
       at = this.clip.on ? plane : undefined
     } else if (slice && plane && this.clip.on) {
       if (!slice.slicer.isAt(plane)) {
@@ -1173,7 +1198,11 @@ class WebGPURenderer3d implements Renderer3d {
         ? 'The iso-surface is incomplete: it has more triangles than the graphics device holds ' +
           `(${limit.toLocaleString('en')}); those past them are not drawn.`
         : ''
-    const told = [tags, iso].filter(Boolean)
+    const failed =
+      this.mode === 'iso' && this.isoFailure
+        ? `The iso-surfaces could not be drawn (${this.isoFailure}).`
+        : ''
+    const told = [tags, iso, failed].filter(Boolean)
     if (told.join('\n') === this.told.join('\n')) return
     this.told = told
     this.emit('notice')
