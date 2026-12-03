@@ -8,7 +8,9 @@
   canvas (hover, pin) are those of the slice's picture (the plane's two axes, z upwards on a slice
   across x or y: `pictureSign` of slice/plane.ts), which the viewer turns into 3D points
   (`onPlane`); the pinned 3D points are marked where they lie along the slice's axis, faded when
-  off the plane; `sliced` tells how many tetrahedra a slice cut once it is settled.
+  off the plane; `sliced` tells how many tetrahedra a slice cut once it is settled. With the
+  perfusion `flow`, the pressure lines and the flow arrows when asked for, and what the legend
+  says of them once drawn (`flowKey`).
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -16,13 +18,14 @@ import type { ColormapName } from '../gpu/colormap'
 import {
   createRenderer,
   SLIDE_CACHE_BYTES,
+  type FlowKey,
   type Renderer,
   type SlideDisplay,
   type SlideState,
 } from '../gpu/renderer'
 import { formatSlice, inPlane, type SlicePlane } from '../slice/plane'
 import type { SlideSource } from '../source/slide'
-import type { Mesh } from '../source/types'
+import type { Flow, Mesh } from '../source/types'
 import type { CameraLink } from './camera'
 import type { Pin } from './pins'
 import type { MeshValues } from './types'
@@ -53,6 +56,11 @@ const props = defineProps<{
   slideCache?: number
   /** The slice of a 3D mesh (within its bounds). */
   slice?: SlicePlane | undefined
+  /** The perfusion of the mesh; its pressure lines, flow arrows and their opacity. */
+  flow?: Flow | undefined
+  pressureLines?: boolean
+  flowArrows?: boolean
+  arrowOpacity?: number
 }>()
 
 const emit = defineEmits<{
@@ -70,6 +78,8 @@ const emit = defineEmits<{
   slide: [state: SlideState]
   /** The slice of a 3D mesh settled: the tetrahedra it cuts (0: none). */
   sliced: [slots: number]
+  /** What the legend says of the pressure lines and flow arrows drawn (the view's zoom). */
+  flowKey: [key: FlowKey | undefined]
 }>()
 
 const canvas = ref<HTMLCanvasElement>()
@@ -112,8 +122,18 @@ onMounted(async () => {
   renderer.on('lost', () => (lost.value = true))
   renderer.on('restored', () => (lost.value = false))
   // the view follows the canvas's size (a fitted one fits again): so do the markers
-  renderer.on('resize', placeMarkers)
   const r = renderer
+  renderer.on('resize', () => {
+    placeMarkers()
+    // the renderer draws the new size (a fitted view at a new zoom, maybe another level of the
+    // arrows): the legend follows once it is on the screen; a failure is the draw's own to report
+    r.draw().then(
+      () => {
+        if (alive) reportFlow(r)
+      },
+      () => undefined,
+    )
+  })
   renderer.on('slide', () => {
     emit('slide', r.slideState())
   })
@@ -155,6 +175,10 @@ watch(
     props.slideCache,
     props.slice?.axis,
     props.slice?.position,
+    props.flow,
+    props.pressureLines,
+    props.flowArrows,
+    props.arrowOpacity,
   ],
   apply,
 )
@@ -175,8 +199,16 @@ function apply(): void {
   renderer.setSlide(props.slide ?? null)
   if (props.slideDisplay) renderer.setSlideDisplay(props.slideDisplay)
   renderer.setSlideCache(props.slideCache ?? SLIDE_CACHE_BYTES)
+  renderer.setFlow(props.flow)
+  renderer.setPressureLines(props.pressureLines)
+  renderer.setFlowArrows(props.flowArrows)
+  renderer.setArrowOpacity(props.arrowOpacity ?? 1)
   draw()
 }
+
+/** The perfusion drawn last, as `data-flow` tells it (`plines arrows`), and its key's text. */
+const flowDrawn = ref('')
+let keyShown = ''
 
 function draw(): void {
   if (!renderer) return
@@ -192,11 +224,25 @@ function draw(): void {
       if (alive && key === (shownValues?.key ?? '') && range === now && slice === sliceNow()) {
         emit('drawn', key, range, slice)
       }
+      if (alive && renderer) reportFlow(renderer)
     },
     (error: unknown) => {
       emit('error', error instanceof Error ? error.message : String(error))
     },
   )
+}
+
+/** What the renderer drew of the perfusion: its key told when it changed. */
+function reportFlow(r: Renderer): void {
+  const key = props.flow ? r.flowKey() : undefined
+  const text = JSON.stringify(key ?? null)
+  if (text !== keyShown) {
+    keyShown = text
+    emit('flowKey', key)
+  }
+  const lines = key && props.pressureLines ? 'plines' : ''
+  const arrows = key && props.flowArrows ? 'arrows' : ''
+  flowDrawn.value = [lines, arrows].filter(Boolean).join(' ')
 }
 
 function placeMarkers(): void {
@@ -383,7 +429,7 @@ function onLeave(event: PointerEvent): void {
 </script>
 
 <template>
-  <div class="mesh-view">
+  <div class="mesh-view" :data-flow="flowDrawn">
     <canvas
       ref="canvas"
       role="img"

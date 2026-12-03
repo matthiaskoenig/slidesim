@@ -1901,7 +1901,11 @@ test.describe('the shell on a store of slidesim run', () => {
             await timeSlider(page).focus()
             await page.keyboard.press('End')
             await drawnAll(page, layers, LOBULE_TIMES.length - 1)
-            const box = await page.locator(CANVAS).first().boundingBox()
+            // the focus of the time bar scrolled the page at 390 px: the canvas back in view, so
+            // that the click lands on it whatever the height of the tool bar above
+            const canvas = page.locator(CANVAS).first()
+            await canvas.scrollIntoViewIfNeeded()
+            const box = await canvas.boundingBox()
             if (!box) throw new Error('no canvas')
             await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.4)
             await expect(page.locator('.course .point')).toHaveCount(

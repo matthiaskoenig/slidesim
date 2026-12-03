@@ -20,7 +20,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { cellIndexOfTriangles, hasTag } from '../gpu/geometry'
-import { SLIDE_CACHE_BYTES, type SlideState } from '../gpu/renderer'
+import { SLIDE_CACHE_BYTES, type FlowKey, type SlideState } from '../gpu/renderer'
 import {
   openSlide,
   shareTiles,
@@ -68,6 +68,8 @@ import {
   timeUnit,
 } from './format'
 import { flowAt } from './flow'
+import FlowLegend from './FlowLegend.vue'
+import { useFlowView } from './flow-view'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
@@ -93,7 +95,7 @@ import {
 } from './pins'
 import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
-import { usePressureLines } from './pressure-lines'
+import { pressureLinesOf } from './pressure-lines'
 import PressureLinesLegend from './PressureLinesLegend.vue'
 import { useSession } from './session'
 import SliceBar from './SliceBar.vue'
@@ -142,8 +144,10 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of each panel (iso.ts: `1.5,,off;,,`); else the default. */
   iso?: string | undefined
-  /** The pressure lines of the 3D view (pressure-lines.ts): `1` on, else off. */
+  /** The perfusion drawn (flow-view.ts): `plines=1`, `arrows=1`, `aop=0.5`. */
   plines?: string | undefined
+  arrows?: string | undefined
+  aop?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -167,8 +171,10 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces: as `iso` takes them (empty: the default). */
   iso: [iso: string]
-  /** The user turned the pressure lines on or off: as `plines` takes them (empty: off). */
+  /** The user switched the pressure lines or the flow arrows, or set the arrows' opacity. */
   plines: [plines: string]
+  arrows: [arrows: string]
+  aop: [aop: string]
 }>()
 
 const source = props.source
@@ -263,22 +269,23 @@ const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : und
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
 const notice3d = ref<Record<string, readonly string[]>>({})
 const is3d = computed(() => view.value === '3d' && !!plane.value)
-// the pressure lines of the 3D view, where the result has a perfusion
-const {
-  on: pressureLines,
-  note: pressureLinesNote,
-  lines: pressureLinesOfSource,
-  choose: choosePressureLines,
-} = usePressureLines(
-  () => props.plines,
-  (text) => {
-    emit('plines', text)
+
+// the perfusion over the view: its pressure lines and flow arrows, the legend's key of them
+const { plines, arrows, aop } = useFlowView(
+  () => props,
+  (name, text) => {
+    if (name === 'plines') emit('plines', text)
+    else if (name === 'arrows') emit('arrows', text)
+    else emit('aop', text)
   },
-  source.flow,
 )
+const flowShown = computed(() => source.flow !== undefined && !is3d.value)
+const flowKey = shallowRef<FlowKey>()
+/** The pressure lines of the result's pressure (none without a perfusion). */
+const pressureLinesOfSource = pressureLinesOf(source.flow)
 /** The pressure lines drawn: in the 3D view, of the result's pressure, while on. */
 const pressureLinesDrawn = computed(() =>
-  is3d.value && pressureLines.value ? pressureLinesOfSource : undefined,
+  is3d.value && plines.value ? pressureLinesOfSource : undefined,
 )
 /** Ends the wait for the surface when the 3D view is left before it is found. */
 let surfaceWanted: AbortController | undefined
@@ -1178,7 +1185,6 @@ const stageErrors = computed(() => {
  */
 const stageNotices = computed(() => [
   ...Object.values(urlNotes.value),
-  ...(pressureLinesNote.value ? [pressureLinesNote.value] : []),
   ...panelNotices.value,
 ])
 /**
@@ -1384,14 +1390,15 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       v-model:brightness="brightness"
       v-model:contrast="contrast"
       v-model:slide-opacity="slideOpacity"
+      v-model:plines="plines"
+      v-model:arrows="arrows"
+      v-model:aop="aop"
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
-      :pressure-lines="pressureLines"
-      :pressure-lines-offered="is3d && pressureLinesOfSource !== undefined"
-      @update:pressure-lines="choosePressureLines"
+      :flow="flowShown"
       @fit="fitView"
     />
     <div
@@ -1462,6 +1469,11 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :slide-display="slideDisplay"
             :slide-cache="slideCache"
             :slice="plane"
+            :flow="source.flow"
+            :pressure-lines="plines"
+            :flow-arrows="arrows"
+            :arrow-opacity="aop"
+            @flow-key="(key) => (flowKey = key)"
             @sliced="(slots) => (sliceSlots = slots)"
             @slide="(state) => onSlide(p.key, state)"
             @hover="(um) => onHover(p.key, um)"
@@ -1540,6 +1552,12 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :steady="isSteady(p.layer)"
           :hint="optionOf(p.key)?.hint"
           @iso="(k, slot) => editIso(p.key, k, slot)"
+        />
+        <FlowLegend
+          v-if="flowShown && flowKey && (plines || arrows)"
+          :flow-key="flowKey"
+          :lines="plines"
+          :arrows="arrows"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">

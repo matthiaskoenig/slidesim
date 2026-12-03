@@ -43,8 +43,12 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
    * the panel's colour range, following it): `1.5,,off;,,`.
    */
   iso?: string
-  /** The pressure lines of the 3D view: `1` on (where the result has a perfusion), else off. */
+  /** The pressure lines of the perfusion (`1`: on), where a result has one, in 2D and 3D. */
   plines?: string
+  /** The flow arrows of the perfusion (`1`: on), likewise. */
+  arrows?: string
+  /** The opacity of the flow arrows, 0 to 1 (else 1). */
+  aop?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo: live mode (`result` and `slide` unused). */
@@ -59,19 +63,19 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 
 /**
  * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice`,
- * `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso`, `plines` and `theme`; `live`, `workers`
- * and `scene`
- * for live mode. It dispatches `open`, with the URL in `detail[0]`, when a store is opened from
- * the viewer's own form, `vars`, with the variables as `vars` takes them in `detail[0]`, when the
- * user changes them, `pins`, with the points as `pins` takes them, when the user pins or removes
- * one, `slice`, with the slice as `slice` takes it, when the user moves the slice of a 3D result,
- * `time`, with the time as `time` takes it, when the user moves the time or pauses, `view`,
- * `mode`, `cam`, `clip`, `side` and `iso`, as those take them, when the user chooses the view,
- * the mode, the clip or its side, moves the camera of the 3D view (`cam` empty: the default view)
- * or sets its iso levels (`iso` also when the mode opening again sets them to the default, and
- * empty when another store forgets them, as `cam`), `plines` when the user turns the pressure
- * lines on or off, and in live mode `scene`, with the scene as `scene` takes it, when the user
- * chooses another.
+ * `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso`, `plines`, `arrows`, `aop` and `theme`;
+ * `live`, `workers` and `scene` for live mode. It dispatches `open`, with the URL in `detail[0]`,
+ * when a store is opened from the viewer's own form, `vars`, with the variables as `vars` takes
+ * them in `detail[0]`, when the user changes them, `pins`, with the points as `pins` takes them,
+ * when the user pins or removes one, `slice`, with the slice as `slice` takes it, when the user
+ * moves the slice of a 3D result, `time`, with the time as `time` takes it, when the user moves
+ * the time or pauses, `view`, `mode`, `cam`, `clip`, `side` and `iso`, as those take them, when
+ * the user chooses the view, the mode, the clip or its side, moves the camera of the 3D view
+ * (`cam` empty: the default view) or sets its iso levels (`iso` also when the mode opening again
+ * sets them to the default, and empty when another store forgets them, as `cam`), `plines`,
+ * `arrows` and `aop`, as those take them, when the user switches the pressure lines or the flow
+ * arrows or sets the arrows' opacity, and in live mode `scene`, with the scene as `scene` takes
+ * it, when the user chooses another.
  */
 export const SlidesimViewerElement = build()
 

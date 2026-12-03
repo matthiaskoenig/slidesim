@@ -12,7 +12,8 @@
     workflow makes with `slidesim run` (scripts/viewer/bundle.sh assembles the folder). Its colour
     scheme and styles are those of every viewer's page, ../page.js and ../page.css. URL
     parameters: `?result=<url>` (another store), `?slide=<url>` (its slide), `?theme=light|dark`
-    and the others of docs/viewer.md.
+    and the others of docs/viewer.md. The example opens with the pressure lines and the flow
+    arrows of its perfusion on (`plines="1" arrows="1"`).
   -->
   <script src="../page.js"></script>
   <link rel="stylesheet" href="../page.css">
@@ -24,7 +25,7 @@
     <h1>Viewer</h1>
     <p>slidesim results in your browser - <a href="../">about the viewer</a></p>
   </header>
-  <slidesim-viewer result="example/result.zarr" vars="S,P" time="960">
+  <slidesim-viewer result="example/result.zarr" vars="S,P" time="960" plines="1" arrows="1">
     <p class="fallback">The viewer did not load. This copy of the site has no viewer build: scripts/viewer/bundle.sh, the page app.</p>
   </slidesim-viewer>
 </body>

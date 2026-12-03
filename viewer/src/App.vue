@@ -2,8 +2,8 @@
   The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y"
   slice="z:150" time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`,
   `?slide=`, `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`,
-  `?cam=`, `?clip=`, `?side=`, `?iso=` and `?plines=`). It opens the result/2 store at `result`
-  and shows it,
+  `?cam=`, `?clip=`, `?side=` and `?iso=`, and of the perfusion, `?plines=`, `?arrows=` and
+  `?aop=`). It opens the result/2 store at `result` and shows it,
   a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
   store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
   lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
@@ -48,8 +48,10 @@ const props = defineProps<{
   side?: string
   /** The levels of the iso-surfaces of the 3D view's panels (iso.ts: `1.5,,off;,,`). */
   iso?: string
-  /** The pressure lines of the 3D view: `1` on (ui/pressure-lines.ts). */
+  /** The perfusion: the pressure lines (`1`: on), the flow arrows (`1`), their opacity (0 to 1). */
   plines?: string
+  arrows?: string
+  aop?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo (`./` on its page): live mode. */
@@ -86,8 +88,10 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces, as `iso` takes them. */
   iso: [iso: string]
-  /** The user turned the pressure lines on or off, as `plines` takes them (empty: off). */
+  /** The user switched the pressure lines or the flow arrows, or set the arrows' opacity. */
   plines: [plines: string]
+  arrows: [arrows: string]
+  aop: [aop: string]
   /** Live mode: the user chose another scene, as `scene` takes it (empty: the 2D lobule). */
   scene: [scene: string]
 }>()
@@ -190,15 +194,33 @@ function onIso(next: string): void {
   iso.value = next
   emit('iso', next)
 }
-/** The pressure lines now: kept when another store opens (shown where it has a perfusion). */
+/** The perfusion drawn: kept as stores open and runs start. */
 const plines = ref(props.plines)
+const arrows = ref(props.arrows)
+const aop = ref(props.aop)
 watch(
   () => props.plines,
   (next) => (plines.value = next),
 )
+watch(
+  () => props.arrows,
+  (next) => (arrows.value = next),
+)
+watch(
+  () => props.aop,
+  (next) => (aop.value = next),
+)
 function onPlines(next: string): void {
   plines.value = next
   emit('plines', next)
+}
+function onArrows(next: string): void {
+  arrows.value = next
+  emit('arrows', next)
+}
+function onAop(next: string): void {
+  aop.value = next
+  emit('aop', next)
 }
 
 const url = ref(props.result ?? '')
@@ -343,6 +365,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :side="side"
       :iso="iso"
       :plines="plines"
+      :arrows="arrows"
+      :aop="aop"
       @scene="(next) => emit('scene', next)"
       @vars="onVars"
       @pins="onPins"
@@ -354,6 +378,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @side="onSide"
       @iso="onIso"
       @plines="onPlines"
+      @arrows="onArrows"
+      @aop="onAop"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />
@@ -373,6 +399,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :side="side"
       :iso="iso"
       :plines="plines"
+      :arrows="arrows"
+      :aop="aop"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
@@ -384,6 +412,8 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @side="onSide"
       @iso="onIso"
       @plines="onPlines"
+      @arrows="onArrows"
+      @aop="onAop"
       @status="(s) => (status = s)"
       @error="fail"
     />

@@ -34,8 +34,10 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of the 3D view's panels (iso.ts). */
   iso?: string | undefined
-  /** The pressure lines of the 3D view (pressure-lines.ts: `1` on). */
+  /** The perfusion drawn (flow-view.ts): the pressure lines, the flow arrows, their opacity. */
   plines?: string | undefined
+  arrows?: string | undefined
+  aop?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -56,7 +58,10 @@ const emit = defineEmits<{
   clip: [clip: string]
   side: [side: string]
   iso: [iso: string]
+  /** The user switched the pressure lines or the flow arrows, or set the arrows' opacity. */
   plines: [plines: string]
+  arrows: [arrows: string]
+  aop: [aop: string]
   /** The user chose another scene: as `?scene=` takes it, empty for the 2D lobule. */
   scene: [scene: string]
 }>()
@@ -123,6 +128,8 @@ onBeforeUnmount(() => {
         :side="side"
         :iso="iso"
         :plines="plines"
+        :arrows="arrows"
+        :aop="aop"
         @vars="(v) => emit('vars', v)"
         @pins="(p) => emit('pins', p)"
         @slice="(s) => emit('slice', s)"
@@ -133,6 +140,8 @@ onBeforeUnmount(() => {
         @side="(s) => emit('side', s)"
         @iso="(s) => emit('iso', s)"
         @plines="(s) => emit('plines', s)"
+        @arrows="(s) => emit('arrows', s)"
+        @aop="(s) => emit('aop', s)"
         @status="(s) => emit('status', s)"
         @error="(message) => (viewError = message)"
       />

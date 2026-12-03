@@ -1,5 +1,6 @@
 // The renderer of a canvas: the slide under the mesh, the mesh coloured by nodal or cell values,
-// its edges and the outlines of its tags, in that order, under the view's pan and zoom. It keeps
+// its edges, the pressure lines, the outlines of its tags and the flow arrows (the last two of a
+// perfusion: flow2d-overlay.ts), in that order, under the view's pan and zoom. It keeps
 // what it draws on the CPU, so that a lost device (a driver reset, a background tab) is recreated
 // and drawn again without the caller doing anything; the slide's tiles then load again. 4x
 // multisampling smooths the mesh's border and the lines.
@@ -20,7 +21,7 @@ import {
   type GpuSlicer,
 } from '../slice/gpu-slice'
 import type { SlideSource } from '../source/slide'
-import type { Mesh } from '../source/types'
+import type { Flow, Mesh } from '../source/types'
 import { colormaps, type ColormapName } from './colormap'
 import {
   canvasFormat,
@@ -32,6 +33,7 @@ import {
   watchSize,
   WebGPUUnavailableError,
 } from './device'
+import { FlowOverlay, type FlowKey } from './flow2d-overlay'
 import { FrameLoop } from './frame-loop'
 import { bounds, hasTag, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
@@ -96,6 +98,16 @@ export interface Renderer {
   /** Whether the mesh edges are drawn. */
   setEdges(on: boolean): void
   /**
+   * The perfusion (flow2d-overlay.ts): the steady flow of the mesh, or none; whether its pressure
+   * lines and its flow arrows are drawn, and the arrows' opacity. A draw resolves once the lines
+   * and arrows asked for are drawn; `flowKey` is what the legend says of them at the view's zoom.
+   */
+  setFlow(flow: Flow | undefined): void
+  setPressureLines(on: boolean): void
+  setFlowArrows(on: boolean): void
+  setArrowOpacity(opacity: number): void
+  flowKey(): FlowKey | undefined
+  /**
    * The tags whose outlines are drawn (names of `mesh.tags` and `mesh.facets`), in `style.ts`
    * `tagColour`.
    */
@@ -117,6 +129,7 @@ export interface Renderer {
 }
 
 export { WebGPUUnavailableError }
+export type { FlowKey }
 
 /** The bytes of the slide's tiles kept on the GPU (more while the view shows more). */
 export const SLIDE_CACHE_BYTES = 256 * 2 ** 20
@@ -222,6 +235,16 @@ class WebGPURenderer implements Renderer {
     },
   })
   private unwatch: (() => void) | undefined
+  /** The pressure lines and flow arrows. */
+  private readonly flow = new FlowOverlay({
+    schedule: () => {
+      if (!this.destroyed) this.loop.schedule()
+    },
+    failed: (error) => {
+      if (this.gpu)
+        this.loop.workFailed(this.gpu.device, error, 'The pressure lines and flow arrows')
+    },
+  })
 
   constructor(private readonly context: GPUCanvasContext) {}
 
@@ -247,6 +270,8 @@ class WebGPURenderer implements Renderer {
     this.outlines.clear()
     this.values = undefined
     this.tags = this.tags.filter((name) => hasTag(mesh, name))
+    this.flow.setMesh(mesh)
+    this.flow.setPlane(this.plane)
     if (this.gpu) this.uploadMesh(this.gpu)
   }
 
@@ -255,6 +280,7 @@ class WebGPURenderer implements Renderer {
     if (!box) throw new Error('a slice is of a 3D mesh')
     const axis = this.plane?.axis
     this.plane = { axis: plane.axis, position: plane.position }
+    this.flow.setPlane(this.plane)
     if (plane.axis !== axis) this.view.setBounds(planeBounds(box, plane.axis))
   }
 
@@ -357,6 +383,26 @@ class WebGPURenderer implements Renderer {
     if (this.gpu) this.uploadLines(this.gpu)
   }
 
+  setFlow(flow: Flow | undefined): void {
+    this.flow.setFlow(flow)
+  }
+
+  setPressureLines(on: boolean): void {
+    this.flow.setPressureLines(on)
+  }
+
+  setFlowArrows(on: boolean): void {
+    this.flow.setFlowArrows(on)
+  }
+
+  setArrowOpacity(opacity: number): void {
+    this.flow.setArrowOpacity(opacity)
+  }
+
+  flowKey(): FlowKey | undefined {
+    return this.flow.key(this.view)
+  }
+
   draw(): Promise<void> {
     return this.loop.draw()
   }
@@ -375,6 +421,7 @@ class WebGPURenderer implements Renderer {
     this.gpu = undefined
     this.context.unconfigure()
     if (gpu) destroyGpu(gpu)
+    this.flow.destroy()
     // the device itself is the page's: the last renderer to go destroys it
     releaseDevice()
   }
@@ -399,6 +446,7 @@ class WebGPURenderer implements Renderer {
     this.cached = this.slide
     this.shown.clear()
     gpu.mesh.setColormap(colormaps[this.colormap])
+    this.flow.build(device, gpu.lines, format, SAMPLES)
     this.gpu = gpu
     this.uploadMesh(gpu)
   }
@@ -604,6 +652,8 @@ class WebGPURenderer implements Renderer {
       this.settled = { plane, slots: slice.slicer.slots }
       this.emit('sliced')
     }
+    // the lines and arrows asked for are drawn once made
+    if (this.flow.waiting()) interim = true
     // the draws asked for are of the plane asked for: an interim frame resolves none
     const done = interim ? [] : this.loop.take()
     // far from the origin, the vertices are uploaded again relative to the view (view.ts); a
@@ -651,11 +701,15 @@ class WebGPURenderer implements Renderer {
     }
     gpu.mesh.encode(pass, view, this.opacity)
     gpu.edges?.encode(pass, 0, view, viewport, dpr)
+    // the lines and arrows of the picture shown: on a slice, of the plane the slicer drew
+    this.flow.setShown(slice ? slice.slicer.drawable() : undefined)
+    this.flow.encodeLines(pass, this.view, viewport, dpr)
     const tags = this.tags.flatMap((name) => gpu.tags.get(name) ?? [])
     const styles = Math.max(0, ...tags.map((layer) => layer.styles))
     for (let index = 0; index < styles; index++) {
       for (const layer of tags) layer.encode(pass, index, view, viewport, dpr)
     }
+    this.flow.encodeArrows(pass, this.view, viewport, dpr)
     pass.end()
     gpu.device.queue.submit([encoder.finish()])
     void this.loop.submitted(gpu.device, done)

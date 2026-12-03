@@ -29,9 +29,12 @@ The page's element names that view, and a link to the page with [URL
 parameters](#url-parameters) shows another one of the example:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960">
+<slidesim-viewer result="example/result.zarr" vars="S,P" time="960" plines="1" arrows="1">
 </slidesim-viewer>
 ```
+
+The example's perfusion is drawn over it: its pressure lines and flow arrows
+([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)).
 
 - [`viewer/app/?time=60&vars=S`](viewer/app/index.html?time=60&vars=S): S after one minute, still
   coming in from the portal veins;
@@ -139,7 +142,9 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   were set when another store opens or another live run starts (a fixed range starts again from
   the new store's first frame: its values were those of the other store's).
 - **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
-  and central veins of a lobule), each a toggle.
+  and central veins of a lobule), each a toggle; with a perfusion, the **Pressure lines** and the
+  **Flow arrows**, and the **Arrows opacity** beside them
+  ([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)).
 - **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double
   click fits the scene again. In any panel: the others follow.
 - **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
@@ -192,6 +197,42 @@ It takes the [URL parameters](#url-parameters) of the other pages:
 A store which is still being written (`written` below the number of times, see
 [Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
 viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
+
+## Pressure lines and flow arrows
+
+A result with a perfusion (its steady `flow`: the pressure at the mesh's points, the velocity of
+each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, in every panel:
+
+- **Pressure lines**: the contours of the pressure at round levels of its range over the whole
+  mesh, about ten, a step of 1, 2, 2.5 or 5 times a power of ten apart (a level on a bound of the
+  range left out), as the 3D view draws them, white over a soft dark halo, thinner than the
+  outlines of the tags. They are those of the P1 pressure exactly (marching triangles: a value
+  within a millionth of the span of a level counts as on it, a level through a vertex passes
+  through it exactly, a level along an edge is drawn along it once, a region of one value on a
+  level has no line inside it); on a slice, of the pressure on its plane, at the same levels on
+  every plane. The legend says the step ("Pressure lines every 50 Pa").
+- **Flow arrows**: an arrow of the velocity of the cell at each point of a square grid in µm,
+  10 µm apart (doubled for a scene so large that its box would hold more than 2^18 of them),
+  anchored at the origin, so that the arrows stay where they are as the view moves. Zoomed out, the
+  grid is thinned by powers of two: every second point in each direction, every fourth, and so on,
+  the finest which keeps the arrows at least 24 CSS px apart on the screen; zooming in brings the
+  arrows between them back. An arrow is centred on its point. Its length is a·ln(1 + |v|/v₀) µm of
+  its speed |v|: v₀ a hundredth of the fastest speed of the mesh, a such that the fastest
+  arrow is 0.8 of the spacing of the arrows shown, both in the legend with the colours of the
+  speeds, from 0 to the fastest of the mesh (magma's red to its light yellow), each arrow in a dark
+  halo. An arrow stays inside the mesh: it is at most twice as long as the distance from its point
+  to the mesh's border along it, forwards or backwards, whichever is nearer, so that a point on the
+  border has none. A point of speed 0, or off the mesh, has none. On a slice, an arrow is the
+  velocity's projection on the plane, its direction and its length those of the components in the
+  plane, while its colour is that of the cell's whole speed (the legend says so): a flow across the
+  plane draws a short arrow in the colour of its speed, and a flow straight across it none.
+  **Arrows opacity** fades them.
+
+Their geometry is made off the page's thread once per result (the perfusion does not change with
+time), on a slice once per plane; a draw resolves once they are on the screen. While the slice is
+moved, a frame draws the lines and arrows of the plane it shows, never those of the plane it is
+moving to, as long as their geometry is kept (the last four planes). Off, nothing of them is drawn.
+They are in the URL (`?plines=1`, `?arrows=1`, `?aop=`).
 
 ## 3D results
 
@@ -424,6 +465,11 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
   `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
   that of `?slice=`.
+- `?plines=1` and `?arrows=1`: the pressure lines and the flow arrows of a perfusion on
+  ([Pressure lines and flow arrows](#pressure-lines-and-flow-arrows)), `0` or none off; switching
+  them updates it (`0` once switched off, so that a page whose viewer has them on keeps them off).
+  `?aop=0.5`: the opacity of the arrows, 0 to 1 (1 without it). A result without a perfusion
+  ignores them.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -437,8 +483,9 @@ says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes
-into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=` and
-`?slice=` as well, and on a slab those of the 3D view, not `?time=` (each run starts with the
+into the URL, so that a reload or a link shows it again. The live page takes `?vars=`, `?pins=`,
+`?slice=`, `?plines=`, `?arrows=` and `?aop=` as well (its viewer has the pressure lines and the
+flow arrows on), and on a slab those of the 3D view, not `?time=` (each run starts with the
 variables chosen, the points pinned, the slice and the view, the time courses growing as the
 frames are computed), and has parameters of its own,
 `?scene=slab3d` or `?scene=slab3d150` (the 3D slab of 75 um or of 150 um, [Lobule demo](demo.md)),
@@ -460,23 +507,24 @@ chunks load beside it). A page embeds it as the viewer's page does:
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
 takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side`, `iso` and `plines`, the 3D view (as
-the parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule
-demo's bundle, puts it in live mode, with `workers`, the kernel workers at first. It fires `open`,
-with the URL in `detail[0]`, when a store is opened from its own form, `vars`, with the variables
-in `detail[0]`, when the user changes them (and once at first when `vars` names variables the
-store does not have), `pins`, with the points in `detail[0]` as `pins` takes them (empty: none),
-when the user pins or removes one (and once at first when points of `pins` are dropped), `slice`,
-with the slice in `detail[0]`, when the user moves it (and once at first when `slice` was beyond
-the mesh or no slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user
-moves the time or pauses (and once at first when `time` was no output time: the one shown, or
-empty for none), and `view`, `mode`, `cam`, `clip`, `side`, `iso` and `plines`, each with its
-value in `detail[0]` as its attribute takes it, when the user chooses the view, the mode, the clip
-or its side, moves the camera (`cam` empty: the default view), sets an iso level (`iso` also when
-the mode opening again sets levels to the default) or turns the pressure lines on or off; `cam`
-and `iso` empty also when another store opens (unless the page gives them with it); and once at
-first for a value it does not know (the one shown). Points, slices, times and views the page sets
-are shown without one.
+`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view, `plines`,
+`arrows` and `aop`, the perfusion drawn (as the parameters of the same names take them), and
+`theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live mode, with
+`workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`, when a store
+is opened from its own form, `vars`, with the variables in `detail[0]`, when the user changes them
+(and once at first when `vars` names variables the store does not have), `pins`, with the points
+in `detail[0]` as `pins` takes them (empty: none), when the user pins or removes one (and once at
+first when points of `pins` are dropped), `slice`, with the slice in `detail[0]`, when the user
+moves it (and once at first when `slice` was beyond the mesh or no slice), and `time`, with the
+time in `detail[0]` as `time` takes it, when the user moves the time or pauses (and once at first
+when `time` was no output time: the one shown, or empty for none), and `view`, `mode`, `cam`,
+`clip`, `side`, `iso`, `plines`, `arrows` and `aop`, each with its value in `detail[0]` as its
+attribute takes it, when the user chooses the view, the mode, the clip or its side, moves the
+camera (`cam` empty: the default view), sets an iso level (`iso` also when the mode opening again
+sets levels to the default), switches the pressure lines or the flow arrows or sets the arrows'
+opacity; `cam` and `iso` empty also when another store opens (unless the page gives them with
+it); and once at first for a value it does not know (the one shown). Points, slices, times and
+views the page sets are shown without one.
 The element holds the viewer in an open shadow root: the page's styles do not reach it and its
 styles do not leave it, but for the colours, which it reads from the public tokens of sbmlsim-web
 (`--sbmlsim-bg`, `--sbmlsim-fg`, `--sbmlsim-accent` and the others of `viewer/src/theme.css`), so
