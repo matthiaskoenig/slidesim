@@ -1885,6 +1885,39 @@ test.describe('the iso mode', () => {
     return n
   }
 
+  /**
+   * `shot` is `reference` inside the mesh (`differInside`); else both, the pixels which differ
+   * (red, over the reference in grey) and the page are written to the test's results as
+   * `<name>-*.png`, for a failure on CI to be looked at.
+   */
+  async function expectSameInside(
+    page: Page,
+    testInfo: TestInfo,
+    name: string,
+    shot: PNG,
+    reference: PNG,
+  ): Promise<void> {
+    const n = differInside(shot, reference)
+    if (n > 0) {
+      const diff = new PNG({ width: reference.width, height: reference.height })
+      for (let k = 0; k < diff.data.length; k += 4) {
+        const same = shot.data.subarray(k, k + 3).equals(reference.data.subarray(k, k + 3))
+        const grey = Math.round(
+          ((reference.data[k] ?? 0) + (reference.data[k + 1] ?? 0) + (reference.data[k + 2] ?? 0)) /
+            6,
+        )
+        diff.data.set(same ? [grey, grey, grey, 255] : [255, 0, 0, 255], k)
+      }
+      const write = (suffix: string, png: PNG) =>
+        writeFile(testInfo.outputPath(`${name}-${suffix}.png`), PNG.sync.write(png))
+      await write('reference', reference)
+      await write('shot', shot)
+      await write('diff', diff)
+      await review(page, testInfo, `${name}-page.png`)
+    }
+    expect(n, `pixels inside the mesh unlike the reference (${name}-*.png)`).toBe(0)
+  }
+
   /** The default levels of panel `panel`: 25, 50 and 75 % of its colour range now. */
   async function defaultsOf(page: Page, panel = 0): Promise<number[]> {
     return autoLevels(DEFAULT_ISO, await legendRange(page, panel)) as number[]
@@ -2189,14 +2222,14 @@ test.describe('the iso mode', () => {
     await expect.poll(() => param(page, 'iso')).toBe('1,,off')
   })
 
-  test('the boundary is see-through by the opacity slider', async ({ page }) => {
+  test('the boundary is see-through by the opacity slider', async ({ page }, testInfo) => {
     await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off`, '3d:off')
     const cutaway = await shot3d(page)
     await modeSelect(page).selectOption('iso')
     await isoDrawn(page, [1.65, 3.3, 4.95])
     // opaque, the boundary hides the iso-surfaces: the picture of the cutaway, but for the
     // pixels of its outline, which the edges of its inner side drawn under it may touch
-    expect(differInside(await shot3d(page), cutaway)).toBe(0)
+    await expectSameInside(page, testInfo, 'opaque', await shot3d(page), cutaway)
     await opacitySlider(page).fill('0.5')
     await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
     await expect.poll(async () => differ(await shot3d(page), cutaway)).toBe(true)
