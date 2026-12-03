@@ -111,6 +111,8 @@ export interface GpuSurface {
   edges(): GpuEdges
   /** The edges of the walls inside the mesh, uploaded when first asked for; none without walls. */
   innerEdges(): GpuEdges | undefined
+  /** The boundary's feature edges (boundary.ts `features`), uploaded when first asked for. */
+  features(): GpuEdges
 }
 
 class SharedSurface implements GpuSurface {
@@ -121,6 +123,7 @@ class SharedSurface implements GpuSurface {
   readonly boundary: number
   private boundaryEdges: GpuEdges | undefined
   private wallEdges: GpuEdges | undefined
+  private featureEdges: GpuEdges | undefined
 
   constructor(
     private readonly device: GPUDevice,
@@ -144,8 +147,13 @@ class SharedSurface implements GpuSurface {
     return this.wallEdges
   }
 
+  features(): GpuEdges {
+    this.featureEdges ??= upload(this.device, 'surface features', this.surface.features)
+    return this.featureEdges
+  }
+
   destroy(): void {
-    for (const edges of [this.boundaryEdges, this.wallEdges]) {
+    for (const edges of [this.boundaryEdges, this.wallEdges, this.featureEdges]) {
       edges?.segments.destroy()
       edges?.faces.destroy()
       edges?.sizes.destroy()

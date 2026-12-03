@@ -13,7 +13,11 @@ self.onmessage = (
     surface.triangles,
     surface.cell,
     surface.tags,
-    ...[surface.edges, surface.innerEdges].flatMap((e) => [e.segments, e.faces, e.sizes]),
+    ...[surface.edges, surface.innerEdges, surface.features].flatMap((e) => [
+      e.segments,
+      e.faces,
+      e.sizes,
+    ]),
   ]
   self.postMessage(surface, { transfer: arrays.map((a) => a.buffer) })
 }

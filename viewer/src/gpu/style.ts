@@ -28,6 +28,28 @@ export const HEADLIGHT = { ambient: 0.4, diffuse: 0.6 } as const
  */
 export const WALL_TINT = 0.5
 
+/**
+ * The ink of the volume mode's lines over its see-through cloud: faint, so that the cloud reads
+ * through them.
+ */
+export const VOLUME_INK = 0.3
+
+/**
+ * The outline of the mesh in the volume mode: the boundary's feature edges, a neutral grey which
+ * shows on light and dark pages and on the cloud alike.
+ */
+export const VOLUME_EDGE_STYLE: LineStyle = {
+  colour: [0.5, 0.5, 0.5, VOLUME_INK],
+  width: 1,
+  extend: 0,
+}
+
+/** A tag's cut outline in the volume mode: its colour, faint, without the halo. */
+export function faintTagStyles(name: string, names: readonly string[]): LineStyle[] {
+  const [r, g, b] = tagColour(name, names)
+  return [{ colour: [r / 255, g / 255, b / 255, VOLUME_INK], width: 2, extend: 0 }]
+}
+
 /** The halo of a tag outline, under its colour: it stands out on every colour of a map. */
 const HALO: LineStyle['colour'] = [0.06, 0.06, 0.06, 1]
 

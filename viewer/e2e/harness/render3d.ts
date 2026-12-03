@@ -70,6 +70,11 @@ export interface Harness3d {
   ): Promise<void>
   /** The CSS px of the 2D canvas where each point (um) of its slice across `axis` is drawn. */
   toPx2d(points: Vec3[], axis: 0 | 1 | 2): [number, number][]
+  /**
+   * A second panel of the mesh in the volume mode with the nodal `values` (on a small canvas of
+   * its own), drawn; or, `undefined`, none.
+   */
+  second(values: number[] | undefined): Promise<void>
   /** Loses the device, as a driver reset would (`GPUDevice.destroy()`). */
   loseDevice(): void
   /** Resolves on the 3D renderer's next `restored`. */
@@ -145,6 +150,8 @@ let reference: Renderer | undefined
 let mesh: Mesh | undefined
 let box: Box3 | undefined
 let sliced = 0
+/** The second panel of `second`, and its canvas. */
+let second: { renderer: Renderer3d; canvas: HTMLCanvasElement } | undefined
 
 function ready(): { renderer: Renderer3d; mesh: Mesh; box: Box3 } {
   if (!renderer || !mesh || !box) throw new Error('open a store first')
@@ -315,5 +322,25 @@ window.harness3d = {
   },
   background(kind) {
     document.documentElement.dataset.background = kind
+  },
+  async second(values) {
+    const { mesh } = ready()
+    if (!values) {
+      second?.renderer.destroy()
+      second?.canvas.remove()
+      second = undefined
+      return
+    }
+    if (!second) {
+      const canvas = document.createElement('canvas')
+      canvas.style.width = '200px'
+      canvas.style.height = '150px'
+      document.body.append(canvas)
+      second = { renderer: await createRenderer3d(canvas), canvas }
+      await second.renderer.setMesh(mesh)
+      second.renderer.setMode('volume')
+    }
+    second.renderer.setValues('nodal', Float64Array.from(values))
+    await second.renderer.draw()
   },
 }

@@ -91,6 +91,11 @@ export interface SurfaceFrame {
    * see both sides.
    */
   shell?: boolean | undefined
+  /**
+   * The surface and the cut face drawn into the depth buffer alone, at opacity 0 (the volume
+   * mode: its lines behind them are hidden).
+   */
+  depthOnly?: boolean | undefined
 }
 
 export class SurfacePass {
@@ -271,7 +276,9 @@ export class SurfacePass {
    */
   encode(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
     this.prepare(frame)
-    if (frame.opacity > 0) this.encodeSurface(pass, undefined, frame.shell === true)
+    if (frame.opacity > 0 || frame.depthOnly) {
+      this.encodeSurface(pass, undefined, frame.shell === true)
+    }
   }
 
   /**
@@ -279,7 +286,9 @@ export class SurfacePass {
    * frame: over whatever was drawn before it, as nothing of the kept body is in front of it.
    */
   encodeCutFace(pass: GPURenderPassEncoder, frame: SurfaceFrame): void {
-    if (frame.opacity > 0 && frame.clip?.seen && !frame.shell) this.encodeCut(pass)
+    if ((frame.opacity > 0 || frame.depthOnly) && frame.clip?.seen && !frame.shell) {
+      this.encodeCut(pass)
+    }
   }
 
   /**

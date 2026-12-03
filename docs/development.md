@@ -408,8 +408,10 @@ first) into an r32float 3D texture over the mesh's box (`volume-pass.ts`, agains
 `resample.ts` in `e2e/volume.spec.ts`), on a grid of voxels shared by the panels of the mesh in the
 mode (`shared-volume.ts`, `gridFor` for their number within 256 MiB), and ray marches it per pixel
 (`volume-draw.ts`, `shaders/volume.wgsl`: trilinear by `textureLoad`, missing voxels left out,
-front to back, the clip's kept side only). The camera is an orbit (`orbit.ts`), which the panels share
-(`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
+front to back, the clip's kept side only, its density per diagonal of the mesh's box; at half the
+resolution while the view moves), outlined by the boundary's feature edges (`boundary.ts`
+`featuresOf`) depth-tested against the boundary drawn into the depth buffer alone. The camera is
+an orbit (`orbit.ts`), which the panels share (`src/ui/orbit-link.ts`). `e2e/render3d.spec.ts` drives the renderer on its harness
 page against the 2D renderer's slice and the colormap; `e2e/shell3d.spec.ts` the 3D view in the
 app (the switch, the camera and its URL, the clip, pins, the layout at 1280 and 390 px, and a
 block of 1e5 um: its cut face the field of the plane, a pick on the plane, and the walls of a
@@ -421,9 +423,9 @@ the GPU having done it (`renderer3dStats().frameMs`), on a store of
 `~/results/slidesim/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
 a move of the clip on 10^6 tetrahedra under 100 ms, in the iso mode on 10^6 tetrahedra a change
 of a level and a new time (its values loaded before) under 200 ms each, and in the volume mode on
-10^6 tetrahedra a new time under 500 ms (its values resampled and its cloud drawn); they print a
-turn in the volume mode (on 10^6 tetrahedra and the seven lobules), and all of them at 2e6
-tetrahedra.
+10^6 tetrahedra a new time under 500 ms at opacity 100 % and 5 % (its values resampled and its
+cloud drawn) and a frame of a turn at 5 % under 33 ms, at 2e6 tetrahedra too; they print a turn in
+the volume mode of the seven lobules, and all of them at 2e6 tetrahedra.
 
 ### Live mode
 

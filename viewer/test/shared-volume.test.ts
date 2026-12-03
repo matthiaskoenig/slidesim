@@ -15,10 +15,13 @@ interface Made {
 
 const made: Made[] = []
 let refuse = false
+/** The grids asked for, made or refused. */
+let tries = 0
 
 vi.mock('../src/gpu3d/volume-pass', () => ({
   VolumeGrid: {
     create: (_device: GPUDevice, _slicer: GpuSlicer, grid: [number, number, number]) => {
+      tries++
       if (refuse) return Promise.reject(new Error('not enough GPU memory'))
       const grid1: Made = {
         grid,
@@ -123,6 +126,28 @@ describe('the grid of a mesh shared by its panels', () => {
     expect(made.map((m) => m.grid)).toEqual([gridFor(BOX, VOLUME_BUDGET, 2)])
     expect(a.told).toEqual([made[0]])
     leaveA()
+    leaveB()
+    await settled()
+  })
+
+  it('a panel joining at the number of a refused grid is told at once', async () => {
+    made.length = 0
+    refuse = true
+    const mesh = {} as Mesh
+    const a = member()
+    const leaveA = joinVolume(device, mesh, slicer, undefined, a.is)
+    await settled()
+    expect(a.errors).toHaveLength(1)
+    const before = tries
+    // one leaves, another joins: as many panels as were refused, not tried again
+    leaveA()
+    const b = member()
+    const leaveB = joinVolume(device, mesh, slicer, undefined, b.is)
+    await settled()
+    expect(tries).toBe(before)
+    expect(b.errors).toHaveLength(1)
+    expect(b.told).toEqual([])
+    refuse = false
     leaveB()
     await settled()
   })

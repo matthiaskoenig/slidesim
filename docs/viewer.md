@@ -264,20 +264,24 @@ surface). The clip cuts the iso-surfaces as it cuts the boundary; there is no cu
   incomplete.
 
 **Volume**, the third mode, draws each panel's variable as a see-through cloud through the whole
-mesh, and nothing else: no boundary surface, no cut face and no lines (the **Lines** of the
-toolbar keep their choices, disabled, for the other modes). The cloud is the picture; its outer
-part is the field at the boundary, and a surface over it would tint every pixel of it, so that its
-colours would no longer be the legend's.
+mesh, outlined by faint lines: the boundary's feature edges (where its faces meet at more than
+30 degrees, as a box's or a prism's edges, and its borders) with **Edges**, and the walls' cuts by
+the plane of the clip with their checkboxes, both hidden behind the boundary and the cut face. The
+boundary itself and the cut face are not drawn: the cloud is the picture, and a surface over it
+would tint every pixel of it, so that its colours would no longer be the legend's.
 
-- **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and an
-  opacity which grows with its place t in the colour range, 0 at the range's low end and below it,
-  t^2 times **Opacity** per voxel's length above it, compounded along the line of sight from the
-  front: the low values are clear, the high ones dense. At 100 % the cloud is dense where the
-  values are high and the front of it hides much of what lies behind; lower, it shows deeper.
-  When a panel's values all lie at or below the low end of its range, nothing is drawn and the
-  note over the panels says why: "No cloud of S at 0 s: its values lie at or below 0.00 mM, the
-  low end of the colour range."
-- **The clip** cuts the cloud: only the part it keeps is drawn, and moving the plane moves the cut.
+- **The cloud.** A point of the cloud has the colour of its value in the colormap (unlit), and a
+  density which grows with its place t in the colour range, none at the range's low end and below
+  it, t^2 times **Opacity** above it, absorbed along the line of sight from the front: the low
+  values are clear, the high ones dense. The density is relative to the mesh's size: at 100 %,
+  light crossing the whole box (its diagonal) through the highest values keeps e^-8, through
+  values half way up the range e^-2, so that the cloud reads through its whole depth, whatever the
+  mesh's size or the grid. At the mesh's border it fades out over a voxel. When a panel's values
+  all lie at or below the low end of its range, no cloud is drawn and the note over the panels
+  says why: "No cloud of S at 0 s: its values lie at or below 0.00 mM, the low end of the colour
+  range."
+- **The clip** cuts the cloud: only the part it keeps is drawn, and moving the plane moves the cut;
+  the walls' cuts on the plane and the feature edges which end at it show where it lies.
 - **Cell values** are averaged to the vertices first, as for the iso-surfaces, and the legend says
   so ("Averaged to the vertices for the volume").
 - **Points.** A click pins the point where the cloud under the pixel reaches half its opacity
@@ -287,10 +291,13 @@ colours would no longer be the legend's.
   follows the box's aspect (a thin slab is a thin grid) and is as fine as the GPU memory of the
   volume allows: at most 256 MiB with the frame's own buffers, about 25 million voxels for one
   panel (293^3 for a cube, 2.5 um for the seven lobules), shared by the panels, each of which adds a
-  value per voxel (16.8 million voxels for two panels). The cloud is drawn by marching the line of
-  sight of each pixel through it in steps of half a voxel: turning the seven lobules draws a frame
-  in about 14 ms on an integrated GPU (Intel UHD 770), whatever the opacity; a thick volume seen
-  through at a low opacity takes longer, about 0.2 s a frame for a cube of 293^3 voxels at 5 %.
+  value per voxel (16.8 million voxels for two panels). When the GPU cannot hold it, the note says
+  so and the panels are drawn without the cloud.
+- **Turning.** The cloud is drawn by marching the line of sight of each pixel through the grid in
+  steps of half a voxel (at most 512 a line). While the view moves (turned, zoomed, or the opacity
+  dragged) it is drawn at half the resolution with steps of 2 voxels, and in full once it rests
+  for 150 ms: a frame of a turn of 10^6 or 2e6 tetrahedra takes about 11 ms on an integrated GPU
+  (Intel UHD 770; the gate is 33 ms), the seven lobules about 9 ms.
 
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
@@ -300,7 +307,7 @@ slice of the plane, shared with the 2D view. Turning the view draws a frame of t
 move of the clip on 10^6 tetrahedra is drawn in about 30 ms (the gate is 100 ms). The iso-surfaces
 are found on the GPU (marching tetrahedra, all levels in one pass): a change of a level, or a new
 time, on 10^6 tetrahedra is drawn in about 33 ms (the gate is 200 ms). In the volume mode a new
-time on 10^6 tetrahedra is resampled and drawn in about 50 ms (the gate is 500 ms).
+time on 10^6 tetrahedra is resampled and drawn in about 65 ms (the gate is 500 ms).
 These are the gates of `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
 
 ## URL parameters

@@ -16,12 +16,13 @@
 // - in the iso mode on 10^6 tetrahedra: a change of an iso level, and a new time (its values
 //   loaded once before), drawn within 200 ms, from the input to the frame of the iso-surfaces on
 //   the screen;
-// - in the volume mode on 10^6 tetrahedra: a new time (its values loaded once before) drawn
-//   within 500 ms, from the input to the frame of its cloud on the screen (the values resampled
-//   into the texture and ray marched); turning printed, not gated, there and on the seven
-//   lobules;
+// - in the volume mode on 10^6 tetrahedra, at opacity 100 % and 5 %: a new time (its values
+//   loaded once before) drawn within 500 ms, from the input to the frame of its cloud on the
+//   screen (the values resampled into the texture and ray marched); a frame of a turn at 5 %
+//   (each ray through the whole box; the coarse frames of a moving view) within 33 ms, also at
+//   2e6; turning the seven lobules in the volume mode printed;
 // - 2e6 tetrahedra (n = 70: 2,058,000): turning, the clip, the iso and the volume mode, printed,
-//   not gated.
+//   but the volume's turn.
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -47,6 +48,8 @@ const ISO_CHANGES = 15
 const ISO_GATE_MS = 200
 /** The gate on the median of the volume mode's new times, ms. */
 const VOLUME_GATE_MS = 500
+/** The gate on the median frame of a turn of the volume at 5 % opacity (a moving view), ms. */
+const VOLUME_TURN_GATE_MS = 33
 /** Cubes per side of the boxes: 10^6 and 2e6 tetrahedra. */
 const MILLION = 55
 const TWO_MILLION = 70
@@ -272,12 +275,13 @@ function stepTime(page: Page): Promise<number[]> {
       await drawn
       return performance.now() - start
     }
-    // the values of both times loaded once
-    await to(1)
-    await to(0)
+    // the values of both times loaded once, from whichever is shown
+    const other = () => 1 - Number(slider.value)
+    await to(other())
+    await to(other())
     const out: number[] = []
     for (let k = 0; k < changes; k++) {
-      out.push(await to((k + 1) % 2))
+      out.push(await to(other()))
       await new Promise((r) => setTimeout(r, 50))
     }
     return out
@@ -384,7 +388,37 @@ test('iso level change and new time at 10^6 tets < 200 ms', async ({ baseURL }) 
   }
 })
 
-test('volume new time at 10^6 tets < 500 ms', async ({ baseURL }) => {
+/**
+ * In the volume mode at full opacity and thin (5 %: each ray through the whole box, no early
+ * end): a new time (`stepTime`) and a turn, each printed; the medians, ms.
+ */
+async function volumeTimes(
+  page: Page,
+  what: string,
+): Promise<{ times: number[]; turns: number[] }> {
+  const times: number[] = []
+  const turns: number[] = []
+  for (const opacity of ['1', '0.05']) {
+    await page.getByLabel('Opacity').fill(opacity)
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+      'data-look',
+      new RegExp(` opacity:${opacity} `),
+    )
+    const time = summary(await stepTime(page))
+    console.log(`volume new time at opacity ${opacity} on ${what}: ${time.text}`)
+    const turned = await turn(page)
+    console.log(
+      `turning in the volume mode at opacity ${opacity} on ${what}: ` +
+        `${summary(turned.frames).text}; animation frames every ` +
+        summary(turned.intervals).text,
+    )
+    times.push(time.median)
+    turns.push(summary(turned.frames).median)
+  }
+  return { times, turns }
+}
+
+test('volume new time at 10^6 tets < 500 ms, turning at 5 % < 33 ms', async ({ baseURL }) => {
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
@@ -392,30 +426,17 @@ test('volume new time at 10^6 tets < 500 ms', async ({ baseURL }) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await openVolume(page, base, MILLION)
     const what = `${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
-    const time = summary(await stepTime(page))
-    console.log(`volume new time on ${what}: ${time.text}`)
-    // at full opacity, and thin (each ray through the whole box: no early end)
-    for (const opacity of ['1', '0.05']) {
-      await page.getByLabel('Opacity').fill(opacity)
-      await expect(page.locator('.mesh-view3d')).toHaveAttribute(
-        'data-look',
-        new RegExp(` opacity:${opacity} `),
-      )
-      const turned = await turn(page)
-      console.log(
-        `turning in the volume mode at opacity ${opacity} on ${what}: ` +
-          `${summary(turned.frames).text}; animation frames every ` +
-          `${summary(turned.intervals).text}, not gated`,
-      )
-    }
-    if (hardware) expect(time.median).toBeLessThan(VOLUME_GATE_MS)
-    else notGated(VOLUME_GATE_MS)
+    const { times, turns } = await volumeTimes(page, what)
+    if (hardware) {
+      for (const time of times) expect(time).toBeLessThan(VOLUME_GATE_MS)
+      expect(turns.at(-1)).toBeLessThan(VOLUME_TURN_GATE_MS)
+    } else notGated(VOLUME_GATE_MS)
   } finally {
     await browser.close()
   }
 })
 
-test('2e6 reported', async ({ baseURL }) => {
+test('2e6 reported, turning the volume at 5 % < 33 ms', async ({ baseURL }) => {
   test.setTimeout(600_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
@@ -439,12 +460,9 @@ test('2e6 reported', async ({ baseURL }) => {
     await iso.close()
     const volume = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await openVolume(volume, base, TWO_MILLION)
-    console.log(`volume new time on ${what}: ${summary(await stepTime(volume)).text}, not gated`)
-    const cloud = await turn(volume)
-    console.log(
-      `turning in the volume mode on ${what}: ${summary(cloud.frames).text}; animation frames ` +
-        `every ${summary(cloud.intervals).text}, not gated`,
-    )
+    // the new times printed, the turn of the thin cloud gated
+    const { turns } = await volumeTimes(volume, what)
+    if (hardware) expect(turns.at(-1)).toBeLessThan(VOLUME_TURN_GATE_MS)
   } finally {
     await browser.close()
   }

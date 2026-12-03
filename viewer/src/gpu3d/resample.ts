@@ -17,6 +17,14 @@
 import type { Mesh } from '../source/types'
 import { box3, type Box3 } from '../slice/plane'
 
+/**
+ * The density of the cloud of the highest value at full opacity, per diagonal of the mesh's box
+ * (volume-draw.ts): light crossing the whole box through it keeps e^-4 (2 %), through values half
+ * way up the range (t^2 = 1/4) e^-1 (37 %), so that the cloud reads through its whole depth at
+ * 100 %, whatever its size, grid or step.
+ */
+export const VOLUME_EXTINCTION = 8
+
 /** The GPU memory of the volume mode, all of it: the voxels of all panels and the targets. */
 export const VOLUME_BUDGET = 256 * 2 ** 20
 /**

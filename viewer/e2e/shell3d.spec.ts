@@ -2235,7 +2235,7 @@ test.describe('the volume mode', () => {
     })
   }
 
-  test('the menu opens the volume, in the address, which draws no lines', async ({ page }) => {
+  test('the menu opens the volume, in the address, outlined by its lines', async ({ page }) => {
     await open3d(page, boxUrl, '')
     const edges = page.getByRole('checkbox', { name: 'Edges' })
     await expect(edges).toBeEnabled()
@@ -2248,15 +2248,21 @@ test.describe('the volume mode', () => {
       /^S in 3D, cut at z = 300\.0 µm, as a cloud, at 0\ss, viridis from /,
     )
     expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
-    // the lines' choices kept, but not drawn: disabled, and said why
-    await expect(edges).toBeDisabled()
+    // the lines act on the volume's outline: the edges of its features, the walls' cuts
+    await expect(edges).toBeEnabled()
     await expect(edges).toBeChecked()
-    await expect(page.getByRole('checkbox', { name: 'portal wall' })).toBeDisabled()
-    await expect(page.locator('.control-lines')).toHaveAttribute(
-      'title',
-      'The volume mode draws no lines.',
-    )
-    await expect(page.getByRole('list', { name: 'Outlines' })).toHaveCount(0)
+    await expect(page.getByRole('list', { name: 'Outlines' })).toBeVisible()
+    const outlined = await shot3d(page)
+    for (const name of ['Edges', 'portal wall', 'central wall']) {
+      await page.getByRole('checkbox', { name }).uncheck()
+    }
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off .* tags:$/)
+    await expect.poll(async () => differ(await shot3d(page), outlined)).toBe(true)
+    for (const name of ['Edges', 'portal wall', 'central wall']) {
+      await page.getByRole('checkbox', { name }).check()
+    }
+    await volumeDrawn(page)
+    await expect.poll(async () => differ(await shot3d(page), outlined)).toBe(false)
     // the address opens it again
     const shown = await shot3d(page)
     await page.reload()
@@ -2265,8 +2271,6 @@ test.describe('the volume mode', () => {
     await expect(modeSelect(page)).toHaveValue('volume')
     await volumeDrawn(page)
     expect(differ(await shot3d(page), shown)).toBe(false)
-    await modeSelect(page).selectOption('cutaway')
-    await expect(edges).toBeEnabled()
   })
 
   test('a uniform low field is transparent', async ({ page }) => {
@@ -2277,7 +2281,14 @@ test.describe('the volume mode', () => {
       /^No cloud of S at 0\ss: its values lie at or below 0(\.0+)?\smM, the low end of the colour range\.$/,
     )
     await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', /\. No cloud of S at 0\ss/)
-    expect(covered(await belowNotes(page))).toBe(0)
+    // the outline of the box alone: the faint edges of its features
+    const outline = covered(await belowNotes(page))
+    expect(outline).toBeGreaterThan(0)
+    expect(outline).toBeLessThan(0.03)
+    // without them, the page
+    await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off /)
+    await expect.poll(async () => covered(await belowNotes(page))).toBe(0)
     // at 60 s it is 1 everywhere, the high end: the whole box
     await page.getByRole('slider', { name: 'Time' }).fill('1')
     await drawn(page, ['field:S'], 1, '3d:off')
@@ -2323,6 +2334,9 @@ test.describe('the volume mode', () => {
 
   test('the opacity slider scales the cloud', async ({ page }) => {
     await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&mode=volume&clip=off`, '3d:off')
+    // the cloud alone, without the outline of the box
+    await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off /)
     const full = await shot3d(page)
     let last = ink(full)
     for (const value of ['0.3', '0.05']) {
@@ -2337,6 +2351,54 @@ test.describe('the volume mode', () => {
     expect(last).toBeGreaterThan(0)
     await opacitySlider(page).fill('0')
     await expect.poll(async () => covered(await shot3d(page))).toBe(0)
+  })
+
+  test('a turn draws coarse frames, then the picture at rest', async ({ page }) => {
+    await open3d(page, boxUrl, '&mode=volume&clip=off', '3d:off')
+    await volumeDrawn(page)
+    const coarse = () =>
+      page.evaluate(async () => {
+        const path = '/src/gpu3d/renderer3d.ts'
+        const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+        return module.renderer3dStats().coarse
+      })
+    const before = await coarse()
+    const canvas = page.locator(CANVAS3D)
+    for (let k = 0; k < 6; k++) await canvas.press('ArrowLeft')
+    await settled(page)
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    expect(await coarse()).toBeGreaterThan(before)
+    // at rest: the frame of full quality, as one drawn again without a move (the canvas's focus
+    // ring away)
+    await canvas.blur()
+    const rest = await shot3d(page)
+    const edges = page.getByRole('checkbox', { name: 'Edges' })
+    await edges.uncheck()
+    await expect.poll(async () => differ(await shot3d(page), rest)).toBe(true)
+    await edges.check()
+    await expect.poll(async () => differ(await shot3d(page), rest)).toBe(false)
+  })
+
+  test('the cloud of cell values is that of their average at the vertices', async ({ page }) => {
+    // one hot cell of 10, the others 0: their average at the vertices far less than 10
+    await open3d(page, hotUrl, '&vars=protein&mode=volume&clip=off', '3d:off', ['cells:protein'])
+    await page.getByRole('combobox', { name: 'Range of protein' }).selectOption('fixed')
+    const [lo, hi] = [
+      page.getByLabel('Range minimum of protein'),
+      page.getByLabel('Range maximum of protein'),
+    ]
+    await hi.fill('10')
+    await lo.fill('3')
+    await lo.press('Enter')
+    // the cells reach 10, their average not 3: no cloud, said of the average
+    const note = page.locator('.stage-notices')
+    await expect(note).toContainText(
+      /No cloud of protein at 0\ss: its values averaged to the vertices lie at or below 3(\.0+)?, /,
+    )
+    // below the average's highest: a cloud, nothing said
+    await lo.fill('0.1')
+    await lo.press('Enter')
+    await expect(page.locator('.stage-notice')).toHaveCount(0)
   })
 
   test('the panels share one grid of the volume, within its memory', async ({ page }) => {

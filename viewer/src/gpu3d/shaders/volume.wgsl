@@ -2,18 +2,25 @@
 // (volume-pass.ts) drawn as a see-through cloud, ray marched per pixel, front to back. A triangle
 // over the whole canvas; each pixel's ray, from the near plane, enters the box of the texture and
 // leaves it (or the clip plane: only the side the clip keeps is marched), sampled every `step`
-// (half a voxel's smallest edge) at the middle of its step.
+// (half a voxel's smallest edge; longer while the view moves, and for a ray of more than
+// `max_steps` of them) at a phase of its step of the pixel's own (interleaved gradient noise),
+// so that neighbouring pixels do not sample the same layers of the grid, which would show as
+// bands.
 //
 // A sample is the trilinear interpolation of the 8 voxel centres around it, read with
 // `textureLoad` (r32float is not filterable in core WebGPU), the missing ones (below
 // `MISSING_BELOW`: outside the mesh, or of a missing value) left out and the weights of the others
-// renormalised; a sample without a voxel of a value is empty. Its place in the colour range, `t`
-// (as the surface normalises a value: a range of no width puts its value in the middle), gives its
-// colour (the colormap at `t` clamped to 0..1) and its opacity, `opacity t^2` per voxel's length
-// (none at or below the range's low end), so that the low values are clear and the high ones
-// dense: over a step of `dt` it is `1 - (1 - opacity t^2)^(dt / voxel)`, whatever the step. The
-// samples are composited front to back (premultiplied), until the cloud is opaque (0.99). The
-// cloud is not lit: its colours are the legend's.
+// renormalised; their sum, the occupancy, scales the sample's density, so that the cloud fades
+// out over the voxel at the mesh's border (half way between the last voxel of a value and the
+// first without) rather than ending in voxel steps; a sample without a voxel of a value is empty.
+// Its place in the colour range, `t` (as the surface normalises a value: a range of no width
+// puts its value in the middle), gives its colour (the colormap at `t` clamped to 0..1) and its
+// density, `extinction opacity t^2` per um (none at or below the range's low end), `extinction`
+// being `k / D`, D the diagonal of the mesh's box: so the low values are clear, the high ones
+// dense, and a cloud is as dense whatever its size, grid, panels or step. Over a step of `dt` a
+// sample's opacity is `1 - exp(-density dt)`. The samples are composited front to back
+// (premultiplied), until the cloud is opaque (0.99). The cloud is not lit: its colours are the
+// legend's.
 //
 // `fs_pick` marches the ray of a picked pixel the same way (renderer3d.ts): the texel of the pick
 // gets the depth where the cloud's opacity reaches one half (what the pixel's colour mostly comes
@@ -26,9 +33,9 @@ struct Uniforms {
   // the box of the texture: its lowest corner, and the length of a step along a ray
   lo: vec3f,
   step: f32,
-  // the box's size, and the smallest edge of a voxel
+  // the box's size, and the density per um of the highest value at full opacity
   size: vec3f,
-  voxel: f32,
+  extinction: f32,
   // the voxels on each axis, and the scale of the opacity (the slider)
   grid: vec3f,
   opacity: f32,
@@ -40,7 +47,7 @@ struct Uniforms {
   clip_axis: u32,
   clip_position: f32,
   clip_side: f32,
-  // the most steps of a ray (the box's diagonal over `step`)
+  // the most steps of a ray: a longer one takes longer steps
   max_steps: u32,
 }
 
@@ -146,8 +153,8 @@ fn corners_of(cell: vec3i) -> Corners {
   );
 }
 
-// The field at the place `f` (0 to 1 on each axis) within the cell of `c`: x the value, y 1 when
-// there is one (0: empty).
+// The field at the place `f` (0 to 1 on each axis) within the cell of `c`: x the value, y the
+// occupancy (the sum of the weights of the centres of a value; 0: empty).
 fn interpolate(c: Corners, f: vec3f) -> vec2f {
   let face = vec4f((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
   let missing = vec4f(MISSING_BELOW);
@@ -160,7 +167,7 @@ fn interpolate(c: Corners, f: vec3f) -> vec2f {
   // a missing centre has no weight, and its marker (-3e38) is left out of the sum
   let sum = dot(w_lo, select(vec4f(0.0), c.lo, c.lo >= missing)) +
     dot(w_hi, select(vec4f(0.0), c.hi, c.hi >= missing));
-  return vec2f(sum / weight, 1.0);
+  return vec2f(sum / weight, weight);
 }
 
 // The place of `v` in the colour range, as surface.wgsl `normalised`.
@@ -178,7 +185,10 @@ struct Marched {
   picked: f32,
 }
 
-fn march(ray: Ray) -> Marched {
+// The march of `ray`, its samples at `phase` (0 to 1) of each step: a pixel's own phase, so that
+// the samples of neighbouring pixels do not fall into the same layers of the grid (bands), or the
+// middle (a pick).
+fn march(ray: Ray, phase: f32) -> Marched {
   var out = Marched(vec4f(0.0), -1.0);
   let span = ray.t1 - ray.t0;
   if (span <= 0.0) {
@@ -186,13 +196,13 @@ fn march(ray: Ray) -> Marched {
   }
   let steps = clamp(u32(ceil(span / u.step)), 1u, u.max_steps);
   let dt = span / f32(steps);
-  // the opacity over a step of dt of what is `a` over a voxel's length
-  let exponent = dt / u.voxel;
+  // the density of the highest value at full opacity over a step
+  let depth = u.extinction * u.opacity * dt;
   // no cell yet: the first sample reads its centres
   var corners = Corners(vec3i(-1000000), vec4f(0.0), vec4f(0.0));
   // the samples in texels (texel k's centre at k + 0.5 of the box's grid): the first, and a step
   let texels = u.grid / u.size;
-  let g0 = (ray.origin + (ray.t0 + 0.5 * dt) * ray.dir - u.lo) * texels - 0.5;
+  let g0 = (ray.origin + (ray.t0 + phase * dt) * ray.dir - u.lo) * texels - 0.5;
   let dg = dt * ray.dir * texels;
   for (var k = 0u; k < steps; k++) {
     let g = g0 + f32(k) * dg;
@@ -210,17 +220,14 @@ fn march(ray: Ray) -> Marched {
       continue;
     }
     let c = min(x, 1.0);
-    let a = u.opacity * c * c;
-    var alpha = 1.0;
-    if (a < 1.0) {
-      alpha = 1.0 - pow(1.0 - a, exponent);
-    }
+    // the occupancy (s.y) of the sample scales its density
+    let alpha = 1.0 - exp(-depth * c * c * s.y);
     // entry k sits at the centre of texel k: t = 0 on the first, t = 1 on the last
     let uv = vec2f((c * (ENTRIES - 1.0) + 0.5) / ENTRIES, 0.5);
     let colour = textureSampleLevel(colormap, colormap_sampler, uv, 0.0).rgb;
     out.colour += (1.0 - out.colour.a) * alpha * vec4f(colour, 1.0);
     if (out.picked < 0.0 && out.colour.a >= PICKED_AT) {
-      out.picked = ray.t0 + (f32(k) + 0.5) * dt;
+      out.picked = ray.t0 + (f32(k) + phase) * dt;
     }
     if (out.colour.a >= OPAQUE) {
       break;
@@ -235,7 +242,9 @@ fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
     position.x / u.viewport.x * 2.0 - 1.0,
     1.0 - position.y / u.viewport.y * 2.0,
   );
-  return march(ray_of(ndc)).colour;
+  // interleaved gradient noise: a phase per pixel, spread evenly over its neighbours
+  let phase = fract(52.9829189 * fract(dot(floor(position.xy), vec2f(0.06711056, 0.00583715))));
+  return march(ray_of(ndc), phase).colour;
 }
 
 struct PickOut {
@@ -246,7 +255,7 @@ struct PickOut {
 @fragment
 fn fs_pick() -> PickOut {
   let ray = ray_of(pick.centre);
-  let marched = march(ray);
+  let marched = march(ray, 0.5);
   if (marched.picked < 0.0) {
     discard;
   }

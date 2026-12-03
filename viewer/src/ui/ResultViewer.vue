@@ -1359,7 +1359,6 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
-      :lines-off="is3d && mode === 'volume' ? 'The volume mode draws no lines.' : undefined"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
       @fit="fitView"
     />
@@ -1502,11 +1501,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :averaged="p.layer.kind === 'cells' ? averagedFor : undefined"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
-        <ul
-          v-if="tagsShown.length && !(is3d && mode === 'volume')"
-          class="tags"
-          aria-label="Outlines"
-        >
+        <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">
             <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
           </li>

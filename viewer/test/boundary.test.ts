@@ -159,6 +159,24 @@ describe('surface_of', () => {
     }
   })
 
+  it("has the box's 12 edges as its features, not the diagonals of its faces", () => {
+    const { segments, faces, sizes } = surface.features
+    // the edges along the box's edges: N segments each
+    expect(segments.length / 2).toBe(12 * N)
+    expect(faces.length).toBe(segments.length)
+    expect(sizes.length).toBe(segments.length)
+    for (let e = 0; e < segments.length / 2; e++) {
+      const [p, q] = [segments[2 * e] ?? 0, segments[2 * e + 1] ?? 0].map((v) =>
+        [0, 1, 2].map((a) => vertices[3 * v + a] ?? NaN),
+      ) as [number[], number[]]
+      // on two faces of the box at once, along one axis
+      const onFaces = [0, 1, 2].filter(
+        (a) => [0, SIDE].includes(p[a] ?? NaN) && p[a] === q[a],
+      ).length
+      expect(onFaces, `edge ${String(e)}`).toBe(2)
+    }
+  })
+
   it('has the edges of the walls inside once, but those on the boundary', () => {
     // the wall x = h: N x N squares of two triangles; its edges inside the box, not those of its
     // border on the box's faces (the boundary's edges)

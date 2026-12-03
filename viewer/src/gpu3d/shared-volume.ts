@@ -37,8 +37,11 @@ interface Entry {
   panels: number
   /** A grid under way. */
   making: boolean
-  /** The count of panels whose grid failed: not tried again until it changes. */
-  failed: number
+  /**
+   * The grid refused for `panels` panels, not tried again until their number changes: its error,
+   * and the members told of it (a member joining at that number is told at once).
+   */
+  refused: { panels: number; error: unknown; told: Set<VolumeMember> } | undefined
   scheduled: boolean
 }
 
@@ -75,7 +78,7 @@ export function joinVolume(
       grid: undefined,
       panels: 0,
       making: false,
-      failed: 0,
+      refused: undefined,
       scheduled: false,
     }
     meshes.set(mesh, entry)
@@ -148,7 +151,15 @@ async function settle(entry: Entry): Promise<void> {
     }
     return
   }
-  if (!grid && entry.failed === panels) return
+  const { refused } = entry
+  if (!grid && refused?.panels === panels) {
+    for (const member of entry.members) {
+      if (refused.told.has(member)) continue
+      refused.told.add(member)
+      member.failed(refused.error)
+    }
+    return
+  }
   // the old grid goes first, with its textures
   entry.grid = undefined
   const told = [...entry.given]
@@ -165,16 +176,11 @@ async function settle(entry: Entry): Promise<void> {
       gridFor(box, entry.budget, panels),
     )
     entry.panels = panels
-    entry.failed = 0
+    entry.refused = undefined
     made++
   } catch (error) {
-    entry.failed = panels
-    entry.making = false
-    // those who wait for it now: told, and given none until their number changes
-    if (entry.members.size === panels) {
-      for (const member of entry.members) member.failed(error)
-      return
-    }
+    // the members of this number told (or, another number, a grid tried for it)
+    entry.refused = { panels, error, told: new Set() }
   }
   entry.making = false
   await settle(entry)
