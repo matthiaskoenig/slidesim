@@ -68,7 +68,7 @@ async function recordPoints(page: Page, name: string): Promise<() => Promise<num
     if (!root) throw new Error('no viewer')
     const seen: number[] = []
     const look = () => {
-      const n = root.querySelectorAll(`.totals .line[data-total="${total}"] .point`).length
+      const n = root.querySelectorAll(`.totals-plot .line[data-total="${total}"] .point`).length
       if (seen.at(-1) !== n) seen.push(n)
     }
     new MutationObserver(look).observe(root, { childList: true, subtree: true, attributes: true })
@@ -127,7 +127,7 @@ test('live_2d_run_has_its_properties_totals_and_run_information', async ({ brows
   await expect(page.locator('.about')).toHaveCount(0)
   await done(page)
   // the totals of the 6 output times, the line grown frame by frame
-  const line = page.locator('.totals .line[data-total="S.amount"]')
+  const line = page.locator('.totals-plot .line[data-total="S.amount"]')
   await expect(line.locator('.point')).toHaveCount(6)
   const seen = (await counts()).filter((n) => n > 0)
   expect(seen.at(-1)).toBe(6)
@@ -136,7 +136,7 @@ test('live_2d_run_has_its_properties_totals_and_run_information', async ({ brows
     .locator('.point')
     .evaluateAll((all) => all.map((p) => Number(p.getAttribute('data-value'))))
   expect(values.every((v) => Number.isFinite(v) && v > 0)).toBe(true)
-  await expect(page.locator('.totals .lane-name').first()).toHaveText('Amounts (mM·µm²)')
+  await expect(page.locator('.totals-plot .lane-name').first()).toHaveText('Amounts (mM·µm²)')
   await expectRunInformation(page)
   // the zonation drawn: the same at every time
   await variable.selectOption('property:zonation')
@@ -152,11 +152,11 @@ test('live_slab_has_its_properties_totals_and_run_information', async ({ browser
   await expect(variable.locator('option[value="property:mesh.volume"]')).toHaveText(
     'mesh.volume (µm³)',
   )
-  await expect(page.locator('.totals .line[data-total="S.amount"] .point')).not.toHaveCount(0)
+  await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).not.toHaveCount(0)
   await done(page)
   // the 2 output times of 1 min
-  await expect(page.locator('.totals .line[data-total="S.amount"] .point')).toHaveCount(2)
-  await expect(page.locator('.totals .lane-name').first()).toHaveText('Amounts (mM·µm³)')
+  await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).toHaveCount(2)
+  await expect(page.locator('.totals-plot .lane-name').first()).toHaveText('Amounts (mM·µm³)')
   await expectRunInformation(page)
   await expect(page.locator('.about dd[data-fact="Scene"]')).toHaveText(/3D\)$/)
   expect(errors, 'no console errors').toEqual([])

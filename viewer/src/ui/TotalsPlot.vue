@@ -117,9 +117,9 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
 </script>
 
 <template>
-  <section class="totals" aria-label="Totals">
+  <section class="totals-plot" aria-label="Totals over time">
     <div class="totals-head">
-      <h2 class="heading">Totals</h2>
+      <h2 class="heading">Totals over time</h2>
       <button
         type="button"
         class="button small"
@@ -203,7 +203,7 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
 </template>
 
 <style scoped>
-.totals {
+.totals-plot {
   display: flex;
   flex-direction: column;
   gap: 4px;

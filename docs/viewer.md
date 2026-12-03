@@ -173,7 +173,7 @@ It takes the [URL parameters](#url-parameters) of the other pages:
   permeabilities) are variables of the group **Properties**, each with its units and its
   description as the hint: steady like the pressure, per vertex (P1, like a field) or per cell of
   the mesh (flat over it), in 2D and 3D, read once with the mesh. Below the time course, the
-  **Totals** plot shows the run's totals over time in the same style, a lane per units with the
+  **Totals over time** plot shows the run's totals in the same style, a lane per units with the
   units by its name and the time shown marked: at first the amounts of the fields; **Choose**
   lists all in their groups (Amounts, Flows through each boundary tag, Uptake into the cells,
   Balance), at most 8 at once, each with a number and colour it keeps while it is shown. The

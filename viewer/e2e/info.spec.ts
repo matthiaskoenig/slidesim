@@ -150,7 +150,7 @@ async function probeValue(page: Page, key: string): Promise<number> {
 
 /** The values of the points of the Totals plot's line of `name`, by time index. */
 async function totalPoints(page: Page, name: string): Promise<number[]> {
-  const points = page.locator(`.totals .line[data-total="${name}"] .point`)
+  const points = page.locator(`.totals-plot .line[data-total="${name}"] .point`)
   return (await points.evaluateAll((all) => all.map((p) => p.getAttribute('data-value')))).map(
     Number,
   )
@@ -234,7 +234,7 @@ test.describe('the properties in the 2D view', () => {
   test('a store without the groups shows nothing of them', async ({ page }) => {
     await open(page, plainUrl, '&vars=zonation', ['field:S@0'])
     await expect.poll(() => new URL(page.url()).searchParams.get('vars')).toBe('S')
-    await expect(page.locator('.totals')).toHaveCount(0)
+    await expect(page.locator('.totals-plot')).toHaveCount(0)
     await expect(page.locator('.about')).toHaveCount(0)
     await page.getByRole('button', { name: 'Add variable' }).click()
     await expect(page.getByRole('menu')).toBeVisible()
@@ -291,8 +291,8 @@ test.describe('the totals', () => {
 
   test('the amounts of the fields at first, more chosen by their groups', async ({ page }) => {
     await open(page, infoUrl, '', ['field:S@0'])
-    const totals = page.locator('.totals')
-    await expect(totals.getByRole('heading', { name: 'Totals' })).toBeVisible()
+    const totals = page.locator('.totals-plot')
+    await expect(totals.getByRole('heading', { name: 'Totals over time' })).toBeVisible()
     // the amounts of S and P in one lane, its units by its name
     const lanes = totals.locator('.lane')
     await expect(lanes).toHaveCount(1)
@@ -341,7 +341,7 @@ test.describe('the totals', () => {
 
   test('the time shown is marked, the legend says the values there', async ({ page }) => {
     await open(page, infoUrl, '&time=60', ['field:S@1'])
-    const totals = page.locator('.totals')
+    const totals = page.locator('.totals-plot')
     await expect(totals.locator('.now')).toHaveAttribute('data-t', '1')
     await expect(totals.locator('.line[data-total="S.amount"] .point.current')).toHaveAttribute(
       'data-value',
@@ -370,7 +370,7 @@ test.describe('the totals', () => {
     await expect(about.locator('dd[data-fact="Finished"]')).toHaveText('not yet')
     await writeInfo('growing', 4)
     await page.getByRole('button', { name: 'Refresh' }).click()
-    await expect(page.locator('.totals .line[data-total="S.amount"] .point')).toHaveCount(4)
+    await expect(page.locator('.totals-plot .line[data-total="S.amount"] .point')).toHaveCount(4)
     expect(await totalPoints(page, 'S.amount')).toEqual([1000, 1050, 1100, 1150])
     await expect(about.locator('dd[data-fact="Finished"]')).toHaveText('2026-12-03 08:00:48 UTC')
   })
@@ -451,7 +451,7 @@ for (const size of [
 
       test(`review_info_${name}`, async ({ page }, testInfo) => {
         await open(page, infoUrl, '&vars=S,zonation&time=120', ['field:S@2', 'property:zonation'])
-        const totals = page.locator('.totals')
+        const totals = page.locator('.totals-plot')
         await totals.getByRole('button', { name: 'Choose' }).click()
         await totals.getByRole('checkbox', { name: 'S in through portal wall' }).check()
         await totals.getByRole('checkbox', { name: 'S exchange' }).check()
@@ -460,7 +460,7 @@ for (const size of [
         await about.getByText('About this run').click()
         await about.locator('details[data-json="study"] summary').click()
         await review(page, testInfo, `info-page-${name}.png`)
-        await review(page, testInfo, `info-totals-${name}.png`, '.totals')
+        await review(page, testInfo, `info-totals-${name}.png`, '.totals-plot')
         await review(page, testInfo, `info-about-${name}.png`, '.about')
         await page.getByRole('button', { name: 'Add variable' }).click()
         await expect(page.getByRole('group', { name: 'Properties' })).toBeVisible()
