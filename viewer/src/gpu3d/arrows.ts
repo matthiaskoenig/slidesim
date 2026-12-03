@@ -8,21 +8,23 @@
 // longest side of the box. Each grid point (the arrow's foot, its middle) takes the velocity of
 // the tetrahedron it lies in (a `locate`, slice/locate3d.ts); off the mesh it has no arrow.
 //
-// Which way: on the cut face the velocity in the plane (its component along the plane's axis
-// left out); in the volume the whole velocity.
+// Which way: on the cut face along the velocity in the plane (its component along the plane's
+// axis left out); in the volume along the whole velocity. The length and the colour are of the
+// whole speed of the cell either way, as the 2D view's arrows on a slice (ruling R12).
 //
 // How long: `a ln(1 + |v| / v0)`, so that both a slow and a fast flow read: v0 is a stated share
-// of the fastest speed of the mesh (`vmax / SPEED_SPAN`), a makes the fastest arrow `LONGEST`
-// spacings long. Both are per mesh, not per plane: an arrow keeps its length as the clip moves.
-// A speed of 0 (stagnant tissue, a flow straight across the plane), NaN or infinite, has no
-// arrow; a tiny speed a tiny one. No flow at all (every speed 0) has no scale and no arrows.
+// of the fastest speed of the mesh (`vmax / SPEED_SPAN`, a hundredth), a makes the fastest arrow
+// `LONGEST` spacings long (0.8), the 2D view's convention. Both are per mesh, not per plane: an
+// arrow keeps its length as the clip moves. A velocity of 0 in the picture (stagnant tissue, a
+// flow straight across the plane), NaN or infinite, has no arrow; a tiny speed a tiny one. No
+// flow at all (every speed 0) has no scale and no arrows.
 //
-// Colour: the speed's place on the same log scale (0 still, 1 the fastest), in the colormap
-// `SPEED_COLORMAP` (cool: cyan to magenta), which none of the fields' colormaps is.
+// Colour: the speed over the fastest, linear (0 still, 1 the fastest), in `SPEED_COLORMAP`:
+// magma's share from 0.4 (red) to 1 (light yellow), as the 2D view's arrows.
 //
 // The arrows are `ARROW_FLOATS` numbers each: the foot (um, x y z), the unit direction, the
 // length (um) and the place of the speed in the colormap (0 to 1).
-import { COLORMAP_SIZE } from '../gpu/colormap'
+import { colormaps, COLORMAP_SIZE, sampleColormap } from '../gpu/colormap'
 import type { Axis, Box3, SlicePlane } from '../slice/plane'
 import { planeAxes } from '../slice/slice'
 import type { Mode3d } from './renderer3d'
@@ -34,7 +36,9 @@ export const VOLUME_ARROWS = 10
 /** The span of speeds the length resolves: v0 is the fastest speed over this. */
 export const SPEED_SPAN = 100
 /** The fastest arrow's length, in spacings of its grid. */
-export const LONGEST = 0.9
+export const LONGEST = 0.8
+/** The share of magma the speeds from 0 to the fastest take. */
+export const SPEED_SPAN_OF_MAP = [0.4, 1] as const
 /** The numbers of an arrow: the foot (3), the direction (3), the length, the place of its speed. */
 export const ARROW_FLOATS = 8
 
@@ -104,12 +108,9 @@ export function arrowLength(scale: ArrowScale, speed: number): number {
   return scale.a * Math.log1p(SPEED_SPAN * (speed / scale.vmax))
 }
 
-/** The place of `speed` in the colormap, 0 to 1: its length over the fastest's. */
+/** The place of `speed` in the colormap, 0 to 1: its share of the fastest. */
 export function speedPlace(scale: ArrowScale, speed: number): number {
-  return Math.min(
-    Math.max(Math.log1p(SPEED_SPAN * (speed / scale.vmax)) / Math.log1p(SPEED_SPAN), 0),
-    1,
-  )
+  return Math.min(Math.max(speed / scale.vmax, 0), 1)
 }
 
 /** The tetrahedron at a point (um), or undefined off the mesh. */
@@ -138,10 +139,11 @@ export function cutArrows(
       p[w] = y
       const tet = locate(p)
       if (tet === undefined) continue
+      const whole = [0, 1, 2].map((a) => velocity[3 * tet + a] ?? NaN)
       const v = [0, 0, 0]
-      v[u] = velocity[3 * tet + u] ?? NaN
-      v[w] = velocity[3 * tet + w] ?? NaN
-      out.push(p, v, scale)
+      v[u] = whole[u] ?? NaN
+      v[w] = whole[w] ?? NaN
+      out.push(p, v, Math.hypot(...whole), scale)
     }
   }
   return out.done()
@@ -166,7 +168,7 @@ export function volumeArrows(
         const tet = locate(p)
         if (tet === undefined) continue
         const v = [0, 1, 2].map((a) => velocity[3 * tet + a] ?? NaN)
-        out.push(p, v, scale)
+        out.push(p, v, Math.hypot(...v), scale)
       }
     }
   }
@@ -192,7 +194,7 @@ function speedAt(velocity: Float64Array, k: number, dim: number): number {
   return dim === 3 ? Math.hypot(x, y, velocity[k + 2] ?? 0) : Math.hypot(x, y)
 }
 
-/** Collects arrows, the speeds of 0 or not finite left out. */
+/** Collects arrows, those of no direction or of a speed not finite left out. */
 class ArrowWriter {
   private readonly data: Float64Array
   private count = 0
@@ -201,13 +203,14 @@ class ArrowWriter {
     this.data = new Float64Array(ARROW_FLOATS * most)
   }
 
-  push(foot: readonly number[], v: readonly number[], scale: ArrowScale): void {
-    const speed = Math.hypot(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0)
-    if (!(speed > 0) || !Number.isFinite(speed)) return
+  /** The arrow at `foot` along `v`, of `speed` (the whole speed of its cell). */
+  push(foot: readonly number[], v: readonly number[], speed: number, scale: ArrowScale): void {
+    const norm = Math.hypot(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0)
+    if (!(norm > 0) || !Number.isFinite(norm) || !Number.isFinite(speed)) return
     const o = ARROW_FLOATS * this.count++
     this.data.set(foot, o)
-    // as unit vectors go: `v / speed`, exact for an axis-aligned velocity
-    for (let a = 0; a < 3; a++) this.data[o + 3 + a] = (v[a] ?? 0) / speed
+    // as unit vectors go: `v / norm`, exact for an axis-aligned velocity
+    for (let a = 0; a < 3; a++) this.data[o + 3 + a] = (v[a] ?? 0) / norm
     this.data[o + 6] = arrowLength(scale, speed)
     this.data[o + 7] = speedPlace(scale, speed)
   }
@@ -217,12 +220,13 @@ class ArrowWriter {
   }
 }
 
-/** The colormap of the speed: matplotlib's cool, cyan (still) to magenta (the fastest), RGBA. */
+/** The colormap of the speed: magma from 0.4 (still) to 1 (the fastest), RGBA. */
 export const SPEED_COLORMAP: Uint8Array = (() => {
   const table = new Uint8Array(COLORMAP_SIZE * 4)
+  const [lo, hi] = SPEED_SPAN_OF_MAP
   for (let k = 0; k < COLORMAP_SIZE; k++) {
-    const t = k / (COLORMAP_SIZE - 1)
-    table.set([Math.round(255 * t), Math.round(255 * (1 - t)), 255, 255], 4 * k)
+    const rgb = sampleColormap(colormaps.magma, lo + ((hi - lo) * k) / (COLORMAP_SIZE - 1))
+    table.set([...rgb.map(Math.round), 255], 4 * k)
   }
   return table
 })()

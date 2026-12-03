@@ -318,17 +318,19 @@ view; **Arrows** beside it is their opacity. Their legend, under the panels', st
   centred on its grid point and pointing along the velocity in the plane there (that of the
   tetrahedron the point lies in, its component across the plane left out). In the volume mode, the
   iso mode and the cutaway without its clip, on a coarse grid in the volume, 10 across the
-  longest side of the box, of the whole velocity, cut by the clip as the picture is: over the
+  longest side of the box, along the whole velocity, cut by the clip as the picture is: over the
   volume's cloud, inside the iso mode's see-through boundary. Off the mesh a grid point has none.
-- **How long.** An arrow's length is a ln(1 + |v| / v0): v0 is the fastest speed of the mesh over
-  100 and a makes the fastest arrow 0.9 of the grid's spacing, so that a speed 100 times slower
-  than the fastest still shows and none reaches the next arrow. The legend states a and v0 (and
-  the spacing); they are the mesh's, so an arrow keeps its length as the clip moves. A speed of 0
-  (stagnant tissue, or a flow straight across the plane) draws no arrow; a tissue without flow
-  has none, and its legend says so.
-- **Colour.** By the same log scale of the speed, in the colormap cool (cyan, still, to magenta,
-  the fastest), which none of the fields' colormaps is; the legend's bar has its ticks at 0, v0,
-  10 v0 and the fastest speed. The arrows are lit by the light at the camera.
+- **How long.** As in the 2D view: an arrow's length is a·ln(1 + |v|/v₀) of the whole speed |v|
+  of its cell (also on the cut, where it points in the plane): v₀ is a hundredth of the fastest
+  speed of the mesh and a makes the fastest arrow 0.8 of the grid's spacing, so that a speed 100
+  times slower than the fastest still shows and none reaches the next arrow. The legend states a
+  and v₀ (and the spacing); they are the mesh's, so an arrow keeps its length as the clip moves.
+  A velocity of 0 in the picture (stagnant tissue, or a flow straight across the plane) draws no
+  arrow; a tissue without flow has none, and its legend says so.
+- **Colour.** As in the 2D view: the whole speed from 0 to the fastest of the mesh, linear, in
+  magma's share from 0.4 (red) to 1 (light yellow); the legend's bar has its ticks at 0, half the
+  fastest and the fastest. The arrows are lit by the light at the camera, so that their shape
+  reads.
 - **When.** The arrows are found on a worker (the tetrahedron of each grid point) once per plane
   of the clip and mode: moving the clip finds those of its plane, turning the view finds none. On
   10^6 tetrahedra the first arrows of a mesh take about 0.3 s (the worker's index of its

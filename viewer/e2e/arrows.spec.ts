@@ -247,7 +247,7 @@ test.describe('the flow arrows', () => {
       await expect(legend).toHaveAttribute('data-v0', String(scale.v0))
       await expect(legend).toHaveAttribute('data-layout', 'cut')
       await expect(legend).toContainText(
-        /a\u00a0=\u00a0[\d.]+\u00a0µm, v0\u00a0=\u00a0[\d.]+\u00a0µm\/s/,
+        /a\u00a0=\u00a0[\d.]+\u00a0µm, v\u2080\u00a0=\u00a0[\d.]+\u00a0µm\/s/,
       )
       await expect(legend).toContainText(
         `One every ${(L / CUT_ARROWS).toFixed(1)}\u00a0µm on the cut`,

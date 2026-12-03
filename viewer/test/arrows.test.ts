@@ -1,8 +1,9 @@
 // The flow arrows of the 3D view (src/gpu3d/arrows.ts) on the Kuhn box of the 3D fixture: the
 // grid of their feet (a stated number across the cut, a coarse one in the volume), the velocity
-// of the tetrahedron at each foot (in the plane on the cut, whole in the volume), the length
-// a ln(1 + |v| / v0) and the place of the speed in the colormap; no arrow where the speed is 0,
-// none NaN, none longer than the longest stated.
+// of the tetrahedron at each foot (its direction in the plane on the cut, its whole speed), the
+// length a ln(1 + |v| / v0) with v0 = 0.01 vmax and the fastest 0.8 spacings, and the place of
+// the speed in the colormap, linear (magma over 0.4 to 1), as the 2D view's (ruling R12); no
+// arrow where the velocity in the picture is 0, none NaN, none longer than the longest stated.
 import { describe, expect, test } from 'vitest'
 import { BOX3D_SIDE, box3dMesh } from '../scripts/fixture-result'
 import {
@@ -17,11 +18,13 @@ import {
   maxSpeed,
   SPEED_COLORMAP,
   SPEED_SPAN,
+  SPEED_SPAN_OF_MAP,
   speedPlace,
   volumeArrows,
   VOLUME_ARROWS,
   type Arrows,
 } from '../src/gpu3d/arrows'
+import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import { box3 } from '../src/slice/plane'
 import { TetLocator } from '../src/slice/locate3d'
 
@@ -78,10 +81,12 @@ describe('the scale of the arrows', () => {
     expect(scale.a).toBeCloseTo((LONGEST * 25) / Math.log1p(SPEED_SPAN), 12)
     expect(arrowLength(scale, 13)).toBeCloseTo(LONGEST * 25, 12)
     expect(arrowLength(scale, 0)).toBe(0)
-    expect(speedPlace(scale, 13)).toBeCloseTo(1, 12)
+    expect(LONGEST).toBe(0.8)
+    expect(SPEED_SPAN).toBe(100)
+    // the colour: linear in the speed, as the 2D view's
+    expect(speedPlace(scale, 13)).toBe(1)
     expect(speedPlace(scale, 0)).toBe(0)
-    // the log: v0 at ln 2 / ln 101 of the way
-    expect(speedPlace(scale, scale.v0)).toBeCloseTo(Math.log(2) / Math.log1p(SPEED_SPAN), 12)
+    expect(speedPlace(scale, 6.5)).toBe(0.5)
   })
 
   test('no_flow_has_no_scale', () => {
@@ -98,10 +103,14 @@ describe('the scale of the arrows', () => {
     expect(maxSpeed(Float64Array.of(3, 4), 2)).toBe(5)
   })
 
-  test('the_speed_colormap_is_cool_cyan_to_magenta', () => {
+  test('the_speed_colormap_is_magma_from_0_4_to_1', () => {
+    expect(SPEED_SPAN_OF_MAP).toEqual([0.4, 1])
     expect(SPEED_COLORMAP.length).toBe(256 * 4)
-    expect([...SPEED_COLORMAP.subarray(0, 4)]).toEqual([0, 255, 255, 255])
-    expect([...SPEED_COLORMAP.subarray(255 * 4)]).toEqual([255, 0, 255, 255])
+    const at = (k: number) => [...SPEED_COLORMAP.subarray(4 * k, 4 * k + 3)]
+    const magma = (t: number) => sampleColormap(colormaps.magma, t).map(Math.round)
+    expect(at(0)).toEqual(magma(0.4))
+    expect(at(255)).toEqual(magma(1))
+    expect(at(128)).toEqual(magma(0.4 + (0.6 * 128) / 255))
   })
 })
 
@@ -115,14 +124,14 @@ describe('the arrows on the cut face', () => {
     const all = records(arrows)
     // the whole square is mesh: every foot of the grid has its arrow
     expect(all.length).toBe(CUT_ARROWS * CUT_ARROWS)
-    const length = scale.a * Math.log1p(5 / scale.v0)
+    // the direction in the plane, the length and colour of the whole speed: the fastest
     for (const r of all) {
       expect(r.foot[2]).toBe(0.5 * L + 7)
       expect(r.dir[0]).toBeCloseTo(0.6, 12)
       expect(r.dir[1]).toBeCloseTo(-0.8, 12)
       expect(r.dir[2]).toBe(0)
-      expect(r.length).toBeCloseTo(length, 12)
-      expect(r.place).toBeCloseTo(length / (LONGEST * spacing), 12)
+      expect(r.length).toBeCloseTo(LONGEST * spacing, 12)
+      expect(r.place).toBe(1)
     }
     // an even grid: the feet at the centres of its squares
     const xs = [...new Set(all.map((r) => r.foot[0]))].sort((p, q) => (p ?? 0) - (q ?? 0))
@@ -139,7 +148,7 @@ describe('the arrows on the cut face', () => {
       expect(r.dir[0]).toBe(0)
       expect(r.dir[1]).toBeCloseTo(-4 / inPlane, 12)
       expect(r.dir[2]).toBeCloseTo(12 / inPlane, 12)
-      expect(r.length).toBeCloseTo(scale.a * Math.log1p(inPlane / scale.v0), 12)
+      expect(r.length).toBeCloseTo(scale.a * Math.log1p(13 / scale.v0), 12)
     }
   })
 
@@ -159,6 +168,7 @@ describe('the arrows on the cut face', () => {
       const speed = g * layer(r.foot[1] ?? 0)
       expect(r.dir).toEqual([1, 0, 0])
       expect(r.length).toBeCloseTo(scale.a * Math.log1p(speed / scale.v0), 12)
+      expect(r.place).toBeCloseTo(speed / vmax, 12)
     }
     // the fastest layer's arrows are the longest stated
     const longest = Math.max(...all.map((r) => r.length))

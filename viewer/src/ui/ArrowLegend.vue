@@ -1,9 +1,9 @@
 <!--
-  The legend of the flow arrows of the 3D view: the colour bar of their speed's colormap (cool,
-  cyan to magenta: none of the fields' colormaps), its ticks at 0, v0, 10 v0 and the fastest
-  speed where the log scale puts them, the length's formula with its constants a and v0, and the
-  grid of the arrows (on the cut, of the speed in its plane; or in the volume). The speed's units
-  are in the heading, once. Without a scale (the speed 0 everywhere) it says there are none.
+  The legend of the flow arrows of the 3D view, as the 2D view's states its own: the colour bar of
+  their speed (magma from 0.4 to 1, linear from 0 to the fastest speed of the mesh) with its ticks
+  at 0, half the fastest and the fastest, the length's formula a·ln(1 + |v|/v₀) with its
+  constants, and the grid of the arrows (on the cut, along the velocity in its plane; or in the
+  volume). Without a scale (the speed 0 everywhere) it says there are none.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -65,7 +65,7 @@ const place = (k: number, at: number) => {
     :data-layout="layout"
     aria-label="Legend of the flow arrows"
   >
-    <h2 class="heading">Flow arrows<span class="units"> (speed, µm/s)</span></h2>
+    <h2 class="heading">Flow speed<span class="units"> (µm/s)</span></h2>
     <div class="bar-box">
       <canvas ref="bar" class="bar" :width="COLORMAP_SIZE" height="1"></canvas>
       <span
@@ -82,8 +82,8 @@ const place = (k: number, at: number) => {
       }}</span>
     </div>
     <p class="note">
-      Length a&#8239;ln(1&#8239;+&#8239;|v|&#8239;/&#8239;v0):
-      <span class="scale">{{ legend.scale }}</span>
+      Arrow length <span class="nowrap">a·ln(1 + |v|/v₀)</span>,
+      <span class="nowrap">{{ legend.scale }}</span>
     </p>
     <p class="note">{{ legend.grid }}</p>
   </section>
@@ -161,7 +161,7 @@ const place = (k: number, at: number) => {
   line-height: 1.3;
 }
 
-.scale {
+.nowrap {
   white-space: nowrap;
 }
 </style>

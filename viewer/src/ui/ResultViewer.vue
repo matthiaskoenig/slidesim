@@ -1195,7 +1195,8 @@ const flowArrows = useFlowArrows(
     else emit('aop', text)
   },
 )
-const velocity = dimension === 3 ? source.flow?.velocity : undefined
+const flow3d = dimension === 3 ? source.flow : undefined
+const velocity = flow3d?.velocity
 const hasArrows = computed(() => is3d.value && velocity !== undefined)
 /** The fastest speed of the velocity, found once the legend needs it. */
 let fastest: number | undefined
@@ -1463,7 +1464,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :side="side"
             :mode="mode"
             :iso="isoOf(p.key)"
-            :velocity="velocity"
+            :flow="flow3d"
             :arrows="flowArrows.on.value"
             :arrow-opacity="flowArrows.opacity.value"
             @hover="(picked) => onHover3d(p.key, picked)"

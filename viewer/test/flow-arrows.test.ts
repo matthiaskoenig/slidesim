@@ -1,7 +1,7 @@
 // The flow arrows in the page's URL (`arrows=1`, `aop=0.5`) and their legend's ticks
 // (src/ui/flow-arrows.ts): what is no value of theirs is shown as the default, with a note.
 import { describe, expect, test } from 'vitest'
-import { arrowScale, SPEED_SPAN } from '../src/gpu3d/arrows'
+import { arrowScale } from '../src/gpu3d/arrows'
 import {
   arrowLegend,
   formatArrowOpacity,
@@ -42,19 +42,18 @@ describe('the flow arrows in the URL', () => {
 })
 
 describe('the legend of the flow arrows', () => {
-  test('its_ticks_are_speeds_where_the_log_scale_puts_them', () => {
+  test('its_ticks_are_0_half_the_fastest_and_the_fastest', () => {
     const scale = arrowScale(13, 25)
     if (!scale) throw new Error('no scale')
     const legend = arrowLegend(scale, 'cut')
-    expect(legend.ticks.map((t) => t.at)).toEqual([
-      0,
-      Math.log(2) / Math.log1p(SPEED_SPAN),
-      Math.log(11) / Math.log1p(SPEED_SPAN),
-      1,
+    // the colour is linear in the speed: 0, half the fastest, the fastest
+    expect(legend.ticks).toEqual([
+      { at: 0, text: '0' },
+      { at: 0.5, text: '6.50' },
+      { at: 1, text: '13.0' },
     ])
-    expect(legend.ticks.map((t) => t.text)).toEqual(['0', '0.130', '1.30', '13.0'])
-    expect(legend.scale).toBe('a = 4.88 µm, v0 = 0.130 µm/s')
-    expect(legend.grid).toBe('One every 25.0 µm on the cut, of the speed in its plane')
+    expect(legend.scale).toBe('a = 4.33 µm, v₀ = 0.130 µm/s')
+    expect(legend.grid).toBe('One every 25.0 µm on the cut, along the velocity in its plane')
     expect(arrowLegend(scale, 'volume').grid).toBe('One every 25.0 µm in the volume')
   })
 })

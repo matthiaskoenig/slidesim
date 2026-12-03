@@ -13,7 +13,7 @@
   the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices; the mode drawn
   last in its `data-mode`. In the iso mode (`mode`) it draws the iso-surfaces of the values at
   `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
-  values as a see-through cloud. With the flow arrows on (`arrows`, of `velocity`) it draws them
+  values as a see-through cloud. With the flow arrows on (`arrows`, of `flow`) it draws them
   too, the number drawn last in its `data-arrows`.
 -->
 <script setup lang="ts">
@@ -34,7 +34,7 @@ import {
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Mesh } from '../source/types'
+import type { Flow, Mesh } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { pinKey, type Pin } from './pins'
 import { throttle } from './throttle'
@@ -71,10 +71,10 @@ const props = defineProps<{
   /** The levels of the iso-surfaces of the iso mode, in the values' units. */
   iso: readonly number[]
   /**
-   * The flow arrows (the velocity per tetrahedron, `[N, 3]` um/s, of the steady perfusion; none:
-   * none), on or off, and their opacity; the arrows drawn last in its `data-arrows`.
+   * The steady perfusion (none: none), whose flow arrows are on or off, and their opacity; the
+   * arrows drawn last in its `data-arrows`.
    */
-  velocity?: Float64Array | undefined
+  flow?: Flow | undefined
   arrows?: boolean | undefined
   arrowOpacity?: number | undefined
 }>()
@@ -214,7 +214,7 @@ watch(
     props.clip,
     props.side,
     props.mode,
-    props.velocity,
+    props.flow,
     props.arrows,
     props.arrowOpacity,
   ],
@@ -259,7 +259,7 @@ function apply(): void {
   r.setMode(props.mode)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
-  r.setVelocity(props.velocity)
+  r.setFlow(props.flow)
   r.setFlowArrows(props.arrows)
   r.setArrowOpacity(props.arrowOpacity ?? 1)
   frame()

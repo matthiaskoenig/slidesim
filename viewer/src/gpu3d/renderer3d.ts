@@ -78,7 +78,7 @@ import {
 } from '../slice/gpu-slice'
 import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
-import type { Mesh } from '../source/types'
+import type { Flow, Mesh } from '../source/types'
 import { ArrowLayer } from './arrow-layer'
 import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
@@ -175,10 +175,10 @@ export interface Renderer3d {
    */
   setTags(names: readonly string[]): void
   /**
-   * The velocity per tetrahedron (`[N, 3]`, um/s; the steady perfusion's) the flow arrows show;
-   * none: no arrows. `setMesh` drops it.
+   * The steady perfusion of the mesh (its velocity per tetrahedron, `[N, 3]` um/s, is what the
+   * flow arrows show); none: no arrows. `setMesh` drops it.
    */
-  setVelocity(velocity: Float64Array | undefined): void
+  setFlow(flow: Flow | undefined): void
   /**
    * The flow arrows on or off (gpu3d/arrows.ts): on the cut face in the cutaway mode with the
    * clip on, else on a coarse grid in the kept part (over the cloud of the volume mode); found
@@ -626,9 +626,9 @@ class WebGPURenderer3d implements Renderer3d {
     if (this.gpu) this.uploadLines(this.gpu)
   }
 
-  setVelocity(velocity: Float64Array | undefined): void {
+  setFlow(flow: Flow | undefined): void {
     this.requireMesh()
-    this.flowArrows.setVelocity(velocity)
+    this.flowArrows.setVelocity(flow?.velocity)
   }
 
   setFlowArrows(on: boolean): void {

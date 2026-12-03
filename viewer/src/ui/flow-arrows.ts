@@ -2,10 +2,10 @@
 // `aop=<0..1>` (their opacity; else opaque). A value which is none of these is shown as the
 // default, with a note, as those of view3d.ts. `useFlowArrows` keeps both: the host's values
 // shown, the user's reported as the URL holds them. `arrowLegend` is what the legend of the
-// arrows says (ArrowLegend.vue): the speeds of its ticks where the log scale puts them, the
-// constants of the length, and the grid.
+// arrows says (ArrowLegend.vue): the speeds of its ticks, the constants of the length, and the
+// grid.
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
-import { speedPlace, type ArrowLayout, type ArrowScale } from '../gpu3d/arrows'
+import type { ArrowLayout, ArrowScale } from '../gpu3d/arrows'
 import { formatNumber, formatQuantity } from './format'
 import type { Parsed } from './view3d'
 
@@ -111,30 +111,30 @@ export interface SpeedTick {
 
 /** What the legend of the arrows says. */
 export interface ArrowLegendText {
-  /** 0, v0, 10 v0 and the fastest, where the log scale of the colour and the length puts them. */
+  /** 0, half the fastest speed and the fastest: the colour is linear in the speed. */
   ticks: SpeedTick[]
   /** The constants of the length `a ln(1 + |v| / v0)`. */
   scale: string
-  /** The grid of the arrows, and of what they show. */
+  /** The grid of the arrows, and which way they point. */
   grid: string
 }
 
-const NBSP = ' '
+const NBSP = '\u00a0'
 
-/** The legend of the arrows of `scale` in `layout`. */
+/** The legend of the arrows of `scale` in `layout`, as the 2D view's states its own. */
 export function arrowLegend(scale: ArrowScale, layout: ArrowLayout): ArrowLegendText {
-  const speeds = [scale.v0, 10 * scale.v0, scale.vmax]
   return {
     ticks: [
       { at: 0, text: '0' },
-      ...speeds.map((v) => ({ at: speedPlace(scale, v), text: formatNumber(v) })),
+      { at: 0.5, text: formatNumber(scale.vmax / 2) },
+      { at: 1, text: formatNumber(scale.vmax) },
     ],
     scale:
       `a${NBSP}=${NBSP}${formatQuantity(scale.a, 'um')}, ` +
-      `v0${NBSP}=${NBSP}${formatQuantity(scale.v0, 'um/s')}`,
+      `v\u2080${NBSP}=${NBSP}${formatQuantity(scale.v0, 'um/s')}`,
     grid:
       layout === 'cut'
-        ? `One every ${formatQuantity(scale.spacing, 'um')} on the cut, of the speed in its plane`
+        ? `One every ${formatQuantity(scale.spacing, 'um')} on the cut, along the velocity in its plane`
         : `One every ${formatQuantity(scale.spacing, 'um')} in the volume`,
   }
 }
