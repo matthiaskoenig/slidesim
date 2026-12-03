@@ -486,6 +486,44 @@ test.describe('the tubes of the vessel trees', () => {
     expect(greenest(await shot(page), arrow)).toBeGreaterThan(150)
   })
 
+  test('the flow arrows in the volume are hidden by an opaque tube in front of them', async ({
+    page,
+  }) => {
+    await open(page, 0.5, false, flowUrl)
+    await page.evaluate(() => window.vessels.mode('volume', []))
+    // along -y, from y > L: A's end cap on the box's face y = L, a disk of radius 20 about
+    // x = z = H, in front of every foot of the flow along x behind it (inside A, or past it)
+    await look(page, { target: CENTRE, yaw: Math.PI / 2, pitch: 0, distance: 1700 })
+    const [centre = [0, 0], edge = [0, 0]] = await toPx(page, [
+      [H, L, H],
+      [H + 20, L, H],
+    ])
+    const radius = Math.hypot(edge[0] - centre[0], edge[1] - centre[1])
+    /** The pixels of the disk within `share` of its radius. */
+    const disk = (share: number) => {
+      const out: [number, number][] = []
+      const r = share * radius
+      for (let dy = -Math.ceil(r); dy <= r; dy++) {
+        for (let dx = -Math.ceil(r); dx <= r; dx++) {
+          if (Math.hypot(dx, dy) <= r) out.push([centre[0] + dx, centre[1] + dy])
+        }
+      }
+      return out
+    }
+    const plain = await shot(page)
+    await page.evaluate(() => window.vessels.flow(false, true))
+    const arrows = await shot(page)
+    // the arrows are drawn: elsewhere they change the picture
+    let changed = 0
+    for (let k = 0; k < plain.data.length; k += 4) {
+      if ([0, 1, 2].some((c) => plain.data[k + c] !== arrows.data[k + c])) changed++
+    }
+    expect(changed).toBeGreaterThan(500)
+    // but none over the cap: A's colour there as without them
+    const over = disk(0.8).filter((p) => !near(rgb(arrows, p), rgb(plain, p), 0))
+    expect(over).toEqual([])
+  })
+
   test('see-through caps over a see-through cut face are blended once', async ({ page }) => {
     await open(page, 0.5)
     await clip(page, MID_Z, ON)

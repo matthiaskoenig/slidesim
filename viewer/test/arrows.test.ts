@@ -27,6 +27,7 @@ import {
   SPEED_COLORMAP,
   SPEED_SPAN_OF_MAP,
   volumeFeet,
+  volumeLevel,
   type ArrowFeet,
 } from '../src/gpu3d/arrows'
 import { neighbours, TetWalker } from '../src/gpu3d/tet-walk'
@@ -114,6 +115,29 @@ describe('the scale and the grid', () => {
     expect(arrowLevel(10, 1)).toBe(2)
     expect(arrowLevel(10, 2.4)).toBe(0)
     expect(arrowLevel(10, 0.1)).toBe(5)
+  })
+
+  test('the_volume_level_keeps_one_arrow_per_24_px_square_of_the_picture', () => {
+    // a grid of 10 um, 8 layers deep: n^2 per layer at level k, (n / 2^k)^2 * 8 / 2^k in all
+    const counts = Uint32Array.from({ length: ARROW_LEVELS + 1 }, (_, k) =>
+      Math.max(1, Math.round((100 / 2 ** k) ** 2 * (8 / 2 ** k))),
+    )
+    const feet: ArrowFeet = { spacing: 10, data: new Float64Array(), counts }
+    // 2.4 px per um: the plane's rule takes level 0 (24 px apart)
+    expect(arrowLevel(10, 2.4)).toBe(0)
+    // over the picture of a single layer's area (1000 um square at 2.4 px per um) the eight
+    // layers ask for a coarser level: at most area / 24^2 arrows
+    const area = (1000 * 2.4) ** 2
+    const k = volumeLevel(feet, 2.4, area)
+    expect(k).toBeGreaterThan(0)
+    expect((counts[k] ?? 0) * 24 ** 2).toBeLessThanOrEqual(area)
+    expect((counts[k - 1] ?? 0) * 24 ** 2).toBeGreaterThan(area)
+    // one layer keeps the plane's level; an unknown picture too
+    const thin: ArrowFeet = { ...feet, counts: counts.map((c, j) => Math.round(c / (8 / 2 ** j))) }
+    expect(volumeLevel(thin, 2.4, area)).toBe(0)
+    expect(volumeLevel(feet, 2.4, Infinity)).toBe(0)
+    // never finer than the plane's rule
+    expect(volumeLevel(feet, 0.1, Infinity)).toBe(arrowLevel(10, 0.1))
   })
 
   test('the_layout_is_the_cut_where_it_is_drawn_none_in_the_cutaway_without_clip', () => {

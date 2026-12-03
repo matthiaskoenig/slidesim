@@ -1428,10 +1428,17 @@ class WebGPURenderer3d implements Renderer3d {
     // (the iso mode's shell), or over the picture in a pass of their own, depth tested among
     // themselves alone: on the cut face where it shows (nothing of the kept body is in front of
     // it, and the lines on it have their own depths), over the volume's cloud (drawn whatever the
-    // depth)
+    // depth), but under the opaque tubes in front of them (their depth first in that pass)
     const pxPerUm = this.size.height / 2 / Math.tan(FOV_Y / 2) / this.camera.distance
     const seen = frame.surface.clip?.seen === true
-    const arrows = this.flowArrows.frame(this.mode, this.clip.on, at, seen, pxPerUm)
+    const arrows = this.flowArrows.frame(
+      this.mode,
+      this.clip.on,
+      at,
+      seen,
+      pxPerUm,
+      this.volumeArea(at, pxPerUm),
+    )
     const arrowsInside = arrows?.layout === 'volume' && !volume
     const arrowsOver = arrows !== undefined && !arrowsInside
     stats.frames++
@@ -1537,6 +1544,7 @@ class WebGPURenderer3d implements Renderer3d {
           depthStoreOp: 'discard',
         },
       })
+      if (arrows.layout === 'volume') gpu.tubes.encodeDepth(over)
       this.flowArrows.encode(over, frame.surface, centre, arrows, at)
       over.end()
     }
@@ -1549,6 +1557,39 @@ class WebGPURenderer3d implements Renderer3d {
   }
 
   /** The tubes' uniforms of `frame`; in the volume mode their depth, where its rays end. */
+  /**
+   * The area (CSS px²) of the picture of the part of the mesh's box the clip keeps (of plane `at`)
+   * at `scale` CSS px per um, over the share of the box it is: what the arrows in the volume stand
+   * on (arrows.ts `volumeLevel`). The box seen along the view as if all of it were at the camera's
+   * target (its orthographic shadow: no corner is ever behind the eye); Infinity for no box.
+   */
+  private volumeArea(at: SlicePlane | undefined, scale: number): number {
+    const box = this.box
+    if (!box) return Infinity
+    const min: Vec3 = [box.min[0], box.min[1], box.min[2]]
+    const max: Vec3 = [box.max[0], box.max[1], box.max[2]]
+    let share = 1
+    if (at && this.clip.on) {
+      const a = at.axis
+      const extent = max[a] - min[a]
+      // the side the clip removes: above the plane, or below it flipped
+      if (this.clip.flip) min[a] = Math.max(min[a], at.position)
+      else max[a] = Math.min(max[a], at.position)
+      share = extent > 0 ? Math.max(max[a] - min[a], 0) / extent : 1
+    }
+    if (!(share > 0)) return Infinity
+    const e = eye(this.camera)
+    const t = this.camera.target
+    const d = [0, 1, 2].map((a) => (t[a as 0] - e[a as 0]) / this.camera.distance)
+    const side = [0, 1, 2].map((a) => max[a as 0] - min[a as 0])
+    // the shadow of a box along the unit d: each face's area times |cos| of its normal and d
+    let shadow = 0
+    for (let a = 0; a < 3; a++) {
+      shadow += Math.abs(d[a] ?? 0) * (side[(a + 1) % 3] ?? 0) * (side[(a + 2) % 3] ?? 0)
+    }
+    return (shadow * scale * scale) / share
+  }
+
   private prepareTubes(gpu: Gpu, encoder: GPUCommandEncoder, frame: Frame): GPUTexture | undefined {
     gpu.tubes.prepare(frame.tubes, this.vessels)
     if (!this.volumeShown(gpu)) return undefined

@@ -122,6 +122,20 @@ export function arrowLevel(spacing: number, scale: number): number {
   return k
 }
 
+/**
+ * The level of the arrows in the volume, `feet` shown at `scale` CSS px per um over a picture of
+ * the kept part of the mesh's box of `area` CSS px² (Infinity: unknown): at least that of the
+ * plane's rule (`arrowLevel`), and coarse enough that its arrows are at most one per
+ * `ARROW_MIN_PX`² of the picture. In the volume the layers of the grid one behind the other draw
+ * over each other, so that the plane's rule alone crowds a deep box; a thin one, a layer or two,
+ * keeps the plane's level.
+ */
+export function volumeLevel(feet: ArrowFeet, scale: number, area: number): number {
+  let k = arrowLevel(feet.spacing, scale)
+  while (k < ARROW_LEVELS && (feet.counts[k] ?? 0) * ARROW_MIN_PX ** 2 > area) k++
+  return k
+}
+
 /** Collects feet with their levels, then orders them coarsest first. */
 class FeetWriter {
   private readonly found: number[] = []
