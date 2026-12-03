@@ -13,20 +13,23 @@
 // while the box of the picture holds more than `ARROW_MAX_FEET` of its points), each in the
 // triangle it lies in, with that triangle's velocity (the cell's; on a slice its projection on
 // the plane, the arrow's direction and length, while its colour is of the cell's whole speed); a
-// foot off the mesh or of no velocity in the picture has none. The grid is thinned by powers of two as the view zooms out (`arrowLevel`): level k
-// keeps the points whose two indices are multiples of 2^k, at least `ARROW_MIN_PX` CSS px apart on
-// the screen. The feet are sorted coarsest level first, so that the arrows of a level are a prefix
-// (`counts`), and an arrow stays where it is when the level changes. An arrow's length is
-// a·ln(1 + |v|/v0) um of its speed in the picture: v0 a share of the fastest speed of the mesh, a such that the fastest arrow
-// is a share of the spacing shown (`ARROW_LENGTH`). An arrow is centred on its foot and kept
-// inside the mesh: no longer than twice the distance from its foot to the mesh's border along it,
-// forwards or backwards, whichever is nearer (`reach`); a foot on the border has none.
+// foot off the mesh or of no velocity in the picture has none. The grid is thinned by powers of
+// two as the view zooms out (`arrowLevel`): level k keeps the points whose two indices are
+// multiples of 2^k, at least `ARROW_MIN_PX` CSS px apart on the screen. The feet are sorted
+// coarsest level first, so that the arrows of a level are a prefix (`counts`), and an arrow stays
+// where it is when the level changes. An arrow's length is a·ln(1 + |v|/v0) um of its speed in
+// the picture: v0 a share of the fastest speed of the mesh, a such that the fastest arrow is a
+// share of the spacing shown (`ARROW_LENGTH`). An arrow is centred on its foot and kept inside the
+// mesh: no longer than twice the distance from its foot to the mesh's border along it, forwards
+// or backwards, whichever is nearer (`reach`); a foot on the border has none, nor has one whose
+// arrow would run along the border (flow/arrow-border.ts, the rule of the 3D cut too).
 import type { Flow } from '../source/types'
 import { pictureSign, type SlicePlane } from '../slice/plane'
 import { planeAxes, sliceTets, sliceValues } from '../slice/slice'
 import { Locator } from '../ui/locate'
 import { CONTOUR_TOL, contourLevels, marchTriangles } from '../flow/pressure-levels'
 import { bounds, type Bounds } from './geometry'
+import { alongBorder, onBorder, type BorderWalk } from '../flow/arrow-border'
 
 /** The spacing of the arrows' grid, um (at the finest level). */
 export const ARROW_SPACING = 10
@@ -236,7 +239,11 @@ export function arrowFeet(
   }
   const box = bounds(points)
   const locator = new Locator({ vertices: points, cells: triangles })
-  const across = neighbours(triangles, points.length / 2)
+  const adjacent = neighbours(triangles, points.length / 2)
+  const walk: BorderWalk<readonly [number, number]> = {
+    locate: ([qx, qy]) => locator.find(qx, qy)?.cell,
+    toBorder: (cell, q, d, cap) => toBorder(points, triangles, adjacent, cell, q, d, cap),
+  }
   const [i0, i1] = gridRange(box.min[0], box.max[0], spacing)
   const [j0, j1] = gridRange(box.min[1], box.max[1], spacing)
   const found: number[] = []
@@ -255,12 +262,21 @@ export function arrowFeet(
       const norm = Math.hypot(vx, vy)
       const v = speed ? (speed[hit.cell] ?? NaN) : norm
       if (!Number.isFinite(v)) continue
+      const dir = [vx / norm, vy / norm] as const
+      // a foot on the border has none: its arrow runs along the border, or leaves the mesh at
+      // once (its reach about 0), as the 3D view's (flow/arrow-border.ts)
+      const across = [
+        [-dir[1], dir[0]],
+        [dir[1], -dir[0]],
+      ] as const
+      if (alongBorder(walk, [x, y] as const, dir, across, spacing)) continue
       // half the longest arrow of the foot's coarsest level: no need to look further
       const cap = 0.5 * ARROW_LENGTH.longest * spacing * 2 ** level
-      const dir = [vx / norm, vy / norm] as const
-      const forwards = toBorder(points, triangles, across, hit.cell, [x, y], dir, cap)
-      const back = toBorder(points, triangles, across, hit.cell, [x, y], [-dir[0], -dir[1]], cap)
-      found.push(x, y, vx, vy, v, Math.min(forwards, back), level)
+      const forwards = toBorder(points, triangles, adjacent, hit.cell, [x, y], dir, cap)
+      const back = toBorder(points, triangles, adjacent, hit.cell, [x, y], [-dir[0], -dir[1]], cap)
+      const reach = Math.min(forwards, back)
+      if (onBorder(reach, spacing)) continue
+      found.push(x, y, vx, vy, v, reach, level)
       perLevel[level] = (perLevel[level] ?? 0) + 1
     }
   }

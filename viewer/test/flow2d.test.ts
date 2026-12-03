@@ -188,8 +188,9 @@ describe('the feet of the flow arrows', () => {
     const s = 50
     const { feet, counts } = arrowFeet(MESH.vertices, MESH.triangles, uniform(3, -4), s)
     const n = feet.length / 4
-    // every grid point in the mesh: x multiples of 50 in [X0, X0 + 800], y in [Y0, Y0 + 400]
-    expect(n).toBe(17 * 9)
+    // every grid point inside the mesh: x multiples of 50 in (X0, X0 + 800), y in (Y0, Y0 + 400);
+    // those on the outline have no reach, no arrow (as the 3D cut's)
+    expect(n).toBe(15 * 7)
     expect(counts[0]).toBe(n)
     for (let f = 0; f < n; f++) {
       const [x, y, vx, vy] = [
@@ -228,19 +229,16 @@ describe('the feet of the flow arrows', () => {
     expect(Array.from(counts).every((c) => c === 0)).toBe(true)
   })
 
-  test('a_foot_off_the_mesh_has_no_arrow', () => {
-    // one triangle: the grid points inside it only
+  test('a_foot_off_the_mesh_or_on_its_border_has_no_arrow', () => {
+    // one triangle: the grid points inside it only, none on its edges
     const points = Float64Array.of(0, 0, 100, 0, 0, 100)
-    const { feet } = arrowFeet(points, Uint32Array.of(0, 1, 2), Float64Array.of(1, 1), 50)
+    const { feet } = arrowFeet(points, Uint32Array.of(0, 1, 2), Float64Array.of(1, 1), 25)
     const at = []
     for (let f = 0; f < feet.length / 4; f++) at.push([feet[4 * f], feet[4 * f + 1]])
     expect(at.sort()).toEqual([
-      [0, 0],
-      [0, 100],
-      [0, 50],
-      [100, 0],
-      [50, 0],
-      [50, 50],
+      [25, 25],
+      [25, 50],
+      [50, 25],
     ])
   })
 
@@ -297,21 +295,24 @@ describe('the arrows kept inside the mesh', () => {
     expect(toBorder(points, triangles, across, 0, [25, 25], [1, 0], 30)).toBe(Infinity)
   })
 
-  test('a_foot_on_the_border_has_no_reach_one_inside_its_nearer_distance', () => {
-    // 50 um apart over the square: the border's feet reach 0, the centre's (level 1 at least:
-    // its cap 0.4 * 50 * 2 = 40 um) is 50 um from the border both ways
+  test('a_foot_on_the_border_or_along_it_has_none_one_inside_its_nearer_distance', () => {
+    // 50 um apart over the square: the feet of the left and right border reach 0, those of the
+    // top and bottom one would run along it: none (as the 3D cut's, flow/arrow-border.ts); the
+    // centre's (level 1 at least: its cap 0.4 * 50 * 2 = 40 um) is 50 um from the border both ways
     const velocity = Float64Array.of(1, 0, 1, 0)
     const { feet, extra } = arrowFeet(points, triangles, velocity, 50)
-    expect(feet.length / 4).toBe(9)
-    for (let f = 0; f < feet.length / 4; f++) {
-      const [x, y] = [at(feet, 4 * f), at(feet, 4 * f + 1)]
-      const reach = at(extra, 2 * f + 1)
-      expect(at(extra, 2 * f)).toBe(1)
-      if (x === 50 && y === 50) expect(reach).toBe(Infinity)
-      else if (x === 0 || x === 100) expect(reach).toBe(0)
-      // on the top and bottom border, along it: 50 um each way, within the cap of level 0 (20)
-      else expect(reach).toBe(Infinity)
+    expect(Array.from(feet)).toEqual([50, 50, 1, 0])
+    expect(Array.from(extra)).toEqual([1, Infinity])
+    // 20 um apart: a foot inside reaches the nearer border, along the arrow or back
+    const fine = arrowFeet(points, triangles, velocity, 20)
+    for (let f = 0; f < fine.feet.length / 4; f++) {
+      const x = at(fine.feet, 4 * f)
+      const reach = at(fine.extra, 2 * f + 1)
+      expect([0, 100]).not.toContain(x)
+      expect([0, 100]).not.toContain(at(fine.feet, 4 * f + 1))
+      if (reach !== Infinity) expect(reach).toBeCloseTo(Math.min(x, 100 - x), 9)
     }
+    expect(fine.feet.length / 4).toBe(16)
   })
 })
 
@@ -401,6 +402,7 @@ describe('the geometry of a 2D result', () => {
     expect(geometry.lines.length).toBeGreaterThan(0)
     expect(geometry.vmax).toBe(5)
     expect(geometry.arrows.spacing).toBe(ARROW_SPACING)
-    expect(geometry.arrows.counts[0]).toBe(81 * 41)
+    // the grid of 10 um inside the 800 x 400 um mesh: none on its outline
+    expect(geometry.arrows.counts[0]).toBe(79 * 39)
   })
 })
