@@ -9,19 +9,26 @@
 // The segments are either edges of the boundary surface (3D points relative to the mesh's centre,
 // with the two triangles on their sides), or segments of the slice of the clip plane (the slicer's
 // points of the plane's picture, lifted onto the plane as cut.wgsl lifts them). They are depth
-// tested against the surface and the cut face, each half of a quad at the depth of the face it
-// lies on: the plane of the triangle on that side of an edge which faces the eye (the cut's plane
-// for a lifted segment), as the rasteriser interpolates it over that face, brought towards the
-// eye by a hair (`LIFT`, `LIFT_NDC`), so that a line sits on its own face and nothing shows
-// through a face in front of it, however near. An edge's quad is two quads, one per side, so
-// that a crease is drawn on both of its faces; a lifted segment's is one. Where a face is seen
-// edge-on, or a point of it lies behind the eye, the quad is drawn a little towards the eye
-// instead: by as much as its face recedes across the quad on the screen (its slope from the view
-// times the quad's half width), plus one pixel. An edge whose two triangles both face away is
-// behind the surface and not drawn, as those triangles are culled; so are the lifted segments
-// seen from the kept side, through the body behind the cut face (else their quads would show
-// where they reach past its silhouette). Edges are clipped by the clip plane as the surface is
-// (surface.wgsl); the lifted segments lie on it.
+// tested against the surface and the cut face.
+//
+// An edge's quad is two quads, one per side, each at the depth of the face it lies on: the plane
+// of the triangle on that side which faces the eye, carried to clip space by the inverse
+// transpose of `view_proj`, where its depth at each corner is exact (as the rasteriser
+// interpolates it over that face), brought towards the eye by a quarter of a pixel of its slope
+// and a hair (`face_depth`), so that an edge sits on its own face, a crease on both of its faces,
+// and nothing shows through a face in front of it, however near. A plane which holds the eye has
+// no depth to give: such a quad is drawn at its segment's own depth.
+//
+// A lifted segment lies on the cut face, which nothing of the kept body is in front of seen from
+// the removed side: its one quad is drawn towards the eye by as much as the plane recedes across
+// the quad on the screen (its slope times the quad's reach), plus one pixel, so that a line on
+// the cut's rim keeps its outer half over the side faces.
+//
+// Depths are kept within the far plane. An edge whose two triangles both face away is behind the
+// surface and not drawn, as those triangles are culled; so are the lifted segments seen from the
+// kept side, through the body behind the cut face (else their quads would show where they reach
+// past its silhouette). Edges are clipped by the clip plane as the surface is (surface.wgsl); the
+// lifted segments lie on it.
 struct Uniforms {
   view_proj: mat4x4f,
   // the eye, relative to the mesh's centre
@@ -52,6 +59,8 @@ struct Uniforms {
   clip_tol: f32,
   // the side of the plane of the lifted segments which the clip removes (1: above, -1: below)
   plane_side: f32,
+  // the inverse of `view_proj`: a plane of the world to clip space
+  inv_view_proj: mat4x4f,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -64,16 +73,14 @@ struct Uniforms {
 @group(0) @binding(4) var<storage, read> faces: array<u32>;
 @group(0) @binding(5) var<storage, read> triangles: array<u32>;
 
-// the steepest slope a face is drawn over: beyond it the line's far half may sink into the face
+// the steepest slope a face is taken at for its lines, px of depth per px across (`face_depth`)
 const MAX_SLOPE: f32 = 10.0;
-// how far a line on a face is drawn towards the eye: a fraction of its view depth, and of the
-// depth's range, enough for the rounding of the face's depth and the line's
-const LIFT: f32 = 1e-5;
+// how far a line on a face is drawn towards the eye: by as much as the face's depth changes over
+// a quarter of a pixel (the rasteriser snaps the corners of the face's triangles and of the
+// line's quads to its subpixel grid, each its own way, and evaluates their depths there), and a
+// little of the depth's range
+const LIFT_PX: f32 = 0.25;
 const LIFT_NDC: f32 = 1e-6;
-// the size of the triangle of a face's plane fitted on the screen, device px, and the share of
-// its area below which the face counts as seen edge-on
-const FIT_PX: f32 = 16.0;
-const EDGE_ON: f32 = 0.01;
 
 struct Varyings {
   @builtin(position) position: vec4f,
@@ -107,48 +114,43 @@ const EDGE_CORNERS = array<vec3f, 12>(
   vec3f(0.0, 1.0, 1.0), vec3f(1.0, 0.0, 1.0), vec3f(1.0, 1.0, 1.0),
 );
 
-// A face's plane on the screen: device px x and y (y up) to ndc z, as the rasteriser interpolates
-// the depth of a triangle in it, about the point `at`.
-struct ScreenPlane {
-  at: vec3f,
-  slope: vec2f,
-  ok: bool,
-}
-
 // the device px (y up) and ndc z of the point `p` (relative to the centre); w <= 0 behind the eye
 fn to_screen(p: vec3f) -> vec4f {
   let q = u.view_proj * vec4f(p, 1.0);
   return vec4f(q.xy / q.w * 0.5 * u.viewport, q.z / q.w, q.w);
 }
 
-// the plane through `p` of normal `n` on the screen, fitted to a triangle of it `FIT_PX` wide
-// there; not ok where the plane is seen edge-on or a point of the triangle lies behind the eye
-fn screen_plane(p: vec3f, n: vec3f) -> ScreenPlane {
-  var out: ScreenPlane;
-  out.ok = false;
-  let s0 = to_screen(p);
-  if (s0.w <= 0.0) {
-    return out;
+// the plane through `p` of normal `n` in clip space: `P . (x, y, z, w) = 0` for its points, so
+// that its ndc depth changes by `-(P.x dx + P.y dy) / P.z` over (dx, dy) of ndc
+fn clip_plane(p: vec3f, n: vec3f) -> vec4f {
+  return vec4f(n, -dot(n, p)) * u.inv_view_proj;
+}
+
+// The ndc depth at the corner `p` (device px, y up) of the face through `on` of normal `n`, whose
+// point `end` (clip space) the segment ends at: that of `end`, projected as the rasteriser projects
+// the face's vertices, carried over to the corner along the plane's gradient on the screen,
+// exact, and brought towards the eye by `LIFT_PX` of that gradient and `LIFT_NDC`, within the
+// depth range (a grazing line beyond the far plane is not clipped away). A face steeper than
+// `MAX_SLOPE` px of depth per px across (seen nearly edge-on, a sliver on the screen narrower
+// than the quad) is taken at that slope: its plane carried over the quad's px would leave the
+// face and come in front of the faces which meet it. A plane which holds the eye has no
+// gradient: the end's own depth.
+fn face_depth(on: vec3f, n: vec3f, p: vec2f, end: vec4f, half_viewport: vec2f) -> f32 {
+  let plane = clip_plane(on, n);
+  var depth = end.z / end.w;
+  if (plane.z != 0.0) {
+    // ndc depth per px across on the face (x and y), at most `MAX_SLOPE` px of depth per px (a px
+    // is w / px_per_um um at the view depth w, and ndc z = a + depth_b / w)
+    var gradient = -plane.xy / plane.z / half_viewport;
+    let steepest = MAX_SLOPE * abs(u.depth_b) / (end.w * u.px_per_um);
+    let steep = length(gradient);
+    if (steep > steepest) {
+      gradient *= steepest / steep;
+    }
+    depth += dot(gradient, p - end.xy / end.w * half_viewport);
+    depth -= LIFT_PX * min(steep, steepest);
   }
-  let size = FIT_PX * s0.w / u.px_per_um;
-  let helper = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9);
-  let t1 = normalize(cross(n, helper));
-  let t2 = cross(n, t1);
-  let s1 = to_screen(p + size * t1);
-  let s2 = to_screen(p + size * t2);
-  if (s1.w <= 0.0 || s2.w <= 0.0) {
-    return out;
-  }
-  let e1 = s1.xyz - s0.xyz;
-  let e2 = s2.xyz - s0.xyz;
-  let det = e1.x * e2.y - e2.x * e1.y;
-  if (abs(det) < EDGE_ON * FIT_PX * FIT_PX) {
-    return out;
-  }
-  out.at = s0.xyz;
-  out.slope = vec2f(e1.z * e2.y - e2.z * e1.y, e1.x * e2.z - e2.x * e1.z) / det;
-  out.ok = true;
-  return out;
+  return clamp(depth - LIFT_NDC, 0.0, 1.0);
 }
 
 // the unit normal of triangle `t` of the surface, outward
@@ -229,14 +231,14 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) segment: u32)
   let pa = point_at(ia);
   let pb = point_at(ib);
   let towards = normalize(u.eye - 0.5 * (pa + pb));
-  // the slope of the face the line lies on, in px of depth per px across
-  var steep = 0.0;
   var shown = true;
+  // the slope of the cut's plane on the screen, px of depth per px across (lifted segments)
+  var steep = 0.0;
   // the corner: along, across, and for an edge its side
   var c = vec3f(CORNERS[corner % 6u], 0.0);
-  // the faces of the two sides of an edge, whether each faces the eye
-  let f0 = faces[2u * segment];
-  let f1 = faces[2u * segment + 1u];
+  // the faces of the two sides of an edge (none for a lifted segment), whether each faces the eye
+  var f0 = 0u;
+  var f1 = 0u;
   var front = vec2<bool>(false, false);
   if (u.lifted == 1u) {
     var normal = vec3f(0.0);
@@ -247,17 +249,13 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) segment: u32)
     steep = slope(cosine);
   } else {
     c = EDGE_CORNERS[corner];
+    f0 = faces[2u * segment];
+    f1 = faces[2u * segment + 1u];
     let c0 = facing(f0, towards);
     let c1 = facing(f1, towards);
     front = vec2<bool>(c0 > 0.0, c1 > 0.0);
     // both triangles face away (culled): the edge is behind the surface
     shown = max(c0, c1) > 0.0;
-    if (c0 > 0.0) {
-      steep = slope(c0);
-    }
-    if (c1 > 0.0) {
-      steep = max(steep, slope(c1));
-    }
   }
   var ca = u.view_proj * vec4f(pa, 1.0);
   var cb = u.view_proj * vec4f(pb, 1.0);
@@ -302,19 +300,17 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) segment: u32)
     }
     face_normal = normal_of(t);
   }
-  let on = select(pa, pb, (u.view_proj * vec4f(pa, 1.0)).w <= 0.0);
-  let plane = screen_plane(on, face_normal);
   var z: f32;
-  if (plane.ok) {
-    // on the face, a hair towards the eye
-    let depth = plane.at.z + dot(plane.slope, p - plane.at.xy);
-    z = max(depth + u.depth_b / end.w * (LIFT / (1.0 - LIFT)) - LIFT_NDC, 0.0);
-  } else {
-    // towards the eye by the depth the face gains over the quad's reach, plus a pixel: a
-    // fraction `k` of the view depth (a pixel is w / px_per_um um at the view depth w)
+  if (u.lifted == 1u) {
+    // nothing of the kept body is between the eye and the cut face, seen from the removed side:
+    // the cut's lines are drawn towards the eye by the depth the plane gains over the quad's
+    // reach, plus a pixel, so that a line on the rim keeps its outer half over the side faces
+    // (a fraction `k` of the view depth; a pixel is w / px_per_um um at the view depth w)
     let reach = max(half_width, u.extend);
     let k = min((reach * steep + 1.0) / u.px_per_um, 0.5);
-    z = max(end.z / end.w + u.depth_b / end.w * (k / (1.0 - k)), 0.0);
+    z = clamp(end.z / end.w + u.depth_b / end.w * (k / (1.0 - k)), 0.0, 1.0);
+  } else {
+    z = face_depth(pa, face_normal, p, end, half_viewport);
   }
   out.position = vec4f(p / half_viewport * end.w, z * end.w, end.w);
   out.across = c.y * half_width;

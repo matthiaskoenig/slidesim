@@ -246,3 +246,29 @@ export function parseOrbit(text: string | null | undefined): Orbit | undefined {
     distance,
   }
 }
+
+/** The inverse of the column-major 4x4 matrix `m` (its cofactors over its determinant), in f64. */
+export function invertMatrix(m: Float32Array): Float32Array {
+  const a = Array.from(m)
+  const at = (c: number, r: number) => a[4 * c + r] ?? 0
+  /** The minor of the element (row `r`, column `c`): the determinant of the other 3 x 3. */
+  const minor = (r: number, c: number): number => {
+    const rows = [0, 1, 2, 3].filter((k) => k !== r)
+    const cols = [0, 1, 2, 3].filter((k) => k !== c)
+    const e = (i: number, j: number) => at(cols[j] ?? 0, rows[i] ?? 0)
+    return (
+      e(0, 0) * (e(1, 1) * e(2, 2) - e(1, 2) * e(2, 1)) -
+      e(0, 1) * (e(1, 0) * e(2, 2) - e(1, 2) * e(2, 0)) +
+      e(0, 2) * (e(1, 0) * e(2, 1) - e(1, 1) * e(2, 0))
+    )
+  }
+  const cofactor = (r: number, c: number) => ((r + c) % 2 === 0 ? 1 : -1) * minor(r, c)
+  let det = 0
+  for (let c = 0; c < 4; c++) det += at(c, 0) * cofactor(0, c)
+  const out = new Float32Array(16)
+  // the inverse's element (r, c) is the cofactor of (c, r) over the determinant
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) out[4 * c + r] = cofactor(c, r) / det
+  }
+  return out
+}

@@ -10,13 +10,15 @@ import type { Axis } from '../slice/plane'
 import code from './shaders/line3d.wgsl?raw'
 import { DEPTH_FORMAT } from './surface-pass'
 
-/** The bytes of the uniforms of shaders/line3d.wgsl (168, rounded up to 16). */
-const UNIFORM_BYTES = 176
+/** The bytes of the uniforms of shaders/line3d.wgsl: 42 numbers, then a matrix at 176. */
+const UNIFORM_BYTES = 240
 
 /** What the lines of a frame are drawn with. */
 export interface Line3dFrame {
   /** World to clip, column-major, the world relative to the mesh's centre. */
   viewProj: Float32Array
+  /** Its inverse, column-major: the planes of the faces to clip space. */
+  invViewProj: Float32Array
   /** The eye, relative to the mesh's centre. */
   eye: readonly [number, number, number]
   /** Device px per um at a view depth of 1 um. */
@@ -241,6 +243,7 @@ export class Line3dLayer {
     f[39] = clip?.side ?? 0
     f[40] = clip?.tol ?? 0
     f[41] = plane?.side ?? 1
+    f.set(frame.invViewProj, 44)
     this.pass.device.queue.writeBuffer(uniforms, 0, data)
     render.setPipeline(pipeline)
     render.setBindGroup(0, bindGroup)

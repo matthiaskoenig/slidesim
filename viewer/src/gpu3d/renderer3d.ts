@@ -54,6 +54,7 @@ import {
   defaultOrbit,
   eye,
   FOV_Y,
+  invertMatrix,
   projMatrix,
   unproject,
   viewMatrix,
@@ -181,15 +182,24 @@ const FRAME_TIMES = 256
  * frame), and the times of the newest frames drawn to a canvas, ms from the start of the frame's
  * work (its animation frame) to the GPU having done it.
  */
-const stats = { frames: 0, picks: 0, frameMs: [] as number[] }
+const stats = { frames: 0, picks: 0, timed: 0, frameMs: [] as number[] }
 
-/** `stats`, as they are now. */
-export function renderer3dStats(): { frames: number; picks: number; frameMs: number[] } {
+/**
+ * `stats`, as they are now: `timed` counts the frames whose times were taken, of which `frameMs`
+ * holds the newest.
+ */
+export function renderer3dStats(): {
+  frames: number
+  picks: number
+  timed: number
+  frameMs: number[]
+} {
   return { ...stats, frameMs: [...stats.frameMs] }
 }
 
 /** A frame drawn to a canvas took `ms`. */
 function timed(ms: number): void {
+  stats.timed++
   stats.frameMs.push(ms)
   if (stats.frameMs.length > FRAME_TIMES) stats.frameMs.shift()
 }
@@ -848,6 +858,7 @@ class WebGPURenderer3d implements Renderer3d {
       surface: { viewProj, toEye, opacity: this.opacity, range: this.range, clip },
       lines: {
         viewProj,
+        invViewProj: invertMatrix(viewProj),
         eye: e,
         pxPerUm: height / 2 / Math.tan(FOV_Y / 2),
         depthB: proj[14] ?? 0,
