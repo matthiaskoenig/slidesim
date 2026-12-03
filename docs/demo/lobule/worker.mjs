@@ -29,10 +29,7 @@ const STALL_SECONDS = 10;
 /** The modes of the numbers of workers whose pool failed in this worker, by that number. */
 const failed = new Map();
 
-const spawn = () =>
-  new Worker(new URL("./kernel-worker.mjs", import.meta.url), {
-    type: "module",
-  });
+const spawn = () => new Worker(new URL("./kernel-worker.mjs", import.meta.url), { type: "module" });
 
 function dropPool() {
   pool?.terminate();
@@ -50,16 +47,11 @@ async function preparePool(workers) {
     dropPool();
     return { cores: 1, workers: 0, reason: null };
   }
-  if (pool && poolWorkers === workers)
-    return { cores: workers + 1, workers, reason: null };
+  if (pool && poolWorkers === workers) return { cores: workers + 1, workers, reason: null };
   dropPool();
   if (failed.has(workers)) return failed.get(workers);
   try {
-    pool = await createKernelPool({
-      workers,
-      spawn,
-      stallSeconds: STALL_SECONDS,
-    });
+    pool = await createKernelPool({ workers, spawn, stallSeconds: STALL_SECONDS });
     poolWorkers = workers;
     return { cores: workers + 1, workers, reason: null };
   } catch (error) {
@@ -89,10 +81,7 @@ async function simulate(inputs, mode) {
   } catch (error) {
     dropPool();
     const sim = await createSimulation(inputs);
-    return {
-      sim,
-      mode: poolFailed(workers, "the kernel workers failed", error),
-    };
+    return { sim, mode: poolFailed(workers, "the kernel workers failed", error) };
   }
 }
 
@@ -105,15 +94,25 @@ function poolStats(before) {
   return stats;
 }
 
-/** The vessel trees of the simulation as the page takes them: the tree of each segment wide. */
-function vessels({ start, end, radius, tree, trees }) {
-  return {
-    start,
-    end,
-    radius,
-    tree: Uint32Array.from(tree),
-    trees: [...trees],
-  };
+/**
+ * What does not change with time, where the run has it, as a result/2 store holds it: the flow,
+ * the vessel trees (the tree of each segment widened to the page's `Uint32Array`) and the
+ * properties, with the buffers to transfer. The worker does not read them again, so the
+ * simulation's own arrays are transferred, not copied (they are detached here afterwards).
+ */
+function steady(sim) {
+  const message = { properties: sim.properties.map((p) => ({ ...p })) };
+  const arrays = message.properties.map((p) => p.values);
+  if (sim.flow) {
+    message.flow = { ...sim.flow };
+    arrays.push(message.flow.pressure, message.flow.velocity);
+  }
+  if (sim.vessels) {
+    const { start, end, radius, tree, trees } = sim.vessels;
+    message.vessels = { start, end, radius, tree: Uint32Array.from(tree), trees: [...trees] };
+    arrays.push(start, end, radius, message.vessels.tree);
+  }
+  return { message, transfer: arrays.map((a) => a.buffer) };
 }
 
 self.onmessage = async ({ data }) => {
@@ -123,44 +122,40 @@ self.onmessage = async ({ data }) => {
     const { slidesim, compiler, mathlib, sbml, scene, study, workers } = data;
     const prepared = await preparePool(workers);
     const before = pool?.stats();
-    const created = await simulate(
-      { slidesim, compiler, mathlib, sbml, scene, study },
-      prepared,
-    );
+    const created = await simulate({ slidesim, compiler, mathlib, sbml, scene, study }, prepared);
     sim = created.sim;
     const mode = created.mode;
     const meta = sim.meta;
     const mesh = sim.mesh;
-    self.postMessage({
-      type: "mesh",
-      mode,
-      meta,
-      times: sim.times,
-      dimension: mesh.dimension,
-      vertices: mesh.vertices,
-      cells: mesh.cells,
-      element: mesh.element,
-      tags: mesh.tags,
-      facets: mesh.facets,
-      cellIds: sim.cellIds,
-      quality: sim.meshQuality(),
-      // What does not change with time, where the run has it, as a result/2 store holds it.
-      ...(sim.flow ? { flow: { ...sim.flow } } : {}),
-      ...(sim.vessels ? { vessels: vessels(sim.vessels) } : {}),
-      properties: sim.properties.map((p) => ({ ...p })),
-      seconds: (performance.now() - started) / 1000,
-    });
+    const fixed = steady(sim);
+    self.postMessage(
+      {
+        type: "mesh",
+        mode,
+        meta,
+        times: sim.times,
+        dimension: mesh.dimension,
+        vertices: mesh.vertices,
+        cells: mesh.cells,
+        element: mesh.element,
+        tags: mesh.tags,
+        facets: mesh.facets,
+        cellIds: sim.cellIds,
+        quality: sim.meshQuality(),
+        ...fixed.message,
+        seconds: (performance.now() - started) / 1000,
+      },
+      fixed.transfer,
+    );
     for (let index = 0; index !== null; index = sim.step()) {
       const fields = {};
       for (const { id } of meta.fields) fields[id] = sim.field(id);
       const cells = {};
       for (const name of meta.cell_values) cells[name] = sim.cellValues(name);
+      // The totals of all output times so far: views of one buffer, transferred once.
       const totals = sim.totals();
-      const transfer = [
-        ...Object.values(fields),
-        ...Object.values(cells),
-        ...totals.map((t) => t.values),
-      ].map((a) => a.buffer);
+      const transfer = [...Object.values(fields), ...Object.values(cells)].map((a) => a.buffer);
+      if (totals.length > 0) transfer.push(totals[0].values.buffer);
       self.postMessage(
         {
           type: "frame",
@@ -193,10 +188,7 @@ self.onmessage = async ({ data }) => {
     } catch {}
     sim = null;
     dropPool();
-    self.postMessage({
-      type: "error",
-      message: error instanceof Error ? error.message : String(error),
-    });
+    self.postMessage({ type: "error", message: error instanceof Error ? error.message : String(error) });
   } finally {
     sim?.free();
   }
