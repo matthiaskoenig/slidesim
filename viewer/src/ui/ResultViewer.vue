@@ -296,7 +296,8 @@ const { plines, arrows, aop } = useFlowView(
   },
   noteOf,
 )
-const flowShown = computed(() => source.flow !== undefined && !is3d.value)
+/** The controls of the perfusion: of a result with one, in the 2D and the 3D view alike. */
+const flowShown = source.flow !== undefined
 const flowKey = shallowRef<FlowKey>()
 /** The pressure lines of the result's pressure (none without a perfusion). */
 const pressureLinesOfSource = pressureLinesOf(source.flow)
@@ -1622,7 +1623,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <FlowLegend
-          v-if="flowShown && flowKey && (plines || arrows)"
+          v-if="!is3d && flowKey && (plines || arrows)"
           :flow-key="flowKey"
           :lines="plines"
           :arrows="arrows"
