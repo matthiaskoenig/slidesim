@@ -51,7 +51,8 @@ test.beforeAll(async () => {
   await writeFixtureResult(join(dir, 'plain'), grid)
   const box = { n: BOX_N, times: TIMES, written: TIMES.length }
   await fixtureBox3d(join(dir, 'box'), { ...box, flow: true, vessels: fixtureVessels() })
-  await fixtureBox3d(join(dir, 'plainbox'), box)
+  // the same box and trees without the perfusion: only the perfusion differs
+  await fixtureBox3d(join(dir, 'plainbox'), { ...box, vessels: fixtureVessels() })
   server = await serve(dir)
   flowUrl = `${server.url}flow/result.zarr`
   plainUrl = `${server.url}plain/result.zarr`
@@ -395,8 +396,11 @@ test.describe('the perfusion of a 3D result', () => {
   }
 
   test('the perfusion leaves the 3D picture as it was', async ({ page }) => {
+    // wide enough for the tool bar of either store on one row: at 1280 px the perfusion's controls
+    // push the Vessels group to a second row, and a shorter canvas is another picture
+    await page.setViewportSize({ width: 1920, height: 800 })
     const scene = '3d:z:300:below'
-    // the vessel trees of the box (vessels.spec.ts) not drawn: the perfusion alone
+    // the vessel trees of both boxes (vessels.spec.ts) not drawn: the perfusion alone
     const query = `&view=3d&cam=${FROM_ABOVE}&trees=none`
     await open(page, plainBoxUrl, query, ['field:S@0'], scene)
     const plain = await shot(page, CANVAS3D)

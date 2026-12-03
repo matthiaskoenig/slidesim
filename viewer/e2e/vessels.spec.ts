@@ -373,9 +373,10 @@ test.describe('the tubes of the vessel trees', () => {
     await save(page, testInfo, 'vessels-iso.png')
     await page.evaluate(() => window.vessels.mode('volume', []))
     png = await shot(page)
-    // the cloud before A, not behind it: its density (volume.wgsl) of the value 0.5 at the
-    // tissue's opacity 0.5, from the top of the box down to A's top, over A
-    const density = (VOLUME_EXTINCTION / Math.hypot(L, L, L)) * 0.5 * 0.5 ** 2
+    // the cloud before A, not behind it: its density (volume.wgsl, per the mean chord 4 V / S of
+    // the mesh's box: volume-draw.ts `extinctionOf`) of the value 0.5 at the tissue's opacity
+    // 0.5, from the top of the box down to A's top, over A
+    const density = (VOLUME_EXTINCTION / ((4 * L ** 3) / (6 * L ** 2))) * 0.5 * 0.5 ** 2
     const before = 1 - Math.exp(-density * (L - (H + 20)))
     const whole = 1 - Math.exp(-density * L)
     const cloud = rgb(png, at)
