@@ -1918,21 +1918,56 @@ fn run_writes_the_totals() {
 #[test]
 fn run_writes_the_run_information() {
     let dir = scratch("run_writes_the_run_information");
+    // The SPT toy study (cells, a model file), shortened, every path of it and of its scene
+    // absolute, and PETSc options of the study and of the command line naming a file by its
+    // absolute path.
+    let toy = spt_study().parent().unwrap().to_path_buf();
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(toy.join("scene.json")).unwrap()).unwrap();
+    let absolute = |v: &Value| {
+        let path = std::path::absolute(toy.join(v.as_str().unwrap())).unwrap();
+        Value::from(path.display().to_string())
+    };
+    scene["mesh"]["path"] = absolute(&scene["mesh"]["path"]);
+    scene["maps"][0]["path"] = absolute(&scene["maps"][0]["path"]);
+    let scene_path = dir.join("scene.json");
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let reasons = dir.join("reasons.txt");
+    let study_path = variant(&spt_study(), &dir, "absolute", |doc| {
+        doc["scene"] = Value::from(scene_path.display().to_string());
+        doc["time"]["end"] = Value::from(60.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 60.0]);
+        doc["solver"]["petsc_options"] =
+            Value::from(format!("-ksp_converged_reason ascii:{}", reasons.display()));
+    });
     let out = dir.join("out");
+    let log = dir.join("log.txt");
+    let view = format!(":{}", log.display());
     assert_success(&slidesim(&args(
-        &lobule_study(),
+        &study_path,
         &out,
-        &["-ksp_atol", "1e-50"],
+        &["-ksp_atol", "1e-50", "-log_view", &view],
     )));
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let run = data.run.expect("the run information");
-    assert_eq!(run.study_file, "study.json");
-    let study = contracts::Study::load(lobule_study()).unwrap();
+    assert_eq!(run.study_file, "absolute.study.json");
+    let study = contracts::Study::load(&study_path).unwrap();
     assert_eq!(run.study, study.without_directories());
     let scene = contracts::Scene::load(&study.scene).unwrap();
     assert_eq!(run.scene, scene.without_directories());
     assert_eq!(run.study.scene, Path::new("scene.json"));
-    assert_eq!(run.petsc_options, ["-ksp_atol", "1e-50"]);
+    assert_eq!(
+        run.study.cells.as_ref().unwrap().model,
+        Path::new("spt_liver_cell.xml")
+    );
+    assert_eq!(
+        run.study.solver.petsc_options,
+        "-ksp_converged_reason reasons.txt"
+    );
+    assert_eq!(
+        run.petsc_options,
+        ["-ksp_atol", "1e-50", "-log_view", "log.txt"]
+    );
     assert_eq!((run.processes, run.threads.count), (1, 1));
     assert_eq!(run.slidesim.version, "0.1.0");
     assert!(!run.slidesim.commit.is_empty() && run.sbmlsim_core != "unknown");

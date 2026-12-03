@@ -92,11 +92,13 @@ fn file_name(path: &Path) -> PathBuf {
 }
 
 impl Study {
-    /// The study with each of its paths (`scene`, `cells.model`) cut to its file name, as the
-    /// run information holds it.
+    /// The study with each of its paths (`scene`, `cells.model`) cut to its file name and each
+    /// part of `solver.petsc_options` with a `/` cut to what follows its last `/`
+    /// ([`without_directories`]), as the run information holds it.
     pub fn without_directories(&self) -> Study {
         let mut study = self.clone();
         study.scene = file_name(&study.scene);
+        study.solver.petsc_options = without_directories(&study.solver.petsc_options);
         if let Some(cells) = &mut study.cells {
             cells.model = file_name(&cells.model);
         }
@@ -123,11 +125,12 @@ impl Scene {
     }
 }
 
-/// The PETSc option `option` with each part which holds a `/` cut to what follows its last
-/// `/` (`-log_view :/home/x/log.txt` names `log.txt`), as the run information holds it.
-pub fn without_directories(option: &str) -> String {
-    option
-        .split(' ')
+/// The PETSc options `options` with each whitespace-separated part which holds a `/` cut to what
+/// follows its last `/` (`-log_view :/home/x/log.txt` names `log.txt`), the parts joined by one
+/// space, as the run information holds them.
+pub fn without_directories(options: &str) -> String {
+    options
+        .split_whitespace()
         .map(|part| part.rsplit('/').next().unwrap_or(part))
         .collect::<Vec<_>>()
         .join(" ")
@@ -136,6 +139,39 @@ pub fn without_directories(option: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{utc_text, without_directories};
+    use crate::{Scene, Study};
+
+    /// Every path of a study and of a scene, and every part of the study's PETSc options with a
+    /// `/`, is cut to its file name: no directory of the machine is left.
+    #[test]
+    fn studies_and_scenes_lose_their_directories() {
+        let study: Study = serde_json::from_value(serde_json::json!({
+            "version": "study/1",
+            "scene": "/home/u/x/scene.json",
+            "fields": [{"id": "c", "diffusion": 1.0}],
+            "cells": {
+                "model": "/home/u/models/m.xml", "time_unit_s": 1.0,
+                "species": [{"species": "A", "field": "c"}],
+                "volumes": {"blood": "Vb", "cells": "Vc"}, "parameters": [], "split_step": 1.0
+            },
+            "time": {"end": 1.0, "dt": 1.0, "outputs": [0.0, 1.0]},
+            "solver": {"petsc_options": "-ksp_type cg -log_view :/home/u/log.txt"}
+        }))
+        .unwrap();
+        let cut = study.without_directories();
+        assert_eq!(cut.scene, std::path::Path::new("scene.json"));
+        assert_eq!(cut.cells.unwrap().model, std::path::Path::new("m.xml"));
+        assert_eq!(cut.solver.petsc_options, "-ksp_type cg -log_view log.txt");
+        let scene: Scene = serde_json::from_value(serde_json::json!({
+            "version": "scene/1", "dimension": 2, "units": {"length": "um"},
+            "mesh": {"format": "gmsh", "path": "/home/u/meshes/a.msh"},
+            "maps": [{"id": "z", "path": "/home/u/maps/z.zarr", "units": "1",
+                      "um_per_px": 1.0, "origin_um": [0.0, 0.0]}]
+        }))
+        .unwrap();
+        let text = serde_json::to_string(&scene.without_directories()).unwrap();
+        assert!(!text.contains("/home/") && text.contains("a.msh") && text.contains("z.zarr"));
+    }
 
     /// Dates of the calendar, leap days and the turn of a century among them.
     #[test]
@@ -151,5 +187,9 @@ mod tests {
         assert_eq!(without_directories("-ksp_monitor"), "-ksp_monitor");
         assert_eq!(without_directories(":/home/x/log.txt"), "log.txt");
         assert_eq!(without_directories("a /b/c d"), "a c d");
+        assert_eq!(
+            without_directories("-ksp_type cg\t-log_view  ascii:/home/u/x.txt\n"),
+            "-ksp_type cg -log_view x.txt"
+        );
     }
 }
