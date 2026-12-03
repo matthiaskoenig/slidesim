@@ -38,6 +38,21 @@ export interface SlideTile {
   data: Uint8Array
 }
 
+/**
+ * Where a pyramid was resampled onto another slide's frame: the root attribute `slidesim` of a
+ * store written by registering one stain onto another (slideviz writes the rigid matrix of the
+ * sidecar and then its non-rigid field). Its pixels are the other slide's, so a result of that
+ * slide's frame may show it, under its own name.
+ */
+export interface Registered {
+  /** The name of the slide whose frame its pixels lie on (`registered_to`). */
+  to: string
+  /** The median of the non-rigid residual in um, where the writer recorded one. */
+  median_um?: number
+  /** The 95th percentile of the non-rigid residual, um. */
+  p95_um?: number
+}
+
 export interface SlideSource {
   /** The URL of the store (absolute). */
   readonly url: string
@@ -47,6 +62,8 @@ export interface SlideSource {
   readonly storeName: string
   /** The OME-Zarr version: `0.4` or `0.5`. */
   readonly version: string
+  /** The frame it was resampled onto, where it says so; `undefined` is a slide of its own. */
+  readonly registered?: Registered
   /** The levels, finest first, each coarser than the one before. */
   readonly levels: readonly SlideLevel[]
   /** The channels of the image: 3 (RGB) or 1 (grey). */
@@ -255,11 +272,14 @@ export async function openSlide(url: string, options: SlideOptions = {}): Promis
   const given = ms.name?.replace(/^'(.*)'$/, '$1')
   const name = given !== undefined && given !== '' ? given : storeName
 
+  const registered = registrationOf(attrs)
+
   return {
     url: href,
     name,
     storeName,
     version: omeVersion,
+    ...(registered ? { registered } : {}),
     levels,
     channels,
     rgb: channels === 3,
@@ -346,6 +366,28 @@ export function tilesInBox(
   return { cols: range(0), rows: range(1) }
 }
 
+/** The frame a pyramid says it was resampled onto (the root `slidesim`), or `undefined`. */
+export function registrationOf(attrs: Record<string, unknown>): Registered | undefined {
+  const own = attrs.slidesim
+  if (!own || typeof own !== 'object') return undefined
+  const fields = own as Record<string, unknown>
+  const named = fields.registered_to
+  // the frame is matched against a name, so a stray space around it would refuse the slide
+  const to = typeof named === 'string' ? named.trim() : ''
+  if (to === '') return undefined
+  // a residual is a distance: anything negative, infinite or NaN is not one, and is left out
+  // rather than shown (a writer must omit what it could not measure, see docs/contracts.md)
+  const um = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  const median = um(fields.nonrigid_median_um)
+  const p95 = um(fields.nonrigid_p95_um)
+  return {
+    to,
+    ...(median === undefined ? {} : { median_um: median }),
+    ...(p95 === undefined ? {} : { p95_um: p95 }),
+  }
+}
+
 /** The last part of `href` without `.ome.zarr` or `.zarr` (and its percent escapes). */
 function storeNameOf(href: string): string {
   const last = href.split('/').pop() ?? ''
@@ -381,19 +423,45 @@ export function slideMismatch(meta: { slide?: SlideMeta }, slide: SlideSource): 
       `${String(frame.um_per_px)} um of the scene's slide ${frame.name}, so it is not shown`
     )
   }
-  if (slide.name !== frame.name && slide.storeName !== frame.name) {
+  if (
+    slide.name !== frame.name &&
+    slide.storeName !== frame.name &&
+    slide.registered?.to !== frame.name
+  ) {
     const named =
       slide.name === slide.storeName ? slide.name : `${slide.name} (its store ${slide.storeName})`
+    const onto = slide.registered ? `, registered to ${slide.registered.to}` : ''
     return (
-      `the slide at ${slide.url} is named ${named}, the result's slide ${frame.name}, so it is ` +
-      `not shown`
+      `the slide at ${slide.url} is named ${named}${onto}, the result's slide ${frame.name}, ` +
+      `so it is not shown`
     )
   }
   return undefined
 }
 
-/** The name of `slide` under a result it is shown under: the one of the result's slide. */
+/**
+ * How a slide resampled onto the result's frame is described beside its name: `short` for the
+ * toolbar's row, which stays narrow, and `full` for its title and the About panel. A slide of its
+ * own gets `undefined`, and nothing is shown.
+ */
+export function registeredNote(slide: SlideSource): { short: string; full: string } | undefined {
+  const on = slide.registered
+  if (!on) return undefined
+  // the residuals are tenths of a um; a reader compares them with a lobule, not with a pixel
+  const um = (value: number) => `${String(Math.round(value * 10) / 10)}\u00a0µm`
+  const median = on.median_um === undefined ? '' : `, median ${um(on.median_um)}`
+  const p95 = on.p95_um === undefined ? '' : `, p95 ${um(on.p95_um)}`
+  return { short: `registered${median}`, full: `registered to ${on.to}${median}${p95}` }
+}
+
+/**
+ * The name of `slide` under a result it is shown under: the store's name where the store is the
+ * result's slide, otherwise the name the pyramid gives itself. A registered sibling always keeps
+ * its own name, whatever its store is called, so that it is named as the stain it is and never as
+ * the frame it was put on.
+ */
 export function shownSlideName(meta: { slide?: SlideMeta }, slide: SlideSource): string {
+  if (slide.registered) return slide.name
   const frame = meta.slide?.name
   return frame !== undefined && slide.storeName === frame ? slide.storeName : slide.name
 }
@@ -539,14 +607,10 @@ export function shareTiles(source: SlideSource): SlideSource {
       recent.delete(old)
     }
   }
+  // the source itself, with its tiles taken over: a copy made field by field would leave behind
+  // whatever is added to SlideSource later, and the panels would read it as absent
   return {
-    url: source.url,
-    name: source.name,
-    storeName: source.storeName,
-    version: source.version,
-    levels: source.levels,
-    channels: source.channels,
-    rgb: source.rgb,
+    ...source,
     tile(level, row, col, signal) {
       if (signal?.aborted) return Promise.reject(signal.reason as Error)
       const key = `${String(level)}/${String(row)}/${String(col)}`

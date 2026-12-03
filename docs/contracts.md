@@ -69,6 +69,34 @@ matches the maps, which are on the working grid of `zonation_layers.py` at about
 pyramid: their pixel is 8 times that of level 0 (1.7685421 um) to 2.4e-5 relative for `281mg_m1`
 (1.7685842 um), 1.7e-4 for `000mg_m1` (1.7688478 um) and 1.4e-4 for `500mg_m1` (1.7687866 um).
 
+### Registered slides
+
+A stain of its own section is a serial section in its own frame, so its pixels do not lie on the
+frame of the slide a scene was made from. slideviz can resample such a pyramid onto that frame
+(the rigid matrix of its sidecar and then its non-rigid field), and the result is a slide image
+whose pixels are the other slide's. A writer of one records what it did in the root attribute
+`slidesim` of the Zarr store, beside `ome`:
+
+| Field | Meaning |
+| --- | --- |
+| `registered_to` | the `slide.name` of the frame its pixels now lie on; required, non-empty |
+| `nonrigid_median_um` | the median of the non-rigid residual, um; optional |
+| `nonrigid_p95_um` | its 95th percentile, um; optional |
+
+A writer which could not measure a residual leaves the field out. It never writes a non-finite
+one: JSON has no `NaN` or `Infinity`, and a `json.dump` of them (Python writes them bare by
+default, so pass `allow_nan=False`) makes the whole root unreadable and the slide is then refused
+altogether, not just its residual. A negative residual is not a distance either; a reader drops
+both rather than showing them.
+
+Everything else under `slidesim` is the writer's own (the method, the level it resampled from, a
+note) and is not read. A pyramid with `registered_to` is on the named slide's frame, so
+`um_per_px` of its level 0 is that slide's and the alignment rules above hold unchanged: a
+resampling which does not keep level 0 of the reference is not a registered pyramid of this
+contract. A viewer may then draw it under a result of that frame, under its own name, and says
+what it is and how far the warp moved the pixels, so that a figure never passes one stain off as
+another.
+
 ### Mesh sources
 
 `mesh.format` selects the source. The tags of the mesh (area and edge tags) are what a study

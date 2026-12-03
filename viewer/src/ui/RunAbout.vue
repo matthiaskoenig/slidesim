@@ -19,6 +19,8 @@ const props = defineProps<{
   written: number
   /** The run ended. */
   complete: boolean
+  /** The slide shown under the mesh, with what it is where it was registered onto the frame. */
+  slide?: { name: string; note?: string | undefined } | undefined
 }>()
 
 const emit = defineEmits<{
@@ -52,7 +54,16 @@ watch(
   { immediate: true },
 )
 
-const facts = computed(() => (run.value ? runFacts(run.value, props.scene) : []))
+const facts = computed(() => {
+  if (!run.value) return []
+  const rows = runFacts(run.value, props.scene)
+  const slide = props.slide
+  // the slide is the viewer's, not the run's, so it goes after the run's own facts
+  if (slide) {
+    rows.push({ label: 'Slide', value: slide.note ? `${slide.name} (${slide.note})` : slide.name })
+  }
+  return rows
+})
 const phases = computed(() => (run.value ? phaseRows(run.value.phases) : []))
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 </script>
