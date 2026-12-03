@@ -3,9 +3,11 @@
 // panels as are in the volume mode, so that the grid and every panel's texture on it stay within
 // `VOLUME_BUDGET` (resample.ts) together. A renderer joins (`joinVolume`) when it opens the mode
 // and leaves when it closes it (or goes); the panels which join or leave within one task are
-// counted together, and a change of their number makes a new grid: the old one is destroyed
-// first (with the textures of its panels: the memory of both is never taken at once), its members
-// told so (`grid(undefined)`), then each is given the new one, on which it makes its texture.
+// counted together. A change of their number which changes the grid (`gridFor` sizes it by the
+// mesh, within the budget for the panels: a small mesh keeps its grid) makes a new one: the old
+// one is destroyed first (with the textures of its panels: the memory of both is never taken at
+// once), its members told so (`grid(undefined)`), then each is given the new one, on which it
+// makes its texture.
 import type { Mesh } from '../source/types'
 import type { GpuSlicer } from '../slice/gpu-slice'
 import type { Box3 } from '../slice/plane'
@@ -143,7 +145,20 @@ async function settle(entry: Entry): Promise<void> {
     return
   }
   const { grid } = entry
-  if (grid && entry.panels === panels && !grid.gone) {
+  const { lowest, highest, count } = entry.slicer
+  const box: Box3 = { min: [...lowest], max: [...highest] }
+  // the grid for the panels now, or why there is none (a budget which leaves no voxel)
+  let wanted: Grid | undefined
+  let none: unknown
+  try {
+    wanted = gridFor(box, count, entry.budget, panels)
+  } catch (error) {
+    none = error
+  }
+  // the grid made for another number of panels serves this one when it is the same (a mesh
+  // which takes less than the budget)
+  if (grid && !grid.gone && wanted?.every((n, a) => n === grid.grid[a])) {
+    entry.panels = panels
     for (const member of entry.members) {
       if (entry.given.has(member)) continue
       entry.given.add(member)
@@ -167,14 +182,9 @@ async function settle(entry: Entry): Promise<void> {
   grid?.destroy()
   for (const member of told) member.grid(undefined)
   entry.making = true
-  const { lowest, highest } = entry.slicer
   try {
-    const box: Box3 = { min: [...lowest], max: [...highest] }
-    entry.grid = await VolumeGrid.create(
-      entry.device,
-      entry.slicer,
-      gridFor(box, entry.budget, panels),
-    )
+    if (!wanted) throw none
+    entry.grid = await VolumeGrid.create(entry.device, entry.slicer, wanted)
     entry.panels = panels
     entry.refused = undefined
     made++

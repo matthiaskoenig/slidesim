@@ -42,6 +42,7 @@ import { box3, onPlane, planeBounds, toPicture, type Axis, type Box3 } from '../
 import { sliceTets } from '../src/slice/slice'
 import type { Mesh } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
+import { FIRST_FRAMES_TIMEOUT } from './first-load'
 import { LOBULE3D_RUN_ENV, LOBULE3D_TIMES } from './global-setup'
 
 const CANVAS = '.mesh-view canvas'
@@ -2593,13 +2594,15 @@ test.describe('the volume mode', () => {
 
   /**
    * Waits until every panel drew the volume mode, and nothing loads: the first frame of the mode
-   * waits for the grid, its tetrahedra found on SwiftShader in seconds (about 4 s for 293^3
-   * voxels on an idle machine, longer on a busy one).
+   * waits for the grid, its tetrahedra found on the GPU (the grid sized by the mesh: 128^3 voxels
+   * for the box), within the first frames' time (first-load.ts).
    */
   async function volumeDrawn(page: Page): Promise<void> {
     const panels = page.locator('.mesh-view3d')
     for (let k = 0; k < (await panels.count()); k++) {
-      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume', { timeout: 30_000 })
+      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume', {
+        timeout: FIRST_FRAMES_TIMEOUT,
+      })
     }
     await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
   }
@@ -2610,6 +2613,15 @@ test.describe('the volume mode', () => {
       const path = '/src/gpu3d/renderer3d.ts'
       const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
       return module.renderer3dStats().coarse
+    })
+  }
+
+  /** The grids of the volume made so far (shared-volume.ts `volumeStats`). */
+  function made(page: Page): Promise<number> {
+    return page.evaluate(async () => {
+      const path = '/src/gpu3d/shared-volume.ts'
+      const module = (await import(path)) as typeof import('../src/gpu3d/shared-volume')
+      return module.volumeStats().made
     })
   }
 
@@ -2880,22 +2892,20 @@ test.describe('the volume mode', () => {
     await expect(page.locator('.stage-notice')).toHaveCount(0)
   })
 
-  test('the panels share one grid of the volume, within its memory', async ({ page }) => {
+  test('the panels share one grid of the volume, sized by the mesh', async ({ page }) => {
     await open3d(page, boxUrl, '&vars=S,P&mode=volume', scene3d('z:300'), ['field:S', 'field:P'])
-    const two = gridFor(BOX_BOUNDS, VOLUME_BUDGET, 2)
-    await expect
-      .poll(() => grids(page))
-      .toEqual([{ grid: two, panels: 2, bytes: volumeBytes(two, 2) }])
-    expect(volumeBytes(two, 2)).toBeLessThanOrEqual(VOLUME_BUDGET - TARGET_MARGIN)
+    // the box's 3,072 tetrahedra: the floor's grid, far below the memory of the volume
+    const grid = gridFor(BOX_BOUNDS, BOX.cells.length / 4, VOLUME_BUDGET, 2)
+    expect(grid).toEqual([128, 128, 128])
+    await expect.poll(() => grids(page)).toEqual([{ grid, panels: 2, bytes: volumeBytes(grid, 2) }])
+    expect(volumeBytes(grid, 2)).toBeLessThan((VOLUME_BUDGET - TARGET_MARGIN) / 4)
     for (const panel of [0, 1]) expect(covered(await shot3d(page, panel))).toBeGreaterThan(0.1)
-    // P gone: a grid of more voxels for S alone, drawn again
+    const before = await made(page)
+    // P gone: the same grid serves S alone, kept rather than made again
     await page.getByRole('button', { name: 'Remove P' }).click()
     await drawn(page, ['field:S'], 0, scene3d('z:300'))
-    const one = gridFor(BOX_BOUNDS, VOLUME_BUDGET, 1)
-    expect(one[0]).toBeGreaterThan(two[0])
-    await expect
-      .poll(() => grids(page))
-      .toEqual([{ grid: one, panels: 1, bytes: volumeBytes(one, 1) }])
+    await expect.poll(() => grids(page)).toEqual([{ grid, panels: 1, bytes: volumeBytes(grid, 1) }])
+    expect(await made(page)).toBe(before)
     await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.1)
     // another mode frees it
     await modeSelect(page).selectOption('cutaway')

@@ -1,6 +1,6 @@
 // The grid of a mesh's volume shared by its panels (shared-volume.ts): one grid for the panels in
-// the volume mode, made for their number, made anew when it changes (the old one first destroyed),
-// and gone with the last. The grid itself (volume-pass.ts) needs a GPU: here a stand-in which
+// the volume mode, made for their number, made anew when it changes the grid (the old one first
+// destroyed; a small mesh keeps its grid), and gone with the last. The grid itself (volume-pass.ts) needs a GPU: here a stand-in which
 // records what it was made for.
 import { describe, expect, it, vi } from 'vitest'
 import type { GpuSlicer } from '../src/slice/gpu-slice'
@@ -41,7 +41,14 @@ type VolumeMember = import('../src/gpu3d/shared-volume').VolumeMember
 const { gridFor, VOLUME_BUDGET } = await import('../src/gpu3d/resample')
 
 const BOX: Box3 = { min: [0, 0, 0], max: [600, 600, 600] }
-const slicer = { lowest: [0, 0, 0], highest: [600, 600, 600] } as unknown as GpuSlicer
+/** A mesh of the box which takes the whole budget: a grid for each number of panels. */
+const LARGE = 2_058_000
+/** The slicer of a mesh of `count` tetrahedra over the box. */
+const slicerOf = (count: number) =>
+  ({ lowest: [0, 0, 0], highest: [600, 600, 600], count }) as unknown as GpuSlicer
+const slicer = slicerOf(LARGE)
+/** The same box of 3,072 tetrahedra: one grid of the floor's for any number of panels. */
+const small = slicerOf(3072)
 const device = {} as GPUDevice
 
 /** A member which records the grids it is given (undefined: gone) and the errors it is told. */
@@ -69,7 +76,7 @@ describe('the grid of a mesh shared by its panels', () => {
     const leaveA = joinVolume(device, mesh, slicer, undefined, a.is)
     const leaveB = joinVolume(device, mesh, slicer, undefined, b.is)
     await settled()
-    expect(made.map((m) => m.grid)).toEqual([gridFor(BOX, VOLUME_BUDGET, 2)])
+    expect(made.map((m) => m.grid)).toEqual([gridFor(BOX, LARGE, VOLUME_BUDGET, 2)])
     expect(a.told).toEqual([made[0]])
     expect(b.told).toEqual([made[0]])
     expect(volumeStats().grids).toContainEqual(expect.objectContaining({ panels: 2 }))
@@ -78,8 +85,8 @@ describe('the grid of a mesh shared by its panels', () => {
     await settled()
     expect(made[0]?.gone).toBe(true)
     expect(made.map((m) => m.grid)).toEqual([
-      gridFor(BOX, VOLUME_BUDGET, 2),
-      gridFor(BOX, VOLUME_BUDGET, 1),
+      gridFor(BOX, LARGE, VOLUME_BUDGET, 2),
+      gridFor(BOX, LARGE, VOLUME_BUDGET, 1),
     ])
     expect(a.told).toEqual([made[0], undefined, made[1]])
     expect(b.told).toEqual([made[0]])
@@ -92,6 +99,32 @@ describe('the grid of a mesh shared by its panels', () => {
     await settled()
     expect(made[1]?.gone).toBe(true)
     expect(volumeStats().grids).toEqual([])
+  })
+
+  it('a small mesh keeps its grid when the panels change', async () => {
+    made.length = 0
+    const mesh = {} as Mesh
+    const [a, b] = [member(), member()]
+    const leaveA = joinVolume(device, mesh, small, undefined, a.is)
+    await settled()
+    expect(made.map((m) => m.grid)).toEqual([[128, 128, 128]])
+    // a second panel: the same grid serves both, given to it, nothing made or destroyed
+    const leaveB = joinVolume(device, mesh, small, undefined, b.is)
+    await settled()
+    expect(made).toHaveLength(1)
+    expect(made[0]?.gone).toBe(false)
+    expect(a.told).toEqual([made[0]])
+    expect(b.told).toEqual([made[0]])
+    expect(volumeStats().grids).toContainEqual(expect.objectContaining({ panels: 2 }))
+    // and back to one
+    leaveB()
+    await settled()
+    expect(made).toHaveLength(1)
+    expect(a.told).toEqual([made[0]])
+    expect(volumeStats().grids).toContainEqual(expect.objectContaining({ panels: 1 }))
+    leaveA()
+    await settled()
+    expect(made[0]?.gone).toBe(true)
   })
 
   it('a join and a leave within one task keep the grid', async () => {
@@ -123,7 +156,7 @@ describe('the grid of a mesh shared by its panels', () => {
     const b = member()
     const leaveB = joinVolume(device, mesh, slicer, undefined, b.is)
     await settled()
-    expect(made.map((m) => m.grid)).toEqual([gridFor(BOX, VOLUME_BUDGET, 2)])
+    expect(made.map((m) => m.grid)).toEqual([gridFor(BOX, LARGE, VOLUME_BUDGET, 2)])
     expect(a.told).toEqual([made[0]])
     leaveA()
     leaveB()

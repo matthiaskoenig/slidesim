@@ -1626,7 +1626,7 @@ test.describe('the 3D renderer: the volume', () => {
   test('the cloud fades out over the voxel at the border of the missing', async ({ page }) => {
     // a grid of 8^3 voxels of 75 um: their centres at 37.5 + 75 k
     const budget = TARGET_MARGIN + 8 * 8 ** 3
-    expect(gridFor(BOX, budget, 1)).toEqual([8, 8, 8])
+    expect(gridFor(BOX, N, budget, 1)).toEqual([8, 8, 8])
     await open(page, url, `?volumeBudget=${String(budget)}`)
     // missing above z = 300: the voxels of centres at z >= 337.5 are missing, those up to 262.5
     // not; between them a sample takes the voxels below alone, its density scaled by their
@@ -1655,7 +1655,11 @@ test.describe('the 3D renderer: the volume', () => {
   })
 
   test('the cloud is as dense on the grid of two panels', async ({ page }) => {
-    await open(page)
+    // a budget which holds the floor's grid for one panel but not for two
+    const budget = TARGET_MARGIN + 12 * 1_500_000
+    expect(gridFor(BOX, N, budget, 1)).toEqual([128, 128, 128])
+    expect(gridFor(BOX, N, budget, 2)[0]).toBeLessThan(128)
+    await open(page, url, `?volumeBudget=${String(budget)}`)
     await values(page, 'nodal', nodal(fxyz))
     await clip(page, { axis: 2, position: L / 2 }, OFF)
     await look(page, defaultOrbit(BOX, 800 / 600))
@@ -1699,7 +1703,7 @@ test.describe('the 3D renderer: the volume', () => {
     const half = L - Math.log(2) / DENSITY
     const at = await pick(page, centre)
     // within a step (half a voxel) and a pixel
-    const voxel = L / gridFor(BOX, VOLUME_BUDGET, 1)[0]
+    const voxel = L / gridFor(BOX, N, VOLUME_BUDGET, 1)[0]
     expect(Math.abs((at?.[2] ?? NaN) - half)).toBeLessThanOrEqual(voxel / 2 + reach)
     // too thin a cloud to reach it: on the top, where the ray enters the box
     await opacity(page, 0.1)

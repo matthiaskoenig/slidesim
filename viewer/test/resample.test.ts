@@ -1,6 +1,8 @@
 // The volume's voxel grid and the CPU reference of its resampling (src/gpu3d/resample.ts): the
-// grid follows the box's aspect with near-cubic voxels within the memory budget (the 2e6 example
-// box, the flat block of the vessels, a thin slab, an extreme aspect); a linear field on the Kuhn
+// grid follows the box's aspect with near-cubic voxels, sized by the mesh (voxels per
+// tetrahedron, a floor) within the memory budget (the 2e6 example box, the flat block of the
+// vessels, a thin slab, an extreme aspect, the fixture's box, the 3D example, the seven
+// lobules); a linear field on the Kuhn
 // box of the 3D fixture is exact at the voxel centres, NaN outside the mesh (the box turned) and
 // in the tetrahedra of a missing vertex; a voxel centre on a face shared by two tetrahedra takes
 // the one of the smaller index.
@@ -9,6 +11,7 @@ import { BOX3D_SIDE, box3dField, box3dMesh } from '../scripts/fixture-result'
 import {
   gridFor,
   MAX_DIMENSION,
+  MIN_VOXELS,
   OWNER_BYTES,
   resample,
   TARGET_MARGIN,
@@ -17,11 +20,14 @@ import {
   voxelCentre,
   voxelOwners,
   volumeBytes,
+  VOXELS_PER_TETRAHEDRON,
 } from '../src/gpu3d/resample'
 import { box3, type Box3 } from '../src/slice/plane'
 
 const L = BOX3D_SIDE
 const MiB = 2 ** 20
+/** The tetrahedra of the 2e6 example (the Kuhn box of n = 70): a mesh which takes the budget. */
+const LARGE = 6 * 70 ** 3
 
 const boxOf = (x: number, y: number, z: number): Box3 => ({ min: [0, 0, 0], max: [x, y, z] })
 
@@ -32,7 +38,7 @@ const voxelOf = (box: Box3, grid: readonly number[]) =>
 describe('gridFor', () => {
   it('grid follows the aspect', () => {
     const box = boxOf(1000, 1000, 75)
-    const grid = gridFor(box, VOLUME_BUDGET)
+    const grid = gridFor(box, LARGE, VOLUME_BUDGET)
     const [nx, ny, nz] = grid
     expect(nx).toBe(ny)
     expect(nz / nx).toBeCloseTo(0.075, 2)
@@ -44,8 +50,10 @@ describe('gridFor', () => {
 
   it('memory stays under 256 MiB', () => {
     // the 2e6 example: the Kuhn box of n = 70, 2,058,000 tetrahedra
-    const box = box3(box3dMesh(70).vertices)
-    const grid = gridFor(box, VOLUME_BUDGET)
+    const mesh = box3dMesh(70)
+    expect(mesh.cells.length / 4).toBe(LARGE)
+    const box = box3(mesh.vertices)
+    const grid = gridFor(box, LARGE, VOLUME_BUDGET)
     expect(VOLUME_BUDGET).toBe(256 * MiB)
     expect(volumeBytes(grid)).toBe(8 * grid[0] * grid[1] * grid[2])
     expect(volumeBytes(grid) + TARGET_MARGIN).toBeLessThanOrEqual(256 * MiB)
@@ -57,7 +65,9 @@ describe('gridFor', () => {
 
   it('the flat block of the vessels: 5 to 1, near-cubic voxels', () => {
     const box = boxOf(100_000, 100_000, 20_000)
-    const grid = gridFor(box, VOLUME_BUDGET)
+    // its 553,482 tetrahedra take the whole budget
+    const grid = gridFor(box, 553_482, VOLUME_BUDGET)
+    expect(volumeBytes(grid)).toBeGreaterThan(0.95 * (VOLUME_BUDGET - TARGET_MARGIN))
     expect(volumeBytes(grid) + TARGET_MARGIN).toBeLessThanOrEqual(VOLUME_BUDGET)
     expect(grid[0] / grid[2]).toBeCloseTo(5, 1)
     expect(grid[2]).toBeGreaterThan(50)
@@ -70,7 +80,7 @@ describe('gridFor', () => {
     for (const box of [boxOf(100_000, 100_000, 20_000), boxOf(L, L, L)]) {
       let last = Infinity
       for (let panels = 1; panels <= 4; panels++) {
-        const grid = gridFor(box, VOLUME_BUDGET, panels)
+        const grid = gridFor(box, LARGE, VOLUME_BUDGET, panels)
         const voxels = grid[0] * grid[1] * grid[2]
         expect(volumeBytes(grid, panels)).toBe((4 + 4 * panels) * voxels)
         expect(volumeBytes(grid, panels) + TARGET_MARGIN).toBeLessThanOrEqual(VOLUME_BUDGET)
@@ -80,31 +90,73 @@ describe('gridFor', () => {
         last = voxels
       }
     }
-    expect(gridFor(boxOf(L, L, L), VOLUME_BUDGET, 4)).toEqual([215, 215, 215])
-    expect(() => gridFor(boxOf(L, L, L), VOLUME_BUDGET, 0)).toThrow(/panels/)
+    expect(gridFor(boxOf(L, L, L), LARGE, VOLUME_BUDGET, 4)).toEqual([215, 215, 215])
+    expect(() => gridFor(boxOf(L, L, L), LARGE, VOLUME_BUDGET, 0)).toThrow(/panels/)
   })
 
   it('a smaller budget, a coarser grid of the same aspect', () => {
     const box = boxOf(300, 200, 100)
-    const grid = gridFor(box, TARGET_MARGIN + (OWNER_BYTES + TEXEL_BYTES) * 6000)
+    const grid = gridFor(box, LARGE, TARGET_MARGIN + (OWNER_BYTES + TEXEL_BYTES) * 6000)
     expect(grid).toEqual([30, 20, 10])
   })
 
   it('an extreme aspect: at most the largest 3D texture, the rest to the other axes', () => {
     const box = boxOf(1e6, 10, 10)
-    const grid = gridFor(box, VOLUME_BUDGET)
+    const grid = gridFor(box, LARGE, VOLUME_BUDGET)
     expect(grid[0]).toBe(MAX_DIMENSION)
     expect(grid[1]).toBe(grid[2])
     expect(grid[1]).toBeGreaterThan(50)
     expect(volumeBytes(grid) + TARGET_MARGIN).toBeLessThanOrEqual(VOLUME_BUDGET)
     // no extent on an axis: one voxel there
-    const flat = gridFor(boxOf(100, 100, 0), VOLUME_BUDGET)
+    const flat = gridFor(boxOf(100, 100, 0), LARGE, VOLUME_BUDGET)
     expect(flat[2]).toBe(1)
     expect(flat[0]).toBe(MAX_DIMENSION)
   })
 
+  it('a small mesh: the floor, far below the budget, whatever the panels', () => {
+    // the fixture's box of 8^3 cubes: 3,072 tetrahedra, 128^3 voxels (16 MiB) rather than 293^3
+    // (192 MiB)
+    const box = boxOf(L, L, L)
+    expect(MIN_VOXELS).toBe(128 ** 3)
+    for (let panels = 1; panels <= 4; panels++) {
+      expect(gridFor(box, 3072, VOLUME_BUDGET, panels)).toEqual([128, 128, 128])
+    }
+    expect(volumeBytes([128, 128, 128])).toBe(16 * MiB)
+    // the floor follows the aspect too
+    const slab = gridFor(boxOf(1000, 1000, 75), 3072, VOLUME_BUDGET)
+    const voxels = slab[0] * slab[1] * slab[2]
+    expect(voxels).toBeLessThanOrEqual(MIN_VOXELS)
+    expect(voxels).toBeGreaterThan(0.95 * MIN_VOXELS)
+    expect(slab[2] / slab[0]).toBeCloseTo(0.075, 2)
+    // a budget below the floor: the budget
+    expect(gridFor(box, 3072, TARGET_MARGIN + (OWNER_BYTES + TEXEL_BYTES) * 8 ** 3)).toEqual([
+      8, 8, 8,
+    ])
+  })
+
+  it('a mesh between: voxels in proportion to its tetrahedra', () => {
+    // the 3D example of the docs: 130,505 tetrahedra, 64 voxels each (8.4 M, 64 MiB)
+    for (const tetrahedra of [130_505, 2 * 130_505]) {
+      const grid = gridFor(boxOf(L, L, L), tetrahedra, VOLUME_BUDGET)
+      const voxels = grid[0] * grid[1] * grid[2]
+      expect(voxels).toBeLessThanOrEqual(VOXELS_PER_TETRAHEDRON * tetrahedra)
+      expect(voxels).toBeGreaterThan(0.97 * VOXELS_PER_TETRAHEDRON * tetrahedra)
+      expect(grid[0]).toBe(grid[2])
+    }
+    expect(volumeBytes(gridFor(boxOf(L, L, L), 130_505, VOLUME_BUDGET))).toBeLessThan(65 * MiB)
+  })
+
+  it('a large mesh: the whole budget', () => {
+    // the seven lobules: 451,779 tetrahedra, past the budget for one panel and for two
+    for (const panels of [1, 2]) {
+      const grid = gridFor(boxOf(1100, 1000, 150), 451_779, VOLUME_BUDGET, panels)
+      expect(volumeBytes(grid, panels) + TARGET_MARGIN).toBeLessThanOrEqual(VOLUME_BUDGET)
+      expect(volumeBytes(grid, panels)).toBeGreaterThan(0.95 * (VOLUME_BUDGET - TARGET_MARGIN))
+    }
+  })
+
   it('a budget below the margin is refused', () => {
-    expect(() => gridFor(boxOf(1, 1, 1), TARGET_MARGIN)).toThrow(/budget/)
+    expect(() => gridFor(boxOf(1, 1, 1), LARGE, TARGET_MARGIN)).toThrow(/budget/)
   })
 })
 

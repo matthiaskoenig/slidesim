@@ -305,11 +305,13 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   (where its colour mostly comes from); through a cloud thinner than that, the point where the
   line of sight enters the mesh: the boundary, or the plane of the clip.
 - **The grid.** The values are resampled into a regular grid of voxels over the mesh's box, which
-  follows the box's aspect (a thin slab is a thin grid) and is as fine as the GPU memory of the
-  volume allows: at most 256 MiB with the frame's own buffers, about 25 million voxels for one
-  panel (293^3 for a cube, 2.5 um for the seven lobules), shared by the panels, each of which adds a
-  value per voxel (16.8 million voxels for two panels). When the GPU cannot hold it, the note says
-  so and the panels are drawn without the cloud.
+  follows the box's aspect (a thin slab is a thin grid). It has 64 voxels per tetrahedron of the
+  mesh, at least 128^3, and at most as many as the GPU memory of the volume allows: 256 MiB in
+  all, about 25 million voxels for one panel (293^3 for a cube, 2.5 um for the seven lobules,
+  which take all of it, as do the vessels' block and larger meshes), shared by the panels, each of
+  which adds a value per voxel (16.8 million voxels for two panels). So a small mesh takes little
+  memory and is drawn soon. When the GPU cannot hold the grid, the note says so and the panels are
+  drawn without the cloud.
 - **Turning.** The cloud is drawn by marching the line of sight of each pixel through the grid in
   steps of half a voxel (at most 512 a line). While the view moves (turned, zoomed, the opacity or
   the clip's plane dragged, its side flipped) it is drawn at half the resolution with steps of 2

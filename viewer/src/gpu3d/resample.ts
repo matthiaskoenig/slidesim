@@ -29,12 +29,16 @@ import { box3, type Box3 } from '../slice/plane'
  */
 export const VOLUME_EXTINCTION = 3
 
-/** The GPU memory of the volume mode, all of it: the voxels of all panels and the targets. */
+/**
+ * The GPU memory of the volume mode's own, all of it: the voxels of all panels and the extras of
+ * `TARGET_MARGIN` (the frames' own attachments are the 3D view's, in every mode).
+ */
 export const VOLUME_BUDGET = 256 * 2 ** 20
 /**
- * Of a budget, what the voxels leave to the render targets of the frames the ray march draws
- * into (volume-draw.ts; it makes none of its own): 64 MiB, room for an rgba16float colour and a
- * depth32float target of 2560 x 1600 device pixels (49 MB) and more.
+ * Of a budget, what the voxels leave to the volume's other memory: per panel the target of a
+ * moving view's cloud (volume-draw.ts, rgba16float at half the canvas's size: 8 MB for 2560 x
+ * 1600 device pixels) and the cell values averaged to the vertices (4 bytes a vertex): 64 MiB,
+ * room for those of 4 such panels and more.
  */
 export const TARGET_MARGIN = 64 * 2 ** 20
 /** The GPU memory of a voxel's tetrahedron (a u32, once per mesh: volume-pass.ts `VolumeGrid`). */
@@ -67,22 +71,39 @@ export function volumeBytes(grid: readonly [number, number, number], panels = 1)
 }
 
 /**
- * The voxel counts of the grid over `box` for `panels` panels within `maxBytes` of GPU memory in
- * all (the voxels' `volumeBytes` and, once, the ray march's `TARGET_MARGIN`): as many voxels as
- * fit, near-cubic in um, so the counts follow the box's aspect (a thin slab is as many voxels
- * thick as its height allows). At most `MAX_VOXELS` in all and `MAX_DIMENSION` on an axis (the
- * voxels left go to the other axes), one on an axis without extent. The panels share the grid.
+ * The fewest voxels of a grid (within the budget): 128^3, so that the silhouette and the cut of a
+ * coarse mesh's cloud stay smooth.
  */
-export function gridFor(box: Box3, maxBytes: number, panels = 1): Grid {
+export const MIN_VOXELS = 2 ** 21
+/**
+ * The voxels of a grid per tetrahedron of its mesh, above `MIN_VOXELS` and within the budget: 64,
+ * a voxel's edge about an eighth of a tetrahedron's of the mean size, so that the finer
+ * tetrahedra of an adaptive mesh are still a few voxels across; the lobules and the vessels'
+ * block (450,000 to 550,000 tetrahedra) and larger meshes take the whole budget.
+ */
+export const VOXELS_PER_TETRAHEDRON = 64
+
+/**
+ * The voxel counts of the grid over `box` of a mesh of `tetrahedra` for `panels` panels: voxels
+ * in proportion to the mesh, `VOXELS_PER_TETRAHEDRON` per tetrahedron but at least `MIN_VOXELS`,
+ * as many as fit within `maxBytes` of GPU memory in all (the voxels' `volumeBytes` and, once,
+ * the `TARGET_MARGIN`): a small mesh takes little memory and little time to resample, a large
+ * one the whole budget. Near-cubic voxels in um, so the counts follow the box's aspect (a thin
+ * slab is as many voxels thick as its height allows). At most `MAX_VOXELS` in all and
+ * `MAX_DIMENSION` on an axis (the voxels left go to the other axes), one on an axis without
+ * extent. The panels share the grid.
+ */
+export function gridFor(box: Box3, tetrahedra: number, maxBytes: number, panels = 1): Grid {
   if (!Number.isInteger(panels) || panels < 1)
     throw new Error(`a volume of ${String(panels)} panels`)
-  const voxels = Math.min(
+  const fit = Math.min(
     Math.floor((maxBytes - TARGET_MARGIN) / (OWNER_BYTES + panels * TEXEL_BYTES)),
     MAX_VOXELS,
   )
-  if (voxels < 1) {
+  if (fit < 1) {
     throw new Error(`a budget of ${String(maxBytes)} bytes leaves no voxel beside the margin`)
   }
+  const voxels = Math.min(fit, Math.max(MIN_VOXELS, VOXELS_PER_TETRAHEDRON * tetrahedra))
   const extent = [0, 1, 2].map((a) => Math.max((box.max[a] ?? 0) - (box.min[a] ?? 0), 0))
   const grid: Grid = [1, 1, 1]
   // the axes whose count is still free: those of an extent, until one reaches MAX_DIMENSION
