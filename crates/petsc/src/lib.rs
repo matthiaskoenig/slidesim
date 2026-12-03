@@ -58,6 +58,7 @@ use std::io::Write;
 use std::marker::PhantomData;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub use petsc_sys as sys;
 
@@ -217,6 +218,10 @@ impl Petsc {
     /// line, and C an unfinished line, or whole blocks if the output is a pipe (MPICH makes C's
     /// stdout unbuffered and Open MPI's `mpiexec` gives a terminal, other launchers need not).
     /// PETSc flushes after each of its own prints; other C code need not.
+    ///
+    /// Then waits until the launcher has read that output from the pipes of this process's
+    /// standard output and error, at most 5 s, as MPICH's `mpiexec` (Hydra) drops what it has not
+    /// yet read when the abort reaches it.
     pub fn abort_world(&self, code: i32) -> ! {
         // MPI is initialized while `self` lives.
         abort_world(code)
@@ -340,10 +345,55 @@ fn abort_world(code: i32) -> ! {
     let _ = std::io::stdout().flush();
     // SAFETY: PetscFFlush(NULL) is fflush(NULL), which flushes every C output stream.
     let _ = unsafe { sys::PetscFFlush(null_mut()) };
+    wait_until_output_is_read(OUTPUT_READ_LIMIT);
     // SAFETY: MPI is initialized (the caller's contract). MPI_Abort does not return; if an MPI
     // implementation does, this process exits all the same.
     unsafe { sys::petsc_sys_mpi_abort(sys::petsc_sys_comm_world(), code) };
     std::process::exit(code)
+}
+
+/// How long [`abort_world`] waits for the launcher to read the output of the process.
+const OUTPUT_READ_LIMIT: Duration = Duration::from_secs(5);
+
+/// Waits until the reader of each pipe which is this process's standard output or error, the
+/// launcher of the process, has read everything written to it, but at most `limit` (a reader
+/// which stopped reading, or another thread which goes on writing, does not hold the process),
+/// polling the unread bytes (`FIONREAD`) every millisecond: a pipe gives no event when it becomes
+/// empty. Does nothing for an output which is not a pipe (a terminal, a file).
+///
+/// For an abort: MPICH's `mpiexec` (Hydra, 4.0) ends at once when the abort reaches it, and what
+/// the proxy of the processes has not read from their pipes by then is lost: the panic message of
+/// [`Petsc::abort_world_on_panic`] in one of eight runs on one CPU, a print before
+/// [`Petsc::abort_world`] in one of four. The proxy
+/// sends what it reads, and then the abort, to `mpiexec` over one connection, in the order it
+/// handles them; and it handles the abort, which this process sends after the wait, after any
+/// output it has read. So output which the proxy read before the abort comes out before
+/// `mpiexec` ends. Linux only (`FIONREAD` on the writing end of a pipe); WASI has no MPI.
+fn wait_until_output_is_read(limit: Duration) {
+    #[cfg(target_os = "linux")]
+    {
+        let start = std::time::Instant::now();
+        for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            // SAFETY: fstat writes the status into the zeroed struct, which is plain data.
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut stat) } != 0
+                || stat.st_mode & libc::S_IFMT != libc::S_IFIFO
+            {
+                continue;
+            }
+            loop {
+                let mut unread: c_int = 0;
+                // SAFETY: FIONREAD writes the number of unread bytes into `unread`.
+                let read = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) };
+                if read != 0 || unread == 0 || start.elapsed() >= limit {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = limit;
 }
 
 /// An MPI communicator, borrowed for `'a` from what keeps it alive: [`Petsc`] for
