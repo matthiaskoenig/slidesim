@@ -4,6 +4,10 @@
 // it weighted by their volumes; missing cells (NaN or infinite) are skipped, and a vertex of
 // missing cells only is missing (NaN). A vertex whose cells all have no volume takes their plain
 // mean.
+//
+// The GPU's average (average-pass.ts) gathers each vertex's tetrahedra from a table made once per
+// mesh (`vertexTable`), on a worker (`vertexTableInWorker`): O(N) work which would block the page
+// on a large mesh.
 import type { Mesh } from '../source/types'
 
 /** The cell values `cells` (`[N]`) of `mesh` averaged to its vertices: `[V]`. */
@@ -63,4 +67,73 @@ function volume6(vertices: Float64Array, a: number, b: number, d: number, e: num
   const [vx, vy, vz] = [at(d, 0), at(d, 1), at(d, 2)]
   const [wx, wy, wz] = [at(e, 0), at(e, 1), at(e, 2)]
   return ux * (vy * wz - vz * wy) - uy * (vx * wz - vz * wx) + uz * (vx * wy - vy * wx)
+}
+
+/**
+ * The tetrahedra around each vertex of `mesh`: those of vertex `v` are
+ * `tets[offsets[v]:offsets[v + 1]]`, in increasing order.
+ */
+export function vertexTets(mesh: Pick<Mesh, 'vertices' | 'cells'>): {
+  offsets: Uint32Array
+  tets: Uint32Array
+} {
+  const { vertices, cells } = mesh
+  const V = vertices.length / 3
+  const offsets = new Uint32Array(V + 1)
+  for (const v of cells) offsets[v + 1] = (offsets[v + 1] ?? 0) + 1
+  for (let v = 0; v < V; v++) offsets[v + 1] = (offsets[v + 1] ?? 0) + (offsets[v] ?? 0)
+  const next = offsets.slice(0, V)
+  const tets = new Uint32Array(cells.length)
+  for (let e = 0; e < cells.length; e++) {
+    const v = cells[e] ?? 0
+    const at = next[v] ?? 0
+    tets[at] = e >>> 2
+    next[v] = at + 1
+  }
+  return { offsets, tets }
+}
+
+/** What the GPU's average of a mesh gathers by: each vertex's tetrahedra, and their volumes. */
+export interface VertexTable {
+  /** `[V + 1]`, `[4 N]`: `vertexTets`. */
+  offsets: Uint32Array
+  tets: Uint32Array
+  /** `[N]` the volume of each tetrahedron, um^3, f32. */
+  volumes: Float32Array
+}
+
+/** The table of `mesh` for the GPU's average. */
+export function vertexTable(mesh: Pick<Mesh, 'vertices' | 'cells'>): VertexTable {
+  return { ...vertexTets(mesh), volumes: Float32Array.from(tetVolumes(mesh)) }
+}
+
+/** The tables made or being made, by mesh: the panels of a mesh share one. */
+const tables = new WeakMap<Pick<Mesh, 'vertices' | 'cells'>, Promise<VertexTable>>()
+
+/**
+ * `vertexTable` of `mesh` on a worker, once per mesh (the mesh's arrays are copied, not moved):
+ * a second call for the same mesh shares the first one's.
+ */
+export function vertexTableInWorker(mesh: Pick<Mesh, 'vertices' | 'cells'>): Promise<VertexTable> {
+  let table = tables.get(mesh)
+  if (!table) {
+    table = new Promise<VertexTable>((resolve, reject) => {
+      const worker = new Worker(new URL('./average.worker.ts', import.meta.url), { type: 'module' })
+      worker.onmessage = (e: MessageEvent<VertexTable>) => {
+        worker.terminate()
+        resolve(e.data)
+      }
+      worker.onerror = (e) => {
+        worker.terminate()
+        reject(new Error(e.message || 'the worker of the vertex table failed'))
+      }
+      const vertices = mesh.vertices.slice()
+      const cells = mesh.cells.slice()
+      worker.postMessage({ vertices, cells }, [vertices.buffer, cells.buffer])
+    })
+    // a failed one is made again when asked for again
+    table.catch(() => tables.delete(mesh))
+    tables.set(mesh, table)
+  }
+  return table
 }

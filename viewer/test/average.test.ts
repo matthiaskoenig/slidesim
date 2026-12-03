@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { box3dMesh } from '../scripts/fixture-result'
 import { vertexAverage } from '../src/gpu3d/average'
-import { vertexTets } from '../src/gpu3d/average-pass'
+import { vertexTable, vertexTets } from '../src/gpu3d/average'
 
 describe('vertexAverage', () => {
   it('average of a constant is the constant', () => {
@@ -60,5 +60,19 @@ describe('vertexTets', () => {
       }
       expect(around).toEqual(expected)
     }
+  })
+})
+
+describe('vertexTable', () => {
+  it('holds the tetrahedra of each vertex and their volumes in f32', () => {
+    const { vertices, cells } = box3dMesh(2)
+    const table = vertexTable({ vertices, cells })
+    const { offsets, tets } = vertexTets({ vertices, cells })
+    expect([...table.offsets]).toEqual([...offsets])
+    expect([...table.tets]).toEqual([...tets])
+    expect(table.volumes).toBeInstanceOf(Float32Array)
+    expect(table.volumes.length).toBe(cells.length / 4)
+    // the cube of 600 um in 8 cubes of 6 tetrahedra: each of 300^3 / 6 um^3
+    for (const volume of table.volumes) expect(volume).toBeCloseTo(300 ** 3 / 6, 0)
   })
 })

@@ -1,42 +1,18 @@
 // The cell values of a tetrahedral mesh averaged to its vertices on the GPU (shaders/average.wgsl):
 // the nodal values which the iso-surfaces (iso-pass.ts) and the volume take of a cell-valued
 // variable, as average.ts `vertexAverage` (the CPU's reference) makes them. The tetrahedra of
-// each vertex and their volumes are made once per mesh and kept on the GPU; each new set of cell
-// values is one dispatch over the vertices, without atomics.
+// each vertex and their volumes (average.ts `vertexTable`, made once per mesh on a worker:
+// `vertexTableInWorker`) are kept on the GPU; each new set of cell values is one dispatch over
+// the vertices, without atomics.
 //
 // For the renderer: `average(cells)` (or `encode` within a frame) takes the cell values as the
 // slicer takes them (`[N]` f32, `GpuSliceColours.inputs`: missing values below its `MISSING`)
 // and writes `nodal`, `[V]` f32 in the same encoding (`MISSING` where a vertex has only missing
 // cells): the `values` of `IsoPass.extract`.
-import type { Mesh } from '../source/types'
-import { tetVolumes } from './average'
+import type { VertexTable } from './average'
 import code from './shaders/average.wgsl?raw'
 
 const WORKGROUP = 256
-
-/**
- * The tetrahedra around each vertex of `mesh`: those of vertex `v` are
- * `tets[offsets[v]:offsets[v + 1]]`, in increasing order.
- */
-export function vertexTets(mesh: Pick<Mesh, 'vertices' | 'cells'>): {
-  offsets: Uint32Array
-  tets: Uint32Array
-} {
-  const { vertices, cells } = mesh
-  const V = vertices.length / 3
-  const offsets = new Uint32Array(V + 1)
-  for (const v of cells) offsets[v + 1] = (offsets[v + 1] ?? 0) + 1
-  for (let v = 0; v < V; v++) offsets[v + 1] = (offsets[v + 1] ?? 0) + (offsets[v] ?? 0)
-  const next = offsets.slice(0, V)
-  const tets = new Uint32Array(cells.length)
-  for (let e = 0; e < cells.length; e++) {
-    const v = cells[e] ?? 0
-    const at = next[v] ?? 0
-    tets[at] = e >>> 2
-    next[v] = at + 1
-  }
-  return { offsets, tets }
-}
 
 export class GpuVertexAverage {
   /** `[V]` the nodal values of the last cell values averaged. */
@@ -48,10 +24,11 @@ export class GpuVertexAverage {
   /** The bind group of the last cell values bound. */
   private group: { cells: GPUBuffer; group: GPUBindGroup } | undefined
 
-  constructor(device: GPUDevice, mesh: Pick<Mesh, 'vertices' | 'cells'>) {
+  /** The average by `table` (`vertexTable` of the mesh). */
+  constructor(device: GPUDevice, table: VertexTable) {
     this.device = device
-    this.vertices = mesh.vertices.length / 3
-    const { offsets, tets } = vertexTets(mesh)
+    this.vertices = table.offsets.length - 1
+    const { offsets, tets, volumes } = table
     const storage = (label: string, data: Uint32Array | Float32Array) => {
       const buffer = device.createBuffer({
         label,
@@ -76,7 +53,7 @@ export class GpuVertexAverage {
       params,
       storage('average offsets', offsets),
       storage('average tets', tets),
-      storage('average volumes', Float32Array.from(tetVolumes(mesh))),
+      storage('average volumes', volumes),
     ]
     this.pipeline = device.createComputePipeline({
       label: 'average cells',

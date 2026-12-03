@@ -10,7 +10,8 @@
   at each marker, a few times a second while the view moves). A move only changes the camera and
   asks for a frame. Before the values the mesh is drawn in a neutral grey. It applies what it is
   given and tells when that is on the screen (`drawn`, the scene `3d:z:150:below`), and the
-  renderer's notices.
+  renderer's notices. In the iso mode (`mode`) it draws the iso-surfaces of the values at `iso`
+  (none before the values), the levels drawn last in its `data-iso`.
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -27,7 +28,7 @@ import {
   type Orbit,
   type Vec3,
 } from '../gpu3d/orbit'
-import { createRenderer3d, type Renderer3d } from '../gpu3d/renderer3d'
+import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import type { SlicePlane } from '../slice/plane'
 import type { Mesh } from '../source/types'
 import type { OrbitLink } from './orbit-link'
@@ -61,6 +62,10 @@ const props = defineProps<{
   /** The clip on, and the side of the plane it keeps. */
   clip: boolean
   side: Side
+  /** The mode of the 3D view. */
+  mode: Mode3d
+  /** The levels of the iso-surfaces of the iso mode, in the values' units. */
+  iso: readonly number[]
 }>()
 
 const emit = defineEmits<{
@@ -189,9 +194,12 @@ watch(
     props.slice.position,
     props.clip,
     props.side,
+    props.mode,
   ],
   apply,
 )
+// the levels by value: the parent gives a new list on each of its renders
+watch(() => props.iso.join(), apply)
 watch(
   () => props.pins,
   () => {
@@ -226,6 +234,9 @@ function apply(): void {
   r.setOpacity(props.opacity)
   r.setEdges(props.edges)
   r.setTags(props.tags)
+  r.setMode(props.mode)
+  // the grey before the values has no iso-surfaces
+  r.setIso(props.values ? props.iso : [])
   frame()
 }
 
@@ -241,13 +252,19 @@ function frame(): void {
   placeMarkers()
   const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
   const cam = formatOrbit(r.orbit())
+  const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
   meshReady
     .then(() => r.draw())
     .then(
       () => {
         if (!alive) return
         // the orbit drawn, for the tests and a curious reader
-        if (root.value) root.value.dataset.cam = cam
+        if (root.value) {
+          root.value.dataset.cam = cam
+          // the iso levels drawn, for the tests and a curious reader
+          if (iso === undefined) delete root.value.dataset.iso
+          else root.value.dataset.iso = iso
+        }
         // only what is still asked for: a later frame reports its own
         if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {
           emit('drawn', key, range, scene)

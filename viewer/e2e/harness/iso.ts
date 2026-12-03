@@ -3,6 +3,7 @@
 // feeds them (`GpuSliceColours.inputs`) or the cell values averaged to the vertices on the GPU
 // (average-pass.ts), its triangles read back, driven through `window.iso`.
 import { acquireDevice } from '../../src/gpu/device'
+import { vertexTableInWorker } from '../../src/gpu3d/average'
 import { GpuVertexAverage } from '../../src/gpu3d/average-pass'
 import { IsoPass, ISO_VERTEX_WGSL, isoLevel, isoNormal } from '../../src/gpu3d/iso-pass'
 import { GpuSlicer, type GpuSliceColours } from '../../src/slice/gpu-slice'
@@ -18,6 +19,9 @@ export interface IsoRead {
   capacity: number
   limit: number
   version: number
+  /** The entries of the table of the faces on a level now, and the most it may have. */
+  table: number
+  tableLimit: number
   /** The vertex count of the draw's indirect arguments. */
   drawn: number
   /** Per level: `[3k, 3]` the vertices of its triangles, um (the slicer's centre added). */
@@ -30,7 +34,7 @@ export interface IsoHarness {
   /** The slicer of the mesh, its vertex average and an iso pass of `options`. */
   load(
     mesh: { vertices: number[]; cells: number[] },
-    options?: { capacity?: number; maxTriangles?: number },
+    options?: { capacity?: number; maxTriangles?: number; maxTableEntries?: number },
   ): Promise<void>
   /** The iso-surfaces of `nodal` (NaN: missing) at `levels`, read back. */
   extract(nodal: readonly number[], levels: readonly number[]): Promise<IsoRead>
@@ -73,7 +77,7 @@ let nodalColours: GpuSliceColours | undefined
 let cellColours: GpuSliceColours | undefined
 let averager: GpuVertexAverage | undefined
 let pass: IsoPass | undefined
-let options: { capacity?: number; maxTriangles?: number } = {}
+let options: { capacity?: number; maxTriangles?: number; maxTableEntries?: number } = {}
 let vertexCount = 0
 
 /** The values buffer of `data`, as a panel's colours hold it. */
@@ -125,6 +129,8 @@ async function extractFrom(values: GPUBuffer, levels: readonly number[]): Promis
     capacity: pass.capacity,
     limit: pass.limit,
     version: pass.version,
+    table: pass.tableEntries,
+    tableLimit: pass.tableLimit,
     drawn: read.levels.length,
     points,
     normals,
@@ -159,7 +165,8 @@ window.iso = {
     slicer = new GpuSlicer(device, vertices, cells, [])
     nodalColours = slicer.colours()
     cellColours = slicer.colours()
-    averager = new GpuVertexAverage(device, { vertices, cells })
+    // the table made on its worker, as the renderer makes it
+    averager = new GpuVertexAverage(device, await vertexTableInWorker({ vertices, cells }))
     pass = new IsoPass(device, slicer, options)
   },
   extract(nodal, levels) {

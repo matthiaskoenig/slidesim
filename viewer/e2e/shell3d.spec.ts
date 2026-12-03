@@ -23,12 +23,13 @@ import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import {
   corners,
   defaultOrbit,
+  eye,
   parseOrbit,
   project,
   type Orbit,
   type Vec3,
 } from '../src/gpu3d/orbit'
-import { tagColour } from '../src/gpu/style'
+import { HEADLIGHT, tagColour } from '../src/gpu/style'
 import { View } from '../src/gpu/view'
 import { tetLocator } from '../src/slice/locate3d'
 import { keptBox } from '../src/ui/view3d'
@@ -1573,3 +1574,210 @@ function footprint(
 function diffAt(a: PNG, b: PNG, k: number): number {
   return Math.max(...[0, 1, 2].map((c) => Math.abs((a.data[k + c] ?? 0) - (b.data[k + c] ?? 0))))
 }
+
+// The iso mode of the 3D view: the iso-surfaces of each panel's variable at its own levels, in
+// its legend, under the boundary seen through by the opacity slider; in the URL.
+test.describe('the iso mode', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  const modeSelect = (page: Page) => page.getByRole('combobox', { name: '3D mode' })
+  const isoInput = (page: Page, k: number, label = 'S') =>
+    page.getByLabel(`Iso level ${String(k)} of ${label}`)
+  const opacitySlider = (page: Page) => page.getByLabel('Opacity')
+  /** The edges off: the iso-surfaces alone without the boundary, its edges not over them. */
+  const noEdges = (page: Page) => page.getByRole('checkbox', { name: 'Edges' }).uncheck()
+
+  /** The range of the legend of panel `panel`. */
+  async function legendRange(page: Page, panel = 0): Promise<[number, number]> {
+    const legend = page.locator('.legend').nth(panel)
+    return [
+      Number(await legend.getAttribute('data-lo')),
+      Number(await legend.getAttribute('data-hi')),
+    ]
+  }
+
+  /**
+   * The pixels of `a` and `b` which differ inside the mesh: those whose 3 x 3 neighbours are all
+   * covered in `b` (not the background).
+   */
+  function differInside(a: PNG, b: PNG): number {
+    const at = (x: number, y: number) => 4 * (y * b.width + x)
+    const bg = b.data.subarray(0, 3).join()
+    const isBg = (x: number, y: number) => b.data.subarray(at(x, y), at(x, y) + 3).join() === bg
+    let n = 0
+    for (let y = 1; y < b.height - 1; y++) {
+      for (let x = 1; x < b.width - 1; x++) {
+        let inside = true
+        for (let dy = -1; dy <= 1 && inside; dy++) {
+          for (let dx = -1; dx <= 1 && inside; dx++) inside = !isBg(x + dx, y + dy)
+        }
+        const k = at(x, y)
+        if (inside && !a.data.subarray(k, k + 3).equals(b.data.subarray(k, k + 3))) n++
+      }
+    }
+    return n
+  }
+
+  /** Waits until panel `panel` shows the iso-surfaces of `levels`. */
+  async function isoDrawn(page: Page, levels: number[], panel = 0): Promise<void> {
+    await expect(page.locator('.mesh-view3d').nth(panel)).toHaveAttribute(
+      'data-iso',
+      levels.map(String).join(','),
+    )
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+  }
+
+  test('iso levels default to 25/50/75 % of the range', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    await expect(isoInput(page, 1)).toHaveCount(0)
+    await modeSelect(page).selectOption('iso')
+    expect(param(page, 'mode')).toBe('iso')
+    const [lo, hi] = await legendRange(page)
+    expect([lo, hi]).toEqual([0, 6.6])
+    const levels = [0.25, 0.5, 0.75].map((f) => lo + f * (hi - lo))
+    for (const [k, level] of levels.entries()) {
+      await expect(isoInput(page, k + 1)).toHaveValue(level.toPrecision(3))
+    }
+    await isoDrawn(page, levels)
+    // the default levels are none in the URL
+    expect(param(page, 'iso')).toBeNull()
+    await expect(page.locator(CANVAS3D)).toHaveAttribute(
+      'aria-label',
+      /^S in 3D, cut at z = 300\.0 µm, iso-surfaces at 1\.65, 3\.30 and 4\.95\smM, at /,
+    )
+  })
+
+  test('an edited level stays in units when the range changes', async ({ page }) => {
+    await open3d(page, boxUrl, '&mode=iso')
+    await isoInput(page, 1).fill('2')
+    await isoInput(page, 1).press('Enter')
+    expect(param(page, 'iso')).toBe('2,,')
+    // the range of this time: the others follow it, the one entered stays
+    await page.getByRole('combobox', { name: 'Range of S' }).selectOption('time')
+    await expect(page.locator('.legend').first()).toHaveAttribute('data-hi', '3.6')
+    const [lo, hi] = await legendRange(page)
+    await expect(isoInput(page, 1)).toHaveValue('2')
+    await expect(isoInput(page, 2)).toHaveValue((lo + 0.5 * (hi - lo)).toPrecision(3))
+    await expect(isoInput(page, 3)).toHaveValue((lo + 0.75 * (hi - lo)).toPrecision(3))
+    await isoDrawn(page, [2, lo + 0.5 * (hi - lo), lo + 0.75 * (hi - lo)])
+    // a level emptied is off; the mode opened again sets them all to the default
+    await isoInput(page, 2).fill('')
+    await isoInput(page, 2).press('Enter')
+    expect(param(page, 'iso')).toBe('2,off,')
+    await isoDrawn(page, [2, lo + 0.75 * (hi - lo)])
+    // the URL opens on them
+    await page.reload()
+    await expect(isoInput(page, 1)).toHaveValue('2')
+    await expect(isoInput(page, 2)).toHaveValue('')
+    await modeSelect(page).selectOption('cutaway')
+    await modeSelect(page).selectOption('iso')
+    // (the range of all times again: the range's mode is not in the URL)
+    const [lo2, hi2] = await legendRange(page)
+    await expect(isoInput(page, 1)).toHaveValue((lo2 + 0.25 * (hi2 - lo2)).toPrecision(3))
+    expect(param(page, 'iso')).toBeNull()
+  })
+
+  test('each panel has its own levels, in its units', async ({ page }) => {
+    await open3d(page, boxUrl, '&vars=S,P&mode=iso&iso=1,,off;101,off,', scene3d('z:300'), [
+      'field:S',
+      'field:P',
+    ])
+    await expect(isoInput(page, 1)).toHaveValue('1')
+    await expect(isoInput(page, 3)).toHaveValue('')
+    await expect(isoInput(page, 1, 'P')).toHaveValue('101')
+    await expect(isoInput(page, 2, 'P')).toHaveValue('')
+    const [lo] = await legendRange(page, 1)
+    const [, hi] = await legendRange(page, 1)
+    await isoDrawn(page, [101, lo + 0.75 * (hi - lo)], 1)
+  })
+
+  test('the boundary is see-through by the opacity slider', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off`, '3d:off')
+    const cutaway = await shot3d(page)
+    await modeSelect(page).selectOption('iso')
+    await isoDrawn(page, [1.65, 3.3, 0.75 * 6.6])
+    // opaque, the boundary hides the iso-surfaces: the picture of the cutaway, but for the
+    // pixels of its outline, which the edges of its inner side drawn under it may touch
+    expect(differInside(await shot3d(page), cutaway)).toBe(0)
+    await opacitySlider(page).fill('0.5')
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect.poll(async () => differ(await shot3d(page), cutaway)).toBe(true)
+    const half = await shot3d(page)
+    await opacitySlider(page).fill('0')
+    await expect.poll(async () => differ(await shot3d(page), half)).toBe(true)
+    await noEdges(page)
+    // without the boundary: the iso-surfaces alone, in the box
+    expect(covered(await shot3d(page))).toBeGreaterThan(0.1)
+  })
+
+  test('iso colours are their levels', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&clip=off&mode=iso&iso=2,off,off`, '3d:off')
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await isoDrawn(page, [2])
+    // the plane x + 2y + 3z = 2000 at t = 0, lit by the light at the camera on its normal
+    const o = orbitOf(FROM_ABOVE)
+    const e = eye(o)
+    const normal: Vec3 = [1 / Math.sqrt(14), 2 / Math.sqrt(14), 3 / Math.sqrt(14)]
+    const toEye = e.map((v, a) => v - (o.target[a] ?? 0))
+    const cos =
+      Math.abs(toEye.reduce((s, v, a) => s + v * (normal[a] ?? 0), 0)) / Math.hypot(...toEye)
+    const lit = HEADLIGHT.ambient + HEADLIGHT.diffuse * cos
+    const [lo, hi] = await legendRange(page)
+    const expected = sampleColormap(colormaps.viridis, (2 - lo) / (hi - lo)).map((c) => c * lit)
+    const png = await shot3d(page)
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    let checked = 0
+    for (let x = 40; x <= 560; x += 40) {
+      for (let y = 40; y <= 560; y += 40) {
+        const z = (2000 - x - 2 * y) / 3
+        if (z < 30 || z > 570) continue
+        const [px, py] = await toPage(page, o, [x, y, z])
+        const k =
+          4 * (Math.floor(py - (rect?.y ?? 0)) * png.width + Math.floor(px - (rect?.x ?? 0)))
+        const got = [...png.data.subarray(k, k + 3)]
+        expect(
+          Math.max(...got.map((c, n) => Math.abs(c - (expected[n] ?? 0)))),
+          `at ${String([x, y, z])}`,
+        ).toBeLessThanOrEqual(2)
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(20)
+  })
+
+  test('a level outside the field draws nothing', async ({ page }) => {
+    await open3d(page, boxUrl, `&clip=off&mode=iso&iso=1000,off,off`, '3d:off')
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await isoDrawn(page, [1000])
+    await expect.poll(async () => covered(await shot3d(page))).toBe(0)
+    // a level within it draws
+    await isoInput(page, 1).fill('2')
+    await isoInput(page, 1).press('Enter')
+    await isoDrawn(page, [2])
+    await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.05)
+  })
+
+  test('the legend says averaged to the vertices for cell values', async ({ page }) => {
+    const averaged = (page: Page, panel: number) =>
+      page.locator('.legend').nth(panel).getByText('Averaged to the vertices')
+    await open3d(page, boxUrl, '&vars=S,protein', scene3d('z:300'), ['field:S', 'cells:protein'])
+    await expect(averaged(page, 1)).toHaveCount(0)
+    await modeSelect(page).selectOption('iso')
+    await expect(averaged(page, 1)).toBeVisible()
+    await expect(averaged(page, 0)).toHaveCount(0)
+    const [lo, hi] = await legendRange(page, 1)
+    await isoDrawn(
+      page,
+      [0.25, 0.5, 0.75].map((f) => lo + f * (hi - lo)),
+      1,
+    )
+    // the iso-surfaces of the average are drawn
+    await opacitySlider(page).fill('0')
+    await noEdges(page)
+    await expect.poll(async () => covered(await shot3d(page, 1))).toBeGreaterThan(0.05)
+    await modeSelect(page).selectOption('cutaway')
+    await expect(averaged(page, 1)).toHaveCount(0)
+  })
+})

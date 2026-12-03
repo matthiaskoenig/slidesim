@@ -59,18 +59,14 @@ export interface IsoVertices {
   levels: Uint8Array
 }
 
-/** The tetrahedra of the slicer on the GPU (`[N]` vec4u) and their count. */
-function tetrahedraOf(slicer: GpuSlicer): { cells: GPUBuffer; count: number } {
-  // The slicer keeps them to itself; they are read here rather than uploaded a second time (16
-  // bytes per tetrahedron).
-  /* eslint-disable @typescript-eslint/dot-notation */
-  return { cells: slicer['cells'], count: slicer['count'] }
-  /* eslint-enable @typescript-eslint/dot-notation */
-}
-
 /** The smallest power of two at least `n` (and 2). */
 function pow2(n: number): number {
   return 2 ** Math.ceil(Math.log2(Math.max(n, 2)))
+}
+
+/** The largest power of two at most `n` (and 2). */
+function floorPow2(n: number): number {
+  return 2 ** Math.floor(Math.log2(Math.max(n, 2)))
 }
 
 /** The level index of a packed vertex (iso-vertex.wgsl `iso_level`). */
@@ -106,6 +102,13 @@ export class IsoPass {
   capacity: number
   /** The most triangles `vertices` may hold: the device's limits on a buffer. */
   limit: number
+  /**
+   * The most entries the table of the faces on a level may have (a power of two): the device's
+   * limits on a buffer. A table which cannot grow as far as an extraction's faces ask (half
+   * full at most) stays at it: the faces it misses are drawn by each of their tetrahedra, twice
+   * in the same place, which looks the same.
+   */
+  readonly tableLimit: number
   /** The triangles of the extraction settled last (`extract`) which the buffer holds. */
   triangles = 0
   /** The triangles the extraction settled last asked for: more than `triangles` if truncated. */
@@ -143,23 +146,23 @@ export class IsoPass {
   /**
    * The iso-surfaces on `slicer`'s mesh, of `capacity` triangles at first (default: as many as
    * the slicer's estimate of a plane's cut, twice), at most `maxTriangles` (default and at most:
-   * the device's limits).
+   * the device's limits); the table of the faces on a level of at most `maxTableEntries` entries
+   * (default and at most: the device's limits; for the tests).
    */
   constructor(
     device: GPUDevice,
     slicer: GpuSlicer,
-    options: { capacity?: number; maxTriangles?: number } = {},
+    options: { capacity?: number; maxTriangles?: number; maxTableEntries?: number } = {},
   ) {
     this.device = device
     this.coords = slicer.coords
-    const { cells, count } = tetrahedraOf(slicer)
+    const { cells, count } = slicer
     this.cells = cells
     this.count = count
     const { maxStorageBufferBindingSize, maxBufferSize } = device.limits
-    this.limit = Math.min(
-      Math.floor(Math.min(maxStorageBufferBindingSize, maxBufferSize) / TRIANGLE_BYTES),
-      options.maxTriangles ?? Infinity,
-    )
+    const bytes = Math.min(maxStorageBufferBindingSize, maxBufferSize)
+    this.limit = Math.min(Math.floor(bytes / TRIANGLE_BYTES), options.maxTriangles ?? Infinity)
+    this.tableLimit = floorPow2(Math.min(bytes / 4, options.maxTableEntries ?? Infinity))
     this.capacity = Math.min(
       options.capacity ?? Math.max(4096, Math.ceil(16 * count ** (2 / 3))),
       this.limit,
@@ -203,9 +206,14 @@ export class IsoPass {
         { binding: 4, resource: { buffer: this.args } },
       ],
     })
-    this.table = this.makeTable(TABLE_ENTRIES)
+    this.table = this.makeTable(Math.min(TABLE_ENTRIES, this.tableLimit))
     this.vertices = this.makeVertices(this.capacity)
     this.version++
+  }
+
+  /** The entries of the table of the faces on a level now. */
+  get tableEntries(): number {
+    return this.table.size / 4
   }
 
   /** Whether the extraction settled last asked for more triangles than the limit. */
@@ -240,15 +248,16 @@ export class IsoPass {
       const read = await this.readAsked()
       if (!read || this.gone()) return 0
       const [asked, onLevel] = read
-      // faces on a level: drawn once only after the pass which enters them in the table
+      // faces on a level: drawn once only after the pass which enters them in the table, which
+      // grows to stay half full at most, as far as the device lets it
       this.faces = onLevel > 0
-      if (this.faces && (!faces || 2 * onLevel > this.table.size / 4)) {
-        if (2 * onLevel > this.table.size / 4) {
-          this.table.destroy()
-          this.table = this.makeTable(pow2(4 * onLevel))
-        }
-        continue
+      const entries = this.table.size / 4
+      const grow = this.faces && 2 * onLevel > entries && entries < this.tableLimit
+      if (grow) {
+        this.table.destroy()
+        this.table = this.makeTable(Math.min(pow2(4 * onLevel), this.tableLimit))
       }
+      if (this.faces && (!faces || grow)) continue
       if (asked > this.capacity && this.capacity < this.limit) {
         const grown = await this.grow(Math.min(Math.ceil(1.5 * asked), this.limit))
         if (this.gone()) return 0

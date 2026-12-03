@@ -52,7 +52,7 @@ test.afterEach(() => {
 
 async function load(
   page: Page,
-  options: { capacity?: number; maxTriangles?: number } = {},
+  options: { capacity?: number; maxTriangles?: number; maxTableEntries?: number } = {},
   mesh: { vertices: Float64Array; cells: Uint32Array } = MESH,
 ): Promise<void> {
   await page.goto('/e2e/harness/iso.html')
@@ -235,6 +235,34 @@ test('faces on the levels beyond their table are drawn once', async ({ page }) =
     expect(gpu.length / 9).toBe(2 * 24 * 24)
     expect(Math.abs(area(gpu) - L * L) / (L * L)).toBeLessThan(AREA_TOL)
     expectNoEmptyOrTwice(gpu)
+  }
+})
+
+test('faces on the levels beyond the most entries of their table are each drawn', async ({
+  page,
+}) => {
+  // as above, the table held at its 4096 entries at first, as a device's limits would hold it:
+  // the extraction settles, every face drawn (those the table misses by both their tetrahedra)
+  const box = box3dMesh(24)
+  await load(page, { maxTableEntries: 4096 }, box)
+  const levels = [150, 300, 450, 525]
+  const field = fieldOf((x) => x, box)
+  const read = await extract(page, field, levels)
+  expect(read.tableLimit).toBe(4096)
+  expect(read.table).toBe(4096)
+  for (const [l, level] of levels.entries()) {
+    const gpu = read.points[l] ?? []
+    const once = new Map<string, number[]>()
+    for (let t = 0; t < gpu.length / 9; t++) {
+      const triangle = gpu.slice(9 * t, 9 * t + 9)
+      const key = [0, 1, 2]
+        .map((k) => triangle.slice(3 * k, 3 * k + 3).join(','))
+        .sort()
+        .join(';')
+      once.set(key, triangle)
+    }
+    const distinct = [...once.values()].flat()
+    expectSameTriangles(distinct, isoPoints(box, Float64Array.from(field), level))
   }
 })
 

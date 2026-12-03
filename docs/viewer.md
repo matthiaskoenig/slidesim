@@ -208,7 +208,7 @@ The **View** switch at the start of the slice bar of a 3D result chooses between
 and the **3D** view, in which every panel shows the mesh in 3D: its boundary surface coloured by
 the panel's variable, cut by the slice's plane. The plane is the slice's, moved by the same
 controls (the axis, the slider and the field), so that a switch between the views keeps it; the
-3D view adds beside them the **mode** (Cutaway, for now the only one), **Clip**, which turns the
+3D view adds beside them the **mode** (Cutaway or Iso-surfaces), **Clip**, which turns the
 cut off to show the whole surface, and the **flip** button, which keeps the part above the plane
 instead of the part below. A 2D result has no switch.
 
@@ -232,11 +232,35 @@ instead of the part below. A 2D result has no switch.
 - **Time** works as on the slice: playing, the time bar and `?time=`; a run which grows (a store
   being written, or a run in the browser) shows each new time in the view the user left.
 
+**Iso-surfaces**, the second mode, draws in each panel the surfaces on which its variable has a
+value, its levels, inside the boundary surface, which is drawn see-through: **Opacity** is that of
+the boundary over them, both its sides, so that the part the clip opens is a box seen into. The
+clip cuts the iso-surfaces as it cuts the boundary; there is no cut face.
+
+- **The levels.** Each panel has three, in its legend beside **Iso**, in its variable's units:
+  at first, and whenever the mode opens or the variable is new, at 25, 50 and 75 % of its colour
+  range, which they follow as the range changes. A value entered stays where it is in units, as
+  the range or the time changes; a field emptied turns its level off. A level outside the field's
+  values at the time shown draws nothing. Each level is marked on the colour bar.
+- **The colours.** An iso-surface has the colour of its level in the colormap, flat, lit by the
+  light at the camera on either side (so its shape reads): the legend's colour of its level, times
+  the light.
+- **Cell values** have no surface of a level within a tetrahedron: they are averaged to the
+  vertices first (each vertex the mean of the tetrahedra around it, weighted by their volumes), and
+  the legend says so ("Averaged to the vertices for the iso-surfaces"). The cutaway keeps them flat.
+- **Points.** A click pins the point of what the pixel shows: an iso-surface seen through the
+  boundary, else the boundary.
+- An iso-surface with more triangles than the graphics device holds (about 2.8 million at its
+  default limits) is drawn as far as it fits, and a note over the panels says that it is
+  incomplete.
+
 The boundary surface is found once per mesh, on a worker, and stays on the GPU with the tags of its
 faces; the cut face is the GPU's slice of the plane, shared with the 2D view. Turning the view
 draws a frame of the seven lobules (451,779 tetrahedra) in about 12 ms on an integrated GPU (Intel
 UHD 770; the gate is 16 ms), and a move of the clip on 10^6 tetrahedra is drawn in about 35 ms
-(the gate is 100 ms), the gates of `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
+(the gate is 100 ms). The iso-surfaces are found on the GPU (marching tetrahedra, all levels in one
+pass): a change of a level, or a new time, on 10^6 tetrahedra is drawn in about 33 ms (the gate is
+200 ms). These are the gates of `e2e/view3d.perf.ts` ([Development](development.md#the-viewer)).
 
 ## URL parameters
 
@@ -265,8 +289,13 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   (without the parameter the page's default: the slice, but on the pages of the 3D example and of
   the vessel tree example and on the live page's slabs, which open in the 3D view). Choosing the
   view updates it.
-- `?mode=cutaway`: the mode of the 3D view; a mode it does not know is shown as the cutaway, with a
-  note.
+- `?mode=cutaway` or `?mode=iso`: the mode of the 3D view; a mode it does not know is shown as the
+  cutaway, with a note.
+- `?iso=1.5,,off;,,`: the levels of the iso-surfaces, the panels' in their order (`;` between
+  them), three each (`,` between them): a value in the variable's units, `off`, or nothing for the
+  default (25, 50 or 75 % of the colour range). Without it every level is the default; setting a
+  level updates it, opening the mode removes it. What is not a level is shown as the default, with
+  a note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),
   its angles in degrees (the yaw, a turn about z; the pitch, above the horizon, within ±89.4) and
   its distance from that point (um), each to one decimal; without it the default view. Turning,
@@ -282,8 +311,8 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=` or `?side=` which the viewer does not know is
-said in a note over the panels and shown as the default; the URL then says what is shown.
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=` or `?iso=` which the viewer does not
+know is said in a note over the panels and shown as the default; the URL then says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes
@@ -310,8 +339,8 @@ chunks load beside it). A page embeds it as the viewer's page does:
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
 page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
 takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), `view`, `mode`, `cam`, `clip` and `side`, the 3D view (as the parameters of
-the same names take them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
+`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view (as the
+parameters of the same names take them), and `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in
 live mode, with `workers`, the kernel workers at first. It fires `open`, with the URL in
 `detail[0]`, when a store is opened from its own form, `vars`, with the variables in `detail[0]`,
 when the user changes them (and once at first when `vars` names variables the store does not have),
@@ -320,8 +349,9 @@ removes one (and once at first when points of `pins` are dropped), `slice`, with
 `detail[0]`, when the user moves it (and once at first when `slice` was beyond the mesh or no
 slice), and `time`, with the time in `detail[0]` as `time` takes it, when the user moves the time or
 pauses (and once at first when `time` was no output time: the one shown, or empty for none), and
-`view`, `mode`, `cam`, `clip` and `side`, each with its value in `detail[0]` as its attribute takes
-it, when the user chooses the view, the mode, the clip or its side, or moves the camera (`cam`
+`view`, `mode`, `cam`, `clip`, `side` and `iso`, each with its value in `detail[0]` as its
+attribute takes it, when the user chooses the view, the mode, the clip or its side, sets an iso
+level, or moves the camera (`cam`
 empty: the default view; also when another store opens), and once at first for a value it does
 not know (the one shown); points, slices, times and views the page sets are shown without one. The element holds the viewer in an open shadow
 root: the page's styles do not reach it and its styles do not leave it, but for the colours, which
