@@ -11,6 +11,10 @@ parallel = { path = "../parallel" }
 petsc-sys.workspace = true
 rayon.workspace = true
 
+# The unread bytes of the pipes of the standard output and error (FIONREAD) before an abort.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+
 [features]
 # The counters of the threaded operations (`threaded_mults`, `threaded_vec_ops`), which the tests
 # read; always counted where the feature is on, release builds included.
