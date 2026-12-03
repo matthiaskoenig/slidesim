@@ -139,10 +139,40 @@ export interface Total {
 }
 
 /**
- * The information of the run (the attributes of the group `run`): the study and the scene, the
- * build, the processes and threads, the phases, when it started and finished.
+ * The information of the run, the attributes of the group `run`
+ * (`schemas/result-2-run.schema.json`): no directory of the machine, no user and no host.
  */
-export type RunInfo = Record<string, unknown>
+export interface RunInfo {
+  /** The file name of the study file. */
+  study_file: string
+  /** The study as run (`study/1`), every path cut to its file name. */
+  study: Record<string, unknown>
+  /** The scene of the study (`scene/1`), every path cut to its file name. */
+  scene: Record<string, unknown>
+  /** The build of slidesim: its version and git commit (12 hex digits, or `unknown`). */
+  slidesim: { version: string; commit: string }
+  /** The version of sbmlsim-core, whose engine or kernel runs the cell models. */
+  sbmlsim_core: string
+  /** The PETSc options of the command line, a part with a `/` cut to its file name. */
+  petsc_options: string[]
+  /** The solver settings in effect: the relative tolerance of the linear solves. */
+  solver: { linear_rtol: number }
+  /** The MPI processes (1 in the browser). */
+  processes: number
+  /** The threads of process 0 and where their number came from. */
+  threads: { count: number; source: 'cli' | 'env' | 'default' }
+  /** How the mesh is split over the processes. */
+  partition: {
+    partitioner: string
+    imbalance: { owned_vertices: number | null; halo: number | null }
+  }
+  /** The wall time of process 0 in each phase so far, s; final once `finished` is there. */
+  phases: Record<string, number>
+  /** When the run started, UTC, `YYYY-MM-DDTHH:MM:SSZ`. */
+  started: string
+  /** When it finished, UTC; absent for a run which has not (or ended early). */
+  finished?: string | null
+}
 
 /** The units of the pressure. */
 export const PRESSURE_UNITS = 'Pa'

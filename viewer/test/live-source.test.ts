@@ -8,6 +8,7 @@ import {
   type LiveWorker,
   type MeshMessage,
 } from '../src/source/live'
+import type { RunInfo } from '../src/source/types'
 
 /** A worker of the protocol of docs/demo/lobule/worker.mjs whose messages the test posts. */
 class FakeWorker implements LiveWorker {
@@ -229,7 +230,21 @@ describe('live source', () => {
     worker.post({ ...(frame(1) as FrameMessage), totals: second })
     expect(await source.totals?.()).toBe(second)
     expect(await source.run?.()).toBeNull()
-    const run = { processes: 1, finished: '2026-12-03T12:00:00Z' }
+    const run: RunInfo = {
+      study_file: 'study.json',
+      study: { version: 'study/1', scene: 'scene.json' },
+      scene: { version: 'scene/1', dimension: 2 },
+      slidesim: { version: '0.1.0', commit: '0123456789ab' },
+      sbmlsim_core: '0.64.0',
+      petsc_options: [],
+      solver: { linear_rtol: 1e-10 },
+      processes: 1,
+      threads: { count: 1, source: 'default' },
+      partition: { partitioner: 'simple', imbalance: { owned_vertices: 1, halo: 1 } },
+      phases: { setup: 1, transport: 2 },
+      started: '2026-12-03T11:59:57Z',
+      finished: '2026-12-03T12:00:00Z',
+    }
     worker.post({ type: 'done', mode: MODE, stats: null, run, memory: 1 << 20, seconds: 3 })
     expect(await source.run?.()).toBe(run)
   })
