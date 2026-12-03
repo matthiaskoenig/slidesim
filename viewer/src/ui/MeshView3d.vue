@@ -13,7 +13,8 @@
   the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices; the mode drawn
   last in its `data-mode`. In the iso mode (`mode`) it draws the iso-surfaces of the values at
   `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
-  values as a see-through cloud.
+  values as a see-through cloud. With the flow arrows on (`arrows`, of `velocity`) it draws them
+  too, the number drawn last in its `data-arrows`.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -69,6 +70,13 @@ const props = defineProps<{
   mode: Mode3d
   /** The levels of the iso-surfaces of the iso mode, in the values' units. */
   iso: readonly number[]
+  /**
+   * The flow arrows (the velocity per tetrahedron, `[N, 3]` um/s, of the steady perfusion; none:
+   * none), on or off, and their opacity; the arrows drawn last in its `data-arrows`.
+   */
+  velocity?: Float64Array | undefined
+  arrows?: boolean | undefined
+  arrowOpacity?: number | undefined
 }>()
 
 const emit = defineEmits<{
@@ -206,6 +214,9 @@ watch(
     props.clip,
     props.side,
     props.mode,
+    props.velocity,
+    props.arrows,
+    props.arrowOpacity,
   ],
   apply,
 )
@@ -248,6 +259,9 @@ function apply(): void {
   r.setMode(props.mode)
   // the grey before the values has no iso-surfaces
   r.setIso(props.values ? props.iso : [])
+  r.setVelocity(props.velocity)
+  r.setFlowArrows(props.arrows)
+  r.setArrowOpacity(props.arrowOpacity ?? 1)
   frame()
 }
 
@@ -269,6 +283,7 @@ function frame(): void {
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
   const mode = props.mode
   const look = lookNow()
+  const arrowsOn = props.arrows
   meshReady
     .then(() => r.draw())
     .then(
@@ -282,6 +297,8 @@ function frame(): void {
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
+          if (arrowsOn) root.value.dataset.arrows = String(r.arrowsDrawn())
+          else delete root.value.dataset.arrows
         }
         const triangles = r.isoTriangles()
         if (iso !== undefined && triangles !== undefined && key === keyNow()) {

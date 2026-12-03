@@ -253,6 +253,11 @@ export interface Box3dOptions {
   field?: (id: string, x: number, y: number, z: number, t: number) => number
   /** The steady perfusion `fixtureFlow` of the box (default: none). */
   flow?: boolean
+  /**
+   * The velocity of the perfusion in the tetrahedron `c` of centroid (x, y, z), um/s, instead of
+   * `fixtureFlow`'s (with `flow`).
+   */
+  velocity?: (c: number, x: number, y: number, z: number) => readonly number[]
   /** The vessel trees `vessels/` (default: none). */
   vessels?: Vessels
 }
@@ -385,9 +390,25 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       }
       return out
     },
-    ...(options.flow ? { flow: fixtureFlow(3, vertices, cells) } : {}),
+    ...(options.flow ? { flow: boxFlow(vertices, cells, centroids, options.velocity) } : {}),
     ...(options.vessels ? { vessels: options.vessels } : {}),
   })
+}
+
+/** `fixtureFlow` of the box, its velocity `velocity`'s at the centroids where given. */
+function boxFlow(
+  vertices: Float64Array,
+  cells: Uint32Array,
+  centroids: Float64Array,
+  velocity: Box3dOptions['velocity'],
+): Flow {
+  const flow = fixtureFlow(3, vertices, cells)
+  if (!velocity) return flow
+  for (let c = 0; c < cells.length / 4; c++) {
+    const [x = 0, y = 0, z = 0] = centroids.subarray(3 * c, 3 * c + 3)
+    flow.velocity.set(velocity(c, x, y, z).slice(0, 3), 3 * c)
+  }
+  return flow
 }
 
 /**

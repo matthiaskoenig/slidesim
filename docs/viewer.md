@@ -309,6 +309,31 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   for 150 ms: a frame of a turn of 10^6 or 2e6 tetrahedra takes about 11 ms on an integrated GPU
   (Intel UHD 770; the gate is 33 ms), the seven lobules about 9 ms.
 
+**Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
+(per cell, of `flow/velocity`) in every mode, as 3D arrows (a shaft and a head) turning with the
+view; **Arrows** beside it is their opacity. Their legend, under the panels', states their scale:
+
+- **Where.** In the cutaway with the clip on, on the cut face: on an even grid of 24 across the
+  longer side of the plane's box (as many along the other at the same spacing), each arrow
+  centred on its grid point and pointing along the velocity in the plane there (that of the
+  tetrahedron the point lies in, its component across the plane left out). In the volume mode, the
+  iso mode and the cutaway without its clip, on a coarse grid in the volume, 10 across the
+  longest side of the box, of the whole velocity, cut by the clip as the picture is: over the
+  volume's cloud, inside the iso mode's see-through boundary. Off the mesh a grid point has none.
+- **How long.** An arrow's length is a ln(1 + |v| / v0): v0 is the fastest speed of the mesh over
+  100 and a makes the fastest arrow 0.9 of the grid's spacing, so that a speed 100 times slower
+  than the fastest still shows and none reaches the next arrow. The legend states a and v0 (and
+  the spacing); they are the mesh's, so an arrow keeps its length as the clip moves. A speed of 0
+  (stagnant tissue, or a flow straight across the plane) draws no arrow; a tissue without flow
+  has none, and its legend says so.
+- **Colour.** By the same log scale of the speed, in the colormap cool (cyan, still, to magenta,
+  the fastest), which none of the fields' colormaps is; the legend's bar has its ticks at 0, v0,
+  10 v0 and the fastest speed. The arrows are lit by the light at the camera.
+- **When.** The arrows are found on a worker (the tetrahedron of each grid point) once per plane
+  of the clip and mode: moving the clip finds those of its plane, turning the view finds none. On
+  10^6 tetrahedra the first arrows of a mesh take about a second (the worker's index of its
+  tetrahedra); turning with them on keeps its frame time.
+
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
 again at once; the GPU's copy goes with the last panel of the 3D view. The cut face is the GPU's
@@ -364,6 +389,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?clip=on` or `?clip=off`: the cut by the slice's plane in the 3D view (on without it), and
   `?side=below` or `?side=above`, the part of the mesh it keeps (below without it). The plane is
   that of `?slice=`.
+- `?arrows=1`: the flow arrows of the 3D view on (off without it, or with `?arrows=0`), and
+  `?aop=0.5`, their opacity from 0 to 1 (1 without it). Turning them on or off and moving their
+  slider update them.
 - `?time=960`: the time shown, in s of the result: the output time nearest it (the earlier of two
   as near), a time before the first or after the last the run's first or last; without it, or
   with one which is no number, the first. A store still written shows its last written time until
@@ -371,7 +399,7 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=` or `?iso=` which the viewer does not
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?arrows=` or `?aop=` which the viewer does not
 know is said in a note over the panels and shown as the default; the URL then says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one

@@ -43,6 +43,10 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
    * colour range): `1.5,,off;,,`.
    */
   iso?: string
+  /** The flow arrows of the 3D view of a result with a perfusion: `1` on (else off). */
+  arrows?: string
+  /** The flow arrows' opacity, 0 to 1 (else 1). */
+  aop?: string
   /** `light` or `dark`: the scheme by name; otherwise the page's. */
   theme?: string
   /** The URL of the live bundle of the lobule demo: live mode (`result` and `slide` unused). */
@@ -57,7 +61,8 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 
 /**
  * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice`,
- * `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso` and `theme`; `live`, `workers` and `scene`
+ * `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso`, `arrows`, `aop` and `theme`; `live`,
+ * `workers` and `scene`
  * for live mode. It dispatches `open`, with the URL in `detail[0]`, when a store is opened from
  * the viewer's own form, `vars`, with the variables as `vars` takes them in `detail[0]`, when the
  * user changes them, `pins`, with the points as `pins` takes them, when the user pins or removes
@@ -65,8 +70,9 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
  * `time`, with the time as `time` takes it, when the user moves the time or pauses, `view`,
  * `mode`, `cam`, `clip`, `side` and `iso`, as those take them, when the user chooses the view,
  * the mode, the clip or its side, moves the camera of the 3D view (`cam` empty: the default view)
- * or sets its iso levels, and in live mode `scene`, with the scene as `scene` takes it, when the
- * user chooses another.
+ * or sets its iso levels, `arrows` and `aop`, as those take them, when the user turns the flow
+ * arrows on or off or sets their opacity, and in live mode `scene`, with the scene as `scene`
+ * takes it, when the user chooses another.
  */
 export const SlidesimViewerElement = build()
 

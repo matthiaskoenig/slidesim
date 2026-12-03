@@ -4,7 +4,8 @@
   variable in place, its button removes it (not the last one), and the Add menu adds a
   panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
   opacity of the mesh's colours and the lines over it
-  (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
+  (edges, the outlines of the tags, the flow arrows of a 3D view with a perfusion, and their
+  opacity), the same in every panel, a fit of the view, and, under a
   result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
   a row of its own. The colormap and the range of each panel are in its legend.
 -->
@@ -20,6 +21,8 @@ const props = defineProps<{
   swatch: (name: string) => string
   /** The name of the slide under the mesh, if there is one: its controls are shown. */
   slideName?: string | undefined
+  /** The view draws flow arrows (a 3D view of a result with a perfusion): their controls. */
+  flowArrows?: boolean | undefined
 }>()
 const hasSlide = computed(() => props.slideName !== undefined)
 
@@ -32,6 +35,8 @@ const slideOn = defineModel<boolean>('slideOn', { default: true })
 const brightness = defineModel<number>('brightness', { default: 0 })
 const contrast = defineModel<number>('contrast', { default: 1 })
 const slideOpacity = defineModel<number>('slideOpacity', { default: 1 })
+const arrows = defineModel<boolean>('arrows', { default: false })
+const arrowOpacity = defineModel<number>('arrowOpacity', { default: 1 })
 
 /** A share as a percentage, signed when asked (`+20 %`). */
 const percent = (v: number, signed = false) => {
@@ -304,8 +309,27 @@ function toggleTag(name: string, on: boolean): void {
           <span class="swatch" :style="{ background: swatch(name) }"></span>
           <span>{{ readable(name) }}</span>
         </label>
+        <label v-if="flowArrows" class="check">
+          <input v-model="arrows" type="checkbox" />
+          <span>Flow arrows</span>
+        </label>
       </div>
     </div>
+    <label v-if="flowArrows" class="control control-slider control-arrows">
+      <span class="label">Arrows</span>
+      <span class="slider-body">
+        <input
+          v-model.number="arrowOpacity"
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          aria-label="Arrows opacity"
+          :disabled="!arrows"
+        />
+        <span class="slider-value">{{ percent(arrowOpacity) }}</span>
+      </span>
+    </label>
     <div class="control control-fit">
       <span class="label" aria-hidden="true">&nbsp;</span>
       <button type="button" class="button" @click="emit('fit')">Fit view</button>

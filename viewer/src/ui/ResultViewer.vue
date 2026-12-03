@@ -43,6 +43,7 @@ import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
+import ArrowLegend from './ArrowLegend.vue'
 import ColorLegend from './ColorLegend.vue'
 import {
   DEFAULT_ISO,
@@ -68,6 +69,8 @@ import {
   timeUnit,
 } from './format'
 import { flowAt } from './flow'
+import { useFlowArrows } from './flow-arrows'
+import { arrowLayout, arrowScale, arrowSpacing, maxSpeed } from '../gpu3d/arrows'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
@@ -137,6 +140,9 @@ const props = defineProps<{
   side?: string | undefined
   /** The levels of the iso-surfaces of each panel (iso.ts: `1.5,,off;,,`); else the default. */
   iso?: string | undefined
+  /** The flow arrows of the 3D view: `1` on (else off); their opacity, 0 to 1 (else 1). */
+  arrows?: string | undefined
+  aop?: string | undefined
 }>()
 const emit = defineEmits<{
   status: [status: ViewerStatus]
@@ -160,6 +166,9 @@ const emit = defineEmits<{
   side: [side: string]
   /** The user set the levels of the iso-surfaces: as `iso` takes them (empty: the default). */
   iso: [iso: string]
+  /** The user turned the flow arrows on or off, or set their opacity: as the URL holds them. */
+  arrows: [arrows: string]
+  aop: [aop: string]
 }>()
 
 const source = props.source
@@ -1177,7 +1186,31 @@ const stageErrors = computed(() => {
  * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
  * draw.
  */
-const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
+// the flow arrows of the 3D view of a result with a perfusion: on or off, their opacity, the
+// legend of their scale (that of the renderers: arrows.ts)
+const flowArrows = useFlowArrows(
+  () => ({ arrows: props.arrows, aop: props.aop }),
+  (name, text) => {
+    if (name === 'arrows') emit('arrows', text)
+    else emit('aop', text)
+  },
+)
+const velocity = dimension === 3 ? source.flow?.velocity : undefined
+const hasArrows = computed(() => is3d.value && velocity !== undefined)
+/** The fastest speed of the velocity, found once the legend needs it. */
+let fastest: number | undefined
+const arrowsLegend = computed(() => {
+  const at = plane.value
+  if (!hasArrows.value || !flowArrows.on.value || !velocity || !box || !at) return undefined
+  fastest ??= maxSpeed(velocity, 3)
+  const layout = arrowLayout(mode.value, clip.value)
+  return { layout, scale: arrowScale(fastest, arrowSpacing(box, layout, at.axis)) }
+})
+const stageNotices = computed(() => [
+  ...Object.values(urlNotes.value),
+  ...flowArrows.notes.value,
+  ...panelNotices.value,
+])
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
  * of the panels which tell it when others do not; and why a panel draws no iso-surface or no
@@ -1387,11 +1420,14 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       v-model:brightness="brightness"
       v-model:contrast="contrast"
       v-model:slide-opacity="slideOpacity"
+      v-model:arrows="flowArrows.on.value"
+      v-model:arrow-opacity="flowArrows.opacity.value"
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
+      :flow-arrows="hasArrows"
       @fit="fitView"
     />
     <div
@@ -1427,6 +1463,9 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :side="side"
             :mode="mode"
             :iso="isoOf(p.key)"
+            :velocity="velocity"
+            :arrows="flowArrows.on.value"
+            :arrow-opacity="flowArrows.opacity.value"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
@@ -1533,6 +1572,11 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :averaged="p.layer.kind === 'cells' ? averagedFor : undefined"
           :steady="isSteady(p.layer)"
           @iso="(k, slot) => editIso(p.key, k, slot)"
+        />
+        <ArrowLegend
+          v-if="arrowsLegend"
+          :scale="arrowsLegend.scale"
+          :layout="arrowsLegend.layout"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">
