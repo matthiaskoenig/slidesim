@@ -13,7 +13,9 @@
   the screen (`drawn`, the scene `3d:z:150:below`), and the renderer's notices; the mode drawn
   last in its `data-mode`. In the iso mode (`mode`) it draws the iso-surfaces of the values at
   `iso` (none before the values), the levels drawn last in its `data-iso`; in the volume mode the
-  values as a see-through cloud, and tells the span of their field (`cloudDrawn`).
+  values as a see-through cloud, and tells the span of their field (`cloudDrawn`). With the
+  pressure lines on (`pressureLines`, of `flow`) it draws them; with the flow arrows on
+  (`arrows`, of `flow`) it draws them too, the number drawn last in its `data-arrows`.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -30,6 +32,7 @@ import {
   type Orbit,
   type Vec3,
 } from '../gpu3d/orbit'
+import type { ArrowsShown } from '../gpu3d/arrow-layer'
 import { createRenderer3d, type Mode3d, type Renderer3d } from '../gpu3d/renderer3d'
 import { box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
@@ -70,10 +73,14 @@ const props = defineProps<{
   mode: Mode3d
   /** The levels of the iso-surfaces of the iso mode, in the values' units. */
   iso: readonly number[]
-  /** The run's steady perfusion, or none. */
+  /**
+   * The steady perfusion (none: none), whose pressure lines and flow arrows are on or off, and
+   * the arrows' opacity; the arrows drawn last in its `data-arrows`.
+   */
   flow?: Flow | undefined
-  /** Whether the pressure lines of `flow` are drawn. */
   pressureLines?: boolean
+  arrows?: boolean | undefined
+  arrowOpacity?: number | undefined
 }>()
 
 const emit = defineEmits<{
@@ -97,6 +104,8 @@ const emit = defineEmits<{
   isoDrawn: [key: string, levels: string, triangles: number, span: [number, number] | undefined]
   /** On the screen in the volume mode: the cloud of the values of `key`, of the field's span. */
   cloudDrawn: [key: string, span: [number, number] | undefined]
+  /** What the frames draw of the flow arrows, when it changed (none: off, or no flow). */
+  arrows: [shown: ArrowsShown | undefined]
 }>()
 
 const root = ref<HTMLDivElement>()
@@ -170,6 +179,8 @@ onMounted(async () => {
   r.on('lost', () => (lost.value = true))
   r.on('restored', () => (lost.value = false))
   r.on('resize', resized)
+  // arrows found since the last frame: drawn and told
+  r.on('arrows', frame)
   r.on('notice', () => {
     emit('notice', r.notices())
   })
@@ -222,6 +233,8 @@ watch(
     props.mode,
     props.flow,
     props.pressureLines,
+    props.arrows,
+    props.arrowOpacity,
   ],
   apply,
 )
@@ -266,6 +279,8 @@ function apply(): void {
   r.setIso(props.values ? props.iso : [])
   r.setFlow(props.flow)
   r.setPressureLines(props.pressureLines)
+  r.setFlowArrows(props.arrows)
+  r.setArrowOpacity(props.arrowOpacity ?? 1)
   frame()
 }
 
@@ -276,6 +291,9 @@ const sceneNow = () => scene3d(props.slice, props.clip, props.side)
 /** How the scene is drawn besides: `edges:on opacity:1 tags:portal_wall,central_wall`. */
 const lookNow = () =>
   `edges:${props.edges ? 'on' : 'off'} opacity:${String(props.opacity)} tags:${props.tags.join(',')}`
+
+/** What the frames drew of the flow arrows, as told last. */
+let arrowsTold = 'null'
 
 /** Draws the state now once the surface is there, and reports it on the screen. */
 function frame(): void {
@@ -288,6 +306,7 @@ function frame(): void {
   const mode = props.mode
   const look = lookNow()
   const plines = props.pressureLines && props.flow ? 'on' : 'off'
+  const arrowsOn = props.arrows
   meshReady
     .then(() => r.draw())
     .then(
@@ -302,6 +321,14 @@ function frame(): void {
           root.value.dataset.mode = mode
           if (iso === undefined) delete root.value.dataset.iso
           else root.value.dataset.iso = iso
+          const arrows = arrowsOn ? r.arrowsDrawn() : undefined
+          if (arrows) root.value.dataset.arrows = String(arrows.count)
+          else delete root.value.dataset.arrows
+          const told = JSON.stringify(arrows ?? null)
+          if (told !== arrowsTold) {
+            arrowsTold = told
+            emit('arrows', arrows)
+          }
         }
         const triangles = r.isoTriangles()
         if (iso !== undefined && triangles !== undefined && key === keyNow()) {

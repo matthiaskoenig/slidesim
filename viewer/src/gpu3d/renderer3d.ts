@@ -83,6 +83,7 @@ import {
 import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
 import type { Flow, Mesh } from '../source/types'
+import { ArrowLayer, type ArrowsShown } from './arrow-layer'
 import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
 import { contourLevels } from '../ui/pressure-levels'
@@ -126,7 +127,7 @@ export interface Clip {
   flip: boolean
 }
 
-export type Renderer3dEvent = 'lost' | 'restored' | 'resize' | 'sliced' | 'notice'
+export type Renderer3dEvent = 'lost' | 'restored' | 'resize' | 'sliced' | 'notice' | 'arrows'
 
 export interface Renderer3d {
   /**
@@ -180,7 +181,11 @@ export interface Renderer3d {
    * `SURFACE_TAGS` of the mesh (their cuts are), which `notices()` then says.
    */
   setTags(names: readonly string[]): void
-  /** The run's steady perfusion (its pressure and velocity), or none. */
+  /**
+   * The run's steady perfusion of the mesh, or none: its pressure per vertex (Pa) is what the
+   * pressure lines show, its velocity per tetrahedron (`[N, 3]` um/s) what the flow arrows show.
+   * `setMesh` drops it.
+   */
   setFlow(flow: Flow | undefined): void
   /**
    * Whether the pressure lines are drawn (contour-pass.ts): on the boundary surface and on the
@@ -190,6 +195,19 @@ export interface Renderer3d {
   setPressureLines(on: boolean): void
   /** The page's ink (its text colour, 0 to 1), which lines drawn faint over the volume take. */
   setInk(ink: readonly [number, number, number]): void
+  /**
+   * The flow arrows on or off (gpu3d/arrows.ts): on the cut face in the cutaway mode with the
+   * clip on, in the volume in the volume and the iso mode (over the cloud, inside the see-through
+   * boundary); none in the cutaway without its clip, which `notices()` then says. Found on a
+   * worker when the clip's plane or the layout change, never for a turn or a zoom (another prefix
+   * of them is drawn: those at least 24 px apart). A frame drawn before those of its state are
+   * found serves no `draw()`.
+   */
+  setFlowArrows(on: boolean): void
+  /** The opacity of the flow arrows, 0 to 1. */
+  setArrowOpacity(opacity: number): void
+  /** What the last frame drew of the flow arrows; none: off, or no flow. */
+  arrowsDrawn(): ArrowsShown | undefined
   /**
    * What the view should tell the user about the picture, a sentence each (the viewer shows them
    * in its notice line); none: nothing. `notice` events tell when they changed.
@@ -230,7 +248,8 @@ export interface Renderer3d {
    * `lost`: the device is gone and nothing is drawn; `restored`: it is back and drawn again;
    * `resize`: the canvas's size changed; `sliced`: with the clip on, the slice of the clip plane
    * settled at a plane other than the one told last (by value), before its frame is drawn. With
-   * the clip off nothing is sliced and nothing told. `notice`: `notices()` changed.
+   * the clip off nothing is sliced and nothing told. `notice`: `notices()` changed. `arrows`:
+   * flow arrows asked for were found (the next frame draws them).
    */
   on(event: Renderer3dEvent, fn: () => void): () => void
   /** Frees the device; the renderer draws no more. */
@@ -481,9 +500,21 @@ class WebGPURenderer3d implements Renderer3d {
     resize: new Set(),
     sliced: new Set(),
     notice: new Set(),
+    arrows: new Set(),
   }
   /** What `notices()` says. */
   private told: string[] = []
+  /** The flow arrows: found on the mesh's worker, drawn by their pass. */
+  private readonly flowArrows = new ArrowLayer(
+    () => {
+      if (this.destroyed) return
+      this.loop.schedule()
+      this.emit('arrows')
+    },
+    (error) => {
+      if (this.gpu) this.loop.workFailed(this.gpu.device, error, 'The flow arrows')
+    },
+  )
   /** The frames, their draws and picks, and the restore of a lost device. */
   private readonly loop = new FrameLoop<PickJob, Seen>({
     build: (device) => {
@@ -499,6 +530,7 @@ class WebGPURenderer3d implements Renderer3d {
         dropSurface(this.gpu)
         releaseVolume(this.gpu)
       }
+      this.flowArrows.lost()
       this.gpu = undefined
       this.emit('lost')
     },
@@ -530,6 +562,8 @@ class WebGPURenderer3d implements Renderer3d {
     this.isoTruncated = false
     this.isoFailure = ''
     this.tags = this.tags.filter((name) => hasTag(mesh, name))
+    this.flow = undefined
+    this.flowArrows.setMesh(mesh, box)
     this.tell()
     if (this.gpu) this.uploadMesh(this.gpu)
     // the surface of an earlier mesh is not wanted any more: its worker ends
@@ -569,6 +603,7 @@ class WebGPURenderer3d implements Renderer3d {
   setClip(clip: Clip): void {
     if (clip.on !== this.clip.on || clip.flip !== this.clip.flip) this.moved()
     this.clip = { on: clip.on, flip: clip.flip }
+    this.tell()
   }
 
   setValues(kind: ValueKind, values: Float64Array): void {
@@ -662,8 +697,11 @@ class WebGPURenderer3d implements Renderer3d {
   }
 
   setFlow(flow: Flow | undefined): void {
+    this.requireMesh()
     this.flow = flow
+    this.flowArrows.setVelocity(flow?.velocity)
     if (this.gpu) this.uploadPressureLines(this.gpu)
+    this.tell()
   }
 
   setInk(ink: readonly [number, number, number]): void {
@@ -674,6 +712,19 @@ class WebGPURenderer3d implements Renderer3d {
   setPressureLines(on: boolean): void {
     this.pressureLines = on
     if (this.gpu) this.uploadPressureLines(this.gpu)
+  }
+
+  setFlowArrows(on: boolean): void {
+    this.flowArrows.setOn(on)
+    this.tell()
+  }
+
+  setArrowOpacity(opacity: number): void {
+    this.flowArrows.setOpacity(opacity)
+  }
+
+  arrowsDrawn(): ArrowsShown | undefined {
+    return this.flowArrows.shown()
   }
 
   notices(): readonly string[] {
@@ -727,6 +778,7 @@ class WebGPURenderer3d implements Renderer3d {
     clearTimeout(this.rest)
     this.loop.destroy()
     this.finding?.abort()
+    this.flowArrows.destroy()
     this.unwatch?.()
     const gpu = this.gpu
     this.gpu = undefined
@@ -753,6 +805,7 @@ class WebGPURenderer3d implements Renderer3d {
       outlines: new Map(),
     }
     gpu.pass.setColormap(colormaps[this.colormap])
+    this.flowArrows.build(device, format, SAMPLES)
     this.gpu = gpu
     this.uploadMesh(gpu)
   }
@@ -1276,6 +1329,8 @@ class WebGPURenderer3d implements Renderer3d {
     const volume = this.mode === 'volume'
     // the frame of the volume mode waits for its resampling to settle
     if (volume && !volumeReady(gpu)) return
+    // the flow arrows of the state: asked for, and until had, the frame serves no request
+    if (!this.flowArrows.settle(this.mode, this.clip.on, plane)) interim = true
     // a coarse frame of a moving view in the volume mode, as an interim one, serves no request
     const coarse = volume && this.moving
     // picks only, of the picture on the screen: no frame drawn to the canvas, which keeps its own
@@ -1312,6 +1367,16 @@ class WebGPURenderer3d implements Renderer3d {
     const texture = this.context.getCurrentTexture()
     const { target, depth } = attachments(gpu, texture)
     const frame = this.frameOf(texture.width, texture.height, centre, at, coarse)
+    // the flow arrows of the level of the zoom: inside the mesh under its surface seen through
+    // (the iso mode's shell), or over the picture in a pass of their own, depth tested among
+    // themselves alone: on the cut face where it shows (nothing of the kept body is in front of
+    // it, and the lines on it have their own depths), over the volume's cloud (drawn whatever the
+    // depth)
+    const pxPerUm = this.size.height / 2 / Math.tan(FOV_Y / 2) / this.camera.distance
+    const seen = frame.surface.clip?.seen === true
+    const arrows = this.flowArrows.frame(this.mode, this.clip.on, at, seen, pxPerUm)
+    const arrowsInside = arrows?.layout === 'volume' && !volume
+    const arrowsOver = arrows !== undefined && !arrowsInside
     stats.frames++
     if (coarse) stats.coarse++
     const volumeShown = this.volumeShown(gpu)
@@ -1330,7 +1395,8 @@ class WebGPURenderer3d implements Renderer3d {
           resolveTarget: texture.createView(),
           clearValue: [0, 0, 0, 0],
           loadOp: 'clear',
-          storeOp: 'discard',
+          // kept for the arrows over it, in a pass of their own
+          storeOp: arrowsOver ? 'store' : 'discard',
         },
       ],
       depthStencilAttachment: {
@@ -1346,6 +1412,7 @@ class WebGPURenderer3d implements Renderer3d {
       isoShown.draw.prepare(frame.iso)
       isoShown.draw.encode(pass, isoShown.pass)
     }
+    if (arrows && arrowsInside) this.flowArrows.encode(pass, frame.surface, centre, arrows, at)
     // the surface and the lines on it, then the cut face over them, then the cut's lines on it;
     // in the volume mode the surface and the cut face in the depth buffer alone, before any line,
     // then the cloud, and the faint lines in front of them: the boundary's features, the tags'
@@ -1383,6 +1450,27 @@ class WebGPURenderer3d implements Renderer3d {
       }
     }
     pass.end()
+    if (arrows && arrowsOver) {
+      const over = encoder.beginRenderPass({
+        label: 'arrows over the picture',
+        colorAttachments: [
+          {
+            view: target.createView(),
+            resolveTarget: texture.createView(),
+            loadOp: 'load',
+            storeOp: 'discard',
+          },
+        ],
+        depthStencilAttachment: {
+          view: depth.createView(),
+          depthClearValue: 1,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+        },
+      })
+      this.flowArrows.encode(over, frame.surface, centre, arrows, at)
+      over.end()
+    }
     const picks = this.encodePicks(gpu, encoder, frame, done)
     stats.picks += picks?.count ?? 0
     gpu.device.queue.submit([encoder.finish()])
@@ -1656,7 +1744,12 @@ class WebGPURenderer3d implements Renderer3d {
     const refused = this.mode === 'volume' ? this.gpu?.volume?.refused : undefined
     const volume =
       refused === undefined ? '' : `The volume cannot be drawn: ${refused.replace(/\.$/, '')}.`
-    const told = [tags, iso, failed, volume].filter(Boolean)
+    const arrows =
+      this.flowArrows.wanted() && this.mode === 'cutaway' && !this.clip.on
+        ? 'The flow arrows are drawn on the cut face, with the clip on, or in the volume of the ' +
+          'iso and the volume mode: none in the cutaway without its clip.'
+        : ''
+    const told = [tags, iso, failed, volume, arrows].filter(Boolean)
     if (told.join('\n') === this.told.join('\n')) return
     this.told = told
     this.emit('notice')

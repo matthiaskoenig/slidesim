@@ -403,6 +403,44 @@ would tint every pixel of it, so that its colours would no longer be the legend'
   about 11 ms on an integrated GPU (Intel UHD 770; the gate is 33 ms), the seven lobules about 9
   ms.
 
+**Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
+(per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
+convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
+**Arrows** beside it is their opacity. Their legend, under the panels', states their scale:
+
+- **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
+  large for 2^18 of its points), thinned by powers of two as the view zooms out so that the
+  arrows drawn are at least 24 px apart on the screen; zooming draws more or fewer of the same
+  arrows, which stay where they are. In the cutaway with the clip on, on the cut face (the grid
+  in its plane), drawn where the cut face shows; in the volume and the iso mode, on the 3D grid,
+  cut by the clip as the picture is: over the volume's cloud, inside the iso mode's see-through
+  boundary. The cutaway without its clip has none (they would lie under its opaque surface), and
+  the note over the panels says so. Each arrow is centred on its grid point and takes the
+  velocity of the tetrahedron the point lies in; off the mesh a grid point has none.
+- **Which way, how long.** On the cut face an arrow is the projection of the velocity on the
+  plane: its direction and its length those of the velocity in the plane (a flow nearly across
+  the plane draws a short arrow, one straight across none); in the volume and the iso mode the
+  whole velocity gives both. The length is a·ln(1 + |v|/v₀): v₀ is a hundredth of the fastest
+  speed of the mesh and a makes the fastest arrow 0.8 of the spacing of the arrows shown, so that
+  a speed 100 times slower than the fastest still shows and none reaches the next arrow. An arrow
+  is kept inside the mesh: no longer than twice the distance from its middle to the mesh's
+  border along it (the outline, a hole, a lumen), forwards or backwards, whichever is nearer.
+  The legend states a, v₀ and the spacing of the arrows shown; a tissue without flow has none,
+  and its legend says so. Nothing is claimed of arrows not drawn (the cut face seen from the
+  kept side, opacity 0).
+- **Colour.** As in the 2D view: the cell's whole speed from 0 to the fastest of the mesh, linear,
+  in magma's share from 0.4 (red) to 1 (light yellow); the legend's bar has its ticks at 0, half
+  the fastest and the fastest. The arrows are lit by the light at the camera, so that their shape
+  reads.
+- **When.** The fastest speed and the arrows of a plane or of the volume are found on a worker,
+  which walks through the tetrahedra from each grid point to the next and along each arrow to the
+  border; once per plane of the clip and layout: moving the clip finds those of its plane,
+  turning or zooming the view finds none. While a newer plane is sliced, the plane drawn keeps its
+  arrows. On 10^6 tetrahedra the first arrows of a mesh take 0.4 to 0.9 s (the worker's copy of
+  the mesh and its neighbours); turning with them on keeps its frame time (about 10 ms on an
+  integrated GPU, Intel UHD 770, as without them; the gate is 16 ms), and a move of the clip with
+  them is drawn in 37 to 48 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
+
 The boundary surface is found once per mesh, on a worker, whichever panel asks first: every panel
 draws it from one copy on the GPU with the tags of its faces, and a return to the 3D view finds it
 again at once; the GPU's copy goes with the last panel of the 3D view. The cut face is the GPU's
@@ -477,9 +515,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 - `?theme=light` or `?theme=dark`: the colour scheme by name. Without it the page takes the one
   chosen with the toggle of this documentation, else the system's.
 
-A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=` or `?plines=` which the
-viewer does not know is said in a note over the panels and shown as the default; the URL then
-says what is shown.
+A value of `?view=`, `?mode=`, `?cam=`, `?clip=`, `?side=`, `?iso=`, `?plines=`, `?arrows=` or
+`?aop=` which the viewer does not know is said in a note over the panels and shown as the
+default; the URL then says what is shown.
 
 A store which cannot be opened is reported with the reason, beside a field for another URL; one
 opened from that field opens as one of `?result=` (without the view of the page's example) and goes

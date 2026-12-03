@@ -5,7 +5,8 @@
   variable in place, its button removes it (not the last one), and the Add menu adds a
   panel (a menu button: moving through its items adds nothing, choosing one adds it). Then the
   opacity of the mesh's colours and the lines over it
-  (edges, the outlines of the tags), the same in every panel, a fit of the view, and, under a
+  (edges, the outlines of the tags, the flow arrows of a 3D view with a perfusion, and their
+  opacity), the same in every panel, a fit of the view, and, under a
   result with a slide, the slide (its name, shown or not, its brightness, contrast and opacity) on
   a row of its own. The colormap and the range of each panel are in its legend. With a perfusion
   (`flow`), the pressure lines and the flow arrows among the lines, and the arrows' opacity.
@@ -343,7 +344,7 @@ function toggleTag(name: string, on: boolean): void {
       </div>
     </div>
     <label v-if="flow" class="control control-slider control-arrows">
-      <span class="label">Arrows opacity</span>
+      <span class="label">Arrows</span>
       <span class="slider-body">
         <input
           v-model.number="aop"

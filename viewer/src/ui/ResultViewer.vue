@@ -44,6 +44,7 @@ import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
+import ArrowLegend from './ArrowLegend.vue'
 import ColorLegend from './ColorLegend.vue'
 import {
   DEFAULT_ISO,
@@ -70,6 +71,7 @@ import {
 import { flowAt } from './flow'
 import FlowLegend from './FlowLegend.vue'
 import { useFlowView } from './flow-view'
+import type { ArrowsShown } from '../gpu3d/arrow-layer'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
@@ -1183,6 +1185,26 @@ const stageErrors = computed(() => {
  * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
  * draw.
  */
+// the flow arrows of the 3D view of a result with a perfusion: the legend of their scale (that
+// of the renderers: arrows.ts)
+const flow3d = dimension === 3 ? source.flow : undefined
+const velocity = flow3d?.velocity
+const hasArrows = computed(() => is3d.value && velocity !== undefined)
+/** What each panel of the 3D view draws of the arrows (MeshView3d's `arrows`), by panel. */
+const arrowsShown = ref<Record<string, ArrowsShown | undefined>>({})
+/**
+ * The legend of the arrows drawn (that of the first panel which draws some, as the renderers
+ * scale them); no flow at all said; nothing claimed of arrows not drawn (the camera on the kept
+ * side, opacity 0, the cutaway without its clip).
+ */
+const arrowsLegend = computed(() => {
+  if (!hasArrows.value || !arrows.value) return undefined
+  const shown = panels.value.map((p) => arrowsShown.value[p.key])
+  const drawn = shown.find((s) => s?.scale && s.count > 0)
+  if (drawn?.scale && drawn.layout) return { scale: drawn.scale, layout: drawn.layout }
+  const still = shown.find((s) => s?.vmax === 0 && s.layout)
+  return still?.layout ? { scale: undefined, layout: still.layout } : undefined
+})
 const stageNotices = computed(() => [
   ...Object.values(urlNotes.value),
   ...panelNotices.value,
@@ -1434,8 +1456,11 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :side="side"
             :mode="mode"
             :iso="isoOf(p)"
-            :flow="source.flow"
+            :flow="flow3d"
             :pressure-lines="pressureLinesDrawn !== undefined"
+            :arrows="arrows"
+            :arrow-opacity="aop"
+            @arrows="(s) => (arrowsShown = { ...arrowsShown, [p.key]: s })"
             @hover="(picked) => onHover3d(p.key, picked)"
             @pin="pinAt3d"
             @unpin="unpin"
@@ -1558,6 +1583,11 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :flow-key="flowKey"
           :lines="plines"
           :arrows="arrows"
+        />
+        <ArrowLegend
+          v-if="arrowsLegend"
+          :scale="arrowsLegend.scale"
+          :layout="arrowsLegend.layout"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">

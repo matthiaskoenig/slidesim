@@ -423,6 +423,11 @@ export interface Box3dOptions {
   flow?: boolean
   /** Its pressure at (dx, dy, dz) um from the first vertex (`flowPressure`, else). */
   pressure?: (dx: number, dy: number, dz: number) => number
+  /**
+   * The velocity of the perfusion in the tetrahedron `c` of centroid (x, y, z), um/s, instead of
+   * `fixtureFlow`'s (with `flow`).
+   */
+  velocity?: (c: number, x: number, y: number, z: number) => readonly number[]
   /** The vessel trees `vessels/` (default: none). */
   vessels?: Vessels
   /** The fixed properties `fixtureProperties` of the box (default: none). */
@@ -561,12 +566,31 @@ export async function fixtureBox3d(dir: string, options: Box3dOptions): Promise<
       }
       return out
     },
-    ...(options.flow ? { flow: fixtureFlow(3, vertices, cells, options.pressure) } : {}),
+    ...(options.flow
+      ? { flow: boxFlow(vertices, cells, centroids, options.pressure, options.velocity) }
+      : {}),
     ...(options.vessels ? { vessels: options.vessels } : {}),
     ...(options.properties ? { properties: fixtureProperties(3, vertices, cells) } : {}),
     ...(options.totals ? { totals: fixtureTotals(3, times, written) } : {}),
     ...(options.run ? { run: fixtureRun(3, written === times.length) } : {}),
   })
+}
+
+/** `fixtureFlow` of the box, its velocity `velocity`'s at the centroids where given. */
+function boxFlow(
+  vertices: Float64Array,
+  cells: Uint32Array,
+  centroids: Float64Array,
+  pressure: Box3dOptions['pressure'],
+  velocity: Box3dOptions['velocity'],
+): Flow {
+  const flow = fixtureFlow(3, vertices, cells, pressure)
+  if (!velocity) return flow
+  for (let c = 0; c < cells.length / 4; c++) {
+    const [x = 0, y = 0, z = 0] = centroids.subarray(3 * c, 3 * c + 3)
+    flow.velocity.set(velocity(c, x, y, z).slice(0, 3), 3 * c)
+  }
+  return flow
 }
 
 /**
