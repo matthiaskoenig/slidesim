@@ -25,6 +25,7 @@ import { cellIndexOfTriangles, hasTag } from '../gpu/geometry'
 import { SLIDE_CACHE_BYTES, type FlowKey, type SlideState } from '../gpu/renderer'
 import {
   openSlide,
+  registeredNote,
   shareTiles,
   shownSlideName,
   slideMismatch,
@@ -1176,6 +1177,18 @@ function onSlide(key: string, state: SlideState): void {
   slideStates.value = { ...slideStates.value, [key]: state }
 }
 
+/** What a slide resampled onto the result's frame is, beside its name; none for its own slide. */
+const slideNote = computed(() =>
+  slideSource.value ? registeredNote(slideSource.value) : undefined,
+)
+
+/** The slide shown under the mesh, for the About panel: its name and the whole of the note. */
+const aboutSlide = computed(() =>
+  slideSource.value
+    ? { name: shownSlideName(meta.value, slideSource.value), note: slideNote.value?.full }
+    : undefined,
+)
+
 const status = computed<ViewerStatus>(() => {
   const list = panels.value
   const behind = written.value > 0 && list.some((p) => !p.current)
@@ -1484,6 +1497,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :tag-names="tagNames"
       :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
+      :slide-note="slideNote"
       :flow="flowShown"
       :trees="is3d ? treeChoices : []"
       @fit="fitView"
@@ -1697,6 +1711,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         :scene="meta.scene"
         :written="written"
         :complete="meta.complete"
+        :slide="aboutSlide"
         @error="(text) => (aboutError = text && message(text))"
       />
     </aside>

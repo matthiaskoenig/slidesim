@@ -14,14 +14,19 @@ import {
 import {
   chooseLevel,
   openSlide,
+  registeredNote,
+  registrationOf,
   shownSlideName,
   slideMismatch,
   tilesInBox,
+  type SlideSource,
   type SlideTile,
 } from '../src/source/slide'
 import { serve, type Served } from '../scripts/serve'
 
 const S = SLIDE_UM_PER_PX
+/** The no-break space the viewer puts between a number and its unit. */
+const NBSP = '\u00a0'
 const LEVELS = smallLevels()
 
 let dir: string
@@ -51,6 +56,30 @@ beforeAll(async () => {
   await writeFixtureSlide(dir, 'translated.zarr', {
     ...odd,
     translations: (k) => [10 + 0.25 * k, -4 + 2 * k],
+  })
+  // a sibling stain resampled onto the frame of the slide `small`, as a registered pyramid is
+  await writeFixtureSlide(dir, 'sibling_on_small.zarr', {
+    ...smallSlide('0.5'),
+    name: 'sibling',
+    registered: { registered_to: 'small', nonrigid_median_um: 23.3, nonrigid_p95_um: 50.4 },
+  })
+  // one which names a frame of its own, which is not the result's
+  await writeFixtureSlide(dir, 'sibling_on_other.zarr', {
+    ...smallSlide('0.5'),
+    name: 'sibling',
+    registered: { registered_to: 'other' },
+  })
+  // a registered sibling whose store is named after the frame, as a careless copy would be
+  await writeFixtureSlide(dir, 'small.zarr', {
+    ...smallSlide('0.5'),
+    name: 'sibling',
+    registered: { registered_to: 'small' },
+  })
+  // the same on Zarr v2, where the root carries it and the series carries the image
+  await writeFixtureSlide(dir, 'sibling_v2.zarr', {
+    ...smallSlide('0.4'),
+    name: 'sibling',
+    registered: { registered_to: 'small', nonrigid_median_um: 23.3 },
   })
   server = await serve(dir, { before: (path) => hold(path) })
 }, 60_000)
@@ -290,6 +319,94 @@ describe('SlideSource', () => {
     const small = await openSlide(`${server.url}v2.zarr`)
     expect([small.name, small.storeName]).toEqual(['small', 'v2'])
     expect(shownSlideName({ slide: { name: 'small', um_per_px: S } }, small)).toBe('small')
+  })
+
+  test('what_a_registration_says_and_what_is_left_out', () => {
+    const parse = (fields: unknown) => registrationOf({ slidesim: fields })
+    const note = (fields: unknown) =>
+      registeredNote({ registered: parse(fields) } as unknown as SlideSource)
+    // the frame is trimmed, and anything which is not a non-empty name is no registration at all
+    expect(parse({ registered_to: '  he  ' })).toEqual({ to: 'he' })
+    for (const bad of [5, '', '   ', null, undefined, ['he']]) {
+      expect(parse({ registered_to: bad }), String(bad)).toBeUndefined()
+    }
+    expect(parse(undefined)).toBeUndefined()
+    // the residuals are shown to a tenth of a um, rounded half up
+    expect(note({ registered_to: 'he', nonrigid_median_um: 23.35 })?.short).toBe(
+      `registered, median 23.4${NBSP}µm`,
+    )
+    expect(note({ registered_to: 'he', nonrigid_median_um: 0.04 })?.short).toBe(
+      `registered, median 0${NBSP}µm`,
+    )
+    // a residual is a distance: what is not one is left out, and the frame is still read
+    for (const bad of [-1, Number.NaN, Infinity, '23.3', null]) {
+      expect(parse({ registered_to: 'he', nonrigid_median_um: bad }), String(bad)).toEqual({
+        to: 'he',
+      })
+    }
+    expect(note({ registered_to: 'he' })).toEqual({
+      short: 'registered',
+      full: 'registered to he',
+    })
+  })
+
+  test('a_registered_sibling_keeps_its_name_even_in_a_store_named_after_the_frame', async () => {
+    // the store is `small.zarr`, which is the result's slide; its pixels are the sibling's, so
+    // naming it after the frame would label a stain as the one the result was meshed from
+    const sibling = await openSlide(`${server.url}small.zarr`)
+    expect(sibling.storeName).toBe('small')
+    const mine = { slide: { name: 'small', um_per_px: S } }
+    expect(slideMismatch(mine, sibling)).toBeUndefined()
+    expect(shownSlideName(mine, sibling)).toBe('sibling')
+  })
+
+  test('the_registration_is_read_off_the_root_of_a_bioformats2raw_store', async () => {
+    // the image of such a store is its series 0, whose attributes are the multiscale's; what the
+    // registration says is the root's, so the series must not take it away
+    const sibling = await openSlide(`${server.url}sibling_v2.zarr`)
+    expect(sibling.version).toBe('0.4')
+    expect(sibling.registered).toEqual({ to: 'small', median_um: 23.3 })
+    expect(slideMismatch({ slide: { name: 'small', um_per_px: S } }, sibling)).toBeUndefined()
+  })
+
+  test('a_slide_registered_onto_the_result_slide_is_shown', async () => {
+    const sibling = await openSlide(`${server.url}sibling_on_small.zarr`)
+    expect([sibling.name, sibling.storeName]).toEqual(['sibling', 'sibling_on_small'])
+    expect(sibling.registered).toEqual({ to: 'small', median_um: 23.3, p95_um: 50.4 })
+    // neither its name nor its store's is the result's slide: the frame it declares is
+    const mine = { slide: { name: 'small', um_per_px: S } }
+    expect(slideMismatch(mine, sibling)).toBeUndefined()
+    // and it keeps its own name, so a stain is never labelled as the slide it lies on
+    expect(shownSlideName(mine, sibling)).toBe('sibling')
+  })
+
+  test('a_registered_slide_says_what_it_is_beside_its_name', async () => {
+    const sibling = await openSlide(`${server.url}sibling_on_small.zarr`)
+    expect(registeredNote(sibling)).toEqual({
+      short: 'registered, median 23.3\u00a0µm',
+      full: 'registered to small, median 23.3\u00a0µm, p95 50.4\u00a0µm',
+    })
+    // without residuals it still says what it is, and a slide of its own says nothing
+    const bare = await openSlide(`${server.url}sibling_on_other.zarr`)
+    expect(registeredNote(bare)).toEqual({ short: 'registered', full: 'registered to other' })
+    expect(registeredNote(await openSlide(`${server.url}v2.zarr`))).toBeUndefined()
+  })
+
+  test('a_slide_registered_onto_another_frame_is_refused', async () => {
+    const elsewhere = await openSlide(`${server.url}sibling_on_other.zarr`)
+    expect(elsewhere.registered).toEqual({ to: 'other' })
+    expect(slideMismatch({ slide: { name: 'small', um_per_px: S } }, elsewhere)).toBe(
+      `the slide at ${server.url}sibling_on_other.zarr is named sibling (its store ` +
+        "sibling_on_other), registered to other, the result's slide small, so it is not shown",
+    )
+  })
+
+  test('a_registered_slide_still_needs_the_pixel_size_of_the_frame', async () => {
+    const sibling = await openSlide(`${server.url}sibling_on_small.zarr`)
+    expect(slideMismatch({ slide: { name: 'small', um_per_px: 0.25 } }, sibling)).toBe(
+      `the slide at ${server.url}sibling_on_small.zarr has level-0 pixels of ${String(S)} um, ` +
+        "not the 0.25 um of the scene's slide small, so it is not shown",
+    )
   })
 
   test('what_is_not_a_slide_says_so', async () => {

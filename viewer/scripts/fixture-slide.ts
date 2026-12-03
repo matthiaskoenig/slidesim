@@ -39,6 +39,12 @@ export interface SlideFixture {
   fill?: number
   /** Translations to write per level, um `[x, y]` (default: none, scales only). */
   translations?: (level: number) => [number, number]
+  /** The root `slidesim` attribute of a pyramid resampled onto another slide's frame. */
+  registered?: {
+    registered_to: string
+    nonrigid_median_um?: number
+    nonrigid_p95_um?: number
+  }
 }
 
 /** The shape of `level`: level 0 halved `level` times, rounding down. */
@@ -133,7 +139,10 @@ async function writeV2(root: string, options: SlideFixture): Promise<void> {
   const compressor = { id: 'blosc', cname: 'lz4', shuffle: 1, clevel: 5, blocksize: 0 }
   const axes = ['t', 'c', 'z', 'y', 'x']
   await json(join(root, '.zgroup'), { zarr_format: 2 })
-  await json(join(root, '.zattrs'), { 'bioformats2raw.layout': 3 })
+  await json(join(root, '.zattrs'), {
+    'bioformats2raw.layout': 3,
+    ...(options.registered ? { slidesim: options.registered } : {}),
+  })
   await json(join(root, 'OME/.zgroup'), { zarr_format: 2 })
   await json(join(root, 'OME/.zattrs'), { series: ['0', '1'] })
 
@@ -228,6 +237,7 @@ async function writeV3(root: string, options: SlideFixture): Promise<void> {
           },
         ],
       },
+      ...(options.registered ? { slidesim: options.registered } : {}),
     },
   })
   const { tile } = options
