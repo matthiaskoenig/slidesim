@@ -24,6 +24,7 @@ import { PNG } from 'pngjs'
 import { fixtureBox3d, fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
 import { SLIDE_UM_PER_PX, writeFixtureSlide, type Rgb } from '../scripts/fixture-slide'
 import { serve, type Served } from '../scripts/serve'
+import { tagColour, tagNamesOf } from '../src/gpu/style'
 import { box3 } from '../src/slice/plane'
 import { openZarrResult } from '../src/source/zarr'
 
@@ -452,8 +453,8 @@ test('the vessel example opens in the 3D view', async ({ page }) => {
   )
   // the MRI signal SI of the cells at 300 s (the fixture, which has none, on its first
   // variable), in the 3D view cut by the plane of the page, the side below kept
-  const hasSI = store.meta.cell_values.includes('SI')
-  const shown = hasSI ? 'cells:SI' : 'field:S'
+  const real = process.env[VESSELS_STORE_ENV] !== undefined
+  const shown = real ? 'cells:SI' : 'field:S'
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 60_000 })
   await expect(viewer).toHaveAttribute(
@@ -476,9 +477,25 @@ test('the vessel example opens in the 3D view', async ({ page }) => {
   )
   await expect(page.getByRole('checkbox', { name: 'Clip', exact: true })).toBeChecked()
   // the walls of the block listed among the outlines: the terminal beads and the block's faces
+  // with the colours of their outlines, no two the same: arterial, portal and venous apart
   const outlines = page.getByRole('list', { name: 'Outlines' }).getByRole('listitem')
-  const names = await outlines.allTextContents()
-  for (const wall of VESSELS_WALLS) expect(names).toContain(wall.replaceAll('_', ' '))
+  const swatches = new Map(
+    await outlines.evaluateAll((items) =>
+      items.map((item) => {
+        const swatch = item.querySelector('.swatch')
+        return [
+          item.textContent.trim(),
+          swatch ? getComputedStyle(swatch).backgroundColor : '',
+        ] as const
+      }),
+    ),
+  )
+  const tags = tagNamesOf(store.mesh)
+  if (real) expect(tags.sort()).toEqual([...VESSELS_WALLS, 'tissue'].sort())
+  for (const wall of VESSELS_WALLS) {
+    expect(swatches.get(wall.replaceAll('_', ' '))).toBe(`rgb(${tagColour(wall, tags).join(', ')})`)
+  }
+  expect(new Set(swatches.values()).size).toBe(swatches.size)
   // the block is drawn: much of the canvas is not the background (its top left)
   const png = PNG.sync.read(await page.locator('.mesh-view3d canvas').screenshot())
   const bg = png.data.subarray(0, 3).join()
@@ -489,5 +506,5 @@ test('the vessel example opens in the 3D view', async ({ page }) => {
   expect(drawn / (png.width * png.height)).toBeGreaterThan(0.2)
   // the example's view stays out of the URL (the fixture's first variable, not the page's, in
   // it)
-  expect(new URL(page.url()).search).toBe(hasSI ? '' : '?vars=S')
+  expect(new URL(page.url()).search).toBe(real ? '' : '?vars=S')
 })

@@ -77,7 +77,7 @@ import { throttle } from './throttle'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
-import { tagColour } from '../gpu/style'
+import { tagColour, tagNamesOf } from '../gpu/style'
 import type { CourseSeries, LayerOption, ProbeRow, ViewerStatus } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
 import {
@@ -959,7 +959,9 @@ const courseNote = computed(() => {
   const of = progress.reduce((sum, [, n]) => sum + n, 0)
   return `Loading ${String(done)} of ${String(of)} times…`
 })
-const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
+/** The colour of a tag of the mesh, as CSS: that of its outline (style.ts `tagColour`). */
+const meshTagNames = tagNamesOf(mesh)
+const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')})`
 </script>
 
 <template>
@@ -1001,6 +1003,7 @@ const swatch = (name: string) => `rgb(${tagColour(name).join(' ')})`
       class="tools"
       :layers="layers"
       :tag-names="tagNames"
+      :swatch="swatch"
       :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
       @fit="fitView"
     />

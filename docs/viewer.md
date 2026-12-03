@@ -69,18 +69,18 @@ the view and its camera as well:
 
 ## The vessel tree example
 
-[The viewer's page of the vessel tree example](viewer/vessels/index.html) (`viewer/vessels/`)
-opens the gadoxetate study of the vessel trees
-(`testdata/studies/vessels/vessels_10_ged.study.json`,
-[Example studies](examples.md#gadoxetate-through-the-tissue)): a block of liver tissue of
-100 x 100 x 20 mm in 553,482 tetrahedra, fed by the 33 terminals of an arterial, a portal and a
-draining vessel tree, each a bead of radius 1.2 to 1.8 mm whose surface carries the terminal tag
-of its tree (`A_terminal`, `P_terminal`, `V_terminal`; the faces of the block are `block`). It shows the field ged (the gadoxetate of the blood space, mM) and the cell
-values of the liver model at 7 output times over 300 s. The page opens in the 3D view on the MRI
-signal SI of the cells at 300 s, the block cut across z at 10,500 um, a plane through 12 of the
-beads: they are cavities in the tissue, their walls tinted in the colour of their tree, and the
-signal is highest around the arterial and portal beads, where the hepatocytes have taken up the
-most, and lower towards the draining ones.
+[The viewer's page of the vessel tree example](viewer/vessels/index.html) (`viewer/vessels/`) opens
+the gadoxetate study of the vessel trees (`testdata/studies/vessels/vessels_10_ged.study.json`,
+[Example studies](examples.md#gadoxetate-through-the-tissue)): a block of liver tissue of 100 x 100
+x 20 mm in 553,482 tetrahedra, fed by the 33 terminals of an arterial, a portal and a draining
+vessel tree, each a bead of radius 1.2 to 1.8 mm whose surface carries the terminal tag of its tree
+(`A_terminal`, `P_terminal`, `V_terminal`; the faces of the block are `block`). It shows the field
+ged (the gadoxetate of the blood space, mM) and the cell values of the liver model at 7 output times
+over 300 s. The page opens in the 3D view on the MRI signal SI of the cells at 300 s, the block cut
+across z at 10,500 um, a plane through 12 of the beads: they are cavities in the tissue, their walls
+tinted in the colour of their tree (arterial red, portal violet, venous blue; the block's faces
+green), and the signal is highest around the arterial and portal beads, where the hepatocytes have
+taken up the most, and lower towards the draining ones.
 
 The run is about 5 min on 16 processes of a large machine and would be about an hour on a runner
 of CI, so the site does not run it: `scripts/examples/vessels_ged.sh` makes the store once and a
@@ -88,9 +88,9 @@ maintainer publishes it as the asset of a prerelease of slidesim
 (`example-vessels-ged-<short sha>`, data only, its notes naming the study, the commit, the command
 and the sha256). The site's build downloads that asset, checks it against the sha256 pinned in
 `.github/workflows/docs.yml` (a mismatch fails the build) and publishes the store beside the page,
-`viewer/vessels/example/result.zarr` (about 136 MB, at most 200 MB; the first view loads 9.2 MB:
-the mesh, SI at the time shown and its range over all times from the extents). A new store is a
-new release and a new pin. Its element:
+`viewer/vessels/example/result.zarr` (136.3 MB of files, the tar 136.5 MB; at most 200 MB; the
+first view loads 9.2 MB: the mesh, SI at the time shown and its range over all times from the
+extents). A new store is a new release and a new pin. Its element:
 
 ```html
 <slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
@@ -240,7 +240,7 @@ UHD 770; the gate is 16 ms), and a move of the clip on 10^6 tetrahedra is drawn 
 
 ## URL parameters
 
-The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
+The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
 
 - `?result=<url>`: the store to open instead of the page's example, its `result.zarr`, absolute or
   relative to the page, which opens without the view of the example (its variables and its time),
@@ -262,8 +262,9 @@ The viewer's pages (`viewer/app/` and `viewer/app3d/`) take:
   without it z at mid-height. A position beyond the mesh is taken as its bound. Moving the slice
   updates it; a 2D result ignores it.
 - `?view=3d`: the 3D view of a 3D result ([The 3D view](#the-3d-view)); `?view=2d`, the 2D slice
-  (without the parameter the page's default: the slice, but on the page of the 3D example and on
-  the live page's slabs, which open in the 3D view). Choosing the view updates it.
+  (without the parameter the page's default: the slice, but on the pages of the 3D example and of
+  the vessel tree example and on the live page's slabs, which open in the 3D view). Choosing the
+  view updates it.
 - `?mode=cutaway`: the mode of the 3D view; a mode it does not know is shown as the cutaway, with a
   note.
 - `?cam=tx,ty,tz,yaw,pitch,distance`: the camera of the 3D view, the point it turns about (um),

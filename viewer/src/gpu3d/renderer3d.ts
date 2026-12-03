@@ -36,7 +36,7 @@ import {
 import { FrameLoop, type FrameRequest } from '../gpu/frame-loop'
 import { hasTag } from '../gpu/geometry'
 import type { ValueKind } from '../gpu/renderer'
-import { SLICE_EDGE_STYLE, tagColour, tagStyles } from '../gpu/style'
+import { SLICE_EDGE_STYLE, tagColour, tagNamesOf, tagStyles } from '../gpu/style'
 import {
   releaseSlicer,
   samePlane,
@@ -544,6 +544,7 @@ class WebGPURenderer3d implements Renderer3d {
   private uploadLines(gpu: Gpu): void {
     const mesh = this.mesh
     const facets = mesh?.facets ?? []
+    const names = mesh ? tagNamesOf(mesh) : []
     let mask = 0
     for (const name of this.tags) {
       const k = facets.findIndex((tag) => tag.name === name)
@@ -551,7 +552,7 @@ class WebGPURenderer3d implements Renderer3d {
     }
     gpu.pass.setWalls(
       mask >>> 0,
-      facets.map((tag) => tagColour(tag.name)),
+      facets.map((tag) => tagColour(tag.name, names)),
     )
     const { surface } = this
     const slicer = gpu.slice?.slicer
@@ -598,7 +599,7 @@ class WebGPURenderer3d implements Renderer3d {
         identity: slicer.identity,
         args: outline.args,
       }
-      gpu.outlines.set(name, gpu.lines.layer(segments, tagStyles(name)))
+      gpu.outlines.set(name, gpu.lines.layer(segments, tagStyles(name, names)))
     }
   }
 

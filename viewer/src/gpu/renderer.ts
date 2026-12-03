@@ -44,7 +44,7 @@ import {
   tileKey,
   type SlideDisplay,
 } from './slide-pass'
-import { EDGE_STYLE, SLICE_EDGE_STYLE, tagStyles } from './style'
+import { EDGE_STYLE, SLICE_EDGE_STYLE, tagNamesOf, tagStyles } from './style'
 import { View } from './view'
 
 export type ValueKind = 'nodal' | 'element'
@@ -543,7 +543,7 @@ class WebGPURenderer implements Renderer {
         pairs = outline(mesh, name)
         this.outlines.set(name, pairs)
       }
-      gpu.tags.set(name, gpu.lines.layer(positions, pairs, tagStyles(name)))
+      gpu.tags.set(name, gpu.lines.layer(positions, pairs, tagStyles(name, tagNamesOf(mesh))))
     }
   }
 
@@ -571,7 +571,7 @@ class WebGPURenderer implements Renderer {
       const layer = gpu.lines.layer(
         outline.positions,
         slicer.identity,
-        tagStyles(name),
+        tagStyles(name, this.mesh ? tagNamesOf(this.mesh) : []),
         outline.args,
       )
       gpu.tags.set(name, layer)

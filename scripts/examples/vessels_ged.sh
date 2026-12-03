@@ -89,7 +89,7 @@ store_bytes="$(du -sb "$STORE" | cut -f1)"
 [[ "$store_bytes" -le 200000000 ]] ||
   echo "warning: the store is $store_bytes bytes, over the 200 MB the docs workflow allows" >&2
 echo "$TAR"
-echo "$bytes bytes, sha256 $sum"
+echo "the tar: $bytes bytes, sha256 $sum; the store: $store_bytes bytes of files (du -sb)"
 
 notes="The store of the vessel tree example of the site (docs/viewer.md, The vessel tree example), \
 data only: \`result.zarr\` of \`slidesim run\` of \`$STUDY\` at commit $sha, on $NP processes of \
@@ -99,7 +99,8 @@ data only: \`result.zarr\` of \`slidesim run\` of \`$STUDY\` at commit $sha, on 
 
 against Open MPI and the native dependencies of \`scripts/deps/build-native.sh opt\`.
 
-\`$name.result.zarr.tar\`: $bytes bytes, sha256 \`$sum\`."
+\`$name.result.zarr.tar\`: $bytes bytes, sha256 \`$sum\`; the store in it: $store_bytes bytes of
+files (\`du -sb result.zarr\`)."
 NOTES="$OUT/$name.notes.md"
 printf '%s\n' "$notes" > "$NOTES"
 # quoted for the shell, so that the command can be pasted
