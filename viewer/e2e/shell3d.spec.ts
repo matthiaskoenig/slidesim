@@ -2217,13 +2217,18 @@ test.describe('the volume mode', () => {
     return sum / (png.width * png.height)
   }
 
-  /** Waits until every panel drew the volume mode, and nothing loads. */
+  /**
+   * Waits until every panel drew the volume mode, and nothing loads, within the time of a first
+   * frame (as `open3d`): the volume's first frame makes its pipelines and its grid, which takes
+   * SwiftShader 4 to 7 s on a busy machine.
+   */
   async function volumeDrawn(page: Page): Promise<void> {
     const panels = page.locator('.mesh-view3d')
+    const options = { timeout: 20_000 }
     for (let k = 0; k < (await panels.count()); k++) {
-      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume')
+      await expect(panels.nth(k)).toHaveAttribute('data-mode', 'volume', options)
     }
-    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
+    await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false', options)
   }
 
   /** The grids of the volume on the GPU now (shared-volume.ts `volumeStats`). */
