@@ -307,10 +307,13 @@ pub struct Exchanged {
 /// The options override the
 /// multigrid preconditioner too: for example `-pc_type jacobi` replaces it,
 /// `-mg_levels_ksp_max_it 3` changes its smoothers and `-mg_coarse_pc_type gamg` its coarse solver
-/// (algebraic multigrid on one process too). Options which change the time integration
-/// (`-ts_type cn`, `-ts_bdf_order 1`) are followed, without [`Problem::interval_balance`], which
-/// follows the steps of BDF2
-/// ([`Problem::without_interval_balance`] says why).
+/// (algebraic multigrid on one process too). Options which change the time integration are
+/// followed; `-ts_bdf_order 1` keeps [`Problem::interval_balance`] and [`Problem::time_means`],
+/// which follow the steps of BDF of order 1 and 2, and a time integration they cannot follow
+/// (`-ts_type cn`, `-ts_bdf_order 3`) gives neither ([`Problem::without_interval_balance`] says
+/// why). [`Problem::unused_options`] names the options of `solver.petsc_options` which no solver
+/// of this field read, for the caller which holds every field of a study to end the run over, so
+/// a study is never measured without a setting it asks for.
 ///
 /// Processes: the limiter takes the bounds of every node from its neighbours on every process, and
 /// each edge's flux is computed once, by the process which owns the edge, so the discrete equations
@@ -399,8 +402,11 @@ pub struct Problem {
     carried_mark: Vec<f64>,
     /// The time of the last [`Problem::start_carried`] (s), the start of [`Problem::time_means`].
     carried_t: f64,
+    /// The options of the caller (`SolverSpec::petsc_options`), which
+    /// [`Problem::unused_options`] reports the unread ones of.
+    petsc_options: String,
     /// Dropped after the `TS`, which may read options until it is destroyed.
-    _options: OptionsScope,
+    options: OptionsScope,
 }
 
 /// The numbers of the problems of the process ([`Problem::checkpoint`]).
@@ -687,8 +693,10 @@ impl Problem {
                 })?,
         };
         let without_interval_balance = match ts.type_name()?.as_str() {
+            // `Integral` follows BDF of order 1 and of order 2; order 1 keeps the two history
+            // points of order 2 and takes `a_2 = 0`, which is the one point recurrence.
             "bdf" => match ts.bdf_order()? {
-                2 => None,
+                1 | 2 => None,
                 order => Some(format!("the options chose BDF of order {order}")),
             },
             other => Some(format!("the options chose the TS type '{other}'")),
@@ -768,7 +776,8 @@ impl Problem {
             dirichlet_max,
             carried_mark: Vec::new(),
             carried_t: 0.0,
-            _options: options,
+            petsc_options: solver.petsc_options.clone(),
+            options,
         };
         problem.mark.mass = problem.total_mass()?;
         let Problem { ts, u, .. } = &mut problem;
@@ -1068,10 +1077,19 @@ impl Problem {
     ///
     /// Errors (on every process): [`PdeError::Unsupported`] if this problem is not the problem
     /// of the exchange or `out` is not one value per cell; [`PdeError::NotStepped`] before a step
-    /// since the start; [`PdeError::Unsupported`] where the integral does not follow the steps
-    /// (another time integration of the options).
+    /// since the start; [`PdeError::Unsupported`] if the options chose a time integration other
+    /// than `TSBDF` of order 1 or 2, whose steps the integral follows
+    /// ([`Problem::without_interval_balance`] names it), and where the steps were not as
+    /// `Integral` follows them.
     pub fn time_means(&self, exchange: &Exchange, out: &mut [f64]) -> Result<()> {
         exchange.collective(exchange.check(self, out.len()))?;
+        if let Some(why) = &self.without_interval_balance {
+            return Err(PdeError::Unsupported(format!(
+                "no time means of field '{}' to drive the cells with, which follow the steps of \
+                 BDF of order 1 or 2: {why}",
+                self.id
+            )));
+        }
         let equation = self.ts.context();
         equation.integral.check()?;
         let now = equation.integral.current();
@@ -1282,6 +1300,25 @@ impl Problem {
         stepped
     }
 
+    /// The options of `SolverSpec::petsc_options` which no solver of this field read, named as
+    /// the study writes them. PETSc sets an option whatever its name says and reports nothing,
+    /// so a name which already carries the field's prefix (these options are written without
+    /// it), a misspelt name, a name of another field and an option of a solver the options did
+    /// not build are all dropped in silence, and the field is solved without them.
+    ///
+    /// The defaults of the problem are not checked: one of them is an option of BDF, and the
+    /// options may choose another time integration. The options of the solvers are read in their
+    /// `SetFromOptions` and, for the ones a preconditioner builds, in its `SetUp`, so ask this
+    /// once the field has taken a step and not before. One options string is given to every
+    /// field of a study, and the solvers of one field need not read what another's do, so an
+    /// option is reached by the study if any field read it: it is the caller which holds every
+    /// field that decides. Collective.
+    pub fn unused_options(&self) -> Result<Vec<String>> {
+        self.options
+            .unused_of(&self.petsc_options, &self.disc.dm().comm())
+            .map_err(Into::into)
+    }
+
     /// [`PdeError::Poisoned`] if the time integration failed earlier.
     fn ensure_usable(&self) -> Result<()> {
         match &self.failure {
@@ -1461,8 +1498,12 @@ impl Problem {
             let mut failed = None;
             while self.t < end && failed.is_none() {
                 if self.t > start {
-                    // Each of the shorter steps a step of backward Euler from its start, as the
-                    // integral of the balance follows them.
+                    // Each of the shorter steps a step of backward Euler from its own start:
+                    // the history of the step before is dropped, and with it the state the
+                    // limiter carries, so one shorter step cannot carry a failed state into the
+                    // next. (`Integral` follows the steps either way since it follows BDF of
+                    // order 1; the restarts are for the steps themselves, and dropping them
+                    // would change the solution.)
                     self.restart_history()?;
                 }
                 failed = self.attempt(self.t, None, order.is_some())?;
@@ -1959,8 +2000,9 @@ impl Problem {
         Ok(())
     }
 
-    /// Why the problem gives no [`Problem::interval_balance`] (the options chose a time
-    /// integration other than `TSBDF` of order 2, whose steps it follows), or `None`.
+    /// Why the problem gives no [`Problem::interval_balance`] and no [`Problem::time_means`]
+    /// (the options chose a time integration other than `TSBDF` of order 1 or 2, whose steps
+    /// `Integral` follows), or `None`.
     pub fn without_interval_balance(&self) -> Option<&str> {
         self.without_interval_balance.as_deref()
     }
@@ -1975,15 +2017,15 @@ impl Problem {
     ///
     /// Errors: [`PdeError::NotStepped`] for an interval of no length; [`PdeError::Poisoned`]
     /// after a failed [`Problem::step_to`]; [`PdeError::Unsupported`] if the options chose
-    /// another time integration than `TSBDF` of order 2
+    /// another time integration than `TSBDF` of order 1 or 2
     /// ([`Problem::without_interval_balance`]), and if the steps were not as `Integral`
     /// follows them.
     pub fn interval_balance(&self) -> Result<MassBalance> {
         self.ensure_usable()?;
         if let Some(why) = &self.without_interval_balance {
             return Err(PdeError::Unsupported(format!(
-                "no mass balance over an interval, which follows the steps of BDF of order 2: \
-                 {why}"
+                "no mass balance over an interval, which follows the steps of BDF of order 1 \
+                 or 2: {why}"
             )));
         }
         let equation = self.ts.context();

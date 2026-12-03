@@ -1,6 +1,6 @@
-/* The viewer's pages of the site (docs/viewer/app, docs/viewer/app3d and the live page
-   docs/demo/lobule): the surface, the header and the place of the viewer, in the viewer's tokens
-   (viewer/src/theme.css). */
+/* The viewer's pages of the site (docs/viewer/app, docs/viewer/app3d, docs/viewer/vessels and the
+   live page docs/demo/lobule): the surface, the header and the place of the viewer, in the viewer's
+   tokens (viewer/src/theme.css). */
 :root {
   color-scheme: light dark;
   --bg: light-dark(rgb(255 255 255), rgb(20 23 28));

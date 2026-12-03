@@ -1,10 +1,11 @@
 // The orbit camera the panels of the 3D view share (orbit.ts): a turn, zoom or pan in one panel
 // moves all of them, as `CameraLink` does in the 2D view. Each canvas tells the link when its user
 // moved the view and takes what the others did; a canvas made later starts from the orbit as it is.
-// Until the first move, and after a reset, the view is the default one (`defaultOrbit`) at the
-// panels' aspect, which follows the canvases' size: a fitted view fits again, a moved one stays.
-import { defaultOrbit, type Orbit } from '../gpu3d/orbit'
-import type { Box3 } from '../slice/plane'
+// Until the first move, and after a reset, the view is the default one (`fit`, of the part of
+// the mesh the clip keeps) at the panels' aspect, which follows the canvases' size: a fitted view
+// fits again, a moved one stays. A clip moved later does not fit
+// the view again; the next reset does.
+import type { Orbit } from '../gpu3d/orbit'
 
 export type OrbitListener = (orbit: Orbit, from: object | undefined) => void
 
@@ -17,9 +18,12 @@ export class OrbitLink {
   private isFitted: boolean
   private readonly listeners = new Set<OrbitListener>()
 
-  /** The orbit of the mesh of `box` (its default), or `initial` (of the page's URL). */
+  /**
+   * The default orbit `fit` gives at an aspect (fitted to what is shown at the time), or
+   * `initial` (of the page's URL).
+   */
   constructor(
-    private readonly box: Box3,
+    private readonly fit: (aspect: number) => Orbit,
     initial?: Orbit,
   ) {
     this.orbit = initial ? copy(initial) : undefined
@@ -42,6 +46,14 @@ export class OrbitLink {
     this.tell(copy(o), from)
   }
 
+  /**
+   * The view stays as it is, as if moved there: what the default view fitted has changed (the
+   * clip), and a link or a resize must not fit another picture.
+   */
+  unfit(): void {
+    if (this.orbit) this.isFitted = false
+  }
+
   /** Every panel shows the default view again. */
   reset(): void {
     this.isFitted = true
@@ -49,7 +61,7 @@ export class OrbitLink {
       this.orbit = undefined
       return
     }
-    this.tell(defaultOrbit(this.box, this.aspect), undefined)
+    this.tell(this.fit(this.aspect), undefined)
   }
 
   /**
@@ -59,7 +71,7 @@ export class OrbitLink {
   resize(aspect: number, from?: object): void {
     if (!(aspect > 0) || aspect === this.aspect) return
     this.aspect = aspect
-    if (this.isFitted) this.tell(defaultOrbit(this.box, aspect), from)
+    if (this.isFitted) this.tell(this.fit(aspect), from)
   }
 
   /** Calls `fn` on every move; returns its removal. */

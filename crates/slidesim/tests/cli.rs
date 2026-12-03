@@ -71,6 +71,11 @@ fn coarse_study(dir: &Path, refinements: u32) -> PathBuf {
     path
 }
 
+/// The two field study of the toy slide with cells, whose field ids are `S` and `P`.
+fn spt_study() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/cells_toy/spt.study.json")
+}
+
 fn lobule_study() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobule_toy/study.json")
 }
@@ -94,14 +99,14 @@ fn point_data(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// A time integration other than BDF2, chosen by PETSc options (another TS type, another BDF
-/// order): the run goes on to the end, with a note in the log and `null` for the mass balances,
-/// which follow the steps of BDF2.
+/// A time integration the integral cannot follow, chosen by PETSc options (another TS type, a
+/// BDF order above 2): the run goes on to the end, with a note in the log and `null` for the
+/// mass balances, which follow the steps of BDF of order 1 and 2.
 #[test]
 fn other_time_integration_runs_without_balance() {
     for (name, options) in [
         ("cn", ["-oxygen_ts_type", "cn"]),
-        ("bdf_order_1", ["-oxygen_ts_bdf_order", "1"]),
+        ("bdf_order_3", ["-oxygen_ts_bdf_order", "3"]),
     ] {
         let out = scratch(&format!(
             "other_time_integration_runs_without_balance_{name}"
@@ -124,6 +129,24 @@ fn other_time_integration_runs_without_balance() {
             balances(&out, "oxygen")
         );
     }
+}
+
+/// Backward Euler is a time integration the integral does follow (order 1 keeps the two history
+/// points of order 2 and takes `a_2 = 0`), so the run has its mass balances as under order 2 and
+/// says nothing about leaving them out.
+#[test]
+fn backward_euler_keeps_the_mass_balance() {
+    let out = scratch("backward_euler_keeps_the_mass_balance");
+    let options = ["-oxygen_ts_bdf_order", "1"];
+    let run = slidesim(&args(&coarse_study(&out, 1), &out, &options));
+    assert_success(&run);
+    assert!(!run.stdout.contains("no mass balance"), "{}", run.stdout);
+    let [times, _, _] = summary(&out, "oxygen");
+    assert_eq!(times, OUTPUTS);
+    let balances = balances(&out, "oxygen");
+    // The first output is the start, which no interval ends at.
+    assert!(balances[0].is_none(), "{balances:?}");
+    assert!(balances[1..].iter().all(Option::is_some), "{balances:?}");
 }
 
 /// The term `name` of the balance `terms` (see [`balances`]).
@@ -775,6 +798,104 @@ fn abort_keeps_the_monitor_output() {
         "{}",
         run.stdout
     );
+}
+
+/// An option of `solver.petsc_options` which no solver reads ends the run at its first step and
+/// names the option, whatever made it land nowhere. PETSc sets an option whatever its name says,
+/// so without this a study is measured without the setting it asks for and nothing says so.
+#[test]
+fn a_study_option_no_solver_reads_fails_the_run() {
+    for (name, options, dead) in [
+        // The field's prefix is added by the problem: this is set as `-oxygen_oxygen_ksp_type`.
+        ("prefixed", "-oxygen_ksp_type bcgs", "-oxygen_ksp_type"),
+        ("misspelt", "-ksp_tyep bcgs", "-ksp_tyep"),
+        (
+            "another_field",
+            "-substrate_ksp_type bcgs",
+            "-substrate_ksp_type",
+        ),
+        // An option of a solver these options did not build.
+        (
+            "absent_solver",
+            "-pc_type jacobi -mg_levels_ksp_max_it 3",
+            "-mg_levels_ksp_max_it",
+        ),
+    ] {
+        let dir = scratch(&format!(
+            "a_study_option_no_solver_reads_fails_the_run_{name}"
+        ));
+        let study = variant(&study(), &dir, name, |doc| {
+            doc["solver"] = serde_json::json!({ "petsc_options": options });
+        });
+        let out = dir.join(name);
+        let run = slidesim(&args(&study, &out, &[]));
+        assert_eq!(
+            run.status.unwrap().code(),
+            Some(1),
+            "{name}: {}",
+            run.stderr
+        );
+        let line = run
+            .stderr
+            .lines()
+            .find(|l| l.starts_with("error: "))
+            .unwrap_or_else(|| panic!("{name}: no error: {}", run.stderr));
+        assert!(line.contains("no solver read"), "{name}: {line}");
+        // Named as the study writes it, which is the text to go and correct.
+        assert!(line.contains(dead), "{name}: {dead} not in {line}");
+        assert!(!run.stderr.contains("panicked"), "{name}: {}", run.stderr);
+        println!("{name}: {line}");
+    }
+}
+
+/// An option a solver reads only where it is built counts as read. The levels and the coarse
+/// grid of the multigrid preconditioner are built at the first solve (`PCSetUp_MG`), so their
+/// options are unread while the fields stand at the start time, which the first output of a
+/// study is: asking there made valid options, these two among them, end the run at t = 0.
+#[test]
+fn an_option_read_at_the_first_solve_is_not_dead() {
+    let dir = scratch("an_option_read_at_the_first_solve_is_not_dead");
+    for (name, ranks, refinements, options) in [
+        ("smoother", 1, 2, "-mg_levels_ksp_max_it 3"),
+        // The coarse solver is an LU on one process and `gamg`, which reads this, on several;
+        // without refinements the hierarchy is the one level whose coarse solver that is.
+        ("coarse", 2, 0, "-mg_coarse_pc_gamg_coarse_eq_limit 1000"),
+    ] {
+        let study = variant(&study(), &dir, name, |doc| {
+            // The study outputs at its start time, where nothing has stepped.
+            assert_eq!(doc["time"]["outputs"][0], 0.0);
+            doc["mesh"]["refinements"] = Value::from(refinements);
+            doc["solver"] = serde_json::json!({ "petsc_options": options });
+        });
+        let out = dir.join(name);
+        let args = args(&study, &out, &[]);
+        match ranks {
+            1 => assert_success(&slidesim(&args)),
+            ranks => match slidesim_parallel(ranks, &args) {
+                Some(run) => assert_success(&run),
+                None => eprintln!("{name}: skipped, no mpiexec"),
+            },
+        }
+    }
+}
+
+/// An option slidesim reads itself counts as read, under the prefix of every field of a study
+/// whose ids are upper case (`S` and `P` here). The prefix of a scope keeps the case it was made
+/// with and PETSc matches an option name without regard to case, so a read recorded in one case
+/// and an option set in another are the same option; counting them apart made
+/// `-afc_courant_limit`, which no PETSc solver reads, look dead and ended the run.
+#[test]
+fn an_option_slidesim_reads_is_not_dead_under_an_upper_case_field() {
+    let dir = scratch("an_option_slidesim_reads_is_not_dead_under_an_upper_case_field");
+    let study = variant(&spt_study(), &dir, "limit", |doc| {
+        assert_eq!(doc["fields"][0]["id"], "S");
+        assert_eq!(doc["fields"][1]["id"], "P");
+        doc["time"]["end"] = Value::from(30.0);
+        doc["time"]["outputs"] = serde_json::json!([0.0, 15.0, 30.0]);
+        doc["solver"] = serde_json::json!({ "petsc_options": "-afc_courant_limit 2" });
+    });
+    let out = dir.join("limit");
+    assert_success(&slidesim(&args(&study, &out, &[])));
 }
 
 #[test]

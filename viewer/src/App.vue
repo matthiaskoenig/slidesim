@@ -129,7 +129,10 @@ function onTime(next: string): void {
   emit('time', next)
 }
 
-/** The 3D view now: kept when another store opens (a 2D one has none). */
+/**
+ * The 3D view now: kept when another store opens (a 2D one has none), but for its camera, which
+ * is of its mesh.
+ */
 const view = ref(props.view)
 const mode = ref(props.mode)
 const cam = ref(props.cam)
@@ -142,10 +145,6 @@ watch(
 watch(
   () => props.mode,
   (next) => (mode.value = next),
-)
-watch(
-  () => props.cam,
-  (next) => (cam.value = next),
 )
 watch(
   () => props.clip,
@@ -181,14 +180,48 @@ const url = ref(props.result ?? '')
 const typed = ref(props.result ?? '')
 /** One more on every opening, also of the same URL again (a retry): what the viewer is keyed by. */
 const generation = ref(0)
+/**
+ * The host gave a camera in this task: one which comes with another store (the attributes set
+ * together, which the element hands over one after the other) is that store's.
+ */
+let camGiven = false
+/** The camera was forgotten in this task, and the host is to be told once the task is done. */
+let forgotten = false
+watch(
+  () => props.cam,
+  (next) => {
+    cam.value = next
+    camGiven = true
+    // a camera which comes after its store is that store's: nothing forgotten to tell
+    forgotten = false
+    setTimeout(() => {
+      camGiven = false
+    })
+  },
+)
 watch(
   () => props.result,
   (next) => {
+    if ((next ?? '') !== url.value && !camGiven) forgetCam()
     url.value = next ?? ''
     typed.value = next ?? ''
     generation.value++
   },
 )
+
+/**
+ * Another store: its mesh is another, the camera of the last one is not its. The host is told at
+ * the end of the task, unless a camera of its own came with the store meanwhile.
+ */
+function forgetCam(): void {
+  if (!cam.value) return
+  cam.value = undefined
+  forgotten = true
+  queueMicrotask(() => {
+    if (forgotten) emit('cam', '')
+    forgotten = false
+  })
+}
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
@@ -237,6 +270,7 @@ function fail(message: string): void {
 function submit(): void {
   const next = typed.value.trim()
   if (!next) return
+  if (next !== url.value) forgetCam()
   url.value = next
   generation.value++
   emit('open', next)
@@ -265,10 +299,20 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       :vars="vars"
       :pins="pins"
       :slice="slice"
+      :view="view"
+      :mode="mode"
+      :cam="cam"
+      :clip="clip"
+      :side="side"
       @scene="(next) => emit('scene', next)"
       @vars="onVars"
       @pins="onPins"
       @slice="onSlice"
+      @view="onView"
+      @mode="onMode"
+      @cam="onCam"
+      @clip="onClip"
+      @side="onSide"
       @status="(s) => (status = s)"
       @run="exposeRun"
     />

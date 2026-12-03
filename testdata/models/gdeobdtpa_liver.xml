@@ -1,0 +1,919 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" xmlns:comp="http://www.sbml.org/sbml/level3/version1/comp/version1" level="3" version="2" comp:required="true">
+  <notes>
+    <body xmlns="http://www.w3.org/1999/xhtml">
+      <p>Created with <a href="https://github.com/matthiaskoenig/sbmlutils">https://github.com/matthiaskoenig/sbmlutils</a>.
+<a href="https://doi.org/10.5281/zenodo.5525390">
+        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.5525390.svg" alt="DOI"/></a></p>
+      </body>
+    </notes>
+  <model metaid="meta_gdeobdtpa_liver" id="gdeobdtpa_liver" name="Model for Gd-EOB-DTPA elimination in the liver" substanceUnits="mmole" timeUnits="min" volumeUnits="litre" areaUnits="m2" lengthUnits="metre" extentUnits="mmole">
+    <notes>
+      <body xmlns="http://www.w3.org/1999/xhtml">
+        <h1>Model for Gd-EOB-DTPA elimination in the liver</h1>
+        <p>Model for the hepatic uptake of Gd-EOB-DTPA (gadoxetate) via OATP1B1 and
+OATP1B3, its export back into the plasma via MRP3 and its excretion into
+the bile via MRP2, encoded in <a href="http://sbml.org">SBML</a> format.</p>
+        <ul>
+          <li>Gd-EOB-DTPA is not metabolized and does not enter red blood cells</li>
+          <li>uptake and export are irreversible saturable transports with the Km of
+the in vitro studies (Nassif2012, Jia2014)</li>
+          <li>the bile is not a store: the biliary excretion passes on into the
+intestinal lumen (<code>GEDBIEX</code>), Gd-EOB-DTPA is not reabsorbed from the gut</li>
+        </ul>
+        <p>The content of this model has been carefully created in a manual research effort.</p>
+        <h2>Terms of use</h2>
+        <p>Copyright © 2026 <a href="https://livermetabolism.com" title="Matthias König" target="_blank">Matthias König</a>.</p>
+        <a rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">
+          <img alt="Creative Commons License" style="border-width:0" src="https://mirrors.creativecommons.org/presskit/buttons/88x31/png/by-sa.png"/>
+        </a>
+        <br/>This work is licensed under a <a rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">Creative Commons Attribution-ShareAlike 4.0 International License</a>.
+<p>Redistribution and use of any part of this model, with or without modification, are permitted provided
+that the following conditions are met:</p>
+        <ul>
+          <li>Redistributions of this SBML file must retain the above copyright notice, this list of conditions and the following disclaimer.</li>
+          <li>Redistributions in a different form must reproduce the above copyright notice, this list of conditions
+and the following disclaimer in the documentation and/or other materials provided
+with the distribution.</li>
+        </ul>
+        <p>This model is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.</p></body>
+      </notes>
+    <annotation>
+      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+        <rdf:Description rdf:about="#meta_gdeobdtpa_liver">
+          <dcterms:creator>
+            <rdf:Bag>
+              <rdf:li rdf:parseType="Resource">
+                <vCard4:hasName rdf:parseType="Resource">
+                  <vCard4:family-name>Sojimade</vCard4:family-name>
+                  <vCard4:given-name>Nurudeen</vCard4:given-name>
+                </vCard4:hasName>
+                <vCard4:hasEmail>n.sojimade@outlook.com</vCard4:hasEmail>
+                <vCard4:organization-name>Humboldt-University Berlin, Institute for Theoretical Biology</vCard4:organization-name>
+              </rdf:li>
+              <rdf:li rdf:parseType="Resource">
+                <vCard4:hasName rdf:parseType="Resource">
+                  <vCard4:family-name>Myshkina</vCard4:family-name>
+                  <vCard4:given-name>Mariia</vCard4:given-name>
+                </vCard4:hasName>
+                <vCard4:hasEmail>mariia.myshkina@hu-berlin.de</vCard4:hasEmail>
+                <vCard4:organization-name>Humboldt-Universität zu Berlin, Institute for Theoretical Biology</vCard4:organization-name>
+              </rdf:li>
+              <rdf:li rdf:parseType="Resource">
+                <vCard4:hasName rdf:parseType="Resource">
+                  <vCard4:family-name>König</vCard4:family-name>
+                  <vCard4:given-name>Matthias</vCard4:given-name>
+                </vCard4:hasName>
+                <vCard4:hasEmail>matthias.koenig@uni-luebeck.de</vCard4:hasEmail>
+                <vCard4:organization-name>University of Lübeck, Lübeck, Germany; University Hospital Schleswig-Holstein, Campus Lübeck, First Department of Medicine, Lübeck, Germany; Humboldt-Universität zu Berlin, Faculty of Life Sciences, Department of Biology, Institute of Theoretical Biology, Berlin, Germany</vCard4:organization-name>
+              </rdf:li>
+            </rdf:Bag>
+          </dcterms:creator>
+          <dcterms:created rdf:parseType="Resource">
+            <dcterms:W3CDTF>2026-11-21T14:13:14Z</dcterms:W3CDTF>
+          </dcterms:created>
+          <dcterms:modified rdf:parseType="Resource">
+            <dcterms:W3CDTF>2026-11-21T14:13:14Z</dcterms:W3CDTF>
+          </dcterms:modified>
+          <bqbiol:hasTaxon>
+            <rdf:Bag>
+              <rdf:li rdf:resource="https://identifiers.org/taxonomy:9606"/>
+              <rdf:li rdf:resource="https://identifiers.org/snomedct:337915000"/>
+            </rdf:Bag>
+          </bqbiol:hasTaxon>
+          <bqbiol:hasProperty>
+            <rdf:Bag>
+              <rdf:li rdf:resource="https://identifiers.org/mamo:MAMO_0000046"/>
+              <rdf:li rdf:resource="https://identifiers.org/ncit:C77548"/>
+              <rdf:li rdf:resource="https://identifiers.org/ncit:C15299"/>
+              <rdf:li rdf:resource="https://identifiers.org/ncit:C390"/>
+              <rdf:li rdf:resource="https://identifiers.org/ncit:C62358"/>
+              <rdf:li rdf:resource="https://identifiers.org/ncit:C79372"/>
+            </rdf:Bag>
+          </bqbiol:hasProperty>
+          <bqbiol:occursIn>
+            <rdf:Bag>
+              <rdf:li rdf:resource="https://identifiers.org/FMA:7197"/>
+              <rdf:li rdf:resource="https://identifiers.org/BTO:0000759"/>
+              <rdf:li rdf:resource="https://identifiers.org/ncit:C12392"/>
+            </rdf:Bag>
+          </bqbiol:occursIn>
+        </rdf:Description>
+      </rdf:RDF>
+    </annotation>
+    <listOfUnitDefinitions>
+      <unitDefinition id="degree" name="dimensionless">
+        <listOfUnits>
+          <unit kind="dimensionless" exponent="1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="g_per_mole" name="g/mole">
+        <listOfUnits>
+          <unit kind="gram" exponent="1" scale="0" multiplier="1"/>
+          <unit kind="mole" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="l_per_min" name="l/min">
+        <listOfUnits>
+          <unit kind="litre" exponent="1" scale="0" multiplier="1"/>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="l_per_min_mmole" name="l/min/mmole">
+        <listOfUnits>
+          <unit kind="litre" exponent="1" scale="0" multiplier="1"/>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+          <unit kind="mole" exponent="-1" scale="0" multiplier="0.001"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="l_per_mmole_per_second" name="l/(mmole*second)">
+        <listOfUnits>
+          <unit kind="litre" exponent="1" scale="0" multiplier="1"/>
+          <unit kind="mole" exponent="-1" scale="0" multiplier="0.001"/>
+          <unit kind="second" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="m2" name="meter^2">
+        <listOfUnits>
+          <unit kind="metre" exponent="2" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="mM" name="mmole/liter">
+        <listOfUnits>
+          <unit kind="mole" exponent="1" scale="0" multiplier="0.001"/>
+          <unit kind="litre" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="mg" name="mg">
+        <listOfUnits>
+          <unit kind="gram" exponent="1" scale="0" multiplier="0.001"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="min" name="min">
+        <listOfUnits>
+          <unit kind="second" exponent="1" scale="0" multiplier="60"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="mmole" name="mmole">
+        <listOfUnits>
+          <unit kind="mole" exponent="1" scale="0" multiplier="0.001"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="mmole_per_min" name="mmole/min">
+        <listOfUnits>
+          <unit kind="mole" exponent="1" scale="0" multiplier="0.001"/>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="mmole_per_min_l" name="mmole/min/liter">
+        <listOfUnits>
+          <unit kind="mole" exponent="1" scale="0" multiplier="0.001"/>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+          <unit kind="litre" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="per_min" name="1/min">
+        <listOfUnits>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="per_min_l" name="1/min/liter">
+        <listOfUnits>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+          <unit kind="litre" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="per_second" name="1/second">
+        <listOfUnits>
+          <unit kind="second" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="degC" name="degree Celsius (a kelvin step)">
+        <listOfUnits>
+          <unit kind="kelvin" exponent="1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+    </listOfUnitDefinitions>
+    <listOfCompartments>
+      <compartment metaid="meta_Vext" sboTerm="SBO:0000290" id="Vext" name="plasma" size="1.5" units="litre" constant="true">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_Vext">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C13356"/>
+                  <rdf:li rdf:resource="https://identifiers.org/BTO:0000131"/>
+                  <rdf:li rdf:resource="https://identifiers.org/UBERON:0001969"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </compartment>
+      <compartment metaid="meta_Vli" sboTerm="SBO:0000290" id="Vli" name="liver" size="1.5" units="litre" constant="true">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_Vli">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/FMA:7197"/>
+                  <rdf:li rdf:resource="https://identifiers.org/BTO:0000759"/>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C12392"/>
+                  <rdf:li rdf:resource="https://identifiers.org/UBERON:0002107"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </compartment>
+      <compartment metaid="meta_Vbi" sboTerm="SBO:0000290" id="Vbi" name="bile" size="1" units="litre" constant="true">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_Vbi">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/FMA:62971"/>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C13192"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </compartment>
+      <compartment metaid="meta_Vlumen" sboTerm="SBO:0000290" id="Vlumen" name="intestinal lumen" size="0.1" units="litre" constant="false">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_Vlumen">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/FMA:14586"/>
+                  <rdf:li rdf:resource="https://identifiers.org/UBERON:0018543"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </compartment>
+      <compartment metaid="meta_Vbaso" sboTerm="SBO:0000290" id="Vbaso" name="basolateral membrane" spatialDimensions="2" size="NaN" units="m2" constant="true">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_Vbaso">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/FMA:84669"/>
+                  <rdf:li rdf:resource="https://identifiers.org/GO:0016323"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </compartment>
+      <compartment metaid="meta_Vapical" sboTerm="SBO:0000290" id="Vapical" name="apical membrane" spatialDimensions="2" size="NaN" units="m2" constant="true">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_Vapical">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/FMA:84666"/>
+                  <rdf:li rdf:resource="https://identifiers.org/GO:0016324"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </compartment>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species metaid="meta_ged_ext" sboTerm="SBO:0000247" id="ged_ext" name="Gd-EOB-DTPA (plasma)" compartment="Vext" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_ged_ext">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/pubchem.compound:56841043"/>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C77548"/>
+                  <rdf:li rdf:resource="https://identifiers.org/inchikey:PCZHWPSNPWAQNF-LMOVPXPDSA-K"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </species>
+      <species metaid="meta_ged" sboTerm="SBO:0000247" id="ged" name="Gd-EOB-DTPA (liver)" compartment="Vli" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_ged">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/pubchem.compound:56841043"/>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C77548"/>
+                  <rdf:li rdf:resource="https://identifiers.org/inchikey:PCZHWPSNPWAQNF-LMOVPXPDSA-K"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </species>
+      <species metaid="meta_ged_bi" sboTerm="SBO:0000247" id="ged_bi" name="Gd-EOB-DTPA (bile)" compartment="Vbi" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Gd-EOB-DTPA in the bile canaliculi, which pass it on into the
+intestinal lumen (<code>GEDBIEX</code>).</p>
+          </body>
+        </notes>
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_ged_bi">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/pubchem.compound:56841043"/>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C77548"/>
+                  <rdf:li rdf:resource="https://identifiers.org/inchikey:PCZHWPSNPWAQNF-LMOVPXPDSA-K"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </species>
+      <species metaid="meta_ged_lumen" sboTerm="SBO:0000247" id="ged_lumen" name="Gd-EOB-DTPA (intestinal lumen)" compartment="Vlumen" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false">
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_ged_lumen">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/pubchem.compound:56841043"/>
+                  <rdf:li rdf:resource="https://identifiers.org/ncit:C77548"/>
+                  <rdf:li rdf:resource="https://identifiers.org/inchikey:PCZHWPSNPWAQNF-LMOVPXPDSA-K"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+      </species>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter sboTerm="SBO:0000002" id="SI_ref" name="signal intensity reference" value="NaN" units="dimensionless" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="SI" name="signal intensity" value="NaN" units="dimensionless" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="SE" name="signal enhancement" value="NaN" units="dimensionless" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="R1_ged" name="longitudinal relaxation rate after ged administrarion" value="NaN" units="per_second" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="deltaR1" name="change in longitudinal relaxation rate after ged administrarion" value="0" units="per_second" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="M0" name="Net magnetization at t = 0, scaling factor" value="1" units="dimensionless" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="alpha" name="flip angle in degrees" value="80" units="degree" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="alpha_rad" name="flip angle in radians" value="NaN" units="dimensionless" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="TR" name="repetition time" value="0.1" units="second" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="TE" name="echo time" value="0.005" units="second" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="T1" name="longitudinal relaxation time" value="0.55" units="second" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="R1" name="longitudinal relaxation rate" value="NaN" units="per_second" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="T2_star" name="effective transverse relaxation time" value="0.045" units="second" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="T1_ged" name="longitudinal relaxation time after ged administrarion" value="NaN" units="second" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="T2_star_ged" name="effective transverse relaxation time after ged administrarion" units="second" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="r1_ged" name="relaxivity of ged" value="14.6" units="l_per_mmole_per_second" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="pi" name="pi value" value="3.14159265358979" units="dimensionless" constant="true"/>
+      <parameter id="tsim" name="simulation time" value="0" units="min" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="f_metabolism" name="flag of the hepatic transport" value="1" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Scales every hepatic transport of Gd-EOB-DTPA (uptake via OATP1B1 and
+OATP1B3, export via MRP3 and MRP2): 1 the transport of the model, 0 no
+hepatic transport (the perfusion simulations of the zonated liver).
+Gd-EOB-DTPA is not metabolized.</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000002" id="position" name="lobular position of the cell (0 periportal, 1 pericentral)" value="0" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>A port of the zonated liver, which sets it for every zone; no rate of
+the model reads it (the transport is constant along the sinusoid).</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000002" id="temperature" name="temperature" value="37" units="degC" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>A port of the zonated liver, which sets it for every zone; no rate of
+the model reads it.</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000002" id="fu_ged" name="fraction unbound in plasma ged" value="0.9" units="dimensionless" constant="true"/>
+      <parameter sboTerm="SBO:0000186" id="GEDIM_OATP1B1_Vmax" name="Vmax for gdeobdtpa import via OATP1B1" value="0.362193741974273" units="mmole_per_min_l" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Capacity of the hepatic uptake per liver volume. The capacity of
+OATP1B3 is a fixed fraction of it, see <code>f_OATP1B3_OATP1B1</code>.</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000002" id="f_OATP1B3_OATP1B1" name="capacity of OATP1B3 relative to OATP1B1" value="0.670110759493671" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Vmax of OATP1B3 relative to OATP1B1 in the liver (0.67), the
+value of the body model (<code>F_OATP1B3</code> of <code>definition.py</code>): the ratio
+of the protein abundance in the human liver (median SLCO1B3/SLCO1B1
+1.24/2.18 = 0.57 pmol/mg, <code>protein_abundance/</code>) times the ratio of
+the in vitro Vmax of the wild type transporters for gadoxetate
+(7.43/6.32 pmol/mg/min, Nassif2012 Table 1). Fixed, so the uptake
+has one fitted capacity and the SLCO1B3 genotypes act.</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000186" id="GEDIM_OATP1B3_Vmax" name="Vmax for gdeobdtpa import via OATP1B3" value="NaN" units="mmole_per_min_l" constant="false"/>
+      <parameter sboTerm="SBO:0000002" id="f_OATP1B3" name="parameter for OATP1B3 activity" value="1" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>parameter controls genetic variants (1.0 reference function,
+&lt; 1.0 reduced function, &gt; 1.0 increased function)</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000027" id="GEDIM_OATP1B3_Km_ged" name="Km for gdeobdtpa import via OATP1B3" value="0.532" units="mM" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="f_OATP1B1" name="parameter for OATP1B1 activity" value="1" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>parameter controls genetic variants (1.0 reference function,
+&lt; 1.0 reduced function, &gt; 1.0 increased function)</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000027" id="GEDIM_OATP1B1_Km_ged" name="Km for gdeobdtpa import via OATP1B1" value="1.17" units="mM" constant="true"/>
+      <parameter sboTerm="SBO:0000186" id="GEDEX2PL_k" name="Vmax for gdeobdtpa export via MRP3" value="0.21985976406786" units="mmole_per_min_l" constant="true"/>
+      <parameter sboTerm="SBO:0000027" id="GEDEX2PL_Km_ged" name="Km for gdeobdtpa export via MRP3" value="1.8" units="mM" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="f_MRP3" name="parameter for MRP3 activity" value="1" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>parameter controls genetic variants (1.0 reference function,
+&lt; 1.0 reduced function, &gt; 1.0 increased function)</p>
+          </body>
+        </notes>
+      </parameter>
+      <parameter sboTerm="SBO:0000186" id="GEDEX_k" name="Vmax for gdeobdtpa excretion via MRP2" value="0.0174707387272233" units="mmole_per_min_l" constant="true"/>
+      <parameter sboTerm="SBO:0000027" id="GEDEX_Km_ged" name="Km for gdeobdtpa excretion via MRP2" value="1" units="mM" constant="true"/>
+      <parameter sboTerm="SBO:0000002" id="f_MRP2" name="parameter for MRP2 activity" value="1" units="dimensionless" constant="true">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>parameter controls genetic variants (1.0 reference function,
+&lt; 1.0 reduced function, &gt; 1.0 increased function)</p>
+          </body>
+        </notes>
+      </parameter>
+    </listOfParameters>
+    <listOfInitialAssignments>
+      <initialAssignment symbol="T2_star_ged">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <ci> T2_star </ci>
+        </math>
+      </initialAssignment>
+    </listOfInitialAssignments>
+    <listOfRules>
+      <assignmentRule variable="alpha_rad">
+        <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core">
+          <apply>
+            <divide/>
+            <apply>
+              <times/>
+              <ci> alpha </ci>
+              <ci> pi </ci>
+            </apply>
+            <cn sbml:units="degree" type="integer"> 180 </cn>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="R1">
+        <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core">
+          <apply>
+            <divide/>
+            <cn sbml:units="dimensionless" type="integer"> 1 </cn>
+            <ci> T1 </ci>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="R1_ged">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <plus/>
+            <ci> R1 </ci>
+            <apply>
+              <times/>
+              <ci> r1_ged </ci>
+              <ci> ged </ci>
+            </apply>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="deltaR1">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <minus/>
+            <ci> R1_ged </ci>
+            <ci> R1 </ci>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="T1_ged">
+        <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core">
+          <apply>
+            <divide/>
+            <cn sbml:units="dimensionless" type="integer"> 1 </cn>
+            <ci> R1_ged </ci>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="SI_ref">
+        <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core">
+          <apply>
+            <times/>
+            <apply>
+              <divide/>
+              <apply>
+                <times/>
+                <ci> M0 </ci>
+                <apply>
+                  <sin/>
+                  <ci> alpha_rad </ci>
+                </apply>
+                <apply>
+                  <minus/>
+                  <cn sbml:units="dimensionless" type="integer"> 1 </cn>
+                  <apply>
+                    <exp/>
+                    <apply>
+                      <divide/>
+                      <apply>
+                        <minus/>
+                        <ci> TR </ci>
+                      </apply>
+                      <ci> T1 </ci>
+                    </apply>
+                  </apply>
+                </apply>
+              </apply>
+              <apply>
+                <minus/>
+                <cn sbml:units="dimensionless" type="integer"> 1 </cn>
+                <apply>
+                  <times/>
+                  <apply>
+                    <cos/>
+                    <ci> alpha_rad </ci>
+                  </apply>
+                  <apply>
+                    <exp/>
+                    <apply>
+                      <divide/>
+                      <apply>
+                        <minus/>
+                        <ci> TR </ci>
+                      </apply>
+                      <ci> T1 </ci>
+                    </apply>
+                  </apply>
+                </apply>
+              </apply>
+            </apply>
+            <apply>
+              <exp/>
+              <apply>
+                <divide/>
+                <apply>
+                  <minus/>
+                  <ci> TE </ci>
+                </apply>
+                <ci> T2_star </ci>
+              </apply>
+            </apply>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="SI">
+        <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core">
+          <apply>
+            <times/>
+            <apply>
+              <divide/>
+              <apply>
+                <times/>
+                <ci> M0 </ci>
+                <apply>
+                  <sin/>
+                  <ci> alpha_rad </ci>
+                </apply>
+                <apply>
+                  <minus/>
+                  <cn sbml:units="dimensionless" type="integer"> 1 </cn>
+                  <apply>
+                    <exp/>
+                    <apply>
+                      <divide/>
+                      <apply>
+                        <minus/>
+                        <ci> TR </ci>
+                      </apply>
+                      <ci> T1_ged </ci>
+                    </apply>
+                  </apply>
+                </apply>
+              </apply>
+              <apply>
+                <minus/>
+                <cn sbml:units="dimensionless" type="integer"> 1 </cn>
+                <apply>
+                  <times/>
+                  <apply>
+                    <cos/>
+                    <ci> alpha_rad </ci>
+                  </apply>
+                  <apply>
+                    <exp/>
+                    <apply>
+                      <divide/>
+                      <apply>
+                        <minus/>
+                        <ci> TR </ci>
+                      </apply>
+                      <ci> T1_ged </ci>
+                    </apply>
+                  </apply>
+                </apply>
+              </apply>
+            </apply>
+            <apply>
+              <exp/>
+              <apply>
+                <divide/>
+                <apply>
+                  <minus/>
+                  <ci> TE </ci>
+                </apply>
+                <ci> T2_star_ged </ci>
+              </apply>
+            </apply>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="SE">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <divide/>
+            <apply>
+              <minus/>
+              <ci> SI </ci>
+              <ci> SI_ref </ci>
+            </apply>
+            <ci> SI_ref </ci>
+          </apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="GEDIM_OATP1B3_Vmax">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <times/>
+            <ci> f_OATP1B3_OATP1B1 </ci>
+            <ci> GEDIM_OATP1B1_Vmax </ci>
+          </apply>
+        </math>
+      </assignmentRule>
+      <rateRule variable="tsim">
+        <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core">
+          <cn sbml:units="dimensionless"> 1 </cn>
+        </math>
+      </rateRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction metaid="meta_GEDIM_OATP1B3" sboTerm="SBO:0000655" id="GEDIM_OATP1B3" name="OATP1B3" reversible="false" compartment="Vbaso">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Import of Gd-EOB-DTPA via OATP1B3 from the plasma into the hepatocyte
+(sinusoidal membrane). Here the genetic variants of SLCO1B3 act.</p>
+          </body>
+        </notes>
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_GEDIM_OATP1B3">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/uniprot:Q9NPD5"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+        <listOfReactants>
+          <speciesReference species="ged_ext" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="ged" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply>
+              <divide/>
+              <apply>
+                <times/>
+                <ci> f_metabolism </ci>
+                <ci> f_OATP1B3 </ci>
+                <ci> GEDIM_OATP1B3_Vmax </ci>
+                <ci> Vli </ci>
+                <apply>
+                  <times/>
+                  <ci> fu_ged </ci>
+                  <ci> ged_ext </ci>
+                </apply>
+              </apply>
+              <apply>
+                <plus/>
+                <apply>
+                  <times/>
+                  <ci> fu_ged </ci>
+                  <ci> ged_ext </ci>
+                </apply>
+                <ci> GEDIM_OATP1B3_Km_ged </ci>
+              </apply>
+            </apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction metaid="meta_GEDIM_OATP1B1" sboTerm="SBO:0000655" id="GEDIM_OATP1B1" name="OATP1B1" reversible="false" compartment="Vbaso">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Import of Gd-EOB-DTPA via OATP1B1 from the plasma into the hepatocyte
+(sinusoidal membrane). Here the genetic variants of SLCO1B1 act.</p>
+          </body>
+        </notes>
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_GEDIM_OATP1B1">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/uniprot:Q9Y6L6"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+        <listOfReactants>
+          <speciesReference species="ged_ext" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="ged" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply>
+              <divide/>
+              <apply>
+                <times/>
+                <ci> f_metabolism </ci>
+                <ci> f_OATP1B1 </ci>
+                <ci> GEDIM_OATP1B1_Vmax </ci>
+                <ci> Vli </ci>
+                <apply>
+                  <times/>
+                  <ci> fu_ged </ci>
+                  <ci> ged_ext </ci>
+                </apply>
+              </apply>
+              <apply>
+                <plus/>
+                <apply>
+                  <times/>
+                  <ci> fu_ged </ci>
+                  <ci> ged_ext </ci>
+                </apply>
+                <ci> GEDIM_OATP1B1_Km_ged </ci>
+              </apply>
+            </apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction metaid="meta_GEDEX2PL" sboTerm="SBO:0000655" id="GEDEX2PL" name="MRP3" reversible="false" compartment="Vbaso">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Export of Gd-EOB-DTPA via MRP3 from the hepatocyte back into the plasma
+(sinusoidal membrane), irreversible Michaelis-Menten kinetics.</p>
+          </body>
+        </notes>
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_GEDEX2PL">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/uniprot:O15438"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+        <listOfReactants>
+          <speciesReference species="ged" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="ged_ext" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply>
+              <divide/>
+              <apply>
+                <times/>
+                <ci> f_metabolism </ci>
+                <ci> f_MRP3 </ci>
+                <ci> GEDEX2PL_k </ci>
+                <ci> Vli </ci>
+                <ci> ged </ci>
+              </apply>
+              <apply>
+                <plus/>
+                <ci> ged </ci>
+                <ci> GEDEX2PL_Km_ged </ci>
+              </apply>
+            </apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction metaid="meta_GEDEX" sboTerm="SBO:0000655" id="GEDEX" name="MRP2" reversible="false" compartment="Vapical">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Excretion of Gd-EOB-DTPA via MRP2 from the hepatocyte into the bile
+(canalicular membrane), irreversible Michaelis-Menten kinetics. Here
+the genetic variants of ABCC2 would act.</p>
+          </body>
+        </notes>
+        <annotation>
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:vCard4="http://www.w3.org/2006/vcard/ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">
+            <rdf:Description rdf:about="#meta_GEDEX">
+              <bqbiol:is>
+                <rdf:Bag>
+                  <rdf:li rdf:resource="https://identifiers.org/uniprot:Q92887"/>
+                </rdf:Bag>
+              </bqbiol:is>
+            </rdf:Description>
+          </rdf:RDF>
+        </annotation>
+        <listOfReactants>
+          <speciesReference species="ged" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="ged_bi" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply>
+              <divide/>
+              <apply>
+                <times/>
+                <ci> f_metabolism </ci>
+                <ci> f_MRP2 </ci>
+                <ci> GEDEX_k </ci>
+                <ci> Vli </ci>
+                <ci> ged </ci>
+              </apply>
+              <apply>
+                <plus/>
+                <ci> ged </ci>
+                <ci> GEDEX_Km_ged </ci>
+              </apply>
+            </apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction sboTerm="SBO:0000655" id="GEDBIEX" name="biliary excretion Gd-EOB-DTPA" reversible="false" compartment="Vli">
+        <notes>
+          <body xmlns="http://www.w3.org/1999/xhtml">
+            <p>The bile passes the excreted Gd-EOB-DTPA on into the intestinal lumen
+at the rate of its excretion, the bile is no store (no data). The
+zonated liver model replaces it by the bile flow along the canaliculi.</p>
+          </body>
+        </notes>
+        <listOfReactants>
+          <speciesReference species="ged_bi" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="ged_lumen" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <ci> GEDEX </ci>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+    <comp:listOfPorts>
+      <comp:port metaid="tsim_port" sboTerm="SBO:0000599" comp:idRef="tsim" comp:id="tsim_port" comp:name="Port of tsim"/>
+      <comp:port metaid="f_metabolism_port" sboTerm="SBO:0000599" comp:idRef="f_metabolism" comp:id="f_metabolism_port" comp:name="Port of f_metabolism"/>
+      <comp:port metaid="position_port" sboTerm="SBO:0000599" comp:idRef="position" comp:id="position_port" comp:name="Port of position"/>
+      <comp:port metaid="temperature_port" sboTerm="SBO:0000599" comp:idRef="temperature" comp:id="temperature_port" comp:name="Port of temperature"/>
+      <comp:port metaid="fu_ged_port" sboTerm="SBO:0000599" comp:idRef="fu_ged" comp:id="fu_ged_port" comp:name="Port of fu_ged"/>
+      <comp:port metaid="Vext_port" sboTerm="SBO:0000599" comp:idRef="Vext" comp:id="Vext_port" comp:name="Port of Vext"/>
+      <comp:port metaid="Vli_port" sboTerm="SBO:0000599" comp:idRef="Vli" comp:id="Vli_port" comp:name="Port of Vli"/>
+      <comp:port metaid="Vbi_port" sboTerm="SBO:0000599" comp:idRef="Vbi" comp:id="Vbi_port" comp:name="Port of Vbi"/>
+      <comp:port metaid="Vlumen_port" sboTerm="SBO:0000599" comp:idRef="Vlumen" comp:id="Vlumen_port" comp:name="Port of Vlumen"/>
+      <comp:port metaid="ged_ext_port" sboTerm="SBO:0000599" comp:idRef="ged_ext" comp:id="ged_ext_port" comp:name="Port of ged_ext"/>
+      <comp:port metaid="ged_port" sboTerm="SBO:0000599" comp:idRef="ged" comp:id="ged_port" comp:name="Port of ged"/>
+      <comp:port metaid="ged_bi_port" sboTerm="SBO:0000599" comp:idRef="ged_bi" comp:id="ged_bi_port" comp:name="Port of ged_bi"/>
+      <comp:port metaid="ged_lumen_port" sboTerm="SBO:0000599" comp:idRef="ged_lumen" comp:id="ged_lumen_port" comp:name="Port of ged_lumen"/>
+      <comp:port metaid="GEDBIEX_port" sboTerm="SBO:0000599" comp:idRef="GEDBIEX" comp:id="GEDBIEX_port" comp:name="Port of GEDBIEX"/>
+    </comp:listOfPorts>
+  </model>
+</sbml>
