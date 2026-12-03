@@ -1095,26 +1095,58 @@ test.describe('the 3D view', () => {
   })
 
   test('switching views keeps pins and releases buffers', async ({ page }) => {
-    // Review Focus 5
+    // Review Focus 5, on two panels: one slicer and one surface for the mesh, whatever the panels
+    // and the switches. The surface is found once (one worker, at the first 3D view), and is on
+    // the device while the 3D view shows: the last panel to leave it frees it.
+    await page.addInitScript(() => {
+      const made = { workers: 0, surfaces: new Set<GPUBuffer>() }
+      Object.assign(window, { made })
+      const NativeWorker = window.Worker
+      window.Worker = class extends NativeWorker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options)
+          if (String(url).includes('boundary.worker')) made.workers++
+        }
+      }
+      const create = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'createBuffer')
+        ?.value as (this: GPUDevice, descriptor: GPUBufferDescriptor) => GPUBuffer
+      GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        const buffer = create.call(this, descriptor)
+        if (descriptor.label === 'surface triangles') {
+          made.surfaces.add(buffer)
+          const destroy = buffer.destroy.bind(buffer)
+          buffer.destroy = () => {
+            made.surfaces.delete(buffer)
+            destroy()
+          }
+        }
+        return buffer
+      }
+    })
     const pins = '210.3,333.3,222;100,500,40.5'
-    await open(page, boxUrl, `&pins=${pins}`)
-    const slicers = () =>
+    const layers = ['field:S', 'field:P']
+    await open(page, boxUrl, `&vars=S,P&pins=${pins}`, 'z:300', layers)
+    const counts = () =>
       page.evaluate(async () => {
         const path = '/src/slice/gpu-slice.ts'
         const module = (await import(path)) as typeof import('../src/slice/gpu-slice')
-        return module.liveSlicers().length
+        const { made } = window as unknown as { made: { workers: number; surfaces: Set<unknown> } }
+        return {
+          slicers: module.liveSlicers().length,
+          workers: made.workers,
+          surfaces: made.surfaces.size,
+        }
       })
-    const live = await slicers()
-    expect(live).toBe(1)
+    expect(await counts()).toEqual({ slicers: 1, workers: 0, surfaces: 0 })
     for (let k = 0; k < 10; k++) {
       await viewRadio(page, '3D view').click()
-      await drawn(page, ['field:S'], 0, scene3d('z:300'))
-      await expect(page.locator('.pin-marker')).toHaveCount(2)
-      expect(await slicers()).toBe(live)
+      await drawn(page, layers, 0, scene3d('z:300'))
+      await expect(page.locator('.pin-marker')).toHaveCount(4)
+      expect(await counts()).toEqual({ slicers: 1, workers: 1, surfaces: 1 })
       await viewRadio(page, '2D slice').click()
-      await drawn(page, ['field:S'], 0, 'z:300')
-      await expect(page.locator('.pin-marker')).toHaveCount(2)
-      expect(await slicers()).toBe(live)
+      await drawn(page, layers, 0, 'z:300')
+      await expect(page.locator('.pin-marker')).toHaveCount(4)
+      expect(await counts()).toEqual({ slicers: 1, workers: 1, surfaces: 0 })
       expect(param(page, 'pins')).toBe(pins)
     }
     await expect(

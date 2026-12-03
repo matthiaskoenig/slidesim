@@ -935,6 +935,44 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     expect(through).toBeGreaterThan(4000)
   })
 
+  test('the edges of a wall inside are drawn while its tag is', async ({ page }) => {
+    await open(page, wallsUrl)
+    await values(page, 'nodal', nodal(fx))
+    await clip(page, { axis: 0, position: 450 }, OFF)
+    // the midpoints of the wall's edges along y, inside the box (those on its faces are the
+    // boundary's)
+    const x = (INNER * L) / BOX_N
+    const mids: Vec3[] = []
+    for (let k = 1; k < BOX_N; k++) {
+      for (let j = 0; j < BOX_N; j++) mids.push([x, ((j + 0.5) * L) / BOX_N, (k * L) / BOX_N])
+    }
+    // seen from either side with nothing drawn but the lines (opacity 0): the edges of the wall
+    // come with its tag, and the tag alone draws nothing
+    await page.evaluate(() => window.harness3d.opacity(0))
+    for (const orbit of [along(0), { ...along(0), yaw: Math.PI }]) {
+      await look(page, orbit)
+      await lines(page, true, [])
+      const without = await shot(page)
+      await lines(page, true, ['inner_wall'])
+      const tagged = await shot(page)
+      const pxs = await page.evaluate((ps) => window.harness3d.toPx(ps), mids)
+      const drawn = pxs.filter(([px, py]) => diff(rgb(tagged, px, py), rgb(without, px, py)) > 8)
+      expect(drawn.length, `seen at yaw ${String(orbit.yaw)}`).toBe(mids.length)
+      await lines(page, false, [])
+      const bare = await shot(page)
+      await lines(page, false, ['inner_wall'])
+      expect((await shot(page)).data.equals(bare.data)).toBe(true)
+    }
+    // behind the cut face, at full opacity: hidden, as the wall is
+    await page.evaluate(() => window.harness3d.opacity(1))
+    await look(page, along(0))
+    await clip(page, { axis: 0, position: 450 }, ON)
+    await lines(page, true, [])
+    const before = await shot(page)
+    await lines(page, true, ['inner_wall'])
+    expect((await shot(page)).data.equals(before.data)).toBe(true)
+  })
+
   test('a tag past the 32nd is told', async ({ page }) => {
     await open(page, wallsUrl)
     const notice = () => page.evaluate(() => window.harness3d.notice())

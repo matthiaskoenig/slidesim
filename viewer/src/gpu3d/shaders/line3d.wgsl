@@ -9,7 +9,9 @@
 // The segments are either edges of the boundary surface (3D points relative to the mesh's centre,
 // with the two triangles on their sides), or segments of the slice of the clip plane (the slicer's
 // points of the plane's picture, lifted onto the plane as cut.wgsl lifts them). They are depth
-// tested against the surface and the cut face.
+// tested against the surface and the cut face. The edges of the walls inside the mesh (`inner`)
+// are seen from either side, as their faces are, and drawn while a tag of one of their two
+// triangles is (`walls`), as those faces are (surface.wgsl).
 //
 // An edge's quad is two quads, one per side, each at the depth of the face it lies on: the plane
 // of the triangle on that side which faces the eye, carried to clip space by the inverse
@@ -59,6 +61,9 @@ struct Uniforms {
   clip_tol: f32,
   // the side of the plane of the lifted segments which the clip removes (1: above, -1: below)
   plane_side: f32,
+  // 1: edges of the walls inside the mesh, drawn while one of their faces' tags is in `walls`
+  inner: u32,
+  walls: u32,
   // the inverse of `view_proj`: a plane of the world to clip space
   inv_view_proj: mat4x4f,
 }
@@ -72,6 +77,8 @@ struct Uniforms {
 // per edge: the two triangles of the surface on its sides (the same one twice for a border)
 @group(0) @binding(4) var<storage, read> faces: array<u32>;
 @group(0) @binding(5) var<storage, read> triangles: array<u32>;
+// per triangle of the surface: its facet tags (bit k: tag k), for the edges of the walls inside
+@group(0) @binding(6) var<storage, read> tags: array<u32>;
 
 // the steepest slope a face is taken at for its lines, px of depth per px across (`face_depth`)
 const MAX_SLOPE: f32 = 10.0;
@@ -251,11 +258,17 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) segment: u32)
     c = EDGE_CORNERS[corner];
     f0 = faces[2u * segment];
     f1 = faces[2u * segment + 1u];
-    let c0 = facing(f0, towards);
-    let c1 = facing(f1, towards);
-    front = vec2<bool>(c0 > 0.0, c1 > 0.0);
-    // both triangles face away (culled): the edge is behind the surface
-    shown = max(c0, c1) > 0.0;
+    if (u.inner == 1u) {
+      // a wall inside, seen from either side: its faces drawn while a tag of theirs is
+      front = vec2<bool>((tags[f0] & u.walls) != 0u, (tags[f1] & u.walls) != 0u);
+      shown = front.x || front.y;
+    } else {
+      let c0 = facing(f0, towards);
+      let c1 = facing(f1, towards);
+      front = vec2<bool>(c0 > 0.0, c1 > 0.0);
+      // both triangles face away (culled): the edge is behind the surface
+      shown = max(c0, c1) > 0.0;
+    }
   }
   var ca = u.view_proj * vec4f(pa, 1.0);
   var cb = u.view_proj * vec4f(pb, 1.0);

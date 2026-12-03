@@ -9,17 +9,20 @@
 // the edges, a depth buffer orders the faces.
 //
 // The surface is found once per mesh on a worker (boundary.ts `surfaceOf`): the boundary, the
-// walls of the facet tags inside the mesh, the tags of each triangle and the edges. It is drawn
-// on the slicer's vertices (f32 relative to the mesh's centre) and coloured by the values this
-// renderer's slice colours hold, so the mesh and the values are on the device once; the camera is
-// moved by the same centre, so a mesh far from the origin (1e5 um) keeps its precision.
+// walls of the facet tags inside the mesh, the tags of each triangle and the edges. Like the
+// slicer it is shared (shared-surface.ts): one worker per mesh, whichever panel or view asks
+// first, kept with the mesh, and on the device once for all the renderers which draw it. It is
+// drawn on the slicer's vertices (f32 relative to the mesh's centre) and coloured by the values
+// this renderer's slice colours hold, so the mesh and the values are on the device once; the
+// camera is moved by the same centre, so a mesh far from the origin (1e5 um) keeps its precision.
 //
 // The clip plane is the slice's plane (`setSlice`); a frame with the clip is drawn once the slice
 // of its plane has settled, so a picture never shows a truncated cut. While a newer plane is
 // sliced, the plane settled last is drawn: its cut face with the surface clipped at it.
 //
-// On the surface and the cut face: the edges (the surface's and the cut's, faded as the slice's),
-// the walls of the tags drawn (their faces tinted, their cut outlined on the cut face; lines3d.ts).
+// On the surface and the cut face: the edges (the surface's, those of the walls inside while their
+// tag is drawn, and the cut's, faded as the slice's), the walls of the tags drawn (their faces
+// tinted, their cut outlined on the cut face; lines3d.ts).
 // A pick draws the frame's surface and cut face again into a depth and an id of one pixel, reads
 // them back and unprojects: the point on the surface, or exactly on the plane on the cut face.
 import { colormaps, type ColormapName } from '../gpu/colormap'
@@ -29,7 +32,6 @@ import {
   releaseDevice,
   SAMPLES,
   shareDevice,
-  storage,
   watchSize,
   WebGPUUnavailableError,
 } from '../gpu/device'
@@ -48,7 +50,7 @@ import {
 import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../slice/plane'
 import { planeRule } from '../slice/slice'
 import type { Mesh } from '../source/types'
-import { SURFACE_TAGS, surfaceInWorker, type Surface } from './boundary'
+import { SURFACE_TAGS, type Surface } from './boundary'
 import { Line3dPass, type Line3dFrame, type Line3dLayer } from './lines3d'
 import {
   defaultOrbit,
@@ -61,6 +63,7 @@ import {
   type Orbit,
   type Vec3,
 } from './orbit'
+import { findSurface, releaseSurface, shareSurface, type GpuSurface } from './shared-surface'
 import {
   DEPTH_FORMAT,
   PICK_FORMAT,
@@ -85,8 +88,9 @@ export type Renderer3dEvent = 'lost' | 'restored' | 'resize' | 'sliced' | 'notic
 export interface Renderer3d {
   /**
    * The mesh to draw (3D); drops the values, keeps the colormap, edges and tags; the clip plane
-   * at mid-height on z and the default camera. Resolves once its surface is found (on a worker)
-   * and uploaded, or once a later `setMesh` took its place (its worker then ends).
+   * at mid-height on z and the default camera. Resolves once its surface is found (on a worker,
+   * shared with the other renderers of the mesh) and uploaded, or once a later `setMesh` took its
+   * place (its worker then ends, unless another renderer waits for it).
    */
   setMesh(mesh: Mesh): Promise<void>
   /** The camera; call `draw()` after changing it. */
@@ -223,9 +227,8 @@ interface Gpu {
   device: GPUDevice
   pass: SurfacePass
   lines: Line3dPass
-  triangles?: GPUBuffer | undefined
-  cells?: GPUBuffer | undefined
-  tags?: GPUBuffer | undefined
+  /** The surface of the mesh on the device (shared). */
+  surface?: { mesh: Mesh; shared: GpuSurface } | undefined
   /** The multisampled colour and depth of the frames, of the canvas's size. */
   attachments?: { target: GPUTexture; depth: GPUTexture } | undefined
   /**
@@ -233,8 +236,12 @@ interface Gpu {
    * depth buffer; the same size whatever the canvas.
    */
   picks: { depth: GPUTexture; target: GPUTexture }
-  /** The layers of the lines drawn: the surface's edges, the cut's, and the tags' outlines. */
+  /**
+   * The layers of the lines drawn: the surface's edges, those of the walls inside, the cut's, and
+   * the tags' outlines.
+   */
   edges?: Line3dLayer | undefined
+  innerEdges?: Line3dLayer | undefined
   cutEdges?: Line3dLayer | undefined
   outlines: Map<string, Line3dLayer>
   /** The mesh's slicer (shared), this renderer's colours, the slicer's version bound. */
@@ -288,6 +295,8 @@ class WebGPURenderer3d implements Renderer3d {
       this.render()
     },
     lost: () => {
+      // the surface shared on the lost device: this renderer's share ends (its buffers are gone)
+      if (this.gpu) dropSurface(this.gpu)
       this.gpu = undefined
       this.emit('lost')
     },
@@ -322,7 +331,7 @@ class WebGPURenderer3d implements Renderer3d {
     this.finding = finding
     let surface: Surface
     try {
-      surface = await surfaceInWorker(mesh, finding.signal)
+      surface = await findSurface(mesh, finding.signal)
     } catch (error) {
       // superseded (or the renderer gone): this mesh is not drawn, which is no failure
       if (finding.signal.aborted || this.mesh !== mesh || this.destroyed) return
@@ -474,7 +483,7 @@ class WebGPURenderer3d implements Renderer3d {
 
   /** The mesh's slicer on the device; the surface, values and lines if there. */
   private uploadMesh(gpu: Gpu): void {
-    releaseSurface(gpu)
+    dropSurface(gpu)
     releaseSlice(gpu)
     const mesh = this.mesh
     if (!mesh) return
@@ -490,22 +499,21 @@ class WebGPURenderer3d implements Renderer3d {
     this.uploadValues(gpu)
   }
 
-  /** The surface's triangles, their tetrahedra and tags on the device, once found. */
+  /** The mesh's surface on the device (shared), once found. */
   private uploadSurface(gpu: Gpu): void {
-    releaseSurface(gpu)
-    const { surface } = this
+    dropSurface(gpu)
+    const { surface, mesh } = this
     const slicer = gpu.slice?.slicer
-    if (surface && slicer) {
-      gpu.triangles = storage(gpu.device, 'surface triangles', surface.triangles)
-      gpu.cells = storage(gpu.device, 'surface tetrahedra', surface.cell)
-      gpu.tags = storage(gpu.device, 'surface tags', surface.tags)
+    if (surface && mesh && slicer) {
+      const shared = shareSurface(gpu.device, mesh, surface)
+      gpu.surface = { mesh, shared }
       gpu.pass.setSurface({
         positions: slicer.coords,
-        triangles: gpu.triangles,
-        cells: gpu.cells,
-        tags: gpu.tags,
-        count: surface.cell.length,
-        boundary: surface.boundary,
+        triangles: shared.triangles,
+        cells: shared.cells,
+        tags: shared.tags,
+        count: shared.count,
+        boundary: shared.boundary,
       })
     }
     this.uploadLines(gpu)
@@ -550,39 +558,58 @@ class WebGPURenderer3d implements Renderer3d {
     }
   }
 
-  /** The walls tinted, and the layers of the lines drawn now; the others are freed. */
-  private uploadLines(gpu: Gpu): void {
-    const mesh = this.mesh
-    const facets = mesh?.facets ?? []
-    const names = mesh ? tagNamesOf(mesh) : []
+  /** The facet tags drawn whose faces the surface knows (bit k: facet tag k of the mesh). */
+  private walls(): number {
+    const facets = this.mesh?.facets ?? []
     let mask = 0
     for (const name of this.tags) {
       const k = facets.findIndex((tag) => tag.name === name)
       if (k >= 0 && k < SURFACE_TAGS) mask |= 2 ** k
     }
+    return mask >>> 0
+  }
+
+  /** The walls tinted, and the layers of the lines drawn now; the others are freed. */
+  private uploadLines(gpu: Gpu): void {
+    const mesh = this.mesh
+    const facets = mesh?.facets ?? []
+    const names = mesh ? tagNamesOf(mesh) : []
     gpu.pass.setWalls(
-      mask >>> 0,
+      this.walls(),
       facets.map((tag) => tagColour(tag.name, names)),
     )
-    const { surface } = this
     const slicer = gpu.slice?.slicer
-    const { triangles } = gpu
-    const edges = this.edges && surface && triangles && slicer
+    const surface = gpu.surface?.shared
+    const edges = this.edges && surface && slicer
     if (edges && !gpu.edges) {
       gpu.edges = gpu.lines.layer(
         {
           kind: 'edges',
           positions: slicer.coords,
-          segments: surface.edges,
-          faces: surface.edgeFaces,
-          sizes: surface.edgeSizes,
-          triangles,
+          edges: surface.edges(),
+          triangles: surface.triangles,
         },
         [SLICE_EDGE_STYLE],
       )
+      // the walls inside: drawn while their tags are (`Line3dFrame.walls`)
+      const inner = surface.innerEdges()
+      gpu.innerEdges = inner
+        ? gpu.lines.layer(
+            {
+              kind: 'edges',
+              positions: slicer.coords,
+              edges: inner,
+              triangles: surface.triangles,
+              tags: surface.tags,
+            },
+            [SLICE_EDGE_STYLE],
+          )
+        : undefined
     } else if (!edges && gpu.edges) {
       gpu.edges.destroy()
       gpu.edges = undefined
+      gpu.innerEdges?.destroy()
+      gpu.innerEdges = undefined
     }
     if (this.edges && slicer && !gpu.cutEdges) {
       const { positions, args, sizes } = slicer.edges
@@ -697,6 +724,7 @@ class WebGPURenderer3d implements Renderer3d {
     })
     gpu.pass.encode(pass, frame.surface)
     gpu.edges?.encode(pass, 0, frame.lines)
+    gpu.innerEdges?.encode(pass, 0, frame.lines)
     if (at) {
       gpu.cutEdges?.encode(pass, 0, frame.lines)
       const tags = this.tags.flatMap((name) => gpu.outlines.get(name) ?? [])
@@ -867,6 +895,7 @@ class WebGPURenderer3d implements Renderer3d {
         dpr: height / this.size.height,
         clip,
         plane: clip,
+        walls: this.walls(),
       },
       orbit: this.orbit(),
       aspect,
@@ -958,17 +987,15 @@ function pickTargets(device: GPUDevice): Gpu['picks'] {
   }
 }
 
-/** Frees the surface's buffers and the lines on them. */
-function releaseSurface(gpu: Gpu): void {
+/** Frees the lines on the surface and the renderer's share of it. */
+function dropSurface(gpu: Gpu): void {
   gpu.pass.setSurface(undefined)
   gpu.edges?.destroy()
   gpu.edges = undefined
-  gpu.triangles?.destroy()
-  gpu.cells?.destroy()
-  gpu.tags?.destroy()
-  gpu.triangles = undefined
-  gpu.cells = undefined
-  gpu.tags = undefined
+  gpu.innerEdges?.destroy()
+  gpu.innerEdges = undefined
+  if (gpu.surface) releaseSurface(gpu.device, gpu.surface.mesh)
+  gpu.surface = undefined
 }
 
 /** Frees the renderer's colours of the slice, the lines on it and its share of the slicer. */
@@ -989,7 +1016,7 @@ function releaseSlice(gpu: Gpu): void {
 
 /** Frees what the renderer put on the device (the device itself is shared). */
 function destroyGpu(gpu: Gpu): void {
-  releaseSurface(gpu)
+  dropSurface(gpu)
   releaseSlice(gpu)
   gpu.attachments?.target.destroy()
   gpu.attachments?.depth.destroy()

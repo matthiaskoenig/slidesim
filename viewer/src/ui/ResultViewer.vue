@@ -34,7 +34,9 @@ import {
   AXIS_NAMES,
   type SlicePlane,
 } from '../slice/plane'
-import { fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
+import type { Surface } from '../gpu3d/boundary'
+import { corners, fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
+import { findSurface } from '../gpu3d/shared-surface'
 import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
@@ -201,11 +203,15 @@ function noteOf(name: Param3d, note: string): void {
 /** The kept part of the mesh, which the default view of the 3D view fits. */
 const kept = () =>
   box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
+/** The boundary surface of the mesh (shared with the renderers), once found for the 3D view. */
+let surface: Surface | undefined
 /** The points of the kept part which its default view fits, of the clip they were found for. */
 let keptAt: { key: string; points: Float64Array } | undefined
 /**
  * The default view of the kept part at `aspect`: about the centre of its box, fitted to its
- * geometry (`keptPoints`, found again only when the clip changed since).
+ * geometry (`keptPoints` of the boundary surface, found again only when the clip changed since);
+ * to its box until the surface is found, which fits it again (before its first frame, which
+ * waits for the surface too).
  */
 function defaultView(aspect: number): Orbit {
   const at = plane.value
@@ -215,15 +221,42 @@ function defaultView(aspect: number): Orbit {
     (b.min[1] + b.max[1]) / 2,
     (b.min[2] + b.max[2]) / 2,
   ]
-  if (!at) return fitOrbit(centre, [...b.min, ...b.max], aspect)
+  if (!at || !surface) return fitOrbit(centre, corners(b).flat(), aspect)
   const key = `${formatSlice(at)}:${String(clip.value)}:${side.value}`
-  if (keptAt?.key !== key) keptAt = { key, points: keptPoints(mesh, at, clip.value, side.value) }
+  if (keptAt?.key !== key) {
+    const { segments } = surface.edges
+    keptAt = { key, points: keptPoints(mesh.vertices, segments, at, clip.value, side.value) }
+  }
   return fitOrbit(centre, keptAt.points, aspect)
 }
 const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notice). */
 const notice3d = ref('')
 const is3d = computed(() => view.value === '3d' && !!plane.value)
+/** Ends the wait for the surface when the 3D view is left before it is found. */
+let surfaceWanted: AbortController | undefined
+watch(
+  is3d,
+  (on) => {
+    surfaceWanted?.abort()
+    surfaceWanted = undefined
+    if (!on || surface) return
+    const wanted = new AbortController()
+    surfaceWanted = wanted
+    findSurface(mesh, wanted.signal).then(
+      (found) => {
+        surface = found
+        keptAt = undefined
+        orbit?.refit()
+      },
+      () => {
+        // left (aborted), or failed: the renderers say why, the view fits the box meanwhile
+      },
+    )
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => surfaceWanted?.abort())
 /** Reports a choice of the 3D view as the address holds it. */
 function report(name: Param3d, text: string): void {
   if (name === 'view') emit('view', text)

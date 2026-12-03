@@ -26,6 +26,7 @@ import { box3, type Box3 } from '../src/slice/plane'
 import { OrbitLink } from '../src/ui/orbit-link'
 import { keptBox, keptPoints, type Side } from '../src/ui/view3d'
 import { box3dMesh } from '../scripts/fixture-result'
+import { surfaceOf } from '../src/gpu3d/boundary'
 
 const BOX: Box3 = { min: [0, 0, 0], max: [1000, 1000, 75] }
 const ASPECT = 16 / 9
@@ -406,12 +407,12 @@ describe('the default view of the kept geometry', () => {
     expect(fitOrbit(c, corners(box).flat(), ASPECT)).toEqual(defaultOrbit(box, ASPECT))
   })
 
-  it('keeps the vertices on the kept side and the crossings of the plane', () => {
+  it("keeps the boundary's vertices on the kept side and its crossings of the plane", () => {
     const { vertices, cells } = box3dMesh(4)
-    const mesh = { vertices, cells }
+    const { edges } = surfaceOf({ vertices, cells, facets: [] })
     const plane = { axis: 2 as const, position: 222 }
     for (const side of ['below', 'above'] as Side[]) {
-      const points = keptPoints(mesh, plane, true, side)
+      const points = keptPoints(vertices, edges.segments, plane, true, side)
       const zs = Array.from({ length: points.length / 3 }, (_, k) => points[3 * k + 2] ?? NaN)
       // the kept part's extent along the axis: up to the plane, which the crossings reach
       if (side === 'below') {
@@ -427,18 +428,27 @@ describe('the default view of the kept geometry', () => {
       const fitted = fitOrbit(centre, points, ASPECT)
       expect(fitted.distance).toBeCloseTo(defaultOrbit(kept, ASPECT).distance, 6)
     }
-    expect(keptPoints(mesh, plane, false, 'below')).toEqual(Float64Array.from(vertices))
+    // the clip off: the boundary's vertices, each once (the 5^3 grid but its 3^3 inside)
+    const all = keptPoints(vertices, edges.segments, plane, false, 'below')
+    expect(all.length / 3).toBe(5 ** 3 - 3 ** 3)
+    const keys = new Set<string>()
+    for (let k = 0; k < all.length; k += 3) {
+      const p = [all[k] ?? NaN, all[k + 1] ?? NaN, all[k + 2] ?? NaN]
+      expect(p.some((x) => x === 0 || x === 600)).toBe(true)
+      keys.add(p.join())
+    }
+    expect(keys.size).toBe(all.length / 3)
   })
 
   it('a turned block fills the axis it limits by 80 %, nearer than its box', () => {
     // turned by 45 degrees: its bounding box is half again as wide as it
     const { vertices, cells } = box3dMesh(6, 2, Math.PI / 4)
-    const mesh = { vertices, cells }
+    const { edges } = surfaceOf({ vertices, cells, facets: [] })
     const box = box3(vertices)
     for (const aspect of [1.9, ASPECT, 1, 0.6]) {
       const plane = { axis: 2 as const, position: 150 }
       const kept = keptBox(box, plane, true, 'below')
-      const points = keptPoints(mesh, plane, true, 'below')
+      const points = keptPoints(vertices, edges.segments, plane, true, 'below')
       const centre: Vec3 = [0, 1, 2].map((a) => (kept.min[a as 0] + kept.max[a as 0]) / 2) as Vec3
       const o = fitOrbit(centre, points, aspect)
       expect(o.distance).toBeLessThan(defaultOrbit(kept, aspect).distance)
