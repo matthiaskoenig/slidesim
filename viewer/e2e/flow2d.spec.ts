@@ -18,14 +18,15 @@ import {
   writeFixtureResult,
 } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
-import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import {
-  ARROW_LENGTH,
-  ARROW_MIN_PX,
-  ARROW_SPACING,
-  arrowLevel,
+  arrowLength,
   arrowScale,
-} from '../src/gpu/flow2d'
+  LONGEST,
+  SPEED_SPAN,
+  speedPlace,
+} from '../src/flow/reference-speed'
+import { colormaps, sampleColormap } from '../src/gpu/colormap'
+import { ARROW_MIN_PX, ARROW_SPACING, arrowLevel } from '../src/gpu/flow2d'
 import { bounds } from '../src/gpu/geometry'
 import { View } from '../src/gpu/view'
 import { formatQuantity } from '../src/ui/format'
@@ -217,10 +218,10 @@ test.describe('the perfusion on the renderer', () => {
     const key = await page.evaluate(() => window.flowHarness.key())
     expect(key?.spacing).toBe(80)
     expect(key?.vmax).toBe(5)
-    expect(key?.scale?.v0).toBeCloseTo(ARROW_LENGTH.v0Share * 5, 12)
+    expect(key?.scale?.v0).toBeCloseTo(5 / SPEED_SPAN, 12)
     // every arrow of the reference speed (uniform: the fastest too): 0.8 of the spacing, 32 px,
     // up and right on the screen (y down), centred on its foot
-    const length = ARROW_LENGTH.longest * 80 * 0.5
+    const length = LONGEST * 80 * 0.5
     const dir = [0.6, -0.8]
     const core = sampleColormap(colormaps[ARROW_STYLE.colormap], ARROW_STYLE.span[1])
     const feet: [number, number][] = []
@@ -288,8 +289,9 @@ test.describe('the perfusion on the renderer', () => {
       if (spacing > 10) expect((spacing / 2) * scale).toBeLessThan(ARROW_MIN_PX)
       // an arrow of the reference speed is 0.8 of the spacing shown: a, stated in the legend,
       // grows with it
-      const a = key?.scale?.a ?? 0
-      expect(a * Math.log1p(5 / (key?.scale?.v0 ?? 1))).toBeCloseTo(0.8 * spacing, 9)
+      const shown = key?.scale
+      if (!shown) throw new Error('no scale')
+      expect(arrowLength(shown, 5)).toBeCloseTo(0.8 * spacing, 9)
     }
   })
 
@@ -401,8 +403,8 @@ test.describe('the perfusion on the renderer', () => {
     expect(key?.spacing).toBe(10)
     const geometry = await page.evaluate((p) => window.flowHarness.geometry(p), plane)
     const vmax = geometry.vmax
-    const a = key?.scale?.a ?? NaN
-    const v0 = key?.scale?.v0 ?? NaN
+    const shown = key?.scale
+    if (!shown) throw new Error('no scale')
     const px = (u: number, v: number): [number, number] => [
       400 + (u - centre[0]) * scale,
       300 + (v - centre[1]) * scale,
@@ -412,8 +414,9 @@ test.describe('the perfusion on the renderer', () => {
     for (let f = 0; f < geometry.feet.length / 4 && checked < 6; f++) {
       const [x = 0, y = 0, vx = 0, vy = 0] = [0, 1, 2, 3].map((k) => at(geometry.feet, 4 * f + k))
       const [speed, reach] = [at(geometry.extra, 2 * f), at(geometry.extra, 2 * f + 1)]
-      // the length of the speed in the plane (the projection), the colour of the whole speed
-      const length = Math.min(a * Math.log1p(Math.hypot(vx, vy) / v0), 2 * reach)
+      // the length of the speed in the plane (the projection), the colour of the whole speed:
+      // the shader's arrow as long as the CPU's arrowLength says (flow/reference-speed.ts)
+      const length = arrowLength(shown, Math.hypot(vx, vy), reach)
       const [fx, fy] = px(x, y)
       if (fx < 40 || fx > 760 || fy < 40 || fy > 560) continue
       if (speed < 0.3 * vmax || speed > 0.8 * vmax || 2 * reach < length + 1) continue
@@ -433,7 +436,7 @@ test.describe('the perfusion on the renderer', () => {
       const half = 0.5 * length * scale
       const along = (t: number): [number, number] => [fx + t * dir[0], fy + t * dir[1]]
       // the colour on the length's log scale (ruling R20)
-      const place = Math.log1p(speed / v0) / Math.log1p(vmax / v0)
+      const place = speedPlace(speed, vmax)
       const t = ARROW_STYLE.span[0] + (ARROW_STYLE.span[1] - ARROW_STYLE.span[0]) * place
       const core = sampleColormap(colormaps[ARROW_STYLE.colormap], t)
       // the core colour of its speed near both ends, nothing past them

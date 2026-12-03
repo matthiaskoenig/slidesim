@@ -11,8 +11,9 @@
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { ArrowScale } from '../flow/reference-speed'
 import { COLORMAP_SIZE } from '../gpu/colormap'
-import { SPEED_COLORMAP, type ArrowScale } from '../gpu3d/arrows'
+import { SPEED_COLORMAP } from '../gpu3d/arrows'
 import { arrowLegend, type ArrowsWhere } from './flow-arrows'
 import { formatQuantity } from './format'
 

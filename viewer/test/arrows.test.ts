@@ -10,21 +10,22 @@
 import { describe, expect, test } from 'vitest'
 import { BOX3D_SIDE, box3dMesh } from '../scripts/fixture-result'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
-import { referenceSpeed } from '../src/flow/reference-speed'
+import {
+  arrowLength,
+  arrowScale,
+  LONGEST,
+  referenceSpeed,
+  speedPlace,
+} from '../src/flow/reference-speed'
 import {
   ARROW_FLOATS,
   ARROW_LEVELS,
   arrowLayout,
-  arrowLength,
   arrowLevel,
-  arrowScale,
   cutFeet,
   gridSpacing,
-  LONGEST,
   SPEED_COLORMAP,
-  SPEED_SPAN,
   SPEED_SPAN_OF_MAP,
-  speedPlace,
   volumeFeet,
   type ArrowFeet,
 } from '../src/gpu3d/arrows'
@@ -120,28 +121,6 @@ describe('the scale and the grid', () => {
     expect(arrowLayout('cutaway', false)).toBeUndefined()
     expect(arrowLayout('iso', true)).toBe('volume')
     expect(arrowLayout('volume', false)).toBe('volume')
-  })
-
-  test('v0_a_hundredth_of_vmax_vmax_and_faster_0_8_of_the_spacing', () => {
-    const scale = arrowScale(13, 40)
-    if (!scale) throw new Error('no scale')
-    expect(LONGEST).toBe(0.8)
-    expect(SPEED_SPAN).toBe(100)
-    expect(scale.v0).toBe(13 / SPEED_SPAN)
-    expect(scale.a).toBeCloseTo((0.8 * 40) / Math.log1p(100), 12)
-    expect(arrowLength(scale, 13)).toBeCloseTo(0.8 * 40, 12)
-    expect(arrowLength(scale, 13, 5)).toBe(10)
-    expect(arrowLength(scale, 0)).toBe(0)
-    // the colour on the length's log scale: ln(1 + |v| / v0) / ln(1 + vmax / v0)
-    expect(speedPlace(scale, 6.5)).toBeCloseTo(Math.log(51) / Math.log(101), 12)
-    expect(speedPlace(scale, 0)).toBe(0)
-    expect(speedPlace(scale, 13)).toBe(1)
-    // faster than the reference speed: its length and the top colour (ruling R20)
-    expect(arrowLength(scale, 1300)).toBe(arrowLength(scale, 13))
-    expect(speedPlace(scale, 1300)).toBe(1)
-    expect(arrowScale(0, 10)).toBeUndefined()
-    expect(arrowScale(NaN, 10)).toBeUndefined()
-    expect(arrowScale(1, 0)).toBeUndefined()
   })
 
   test('the_speed_colormap_is_magma_from_0_4_to_1', () => {
@@ -299,7 +278,7 @@ describe('the arrows on the cut face', () => {
         Math.min(scale.a * Math.log1p(0.05 / scale.v0), 2 * r.reach),
         12,
       )
-      expect(speedPlace(scale, r.colour)).toBe(1)
+      expect(speedPlace(r.colour, scale.vmax)).toBe(1)
     }
     for (const fn of [
       () => [1e-300, 0, 0],
@@ -315,7 +294,7 @@ describe('the arrows on the cut face', () => {
         const length = arrowLength(scale, r.speed, r.reach)
         expect(length).toBeGreaterThanOrEqual(0)
         expect(length).toBeLessThanOrEqual(LONGEST * 40 * (1 + 1e-12))
-        expect(speedPlace(scale, r.speed)).toBeLessThanOrEqual(1)
+        expect(speedPlace(r.speed, scale.vmax)).toBeLessThanOrEqual(1)
       }
     }
   })

@@ -1,7 +1,7 @@
 // The legend of the flow arrows of the 2D and the 3D view (src/ui/flow-arrows.ts): its ticks, the
 // constants of the length and the grid. Their state in the URL: flow-view.test.ts.
 import { describe, expect, test } from 'vitest'
-import { arrowScale } from '../src/gpu3d/arrows'
+import { arrowScale } from '../src/flow/reference-speed'
 import { arrowLegend, flowLegends } from '../src/ui/flow-arrows'
 
 describe('the legend of the flow arrows', () => {

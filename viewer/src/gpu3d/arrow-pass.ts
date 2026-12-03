@@ -8,8 +8,8 @@ import { COLORMAP_SIZE } from '../gpu/colormap'
 import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
-import { speedPlace } from '../flow/reference-speed'
-import { ARROW_FLOATS, SPEED_COLORMAP, SPEED_SPAN, type ArrowScale } from './arrows'
+import { SPEED_SPAN, speedPlace, type ArrowScale } from '../flow/reference-speed'
+import { ARROW_FLOATS, SPEED_COLORMAP } from './arrows'
 import shader from './shaders/arrow.wgsl?raw'
 import { DEPTH_FORMAT } from './surface-pass'
 
@@ -28,7 +28,7 @@ const INSTANCE_FLOATS = 9
 const FAR = 1e30
 /**
  * The glyph's proportions, in spacings of the arrows shown: the radius of the shaft and of the
- * head, and the head's length (an arrow is at most arrows.ts `LONGEST` spacings long).
+ * head, and the head's length (an arrow is at most flow/reference-speed.ts `LONGEST` spacings long).
  */
 export const GLYPH = { shaft: 0.06, head: 0.15, headLength: 0.35 } as const
 
@@ -216,7 +216,7 @@ export class ArrowPass {
         out[o + 4 + a] = data[i + 3 + a] ?? 0
       }
       out[o + 3] = Math.min((data[i + 6] ?? 0) / vmax, 1)
-      out[o + 7] = speedPlace(data[i + 7] ?? 0, vmax, SPEED_SPAN)
+      out[o + 7] = speedPlace(data[i + 7] ?? 0, vmax)
       out[o + 8] = Math.min(data[i + 8] ?? 0, FAR)
     }
     this.instances = this.device.createBuffer({

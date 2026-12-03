@@ -20,10 +20,11 @@
 // R15); in the volume the whole velocity gives all three. A velocity of 0 in the picture, or not
 // finite, has no arrow.
 //
-// The length: `a ln(1 + |v| / v0)` of that speed: v0 the reference speed vmax over `SPEED_SPAN` (a
-// hundredth), a such that an arrow of vmax is `LONGEST` (0.8) of the spacing of the arrows shown.
-// vmax is the 99th percentile of the cells' speeds (flow/reference-speed.ts, ruling R20), not the
-// fastest: a faster cell gets the full length and the top colour.
+// The length: `a ln(1 + |v| / v0)` of that speed, the same in the 2D view (flow/reference-speed.ts
+// `arrowLength`): v0 the reference speed vmax over `SPEED_SPAN` (a hundredth), a such that an
+// arrow of vmax is `LONGEST` (0.8) of the spacing of the arrows shown. vmax is the 99th percentile
+// of the cells' speeds (ruling R20), not the fastest: a faster cell gets the full length and the
+// top colour.
 // An arrow is centred on its foot and kept inside the mesh: no longer than twice the distance from
 // its foot to the mesh's border along it, forwards or backwards, whichever is nearer (its
 // `reach`: the outline, a hole, a lumen); a foot on the border has none, also one whose arrow
@@ -37,7 +38,7 @@
 // length and the speed of its colour (um/s), and its reach (um; Infinity beyond half the longest
 // arrow it can have).
 import { alongBorder, onBorder, type BorderWalk } from '../flow/arrow-border'
-import { speedPlace as logPlace } from '../flow/reference-speed'
+import { LONGEST } from '../flow/reference-speed'
 import { colormaps, COLORMAP_SIZE, sampleColormap } from '../gpu/colormap'
 import type { Axis, Box3, SlicePlane } from '../slice/plane'
 import { planeAxes } from '../slice/slice'
@@ -52,10 +53,6 @@ export const ARROW_MAX_FEET = 2 ** 18
 export const ARROW_MIN_PX = 24
 /** The coarsest level of the grid (its spacing `2^ARROW_LEVELS` times the finest). */
 export const ARROW_LEVELS = 24
-/** The span of speeds the length resolves: v0 is the reference speed over this. */
-export const SPEED_SPAN = 100
-/** The length of an arrow of the reference speed or faster, in spacings of the arrows shown. */
-export const LONGEST = 0.8
 /** The share of magma the speeds from 0 to the reference speed take. */
 export const SPEED_SPAN_OF_MAP = [0.4, 1] as const
 /**
@@ -65,18 +62,6 @@ export const ARROW_FLOATS = 9
 
 /** Where the arrows stand: on the cut face, or on the grid in the volume. */
 export type ArrowLayout = 'cut' | 'volume'
-
-/** The scale of the arrows shown: length `a ln(1 + |v| / v0)`, um and um/s. */
-export interface ArrowScale {
-  /** um */
-  a: number
-  /** um/s: the reference speed over `SPEED_SPAN` */
-  v0: number
-  /** um/s: the reference speed of the mesh (flow/reference-speed.ts), faster drawn as it */
-  vmax: number
-  /** um: the spacing of the arrows shown */
-  spacing: number
-}
 
 /** The feet of a grid: `ARROW_FLOATS` numbers each, the coarsest level first. */
 export interface ArrowFeet {
@@ -135,31 +120,6 @@ export function arrowLevel(spacing: number, scale: number): number {
   let k = 0
   while (k < ARROW_LEVELS && spacing * 2 ** k * scale < ARROW_MIN_PX) k++
   return k
-}
-
-/** The scale of the arrows shown at `spacing` um with the reference speed `vmax`; none: no flow. */
-export function arrowScale(vmax: number, spacing: number): ArrowScale | undefined {
-  if (!(vmax > 0) || !Number.isFinite(vmax) || !(spacing > 0)) return undefined
-  return {
-    a: (LONGEST * spacing) / Math.log1p(SPEED_SPAN),
-    v0: vmax / SPEED_SPAN,
-    vmax,
-    spacing,
-  }
-}
-
-/**
- * The length of an arrow of `speed` (um/s) and `reach` (um): `a ln(1 + speed / v0)`, as
- * `ln(1 + SPEED_SPAN speed / vmax)` (the same, and finite for the tiniest vmax, whose v0 may round
- * to 0), the speed at most vmax, at most twice its reach.
- */
-export function arrowLength(scale: ArrowScale, speed: number, reach = Infinity): number {
-  return Math.min(scale.a * Math.log1p(SPEED_SPAN * Math.min(speed / scale.vmax, 1)), 2 * reach)
-}
-
-/** The place of `speed` in the colormap, 0 to 1: on the length's log scale, at most 1. */
-export function speedPlace(scale: ArrowScale, speed: number): number {
-  return logPlace(speed, scale.vmax, SPEED_SPAN)
 }
 
 /** Collects feet with their levels, then orders them coarsest first. */

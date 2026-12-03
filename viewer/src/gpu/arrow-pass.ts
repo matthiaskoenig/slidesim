@@ -3,8 +3,8 @@
 // speed in um/s, the reach in um, two unused), the first `count` of
 // them drawn (the arrows of the level shown: flow2d.ts), coloured by speed through the colormap
 // of `ARROW_STYLE`, inside its halo, at an opacity.
+import { SPEED_SPAN, type ArrowScale } from '../flow/reference-speed'
 import { colormaps, COLORMAP_SIZE } from './colormap'
-import type { ArrowScale } from './flow2d'
 import { ARROW_STYLE } from './flow2d-style'
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/arrow.wgsl?raw'
@@ -85,7 +85,7 @@ export class ArrowPass {
         viewport[0],
         viewport[1],
         scale.a,
-        scale.v0,
+        SPEED_SPAN,
         vmax,
         dpr,
         opacity,
