@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { BOX3D_SIDE, box3dMesh, fixtureBox3d } from '../scripts/fixture-result'
+import { BOX3D_SIDE, BOX3D_TAGS, box3dMesh, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import type { ValueKind } from '../src/gpu/renderer'
-import { HEADLIGHT, tagColour } from '../src/gpu/style'
+import { HEADLIGHT, tagColour, tagNamesOf } from '../src/gpu/style'
 import { defaultOrbit, eye, type Orbit, type Vec3 } from '../src/gpu3d/orbit'
 import type { Clip } from '../src/gpu3d/renderer3d'
 import { box3, type Axis, type SlicePlane } from '../src/slice/plane'
@@ -86,6 +86,16 @@ let url: string
 let wallsUrl: string
 /** The plane of the wall inside the cube of the store `walls`: x = INNER L / BOX_N. */
 const INNER = 4
+/** The walls of the store `walls` besides the box's: `inner_wall` and 33 more. */
+const WALLS = [
+  { name: 'inner_wall', i: INNER },
+  ...Array.from({ length: 33 }, (_, k) => ({
+    name: `wall_${String(k).padStart(2, '0')}`,
+    i: k % (BOX_N + 1),
+  })),
+]
+/** The tags of the store `walls`, whose colours they share. */
+const WALLS_TAGS = [...BOX3D_TAGS, ...WALLS.map((wall) => wall.name)]
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-e2e-3d-'))
@@ -95,13 +105,7 @@ test.beforeAll(async () => {
     n: BOX_N,
     times: [0],
     written: 1,
-    walls: [
-      { name: 'inner_wall', i: INNER },
-      ...Array.from({ length: 33 }, (_, k) => ({
-        name: `wall_${String(k).padStart(2, '0')}`,
-        i: k % (BOX_N + 1),
-      })),
-    ],
+    walls: WALLS,
   })
   server = await serve(dir)
   url = `${server.url}box/result.zarr`
@@ -650,9 +654,14 @@ test.describe('the 3D renderer: surface, clip and cut face', () => {
 const TINT = 0.5
 
 /** The colour of the field's value `f` under the tint of tag `name`, lit by `light`. */
-function tinted(f: number, name: string, light = 1): [number, number, number] {
+function tinted(
+  f: number,
+  name: string,
+  names: readonly string[],
+  light = 1,
+): [number, number, number] {
   const field = colour(f)
-  const tag = tagColour(name)
+  const tag = tagColour(name, names)
   return [0, 1, 2].map((c) => ((1 - TINT) * (field[c] ?? 0) + TINT * (tag[c] ?? 0)) * light) as [
     number,
     number,
@@ -751,7 +760,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     const onWall = pixels.filter((s) => s.face === wall && below(s.p))
     expect(onWall.length).toBeGreaterThan(500)
     for (const { px, p } of onWall) {
-      const expected = tinted(fx(p), 'portal_wall', light(orbit, wall.normal))
+      const expected = tinted(fx(p), 'portal_wall', BOX3D_TAGS, light(orbit, wall.normal))
       expect(diff(rgb(walled, px[0], px[1]), expected), `wall at ${String(p)}`).toBeLessThanOrEqual(
         2,
       )
@@ -767,7 +776,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     // the cut of the wall on the cut face: x = 0 at z = 300, in the tag's colour
     const along = Array.from({ length: 41 }, (_, k): Vec3 => [0, 60 + 12 * k, plane.position])
     const at = await page.evaluate((ps) => window.harness3d.toPx(ps), along)
-    const colourOf = tagColour('portal_wall')
+    const colourOf = tagColour('portal_wall', BOX3D_TAGS)
     const near = (png: PNG, [x, y]: [number, number]) => {
       let best = Infinity
       for (let dy = -1; dy <= 1; dy++) {
@@ -887,7 +896,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
       8,
     )
     const onWall = new Set(behind.map(({ px }) => px.join()))
-    const wall = tinted((INNER * L) / BOX_N, 'inner_wall')
+    const wall = tinted((INNER * L) / BOX_N, 'inner_wall', WALLS_TAGS)
     let through = 0
     for (const { px, p } of cut) {
       const key = px.join()
@@ -1000,7 +1009,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
       await save(page, testInfo, 'lobule-portal.png')
       const walled = await shot(page)
       const field = colour(f)
-      const wall = tagColour('portal_wall')
+      const wall = tagColour('portal_wall', tagNamesOf(mesh))
       let tint = 0
       let outline = 0
       for (let k = 0; k < plain.data.length; k += 4) {
@@ -1011,7 +1020,7 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
         // the light of the pixel, from the field's colour it had
         const l =
           a.reduce((s, x, c) => s + x * (field[c] ?? 0), 0) / field.reduce((s, x) => s + x * x, 0)
-        if (diff(b, tinted(f, 'portal_wall', l)) <= 3) tint++
+        if (diff(b, tinted(f, 'portal_wall', tagNamesOf(mesh), l)) <= 3) tint++
       }
       expect(tint).toBeGreaterThan(300)
       expect(outline).toBeGreaterThan(100)

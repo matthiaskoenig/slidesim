@@ -47,6 +47,8 @@ export class VtkSlice {
     container: HTMLElement,
     private readonly api: VtkApi,
     size: { width: number; height: number },
+    /** The names of the mesh's tags (style.ts `tagNamesOf`), which their colours depend on. */
+    private readonly names: readonly string[],
   ) {
     this.window.addRenderer(this.renderer)
     this.view = this.window.newAPISpecificView(api) as ApiView
@@ -109,7 +111,7 @@ export class VtkSlice {
         mapper.setScalarVisibility(false)
         const actor = vtkActor.newInstance()
         actor.setMapper(mapper)
-        const [r, g, b] = tagColour(name)
+        const [r, g, b] = tagColour(name, this.names)
         actor.getProperty().setColor(r / 255, g / 255, b / 255)
         actor.getProperty().setLineWidth(2)
         actor.getProperty().setLighting(false)

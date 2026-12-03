@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PNG } from 'pngjs'
 import {
+  BOX3D_TAGS,
   box3dCells,
   box3dField,
   box3dMesh,
@@ -501,11 +502,11 @@ test.describe('the shell on a 3D store', () => {
         return best
       }
       expect(
-        await near([0, 300], tagColour('portal_wall')),
+        await near([0, 300], tagColour('portal_wall', BOX3D_TAGS)),
         `panel ${String(panel)}`,
       ).toBeLessThanOrEqual(3)
       expect(
-        await near([600, 300], tagColour('central_wall')),
+        await near([600, 300], tagColour('central_wall', BOX3D_TAGS)),
         `panel ${String(panel)}`,
       ).toBeLessThanOrEqual(3)
     }

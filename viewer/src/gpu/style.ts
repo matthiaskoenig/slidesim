@@ -75,7 +75,7 @@ export function tagNamesOf(mesh: Pick<Mesh, 'tags' | 'facets'>): string[] {
  */
 export function tagColour(
   name: string,
-  names: readonly string[] = [name],
+  names: readonly string[],
 ): readonly [number, number, number] {
   const known = TAG_COLOURS[name]
   if (known) return known
@@ -84,7 +84,7 @@ export function tagColour(
 }
 
 /** The lines of the outline of tag `name` of a mesh whose tags are `names` (`tagColour`). */
-export function tagStyles(name: string, names: readonly string[] = [name]): LineStyle[] {
+export function tagStyles(name: string, names: readonly string[]): LineStyle[] {
   const [r, g, b] = tagColour(name, names)
   return [
     { colour: HALO, width: 4, extend: 2 },

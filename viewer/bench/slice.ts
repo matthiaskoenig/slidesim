@@ -9,6 +9,7 @@
 // Every time is from the call to the frame done on the GPU, ms.
 import { acquireDevice } from '../src/gpu/device'
 import { normalise } from '../src/gpu/geometry'
+import { tagNamesOf } from '../src/gpu/style'
 import { GpuSlicer, planeCentre, type GpuSliceColours } from '../src/slice/gpu-slice'
 import { planeAxes, sliceValues, type Slice } from '../src/slice/slice'
 import type { Mesh } from '../src/source/types'
@@ -285,7 +286,7 @@ class CandidateA implements Candidate {
     const canvas = document.querySelector<HTMLCanvasElement>('#gpu')
     const context = canvas?.getContext('webgpu')
     if (!context) throw new Error('no webgpu canvas')
-    this.frame = new SliceFrame(this.device, context, SIZE)
+    this.frame = new SliceFrame(this.device, context, SIZE, tagNamesOf(mesh))
     await this.slicer.setup(mesh)
   }
 
@@ -368,7 +369,7 @@ class CandidateB implements Candidate {
     const canvas = document.querySelector<HTMLCanvasElement>('#gpu')
     const context = canvas?.getContext('webgpu')
     if (!context) throw new Error('no webgpu canvas')
-    this.frame = new SliceFrame(this.device, context, SIZE)
+    this.frame = new SliceFrame(this.device, context, SIZE, tagNamesOf(mesh))
     this.slicer = new GpuSlicer(this.device, mesh.vertices, mesh.cells, mesh.facets)
     this.colours = this.slicer.colours()
     await this.device.queue.onSubmittedWorkDone()
@@ -477,7 +478,7 @@ class CandidateC implements Candidate {
   async setup(mesh: Mesh): Promise<void> {
     const container = document.querySelector<HTMLElement>('#vtk')
     if (!container) throw new Error('no vtk container')
-    this.vtk = new VtkSlice(container, this.api, SIZE)
+    this.vtk = new VtkSlice(container, this.api, SIZE, tagNamesOf(mesh))
     await Promise.all([this.vtk.ready(), this.slicer.setup(mesh)])
   }
 

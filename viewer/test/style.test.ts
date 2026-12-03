@@ -11,11 +11,14 @@ const APART = 50
 
 describe('tagColour', () => {
   it('keeps the colours of the lobule tags', () => {
-    expect(tagColour('portal_wall')).toEqual([255, 110, 110])
-    expect(tagColour('central_wall')).toEqual([110, 198, 255])
-    expect(tagColour('vessel_wall')).toEqual([255, 209, 102])
-    expect(tagColour('section_edge')).toEqual([255, 255, 255])
-    expect(tagColour('field_cut')).toEqual([199, 146, 234])
+    // whatever the other tags of the mesh
+    for (const names of [[], ['tissue', 'wall'], Object.keys(TAG_COLOURS)]) {
+      expect(tagColour('portal_wall', names)).toEqual([255, 110, 110])
+      expect(tagColour('central_wall', names)).toEqual([110, 198, 255])
+      expect(tagColour('vessel_wall', names)).toEqual([255, 209, 102])
+      expect(tagColour('section_edge', names)).toEqual([255, 255, 255])
+      expect(tagColour('field_cut', names)).toEqual([199, 146, 234])
+    }
   })
 
   it('gives the walls of the vessel trees colours of their own', () => {
@@ -28,7 +31,7 @@ describe('tagColour', () => {
     const known = Object.entries(TAG_COLOURS)
     for (const [k, c] of colours.entries()) {
       // fixed: the same in any mesh
-      expect(tagColour(vessels[k] ?? '')).toEqual(c)
+      expect(tagColour(vessels[k] ?? '', [])).toEqual(c)
       for (const d of colours.slice(k + 1)) expect(distance(c, d)).toBeGreaterThanOrEqual(APART)
       for (const [name, d] of known) {
         if (name !== vessels[k]) expect(distance(c, d)).toBeGreaterThanOrEqual(APART)
@@ -67,7 +70,7 @@ describe('tagColour', () => {
     const two = ['portal_wall', 'tissue', 'wall']
     for (const name of one) expect(tagColour(name, one)).toEqual(tagColour(name, two))
     // a tag alone takes the first colour, as the first of its mesh
-    expect(tagColour('tissue')).toEqual(tagColour('tissue', one))
+    expect(tagColour('tissue', ['tissue'])).toEqual(tagColour('tissue', one))
     expect(tagColour('wall', one)).not.toEqual(tagColour('tissue', one))
   })
 })
