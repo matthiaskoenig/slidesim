@@ -24,6 +24,7 @@ import {
   arrowLevel,
   cutFeet,
   gridSpacing,
+  meanShadow,
   SPEED_COLORMAP,
   SPEED_SPAN_OF_MAP,
   volumeFeet,
@@ -138,6 +139,14 @@ describe('the scale and the grid', () => {
     expect(volumeLevel(feet, 2.4, Infinity)).toBe(0)
     // never finer than the plane's rule
     expect(volumeLevel(feet, 0.1, Infinity)).toBe(arrowLevel(10, 0.1))
+  })
+
+  test('the_mean_shadow_of_a_box_is_a_quarter_of_its_surface', () => {
+    // a cube of side 2: 6 faces of 4, a mean shadow of 6 (its shadows from 4 to 4 sqrt 3)
+    expect(meanShadow([0, 0, 0], [2, 2, 2])).toBe(6)
+    expect(meanShadow([0, 0, 0], [10, 10, 1])).toBe((2 * 100 + 4 * 10) / 4)
+    // flat: its two faces, the shadow at most of one of them
+    expect(meanShadow([0, 0, 0], [4, 3, 0])).toBe(6)
   })
 
   test('the_layout_is_the_cut_where_it_is_drawn_none_in_the_cutaway_without_clip', () => {

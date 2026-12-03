@@ -89,6 +89,7 @@ import { box3, defaultSlice, pictureSign, type Box3, type SlicePlane } from '../
 import { planeRule } from '../slice/slice'
 import type { Flow, Mesh, Vessels } from '../source/types'
 import { ArrowLayer, type ArrowsShown } from './arrow-layer'
+import { meanShadow } from './arrows'
 import { GpuVertexAverage, releaseVertexTable, shareVertexTable } from './average-pass'
 import { SURFACE_TAGS, type Surface } from './boundary'
 import { contourLevels } from '../flow/pressure-levels'
@@ -1556,12 +1557,12 @@ class WebGPURenderer3d implements Renderer3d {
     })
   }
 
-  /** The tubes' uniforms of `frame`; in the volume mode their depth, where its rays end. */
   /**
    * The area (CSS px²) of the picture of the part of the mesh's box the clip keeps (of plane `at`)
    * at `scale` CSS px per um, over the share of the box it is: what the arrows in the volume stand
-   * on (arrows.ts `volumeLevel`). The box seen along the view as if all of it were at the camera's
-   * target (its orthographic shadow: no corner is ever behind the eye); Infinity for no box.
+   * on (arrows.ts `volumeLevel`). The mean of the box's shadows over all directions (Cauchy: a
+   * quarter of its surface), as if all of it were at the camera's target, so that a turn never
+   * changes it, nor the arrows' level; Infinity for no box.
    */
   private volumeArea(at: SlicePlane | undefined, scale: number): number {
     const box = this.box
@@ -1578,18 +1579,10 @@ class WebGPURenderer3d implements Renderer3d {
       share = extent > 0 ? Math.max(max[a] - min[a], 0) / extent : 1
     }
     if (!(share > 0)) return Infinity
-    const e = eye(this.camera)
-    const t = this.camera.target
-    const d = [0, 1, 2].map((a) => (t[a as 0] - e[a as 0]) / this.camera.distance)
-    const side = [0, 1, 2].map((a) => max[a as 0] - min[a as 0])
-    // the shadow of a box along the unit d: each face's area times |cos| of its normal and d
-    let shadow = 0
-    for (let a = 0; a < 3; a++) {
-      shadow += Math.abs(d[a] ?? 0) * (side[(a + 1) % 3] ?? 0) * (side[(a + 2) % 3] ?? 0)
-    }
-    return (shadow * scale * scale) / share
+    return (meanShadow(min, max) * scale * scale) / share
   }
 
+  /** The tubes' uniforms of `frame`; in the volume mode their depth, where its rays end. */
   private prepareTubes(gpu: Gpu, encoder: GPUCommandEncoder, frame: Frame): GPUTexture | undefined {
     gpu.tubes.prepare(frame.tubes, this.vessels)
     if (!this.volumeShown(gpu)) return undefined

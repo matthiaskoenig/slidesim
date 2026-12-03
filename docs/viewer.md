@@ -430,10 +430,10 @@ panel where the panels' arrows differ), states their scale:
   cut by the clip as the picture is: over the volume's cloud, inside the iso mode's see-through
   boundary, hidden by an opaque vessel in front of them. In a deep box the grid's layers one
   behind the other would crowd the picture, so there the grid is thinned further: at most one
-  arrow per 24 px square of the box's picture. The cutaway without its clip has none (they would
-  lie under its opaque surface), and the note over the panels says so. Each arrow is centred on
-  its grid point and takes the velocity of the tetrahedron the point lies in; off the mesh a grid
-  point has none.
+  arrow per 24 px square of the box's mean picture (a turn keeps them). The cutaway without its
+  clip has none (they would lie under its opaque surface), and the note over the panels says so.
+  Each arrow is centred on its grid point and takes the velocity of the tetrahedron the point
+  lies in; off the mesh a grid point has none.
 - **Which way, how long.** On the cut face an arrow is the projection of the velocity on the
   plane: its direction and its length those of the velocity in the plane (a flow nearly across
   the plane draws a short arrow, one straight across none); in the volume and the iso mode the

@@ -438,6 +438,39 @@ test.describe('the flow arrows', () => {
     })
   }
 
+  test('in the volume a turn keeps the level of the arrows, a zoom changes it', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000)
+    await open(page, 'shear', `&cam=${FROM_ABOVE}&arrows=1&mode=volume`)
+    const view = page.locator('.mesh-view3d')
+    await expect(view).toHaveAttribute('data-mode', 'volume', { timeout: 20_000 })
+    await arrowsDrawn(page, 'some')
+    const legend = page.locator('.arrow-legend')
+    const shown = async () => [await view.getAttribute('data-arrows'), await legend.textContent()]
+    const canvas = page.locator(CANVAS3D)
+    await canvas.focus()
+    // a step nearer: where the arrows' level, by the box's shadow along the view, changed by a turn
+    const near = await view.getAttribute('data-cam')
+    await page.keyboard.press('+')
+    await expect(view).not.toHaveAttribute('data-cam', near ?? '')
+    await arrowsDrawn(page, 'some')
+    const first = await shown()
+    // turns about the target, from above to oblique and to the side: the same arrows
+    for (const key of ['ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowUp', 'ArrowLeft']) {
+      for (let k = 0; k < 6; k++) {
+        const was = await view.getAttribute('data-cam')
+        await page.keyboard.press(key)
+        await expect(view).not.toHaveAttribute('data-cam', was ?? '')
+      }
+      await arrowsDrawn(page, 'some')
+      expect(await shown()).toEqual(first)
+    }
+    // a zoom in: more
+    for (let k = 0; k < 4; k++) await page.keyboard.press('+')
+    await expect(view).not.toHaveAttribute('data-arrows', first[0] ?? '')
+  })
+
   test('found again when the clip moves, not when the view turns or zooms', async ({ page }) => {
     await open(page, 'shear', `&cam=${FROM_ABOVE}&arrows=1`)
     await arrowsDrawn(page, 'some')

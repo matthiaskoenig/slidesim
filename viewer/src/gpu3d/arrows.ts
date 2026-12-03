@@ -136,6 +136,15 @@ export function volumeLevel(feet: ArrowFeet, scale: number, area: number): numbe
   return k
 }
 
+/**
+ * The mean area of the shadows of the box from `min` to `max` (um) over all directions: a quarter
+ * of its surface (Cauchy's formula for a convex body), um².
+ */
+export function meanShadow(min: readonly number[], max: readonly number[]): number {
+  const [a = 0, b = 0, c = 0] = [0, 1, 2].map((k) => Math.max((max[k] ?? 0) - (min[k] ?? 0), 0))
+  return (a * b + b * c + c * a) / 2
+}
+
 /** Collects feet with their levels, then orders them coarsest first. */
 class FeetWriter {
   private readonly found: number[] = []
