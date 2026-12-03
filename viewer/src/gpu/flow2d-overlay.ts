@@ -6,12 +6,14 @@
 // draw resolves once the lines and arrows asked for are on the screen. A frame draws the geometry
 // of the picture it shows (`setShown`: on a slice, the plane the slicer has drawable, which lags
 // the plane asked for while that one is sliced), never that of another; while the slice is
-// dragged, the lines of the plane shown stay while its geometry is kept (flow2d-share.ts). The points go to the GPU in f32 relative to the view's origin, again
-// when it moves (view.ts `recentre`).
+// dragged, the lines of the plane shown stay while its geometry is kept (flow2d-share.ts). The
+// points go to the GPU in f32 relative to the view's origin, again when it moves (view.ts
+// `recentre`).
+import { arrowScale, type ArrowScale } from '../flow/reference-speed'
 import type { SlicePlane } from '../slice/plane'
 import type { Flow, Mesh } from '../source/types'
 import { ArrowPass } from './arrow-pass'
-import { arrowLevel, arrowScale, type ArrowScale, type FlowGeometry } from './flow2d'
+import { arrowLevel, type FlowGeometry } from './flow2d'
 import { releaseFlow, shareFlow, type FlowShare } from './flow2d-share'
 import { PRESSURE_LINE_STYLES } from './flow2d-style'
 import type { LineLayer, LinePass } from './line-pass'

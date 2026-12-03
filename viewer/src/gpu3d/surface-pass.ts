@@ -44,7 +44,9 @@ const SURFACE_UNIFORM_BYTES = 144
 /** The bytes of the uniforms of shaders/cut.wgsl (84, rounded up to 16). */
 const CUT_UNIFORM_BYTES = 96
 
-/** The boundary surface on the renderer's buffers: `count` triangles and the tetrahedron of each. */
+/**
+ * The boundary surface on the renderer's buffers: `count` triangles and the tetrahedron of each.
+ */
 export interface SurfaceGeometry {
   /** `[V, 3]` f32, relative to the mesh's centre. */
   positions: GPUBuffer

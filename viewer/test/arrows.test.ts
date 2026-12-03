@@ -10,22 +10,25 @@
 import { describe, expect, test } from 'vitest'
 import { BOX3D_SIDE, box3dMesh } from '../scripts/fixture-result'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
-import { referenceSpeed } from '../src/flow/reference-speed'
+import {
+  arrowLength,
+  arrowScale,
+  LONGEST,
+  referenceSpeed,
+  speedPlace,
+} from '../src/flow/reference-speed'
 import {
   ARROW_FLOATS,
   ARROW_LEVELS,
   arrowLayout,
-  arrowLength,
   arrowLevel,
-  arrowScale,
   cutFeet,
   gridSpacing,
-  LONGEST,
+  meanShadow,
   SPEED_COLORMAP,
-  SPEED_SPAN,
   SPEED_SPAN_OF_MAP,
-  speedPlace,
   volumeFeet,
+  volumeLevel,
   type ArrowFeet,
 } from '../src/gpu3d/arrows'
 import { neighbours, TetWalker } from '../src/gpu3d/tet-walk'
@@ -115,33 +118,42 @@ describe('the scale and the grid', () => {
     expect(arrowLevel(10, 0.1)).toBe(5)
   })
 
+  test('the_volume_level_keeps_one_arrow_per_24_px_square_of_the_picture', () => {
+    // a grid of 10 um, 8 layers deep: n^2 per layer at level k, (n / 2^k)^2 * 8 / 2^k in all
+    const counts = Uint32Array.from({ length: ARROW_LEVELS + 1 }, (_, k) =>
+      Math.max(1, Math.round((100 / 2 ** k) ** 2 * (8 / 2 ** k))),
+    )
+    const feet: ArrowFeet = { spacing: 10, data: new Float64Array(), counts }
+    // 2.4 px per um: the plane's rule takes level 0 (24 px apart)
+    expect(arrowLevel(10, 2.4)).toBe(0)
+    // over the picture of a single layer's area (1000 um square at 2.4 px per um) the eight
+    // layers ask for a coarser level: at most area / 24^2 arrows
+    const area = (1000 * 2.4) ** 2
+    const k = volumeLevel(feet, 2.4, area)
+    expect(k).toBeGreaterThan(0)
+    expect((counts[k] ?? 0) * 24 ** 2).toBeLessThanOrEqual(area)
+    expect((counts[k - 1] ?? 0) * 24 ** 2).toBeGreaterThan(area)
+    // one layer keeps the plane's level; an unknown picture too
+    const thin: ArrowFeet = { ...feet, counts: counts.map((c, j) => Math.round(c / (8 / 2 ** j))) }
+    expect(volumeLevel(thin, 2.4, area)).toBe(0)
+    expect(volumeLevel(feet, 2.4, Infinity)).toBe(0)
+    // never finer than the plane's rule
+    expect(volumeLevel(feet, 0.1, Infinity)).toBe(arrowLevel(10, 0.1))
+  })
+
+  test('the_mean_shadow_of_a_box_is_a_quarter_of_its_surface', () => {
+    // a cube of side 2: 6 faces of 4, a mean shadow of 6 (its shadows from 4 to 4 sqrt 3)
+    expect(meanShadow([0, 0, 0], [2, 2, 2])).toBe(6)
+    expect(meanShadow([0, 0, 0], [10, 10, 1])).toBe((2 * 100 + 4 * 10) / 4)
+    // flat: its two faces, the shadow at most of one of them
+    expect(meanShadow([0, 0, 0], [4, 3, 0])).toBe(6)
+  })
+
   test('the_layout_is_the_cut_where_it_is_drawn_none_in_the_cutaway_without_clip', () => {
     expect(arrowLayout('cutaway', true)).toBe('cut')
     expect(arrowLayout('cutaway', false)).toBeUndefined()
     expect(arrowLayout('iso', true)).toBe('volume')
     expect(arrowLayout('volume', false)).toBe('volume')
-  })
-
-  test('v0_a_hundredth_of_vmax_vmax_and_faster_0_8_of_the_spacing', () => {
-    const scale = arrowScale(13, 40)
-    if (!scale) throw new Error('no scale')
-    expect(LONGEST).toBe(0.8)
-    expect(SPEED_SPAN).toBe(100)
-    expect(scale.v0).toBe(13 / SPEED_SPAN)
-    expect(scale.a).toBeCloseTo((0.8 * 40) / Math.log1p(100), 12)
-    expect(arrowLength(scale, 13)).toBeCloseTo(0.8 * 40, 12)
-    expect(arrowLength(scale, 13, 5)).toBe(10)
-    expect(arrowLength(scale, 0)).toBe(0)
-    // the colour on the length's log scale: ln(1 + |v| / v0) / ln(1 + vmax / v0)
-    expect(speedPlace(scale, 6.5)).toBeCloseTo(Math.log(51) / Math.log(101), 12)
-    expect(speedPlace(scale, 0)).toBe(0)
-    expect(speedPlace(scale, 13)).toBe(1)
-    // faster than the reference speed: its length and the top colour (ruling R20)
-    expect(arrowLength(scale, 1300)).toBe(arrowLength(scale, 13))
-    expect(speedPlace(scale, 1300)).toBe(1)
-    expect(arrowScale(0, 10)).toBeUndefined()
-    expect(arrowScale(NaN, 10)).toBeUndefined()
-    expect(arrowScale(1, 0)).toBeUndefined()
   })
 
   test('the_speed_colormap_is_magma_from_0_4_to_1', () => {
@@ -299,7 +311,7 @@ describe('the arrows on the cut face', () => {
         Math.min(scale.a * Math.log1p(0.05 / scale.v0), 2 * r.reach),
         12,
       )
-      expect(speedPlace(scale, r.colour)).toBe(1)
+      expect(speedPlace(r.colour, scale.vmax)).toBe(1)
     }
     for (const fn of [
       () => [1e-300, 0, 0],
@@ -315,7 +327,7 @@ describe('the arrows on the cut face', () => {
         const length = arrowLength(scale, r.speed, r.reach)
         expect(length).toBeGreaterThanOrEqual(0)
         expect(length).toBeLessThanOrEqual(LONGEST * 40 * (1 + 1e-12))
-        expect(speedPlace(scale, r.speed)).toBeLessThanOrEqual(1)
+        expect(speedPlace(r.speed, scale.vmax)).toBeLessThanOrEqual(1)
       }
     }
   })

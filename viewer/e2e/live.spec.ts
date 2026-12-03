@@ -443,6 +443,11 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   // variable of the panel, drawn at its one time
   const variable = page.getByLabel('Variable of panel 1')
   await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
+  // its pressure lines and flow arrows drawn (the page's plines=1 arrows=1), with their legend
+  await expect(page.locator('.mesh-view')).toHaveAttribute('data-flow', 'plines arrows')
+  const legend = page.locator('.flow-legend')
+  await expect(legend).toContainText('Pressure lines every')
+  await expect(legend).toContainText('Flow speed')
   // a cell value: flat over the triangles of its element
   await page.getByLabel('Variable of panel 1').selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
@@ -819,8 +824,9 @@ test('live_page_holds_at_390_px', async ({ browser }) => {
 
 test('live_page_holds_at_1280_px', async ({ browser }) => {
   // nothing moves while the frames come in: the header's count (from 1 to 2 digits), the time
-  // bar with the slots of its texts (a time is as wide as its digits, 2 min or 14 min, at the
-  // right edge of a slot as wide as the widest), the legend and the panel
+  // bar with the slots of its texts (a time is as wide as its digits, 2 min or 14 min, in a slot
+  // as wide as the widest, against the separator: the time shown at its slot's right edge, the
+  // end at its left), the legend and the panel
   const { page, errors } = await openLive(browser, 'workers=2')
   const parts = [
     '.head .status',
@@ -862,9 +868,16 @@ test('live_page_holds_at_1280_px', async ({ browser }) => {
   const right = (box: { x: number; width: number } | null | undefined) =>
     box ? box.x + box.width : NaN
   expect(right(done[0])).toBeCloseTo(right(early[0]), 3)
-  // the times end where their slots do
-  const [now, slot] = await boxesOf(page, ['.time-now', '.time-slot:has(.time-now)'])
+  // the times against the separator: the time shown ends where its slot does, the end starts
+  // where its slot does
+  const [now, slot, end, endSlot] = await boxesOf(page, [
+    '.time-now',
+    '.time-slot:has(.time-now)',
+    '.time-end',
+    '.time-slot:has(.time-end)',
+  ])
   expect(right(now)).toBeCloseTo(right(slot), 3)
+  expect(end?.x).toBeCloseTo(endSlot?.x ?? NaN, 3)
   expect(errors, 'no console errors').toEqual([])
 })
 
@@ -944,6 +957,13 @@ test('live_slab_first_frame', async ({ browser }) => {
   // the slab's steady perfusion, posted with its mesh: the pressure a variable in 3D too
   const variable = page.getByLabel('Variable of panel 1')
   await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
+  // its pressure lines and flow arrows on the cut while it runs, with their legend
+  const view = page.locator('.mesh-view3d')
+  await expect(view).toHaveAttribute('data-plines', 'on')
+  await expect(view).toHaveAttribute('data-arrows', /^[1-9]\d*$/, { timeout: 20_000 })
+  const legend = page.locator('.flow-legend')
+  await expect(legend).toContainText('Pressure lines every')
+  await expect(legend).toContainText('on the cut')
   // stopped, unless it ended meanwhile (no race on a disabled Stop)
   await stopIfRunning(page)
   await expect(page.locator('#status')).toHaveText(/^(Stopped at t = |Done: )/)

@@ -13,7 +13,19 @@ import { defineConfig } from '@playwright/test'
 // Two projects: `e2e` (the specs, CI and scripts/check.sh) and `perf` (the timing gates, local
 // only: scripts/check.sh runs it, CI does not), which launches its own browsers on the machine's
 // GPU where it has one.
-const PORT = 5181
+//
+// The dev server's port comes from `SLIDESIM_VIEWER_PORT` (default 5181): worktrees that run their
+// tests at the same time each take a port of their own, and `--strictPort` fails a run whose port
+// is taken instead of testing the pages of another worktree's server.
+const PORT = devServerPort(process.env.SLIDESIM_VIEWER_PORT)
+
+function devServerPort(value: string | undefined): number {
+  if (value === undefined || value === '') return 5181
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error(`SLIDESIM_VIEWER_PORT must be a port number, not ${JSON.stringify(value)}`)
+  return port
+}
 
 export default defineConfig({
   testDir: 'e2e',

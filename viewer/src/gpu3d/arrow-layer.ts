@@ -8,20 +8,15 @@
 // before keep its arrows; a frame without the feet of its state serves no request (renderer3d.ts:
 // as an interim one), so that a draw resolves with them. The feet are found again only when the
 // clip's plane, the layout (the mode and the clip) or the flow change: never for a turn or a
-// zoom, which draws another prefix of them (the level of its zoom, arrows.ts `arrowLevel`) on the
-// scale of that level. A request which failed is asked again by the next frame which wants it.
+// zoom, which draws another prefix of them (the level of its zoom, arrows.ts `arrowLevel`, in the
+// volume `volumeLevel`; a turn keeps the level) on the scale of that level. A request which
+// failed is asked again by the next frame which wants it.
+import { arrowScale, type ArrowScale } from '../flow/reference-speed'
 import type { Box3, SlicePlane } from '../slice/plane'
 import type { Mesh } from '../source/types'
 import { releaseArrowField, shareArrowField, type ArrowField } from './arrow-field'
 import { ArrowPass, type ArrowFrame } from './arrow-pass'
-import {
-  arrowLayout,
-  arrowLevel,
-  arrowScale,
-  type ArrowFeet,
-  type ArrowLayout,
-  type ArrowScale,
-} from './arrows'
+import { arrowLayout, arrowLevel, volumeLevel, type ArrowFeet, type ArrowLayout } from './arrows'
 import type { Mode3d } from './renderer3d'
 import type { SurfaceFrame } from './surface-pass'
 
@@ -209,7 +204,9 @@ export class ArrowLayer {
   /**
    * What a frame of `mode`, the clip `clip`, the plane drawn `at` draws of the arrows, at `scale`
    * CSS px per um at the camera's target: the cut face's when it is `seen`; none at opacity 0 or
-   * without feet of the plane. Kept as what the frame drew (`shown`).
+   * without feet of the plane. In the volume, `area` (CSS px²) is that of the picture of the
+   * mesh's box over the share of the feet kept by the clip (arrows.ts `volumeLevel`). Kept as what
+   * the frame drew (`shown`).
    */
   frame(
     mode: Mode3d,
@@ -217,6 +214,7 @@ export class ArrowLayer {
     at: SlicePlane | undefined,
     seen: boolean,
     scale: number,
+    area = Infinity,
   ): ArrowsDraw | undefined {
     if (!this.wanted()) {
       this.last = undefined
@@ -228,7 +226,8 @@ export class ArrowLayer {
     this.last = { count: 0, layout: want?.layout, vmax }
     if (!want || !feet || vmax === undefined || this.opacity === 0) return undefined
     if (want.layout === 'cut' && !seen) return undefined
-    const level = arrowLevel(feet.spacing, scale)
+    const level =
+      want.layout === 'volume' ? volumeLevel(feet, scale, area) : arrowLevel(feet.spacing, scale)
     const count = feet.counts[level] ?? 0
     const shownScale = arrowScale(vmax, feet.spacing * 2 ** level)
     if (!shownScale || count === 0) return undefined

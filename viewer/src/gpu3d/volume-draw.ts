@@ -4,10 +4,10 @@
 //
 // Two qualities: a frame at rest marches every pixel at steps of half a voxel (at most
 // `MAX_STEPS` a ray: a longer ray takes longer steps); a frame of a view which moves (the camera
-// turned, the opacity or the clip plane dragged: `coarse`) marches a target of half the canvas's size in each
-// direction at steps of 2 voxels (at most `COARSE_STEPS`), which `encodeComposite` then draws
-// over the frame, upsampled linearly: about a sixteenth of the work, so that a large volume turns
-// smoothly; the picture at rest is drawn once the view stops.
+// turned, the opacity or the clip plane dragged: `coarse`) marches a target of half the canvas's
+// size in each direction at steps of 2 voxels (at most `COARSE_STEPS`), which `encodeComposite`
+// then draws over the frame, upsampled linearly: about a sixteenth of the work, so that a large
+// volume turns smoothly; the picture at rest is drawn once the view stops.
 //
 // A pick marches the ray of the picked pixel into one texel of the picks' target per pick
 // (`encodePicks`), in the row it is given, as the iso-surfaces' pass does.

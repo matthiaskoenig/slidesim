@@ -1,15 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import { box3dMesh, fixtureGrid, GRID } from '../scripts/fixture-result'
 import {
-  ARROW_LENGTH,
   ARROW_LEVELS,
   ARROW_MAX_FEET,
   ARROW_MIN_PX,
   ARROW_SPACING,
   arrowFeet,
-  arrowLength,
   arrowLevel,
-  arrowScale,
   arrowSpacing,
   flowGeometry,
   neighbours,
@@ -312,27 +309,6 @@ describe('the arrows kept inside the mesh', () => {
       if (reach !== Infinity) expect(reach).toBeCloseTo(Math.min(x, 100 - x), 9)
     }
     expect(fine.feet.length / 4).toBe(16)
-  })
-})
-
-describe('the length of an arrow', () => {
-  test('a_log_of_the_speed_vmax_and_faster_a_stated_share_of_the_spacing', () => {
-    const scale = arrowScale(50, 40) ?? { a: NaN, v0: NaN, vmax: NaN }
-    const { a, v0 } = scale
-    expect(scale.vmax).toBe(50)
-    expect(v0).toBeCloseTo(ARROW_LENGTH.v0Share * 50, 12)
-    expect(arrowLength(50, scale)).toBeCloseTo(ARROW_LENGTH.longest * 40, 9)
-    expect(arrowLength(0, scale)).toBe(0)
-    expect(arrowLength(5, scale)).toBeCloseTo(a * Math.log(1 + 5 / v0), 12)
-    // logarithmic: ten times faster is not ten times longer
-    expect(arrowLength(50, scale) / arrowLength(5, scale)).toBeLessThan(2)
-    // faster than the reference speed: as long as it (ruling R20)
-    expect(arrowLength(5000, scale)).toBe(arrowLength(50, scale))
-  })
-
-  test('without_flow_there_is_no_scale', () => {
-    expect(arrowScale(0, 40)).toBeUndefined()
-    expect(arrowScale(NaN, 40)).toBeUndefined()
   })
 })
 

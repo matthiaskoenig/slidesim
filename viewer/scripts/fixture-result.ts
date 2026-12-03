@@ -353,7 +353,10 @@ export function fixtureCells(name: string, t: number, cells: number): Float64Arr
   return Float64Array.from({ length: cells }, (_, c) => offset + Math.log(c + 2) * (t + 1))
 }
 
-/** The grid of `fixtureGrid`: its first vertex in um, its vertices per row and column, their spacing. */
+/**
+ * The grid of `fixtureGrid`: its first vertex in um, its vertices per row and column, their
+ * spacing.
+ */
 export const GRID = { x0: 30_000, y0: 20_000, cols: 9, rows: 5, spacing: 100 } as const
 
 /**

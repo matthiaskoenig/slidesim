@@ -5,8 +5,8 @@
 // start to that of the widest segment of its tree which continues from its end (tapered where
 // the radii of joined segments differ; a cylinder otherwise), its ends rounded, so that the
 // segments of a tree join without a gap. `TubePass` draws them, instanced (a quad facing the
-// eye per tube, or its box seen end-on or from near it; the tube traced in it per sample), on the
-// mesh's centre as the surface is.
+// eye per tube, or its box seen end-on or from near it; the tube traced in it per pixel, and per
+// sample where its outline crosses the pixel), on the mesh's centre as the surface is.
 //
 // Opaque (the default) the tubes are drawn as any surface, before the tissue's, which a
 // see-through tissue then blends over: so they show through it at any of its opacities, and
@@ -354,6 +354,9 @@ export class TubePass {
     sampleCount: number,
     private readonly boxes = false,
   ) {
+    // tube.wgsl's `fs` places its rays at the 4 samples of WebGPU's standard pattern
+    if (sampleCount !== 4)
+      throw new Error(`the tubes are drawn with 4 samples, not ${String(sampleCount)}`)
     const vertex = GPUShaderStage.VERTEX
     const fragment = GPUShaderStage.FRAGMENT
     this.layout = device.createBindGroupLayout({
@@ -547,6 +550,20 @@ export class TubePass {
   }
 
   /**
+   * Draws the depth of the opaque tubes alone into `pass` (of the frame's colour, which it leaves
+   * as it is, and a depth of its own), after `prepare`: what is drawn after it in that pass is
+   * hidden where a tube is in front of it, as the flow arrows over the picture. Nothing for
+   * see-through tubes (or none), which hide nothing.
+   */
+  encodeDepth(pass: GPURenderPassEncoder): void {
+    const tubes = this.tubes
+    if (!tubes || !this.shown || this.opacity < 1) return
+    pass.setPipeline(this.pipelines().depth)
+    pass.setBindGroup(0, tubes.group, [DRAW.all * UNIFORM_STRIDE])
+    pass.draw(BOX_VERTICES, tubes.count)
+  }
+
+  /**
    * Draws the depth of the tubes alone into a texture of `width` x `height` device px
    * (`DEPTH_FORMAT`, one sample), in a pass of its own in `encoder`, after `prepare`: the far
    * plane where there is none; one texel of it without tubes. Its texture, which the volume's
@@ -733,7 +750,18 @@ export class TubePass {
       { depthWriteEnabled: true, depthCompare: 'not-equal' },
       this.sampleCount,
     )
-    this.made = { opaque, caps, composite, pick, solids }
+    // the depth of the opaque tubes in a pass of the frame's colour, which it leaves as it is
+    const depth = pipeline(
+      'tubes depth',
+      {
+        module,
+        entryPoint: 'fs_depth_covered',
+        targets: [{ format: this.format, writeMask: 0 }],
+      },
+      write,
+      this.sampleCount,
+    )
+    this.made = { opaque, caps, composite, pick, solids, depth }
     return this.made
   }
 }
@@ -748,4 +776,5 @@ interface Pipelines {
   composite: GPURenderPipeline
   pick: GPURenderPipeline
   solids: GPURenderPipeline
+  depth: GPURenderPipeline
 }

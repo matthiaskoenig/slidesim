@@ -116,6 +116,15 @@ export function totalLabel(name: string): string {
   return `${first} ${readable([second, ...rest].join(' '))}`
 }
 
+/**
+ * The total `name` in words for a hint line: its whole name (which a legend may cut) and its
+ * description, the name alone when the store has none.
+ */
+export function totalHint(name: string, description: string): string {
+  const what = description.trim()
+  return what === '' ? totalLabel(name) : `${totalLabel(name)}: ${what}`
+}
+
 /** The totals shown at first: the amounts of the fields, else the first total. */
 export function defaultTotals(totals: readonly Total[]): ShownTotal[] {
   const amounts = totals.filter(

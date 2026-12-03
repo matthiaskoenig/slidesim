@@ -1,8 +1,9 @@
-// The vessel trees in the shell (Chromium with WebGPU on SwiftShader): the Vessels group of the
-// tool bar in the 3D view of a result with vessel trees (a check box per tree with its swatch,
-// their opacity) beside the tissue's opacity, the trees shown and their opacity in the address
-// (`trees=`, `vop=`), the probe's tree and radius of the tube under the pointer; a result without
-// vessel trees as before. The stores are the fixture's box with `fixtureVessels` and without.
+// The vessel trees in the shell (Chromium with WebGPU on SwiftShader): the Vessel trees group of
+// the tool bar in the 3D view of a result with vessel trees (a check box per tree with its
+// swatch), the vessels' opacity beside the tissue's, the trees shown and their opacity in the
+// address (`trees=`, `vop=`), the probe's tree and radius of the tube under the pointer; a result
+// without vessel trees as before. The stores are the fixture's box with `fixtureVessels` and
+// without.
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -94,11 +95,11 @@ async function colourAt(page: Page, at: [number, number]): Promise<[number, numb
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name)
-const group = (page: Page) => page.getByRole('group', { name: 'Vessels' })
+const group = (page: Page) => page.getByRole('group', { name: 'Vessel trees' })
 const css = ([r, g, b]: readonly number[]) => `rgb(${String(r)}, ${String(g)}, ${String(b)})`
 
 test.describe('the vessel trees in the shell', () => {
-  test('the Vessels group: a check box per tree and its swatch, the opacities', async ({
+  test('the Vessel trees group: a check box per tree and its swatch, the opacities', async ({
     page,
   }) => {
     await open(page, boxUrl)
@@ -115,7 +116,10 @@ test.describe('the vessel trees in the shell', () => {
       await expect(swatch).toHaveCSS('background-color', css(colour ?? []))
     }
     await expect(page.getByRole('slider', { name: 'Vessels opacity' })).toHaveValue('1')
-    await expect(group(page)).toContainText('100 %')
+    // the vessels' opacity: a slider with its label, as the tissue's and the arrows'
+    const vop = page.locator('.control-vessel-opacity')
+    await expect(vop.locator('.label')).toHaveText('Vessels')
+    await expect(vop).toContainText('100 %')
     // the opacity of the mesh's colours is the tissue's
     await expect(page.getByRole('slider', { name: 'Tissue opacity' })).toHaveValue('1')
     await expect(page.locator('.control-opacity .label')).toHaveText('Tissue')
@@ -306,6 +310,16 @@ for (const size of [
           'data-value',
           'A',
         )
+        // the opacities and the fit wrap as one: on one row, no slider left alone on another,
+        // each slider with its label
+        const look = page.locator('.control-look > .control')
+        await expect(look.locator('.label')).toHaveText(['Tissue', 'Vessels', '\u00a0'])
+        if (size.width === 1280) {
+          const tops = await look.evaluateAll((controls) =>
+            controls.map((c) => Math.round(c.getBoundingClientRect().top)),
+          )
+          expect(new Set(tops).size).toBe(1)
+        }
         await review(page, testInfo, `vessels-page-${name}.png`)
         await review(page, testInfo, `vessels-tools-${name}.png`, '.tools')
         await review(page, testInfo, `vessels-probe-${name}.png`, '.probe')

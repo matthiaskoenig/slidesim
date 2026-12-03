@@ -271,7 +271,6 @@ fn cut_entry(id: u32) -> u32 {
     }
     h = (h + 1u) & mask;
   }
-  return h;
 }
 
 /** The cut's triangle `t`: its points and values; `ok` false when none is drawn there. */
@@ -381,7 +380,6 @@ fn surface_entry(id: u32) -> u32 {
     }
     h = (h + 1u) & mask;
   }
-  return h;
 }
 
 /** The boundary's triangle `t`: its corners, points and values; `ok` false when none is drawn. */

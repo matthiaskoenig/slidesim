@@ -12,7 +12,9 @@ export interface PressureLinesOf {
   step: number
 }
 
-/** The lines of the pressure of `flow`; none without a flow, or of a pressure the same everywhere. */
+/**
+ * The lines of the pressure of `flow`; none without a flow, or of a pressure the same everywhere.
+ */
 export function pressureLinesOf(flow: Flow | undefined): PressureLinesOf | undefined {
   if (!flow) return undefined
   const levels = contourLevels(flow.pressure)

@@ -6,15 +6,16 @@
 // An arrow is its middle (`foot`, relative to the mesh's centre), its unit direction, the speeds
 // of its length over the reference speed vmax (0 to 1, a faster one 1), its colour's place (on
 // the length's log scale, 0 to 1) and its reach (um): its length a ln(1 + |v| / v0), as
-// a ln(1 + span |v| / vmax), at most twice its reach (arrows.ts). The glyph's vertices are
-// stations along it (the tail, the neck where the head starts, the tip) and rings about it (the
-// axis, the shaft's radius, the head's): the shaft and the head keep their radius and the head
-// its length whatever the arrow's length, but an arrow shorter than the head is a head alone, its
-// radius scaled down with it, so that a tiny speed draws a tiny arrow.
+// a ln(1 + span |v| / vmax), at most twice its reach (flow/reference-speed.ts `arrowLength`, the
+// same in the 2D view). The glyph's vertices are stations along it (the tail, the neck where the
+// head starts, the tip) and rings about it (the axis, the shaft's radius, the head's): the shaft
+// and the head keep their radius and the head its length whatever the arrow's length, but an arrow
+// shorter than the head is a head alone, its radius scaled down with it, so that a tiny speed draws
+// a tiny arrow.
 //
 // The arrows on the cut face lie in its plane, lifted by their head's radius towards the side the
-// clip removes (`lift`, a unit vector) so that they sit on the face; the arrows in the volume are clipped as the
-// boundary surface is: the samples on the removed side are discarded.
+// clip removes (`lift`, a unit vector) so that they sit on the face; the arrows in the volume are
+// clipped as the boundary surface is: the samples on the removed side are discarded.
 
 struct Uniforms {
   view_proj: mat4x4f,

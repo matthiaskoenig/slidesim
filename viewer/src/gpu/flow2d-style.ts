@@ -17,9 +17,9 @@ export const PRESSURE_LINE_STYLES: readonly LineStyle[] = [
 /**
  * The flow arrows: coloured by speed through `colormap` over its share `span` (0 at `span[0]`,
  * the reference speed and faster at `span[1]`, on the length's log scale: magma's red to its
- * light yellow, none of them near the dark of the halo), with a dark halo of `halo` CSS px around them. The shapes in CSS px: a shaft
- * `shaft` wide, a head `headShare` of the arrow long but at most `headMax`, its half-width
- * `headWidth` of its length (shaders/arrow.wgsl).
+ * light yellow, none of them near the dark of the halo), with a dark halo of `halo` CSS px around
+ * them. The shapes in CSS px: a shaft `shaft` wide, a head `headShare` of the arrow long but at
+ * most `headMax`, its half-width `headWidth` of its length (shaders/arrow.wgsl).
  */
 export const ARROW_STYLE = {
   colormap: 'magma' as ColormapName,

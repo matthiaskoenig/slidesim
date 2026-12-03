@@ -307,20 +307,6 @@ function toggleTag(name: string, on: boolean): void {
         </span>
       </div>
     </div>
-    <label class="control control-opacity">
-      <span class="label">Tissue</span>
-      <span class="slider-body">
-        <input
-          v-model.number="opacity"
-          type="range"
-          min="0"
-          max="1"
-          step="0.05"
-          aria-label="Tissue opacity"
-        />
-        <span class="slider-value">{{ percent(opacity) }}</span>
-      </span>
-    </label>
     <div class="control control-lines">
       <span class="label">Lines</span>
       <div class="checks">
@@ -350,28 +336,13 @@ function toggleTag(name: string, on: boolean): void {
         </template>
       </div>
     </div>
-    <label v-if="flow" class="control control-slider control-arrows">
-      <span class="label">Arrows</span>
-      <span class="slider-body">
-        <input
-          v-model.number="aop"
-          type="range"
-          min="0"
-          max="1"
-          step="0.05"
-          aria-label="Arrows opacity"
-          :disabled="!arrows"
-        />
-        <span class="slider-value">{{ percent(aop) }}</span>
-      </span>
-    </label>
     <div
       v-if="trees?.length"
       class="control control-vessels"
       role="group"
       aria-labelledby="vessels-label"
     >
-      <span id="vessels-label" class="label">Vessels</span>
+      <span id="vessels-label" class="label">Vessel trees</span>
       <div class="checks">
         <label v-for="tree in trees" :key="tree.name" class="check" :data-tree="tree.name">
           <input
@@ -390,6 +361,26 @@ function toggleTag(name: string, on: boolean): void {
           <input v-model="wholeTrees" type="checkbox" />
           <span>Whole trees</span>
         </label>
+      </div>
+    </div>
+    <!-- how the picture looks: wraps as one, so that no slider is left on a row alone -->
+    <div class="control-look">
+      <label class="control control-opacity">
+        <span class="label">Tissue</span>
+        <span class="slider-body">
+          <input
+            v-model.number="opacity"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            aria-label="Tissue opacity"
+          />
+          <span class="slider-value">{{ percent(opacity) }}</span>
+        </span>
+      </label>
+      <label v-if="trees?.length" class="control control-slider control-vessel-opacity">
+        <span class="label">Vessels</span>
         <span class="slider-body">
           <input
             v-model.number="vesselOpacity"
@@ -401,11 +392,26 @@ function toggleTag(name: string, on: boolean): void {
           />
           <span class="slider-value">{{ percent(vesselOpacity) }}</span>
         </span>
+      </label>
+      <label v-if="flow" class="control control-slider control-arrows">
+        <span class="label">Arrows</span>
+        <span class="slider-body">
+          <input
+            v-model.number="aop"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            aria-label="Arrows opacity"
+            :disabled="!arrows"
+          />
+          <span class="slider-value">{{ percent(aop) }}</span>
+        </span>
+      </label>
+      <div class="control control-fit">
+        <span class="label" aria-hidden="true">&nbsp;</span>
+        <button type="button" class="button" @click="emit('fit')">Fit view</button>
       </div>
-    </div>
-    <div class="control control-fit">
-      <span class="label" aria-hidden="true">&nbsp;</span>
-      <button type="button" class="button" @click="emit('fit')">Fit view</button>
     </div>
     <template v-if="hasSlide">
       <div class="row-break" aria-hidden="true"></div>
@@ -488,6 +494,12 @@ function toggleTag(name: string, on: boolean): void {
 
 .control-vars {
   max-width: 100%;
+}
+
+.control-look {
+  display: flex;
+  gap: 10px 16px;
+  align-items: flex-start;
 }
 
 .chips {
@@ -718,6 +730,10 @@ input[type='range']:disabled + .slider-value {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 10px 12px;
+  }
+  /* its controls in the toolbar's grid */
+  .control-look {
+    display: contents;
   }
 
   .control-vars,
