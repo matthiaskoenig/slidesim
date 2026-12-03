@@ -412,10 +412,10 @@ fails is a notice, not an error of the viewer. The volume mode resamples the nod
 values averaged first) into an r32float 3D texture over the mesh's box (`volume-pass.ts`, against
 the CPU's `resample.ts` in `e2e/volume.spec.ts`), on a grid of voxels shared by the panels of the
 mesh in the mode (`shared-volume.ts`; `gridFor`: 64 voxels per tetrahedron, at least 128^3, for
-their number within 256 MiB), and ray marches
-it per pixel (`volume-draw.ts`, `shaders/volume.wgsl`: trilinear by `textureLoad`, missing voxels
-left out, front to back, the clip's kept side only, its density per mean chord of the mesh's box;
-at half the resolution while the view moves), outlined by the boundary's feature edges
+their number within 256 MiB), and ray marches it per pixel (`volume-draw.ts`,
+`shaders/volume.wgsl`: trilinear by `textureLoad`, missing voxels left out, front to back, the
+clip's kept side only, its density per mean chord of the mesh's box; at half the resolution while
+the view moves), outlined by the boundary's feature edges
 (`boundary.ts` `featuresOf`) depth-tested against the boundary and the cut face drawn into the
 depth buffer alone (the cut face at the nearest depth: nothing of the kept body is in front of
 it).
