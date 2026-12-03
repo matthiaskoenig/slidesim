@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use common::{
     Files, assert_stored_flow, assert_success, balances, c_cache, cells_by_centroid, files_below,
     finished, max_balance_difference, max_relative_difference, mesh_args, numbers,
-    points_by_position, relative_difference, scale, slidesim, slidesim_parallel,
+    points_by_position, property, relative_difference, scale, slidesim, slidesim_parallel,
     slidesim_parallel_with_env, slidesim_with_env, summary, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
@@ -1065,6 +1065,15 @@ fn two_ranks_match_one_with_perfusion() {
         pressure < 1e-10 && velocity < 1e-10,
         "{pressure:e}, {velocity:e}"
     );
+    // The properties, gathered from 2 processes, are those of one.
+    let read = |out: &Path| simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let (one, two) = (read(&serial), read(&parallel));
+    assert_eq!(one.properties.len(), two.properties.len());
+    for (a, b) in one.properties.iter().zip(&two.properties) {
+        assert_eq!(a.name, b.name);
+        let d = relative_difference(&a.values, &b.values);
+        assert!(d < 1e-12, "{} on 2 processes: {d:e}", a.name);
+    }
 }
 
 /// The first-order uptake model in the straight channel of 1000 x 40 um.
@@ -1683,6 +1692,97 @@ fn run_writes_the_steady_flow() {
     assert_eq!((data.flow, data.vessels), (None, None));
     for group in ["flow", "vessels"] {
         assert!(!store.join(group).exists(), "{group}");
+    }
+}
+
+/// `result.zarr` holds the fixed properties the solvers used, per canonical cell or vertex: the
+/// lobule toy with a porosity which is a table over its zonation map and the tracer at 1 mM at
+/// the start: its amount at time 0, `int phi`, is the sum over the cells of `mesh.volume` times
+/// `sucrose.porosity` (the cell mean of the porosity at the quadrature points, the values the
+/// solver integrated); the map `zonation` at every vertex within its range; the principal
+/// permeabilities, across `k_across` and along between `k_along` and `k_across`. The cells of the
+/// channel add up to its 1000 x 40 um, its isotropic permeability 1 um^2 both ways.
+#[test]
+fn run_writes_the_properties() {
+    let dir = scratch("run_writes_the_properties");
+    let study = variant(&lobule_study(), &dir, "zonated", |doc| {
+        doc["fields"][0]["initial"] = Value::from(1.0);
+        doc["fields"][0]["porosity"] =
+            serde_json::json!({"map": "zonation", "points": [[0.0, 0.1], [1.0, 0.3]]});
+    });
+    let out = dir.join("out");
+    assert_success(&slidesim(&args(&study, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let names: Vec<&str> = data.properties.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "mesh.volume",
+            "zonation",
+            "sucrose.porosity",
+            "perfusion.permeability_along",
+            "perfusion.permeability_across"
+        ]
+    );
+    let (n, v) = (data.mesh.cell_count(), data.mesh.vertex_count());
+    for p in &data.properties {
+        let expected = match p.location {
+            simulation::Location::Cell => n,
+            simulation::Location::Point => v,
+        };
+        assert_eq!(p.values.len(), expected, "{}", p.name);
+        assert!(
+            !p.description.is_empty() && !p.units.is_empty(),
+            "{}",
+            p.name
+        );
+    }
+    let volume = property(&data, "mesh.volume");
+    assert_eq!(volume.units, "um^2");
+    let porosity = property(&data, "sucrose.porosity");
+    let range = simulation::extent;
+    let [low, high] = range(&porosity.values);
+    assert!(
+        low >= 0.1 - 1e-15 && high <= 0.3 + 1e-15 && high > low,
+        "{low} to {high}"
+    );
+    let amount: f64 = (volume.values.iter().zip(&porosity.values))
+        .map(|(a, p)| a * p)
+        .sum();
+    let total_mass = numbers(&summary_json(&out)["fields"]["sucrose"]["total_mass"])[0];
+    let difference = (amount - total_mass).abs() / total_mass;
+    assert!(
+        difference < 1e-12,
+        "{amount} against {total_mass}: {difference:e}"
+    );
+    let zonation = property(&data, "zonation");
+    assert_eq!(zonation.location, simulation::Location::Point);
+    let [low, high] = range(&zonation.values);
+    assert!(low >= 0.0 && high <= 1.0 && high > low, "{low} to {high}");
+    assert!(zonation.values.iter().all(|z| z.is_finite()));
+    let along = property(&data, "perfusion.permeability_along");
+    let across = property(&data, "perfusion.permeability_across");
+    assert!(across.values.iter().all(|&k| (k - 0.0175).abs() < 1e-15));
+    let [low, high] = range(&along.values);
+    assert!(
+        low >= 0.0156 - 1e-15 && high <= 0.0175 + 1e-15,
+        "{low} to {high}"
+    );
+    assert!(along.values.iter().any(|&k| k < 0.017));
+
+    let channel = variant(&channel_study(), &dir, "channel", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"] = serde_json::json!({"end": 5.0, "dt": 5.0, "adaptive": false,
+                                         "outputs": [0.0, 5.0]});
+    });
+    let out = dir.join("channel");
+    assert_success(&slidesim(&args(&channel, &out, &[])));
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let area: f64 = property(&data, "mesh.volume").values.iter().sum();
+    assert!((area - 40000.0).abs() < 1e-12 * 40000.0, "{area}");
+    for name in ["along", "across"] {
+        let k = property(&data, &format!("perfusion.permeability_{name}"));
+        assert!(k.values.iter().all(|&k| (k - 1.0).abs() < 1e-14), "{name}");
     }
 }
 

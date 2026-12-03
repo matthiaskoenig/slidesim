@@ -26,6 +26,12 @@
 //!
 //! Each array of `flow` and `vessels` but `vessels/tree` has the attribute `units`.
 //!
+//! The group `properties` holds the fixed properties per canonical cell or vertex
+//! ([`Property`], see [`crate::properties`]), `properties/<name>` (f64, `[N]` or `[V]`) with the
+//! attributes `units`, `description` and `location` (`cell` or `point`); the attribute `names` of
+//! the group lists them in order, since a reader over HTTP cannot list a group. Every store has
+//! it (`mesh.volume` is always there).
+//!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
 //!   on. The study's path is an argument of [`ResultWriter::create`] (a [`Simulation`] holds the
@@ -76,6 +82,7 @@ use zarrs::filesystem::FilesystemStore;
 #[cfg(not(target_os = "wasi"))]
 use zarrs::group::{Group, GroupBuilder};
 
+use crate::properties::{self, LocalProperty, Location, Property};
 use crate::raster::Raster;
 use crate::{OnEveryProcess, Simulation};
 
@@ -234,6 +241,9 @@ pub struct ResultData {
     pub flow: Option<FlowData>,
     /// `vessels/*`, if the store has the group `vessels`.
     pub vessels: Option<VesselData>,
+    /// `properties/<name>` of each name of the attribute `names` of the group `properties`, in
+    /// its order; empty without the group.
+    pub properties: Vec<Property>,
 }
 
 /// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
@@ -324,7 +334,8 @@ impl VesselData {
 /// What `result/2` holds of a simulation apart from the values of its output times, on process 0:
 /// the root attributes before the first output time (`written` 0), the canonical finest mesh,
 /// the element ids of the cells (`cells/element`), the raster of `result.raster` (if any), the
-/// steady flow (if the study has perfusion) and the vessel trees (of a `vessels` scene).
+/// steady flow (if the study has perfusion), the vessel trees (of a `vessels` scene) and the fixed
+/// properties.
 /// [`ResultWriter`] writes it into the store; the browser build serves it from memory.
 #[derive(Debug, Clone)]
 pub struct ResultLayout {
@@ -334,6 +345,7 @@ pub struct ResultLayout {
     pub raster: Option<Raster>,
     pub flow: Option<FlowData>,
     pub vessels: Option<VesselData>,
+    pub properties: Vec<Property>,
 }
 
 impl ResultLayout {
@@ -365,6 +377,7 @@ impl ResultLayout {
             Some(flow) => Some(gather_flow(simulation.mesh(), flow)?),
             None => None,
         };
+        let local = gather_properties(simulation.mesh(), simulation.local_properties())?;
         let file_name = |path: &Path| {
             path.file_name().map_or_else(
                 || path.display().to_string(),
@@ -420,6 +433,9 @@ impl ResultLayout {
                             "a velocity per canonical cell"
                         );
                     }
+                    let mut properties = vec![properties::volume(&canonical)];
+                    properties.extend(properties::mesh_porosity(simulation.mesh(), &canonical));
+                    properties.extend(local.into_iter().flatten());
                     ResultLayout {
                         meta,
                         canonical,
@@ -427,6 +443,7 @@ impl ResultLayout {
                         raster,
                         flow: flow.flatten(),
                         vessels: VesselData::of(simulation.mesh()),
+                        properties,
                     }
                 }))
             }
@@ -543,6 +560,37 @@ fn gather_flow(mesh: &mesh::Mesh, flow: &pde::Flow) -> Result<Option<FlowData>> 
         .map(|(pressure, (_, velocity))| FlowData { pressure, velocity }))
 }
 
+/// The local properties `local` of the finest level of `mesh` gathered on process 0 in the order
+/// of the canonical mesh, the cells by their fine element ids: `Some` on process 0, `None` on the
+/// others. Collective.
+fn gather_properties(mesh: &mesh::Mesh, local: &[LocalProperty]) -> Result<Option<Vec<Property>>> {
+    let level = mesh.levels().len() - 1;
+    let mut gathered = Vec::with_capacity(local.len());
+    for property in local {
+        let values = match property.location {
+            Location::Point => mesh
+                .gather_vertex_values(&property.values)
+                .map_err(mesh_error)?,
+            Location::Cell => {
+                let ids: Vec<u64> = (0..property.values.len())
+                    .map(|cell| mesh.fine_element_id(level, cell))
+                    .collect();
+                mesh.gather_element_values(&ids, &property.values, 1)
+                    .map_err(mesh_error)?
+                    .map(|(_, values)| values)
+            }
+        };
+        gathered.push(values.map(|values| Property {
+            name: property.name.clone(),
+            units: property.units.clone(),
+            description: property.description.clone(),
+            location: property.location,
+            values,
+        }));
+    }
+    Ok(gathered.into_iter().collect())
+}
+
 /// An error of the writer of the message `message`, which every process has.
 #[cfg(not(target_os = "wasi"))]
 fn cannot_write(message: String) -> anyhow::Error {
@@ -563,6 +611,7 @@ impl Store {
             raster,
             flow,
             vessels,
+            properties,
         } = layout;
         let canonical = &canonical;
         if dir.is_dir() {
@@ -605,6 +654,7 @@ impl Store {
             .chain(raster.is_some().then_some("/raster"))
             .chain(flow.is_some().then_some("/flow"))
             .chain(vessels.is_some().then_some("/vessels"))
+            .chain((!properties.is_empty()).then_some("/properties"))
         {
             GroupBuilder::new()
                 .build(storage.clone(), group)?
@@ -708,6 +758,32 @@ impl Store {
                 serde_json::json!({ "trees": vessels.trees }),
             )?
             .store_chunk_opt(&[0], vessels.tree.as_slice(), options)?;
+        }
+        if !properties.is_empty() {
+            let names: Vec<&str> = properties.iter().map(|p| p.name.as_str()).collect();
+            let mut group = GroupBuilder::new().build(storage.clone(), "/properties")?;
+            group
+                .attributes_mut()
+                .insert("names".to_string(), serde_json::json!(names));
+            group.store_metadata()?;
+            for property in &properties {
+                let length = match property.location {
+                    Location::Cell => n,
+                    Location::Point => v,
+                };
+                described_array(
+                    &storage,
+                    &format!("/properties/{}", property.name),
+                    vec![length],
+                    data_type::float64(),
+                    serde_json::json!({
+                        "units": property.units,
+                        "description": property.description,
+                        "location": property.location.as_str(),
+                    }),
+                )?
+                .store_chunk_opt(&[0], property.values.as_slice(), options)?;
+            }
         }
         let c = store.cell_elements.len() as u64;
         let elements = whole(&storage, "/cells/element", vec![c], data_type::uint64())?;
@@ -1155,6 +1231,44 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
     } else {
         None
     };
+    let properties = if group("properties") {
+        let names: Vec<String> = Group::open(storage.clone(), "/properties")?
+            .attributes()
+            .get("names")
+            .and_then(|names| serde_json::from_value(names.clone()).ok())
+            .ok_or_else(|| anyhow!("the group properties has no attribute names, a list"))?;
+        names
+            .into_iter()
+            .map(|name| {
+                let path = format!("/properties/{name}");
+                let array = Array::open(storage.clone(), &path)
+                    .with_context(|| format!("cannot open the array {path}"))?;
+                let text = |key: &str| {
+                    array
+                        .attributes()
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow!("the array {path} has no text attribute {key}"))
+                };
+                let location = Location::from_name(&text("location")?)
+                    .ok_or_else(|| anyhow!("the array {path} is neither at a cell nor a point"))?;
+                let length = match location {
+                    Location::Cell => n,
+                    Location::Point => v,
+                };
+                Ok(Property {
+                    units: text("units")?,
+                    description: text("description")?,
+                    values: read_all(&storage, &path, &[length])?,
+                    location,
+                    name,
+                })
+            })
+            .collect::<Result<_>>()?
+    } else {
+        Vec::new()
+    };
     Ok(ResultData {
         meta,
         time,
@@ -1172,6 +1286,7 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         rasters,
         flow,
         vessels,
+        properties,
     })
 }
 

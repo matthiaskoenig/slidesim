@@ -18,7 +18,8 @@
 //!   field, the pressure and the velocity of the flow) relative to the largest magnitude in it,
 //!   over both sides, with one deviation per array, the largest, at its index. NaN (an output
 //!   time not written) must be NaN on both sides. The flow and the vessel trees must be there in
-//!   both or in neither, the vessel trees the same exactly.
+//!   both or in neither, the vessel trees the same exactly; the properties the same names, units,
+//!   descriptions and locations, their values compared as the arrays of values.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -133,6 +134,20 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
         }
         (None, None) => {}
         _ => out.push(mismatch("flow", "in one of the results only")),
+    }
+    let names =
+        |r: &ResultData| -> Vec<String> { r.properties.iter().map(|p| p.name.clone()).collect() };
+    if names(a) == names(b) {
+        for (x, y) in a.properties.iter().zip(&b.properties) {
+            let path = format!("properties/{}", x.name);
+            if (&x.units, &x.description, x.location) != (&y.units, &y.description, y.location) {
+                out.push(mismatch(&path, "other units, description or location"));
+            }
+            compare_arrays(&path, &x.values, &y.values, &[x.values.len()], &mut out);
+        }
+    } else {
+        let what = format!("{:?} against {:?}", names(a), names(b));
+        out.push(mismatch("properties", &what));
     }
     match (&a.vessels, &b.vessels) {
         (Some(x), Some(y)) if x == y => {}
@@ -500,6 +515,7 @@ mod tests {
             rasters: Vec::new(),
             flow: None,
             vessels: None,
+            properties: Vec::new(),
         }
     }
 

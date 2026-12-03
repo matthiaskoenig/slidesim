@@ -1458,6 +1458,33 @@ fn cell_fluxes_sum_to_zero_3d() {
     assert_cells_conserve(&mesh, &flow);
 }
 
+/// The principal permeabilities of the anisotropic flow on tetrahedra in every cell
+/// ([`Flow::cell_permeability`]): along the constant gradient `g = (1, 0.5, 0.25)` of its direction
+/// map `k_across + (k_along - k_across) |g|^2 / (|g|^2 + g0^2)`, across it `k_across`; those of
+/// the isotropic uniform flow both `k`.
+#[test]
+fn principal_permeabilities_per_cell() {
+    let p = Petsc::init(&[]).unwrap();
+    let (mesh, flow) = anisotropic_flow_3d(&p, &LEFT_TO_RIGHT);
+    let g2: f64 = 1.0 + 0.25 + 0.0625;
+    let along = 1.0 + 2.0 * g2 / (g2 + G0_3D * G0_3D);
+    let cells = mesh.finest().height_stratum(0).unwrap().len();
+    assert_eq!(flow.cell_permeability().len(), cells);
+    for k in flow.cell_permeability() {
+        assert!(
+            (k[0] - along).abs() < 1e-12 && (k[1] - 1.0).abs() < 1e-12,
+            "{k:?}"
+        );
+    }
+    let (_, flow) = uniform(&p);
+    for k in flow.cell_permeability() {
+        assert!(
+            (k[0] - 2.0).abs() < 1e-12 && (k[1] - 2.0).abs() < 1e-12,
+            "{k:?}"
+        );
+    }
+}
+
 /// The facet fluxes through each pressure tag of the anisotropic flow on tetrahedra add up to its
 /// flow from the residual ([`Flow::tag_flows`]).
 #[test]

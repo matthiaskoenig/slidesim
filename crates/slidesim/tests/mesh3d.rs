@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use common::{
     assert_stored_flow, assert_success, balances, max_balance_difference, max_relative_difference,
-    mesh_args, minima, numbers, relative_difference, residual, slidesim, slidesim_parallel,
-    summary, summary_json, variant, vtu_array, vtu_names,
+    mesh_args, minima, numbers, property, relative_difference, residual, slidesim,
+    slidesim_parallel, summary, summary_json, variant, vtu_array, vtu_names,
 };
 use serde_json::Value;
 
@@ -263,7 +263,20 @@ fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     }
     assert_eq!(number_of_cells(&out.join("tracer_2.vtu")), tetrahedra);
     assert_result_3d(&out, tetrahedra, 3);
-    assert_stored_flow(&out);
+    let data = assert_stored_flow(&out);
+    // The zonation of the generated lobules at the vertices: 0 on the portal walls, 1 on the
+    // central walls.
+    let zonation = property(&data, "zonation");
+    for (wall, value) in [("portal_wall", 0.0), ("central_wall", 1.0)] {
+        let tag = data.mesh.tags.iter().find(|t| t.name == wall).unwrap();
+        let largest = (tag.facets.iter())
+            .map(|&v| (zonation.values[v as usize] - value).abs())
+            .fold(0.0, f64::max);
+        eprintln!("zonation on {wall}: at most {largest:e} from {value}");
+        // The walls of the mesh lie within the mesher's tolerance of the analytic ones.
+        assert!(largest < 0.01, "{wall}: {largest}");
+    }
+    assert_eq!(property(&data, "mesh.volume").units, "um^3");
     let header = String::from_utf8_lossy(&std::fs::read(out.join("velocity.vtu")).unwrap())
         .split("<AppendedData")
         .next()
@@ -655,7 +668,10 @@ fn run_writes_the_vessel_trees_of_a_vessels_scene() {
     run(mesh_args(&scene_path, &meshed));
 
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
-    let vessels = data.vessels.expect("the vessel trees of a vessels scene");
+    let vessels = data
+        .vessels
+        .as_ref()
+        .expect("the vessel trees of a vessels scene");
     let vtp = meshed.join("vessels.vtp");
     let positions = ascii_array(&vtp, "Position");
     let n = positions.len() / 6;
@@ -684,6 +700,39 @@ fn run_writes_the_vessel_trees_of_a_vessels_scene() {
     // `vessels.vtp` numbers the trees A, P, V, B from 0, the order of `trees` here.
     let tree: Vec<u8> = ascii_array(&vtp, "tree").iter().map(|&t| t as u8).collect();
     assert_eq!(vessels.tree, tree);
+    // The porosity of the lumina the cutoff left in the tissue, per coarse element as the mesh's
+    // cells.vtu has it, and the cells filling the block.
+    let porosity = ascii_array(&meshed.join("cells.vtu"), "porosity");
+    assert_eq!(property(&data, "mesh.porosity").values, porosity);
+    assert!(porosity.iter().any(|&p| p < 1.0));
+    // The volume of each tetrahedron of the mesh of `slidesim mesh`, in the order of the coarse
+    // elements (no refinement), as the run has it.
+    let mesh_json = read_json(&meshed.join("mesh.json"));
+    let point = |v: &Value| -> [f64; 3] { std::array::from_fn(|k| v[k].as_f64().unwrap()) };
+    let vertices: Vec<[f64; 3]> = mesh_json["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(point)
+        .collect();
+    let volumes: Vec<f64> = (mesh_json["tetrahedra"].as_array().unwrap().iter())
+        .map(|t| {
+            let [a, b, c, d] = std::array::from_fn(|k| vertices[t[k].as_u64().unwrap() as usize]);
+            let e = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v, w) = (e(b), e(c), e(d));
+            let cross = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            (cross[0] * w[0] + cross[1] * w[1] + cross[2] * w[2]).abs() / 6.0
+        })
+        .collect();
+    let d = relative_difference(&property(&data, "mesh.volume").values, &volumes);
+    assert!(
+        d < 1e-12,
+        "mesh.volume against the tetrahedra of mesh.json: {d:e}"
+    );
     for letter in 0..4 {
         assert!(
             vessels.tree.contains(&letter),

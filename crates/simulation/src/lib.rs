@@ -56,6 +56,7 @@ pub mod compare;
 mod coupled;
 mod inputs;
 mod phases;
+pub mod properties;
 pub mod raster;
 mod result;
 mod solver_counts;
@@ -86,6 +87,7 @@ use crate::coupled::Coupled;
 pub use crate::coupled::{Limits as DrivenLimits, set_limits as set_driven_limits};
 pub use crate::inputs::Inputs;
 use crate::phases::Phases;
+pub use crate::properties::{Location, Property};
 #[cfg(not(target_os = "wasi"))]
 pub use crate::result::{Extents, RESULT_STORE, ResultData, ResultWriter, read_result};
 pub use crate::result::{FlowData, ResultLayout, VesselData, extent};
@@ -222,6 +224,8 @@ pub struct Simulation<'p> {
     coupled: Option<Coupled>,
     problems: Vec<Problem>,
     flow: Option<Flow>,
+    /// The fixed properties of the result on this process, before the gather.
+    properties: Vec<properties::LocalProperty>,
     mesh: Mesh,
     _model: Option<CellModel>,
     study: Study,
@@ -333,6 +337,21 @@ impl<'p> Simulation<'p> {
             )?),
             _ => None,
         };
+        let properties = gather_errors(
+            &comm,
+            lobule_zonation(&scene, &maps).and_then(|zonation| {
+                properties::local_properties(
+                    &study,
+                    &scene,
+                    &mesh,
+                    &maps,
+                    zonation.as_ref(),
+                    &problems,
+                    flow.as_ref(),
+                )
+            }),
+            "cannot evaluate the properties of the result",
+        )?;
         phases.end("setup")?;
         // The loosest tolerance of the fields: PETSc options may set one per field.
         let mut linear_rtol = 0.0_f64;
@@ -366,6 +385,7 @@ impl<'p> Simulation<'p> {
             coupled,
             problems,
             flow,
+            properties,
             mesh,
             _model: model,
             study,
@@ -567,6 +587,11 @@ impl<'p> Simulation<'p> {
     /// The steady Darcy flow of the study's `perfusion`; `None` without one.
     pub fn flow(&self) -> Option<&Flow> {
         self.flow.as_ref()
+    }
+
+    /// The fixed properties on this process ([`properties`]), which [`ResultLayout::new`] gathers.
+    pub(crate) fn local_properties(&self) -> &[properties::LocalProperty] {
+        &self.properties
     }
 
     /// The ids of the fields, in the order of the study.
@@ -813,6 +838,28 @@ fn read_maps(comm: &Comm, study: &Study, scene: &Scene, mesh: &Mesh) -> Result<M
         Ok(_) => Err(anyhow::anyhow!("another process cannot read a map")
             .context(OnEveryProcess("cannot read the maps"))),
         Err(e) => Err(e.context(OnEveryProcess("cannot read the maps"))),
+    }
+}
+
+/// The zonation map of a `lobules` scene which `maps` does not hold (the study does not use it),
+/// for the properties of the result; `None` for another scene or one whose map `maps` holds.
+fn lobule_zonation(scene: &Scene, maps: &Maps) -> Result<Option<VertexMap>> {
+    match &scene.mesh {
+        MeshSource::Lobules(spec) if maps.get(&spec.zonation.map).is_err() => {
+            zonation_map(spec, scene.dimension).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `local` on every process: its value, or an error of every process with the context
+/// [`OnEveryProcess`] `what` if it failed on any. Collective.
+fn gather_errors<T>(comm: &Comm, local: Result<T>, what: &'static str) -> Result<T> {
+    let failed = comm.max_int(local.is_err().into())?;
+    match local {
+        Ok(value) if failed == 0 => Ok(value),
+        Ok(_) => Err(anyhow::anyhow!("another process failed").context(OnEveryProcess(what))),
+        Err(e) => Err(e.context(OnEveryProcess(what))),
     }
 }
 

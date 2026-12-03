@@ -482,3 +482,11 @@ pub fn assert_stored_flow(out: &Path) -> simulation::ResultData {
     );
     data
 }
+
+/// The property `name` of `data`, which it must have.
+pub fn property<'a>(data: &'a simulation::ResultData, name: &str) -> &'a simulation::Property {
+    data.properties
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("no property {name}"))
+}

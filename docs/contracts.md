@@ -368,6 +368,7 @@ written before 3D results) is refused by every reader: rerun the study.
 | `vessels/end` | f64 | `[n, 3]` | all | with `vessels/start`; the second node of each segment in um |
 | `vessels/radius` | f64 | `[n]` | all | with `vessels/start`; the radius of each segment in um |
 | `vessels/tree` | u8 | `[n]` | all | with `vessels/start`; the tree of each segment, an index into the attribute `trees` of this array |
+| `properties/<name>` | f64 | `[N]` or `[V]` | all | a fixed property per cell or per vertex; each name of the attribute `names` of the group `properties` |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
 undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
@@ -395,10 +396,10 @@ on. That order holds against a crash of the process: a store left by a run which
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
 
-The groups `flow` and `vessels` hold what does not change with time; `slidesim run` writes each
-once, with the mesh, before the first output time, and leaves it out when the run has none of it:
-a group which is absent means none (no flow, no vessel trees), and a reader asks for the group
-(its `zarr.json`) to know. No root attribute names them.
+The groups `flow`, `vessels` and `properties` hold what does not change with time; `slidesim run`
+writes each once, with the mesh, before the first output time, and leaves `flow` and `vessels` out
+when the run has none of it: a group which is absent means none (no flow, no vessel trees), and a
+reader asks for the group (its `zarr.json`) to know. No root attribute names them.
 
 `flow` is the steady Darcy perfusion of a study with `perfusion` (see [Perfusion](#perfusion)), in
 2D and 3D, in the order of the canonical mesh. `flow/pressure` is the P1 pressure at the
@@ -420,6 +421,22 @@ has the attribute `trees`, the letters of the trees which have segments in the o
 first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary); its values index
 that list. Process 0 meshes the scene and writes the trees, so they are the same on any number
 of processes.
+
+`properties` holds the fixed properties of the run per cell (`[N]`) or per vertex (`[V]`) of the
+canonical mesh, the values the solvers used. Every store has it. Its attribute `names` lists them
+in order (a reader over HTTP cannot list a group); each array has the attributes `units`,
+`description` and `location` (`cell` or `point`). The names:
+
+| Name | Location | Units | When |
+| --- | --- | --- | --- |
+| `mesh.volume` | cell | um^2 (2D), um^3 (3D) | always: the area or volume of the cell |
+| `mesh.porosity` | cell | 1 | a `vessels` scene: the fraction of the coarse element outside the vessel lumina the radius cutoff left in the tissue (the `porosity` of `cells.vtu` of `slidesim mesh`); the solvers do not use it |
+| `<map id>` | point | the map's | each map of the scene the study uses, and the zonation map of a `lobules` scene (0 at the portal, 1 at the central walls) whether used or not; NaN where a raster map has no value |
+| `<field>.<coefficient>` | cell | of the coefficient | each `diffusion` (um^2/s), `decay` (1/s), `source` (mM/s) or `porosity` (1) of a field which is a table over a map: its mean over the cell, from its values at the quadrature points; a constant is in the study |
+| `perfusion.permeability_along`, `perfusion.permeability_across` | cell | um^2 | a study with `perfusion`: the principal permeabilities of `K`, along the direction of the direction map (`k_across + w (k_along - k_across)`) and across it (`k_across`), their means over the cell |
+
+A map id has no `.`, so a map never shadows another property. The parameters of the cells per
+element are the cell values `cells/<name>`, not repeated here.
 
 The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
 pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the
