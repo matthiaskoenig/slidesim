@@ -114,14 +114,14 @@ describe('gridFor', () => {
   })
 
   it('a small mesh: the floor, far below the budget, whatever the panels', () => {
-    // the fixture's box of 8^3 cubes: 3,072 tetrahedra, 128^3 voxels (16 MiB) rather than 293^3
+    // the fixture's box of 8^3 cubes: 3,072 tetrahedra, 203^3 voxels (64 MiB) rather than 293^3
     // (192 MiB)
     const box = boxOf(L, L, L)
-    expect(MIN_VOXELS).toBe(128 ** 3)
+    expect(MIN_VOXELS).toBe(2 ** 23)
     for (let panels = 1; panels <= 4; panels++) {
-      expect(gridFor(box, 3072, VOLUME_BUDGET, panels)).toEqual([128, 128, 128])
+      expect(gridFor(box, 3072, VOLUME_BUDGET, panels)).toEqual([203, 203, 203])
     }
-    expect(volumeBytes([128, 128, 128])).toBe(16 * MiB)
+    expect(volumeBytes([203, 203, 203])).toBeLessThan(64 * MiB)
     // the floor follows the aspect too
     const slab = gridFor(boxOf(1000, 1000, 75), 3072, VOLUME_BUDGET)
     const voxels = slab[0] * slab[1] * slab[2]
@@ -134,9 +134,23 @@ describe('gridFor', () => {
     ])
   })
 
+  it('the live 75 um slab: voxels of 1.4 um, 53 across its height', () => {
+    // its 32,035 tetrahedra take the floor; its box, a hexagon of 300 um radius 75 um high
+    const box = boxOf(600, 519.6, 75)
+    const grid = gridFor(box, 32_035, VOLUME_BUDGET)
+    const voxels = grid[0] * grid[1] * grid[2]
+    expect(voxels).toBeLessThanOrEqual(MIN_VOXELS)
+    expect(voxels).toBeGreaterThan(0.97 * MIN_VOXELS)
+    const edges = voxelOf(box, grid)
+    expect(Math.max(...edges)).toBeLessThan(1.45)
+    expect(Math.max(...edges) / Math.min(...edges)).toBeLessThan(1.05)
+    expect(grid[2]).toBeGreaterThanOrEqual(53)
+  })
+
   it('a mesh between: voxels in proportion to its tetrahedra', () => {
-    // the 3D example of the docs: 130,505 tetrahedra, 64 voxels each (8.4 M, 64 MiB)
-    for (const tetrahedra of [130_505, 2 * 130_505]) {
+    // twice and three times the 3D example of the docs (130,505 tetrahedra, at the floor itself):
+    // 64 voxels each (16.7 M and 25.1 M)
+    for (const tetrahedra of [2 * 130_505, 3 * 130_505]) {
       const grid = gridFor(boxOf(L, L, L), tetrahedra, VOLUME_BUDGET)
       const voxels = grid[0] * grid[1] * grid[2]
       expect(voxels).toBeLessThanOrEqual(VOXELS_PER_TETRAHEDRON * tetrahedra)
@@ -144,6 +158,7 @@ describe('gridFor', () => {
       expect(grid[0]).toBe(grid[2])
     }
     expect(volumeBytes(gridFor(boxOf(L, L, L), 130_505, VOLUME_BUDGET))).toBeLessThan(65 * MiB)
+    expect(volumeBytes(gridFor(boxOf(L, L, L), 2 * 130_505, VOLUME_BUDGET))).toBeLessThan(128 * MiB)
   })
 
   it('a large mesh: the whole budget', () => {

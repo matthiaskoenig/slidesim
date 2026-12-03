@@ -2594,7 +2594,7 @@ test.describe('the volume mode', () => {
 
   /**
    * Waits until every panel drew the volume mode, and nothing loads: the first frame of the mode
-   * waits for the grid, its tetrahedra found on the GPU (the grid sized by the mesh: 128^3 voxels
+   * waits for the grid, its tetrahedra found on the GPU (the grid sized by the mesh: 203^3 voxels
    * for the box), within the first frames' time (first-load.ts).
    */
   async function volumeDrawn(page: Page): Promise<void> {
@@ -2896,9 +2896,9 @@ test.describe('the volume mode', () => {
     await open3d(page, boxUrl, '&vars=S,P&mode=volume', scene3d('z:300'), ['field:S', 'field:P'])
     // the box's 3,072 tetrahedra: the floor's grid, far below the memory of the volume
     const grid = gridFor(BOX_BOUNDS, BOX.cells.length / 4, VOLUME_BUDGET, 2)
-    expect(grid).toEqual([128, 128, 128])
+    expect(grid).toEqual([203, 203, 203])
     await expect.poll(() => grids(page)).toEqual([{ grid, panels: 2, bytes: volumeBytes(grid, 2) }])
-    expect(volumeBytes(grid, 2)).toBeLessThan((VOLUME_BUDGET - TARGET_MARGIN) / 4)
+    expect(volumeBytes(grid, 2)).toBeLessThan(0.55 * (VOLUME_BUDGET - TARGET_MARGIN))
     for (const panel of [0, 1]) expect(covered(await shot3d(page, panel))).toBeGreaterThan(0.1)
     const before = await made(page)
     // P gone: the same grid serves S alone, kept rather than made again

@@ -1656,9 +1656,9 @@ test.describe('the 3D renderer: the volume', () => {
 
   test('the cloud is as dense on the grid of two panels', async ({ page }) => {
     // a budget which holds the floor's grid for one panel but not for two
-    const budget = TARGET_MARGIN + 12 * 1_500_000
-    expect(gridFor(BOX, N, budget, 1)).toEqual([128, 128, 128])
-    expect(gridFor(BOX, N, budget, 2)[0]).toBeLessThan(128)
+    const budget = TARGET_MARGIN + 12 * 6_000_000
+    expect(gridFor(BOX, N, budget, 1)).toEqual([203, 203, 203])
+    expect(gridFor(BOX, N, budget, 2)[0]).toBeLessThan(203)
     await open(page, url, `?volumeBudget=${String(budget)}`)
     await values(page, 'nodal', nodal(fxyz))
     await clip(page, { axis: 2, position: L / 2 }, OFF)

@@ -71,10 +71,13 @@ export function volumeBytes(grid: readonly [number, number, number], panels = 1)
 }
 
 /**
- * The fewest voxels of a grid (within the budget): 128^3, so that the silhouette and the cut of a
- * coarse mesh's cloud stay smooth.
+ * The fewest voxels of a grid (within the budget): 2^23, 203^3 for a cube (64 MiB for one panel),
+ * so that the border of a coarse mesh's cloud, which fades out over a voxel, stays sharp at the
+ * view which fits it: the live 75 um slab (32,035 tetrahedra, 600 x 520 x 75 um) gets voxels of
+ * 1.4 um, about a device pixel at 1280 px, where 128^3 gave 2.2 um and a wider, grainy fade at
+ * its outer walls.
  */
-export const MIN_VOXELS = 2 ** 21
+export const MIN_VOXELS = 2 ** 23
 /**
  * The voxels of a grid per tetrahedron of its mesh, above `MIN_VOXELS` and within the budget: 64,
  * a voxel's edge about an eighth of a tetrahedron's of the mean size, so that the finer

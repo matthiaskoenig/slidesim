@@ -107,7 +107,7 @@ describe('the grid of a mesh shared by its panels', () => {
     const [a, b] = [member(), member()]
     const leaveA = joinVolume(device, mesh, small, undefined, a.is)
     await settled()
-    expect(made.map((m) => m.grid)).toEqual([[128, 128, 128]])
+    expect(made.map((m) => m.grid)).toEqual([[203, 203, 203]])
     // a second panel: the same grid serves both, given to it, nothing made or destroyed
     const leaveB = joinVolume(device, mesh, small, undefined, b.is)
     await settled()
