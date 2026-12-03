@@ -1,10 +1,10 @@
 //! Tests of `result/2`, the store `result.zarr` of a run ([`ResultWriter`], [`read_result`]): the
 //! mesh is the canonical mesh (triangles or tetrahedra, the tags of the cells and of the facets),
 //! every field and cell value at every output time is the value the simulation had, bitwise,
-//! with its extent, each output time is a chunk of its own, the root attributes are a valid
-//! `ResultMeta`, a run on 2 or 3 processes writes the same store, and an unfinished run is
-//! marked as such. nextest runs each test in its own process, so every test initializes PETSc
-//! once; `result_is_partition_independent` runs itself again under `mpiexec`.
+//! with its extent, the steady flow is there, each output time is a chunk of its own, the root
+//! attributes are a valid `ResultMeta`, a run on 2 or 3 processes writes the same store, and an
+//! unfinished run is marked as such. nextest runs each test in its own process, so every test
+//! initializes PETSc once; `result_is_partition_independent` runs itself again under `mpiexec`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -209,6 +209,16 @@ fn result_round_trip() {
     }
     let names: Vec<&str> = data.cells.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, meta.cell_values);
+    // The study has perfusion.
+    let flow = data.flow.expect("the flow");
+    assert_eq!(flow.pressure.len(), n);
+    assert_eq!(flow.velocity.len(), 2 * data.mesh.cell_count());
+    assert!(
+        flow.pressure
+            .iter()
+            .chain(&flow.velocity)
+            .all(|x| x.is_finite())
+    );
 }
 
 /// The root attributes of the store are a valid `ResultMeta`: by the committed schema
@@ -563,6 +573,15 @@ fn compare(one: &ResultData, many: &ResultData, ranks: usize) {
     {
         let d = relative(a, b);
         assert!(d < 1e-10, "extent of {name} on {ranks} processes: {d:e}");
+    }
+    let (a, b) = (one.flow.as_ref().unwrap(), many.flow.as_ref().unwrap());
+    for (name, a, b) in [
+        ("flow/pressure", &a.pressure, &b.pressure),
+        ("flow/velocity", &a.velocity, &b.velocity),
+    ] {
+        let d = relative(a, b);
+        assert!(d < 1e-10, "{name} on {ranks} processes: {d:e}");
+        differences.push(format!("{name} {d:.1e}"));
     }
     assert_eq!(one.rasters.len(), one.fields.len());
     for ((id, a), (_, b)) in one.rasters.iter().zip(&many.rasters) {

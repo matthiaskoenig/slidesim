@@ -343,7 +343,8 @@ The linked fields and the maps named by `parameters` must exist (checked with th
 
 What a viewer reads from a run: the Zarr v3 store `result.zarr` (zstd compression) of a 2D or a
 3D mesh. Its root attributes are the `ResultMeta` JSON (schema `schemas/result-2.schema.json`,
-checked by `ResultMeta::check`). Units: length um, time s, concentration mM. `dim` below is the
+checked by `ResultMeta::check`). Units: length um, time s, concentration mM, pressure Pa,
+velocity um/s. `dim` below is the
 `dimension` of the attributes: 2 (triangles) or 3 (tetrahedra). A store of `result/1` (2D only,
 written before 3D results) is refused by every reader: rerun the study.
 
@@ -361,6 +362,8 @@ written before 3D results) is refused by every reader: rerun the study.
 | `extents/fields/<id>` | f64 | `[T, 2]` | `[T, 2]` | the smallest and the largest finite value of `fields/<id>` per output time |
 | `extents/cells/<value>` | f64 | `[T, 2]` | `[T, 2]` | the same of `cells/<value>` |
 | `raster/<field>/<level>` | f32 | `[T, rows, cols]` | `[1, 256, 256]` | optional, 2D only; NaN outside the mesh; level k+1 is the mean of the valid pixels of 2 x 2 of level k |
+| `flow/pressure` | f64 | `[V]` | all | optional: a study with `perfusion`; the steady pressure in Pa at each vertex |
+| `flow/velocity` | f64 | `[N, dim]` | all | optional, with `flow/pressure`; the mean of the conservative Darcy velocity over each cell in um/s |
 
 Element ids are partition independent: `Mesh::element_ids` numbers the coarse cells of the
 undistributed mesh, the id of a finest cell is `(coarse << (dim * level)) | child bits`. The
@@ -387,6 +390,21 @@ root attributes replace the old ones by a rename), so a viewer may read a store 
 on. That order holds against a crash of the process: a store left by a run which ended early is
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
+
+The group `flow` holds what does not change with time; `slidesim run` writes it once, with the
+mesh, before the first output time, and leaves it out when the run has none: a group which is
+absent means none (no flow), and a reader asks for the group (its `zarr.json`) to know. No root
+attribute names it.
+
+`flow` is the steady Darcy perfusion of a study with `perfusion` (see [Perfusion](#perfusion)), in
+2D and 3D, in the order of the canonical mesh. `flow/pressure` is the P1 pressure at the
+vertices, the Dirichlet values of the pressure tags included: the values of `pressure.vtu`.
+`flow/velocity` is, per cell, the mean of the conservative velocity the transport is carried by
+(the lowest-order Raviart-Thomas field of the equilibrated facet fluxes), which is its value at
+the centroid of the cell; not the nodal projection of `velocity.vtu`. Both are gathered as the
+fields are, so a run on any number of processes writes them within the tolerance of the pressure
+solve (1e-10 relative to the largest value). Each array has the attribute `units` (`Pa` and
+`um/s`).
 
 The raster pyramid (`result.raster` of the study) frames the results for a slide image. Its
 pixels are placed by their corner (`origin_um` is the corner of pixel (0, 0)), unlike the

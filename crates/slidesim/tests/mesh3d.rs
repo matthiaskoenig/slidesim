@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use common::{
-    assert_success, balances, max_balance_difference, max_relative_difference, mesh_args, minima,
-    numbers, residual, slidesim, slidesim_parallel, summary, summary_json, variant, vtu_array,
-    vtu_names,
+    assert_stored_flow, assert_success, balances, max_balance_difference, max_relative_difference,
+    mesh_args, minima, numbers, relative_difference, residual, slidesim, slidesim_parallel,
+    summary, summary_json, variant, vtu_array, vtu_names,
 };
 use serde_json::Value;
 
@@ -263,6 +263,7 @@ fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     }
     assert_eq!(number_of_cells(&out.join("tracer_2.vtu")), tetrahedra);
     assert_result_3d(&out, tetrahedra, 3);
+    assert_stored_flow(&out);
     let header = String::from_utf8_lossy(&std::fs::read(out.join("velocity.vtu")).unwrap())
         .split("<AppendedData")
         .next()
@@ -346,12 +347,22 @@ fn two_ranks_match_one_3d() {
     assert!(total_mass < 1e-10, "{total_mass_1:?}\n{total_mass_2:?}");
     assert!(flow < 1e-10, "{flow}");
     assert!(balance < 1e-10, "{balance:e}");
+    // The stored flow, gathered from 2 processes, is that of one.
+    let one = assert_stored_flow(&serial).flow.unwrap();
+    let two = assert_stored_flow(&parallel).flow.unwrap();
+    let pressure = relative_difference(&one.pressure, &two.pressure);
+    let velocity = relative_difference(&one.velocity, &two.velocity);
+    eprintln!("stored flow, 2 processes against 1: pressure {pressure:e}, velocity {velocity:e}");
+    assert!(
+        pressure < 1e-10 && velocity < 1e-10,
+        "{pressure:e}, {velocity:e}"
+    );
 }
 
 /// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
-/// perfusion: exit code 0, the field at each output time, `result.zarr` and `summary.json` (no
-/// flow), the tracer not below zero, its amount growing, every interval
-/// balance closed to 1e-10 of its largest term.
+/// perfusion: exit code 0, the field at each output time, `result.zarr` (without `flow`) and
+/// `summary.json` (no flow), the tracer not below zero, its amount growing, every
+/// interval balance closed to 1e-10 of its largest term.
 #[test]
 fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
     let dir = scratch("run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary");
@@ -381,6 +392,10 @@ fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
         assert!(!out.join(file).exists(), "{file}");
     }
     assert_result_3d(&out, number_of_cells(&out.join("tracer_2.vtu")), 3);
+    let store = out.join(simulation::RESULT_STORE);
+    let data = simulation::read_result(&store).unwrap();
+    assert_eq!(data.flow, None);
+    assert!(!store.join("flow").exists());
     let summary = summary_json(&out);
     assert!(summary.get("perfusion").is_none(), "{summary}");
     assert_tracer(&out, &summary, 3);

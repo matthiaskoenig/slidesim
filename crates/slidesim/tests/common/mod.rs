@@ -450,3 +450,35 @@ pub fn max_relative_difference(a: &[f64], b: &[f64]) -> f64 {
         .map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()))
         .fold(0.0, f64::max)
 }
+
+/// The store `result.zarr` of the run in `out`, with its steady flow, which it must have:
+/// `flow/pressure` one value per canonical vertex, the pressure of `pressure.vtu` at the same
+/// place within 1e-12 relative (the same values, gathered into the canonical order), and
+/// `flow/velocity` `dim` finite components per canonical cell.
+pub fn assert_stored_flow(out: &Path) -> simulation::ResultData {
+    let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
+    let flow = data
+        .flow
+        .as_ref()
+        .expect("the flow of a study with perfusion");
+    let mesh = &data.mesh;
+    let dim = mesh.dimension;
+    assert_eq!(flow.pressure.len(), mesh.vertex_count());
+    assert_eq!(flow.velocity.len(), dim * mesh.cell_count());
+    assert!(flow.velocity.iter().all(|u| u.is_finite()));
+    let vtu = points_by_position(&out.join("pressure.vtu"), "pressure.Pa");
+    let expected: Vec<f64> = (0..mesh.vertex_count())
+        .map(|v| {
+            let x = mesh.vertex(v);
+            let key = [0, 1, 2].map(|c| (x.get(c).copied().unwrap_or(0.0) * 1e6).round() as i64);
+            let at = vtu.binary_search_by_key(&key, |p| p.0);
+            vtu[at.unwrap_or_else(|_| panic!("no point of pressure.vtu at {x:?}"))].1
+        })
+        .collect();
+    let difference = relative_difference(&flow.pressure, &expected);
+    assert!(
+        difference <= 1e-12,
+        "flow/pressure against pressure.vtu: {difference:e}"
+    );
+    data
+}

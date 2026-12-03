@@ -11,6 +11,12 @@
 //! `extents/cells/<value>`, one chunk `[T, 2]` for all times, rewritten whole at each output
 //! time), zstd compressed. The root attributes are the [`ResultMeta`].
 //!
+//! The group `flow` holds what does not change with time, written once when the store is made
+//! and absent when the run has none of it ([`FlowData`]): the steady Darcy perfusion of a study
+//! with `perfusion`, `flow/pressure` (Pa) at the canonical vertices, `[V]`, and `flow/velocity`
+//! (um/s), the mean of the conservative velocity over each canonical cell
+//! ([`pde::Flow::cell_velocity`]), `[N, dim]`. Each of its arrays has the attribute `units`.
+//!
 //! - `study` and `scene` are the file names of the study and its scene (the last component of
 //!   their paths, without directories): the store names no path of the machine it was written
 //!   on. The study's path is an argument of [`ResultWriter::create`] (a [`Simulation`] holds the
@@ -69,6 +75,14 @@ pub const RESULT_STORE: &str = "result.zarr";
 
 /// The units of every field.
 const FIELD_UNITS: &str = "mM";
+
+/// The units of `flow/pressure`.
+#[cfg(not(target_os = "wasi"))]
+const PRESSURE_UNITS: &str = "Pa";
+
+/// The units of `flow/velocity`.
+#[cfg(not(target_os = "wasi"))]
+const VELOCITY_UNITS: &str = "um/s";
 
 /// The zstd level of every array: fast, about as small as higher levels for these values.
 #[cfg(not(target_os = "wasi"))]
@@ -202,6 +216,8 @@ pub struct ResultData {
     /// `raster/<field>/<level>` of each field of `meta.fields` when `meta.raster` is set (else
     /// empty): the id and, per level, the `[T, rows, cols]` values, row by row.
     pub rasters: Vec<(String, Vec<Vec<f32>>)>,
+    /// `flow/*`, if the store has the group `flow`.
+    pub flow: Option<FlowData>,
 }
 
 /// `extents/fields/<id>` of each field of `meta.fields` and `extents/cells/<value>` of each name
@@ -223,9 +239,20 @@ pub fn extent(values: &[f64]) -> [f64; 2] {
         .fold([f64::NAN, f64::NAN], |[lo, hi], &v| [lo.min(v), hi.max(v)])
 }
 
+/// `flow/*`: the steady Darcy perfusion in the order of the canonical mesh (see the module).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowData {
+    /// `flow/pressure`: the pressure (Pa) at each canonical vertex, `[V]`.
+    pub pressure: Vec<f64>,
+    /// `flow/velocity`: the mean of the conservative velocity (um/s) over each canonical cell,
+    /// `[N, dim]` row by row.
+    pub velocity: Vec<f64>,
+}
+
 /// What `result/2` holds of a simulation apart from the values of its output times, on process 0:
 /// the root attributes before the first output time (`written` 0), the canonical finest mesh,
-/// the element ids of the cells (`cells/element`) and the raster of `result.raster` (if any).
+/// the element ids of the cells (`cells/element`), the raster of `result.raster` (if any) and the
+/// steady flow (if the study has perfusion).
 /// [`ResultWriter`] writes it into the store; the browser build serves it from memory.
 #[derive(Debug, Clone)]
 pub struct ResultLayout {
@@ -233,12 +260,13 @@ pub struct ResultLayout {
     pub canonical: CanonicalMesh,
     pub cell_elements: Vec<u64>,
     pub raster: Option<Raster>,
+    pub flow: Option<FlowData>,
 }
 
 impl ResultLayout {
     /// The layout of `simulation`, run from the study file `study` (only its file name is kept,
     /// see the module): `Some` on process 0, `None` on the others. Makes the canonical mesh,
-    /// which the gathers of the vertex values need first. Collective.
+    /// which the gathers of the vertex values need first, and gathers the flow. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, a
@@ -258,6 +286,11 @@ impl ResultLayout {
                 .map_err(mesh_error)?
                 .map(|(ids, _)| ids),
             None => Some(Vec::new()),
+        };
+        // `Some(None)` on the processes but 0 with a flow.
+        let flow = match simulation.flow() {
+            Some(flow) => Some(gather_flow(simulation.mesh(), flow)?),
+            None => None,
         };
         let file_name = |path: &Path| {
             path.file_name().map_or_else(
@@ -307,11 +340,19 @@ impl ResultLayout {
                         raster: raster.as_ref().map(Raster::meta),
                         slide: simulation.slide().cloned(),
                     };
+                    if let Some(Some(flow)) = &flow {
+                        assert_eq!(
+                            flow.velocity.len(),
+                            canonical.cell_count() * dimension,
+                            "a velocity per canonical cell"
+                        );
+                    }
                     ResultLayout {
                         meta,
                         canonical,
                         cell_elements,
                         raster,
+                        flow: flow.flatten(),
                     }
                 }))
             }
@@ -325,9 +366,10 @@ impl ResultLayout {
 impl ResultWriter {
     /// Makes the store `<out>/result.zarr` of `simulation`, run from the study file `study`
     /// (only its file name is kept): an earlier store there is removed whole, then the mesh, the
-    /// output times and the arrays of the fields, the cells and their extents are written, no
-    /// output time yet (`written` 0). Makes the canonical mesh, which the gathers of the vertex
-    /// values need first. `out` is created if missing. Collective.
+    /// output times, the flow (if any) and the arrays of the fields, the cells and their extents
+    /// are written, no output time yet (`written` 0). Makes the
+    /// canonical mesh, which the gathers of the vertex values need first. `out` is created if
+    /// missing. Collective.
     ///
     /// Errors (on every process): a tag or a cell value whose name cannot name an array (empty,
     /// with a `/`, `.` or `..`, starting with `__`, or a cell value `element`), the gathers, the
@@ -337,16 +379,7 @@ impl ResultWriter {
         let comm = simulation.mesh().finest().comm();
         let parallel = simulation.parallel();
         let store = ResultLayout::new(simulation, study)?.map(|layout| {
-            parallel.run(|| {
-                Store::create(
-                    &out.join(RESULT_STORE),
-                    layout.meta,
-                    &layout.canonical,
-                    layout.cell_elements,
-                    layout.raster,
-                    parallel.clone(),
-                )
-            })
+            parallel.run(|| Store::create(&out.join(RESULT_STORE), layout, parallel.clone()))
         });
         let store = on_every_process(&comm, store.transpose())?;
         Ok(ResultWriter {
@@ -413,6 +446,29 @@ impl ResultWriter {
     }
 }
 
+/// The pressure of `flow` at the vertices and the mean of its conservative velocity over the
+/// cells of the finest level of `mesh`, gathered on process 0 in the order of the canonical mesh
+/// ([`mesh::Mesh::canonical`] first): `Some` on process 0, `None` on the others. The cells are
+/// gathered by their fine element ids, which order the canonical cells. Collective.
+fn gather_flow(mesh: &mesh::Mesh, flow: &pde::Flow) -> Result<Option<FlowData>> {
+    let dim = mesh.dimension();
+    let pressure = mesh
+        .gather_vertex_values(&flow.vertex_pressure()?)
+        .map_err(mesh_error)?;
+    let level = mesh.levels().len() - 1;
+    let means = flow.cell_velocity();
+    let ids: Vec<u64> = (0..means.len())
+        .map(|cell| mesh.fine_element_id(level, cell))
+        .collect();
+    let values: Vec<f64> = means.iter().flat_map(|u| u[..dim].to_vec()).collect();
+    let rows = mesh
+        .gather_element_values(&ids, &values, dim)
+        .map_err(mesh_error)?;
+    Ok(pressure
+        .zip(rows)
+        .map(|(pressure, (_, velocity))| FlowData { pressure, velocity }))
+}
+
 /// An error of the writer of the message `message`, which every process has.
 #[cfg(not(target_os = "wasi"))]
 fn cannot_write(message: String) -> anyhow::Error {
@@ -421,18 +477,19 @@ fn cannot_write(message: String) -> anyhow::Error {
 
 #[cfg(not(target_os = "wasi"))]
 impl Store {
-    /// Makes the store in the directory `dir` (removed first, if there): the root attributes
-    /// `meta`, the mesh `canonical`, the output times and the arrays of the fields and of the
-    /// cells of the elements `cell_elements`, its chunks written on the threads of `parallel`
-    /// (in the pool: in [`Parallel::run`]).
-    fn create(
-        dir: &Path,
-        meta: ResultMeta,
-        canonical: &CanonicalMesh,
-        cell_elements: Vec<u64>,
-        raster: Option<Raster>,
-        parallel: Parallel,
-    ) -> Result<Store> {
+    /// Makes the store of `layout` in the directory `dir` (removed first, if there): the root
+    /// attributes, the mesh, the output times, the flow (if any) and the arrays of the fields and
+    /// of the cells of its elements, its chunks written on the threads
+    /// of `parallel` (in the pool: in [`Parallel::run`]).
+    fn create(dir: &Path, layout: ResultLayout, parallel: Parallel) -> Result<Store> {
+        let ResultLayout {
+            meta,
+            canonical,
+            cell_elements,
+            raster,
+            flow,
+        } = layout;
+        let canonical = &canonical;
         if dir.is_dir() {
             std::fs::remove_dir_all(dir)
         } else if dir.exists() {
@@ -471,6 +528,7 @@ impl Store {
         for group in groups
             .into_iter()
             .chain(raster.is_some().then_some("/raster"))
+            .chain(flow.is_some().then_some("/flow"))
         {
             GroupBuilder::new()
                 .build(storage.clone(), group)?
@@ -523,6 +581,25 @@ impl Store {
                     array.store_chunk_opt(&[0, 0], tag.facets.as_slice(), options)?;
                 }
             }
+        }
+        let units = |units: &str| serde_json::json!({ "units": units });
+        if let Some(flow) = &flow {
+            described_array(
+                &storage,
+                "/flow/pressure",
+                vec![v],
+                data_type::float64(),
+                units(PRESSURE_UNITS),
+            )?
+            .store_chunk_opt(&[0], flow.pressure.as_slice(), options)?;
+            described_array(
+                &storage,
+                "/flow/velocity",
+                vec![n, dim],
+                data_type::float64(),
+                units(VELOCITY_UNITS),
+            )?
+            .store_chunk_opt(&[0, 0], flow.velocity.as_slice(), options)?;
         }
         let c = store.cell_elements.len() as u64;
         let elements = whole(&storage, "/cells/element", vec![c], data_type::uint64())?;
@@ -710,8 +787,8 @@ fn codec_options(parallel: &Parallel) -> CodecOptions {
 }
 
 /// The array `path` of `storage` of shape `shape`, chunks `chunks` (each at least 1) and data
-/// type `data_type`, zstd compressed, its metadata written; floats filled with NaN, integers
-/// with 0.
+/// type `data_type` (f64, f32, u32 or u64), zstd compressed, its metadata written; floats
+/// filled with NaN, integers with 0.
 #[cfg(not(target_os = "wasi"))]
 fn new_array(
     storage: &Arc<FilesystemStore>,
@@ -721,6 +798,26 @@ fn new_array(
     data_type: DataType,
 ) -> Result<Array<FilesystemStore>> {
     let array = build_array(storage, path, shape, chunks, data_type)?;
+    array
+        .store_metadata()
+        .with_context(|| format!("cannot write the array {path}"))?;
+    Ok(array)
+}
+
+/// The array `path` of `storage` of shape `shape` in one chunk, as [`new_array`] makes it, with
+/// the attributes `attributes` (a JSON object), its metadata written.
+#[cfg(not(target_os = "wasi"))]
+fn described_array(
+    storage: &Arc<FilesystemStore>,
+    path: &str,
+    shape: Vec<u64>,
+    data_type: DataType,
+    attributes: Value,
+) -> Result<Array<FilesystemStore>> {
+    let mut array = build_array(storage, path, shape.clone(), shape, data_type)?;
+    if let Value::Object(attributes) = attributes {
+        *array.attributes_mut() = attributes;
+    }
     array
         .store_metadata()
         .with_context(|| format!("cannot write the array {path}"))?;
@@ -912,6 +1009,16 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
             .collect::<Result<_>>()?,
         None => Vec::new(),
     };
+    let group = |name: &str| path.join(name).join("zarr.json").is_file();
+    let flow = if group("flow") {
+        let velocity = read_described(&storage, "/flow/velocity", &[n, Some(dim)], VELOCITY_UNITS)?;
+        Some(FlowData {
+            pressure: read_described(&storage, "/flow/pressure", &[v], PRESSURE_UNITS)?,
+            velocity,
+        })
+    } else {
+        None
+    };
     Ok(ResultData {
         meta,
         time,
@@ -927,7 +1034,28 @@ pub fn read_result(path: &Path) -> Result<ResultData> {
         cells: cell_values,
         extents,
         rasters,
+        flow,
     })
+}
+
+/// [`read_all`] of an array of f64 whose attribute `units` is `units`.
+#[cfg(not(target_os = "wasi"))]
+fn read_described(
+    storage: &Arc<FilesystemStore>,
+    path: &str,
+    shape: &[Option<u64>],
+    units: &str,
+) -> Result<Vec<f64>> {
+    let found = Array::open(storage.clone(), path)
+        .with_context(|| format!("cannot open the array {path}"))?
+        .attributes()
+        .get("units")
+        .cloned();
+    ensure!(
+        found.as_ref().and_then(Value::as_str) == Some(units),
+        "the array {path} has the units {found:?}, not {units}"
+    );
+    read_all(storage, path, shape)
 }
 
 /// The values of the whole array `path` of `storage`, row by row; its shape is `shape`, an extent

@@ -12,10 +12,10 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use common::{
-    Files, assert_success, balances, c_cache, cells_by_centroid, files_below, finished,
-    max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
-    relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
-    slidesim_with_env, summary, summary_json, variant, vtu_array,
+    Files, assert_stored_flow, assert_success, balances, c_cache, cells_by_centroid, files_below,
+    finished, max_balance_difference, max_relative_difference, mesh_args, numbers,
+    points_by_position, relative_difference, scale, slidesim, slidesim_parallel,
+    slidesim_parallel_with_env, slidesim_with_env, summary, summary_json, variant, vtu_array,
 };
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
@@ -1055,6 +1055,21 @@ fn two_ranks_match_one_with_perfusion() {
     assert!(total_mass < 1e-10, "{total_mass_1:?}\n{total_mass_2:?}");
     assert!(flow < 1e-10, "{flow}");
     assert!(balance < 1e-10, "{balance:e}");
+    // The stored flow, gathered from 2 processes, is that of one.
+    let one = assert_stored_flow(&serial).flow.unwrap();
+    let two = assert_stored_flow(&parallel).flow.unwrap();
+    let pressure = relative_difference(&one.pressure, &two.pressure);
+    let velocity = relative_difference(&one.velocity, &two.velocity);
+    eprintln!("stored flow, 2 processes against 1: pressure {pressure:e}, velocity {velocity:e}");
+    assert!(
+        pressure < 1e-10 && velocity < 1e-10,
+        "{pressure:e}, {velocity:e}"
+    );
+}
+
+/// The first-order uptake model in the straight channel of 1000 x 40 um.
+fn channel_study() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/channel/study.json")
 }
 
 fn cells_study() -> PathBuf {
@@ -1616,6 +1631,56 @@ fn run_writes_the_raster_when_asked() {
     let plain = dir.join("plain");
     assert_success(&slidesim(&args(&lobule_study(), &plain, &[])));
     assert!(!plain.join(simulation::RESULT_STORE).join("raster").exists());
+}
+
+/// `result.zarr` of a run with perfusion holds the steady flow: `flow/pressure`, the pressure of
+/// `pressure.vtu` at each canonical vertex, and `flow/velocity`, the mean of the conservative
+/// velocity over each canonical cell. In the channel (1000 x 40 um, 10 Pa at the inlet, 0 at the
+/// outlet, `k / mu` 1000 um^2/(Pa s)) the flow is uniform, which P1 and the lowest-order
+/// Raviart-Thomas field hold exactly: the pressure is `10 (1 - x / 1000)` Pa and the velocity
+/// (10, 0) um/s in every cell. A run without perfusion has no `flow`.
+#[test]
+fn run_writes_the_steady_flow() {
+    let dir = scratch("run_writes_the_steady_flow");
+    let lobule = dir.join("lobule");
+    assert_success(&slidesim(&args(&lobule_study(), &lobule, &[])));
+    assert_stored_flow(&lobule);
+
+    let channel = variant(&channel_study(), &dir, "channel", |doc| {
+        doc.as_object_mut().unwrap().remove("cells");
+        doc["time"] = serde_json::json!({"end": 5.0, "dt": 5.0, "adaptive": false,
+                                         "outputs": [0.0, 5.0]});
+    });
+    let out = dir.join("channel");
+    assert_success(&slidesim(&args(&channel, &out, &[])));
+    let data = assert_stored_flow(&out);
+    let flow = data.flow.unwrap();
+    for (v, p) in flow.pressure.iter().enumerate() {
+        let x = data.mesh.vertex(v)[0];
+        let exact = 10.0 * (1.0 - x / 1000.0);
+        assert!(
+            (p - exact).abs() <= 1e-10 * 10.0,
+            "at x = {x}: {p} Pa, not {exact}"
+        );
+    }
+    for (cell, u) in flow.velocity.as_chunks::<2>().0.iter().enumerate() {
+        let error = (u[0] - 10.0).abs().max(u[1].abs());
+        assert!(
+            error <= 1e-10 * 10.0,
+            "cell {cell}: {u:?} um/s, not (10, 0)"
+        );
+    }
+
+    let still = variant(&lobule_study(), &dir, "still", |doc| {
+        doc.as_object_mut().unwrap().remove("perfusion");
+        doc["fields"][0]["advection"] = Value::from(false);
+    });
+    let out = dir.join("still");
+    assert_success(&slidesim(&args(&still, &out, &[])));
+    let store = out.join(simulation::RESULT_STORE);
+    let data = simulation::read_result(&store).unwrap();
+    assert_eq!(data.flow, None);
+    assert!(!store.join("flow").exists());
 }
 
 /// The files of the directory `dir` with their contents, by name.

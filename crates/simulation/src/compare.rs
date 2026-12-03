@@ -15,9 +15,9 @@
 //!   its keys as top-level keys); the mesh (vertices, cells, element ids, the tags of the cells and
 //!   of the facets) and the element ids of the cells exactly; each array of values (the output
 //!   times, each field, each cell value, the extents of each, each level of the raster of each
-//!   field) relative to the largest magnitude in it, over both sides, with one deviation per
-//!   array, the largest, at its index. NaN (an output time not written) must be NaN on both
-//!   sides.
+//!   field, the pressure and the velocity of the flow) relative to the largest magnitude in it,
+//!   over both sides, with one deviation per array, the largest, at its index. NaN (an output
+//!   time not written) must be NaN on both sides. The flow must be there in both or in neither.
 //!
 //! A deviation is reported only where the values differ: two identical runs give none.
 
@@ -116,6 +116,22 @@ pub fn compare_results(a: &ResultData, b: &ResultData) -> Vec<Deviation> {
             };
             compare_arrays(&format!("{path}/{level}"), &x, &y, &shape, &mut out);
         }
+    }
+    match (&a.flow, &b.flow) {
+        (Some(x), Some(y)) => {
+            let dim = a.mesh.dimension;
+            compare_arrays(
+                "flow/pressure",
+                &x.pressure,
+                &y.pressure,
+                &[vertices],
+                &mut out,
+            );
+            let shape = [a.mesh.cell_count(), dim];
+            compare_arrays("flow/velocity", &x.velocity, &y.velocity, &shape, &mut out);
+        }
+        (None, None) => {}
+        _ => out.push(mismatch("flow", "in one of the results only")),
     }
     out
 }
@@ -475,6 +491,7 @@ mod tests {
                 cells: Vec::new(),
             },
             rasters: Vec::new(),
+            flow: None,
         }
     }
 
@@ -510,6 +527,33 @@ mod tests {
             deviations
                 .iter()
                 .any(|d| matches!(d, Deviation::Mismatch { path, .. } if path == "time")),
+            "{deviations:?}"
+        );
+    }
+
+    /// The flow is compared as values, relative to its largest magnitude; the flow in one result
+    /// only is a mismatch.
+    #[test]
+    fn flow_is_compared() {
+        let u = vec![0.5, 1.0, -2.0, 0.25, 0.75, 1.5];
+        let with_flow = |dp: f64| {
+            let mut r = result(u.clone(), 2);
+            r.flow = Some(crate::FlowData {
+                pressure: vec![2.0, 1.0 + dp, 0.0],
+                velocity: vec![3.0, -1.0],
+            });
+            r
+        };
+        assert_eq!(compare_results(&with_flow(0.0), &with_flow(0.0)), []);
+        let deviations = compare_results(&with_flow(0.0), &with_flow(2e-13));
+        let [Deviation::Relative { path, value }] = deviations.as_slice() else {
+            panic!("{deviations:?}");
+        };
+        assert_eq!(path, "flow/pressure[1]");
+        assert!((value / 1e-13 - 1.0).abs() < 1e-3, "{value}");
+        let deviations = compare_results(&with_flow(0.0), &result(u.clone(), 2));
+        assert!(
+            matches!(deviations.as_slice(), [Deviation::Mismatch { path, .. }] if path == "flow"),
             "{deviations:?}"
         );
     }

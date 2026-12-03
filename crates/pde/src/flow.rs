@@ -405,6 +405,39 @@ impl Flow {
         Ok(local)
     }
 
+    /// The pressure (Pa) at each local vertex of the finest level, in the order of the local
+    /// vertices (depth 0 of its DM), ghosts and the pressures of the tags included: the input of
+    /// [`Mesh::gather_vertex_values`], for the store of a run. Not collective.
+    pub fn vertex_pressure(&self) -> Result<Vec<f64>> {
+        let dm = self.disc.dm();
+        let offsets = dm
+            .depth_stratum(0)?
+            .map(|v| dm.local_dofs(v).map(|dofs| dofs.start))
+            .collect::<petsc::Result<Vec<_>>>()?;
+        Ok(self
+            .pressure_local
+            .with_array(|p| offsets.iter().map(|&i| p[i]).collect())?)
+    }
+
+    /// The mean of the conservative velocity ([`Flow::velocity`], um/s) over each local cell of
+    /// the finest level, in the order of the local cells: `sum_q w_q u_q / sum_q w_q` over the
+    /// quadrature points of the cell, the value of the lowest-order Raviart-Thomas field (linear
+    /// in the cell) at its centroid. z = 0 in 2D. For the store of a run. Not collective.
+    pub fn cell_velocity(&self) -> Vec<[f64; 3]> {
+        let q = self.disc.points_per_cell();
+        let velocity = &self.velocity[self.velocity.len() - 1];
+        velocity
+            .chunks_exact(q)
+            .zip(self.disc.quadrature_weights().chunks_exact(q))
+            .map(|(u, w)| {
+                let volume: f64 = w.iter().sum();
+                std::array::from_fn(|c| {
+                    u.iter().zip(w).map(|(u, w)| w * u[c]).sum::<f64>() / volume
+                })
+            })
+            .collect()
+    }
+
     /// The L2 norm of the error of the pressure against `exact` on the finest level, by the
     /// quadrature of the discretization. Collective.
     pub fn pressure_l2_error(&self, exact: impl Fn([f64; 3]) -> f64) -> Result<f64> {

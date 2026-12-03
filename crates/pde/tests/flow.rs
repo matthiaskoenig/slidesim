@@ -143,6 +143,35 @@ fn assert_uniform_velocity(mesh: &Mesh, flow: &Flow, expected: [f64; 3]) {
     }
 }
 
+/// Asserts what the store of a run takes of the uniform flow `flow` on `mesh`: the pressure at
+/// each local vertex of the finest level ([`Flow::vertex_pressure`]), gathered in the order of the
+/// canonical mesh, is `1 - x` there, and the mean of the conservative velocity over each local
+/// cell of the finest level ([`Flow::cell_velocity`]) is `expected`, within `1e-10`. Collective.
+fn assert_uniform_store_view(mesh: &Mesh, flow: &Flow, expected: [f64; 3]) {
+    let canonical = mesh.canonical().unwrap();
+    let pressure = mesh
+        .gather_vertex_values(&flow.vertex_pressure().unwrap())
+        .unwrap();
+    if let (Some(canonical), Some(pressure)) = (canonical, pressure) {
+        assert_eq!(pressure.len(), canonical.vertex_count());
+        for (v, p) in pressure.iter().enumerate() {
+            let x = canonical.vertex(v)[0];
+            assert!((p - (1.0 - x)).abs() < 1e-10, "at {x}: {p}");
+        }
+    }
+    let cells = mesh.finest().height_stratum(0).unwrap().len();
+    let velocity = flow.cell_velocity();
+    assert_eq!(velocity.len(), cells);
+    for u in velocity {
+        for c in 0..3 {
+            assert!(
+                (u[c] - expected[c]).abs() < 1e-10,
+                "{u:?}, expected {expected:?}"
+            );
+        }
+    }
+}
+
 /// The facets of one level of a mesh (edges in 2D, triangles in 3D), to read the fluxes of a
 /// flow: out of each local cell through the facets of its cone ([`Flow::cell_fluxes`]) and out of
 /// the domain through each facet of the boundary ([`Flow::boundary_fluxes`]).
@@ -324,6 +353,7 @@ fn uniform_flow() {
     let p = Petsc::init(&[]).unwrap();
     let (mesh, flow) = uniform(&p);
     assert_uniform_velocity(&mesh, &flow, [2.0, 0.0, 0.0]);
+    assert_uniform_store_view(&mesh, &flow, [2.0, 0.0, 0.0]);
 
     // Through the left side 2 um^2/s flow in, through the right side out.
     let flows = flow.tag_flows();
@@ -1393,6 +1423,7 @@ fn uniform_flow_3d() {
     let p = Petsc::init(&[]).unwrap();
     let (mesh, flow) = uniform_3d(&p);
     assert_uniform_velocity(&mesh, &flow, [4.0, 0.0, 0.0]);
+    assert_uniform_store_view(&mesh, &flow, [4.0, 0.0, 0.0]);
     for ((tag, q), expected) in flow.tag_flows().iter().zip([4.0, -4.0]) {
         assert!((q - expected).abs() <= 1e-10 * 4.0, "{tag}: {q}");
     }
