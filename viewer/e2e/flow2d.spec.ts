@@ -521,8 +521,8 @@ test.describe('the perfusion in the 2D view', () => {
     await expect(legend).toContainText(`Pressure lines every ${String(step)}\u00a0Pa`)
     await expect(legend).toContainText('Flow speed (µm/s)')
     await expect(legend).toContainText(/a·ln\(1 \+ \|v\|\/v₀\)/)
-    await expect(legend).not.toContainText('in the plane')
-    await expect(legend).toContainText(/a = \S+\s+µm, v₀ = \S+\s+µm\/s/)
+    await expect(legend).not.toContainText('in its plane')
+    await expect(legend).toContainText(/a\s=\s\S+\s+µm, v₀\s=\s\S+\s+µm\/s/)
     // a reload opens the same
     await page.reload()
     await expect(page.locator('.mesh-view')).toHaveAttribute('data-flow', 'plines arrows', {
@@ -544,7 +544,7 @@ test.describe('the perfusion in the 2D view', () => {
   test('the legend follows a resize of the canvas', async ({ page }) => {
     await page.setViewportSize({ width: 1100, height: 800 })
     await open(page, fixtureUrl, '&arrows=1', ['field:S@0'])
-    const legend = page.locator('.flow-legend .note')
+    const legend = page.locator('.flow-legend')
     // the a of the legend: that of the level the fitted view shows on this canvas
     const expected = async () => {
       const box = await page.locator(CANVAS).boundingBox()
@@ -569,9 +569,10 @@ test.describe('the perfusion in the 2D view', () => {
     await open(page, boxUrl, '&slice=z:250&plines=1&arrows=1', ['field:S@0'])
     const view = page.locator('.mesh-view')
     await expect(view).toHaveAttribute('data-flow', 'plines arrows', { timeout: 20_000 })
-    // the arrows' length of the speed in the plane, their colour of the whole speed
-    await expect(page.locator('.flow-legend .note')).toContainText(
-      'of the speed in the plane, colour of the speed',
+    // the arrows' length of the speed in the plane, their colour of the whole speed: the words of
+    // the 3D cut's legend (flow-arrows.ts)
+    await expect(page.locator('.flow-legend')).toContainText(
+      'on the slice: the length of the speed in its plane, the colour of the speed',
     )
     const on = await canvasShot(page, CANVAS)
     await page.getByRole('checkbox', { name: 'Pressure lines' }).uncheck()

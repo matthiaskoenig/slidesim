@@ -46,7 +46,6 @@ import type { Mode3d } from '../gpu3d/renderer3d'
 import { tetLocator } from '../slice/locate3d'
 import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
-import ArrowLegend from './ArrowLegend.vue'
 import ColorLegend from './ColorLegend.vue'
 import {
   DEFAULT_ISO,
@@ -74,6 +73,7 @@ import { flowAt } from './flow'
 import FlowLegend from './FlowLegend.vue'
 import { useFlowView, type FlowParam } from './flow-view'
 import type { ArrowsShown } from '../gpu3d/arrow-layer'
+import { flowLegends, type ArrowsOfPanel } from './flow-arrows'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
@@ -100,7 +100,6 @@ import {
 import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { pressureLinesOf } from './pressure-lines'
-import PressureLinesLegend from './PressureLinesLegend.vue'
 import { useSession } from './session'
 import SliceBar from './SliceBar.vue'
 import { throttle } from './throttle'
@@ -298,7 +297,6 @@ const { plines, arrows, aop } = useFlowView(
 )
 /** The controls of the perfusion: of a result with one, in the 2D and the 3D view alike. */
 const flowShown = source.flow !== undefined
-const flowKey = shallowRef<FlowKey>()
 /** The pressure lines of the result's pressure (none without a perfusion). */
 const pressureLinesOfSource = pressureLinesOf(source.flow)
 /** The pressure lines drawn: in the 3D view, of the result's pressure, while on. */
@@ -1220,10 +1218,6 @@ const stageErrors = computed(() => {
     ]),
   ].filter(Boolean)
 })
-/**
- * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
- * draw.
- */
 // the flow arrows of the 3D view of a result with a perfusion: the legend of their scale (that
 // of the renderers: arrows.ts)
 const flow3d = dimension === 3 ? source.flow : undefined
@@ -1231,19 +1225,50 @@ const velocity = flow3d?.velocity
 const hasArrows = computed(() => is3d.value && velocity !== undefined)
 /** What each panel of the 3D view draws of the arrows (MeshView3d's `arrows`), by panel. */
 const arrowsShown = ref<Record<string, ArrowsShown | undefined>>({})
+/** What each panel of the 2D view draws of the perfusion (MeshView's `flowKey`), by panel. */
+const flowKeys = shallowRef<Record<string, FlowKey | undefined>>({})
 /**
- * The legend of the arrows drawn (that of the first panel which draws some, as the renderers
- * scale them); no flow at all said; nothing claimed of arrows not drawn (the camera on the kept
- * side, opacity 0, the cutaway without its clip).
+ * The arrows of panel `p` as its legend says them: those it draws, as its renderer scales them;
+ * no flow at all said; nothing claimed of arrows not drawn (the camera on the kept side, opacity
+ * 0, the cutaway without its clip).
  */
-const arrowsLegend = computed(() => {
-  if (!hasArrows.value || !arrows.value) return undefined
-  const shown = panels.value.map((p) => arrowsShown.value[p.key])
-  const drawn = shown.find((s) => s?.scale && s.count > 0)
-  if (drawn?.scale && drawn.layout) return { scale: drawn.scale, layout: drawn.layout }
-  const still = shown.find((s) => s?.vmax === 0 && s.layout)
-  return still?.layout ? { scale: undefined, layout: still.layout } : undefined
+function arrowsOf(p: Panel): ArrowsOfPanel | undefined {
+  if (!arrows.value) return undefined
+  if (!is3d.value) {
+    const key = flowKeys.value[p.key]
+    if (!key) return undefined
+    const where = key.slice ? 'slice' : 'plane'
+    const scale = key.scale && { ...key.scale, vmax: key.vmax, spacing: key.spacing }
+    return { scale, where }
+  }
+  if (!hasArrows.value) return undefined
+  const shown = arrowsShown.value[p.key]
+  if (shown?.scale && shown.count > 0 && shown.layout) {
+    return { scale: shown.scale, where: shown.layout }
+  }
+  return shown?.vmax === 0 && shown.layout ? { scale: undefined, where: shown.layout } : undefined
+}
+/**
+ * The legends of the perfusion drawn: one, or one per panel (named) where the panels' arrows
+ * differ; the pressure lines' step in the first.
+ */
+const flowLegendsShown = computed(() => {
+  const step = is3d.value
+    ? pressureLinesDrawn.value?.step
+    : plines.value
+      ? Object.values(flowKeys.value).find((key) => key && key.levels.length > 0)?.step
+      : undefined
+  const lines = step !== undefined && Number.isFinite(step) ? step : undefined
+  return flowLegends(
+    lines,
+    panels.value.map((p) => ({ key: p.key, arrows: arrowsOf(p) })),
+    labelOf,
+  )
 })
+/**
+ * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
+ * draw.
+ */
 const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
@@ -1542,7 +1567,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
             :pressure-lines="plines"
             :flow-arrows="arrows"
             :arrow-opacity="aop"
-            @flow-key="(key) => (flowKey = key)"
+            @flow-key="(key) => (flowKeys = { ...flowKeys, [p.key]: key })"
             @sliced="(slots) => (sliceSlots = slots)"
             @slide="(state) => onSlide(p.key, state)"
             @hover="(um) => onHover(p.key, um)"
@@ -1623,22 +1648,17 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <FlowLegend
-          v-if="!is3d && flowKey && (plines || arrows)"
-          :flow-key="flowKey"
-          :lines="plines"
-          :arrows="arrows"
-        />
-        <ArrowLegend
-          v-if="arrowsLegend"
-          :scale="arrowsLegend.scale"
-          :layout="arrowsLegend.layout"
+          v-for="legend in flowLegendsShown"
+          :key="legend.key"
+          :lines="legend.lines"
+          :arrows="legend.arrows"
+          :panel="legend.panel"
         />
         <ul v-if="tagsShown.length" class="tags" aria-label="Outlines">
           <li v-for="name in tagsShown" :key="name">
             <span class="swatch" :style="{ background: swatch(name) }"></span>{{ readable(name) }}
           </li>
         </ul>
-        <PressureLinesLegend v-if="pressureLinesDrawn" :step="pressureLinesDrawn.step" />
       </div>
       <ProbeReadout
         :rows="probeRows"

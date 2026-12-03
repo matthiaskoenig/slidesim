@@ -211,22 +211,27 @@ each cell) draws it over the 2D view, a 2D result or the 2D slice of a 3D one, i
   through it exactly, a level along an edge is drawn along it once, a region of one value on a
   level has no line inside it); on a slice, of the pressure on its plane, at the same levels on
   every plane. The legend says the step ("Pressure lines every 50 Pa").
-- **Flow arrows**: an arrow of the velocity of the cell at each point of a square grid in µm,
-  10 µm apart (doubled for a scene so large that its box would hold more than 2^18 of them),
-  anchored at the origin, so that the arrows stay where they are as the view moves. Zoomed out, the
-  grid is thinned by powers of two: every second point in each direction, every fourth, and so on,
-  the finest which keeps the arrows at least 24 CSS px apart on the screen; zooming in brings the
-  arrows between them back. An arrow is centred on its point. Its length is a·ln(1 + |v|/v₀) µm of
-  its speed |v|: v₀ a hundredth of the fastest speed of the mesh, a such that the fastest
-  arrow is 0.8 of the spacing of the arrows shown, both in the legend with the colours of the
-  speeds, from 0 to the fastest of the mesh (magma's red to its light yellow), each arrow in a dark
-  halo. An arrow stays inside the mesh: it is at most twice as long as the distance from its point
-  to the mesh's border along it, forwards or backwards, whichever is nearer, so that a point on the
-  border has none. A point of speed 0, or off the mesh, has none. On a slice, an arrow is the
-  velocity's projection on the plane, its direction and its length those of the components in the
-  plane, while its colour is that of the cell's whole speed (the legend says so): a flow across the
-  plane draws a short arrow in the colour of its speed, and a flow straight across it none.
-  **Arrows opacity** fades them.
+- **Flow arrows**: an arrow of the velocity of the cell at each point of a square grid in µm, 10 µm
+  apart (doubled for a scene so large that its box would hold more than 2^18 of them), anchored at
+  the origin, so that the arrows stay where they are as the view moves. Zoomed out, the grid is
+  thinned by powers of two: every second point in each direction, every fourth, and so on, the
+  finest which keeps the arrows at least 24 CSS px apart on the screen; zooming in brings the arrows
+  between them back. An arrow is centred on its point. Its length is a·ln(1 + |v|/v₀) µm of its
+  speed |v|: v₀ a hundredth of the fastest speed of the mesh, a such that the fastest arrow is 0.8
+  of the spacing of the arrows shown, both in the legend with the colours of the speeds, from 0 to
+  the fastest of the mesh (magma's red to its light yellow), each arrow in a dark halo. An arrow
+  stays inside the mesh: it is at most twice as long as the distance from its point to the mesh's
+  border along it, forwards or backwards, whichever is nearer, so that a point on the border has
+  none, nor has one whose arrow would run along the border (the outline, a hole's wall), as on the
+  3D cut. A point of speed 0, or off the mesh, has none. On a slice, an arrow is the velocity's
+  projection on the plane, its direction and its length those of the components in the plane, while
+  its colour is that of the cell's whole speed (the legend says so, in the words of the 3D cut's): a
+  flow across the plane draws a short arrow in the colour of its speed, and a flow straight across
+  it none. **Arrows** beside them is their opacity.
+
+The legend of the lines and arrows is the 3D view's: the step of the lines, the bar of the speeds,
+a and v₀ and the spacing of the arrows shown, and where they stand. Where the panels' arrows
+differ (another zoom), each panel has its own, named.
 
 Their geometry is made off the page's thread once per result (the perfusion does not change with
 time), on a slice once per plane; a draw resolves once they are on the screen. While the slice is
@@ -300,15 +305,16 @@ instead of the part below. A 2D result has no switch.
   a wall inside the mesh while its checkbox draws the wall.
 - **Pressure lines.** Of a result with a perfusion, the checkbox **Pressure lines** of the Lines
   group draws the contour lines of its steady pressure (the P1 pressure per point, in Pa) on the
-  boundary surface and on the cut face, in every mode: a thin white line in a dark casing (over
-  the volume's cloud one faint line in the colour of the page's text), about ten of them at round levels evenly spaced over the pressure's range
-  (multiples of 1, 2, 2.5 or 5 times a power of ten, strictly inside the range, so that a wall at
-  the lowest or the highest pressure has none along it), whose spacing the legend says ("Pressure
-  lines every 200 Pa"). A line lies at its level exactly: the pressure is linear in each
-  tetrahedron, and the lines are its levels on the faces and the cut (marching triangles). A
-  region of a constant pressure draws none inside it, and an edge lying on a level (a ridge, a
-  valley, a region's border) is drawn once. The lines are found on the graphics device: those of
-  the surface once, those of the cut again whenever the clip moves, never while the view turns.
+  boundary surface and on the cut face, in every mode: a thin white line in a dark casing (over the
+  volume's cloud one faint line in the colour of the page's text), about ten of them at round levels
+  evenly spaced over the pressure's range (multiples of 1, 2, 2.5 or 5 times a power of ten,
+  strictly inside the range, so that a wall at the lowest or the highest pressure has none along
+  it), whose spacing the legend says ("Pressure lines every 200 Pa"). A line lies at its level
+  exactly: the pressure is linear in each tetrahedron, and the lines are its levels on the faces and
+  the cut (marching triangles). A region of a constant pressure draws none inside it, and an edge
+  lying on a level (a ridge, a valley, a region's border) is drawn once. The lines are found on the
+  graphics device: those of the surface once, those of the cut again whenever the clip moves, never
+  while the view turns.
 - **Points.** The probe reads the point of the surface or the cut face under the resting cursor; a
   click pins that point (also at opacity 0), whose time course is that of the 3D point as on the
   slice, and whose marker is drawn where it lies: hidden while the surface is in front of it, and
@@ -406,7 +412,8 @@ would tint every pixel of it, so that its colours would no longer be the legend'
 **Flow arrows**, a checkbox of the Lines group of a result with a perfusion, show its velocity
 (per cell, of `flow/velocity`) as 3D arrows (a shaft and a head) turning with the view, by the
 convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the same ones;
-**Arrows** beside it is their opacity. Their legend, under the panels', states their scale:
+**Arrows** beside it is their opacity. Their legend, under the panels' (the 2D view's, one per
+panel where the panels' arrows differ), states their scale:
 
 - **Where.** On a grid of 10 µm anchored at the origin (coarser by powers of two in a box too
   large for 2^18 of its points), thinned by powers of two as the view zooms out so that the
