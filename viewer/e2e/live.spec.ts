@@ -443,6 +443,11 @@ test('live_run_fills_the_time_bar', async ({ browser }) => {
   // variable of the panel, drawn at its one time
   const variable = page.getByLabel('Variable of panel 1')
   await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
+  // its pressure lines and flow arrows drawn (the page's plines=1 arrows=1), with their legend
+  await expect(page.locator('.mesh-view')).toHaveAttribute('data-flow', 'plines arrows')
+  const legend = page.locator('.flow-legend')
+  await expect(legend).toContainText('Pressure lines every')
+  await expect(legend).toContainText('Flow speed')
   // a cell value: flat over the triangles of its element
   await page.getByLabel('Variable of panel 1').selectOption('cells:protein')
   await expect(page.locator('.viewer')).toHaveAttribute('data-drawn', 'cells:protein@5')
@@ -944,6 +949,13 @@ test('live_slab_first_frame', async ({ browser }) => {
   // the slab's steady perfusion, posted with its mesh: the pressure a variable in 3D too
   const variable = page.getByLabel('Variable of panel 1')
   await expect(variable.locator('option[value="flow:pressure"]')).toHaveCount(1)
+  // its pressure lines and flow arrows on the cut while it runs, with their legend
+  const view = page.locator('.mesh-view3d')
+  await expect(view).toHaveAttribute('data-plines', 'on')
+  await expect(view).toHaveAttribute('data-arrows', /^[1-9]\d*$/, { timeout: 20_000 })
+  const legend = page.locator('.flow-legend')
+  await expect(legend).toContainText('Pressure lines every')
+  await expect(legend).toContainText('on the cut')
   // stopped, unless it ended meanwhile (no race on a disabled Stop)
   await stopIfRunning(page)
   await expect(page.locator('#status')).toHaveText(/^(Stopped at t = |Done: )/)
