@@ -423,14 +423,14 @@ cutoff left in the tissue (the mesh does not carve them), so a viewer clips them
 the radii of joined segments may differ), each with the attribute `units` `um`. The group
 `vessels` has the attribute `trees`, the letters of the trees which have segments in the order
 of their first segment (`["A", "P", "V", "B"]`: arterial, portal, hepatic venous, biliary);
-the values of `vessels/tree` index that list. Process 0 meshes the scene and writes the trees, so they are the same on any number
-of processes.
+the values of `vessels/tree` index that list. Process 0 meshes the scene and writes the trees,
+so they are the same on any number of processes.
 
 `properties` holds the fixed properties of the run per cell (`[N]`) or per vertex (`[V]`) of the
 canonical mesh: the values the solvers used, but `mesh.volume` (the measure of the cell) and
-`mesh.porosity` (the mesher's lumen fraction, which the solvers do not use). Every store has it. Its attribute `names` lists them
-in order (a reader over HTTP cannot list a group); each array has the attributes `units`,
-`description` and `location` (`cell` or `point`). The names:
+`mesh.porosity` (the mesher's lumen fraction, which the solvers do not use). Every store has it.
+Its attribute `names` lists them in order (a reader over HTTP cannot list a group); each array
+has the attributes `units`, `description` and `location` (`cell` or `point`). The names:
 
 | Name | Location | Units | When |
 | --- | --- | --- | --- |
