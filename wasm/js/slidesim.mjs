@@ -385,6 +385,9 @@ class Simulation {
   #mesh;
   #times;
   #cellIds;
+  #flow;
+  #vessels;
+  #properties;
 
   /** The held kernel pool, released by `free`, or `null`. */
   #pool;
@@ -419,6 +422,25 @@ class Simulation {
       facets: Object.freeze(facets),
     });
     this.#cellIds = new BigUint64Array(instance.array(handle, "cells/element"));
+    // What does not change with time, where the root attributes name it, as a store holds it.
+    const f64 = (name) => new Float64Array(instance.array(handle, name));
+    this.#flow = this.#meta.flow
+      ? Object.freeze({ pressure: f64("flow/pressure"), velocity: f64("flow/velocity") })
+      : null;
+    this.#vessels = this.#meta.vessels
+      ? Object.freeze({
+          start: f64("vessels/start"),
+          end: f64("vessels/end"),
+          radius: f64("vessels/radius"),
+          tree: new Uint8Array(instance.array(handle, "vessels/tree")),
+          trees: Object.freeze(instance.json(handle, "vessels").trees),
+        })
+      : null;
+    this.#properties = Object.freeze(
+      (this.#meta.properties ? instance.json(handle, "properties") : []).map((p) =>
+        Object.freeze({ ...p, values: f64(`properties/${p.name}`) }),
+      ),
+    );
     this.#advance();
   }
 
@@ -495,6 +517,38 @@ class Simulation {
 
   meshQuality() {
     return this.#live().json(this.#handle, "quality");
+  }
+
+  /** The steady perfusion, the same arrays on every access, `null` without one. */
+  get flow() {
+    this.#live();
+    return this.#flow;
+  }
+
+  /** The vessel trees of the scene, the same arrays on every access, `null` without them. */
+  get vessels() {
+    this.#live();
+    return this.#vessels;
+  }
+
+  /** The fixed properties per cell or vertex, the same arrays on every access. */
+  get properties() {
+    this.#live();
+    return this.#properties;
+  }
+
+  totals() {
+    const instance = this.#live();
+    if (!this.#meta.totals) return [];
+    return instance.json(this.#handle, "totals").map((t) => ({
+      ...t,
+      values: new Float64Array(instance.array(this.#handle, `totals/${t.name}`)),
+    }));
+  }
+
+  runInfo() {
+    const instance = this.#live();
+    return this.#meta.run ? instance.json(this.#handle, "run") : null;
   }
 
   log() {

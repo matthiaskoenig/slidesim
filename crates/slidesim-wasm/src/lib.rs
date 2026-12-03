@@ -44,11 +44,18 @@
 //!   `mesh/facets/<name>` (u32, `[k, d]`, a tag of the edges or faces), `fields/<id>` (f64,
 //!   `[V]`: the row of the current output time; the field now), `cells/element`
 //!   (u64), `cells/<value>` (f64, `[C]`, the row now) and, with `result.raster`,
-//!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); and as JSON `meta` (the
-//!   `ResultMeta`: `written` the output times reached, `complete` after the last), `summary`
-//!   (`summary.json` of `slidesim run`) and `quality` (of a generated mesh, `null` for a mesh of
-//!   the inputs); and as UTF-8 text `log`, what the simulation reported (the steps of the mesher
-//!   of 3D lobules and the quality of a generated mesh), one line each.
+//!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); with perfusion `flow/pressure`
+//!   (f64, `[V]`) and `flow/velocity` (f64, `[N, d]`); with vessel trees `vessels/start`,
+//!   `vessels/end` (f64, `[n, 3]`), `vessels/radius` (f64, `[n]`) and `vessels/tree` (u8, `[n]`);
+//!   `properties/<name>` (f64, `[N]` or `[V]`) and `totals/<name>` (f64, `[T]`, NaN for the
+//!   output times not reached); and as JSON `meta` (the `ResultMeta`: `written` the output times
+//!   reached, `complete` after the last; it names the groups there as the store does),
+//!   `summary` (`summary.json` of `slidesim run`), `quality` (of a generated mesh, `null` for a
+//!   mesh of the inputs), `vessels` (`{"trees": [...]}`, the attributes of the group),
+//!   `properties` and `totals` (`[{name, units, description}]`, the properties with `location`,
+//!   in the order of the store) and `run` (the run information, `contracts::RunInfo`, its phases
+//!   final after the last output); and as UTF-8 text `log`, what the simulation reported (the
+//!   steps of the mesher of 3D lobules and the quality of a generated mesh), one line each.
 //! - `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32`: the message of the last
 //!   error (UTF-8), the error and its causes as `slidesim run` prints them.
 //! - `slidesim_destroy(h)`: frees the simulation.
@@ -90,7 +97,7 @@ use contracts::{MeshSource, Scene, Study};
 use mesher::{GeneratedMesh, MeshQuality};
 use petsc::Petsc;
 use serde_json::Value;
-use simulation::{Inputs, ResultLayout, Simulation, Threads, causes};
+use simulation::{FlowData, Inputs, ResultLayout, Simulation, Threads, VesselData, causes};
 
 /// The name of the study in `meta.study`: the inputs carry its JSON, not a file.
 const STUDY: &str = "study.json";
@@ -213,6 +220,37 @@ impl State {
             "summary" => json(simulation.summary())?,
             "quality" => json(&run.quality)?,
             "log" => run.log.as_bytes().to_vec(),
+            "flow/pressure" => le(flow(layout)?.pressure.iter(), f64::to_le_bytes),
+            "flow/velocity" => le(flow(layout)?.velocity.iter(), f64::to_le_bytes),
+            "vessels" => json(&serde_json::json!({"trees": vessels(layout)?.trees}))?,
+            "vessels/start" => le(vessels(layout)?.start.iter(), f64::to_le_bytes),
+            "vessels/end" => le(vessels(layout)?.end.iter(), f64::to_le_bytes),
+            "vessels/radius" => le(vessels(layout)?.radius.iter(), f64::to_le_bytes),
+            "vessels/tree" => vessels(layout)?.tree.clone(),
+            "properties" => json(
+                &(layout.properties.iter())
+                    .map(|p| {
+                        serde_json::json!({
+                            "name": p.name,
+                            "units": p.units,
+                            "description": p.description,
+                            "location": p.location.as_str(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )?,
+            "totals" => json(
+                &(simulation.totals().iter())
+                    .map(|t| {
+                        serde_json::json!({
+                            "name": t.name,
+                            "units": t.units,
+                            "description": t.description,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )?,
+            "run" => json(&simulation.run_info(Path::new(STUDY)))?,
             _ => {
                 let dim = mesh.dimension;
                 if let Some(tag) = name.strip_prefix("mesh/tags/") {
@@ -225,6 +263,16 @@ impl State {
                         .find(|t| t.name == tag && usize::from(t.dim) + 1 == dim)
                         .ok_or_else(|| anyhow!("the mesh has no tag '{tag}' of its facets"))?;
                     le(tag.facets.iter(), u32::to_le_bytes)
+                } else if let Some(property) = name.strip_prefix("properties/") {
+                    let property = (layout.properties.iter())
+                        .find(|p| p.name == property)
+                        .ok_or_else(|| anyhow!("the run has no property '{property}'"))?;
+                    le(property.values.iter(), f64::to_le_bytes)
+                } else if let Some(total) = name.strip_prefix("totals/") {
+                    let total = (simulation.totals().into_iter())
+                        .find(|t| t.name == total)
+                        .ok_or_else(|| anyhow!("the run has no total '{total}'"))?;
+                    le(total.values.iter(), f64::to_le_bytes)
                 } else if let Some(id) = name.strip_prefix("fields/") {
                     le(field_row(simulation, id)?.iter(), f64::to_le_bytes)
                 } else if let Some(value) = name.strip_prefix("cells/") {
@@ -253,6 +301,22 @@ impl State {
             }
         })
     }
+}
+
+/// The steady flow of the layout, which the run must have.
+fn flow(layout: &ResultLayout) -> Result<&FlowData> {
+    layout
+        .flow
+        .as_ref()
+        .ok_or_else(|| anyhow!("the study has no perfusion"))
+}
+
+/// The vessel trees of the layout, which the run must have.
+fn vessels(layout: &ResultLayout) -> Result<&VesselData> {
+    layout
+        .vessels
+        .as_ref()
+        .ok_or_else(|| anyhow!("the scene has no vessel trees"))
 }
 
 /// Values as their little endian bytes, one after the other.

@@ -54,6 +54,12 @@ export interface ResultMeta {
   flow?: boolean
   /** The store has the vessel trees `vessels/` (absent: false). */
   vessels?: boolean
+  /** The store has the fixed properties `properties/` (absent: false). */
+  properties?: boolean
+  /** The store has the totals over time `totals/` (absent: false). */
+  totals?: boolean
+  /** The store has the run information `run` (absent: false). */
+  run?: boolean
 }
 
 /** A tag of the cells: `mesh/tags/<name>`. */
@@ -113,6 +119,31 @@ export interface Vessels {
   trees: string[]
 }
 
+/** A fixed property of the run per cell or per vertex of the mesh (`properties/<name>`). */
+export interface Property {
+  name: string
+  units: string
+  description: string
+  /** `cell`: `[N]`, one value per cell; `point`: `[V]`, one per vertex. */
+  location: 'cell' | 'point'
+  values: Float64Array
+}
+
+/** A total of the run over the output times (`totals/<name>`). */
+export interface Total {
+  name: string
+  units: string
+  description: string
+  /** `[T]` one value per output time, NaN for those not reached. */
+  values: Float64Array
+}
+
+/**
+ * The information of the run (the attributes of the group `run`): the study and the scene, the
+ * build, the processes and threads, the phases, when it started and finished.
+ */
+export type RunInfo = Record<string, unknown>
+
 /** The units of the pressure. */
 export const PRESSURE_UNITS = 'Pa'
 
@@ -144,6 +175,12 @@ export interface ResultSource {
   readonly flow?: Flow
   /** The vessel trees, if the scene has them. */
   readonly vessels?: Vessels
+  /** The fixed properties per cell or vertex, in the order of the run, if it has them. */
+  readonly properties?: readonly Property[]
+  /** The totals of the run over the output times so far, in a fixed order, if it has them. */
+  totals?(signal?: AbortSignal): Promise<Total[]>
+  /** The information of the run, `null` while a live run has not finished. */
+  run?(signal?: AbortSignal): Promise<RunInfo | null>
   /** The number of output times written: the times `0 .. written() - 1` are readable. */
   written(): number
   /** `[V]` the P1 nodal values of field `id` at time index `t`; rejects `t >= written()`. */

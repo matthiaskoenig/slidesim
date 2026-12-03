@@ -190,11 +190,61 @@ test("slab_meshes_in_node", async () => {
   }
   assert.equal(sim.cellIds.length, tetrahedra);
   assert.ok(sim.cellValues("protein").every(Number.isFinite));
+  // The groups of the store in 3D: the velocity of 3 components per tetrahedron, volumes.
+  assert.equal(sim.meta.flow, true);
+  assert.equal(sim.flow.velocity.length, 3 * tetrahedra);
+  assert.equal(sim.flow.pressure.length, mesh.vertices.length / 3);
+  const volume = sim.properties.find((p) => p.name === "mesh.volume");
+  assert.equal(volume.units, "um^3");
+  assert.ok(volume.values.every((v) => v > 0));
   assert.equal(sim.step(), null);
   // the memory's peak, past 2 GiB and within the cap
   assert.ok(sim.memoryBytes > 2 ** 31 && sim.memoryBytes <= 2 ** 32, String(sim.memoryBytes));
   sim.free();
   assert.throws(() => sim.memoryBytes, /the simulation was freed/);
+});
+
+test("result_groups_in_node", async () => {
+  // What a store holds besides the output times, served by the browser build as `slidesim run`
+  // writes it: the flow, the properties, the totals and the run information, the root
+  // attributes naming them; no vessel trees in a lobule scene.
+  const study = await sptStudy(600, [0, 300, 600]);
+  const sim = await createSimulation({ ...(await modules()), scene: lobuleScene({}, TAGS), study });
+  const { meta, mesh } = sim;
+  const [vertices, cells] = [mesh.vertices.length / 2, mesh.cells.length / 3];
+  assert.deepEqual(
+    [meta.flow, meta.vessels, meta.properties, meta.totals, meta.run],
+    [true, undefined, true, true, true],
+  );
+  assert.equal(sim.vessels, null);
+  assert.equal(sim.flow.pressure.length, vertices);
+  assert.equal(sim.flow.velocity.length, 2 * cells);
+  assert.ok(sim.flow.velocity.every(Number.isFinite));
+  assert.strictEqual(sim.flow, sim.flow);
+  const names = sim.properties.map((p) => p.name);
+  assert.deepEqual(names.slice(0, 2), ["mesh.volume", "zonation"]);
+  for (const p of sim.properties) {
+    assert.equal(p.values.length, p.location === "cell" ? cells : vertices, p.name);
+    assert.ok(p.units && p.description, p.name);
+  }
+  const zonation = sim.properties[1].values;
+  assert.ok(Math.min(...zonation) >= 0 && Math.max(...zonation) <= 1);
+  const first = sim.totals();
+  const order = (totals) => totals.map((t) => t.name);
+  assert.ok(order(first).includes("S.amount") && order(first).includes("S.inflow.portal_wall"));
+  const amount = (totals) => totals.find((t) => t.name === "S.amount").values;
+  assert.ok(Number.isFinite(amount(first)[0]) && Number.isNaN(amount(first)[1]));
+  while (sim.step() !== null);
+  const last = sim.totals();
+  assert.deepEqual(order(last), order(first));
+  assert.ok(amount(last).every(Number.isFinite));
+  assert.deepEqual(Array.from(amount(last)), sim.summary().fields.S.total_mass);
+  const run = sim.runInfo();
+  assert.equal(run.processes, 1);
+  assert.equal(run.study_file, "study.json");
+  assert.match(run.finished, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.ok(run.phases.transport > 0);
+  sim.free();
 });
 
 test("summary_reports_phases", async () => {

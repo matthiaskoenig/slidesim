@@ -537,7 +537,15 @@ its lock), implemented by `wasm/js/slidesim.mjs`. `createSimulation(options)` re
 `meta` the `ResultMeta`. `step()` advances to the
 next output time and returns its index (`null` when done); `field(id)` is `fields/<id>` at the
 current time index, `cellIds` is `cells/element` and `cellValues(name)` is `cells/<name>` at the
-current time index. The arrays are copies the caller owns.
+current time index. The arrays are copies the caller owns. What does not change with time is
+there as the store has it, where `meta` names it (`flow`, `vessels`, `properties`): `flow`
+(`{pressure, velocity}`, or `null`), `vessels` (`{start, end, radius, tree, trees}`, `tree` a
+`Uint8Array`, or `null`) and `properties` (`[{name, units, description, location, values}]`),
+each the same arrays on every access; `totals()` gives `[{name, units, description, values}]`,
+the totals over all output times so far (NaN beyond the current one), the same names in the same
+order at every call; `runInfo()` the run information (`RunInfo`, `petsc_options` empty and
+`processes` 1 in the browser), its `phases` final and `finished` set once `step()` returned
+`null`.
 
 Live semantics: after `createSimulation` resolves the simulation is at output index 0, the state
 at `times[0]` (the initial state when `times[0] == 0`; a later first output time is reached by a
