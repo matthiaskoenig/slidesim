@@ -487,7 +487,12 @@ function hoverMarker(n: number | undefined): void {
 // pins), two pinch and pan; the wheel zooms.
 const pointers = new Map<number, [number, number]>()
 let press: { id: number; at: [number, number]; moved: boolean; pan: boolean } | undefined
-let pinch: { distance: number; centre: [number, number] } | undefined
+/**
+ * A pinch: the fingers' distance and centre, and the orbit, when it started (or its fingers
+ * changed). Each move takes the view from there, so that the fingers moving one after the other
+ * (a pointer event each) end where they would together.
+ */
+let pinch: { distance: number; centre: [number, number]; orbit: Orbit } | undefined
 /** The last click or tap, for a double one. */
 let lastTap: { time: number; at: [number, number] } | undefined
 /** What a click does once no second one follows. */
@@ -498,13 +503,21 @@ function point(event: PointerEvent | WheelEvent): [number, number] {
   return [event.clientX - (box?.left ?? 0), event.clientY - (box?.top ?? 0)]
 }
 
-function pinchOf(): { distance: number; centre: [number, number] } | undefined {
+/** The fingers' distance and centre now. */
+function fingers(): { distance: number; centre: [number, number] } | undefined {
   const [a, b] = [...pointers.values()]
   if (!a || !b) return undefined
   return {
     distance: Math.hypot(a[0] - b[0], a[1] - b[1]),
     centre: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
   }
+}
+
+/** A pinch which starts from the fingers and the view now. */
+function pinchOf(): typeof pinch {
+  const now = fingers()
+  const r = renderer
+  return now && r ? { ...now, orbit: r.orbit() } : undefined
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -535,14 +548,13 @@ function onPointerMove(event: PointerEvent): void {
   }
   pointers.set(event.pointerId, at)
   if (pointers.size >= 2) {
-    const next = pinchOf()
+    const next = fingers()
     if (pinch && next && pinch.distance > 0) {
-      const zoomed = zoomBy(r.orbit(), next.distance / pinch.distance, box.value)
+      const zoomed = zoomBy(pinch.orbit, next.distance / pinch.distance, box.value)
       const dx = next.centre[0] - pinch.centre[0]
       const dy = next.centre[1] - pinch.centre[1]
       move(panBy(zoomed, dx, dy, size()[1]))
     }
-    pinch = next
     return
   }
   let from = before

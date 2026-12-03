@@ -1519,6 +1519,174 @@ test.describe('the 3D view and its host', () => {
   })
 })
 
+// The 3D view on a phone, by touch: one finger turns, two pinch and pan, a lifted finger of two
+// leaves the other turning; a tap pins once no second tap follows, a double tap resets, a tap
+// beside a marker highlights it and a second removes its point.
+test.describe('the 3D view by touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  /**
+   * The fingers `from` (page px) moved to `to` in `steps` (by CDP, as a touch screen sends them),
+   * then lifted, or (`keep`) all but the first of them lifted, which then moves by `then`.
+   */
+  async function fingers(
+    page: Page,
+    from: [number, number][],
+    to: [number, number][],
+    lift?: { keep: true; then: [number, number] },
+  ): Promise<void> {
+    const cdp = await page.context().newCDPSession(page)
+    const at = (t: number) =>
+      from.map(([x, y], id) => {
+        const [tx, ty] = to[id] ?? [x, y]
+        return { x: x + t * (tx - x), y: y + t * (ty - y), id }
+      })
+    const steps = 8
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+    for (let k = 1; k <= steps; k++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(k / steps) })
+    }
+    if (lift) {
+      // the others lifted (a touch end names the points which end), the first one moving on
+      const [first = { x: 0, y: 0, id: 0 }, ...others] = at(1)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: others })
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps
+        const point = { x: first.x + t * lift.then[0], y: first.y + t * lift.then[1], id: 0 }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point] })
+      }
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+  }
+
+  /** The middle of the canvas of the first panel, page px. */
+  async function middle(page: Page): Promise<[number, number]> {
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    return [(rect?.x ?? 0) + (rect?.width ?? 0) / 2, (rect?.y ?? 0) + (rect?.height ?? 0) / 2]
+  }
+
+  test('one finger turns, two pinch and pan, one of two lifted turns', async ({ page }) => {
+    await open3d(page, boxUrl, '')
+    const fitted = orbitOf(await settled(page))
+    const [x, y] = await middle(page)
+    const deg = (r: number) => (r * 180) / Math.PI
+    // one finger, 100 px to the right: the turn of a drag (0.005 rad a px)
+    await fingers(page, [[x - 50, y]], [[x + 50, y]])
+    const turned = orbitOf(await settled(page))
+    expect(deg(turned.yaw - fitted.yaw)).toBeCloseTo(deg(-0.5), 0)
+    expect(turned.distance).toBe(fitted.distance)
+    await expect(page).toHaveURL(/[?&]cam=[-\d.,]+(&|$)/)
+    // two fingers apart, from 60 to 180 px about the same middle: 3 times nearer
+    await fingers(
+      page,
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      [
+        [x - 90, y],
+        [x + 90, y],
+      ],
+    )
+    const pinched = orbitOf(await settled(page))
+    expect(pinched.distance / turned.distance).toBeCloseTo(1 / 3, 2)
+    expect(pinched.yaw).toBe(turned.yaw)
+    expect(pinched.target).toEqual(turned.target)
+    // two fingers together 60 px to the right: the scene follows, as near as it was
+    await fingers(
+      page,
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      [
+        [x + 30, y],
+        [x + 90, y],
+      ],
+    )
+    const panned = orbitOf(await settled(page))
+    expect(panned.distance).toBeCloseTo(pinched.distance, 0)
+    expect(panned.yaw).toBe(pinched.yaw)
+    const moved = Math.hypot(...panned.target.map((v, a) => v - (pinched.target[a] ?? 0)))
+    const rect = await page.locator(CANVAS3D).boundingBox()
+    const perPx = (2 * pinched.distance * Math.tan(Math.PI / 12)) / (rect?.height ?? 1)
+    expect(moved / perPx).toBeCloseTo(60, 0)
+    // a pinch whose second finger lifts: the first turns on, 40 px to the left
+    await fingers(
+      page,
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      [
+        [x - 30, y],
+        [x + 30, y],
+      ],
+      { keep: true, then: [-40, 0] },
+    )
+    const handed = orbitOf(await settled(page))
+    expect(deg(handed.yaw - panned.yaw)).toBeCloseTo(deg(0.2), 0)
+    // and none of it pinned a point
+    expect(param(page, 'pins')).toBeNull()
+  })
+
+  test('a tap pins, a double tap resets', async ({ page }) => {
+    await open3d(page, boxUrl, `&cam=${FROM_ABOVE}&slice=z:222`, scene3d('z:222'))
+    const above = orbitOf(FROM_ABOVE)
+    const target: Vec3 = [210.3, 333.3, 222]
+    const [x, y] = await toPage(page, above, target)
+    await page.touchscreen.tap(x, y)
+    // once no second tap follows: the point of the cut face, on the plane
+    await expect(page).toHaveURL(/[?&]pins=[-\d.]+,[-\d.]+,222(&|$)/)
+    await expect(page.locator('.pin-marker')).toHaveCount(1)
+    const pinned = (param(page, 'pins') ?? '').split(',').map(Number) as Vec3
+    const reach = await pixelUm(page, above, target)
+    expect(Math.abs(pinned[0] - target[0])).toBeLessThanOrEqual(reach + 0.05)
+    expect(Math.abs(pinned[1] - target[1])).toBeLessThanOrEqual(reach + 0.05)
+    // the default view, moved by a finger, back by a double tap; which pins nothing
+    await open3d(page, boxUrl, '')
+    const fitted = await settled(page)
+    const [mx, my] = await middle(page)
+    await fingers(page, [[mx, my]], [[mx + 80, my + 30]])
+    expect(await settled(page)).not.toBe(fitted)
+    await page.touchscreen.tap(mx + 5, my + 5)
+    await page.touchscreen.tap(mx + 15, my + 10)
+    expect(await settled(page)).toBe(fitted)
+    await expect(page).not.toHaveURL(/[?&]cam=/)
+    // longer than the wait of a double tap: still no point
+    await page.waitForTimeout(400)
+    expect(param(page, 'pins')).toBeNull()
+    await expect(page.locator('.pin-marker')).toHaveCount(0)
+  })
+
+  test('a tap beside a marker highlights it, a second removes its point', async ({ page }) => {
+    await open3d(
+      page,
+      boxUrl,
+      `&cam=${FROM_ABOVE}&slice=z:222&pins=210.3,333.3,222;400,200,222`,
+      scene3d('z:222'),
+    )
+    const marker = page.locator('.pin-marker[data-pin="1"]')
+    await expect(page.locator('.pin-marker')).toHaveCount(2)
+    await expect(marker).not.toHaveClass(/behind/)
+    const box = await marker.boundingBox()
+    // a fingertip beside it, 14 px off its middle
+    const [x, y] = [
+      (box?.x ?? 0) + (box?.width ?? 0) / 2 + 12,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2 + 7,
+    ]
+    await page.touchscreen.tap(x, y)
+    await expect(page.locator('.pin-marker.highlighted')).toHaveAttribute('data-pin', '1')
+    await expect(page.locator('.pin-marker')).toHaveCount(2)
+    // again: removed, the other kept
+    await page.touchscreen.tap(x, y)
+    await expect(page.locator('.pin-marker')).toHaveCount(1)
+    await expect(page.locator('.pin-marker.highlighted')).toHaveCount(0)
+    expect(param(page, 'pins')).toBe('400,200,222')
+  })
+})
+
 // The 3D view of a mesh of the size of the tree block (1e5 um), whose coordinates the GPU holds
 // relative to the mesh's centre: the cut face shows the field of the plane, a pick lands on the
 // plane, and the edges of the faces behind the front faces stay hidden at the overview.
