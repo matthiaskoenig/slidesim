@@ -218,13 +218,19 @@ export interface Simulation {
   readonly memoryBytes: number;
   /** The quality report of a generated mesh, `null` for a loaded mesh. */
   meshQuality(): object | null;
-  /** The steady perfusion, `null` without one; the same arrays on every access. */
+  /**
+   * The steady perfusion, `null` without one. Like `mesh`, the simulation's own arrays, the same
+   * on every access: transferring a buffer to another thread detaches it here.
+   */
   readonly flow: SimulationFlow | null;
-  /** The vessel trees of the scene, `null` without them; the same arrays on every access. */
+  /** The vessel trees of the scene, `null` without them; the simulation's own, as `flow`. */
   readonly vessels: SimulationVessels | null;
-  /** The fixed properties per cell or vertex, in the order of the store, the same every time. */
+  /** The fixed properties per cell or vertex, in the order of the store; its own, as `flow`. */
   readonly properties: readonly SimulationProperty[];
-  /** The totals of the run so far, the same names in the same order at every call; copies. */
+  /**
+   * The totals of the run so far, the same names in the same order at every call: a new copy in
+   * one call, each total's `values` a view of one buffer (transfer that buffer once).
+   */
   totals(): SimulationTotal[];
   /**
    * The information of the run (the attributes of the group `run` of `result/2`: the study and

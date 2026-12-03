@@ -541,11 +541,12 @@ current time index. The arrays are copies the caller owns. What does not change 
 there as the store has it, where `meta` names it (`flow`, `vessels`, `properties`): `flow`
 (`{pressure, velocity}`, or `null`), `vessels` (`{start, end, radius, tree, trees}`, `tree` a
 `Uint8Array`, or `null`) and `properties` (`[{name, units, description, location, values}]`),
-each the same arrays on every access; `totals()` gives `[{name, units, description, values}]`,
-the totals over all output times so far (NaN beyond the current one), the same names in the same
-order at every call; `runInfo()` the run information (`RunInfo`, `petsc_options` empty and
-`processes` 1 in the browser), its `phases` final and `finished` set once `step()` returned
-`null`.
+each the simulation's own arrays, the same on every access (a transfer detaches them);
+`totals()` gives `[{name, units, description, values}]`, the totals over all output times so far
+(NaN beyond the current one) in one call of the wasm (`totals/values`, `[k, T]`), each `values` a
+view of one new buffer, the same names in the same order at every call; `runInfo()` the run
+information (`RunInfo`, `petsc_options` empty and `processes` 1 in the browser), its `phases`
+final and `finished` set once `step()` returned `null`.
 
 Live semantics: after `createSimulation` resolves the simulation is at output index 0, the state
 at `times[0]` (the initial state when `times[0] == 0`; a later first output time is reached by a

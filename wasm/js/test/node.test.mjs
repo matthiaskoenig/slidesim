@@ -237,6 +237,9 @@ test("result_groups_in_node", async () => {
   while (sim.step() !== null);
   const last = sim.totals();
   assert.deepEqual(order(last), order(first));
+  // all of them from one call: views of one buffer, `[k, T]`
+  assert.ok(last.every((t) => t.values.buffer === last[0].values.buffer));
+  assert.equal(last[0].values.buffer.byteLength, 8 * last.length * sim.times.length);
   assert.ok(amount(last).every(Number.isFinite));
   assert.deepEqual(Array.from(amount(last)), sim.summary().fields.S.total_mass);
   const run = sim.runInfo();

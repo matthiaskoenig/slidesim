@@ -388,6 +388,7 @@ class Simulation {
   #flow;
   #vessels;
   #properties;
+  #totals;
 
   /** The held kernel pool, released by `free`, or `null`. */
   #pool;
@@ -436,6 +437,7 @@ class Simulation {
           trees: Object.freeze(instance.json(handle, "vessels").trees),
         })
       : null;
+    this.#totals = Object.freeze(this.#meta.totals ? instance.json(handle, "totals") : []);
     this.#properties = Object.freeze(
       (this.#meta.properties ? instance.json(handle, "properties") : []).map((p) =>
         Object.freeze({ ...p, values: f64(`properties/${p.name}`) }),
@@ -539,11 +541,11 @@ class Simulation {
 
   totals() {
     const instance = this.#live();
-    if (!this.#meta.totals) return [];
-    return instance.json(this.#handle, "totals").map((t) => ({
-      ...t,
-      values: new Float64Array(instance.array(this.#handle, `totals/${t.name}`)),
-    }));
+    if (this.#totals.length === 0) return [];
+    // All of them in one call, `[k, T]`: each total a view of the one buffer.
+    const all = new Float64Array(instance.array(this.#handle, "totals/values"));
+    const T = this.#times.length;
+    return this.#totals.map((t, k) => ({ ...t, values: all.subarray(k * T, (k + 1) * T) }));
   }
 
   runInfo() {

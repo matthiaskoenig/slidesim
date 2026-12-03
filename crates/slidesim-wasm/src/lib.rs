@@ -47,8 +47,9 @@
 //!   `raster/<field>/<level>` (f32, `[rows, cols]`, the row now); with perfusion `flow/pressure`
 //!   (f64, `[V]`) and `flow/velocity` (f64, `[N, d]`); with vessel trees `vessels/start`,
 //!   `vessels/end` (f64, `[n, 3]`), `vessels/radius` (f64, `[n]`) and `vessels/tree` (u8, `[n]`);
-//!   `properties/<name>` (f64, `[N]` or `[V]`) and `totals/<name>` (f64, `[T]`, NaN for the
-//!   output times not reached); and as JSON `meta` (the `ResultMeta`: `written` the output times
+//!   `properties/<name>` (f64, `[N]` or `[V]`) and `totals/values` (f64, `[k, T]`: the values of
+//!   the `k` totals of `totals` in its order, all of them in one call, NaN for the output times
+//!   not reached); and as JSON `meta` (the `ResultMeta`: `written` the output times
 //!   reached, `complete` after the last; it names the groups there as the store does),
 //!   `summary` (`summary.json` of `slidesim run`), `quality` (of a generated mesh, `null` for a
 //!   mesh of the inputs), `vessels` (`{"trees": [...]}`, the attributes of the group),
@@ -250,6 +251,10 @@ impl State {
                     })
                     .collect::<Vec<_>>(),
             )?,
+            "totals/values" => le(
+                simulation.totals().iter().flat_map(|t| t.values.iter()),
+                f64::to_le_bytes,
+            ),
             "run" => json(&simulation.run_info(Path::new(STUDY)))?,
             _ => {
                 let dim = mesh.dimension;
@@ -268,11 +273,6 @@ impl State {
                         .find(|p| p.name == property)
                         .ok_or_else(|| anyhow!("the run has no property '{property}'"))?;
                     le(property.values.iter(), f64::to_le_bytes)
-                } else if let Some(total) = name.strip_prefix("totals/") {
-                    let total = (simulation.totals().into_iter())
-                        .find(|t| t.name == total)
-                        .ok_or_else(|| anyhow!("the run has no total '{total}'"))?;
-                    le(total.values.iter(), f64::to_le_bytes)
                 } else if let Some(id) = name.strip_prefix("fields/") {
                     le(field_row(simulation, id)?.iter(), f64::to_le_bytes)
                 } else if let Some(value) = name.strip_prefix("cells/") {
