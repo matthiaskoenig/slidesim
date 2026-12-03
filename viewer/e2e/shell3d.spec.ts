@@ -1764,12 +1764,12 @@ test.describe('the 3D view at 1e5 um', () => {
     const query = `&slice=z:16250&cam=${cam}`
     await open3d(page, hollowUrl, query, scene3d('z:16250'))
     const on = await shot3d(page)
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:on /)
     await page.getByRole('checkbox', { name: 'Edges' }).uncheck()
-    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-cam', /./)
-    await expect
-      .poll(async () => (await shot3d(page)).data.equals(on.data), { timeout: 10_000 })
-      .toBe(false)
+    // the frame without the edges drawn
+    await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /^edges:off /)
     const off = await shot3d(page)
+    expect(off.data.equals(on.data)).toBe(false)
     const o = orbitOf(cam)
     const um = await pixelUm(page, o, corner)
     // along the floor's two edges and the walls' edge out of the corner, 1 to 4 px from it
@@ -1780,15 +1780,13 @@ test.describe('the 3D view at 1e5 um', () => {
     ] as const) {
       for (let px = 1; px <= 4; px++) {
         const p: Vec3 = [0, 1, 2].map((a) => corner[a as 0] + along[a as 0] * px * um) as Vec3
+        // the pixel the edge passes through, alone: a pixel beside it could be another edge's
         const [x, y] = canvasPx(o, on.width, on.height, p)
-        let best = 0
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const k = 4 * ((Math.round(y) + dy) * on.width + Math.round(x) + dx)
-            best = Math.max(best, diffAt(on, off, k))
-          }
-        }
-        expect(best, `the edge along ${String(along)} at ${String(px)} px`).toBeGreaterThan(8)
+        const k = 4 * (Math.floor(y) * on.width + Math.floor(x))
+        expect(
+          diffAt(on, off, k),
+          `the edge along ${String(along)} at ${String(px)} px`,
+        ).toBeGreaterThan(8)
       }
     }
   })

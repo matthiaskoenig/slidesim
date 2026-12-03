@@ -238,6 +238,9 @@ function apply(): void {
 const keyNow = () => (shown && shown !== 'neutral' ? shown.key : '')
 const rangeNow = () => `${String(props.range[0])},${String(props.range[1])}`
 const sceneNow = () => scene3d(props.slice, props.clip, props.side)
+/** How the scene is drawn besides: `edges:on opacity:1 tags:portal_wall,central_wall`. */
+const lookNow = () =>
+  `edges:${props.edges ? 'on' : 'off'} opacity:${String(props.opacity)} tags:${props.tags.join(',')}`
 
 /** Draws the state now once the surface is there, and reports it on the screen. */
 function frame(): void {
@@ -246,13 +249,17 @@ function frame(): void {
   placeMarkers()
   const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
   const cam = formatOrbit(r.orbit())
+  const look = lookNow()
   meshReady
     .then(() => r.draw())
     .then(
       () => {
         if (!alive) return
-        // the orbit drawn, for the tests and a curious reader
-        if (root.value) root.value.dataset.cam = cam
+        // the orbit drawn and how, for the tests and a curious reader
+        if (root.value) {
+          root.value.dataset.cam = cam
+          root.value.dataset.look = look
+        }
         // only what is still asked for: a later frame reports its own
         if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {
           emit('drawn', key, range, scene)
