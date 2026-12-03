@@ -28,7 +28,8 @@ const INSTANCE_FLOATS = 9
 const FAR = 1e30
 /**
  * The glyph's proportions, in spacings of the arrows shown: the radius of the shaft and of the
- * head, and the head's length (an arrow is at most flow/reference-speed.ts `LONGEST` spacings long).
+ * head, and the head's length (an arrow is at most flow/reference-speed.ts `LONGEST` spacings
+ * long).
  */
 export const GLYPH = { shaft: 0.06, head: 0.15, headLength: 0.35 } as const
 

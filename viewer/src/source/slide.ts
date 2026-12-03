@@ -347,7 +347,9 @@ export function chooseLevel(
   return chosen
 }
 
-/** The tiles of `level` which a box of the slide frame (um) touches: rows and cols `[first, end)`. */
+/**
+ * The tiles of `level` which a box of the slide frame (um) touches: rows and cols `[first, end)`.
+ */
 export function tilesInBox(
   level: SlideLevel,
   box: { min: readonly [number, number]; max: readonly [number, number] },
