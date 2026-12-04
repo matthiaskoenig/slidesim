@@ -1,0 +1,379 @@
+//! The CUDA device: a context and a stream on one GPU, its kernels compiled from CUDA C at run
+//! time by NVRTC and cached, and the launches of the engine's kernels.
+//!
+//! The driver (`libcuda`) and NVRTC (`libnvrtc`) are loaded when a device is opened, so the
+//! engine builds without a CUDA toolkit and runs where there is none: [`CudaDevice::open`] then
+//! returns [`VoxelError::Cuda`]. The kernels are the sources in `crates/voxel/kernels`, each
+//! compiled once per precision with `-DREAL=float` or `-DREAL=double` for the device's compute
+//! capability; the PTX is kept on disk under `$XDG_CACHE_HOME/slidesim/nvrtc` (else
+//! `~/.cache/slidesim/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
+//! in memory per device.
+
+pub mod memory;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaStream, LaunchConfig};
+use cudarc::nvrtc::{CompileOptions, Ptx};
+use sha2::{Digest, Sha256};
+
+use crate::{Precision, VoxelError};
+
+/// The source of the definitions every kernel source starts with.
+pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");
+
+/// A GPU the engine runs on: the primary context of a CUDA device and a stream of it, the
+/// kernels compiled for it, and the bytes the engine's buffers hold on it. Clones share them.
+#[derive(Clone)]
+pub struct CudaDevice {
+    /// What the clones share.
+    inner: Arc<Inner>,
+}
+
+/// The state of a [`CudaDevice`].
+struct Inner {
+    /// The device's name, as the driver gives it.
+    name: String,
+    /// The compute capability, major and minor.
+    capability: (i32, i32),
+    /// The device's memory in bytes.
+    total: u64,
+    /// The context.
+    ctx: Arc<CudaContext>,
+    /// The stream every copy and launch of the engine runs on, in order.
+    stream: Arc<CudaStream>,
+    /// The modules compiled and loaded, by name and precision.
+    modules: Mutex<HashMap<(String, Precision), Arc<Module>>>,
+    /// The bytes of the engine's buffers on the device now.
+    live: AtomicU64,
+    /// The most bytes they held at once since the device was opened or
+    /// [`CudaDevice::reset_peak_bytes`].
+    peak: AtomicU64,
+}
+
+impl std::fmt::Debug for CudaDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaDevice")
+            .field("ordinal", &self.ordinal())
+            .field("name", &self.inner.name)
+            .field("capability", &self.inner.capability)
+            .field("total", &self.inner.total)
+            .finish()
+    }
+}
+
+/// A CUDA error of `what` as a [`VoxelError::Cuda`].
+pub(crate) fn cuda_error(what: &str, e: impl std::fmt::Display) -> VoxelError {
+    VoxelError::Cuda(format!("{what}: {e}"))
+}
+
+impl CudaDevice {
+    /// Opens the CUDA device `ordinal` (among those `CUDA_VISIBLE_DEVICES` shows): its primary
+    /// context and a stream.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver or NVRTC cannot be loaded (no NVIDIA driver
+    /// or CUDA installed), where the driver finds no device `ordinal`, or where a call fails.
+    pub fn open(ordinal: usize) -> Result<CudaDevice, VoxelError> {
+        // SAFETY: each only tries to load the library, and drops it.
+        if !unsafe { cudarc::driver::sys::is_culib_present() } {
+            return Err(VoxelError::Cuda(
+                "no CUDA driver: the library libcuda cannot be loaded".into(),
+            ));
+        }
+        if !unsafe { cudarc::nvrtc::sys::is_culib_present() } {
+            return Err(VoxelError::Cuda(
+                "no NVRTC: the library libnvrtc cannot be loaded".into(),
+            ));
+        }
+        let ctx = CudaContext::new(ordinal)
+            .map_err(|e| cuda_error(&format!("cannot open CUDA device {ordinal}"), e))?;
+        // One stream runs everything in order: no events to order streams.
+        // SAFETY: no work is queued on the context yet.
+        unsafe { ctx.disable_event_tracking() };
+        let name = ctx.name().map_err(|e| cuda_error("the device's name", e))?;
+        let capability = (ctx.compute_capability())
+            .map_err(|e| cuda_error("the device's compute capability", e))?;
+        let total = ctx
+            .total_mem()
+            .map_err(|e| cuda_error("the device's memory", e))? as u64;
+        let stream = ctx.default_stream();
+        Ok(CudaDevice {
+            inner: Arc::new(Inner {
+                name,
+                capability,
+                total,
+                ctx,
+                stream,
+                modules: Mutex::new(HashMap::new()),
+                live: AtomicU64::new(0),
+                peak: AtomicU64::new(0),
+            }),
+        })
+    }
+
+    /// The device's ordinal.
+    pub fn ordinal(&self) -> usize {
+        self.inner.ctx.ordinal()
+    }
+
+    /// The device's name, as the driver gives it.
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// The compute capability, major and minor (8.9 for an RTX 4090).
+    pub fn compute_capability(&self) -> (i32, i32) {
+        self.inner.capability
+    }
+
+    /// The device's memory in bytes.
+    pub fn total_memory(&self) -> u64 {
+        self.inner.total
+    }
+
+    /// The bytes free on the device now, for every process using it.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver cannot tell.
+    pub fn free_memory(&self) -> Result<u64, VoxelError> {
+        let (free, _) = (self.inner.ctx.mem_get_info())
+            .map_err(|e| cuda_error("the device's free memory", e))?;
+        Ok(free as u64)
+    }
+
+    /// Checks that `needed` bytes fit in the device's free memory.
+    ///
+    /// Errors: [`VoxelError::Memory`] with `needed` and the free bytes where they do not;
+    /// [`VoxelError::Cuda`] where the driver cannot tell the free bytes.
+    pub fn ensure_fits(&self, needed: u64) -> Result<(), VoxelError> {
+        let free = self.free_memory()?;
+        if needed > free {
+            return Err(VoxelError::Memory { needed, free });
+        }
+        Ok(())
+    }
+
+    /// The bytes the engine's buffers hold on the device now.
+    pub fn live_bytes(&self) -> u64 {
+        self.inner.live.load(Ordering::SeqCst)
+    }
+
+    /// The most bytes the engine's buffers held on the device at once, since it was opened or
+    /// since [`CudaDevice::reset_peak_bytes`].
+    pub fn peak_bytes(&self) -> u64 {
+        self.inner.peak.load(Ordering::SeqCst)
+    }
+
+    /// Starts [`CudaDevice::peak_bytes`] again from the bytes held now.
+    pub fn reset_peak_bytes(&self) {
+        (self.inner.peak).store(self.live_bytes(), Ordering::SeqCst);
+    }
+
+    /// The stream of the engine's copies and launches.
+    pub(crate) fn stream(&self) -> &Arc<CudaStream> {
+        &self.inner.stream
+    }
+
+    /// Counts `bytes` more held by the engine's buffers.
+    fn hold(&self, bytes: u64) {
+        let live = self.inner.live.fetch_add(bytes, Ordering::SeqCst) + bytes;
+        self.inner.peak.fetch_max(live, Ordering::SeqCst);
+    }
+
+    /// Counts `bytes` fewer held by the engine's buffers.
+    fn release(&self, bytes: u64) {
+        self.inner.live.fetch_sub(bytes, Ordering::SeqCst);
+    }
+
+    /// Waits until the stream's work is done.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy or kernel of it failed.
+    pub(crate) fn synchronize(&self) -> Result<(), VoxelError> {
+        (self.inner.stream.synchronize()).map_err(|e| cuda_error("the stream's work", e))
+    }
+
+    /// The module `name` of the kernel source `source` (without the common definitions, which
+    /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
+    /// device's compute capability, and loaded: compiled with NVRTC on its first use on any
+    /// device of the same capability, then read from the PTX cache, and kept per device.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where NVRTC fails (with its log) or the driver cannot load
+    /// the PTX.
+    pub fn module(
+        &self,
+        name: &str,
+        source: &str,
+        precision: Precision,
+    ) -> Result<Arc<Module>, VoxelError> {
+        let key = (name.to_string(), precision);
+        let mut modules = (self.inner.modules.lock()).unwrap_or_else(|e| e.into_inner());
+        if let Some(module) = modules.get(&key) {
+            return Ok(module.clone());
+        }
+        let ptx = self.ptx(name, source, precision)?;
+        let module = (self.inner.ctx.load_module(Ptx::from_src(ptx)))
+            .map_err(|e| cuda_error(&format!("cannot load the kernels {name}"), e))?;
+        let module = Arc::new(Module {
+            name: name.to_string(),
+            module,
+        });
+        modules.insert(key, module.clone());
+        Ok(module)
+    }
+
+    /// The PTX of `source` for `precision`, from the cache or compiled (and then cached).
+    fn ptx(&self, name: &str, source: &str, precision: Precision) -> Result<String, VoxelError> {
+        let real = match precision {
+            Precision::Single => "float",
+            Precision::Double => "double",
+        };
+        let arch = nvrtc_arch(self.inner.capability)?;
+        let options = vec![
+            format!("-DREAL={real}"),
+            format!("--gpu-architecture={arch}"),
+        ];
+        let full = format!("{COMMON}\n{source}");
+        let (major, minor) = nvrtc_version()?;
+        let mut hash = Sha256::new();
+        hash.update(format!("nvrtc {major}.{minor}\n{}\n", options.join("\n")));
+        hash.update(full.as_bytes());
+        let digest: String = (hash.finalize().iter())
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let cached = cache_dir().map(|dir| dir.join(format!("{digest}.ptx")));
+        if let Some(text) = (cached.as_ref()).and_then(|p| std::fs::read_to_string(p).ok()) {
+            return Ok(text);
+        }
+        let compiled = cudarc::nvrtc::compile_ptx_with_opts(
+            &full,
+            CompileOptions {
+                options,
+                name: Some(format!("{name}.cu")),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| cuda_error(&format!("NVRTC cannot compile the kernels {name}"), e))?;
+        let text = compiled.to_src();
+        // The cache is a convenience: a directory that cannot be written leaves it out.
+        if let Some(path) = cached {
+            write_atomically(&path, &text);
+        }
+        Ok(text)
+    }
+}
+
+/// Kernels compiled and loaded on a device.
+#[derive(Debug)]
+pub struct Module {
+    /// The name of the source.
+    name: String,
+    /// The loaded module.
+    module: Arc<CudaModule>,
+}
+
+impl Module {
+    /// The kernel `name` of the module.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the module has no such kernel.
+    pub(crate) fn function(&self, name: &str) -> Result<CudaFunction, VoxelError> {
+        (self.module.load_function(name))
+            .map_err(|e| cuda_error(&format!("no kernel {name} in {}", self.name), e))
+    }
+}
+
+/// The version of NVRTC, major and minor.
+fn nvrtc_version() -> Result<(i32, i32), VoxelError> {
+    let (mut major, mut minor) = (0, 0);
+    // SAFETY: NVRTC writes the two integers.
+    unsafe { cudarc::nvrtc::sys::nvrtcVersion(&mut major, &mut minor) }
+        .result()
+        .map_err(|e| cuda_error("NVRTC's version", e))?;
+    Ok((major, minor))
+}
+
+/// The virtual architecture to compile for on a device of compute capability `capability`: the
+/// newest NVRTC supports that is not newer than the device (PTX runs on later devices).
+fn nvrtc_arch(capability: (i32, i32)) -> Result<String, VoxelError> {
+    let device = capability.0 * 10 + capability.1;
+    let mut count = 0;
+    // SAFETY: NVRTC writes the count, then as many architectures into a buffer that long.
+    unsafe { cudarc::nvrtc::sys::nvrtcGetNumSupportedArchs(&mut count) }
+        .result()
+        .map_err(|e| cuda_error("NVRTC's architectures", e))?;
+    let mut archs = vec![0; count.max(0) as usize];
+    unsafe { cudarc::nvrtc::sys::nvrtcGetSupportedArchs(archs.as_mut_ptr()) }
+        .result()
+        .map_err(|e| cuda_error("NVRTC's architectures", e))?;
+    let arch = (archs.into_iter().filter(|&a| a <= device).max()).ok_or_else(|| {
+        VoxelError::Cuda(format!(
+            "NVRTC supports no architecture for compute capability {}.{}",
+            capability.0, capability.1
+        ))
+    })?;
+    Ok(format!("compute_{arch}"))
+}
+
+/// The directory of the PTX cache, made if missing; `None` where there is no home or it cannot
+/// be made.
+fn cache_dir() -> Option<PathBuf> {
+    let base = (std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    let dir = base.join("slidesim").join("nvrtc");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Writes `text` to `path` through a file of its own beside it, renamed into place, so that a
+/// reader never sees a part of it; any failure leaves `path` as it was.
+fn write_atomically(path: &std::path::Path, text: &str) {
+    let tmp = path.with_extension(format!("ptx.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The launch of `threads` threads in blocks of `block`, along x.
+pub(crate) fn linear(threads: usize, block: u32) -> LaunchConfig {
+    LaunchConfig {
+        grid_dim: ((threads.div_ceil(block as usize)).max(1) as u32, 1, 1),
+        block_dim: (block, 1, 1),
+        shared_mem_bytes: 0,
+    }
+}
+
+/// The launch of a 3D kernel over a grid of `dims` cells: a thread per cell along x (per second
+/// cell with `halve`), a row of blocks per (y, z). The grid's rows and layers must be at most
+/// 65535 ([`check_launch_dims`]).
+pub(crate) fn grid3(dims: [usize; 3], halve: bool) -> LaunchConfig {
+    let along_x = if halve { dims[0].div_ceil(2) } else { dims[0] };
+    let block = along_x.next_multiple_of(32).clamp(32, 128) as u32;
+    LaunchConfig {
+        grid_dim: (
+            along_x.div_ceil(block as usize).max(1) as u32,
+            dims[1] as u32,
+            dims[2] as u32,
+        ),
+        block_dim: (block, 1, 1),
+        shared_mem_bytes: 0,
+    }
+}
+
+/// The most cells along y and z of a grid the 3D kernels run on (the launch's grid of blocks),
+/// and along x (an index of 32 bits).
+const MOST_ALONG_YZ: usize = 65535;
+
+/// Checks that the 3D kernels can run on a grid of `dims` cells ([`grid3`]).
+///
+/// Errors: [`VoxelError::Cuda`] naming the dims where y or z is past 65535 cells or x past
+/// `u32::MAX`.
+pub(crate) fn check_launch_dims(dims: [usize; 3]) -> Result<(), VoxelError> {
+    if dims[1] > MOST_ALONG_YZ || dims[2] > MOST_ALONG_YZ || dims[0] > u32::MAX as usize {
+        return Err(VoxelError::Cuda(format!(
+            "a grid of {dims:?} cells: the kernels take at most {MOST_ALONG_YZ} along y and z"
+        )));
+    }
+    Ok(())
+}

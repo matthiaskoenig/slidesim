@@ -8,6 +8,7 @@
 //! Units are those of the contracts: um, s, Pa, mM; flows um^3/s, amounts mM um^3.
 
 pub mod clip;
+pub mod cuda;
 mod device;
 mod error;
 pub mod fractions;
@@ -17,7 +18,9 @@ pub mod perfusion;
 pub mod problem;
 pub mod run;
 pub mod store;
+pub mod testing;
 
+pub use cuda::CudaDevice;
 pub use device::{Device, Precision};
 pub use error::VoxelError;
 pub use fractions::Fractions;

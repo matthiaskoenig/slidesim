@@ -2366,8 +2366,9 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     assert!(store.join("vessels/start/zarr.json").is_file());
 }
 
-/// `--device cuda` on a build without a CUDA backend stops with an error naming it; a voxel run
-/// takes no PETSc options, and a study of the finite elements no device.
+/// `--device cuda` where no CUDA device opens (none visible: `CUDA_VISIBLE_DEVICES=-1`, on a
+/// machine with a GPU as without) stops with an error naming CUDA; a voxel run takes no PETSc
+/// options, and a study of the finite elements no device.
 #[test]
 fn voxel_runs_refuse_what_they_cannot_do() {
     let dir = scratch("voxel_runs_refuse_what_they_cannot_do");
@@ -2375,7 +2376,7 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     let out = dir.join("out");
     let mut cuda = args(&study, &out, &[]);
     cuda.extend(["--device".to_string(), "cuda".to_string()]);
-    let run = slidesim(&cuda);
+    let run = slidesim_with_env(&cuda, &[("CUDA_VISIBLE_DEVICES", Path::new("-1"))]);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("CUDA"), "{}", run.stderr);
 

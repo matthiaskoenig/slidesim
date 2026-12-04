@@ -8,12 +8,18 @@ publish = false
 
 [dependencies]
 contracts = { path = "../contracts" }
+# The CUDA driver API and NVRTC, both loaded at run time (no CUDA toolkit to build, and a build
+# that runs without NVIDIA, which then has no CUDA device); the bindings of CUDA 12.0, hu-gpu's
+# toolkit, which newer drivers serve too.
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
 # The Arrow reader and the geometry of the trees, without the mesher's domain (the feature `mesh`),
 # which would bring in PETSc: the voxel engine is free of it.
 vessels = { path = "../vessels", default-features = false }
 # The voxels' volume fractions on the threads of the pool the caller runs them in.
 rayon.workspace = true
 serde_json = "1"
+# The key of the PTX cache: the SHA-256 of a kernel's source and its compile options.
+sha2 = "0.10"
 thiserror = "2"
 # The store result/3: Zarr v3 on the file system, zstd inside shards of chunks, the shard index
 # with its crc32c checksum (as zarr-python writes it; zarrs' sharding does not build without it).

@@ -13,7 +13,7 @@ use super::{BLOCK, PerfusionSolution, Tissue, sum_blocks};
 use crate::{PerfusionProblem, VoxelError};
 
 /// The most iterations of the conjugate gradient.
-const MAX_ITERATIONS: u32 = 2000;
+pub(crate) const MAX_ITERATIONS: u32 = 2000;
 
 /// The sum of the well conductances of each voxel of `problem`, the wells added in their order;
 /// empty where the problem has no wells.
@@ -33,7 +33,7 @@ pub(crate) fn well_diagonal(problem: &PerfusionProblem) -> Vec<f64> {
 /// Rows of couplings in compressed form: row `i` holds `entries[offsets[i]..offsets[i + 1]]`,
 /// each the index of the other unknown and the conductance to it.
 #[derive(Debug, Clone)]
-struct Rows {
+pub(crate) struct Rows {
     /// The start of each row and the end of the last.
     offsets: Vec<usize>,
     /// The couplings, row after row.
@@ -43,7 +43,7 @@ struct Rows {
 impl Rows {
     /// The rows of `n` unknowns from the couplings `(row, other, g)`, each row's in the order
     /// given.
-    fn new(n: usize, couplings: impl Iterator<Item = (u32, u32, f64)> + Clone) -> Rows {
+    pub(crate) fn new(n: usize, couplings: impl Iterator<Item = (u32, u32, f64)> + Clone) -> Rows {
         let mut offsets = vec![0usize; n + 1];
         for (row, _, _) in couplings.clone() {
             offsets[row as usize + 1] += 1;
@@ -61,7 +61,7 @@ impl Rows {
     }
 
     /// The couplings of row `i`.
-    fn row(&self, i: usize) -> &[(u32, f64)] {
+    pub(crate) fn row(&self, i: usize) -> &[(u32, f64)] {
         &self.entries[self.offsets[i]..self.offsets[i + 1]]
     }
 }
@@ -75,21 +75,62 @@ struct System<'a> {
     /// The wells of each voxel: the node and the conductance, the wells in their order; `None`
     /// where the problem has no wells.
     voxel_wells: Option<Rows>,
+    /// The nodes' block.
+    nodes: Nodes,
+}
+
+/// The nodes' block of the pressure system, the wells' couplings to the voxels aside.
+pub(crate) struct Nodes {
     /// The edges of each node: the other node and the edge's conductance.
-    node_edges: Rows,
+    edges: Rows,
     /// The diagonal of each node: its edges, roots and wells.
-    node_diag: Vec<f64>,
+    diag: Vec<f64>,
     /// The roots' flow into each node with the nodes at 0: conductance times root pressure.
-    node_rhs: Vec<f64>,
+    pub(crate) rhs: Vec<f64>,
+}
+
+impl Nodes {
+    /// The nodes' block of `problem`.
+    pub(crate) fn new(problem: &PerfusionProblem) -> Nodes {
+        let graph = &problem.graph;
+        let edges = (graph.edges.iter())
+            .flat_map(|e| [(e.a, e.b, e.conductance), (e.b, e.a, e.conductance)]);
+        let edges = Rows::new(graph.nodes.len(), edges);
+        let mut diag: Vec<f64> = (0..graph.nodes.len())
+            .map(|v| edges.row(v).iter().map(|&(_, g)| g).sum())
+            .collect();
+        let mut rhs = vec![0.0; graph.nodes.len()];
+        for (root, &pa) in graph.roots.iter().zip(&problem.root_pa) {
+            diag[root.node as usize] += root.conductance;
+            rhs[root.node as usize] += root.conductance * pa;
+        }
+        for well in &problem.wells {
+            diag[well.node as usize] += well.g.iter().sum::<f64>();
+        }
+        Nodes { edges, diag, rhs }
+    }
+
+    /// `y = A_nn x` for the nodes' block `A_nn`, the nodes on the threads of the rayon pool.
+    pub(crate) fn apply(&self, x: &[f64], y: &mut [f64]) {
+        y.par_chunks_mut(BLOCK).enumerate().for_each(|(b, y)| {
+            for (m, y) in y.iter_mut().enumerate() {
+                let v = b * BLOCK + m;
+                let off: f64 = (self.edges.row(v).iter())
+                    .map(|&(u, g)| g * x[u as usize])
+                    .sum();
+                *y = self.diag[v] * x[v] - off;
+            }
+        });
+    }
 }
 
 /// A vector of the system: a value per voxel (0 where the voxel is no unknown) and per node.
 #[derive(Debug, Clone, PartialEq)]
-struct Pair {
+pub(crate) struct Pair {
     /// The voxels' values.
-    t: Vec<f64>,
+    pub(crate) t: Vec<f64>,
     /// The nodes' values.
-    n: Vec<f64>,
+    pub(crate) n: Vec<f64>,
 }
 
 impl Pair {
@@ -103,15 +144,6 @@ impl Pair {
 
     /// The dot product with `other`, the voxels' blocks first, then the nodes'.
     fn dot(&self, other: &Pair) -> f64 {
-        let dot = |a: &[f64], b: &[f64]| {
-            sum_blocks(a.len(), |range| {
-                a[range.clone()]
-                    .iter()
-                    .zip(&b[range])
-                    .map(|(x, y)| x * y)
-                    .sum()
-            })
-        };
         dot(&self.t, &other.t) + dot(&self.n, &other.n)
     }
 
@@ -134,38 +166,32 @@ impl Pair {
     }
 }
 
+/// The dot product of `a` and `b` in blocks ([`sum_blocks`]), on the threads of the rayon pool.
+pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
+    sum_blocks(a.len(), |range| {
+        a[range.clone()]
+            .iter()
+            .zip(&b[range])
+            .map(|(x, y)| x * y)
+            .sum()
+    })
+}
+
 impl<'a> System<'a> {
     /// The system of `problem`.
     fn new(problem: &'a PerfusionProblem) -> System<'a> {
         let tissue = Tissue::new(problem, well_diagonal(problem));
-        let graph = &problem.graph;
         let voxel_wells = (!problem.wells.is_empty()).then(|| {
             let couplings = (problem.wells.iter()).flat_map(|well| {
                 (well.voxels.iter().zip(&well.g)).map(move |(&v, &g)| (v, well.node, g))
             });
             Rows::new(problem.grid.len(), couplings)
         });
-        let edges = (graph.edges.iter())
-            .flat_map(|e| [(e.a, e.b, e.conductance), (e.b, e.a, e.conductance)]);
-        let node_edges = Rows::new(graph.nodes.len(), edges);
-        let mut node_diag: Vec<f64> = (0..graph.nodes.len())
-            .map(|v| node_edges.row(v).iter().map(|&(_, g)| g).sum())
-            .collect();
-        let mut node_rhs = vec![0.0; graph.nodes.len()];
-        for (root, &pa) in graph.roots.iter().zip(&problem.root_pa) {
-            node_diag[root.node as usize] += root.conductance;
-            node_rhs[root.node as usize] += root.conductance * pa;
-        }
-        for well in &problem.wells {
-            node_diag[well.node as usize] += well.g.iter().sum::<f64>();
-        }
         System {
             problem,
             tissue,
             voxel_wells,
-            node_edges,
-            node_diag,
-            node_rhs,
+            nodes: Nodes::new(problem),
         }
     }
 
@@ -173,7 +199,7 @@ impl<'a> System<'a> {
     fn rhs(&self) -> Pair {
         Pair {
             t: self.tissue.rhs.clone(),
-            n: self.node_rhs.clone(),
+            n: self.nodes.rhs.clone(),
         }
     }
 
@@ -241,15 +267,7 @@ impl<'a> System<'a> {
                 }
             }
         });
-        y.n.par_chunks_mut(BLOCK).enumerate().for_each(|(b, y)| {
-            for (m, y) in y.iter_mut().enumerate() {
-                let v = b * BLOCK + m;
-                let off: f64 = (self.node_edges.row(v).iter())
-                    .map(|&(u, g)| g * x.n[u as usize])
-                    .sum();
-                *y = self.node_diag[v] * x.n[v] - off;
-            }
-        });
+        self.nodes.apply(&x.n, &mut y.n);
         // The wells' flows into the nodes, `-A_nt x_t`, in the wells' order.
         self.well_sums(&x.t, sums);
         for (well, sum) in self.problem.wells.iter().zip(&*sums) {
@@ -305,10 +323,10 @@ impl Preconditioner {
 
 /// The iterations over which the true residual must fall by [`STAGNATION_FACTOR`]: it is
 /// recomputed every so many iterations, and the solve stops where it has not fallen so.
-const STAGNATION_WINDOW: u32 = 50;
+pub(crate) const STAGNATION_WINDOW: u32 = 50;
 
 /// The factor by which the true residual must fall over [`STAGNATION_WINDOW`] iterations.
-const STAGNATION_FACTOR: f64 = 0.9;
+pub(crate) const STAGNATION_FACTOR: f64 = 0.9;
 
 /// The steady perfusion of `problem` on the threads of the rayon pool it runs in, converged at
 /// a relative residual and an imbalance of at most `rtol` ([`super::solve`]).
@@ -506,14 +524,14 @@ fn imbalance_of(flows: impl Iterator<Item = f64>) -> f64 {
 }
 
 /// The imbalance of the roots' and beads' flows with the pressures `x`.
-fn imbalance(problem: &PerfusionProblem, tissue: &Tissue, x: &Pair) -> f64 {
+pub(crate) fn imbalance(problem: &PerfusionProblem, tissue: &Tissue, x: &Pair) -> f64 {
     let roots = root_flows(problem, &x.n);
     let beads = bead_flows(problem, tissue, &x.t);
     imbalance_of(roots.into_iter().chain(beads))
 }
 
 /// The solution of the pressures `x`: the voxels' pressures and the flows from them.
-fn solution(
+pub(crate) fn solution(
     problem: &PerfusionProblem,
     tissue: &Tissue,
     x: Pair,

@@ -30,13 +30,13 @@ use super::Tissue;
 use crate::PerfusionProblem;
 
 /// The most cells along each axis of the coarsest level.
-const COARSEST: usize = 8;
+pub(crate) const COARSEST: usize = 8;
 
 /// The half sweeps of the coarsest level, alternating colours from red to red: 50.5 sweeps.
-const COARSEST_HALF_SWEEPS: usize = 101;
+pub(crate) const COARSEST_HALF_SWEEPS: usize = 101;
 
 /// The sweeps before and after each coarse correction.
-const SMOOTHING_SWEEPS: usize = 2;
+pub(crate) const SMOOTHING_SWEEPS: usize = 2;
 
 /// The multigrid of the tissue block of a perfusion problem: the voxels' pressures with the
 /// nodes of the trees held at 0, the beads and wells as diagonal terms.
@@ -78,14 +78,8 @@ impl Multigrid {
     pub(crate) fn of(problem: &PerfusionProblem, tissue: &Tissue) -> Multigrid {
         let grid = &problem.grid;
         let dims = grid.dims;
-        let mut coarsenings = 0;
-        while dims
-            .iter()
-            .any(|&n| n.div_ceil(1 << coarsenings) > COARSEST)
-        {
-            coarsenings += 1;
-        }
-        let padded = dims.map(|n| n.div_ceil(1 << coarsenings) << coarsenings);
+        let all = level_dims(dims);
+        let padded = all[0];
         let mut finest = Level::zero(padded);
         let mut held = vec![0.0; finest.len()];
         let has_wells = !tissue.well.is_empty();
@@ -145,7 +139,7 @@ impl Multigrid {
                 }
             });
         let mut levels = vec![finest];
-        for _ in 0..coarsenings {
+        for _ in 1..all.len() {
             let fine = levels.last().expect("the finest level");
             // The bead voxels are cells of the finest level, beside the free voxels; on the
             // coarser levels the held faces lie inside the cells and scale as the faces.
@@ -205,6 +199,22 @@ impl Multigrid {
             level.sweep(true);
         }
     }
+}
+
+/// The cells along each axis of each level of the multigrid of a grid of `dims` voxels, from the
+/// finest to the coarsest: the finest the grid padded up to a multiple of `2^levels`, `levels`
+/// the fewest coarsenings for which the coarsest level is at most 8 cells along each axis, and
+/// each coarser level half the one before.
+pub fn level_dims(dims: [usize; 3]) -> Vec<[usize; 3]> {
+    let mut coarsenings = 0;
+    while dims
+        .iter()
+        .any(|&n| n.div_ceil(1 << coarsenings) > COARSEST)
+    {
+        coarsenings += 1;
+    }
+    let padded = dims.map(|n| n.div_ceil(1 << coarsenings) << coarsenings);
+    (0..=coarsenings).map(|c| padded.map(|n| n >> c)).collect()
 }
 
 /// The cell `(i, j, k)` of the linear index `index` in a grid of `dims` cells, x fastest.

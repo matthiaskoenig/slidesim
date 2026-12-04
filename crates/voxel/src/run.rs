@@ -14,7 +14,7 @@ use vessels::{TreeId, VesselTrees};
 
 use crate::perfusion::{self, PerfusionSolution};
 use crate::store::{RESULT_STORE, Store, Total};
-use crate::{Device, PerfusionProblem, Precision, VesselGraph, VoxelError};
+use crate::{CudaDevice, Device, PerfusionProblem, Precision, VesselGraph, VoxelError};
 
 pub use contracts::DeviceChoice;
 
@@ -33,12 +33,15 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
 /// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing and the
-/// store and the summary of an earlier run there removed once the study and its scene are read.
+/// store and the summary of an earlier run there removed once the study, its scene and the
+/// vessel set are read and checked (a run that fails before leaves them in place).
 ///
 /// The run takes the study, its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) and the vessel set, assembles the perfusion problem and solves it on
-/// `device` (until a CUDA backend is built: [`DeviceChoice::Auto`] is the CPU) on `threads`
-/// threads (else [`THREADS_ENV`], else the CPUs the process may use), then writes the store:
+/// `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it
+/// opens and else the CPU) with `threads` host threads (else [`THREADS_ENV`], else the CPUs the
+/// process may use), in the study's `voxel.precision` on CUDA and in double on the CPU, then
+/// writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -51,7 +54,7 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// Every step but the summary's file runs on a rayon pool of the run's threads; the store and
 /// the numbers of the summary (but its timings) are the same on any number of them.
 ///
-/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] (no CUDA backend yet);
+/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study; and every error of
 /// [`PerfusionProblem::assemble`], [`perfusion::solve`] and [`Store`].
@@ -63,13 +66,21 @@ pub fn run(
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
     let threads = run_threads(threads)?;
-    let used = match device {
-        DeviceChoice::Cuda => {
-            return Err(VoxelError::Cuda(
-                "this build has no CUDA backend yet".into(),
-            ));
-        }
-        DeviceChoice::Auto | DeviceChoice::Cpu => VoxelDevice::Cpu,
+    let on = match device {
+        DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
+        DeviceChoice::Auto => match CudaDevice::open(0) {
+            Ok(gpu) => Device::Cuda(gpu),
+            Err(_) => Device::Cpu {
+                threads: threads.count,
+            },
+        },
+        DeviceChoice::Cpu => Device::Cpu {
+            threads: threads.count,
+        },
+    };
+    let used = match on {
+        Device::Cpu { .. } => VoxelDevice::Cpu,
+        Device::Cuda(_) => VoxelDevice::Cuda,
     };
     let study = Study::load(study_path)?;
     let scene = Scene::load(&study.scene)?;
@@ -104,10 +115,7 @@ pub fn run(
         let setup = started.elapsed().as_secs_f64();
 
         let solving = Instant::now();
-        let cpu = Device::Cpu {
-            threads: threads.count,
-        };
-        let solution = perfusion::solve(&problem, &cpu, precision, PERFUSION_RTOL)?;
+        let solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
         let solve = solving.elapsed().as_secs_f64();
 
         let writing = Instant::now();
@@ -153,7 +161,10 @@ pub fn run(
             device: contracts::DeviceSummary {
                 requested: device,
                 used,
-                precision: precision_used(used, asked),
+                precision: match on.precision_used(precision) {
+                    Precision::Single => contracts::Precision::Single,
+                    Precision::Double => contracts::Precision::Double,
+                },
             },
             threads,
             grid: meta.grid,
@@ -265,15 +276,6 @@ fn perfusion_summary(
         iterations: solution.iterations,
         residual: solution.residual,
         imbalance: solution.imbalance,
-    }
-}
-
-/// The precision of the states on the device `used`: double on the CPU, the reference, whatever
-/// the study asks; the study's `asked` on a GPU.
-fn precision_used(used: VoxelDevice, asked: contracts::Precision) -> contracts::Precision {
-    match used {
-        VoxelDevice::Cpu => contracts::Precision::Double,
-        VoxelDevice::Cuda => asked,
     }
 }
 

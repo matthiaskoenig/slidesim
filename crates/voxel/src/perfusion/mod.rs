@@ -11,6 +11,7 @@
 //! solve again.
 
 mod cpu;
+mod cuda;
 pub mod multigrid;
 pub mod tree;
 
@@ -81,11 +82,10 @@ pub fn solve(
             format!("the perfusion's relative tolerance must be finite and > 0, got {rtol}"),
         )));
     }
-    match (device, precision) {
+    match device {
         // The CPU reference is double precision whatever is asked.
-        (Device::Cpu { .. }, Precision::Single | Precision::Double) => {
-            device.run(|| cpu::solve(problem, rtol))?
-        }
+        Device::Cpu { .. } => device.run(|| cpu::solve(problem, rtol))?,
+        Device::Cuda(gpu) => cuda::solve(problem, gpu, device.precision_used(precision), rtol),
     }
 }
 
