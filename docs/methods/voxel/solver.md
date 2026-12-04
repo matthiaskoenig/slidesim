@@ -130,20 +130,21 @@ grow by 4 per level against the faces' 2, and the V-cycle would slow with the de
 factors of 0.25, 0.38 and 0.49 per cycle on 32^3, 64^3 and 128^3 voxels held at two faces,
 against 0.14, 0.16 and 0.17 with the rule above).
 
-**Smoothing.** Red-black Gauss-Seidel, the cells of even \(i + j + k\) then those of odd: 2
+**Smoothing.** Red-black Gauss-Seidel, the cells whose axis indices have an even sum, then those
+with an odd sum: 2
 sweeps (red, black, red, black) before the coarse correction and 2 in the reverse order after.
 The coarsest level takes 101 half sweeps of alternating colours, red first and last. Because the
 sweeps after the correction reverse those before it, and the coarsest sweeps read the same
 forwards and backwards, a V-cycle started from zero is a symmetric operator, as the conjugate
-gradient requires. Each half sweep reads only
-the other colour, so it runs in parallel without any dependence on the order of the threads.
+gradient requires. Each half sweep reads only the other colour, so it runs in parallel without
+any dependence on the order of the threads.
 
 **Convergence.** On a constant coefficient the V-cycle reduces the residual by a factor of about
 0.14 per cycle on 64^3 voxels, 0.17 on 65^3 (a last cell with a single child on every level)
-and 0.18 on a flat grid of 256 x 256 x 24 voxels, below the target of 0.2 the tests hold it
-to. As a preconditioner its effect
-shows in the iterations: the conjugate gradient needs 10 to 13 iterations on set 10 at 1000 and
-at 400 um, whatever the voxel count ([Perfusion](perfusion.md#the-pressure-system)).
+and 0.18 on a flat grid of 256 x 256 x 24 voxels, below the target of 0.2 the tests hold it to.
+As a preconditioner its effect shows in the iterations: the conjugate gradient needs 10 to 15
+iterations on set 10 from 1000 to 200 um, a number that grows only slowly with the voxel count
+([Perfusion](perfusion.md#the-pressure-system), [On the GPU](#on-the-gpu)).
 
 ## Determinism
 
@@ -177,7 +178,8 @@ A single-precision preconditioner inside a double-precision Krylov iteration is 
 precision iterative refinement ([Göddeke et al. 2007](#references); [Carson and Higham
 2018](#references)): the preconditioner only needs to approximate the inverse, so its precision
 bounds the rate of convergence but not the accuracy, which the operator and the residual
-computed in double set. The solve in single precision so reaches the same tolerance of 1e-10.
+computed in double set. The solve in single precision therefore reaches the same tolerance of
+1e-10.
 
 Set 10 measurements (one RTX 4090; the CPU on 32 threads of the same machine):
 

@@ -22,11 +22,11 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
 - the root attributes `slidesim` hold the contract (`result/3`), the grid (`min_um`, `voxel_um`,
   `dims`), the output times and the names of the fields and properties;
 - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (axes `z, y, x`) are OME-Zarr
-  multiscale images: level \(\ell\) is the array named by its number (`0`, `1`, ...), of `float32` with fill
-  value NaN, and its coordinate transformations are the scale \(2^\ell h\) and the translation
-  \(\mathbf{x}_{\min} + 2^{\ell} h / 2\) per space axis (the centre of its first voxel); the time
-  axis is in seconds with the output times' step where the times are uniform, and otherwise the
-  index of the output time (scale 1, translation 0);
+  multiscale images: level \(\ell\) is the array named by its number (`0`, `1`, ...), of `float32`
+  with fill value NaN, and its coordinate transformations are the scale \(2^\ell h\) and the
+  translation \(\mathbf{x}_{\min} + 2^{\ell} h / 2\) per space axis (the centre of its first
+  voxel); the time axis is in seconds with the output times' step where the times are uniform, and
+  otherwise the index of the output time (scale 1, translation 0);
 - `vessels/` holds the pieces of the trees' graph (end points, radius, tree, flow) for a viewer's
   tubes, `totals/` the time courses (amounts, flows, balance residual).
 

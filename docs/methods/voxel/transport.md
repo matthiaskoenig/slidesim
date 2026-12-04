@@ -96,12 +96,14 @@ diffusive exchange over the step do not exceed its content:
 \]
 
 with a safety factor `cfl` (`voxel.cfl`, 0.45 by default) that leaves room for the MUSCL
-reconstruction. The limit is the cell's storage over its throughput, and it spreads over orders
-of magnitude. Estimated from the steady perfusion of set 10 at 1000 um (the CPU run of this
-engine, with the diffusion coefficient of the study), the median tissue voxel allows a step of
-0.26 s in the beads mode and 15 ms in the trees mode, where the wells feed the tissue harder;
-the median vessel node allows about 1 ms, and the shortest pieces on the fastest vessels 0.05 ms.
-A single global step would be set by the fastest node of the trees.
+reconstruction. The limit is the cell's storage over its throughput, and it spreads over orders of
+magnitude. Estimated from the steady perfusion of set 10 at 1000 um (the CPU run of this engine,
+with the diffusion coefficient of the study), the median tissue voxel allows a step of 0.26 s in
+the beads mode and 15 ms in the trees mode; the median vessel node allows about 1 ms, and the
+shortest pieces on the fastest vessels 0.05 ms. The trees-mode values come from flows that are not
+yet physiological ([the note on the Perfusion page](perfusion.md#a-worked-example-set-10)) and
+show the spread, not the final numbers. A single global step would be set by the fastest node of
+the trees.
 
 ## Multirate face levels
 

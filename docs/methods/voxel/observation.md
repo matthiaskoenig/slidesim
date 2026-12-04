@@ -14,7 +14,7 @@ to 10^3 voxels of 20 um), and summed over named regions as time courses.
 
 **Relaxation.** A contrast agent shortens the longitudinal and transverse relaxation times of
 the water around it: it adds to the relaxation rates \(1/T_1\) and \(1/T_2^*\) in proportion to its
-concentration, by its relaxivities \(r_1\) and \(r_2^*\) (1/(mM s)). The compartments \(q\) of a
+concentration, by its relaxivities \(r_1\) and \(r_2^*\) (1/(mM s)). The compartments \(\chi\) of a
 voxel (blood in the sinusoids, the vessels' lumen, the hepatocytes) hold different
 concentrations, and the agent's relaxivity differs between them. With fast exchange of water
 between the compartments, that is exchange faster than the differences of their relaxation rates
@@ -22,12 +22,12 @@ between the compartments, that is exchange faster than the differences of their 
 sum
 
 \[
-\frac{1}{T_1} = \frac{1}{T_{1,0}} + \sum_q r_{1,q}\, \epsilon_q\, u_q, \qquad
-\frac{1}{T_2^*} = \frac{1}{T_{2,0}^*} + \sum_q r_{2,q}^*\, \epsilon_q\, u_q,
+\frac{1}{T_1} = \frac{1}{T_{1,0}} + \sum_\chi r_{1,\chi}\, \epsilon_\chi\, u_\chi, \qquad
+\frac{1}{T_2^*} = \frac{1}{T_{2,0}^*} + \sum_\chi r_{2,\chi}^*\, \epsilon_\chi\, u_\chi,
 \]
 
-over the compartments \(q\) with volume share \(\epsilon_q\) and concentration \(u_q\), with the
-relaxation times \(T_{1,0}\), \(T_{2,0}^*\) of the tissue without agent.
+over the compartments \(\chi\) with volume share \(\epsilon_\chi\) and concentration \(u_\chi\),
+with the relaxation times \(T_{1,0}\), \(T_{2,0}^*\) of the tissue without agent.
 
 **Signal.** For a spoiled gradient echo sequence of repetition time \(T_R\), echo time \(T_E\)
 and flip angle \(\alpha\), the steady-state signal is ([Ernst and Anderson 1966](#references))
@@ -58,10 +58,10 @@ An iodinated or gadolinium agent raises the attenuation of a voxel in proportion
 concentration, so CT is a generic linear output:
 
 \[
-\text{HU} = \text{HU}_0 + \sum_q \eta_q\, \epsilon_q\, u_q ,
+\text{HU} = \text{HU}_0 + \sum_\chi \eta_\chi\, \epsilon_\chi\, u_\chi ,
 \]
 
-with a coefficient \(\eta_q\) (HU per mM) per agent and compartment from the study. Linear in the
+with a coefficient \(\eta_\chi\) (HU per mM) per agent and compartment from the study. Linear in the
 concentrations, the HU of an imaging voxel is the mean of its fine voxels.
 
 ## Region curves and volumes

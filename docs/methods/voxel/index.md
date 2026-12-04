@@ -3,13 +3,13 @@
 The voxel simulator (the crate `voxel`) computes the perfusion of a block of liver and the
 transport of a blood-borne substance through it on a regular grid of cubic voxels: the arterial
 (A), portal (P) and venous (V) trees of a vessel set as graphs of vessel pieces, the tissue
-between them as a porous medium, and the two coupled where the trees end. It is the second
-engine of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It
-reads the same study contract, the same vessel sets and runs from the same `slidesim run`; it
-needs no mesh and no PETSc, and it is built for whole vessel sets at the scale of an organ on
-GPUs: the perfusion solve runs on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the physics of the finite element study
-`vessels_10_ged` ([Example studies](../../examples.md#gadoxetate-through-the-tissue)), which is
-its reference.
+between them as a porous medium, and the two coupled where the trees end. It is the second engine
+of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It reads the
+same study contract, the same vessel sets and runs from the same `slidesim run`; it needs no mesh
+and no PETSc, and it is built for whole vessel sets at the scale of an organ on GPUs: the
+perfusion solve runs on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the
+physics of the finite element study `vessels_10_ged` ([Example
+studies](../../examples.md#gadoxetate-through-the-tissue)), which is its reference.
 
 This section introduces the method to someone joining the work: the model and its equations,
 where they come from, how they are discretized and solved, and which parts run today. Each page
@@ -137,9 +137,11 @@ with an RTX 4090 (GPU), as stated with each.
 ## Units and notation
 
 The engine works in um, s, Pa and mM, as the finite elements do: flows in um^3/s, conductances
-in um^3/(s Pa), amounts in mM um^3. Each symbol has one meaning on all pages; the table lists
-them by the page that introduces them. An index \(i\) or \(j\) is a voxel, \(n\) or \(n'\) a node
-of the trees, \(a\) and \(b\) the two ends of an edge of the trees or a face of the transport.
+in um^3/(s Pa), amounts in mM um^3. The table lists the symbols by the page that introduces
+them; a symbol keeps its meaning across the pages. An index \(i\) or \(j\) is a voxel's linear
+index (on [Grid and geometry](geometry.md) \((i, j, k)\) are also its indices along the axes),
+\(n\) or \(n'\) a node of the trees, \(a\) and \(b\) the two ends of an edge of the trees or a
+face of the transport, and \(\chi\) a compartment of a voxel.
 
 | Symbol | Meaning | Units |
 | --- | --- | --- |
@@ -186,13 +188,17 @@ of the trees, \(a\) and \(b\) the two ends of an edge of the trees or a face of 
 | \(J\), \(\gamma\) | Jacobian of the model, the Rosenbrock method's diagonal coefficient | 1/s, 1 |
 | **Observation** | | |
 | \(T_1\), \(T_2^*\) | relaxation times of a voxel (\(T_{1,0}\), \(T_{2,0}^*\) without agent) | s |
-| \(r_{1,q}\), \(r_{2,q}^*\) | relaxivities of the agent in compartment \(q\) | 1/(mM s) |
-| \(\epsilon_q\), \(u_q\) | volume share and concentration of compartment \(q\) | 1, mM |
+| \(r_{1,\chi}\), \(r_{2,\chi}^*\) | relaxivities of the agent in compartment \(\chi\) | 1/(mM s) |
+| \(\epsilon_\chi\), \(u_\chi\) | volume share and concentration of compartment \(\chi\) | 1, mM |
 | \(T_R\), \(T_E\), \(\alpha\) | repetition time, echo time, flip angle | s, s, rad |
 | \(\mathcal S\) | MRI signal | arbitrary |
-| \(\eta_q\) | CT attenuation per concentration | HU/mM |
+| \(\eta_\chi\) | CT attenuation per concentration in compartment \(\chi\) | HU/mM |
 | **Result store** | | |
 | \(V_i\) | weight of voxel \(i\) in a pyramid: the volume of the quantity's compartment | um^3 |
+
+Two families of subscripted symbols keep the names of their fields and are not radii or the flip
+angle: the relaxivities \(r_{1,\chi}\), \(r_{2,\chi}^*\) of the MRI, and the coefficients
+\(\alpha_i\), \(a_{ij}\), \(c_{ij}\), \(\gamma_i\), \(m_i\) of the Rosenbrock method.
 
 ## Running a study and the tests
 
@@ -207,10 +213,10 @@ studies of `testdata/studies/voxels` run set 10 in each mode:
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
 ```
 
-`--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU,
-with one line on stderr that says why; `--device cpu` and `--device cuda` choose. An error of a
-solve on a device that opened fails the run. The summary records the device and the precision
-used ([voxel-summary/1](../../contracts.md#voxel-summary1)).
+`--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
+one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has
+opened, a failed solve on it fails the run; there is no fallback then. The summary records the
+device and the precision used ([voxel-summary/1](../../contracts.md#voxel-summary1)).
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU pass with a
 message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
@@ -220,7 +226,7 @@ voxel --test perfusion_cuda` makes a missing device an error.
 | --- | --- | --- |
 | [Grid and geometry](geometry.md) | `src/grid.rs`, `src/clip.rs`, `src/graph.rs`, `src/fractions.rs` | `grid.rs`, `graph.rs`, `fractions.rs` |
 | [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
-| [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/` | `perfusion.rs`, `perfusion_cuda.rs` |
+| [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/`, `src/device.rs` (the device and precision of a solve) | `perfusion.rs`, `perfusion_cuda.rs` |
 | [Result store](store.md) | `src/store/`, `src/run.rs` | `store.rs` |
 
 ## The pages

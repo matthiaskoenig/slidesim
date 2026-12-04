@@ -67,17 +67,18 @@ t_{\text{next}} = \min_{\xi:\, b_\xi \ne a_\xi}
 \qquad c_\xi = \begin{cases} i_\xi + 1 & b_\xi > a_\xi, \\ i_\xi & b_\xi < a_\xi, \end{cases}
 \]
 
-over the axes \(\xi\), with \(i_\xi\) the voxel's index along \(\xi\) (the plane \(c_\xi\) is
-the voxel's upper or lower face along \(\xi\)), and steps into the neighbour across that face.
-Each voxel crossed gives a piece (its voxel, \(t_0\), \(t_1\)) of length \((t_1 - t_0)\, |\mathbf{b} - \mathbf{a}|\); consecutive pieces share their
-ends, so the lengths add up to the length of the segment in the box exactly (to rounding), and a
-crossing through an edge or a corner of a voxel, where two or three planes are reached at once,
-gives no piece of length zero. The cost is one step per voxel crossed, a few floating point
-operations each. The part of a segment outside the box is dropped. Where a tree enters the box
-from a root outside it (the roots of set 10 lie about 5 mm outside the box of the finite element
-study), the vessels between the root and the box are kept as a resistance of the root (below);
-where a segment leaves the box elsewhere, the tree in the box ends there, a dead end. The 20 um
-windows of a later stage will feed such cut ends from a coarser run.
+over the axes \(\xi\), with \(i_\xi\) the voxel's index along \(\xi\) (the plane \(c_\xi\) is the
+voxel's upper or lower face along \(\xi\)), and steps into the neighbour across that face. Each
+voxel crossed gives a piece (its voxel, \(t_0\), \(t_1\)) of length \((t_1 - t_0)\, |\mathbf{b} -
+\mathbf{a}|\); consecutive pieces share their ends, so the lengths add up to the length of the
+segment in the box exactly (to rounding), and a crossing through an edge or a corner of a voxel,
+where two or three planes are reached at once, gives no piece of length zero. The cost is one step
+per voxel crossed, a few floating point operations each. The part of a segment outside the box is
+dropped. Where a tree enters the box from a root outside it (the roots of set 10 lie about 5 mm
+outside the box of the finite element study), the vessels between the root and the box are kept as
+a resistance of the root (below); where a segment leaves the box elsewhere, the tree in the box
+ends there, a dead end. The 20 um windows of a later stage will feed such cut ends from a coarser
+run.
 
 ### Slivers
 
@@ -124,7 +125,9 @@ end (the bifurcation where its children leave, or its terminal point). An edge f
 \[
 L^{\mathrm{d}}_a = \begin{cases} 0 & a \text{ last of its segment,} \\ L_a / 2 & \text{else,}
 \end{cases}
-\quad
+\]
+
+\[
 L^{\mathrm{u}}_b = \begin{cases} L_b & b \text{ last of its segment,} \\ L_b / 2 & \text{else,}
 \end{cases}
 \]
@@ -146,15 +149,16 @@ its conductance, is
 \frac{8 \mu\, L_s}{\pi\, r_s^4},
 \]
 
-the Poiseuille sum of its segments with their true lengths \(L_s\), at any voxel size and for
-any direction of the vessels: a diagonal vessel has its true length, resistance, volume and
-transit time, not that of a staircase of voxels. The branches of a bifurcation meet at the true
-junction. Joining the pieces at their midpoints instead would join the children at the middle of
-the parent's last piece and shift the shares of the flow at the bifurcations. And since a node per piece is kept (no junction nodes), the graph stays a tree with
-a node of positive volume everywhere, which the exact tree solve and the transport need. On set
-10 at 1000 um, with every terminal held at the pressure the vessel set stores for it and the
-tissue left out, each terminal's share of its tree's flow equals the share of the generator's
-own graph solution to 1e-12.
+the Poiseuille sum of its segments with their true lengths \(L_s\), at any voxel size and for any
+direction of the vessels: a diagonal vessel has its true length, resistance, volume and transit
+time, not that of a staircase of voxels. The branches of a bifurcation meet at the true junction.
+Joining the pieces at their midpoints instead would join the children at the middle of the
+parent's last piece and shift the shares of the flow at the bifurcations. And since a node per
+piece is kept (no junction nodes), the graph stays a tree with a node of positive volume
+everywhere, which the exact tree solve and the transport need. On set 10 at 1000 um, with every
+terminal held at the pressure the vessel set stores for it and the tissue left out, each
+terminal's share of its tree's flow equals the share of the generator's own graph solution to
+1e-12.
 
 **Roots.** Each tree's root is a Dirichlet point at the true root of the Arrow file, at the
 root pressure (the study's `A_root`, `P_root`, `V_root`, or the root node pressure of the file).
@@ -167,8 +171,9 @@ It connects to the first piece in the box, its node, through the vessels in betw
 
 the sum over the whole segments outside the box and the part of the entering segment before the
 box, and \(L^{\mathrm{u}}_n\) the part of the node's piece up to its pressure point (its half, or
-all of it where it is also the last piece of its segment). For a root inside the box only the last term remains. The
-pressure is never interpolated: the root pressure applies where the vessel set states it.
+all of it where it is also the last piece of its segment). For a root inside the box only the last
+term remains. The pressure is never interpolated: the root pressure applies where the vessel set
+states it.
 
 **Terminals.** A terminal of `T.arrow` sits on the last piece of the segment ending at its
 point, whose pressure point is the terminal point. A terminal outside the box is an error

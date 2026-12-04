@@ -16,9 +16,9 @@ velocity field of the [transport](transport.md). The finite element counterpart 
 
 **Tissue.** The sinusoidal blood flows through the tissue as through a porous medium, by Darcy's
 law: the flux per unit area is \(-\sigma \nabla p\), with the conductivity \(\sigma = \kappa/\mu\)
-of the permeability \(\kappa\) (`perfusion.k_across`, um^2) and the viscosity \(\mu\) (Pa s). Only the
-tissue share \(\theta\) of a cross-section carries it, and blood is incompressible, so in steady
-state
+of the permeability \(\kappa\) (`perfusion.k_across`, um^2) and the viscosity \(\mu\) (Pa s). Only
+the tissue share \(\theta\) of a cross-section carries it, and blood is incompressible, so in
+steady state
 
 \[
 -\nabla \cdot \left( \sigma\, \theta\, \nabla p \right) = q
@@ -40,13 +40,13 @@ at every node the flows balance:
 + G_{\text{root}, n}\, (p_n - p_{\text{root}}) = 0,
 \]
 
-the first sum over the edges from node \(n\) to its neighbours \(n'\) (\(G_{nn'}\) the
-conductance \(G_{ab}\) of [Grid and geometry](geometry.md#nodes-edges-and-pressure-points)), the second over the well couplings of a terminal
-node (trees mode), the last for a root node. The two compartments exchange blood only at the
-terminals. Coupling a graph that is not aligned with the grid to the grid cells through extra
-connections is also the device of the embedded discrete fracture models of reservoir
-simulation, where a fracture exchanges with the matrix cells it crosses through non-neighbour
-connections ([Lee et al. 2001](#references); [Moinfar et al. 2014](#references)).
+the first sum over the edges from node \(n\) to its neighbours \(n'\) (\(G_{nn'}\) the conductance
+\(G_{ab}\) of [Grid and geometry](geometry.md#nodes-edges-and-pressure-points)), the second over
+the well couplings of a terminal node (trees mode), the last for a root node. The two compartments
+exchange blood only at the terminals. Coupling a graph that is not aligned with the grid to the
+grid cells through extra connections is also the device of the embedded discrete fracture models
+of reservoir simulation, where a fracture exchanges with the matrix cells it crosses through
+non-neighbour connections ([Lee et al. 2001](#references); [Moinfar et al. 2014](#references)).
 
 ## Finite volumes in the tissue
 
@@ -92,17 +92,17 @@ A study chooses one of two terminal modes (`mesh.terminals`).
 
 ### Beads mode: the finite element equivalent
 
-The beads mode reproduces the physics of the finite element study `vessels_10_ged`, which is
-the exact reference for it. Every terminal of the three trees is a bead of radius
-\(R_b = \max(\texttt{bead\_um}, r_w)\), \(r_w\) the lumen radius of the terminal's vessel, as
-the finite elements' beads are. Every voxel whose centre lies within \(R_b\) of the terminal point is
-a Dirichlet voxel at the pressure of its tree's tag (`A_terminal`, `P_terminal`, `V_terminal` of
-`perfusion.boundaries`); a voxel in several beads takes the one whose surface is farthest from
-its centre. There are no tree nodes, the lumen is not carved (\(\theta = 1\)) and the porosity is
+The beads mode reproduces the physics of the finite element study `vessels_10_ged`, which is the
+exact reference for it. Every terminal of the three trees is a bead of radius \(R_b =
+\max(\texttt{bead\_um}, r_w)\), \(r_w\) the lumen radius of the terminal's vessel, as the finite
+elements' beads are. Every voxel whose centre lies within \(R_b\) of the terminal point is a
+Dirichlet voxel at the pressure of its tree's tag (`A_terminal`, `P_terminal`, `V_terminal` of
+`perfusion.boundaries`); a voxel in several beads takes the one whose surface is farthest from its
+centre. There are no tree nodes, the lumen is not carved (\(\theta = 1\)) and the porosity is
 uniform. A bead that holds no voxel centre is an error: its pressure would hold nothing, so
 `bead_um` must be raised or the voxels made smaller. The bead surface is a staircase of voxels,
-resolved at the voxel size; the planned comparison with the finite elements uses beads of at
-least 12 voxels in radius (1200 um at 100 um voxels).
+resolved at the voxel size; the planned comparison with the finite elements uses beads of at least
+12 voxels in radius (1200 um at 100 um voxels).
 
 Set 10 measurements: at 400 um (3.1 M voxels, 8,847 of them in beads) the total flow is
 3.2604e12 um^3/s against the finite elements' 3.330e12 (-2.1 %). A comparison within the
@@ -170,25 +170,26 @@ p_{\text{point}}(r) = \frac{Q}{4 \pi \sigma r},
 and the node's pressure is the pressure at the opening, \(p_n = p_{\text{point}}(r_w)\). The two
 models agree outside the ball, and the ball's mean is the point-source pressure at the
 equivalent radius: \(\bar p = p_{\text{point}}(r_e)\). The well conductance, the flow per
-pressure drop from the node to the ball's mean, is so the conductance of the spherical shell
-from \(r_w\) to \(r_e\) around a point source:
+pressure drop from the node to the ball's mean, is therefore the conductance of the spherical
+shell from \(r_w\) to \(r_e\) around a point source:
 
 \[
 G = \frac{Q}{p_n - \bar p} = \frac{4 \pi \sigma}{1/r_w - 1/r_e}
 = \frac{4 \pi \sigma}{1/r_w - 6/(5R)}.
 \]
 
-This combination is an assumption of the model, not a consequence of either source model
-alone. Under the uniform source alone the pressure at \(r_w\) would be
-\(p_{\text{ball}}(r_w)\) and the conductance \(40 \pi \sigma R / (3 - 5 r_w^2/R^2)\), nearly
-independent of the vessel: it would put no resistance at the opening, where the flow of a whole
+This combination is an assumption of the model, not a consequence of either source model alone.
+Under the uniform source alone the pressure at \(r_w\) would be \(p_{\text{ball}}(r_w)\) and the
+conductance \(40 \pi \sigma R / (3 - 5 r_w^2/R^2)\), which depends on the vessel only weakly (its
+denominator falls from 3 to 1.75 over the allowed \(r_w \le R/2\)) and is about 6 times the
+shell's on set 10: it would put almost no resistance at the opening, where the flow of a whole
 terminal converges on a lumen of radius \(r_w\). The point source at the opening keeps that
-resistance, and the formula has the right limits: for a large ball, \(R \to \infty\), it tends
-to \(4 \pi \sigma r_w\), the conductance of a sphere of radius \(r_w\) into an unbounded medium;
-it grows as the ball shrinks, and at \(R = \tfrac65 r_w\), where \(r_e = r_w\), it is infinite.
-The shell from \(r_w\) to \(r_e\) stands for the resistance between the vessel's end and its
-territory, which the unresolved vessels of a terminal would carry, taken as that of radial
-Darcy flow.
+resistance, and the formula has the right limits: for a large ball, \(R \to \infty\), it tends to
+\(4 \pi \sigma r_w\), the conductance of a sphere of radius \(r_w\) into an unbounded medium; it
+grows as the ball shrinks, and at \(R = \tfrac65 r_w\), where \(r_e = r_w\), it is infinite. The
+shell from \(r_w\) to \(r_e\) stands for the resistance between the vessel's end and its
+territory, which the unresolved vessels of a terminal would carry, taken as that of radial Darcy
+flow.
 
 This is Peaceman's argument in three dimensions ([Peaceman 1978](#references)): the pressure of
 a grid block that holds a well, a true point or line source, is not the well's pressure but the
@@ -232,18 +233,26 @@ um^2/(Pa s)) give a sense of the sizes involved:
 
 - a face between two tissue voxels at \(h = 400\) um: \(G_{ij} = \sigma h = 1.79 \times 10^7\)
   um^3/(s Pa), at 1000 um \(4.48 \times 10^7\);
-- a vessel piece of radius 1470 um and length 781 um near a terminal:
-  \(\pi r^4 / (8 \mu L) = 9.8 \times 10^{11}\) um^3/(s Pa), so its flow of
-  \(6.9 \times 10^{12}\) um^3/s (trees mode, 1000 um) drops the pressure by about 7 Pa along it;
-- the well of a terminal with \(r_w = 1500\) um and \(R = 4000\) um:
-  \(G = 4\pi\sigma / (1/1500 - 6/20000) = 1.53 \times 10^9\) um^3/(s Pa), 86 times a face at
-  400 um. Coupled to a single voxel, it would pin that voxel's pressure to the node's; spread
-  over the about 4,200 voxels of the ball at 400 um, a link is on average about 1/50 of a face, and the
-  terminal's flow enters a territory instead of a point.
+- a vessel piece of radius 1470 um and length 781 um near a terminal: \(\pi r^4 / (8 \mu L) = 9.8
+  \times 10^{11}\) um^3/(s Pa), about 22,000 faces at 1000 um, so a flow of
+  \(10^{12}\) um^3/s drops the pressure along it by only about 1 Pa;
+- the well of a terminal with \(r_w = 1500\) um and \(R = 4000\) um: \(G = 4\pi\sigma / (1/1500 -
+  6/20000) = 1.53 \times 10^9\) um^3/(s Pa), 86 times a face at 400 um. Coupled to a single voxel,
+  it would pin that voxel's pressure to the node's; spread over the about 4,200 voxels of the ball
+  at 400 um, a link is on average about 1/50 of a face, and the terminal's flow enters a territory
+  instead of a point.
 
 The trees conduct far better than the tissue, so the pressure drops mostly in the tissue and at
-the wells: in the trees mode at 1000 um the tissue pressures span 678 to 7644 Pa between the
-arterial root at 10,666 Pa and the venous root at 540 Pa.
+the wells.
+
+!!! warning "The trees mode of set 10 is not yet physiological"
+
+    With its stored root pressures (arterial 10,666 Pa, portal 1,333 Pa, venous 540 Pa) and only
+    the wells between the trees and the tissue, set 10 in the trees mode drains the portal tree:
+    the tissue pressure around the portal terminals exceeds the portal root's, and blood leaves
+    the domain through the portal root (about 1.5e13 um^3/s at 1000 um) instead of entering it.
+    The model does not yet carry the resistance of the small vessels between a terminal and the
+    sinusoids. The flows of the trees mode on these pages show the method, not the physiology.
 
 ## Roots and boundary conditions
 

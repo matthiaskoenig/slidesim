@@ -53,7 +53,7 @@
   <path class="t-acc" d="M736.0 300.0L764.0 300.0L764.0 293.0L736.0 293.0ZM736.0 293.0L764.0 293.0L780.8 283.2L752.8 283.2ZM764.0 300.0L780.8 290.2L780.8 283.2L764.0 293.0Z"/>
   <path class="ink" style="stroke-width:1.4" d="M736.0 300.0L764.0 300.0L764.0 293.0L736.0 293.0ZM736.0 293.0L764.0 293.0L780.8 283.2L752.8 283.2ZM764.0 300.0L780.8 290.2L780.8 283.2L764.0 293.0Z"/>
   <path class="f-w" style="opacity:.55" d="M20.0 272.0L48.0 272.0L48.0 244.0L20.0 244.0ZM20.0 244.0L48.0 244.0L64.8 234.2L36.8 234.2Z"/>
-  <text class="s" x="400" y="28">each level halves every axis of the one before; a coarse voxel is the weighted mean of its up to 8 children</text>
+  <text class="s" x="400" y="28">each level halves every axis of the one before; a coarse voxel is the weighted mean of the level-0 voxels in its block</text>
   <text class="s" x="400" y="44">drawn in voxels: every level covers the same box</text>
   <text class="s c-w l" x="20" y="84">a chunk: 64&#179; voxels, one time</text>
   <path class="soft thin" d="M34 90V236"/>
