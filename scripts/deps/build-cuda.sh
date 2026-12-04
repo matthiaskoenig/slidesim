@@ -86,6 +86,9 @@ if [[ "$component" != ceed ]]; then
     make -j"$jobs" all
     make install
   )
+  # The 3D Mmg bindings read headers relative to PETSC_DIR, including an external Mmg build.
+  [[ -d "$cpu/include/mmg" ]] || { echo "missing Mmg headers in $cpu" >&2; exit 2; }
+  cp -a "$cpu/include/mmg" "$prefix/include/"
   for feature in CUDA MMG PTSCOTCH; do
     grep -q "^#define PETSC_HAVE_$feature 1$" "$prefix/include/petscconf.h" ||
       { echo "PETSc lacks $feature" >&2; exit 1; }

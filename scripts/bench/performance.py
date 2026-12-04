@@ -22,7 +22,14 @@ from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parents[2] / "testdata/studies/lobules"
 PDE_REFINEMENTS = {"pde_r2": 2, "pde_r3": 3}
-CASES = (*PDE_REFINEMENTS, "quick", "ring", "stiff", "large")
+FIXTURE_CASES = {
+    "pde_3d": "lobules3d/small.study.json",
+    "prism": "lobules3d/prism_spt.study.json",
+    "vessels": "vessels/vessels_10.study.json",
+    "vessel_cells": "vessels/vessels_10_ged.study.json",
+}
+PDE_CASES = frozenset(PDE_REFINEMENTS) | {"pde_3d", "vessels"}
+CASES = (*PDE_REFINEMENTS, "quick", "ring", "stiff", "large", *FIXTURE_CASES)
 EVENTS = {"TSStep", "KSPSolve", "PCSetUp", "MatMult", "MatLUFactorNum", "SNESSolve"}
 DEFAULT_TIMEOUT = 300
 
@@ -32,6 +39,16 @@ def save(path, data):
 
 
 def study(name, runs):
+    if name in FIXTURE_CASES:
+        path = FIXTURES.parent / FIXTURE_CASES[name]
+        data = json.loads(path.read_text())
+        data["scene"] = str((path.parent / data["scene"]).resolve())
+        if "cells" in data:
+            data["cells"]["model"] = str((path.parent / data["cells"]["model"]).resolve())
+        if name == "vessel_cells":
+            data["time"]["end"] = 120
+            data["time"]["outputs"] = [t for t in data["time"]["outputs"] if t <= 120]
+        return data
     data = json.loads((FIXTURES / "spt_quick.study.json").read_text())
     scene = "ring1.scene.json" if name == "ring" else "scene.json"
     scene_path = FIXTURES / scene
@@ -190,6 +207,7 @@ def main():
     parser.add_argument("--mpi-tmp", type=Path,
                         help="short Open MPI socket directory (OMPI_MCA_orte_tmpdir_base); defaults to inherited setting")
     parser.add_argument("--cases", default="pde_r2,quick,ring", help="comma-separated: " + ",".join(CASES))
+    parser.add_argument("--variants", help="comma-separated subset of enabled variants, including baseline")
     args = parser.parse_args()
     cases = [v.strip() for v in args.cases.split(",")]
     if args.timeout < 1:
@@ -212,7 +230,7 @@ def main():
         mpi_path.mkdir(parents=True, exist_ok=True)
         mpi_tmp = str(mpi_path)
     gpu_cells = ["-cells_ceed", "/gpu/cuda/gen"]
-    coupled_gpu = args.gpu and any(c not in PDE_REFINEMENTS for c in cases)
+    coupled_gpu = args.gpu and any(c not in PDE_CASES for c in cases)
     if coupled_gpu:
         variants["gpu_cells"] = (args.optimized, gpu_cells)
     if args.gpu_petsc:
@@ -221,6 +239,11 @@ def main():
         variants["gpu_algebra"] = (args.gpu_petsc, algebra)
         if coupled_gpu:
             variants["gpu_combined"] = (args.gpu_petsc, algebra + gpu_cells)
+    if args.variants:
+        selected = args.variants.split(",")
+        if "baseline" not in selected or set(selected) - variants.keys() or len(set(selected)) != len(selected):
+            parser.error("variants must be unique enabled names and include baseline")
+        variants = {name: variants[name] for name in selected}
     devices = nvidia_rows("--query-gpu=uuid,name,memory.total") if shutil.which("nvidia-smi") else []
     save(runs / "config.json", {
         "host": platform.node(), "kernel": platform.release(), "cpu": args.cpu, "cases": cases,
@@ -245,7 +268,7 @@ def main():
         environments[variant] = env
         run(binary, options, runs / "warmup.study.json", runs / f"cold-warmup-{variant}", env, args.cpu, args.timeout, bool(devices))
     for case in cases:
-        records = {v: [] for v in variants if v not in {"gpu_cells", "gpu_combined"} or case not in PDE_REFINEMENTS}
+        records = {v: [] for v in variants if v not in {"gpu_cells", "gpu_combined"} or case not in PDE_CASES}
         for rep in range(1, args.repeats + 1):
             # Rotate measured order to distribute load and thermal drift between variants.
             names = list(records)

@@ -21,6 +21,10 @@ CASE_LABELS = {
     "ring": "Coupled · 7 lobules",
     "large": "Coupled · 37 lobules",
     "stiff": "Coupled · 10× metabolism",
+    "pde_3d": "3D · perfused tissue",
+    "prism": "3D · coupled prism",
+    "vessels": "3D · vessel tracer",
+    "vessel_cells": "3D · vessel gadoxetate",
 }
 STYLES = {
     "optimized": ("Optimized CPU", "#006e59", "o"),

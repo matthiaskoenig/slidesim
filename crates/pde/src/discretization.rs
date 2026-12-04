@@ -112,6 +112,7 @@ pub(crate) struct Geometry {
     source: Dm,
     /// Numeric COO work buffer reused by operators on this geometry.
     pub(crate) assembly: Rc<RefCell<Vec<f64>>>,
+    pub(crate) afc_workspaces: RefCell<Vec<Rc<crate::afc::device::Workspace>>>,
     pub(crate) ceed: Ceed,
     /// The dimension of the mesh, 2 or 3.
     pub(crate) dim: usize,
@@ -307,6 +308,7 @@ impl Geometry {
             dim,
             kernels,
             assembly: Rc::default(),
+            afc_workspaces: RefCell::default(),
             restriction,
             basis,
             q_data,
@@ -481,6 +483,7 @@ impl Discretization {
         let degree = degree as usize;
 
         let mut dm = source.clone_mesh()?;
+        dm.set_linear_algebra_from_options()?;
         if let Some(coarse) = coarse {
             dm.set_coarse_dm(coarse)?;
         }
