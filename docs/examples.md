@@ -401,7 +401,9 @@ bar plays the seven output times, and a click on the mesh pins a point and plots
 time. The site carries the store of this run:
 [the viewer's page of the vessel tree example](viewer/vessels/index.html) opens it on SI at 300 s,
 the block cut across z through 12 of the terminal beads
-([The vessel tree example](viewer.md#the-vessel-tree-example)).
+([The vessel tree example](viewer.md#the-vessel-tree-example)). The published store and the
+figures above use slidesim 0.1.0 (`fc251c0bf1b2`) and sbmlsim-core 0.68.0, with the original
+study and all seven output times through 300 s.
 
 The study takes a fixed step of 0.5 s and a `linear_rtol` of 1e-4, both measured rather than
 assumed: a step of 0.1 s pays for more steps than it saves in recovered ones, 0.25 s recovers

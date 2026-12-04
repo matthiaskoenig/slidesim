@@ -402,7 +402,7 @@ def figure_flow(scene: Scene, run: Path, axis: str, seed_every: int = 40) -> Non
     else:
         print("no streamline started at the inflow terminals")
     scene.add_terminals(p)
-    scene.shoot(p, "flow", zoom=1.65)
+    scene.shoot(p, "flow", zoom=1.0)
 
 
 def figure_field(scene: Scene, run: Path, field: str, axis: str, contours: int) -> None:

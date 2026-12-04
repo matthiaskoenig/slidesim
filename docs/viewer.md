@@ -91,9 +91,15 @@ maintainer publishes it as the asset of a prerelease of slidesim
 (`example-vessels-ged-<short sha>`, data only, its notes naming the study, the commit, the command
 and the sha256). The site's build downloads that asset, checks it against the sha256 pinned in
 `.github/workflows/docs.yml` (a mismatch fails the build) and publishes the store beside the page,
-`viewer/vessels/example/result.zarr` (136.3 MB of files, the tar 136.5 MB; at most 200 MB; the
-first view loads 9.2 MB: the mesh, SI at the time shown and its range over all times from the
-extents). A new store is a new release and a new pin. Its element:
+`viewer/vessels/example/result.zarr` (154.8 MB of files, the tar 155.0 MB; at most 200 MB).
+The viewer loads the mesh, SI at the time shown and its range over all times from the extents,
+with flow data for the enabled pressure lines. A new store is a new release and a new pin.
+
+The current vessel dataset is generated with slidesim 0.1.0 at commit `fc251c0bf1b2` and
+sbmlsim-core 0.68.0. Its [data release](https://github.com/matthiaskoenig/slidesim/releases/tag/example-vessels-ged-fc251c0)
+records the full 300 s run, validation and checksum, including changes in recovered timesteps
+and transport values relative to the previous dataset. The store's `run` group also records
+the simulator commit, model-engine version and solver settings. Its element:
 
 ```html
 <slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
@@ -755,10 +761,10 @@ The page of the vessel tree example with the store of its release, checked again
 pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
 
 ```bash
-release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-flow-ddb2cee
-curl -fLO "$release/vessels-ged-flow-ddb2cee.result.zarr.tar"
-sha256sum vessels-ged-flow-ddb2cee.result.zarr.tar  # as VESSELS_SHA256 of the workflow
-mkdir -p /tmp/vessels && tar -xf vessels-ged-flow-ddb2cee.result.zarr.tar -C /tmp/vessels
+release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-fc251c0
+curl -fLO "$release/vessels-ged-fc251c0.result.zarr.tar"
+sha256sum vessels-ged-fc251c0.result.zarr.tar  # as VESSELS_SHA256 of the workflow
+mkdir -p /tmp/vessels && tar -xf vessels-ged-fc251c0.result.zarr.tar -C /tmp/vessels
 scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr
 # open http://localhost:8000/vessels/
 ```
