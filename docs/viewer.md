@@ -95,11 +95,12 @@ and the sha256). The site's build downloads that asset, checks it against the sh
 The viewer loads the mesh, SI at the time shown and its range over all times from the extents,
 with flow data for the enabled pressure lines. A new store is a new release and a new pin.
 
-The current vessel dataset is generated with slidesim 0.1.0 at commit `fc251c0bf1b2` and
-sbmlsim-core 0.68.0. Its [data release](https://github.com/matthiaskoenig/slidesim/releases/tag/example-vessels-ged-fc251c0)
-records the full 300 s run, validation and checksum, including changes in recovered timesteps
-and transport values relative to the previous dataset. The store's `run` group also records
-the simulator commit, model-engine version and solver settings. Its element:
+The current vessel dataset is generated with slidesim 0.1.0 at commit `8968a65e140b` and
+sbmlsim-core 0.69.0. Its [data release](https://github.com/matthiaskoenig/slidesim/releases/tag/example-vessels-ged-8968a65)
+records the full 300 s run, validation and checksum. Its values are bit-identical to those of
+the previous dataset of sbmlsim-core 0.68.0: the changes of 0.69.0 are in its CUDA target, and
+the run is on the CPU. The store's `run` group also records the simulator commit, model-engine
+version and solver settings. Its element:
 
 ```html
 <slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
@@ -761,10 +762,10 @@ The page of the vessel tree example with the store of its release, checked again
 pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
 
 ```bash
-release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-fc251c0
-curl -fLO "$release/vessels-ged-fc251c0.result.zarr.tar"
-sha256sum vessels-ged-fc251c0.result.zarr.tar  # as VESSELS_SHA256 of the workflow
-mkdir -p /tmp/vessels && tar -xf vessels-ged-fc251c0.result.zarr.tar -C /tmp/vessels
+release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-8968a65
+curl -fLO "$release/vessels-ged-8968a65.result.zarr.tar"
+sha256sum vessels-ged-8968a65.result.zarr.tar  # as VESSELS_SHA256 of the workflow
+mkdir -p /tmp/vessels && tar -xf vessels-ged-8968a65.result.zarr.tar -C /tmp/vessels
 scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr
 # open http://localhost:8000/vessels/
 ```
