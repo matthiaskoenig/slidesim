@@ -174,11 +174,13 @@ at 500 um (on a shared machine, so the ratios vary by tens of percent between ru
 --8<-- "methods/voxel/multirate.svg"
 <figcaption>Cell levels over one base step Δt. Cells take levels from their own stability limit
 (tissue voxels 0, vessel nodes 2 here), smoothed so that neighbours differ by at most one; a
-face takes the higher level of its two cells. A cell of level ℓ takes a Heun step at the end of
-each of its 2<sup>ℓ</sup> intervals of Δt/2<sup>ℓ</sup> (dots). The flux of a face of a finer
+face takes the higher level of its two cells. A cell of level ℓ takes a Heun step over each of
+its 2<sup>ℓ</sup> intervals of Δt/2<sup>ℓ</sup>: the first stage's fluxes at the interval's
+start, the second stage and the new value at its end (dots). The flux of a face of a finer
 level reaches the finer cell at once and the coarser cell through its register (arrows), which
 the coarser cell adds at its own step; within its interval the finer level reads the coarser
-cell linearly in time towards its prediction (rings).</figcaption>
+cell linearly in time towards its prediction (rings, at Δt/4 and 3Δt/4 on the cell of level 1,
+at Δt/2 on its neighbour of level 0).</figcaption>
 </figure>
 
 One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level. At the boundary
@@ -265,32 +267,40 @@ The scheme keeps the properties of the single-rate one:
   \(-10^{-84}\) mM at the default Courant number. The reads lie between 0 and the bound, and the
   cells of the level step as a forward Euler mean from non-negative values, so no concentration
   goes negative when \(h\, (2\, \text{rate}_c) \le S_c\).
-- **Constants.** For a constant field the fluxes of a cell's faces of both levels and its
-  compensation cancel (the register holds the fine faces' share), so the prediction equals the
-  constant and the field stays constant. The maximum principle of the single-rate step is not
-  proven across levels (the bound \(B_c\) acts on one side only); in the tests no concentration
-  exceeds the inflow's.
+- **Constants and the range of values.** For a constant field the fluxes of a cell's faces of
+  both levels and its compensation cancel (the register holds the fine faces' share), so the
+  prediction equals the constant and the field stays constant. The reads of a coarser cell stay
+  within the range of the start values of the cell and its neighbours: its prediction is a
+  forward Euler step, within that range under the cell's Courant number, the linear read lies
+  between it and the cell's value, and the bound \(B_c\) is never below the cell's value. The
+  finer cells then step as in the single-rate scheme from values within the range. Only the
+  coarser cell's own step, whose register sums the finer faces' fluxes over its interval, lacks a
+  proof of the maximum principle (the bound acts on one side only). In the tests no
+  concentration leaves the range: a pulse stays below its inflow concentration, and a field of
+  independent values in [0, 1] on the trees of set 10 stays in [0, 1] over 20 base steps.
 
 A face reconstructs by MUSCL wherever it has a far cell, across a change of level too, from the
 values its cells and its far cell have at the stage's time; the limited face value lies between
 its two cells', so the bounds above hold.
 
 The time error of the scheme is that of Heun's method at each cell's own Courant number, where a
-single-rate run at the step of the finest level takes a small fraction of it. Against that run,
-on the trees of set 10 at 1000 um with a bolus of 1 mM for 20 s at the roots, the largest and the
-summed differences of the concentrations (relative to the largest value and to the sum) fall as
-the Courant number halves:
+single-rate run at its stable step (Courant number 0.45 for its fastest cell) takes a small
+fraction of it for most cells. Against that run, on the trees of set 10 at 1000 um with a bolus
+of 1 mM for 20 s at the roots, the largest and the summed differences of the concentrations
+(relative to the largest value and to the sum) fall as the Courant number of the multirate run
+halves, the reference staying the same:
 
 | time | cfl 0.45 | cfl 0.225 | cfl 0.1125 | order |
 |---|---|---|---|---|
-| 1 s (front) | 2.3 % / 0.23 % | 0.46 % / 0.053 % | 0.11 % / 0.013 % | 2.1 to 2.3 |
+| 1 s (front) | 2.3 % / 0.23 % | 0.46 % / 0.053 % | 0.11 % / 0.013 % | 2.0 to 2.3 |
 | 2 s (front) | 2.2 % / 0.17 % | 0.45 % / 0.041 % | 0.11 % / 0.010 % | 2.0 to 2.3 |
 | 5 s (front) | 1.4 % / 0.074 % | 0.36 % / 0.018 % | 0.093 % / 0.0045 % | 1.9 to 2.0 |
 | 30 s (washout) | 1.1 % / 0.067 % | 0.27 % / 0.016 % | 0.067 % / 0.0041 % | 2.0 |
 
 The scheme is second order in time across the levels; at the default Courant number of 0.45 it
 differs from the single-rate run by about 2 % of the peak at the fronts and by 0.1 % to 0.2 %
-summed over the cells. Over 60 s at that Courant number the largest difference is 2.3 % at
+summed over the cells. Against a single-rate run at the step of the finest level,
+\(\Delta t / 2^{\ell_{\max}}\), over 60 s at that Courant number the largest difference is 2.3 % at
 1 s, 1.0 % at 30 s as the washout front passes and 0.02 % at 60 s (summed at most 0.23 %), while
 the multirate run takes 654 base steps for the single-rate run's 166 477 (88 s against 537 s on
 8 threads of a shared machine). With the coarser cells held at their value through their
@@ -311,15 +321,15 @@ fell only in proportion to the Courant number.
 
 ## Precision, balance and determinism
 
-On the CPU the transport runs in double precision; on the GPU the concentrations are `float` by
-default, while the inflow and outflow at the boundaries and the amounts are summed in double in
-a fixed order. The targets the tests will hold: in double precision the balance
+On the CPU the transport runs in double precision, and its tests hold: the balance
 \(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow}\) closes to 1e-12 of the
-total, in single precision to 1e-6 over the run, with the continuity amount among the terms; no
-concentration is ever negative; a constant field stays constant (to 1e-9 over 100 steps on set
-10); a front along a single vessel arrives at its volume over its flow; and the same build on
-the same device gives the same bits (the GPU accumulates the fluxes of a cell by gathering its
-faces, without atomics).
+total, with the continuity amount among the terms; no concentration is ever negative; a constant
+field stays constant (to 1e-9 over 100 steps on set 10, and over 10 base steps of all its
+levels); a front along a single vessel arrives at its volume over its flow; and a run gives the
+same bits on any number of threads. On the GPU, still to be built, the concentrations are
+`float` by default, while the inflow and outflow at the boundaries and the amounts are summed in
+double in a fixed order; its balance is to close to 1e-6 over the run, and the same build on the
+same device is to give the same bits (a cell gathers the fluxes of its faces, without atomics).
 
 ## References
 
