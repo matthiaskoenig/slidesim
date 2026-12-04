@@ -292,15 +292,19 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
     match voxel::run::run(&args.study, &args.out, device, threads) {
         Ok(summary) => {
             let p = &summary.perfusion;
+            // The device and the precision as the summary spells them.
+            let spelled = |value: serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+            let device = spelled(serde_json::json!(summary.device.used));
+            let precision = spelled(serde_json::json!(summary.device.precision));
+            let threads = summary.threads.count;
             println!(
                 "perfusion: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e}); \
-                 {:?} on {} threads",
+                 {device} in {precision} precision, {threads} thread{}",
                 p.iterations,
                 p.residual,
                 p.imbalance,
                 p.imbalance_tolerance,
-                summary.device.used,
-                summary.threads.count
+                if threads == 1 { "" } else { "s" }
             );
             ExitCode::SUCCESS
         }
