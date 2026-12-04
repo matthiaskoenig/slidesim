@@ -14,6 +14,7 @@ use contracts::{Coefficient, Condition, ContractError, FieldSpec, VoxelOptions, 
 use rayon::prelude::*;
 
 use crate::perfusion::PerfusionSolution;
+use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
 use crate::{Grid, PerfusionProblem, VoxelError};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
@@ -256,10 +257,17 @@ fn inflow(field: &FieldSpec, options: &VoxelOptions, tag: &str) -> Result<Inflow
     }
 }
 
-/// The harmonic mean of two tissue fractions above 0.
-fn harmonic_mean(a: f32, b: f32) -> f64 {
-    let (a, b) = (f64::from(a), f64::from(b));
-    2.0 * a * b / (a + b)
+/// The harmonic mean of two tissue fractions, that of the perfusion's face conductances.
+fn hmean(a: f32, b: f32) -> f64 {
+    harmonic_mean(f64::from(a), f64::from(b))
+}
+
+/// The boundary of the beads of `tag` (a value of [`PerfusionProblem::bead_tag`] above 0) in
+/// [`TransportPlan::boundaries`]: the bead tags come first, in the order of
+/// [`VoxelTerminals::Beads`]' tags, arterial, portal, venous, as the tags count from
+/// [`ARTERIAL_BEAD`].
+fn bead_boundary(tag: u8) -> u32 {
+    u32::from(tag - ARTERIAL_BEAD)
 }
 
 impl TransportPlan {
@@ -468,8 +476,8 @@ impl TransportPlan {
     }
 
     /// The net volumetric outflow of each cell ([`TransportPlan::continuity`]), a sum over its
-    /// faces in the order of its row: the negative of the net inflow the update sums, bit for
-    /// bit, so that a constant field's fluxes and its compensation cancel.
+    /// faces in the order of its row: the negative of the net inflow the update sums, so that a
+    /// constant field's fluxes and its compensation cancel to rounding.
     fn net_outflows(&self) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
@@ -718,7 +726,7 @@ fn tissue_faces(
                         } else {
                             NONE
                         };
-                        let diffusive = open * harmonic_mean(tissue[v], tissue[w]);
+                        let diffusive = open * hmean(tissue[v], tissue[w]);
                         faces.push(oriented(cv, cw, q, far_v, far_w, diffusive));
                         continue;
                     }
@@ -732,14 +740,16 @@ fn tissue_faces(
                         // A cell beside a voxel without tissue: a closed face.
                         continue;
                     }
-                    let diffusive = if tag == 3 {
+                    // A venous bead is an outflow: no diffusion, as the finite elements'
+                    // natural condition there.
+                    let diffusive = if tag == VENOUS_BEAD {
                         0.0
                     } else {
-                        open * harmonic_mean(tissue[v], tissue[w])
+                        open * hmean(tissue[v], tissue[w])
                     };
                     links.push(BoundaryFace {
                         cell,
-                        boundary: u32::from(tag - 1),
+                        boundary: bead_boundary(tag),
                         flow: into,
                         diffusive,
                     });
@@ -859,4 +869,128 @@ fn links(cells: usize, faces: &[Face], boundary_faces: &[BoundaryFace]) -> (Vec<
         put(face.cell, faces.len() + b);
     }
     (offsets, links)
+}
+
+#[cfg(test)]
+mod tests {
+    use contracts::{FieldSpec, VoxelOptions};
+    use vessels::TreeId;
+
+    use super::*;
+    use crate::{Edge, Fractions, Node, Root, VesselGraph, Well};
+
+    /// A line of 5 tissue voxels of 100 um along x and a tree of 5 nodes over them: a root on
+    /// node 0, the chain 0-1-2, the bifurcation of node 2 into the terminal nodes 3 and 4, each
+    /// with a well to one voxel; the flows `x` along the 4 tissue faces (positive towards +x) and
+    /// `e` along the 4 edges (positive from `a` to `b`).
+    fn plan(x: f64, e: f64) -> TransportPlan {
+        let grid = Grid::new([[0.0; 3], [500.0, 100.0, 100.0]], 100.0).unwrap();
+        let node = |voxel: u32| Node {
+            tree: TreeId::A,
+            voxel,
+            centre_um: [0.0; 3],
+            start_um: [0.0; 3],
+            end_um: [0.0; 3],
+            length_um: 10.0,
+            radius_um: 5.0,
+            volume_um3: 1000.0,
+        };
+        let edge = |a: u32, b: u32| Edge {
+            a,
+            b,
+            conductance: 1.0,
+        };
+        let graph = VesselGraph {
+            nodes: (0..5).map(node).collect(),
+            edges: vec![edge(0, 1), edge(1, 2), edge(2, 3), edge(2, 4)],
+            roots: vec![Root {
+                tree: TreeId::A,
+                node: 0,
+                pressure_pa: Some(0.0),
+                conductance: 1.0,
+            }],
+            terminals: Vec::new(),
+        };
+        let well = |terminal: u32, node: u32, voxel: u32| Well {
+            terminal,
+            node,
+            voxels: vec![voxel],
+            g: vec![1.0],
+        };
+        let n = grid.len();
+        let problem = PerfusionProblem {
+            grid,
+            face_g: std::array::from_fn(|_| vec![0.0; n]),
+            bead_pa: [f64::NAN; 4],
+            bead_tag: Vec::new(),
+            wells: vec![well(0, 3, 3), well(1, 4, 4)],
+            graph,
+            root_pa: vec![0.0],
+            fractions: Fractions::new(&grid, &[], false),
+        };
+        let mut face_x = vec![x; n];
+        face_x[n - 1] = 0.0;
+        let flow = PerfusionSolution {
+            tissue_pa: vec![0.0; n],
+            node_pa: vec![0.0; 5],
+            face_flux: [face_x, vec![0.0; n], vec![0.0; n]],
+            edge_flow: vec![e; 4],
+            well_flow: vec![vec![e]; 2],
+            bead_flow: Vec::new(),
+            root_flow: vec![e],
+            terminal_flow: vec![e; 2],
+            iterations: 0,
+            residual: 0.0,
+            imbalance: 0.0,
+            imbalance_tolerance: 0.0,
+        };
+        let field: FieldSpec = serde_json::from_str(
+            r#"{"id": "u", "diffusion": 0.0, "porosity": 0.5, "advection": true}"#,
+        )
+        .unwrap();
+        TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default(), 1e-30).unwrap()
+    }
+
+    /// The `(up, down, far)` of each face of `plan`.
+    fn faces(plan: &TransportPlan) -> Vec<(u32, u32, u32)> {
+        (plan.faces.iter()).map(|f| (f.up, f.down, f.far)).collect()
+    }
+
+    #[test]
+    fn a_tissue_face_reconstructs_from_the_voxel_behind_its_upwind_one_either_way() {
+        // Towards +x: the face between voxels k and k + 1 reads voxel k - 1; towards -x, the
+        // face reads voxel k + 2. None behind the line's ends: first order there.
+        let along = faces(&plan(1.0, 1.0));
+        assert_eq!(&along[..4], [(0, 1, NONE), (1, 2, 0), (2, 3, 1), (3, 4, 2)]);
+        let against = faces(&plan(-1.0, 1.0));
+        assert_eq!(
+            &against[..4],
+            [(1, 0, 2), (2, 1, 3), (3, 2, 4), (4, 3, NONE)]
+        );
+    }
+
+    #[test]
+    fn an_edge_reconstructs_along_a_chain_and_is_first_order_at_roots_bifurcations_and_wells() {
+        // The nodes are the cells 5 to 9. From the root: the edge 0-1 starts at the root's
+        // node (first order), the edge 1-2 reads node 0 beyond node 1, the branches 2-3 and
+        // 2-4 start at the bifurcation (first order).
+        let down = faces(&plan(1.0, 1.0));
+        assert_eq!(
+            &down[4..8],
+            [(5, 6, NONE), (6, 7, 5), (7, 8, NONE), (7, 9, NONE)]
+        );
+        // Towards the root: the branches start at the wells' nodes (first order), the edge 1-2
+        // at the bifurcation (first order), the edge 0-1 reads node 2 beyond node 1.
+        let up = faces(&plan(1.0, -1.0));
+        assert_eq!(
+            &up[4..8],
+            [(6, 5, 7), (7, 6, NONE), (8, 7, NONE), (9, 7, NONE)]
+        );
+        // The well links, from each terminal node to its voxel, are first order.
+        assert_eq!(&down[8..], [(8, 3, NONE), (9, 4, NONE)]);
+        assert_eq!(&up[8..], [(3, 8, NONE), (4, 9, NONE)]);
+        // The root is a boundary face of node 0.
+        let root = plan(1.0, 1.0).boundary_faces;
+        assert_eq!((root.len(), root[0].cell, root[0].flow), (1, 5, 1.0));
+    }
 }

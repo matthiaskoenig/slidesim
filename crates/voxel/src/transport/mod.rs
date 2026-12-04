@@ -123,8 +123,9 @@ impl Transport {
         })
     }
 
-    /// Advances the transport to the time `t_end` s, in steps of the plan's step and a last one
-    /// up to it (no sliver: a remainder within 1e-9 of a step joins the step before).
+    /// Advances the transport to the time `t_end` s, in steps of the plan's step and the rest
+    /// up to it: a rest of at most a step in one step, a rest of one to two steps in two equal
+    /// steps (no sliver of a step, and no step above the plan's).
     ///
     /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time.
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
@@ -142,15 +143,22 @@ impl Transport {
                 let mut k = 0u64;
                 loop {
                     let t = start + k as f64 * dt;
-                    let remaining = t_end - t;
-                    if remaining <= 0.0 {
+                    let rest = t_end - t;
+                    if rest <= 0.0 {
                         break;
                     }
-                    let last = remaining <= dt * (1.0 + 1e-9);
-                    state.step(plan, t, if last { remaining } else { dt });
-                    if last {
+                    if rest <= dt {
+                        state.step(plan, t, rest);
                         break;
                     }
+                    if rest < 2.0 * dt {
+                        // Halves below `dt`: `rest / 2` is exact.
+                        let half = 0.5 * rest;
+                        state.step(plan, t, half);
+                        state.step(plan, t + half, half);
+                        break;
+                    }
+                    state.step(plan, t, dt);
                     k += 1;
                 }
             }),

@@ -180,7 +180,7 @@ fn fluxes(plan: &TransportPlan, u: &[f64], t: f64, out: &mut [f64]) {
 /// with the cell's continuity residual `d`: each cell's fluxes summed over its faces in the
 /// order of its row, a face's flux added where the cell is its downwind cell (or its boundary
 /// face's cell) and taken where it is the upwind one. For a constant field the sum is `-u d`
-/// bit for bit ([`TransportPlan::continuity`]), and the cell stays constant.
+/// to rounding ([`TransportPlan::continuity`]), and the cell stays constant.
 fn update(
     plan: &TransportPlan,
     base: &[f64],
