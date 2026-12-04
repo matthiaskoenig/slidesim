@@ -329,7 +329,7 @@ pub struct VoxelOptions {
     #[serde(default)]
     pub precision: Precision,
     /// The most time step levels of the multirate transport (a level halves the step), at least
-    /// 1, default 24. A cell that needs more stops the run.
+    /// 1, default 24. Read and checked, not used until the engine has a transport.
     #[serde(default = "default_levels_max")]
     #[schemars(range(min = 1))]
     pub levels_max: u32,
