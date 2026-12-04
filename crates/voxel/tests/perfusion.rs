@@ -388,6 +388,16 @@ fn tree_flow_shares_match_the_generator() {
         let total: f64 = of_tree.iter().map(|&t| flows[t]).sum();
         let generator_total: f64 = of_tree.iter().map(|&t| generator[t]).sum();
         for &t in &of_tree {
+            // Both into the terminal along the tree: out of the arterial and portal trees, into
+            // the venous one.
+            assert_eq!(
+                flows[t].signum(),
+                generator[t].signum(),
+                "tree {} terminal {t}: flow {:e}, generator {:e}",
+                tree.letter(),
+                flows[t],
+                generator[t]
+            );
             let share = flows[t] / total;
             let expected = generator[t] / generator_total;
             let error = ((share - expected) / expected).abs();
@@ -614,4 +624,65 @@ fn single_precision_on_the_cpu_is_double() {
     let double = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let single = perfusion::solve(&problem, &ONE, Precision::Single, 1e-12).unwrap();
     assert!(solution_bits(&double) == solution_bits(&single));
+}
+
+#[test]
+fn an_unreachable_tolerance_stops_on_stagnation() {
+    // A relative residual of 1e-300 is below the round-off of the double solve: the true
+    // residual stops falling, and the solve stops with the residual and the imbalance reached
+    // instead of running to its last iteration.
+    let problem = box_with_bead_faces([13, 6, 5], 50.0, 900.0, 500.0);
+    let error = perfusion::solve(&problem, &ONE, Precision::Double, 1e-300).unwrap_err();
+    let message = error.to_string();
+    assert!(matches!(error, VoxelError::Solver(_)), "{message}");
+    assert!(message.contains("stagnated"), "{message}");
+    assert!(
+        message.contains("relative residual") && message.contains("imbalance"),
+        "{message}"
+    );
+}
+
+/// A node of tree `tree` at `x_um` along x, a piece of 100 um of radius 10 um.
+fn node(tree: TreeId, x_um: f64) -> Node {
+    Node {
+        tree,
+        voxel: 0,
+        centre_um: [x_um, 0.0, 0.0],
+        length_um: 100.0,
+        radius_um: 10.0,
+        volume_um3: PI * 100.0 * 100.0,
+    }
+}
+
+#[test]
+fn a_graph_with_a_cycle_is_an_error_naming_its_tree() {
+    // An arterial chain, and a portal triangle: the error names the portal tree.
+    let mut graph = empty_graph();
+    graph.nodes = vec![
+        node(TreeId::A, 0.0),
+        node(TreeId::A, 100.0),
+        node(TreeId::P, 0.0),
+        node(TreeId::P, 100.0),
+        node(TreeId::P, 200.0),
+    ];
+    let edge = |a, b| Edge {
+        a,
+        b,
+        conductance: 1.0,
+    };
+    graph.edges = vec![edge(0, 1), edge(2, 3), edge(3, 4), edge(4, 2)];
+    for (tree, node) in [(TreeId::A, 0), (TreeId::P, 2)] {
+        graph.roots.push(Root {
+            tree,
+            node,
+            pressure_pa: Some(1.0),
+            conductance: 1.0,
+        });
+    }
+    let error = TreeSolver::new(&graph, &[], &[1.0, 1.0]).unwrap_err();
+    let VoxelError::Topology { tree, message } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(*tree, TreeId::P, "{message}");
+    assert!(message.contains("cycle"), "{message}");
 }

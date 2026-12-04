@@ -109,10 +109,12 @@ pub(crate) struct Tissue {
     /// The diagonal: the conductances of the voxel's six faces plus those of its wells; 0 for a
     /// voxel that is no unknown (a bead voxel, or a voxel without any conductance).
     pub diag: Vec<f64>,
-    /// The part of `diag` from the faces to bead voxels, whose far side is held.
+    /// The part of `diag` from the faces to bead voxels, whose far side is held. Only the
+    /// multigrid's build reads it: the solve empties it after.
     pub held: Vec<f64>,
     /// The part of `diag` from the wells: the sum of the conductances of the wells reaching the
-    /// voxel; empty where the problem has no wells.
+    /// voxel; empty where the problem has no wells, and after the multigrid's build, like
+    /// `held`.
     pub well: Vec<f64>,
     /// The flow the beads drive into the voxel with the free voxels at 0: each face to a bead
     /// voxel's conductance times the bead's pressure.

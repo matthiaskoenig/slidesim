@@ -115,9 +115,11 @@ pub struct RawTerminal {
     /// The flow in um^3/s through the segment ending at the terminal in the generator's own
     /// pressure solution, the tree file's `pressure_flows_L_per_min`: the flow its node
     /// pressures (`nodes_pressures_mmHg`, [`RawTerminal::pressure_pa`]) drive through its
-    /// conductances, which conserves mass at every node. Its sign is the file's: positive along
-    /// the segment from its first node to its second in `all_edges`. `None` where the tree file
-    /// has no such column, or the terminal's position is no leaf of its tree.
+    /// conductances, which conserves mass at every node. Positive where it flows along the tree
+    /// into the terminal (an inflow tree's terminal feeding its unit), negative where it flows
+    /// out of the terminal into the tree (a draining tree's): the file states it along the
+    /// segment's own orientation in `all_edges`, which the reader turns to the terminal's. `None`
+    /// where the tree file has no such column, or the terminal's position is no leaf of its tree.
     pub pressure_flow_um3_per_s: Option<f64>,
 }
 
@@ -232,16 +234,19 @@ fn read_batches(path: &Path) -> Result<Vec<RecordBatch>, VesselError> {
     Ok(batches)
 }
 
+/// What [`read_tree`] reads from one tree file: the tree, the pressure in Pa of each node by
+/// position, and the pressure solution's flow in um^3/s into each leaf by position.
+type TreeRead = (RawTree, HashMap<[u64; 3], f64>, HashMap<[u64; 3], f64>);
+
 /// One tree file: its inflow flag and the segments of `all_edges` that are real vessels, with
 /// the pressure in Pa of each of its nodes beside it, which only the inflow trees state, and the
 /// flow in um^3/s of the pressure solution (`pressure_flows_L_per_min`) through the one segment
-/// at each leaf, where the file has that column.
-#[allow(clippy::type_complexity)]
-fn read_tree(
-    id: TreeId,
-    path: &Path,
-    batches: &[RecordBatch],
-) -> Result<(RawTree, HashMap<[u64; 3], f64>, HashMap<[u64; 3], f64>), VesselError> {
+/// at each leaf, where the file has that column, positive into the leaf.
+///
+/// A column shorter than `all_edges` (`volumes`, `radius_mm`, `pressure_flows_L_per_min`) or
+/// than the nodes (`nodes_pressures_mmHg`) is an error: the real files pad every column to the
+/// longest, so a short one is a corrupt file, not a set that leaves values out.
+fn read_tree(id: TreeId, path: &Path, batches: &[RecordBatch]) -> Result<TreeRead, VesselError> {
     let is_inflow = first_bool(&require(batches, "is_inflow", path)?, "is_inflow", path)?;
     let node_ids = ints(&require(batches, "nodes_ids", path)?, "nodes_ids", path)?;
     let nodes = points(
@@ -363,8 +368,9 @@ fn read_tree(
         .filter(|i| degree.contains_key(i))
         .min_by_key(|i| degree[i])
         .map(|i| nodes[i]);
+    // The file's flow runs from `a` to `b`: into `b`, out of `a`.
     let leaf_flows = (segment_flows.iter())
-        .flat_map(|&(a, b, flow)| [(a, flow), (b, flow)])
+        .flat_map(|&(a, b, flow)| [(a, -flow), (b, flow)])
         .filter(|&(node, _)| degree[&node] == 1)
         .map(|(node, flow)| (node_key(nodes[node]), flow))
         .collect();

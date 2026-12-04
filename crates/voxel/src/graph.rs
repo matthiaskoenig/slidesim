@@ -155,10 +155,11 @@ impl VesselGraph {
     /// of each segment it branches into. At a root inside the box with several segments (the hub of
     /// the test fixture; the roots of the real sets are leaves), the first piece of the first
     /// segment is the root node and the others link to it: an approximation of the resistance,
-    /// adding the root piece beyond its pressure point to the paths of the others (its half, or
-    /// nothing where it is a single piece), which keeps the tree one tree. Elsewhere the pressure
-    /// point of a segment's last piece is the segment's far end ([`Node`]), so the path
-    /// resistances are exact. A terminal sits on the last piece of the segment ending at its
+    /// adding the whole root piece to the paths of the others, which keeps the tree one tree.
+    /// Their path runs from the root point to the root piece's pressure point (its half, or all
+    /// of a single piece) and on through the rest of it (the other half, or nothing). Elsewhere
+    /// the pressure point of a segment's last piece is the segment's far end ([`Node`]), so the
+    /// path resistances are exact. A terminal sits on the last piece of the segment ending at its
     /// point, whose pressure is the terminal point's.
     ///
     /// Errors: [`VoxelError::Topology`] naming the tree for a tree with segments and no root, a

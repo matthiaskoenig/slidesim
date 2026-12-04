@@ -177,10 +177,9 @@ impl<'a> System<'a> {
         }
     }
 
-    /// The flow into each voxel from the nodes at `x_n` through the wells, plus `add`: `add -
-    /// A_tn x_n`, the wells of a voxel in their order.
-    fn wells_into_voxels(&self, add: &[f64], x_n: &[f64]) -> Vec<f64> {
-        let mut out = add.to_vec();
+    /// Adds to each voxel's `out` the flow into it from the nodes at `x_n` through its wells,
+    /// `-A_tn x_n`, the wells of a voxel in their order; nothing without wells.
+    fn add_wells_into_voxels(&self, x_n: &[f64], out: &mut [f64]) {
         if let Some(rows) = &self.voxel_wells {
             out.par_chunks_mut(BLOCK).enumerate().for_each(|(b, out)| {
                 for (n, out) in out.iter_mut().enumerate() {
@@ -190,38 +189,28 @@ impl<'a> System<'a> {
                 }
             });
         }
-        out
     }
 
-    /// The flow into each node from the voxels at `x_t` through its wells, plus `add`: `add -
-    /// A_nt x_t`, the wells added to their nodes in their order.
-    fn wells_into_nodes(&self, add: &[f64], x_t: &[f64]) -> Vec<f64> {
-        let wells = &self.problem.wells;
-        let sums: Vec<f64> = (wells.par_iter())
-            .map(|well| {
-                (well.voxels.iter().zip(&well.g))
-                    .map(|(&v, &g)| g * x_t[v as usize])
-                    .sum()
-            })
-            .collect();
-        let mut out = add.to_vec();
-        for (well, sum) in wells.iter().zip(sums) {
-            out[well.node as usize] += sum;
-        }
-        out
+    /// Each well's flow `sum g x_t` from the voxels at `x_t` into its node, into `sums` (a value
+    /// per well), the wells on the threads of the rayon pool.
+    fn well_sums(&self, x_t: &[f64], sums: &mut [f64]) {
+        (sums.par_iter_mut().zip(&self.problem.wells)).for_each(|(sum, well)| {
+            *sum = (well.voxels.iter().zip(&well.g))
+                .map(|(&v, &g)| g * x_t[v as usize])
+                .sum();
+        });
     }
 
-    /// `A x`: a voxel that is no unknown is an identity row.
-    fn apply(&self, x: &Pair, y: &mut Pair) {
+    /// `A x` into `y`, with `sums` a work array of a value per well: a voxel that is no unknown
+    /// is an identity row.
+    fn apply(&self, x: &Pair, y: &mut Pair, sums: &mut [f64]) {
         let grid = &self.problem.grid;
         let [nx, ny, nz] = grid.dims;
         let layer = nx * ny;
         let stride = [1, nx, layer];
         let face_g = &self.problem.face_g;
         let diag = &self.tissue.diag;
-        // The wells' flows into the voxels, `-A_tn x_n`, then the voxels' rows on them.
-        let wells = (self.voxel_wells.as_ref())
-            .map(|_| self.wells_into_voxels(&vec![0.0; x.t.len()], &x.n));
+        let wells = self.voxel_wells.as_ref();
         y.t.par_chunks_mut(layer).enumerate().for_each(|(k, y)| {
             for j in 0..ny {
                 for i in 0..nx {
@@ -243,64 +232,120 @@ impl<'a> System<'a> {
                             off += face_g[axis][at] * x.t[at + stride[axis]];
                         }
                     }
-                    let from_wells = wells.as_ref().map_or(0.0, |wells| wells[at]);
+                    // The wells' flows into the voxel, `-A_tn x_n`.
+                    let mut from_wells = 0.0;
+                    for &(node, g) in wells.map_or(&[][..], |rows| rows.row(at)) {
+                        from_wells += g * x.n[node as usize];
+                    }
                     y[i + nx * j] = d * x.t[at] - off - from_wells;
                 }
             }
         });
-        let wells_into_nodes = self.wells_into_nodes(&vec![0.0; x.n.len()], &x.t);
         y.n.par_chunks_mut(BLOCK).enumerate().for_each(|(b, y)| {
             for (m, y) in y.iter_mut().enumerate() {
                 let v = b * BLOCK + m;
                 let off: f64 = (self.node_edges.row(v).iter())
                     .map(|&(u, g)| g * x.n[u as usize])
                     .sum();
-                *y = self.node_diag[v] * x.n[v] - off - wells_into_nodes[v];
+                *y = self.node_diag[v] * x.n[v] - off;
             }
         });
+        // The wells' flows into the nodes, `-A_nt x_t`, in the wells' order.
+        self.well_sums(&x.t, sums);
+        for (well, sum) in self.problem.wells.iter().zip(&*sums) {
+            y.n[well.node as usize] -= sum;
+        }
     }
 }
 
 /// The preconditioner: the symmetric block Gauss-Seidel sweep of a tree solve, a V-cycle of the
-/// tissue and a tree solve.
+/// tissue and a tree solve. Its work arrays are kept across its applications.
 struct Preconditioner {
     /// The trees' exact solve.
     tree: TreeSolver,
     /// The tissue's multigrid.
     multigrid: Multigrid,
+    /// The right-hand side of the V-cycle, a value per voxel; empty without wells, where it is
+    /// the residual itself.
+    rhs_t: Vec<f64>,
+    /// The right-hand side and the solution of a tree solve, a value per node.
+    rhs_n: Vec<f64>,
+    /// The first tree solve's node values.
+    first_n: Vec<f64>,
+    /// A value per well.
+    sums: Vec<f64>,
 }
 
 impl Preconditioner {
     /// `z = M^-1 r` for the system `system`.
     fn apply(&mut self, system: &System, r: &Pair, z: &mut Pair) {
         let has_nodes = !r.n.is_empty();
-        let rhs_t = if has_nodes {
-            let first = self.tree.solve_homogeneous(r.n.clone());
-            system.wells_into_voxels(&r.t, &first)
-        } else {
-            r.t.clone()
-        };
-        z.t.par_chunks_mut(BLOCK).for_each(|z| z.fill(0.0));
-        self.multigrid.vcycle(&rhs_t, &mut z.t);
+        let has_wells = system.voxel_wells.is_some();
         if has_nodes {
-            z.n = self
-                .tree
-                .solve_homogeneous(system.wells_into_nodes(&r.n, &z.t));
+            self.rhs_n.copy_from_slice(&r.n);
+            self.tree.solve_in_place(&mut self.rhs_n, &mut self.first_n);
+        }
+        if has_wells {
+            self.rhs_t.copy_from_slice(&r.t);
+            system.add_wells_into_voxels(&self.first_n, &mut self.rhs_t);
+        }
+        z.t.par_chunks_mut(BLOCK).for_each(|z| z.fill(0.0));
+        let rhs_t = if has_wells { &self.rhs_t } else { &r.t };
+        self.multigrid.vcycle(rhs_t, &mut z.t);
+        if has_nodes {
+            self.rhs_n.copy_from_slice(&r.n);
+            system.well_sums(&z.t, &mut self.sums);
+            for (well, sum) in system.problem.wells.iter().zip(&self.sums) {
+                self.rhs_n[well.node as usize] += sum;
+            }
+            self.tree.solve_in_place(&mut self.rhs_n, &mut z.n);
         }
     }
 }
 
+/// The iterations over which the true residual must fall by [`STAGNATION_FACTOR`]: it is
+/// recomputed every so many iterations, and the solve stops where it has not fallen so.
+const STAGNATION_WINDOW: u32 = 50;
+
+/// The factor by which the true residual must fall over [`STAGNATION_WINDOW`] iterations.
+const STAGNATION_FACTOR: f64 = 0.9;
+
 /// The steady perfusion of `problem` on the threads of the rayon pool it runs in, converged at
 /// a relative residual and an imbalance of at most `rtol` ([`super::solve`]).
+///
+/// The true residual `b - A x` is computed where the recurrence's falls to `rtol` and every
+/// [`STAGNATION_WINDOW`] iterations, and replaces the recurrence's; the imbalance only where the
+/// true residual is within `rtol`. The solve stops with [`VoxelError::Solver`] where the true
+/// residual has not fallen by [`STAGNATION_FACTOR`] over the last window, where the conjugate
+/// gradient breaks down, and after [`MAX_ITERATIONS`].
 pub(crate) fn solve(
     problem: &PerfusionProblem,
     rtol: f64,
 ) -> Result<PerfusionSolution, VoxelError> {
-    let system = System::new(problem);
+    let mut system = System::new(problem);
     let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
     let multigrid = Multigrid::of(problem, &system.tissue);
-    let mut preconditioner = Preconditioner { tree, multigrid };
+    // Only the multigrid restricts the parts of the diagonal.
+    system.tissue.held = Vec::new();
+    system.tissue.well = Vec::new();
     let (voxels, nodes) = (problem.grid.len(), problem.graph.nodes.len());
+    let wells = problem.wells.len();
+    let mut preconditioner = Preconditioner {
+        tree,
+        multigrid,
+        rhs_t: vec![
+            0.0;
+            if system.voxel_wells.is_some() {
+                voxels
+            } else {
+                0
+            }
+        ],
+        rhs_n: vec![0.0; nodes],
+        first_n: vec![0.0; nodes],
+        sums: vec![0.0; wells],
+    };
+    let mut sums = vec![0.0; wells];
 
     let b = system.rhs();
     let b_norm = b.dot(&b).sqrt();
@@ -314,38 +359,54 @@ pub(crate) fn solve(
         preconditioner.apply(&system, &r, &mut z);
         let mut p = z.clone();
         let mut rz = r.dot(&z);
+        // The true relative residual at the start of the current window.
+        let mut window_start = 1.0;
+        let fail = |what: String, residual: f64, x: &Pair, system: &System| {
+            let imbalance = imbalance(problem, &system.tissue, x);
+            VoxelError::Solver(format!(
+                "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
+                 imbalance {imbalance:e}, tolerance {rtol:e}"
+            ))
+        };
         loop {
-            if iterations == MAX_ITERATIONS {
-                let imbalance = imbalance(problem, &system.tissue, &x);
-                return Err(VoxelError::Solver(format!(
-                    "the perfusion's conjugate gradient did not converge in {MAX_ITERATIONS} \
-                     iterations: relative residual {:e}, imbalance {imbalance:e}, tolerance \
-                     {rtol:e}",
-                    r.dot(&r).sqrt() / b_norm
-                )));
-            }
             iterations += 1;
-            system.apply(&p, &mut q);
+            system.apply(&p, &mut q, &mut sums);
             let pq = p.dot(&q);
             if !(pq > 0.0 && pq.is_finite()) {
-                return Err(VoxelError::Solver(format!(
-                    "the perfusion's conjugate gradient broke down at iteration {iterations}: \
-                     p A p = {pq:e}"
-                )));
+                let what = format!("broke down at iteration {iterations} (p A p = {pq:e})");
+                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x, &system));
             }
             let alpha = rz / pq;
             x.add_scaled(alpha, &p);
             r.add_scaled(-alpha, &q);
-            if r.dot(&r).sqrt() <= rtol * b_norm {
-                // Checked against the true residual, which replaces the recurrence's.
-                system.apply(&x, &mut q);
-                let mut true_r = b.clone();
-                true_r.add_scaled(-1.0, &q);
-                residual = true_r.dot(&true_r).sqrt() / b_norm;
+            let window_end = iterations % STAGNATION_WINDOW == 0;
+            if r.dot(&r).sqrt() <= rtol * b_norm || window_end {
+                // The true residual into `z` (rewritten by the preconditioner below), then it
+                // replaces the recurrence's.
+                system.apply(&x, &mut q, &mut sums);
+                z.t.copy_from_slice(&b.t);
+                z.n.copy_from_slice(&b.n);
+                z.add_scaled(-1.0, &q);
+                std::mem::swap(&mut r, &mut z);
+                residual = r.dot(&r).sqrt() / b_norm;
                 if residual <= rtol && imbalance(problem, &system.tissue, &x) <= rtol {
                     break;
                 }
-                r = true_r;
+                if window_end {
+                    if residual > STAGNATION_FACTOR * window_start {
+                        let what = format!(
+                            "stagnated at iteration {iterations}: the residual fell from \
+                             {window_start:e} by less than a factor {STAGNATION_FACTOR} over \
+                             {STAGNATION_WINDOW} iterations"
+                        );
+                        return Err(fail(what, residual, &x, &system));
+                    }
+                    window_start = residual;
+                }
+            }
+            if iterations == MAX_ITERATIONS {
+                let what = format!("did not converge in {MAX_ITERATIONS} iterations");
+                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x, &system));
             }
             preconditioner.apply(&system, &r, &mut z);
             let rz_next = r.dot(&z);

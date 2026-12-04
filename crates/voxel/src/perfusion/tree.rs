@@ -109,18 +109,32 @@ impl TreeSolver {
             }
         }
 
-        // A forest of `n` nodes in `parts` parts has `n - parts` edges; more close a cycle, which
-        // the breadth-first parents would leave out.
-        if graph.edges.len() + part_starts.len() != n {
-            let edge = graph.edges.first().expect("a cycle has edges");
-            return Err(VoxelError::Topology {
-                tree: graph.nodes[edge.a as usize].tree,
-                message: format!(
-                    "the graph of {n} nodes in {} parts has {} edges: it is no forest",
-                    part_starts.len(),
-                    graph.edges.len()
-                ),
-            });
+        // A tree of `m` nodes has `m - 1` edges; a part with more holds a cycle, which the
+        // breadth-first parents would leave out.
+        let mut part = vec![0usize; n];
+        let ends = (part_starts.iter().skip(1).copied()).chain([order.len()]);
+        for (index, (&start, end)) in part_starts.iter().zip(ends).enumerate() {
+            for &v in &order[start..end] {
+                part[v as usize] = index;
+            }
+        }
+        let mut edges_of = vec![0usize; part_starts.len()];
+        for edge in &graph.edges {
+            edges_of[part[edge.a as usize]] += 1;
+        }
+        let ends = (part_starts.iter().skip(1).copied()).chain([order.len()]);
+        for ((&start, end), &edges) in part_starts.iter().zip(ends).zip(&edges_of) {
+            let nodes = end - start;
+            if edges >= nodes {
+                let top = order[start] as usize;
+                return Err(VoxelError::Topology {
+                    tree: graph.nodes[top].tree,
+                    message: format!(
+                        "the part of the graph holding node {top} has {nodes} nodes and {edges} \
+                         edges: it closes a cycle and is no tree"
+                    ),
+                });
+            }
         }
 
         // From the leaves up: each subtree's conductance to its Dirichlet points, in series with
@@ -184,12 +198,15 @@ impl TreeSolver {
             assert_eq!(g.len(), pa.len(), "a pressure per voxel of a well");
             rhs[*node as usize] += g.iter().zip(pa).map(|(g, p)| g * p).sum::<f64>();
         }
-        self.solve_homogeneous(rhs)
+        let mut x = vec![0.0; rhs.len()];
+        self.solve_in_place(&mut rhs, &mut x);
+        x
     }
 
     /// The node values `x` of the trees' matrix times `x` equal to `rhs`: the roots and the wells'
-    /// voxels at 0, the solve the preconditioner applies to a residual.
-    pub(crate) fn solve_homogeneous(&self, mut rhs: Vec<f64>) -> Vec<f64> {
+    /// voxels at 0, the solve the preconditioner applies to a residual. `rhs` is overwritten by
+    /// the elimination.
+    pub(crate) fn solve_in_place(&self, rhs: &mut [f64], x: &mut [f64]) {
         for &v in self.order.iter().rev() {
             let v = v as usize;
             let p = self.parent[v];
@@ -197,7 +214,6 @@ impl TreeSolver {
                 rhs[p as usize] += self.g_up[v] * rhs[v] / self.pivot[v];
             }
         }
-        let mut x = vec![0.0; rhs.len()];
         for &v in &self.order {
             let v = v as usize;
             let p = self.parent[v];
@@ -208,6 +224,5 @@ impl TreeSolver {
             };
             x[v] = (rhs[v] + from_parent) / self.pivot[v];
         }
-        x
     }
 }

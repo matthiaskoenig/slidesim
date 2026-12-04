@@ -10,13 +10,15 @@
 //! the sum is the conductance of a planar bead face to the coarse cell's free half) and as half
 //! the sum below, like the faces. Summed on every level, they grow by 4 per level against the
 //! faces' 2 and the V-cycle slows with the levels (a residual factor of 0.25, 0.38 and 0.49 per
-//! cycle on 32^3, 64^3 and 128^3 voxels held at two faces with 50 coarsest sweeps, against 0.14,
-//! 0.16 and 0.17 here).
+//! cycle on 32^3, 64^3 and 128^3 voxels held at two faces, against 0.14, 0.16 and 0.17 here).
+//!
 //! Restriction sums the 8 children's residuals and prolongation adds the coarse correction to
-//! each child, its transpose. Smoothing is red-black Gauss-Seidel, 2 sweeps before the coarse
-//! correction and 2 after in the reverse order of the colours; the coarsest level takes 100
-//! sweeps, alternating the order (50 left the factor at 0.22 on 64^3). The V-cycle from zero is
-//! so a symmetric positive definite operator, a preconditioner for the conjugate gradient.
+//! each child, its transpose. Smoothing is red-black Gauss-Seidel, 2 sweeps (red, black, red,
+//! black) before the coarse correction and 2 in the reverse order after. The coarsest level
+//! takes 101 half sweeps of alternating colours, red first and last: a palindrome, so symmetric,
+//! of 50.5 sweeps. 25.5 (the 50 sweeps of alternating order of the design, whose repeated
+//! colours at the turns do nothing) left the factor at 0.22 on 64^3. The V-cycle from zero is so
+//! a symmetric positive definite operator, a preconditioner for the conjugate gradient.
 //!
 //! Each half sweep computes the new values of one colour from the other colour's into a scratch
 //! array and copies them back, one layer of cells at a time on the threads of the rayon pool: a
@@ -30,8 +32,8 @@ use crate::PerfusionProblem;
 /// The most cells along each axis of the coarsest level.
 const COARSEST: usize = 8;
 
-/// The sweeps of the coarsest level.
-const COARSEST_SWEEPS: usize = 100;
+/// The half sweeps of the coarsest level, alternating colours from red to red: 50.5 sweeps.
+const COARSEST_HALF_SWEEPS: usize = 101;
 
 /// The sweeps before and after each coarse correction.
 const SMOOTHING_SWEEPS: usize = 2;
@@ -186,8 +188,8 @@ impl Multigrid {
     fn cycle(levels: &mut [Level]) {
         let (level, coarser) = levels.split_first_mut().expect("a level");
         let Some(coarse) = coarser.first_mut() else {
-            for sweep in 0..COARSEST_SWEEPS {
-                level.sweep(sweep % 2 == 1);
+            for half in 0..COARSEST_HALF_SWEEPS {
+                level.half_sweep(half % 2);
             }
             return;
         };

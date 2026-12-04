@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, FixedSizeListArray, Float64Array, RecordBatch};
+use arrow::array::{Array, ArrayRef, FixedSizeListArray, Float64Array, Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::reader::FileReader;
 use arrow::ipc::writer::FileWriter;
 use vessels::fixture::{FixtureSchema, write_fixture};
-use vessels::{TreeId, VesselError, VesselTrees};
+use vessels::{TreeId, UM3_PER_S_PER_L_PER_MIN, VesselError, VesselTrees};
 
 /// An empty directory of its own for one test, under the system temporary directory.
 fn scratch(name: &str) -> PathBuf {
@@ -401,5 +401,85 @@ fn a_pressure_the_file_states_as_nan_is_absent() {
     assert!(
         of_tree.iter().all(|t| t.pressure_pa.is_none()),
         "a NaN reached a terminal as its pressure"
+    );
+}
+
+/// Rewrites the tree file at `path` with the edge on row `row` of `all_edges` turned around and a
+/// `pressure_flows_L_per_min` column of `flows` (padded with NaN to the file's rows).
+fn turn_edge_and_add_pressure_flows(path: &Path, row: usize, flows: &[f64]) {
+    let batches: Vec<RecordBatch> = FileReader::try_new(std::fs::File::open(path).unwrap(), None)
+        .unwrap()
+        .map(|b| b.unwrap())
+        .collect();
+    assert_eq!(batches.len(), 1, "the fixture writes one batch");
+    let batch = &batches[0];
+    let old = batch.schema();
+    let k = old.index_of("all_edges").unwrap();
+    let list = (batch.column(k).as_any())
+        .downcast_ref::<FixedSizeListArray>()
+        .unwrap();
+    let mut ids: Vec<i64> = (list.values().as_any())
+        .downcast_ref::<Int64Array>()
+        .unwrap()
+        .values()
+        .to_vec();
+    ids.swap(2 * row, 2 * row + 1);
+    let field = Arc::new(Field::new_list_field(DataType::Int64, false));
+    let turned = FixedSizeListArray::try_new(
+        field,
+        2,
+        Arc::new(Int64Array::from(ids)),
+        list.nulls().cloned(),
+    )
+    .unwrap();
+    let mut columns: Vec<ArrayRef> = batch.columns().to_vec();
+    columns[k] = Arc::new(turned);
+    let mut padded = flows.to_vec();
+    padded.resize(batch.num_rows(), f64::NAN);
+    columns.push(Arc::new(Float64Array::from(padded)));
+    let mut fields: Vec<Arc<Field>> = old.fields().iter().cloned().collect();
+    fields.push(Arc::new(Field::new(
+        "pressure_flows_L_per_min",
+        DataType::Float64,
+        true,
+    )));
+    let schema = Arc::new(Schema::new(fields));
+    let mut writer = FileWriter::try_new(std::fs::File::create(path).unwrap(), &schema).unwrap();
+    writer
+        .write(&RecordBatch::try_new(schema.clone(), columns).unwrap())
+        .unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn the_pressure_flow_of_a_terminal_is_into_it_whichever_way_its_edge_is_stored() {
+    let dir = scratch("pressure-flow-orientation");
+    write_fixture(&dir, 2, FixtureSchema::Regenerated).unwrap();
+    // `A.arrow`'s rows: the inlet edge, the hub to terminal 0, the hub to terminal 1, and the
+    // self-loops. The edge to terminal 1 is turned around, so its flow from the hub to the
+    // terminal is negative along the edge as stored.
+    let path = dir.join("graphs").join("A.arrow");
+    turn_edge_and_add_pressure_flows(&path, 2, &[0.0, 0.3, -0.2, 0.0, 0.0]);
+    let trees = VesselTrees::load(&dir).unwrap();
+
+    let segments = &trees.trees[0].segments;
+    assert_eq!(segments[0].a, hub(0), "stored from the hub");
+    assert_eq!(segments[1].b, hub(0), "stored towards the hub");
+    let flows: Vec<Option<f64>> = (trees.terminals.iter())
+        .filter(|terminal| terminal.tree == TreeId::A)
+        .map(|terminal| terminal.pressure_flow_um3_per_s)
+        .collect();
+    assert_eq!(
+        flows,
+        vec![
+            Some(0.3 * UM3_PER_S_PER_L_PER_MIN),
+            Some(0.2 * UM3_PER_S_PER_L_PER_MIN),
+        ]
+    );
+    // The other trees state no pressure flows.
+    assert!(
+        (trees.terminals.iter())
+            .filter(|terminal| terminal.tree != TreeId::A)
+            .all(|terminal| terminal.pressure_flow_um3_per_s.is_none())
     );
 }

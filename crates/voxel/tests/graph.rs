@@ -477,6 +477,79 @@ fn bifurcations_link_parent_to_children() {
     }
 }
 
+/// A box of 1000 um voxels, `n` along x and one along y and z.
+fn coarse_row(n: usize) -> Grid {
+    Grid::new([[0.0; 3], [1000.0 * n as f64, 1000.0, 1000.0]], 1000.0).unwrap()
+}
+
+#[test]
+fn a_root_on_a_single_piece_segment_holds_it_through_the_whole_piece() {
+    // A segment of 500 um inside one voxel of 1000 um: one piece, whose pressure point is the
+    // segment's far end, so the root's conductance is that of the whole segment.
+    let (root, tip, r) = ([200.0, 500.0, 500.0], [600.0, 800.0, 500.0], 15.0);
+    let raw = arterial(root, vec![segment(root, tip, r)], &[]);
+    let graph = VesselGraph::rasterize(&raw, &coarse_row(1), MU).unwrap();
+
+    assert_eq!(graph.nodes.len(), 1, "one piece");
+    assert!(graph.edges.is_empty());
+    assert_eq!(graph.roots.len(), 1);
+    let want = poiseuille(distance(root, tip), r);
+    let got = graph.roots[0].conductance;
+    assert!((got - want).abs() <= 1e-12 * want, "{got} != {want}");
+}
+
+#[test]
+fn a_single_piece_child_links_through_its_whole_piece() {
+    // A parent across three voxels of 1000 um, and a child of 400 um inside the last of them:
+    // the edge from the parent's last piece (its pressure point at the hub) to the child's one
+    // piece (its pressure point at the child's far end) is the whole child.
+    let (root, hub, tip) = (
+        [100.0, 500.0, 500.0],
+        [2500.0, 500.0, 500.0],
+        [2740.0, 820.0, 500.0],
+    );
+    let (r_parent, r_child) = (20.0, 12.0);
+    let raw = arterial(
+        root,
+        vec![segment(root, hub, r_parent), segment(hub, tip, r_child)],
+        &[tip],
+    );
+    let graph = VesselGraph::rasterize(&raw, &coarse_row(3), MU).unwrap();
+
+    let child = (graph.nodes.iter())
+        .position(|n| n.radius_um == r_child)
+        .expect("the child's piece") as u32;
+    assert_eq!(
+        (graph.nodes.iter())
+            .filter(|n| n.radius_um == r_child)
+            .count(),
+        1,
+        "the child is one piece"
+    );
+    let edge = (graph.edges.iter())
+        .find(|e| e.a == child || e.b == child)
+        .expect("the child's edge");
+    let want = poiseuille(distance(hub, tip), r_child);
+    assert!(
+        (edge.conductance - want).abs() <= 1e-12 * want,
+        "{} != {want}",
+        edge.conductance
+    );
+
+    // From the root point to the tip the series is exact: the parent's and the child's
+    // Poiseuille resistances.
+    let series = 1.0 / graph.roots[0].conductance
+        + (graph.edges.iter())
+            .map(|e| 1.0 / e.conductance)
+            .sum::<f64>();
+    let exact = 1.0 / poiseuille(distance(root, hub), r_parent)
+        + 1.0 / poiseuille(distance(hub, tip), r_child);
+    assert!(
+        (series - exact).abs() <= 1e-12 * exact,
+        "{series} != {exact}"
+    );
+}
+
 #[test]
 fn a_y_bifurcation_splits_its_flow_as_the_exact_poiseuille_network() {
     // A parent of radius 20 um from the root to a hub, two children of radii 12 and 8 um from
