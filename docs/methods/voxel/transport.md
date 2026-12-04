@@ -161,32 +161,41 @@ level \(\ell\) thus has faces of the levels \(\ell\) and \(\ell + 1\). The base 
 \(\Delta t\) is the stable step of the median tissue cell (its own level is 0; the smoothing
 may raise it where it lies near a fast cell), and at most the time to the next output or split
 step. The number of levels above 0 is capped (`levels_max`, 24 by default, at most 63); cells
-that would need more stop the run with an error naming their number. On set 10 at 1000 um the base step is 0.092 s in the trees mode and 0.26 s
-in the beads mode, levels 0 to 8 and 0 to 7, with half of the tissue at level 0 and a few cells
-(the fastest vessel nodes) at the finest level. On one CPU thread (release build) the multirate
-run is 34 times faster than the single-rate run at its stable step in the trees mode and 20
-times in the beads mode at 1000 um, 67 and 39 times at 500 um.
+that would need more stop the run with an error naming their number. On set 10 at 1000 um the
+base step is 0.092 s in the trees mode and 0.26 s in the beads mode, levels 0 to 8 and 0 to 7,
+and a few cells (the fastest vessel nodes) at the finest level. The smoothing lowers the share
+of the tissue at level 0 below the median's half: 48.5 % of the tissue voxels in the trees mode
+(93 561 of 192 910), where the voxels around the wells rise, and 50.0 % in the beads mode. On
+one CPU thread (release build) the multirate run is 17.5 times faster than the single-rate run
+at its stable step in the trees mode and 11 times in the beads mode at 1000 um, 35 and 23 times
+at 500 um (on a shared machine, so the ratios vary by tens of percent between runs).
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/multirate.svg"
-<figcaption>Face levels over one base step Δt. Cells take levels from their own stability limit
+<figcaption>Cell levels over one base step Δt. Cells take levels from their own stability limit
 (tissue voxels 0, vessel nodes 2 here), smoothed so that neighbours differ by at most one; a
-face takes the higher level of its two cells and is updated 2<sup>ℓ</sup> times with the step
-Δt/2<sup>ℓ</sup>. Each update moves the face's flux from one cell to the other: at once into a
-cell of the face's level, through the register of a cell of the level below.</figcaption>
+face takes the higher level of its two cells. A cell of level ℓ takes a Heun step at the end of
+each of its 2<sup>ℓ</sup> intervals of Δt/2<sup>ℓ</sup> (dots). The flux of a face of a finer
+level reaches the finer cell at once and the coarser cell through its register (arrows), which
+the coarser cell adds at its own step; within its interval the finer level reads the coarser
+cell linearly in time towards its prediction (rings).</figcaption>
 </figure>
 
-One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level. A level \(\ell\)
-steps by \(\Delta t / 2^{\ell}\) at the end of each of its intervals, after the steps of the
-finer levels within it, the finest level first:
+One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level. At the boundary
+of each substep the levels whose interval ends there finish their step, the finest level first;
+then the levels whose interval starts there begin the next, the coarsest first:
 
 ```text
-for nu in 1 ..= 2^l_max:                     // the end of each finest substep
-    for l in l_max down to 0:
-        if nu % 2^(l_max - l) == 0:          // an interval of level l ends here
+for nu in 0 ..= 2^l_max:                       // the boundaries of the finest substeps
+    for l in l_max down to 0:                    // an interval of level l ends at nu
+        if nu > 0 and nu % 2^(l_max - l) == 0:
             Heun step of the cells of level l with dt / 2^l:
                 their faces of level l, their registers and their compensation;
             the cells of level l - 1 beside them register the faces' flux integrals
+    for l in 0 up to l_max:                      // an interval of level l starts at nu
+        if nu < 2^l_max and nu % 2^(l_max - l) == 0:
+            the fluxes of the faces of level l at the interval's start (the first stage);
+            the predictions and bounds of the cells of level l
 ```
 
 The Heun step of level \(\ell\) over an interval of length \(h = \Delta t / 2^{\ell}\) that starts
@@ -194,22 +203,42 @@ at \(t\) updates the cells of the level, with the faces of the level and the reg
 of each cell: the amount its faces of level \(\ell + 1\) moved into it over the interval, the
 time integral of their fluxes, which the finer level's steps applied to its own cells and
 recorded here (the flux registers of block-structured adaptive mesh refinement, [Berger and
-Colella 1989](#references)). With the fluxes \(F_f(u)\) of the faces of level \(\ell\) and
-the compensation of the cell's continuity residual (at the cell's own level only),
+Colella 1989](#references)). With the fluxes \(F_f\) of the faces of level \(\ell\), from the
+concentrations at \(t\) and from the stage \(u^*\) at \(t + h\), and the compensation of the
+cell's continuity residual (at the cell's own level only),
 
 \[
 \begin{aligned}
-u_c^{*} &= u_c + \frac{1}{S_c} \Big( h \Big( \sum_{f \ni c,\ \ell_f = \ell} \mp F_f(u) + d_c u_c \Big) + R_c \Big), \\
-u_c^{\text{new}} &= u_c + \frac{1}{S_c} \Big( h \Big( \sum_{f \ni c,\ \ell_f = \ell} \mp \tfrac12 \big( F_f(u) + F_f(u^{*}) \big) + d_c\, \tfrac12 (u_c + u_c^{*}) \Big) + R_c \Big),
+u_c^{*} &= u_c + \frac{1}{S_c} \Big( h \Big( \sum_{f \ni c,\ \ell_f = \ell} \mp F_f(t) + d_c u_c \Big) + R_c \Big), \\
+u_c^{\text{new}} &= u_c + \frac{1}{S_c} \Big( h \Big( \sum_{f \ni c,\ \ell_f = \ell} \mp \tfrac12 \big( F_f(t) + F_f(t + h) \big) + d_c\, \tfrac12 (u_c + u_c^{*}) \Big) + R_c \Big),
 \end{aligned}
 \]
 
 and the register is emptied. A cell of level \(\ell - 1\) beside a face of level \(\ell\)
-keeps its value through both stages (it changes only at the end of its own, longer interval)
-and adds \(h \sum \mp \tfrac12 (F_f(u) + F_f(u^*))\) of its faces of level \(\ell\) to its
-register. At the end of a base step every level has just stepped and every register is empty.
-With a single level (a base step at or below the stable step) there is no register and the
-scheme is the single-rate Heun step bit for bit.
+changes only at the end of its own, longer interval and adds
+\(h \sum \mp \tfrac12 (F_f(t) + F_f(t + h))\) of its faces of level \(\ell\) to its register.
+At the end of a base step every level has just stepped and every register is empty. With a
+single level (a base step at or below the stable step) there is no register and the scheme is
+the single-rate Heun step bit for bit.
+
+Each stage reads every cell at the stage's time. The cells of level \(\ell\) are at \(t\) and
+at their stage \(u^*\). A finer cell is at \(t\) when the first stage's fluxes are taken, at
+the start of the interval, and at \(t + h\) when the second stage's are, at its end, after its
+own steps. A cell of a coarser level \(k < \ell\) is within its own interval \([T, T + H]\),
+\(H = \Delta t / 2^k\), and is read at the fraction \(\theta = (\tau - T) / H\) of it linearly in
+time, between its value and its prediction for the interval's end:
+
+\[
+v_c(\tau) = \min\big( (1 - \theta)\, u_c + \theta P_c,\ B_c \big), \qquad
+P_c = u_c + \frac{H}{S_c} \Big( \sum_{f \ni c} \mp F_f(T) + d_c u_c \Big),
+\]
+
+\(P_c\) a forward Euler step over the interval with the fluxes of all the cell's faces at \(T\)
+(those of its level from its own first stage, those of level \(k + 1\) from theirs, taken at the
+same boundary). A value read at the stage's time to second order keeps the Heun step second order
+in time across the levels, as multirate Runge-Kutta methods do with the interpolated values of
+their slow components; with the coarser cell held at \(u_c\) through its interval the coupling
+is first order. The bound \(B_c\) keeps the coarser cell's own step non-negative (below).
 
 The scheme keeps the properties of the single-rate one:
 
@@ -218,30 +247,55 @@ The scheme keeps the properties of the single-rate one:
   compensation's integral, summed at each cell's own level in a fixed order. The balance with
   the continuity amount closes to rounding, as with a single level (the inflow and outflow of
   a boundary face, which a fine level adds up over millions of steps, are compensated sums).
-- **Positivity.** In a step of level \(\ell\) the register of a cell holds what entered (\(\ge
-  0\)) less what its faces of level \(\ell + 1\) took out of it; those faces read the cell's
-  value at the start of its interval and take at most twice it (MUSCL), so they took at most
-  \(h (2\, \text{out} + D)_{\ell + 1} u_c\). The new value is the mean of \(u_c (1 - h (2\,
-  \text{out} + D)_{\ell + 1} / S_c)\) plus the register's inflow, and a forward Euler step from
-  \(u^*\) with the faces of level \(\ell\); every coefficient is non-negative when \(h\, (2\,
-  \text{rate}_c) \le S_c\), which the level gives with a Courant number of at most 0.5.
-- **Constants and the maximum principle.** For a constant field the fluxes of a cell's faces of
-  both levels and its compensation cancel (the register holds the fine faces' share), so the
-  field stays constant; the new value is a convex combination of the old values and the inflow
-  concentrations, so it does not overshoot them.
+- **Positivity.** A face takes at most \(K_f u_c\) out of a cell \(c\): \(2 Q_f + D_f\) where
+  the cell is upwind (the MUSCL value is at most twice the cell's), \(D_f\) where it is
+  downwind; with \(\max(0, -d_c)\) and a boundary face's outflow the sum is at most \(2\,
+  \text{rate}_c\). Split it into \(K^{\text{own}}_c\) of the cell's own level and
+  \(K^{\text{fine}}_c\) of its faces of level \(k + 1\), and let \(\rho = 1 - H K^{\text{own}}_c
+  / S_c\) and \(A_c = u_c + H (\sum_{\ell_f = k} \mp F_f(T) + d_c u_c) / S_c \ge \rho\, u_c\).
+  The register takes out of the cell at most \(H K^{\text{fine}}_c\) times the highest value the
+  finer faces read; the stage then is non-negative while that is at most \(S_c A_c\), and the
+  new value, at least \(u_c / 2 + \rho\, u^*_c / 2 + R_c / (2 S_c)\), while it is at most \(S_c
+  (u_c + \rho A_c) / (1 + \rho)\). The bound \(B_c = \max\big(u_c,\ \min(A_c, (u_c + \rho A_c) /
+  (1 + \rho))\, S_c / (H K^{\text{fine}}_c)\big)\) keeps both, and as \(\rho \ge H
+  K^{\text{fine}}_c / S_c\) (the level's Courant number of at most 0.5) it is never below
+  \(u_c\): it only takes effect where the prediction rises fast above the cell's value. On the
+  trees of set 10 it bounds 2 % of the reads of coarser cells in the first 0.5 s of a bolus, as
+  the front arrives, at no cost in accuracy; without it a short pulse left a cell at
+  \(-10^{-84}\) mM at the default Courant number. The reads lie between 0 and the bound, and the
+  cells of the level step as a forward Euler mean from non-negative values, so no concentration
+  goes negative when \(h\, (2\, \text{rate}_c) \le S_c\).
+- **Constants.** For a constant field the fluxes of a cell's faces of both levels and its
+  compensation cancel (the register holds the fine faces' share), so the prediction equals the
+  constant and the field stays constant. The maximum principle of the single-rate step is not
+  proven across levels (the bound \(B_c\) acts on one side only); in the tests no concentration
+  exceeds the inflow's.
 
 A face reconstructs by MUSCL wherever it has a far cell, across a change of level too, from the
-values its cells and its far cell have at the step (a cell of another level at its last step);
-the limited face value lies between its two cells', so the bounds above hold. The coupling across
-levels is first order in time: a cell of level \(\ell\) steps with the integral of its fine
-faces' fluxes, and those read its value at the start of its interval. And each cell steps at up
-to its own Courant number, where a single-rate run at the step of the finest level takes a small
-fraction of it. Against that run, on the trees of set 10 at 1000 um with a bolus of 1 mM for
-20 s at the roots, the multirate run differs at fronts by a few percent of the concentration
-(at most 8 % at 5 s, 4.7 % at 30 s as the washout front passes, 0.06 % to 0.4 % summed over the
-cells) and by 0.12 % at 60 s, while it takes 654 base steps for the single-rate run's 166 477
-(65 s against 830 s on 8 threads). With the faces between levels first order the summed
-difference was twenty times larger.
+values its cells and its far cell have at the stage's time; the limited face value lies between
+its two cells', so the bounds above hold.
+
+The time error of the scheme is that of Heun's method at each cell's own Courant number, where a
+single-rate run at the step of the finest level takes a small fraction of it. Against that run,
+on the trees of set 10 at 1000 um with a bolus of 1 mM for 20 s at the roots, the largest and the
+summed differences of the concentrations (relative to the largest value and to the sum) fall as
+the Courant number halves:
+
+| time | cfl 0.45 | cfl 0.225 | cfl 0.1125 | order |
+|---|---|---|---|---|
+| 1 s (front) | 2.3 % / 0.23 % | 0.46 % / 0.053 % | 0.11 % / 0.013 % | 2.1 to 2.3 |
+| 2 s (front) | 2.2 % / 0.17 % | 0.45 % / 0.041 % | 0.11 % / 0.010 % | 2.0 to 2.3 |
+| 5 s (front) | 1.4 % / 0.074 % | 0.36 % / 0.018 % | 0.093 % / 0.0045 % | 1.9 to 2.0 |
+| 30 s (washout) | 1.1 % / 0.067 % | 0.27 % / 0.016 % | 0.067 % / 0.0041 % | 2.0 |
+
+The scheme is second order in time across the levels; at the default Courant number of 0.45 it
+differs from the single-rate run by about 2 % of the peak at the fronts and by 0.1 % to 0.2 %
+summed over the cells. Over 60 s at that Courant number the largest difference is 2.3 % at
+1 s, 1.0 % at 30 s as the washout front passes and 0.02 % at 60 s (summed at most 0.23 %), while
+the multirate run takes 654 base steps for the single-rate run's 166 477 (88 s against 537 s on
+8 threads of a shared machine). With the coarser cells held at their value through their
+interval the differences were four times larger at the fronts (5.7 % at 1 s, 8 % at 5 s) and
+fell only in proportion to the Courant number.
 
 !!! note "Why each cell steps once, at the end of its interval"
 
