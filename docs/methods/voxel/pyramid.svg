@@ -1,7 +1,8 @@
 <svg class="vx-fig" viewBox="0 0 800 370" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The levels of one image of result/3, drawn in voxels: level 0 is the voxel grid, 512 by 512 by 128 voxels in this example, in chunks of 64 cubed voxels grouped into shards of up to 4 chunks per axis. Each next level halves every axis, so level 1 is 256 by 256 by 64 voxels of twice the edge, level 2 128 by 128 by 32, level 3 64 by 64 by 16, the first that fits one chunk.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
-    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.k { font-size: 14px; }
     .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
     .vx-fig text.b { font-weight: 600; }
     .vx-fig text.l { text-anchor: start; }
@@ -61,14 +62,14 @@
   <path class="soft" d="M386 250H402M396 246L402 250L396 254M596 280H610M604 276L610 280L604 284M714 290H728M722 286L728 290L722 294"/>
   <text class="b" x="132" y="326">level 0</text>
   <text class="s" x="132" y="342">512 &#215; 512 &#215; 128</text>
-  <text class="s" x="132" y="356">voxels of edge h</text>
+  <text class="s" x="132" y="358">voxels of edge h</text>
   <text class="b" x="466" y="326">level 1</text>
   <text class="s" x="466" y="342">256 &#215; 256 &#215; 64</text>
-  <text class="s" x="466" y="356">edge 2h</text>
+  <text class="s" x="466" y="358">edge 2h</text>
   <text class="b" x="646" y="326">level 2</text>
   <text class="s" x="646" y="342">128 &#215; 128 &#215; 32</text>
-  <text class="s" x="646" y="356">edge 4h</text>
+  <text class="s" x="646" y="358">edge 4h</text>
   <text class="b" x="752" y="326">level 3</text>
   <text class="s" x="752" y="342">64 &#215; 64 &#215; 16</text>
-  <text class="s" x="752" y="356">edge 8h</text>
+  <text class="s" x="752" y="358">edge 8h</text>
 </svg>

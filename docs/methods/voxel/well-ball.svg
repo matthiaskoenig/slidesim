@@ -1,7 +1,8 @@
-<svg class="vx-fig" viewBox="0 0 790 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a terminal vessel ends inside a ball of radius R over the voxel grid; each voxel couples to the terminal's node with a weight from its overlap with the ball times its tissue fraction, so voxels in the vessel's lumen weigh less. The lumen radius r_w, the ball radius R and the radius r_e = 5R/6 are marked. Right: the pressure of a source spread uniformly over the ball: a parabola inside, Q over 4 pi sigma r outside. Its mean over the ball equals the exterior point-source solution at r_e. The node pressure is that solution at r_w, and the drop from it to the ball mean is the flow over the well conductance G.">
+<svg class="vx-fig" viewBox="0 0 790 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a terminal vessel ends inside a ball of radius R over the voxel grid; each voxel couples to the terminal's node with a weight from its overlap with the ball times its tissue fraction, so voxels in the vessel's lumen weigh less. The lumen radius r_w, the ball radius R and the radius r_e = 5R/6 are marked. Right: the pressure around the terminal in two source models. Solid: the flow spread uniformly over the ball, a parabola inside and Q over 4 pi sigma r outside; its mean over the ball is marked. Dashed: the flow leaving a point, Q over 4 pi sigma r everywhere; it equals the ball's mean at r_e. The node pressure is the point-source pressure at the lumen radius r_w, and the drop from it to the ball's mean is the flow over the well conductance G.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
-    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.k { font-size: 14px; }
     .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
     .vx-fig text.b { font-weight: 600; }
     .vx-fig text.l { text-anchor: start; }
@@ -116,9 +117,11 @@
     <text class="s l" x="662" y="162">Q/(4&#960;&#963;) (1/r<tspan dy="3" font-size="9">w</tspan><tspan dy="-3"> &#8722; 1/r</tspan><tspan dy="3" font-size="9">e</tspan><tspan dy="-3">)</tspan></text>
     <circle class="ring" cx="485" cy="63.3" r="5"/>
     <circle class="f-w" cx="565" cy="234" r="4"/>
-    <text class="s l h" x="495" y="58">node: exterior solution at r<tspan dy="3" font-size="9">w</tspan></text>
+    <text class="s l h" x="495" y="58">node: point source at r<tspan dy="3" font-size="9">w</tspan></text>
     <text class="s l c-w h" x="446" y="252">mean over the ball</text>
-    <text class="s l h" x="612" y="300">outside: Q/(4&#960;&#963;r)</text>
-    <text class="s h" x="512" y="290">inside the ball:</text>
-    <text class="s h" x="512" y="305">Q(3R&#178; &#8722; r&#178;)/(8&#960;&#963;R&#179;)</text>
+    <text class="s l h" x="612" y="318">outside, both: Q/(4&#960;&#963;r)</text>
+    <text class="s l c-a h" x="508" y="104">point source:</text>
+    <text class="s l c-a h" x="508" y="120">Q/(4&#960;&#963;r)</text>
+    <text class="s h" x="512" y="290">uniform over the ball:</text>
+    <text class="s h" x="512" y="306">Q(3R&#178; &#8722; r&#178;)/(8&#960;&#963;R&#179;)</text>
 </svg>

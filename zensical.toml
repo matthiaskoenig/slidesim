@@ -134,10 +134,7 @@ pymdownx.highlight.anchor_linenums = true
 pymdownx.highlight.line_spans = "__span"
 pymdownx.highlight.pygments_lang_class = true
 pymdownx.inlinehilite = {}
-# the workflow diagrams of the methods pages, drawn by Mermaid in the browser
-pymdownx.superfences.custom_fences = [
-  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
-]
+pymdownx.superfences = {}
 # the figures of the voxel methods (`docs/methods/voxel/*.svg`), inlined into their pages so that
 # they take the colours of the theme (`docs/stylesheets/extra.css`); a missing file fails the build
 pymdownx.snippets = { base_path = ["docs"], check_paths = true }

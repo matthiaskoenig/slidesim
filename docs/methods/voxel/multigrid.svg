@@ -1,7 +1,8 @@
-<svg class="vx-fig" viewBox="0 96 790 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a coarse cell of edge 2h is the block of 8 fine cells of edge h; the restriction sums the residuals of the 8 children, the prolongation adds the coarse correction to each child. Right: two neighbouring coarse cells drawn apart; the face between them is made of 4 fine faces, and its conductance is half the sum of theirs.">
+<svg class="vx-fig" viewBox="0 96 790 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a coarse cell of edge 2h is the block of up to 8 fine cells of edge h (fewer in the last cell of an odd axis); the restriction sums the residuals of its children, the prolongation adds the coarse correction to each child. Right: two neighbouring coarse cells drawn apart; the face between them is made of up to 4 fine faces, and its conductance is half the sum of theirs.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
-    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.k { font-size: 14px; }
     .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
     .vx-fig text.b { font-weight: 600; }
     .vx-fig text.l { text-anchor: start; }
@@ -39,8 +40,8 @@
     .vx-fig text.c-acc { fill: var(--vx-accent, #3f51b5); }
     .vx-fig text.c-tis { fill: var(--vx-tissue, #2e7d32); }
   </style>
-  <text class="b" x="136" y="118">8 children, 1 coarse cell</text>
-  <text class="b" x="564" y="118">a coarse face from 4 fine faces</text>
+  <text class="b" x="136" y="118">up to 8 children, 1 coarse cell</text>
+  <text class="b" x="564" y="118">a coarse face from up to 4 fine faces</text>
   <path class="t-acc" d="M40.0 320.0L160.0 320.0L160.0 200.0L40.0 200.0ZM40.0 200.0L160.0 200.0L232.0 158.0L112.0 158.0ZM160.0 320.0L232.0 278.0L232.0 158.0L160.0 200.0Z"/>
   <path class="grid" style="stroke-width:1.2" d="M100.0 320.0L100.0 200.0M40.0 260.0L160.0 260.0M100.0 200.0L172.0 158.0M76.0 179.0L196.0 179.0M196.0 299.0L196.0 179.0M160.0 260.0L232.0 218.0"/>
   <path class="ink" d="M40.0 320.0L160.0 320.0L160.0 200.0L40.0 200.0ZM40.0 200.0L160.0 200.0L232.0 158.0L112.0 158.0ZM160.0 320.0L232.0 278.0L232.0 158.0L160.0 200.0Z"/>
@@ -48,13 +49,14 @@
   <text class="m" x="70" y="362">h</text>
   <text class="m" x="130" y="362">h</text>
   <text class="s" x="100" y="380">coarse cell: edge 2h</text>
-  <text class="s l" x="248" y="196">restriction:</text>
-  <text class="s l" x="248" y="210">sum of the</text>
-  <text class="s l" x="248" y="224">8 residuals</text>
+  <text class="s l" x="248" y="180">restriction:</text>
+  <text class="s l" x="248" y="196">sums the</text>
+  <text class="s l" x="248" y="212">children&#8217;s</text>
+  <text class="s l" x="248" y="228">residuals</text>
   <text class="s l" x="248" y="252">prolongation:</text>
-  <text class="s l" x="248" y="266">the coarse</text>
-  <text class="s l" x="248" y="280">correction to</text>
-  <text class="s l" x="248" y="294">each child</text>
+  <text class="s l" x="248" y="268">the coarse</text>
+  <text class="s l" x="248" y="284">correction to</text>
+  <text class="s l" x="248" y="300">each child</text>
   <path class="ink" d="M360.0 320.0L480.0 320.0L480.0 200.0L360.0 200.0ZM360.0 200.0L480.0 200.0L552.0 158.0L432.0 158.0Z"/>
   <path class="grid" style="stroke-width:1.2" d="M420.0 320.0L420.0 200.0M360.0 260.0L480.0 260.0M420.0 200.0L492.0 158.0M396.0 179.0L516.0 179.0"/>
   <path class="t-ball" d="M480.0 320.0L552.0 278.0L552.0 158.0L480.0 200.0Z"/>
@@ -64,7 +66,7 @@
   <path class="soft" style="stroke-width:1.2" d="M576 320L696 320L696 200L576 200ZM576 200L696 200L768 158L648 158ZM696 320L768 278L768 158L696 200Z"/>
   <path class="grid" d="M636 320L636 200M576 260L696 260M636 200L708 158M612 179L732 179M732 299L732 179M696 260L768 218"/>
   <path class="ink" d="M518 239H608M600 235L608 239L600 243M526 235L518 239L526 243"/>
-  <text class="s c-acc" x="516" y="146">4 fine faces, each G<tspan dy="-5" font-size="8">h</tspan></text>
+  <text class="s c-acc" x="516" y="146">up to 4 fine faces, each G<tspan dy="-5" font-size="8">h</tspan></text>
   <text class="s" x="572" y="360">coarse face:</text>
   <text class="m" x="572" y="388">G<tspan dy="-7" font-size="10">2h</tspan><tspan dy="7"> = &#189; &#931; G</tspan><tspan dy="-7" font-size="10">h</tspan></text>
   <text class="s" x="572" y="410">(with constant &#963;: 2&#963;h from 4 faces of &#963;h)</text>

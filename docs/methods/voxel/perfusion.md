@@ -2,9 +2,9 @@
 
 !!! success "Implemented"
 
-    The perfusion problem of both terminal modes and its solve on the CPU run today
-    (`crates/voxel/src/problem.rs`, `perfusion/`). The solve on an NVIDIA GPU is in progress
-    ([Linear solver](solver.md#on-the-gpu)).
+    The perfusion problem of both terminal modes and its solve on the CPU and on an NVIDIA GPU
+    run today (`crates/voxel/src/problem.rs`, `src/perfusion/`; the solve on the page
+    [Linear solver](solver.md)).
 
 The perfusion is steady and solved once per run, before the transport: the blood pressure in
 every tissue voxel and in every vessel node, and from it the flows through every voxel face,
@@ -15,8 +15,8 @@ velocity field of the [transport](transport.md). The finite element counterpart 
 ## The model
 
 **Tissue.** The sinusoidal blood flows through the tissue as through a porous medium, by Darcy's
-law: the flux per unit area is \(-\sigma \nabla p\), with the conductivity \(\sigma = k/\mu\) of
-the permeability \(k\) (`perfusion.k_across`, um^2) and the viscosity \(\mu\) (Pa s). Only the
+law: the flux per unit area is \(-\sigma \nabla p\), with the conductivity \(\sigma = \kappa/\mu\)
+of the permeability \(\kappa\) (`perfusion.k_across`, um^2) and the viscosity \(\mu\) (Pa s). Only the
 tissue share \(\theta\) of a cross-section carries it, and blood is incompressible, so in steady
 state
 
@@ -27,19 +27,21 @@ state
 with \(q\) the blood the trees' terminals put into the tissue (negative where the venous
 terminals take it out), and no flow through the faces of the box. The tissue is isotropic: a
 permeability by map, a flow direction or `k_along` is refused, where the finite elements accept
-them. Whether the measured anisotropy of the sinusoids matters at this scale is left to a
-comparison with the exact 3D lobule models.
+them. The sinusoids of a lobule are oriented and the lobule's permeability anisotropic
+([Debbaut et al. 2014](#references)); whether this matters at the scale of a voxel of many
+lobules is left to a comparison with the exact 3D lobule models.
 
 **Trees.** Along the graph of vessel pieces
 ([Grid and geometry](geometry.md#nodes-edges-and-pressure-points)) the flow is Poiseuille's, and
 at every node the flows balance:
 
 \[
-\sum_{m \sim n} G_{nm}\, (p_n - p_m) + \sum_{i \in \text{ball}(n)} g_{n i}\, (p_n - p_i)
+\sum_{n' \sim n} G_{nn'}\, (p_n - p_{n'}) + \sum_{i \in \text{ball}(n)} g_{n i}\, (p_n - p_i)
 + G_{\text{root}, n}\, (p_n - p_{\text{root}}) = 0,
 \]
 
-the first sum over the edges of node \(n\), the second over the well couplings of a terminal
+the first sum over the edges from node \(n\) to its neighbours \(n'\) (\(G_{nn'}\) the
+conductance \(G_{ab}\) of [Grid and geometry](geometry.md#nodes-edges-and-pressure-points)), the second over the well couplings of a terminal
 node (trees mode), the last for a root node. The two compartments exchange blood only at the
 terminals. Coupling a graph that is not aligned with the grid to the grid cells through extra
 connections is also the device of the embedded discrete fracture models of reservoir
@@ -92,20 +94,20 @@ A study chooses one of two terminal modes (`mesh.terminals`).
 
 The beads mode reproduces the physics of the finite element study `vessels_10_ged`, which is
 the exact reference for it. Every terminal of the three trees is a bead of radius
-\(R_b = \max(\texttt{bead\_um}, r_t)\), \(r_t\) the radius of the terminal's vessel, as the
-finite elements' beads are. Every voxel whose centre lies within \(R_b\) of the terminal point is
+\(R_b = \max(\texttt{bead\_um}, r_w)\), \(r_w\) the lumen radius of the terminal's vessel, as
+the finite elements' beads are. Every voxel whose centre lies within \(R_b\) of the terminal point is
 a Dirichlet voxel at the pressure of its tree's tag (`A_terminal`, `P_terminal`, `V_terminal` of
 `perfusion.boundaries`); a voxel in several beads takes the one whose surface is farthest from
 its centre. There are no tree nodes, the lumen is not carved (\(\theta = 1\)) and the porosity is
 uniform. A bead that holds no voxel centre is an error: its pressure would hold nothing, so
 `bead_um` must be raised or the voxels made smaller. The bead surface is a staircase of voxels,
-resolved at the voxel size; the design asks for beads of at least 12 voxels in radius in the
-comparison with the finite elements (1200 um at 100 um voxels).
+resolved at the voxel size; the planned comparison with the finite elements uses beads of at
+least 12 voxels in radius (1200 um at 100 um voxels).
 
 Set 10 measurements: at 400 um (3.1 M voxels, 8,847 of them in beads) the total flow is
-3.2604e12 um^3/s against the finite elements' 3.330e12 (-2.1 %). The comparison within the
-finite elements' own discretization error, estimated by one refinement of their mesh, is the
-work of the last plan.
+3.2604e12 um^3/s against the finite elements' 3.330e12 (-2.1 %). A comparison within the
+finite elements' own discretization error, estimated by one refinement of their mesh, is
+planned for the validation stage.
 
 ### Trees mode: terminals as wells
 
@@ -121,65 +123,92 @@ spans a few voxels.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/well-ball.svg"
-<figcaption>The well of a terminal. Left: the ball of radius R around the terminal point
-over the voxel grid; each voxel couples to the node with a weight from its overlap with the ball
-times its tissue fraction (shade), so the voxels in the vessel's own lumen weigh less. Right: the
-pressure of a source spread uniformly over the ball. Its mean over the ball equals the exterior
-point-source solution at r<sub>e</sub> = 5R/6; the node pressure is that solution at the lumen
-radius r<sub>w</sub>, and the drop between the two is Q/G.</figcaption>
+<figcaption>The well of a terminal. Left: the ball of radius R around the terminal point over
+the voxel grid; each voxel couples to the node with a weight from its overlap with the ball
+times its tissue fraction (shade), so the voxels in the vessel's own lumen weigh less. Right:
+the pressure around the terminal in the two source models of the derivation. Solid: the flow
+spread uniformly over the ball, whose mean over the ball (orange) is what the voxels see.
+Dashed: the flow leaving a point, which equals that mean at r<sub>e</sub> = 5R/6 and gives the
+node's pressure at the lumen radius r<sub>w</sub>. The drop between the two is Q/G.</figcaption>
 </figure>
 
-**The well conductance.** Let a terminal put the flow \(Q\) into an unbounded homogeneous medium
-of conductivity \(\sigma\), spread uniformly over a ball of radius \(R\): \(-\sigma \nabla^2 p =
-Q / (\tfrac43 \pi R^3)\) inside the ball, \(0\) outside, \(p \to 0\) far away. The radially
-symmetric solution, continuous with a continuous derivative at \(r = R\), is
+**The well conductance.** The derivation takes the tissue around the terminal as unbounded and
+homogeneous, of conductivity \(\sigma\): outside the lumen the tissue fraction is close to 1, and
+the pressure the other terminals and the boundaries induce adds linearly and is carried by the
+voxel pressures. A terminal puts the flow \(Q\) into it. Two models of the source are used, one
+for each end of the well.
+
+*The territory: a source spread uniformly over the ball.* \(-\sigma \nabla^2 p =
+Q / (\tfrac43 \pi R^3)\) inside the ball of radius \(R\), \(0\) outside, \(p \to 0\) far away.
+The radially symmetric solution, continuous with a continuous derivative at \(r = R\), is
 
 \[
-p(r) = \begin{cases}
+p_{\text{ball}}(r) = \begin{cases}
 \dfrac{Q\, (3R^2 - r^2)}{8 \pi \sigma R^3}, & r \le R, \\[2ex]
-\dfrac{Q}{4 \pi \sigma r}, & r \ge R.
+\dfrac{Q}{4 \pi \sigma r}, & r \ge R,
 \end{cases}
 \]
 
-Its mean over the ball is
+and its mean over the ball, the pressure the voxels of the ball see, is
 
 \[
 \begin{aligned}
-\bar p &= \frac{3}{R^3} \int_0^R p(r)\, r^2\, dr
+\bar p &= \frac{3}{R^3} \int_0^R p_{\text{ball}}(r)\, r^2\, dr
 = \frac{3 Q}{8 \pi \sigma R^6} \left( R^5 - \frac{R^5}{5} \right) \\
 &= \frac{3 Q}{10 \pi \sigma R}
-= \frac{Q}{4 \pi \sigma\, r_e}, \qquad r_e = \frac{5R}{6},
+= \frac{Q}{4 \pi \sigma\, r_e}, \qquad r_e = \frac{5R}{6}.
 \end{aligned}
 \]
 
-the exterior point-source solution at the equivalent radius \(r_e\). The node's pressure is the
-pressure where the vessel opens into the tissue, the exterior solution at the lumen radius
-\(r_w\) of the terminal's vessel, \(p_n = Q / (4 \pi \sigma r_w)\). The flow per pressure drop
-from the node to the ball's mean is the well conductance
+*The opening: a point source.* The blood leaves the terminal's vessel through its open end, of
+radius \(r_w\), and spreads from there; near the opening the flow is that of a point source,
 
 \[
-G = \frac{Q}{p_n - \bar p} = \frac{4 \pi \sigma}{1/r_w - 1/r_e} = \frac{4 \pi \sigma}{1/r_w - 6/(5R)}.
+p_{\text{point}}(r) = \frac{Q}{4 \pi \sigma r},
 \]
 
-This is Peaceman's argument in three dimensions: he showed that the pressure of a grid block that
-holds a well is not the well's pressure but the radial solution at an equivalent radius (about
-0.2 of the block width on a square grid), which gives the well index between the two. Here the
-block is replaced by a ball of a size chosen by the model, so the equivalent radius
-\(r_e = 5R/6\) is exact and independent of the grid. The problem is linear, so the derivation
-holds for the part of the pressure the terminal induces itself; the pressure the other terminals
-and the boundaries induce is carried by the voxel pressures. The distributed sources of [Koch et
-al. (2020)](#references) build the same kind of coupling for 1D-3D models.
+and the node's pressure is the pressure at the opening, \(p_n = p_{\text{point}}(r_w)\). The two
+models agree outside the ball, and the ball's mean is the point-source pressure at the
+equivalent radius: \(\bar p = p_{\text{point}}(r_e)\). The well conductance, the flow per
+pressure drop from the node to the ball's mean, is so the conductance of the spherical shell
+from \(r_w\) to \(r_e\) around a point source:
+
+\[
+G = \frac{Q}{p_n - \bar p} = \frac{4 \pi \sigma}{1/r_w - 1/r_e}
+= \frac{4 \pi \sigma}{1/r_w - 6/(5R)}.
+\]
+
+This combination is an assumption of the model, not a consequence of either source model
+alone. Under the uniform source alone the pressure at \(r_w\) would be
+\(p_{\text{ball}}(r_w)\) and the conductance \(40 \pi \sigma R / (3 - 5 r_w^2/R^2)\), nearly
+independent of the vessel: it would put no resistance at the opening, where the flow of a whole
+terminal converges on a lumen of radius \(r_w\). The point source at the opening keeps that
+resistance, and the formula has the right limits: for a large ball, \(R \to \infty\), it tends
+to \(4 \pi \sigma r_w\), the conductance of a sphere of radius \(r_w\) into an unbounded medium;
+it grows as the ball shrinks, and at \(R = \tfrac65 r_w\), where \(r_e = r_w\), it is infinite.
+The shell from \(r_w\) to \(r_e\) stands for the resistance between the vessel's end and its
+territory, which the unresolved vessels of a terminal would carry, taken as that of radial
+Darcy flow.
+
+This is Peaceman's argument in three dimensions ([Peaceman 1978](#references)): the pressure of
+a grid block that holds a well, a true point or line source, is not the well's pressure but the
+radial solution at an equivalent radius (about 0.2 of the block width on a square grid), which
+gives the well index between the two. Here the block is replaced by a ball of a size chosen by
+the model, so for the continuous ball mean the equivalent radius \(r_e = 5R/6\) is exact and
+independent of the grid; on the grid the mean is approximated by the voxels (below), which is
+where the voxel size enters. The distributed sources of [Koch et al. (2020)](#references) build
+the same kind of coupling for 1D-3D models.
 
 **On the grid.** The ball's mean is approximated by a weighted mean of the pressures of the
 voxels the ball meets, and the conductance is split over them:
 
 \[
-g_{n i} = G\, w_i, \qquad
-w_i = \frac{s_i\, \theta_i}{\sum_{j \in \text{ball}} s_j\, \theta_j},
+g_{n i} = G\, \omega_i, \qquad
+\omega_i = \frac{s_i\, \theta_i}{\sum_{j \in \text{ball}} s_j\, \theta_j},
 \]
 
 \[
-Q_n = \sum_i g_{n i}\, (p_n - p_i) = G \left( p_n - \sum_i w_i\, p_i \right),
+Q_n = \sum_i g_{n i}\, (p_n - p_i) = G \left( p_n - \sum_i \omega_i\, p_i \right),
 \]
 
 with \(s_i\) the share of the 64 samples of voxel \(i\) within \(R\) of the terminal point (as
@@ -195,6 +224,26 @@ share of the ball. A smaller ball is an error naming the terminal and the radius
 engine never enlarges a ball silently. The ball must also hold at least a voxel (\(R \ge h\)),
 and it must reach some tissue. The terminals of set 10 are thick (vessel radii from 1167 to
 1830 um), so its trees study takes \(R = 4000\) um, above \(2 \times 1830\) um.
+
+## A worked example: set 10
+
+The numbers of set 10 (\(\kappa = 107.4\) um^2, \(\mu = 0.0024\) Pa s, so \(\sigma = 44{,}750\)
+um^2/(Pa s)) give a sense of the sizes involved:
+
+- a face between two tissue voxels at \(h = 400\) um: \(G_{ij} = \sigma h = 1.79 \times 10^7\)
+  um^3/(s Pa), at 1000 um \(4.48 \times 10^7\);
+- a vessel piece of radius 1470 um and length 781 um near a terminal:
+  \(\pi r^4 / (8 \mu L) = 9.8 \times 10^{11}\) um^3/(s Pa), so its flow of
+  \(6.9 \times 10^{12}\) um^3/s (trees mode, 1000 um) drops the pressure by about 7 Pa along it;
+- the well of a terminal with \(r_w = 1500\) um and \(R = 4000\) um:
+  \(G = 4\pi\sigma / (1/1500 - 6/20000) = 1.53 \times 10^9\) um^3/(s Pa), 86 times a face at
+  400 um. Coupled to a single voxel, it would pin that voxel's pressure to the node's; spread
+  over the about 4,200 voxels of the ball at 400 um, a link is on average about 1/50 of a face, and the
+  terminal's flow enters a territory instead of a point.
+
+The trees conduct far better than the tissue, so the pressure drops mostly in the tissue and at
+the wells: in the trees mode at 1000 um the tissue pressures span 678 to 7644 Pa between the
+arterial root at 10,666 Pa and the venous root at 540 Pa.
 
 ## Roots and boundary conditions
 
@@ -235,7 +284,8 @@ the beads of each tag. The solve is converged when both the relative residual an
 of the flows into and out of the domain, \(|Q_{\text{in}} - Q_{\text{out}}| / Q_{\text{in}}\),
 are at most 1e-10.
 
-Set 10 measurements (one workstation, CPU, double precision):
+Set 10 measurements (one workstation, CPU, double precision; the GPU on the page
+[Linear solver](solver.md#on-the-gpu)):
 
 | Mode, voxel | Voxels | Nodes | Iterations | Residual | Imbalance | Solve |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -258,6 +308,10 @@ The tests of the crate pin each part against an exact solution:
 
 ## References
 
+- Debbaut C, Vierendeels J, Siggers JH, Repetto R, Monbaliu D, Segers P (2014). A 3D porous
+  media liver lobule model: the importance of vascular septa and anisotropic permeability for
+  homogeneous perfusion. *Comput. Methods Biomech. Biomed. Eng.* 17(12):1295-1310.
+  [doi:10.1080/10255842.2012.744399](https://doi.org/10.1080/10255842.2012.744399)
 - Eymard R, Gallouët T, Herbin R (2000). Finite volume methods. In *Handbook of Numerical
   Analysis* VII, 713-1018. Elsevier.
   [doi:10.1016/S1570-8659(00)07005-8](https://doi.org/10.1016/S1570-8659(00)07005-8)

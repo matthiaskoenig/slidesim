@@ -1,10 +1,11 @@
 # Linear solver
 
-!!! success "Implemented on the CPU; the GPU is in progress"
+!!! success "Implemented on the CPU and on NVIDIA GPUs"
 
     The conjugate gradient with the tree solve and the multigrid runs on the CPU in double
-    precision, the reference (`crates/voxel/src/perfusion/{cpu,tree,multigrid}.rs`). The GPU
-    path ([On the GPU](#on-the-gpu)) is being built: what that section describes is its design.
+    precision, the reference (`crates/voxel/src/perfusion/{cpu,tree,multigrid}.rs`), and on a
+    CUDA device with the multigrid in single or double precision
+    (`src/perfusion/cuda.rs`, `src/cuda/`, `kernels/`; [On the GPU](#on-the-gpu)).
 
 The [pressure system](perfusion.md#the-pressure-system) has two parts of very different shape: a
 few million to a few billion tissue voxels on a regular grid, coupled by a 7-point stencil, and
@@ -21,89 +22,100 @@ unknown is an identity row with a zero right-hand side. The iteration stops when
 relative residual \(\|\mathbf{b} - A\mathbf{x}\| / \|\mathbf{b}\|\) and the imbalance of the
 flows (in against out over the roots and beads) are at most 1e-10. The residual of the
 recurrence drifts from the true residual over many iterations, so the true residual is computed
-again where the recurrence's reaches the tolerance and every 50 iterations; the iteration stops
+again where the recurrence's reaches the tolerance and every 50 iterations. The iteration stops
 with an error naming the residual and the imbalance reached when the true residual has fallen by
-less than a factor 0.9 over 50 iterations, or after 2000.
+less than a factor 0.9 over 50 iterations, after 2000 iterations, or on a breakdown: a search
+direction \(\mathbf{d}\) with \(\mathbf{d}^T A \mathbf{d}\) not positive or not finite, which a
+symmetric positive definite matrix never gives in exact arithmetic.
 
 ## The preconditioner
 
 The preconditioner is one symmetric block Gauss-Seidel sweep over the two blocks, with an exact
 solve of the node block and one multigrid V-cycle for the tissue block:
 
-```mermaid
-flowchart LR
-  R["residual<br/>rₜ, rₙ"] --> T1["tree solve<br/>tissue held at 0"]
-  T1 --> M["V-cycle<br/>on the tissue"]
-  M --> T2["tree solve<br/>with the new tissue"]
-  T2 --> Z["preconditioned<br/>residual zₜ, zₙ"]
-```
+<figure class="vx-figure">
+--8<-- "methods/voxel/preconditioner.svg"
+<figcaption>One application of the preconditioner to the residual. The forward sweep solves the
+nodes with the tissue held at 0 (1), then the tissue by one V-cycle (2); the backward sweep
+keeps the tissue's values and solves the nodes again (3).</figcaption>
+</figure>
 
-In matrix form, with \(D = \operatorname{diag}(A_{nn}, M_t)\), \(M_t\) the V-cycle as an operator
-on the tissue block and \(L\), \(U = L^T\) the off-diagonal blocks in the order nodes, tissue,
-this applies
+In matrix form, order the unknowns nodes first, then tissue, and write \(\tilde A_{tt}\) for the
+symmetric positive definite approximation of \(A_{tt}\) whose inverse one V-cycle from zero
+applies. With the block diagonal \(P = \operatorname{diag}(A_{nn}, \tilde A_{tt})\) and the lower
+block \(E\) (the couplings \(A_{tn}\), so that the upper block is \(E^T\), since \(A_{nt} =
+A_{tn}^T\)), the three steps apply
 
 \[
-M^{-1} = (D + U)^{-1}\, D\, (D + L)^{-1},
+M^{-1} = (P + E^T)^{-1}\, P\, (P + E)^{-1},
 \]
 
-the symmetric Gauss-Seidel (block SSOR at relaxation 1) of the two blocks: the forward sweep
-solves the nodes, then the tissue; the backward sweep keeps the tissue's values (the last block
-of the forward sweep) and solves the nodes again. \(M\) is symmetric because \(D\) is, and
-positive definite when \(M_t\) is, which is what the conjugate gradient needs. In the beads mode there are no nodes
-and the preconditioner is the V-cycle alone.
+the symmetric Gauss-Seidel (block SSOR at relaxation 1) of the two blocks. \(M\) is symmetric,
+because \(P\) is and the upper block is the transpose of the lower, and positive definite, because
+\(P\) is; that is what the conjugate gradient needs. In the beads mode there are no nodes and the
+preconditioner is the V-cycle alone.
 
 ## The exact tree solve
 
 The node block \(A_{nn}\) is the Laplacian of a forest plus a positive diagonal (the conductances
 to the roots and, through the wells, to the tissue held fixed). Gaussian elimination from the
 leaves to the roots creates no fill on a tree: once the children of a node are eliminated, its
-equation couples it to its parent alone. With \(d_i\) the diagonal of node \(i\), \(g_{ic}\) the
-conductance of the edge to its child \(c\) and \(b_i\) its right-hand side, the elimination runs
-in breadth-first order reversed,
+equation couples it to its parent alone. To solve \(A_{nn} \mathbf{y} = \mathbf{r}\), with
+\(A_{aa}\) the diagonal entry of node \(a\), \(G_{ab}\) the conductance of the edge to its child
+\(b\) and \(r_a\) its right-hand side, the elimination runs in breadth-first order reversed,
 
 \[
-\tilde d_i = d_i - \sum_{c} \frac{g_{ic}^2}{\tilde d_c}, \qquad
-\tilde b_i = b_i + \sum_{c} \frac{g_{ic}\, \tilde b_c}{\tilde d_c},
+\tilde A_{aa} = A_{aa} - \sum_{b} \frac{G_{ab}^2}{\tilde A_{bb}}, \qquad
+\tilde r_a = r_a + \sum_{b} \frac{G_{ab}\, \tilde r_b}{\tilde A_{bb}},
 \]
 
-and the substitution from the top of each tree back to the leaves,
+the sums over the children \(b\) of \(a\), and the substitution from the top of each tree back to
+the leaves,
 
 \[
-x_{\text{top}} = \frac{\tilde b_{\text{top}}}{\tilde d_{\text{top}}}, \qquad
-x_c = \frac{\tilde b_c + g_{ic}\, x_i}{\tilde d_c}.
+y_{\text{top}} = \frac{\tilde r_{\text{top}}}{\tilde A_{\text{top},\text{top}}}, \qquad
+y_b = \frac{\tilde r_b + G_{ab}\, y_a}{\tilde A_{bb}}.
 \]
 
-\(\tilde d_i - g_{i,\text{parent}}\) is the conductance of the subtree below \(i\) to its
-Dirichlet points, so every pivot is positive. Both sweeps are \(O(n)\) and exact; it is the
-algorithm [Hines (1984)](#references) gave for the cable equations of branched neurons. The
-order and the pivots are fixed when the solver is built, so every solve repeats the same
-operations. A part of the graph that neither a root nor a well holds has no determined pressure
-and is an error naming the tree. The tree solve runs on the host in double precision: the trees
-of the first project have at most about 1e7 nodes.
+\(\tilde A_{aa}\) less the conductance of the edge to the parent of \(a\) is the conductance of
+the subtree below \(a\) to its Dirichlet points, so every pivot is positive. Both sweeps are
+\(O(n)\) and exact; it is the algorithm [Hines (1984)](#references) gave for the cable equations
+of branched neurons. The order and the pivots are fixed when the solver is built, so every solve
+repeats the same operations. A part of the graph that neither a root nor a well holds has no
+determined pressure and is an error naming the tree. The tree solve runs on the host in double
+precision, on the GPU path too: the trees of the vessel sets in view have at most about 1e7
+nodes.
 
 ## The tissue multigrid
 
 The tissue block is preconditioned by one V-cycle of a cell-centred geometric multigrid
 ([Trottenberg et al. 2001](#references); [Briggs et al. 2000](#references); for the cell-centred
-variant [Mohr and Wienands 2004](#references)), on the voxel grid padded to a multiple of
-\(2^\ell\) with cells that are no unknowns, \(\ell\) the fewest levels for which the coarsest has
-at most 8 cells along each axis.
+variant [Mohr and Wienands 2004](#references)). Each coarser level halves every axis, rounding
+up: a level of \(n\) cells along an axis has \(\lceil n/2 \rceil\) along it, and where \(n\) is
+odd the last coarse cell has a single child along that axis. Every axis is coarsened on every
+level, a short one down to a single cell, until no axis has more than 8 cells. Coarsening all
+axes keeps the coarse cells cubes, so their conductances stay isotropic and the pointwise
+smoother below works on every level; stopping a short axis would make the coarse levels
+anisotropic, which a pointwise smoother does not smooth. This is the V-cycle of the grid padded
+to a multiple of \(2^{\text{levels}}\) with cells that are no unknowns, without storing the
+padding: all levels together hold about 1.14 times the cells of the grid.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/multigrid.svg"
-<figcaption>Coarsening by 2 along each axis. Left: a coarse cell is the block of 8 fine cells.
-Right: the face between two coarse cells is made of 4 fine faces, and its conductance is half
-their sum.</figcaption>
+<figcaption>Coarsening by 2 along each axis. Left: a coarse cell is the block of its fine cells,
+8 inside the grid and fewer in the last cell of an odd axis. Right: the face between two coarse
+cells is made of up to 4 fine faces, and its conductance is half their sum.</figcaption>
 </figure>
 
-**Transfer.** The restriction sums the residuals of the 8 children of a coarse cell; the
-prolongation adds the coarse correction to each child, the transpose of the restriction.
+**Transfer.** The restriction sums the residuals of the children of a coarse cell (8, or fewer
+in a last cell); the prolongation adds the coarse correction to each child, the transpose of the
+restriction.
 
 **Coarse operators.** The coarse operator is discretized again rather than formed as the
-Galerkin product: a coarse face's conductance is half the sum of the 4 fine faces on it,
+Galerkin product: a coarse face's conductance is half the sum of the fine faces on it, up to 4,
 
 \[
-G^{2h} = \tfrac12 \sum_{4\ \text{fine faces}} G^{h},
+G^{2h} = \tfrac12 \sum_{\text{fine faces}} G^{h},
 \]
 
 which for a constant conductivity gives \(2\sigma h = \sigma (2h)^2 / (2h)\), the conductance of
@@ -111,7 +123,7 @@ the coarse cells' distance. The Galerkin product with piecewise constant transfe
 faces and give twice that, the known flaw of the simplest cell-centred transfers. A fine face
 that is closed (a vessel's lumen) contributes nothing, so the coarse faces see the closures as
 reduced conductance. The diagonal terms that couple to no other free voxel are restricted by what
-they are: the wells, volume terms, as the sum of the 8 children's; the faces to bead voxels as
+they are: the wells, volume terms, as the sum of the children's; the faces to bead voxels as
 that sum at the first coarsening (where the bead voxels are cells of the finest level beside
 the free ones) and as half the sum below it, as the faces are. Summed on every level they would
 grow by 4 per level against the faces' 2, and the V-cycle would slow with the depth (residual
@@ -120,13 +132,16 @@ against 0.14, 0.16 and 0.17 with the rule above).
 
 **Smoothing.** Red-black Gauss-Seidel, the cells of even \(i + j + k\) then those of odd: 2
 sweeps (red, black, red, black) before the coarse correction and 2 in the reverse order after.
-The coarsest level takes 101 half sweeps of alternating colours, red first and last. The
-reversed order after the correction and the palindrome on the coarsest level make the V-cycle
-from zero a symmetric operator, as the conjugate gradient requires. Each half sweep reads only
+The coarsest level takes 101 half sweeps of alternating colours, red first and last. Because the
+sweeps after the correction reverse those before it, and the coarsest sweeps read the same
+forwards and backwards, a V-cycle started from zero is a symmetric operator, as the conjugate
+gradient requires. Each half sweep reads only
 the other colour, so it runs in parallel without any dependence on the order of the threads.
 
 **Convergence.** On a constant coefficient the V-cycle reduces the residual by a factor of about
-0.14 per cycle (64^3 voxels), below the design's gate of 0.2. As a preconditioner its effect
+0.14 per cycle on 64^3 voxels, 0.17 on 65^3 (a last cell with a single child on every level)
+and 0.18 on a flat grid of 256 x 256 x 24 voxels, below the target of 0.2 the tests hold it
+to. As a preconditioner its effect
 shows in the iterations: the conjugate gradient needs 10 to 13 iterations on set 10 at 1000 and
 at 400 um, whatever the voxel count ([Perfusion](perfusion.md#the-pressure-system)).
 
@@ -139,31 +154,44 @@ the new values of one colour from the other's into a scratch array. No reduction
 
 ## On the GPU
 
-!!! warning "In progress"
+The kernels are plain CUDA C, compiled at run time by NVRTC once per precision, with the floating
+type `REAL` as a macro (`float` or `double`), and cached on disk by the SHA-256 of the source,
+the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
+when a device is opened, so no CUDA toolkit is needed to build slidesim. On the GPU:
 
-    The CUDA path of the perfusion is being built (plan 1, Task 7); this section describes its
-    design.
-
-The kernels are plain CUDA C, compiled at run time by NVRTC with the floating type as a macro
-(`REAL` is `float` or `double`) and cached on disk; the host drives them through `cudarc`, so no
-CUDA toolkit is needed to build slidesim. On the GPU:
-
-- the tissue vectors live on the device; the conjugate gradient runs in double precision, the
-  V-cycle in `REAL`, single precision by default;
-- the tree solve stays on the host in double precision; each iteration moves only the pressures
-  of the well voxels between the device and the host;
-- dot products use a two-pass reduction of a fixed shape, so a run gives the same bits on the
-  same GPU;
-- the memory a problem needs is computed from the grid before anything is allocated, and a
-  problem too large for the device stops with the memory needed and free.
+- the conjugate gradient runs in double precision: its vectors over the tissue and the
+  operator's diagonal and faces are on the device in double, its vectors over the nodes on the
+  host;
+- the V-cycle runs in the study's precision (`voxel.precision`, single by default) with the
+  CPU's rules: the finest level's smoother and residual read the operator's double coefficients
+  in either precision, the coarse levels their own in `REAL`;
+- the tree solve stays on the host in double precision; each application of the operator or of
+  the preconditioner moves only the values of the wells' voxels between the device and the host;
+- every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
+  block), so a run gives the same bits on the same build and device;
+- the memory a solve needs is computed from the grid before anything is allocated, about 92
+  bytes per voxel in single precision and 103 in double, and a problem too large for the device
+  stops with the memory needed and free.
 
 A single-precision preconditioner inside a double-precision Krylov iteration is a form of mixed
 precision iterative refinement ([Göddeke et al. 2007](#references); [Carson and Higham
 2018](#references)): the preconditioner only needs to approximate the inverse, so its precision
-bounds the rate of convergence but not the accuracy, which the residual computed in double sets.
-On an RTX 4090 single precision runs at 64 times the rate of double, and the V-cycle, which is
-bound by memory bandwidth, moves half the bytes. The design's gates: the GPU in double precision
-agrees with the CPU to 1e-10, in single precision it reaches the same residual of 1e-10.
+bounds the rate of convergence but not the accuracy, which the operator and the residual
+computed in double set. The solve in single precision so reaches the same tolerance of 1e-10.
+
+Set 10 measurements (one RTX 4090; the CPU on 32 threads of the same machine):
+
+| Set 10, beads, 200 um (25 M voxels) | Iterations | Solve | Device memory |
+| --- | --- | --- | --- |
+| CPU, double | 14 | 6.16 s | - |
+| GPU, double | 14 | 0.80 s | 2.57 GB |
+| GPU, single | 15 | 0.72 s | 2.29 GB |
+
+The GPU agrees with the CPU to 1.3e-13 of the largest pressure in double precision and to
+5.7e-11 in single, and gives the same bits on every run. Single precision is only about 1.1
+times faster than double end to end: the V-cycle is bound by memory bandwidth, and the
+conjugate gradient's vectors and operator, and the finest level's coefficients, stay in double
+in both.
 
 ## References
 

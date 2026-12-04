@@ -3,7 +3,7 @@
 !!! success "Implemented"
 
     The grid, the vessel graph and the volume fractions run today on the CPU (`crates/voxel`:
-    `grid.rs`, `clip.rs`, `graph.rs`, `fractions.rs`), with the tests of each rule below.
+    `grid.rs`, `clip.rs`, `graph.rs`, `fractions.rs`), each rule below with its tests.
 
 The geometry of a run is built once: the grid over the box of the scene, the A, P and V trees of
 the vessel set drawn into it as a graph of vessel pieces, and the share of every voxel that the
@@ -20,8 +20,10 @@ rounded. The grid has \(n_x \times n_y \times n_z\) voxels; voxel \((i, j, k)\) 
 x fastest:
 
 \[
-n = i + n_x \,(j + n_y\, k).
+i + n_x \,(j + n_y\, k).
 \]
+
+The other pages name a voxel by this linear index alone, as \(i\) or \(j\).
 
 A voxel owns its lower faces, so a point on an upper face of the box lies in no voxel. Every
 per-voxel array of the engine (fractions, conductances, pressures, concentrations) is one
@@ -60,20 +62,22 @@ traversed voxel by voxel with the algorithm of [Amanatides and Woo (1987)](#refe
 voxel it is in, the line leaves across the face whose plane it reaches first,
 
 \[
-t_{\text{next}} = \min_{d:\, b_d \ne a_d} \frac{x_{\min,d} + m_d\, h - a_d}{b_d - a_d},
-\qquad m_d = \begin{cases} i_d + 1 & b_d > a_d \\ i_d & b_d < a_d \end{cases}
+t_{\text{next}} = \min_{\xi:\, b_\xi \ne a_\xi}
+\frac{x_{\min,\xi} + c_\xi\, h - a_\xi}{b_\xi - a_\xi},
+\qquad c_\xi = \begin{cases} i_\xi + 1 & b_\xi > a_\xi, \\ i_\xi & b_\xi < a_\xi, \end{cases}
 \]
 
-and steps into the neighbour across that face. Each voxel crossed gives a piece \((n, t_0,
-t_1)\) of length \((t_1 - t_0)\, |\mathbf{b} - \mathbf{a}|\); consecutive pieces share their
+over the axes \(\xi\), with \(i_\xi\) the voxel's index along \(\xi\) (the plane \(c_\xi\) is
+the voxel's upper or lower face along \(\xi\)), and steps into the neighbour across that face.
+Each voxel crossed gives a piece (its voxel, \(t_0\), \(t_1\)) of length \((t_1 - t_0)\, |\mathbf{b} - \mathbf{a}|\); consecutive pieces share their
 ends, so the lengths add up to the length of the segment in the box exactly (to rounding), and a
 crossing through an edge or a corner of a voxel, where two or three planes are reached at once,
 gives no piece of length zero. The cost is one step per voxel crossed, a few floating point
 operations each. The part of a segment outside the box is dropped. Where a tree enters the box
 from a root outside it (the roots of set 10 lie about 5 mm outside the box of the finite element
 study), the vessels between the root and the box are kept as a resistance of the root (below);
-where a segment leaves the box elsewhere, the tree in the box ends there, a dead end until the
-windows of the last plan feed such cut ends from a coarser run.
+where a segment leaves the box elsewhere, the tree in the box ends there, a dead end. The 20 um
+windows of a later stage will feed such cut ends from a coarser run.
 
 ### Slivers
 
@@ -113,14 +117,19 @@ end (the bifurcation where its children leave, or its terminal point). An edge f
 \(b\) before its own, in series:
 
 \[
-\frac{1}{G_{ab}} = \frac{8\mu}{\pi} \left( \frac{D_a}{r_a^4} + \frac{U_b}{r_b^4} \right),
+\frac{1}{G_{ab}} = \frac{8\mu}{\pi} \left( \frac{L^{\mathrm{d}}_a}{r_a^4}
++ \frac{L^{\mathrm{u}}_b}{r_b^4} \right),
 \]
 
 \[
-D_a = \begin{cases} 0 & a \text{ last of its segment,} \\ L_a / 2 & \text{else,} \end{cases}
+L^{\mathrm{d}}_a = \begin{cases} 0 & a \text{ last of its segment,} \\ L_a / 2 & \text{else,}
+\end{cases}
 \quad
-U_b = \begin{cases} L_b & b \text{ last of its segment,} \\ L_b / 2 & \text{else.} \end{cases}
+L^{\mathrm{u}}_b = \begin{cases} L_b & b \text{ last of its segment,} \\ L_b / 2 & \text{else,}
+\end{cases}
 \]
+
+the part of \(a\) downstream of its pressure point and the part of \(b\) upstream of its own.
 
 Along a segment this is two half pieces, or the half before the last piece and the whole last
 piece; across a bifurcation it is only the child's first half piece (or the whole child where
@@ -129,18 +138,19 @@ it is a single piece), since the parent's pressure point already sits at the jun
 **Why the paths are exact.** Follow a path from a root to a terminal. Every piece that is not
 the last of its segment contributes \(L/2\) to the edge into it and \(L/2\) to the edge out of
 it; every last piece contributes \(L\) to the edge into it and nothing to the edges to the
-children. Each piece is counted once and whole, so the resistance of the path is
+children. Each piece is counted once and whole, so the resistance of the path, the reciprocal of
+its conductance, is
 
 \[
-R_{\text{path}} = \sum_{\text{segments } s \text{ on the path}} \frac{8 \mu\, \ell_s}{\pi\, r_s^4},
+\frac{1}{G_{\text{path}}} = \sum_{\text{segments } s \text{ on the path}}
+\frac{8 \mu\, L_s}{\pi\, r_s^4},
 \]
 
-the Poiseuille sum of its segments with their true lengths \(\ell_s\), at any voxel size and for
+the Poiseuille sum of its segments with their true lengths \(L_s\), at any voxel size and for
 any direction of the vessels: a diagonal vessel has its true length, resistance, volume and
 transit time, not that of a staircase of voxels. The branches of a bifurcation meet at the true
 junction. Joining the pieces at their midpoints instead would join the children at the middle of
-the parent's last piece and shift the shares of the flow at the bifurcations (by 0.7 % on set 10
-at 1000 um). And since a node per piece is kept (no junction nodes), the graph stays a tree with
+the parent's last piece and shift the shares of the flow at the bifurcations. And since a node per piece is kept (no junction nodes), the graph stays a tree with
 a node of positive volume everywhere, which the exact tree solve and the transport need. On set
 10 at 1000 um, with every terminal held at the pressure the vessel set stores for it and the
 tissue left out, each terminal's share of its tree's flow equals the share of the generator's
@@ -151,12 +161,13 @@ root pressure (the study's `A_root`, `P_root`, `V_root`, or the root node pressu
 It connects to the first piece in the box, its node, through the vessels in between:
 
 \[
-\frac{1}{G_{\text{root}}} = \frac{8\mu}{\pi} \left( \sum_{\text{outside}} \frac{\ell_i}{r_i^4} + \frac{U}{r^4} \right),
+\frac{1}{G_{\text{root}}} = \frac{8\mu}{\pi} \left( \sum_{\text{outside}} \frac{L_s}{r_s^4}
++ \frac{L^{\mathrm{u}}_n}{r_n^4} \right),
 \]
 
 the sum over the whole segments outside the box and the part of the entering segment before the
-box, and \(U\) the node's piece up to its pressure point (its half, or all of it where it is also
-the last piece of its segment). For a root inside the box only the last term remains. The
+box, and \(L^{\mathrm{u}}_n\) the part of the node's piece up to its pressure point (its half, or
+all of it where it is also the last piece of its segment). For a root inside the box only the last term remains. The
 pressure is never interpolated: the root pressure applies where the vessel set states it.
 
 **Terminals.** A terminal of `T.arrow` sits on the last piece of the segment ending at its

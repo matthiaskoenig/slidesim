@@ -1,7 +1,8 @@
 <svg class="vx-fig" viewBox="0 0 640 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three voxels in a row. Voxel i holds a vessel's lumen in part, so its tissue fraction theta_i is below 1; voxel j is all tissue; voxel k lies inside a large vessel, tissue fraction 0. The face between i and j conducts as two half voxels in series, each of the conductivity of its tissue, which gives the harmonic mean of the two tissue fractions. The face between j and k is closed.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
-    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.k { font-size: 14px; }
     .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
     .vx-fig text.b { font-weight: 600; }
     .vx-fig text.l { text-anchor: start; }

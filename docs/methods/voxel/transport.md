@@ -2,10 +2,10 @@
 
 !!! info "Planned"
 
-    The transport is the next part of the engine (plan 1, Tasks 9 to 12): single-rate on the
-    CPU, multirate face levels, the GPU kernels, and the fields over time in `result/3`. This
-    page describes the scheme of the design and the plan; details may still change as it is
-    built, and the page will follow.
+    The transport is the next part of the engine to be built: single-rate on the CPU, then
+    multirate face levels, the GPU kernels, and the fields over time in `result/3`. This page
+    describes the scheme as it is designed; details may still change as it is built, and the
+    page will follow.
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
 tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do
@@ -95,10 +95,13 @@ diffusive exchange over the step do not exceed its content:
 \Delta t \left( \sum_{f\ \text{out of}\ c} |Q_f| + \sum_{f \ni c} D_f \right) \le \text{cfl}\; S_c,
 \]
 
-with a safety factor `cfl` (0.45 by default) that leaves room for the MUSCL reconstruction. The
-limit is the cell's storage over its throughput: a voxel of blood volume \(\phi\, \theta\, h^3\)
-with a slow flow allows steps of seconds, a vessel node of small volume on a fast vessel steps
-of milliseconds. A single global step would be set by the fastest node of the trees.
+with a safety factor `cfl` (`voxel.cfl`, 0.45 by default) that leaves room for the MUSCL
+reconstruction. The limit is the cell's storage over its throughput, and it spreads over orders
+of magnitude. Estimated from the steady perfusion of set 10 at 1000 um (the CPU run of this
+engine, with the diffusion coefficient of the study), the median tissue voxel allows a step of
+0.26 s in the beads mode and 15 ms in the trees mode, where the wells feed the tissue harder;
+the median vessel node allows about 1 ms, and the shortest pieces on the fastest vessels 0.05 ms.
+A single global step would be set by the fastest node of the trees.
 
 ## Multirate face levels
 
@@ -121,18 +124,18 @@ default); a cell that would need more stops the run with an error naming the cou
 --8<-- "methods/voxel/multirate.svg"
 <figcaption>Face levels over one base step Δt. Cells take levels from their own stability limit
 (tissue voxels 0, vessel nodes 2 here), smoothed so that neighbours differ by at most one; a
-face takes the higher level of its two cells and is updated 2<sup>l</sup> times with the step
-Δt/2<sup>l</sup>. Each update moves the face's flux from one cell to the other.</figcaption>
+face takes the higher level of its two cells and is updated 2<sup>ℓ</sup> times with the step
+Δt/2<sup>ℓ</sup>. Each update moves the face's flux from one cell to the other.</figcaption>
 </figure>
 
-One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level; at substep \(s\),
-the faces of each level \(\ell\) with \(s\) a multiple of \(2^{\ell_{\max} - \ell}\) take one
+One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level; at substep \(\nu\),
+the faces of each level \(\ell\) with \(\nu\) a multiple of \(2^{\ell_{\max} - \ell}\) take one
 Heun update with the step \(\Delta t / 2^{\ell}\), the finest level first, in a fixed order:
 
 ```text
-for s in 0 .. 2^l_max:
+for nu in 0 .. 2^l_max:
     for l in l_max down to 0:
-        if s % 2^(l_max - l) == 0:
+        if nu % 2^(l_max - l) == 0:
             Heun update of every face of level l with dt / 2^l,
             each face's flux added to one of its cells and taken from the other
 ```
@@ -145,11 +148,19 @@ holds because the faces of a cell at level \(\ell\) move at most its CFL share i
 \(\Delta t / 2^{\ell}\). MUSCL is used where both cells of a face and the upwind neighbour have
 the face's level; across a change of level the face is first-order upwind.
 
+!!! question "Open: the Heun stage of a cell with faces of several levels"
+
+    Heun's second stage evaluates the fluxes at the intermediate values \(u^*\) of the cells,
+    which are values per cell, while the updates above are per face. For a cell whose faces have
+    different levels, which \(u^*\) its faces of each level read (the cell's value after the
+    first stage of that level's update, or a stage per cell and level) is to be settled when the
+    multirate scheme is built, together with the proof that it keeps the positivity above.
+
 ## Precision, balance and determinism
 
 On the CPU the transport runs in double precision; on the GPU the concentrations are `float` by
 default, while the inflow and outflow at the boundaries and the amounts are summed in double in
-a fixed order. The design's gates: in double precision the balance
+a fixed order. The targets the tests will hold: in double precision the balance
 \(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow}\) closes to 1e-12 of the
 total, in single precision to 1e-6 over the run; no concentration is ever negative; a constant
 field stays constant; a front along a single vessel arrives at its volume over its flow; and the

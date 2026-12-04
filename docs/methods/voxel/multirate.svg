@@ -1,7 +1,8 @@
 <svg class="vx-fig" viewBox="0 0 790 450" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A row of seven cells: three tissue voxels at level 0, one voxel at level 1 and three vessel nodes at level 2. Each face takes the higher level of its two cells. Below, time runs down over one base step: a face of level 0 is updated once, of level 1 twice with half the step, of level 2 four times with a quarter of the step. Every update applies the face's flux to both of its cells, so the amount is conserved exactly.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
-    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.k { font-size: 14px; }
     .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
     .vx-fig text.b { font-weight: 600; }
     .vx-fig text.l { text-anchor: start; }
@@ -47,13 +48,13 @@
   <rect class="t-a" x="480" y="64" width="80" height="40"/>
   <rect class="t-a" x="560" y="64" width="80" height="40"/>
   <path class="ink thin" d="M80 64H640M80 104H640M80 64V104M160 64V104M240 64V104M320 64V104M400 64V104M480 64V104M560 64V104M640 64V104"/>
-  <text class="m" x="120.0" y="89">l = 0</text>
-  <text class="m" x="200.0" y="89">l = 0</text>
-  <text class="m" x="280.0" y="89">l = 0</text>
-  <text class="m" x="360.0" y="89">l = 1</text>
-  <text class="m" x="440.0" y="89">l = 2</text>
-  <text class="m" x="520.0" y="89">l = 2</text>
-  <text class="m" x="600.0" y="89">l = 2</text>
+  <text class="m" x="120.0" y="89">&#8467; = 0</text>
+  <text class="m" x="200.0" y="89">&#8467; = 0</text>
+  <text class="m" x="280.0" y="89">&#8467; = 0</text>
+  <text class="m" x="360.0" y="89">&#8467; = 1</text>
+  <text class="m" x="440.0" y="89">&#8467; = 2</text>
+  <text class="m" x="520.0" y="89">&#8467; = 2</text>
+  <text class="m" x="600.0" y="89">&#8467; = 2</text>
   <text class="s c-acc" x="160" y="124">0</text>
   <text class="s c-acc" x="240" y="124">0</text>
   <text class="s c-acc" x="320" y="124">1</text>
@@ -101,14 +102,14 @@
   <text class="m r" x="42" y="146">t</text>
   <text class="m r" x="42" y="386">t + &#916;t</text>
   <text class="s l" x="660" y="150">level 0: one update</text>
-  <text class="s l" x="660" y="165">of &#916;t</text>
+  <text class="s l" x="660" y="166">of &#916;t</text>
   <text class="s l" x="660" y="195">level 1: two of &#916;t/2</text>
   <text class="s l" x="660" y="225">level 2: four of &#916;t/4</text>
-  <text class="s l" x="660" y="270">level l: 2<tspan dy="-5" font-size="8">l</tspan><tspan dy="5"> updates</tspan></text>
-  <text class="s l" x="660" y="285">of &#916;t/2<tspan dy="-5" font-size="8">l</tspan></text>
+  <text class="s l" x="660" y="270">level &#8467;: 2<tspan dy="-5" font-size="9">&#8467;</tspan><tspan dy="5"> updates</tspan></text>
+  <text class="s l" x="660" y="286">of &#916;t/2<tspan dy="-5" font-size="9">&#8467;</tspan></text>
   <circle class="f-acc" cx="666" cy="326" r="3.5"/>
   <text class="s l" x="676" y="330">a Heun update</text>
-  <text class="s l" x="676" y="345">of the face</text>
+  <text class="s l" x="676" y="346">of the face</text>
   <text class="s" x="360" y="410">every update of a face moves its flux from one cell to the other:</text>
   <text class="s" x="360" y="426">the amount is conserved exactly, whatever the levels</text>
 </svg>

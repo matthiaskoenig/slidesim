@@ -1,7 +1,8 @@
 <svg class="vx-fig" viewBox="0 0 780 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A vessel segment from a root outside the box crosses the voxels of the grid and splits at a bifurcation into two children that end at terminals. Each segment is cut into pieces, one per voxel it crosses; a sliver shorter than a quarter voxel merges into its neighbour. Each piece has a pressure point at its midpoint, but the last piece of a segment has it at the segment's downstream end: the bifurcation or the terminal. Below, the edges between the pressure points along a path from the root to a terminal cover every piece exactly once.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
-    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.k { font-size: 14px; }
     .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
     .vx-fig text.b { font-weight: 600; }
     .vx-fig text.l { text-anchor: start; }
@@ -65,25 +66,28 @@
     <circle class="ring" cx="545" cy="318" r="6"/>
     <rect class="f-acc" x="24" y="324" width="12" height="12"/>
     <text class="s l" x="-28" y="356">root point: Dirichlet</text>
-    <text class="s l" x="-28" y="370">at the root pressure</text>
+    <text class="s l" x="-28" y="372">at the root pressure</text>
     <text class="s l" x="-28" y="236">path outside the box,</text>
-    <text class="s l" x="-28" y="251">in the conductance</text>
-    <text class="s l" x="-28" y="266">of the root</text>
+    <text class="s l" x="-28" y="252">in the conductance</text>
+    <text class="s l" x="-28" y="268">of the root</text>
     <path class="soft thin" d="M126 322L136 292"/>
+    <rect class="f-bg" style="opacity:0.9" x="124" y="323" width="92" height="35" rx="3"/>
     <text class="s l h" x="128" y="336">sliver &lt; h/4,</text>
-    <text class="s l h" x="128" y="350">merged</text>
+    <text class="s l h" x="128" y="352">merged</text>
+    <rect class="f-bg" style="opacity:0.9" x="139" y="137" width="150" height="51" rx="3"/>
     <text class="s h" x="214" y="150">piece in one voxel,</text>
-    <text class="s h" x="214" y="164">pressure point at its</text>
-    <text class="s h" x="214" y="178">midpoint</text>
-    <path class="soft thin" d="M226 184L238 225"/>
+    <text class="s h" x="214" y="166">pressure point at its</text>
+    <text class="s h" x="214" y="182">midpoint</text>
+    <path class="soft thin" d="M228 189L238 225"/>
+    <rect class="f-bg" style="opacity:0.9" x="240" y="59" width="156" height="67" rx="3"/>
     <text class="s h" x="318" y="72">last piece of a segment:</text>
-    <text class="s h" x="318" y="86">pressure point at its</text>
-    <text class="s h" x="318" y="100">downstream end, the</text>
-    <text class="s h" x="318" y="114">bifurcation</text>
-    <path class="soft thin" d="M340 120L377 158"/>
+    <text class="s h" x="318" y="88">pressure point at its</text>
+    <text class="s h" x="318" y="104">downstream end, the</text>
+    <text class="s h" x="318" y="120">bifurcation</text>
+    <path class="soft thin" d="M350 127L377 158"/>
     <text class="s l" x="608" y="84">terminal:</text>
-    <text class="s l" x="608" y="98">the end of the</text>
-    <text class="s l" x="608" y="112">last piece</text>
+    <text class="s l" x="608" y="100">the end of the</text>
+    <text class="s l" x="608" y="116">last piece</text>
     <text class="s l" x="608" y="322">terminal</text>
     <path class="soft thin" d="M520 372V384M600 372V384M520 378H600"/>
     <text class="m" x="560" y="398">h</text>
@@ -114,5 +118,5 @@
   <text class="s c-acc" x="425" y="530">L/2</text>
   <text class="s c-acc" x="525" y="514">L/2 + whole L</text>
   <text class="s l" x="660" y="466">each piece</text>
-  <text class="s l" x="660" y="480">counted once</text>
+  <text class="s l" x="660" y="482">counted once</text>
 </svg>

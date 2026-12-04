@@ -7,7 +7,7 @@ between them as a porous medium, and the two coupled where the trees end. It is 
 engine of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It
 reads the same study contract, the same vessel sets and runs from the same `slidesim run`; it
 needs no mesh and no PETSc, and it is built for whole vessel sets at the scale of an organ on
-GPUs. In its beads mode it reproduces the physics of the finite element study
+GPUs: the perfusion solve runs on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the physics of the finite element study
 `vessels_10_ged` ([Example studies](../../examples.md#gadoxetate-through-the-tissue)), which is
 its reference.
 
@@ -26,6 +26,9 @@ processes per run, the gadoxetate study `vessels_*_ged`), its cost grows with th
 | 10 | 33 | 1.13 M | 131 s | about 316 s for 300 s | 40 GB |
 | 100 | 303 | 10.5 M | 1363 s | 7109 s for the first 5 s only | 329 GB |
 | 1000 | 3003 | 36 M | 68 min | never reached (about 1 TB needed) | - |
+
+Set 10 carves beads of the terminal vessel's radius; set 1000 carves smaller beads of 400 um, so
+its count of tetrahedra does not compare directly with the rows above.
 
 The causes are structural: the meshing is serial and superlinear, every terminal is a bead the
 mesh must resolve (at set 1000 the beads percolate and sever the domain,
@@ -69,42 +72,45 @@ finite elements do. This is a two-compartment model of a vessel network embedded
 medium, the discrete form of the 1D-3D coupled models of tissue perfusion ([D'Angelo and
 Quarteroni 2008](#references); [Koch et al. 2020](#references)) and a relative of the
 multi-compartment Darcy models of the liver and of the heart, which treat the vessels as further
-porous compartments ([Michler et al. 2013](#references); [Debbaut et al. 2014](#references);
-[Rohan et al. 2018](#references); [Ricken and Lambers 2019](#references)). Here the trees keep
-their topology instead: a vessel thinner than a voxel keeps its exact resistance, volume and
-transit time.
+porous compartments ([Michler et al. 2013](#references); [Rohan et al. 2018](#references)); for
+the liver lobule as a porous medium see [Debbaut et al. (2014)](#references) and the review of
+[Ricken and Lambers (2019)](#references). Here the trees keep their topology instead: a vessel
+thinner than a voxel keeps its exact resistance, volume and transit time.
+
+!!! note "Assumptions and limits"
+
+    - The perfusion is steady and the geometry rigid: no pulsatility, no compliance of the
+      walls, no growth or shrinkage during a run.
+    - Blood is a Newtonian fluid of one viscosity in every vessel; the lower apparent viscosity
+      of the smallest vessels (the Fåhræus-Lindqvist effect) is not modelled.
+    - The tissue is an isotropic porous medium; an anisotropic permeability is refused.
+    - Along the vessels a substance is carried by advection alone: no Taylor dispersion.
+    - The faces of the box are closed; a vessel cut by the box ends there, a dead end.
+
+**Two terminal modes.** A study chooses how the trees meet the tissue (`mesh.terminals`):
+
+| | Beads | Trees |
+| --- | --- | --- |
+| Purpose | the finite element model on a grid, to compare with it | whole vessel sets, the target |
+| Trees | not simulated | graphs of vessel pieces with Poiseuille flow |
+| Terminal | Dirichlet voxels within the bead radius, at the pressure of its tree | a well: a conductance from the terminal node to the voxels of a ball |
+| Pressures given at | the beads (`A_terminal`, `P_terminal`, `V_terminal`) | the roots (`A_root`, `P_root`, `V_root`) |
+| Lumen | not carved, every voxel is tissue | carved from the tissue by the volume fractions |
+| Details | [Beads mode](perfusion.md#beads-mode-the-finite-element-equivalent) | [Trees mode](perfusion.md#trees-mode-terminals-as-wells) |
 
 ## A run
 
-```mermaid
-flowchart TB
-  subgraph once["once per run"]
-    direction LR
-    S["study, scene<br/>and vessel set"] --> G["grid"]
-    G --> V["vessel graph"]
-    G --> F["volume fractions"]
-    V --> P["perfusion problem"]
-    F --> P
-    P --> Q["steady perfusion"]
-  end
-  subgraph loop["each split step, to the end time (planned)"]
-    direction LR
-    T["transport, τ/2"] --> C["cell models, τ"]
-    C --> T2["transport, τ/2"]
-    T2 -->|next step| T
-    T2 --> O["MRI and CT"]
-  end
-  once --> loop
-  once --> R["result/3 and summary.json"]
-  loop --> R
-  classDef planned stroke-dasharray: 5 4
-  class loop,T,C,T2,O planned
-```
+<figure class="vx-figure">
+--8<-- "methods/voxel/run-pipeline.svg"
+<figcaption>The steps of a run. The upper box runs today; the dashed steps are planned. Each
+split step couples the transport and the cell models by
+<a href="cells/#coupling-strang-splitting">Strang splitting</a>.</figcaption>
+</figure>
 
-The steps of the first row and the store run today; the dashed steps are planned, with the
-split step \(\tau\) of the coupling ([Cell models](cells.md#coupling-strang-splitting)). The
-pressure is solved once per run: the volume fractions and the conductances do not change during
-a run (growth and shrinkage, which would change them, are the second project of the roadmap).
+The pressure is solved once per run: the volume fractions and the conductances do not change
+during a run (growth and shrinkage, which would change them, are a later stage of the work).
+The flows of the steady perfusion then drive the transport over every split step of length
+\(\tau\).
 
 ## What runs today
 
@@ -113,48 +119,109 @@ a run (growth and shrinkage, which would change them, are the second project of 
 | Grid, vessel graph, volume fractions | [Grid and geometry](geometry.md) | implemented |
 | Perfusion problem: faces, beads, wells, roots | [Perfusion](perfusion.md) | implemented |
 | Perfusion solve on the CPU (double precision, the reference) | [Linear solver](solver.md) | implemented |
-| Perfusion solve on an NVIDIA GPU (CUDA, single-precision multigrid) | [Linear solver](solver.md#on-the-gpu) | in progress |
-| `result/3` with the static properties and the vessels, `slidesim run --device cpu` | [Result store](store.md) | implemented |
+| Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
+| `result/3` with the static properties and the vessels; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
 | Transport: explicit finite volumes, multirate, CPU and GPU | [Transport](transport.md) | planned |
 | Cell models on the GPU and their coupling | [Cell models](cells.md) | integrator released (sbmlsim-core 0.69.0), coupling planned |
 | MRI and CT signal, region curves | [Observation](observation.md) | planned |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
 | 20 um windows, comparison with the finite elements, performance | - | planned |
 
-The work is organized in five plans: the engine (grid, trees, perfusion, transport, store), the
-`cuda` target of sbmlsim-core, the cell coupling and the observation, the viewer, and the windows
-with the validation. Numbers quoted on these pages as "set 10 measurements" come from the test
-runs of the engine on one workstation; the performance gates of the design are judged in the
-last plan.
+The work proceeds in stages: the engine (grid, trees, perfusion, transport, store), the GPU
+target of the cell models in sbmlsim-core, the coupling of the cell models with the observation
+operators, the 3D viewer, and last the 20 um windows of the liver with the validation against
+the finite elements and the performance work. Numbers quoted on these pages as "set 10
+measurements" come from runs of the engine on set 10, on a workstation (CPU) or on a machine
+with an RTX 4090 (GPU), as stated with each.
 
 ## Units and notation
 
 The engine works in um, s, Pa and mM, as the finite elements do: flows in um^3/s, conductances
-in um^3/(s Pa), amounts in mM um^3.
+in um^3/(s Pa), amounts in mM um^3. Each symbol has one meaning on all pages; the table lists
+them by the page that introduces them. An index \(i\) or \(j\) is a voxel, \(n\) or \(n'\) a node
+of the trees, \(a\) and \(b\) the two ends of an edge of the trees or a face of the transport.
 
 | Symbol | Meaning | Units |
 | --- | --- | --- |
+| **Grid and geometry** | | |
 | \(h\) | voxel edge (`mesh.voxel_um`) | um |
-| \(\theta_i\) | tissue fraction of voxel \(i\), \(1 - f_i\) with the lumen fraction \(f_i\) | 1 |
-| \(\phi\) | blood share of the tissue (`porosity` of the field) | 1 |
-| \(k\) | permeability of the tissue (`perfusion.k_across`) | um^2 |
+| \(\mathbf{x}_{\min}\), \(n_x, n_y, n_z\) | lower corner of the box, voxels along each axis | um, 1 |
+| \(\xi\) | an axis, \(x\), \(y\) or \(z\) | |
+| \(L_n\), \(r_n\), \(V_n\) | length, radius and lumen volume \(\pi r_n^2 L_n\) of the piece of node \(n\) | um, um, um^3 |
+| \(L^{\mathrm{d}}_a\), \(L^{\mathrm{u}}_b\) | part of a piece after (d) or before (u) its pressure point | um |
+| \(L_s\), \(r_s\) | length and radius of a whole segment \(s\) | um |
 | \(\mu\) | blood viscosity (`perfusion.viscosity`) | Pa s |
-| \(\sigma = k / \mu\) | conductivity of the tissue | um^2/(Pa s) |
-| \(p_i, p_n\) | pressure of voxel \(i\), of vessel node \(n\) | Pa |
-| \(G\) | conductance (flow per pressure difference) | um^3/(s Pa) |
+| \(G_{ab}\), \(G_{\text{root}}\) | conductance of an edge of the trees, of a root to its node | um^3/(s Pa) |
+| \(f_i\), \(\theta_i = 1 - f_i\) | lumen fraction and tissue fraction of voxel \(i\) | 1 |
+| **Perfusion** | | |
+| \(\kappa\) | permeability of the tissue (`perfusion.k_across`) | um^2 |
+| \(\sigma = \kappa / \mu\) | conductivity of the tissue | um^2/(Pa s) |
+| \(p_i\), \(p_n\) | pressure of voxel \(i\), of node \(n\) | Pa |
+| \(q\) | blood put into the tissue per volume | 1/s |
+| \(G_{ij}\) | conductance of the face between voxels \(i\) and \(j\) | um^3/(s Pa) |
 | \(Q\) | volumetric flow | um^3/s |
-| \(r, L\) | radius and length of a vessel piece | um |
-| \(u\) | concentration | mM |
+| \(R_b\), \(r_w\) | bead radius, lumen radius of a terminal's vessel | um |
+| \(R\), \(r_e = 5R/6\) | radius of a terminal's ball, equivalent radius of the well | um |
+| \(G\) (well), \(g_{ni} = G\,\omega_i\) | conductance of a well, its share to voxel \(i\) | um^3/(s Pa) |
+| \(s_i\), \(\omega_i\) | share of the samples of voxel \(i\) in the ball, weight of voxel \(i\) in the well | 1 |
+| **Linear solver** | | |
+| \(A_{tt}\), \(A_{nn}\), \(A_{tn} = A_{nt}^T\) | blocks of the matrix: tissue, nodes, couplings | um^3/(s Pa) |
+| \(P\), \(E\), \(\tilde A_{tt}\) | block diagonal and lower block of the preconditioner, the tissue operator one V-cycle inverts | |
+| \(G^{h}\), \(G^{2h}\) | a face's conductance on a level and on the next coarser one | um^3/(s Pa) |
+| **Transport** | | |
+| \(u\) | concentration in the blood | mM |
+| \(\phi\) | blood share of the tissue (`porosity` of the field) | 1 |
+| \(d\) | diffusion coefficient of the field | um^2/s |
+| \(\mathbf{w}\) | Darcy flux of the perfusion | um/s |
+| \(S_c\) | storage of a cell: blood volume \(\phi\,\theta\,h^3\) or lumen \(V_n\) | um^3 |
+| \(Q_f\), \(D_f\), \(F_f\) | flow, diffusive conductance and flux of a face \(f\) | um^3/s, um^3/s, mM um^3/s |
+| \(\psi\) | van Leer limiter | 1 |
+| \(\Delta t\) | base time step of the transport | s |
+| \(\ell\) | a level: of the time step (\(\Delta t / 2^\ell\)) or of a pyramid (voxels of \(2^\ell h\)) | 1 |
+| cfl | Courant number (`voxel.cfl`) | 1 |
+| **Cell models** | | |
+| \(\mathbf{y}_v\), \(\lambda_v\) | states and parameters of the cell model of voxel \(v\) | mM, various |
+| \(\tau\) | split step of the coupling | s |
+| \(\delta\) | step of the Rosenbrock integrator | s |
+| \(J\), \(\gamma\) | Jacobian of the model, the Rosenbrock method's diagonal coefficient | 1/s, 1 |
+| **Observation** | | |
+| \(T_1\), \(T_2^*\) | relaxation times of a voxel (\(T_{1,0}\), \(T_{2,0}^*\) without agent) | s |
+| \(r_{1,q}\), \(r_{2,q}^*\) | relaxivities of the agent in compartment \(q\) | 1/(mM s) |
+| \(\epsilon_q\), \(u_q\) | volume share and concentration of compartment \(q\) | 1, mM |
+| \(T_R\), \(T_E\), \(\alpha\) | repetition time, echo time, flip angle | s, s, rad |
+| \(\mathcal S\) | MRI signal | arbitrary |
+| \(\eta_q\) | CT attenuation per concentration | HU/mM |
+| **Result store** | | |
+| \(V_i\) | weight of voxel \(i\) in a pyramid: the volume of the quantity's compartment | um^3 |
+
+## Running a study and the tests
 
 A voxel study names a scene of `mesh.format` `voxels`: the vessel set (`path`), the box
 (`bounds_um`, a whole number of voxels along each axis), `voxel_um`, the terminal mode
 (`terminals`: `beads` or `trees`) and its radius (`bead_um` or `terminal_ball_um`), and whether
-the lumen is carved from the tissue (`carve_lumen`). The two studies of
-`testdata/studies/voxels` run set 10 in each mode:
+the lumen is carved from the tissue (`carve_lumen`). The study's `voxel.precision` (`single` by
+default, or `double`) sets the precision on a GPU; the CPU always computes in double. The two
+studies of `testdata/studies/voxels` run set 10 in each mode:
 
 ```bash
-slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out --device cpu
+slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
 ```
+
+`--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU,
+with one line on stderr that says why; `--device cpu` and `--device cuda` choose. An error of a
+solve on a device that opened fails the run. The summary records the device and the precision
+used ([voxel-summary/1](../../contracts.md#voxel-summary1)).
+
+The tests of the engine run with `cargo test -p voxel`. The tests of the GPU pass with a
+message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
+voxel --test perfusion_cuda` makes a missing device an error.
+
+| Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |
+| --- | --- | --- |
+| [Grid and geometry](geometry.md) | `src/grid.rs`, `src/clip.rs`, `src/graph.rs`, `src/fractions.rs` | `grid.rs`, `graph.rs`, `fractions.rs` |
+| [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
+| [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/` | `perfusion.rs`, `perfusion_cuda.rs` |
+| [Result store](store.md) | `src/store/`, `src/run.rs` | `store.rs` |
 
 ## The pages
 

@@ -4,10 +4,9 @@
 
     `result/3` is written today with the properties of a run (pressure, lumen and tissue
     fractions, bead tags), the vessel pieces with their flows and the totals
-    (`crates/voxel/src/store/`). Fields over time follow with the transport (plan 1, Task 12),
-    the MRI and CT volumes with the observation (plan 3), and the 3D viewer that reads the
-    pyramids is plan 4. The contract itself, key by key, is on the page
-    [Contracts](../../contracts.md#result3).
+    (`crates/voxel/src/store/`). The fields over time follow with the transport, the MRI and CT
+    volumes with the observation operators, and a 3D viewer that reads the pyramids after them.
+    The contract itself, key by key, is on the page [Contracts](../../contracts.md#result3).
 
 A voxel run writes `<out>/result.zarr` and `<out>/summary.json`. One field at one time is large
 (about 6 GB in single precision for a liver at 20 um), so neither the writer nor a reader holds a
@@ -23,10 +22,11 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
 - the root attributes `slidesim` hold the contract (`result/3`), the grid (`min_um`, `voxel_um`,
   `dims`), the output times and the names of the fields and properties;
 - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (axes `z, y, x`) are OME-Zarr
-  multiscale images: level \(k\) is the array `<k>` of `float32` with fill value NaN, and its
-  coordinate transformations are the scale \(2^k h\) and the translation
-  \(\mathbf{x}_{\min} + 2^{k} h / 2\) per space axis (the centre of its first voxel), with time in
-  seconds where the output times are uniform;
+  multiscale images: level \(\ell\) is the array named by its number (`0`, `1`, ...), of `float32` with fill
+  value NaN, and its coordinate transformations are the scale \(2^\ell h\) and the translation
+  \(\mathbf{x}_{\min} + 2^{\ell} h / 2\) per space axis (the centre of its first voxel); the time
+  axis is in seconds with the output times' step where the times are uniform, and otherwise the
+  index of the output time (scale 1, translation 0);
 - `vessels/` holds the pieces of the trees' graph (end points, radius, tree, flow) for a viewer's
   tubes, `totals/` the time courses (amounts, flows, balance residual).
 
@@ -41,31 +41,34 @@ into chunks of 64³ voxels (one time each), grouped into shards of up to 4 chunk
 file each.</figcaption>
 </figure>
 
-Level 0 is the voxel grid; level \(k + 1\) halves each axis of level \(k\), rounding up, until a
-level fits one chunk. A coarse voxel holds the weighted mean of the values of level 0 in its
-block,
+Level 0 is the voxel grid; level \(\ell + 1\) halves each axis of level \(\ell\), rounding up,
+until a level fits one chunk. A coarse voxel holds the weighted mean of the values \(u_i\) of the
+voxels \(i\) of level 0 in its block \(B\),
 
 \[
-\bar u_B = \frac{\sum_{i \in B} w_i\, u_i}{\sum_{i \in B} w_i},
+\bar u_B = \frac{\sum_{i \in B} V_i\, u_i}{\sum_{i \in B} V_i},
 \]
 
 NaN where the weights sum to 0, the voxels whose value is NaN left out. Each level is made from
 the one before with the summed weights, which gives the same mean as summing over level 0
-directly, in double precision and in a fixed order. The weight is the compartment volume of the
-quantity: for the concentration of the blood the blood volume \(\phi\, \theta\, h^3\), so a
-coarse value is the concentration of the blood in that block and the amount is preserved across
-levels; the properties (pressure, fractions) take the plain mean. The MRI signal and the HU will
-take the plain mean as well, so that a coarser MRI level is the MRI at a coarser resolution.
+directly, in double precision and in a fixed order. The weight \(V_i\) is the volume of the
+quantity's compartment in voxel \(i\): for the concentration of the blood the blood volume
+\(\phi\, \theta_i\, h^3\), so a coarse value is the concentration of the blood in that block and
+the amount is preserved across levels; the properties (pressure, fractions) take the plain mean.
+The MRI signal and the HU will take the plain mean as well, so that a coarser MRI level is the
+MRI at a coarser resolution.
 
 ## Chunks and shards
 
-Each level is stored in chunks of \(64^3\) voxels at one time, compressed with zstd, the unit a
-reader fetches (one brick of the 3D viewer). Millions of chunk files would overwhelm a file
+Each level is stored in chunks of \(64^3\) voxels at one time, the unit a reader fetches (one
+brick of the 3D viewer). A chunk is encoded by the `bytes` codec in little endian and
+compressed with zstd at level 3. Millions of chunk files would overwhelm a file
 system, so the chunks are grouped into shards with the sharding codec of Zarr v3 ([Zarr v3
-sharding codec](#references)): one file per shard, with an index of its chunks. A shard holds
-up to 4 chunks along each space axis, 256 voxels, or the whole chunks its level needs where it
-is smaller, \(\min(256, \lceil n / 64 \rceil \cdot 64)\) voxels along an axis of \(n\) voxels;
-the coarse levels so do not pad their shards far past their extent. Chunks of NaN alone are not
+sharding codec](#references)): one file per shard, with the chunks in C order and an index of
+their offsets at its end, protected by a crc32c checksum. A shard holds up to 4 chunks along
+each space axis, 256 voxels, or the whole chunks its level needs where it is smaller,
+\(\min(256, \lceil n / 64 \rceil \cdot 64)\) voxels along an axis of \(n\) voxels, so the
+shards of a small coarse level do not reach far past its extent. Chunks of NaN alone are not
 stored. Each level carries its range (`[min, max]` per output time for a field), which gives a
 viewer the colour range of all times without reading the data. The writer holds at most the
 level it writes and the one before it, encodes the chunks in parallel and writes them in a fixed
@@ -78,7 +81,7 @@ at 400 um (250 x 250 x 50 voxels) 12 MB.
 
 !!! info "Planned"
 
-    The 3D viewer of `result/3` is plan 4 of the first project.
+    A 3D viewer of `result/3` is planned after the transport and the observation operators.
 
 A viewer opens a store as it opens an OME-Zarr slide and reads chunks as bricks. Per frame it
 picks for each visible region the level whose voxel projects to about one screen pixel, requests
