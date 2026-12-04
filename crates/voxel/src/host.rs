@@ -31,7 +31,8 @@ pub fn host_bytes(voxels: u64, device: &Device) -> u64 {
 /// The host memory in bytes this process may still take: the kernel's estimate of the memory
 /// available without swapping (`MemAvailable` of `/proc/meminfo`), and below it the room left
 /// under the memory limit of the process's cgroup and of each of its ancestors (cgroup v2,
-/// `memory.max` less `memory.current`). `None` where the host tells neither (not Linux).
+/// `memory.max` less `memory.current`, the reclaimable page cache counted as room). `None` where
+/// the host tells neither (not Linux).
 pub fn available_host_memory() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
     let available = meminfo.as_deref().and_then(mem_available);
@@ -59,8 +60,23 @@ fn cgroup_dir(cgroup: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path.trim().trim_start_matches('/')))
 }
 
+/// The page cache of the text of a cgroup's `memory.stat` the kernel reclaims under the limit, in
+/// bytes: `active_file` and `inactive_file`, the file pages on the LRU lists (dirty ones after
+/// their writeback; active ones demoted first). Not `file`, which counts shared memory (tmpfs)
+/// too, which stays without swap. 0 where neither is there.
+fn reclaimable(stat: &str) -> u64 {
+    (stat.lines())
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(key, _)| matches!(*key, "active_file" | "inactive_file"))
+        .filter_map(|(_, value)| value.trim().parse::<u64>().ok())
+        .fold(0u64, u64::saturating_add)
+}
+
 /// The least room under a memory limit of the cgroup `dir` of the hierarchy at `root` and of its
-/// ancestors: `memory.max` less `memory.current` of each that has a limit (`max` is none).
+/// ancestors: `memory.max` less `memory.current` of each that has a limit (`max` is none), the
+/// page cache it can reclaim ([`reclaimable`] of its `memory.stat`) counted as room, so a warm
+/// cache does not refuse a run that fits: the room is the most a run can get, and the check
+/// refuses only what surely does not fit.
 fn cgroup_room(root: &Path, dir: &Path) -> Option<u64> {
     let read = |at: &Path, name: &str| -> Option<u64> {
         std::fs::read_to_string(at.join(name))
@@ -72,7 +88,9 @@ fn cgroup_room(root: &Path, dir: &Path) -> Option<u64> {
     let mut room: Option<u64> = None;
     for at in dir.ancestors().map(|d| root.join(d)) {
         if let (Some(max), Some(current)) = (read(&at, "memory.max"), read(&at, "memory.current")) {
-            let here = max.saturating_sub(current);
+            let cache = (std::fs::read_to_string(at.join("memory.stat")).ok())
+                .map_or(0, |stat| reclaimable(&stat));
+            let here = max.saturating_sub(current.saturating_sub(cache));
             room = Some(room.map_or(here, |r| r.min(here)));
         }
     }
@@ -133,8 +151,13 @@ mod tests {
         );
         assert_eq!(cgroup_dir("1:cpu:/x\n"), None);
 
+        let stat = "anon 100\nfile 900\nactive_file 300\ninactive_file 500\nshmem 100\n";
+        assert_eq!(reclaimable(stat), 800);
+        assert_eq!(reclaimable("anon 100\n"), 0);
+
         // A limit of 10 GB with 4 used on the parent, 8 GB with 1 used on the leaf, none at the
-        // root: 6 GB of room.
+        // root: 6 GB of room; 2 GB of the parent's in its reclaimable page cache: 7 GB, the
+        // leaf's limit then binding.
         let root = std::env::temp_dir().join(format!("voxel-cgroup-{}", std::process::id()));
         let leaf = root.join("parent/leaf");
         std::fs::create_dir_all(&leaf).unwrap();
@@ -147,6 +170,13 @@ mod tests {
         assert_eq!(
             cgroup_room(&root, Path::new("parent/leaf")),
             Some(6_000_000_000)
+        );
+        let stat = "anon 2000000000\nfile 2000000000\nactive_file 500000000\n\
+                    inactive_file 1500000000\n";
+        std::fs::write(root.join("parent/memory.stat"), stat).unwrap();
+        assert_eq!(
+            cgroup_room(&root, Path::new("parent/leaf")),
+            Some(7_000_000_000)
         );
         std::fs::remove_dir_all(&root).unwrap();
 
