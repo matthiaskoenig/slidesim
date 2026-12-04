@@ -2,12 +2,15 @@
 //! ([`super::cpu`]), its tissue vectors on the device.
 //!
 //! The conjugate gradient runs in double: its vectors over the tissue are on the device, a value
-//! per cell of the multigrid's padded grid (the padding cells are no unknowns and stay 0), and
-//! its vectors over the trees' nodes on the host, as is the exact tree solve. Each operator
-//! application and each preconditioner application moves only the values at the wells' voxels
-//! between them. The preconditioner's V-cycle runs in the precision's `REAL` with the CPU's rules
-//! (`kernels/multigrid.cu`); in single precision the outer conjugate gradient, whose operator is
-//! that of the double precision problem, refines its result to the double precision tolerance.
+//! per voxel of the grid, as are the operator's diagonal and faces; its vectors over the trees'
+//! nodes are on the host, as is the exact tree solve. Each operator application and each
+//! preconditioner application moves only the values at the wells' voxels between them. The
+//! preconditioner's V-cycle runs in the precision's `REAL` with the CPU's rules
+//! (`kernels/multigrid.cu`): the finest level's smoother and residual read the operator's double
+//! coefficients ([`Coeffs::Fine`]), held once on the device in either precision, the coarse
+//! levels their own in `REAL` ([`Coeffs::Coarse`]). In single precision the outer conjugate
+//! gradient, whose operator is that of the double precision problem, refines the V-cycle's
+//! result to the double precision tolerance.
 //!
 //! Every reduction on the device has a fixed shape (`kernels/vector.cu`) and every other kernel
 //! writes each value from the same reads, so the solve is the same bit for bit on every run of
@@ -20,8 +23,11 @@ use super::cpu::{self, MAX_ITERATIONS, Nodes, Pair, Rows, STAGNATION_FACTOR, STA
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue};
-use crate::cuda::memory::{Buffer, DOT_BLOCKS, perfusion_bytes};
-use crate::cuda::{CudaDevice, check_launch_dims, cuda_error, grid3, linear};
+use crate::cuda::memory::{Buffer, perfusion_bytes};
+use crate::cuda::{
+    COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, check_launch_dims, cuda_error, grid3,
+    linear,
+};
 use crate::{PerfusionProblem, Precision, VoxelError};
 
 /// The source of the conjugate gradient's double precision vectors and operator.
@@ -29,12 +35,6 @@ const VECTOR: &str = include_str!("../../kernels/vector.cu");
 
 /// The source of the multigrid, compiled per precision.
 const MULTIGRID: &str = include_str!("../../kernels/multigrid.cu");
-
-/// The threads of a block of the dot product's first pass (`DOT_THREADS` of `vector.cu`).
-const DOT_THREADS: u32 = 256;
-
-/// The threads of the coarsest level's block (`COARSEST_THREADS` of `multigrid.cu`).
-const COARSEST_THREADS: u32 = 512;
 
 /// The threads of a block of the kernels over a vector.
 const BLOCK: u32 = 256;
@@ -66,6 +66,33 @@ macro_rules! launch {
     }};
 }
 
+/// Launches the variant of the kernels `$variants` for the coefficients `$coeffs` of a level,
+/// with the arguments `$pre`, then the coefficients (the diagonal and the three faces), then
+/// `$post`.
+macro_rules! launch_on {
+    ($device:expr, $coeffs:expr, $variants:expr, $cfg:expr, [$($pre:expr),*], [$($post:expr),*]) => {
+        match $coeffs {
+            Coeffs::Fine(c) => launch!(
+                $device, $variants.fine, $cfg, $($pre,)* &c.diag.slice, &c.face[0].slice,
+                &c.face[1].slice, &c.face[2].slice, $($post),*
+            ),
+            Coeffs::Coarse(c) => launch!(
+                $device, $variants.coarse, $cfg, $($pre,)* &c.diag.slice, &c.face[0].slice,
+                &c.face[1].slice, &c.face[2].slice, $($post),*
+            ),
+        }
+    };
+}
+
+/// The two variants of a multigrid kernel: for the finest level, whose coefficients are the
+/// operator's in double, and for a coarse level, whose coefficients are `REAL`.
+struct Variants {
+    /// `<name>_fine`.
+    fine: CudaFunction,
+    /// `<name>`.
+    coarse: CudaFunction,
+}
+
 /// The kernels of the solve.
 struct Kernels {
     /// `vector.cu`: the operator.
@@ -78,22 +105,14 @@ struct Kernels {
     dot_partial: CudaFunction,
     /// The dot product's second pass.
     dot_final: CudaFunction,
-    /// The values at the wells' cells.
+    /// The values at the wells' voxels.
     gather: CudaFunction,
-    /// The wells' values taken from their cells.
+    /// The wells' values taken from their voxels.
     scatter_sub: CudaFunction,
-    /// A grid's values into the padded grid.
-    pad: CudaFunction,
-    /// The padded grid's values into the grid.
-    unpad: CudaFunction,
     /// The operator's faces closed between unknowns and others.
-    mask_faces_f64: CudaFunction,
-    /// `multigrid.cu`: a grid's values into the padded finest level.
-    pad_real: CudaFunction,
-    /// A level's faces closed between unknowns and others.
     mask_faces: CudaFunction,
-    /// The faces, held faces and wells of a coarse level.
-    coarsen: CudaFunction,
+    /// `multigrid.cu`: the faces, held faces and wells of a coarse level.
+    coarsen: Variants,
     /// The diagonal of a coarse level.
     coarse_diag: CudaFunction,
     /// The finest level's right-hand side.
@@ -103,13 +122,13 @@ struct Kernels {
     /// The finest level's iterate out.
     store_x: CudaFunction,
     /// A red-black half sweep.
-    half_sweep: CudaFunction,
+    half_sweep: Variants,
     /// The residual restricted to the coarser level.
-    residual_restrict: CudaFunction,
+    residual_restrict: Variants,
     /// The coarse correction.
-    prolong: CudaFunction,
+    prolong: Variants,
     /// The coarsest level's solve.
-    coarsest: CudaFunction,
+    coarsest: Variants,
 }
 
 impl Kernels {
@@ -117,6 +136,12 @@ impl Kernels {
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
         let vector = device.module("vector", VECTOR, Precision::Double)?;
         let multigrid = device.module("multigrid", MULTIGRID, precision)?;
+        let variants = |name: &str| -> Result<Variants, VoxelError> {
+            Ok(Variants {
+                fine: multigrid.function(&format!("{name}_fine"))?,
+                coarse: multigrid.function(name)?,
+            })
+        };
         Ok(Kernels {
             apply: vector.function("apply")?,
             axpy: vector.function("axpy")?,
@@ -125,35 +150,67 @@ impl Kernels {
             dot_final: vector.function("dot_final")?,
             gather: vector.function("gather")?,
             scatter_sub: vector.function("scatter_sub")?,
-            pad: vector.function("pad")?,
-            unpad: vector.function("unpad")?,
-            mask_faces_f64: vector.function("mask_faces_f64")?,
-            pad_real: multigrid.function("pad_real")?,
-            mask_faces: multigrid.function("mask_faces")?,
-            coarsen: multigrid.function("coarsen")?,
+            mask_faces: vector.function("mask_faces")?,
+            coarsen: variants("coarsen")?,
             coarse_diag: multigrid.function("coarse_diag")?,
             load_b: multigrid.function("load_b")?,
             load_wells: multigrid.function("load_wells")?,
             store_x: multigrid.function("store_x")?,
-            half_sweep: multigrid.function("half_sweep")?,
-            residual_restrict: multigrid.function("residual_restrict")?,
-            prolong: multigrid.function("prolong")?,
-            coarsest: multigrid.function("coarsest")?,
+            half_sweep: variants("half_sweep")?,
+            residual_restrict: variants("residual_restrict")?,
+            prolong: variants("prolong")?,
+            coarsest: variants("coarsest")?,
         })
     }
 }
 
-/// A level of the multigrid on the device.
+/// The diagonal and the faces of the tissue block on a level, of the type `C`.
+struct Coefficients<C> {
+    /// The diagonal, 0 where the cell is no unknown.
+    diag: Buffer<C>,
+    /// The conductances to the neighbours along `+x`, `+y` and `+z`, 0 on the faces that do not
+    /// join two unknowns.
+    face: [Buffer<C>; 3],
+}
+
+impl<C: DeviceRepr + ValidAsZeroBits> Coefficients<C> {
+    /// The coefficients of `n` cells, every value 0.
+    fn zeros(device: &CudaDevice, n: usize) -> Result<Coefficients<C>, VoxelError> {
+        Ok(Coefficients {
+            diag: Buffer::zeros(device, n)?,
+            face: [
+                Buffer::zeros(device, n)?,
+                Buffer::zeros(device, n)?,
+                Buffer::zeros(device, n)?,
+            ],
+        })
+    }
+}
+
+/// The coefficients of a level, as its kernels take them: the finest level's are the operator's,
+/// in double, a coarse level's its own, in `REAL`.
+enum Coeffs<'a, R> {
+    /// The finest level's.
+    Fine(&'a Coefficients<f64>),
+    /// A coarse level's.
+    Coarse(&'a Coefficients<R>),
+}
+
+impl<R> Clone for Coeffs<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for Coeffs<'_, R> {}
+
+/// The iterate and the right-hand side of a level of the multigrid on the device.
 struct Level<R> {
     /// The cells along each axis.
     dims: [usize; 3],
-    /// The diagonal, 0 where the cell is no unknown.
-    diag: Buffer<R>,
-    /// The conductances to the neighbours along `+x`, `+y` and `+z`.
-    face: [Buffer<R>; 3],
-    /// The iterate; the held faces' conductances while the levels are built.
+    /// The iterate; the held faces' conductances while the coarse levels are built.
     x: Buffer<R>,
-    /// The right-hand side; the wells' conductances while the levels are built.
+    /// The right-hand side; the wells' conductances while the coarse levels are built.
     b: Buffer<R>,
 }
 
@@ -163,12 +220,6 @@ impl<R: Real> Level<R> {
         let n = dims.iter().product();
         Ok(Level {
             dims,
-            diag: Buffer::zeros(device, n)?,
-            face: [
-                Buffer::zeros(device, n)?,
-                Buffer::zeros(device, n)?,
-                Buffer::zeros(device, n)?,
-            ],
             x: Buffer::zeros(device, n)?,
             b: Buffer::zeros(device, n)?,
         })
@@ -182,7 +233,7 @@ fn dims32(dims: [usize; 3]) -> [u32; 3] {
 
 /// The wells' voxels on the device and their couplings to the nodes on the host.
 struct Wells {
-    /// The cell of the padded grid of each voxel any well reaches, each once, by voxel.
+    /// Each voxel any well reaches, once, in the order of the voxels.
     cells: Buffer<u32>,
     /// A value per cell of `cells`, to and from the host.
     values: Buffer<f64>,
@@ -197,13 +248,8 @@ struct Wells {
 }
 
 impl Wells {
-    /// The wells of `problem` on `device`, `None` where it has none; `padded` the cells of the
-    /// finest level along x and y.
-    fn new(
-        problem: &PerfusionProblem,
-        device: &CudaDevice,
-        padded: [usize; 3],
-    ) -> Result<Option<Wells>, VoxelError> {
+    /// The wells of `problem` on `device`, `None` where it has none.
+    fn new(problem: &PerfusionProblem, device: &CudaDevice) -> Result<Option<Wells>, VoxelError> {
         if problem.wells.is_empty() {
             return Ok(None);
         }
@@ -220,23 +266,8 @@ impl Wells {
             (positions.iter().zip(&well.g)).map(move |(&m, &g)| (m, well.node, g))
         });
         let rows = Rows::new(voxels.len(), couplings);
-        let grid = &problem.grid;
-        let limit = u64::from(u32::MAX) + 1;
-        let count = padded.iter().map(|&n| n as u64).product::<u64>();
-        if count > limit {
-            // The kernels index the wells' cells with 32 bits.
-            return Err(VoxelError::Capacity {
-                what: "cells of the padded grid with wells",
-                count,
-                limit,
-            });
-        }
-        let cells: Vec<u32> = (voxels.iter())
-            .map(|&v| {
-                let [i, j, k] = grid.ijk(v as usize);
-                (i + padded[0] * (j + padded[1] * k)) as u32
-            })
-            .collect();
+        // The voxels' indices are 32-bit: a well's voxel indexes the grid as on the CPU.
+        let cells = voxels;
         let mut on_device = Buffer::zeros(device, cells.len())?;
         (device.stream().memcpy_htod(&cells, &mut on_device.slice))
             .map_err(|e| cuda_error("the wells' cells", e))?;
@@ -306,7 +337,7 @@ const R0: usize = 1;
 const Z0: usize = 2;
 /// The search direction.
 const P: usize = 3;
-/// The operator times the search direction, and a staging area.
+/// The operator times the search direction.
 const Q: usize = 4;
 /// The right-hand side.
 const B: usize = 5;
@@ -337,11 +368,12 @@ struct Gpu<'a, R> {
     nodes: Nodes,
     /// The trees' exact solve.
     tree: TreeSolver,
+    /// The operator's diagonal and faces in double: the finest level's coefficients.
+    op: Coefficients<f64>,
     /// The multigrid's levels, the finest first.
     levels: Vec<Level<R>>,
-    /// The operator's diagonal and faces in double, in single precision; in double the finest
-    /// level's.
-    op: Option<[Buffer<f64>; 4]>,
+    /// The coefficients of the coarse levels, those of `levels[1..]`.
+    coarse: Vec<Coefficients<R>>,
     /// The vectors' tissue parts, by slot.
     t: [Buffer<f64>; 6],
     /// The vectors' node parts, by slot.
@@ -375,11 +407,24 @@ pub(crate) fn solve(
 ) -> Result<PerfusionSolution, VoxelError> {
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
     device.ensure_fits(perfusion_bytes(problem.grid.dims, wells, precision))?;
-    check_launch_dims(level_dims(problem.grid.dims)[0])?;
-    match precision {
-        Precision::Single => Gpu::<f32>::new(problem, device)?.solve(rtol),
-        Precision::Double => Gpu::<f64>::new(problem, device)?.solve(rtol),
-    }
+    check_launch_dims(problem.grid.dims)?;
+    let solution = match precision {
+        Precision::Single => Gpu::<f32>::new(problem, device).and_then(|gpu| gpu.solve(rtol)),
+        Precision::Double => Gpu::<f64>::new(problem, device).and_then(|gpu| gpu.solve(rtol)),
+    };
+    // The buffers are freed into the driver's stream-ordered pool, which gives the memory back to
+    // the device at the next synchronization: now, so the memory is free again once the solve
+    // returns.
+    let freed = device.synchronize();
+    let solution = solution?;
+    freed?;
+    Ok(solution)
+}
+
+/// `values` into `buffer` on `device`, as long as each other.
+fn upload(device: &CudaDevice, values: &[f64], buffer: &mut Buffer<f64>) -> Result<(), VoxelError> {
+    (device.stream().memcpy_htod(values, &mut buffer.slice))
+        .map_err(|e| cuda_error("the problem's values to the device", e))
 }
 
 impl<'a, R: Real> Gpu<'a, R> {
@@ -389,19 +434,18 @@ impl<'a, R: Real> Gpu<'a, R> {
         let mut tissue = Tissue::new(problem, cpu::well_diagonal(problem));
         let nodes = Nodes::new(problem);
         let k = Kernels::load(device, R::PRECISION)?;
-        let dims = problem.grid.dims;
-        let all = level_dims(dims);
-        let n0: usize = all[0].iter().product();
-        let zeros = || Buffer::<f64>::zeros(device, n0);
+        let all = level_dims(problem.grid.dims);
+        let voxels = problem.grid.len();
+        let zeros = || Buffer::<f64>::zeros(device, voxels);
         let t = [zeros()?, zeros()?, zeros()?, zeros()?, zeros()?, zeros()?];
+        let op = Coefficients::zeros(device, voxels)?;
         let levels = (all.iter())
             .map(|&d| Level::zeros(device, d))
             .collect::<Result<Vec<_>, _>>()?;
-        let op = match R::PRECISION {
-            Precision::Single => Some([zeros()?, zeros()?, zeros()?, zeros()?]),
-            Precision::Double => None,
-        };
-        let wells = Wells::new(problem, device, all[0])?;
+        let coarse = (all[1..].iter())
+            .map(|d| Coefficients::zeros(device, d.iter().product()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let wells = Wells::new(problem, device)?;
         let nodes_len = problem.graph.nodes.len();
         let mut gpu = Gpu {
             problem,
@@ -415,18 +459,22 @@ impl<'a, R: Real> Gpu<'a, R> {
             },
             nodes,
             tree,
-            levels,
             op,
+            levels,
+            coarse,
             t,
             n: std::array::from_fn(|_| vec![0.0; nodes_len]),
             wells,
-            partial: Buffer::zeros(device, DOT_BLOCKS)?,
+            partial: Buffer::zeros(device, DOT_BLOCKS as usize)?,
             out: Buffer::zeros(device, 1)?,
             rhs_n: vec![0.0; nodes_len],
             first_n: vec![0.0; nodes_len],
         };
         gpu.build(&tissue)?;
         gpu.n[B].copy_from_slice(&gpu.nodes.rhs);
+        // The solve holds all its buffers now: what the driver has left.
+        device.synchronize()?;
+        device.note_free_memory()?;
         // Only the multigrid's build reads the parts of the diagonal.
         tissue.held = Vec::new();
         tissue.well = Vec::new();
@@ -434,142 +482,98 @@ impl<'a, R: Real> Gpu<'a, R> {
         Ok(gpu)
     }
 
-    /// The finest level from the tissue block `tissue` and the faces of the problem, the
-    /// coarser levels from it, the operator's arrays in single precision, and the right-hand
-    /// side into slot `B`. The voxels' values pass through slot `Q`, left at 0.
+    /// The operator's coefficients from the tissue block `tissue` and the faces of the problem,
+    /// the coarse levels from them, and the right-hand side into slot `B`. The finest level's
+    /// held faces and wells pass through the slots `R0` and `Z0`, left at 0.
     fn build(&mut self, tissue: &Tissue) -> Result<(), VoxelError> {
         let device = self.device;
         let k = &self.k;
-        let [nx, ny, nz] = dims32(self.problem.grid.dims);
-        let voxels = grid3(self.problem.grid.dims, false);
-        let [px, py, pz] = dims32(self.levels[0].dims);
-        let cells = grid3(self.levels[0].dims, false);
-
-        stage(device, &mut self.t[Q], &tissue.diag)?;
-        let (staged, level) = (&self.t[Q].slice, &mut self.levels[0]);
-        launch!(
-            device,
-            k.pad_real,
-            voxels,
-            &nx,
-            &ny,
-            &nz,
-            &px,
-            &py,
-            staged,
-            &mut level.diag.slice
-        )?;
-        if let Some(op) = &mut self.op {
-            launch!(
-                device,
-                k.pad,
-                voxels,
-                &nx,
-                &ny,
-                &nz,
-                &px,
-                &py,
-                staged,
-                &mut op[0].slice
-            )?;
-        }
-        stage(device, &mut self.t[Q], &tissue.held)?;
-        let (staged, level) = (&self.t[Q].slice, &mut self.levels[0]);
-        launch!(
-            device,
-            k.pad_real,
-            voxels,
-            &nx,
-            &ny,
-            &nz,
-            &px,
-            &py,
-            staged,
-            &mut level.x.slice
-        )?;
-        if !tissue.well.is_empty() {
-            stage(device, &mut self.t[Q], &tissue.well)?;
-            let (staged, level) = (&self.t[Q].slice, &mut self.levels[0]);
-            launch!(
-                device,
-                k.pad_real,
-                voxels,
-                &nx,
-                &ny,
-                &nz,
-                &px,
-                &py,
-                staged,
-                &mut level.b.slice
-            )?;
-        }
+        let dims = self.problem.grid.dims;
+        let [nx, ny, nz] = dims32(dims);
+        let voxels = grid3(dims, false);
+        upload(device, &tissue.diag, &mut self.op.diag)?;
         for d in 0..3 {
-            stage(device, &mut self.t[Q], &self.problem.face_g[d])?;
-            let (staged, level) = (&self.t[Q].slice, &mut self.levels[0]);
-            let face = &mut level.face[d].slice;
-            launch!(
-                device, k.pad_real, voxels, &nx, &ny, &nz, &px, &py, staged, &mut *face
-            )?;
+            upload(device, &self.problem.face_g[d], &mut self.op.face[d])?;
             let axis = d as u32;
-            let diag = &level.diag.slice;
+            let (diag, face) = (&self.op.diag.slice, &mut self.op.face[d].slice);
             launch!(
                 device,
                 k.mask_faces,
-                cells,
-                &px,
-                &py,
-                &pz,
+                voxels,
+                &nx,
+                &ny,
+                &nz,
                 &axis,
                 diag,
                 face
             )?;
-            if let Some(op) = &mut self.op {
-                let [diag, faces @ ..] = op;
-                let face = &mut faces[d].slice;
-                launch!(
-                    device, k.pad, voxels, &nx, &ny, &nz, &px, &py, staged, &mut *face
-                )?;
-                launch!(
-                    device,
-                    k.mask_faces_f64,
-                    cells,
-                    &px,
-                    &py,
-                    &pz,
-                    &axis,
-                    &diag.slice,
-                    face
-                )?;
-            }
+        }
+        upload(device, &tissue.held, &mut self.t[R0])?;
+        if !tissue.well.is_empty() {
+            upload(device, &tissue.well, &mut self.t[Z0])?;
         }
         for l in 1..self.levels.len() {
-            let (finer, coarser) = self.levels.split_at_mut(l);
-            let (fine, coarse) = (&finer[l - 1], &mut coarser[0]);
             // The bead voxels are cells of the finest level, beside the free voxels; on the
             // coarser levels the held faces lie inside the cells and scale as the faces.
             let held_scale: f64 = if l == 1 { 1.0 } else { 0.5 };
-            let [cx, cy, cz] = dims32(coarse.dims);
-            let cfg = grid3(coarse.dims, false);
-            let [c0, c1, c2] = &mut coarse.face;
-            launch!(
-                device,
-                k.coarsen,
-                cfg,
-                &cx,
-                &cy,
-                &cz,
-                &held_scale,
-                &fine.face[0].slice,
-                &fine.face[1].slice,
-                &fine.face[2].slice,
-                &fine.x.slice,
-                &fine.b.slice,
-                &mut c0.slice,
-                &mut c1.slice,
-                &mut c2.slice,
-                &mut coarse.x.slice,
-                &mut coarse.b.slice,
-            )?;
+            let (finer, coarser) = self.levels.split_at_mut(l);
+            let (fine, level) = (&finer[l - 1], &mut coarser[0]);
+            let [fx, fy, fz] = dims32(fine.dims);
+            let [cx, cy, cz] = dims32(level.dims);
+            let cfg = grid3(level.dims, false);
+            let (done, rest) = self.coarse.split_at_mut(l - 1);
+            let into = &mut rest[0];
+            let [c0, c1, c2] = &mut into.face;
+            let (out_x, out_b) = (&mut level.x.slice, &mut level.b.slice);
+            if l == 1 {
+                let f = &self.op.face;
+                launch!(
+                    device,
+                    k.coarsen.fine,
+                    cfg,
+                    &fx,
+                    &fy,
+                    &fz,
+                    &cx,
+                    &cy,
+                    &cz,
+                    &held_scale,
+                    &f[0].slice,
+                    &f[1].slice,
+                    &f[2].slice,
+                    &self.t[R0].slice,
+                    &self.t[Z0].slice,
+                    &mut c0.slice,
+                    &mut c1.slice,
+                    &mut c2.slice,
+                    &mut *out_x,
+                    &mut *out_b,
+                )?;
+            } else {
+                let f = &done[l - 2].face;
+                launch!(
+                    device,
+                    k.coarsen.coarse,
+                    cfg,
+                    &fx,
+                    &fy,
+                    &fz,
+                    &cx,
+                    &cy,
+                    &cz,
+                    &held_scale,
+                    &f[0].slice,
+                    &f[1].slice,
+                    &f[2].slice,
+                    &fine.x.slice,
+                    &fine.b.slice,
+                    &mut c0.slice,
+                    &mut c1.slice,
+                    &mut c2.slice,
+                    &mut *out_x,
+                    &mut *out_b,
+                )?;
+            }
             launch!(
                 device,
                 k.coarse_diag,
@@ -580,30 +584,18 @@ impl<'a, R: Real> Gpu<'a, R> {
                 &c0.slice,
                 &c1.slice,
                 &c2.slice,
-                &coarse.x.slice,
-                &coarse.b.slice,
-                &mut coarse.diag.slice,
+                &*out_x,
+                &*out_b,
+                &mut into.diag.slice,
             )?;
         }
         for level in &mut self.levels {
             level.x.zero()?;
             level.b.zero()?;
         }
-        stage(device, &mut self.t[Q], &tissue.rhs)?;
-        let (staged, b) = two(&mut self.t, Q, B);
-        launch!(
-            device,
-            k.pad,
-            voxels,
-            &nx,
-            &ny,
-            &nz,
-            &px,
-            &py,
-            &staged.slice,
-            &mut b.slice
-        )?;
-        self.t[Q].zero()
+        self.t[R0].zero()?;
+        self.t[Z0].zero()?;
+        upload(device, &tissue.rhs, &mut self.t[B])
     }
 
     /// The dot product of the vectors in slots `a` and `b`: the tissue's part on the device,
@@ -612,7 +604,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         let device = self.device;
         let n = self.t[a].slice.len() as u64;
         let first = LaunchConfig {
-            grid_dim: (DOT_BLOCKS as u32, 1, 1),
+            grid_dim: (DOT_BLOCKS, 1, 1),
             block_dim: (DOT_THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
@@ -628,7 +620,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         )?;
         let last = LaunchConfig {
             grid_dim: (1, 1, 1),
-            block_dim: (DOT_BLOCKS as u32, 1, 1),
+            block_dim: (DOT_BLOCKS, 1, 1),
             shared_mem_bytes: 0,
         };
         launch!(
@@ -699,44 +691,24 @@ impl<'a, R: Real> Gpu<'a, R> {
         if let Some(wells) = &mut self.wells {
             wells.upload_from_nodes(device, &self.n[x])?;
         }
-        let [px, py, pz] = dims32(self.levels[0].dims);
-        let cfg = grid3(self.levels[0].dims, false);
+        let dims = self.problem.grid.dims;
+        let [nx, ny, nz] = dims32(dims);
         let (tx, ty) = two(&mut self.t, x, y);
-        let k = &self.k;
-        match &self.op {
-            Some([diag, f0, f1, f2]) => launch!(
-                device,
-                k.apply,
-                cfg,
-                &px,
-                &py,
-                &pz,
-                &diag.slice,
-                &f0.slice,
-                &f1.slice,
-                &f2.slice,
-                &tx.slice,
-                &mut ty.slice,
-            )?,
-            // In double the finest level's coefficients are the operator's.
-            None => {
-                let level = &self.levels[0];
-                launch!(
-                    device,
-                    k.apply,
-                    cfg,
-                    &px,
-                    &py,
-                    &pz,
-                    &level.diag.slice,
-                    &level.face[0].slice,
-                    &level.face[1].slice,
-                    &level.face[2].slice,
-                    &tx.slice,
-                    &mut ty.slice,
-                )?
-            }
-        }
+        let (k, op) = (&self.k, &self.op);
+        launch!(
+            device,
+            k.apply,
+            grid3(dims, false),
+            &nx,
+            &ny,
+            &nz,
+            &op.diag.slice,
+            &op.face[0].slice,
+            &op.face[1].slice,
+            &op.face[2].slice,
+            &tx.slice,
+            &mut ty.slice,
+        )?;
         if let Some(wells) = &mut self.wells {
             let m = wells.count();
             let cfg = linear(m as usize, BLOCK);
@@ -772,15 +744,15 @@ impl<'a, R: Real> Gpu<'a, R> {
             self.rhs_n.copy_from_slice(&self.n[r]);
             self.tree.solve_in_place(&mut self.rhs_n, &mut self.first_n);
         }
-        let n0 = self.t[r].slice.len() as u64;
+        let n = self.t[r].slice.len() as u64;
         let k = &self.k;
         let level = &mut self.levels[0];
         let (tr, tz) = two(&mut self.t, r, z);
         launch!(
             device,
             k.load_b,
-            linear(n0 as usize, BLOCK),
-            &n0,
+            linear(n as usize, BLOCK),
+            &n,
             &tr.slice,
             &mut level.b.slice
         )?;
@@ -801,10 +773,10 @@ impl<'a, R: Real> Gpu<'a, R> {
             )?;
         }
         level.x.zero()?;
-        cycle(device, k, &mut self.levels)?;
+        cycle(device, k, &self.op, &self.coarse, &mut self.levels, 0)?;
         let level = &self.levels[0];
-        let cfg = linear(n0 as usize, BLOCK);
-        launch!(device, k.store_x, cfg, &n0, &level.x.slice, &mut tz.slice)?;
+        let cfg = linear(n as usize, BLOCK);
+        launch!(device, k.store_x, cfg, &n, &level.x.slice, &mut tz.slice)?;
         if has_nodes {
             self.rhs_n.copy_from_slice(&self.n[r]);
             if let Some(wells) = &mut self.wells {
@@ -824,31 +796,12 @@ impl<'a, R: Real> Gpu<'a, R> {
         Ok(())
     }
 
-    /// The pressures of slot `X` on the host, the voxels' in the grid's order. The tissue's
-    /// part passes through slot `Q`.
+    /// The pressures of slot `X` on the host, the voxels' in the grid's order.
     fn x_on_host(&mut self) -> Result<Pair, VoxelError> {
-        let device = self.device;
-        let [nx, ny, nz] = dims32(self.problem.grid.dims);
-        let [px, py, _] = dims32(self.levels[0].dims);
-        let cfg = grid3(self.problem.grid.dims, false);
-        let (x, q) = two(&mut self.t, X, Q);
-        launch!(
-            device,
-            self.k.unpad,
-            cfg,
-            &nx,
-            &ny,
-            &nz,
-            &px,
-            &py,
-            &x.slice,
-            &mut q.slice
-        )?;
         let mut t = vec![0.0; self.problem.grid.len()];
-        let head = self.t[Q].slice.slice(0..t.len());
-        (device.stream().memcpy_dtoh(&head, &mut t))
+        (self.device.stream().memcpy_dtoh(&self.t[X].slice, &mut t))
             .map_err(|e| cuda_error("the pressures from the device", e))?;
-        device.synchronize()?;
+        self.device.synchronize()?;
         Ok(Pair {
             t,
             n: self.n[X].clone(),
@@ -874,6 +827,13 @@ impl<'a, R: Real> Gpu<'a, R> {
     }
 
     /// The conjugate gradient of the CPU's solve ([`cpu::solve`]) on the device.
+    ///
+    /// As on the CPU, the imbalance is checked only where the true residual is within the
+    /// tolerance, and then on the host: each such check downloads the pressures of every voxel.
+    /// Where the imbalance is not yet within it, the recurrence's residual stays within it and
+    /// every later iteration checks again (a download and a pass over the voxels each), until
+    /// both hold; the iterations past the residual's convergence are few (the imbalance falls
+    /// with the residual).
     fn solve(mut self, rtol: f64) -> Result<PerfusionSolution, VoxelError> {
         let b_norm = self.dot(B, B)?.sqrt();
         let mut iterations = 0;
@@ -952,110 +912,108 @@ impl<'a, R: Real> Gpu<'a, R> {
     }
 }
 
-/// `values` (a value per voxel of the grid) into the first values of `staging` on `device`.
-fn stage(device: &CudaDevice, staging: &mut Buffer<f64>, values: &[f64]) -> Result<(), VoxelError> {
-    let mut head = staging.slice.slice_mut(0..values.len());
-    (device.stream().memcpy_htod(values, &mut head))
-        .map_err(|e| cuda_error("the problem's values to the device", e))
-}
-
-/// A red-black half sweep of colour `colour` on `level`.
+/// A red-black half sweep of colour `colour` on `level` of coefficients `coeffs`.
 fn half_sweep<R: Real>(
     device: &CudaDevice,
     k: &Kernels,
+    coeffs: Coeffs<R>,
     level: &mut Level<R>,
     colour: u32,
 ) -> Result<(), VoxelError> {
     let [nx, ny, nz] = dims32(level.dims);
     let cfg = grid3(level.dims, true);
-    launch!(
+    launch_on!(
         device,
+        coeffs,
         k.half_sweep,
         cfg,
-        &nx,
-        &ny,
-        &nz,
-        &colour,
-        &level.diag.slice,
-        &level.face[0].slice,
-        &level.face[1].slice,
-        &level.face[2].slice,
-        &level.b.slice,
-        &mut level.x.slice,
+        [&nx, &ny, &nz, &colour],
+        [&level.b.slice, &mut level.x.slice]
     )
 }
 
-/// The V-cycle of the first of `levels` on its right-hand side from its iterate, the coarser
-/// levels below it: the CPU's ([`super::multigrid::Multigrid`]).
+/// The V-cycle of the first of `levels`, level `l` of the multigrid, on its right-hand side from
+/// its iterate, the coarser levels below it: the CPU's ([`super::multigrid::Multigrid`]). `op`
+/// holds the finest level's coefficients and `coarse` those of the coarse levels.
 fn cycle<R: Real>(
     device: &CudaDevice,
     k: &Kernels,
+    op: &Coefficients<f64>,
+    coarse: &[Coefficients<R>],
     levels: &mut [Level<R>],
+    l: usize,
 ) -> Result<(), VoxelError> {
+    let coeffs = if l == 0 {
+        Coeffs::Fine(op)
+    } else {
+        Coeffs::Coarse(&coarse[l - 1])
+    };
     let (level, coarser) = levels.split_first_mut().expect("a level");
     let [nx, ny, nz] = dims32(level.dims);
-    let Some(coarse) = coarser.first_mut() else {
+    let Some(next) = coarser.first_mut() else {
         let half_sweeps = COARSEST_HALF_SWEEPS as u32;
         let cfg = LaunchConfig {
             grid_dim: (1, 1, 1),
             block_dim: (COARSEST_THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        return launch!(
+        return launch_on!(
             device,
+            coeffs,
             k.coarsest,
+            cfg,
+            [&nx, &ny, &nz, &half_sweeps],
+            [&level.b.slice, &mut level.x.slice]
+        );
+    };
+    for _ in 0..SMOOTHING_SWEEPS {
+        half_sweep(device, k, coeffs, level, 0)?;
+        half_sweep(device, k, coeffs, level, 1)?;
+    }
+    let [cx, cy, cz] = dims32(next.dims);
+    launch_on!(
+        device,
+        coeffs,
+        k.residual_restrict,
+        grid3(next.dims, false),
+        [&nx, &ny, &nz, &cx, &cy, &cz],
+        [&level.b.slice, &level.x.slice, &mut next.b.slice]
+    )?;
+    next.x.zero()?;
+    cycle(device, k, op, coarse, coarser, l + 1)?;
+    let next = &coarser[0];
+    let cfg = grid3(level.dims, false);
+    match coeffs {
+        Coeffs::Fine(c) => launch!(
+            device,
+            k.prolong.fine,
             cfg,
             &nx,
             &ny,
             &nz,
-            &half_sweeps,
-            &level.diag.slice,
-            &level.face[0].slice,
-            &level.face[1].slice,
-            &level.face[2].slice,
-            &level.b.slice,
+            &cx,
+            &cy,
+            &c.diag.slice,
+            &next.x.slice,
             &mut level.x.slice,
-        );
-    };
-    for _ in 0..SMOOTHING_SWEEPS {
-        half_sweep(device, k, level, 0)?;
-        half_sweep(device, k, level, 1)?;
+        )?,
+        Coeffs::Coarse(c) => launch!(
+            device,
+            k.prolong.coarse,
+            cfg,
+            &nx,
+            &ny,
+            &nz,
+            &cx,
+            &cy,
+            &c.diag.slice,
+            &next.x.slice,
+            &mut level.x.slice,
+        )?,
     }
-    let [cx, cy, cz] = dims32(coarse.dims);
-    launch!(
-        device,
-        k.residual_restrict,
-        grid3(coarse.dims, false),
-        &cx,
-        &cy,
-        &cz,
-        &level.diag.slice,
-        &level.face[0].slice,
-        &level.face[1].slice,
-        &level.face[2].slice,
-        &level.b.slice,
-        &level.x.slice,
-        &mut coarse.b.slice,
-    )?;
-    coarse.x.zero()?;
-    cycle(device, k, coarser)?;
-    let coarse = &coarser[0];
-    launch!(
-        device,
-        k.prolong,
-        grid3(level.dims, false),
-        &nx,
-        &ny,
-        &nz,
-        &cx,
-        &cy,
-        &level.diag.slice,
-        &coarse.x.slice,
-        &mut level.x.slice,
-    )?;
     for _ in 0..SMOOTHING_SWEEPS {
-        half_sweep(device, k, level, 1)?;
-        half_sweep(device, k, level, 0)?;
+        half_sweep(device, k, coeffs, level, 1)?;
+        half_sweep(device, k, coeffs, level, 0)?;
     }
     Ok(())
 }

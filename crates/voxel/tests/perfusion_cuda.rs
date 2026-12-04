@@ -219,30 +219,119 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
 }
 
 #[test]
-fn the_device_buffers_of_a_solve_stay_within_its_memory_estimate() {
+fn the_device_memory_of_a_solve_stays_within_its_estimate() {
+    // The estimate counts each buffer rounded up to 2 MiB, the driver's large page: it bounds
+    // both the bytes of the engine's buffers and what the driver takes from the free memory for
+    // them (its own rounding and allocations included). It reads the device's free memory, so it
+    // runs alone (.config/nextest.toml) on a GPU no other process uses.
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev.clone());
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
         let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
         for precision in [Precision::Single, Precision::Double] {
+            let what = format!("set 10 {mode}, {precision:?}");
+            // The kernels and the context's lazy allocations in place first.
+            solve(&format!("{what}, warm"), &problem, &gpu, precision);
+            let before = dev.free_memory().unwrap();
             dev.reset_peak_bytes();
-            solve(
-                &format!("set 10 {mode}, {precision:?}"),
-                &problem,
-                &gpu,
-                precision,
-            );
-            let (peak, estimate) = (
-                dev.peak_bytes(),
-                perfusion_bytes(problem.grid.dims, wells, precision),
-            );
+            solve(&what, &problem, &gpu, precision);
+            let peak = dev.peak_bytes();
+            let taken = before.saturating_sub(dev.lowest_free_memory().unwrap());
+            let estimate = perfusion_bytes(problem.grid.dims, wells, precision);
             eprintln!(
-                "set 10 {mode}, {precision:?}: {peak} bytes on the device, estimate {estimate}"
+                "{what}: buffers {peak} bytes, taken from the free memory {taken}, estimate \
+                 {estimate}"
             );
             assert!(peak > 0 && peak <= estimate, "{peak} against {estimate}");
+            assert!(
+                taken >= peak && taken <= estimate,
+                "{taken} against {estimate}"
+            );
             assert_eq!(dev.live_bytes(), 0, "every buffer is freed after the solve");
         }
+    }
+}
+
+#[test]
+fn single_precision_needs_less_device_memory_than_double() {
+    // Without a device: the bytes per voxel of grids of a flat, a long-and-flat, an odd cubic and
+    // a small shape, the multigrid unpadded. The 2 MiB granules dominate the small grid alone.
+    for dims in [
+        [500, 500, 65],
+        [1000, 1000, 129],
+        [513, 513, 513],
+        [100, 100, 20],
+    ] {
+        let voxels = dims.iter().product::<usize>() as f64;
+        let [single, double] = [Precision::Single, Precision::Double]
+            .map(|precision| perfusion_bytes(dims, 0, precision) as f64 / voxels);
+        eprintln!("{dims:?}: {single:.1} bytes per voxel in single, {double:.1} in double");
+        assert!(single <= double, "{dims:?}");
+        if voxels > 1e7 {
+            // 48 bytes of vectors and 32 of coefficients in double either way; the levels' REAL.
+            assert!(single < 0.9 * double, "{dims:?}: {single} against {double}");
+            assert!(double < 110.0, "{dims:?}: {double}");
+        }
+    }
+}
+
+/// A box of `dims` voxels of `voxel_um` of tissue alone, held at the voxels of `x = 0` (tag 1,
+/// `p_low`) and of the last `x` (tag 3, `p_high`): a Darcy problem with two Dirichlet faces.
+fn box_with_bead_faces(
+    dims: [usize; 3],
+    voxel_um: f64,
+    p_low: f64,
+    p_high: f64,
+) -> PerfusionProblem {
+    let upper = std::array::from_fn(|a| dims[a] as f64 * voxel_um);
+    let grid = Grid::new([[0.0; 3], upper], voxel_um).unwrap();
+    // The conductivity of set 10's tissue, 107.4 um^2 over 0.0024 Pa s, times the voxel.
+    let g = 107.4 / 0.0024 * voxel_um;
+    let face_g = std::array::from_fn(|d| {
+        (0..grid.len())
+            .map(|i| if grid.ijk(i)[d] + 1 < dims[d] { g } else { 0.0 })
+            .collect()
+    });
+    let bead_tag = (0..grid.len())
+        .map(|i| match grid.ijk(i)[0] {
+            0 => 1,
+            x if x + 1 == dims[0] => 3,
+            _ => 0,
+        })
+        .collect();
+    PerfusionProblem {
+        grid,
+        face_g,
+        bead_pa: [f64::NAN, p_low, f64::NAN, p_high],
+        bead_tag,
+        wells: Vec::new(),
+        graph: VesselGraph {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            roots: Vec::new(),
+            terminals: Vec::new(),
+        },
+        root_pa: Vec::new(),
+        fractions: Fractions {
+            lumen: vec![0.0; grid.len()],
+            tissue: vec![1.0; grid.len()],
+        },
+    }
+}
+
+#[test]
+fn a_grid_of_one_level_solves_on_the_gpu_as_on_the_cpu() {
+    // At most 8 voxels along each axis: the multigrid is its coarsest level alone, whose
+    // coefficients are the operator's.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = box_with_bead_faces([7, 5, 4], 100.0, 1000.0, 200.0);
+    let cpu = solve("7x5x4 box, CPU", &problem, &ONE, Precision::Double);
+    for (precision, rel) in [(Precision::Double, 1e-10), (Precision::Single, 1e-8)] {
+        let what = format!("7x5x4 box, {precision:?}");
+        let on_gpu = solve(&what, &problem, &gpu, precision);
+        assert_matches(&on_gpu, &cpu, rel, &what);
     }
 }
 
@@ -275,6 +364,7 @@ fn gpu_perfusion_timings_on_set_10() {
             Precision::Double,
         );
         for precision in [Precision::Double, Precision::Single] {
+            let before = dev.free_memory().unwrap();
             dev.reset_peak_bytes();
             let pool = ThreadPoolBuilder::new()
                 .num_threads(threads)
@@ -293,9 +383,10 @@ fn gpu_perfusion_timings_on_set_10() {
                 start.elapsed().as_secs_f64()
             );
             let tissue = max_relative_difference(&on_gpu.tissue_pa, &reference.tissue_pa, &what);
+            let taken = before.saturating_sub(dev.lowest_free_memory().unwrap());
             eprintln!(
-                "{what}, GPU {precision:?}: {} bytes on the device ({:.1} per voxel), estimate \
-                 {}, tissue pressures differ by {tissue:.3e}",
+                "{what}, GPU {precision:?}: buffers {} bytes ({:.1} per voxel), taken from the \
+                 free memory {taken}, estimate {}, tissue pressures differ by {tissue:.3e}",
                 dev.peak_bytes(),
                 dev.peak_bytes() as f64 / problem.grid.len() as f64,
                 perfusion_bytes(problem.grid.dims, wells, precision),

@@ -20,10 +20,34 @@ use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaStream, LaunchCo
 use cudarc::nvrtc::{CompileOptions, Ptx};
 use sha2::{Digest, Sha256};
 
+use crate::perfusion::multigrid::COARSEST;
 use crate::{Precision, VoxelError};
 
 /// The source of the definitions every kernel source starts with.
 pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");
+
+/// The threads of a block of the dot product's first pass.
+pub(crate) const DOT_THREADS: u32 = 256;
+
+/// The blocks of the dot product's first pass, and the threads of its second.
+pub(crate) const DOT_BLOCKS: u32 = 1024;
+
+/// The threads of the block of the multigrid's coarsest level, a thread per cell.
+pub(crate) const COARSEST_THREADS: u32 = 512;
+
+// The coarsest level has at most COARSEST cells along each axis, a thread each.
+const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
+
+/// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
+/// the launches agree and the constants enter the PTX cache's key.
+fn defines() -> [String; 4] {
+    [
+        format!("-DDOT_THREADS={DOT_THREADS}"),
+        format!("-DDOT_BLOCKS={DOT_BLOCKS}"),
+        format!("-DCOARSEST={COARSEST}"),
+        format!("-DCOARSEST_THREADS={COARSEST_THREADS}"),
+    ]
+}
 
 /// A GPU the engine runs on: the primary context of a CUDA device and a stream of it, the
 /// kernels compiled for it, and the bytes the engine's buffers hold on it. Clones share them.
@@ -52,6 +76,9 @@ struct Inner {
     /// The most bytes they held at once since the device was opened or
     /// [`CudaDevice::reset_peak_bytes`].
     peak: AtomicU64,
+    /// The least free memory the driver reported when a solve had allocated its buffers, since
+    /// the device was opened or [`CudaDevice::reset_peak_bytes`]; `u64::MAX` for none.
+    lowest_free: AtomicU64,
 }
 
 impl std::fmt::Debug for CudaDevice {
@@ -110,6 +137,7 @@ impl CudaDevice {
                 modules: Mutex::new(HashMap::new()),
                 live: AtomicU64::new(0),
                 peak: AtomicU64::new(0),
+                lowest_free: AtomicU64::new(u64::MAX),
             }),
         })
     }
@@ -166,9 +194,29 @@ impl CudaDevice {
         self.inner.peak.load(Ordering::SeqCst)
     }
 
-    /// Starts [`CudaDevice::peak_bytes`] again from the bytes held now.
+    /// Starts [`CudaDevice::peak_bytes`] again from the bytes held now, and
+    /// [`CudaDevice::lowest_free_memory`] from none.
     pub fn reset_peak_bytes(&self) {
         (self.inner.peak).store(self.live_bytes(), Ordering::SeqCst);
+        (self.inner.lowest_free).store(u64::MAX, Ordering::SeqCst);
+    }
+
+    /// The least free memory the driver reported once a solve had allocated all its buffers
+    /// (its peak), since the device was opened or [`CudaDevice::reset_peak_bytes`]; `None` where
+    /// no solve has run since. The free memory before the solve less this is what the solve
+    /// took from the device, the driver's rounding and its own allocations included.
+    pub fn lowest_free_memory(&self) -> Option<u64> {
+        let lowest = self.inner.lowest_free.load(Ordering::SeqCst);
+        (lowest != u64::MAX).then_some(lowest)
+    }
+
+    /// Records the free memory now in [`CudaDevice::lowest_free_memory`].
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver cannot tell it.
+    pub(crate) fn note_free_memory(&self) -> Result<(), VoxelError> {
+        let free = self.free_memory()?;
+        self.inner.lowest_free.fetch_min(free, Ordering::SeqCst);
+        Ok(())
     }
 
     /// The stream of the engine's copies and launches.
@@ -230,10 +278,9 @@ impl CudaDevice {
             Precision::Double => "double",
         };
         let arch = nvrtc_arch(self.inner.capability)?;
-        let options = vec![
-            format!("-DREAL={real}"),
-            format!("--gpu-architecture={arch}"),
-        ];
+        let mut options = vec![format!("-DREAL={real}")];
+        options.extend(defines());
+        options.push(format!("--gpu-architecture={arch}"));
         let full = format!("{COMMON}\n{source}");
         let (major, minor) = nvrtc_version()?;
         let mut hash = Sha256::new();
@@ -277,7 +324,7 @@ impl Module {
     /// The kernel `name` of the module.
     ///
     /// Errors: [`VoxelError::Cuda`] where the module has no such kernel.
-    pub(crate) fn function(&self, name: &str) -> Result<CudaFunction, VoxelError> {
+    pub fn function(&self, name: &str) -> Result<CudaFunction, VoxelError> {
         (self.module.load_function(name))
             .map_err(|e| cuda_error(&format!("no kernel {name} in {}", self.name), e))
     }
@@ -361,18 +408,20 @@ pub(crate) fn grid3(dims: [usize; 3], halve: bool) -> LaunchConfig {
     }
 }
 
-/// The most cells along y and z of a grid the 3D kernels run on (the launch's grid of blocks),
-/// and along x (an index of 32 bits).
+/// The most cells along y and z of a grid the 3D kernels run on (the launch's grid of blocks).
 const MOST_ALONG_YZ: usize = 65535;
 
 /// Checks that the 3D kernels can run on a grid of `dims` cells ([`grid3`]).
 ///
-/// Errors: [`VoxelError::Cuda`] naming the dims where y or z is past 65535 cells or x past
+/// Errors: [`VoxelError::Cuda`] naming x, y and z where y or z is past 65535 cells or x past
 /// `u32::MAX`.
 pub(crate) fn check_launch_dims(dims: [usize; 3]) -> Result<(), VoxelError> {
-    if dims[1] > MOST_ALONG_YZ || dims[2] > MOST_ALONG_YZ || dims[0] > u32::MAX as usize {
+    let [x, y, z] = dims;
+    if y > MOST_ALONG_YZ || z > MOST_ALONG_YZ || x > u32::MAX as usize {
         return Err(VoxelError::Cuda(format!(
-            "a grid of {dims:?} cells: the kernels take at most {MOST_ALONG_YZ} along y and z"
+            "a grid of x {x}, y {y} and z {z} cells: the kernels take at most {} along x and \
+             {MOST_ALONG_YZ} along y and z",
+            u32::MAX
         )));
     }
     Ok(())

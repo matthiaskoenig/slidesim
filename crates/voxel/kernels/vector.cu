@@ -1,16 +1,29 @@
 // The double precision vectors of the perfusion's conjugate gradient on the device, a value per
-// cell of the multigrid's padded grid: the operator of the tissue block, the vector updates, the
-// dot product and the moves of values between the grid and the wells' voxels.
+// voxel of the grid: the operator of the tissue block, the vector updates, the dot product and
+// the moves of values between the grid and the wells' voxels; compiled in double alone.
+//
+// The dot product has a fixed shape: DOT_BLOCKS blocks of DOT_THREADS threads, each thread
+// summing the entries i, i + DOT_BLOCKS * DOT_THREADS, ... in turn, then each block's sums in a
+// tree; the second pass adds the DOT_BLOCKS partial sums in a tree. The same shape on every
+// device and run: the same bits.
 
-// The fixed shape of the dot product's first pass: DOT_BLOCKS blocks of DOT_THREADS threads,
-// each thread summing the entries i, i + DOT_BLOCKS * DOT_THREADS, ... in turn, then each block's
-// sums in a tree; the second pass adds the DOT_BLOCKS partial sums in a tree. The same shape on
-// every device and run: the same bits. The engine's launches use these numbers.
-#define DOT_THREADS 256
-#define DOT_BLOCKS 1024
+// Closes the faces of the operator along axis `d` of a grid of nx by ny by nz voxels (a thread
+// per voxel, the 3D launch) that do not join two unknowns: a face to a voxel of no positive
+// diagonal, or on the upper side of the grid.
+extern "C" __global__ void mask_faces(u32 nx, u32 ny, u32 nz, u32 d, const double* diag,
+                                      double* face) {
+    const u64 i = row_thread();
+    if (i >= nx) return;
+    const u64 j = blockIdx.y, k = blockIdx.z;
+    const u64 at = cell(i, j, k, nx, ny);
+    const u64 ijk[3] = {i, j, k};
+    const u64 n[3] = {nx, ny, nz};
+    const u64 stride[3] = {1, (u64)nx, (u64)nx * ny};
+    if (ijk[d] + 1 >= n[d] || !(diag[at] > 0.0) || !(diag[at + stride[d]] > 0.0)) face[at] = 0.0;
+}
 
 // `y = A x` for the tissue block `A` (the diagonal `diag`, the faces `f0`, `f1`, `f2`): an
-// identity row where the cell is no unknown (diagonal 0).
+// identity row where the voxel is no unknown (no positive diagonal).
 extern "C" __global__ void apply(u32 nx, u32 ny, u32 nz, const double* diag, const double* f0,
                                  const double* f1, const double* f2, const double* x, double* y) {
     const u64 i = row_thread();
@@ -18,11 +31,11 @@ extern "C" __global__ void apply(u32 nx, u32 ny, u32 nz, const double* diag, con
     const u64 j = blockIdx.y, k = blockIdx.z;
     const u64 at = cell(i, j, k, nx, ny);
     const double d = diag[at];
-    if (d <= 0.0) {
+    if (!(d > 0.0)) {
         y[at] = x[at];
         return;
     }
-    y[at] = d * x[at] - off_diagonal<double>(i, j, k, at, nx, ny, nz, f0, f1, f2, x);
+    y[at] = d * x[at] - off_diagonal<double, double>(i, j, k, at, nx, ny, nz, f0, f1, f2, x);
 }
 
 // `y += a x`.
@@ -38,7 +51,8 @@ extern "C" __global__ void xpby(u64 n, const double* x, double b, double* y) {
 }
 
 // The first pass of `a . b`: a partial sum per block into `partial` (DOT_BLOCKS values).
-extern "C" __global__ void dot_partial(u64 n, const double* a, const double* b, double* partial) {
+extern "C" __global__ void __launch_bounds__(DOT_THREADS)
+    dot_partial(u64 n, const double* a, const double* b, double* partial) {
     __shared__ double s[DOT_THREADS];
     double sum = 0.0;
     for (u64 i = (u64)blockIdx.x * DOT_THREADS + threadIdx.x; i < n;
@@ -56,7 +70,8 @@ extern "C" __global__ void dot_partial(u64 n, const double* a, const double* b, 
 
 // The second pass: the DOT_BLOCKS partial sums added in a tree into `out[0]`, one block of
 // DOT_BLOCKS threads.
-extern "C" __global__ void dot_final(const double* partial, double* out) {
+extern "C" __global__ void __launch_bounds__(DOT_BLOCKS)
+    dot_final(const double* partial, double* out) {
     __shared__ double s[DOT_BLOCKS];
     s[threadIdx.x] = partial[threadIdx.x];
     __syncthreads();
@@ -67,39 +82,14 @@ extern "C" __global__ void dot_final(const double* partial, double* out) {
     if (threadIdx.x == 0) out[0] = s[0];
 }
 
-// `out[m] = x[cells[m]]` for the `m` cells of the wells.
+// `out[m] = x[cells[m]]` for the `m` voxels of the wells.
 extern "C" __global__ void gather(u32 m, const u32* cells, const double* x, double* out) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < m) out[i] = x[cells[i]];
 }
 
-// `y[cells[m]] -= w[m]` for the `m` cells of the wells, each cell once.
+// `y[cells[m]] -= w[m]` for the `m` voxels of the wells, each voxel once.
 extern "C" __global__ void scatter_sub(u32 m, const u32* cells, const double* w, double* y) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < m) y[cells[i]] -= w[i];
-}
-
-// The values `src` of a grid of nx by ny by nz voxels into the padded grid `dst` of px by py
-// cells in a row and a layer (the 3D launch over the voxels); the padding is left as it is.
-extern "C" __global__ void pad(u32 nx, u32 ny, u32 nz, u32 px, u32 py, const double* src,
-                               double* dst) {
-    const u64 i = row_thread();
-    if (i >= nx) return;
-    const u64 j = blockIdx.y, k = blockIdx.z;
-    dst[cell(i, j, k, px, py)] = src[cell(i, j, k, nx, ny)];
-}
-
-// The reverse of `pad`: the voxels' values of the padded grid `src` into `dst`.
-extern "C" __global__ void unpad(u32 nx, u32 ny, u32 nz, u32 px, u32 py, const double* src,
-                                 double* dst) {
-    const u64 i = row_thread();
-    if (i >= nx) return;
-    const u64 j = blockIdx.y, k = blockIdx.z;
-    dst[cell(i, j, k, nx, ny)] = src[cell(i, j, k, px, py)];
-}
-
-// `mask` of the double precision faces of the operator.
-extern "C" __global__ void mask_faces_f64(u32 nx, u32 ny, u32 nz, u32 d, const double* diag,
-                                          double* face) {
-    mask<double>(nx, ny, nz, d, diag, face);
 }

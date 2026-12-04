@@ -242,7 +242,10 @@ impl<'a> System<'a> {
                 for i in 0..nx {
                     let at = i + nx * j + layer * k;
                     let d = diag[at];
-                    if d <= 0.0 {
+                    // A voxel that is no unknown, of no positive diagonal (`!(d > 0)`): an
+                    // identity row.
+                    let unknown = d > 0.0;
+                    if !unknown {
                         y[i + nx * j] = x.t[at];
                         continue;
                     }

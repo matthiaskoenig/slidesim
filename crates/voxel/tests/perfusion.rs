@@ -9,7 +9,7 @@ use std::time::Instant;
 use contracts::{MeshSource, Perfusion, Scene, Study, VoxelSpec};
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
-use voxel::perfusion::multigrid::Multigrid;
+use voxel::perfusion::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::{
@@ -158,31 +158,62 @@ fn norm(v: &[f64]) -> f64 {
 
 #[test]
 fn vcycle_contracts_by_at_least_five() {
-    // Constant coefficients on 64^3 voxels, held at two faces: from a random error, each of 20
-    // V-cycles shrinks the residual by a factor 5 or more, the last ones at the asymptotic rate.
-    let problem = box_with_bead_faces([64; 3], 100.0, 0.0, 0.0);
-    let factors = on_one_thread(|| {
-        let mut multigrid = Multigrid::new(&problem);
-        let rhs = vec![0.0; problem.grid.len()];
-        let mut x = noise(problem.grid.len());
-        for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
-            if tag != 0 {
-                *x = 0.0;
+    // Constant coefficients held at two faces, on a cube, a cube of odd side (whose last coarse
+    // cells have single children on every level) and a flat box (whose short axis reaches 1 cell
+    // while the others coarsen on): from a random error, each of 20 V-cycles shrinks the residual
+    // by a factor 5 or more, the last ones at the asymptotic rate.
+    for dims in [[64; 3], [65; 3], [256, 256, 24]] {
+        let problem = box_with_bead_faces(dims, 100.0, 0.0, 0.0);
+        let factors = on_one_thread(|| {
+            let mut multigrid = Multigrid::new(&problem);
+            let rhs = vec![0.0; problem.grid.len()];
+            let mut x = noise(problem.grid.len());
+            for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+                if tag != 0 {
+                    *x = 0.0;
+                }
             }
+            let mut last = norm(&multigrid.residual(&rhs, &x));
+            let mut factors = Vec::new();
+            for _ in 0..20 {
+                multigrid.vcycle(&rhs, &mut x);
+                let now = norm(&multigrid.residual(&rhs, &x));
+                factors.push(now / last);
+                last = now;
+            }
+            factors
+        });
+        eprintln!("{dims:?}: residual factors per V-cycle: {factors:.4?}");
+        for (cycle, factor) in factors.iter().enumerate() {
+            assert!(*factor < 0.2, "{dims:?}, cycle {cycle}: {factor}");
         }
-        let mut last = norm(&multigrid.residual(&rhs, &x));
-        let mut factors = Vec::new();
-        for _ in 0..20 {
-            multigrid.vcycle(&rhs, &mut x);
-            let now = norm(&multigrid.residual(&rhs, &x));
-            factors.push(now / last);
-            last = now;
+    }
+}
+
+#[test]
+fn multigrid_levels_store_no_padding() {
+    // Each level ceil(n / 2) cells along each axis of the one before, down to at most 8 along
+    // each: the finest is the grid itself, and all levels together hold at most 8/7 of it and a
+    // few cells per level more (the last cells of odd sides).
+    for (dims, levels) in [
+        ([500, 500, 65], 7),
+        ([1000, 1000, 129], 8),
+        ([513, 513, 513], 8),
+        ([100, 100, 20], 5),
+        ([8, 8, 8], 1),
+    ] {
+        let all = level_dims(dims);
+        assert_eq!(all.len(), levels, "{dims:?}: {all:?}");
+        assert_eq!(all[0], dims);
+        for pair in all.windows(2) {
+            assert_eq!(pair[1], pair[0].map(|n: usize| n.div_ceil(2)), "{dims:?}");
         }
-        factors
-    });
-    eprintln!("residual factors per V-cycle: {factors:.4?}");
-    for (cycle, factor) in factors.iter().enumerate() {
-        assert!(*factor < 0.2, "cycle {cycle}: {factor}");
+        assert!(all.last().unwrap().iter().all(|&n| n <= 8), "{all:?}");
+        let cells = |d: &[usize; 3]| d.iter().product::<usize>() as f64;
+        let total: f64 = all.iter().map(cells).sum();
+        let ratio = total / cells(&dims);
+        eprintln!("{dims:?}: {levels} levels, all levels {ratio:.4} times the grid");
+        assert!(ratio < 8.0 / 7.0 * 1.06, "{dims:?}: {ratio}");
     }
 }
 

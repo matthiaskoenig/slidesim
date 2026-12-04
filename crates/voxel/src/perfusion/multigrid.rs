@@ -1,24 +1,32 @@
 //! The geometric multigrid of the tissue block of the pressure system, on the CPU in double.
 //!
-//! Cell centred with coarsening by 2 along each axis: the grid is padded with voxels that are no
-//! unknowns up to a multiple of `2^levels`, `levels` the fewest for which the coarsest level is
-//! at most 8 cells along each axis. A coarse face's conductance is half the sum of the 4 fine
-//! faces on it (the conductance of the coarse cells' distance for a constant coefficient). The
+//! Cell centred with coarsening by 2 along each axis ([`level_dims`]): a level of `n` cells along
+//! an axis has `ceil(n / 2)` coarse cells along it, the last of which has a single child where
+//! `n` is odd, down to a level of at most 8 cells along each axis. Nothing is padded: the coarse
+//! cells are those of the grid padded to a multiple of `2^levels` with voxels that are no
+//! unknowns, without storing the padding (whose cells and faces are all 0), so the V-cycle is
+//! that of the padded grid at the memory of the grid. Every axis is coarsened on every level,
+//! the short ones too (down to 1 cell): the coarse cells stay cubes, so their conductances stay
+//! isotropic and the point red-black smoother smooths (semi-coarsening, which stops a short axis,
+//! makes the coarse levels anisotropic, 4 times more per level across the stopped axis, which a
+//! point smoother does not smooth). A coarse face's conductance is half the sum of the fine faces
+//! on it, up to 4 (the conductance of the coarse cells' distance for a constant coefficient). The
 //! terms of the diagonal that couple to no other free voxel are restricted by what they are: the
-//! wells, volume terms, as the sum of the 8 children's; the faces to bead voxels as that sum at
+//! wells, volume terms, as the sum of the children's; the faces to bead voxels as that sum at
 //! the first coarsening (the bead voxels are cells of the finest level beside the free ones, and
 //! the sum is the conductance of a planar bead face to the coarse cell's free half) and as half
 //! the sum below, like the faces. Summed on every level, they grow by 4 per level against the
 //! faces' 2 and the V-cycle slows with the levels (a residual factor of 0.25, 0.38 and 0.49 per
 //! cycle on 32^3, 64^3 and 128^3 voxels held at two faces, against 0.14, 0.16 and 0.17 here).
 //!
-//! Restriction sums the 8 children's residuals and prolongation adds the coarse correction to
-//! each child, its transpose. Smoothing is red-black Gauss-Seidel, 2 sweeps (red, black, red,
-//! black) before the coarse correction and 2 in the reverse order after. The coarsest level
-//! takes 101 half sweeps of alternating colours, red first and last: a palindrome, so symmetric,
-//! of 50.5 sweeps. 25.5 (the 50 sweeps of alternating order of the design, whose repeated
-//! colours at the turns do nothing) left the factor at 0.22 on 64^3. The V-cycle from zero is so
-//! a symmetric positive definite operator, a preconditioner for the conjugate gradient.
+//! Restriction sums the children's residuals (8, or fewer in a last cell) and prolongation adds
+//! the coarse correction to each child, its transpose. Smoothing is red-black Gauss-Seidel, 2
+//! sweeps (red, black, red, black) before the coarse correction and 2 in the reverse order after.
+//! The coarsest level takes 101 half sweeps of alternating colours, red first and last: a
+//! palindrome, so symmetric, of 50.5 sweeps. 25.5 (the 50 sweeps of alternating order of the
+//! design, whose repeated colours at the turns do nothing) left the factor at 0.22 on 64^3. The
+//! V-cycle from zero is so a symmetric positive definite operator, a preconditioner for the
+//! conjugate gradient.
 //!
 //! Each half sweep computes the new values of one colour from the other colour's into a scratch
 //! array and copies them back, one layer of cells at a time on the threads of the rayon pool: a
@@ -26,7 +34,7 @@
 
 use rayon::prelude::*;
 
-use super::Tissue;
+use super::{BLOCK, Tissue};
 use crate::PerfusionProblem;
 
 /// The most cells along each axis of the coarsest level.
@@ -42,9 +50,7 @@ pub(crate) const SMOOTHING_SWEEPS: usize = 2;
 /// nodes of the trees held at 0, the beads and wells as diagonal terms.
 #[derive(Debug, Clone)]
 pub struct Multigrid {
-    /// The voxels along each axis of the problem's grid.
-    dims: [usize; 3],
-    /// The levels from the finest, the padded grid, to the coarsest.
+    /// The levels from the finest, the problem's grid, to the coarsest.
     levels: Vec<Level>,
 }
 
@@ -79,39 +85,12 @@ impl Multigrid {
         let grid = &problem.grid;
         let dims = grid.dims;
         let all = level_dims(dims);
-        let padded = all[0];
-        let mut finest = Level::zero(padded);
-        let mut held = vec![0.0; finest.len()];
-        let has_wells = !tissue.well.is_empty();
-        let mut well = vec![0.0; if has_wells { finest.len() } else { 0 }];
-        let layer = padded[0] * padded[1];
+        let mut finest = Level::zero(dims);
+        finest.diag.copy_from_slice(&tissue.diag);
+        let mut held = tissue.held.clone();
+        let mut well = tissue.well.clone();
+        let layer = dims[0] * dims[1];
         let face_g = &problem.face_g;
-        (
-            finest.diag.par_chunks_mut(layer),
-            held.par_chunks_mut(layer),
-        )
-            .into_par_iter()
-            .enumerate()
-            .filter(|(k, _)| *k < dims[2])
-            .for_each(|(k, (diag, held))| {
-                for j in 0..dims[1] {
-                    for i in 0..dims[0] {
-                        let at = grid.index([i, j, k]);
-                        diag[i + padded[0] * j] = tissue.diag[at];
-                        held[i + padded[0] * j] = tissue.held[at];
-                    }
-                }
-            });
-        well.par_chunks_mut(layer)
-            .enumerate()
-            .filter(|(k, _)| *k < dims[2])
-            .for_each(|(k, well)| {
-                for j in 0..dims[1] {
-                    let from = grid.index([0, j, k]);
-                    well[padded[0] * j..padded[0] * j + dims[0]]
-                        .copy_from_slice(&tissue.well[from..from + dims[0]]);
-                }
-            });
         let [f0, f1, f2] = &mut finest.face;
         (
             f0.par_chunks_mut(layer),
@@ -120,9 +99,8 @@ impl Multigrid {
         )
             .into_par_iter()
             .enumerate()
-            .filter(|(k, _)| *k < dims[2])
             .for_each(|(k, (f0, f1, f2))| {
-                let stride = [1, dims[0], dims[0] * dims[1]];
+                let stride = [1, dims[0], layer];
                 for j in 0..dims[1] {
                     for i in 0..dims[0] {
                         let at = grid.index([i, j, k]);
@@ -132,7 +110,7 @@ impl Multigrid {
                                 && tissue.diag[at] > 0.0
                                 && tissue.diag[at + stride[d]] > 0.0;
                             if open {
-                                face[i + padded[0] * j] = face_g[d][at];
+                                face[i + dims[0] * j] = face_g[d][at];
                             }
                         }
                     }
@@ -148,33 +126,27 @@ impl Multigrid {
             (held, well) = (coarse_held, coarse_well);
             levels.push(coarse);
         }
-        Multigrid { dims, levels }
+        Multigrid { levels }
     }
 
     /// One V-cycle on `A x = rhs` from the iterate `x`, both a value per voxel of the problem's
     /// grid in the order of [`crate::Grid::index`]: `A` the tissue block, `x` updated in place
     /// where the voxel is an unknown. Runs on the threads of the rayon pool it is called in.
     pub fn vcycle(&mut self, rhs: &[f64], x: &mut [f64]) {
-        let dims = self.dims;
-        let finest = &mut self.levels[0];
-        finest.load(dims, rhs, x);
+        self.levels[0].load(rhs, x);
         Multigrid::cycle(&mut self.levels);
-        self.levels[0].store(dims, x);
+        x.par_chunks_mut(BLOCK)
+            .zip(self.levels[0].x.par_chunks(BLOCK))
+            .for_each(|(x, level)| x.copy_from_slice(level));
     }
 
     /// The residual `rhs - A x` of the tissue block `A`, 0 where the voxel is no unknown, a value
     /// per voxel of the problem's grid.
     pub fn residual(&self, rhs: &[f64], x: &[f64]) -> Vec<f64> {
         let mut level = self.levels[0].clone();
-        level.load(self.dims, rhs, x);
+        level.load(rhs, x);
         level.residual();
-        let mut r = vec![0.0; rhs.len()];
-        let [nx, ny, _] = level.dims;
-        for (at, r) in r.iter_mut().enumerate() {
-            let [i, j, k] = ijk_of(self.dims, at);
-            *r = level.scratch[i + nx * (j + ny * k)];
-        }
-        r
+        level.scratch
     }
 
     /// The V-cycle of the first of `levels` on its right-hand side from its iterate, the coarser
@@ -202,28 +174,16 @@ impl Multigrid {
 }
 
 /// The cells along each axis of each level of the multigrid of a grid of `dims` voxels, from the
-/// finest to the coarsest: the finest the grid padded up to a multiple of `2^levels`, `levels`
-/// the fewest coarsenings for which the coarsest level is at most 8 cells along each axis, and
-/// each coarser level half the one before.
+/// finest (the grid) to the coarsest: each level `ceil(n / 2)` cells along each axis of the
+/// level before it, of `n`, until each axis is at most 8 cells.
 pub fn level_dims(dims: [usize; 3]) -> Vec<[usize; 3]> {
-    let mut coarsenings = 0;
-    while dims
-        .iter()
-        .any(|&n| n.div_ceil(1 << coarsenings) > COARSEST)
+    let mut levels = vec![dims];
+    while let Some(&last) = levels.last()
+        && last.iter().any(|&n| n > COARSEST)
     {
-        coarsenings += 1;
+        levels.push(last.map(|n| n.div_ceil(2)));
     }
-    let padded = dims.map(|n| n.div_ceil(1 << coarsenings) << coarsenings);
-    (0..=coarsenings).map(|c| padded.map(|n| n >> c)).collect()
-}
-
-/// The cell `(i, j, k)` of the linear index `index` in a grid of `dims` cells, x fastest.
-fn ijk_of(dims: [usize; 3], index: usize) -> [usize; 3] {
-    [
-        index % dims[0],
-        index / dims[0] % dims[1],
-        index / (dims[0] * dims[1]),
-    ]
+    levels
 }
 
 impl Level {
@@ -250,40 +210,14 @@ impl Level {
         self.dims[0] * self.dims[1]
     }
 
-    /// The right-hand side and the iterate from the grid's `rhs` and `x` (of a grid of `dims`
-    /// voxels); the padding at 0.
-    fn load(&mut self, dims: [usize; 3], rhs: &[f64], x: &[f64]) {
-        let nx = self.dims[0];
-        let layer = self.layer();
-        (self.b.par_chunks_mut(layer), self.x.par_chunks_mut(layer))
+    /// The right-hand side and the iterate from `rhs` and `x`, a value per cell.
+    fn load(&mut self, rhs: &[f64], x: &[f64]) {
+        (self.b.par_chunks_mut(BLOCK), self.x.par_chunks_mut(BLOCK))
             .into_par_iter()
-            .enumerate()
-            .for_each(|(k, (b, xl))| {
-                b.fill(0.0);
-                xl.fill(0.0);
-                if k >= dims[2] {
-                    return;
-                }
-                for j in 0..dims[1] {
-                    let from = dims[0] * (j + dims[1] * k);
-                    b[nx * j..nx * j + dims[0]].copy_from_slice(&rhs[from..from + dims[0]]);
-                    xl[nx * j..nx * j + dims[0]].copy_from_slice(&x[from..from + dims[0]]);
-                }
-            });
-    }
-
-    /// The iterate into the grid's `x` (of a grid of `dims` voxels).
-    fn store(&self, dims: [usize; 3], x: &mut [f64]) {
-        let nx = self.dims[0];
-        let layer = self.layer();
-        x.par_chunks_mut(dims[0] * dims[1])
-            .enumerate()
-            .for_each(|(k, out)| {
-                for j in 0..dims[1] {
-                    let from = layer * k + nx * j;
-                    out[dims[0] * j..dims[0] * (j + 1)]
-                        .copy_from_slice(&self.x[from..from + dims[0]]);
-                }
+            .zip((rhs.par_chunks(BLOCK), x.par_chunks(BLOCK)))
+            .for_each(|((b, xl), (rhs, x))| {
+                b.copy_from_slice(rhs);
+                xl.copy_from_slice(x);
             });
     }
 
@@ -377,12 +311,13 @@ impl Level {
         self.scratch = r;
     }
 
-    /// The residual in `scratch` summed over the 8 children of each cell of `coarse` into its
-    /// right-hand side: the transpose of [`Level::prolong`].
+    /// The residual in `scratch` summed over the children of each cell of `coarse` into its
+    /// right-hand side, a child outside this level 0: the transpose of [`Level::prolong`].
     fn restrict(&self, coarse: &mut Level) {
-        let nx = self.dims[0];
+        let [nx, ny, nz] = self.dims;
         let [cx, cy, _] = coarse.dims;
         let layer = self.layer();
+        let r = |i: usize, row: usize| if i < nx { self.scratch[row + i] } else { 0.0 };
         coarse
             .b
             .par_chunks_mut(cx * cy)
@@ -393,8 +328,11 @@ impl Level {
                         let mut sum = 0.0;
                         for c in 0..2 {
                             for bb in 0..2 {
-                                let row = nx * (2 * jc + bb) + layer * (2 * kc + c);
-                                sum += self.scratch[row + 2 * ic] + self.scratch[row + 2 * ic + 1];
+                                let (j, k) = (2 * jc + bb, 2 * kc + c);
+                                if j < ny && k < nz {
+                                    let row = nx * j + layer * k;
+                                    sum += r(2 * ic, row) + r(2 * ic + 1, row);
+                                }
                             }
                         }
                         b[ic + cx * jc] = sum;
@@ -420,25 +358,33 @@ impl Level {
         });
     }
 
-    /// The next coarser level, its faces' conductances half the sum of the 4 fine faces on each,
-    /// and its diagonal terms outside the faces: the held faces `held` (to bead voxels) as the
-    /// sum of the 8 children's times `held_scale`, the wells `well` (empty for none) as their
-    /// sum.
+    /// The next coarser level, its faces' conductances half the sum of the fine faces on each
+    /// (up to 4), and its diagonal terms outside the faces: the held faces `held` (to bead
+    /// voxels) as the sum of the children's times `held_scale`, the wells `well` (empty for none)
+    /// as their sum.
     fn coarsen(&self, held: &[f64], held_scale: f64, well: &[f64]) -> (Level, Vec<f64>, Vec<f64>) {
-        let nx = self.dims[0];
-        let cdims = self.dims.map(|n| n / 2);
+        let [nx, ny, nz] = self.dims;
+        let cdims = self.dims.map(|n| n.div_ceil(2));
         let [cx, cy, _] = cdims;
         let mut coarse = Level::zero(cdims);
         let mut coarse_held = vec![0.0; coarse.len()];
         let mut coarse_well = vec![0.0; if well.is_empty() { 0 } else { coarse.len() }];
         let layer = self.layer();
         let fine = |i: usize, j: usize, k: usize| i + nx * j + layer * k;
+        // The value of fine cell (i, j, k), 0 outside the level.
+        let value = |values: &[f64], i: usize, j: usize, k: usize| {
+            if i < nx && j < ny && k < nz {
+                values[fine(i, j, k)]
+            } else {
+                0.0
+            }
+        };
         let children = |values: &[f64], ic: usize, jc: usize, kc: usize| {
             let mut sum = 0.0;
             for c in 0..2 {
                 for b in 0..2 {
                     for a in 0..2 {
-                        sum += values[fine(2 * ic + a, 2 * jc + b, 2 * kc + c)];
+                        sum += value(values, 2 * ic + a, 2 * jc + b, 2 * kc + c);
                     }
                 }
             }
@@ -476,9 +422,9 @@ impl Level {
                                 // The 4 fine faces on the coarse cell's upper face along each
                                 // axis, between its children of the upper layer and the next
                                 // cell's of the lower.
-                                faces[0] += self.face[0][fine(i + 1, j + a, k + b)];
-                                faces[1] += self.face[1][fine(i + a, j + 1, k + b)];
-                                faces[2] += self.face[2][fine(i + a, j + b, k + 1)];
+                                faces[0] += value(&self.face[0], i + 1, j + a, k + b);
+                                faces[1] += value(&self.face[1], i + a, j + 1, k + b);
+                                faces[2] += value(&self.face[2], i + a, j + b, k + 1);
                             }
                         }
                         c0[at] = 0.5 * faces[0];
