@@ -134,6 +134,11 @@ algebra is selected separately with `-mat_type aijcusparse -dm_vec_type cuda
 Pass `-use_gpu_aware_mpi 0` with an MPI installation that lacks CUDA support.
 Benchmark the complete run, because limiter and coupling calculations still use host memory.
 
+Experimental device AFC is selected per field, for example `-S_afc_ceed /gpu/cuda/ref`, with
+CUDA PETSc vectors and matrices and one visible GPU per MPI rank. It accelerates the convex
+limiter and Newton matrix assembly; short runs can be slower because of kernel compilation.
+See [Development](docs/development.md#native-cuda-build) for setup and restrictions.
+
 Precedence of the options, lowest first: slidesim's defaults (`-ksp_rtol` of
 `solver.linear_rtol`, 1e-10 unless the study sets it, and solvers which do not converge are
 errors), `solver.petsc_options` of the study, the options after `--`.

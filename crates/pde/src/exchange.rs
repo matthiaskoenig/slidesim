@@ -531,7 +531,7 @@ fn dirichlet_tags(disc: &Discretization) -> Result<(Vec<String>, Vec<Option<usiz
     }
     let untagged = tags.len();
     let mut any = false;
-    for (t, &g) in tag_of.iter_mut().zip(local_to_global) {
+    for (t, &g) in tag_of.iter_mut().zip(local_to_global.iter()) {
         if g < 0 && t.is_none() {
             *t = Some(untagged);
             any = true;

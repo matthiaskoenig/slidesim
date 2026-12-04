@@ -278,7 +278,7 @@ impl Fluxes {
         // The facets of the boundary from their cells: the flux out of the cell is the flux out
         // of the domain.
         let mut boundary = Vec::new();
-        for facet in disc.boundary_facets()? {
+        for facet in disc.boundary_facets() {
             let f = local[facet.cell]
                 .facets
                 .iter()

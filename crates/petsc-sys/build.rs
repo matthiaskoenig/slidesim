@@ -87,18 +87,16 @@ fn link_native(petsc_dir: &Path) {
     link_line(&run("mpicc", &["-show"], &[]));
 }
 
-/// PT-Scotch, if PETSc has it: the shim calls it directly (`libpetsc.so` links it, but that
-/// does not link the shim to it). It may be installed outside `PETSC_DIR`, so its include and
-/// link flags come from PETSc's `petscvariables`. Panics if PETSc has PT-Scotch but its flags
-/// cannot be found: the shim would lose the reset of PT-Scotch's random generator.
-fn ptscotch(petsc_dir: &Path) -> Option<Package> {
+/// Flags for a package called directly by the shim. Linking libpetsc alone does not
+/// link its dependencies into callers of the external API.
+fn external_package(petsc_dir: &Path, name: &str) -> Option<Package> {
     for file in petscvariables::files(petsc_dir) {
         println!("cargo:rerun-if-changed={}", file.display());
     }
-    let package = petscvariables::package(petsc_dir, "PTSCOTCH")
-        .unwrap_or_else(|e| panic!("petsc-sys: {e}"))?;
+    let package =
+        petscvariables::package(petsc_dir, name).unwrap_or_else(|e| panic!("petsc-sys: {e}"))?;
     for flag in package.include.ignored.iter().chain(&package.lib.ignored) {
-        println!("cargo:warning=petsc-sys: ignored flag {flag:?} of PT-Scotch in petscvariables");
+        println!("cargo:warning=petsc-sys: ignored flag {flag:?} of {name} in petscvariables");
     }
     Some(package)
 }
@@ -223,9 +221,11 @@ fn main() {
     } else {
         link_native(&petsc_dir);
         let mut include_dirs = include_dirs_native(&petsc_dir);
-        if let Some(ptscotch) = ptscotch(&petsc_dir) {
-            link_package(&ptscotch);
-            include_dirs.extend(ptscotch.include.include_dirs);
+        for name in ["PTSCOTCH", "CUDA"] {
+            if let Some(package) = external_package(&petsc_dir, name) {
+                link_package(&package);
+                include_dirs.extend(package.include.include_dirs);
+            }
         }
         include_dirs
     };

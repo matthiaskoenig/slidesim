@@ -12,7 +12,8 @@ use rayon::prelude::*;
 use crate::error::callback;
 use crate::error::{check, ensure_alive};
 use crate::{
-    AsVec, AsVecMut, Comm, Error, Result, VecMut, VecRef, alive, chk, string_from, sys, to_int,
+    AsVec, AsVecMut, Comm, Error, MemoryType, Result, VecMut, VecRef, alive, chk, string_from, sys,
+    to_int,
 };
 
 /// The rows of a block of the multiply on threads ([`Matrix::set_mult`]): about 7,000 products
@@ -186,23 +187,67 @@ impl Matrix {
     /// Sets the values of the COO entries of [`Matrix::aij_coo`], in their order, replacing the
     /// previous values, and assembles the matrix.
     pub fn set_values_coo(&mut self, values: &[f64]) -> Result<()> {
-        self.check_coo_values(values, "set_values_coo")?;
+        self.check_coo_values(values.len(), "set_values_coo")?;
         // SAFETY: `values` holds one value per COO entry (checked above).
         chk!(unsafe { sys::MatSetValuesCOO(self.raw, values.as_ptr(), sys::INSERT_VALUES) });
         Ok(())
     }
 
+    /// Whether this matrix can assemble COO values directly from a CUDA device array.
+    pub fn supports_cuda_coo(&self) -> Result<bool> {
+        let mut name = null();
+        chk!(unsafe { sys::MatGetType(self.raw, &mut name) });
+        if name.is_null()
+            || !matches!(
+                unsafe { CStr::from_ptr(name) }.to_bytes(),
+                b"seqaijcusparse" | b"mpiaijcusparse"
+            )
+        {
+            return Ok(false);
+        }
+        let mut bound = false;
+        chk!(unsafe { sys::MatBoundToCPU(self.raw, &mut bound) });
+        Ok(!bound && self.coo_len.is_some())
+    }
+
+    /// Inserts borrowed host or CUDA COO values. CUDA assembly completes before the pointer
+    /// is returned to its owner. Collective, as [`Matrix::set_values_coo`].
+    ///
+    /// # Safety
+    /// `ptr` holds `len` initialized values in `memory` valid until return, on the same
+    /// device as the matrix for CUDA. All ranks must supply valid arrays and compatible matrices.
+    pub unsafe fn set_values_coo_raw(
+        &mut self,
+        ptr: *const f64,
+        len: usize,
+        memory: MemoryType,
+    ) -> Result<()> {
+        ensure_alive("MatSetValuesCOO")?;
+        self.check_coo_values(len, "set_values_coo_raw")?;
+        if memory == MemoryType::Cuda && !self.supports_cuda_coo()? {
+            return Err(Error::new(
+                sys::PETSC_ERR_SUP,
+                "device COO values require a GPU-bound cuSPARSE matrix",
+            ));
+        }
+        memory.fence(ptr, len)?;
+        let assembly = unsafe { sys::MatSetValuesCOO(self.raw, ptr, sys::INSERT_VALUES) };
+        let sync = memory.fence(ptr, len);
+        check(assembly, "MatSetValuesCOO")?;
+        sync
+    }
+
     /// Errors unless the matrix is from [`Matrix::aij_coo`] and `values` holds one value per COO
     /// entry; `caller` names the function in the error.
-    fn check_coo_values(&self, values: &[f64], caller: &str) -> Result<()> {
+    fn check_coo_values(&self, len: usize, caller: &str) -> Result<()> {
         match self.coo_len {
             None => Err(Error::new(
                 sys::PETSC_ERR_ARG_WRONGSTATE,
                 format!("{caller} needs a matrix from Matrix::aij_coo"),
             )),
-            Some(n) if n != values.len() => Err(Error::new(
+            Some(n) if n != len => Err(Error::new(
                 sys::PETSC_ERR_ARG_SIZ,
-                format!("COO values: {} given, {n} expected", values.len()),
+                format!("COO values: {len} given, {n} expected"),
             )),
             Some(_) => Ok(()),
         }
@@ -225,7 +270,7 @@ impl Matrix {
     /// Errors: as [`Matrix::set_values_coo`]; the matrix is not AIJ (`PETSC_ERR_SUP`).
     /// Accelerator AIJ implementations retain PETSc's native assembly.
     pub fn set_values_coo_on(&mut self, values: &[f64], parallel: &Parallel) -> Result<()> {
-        self.check_coo_values(values, "set_values_coo_on")?;
+        self.check_coo_values(values.len(), "set_values_coo_on")?;
         if self.has_device_kernels()? {
             return self.set_values_coo(values);
         }

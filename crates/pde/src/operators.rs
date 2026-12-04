@@ -705,6 +705,15 @@ impl Transport {
         values
     }
 
+    pub(crate) fn with_affine_terms<T>(&self, f: impl FnOnce(&[f64], &[f64]) -> T) -> Result<T> {
+        let affine = self.affine()?;
+        Ok(f(&affine.steady, &affine.mass))
+    }
+
+    pub(crate) fn lumped_entries(&self) -> &[f64] {
+        &self.lumped
+    }
+
     /// The values of the coordinate entries of libCEED of the steady and the mass terms,
     /// computed at the first call.
     fn affine(&self) -> Result<Ref<'_, Affine>> {
@@ -1012,3 +1021,6 @@ mod tests {
         assert!(runs[1] == runs[0], "3 threads against 1");
     }
 }
+
+#[cfg(test)]
+mod device_bench;

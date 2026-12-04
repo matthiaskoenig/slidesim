@@ -518,6 +518,42 @@ fn apply_slices_matches_apply() {
 }
 
 #[test]
+fn passive_array_borrow_detaches_even_on_unwind() {
+    use ceed::MemType;
+    let ceed = ceed();
+    let mut view = CVector::new(&ceed, 3).unwrap();
+    let raw = view.as_raw();
+    let mut a = [0.0; 3];
+    let mut b = [0.0; 3];
+    // SAFETY: the live arrays are exclusively borrowed and CEED initializes each output.
+    unsafe {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            view.with_borrowed_raw_write(a.as_mut_ptr(), a.len(), MemType::Host, || {
+                assert_eq!(ceed::sys::CeedVectorSetValue(raw, 2.0), 0);
+                panic!("unwind with a borrowed array");
+            })
+            .unwrap()
+        }));
+        assert!(panic.is_err());
+        view.with_borrowed_raw_write(b.as_mut_ptr(), b.len(), MemType::Host, || {
+            assert_eq!(ceed::sys::CeedVectorSetValue(raw, 3.0), 0);
+        })
+        .unwrap();
+        view.with_borrowed_raw_read(b.as_ptr(), b.len(), MemType::Host, || {
+            let mut norm = 0.0;
+            assert_eq!(
+                ceed::sys::CeedVectorNorm(raw, ceed::sys::CEED_NORM_1, &mut norm),
+                0
+            );
+            assert_eq!(norm, 9.0);
+        })
+        .unwrap();
+    }
+    assert_eq!(a, [2.0; 3]);
+    assert_eq!(b, [3.0; 3]);
+}
+
+#[test]
 fn apply_slices_length_mismatch_is_error() {
     let ceed = ceed();
     let op = mass_1d(&ceed, 4, 1.0);

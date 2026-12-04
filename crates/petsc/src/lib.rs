@@ -80,8 +80,20 @@ pub use snes::Snes;
 pub use ts::{ExactFinalTime, Implicit, ProblemType, Ts};
 #[cfg(feature = "test-counters")]
 pub use vector::threaded_vec_ops;
-pub use vector::{AsVec, AsVecMut, Operand, VecKernels, VecMut, VecRef, Vector};
+pub use vector::{AsVec, AsVecMut, MemoryType, Operand, VecKernels, VecMut, VecRef, Vector};
 pub use viewer::Viewer;
+
+/// Number of CUDA devices visible to this process, or zero for a PETSc build without CUDA.
+pub fn cuda_device_count() -> Result<usize> {
+    error::ensure_alive("cudaGetDeviceCount")?;
+    let mut count = 0;
+    // SAFETY: count is a writable size_t for the duration of the call.
+    check(
+        unsafe { sys::petsc_sys_cuda_device_count(&raw mut count) },
+        "cudaGetDeviceCount",
+    )?;
+    Ok(count)
+}
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 

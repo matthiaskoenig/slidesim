@@ -57,6 +57,18 @@ otherwise PETSc's device-pointer MPI probe can fail during initialization. The P
 and coupling still use host arrays, so CUDA algebra needs end-to-end measurements.
 `-ceed /gpu/cuda/gen` separately selects CUDA for the libCEED PDE operators.
 
+For large runs, the experimental per-field option `-S_afc_ceed /gpu/cuda/ref` keeps the convex
+limiter and limited Newton matrix assembly on the GPU. It requires CUDA PETSc vectors and
+matrices as above. Set `CUDA_VISIBLE_DEVICES` to exactly one GPU per MPI rank; the solver
+rejects multiple visible devices for this path. Add `-P_afc_ceed /gpu/cuda/ref` for field `P`,
+or put `-afc_ceed /gpu/cuda/ref` in `solver.petsc_options` to apply it to every field. The CPU
+reference backend `/cpu/self/ref/serial` runs the same kernels for validation. Omitting
+`-afc_ceed` preserves the existing implementation. The FCT limiter retains its host implementation.
+
+First use compiles device kernels. Small runs can be slower, so measure the complete study.
+Step bounds, coupling and some multigrid operations still access host memory. The native
+pointer interoperability synchronizes at library boundaries; each rank uses its assigned GPU.
+
 `CUDA_PREFIX` selects the GPU installation, `CUDA_BUILD_DIR` its scratch directory, and
 `PETSC_CPU_DIR` the existing CPU installation. Keep that CPU installation available at its
 original path for the shared PT-Scotch libraries. With an existing CUDA-enabled libCEED, set

@@ -79,7 +79,7 @@ pub(crate) struct Shared {
     pub(crate) dm: Dm,
     geometry: Rc<Geometry>,
     /// For each entry of a local vector, its global index (negative for essential dofs).
-    pub(crate) local_to_global: Vec<i64>,
+    pub(crate) local_to_global: Rc<Vec<i64>>,
     /// The sizes of global vectors: on this process, and in all.
     pub(crate) global_sizes: (usize, usize),
     /// The length of local vectors.
@@ -110,8 +110,13 @@ impl Deref for Shared {
 pub(crate) struct Geometry {
     // Keep the original DM alive while its identity is used in the cache.
     source: Dm,
+    /// Owned exterior facets, independent of boundary labels and essential constraints.
+    boundary_facets: Vec<BoundaryFacet>,
+    /// Live global numberings of fields on this layout, including constrained entries.
+    numberings: RefCell<Vec<Weak<Vec<i64>>>>,
     /// Numeric COO work buffer reused by operators on this geometry.
     pub(crate) assembly: Rc<RefCell<Vec<f64>>>,
+    pub(crate) afc_workspaces: RefCell<Vec<Rc<crate::afc::device::Workspace>>>,
     pub(crate) ceed: Ceed,
     /// The dimension of the mesh, 2 or 3.
     pub(crate) dim: usize,
@@ -301,12 +306,15 @@ impl Geometry {
             })
             .collect();
 
-        let geometry = Rc::new(Geometry {
+        let mut geometry = Geometry {
+            boundary_facets: Vec::new(),
+            numberings: RefCell::default(),
             source: source.clone(),
             ceed: ceed.clone(),
             dim,
             kernels,
             assembly: Rc::default(),
+            afc_workspaces: RefCell::default(),
             restriction,
             basis,
             q_data,
@@ -318,9 +326,102 @@ impl Geometry {
             nodes,
             cell_dofs,
             basis_values,
-        });
+        };
+        geometry.boundary_facets = geometry.collect_boundary_facets(dm)?;
+        let geometry = Rc::new(geometry);
         GEOMETRIES.with_borrow_mut(|entries| entries.push(Rc::downgrade(&geometry)));
         Ok(geometry)
+    }
+
+    fn numbering(&self, indices: Vec<i64>) -> Rc<Vec<i64>> {
+        let mut numberings = self.numberings.borrow_mut();
+        numberings.retain(|entry| entry.strong_count() > 0);
+        if let Some(shared) = numberings
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|live| live.as_slice() == indices)
+        {
+            return shared;
+        }
+        let shared = Rc::new(indices);
+        numberings.push(Rc::downgrade(&shared));
+        shared
+    }
+
+    fn collect_boundary_facets(&self, dm: &Dm) -> Result<Vec<BoundaryFacet>> {
+        let faces = dm.boundary_faces()?;
+        let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let ghosts = dm.ghost_points()?;
+            let vertices = dm.depth_stratum(0)?;
+            let mut facets = Vec::new();
+            for point in faces {
+                if ghosts.binary_search(&point).is_ok() {
+                    continue;
+                }
+                let support = dm.support(point)?;
+                let facet = match support.as_slice() {
+                    &[cell] if cells.contains(&cell) => {
+                        self.facet(dm, point, (cell - cells.start) as usize, &vertices)?
+                    }
+                    _ => None,
+                };
+                let Some(facet) = facet else {
+                    return Err(PdeError::Unsupported(format!(
+                        "boundary facet {point} with {} cells, or not of the vertices of its cell",
+                        support.len()
+                    )));
+                };
+                facets.push(facet);
+            }
+            Ok(facets)
+        };
+        agree(&dm.comm(), mine())
+    }
+
+    /// The facet `point` of the local cell `cell`, with its outward normal from the cell (the
+    /// [`Simplex::facet_normal`] of the vertex of the cell not on it); `None` unless its vertices
+    /// are `dim` vertices of the cell. `vertices` is the vertex stratum of the DM.
+    fn facet(
+        &self,
+        dm: &Dm,
+        point: petsc::Point,
+        cell: usize,
+        vertices: &Range<petsc::Point>,
+    ) -> Result<Option<BoundaryFacet>> {
+        let dim = self.dim;
+        let mut facet = [0; 3];
+        let mut count = 0;
+        for p in dm.closure(point)? {
+            if vertices.contains(&p) {
+                if count == dim {
+                    return Ok(None);
+                }
+                facet[count] = dm.local_dofs(p)?.start;
+                count += 1;
+            }
+        }
+        let nodes = dim + 1;
+        let Some(dofs) = self.cell_dofs.get(cell * nodes..(cell + 1) * nodes) else {
+            return Ok(None);
+        };
+        let on_facet = &facet[..count];
+        let mut opposite = dofs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !on_facet.contains(d));
+        let (Some((opposite, _)), None, true) = (opposite.next(), opposite.next(), count == dim)
+        else {
+            return Ok(None);
+        };
+        let corners: Vec<[f64; 3]> = dofs.iter().map(|&d| self.nodes[d]).collect();
+        Ok(Some(BoundaryFacet {
+            point,
+            cell,
+            vertices: facet,
+            count,
+            normal: Simplex::new(&corners).facet_normal(opposite),
+        }))
     }
 }
 
@@ -528,8 +629,8 @@ impl Discretization {
         Ok(Discretization {
             shared: Rc::new(Shared {
                 dm,
+                local_to_global: geometry.numbering(local_to_global),
                 geometry,
-                local_to_global,
                 global_sizes,
                 local_size,
                 essential,
@@ -684,12 +785,19 @@ impl Discretization {
                     if !facets.contains(&point) || ghosts.binary_search(&point).is_ok() {
                         continue;
                     }
-                    let facet = match dm.support(point)?.first() {
-                        Some(&cell) if cells.contains(&cell) => {
-                            self.facet(point, (cell - cells.start) as usize, &vertices)?
-                        }
-                        _ => None,
-                    };
+                    let exterior = &self.shared.geometry.boundary_facets;
+                    let facet =
+                        match exterior.binary_search_by_key(&point, |f| f.point) {
+                            Ok(i) => Some(exterior[i]),
+                            // A flux tag can also mark an internal interface.
+                            Err(_) => match dm.support(point)?.first() {
+                                Some(&cell) if cells.contains(&cell) => self
+                                    .shared
+                                    .geometry
+                                    .facet(dm, point, (cell - cells.start) as usize, &vertices)?,
+                                _ => None,
+                            },
+                        };
                     let Some(facet) = facet else {
                         return Err(PdeError::Unsupported(format!(
                             "facet {point} of tag '{tag}' without a cell of its vertices"
@@ -717,86 +825,9 @@ impl Discretization {
         Ok(load)
     }
 
-    /// The facets of the boundary of the domain on this process (each on one process), with
-    /// their cells and outward normals, for integrals over the boundary. Collective.
-    ///
-    /// Errors (on every process): [`PdeError::Unsupported`] for a facet which is not of one
-    /// local cell and as many vertices as the dimension.
-    pub(crate) fn boundary_facets(&self) -> Result<Vec<BoundaryFacet>> {
-        let dm = &self.shared.dm;
-        let faces = dm.boundary_faces()?;
-        let mine = || -> Result<_> {
-            let cells = dm.height_stratum(0)?;
-            let ghosts = dm.ghost_points()?;
-            let vertices = dm.depth_stratum(0)?;
-            let mut facets = Vec::new();
-            for point in faces {
-                if ghosts.binary_search(&point).is_ok() {
-                    continue;
-                }
-                let support = dm.support(point)?;
-                let facet = match support.as_slice() {
-                    &[cell] if cells.contains(&cell) => {
-                        self.facet(point, (cell - cells.start) as usize, &vertices)?
-                    }
-                    _ => None,
-                };
-                let Some(facet) = facet else {
-                    return Err(PdeError::Unsupported(format!(
-                        "boundary facet {point} with {} cells, or not of the vertices of its cell",
-                        support.len()
-                    )));
-                };
-                facets.push(facet);
-            }
-            Ok(facets)
-        };
-        agree(&dm.comm(), mine())
-    }
-
-    /// The facet `point` of the local cell `cell`, with its outward normal from the cell (the
-    /// [`Simplex::facet_normal`] of the vertex of the cell not on it); `None` unless its vertices
-    /// are `dim` vertices of the cell. `vertices` is the vertex stratum of the DM.
-    fn facet(
-        &self,
-        point: petsc::Point,
-        cell: usize,
-        vertices: &Range<petsc::Point>,
-    ) -> Result<Option<BoundaryFacet>> {
-        let dm = &self.shared.dm;
-        let dim = self.shared.dim;
-        let mut facet = [0; 3];
-        let mut count = 0;
-        for p in dm.closure(point)? {
-            if vertices.contains(&p) {
-                if count == dim {
-                    return Ok(None);
-                }
-                facet[count] = dm.local_dofs(p)?.start;
-                count += 1;
-            }
-        }
-        let nodes = dim + 1;
-        let Some(dofs) = self.shared.cell_dofs.get(cell * nodes..(cell + 1) * nodes) else {
-            return Ok(None);
-        };
-        let on_facet = &facet[..count];
-        let mut opposite = dofs
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| !on_facet.contains(d));
-        let (Some((opposite, _)), None, true) = (opposite.next(), opposite.next(), count == dim)
-        else {
-            return Ok(None);
-        };
-        let corners: Vec<[f64; 3]> = dofs.iter().map(|&d| self.shared.nodes[d]).collect();
-        Ok(Some(BoundaryFacet {
-            point,
-            cell,
-            vertices: facet,
-            count,
-            normal: Simplex::new(&corners).facet_normal(opposite),
-        }))
+    /// The owned exterior facets with their local vertices and outward normals.
+    pub(crate) fn boundary_facets(&self) -> impl Iterator<Item = BoundaryFacet> + '_ {
+        self.shared.geometry.boundary_facets.iter().copied()
     }
 
     /// The number of quadrature points of the local cells.
@@ -1232,10 +1263,10 @@ mod tests {
         let generated = (p.comm().rank() == 0).then_some(GeneratedMesh::Tetrahedra(cube));
         let mesh = Mesh::from_generated(&p, generated.as_ref(), 0).unwrap();
         let disc = Discretization::new(&mesh, 0, &Ceed::new(DEFAULT_RESOURCE).unwrap(), 1).unwrap();
-        let facets = disc.boundary_facets().unwrap();
+        let facets = disc.boundary_facets();
         let nodes = disc.node_coordinates();
         let (mut sum, mut area) = ([0.0; 3], 0.0);
-        for facet in &facets {
+        for facet in facets {
             assert_eq!(facet.vertices().len(), 3);
             let n = facet.normal;
             let measure = n[0].hypot(n[1]).hypot(n[2]);
@@ -1263,3 +1294,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod geometry_tests;

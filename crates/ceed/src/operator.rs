@@ -4,7 +4,8 @@ use std::ptr::null_mut;
 use std::slice;
 
 use crate::{
-    Basis, CVector, Ceed, ElemRestriction, Error, QFunction, Result, c_string, chk, sys, to_size,
+    Basis, CVector, Ceed, ElemRestriction, Error, MemType, QFunction, Result, c_string, chk, sys,
+    to_size,
 };
 
 /// The vector of an operator field.
@@ -165,11 +166,28 @@ impl Operator {
     /// arrays of their own view them (`CEED_USE_POINTER`) for the call, and give them back
     /// (`CeedVectorTakeArray`) before returning. libCEED only reads `input`.
     pub fn apply_slices(&self, input: &[f64], output: &mut [f64]) -> Result<()> {
+        // SAFETY: these disjoint slices remain valid until both views are returned.
+        unsafe {
+            self.apply_raw_arrays(
+                (input.as_ptr(), input.len(), MemType::Host),
+                (output.as_mut_ptr(), output.len(), MemType::Host),
+            )
+        }
+    }
+
+    /// Applies an operator to active arrays in host or backend device memory.
+    ///
+    /// # Safety
+    /// Each pointer addresses its specified number of entries in the specified space, and
+    /// the writable output must not alias the input. The caller must order preceding and
+    /// subsequent foreign work on these arrays with the backend, including on failure.
+    pub unsafe fn apply_raw_arrays(
+        &self,
+        input: (*const f64, usize, MemType),
+        output: (*mut f64, usize, MemType),
+    ) -> Result<()> {
         let (n_in, n_out) = self.active_lengths()?;
-        for (what, len, expected) in [
-            ("input", input.len(), n_in),
-            ("output", output.len(), n_out),
-        ] {
+        for (what, len, expected) in [("input", input.1, n_in), ("output", output.1, n_out)] {
             if len != expected {
                 return Err(Error::new(
                     sys::CEED_ERROR_DIMENSION,
@@ -181,8 +199,8 @@ impl Operator {
             }
         }
         // The operator reads its active input and never writes it.
-        let x = View::new(&self.ceed, input.as_ptr().cast_mut(), n_in)?;
-        let y = View::new(&self.ceed, output.as_mut_ptr(), n_out)?;
+        let x = View::new(&self.ceed, input.0.cast_mut(), n_in, input.2)?;
+        let y = View::new(&self.ceed, output.0, n_out, output.2)?;
         chk!(&self.ceed, unsafe {
             sys::CeedOperatorApply(self.raw, x.raw, y.raw, sys::CEED_REQUEST_IMMEDIATE)
         });
@@ -274,6 +292,7 @@ fn num_entries(n: sys::CeedSize) -> Result<usize> {
 struct View<'c> {
     raw: sys::CeedVector,
     ceed: &'c Ceed,
+    memory: MemType,
     /// Whether libCEED holds the array.
     lent: bool,
 }
@@ -283,10 +302,11 @@ impl<'c> View<'c> {
     ///
     /// The caller makes sure that `array` holds `len` values valid for the life of the view, and
     /// that libCEED does not write them unless they are writable.
-    fn new(ceed: &'c Ceed, array: *mut f64, len: usize) -> Result<View<'c>> {
+    fn new(ceed: &'c Ceed, array: *mut f64, len: usize, memory: MemType) -> Result<View<'c>> {
         let mut view = View {
             raw: null_mut(),
             ceed,
+            memory,
             lent: false,
         };
         chk!(ceed, unsafe {
@@ -294,7 +314,7 @@ impl<'c> View<'c> {
         });
         // SAFETY: `array` holds `len` values (the vector length) for the life of the view.
         chk!(ceed, unsafe {
-            sys::CeedVectorSetArray(view.raw, sys::CEED_MEM_HOST, sys::CEED_USE_POINTER, array)
+            sys::CeedVectorSetArray(view.raw, memory.raw(), sys::CEED_USE_POINTER, array)
         });
         view.lent = true;
         Ok(view)
@@ -306,7 +326,7 @@ impl<'c> View<'c> {
             self.lent = false;
             let mut array: *mut f64 = null_mut();
             chk!(self.ceed, unsafe {
-                sys::CeedVectorTakeArray(self.raw, sys::CEED_MEM_HOST, &mut array)
+                sys::CeedVectorTakeArray(self.raw, self.memory.raw(), &mut array)
             });
         }
         Ok(())

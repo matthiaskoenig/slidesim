@@ -1,5 +1,6 @@
 /* The QFunctions of the headers here, exported for Rust: a CEED_QFUNCTION is static. Each
    wrapper also refers to the location string CEED_QFUNCTION defines, which is otherwise unused. */
+#include "afc.h"
 #include "geometry.h"
 #include "mass.h"
 #include "transport.h"
@@ -21,3 +22,7 @@ EXPORT(Transport2D)
 EXPORT(Transport3D)
 EXPORT(Velocity2D)
 EXPORT(Velocity3D)
+
+EXPORT(ConvexFlux)
+EXPORT(ConvexJacobian)
+EXPORT(AffineJacobian)

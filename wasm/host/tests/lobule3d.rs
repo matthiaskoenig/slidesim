@@ -286,9 +286,9 @@ fn mmg_allows_itself_the_address_space() {
     );
 }
 
-/// Under a cap of 3 GiB, part A's slab (150 um, 63,974 tetrahedra), which needs about 3.6 GiB
-/// with the demo's study, fails with an error naming the cap, and what failed: an allocation of
-/// Rust's in the setup (a trap, slidesim's stderr), not a hang. Under a cap of 160 MiB the mesher
+/// Under a cap of 3 GiB, part A's slab (150 um, 63,974 tetrahedra) with the demo's study fails
+/// with an error naming the cap and the failed allocation in setup, whether Rust or libCEED
+/// reaches the limit first, rather than hanging. Under a cap of 160 MiB the mesher
 /// fails first, in Mmg's own allocation (C's calloc, which Mmg reports as an error of slidesim):
 /// named as well, and quickly (the mesh's first steps).
 #[test]
@@ -308,7 +308,11 @@ fn slab_past_the_cap_names_it() {
         e.contains("needs more memory than its maximum of 49152 wasm pages (3072 MiB)"),
         "{e}"
     );
-    assert!(e.contains("memory allocation of"), "{e}");
+    assert!(e.contains("what failed:"), "{e}");
+    assert!(
+        e.contains("memory allocation of") || e.contains("failed to allocate"),
+        "{e}"
+    );
     let e = format!(
         "{:#}",
         a.run_wasm(&inputs, Some((160 << 20) / PAGE)).unwrap_err()

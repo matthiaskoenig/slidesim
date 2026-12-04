@@ -51,7 +51,7 @@ pub use error::{check as __check, reset as __reset};
 pub use operator::{FieldVector, Operator};
 pub use qfunction::{EvalMode, QFunction};
 pub use restriction::ElemRestriction;
-pub use vector::CVector;
+pub use vector::{CVector, MemType};
 
 /// The backend slidesim uses on every target: always the full resource, since a prefix such as
 /// `/cpu/self` resolves to different backends natively and in wasm.

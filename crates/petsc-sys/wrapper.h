@@ -104,3 +104,9 @@ PetscErrorCode petsc_sys_mat_coo(Mat A, petsc_sys_coo *coo);
 /* PetscLogEventBegin()/End() of PETSc's event MatSetValuesCOO (MAT_SetVCOO) for A. */
 PetscErrorCode petsc_sys_log_set_values_coo_begin(Mat A);
 PetscErrorCode petsc_sys_log_set_values_coo_end(Mat A);
+
+/* Visible CUDA runtime devices, zero in a PETSc build without CUDA. */
+PetscErrorCode petsc_sys_cuda_device_count(size_t *count);
+
+/* Fence CUDA work on the current device. A nonempty array must reside on that device. */
+PetscErrorCode petsc_sys_cuda_fence(const void *array, size_t count);

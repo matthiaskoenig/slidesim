@@ -18,14 +18,57 @@ mod sealed {
     pub trait Sealed {}
 }
 
+/// Location of a borrowed native vector or COO array.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryType {
+    Host,
+    Cuda,
+}
+
+impl MemoryType {
+    pub(crate) fn fence(self, ptr: *const f64, len: usize) -> Result<()> {
+        if self == Self::Cuda {
+            chk!(unsafe { sys::petsc_sys_cuda_fence(ptr.cast(), len) });
+        }
+        Ok(())
+    }
+}
+
 /// A PETSc vector of any kind: [`Vector`], [`VecRef`] or [`VecMut`]. Sealed: its handle is
 /// always a valid `Vec`.
 pub trait AsVec: sealed::Sealed {
     fn as_raw(&self) -> sys::Vec;
+
+    /// A process-local, never reused identity and the vector's PETSc modification counter.
+    fn object_id_state(&self) -> Result<(u64, i64)> {
+        let (mut id, mut state) = (0, 0);
+        chk!(unsafe { sys::PetscObjectGetId(self.as_raw().cast(), &mut id) });
+        chk!(unsafe { sys::VecGetState(self.as_raw(), &mut state) });
+        Ok((id as u64, state))
+    }
+
+    /// Calls `f` with the native read-only local array, valid only during the call.
+    /// CUDA work on the current device is fenced before and after the callback.
+    fn with_raw_read<R>(&self, f: impl FnOnce(*const f64, usize, MemoryType) -> R) -> Result<R> {
+        NativeArray::access(self.as_raw(), false, |ptr, len, memory| f(ptr, len, memory))
+    }
 }
 
 /// A PETSc vector which may be written: [`Vector`] or [`VecMut`].
 pub trait AsVecMut: AsVec {
+    /// Calls `f` with the native write-only local array, valid only during the call.
+    /// Its prior contents need not be current. CUDA work is fenced before and after `f`.
+    ///
+    /// # Safety
+    /// The callback initializes all entries, never reads undefined values, and does not
+    /// change the active CUDA device or leave work on a different device using this array.
+    unsafe fn with_raw_write<R>(
+        &mut self,
+        f: impl FnOnce(*mut f64, usize, MemoryType) -> R,
+    ) -> Result<R> {
+        NativeArray::access(self.as_raw(), true, f)
+    }
+
     /// Sets every entry to zero (`VecZeroEntries`), for code generic over the vector kind.
     fn zero(&mut self) -> Result<()> {
         chk!(unsafe { sys::VecZeroEntries(self.as_raw()) });
@@ -315,6 +358,74 @@ macro_rules! as_vec {
 as_vec!(Vector, VecRef<'_>, VecMut<'_>);
 impl AsVecMut for Vector {}
 impl AsVecMut for VecMut<'_> {}
+
+/// A matching PETSc native get/restore pair, including unwind and error paths.
+struct NativeArray {
+    vec: sys::Vec,
+    ptr: *mut f64,
+    write: bool,
+    memory: Option<MemoryType>,
+    len: usize,
+}
+
+impl NativeArray {
+    fn access<R>(
+        vec: sys::Vec,
+        write: bool,
+        f: impl FnOnce(*mut f64, usize, MemoryType) -> R,
+    ) -> Result<R> {
+        let mut size = 0;
+        chk!(unsafe { sys::VecGetLocalSize(vec, &mut size) });
+        let mut ptr = null_mut();
+        let mut kind = sys::PETSC_MEMTYPE_HOST;
+        if write {
+            chk!(unsafe { sys::VecGetArrayWriteAndMemType(vec, &mut ptr, &mut kind) });
+        } else {
+            let mut read = null();
+            chk!(unsafe { sys::VecGetArrayReadAndMemType(vec, &mut read, &mut kind) });
+            ptr = read.cast_mut();
+        }
+        let mut array = Self {
+            vec,
+            ptr,
+            write,
+            memory: None,
+            len: size as usize,
+        };
+        let memory = match kind {
+            sys::PETSC_MEMTYPE_HOST => MemoryType::Host,
+            sys::PETSC_MEMTYPE_CUDA => MemoryType::Cuda,
+            _ => {
+                return Err(Error::new(
+                    sys::PETSC_ERR_SUP,
+                    format!("unsupported native vector memory type {kind}"),
+                ));
+            }
+        };
+        memory.fence(ptr, array.len)?;
+        array.memory = Some(memory);
+        let result = f(ptr, array.len, memory);
+        ManuallyDrop::new(array).restore()?;
+        Ok(result)
+    }
+
+    fn restore(&mut self) -> Result<()> {
+        let sync = self.memory.map_or(Ok(()), |m| m.fence(self.ptr, self.len));
+        if self.write {
+            chk!(unsafe { sys::VecRestoreArrayWriteAndMemType(self.vec, &mut self.ptr) });
+        } else {
+            let mut read = self.ptr.cast_const();
+            chk!(unsafe { sys::VecRestoreArrayReadAndMemType(self.vec, &mut read) });
+        }
+        sync
+    }
+}
+
+impl Drop for NativeArray {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
 
 /// An array taken from a vector: restored by `restore`, or on drop if `f` panics.
 struct Array {

@@ -1,12 +1,28 @@
-//! `CeedVector`: libCEED vectors on the host.
+//! `CeedVector`: libCEED vectors and scoped host and device array access.
 
 use std::ptr::{null, null_mut};
 use std::slice;
 
 use crate::{Ceed, Error, Result, chk, sys, to_size};
 
-/// A libCEED vector (`CeedVector`). It always holds valid values (zeros when created), so its
-/// array can be read at any time.
+/// Memory space of a libCEED array.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemType {
+    Host,
+    Device,
+}
+
+impl MemType {
+    pub(crate) fn raw(self) -> sys::CeedMemType {
+        match self {
+            Self::Host => sys::CEED_MEM_HOST,
+            Self::Device => sys::CEED_MEM_DEVICE,
+        }
+    }
+}
+
+/// A libCEED vector (`CeedVector`), initialized to zeros by [`CVector::new`].
+/// A vector whose borrowed array has been detached needs fresh data before it can be read.
 #[derive(Debug)]
 pub struct CVector {
     raw: sys::CeedVector,
@@ -108,11 +124,16 @@ impl CVector {
         Ok(())
     }
 
-    /// Calls `f` with the values (`CeedVectorGetArrayRead`).
-    pub fn with_array<R>(&self, f: impl FnOnce(&[f64]) -> R) -> Result<R> {
-        let mut ptr: *const f64 = null();
+    /// Calls `f` with a read-only pointer valid during the callback. Foreign stream work
+    /// consuming the array must finish before the callback returns.
+    pub fn with_raw_read<R>(
+        &self,
+        memory: MemType,
+        f: impl FnOnce(*const f64, usize) -> R,
+    ) -> Result<R> {
+        let mut ptr = null();
         chk!(&self.ceed, unsafe {
-            sys::CeedVectorGetArrayRead(self.raw, sys::CEED_MEM_HOST, &mut ptr)
+            sys::CeedVectorGetArrayRead(self.raw, memory.raw(), &mut ptr)
         });
         let mut access = Access {
             vec: self,
@@ -120,12 +141,103 @@ impl CVector {
             write: false,
             restored: false,
         };
-        // SAFETY: libCEED lends `len` values until the restore; its access lock refuses writers
-        // (every libCEED write to this vector) meanwhile.
-        let values = unsafe { slice_or_empty(ptr, self.len) };
-        let r = f(values);
+        let r = f(ptr, self.len);
         access.restore()?;
         Ok(r)
+    }
+
+    /// Calls `f` with a write-only pointer valid during the callback.
+    ///
+    /// # Safety
+    /// The callback initializes every entry before further reads. Any asynchronous work
+    /// must be ordered with future libCEED accesses, including in error paths.
+    pub unsafe fn with_raw_write<R>(
+        &mut self,
+        memory: MemType,
+        f: impl FnOnce(*mut f64, usize) -> R,
+    ) -> Result<R> {
+        let mut ptr = null_mut();
+        chk!(&self.ceed, unsafe {
+            sys::CeedVectorGetArrayWrite(self.raw, memory.raw(), &mut ptr)
+        });
+        let mut access = Access {
+            vec: self,
+            ptr,
+            write: true,
+            restored: false,
+        };
+        let r = f(ptr, self.len);
+        access.restore()?;
+        Ok(r)
+    }
+
+    /// Replaces the vector's data with a read-only borrow during `f`, including for operators
+    /// which hold a reference to this vector as a passive field.
+    ///
+    /// # Safety
+    /// `ptr` holds `len` valid values in `memory` on this backend's device (for device
+    /// memory). No operation may write them. All users must release array access before
+    /// returning or unwinding; outstanding device operations must finish before the caller
+    /// releases the storage. The next use of this vector must supply new data.
+    pub unsafe fn with_borrowed_raw_read<R>(
+        &mut self,
+        ptr: *const f64,
+        len: usize,
+        memory: MemType,
+        f: impl FnOnce() -> R,
+    ) -> Result<R> {
+        self.with_borrowed(ptr.cast_mut(), len, memory, f)
+    }
+
+    /// Replaces the vector's data with a writable borrow during `f`. It detaches on return.
+    ///
+    /// # Safety
+    /// As [`CVector::with_borrowed_raw_read`], with exclusive access to writable storage.
+    /// The callback must initialize all output entries before they are read.
+    pub unsafe fn with_borrowed_raw_write<R>(
+        &mut self,
+        ptr: *mut f64,
+        len: usize,
+        memory: MemType,
+        f: impl FnOnce() -> R,
+    ) -> Result<R> {
+        self.with_borrowed(ptr, len, memory, f)
+    }
+
+    fn with_borrowed<R>(
+        &mut self,
+        ptr: *mut f64,
+        len: usize,
+        memory: MemType,
+        f: impl FnOnce() -> R,
+    ) -> Result<R> {
+        if self.len != len || (len != 0 && ptr.is_null()) {
+            return Err(Error::new(
+                sys::CEED_ERROR_DIMENSION,
+                format!(
+                    "invalid borrowed array of length {len} for vector of length {}",
+                    self.len
+                ),
+            ));
+        }
+        chk!(&self.ceed, unsafe {
+            sys::CeedVectorSetArray(self.raw, memory.raw(), sys::CEED_USE_POINTER, ptr)
+        });
+        let borrow = Borrowed {
+            vector: self,
+            memory,
+        };
+        let result = f();
+        std::mem::ManuallyDrop::new(borrow).detach()?;
+        Ok(result)
+    }
+
+    /// Calls `f` with the host values (`CeedVectorGetArrayRead`).
+    pub fn with_array<R>(&self, f: impl FnOnce(&[f64]) -> R) -> Result<R> {
+        // SAFETY: libCEED lends the host values under its read lock during the callback.
+        self.with_raw_read(MemType::Host, |ptr, len| {
+            f(unsafe { slice_or_empty(ptr, len) })
+        })
     }
 
     /// Calls `f` with the values for reading and writing (`CeedVectorGetArray`).
@@ -175,6 +287,27 @@ unsafe fn slice_or_empty<'a>(ptr: *const f64, len: usize) -> &'a [f64] {
         &[]
     } else {
         unsafe { slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// Detaches a passive field's borrowed pointer even during unwinding.
+struct Borrowed<'a> {
+    vector: &'a CVector,
+    memory: MemType,
+}
+
+impl Borrowed<'_> {
+    fn detach(&self) -> Result<()> {
+        chk!(&self.vector.ceed, unsafe {
+            sys::CeedVectorTakeArray(self.vector.raw, self.memory.raw(), null_mut())
+        });
+        Ok(())
+    }
+}
+
+impl Drop for Borrowed<'_> {
+    fn drop(&mut self) {
+        let _ = self.detach();
     }
 }
 

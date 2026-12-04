@@ -266,6 +266,47 @@ fn aij_coo_honors_matrix_type() {
 }
 
 #[test]
+fn native_vector_and_coo_interop() {
+    use petsc::{AsVec, MemoryType};
+    let cuda = std::env::var_os("SLIDESIM_TEST_CUDA_INTEROP").is_some();
+    let options = if cuda {
+        &["-mat_type", "aijcusparse"][..]
+    } else {
+        &[]
+    };
+    let p = Petsc::init(options).unwrap();
+    let mut x = Vector::create_seq(&p, 2).unwrap();
+    if cuda {
+        // SAFETY: x is live; PETSc converts it to a sequential CUDA vector.
+        assert_eq!(
+            unsafe { sys::VecSetType(x.as_raw(), c"seqcuda".as_ptr()) },
+            0
+        );
+    }
+    let memory = if cuda {
+        MemoryType::Cuda
+    } else {
+        MemoryType::Host
+    };
+    let initial = x.object_id_state().unwrap();
+    x.set(2.0).unwrap();
+    let mut matrix = Matrix::aij_coo(&p.comm(), 2, 2, &[0, 1], &[0, 1]).unwrap();
+    assert_eq!(matrix.supports_cuda_coo().unwrap(), cuda);
+    x.with_raw_read(|ptr, len, space| {
+        assert_eq!(space, memory);
+        // SAFETY: x lends all entries, of the type reported by PETSc, through the call.
+        unsafe { matrix.set_values_coo_raw(ptr, len, space) }
+    })
+    .unwrap()
+    .unwrap();
+    let mut diagonal = x.duplicate().unwrap();
+    matrix.diagonal(&mut diagonal).unwrap();
+    assert_eq!(values(&diagonal), [2.0; 2]);
+    assert_ne!(initial.0, diagonal.object_id_state().unwrap().0);
+    assert!(x.object_id_state().unwrap().1 > initial.1);
+}
+
+#[test]
 fn aij_coo_checks_lengths() {
     let p = Petsc::init(&[]).unwrap();
     let e = Matrix::aij_coo(&p.comm(), 2, 2, &[0, 1], &[0])
